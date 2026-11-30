@@ -24,6 +24,7 @@ export {
   type DeviceSignIns,
   deviceSignInKey,
 } from "./device-sign-ins";
+export { runTokenExpiryPass, type TokenExpiryResult } from "./expiry";
 export {
   type CredentialHealthActor,
   type CredentialHealthResult,
@@ -36,7 +37,6 @@ export {
   type TransientFailureResult,
 } from "./health";
 export {
-  type AccountPoolJobDeps,
   keepAliveDue,
   keepAliveSingletonKey,
   keepAliveTick,

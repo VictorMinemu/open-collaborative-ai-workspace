@@ -3,6 +3,7 @@ import { AccountPoolKeepAliveEvent, AgentChannelEventTypes, cellTopic, POOL_KEEP
 import { accountPoolAccounts } from "@ocw/db";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
+import { runTokenExpiryPass } from "./expiry";
 import type { PoolAccountRow } from "./store";
 
 /**
@@ -143,16 +144,12 @@ export async function runOrgKeepAlive(
   return result;
 }
 
-/** Extra daily work registered by the module (the Claude token expiry pass, Task 3). */
-export interface AccountPoolJobDeps {
-  daily?: (core: Core) => Promise<unknown>;
-}
-
 /**
  * `account_pool.keepalive_tick` on `POOL_KEEPALIVE.tickCron` → `account_pool.keepalive` per organization, and
- * `account_pool.daily` once a day. Registered during module registration, before `core.jobs` starts.
+ * `account_pool.daily` once a day (the Claude token expiry pass, `expiry.ts`). Registered during module registration,
+ * before `core.jobs` starts.
  */
-export function registerAccountPoolJobs(core: Core, deps: AccountPoolJobDeps = {}): void {
+export function registerAccountPoolJobs(core: Core): void {
   core.jobs.schedule("account_pool.keepalive_tick", POOL_KEEPALIVE.tickCron);
   core.jobs.work("account_pool.keepalive_tick", async () => {
     await keepAliveTick(core);
@@ -160,11 +157,8 @@ export function registerAccountPoolJobs(core: Core, deps: AccountPoolJobDeps = {
   core.jobs.work("account_pool.keepalive", async (data) => {
     await runOrgKeepAlive(core, data);
   });
-  const daily = deps.daily;
-  if (daily) {
-    core.jobs.schedule("account_pool.daily", POOL_DAILY_CRON);
-    core.jobs.work("account_pool.daily", async () => {
-      await daily(core);
-    });
-  }
+  core.jobs.schedule("account_pool.daily", POOL_DAILY_CRON);
+  core.jobs.work("account_pool.daily", async () => {
+    await runTokenExpiryPass(core);
+  });
 }
