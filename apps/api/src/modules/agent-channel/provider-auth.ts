@@ -6,15 +6,23 @@ import {
   type BotPoolSignIn,
   cellTopic,
   EphemeralTypes,
+  type PoolProvider,
   type ProviderAuthError,
   type ProviderAuthState,
   type ProviderAuthStatus,
   poolProfileId,
   type SubscriptionProviderKind,
 } from "@ocw/contracts";
+import { accountPoolAccounts, type Tx } from "@ocw/db";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
-import { conflict } from "../../lib/errors";
-import { applySubscriptionConnected, markSubscriptionNeedsReconnect, subscriptionAccount } from "../agent";
+import { conflict, notFound } from "../../lib/errors";
+import {
+  applySubscriptionConnected,
+  markSubscriptionNeedsReconnect,
+  POOL_OF_SUBSCRIPTION,
+  subscriptionAccount,
+} from "../agent";
 import { applyCellProfileReport, type PoolSignInFlow } from "./cell-pool";
 import type { CellPresence } from "./presence";
 
@@ -54,6 +62,32 @@ interface FlowRecord {
    * of the cell. Absent or null = the Models page card (today's single sign-in).
    */
   poolAccount?: PoolSignInFlow | null;
+  /** 07.13.1.1.1 (D-08): `poolAccount` is an existing account signed in again (Reconnect), not a new one. */
+  reconnect?: boolean;
+}
+
+/**
+ * The live `cell_profile` account of the provider's pool that a Reconnect signs in again, as the flow names it (its
+ * id, its label, its stored profile id), or null. Read in the tenant transaction: another organization's is not there.
+ */
+async function liveCellProfile(tx: Tx, provider: PoolProvider, id: string): Promise<PoolSignInFlow | null> {
+  const [row] = await tx
+    .select({
+      id: accountPoolAccounts.id,
+      label: accountPoolAccounts.label,
+      profileId: accountPoolAccounts.cellProfileId,
+    })
+    .from(accountPoolAccounts)
+    .where(
+      and(
+        eq(accountPoolAccounts.id, id),
+        eq(accountPoolAccounts.provider, provider),
+        eq(accountPoolAccounts.kind, "cell_profile"),
+        isNull(accountPoolAccounts.removedAt),
+      ),
+    );
+  if (!row?.profileId) return null;
+  return { accountId: row.id, label: row.label, profileId: row.profileId };
 }
 
 /** The signed-in user starting or cancelling a sign-in; audits record their real client kind. */
@@ -178,10 +212,22 @@ export function createProviderAuth(core: Core, presence: CellPresence) {
         "cell_offline",
       );
     }
+    // 07.13.1.1.1 (D-08): Reconnect. `poolAccount.accountId` signs this live bot account in again under its own
+    // profile id (no new account); another organization's (RLS), a removed one or another kind is not found.
+    const reconnect = opts.poolAccount?.accountId
+      ? await core.db.withTenant({ organizationId: org, userId: ctx.userId }, (tx) =>
+          liveCellProfile(tx, POOL_OF_SUBSCRIPTION[provider], opts.poolAccount!.accountId!),
+        )
+      : null;
+    if (opts.poolAccount?.accountId && !reconnect) {
+      throw notFound("This account is not in the pool.", "account_not_found");
+    }
     const current = effective(await read(org, provider));
     if (isActive(current) && !opts.restart) {
-      if ((current?.poolAccount?.label ?? null) === (opts.poolAccount?.label ?? null))
-        return status(org, provider);
+      const same = reconnect
+        ? current?.poolAccount?.accountId === reconnect.accountId
+        : !current?.reconnect && (current?.poolAccount?.label ?? null) === (opts.poolAccount?.label ?? null);
+      if (same) return status(org, provider);
       throw conflict(
         "Another sign-in is in progress. Finish or cancel it before starting this one.",
         "sign_in_in_progress",
@@ -190,11 +236,12 @@ export function createProviderAuth(core: Core, presence: CellPresence) {
 
     const flowId = randomUUID();
     const now = new Date();
-    const accountId = opts.poolAccount ? randomUUID() : null;
+    const accountId = opts.poolAccount && !reconnect ? randomUUID() : null;
     const poolAccount: PoolSignInFlow | null =
-      opts.poolAccount && accountId
+      reconnect ??
+      (opts.poolAccount && accountId
         ? { accountId, label: opts.poolAccount.label, profileId: poolProfileId(accountId) }
-        : null;
+        : null);
     await core.db.withTenant({ organizationId: org, userId: ctx.userId }, async (tx) => {
       if (current && isActive(current)) {
         await core.realtime.appendEvent(tx, cellTopic(org), AgentChannelEventTypes.providerAuthCancel, {
@@ -252,6 +299,7 @@ export function createProviderAuth(core: Core, presence: CellPresence) {
         expiresAt: null,
         error: null,
         poolAccount,
+        ...(reconnect ? { reconnect: true } : {}),
       });
     });
     await notifyBrowsers(org, provider, "starting");
