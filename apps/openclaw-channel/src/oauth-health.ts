@@ -45,6 +45,12 @@ export interface OAuthHealthDriver {
    * abort signal on purpose (review HI-06): a refresh cut mid-exchange leaves OpenClaw's failed fence.
    */
   refresh(profileId: string): Promise<CellOAuthHealth>;
+  /**
+   * The verdict the stored credential gives without any network (`missing`, a failed or pending fence), or null when
+   * only a real refresh can tell. The keep-alive asks this first, so it probes the token host only for profiles it
+   * would actually refresh. Optional (absent: every listed profile is a refresh candidate). Never throws.
+   */
+  precheck?(profileId: string): Promise<CellOAuthHealth | null>;
   /** Clears that profile's auth cooldown / disable window; false when there was nothing to clear. Never throws. */
   clearAuthCooldown(profileId: string): Promise<boolean>;
   /** Profile ids of `provider` with an `auth` / `auth_permanent` failure at or after `sinceMs`. Never throws. */
@@ -284,6 +290,24 @@ export function createOpenClawOAuthHealth(opts: {
     return answer(profileId, "transient", code, storedExpiresAt(after));
   }
 
+  /**
+   * What the stored credential alone says, with no network: a profile OpenClaw does not hold is `needs_sign_in` /
+   * `missing`; a failed fence is `needs_sign_in` / `fenced` (only a new sign-in helps); a pending fence is a refresh in
+   * flight (or an owner that died), reported `transient` / `fenced`. Null: a real refresh is needed to know.
+   */
+  function storeVerdict(
+    profileId: string,
+    cred: Record<string, unknown> | undefined,
+  ): CellOAuthHealth | null {
+    if (cred?.type !== "oauth" || cred.provider !== CHATGPT_STORE_PROVIDER) {
+      return answer(profileId, "needs_sign_in", "missing");
+    }
+    if (isRefreshFence(cred)) {
+      return answer(profileId, isFailedFence(cred) ? "needs_sign_in" : "transient", "fenced");
+    }
+    return null;
+  }
+
   return {
     async profiles() {
       const store = readStore();
@@ -299,21 +323,26 @@ export function createOpenClawOAuthHealth(opts: {
       return out;
     },
 
+    async precheck(profileId) {
+      if (!isChatgptProfileId(profileId)) return answer(profileId, "needs_sign_in", "missing");
+      try {
+        const rt = await agentRuntime();
+        const store = rt.ensureAuthProfileStore(undefined, { allowKeychainPrompt: false });
+        return storeVerdict(profileId, (store as StoreLike)?.profiles?.[profileId]);
+      } catch {
+        // Unreadable here: the refresh path decides (and classifies) it.
+        return null;
+      }
+    },
+
     async refresh(profileId) {
       if (!isChatgptProfileId(profileId)) return answer(profileId, "needs_sign_in", "missing");
       let rt: AgentRuntimeModule | null = null;
       try {
         rt = await agentRuntime();
         const store = rt.ensureAuthProfileStore(undefined, { allowKeychainPrompt: false });
-        const cred = (store as StoreLike)?.profiles?.[profileId];
-        if (cred?.type !== "oauth" || cred.provider !== CHATGPT_STORE_PROVIDER) {
-          return answer(profileId, "needs_sign_in", "missing");
-        }
-        // A failed owner left the profile without its refresh token: only a new sign-in helps. A pending one is a
-        // refresh in flight (or an owner that died): reported transient, the API flips it only if it persists.
-        if (isRefreshFence(cred)) {
-          return answer(profileId, isFailedFence(cred) ? "needs_sign_in" : "transient", "fenced");
-        }
+        const verdict = storeVerdict(profileId, (store as StoreLike)?.profiles?.[profileId]);
+        if (verdict) return verdict;
         // OpenClaw's own refresh. The access token it answers is never kept: only whether it resolved.
         const renewed =
           (await rt.resolveApiKeyForProfile({

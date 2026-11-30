@@ -187,37 +187,59 @@ export function createCellKeepAlive(opts: {
       log.info?.(`${label}: no ChatGPT pool profile listed`);
       return;
     }
-    const untouched = (rest: readonly string[]) => rest.map((id) => transient(id, "unknown"));
-    if (now() < unhealthyUntil) {
+    // First, without any network: what the store alone says (a profile OpenClaw does not hold, a fence). Only the
+    // others would be force-refreshed, so only they are gated by the probe, the back-off and the circuit breaker.
+    const results = new Map<string, CellOAuthHealth>();
+    const candidates: string[] = [];
+    for (const id of ids) {
+      const verdict = await precheck(id);
+      if (verdict) results.set(id, verdict);
+      else candidates.push(id);
+    }
+    const untouched = (rest: readonly string[]) => {
+      for (const id of rest) results.set(id, transient(id, "unknown"));
+    };
+    if (candidates.length === 0) {
+      // Nothing to refresh: no probe.
+    } else if (now() < unhealthyUntil) {
       // The provider side failed a refresh minutes ago: no refresh now (the API never counts transient as dead).
       log.warn?.(`${label}: forced refreshes are held after a provider failure; no refresh asked`);
-      await report({ claude: [], chatgpt: untouched(ids) }, label);
-      return;
-    }
-    if (opts.reachable && !(await opts.reachable().catch(() => false))) {
+      untouched(candidates);
+    } else if (opts.reachable && !(await opts.reachable().catch(() => false))) {
       // A refresh that cannot reach the token host would kill the credential: skip, report transient, retry next run.
       holdRefreshes();
       log.warn?.(
-        `${label}: the ChatGPT token host is unreachable; no refresh asked (${ids.length} transient)`,
+        `${label}: the ChatGPT token host is unreachable; no refresh asked (${candidates.length} transient)`,
       );
-      await report({ claude: [], chatgpt: untouched(ids) }, label);
-      return;
+      untouched(candidates);
+    } else {
+      for (const [i, id] of candidates.entries()) {
+        const health = await refreshOne(id, reportLate);
+        results.set(id, health);
+        if (health.state === "ok") continue;
+        // Review CR-01, the circuit breaker: any failed refresh kills a credential in OpenClaw 2026.9.7, so the first
+        // result that is not ok ends the run; the rest are left untouched (reported transient) for the next run.
+        if (endsRefreshes(health)) holdRefreshes();
+        const rest = candidates.slice(i + 1);
+        log.warn?.(`${label}: stopped after ${id} (${health.code ?? health.state}); ${rest.length} left`);
+        untouched(rest);
+        break;
+      }
     }
-    const chatgpt: CellOAuthHealth[] = [];
-    for (const id of ids) {
-      const health = await refreshOne(id, reportLate);
-      chatgpt.push(health);
-      if (health.state === "ok") continue;
-      // Review CR-01, the circuit breaker: any failed refresh kills a credential in OpenClaw 2026.9.7, so the first
-      // result that is not ok ends the run; the rest are left untouched (reported transient) for the next run.
-      if (endsRefreshes(health)) holdRefreshes();
-      const rest = ids.slice(chatgpt.length);
-      log.warn?.(`${label}: stopped after ${id} (${health.code ?? health.state}); ${rest.length} left`);
-      chatgpt.push(...untouched(rest));
-      break;
-    }
+    const chatgpt = ids.map((id) => results.get(id) ?? transient(id, "unknown"));
     log.info?.(`${label}: ${counts(chatgpt)}`);
     await report({ claude: [], chatgpt }, label);
+  }
+
+  /** The driver's network-free verdict, cut down to the contract; null (refresh candidate) when absent or failing. */
+  async function precheck(profileId: string): Promise<CellOAuthHealth | null> {
+    if (!opts.health.precheck) return null;
+    try {
+      const answer = await opts.health.precheck(profileId);
+      return answer ? sanitize(profileId, answer) : null;
+    } catch {
+      return null;
+    }
   }
 
   /**

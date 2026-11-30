@@ -290,6 +290,23 @@ describe("createOpenClawOAuthHealth: refresh", () => {
     expect(oc.resolveCalls).toEqual([]);
   });
 
+  it("precheck answers from the store with no refresh: missing, fenced, or null for a profile to refresh", async () => {
+    const oc = fakeOpenClaw({
+      profiles: { "openai:pool-a": oauth(), "openai:pool-f": oauth(failedFence) },
+    });
+    const precheck = oc.health.precheck;
+    expect(precheck).toBeDefined();
+    expect(await precheck?.("openai:pool-gone")).toEqual({
+      profileId: "openai:pool-gone",
+      state: "needs_sign_in",
+      expiresAt: null,
+      code: "missing",
+    });
+    expect((await precheck?.("openai:pool-f"))?.code).toBe("fenced");
+    expect(await precheck?.("openai:pool-a")).toBeNull();
+    expect(oc.resolveCalls).toEqual([]);
+  });
+
   it("a thrown refresh error is classified; a transient one keeps the stored expiry, a terminal one none", async () => {
     const reused = fixture.samples.find((s) => s.expect.code === "refresh_token_reused")!;
     const reset = fixture.samples.find((s) => s.expect.code === "network")!;

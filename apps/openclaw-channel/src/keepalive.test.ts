@@ -44,9 +44,12 @@ function harness(
     clock?: { t: number };
     stored?: OAuthProfileState[];
     reachable?: () => Promise<boolean>;
+    /** The profiles the store holds (a precheck answers missing for the others); absent = no precheck. */
+    held?: readonly string[];
   } = {},
 ) {
   const calls: string[] = [];
+  const probes: number[] = [];
   const active = new Set<string>();
   let overlap = false;
   const reports: AgentChannelPoolHealthReport[] = [];
@@ -79,12 +82,22 @@ function harness(
     async authFailuresSince() {
       return [];
     },
+    ...(opts.held
+      ? {
+          async precheck(profileId: string) {
+            return opts.held?.includes(profileId)
+              ? null
+              : { profileId, state: "needs_sign_in" as const, expiresAt: null, code: "missing" as const };
+          },
+        }
+      : {}),
   };
   const log = {
     info: (m: string) => lines.push(m),
     warn: (m: string) => lines.push(m),
     error: (m: string) => lines.push(m),
   };
+  const reachable = opts.reachable;
   const keepAlive = createCellKeepAlive({
     health,
     report: async (body) => {
@@ -93,9 +106,16 @@ function harness(
     },
     log,
     now: () => opts.clock?.t ?? NOW,
-    reachable: opts.reachable,
+    ...(reachable
+      ? {
+          reachable: () => {
+            probes.push(1);
+            return reachable();
+          },
+        }
+      : {}),
   });
-  return { keepAlive, calls, reports, lines, cleared, overlap: () => overlap };
+  return { keepAlive, calls, reports, lines, cleared, probes, overlap: () => overlap };
 }
 
 describe("bridge: account_pool.keepalive.v1 reaches the keep-alive", () => {
@@ -201,6 +221,36 @@ describe("createCellKeepAlive: never a refresh it cannot finish", () => {
       },
     ]);
     expect(h.lines.some((l) => l.includes("token host is unreachable"))).toBe(true);
+  });
+
+  // CI cell smoke (no egress): a profile the cell does not hold is answered from the store, never gated by the probe.
+  it("an unknown profile is needs_sign_in / missing even with the host unreachable; no probe when nothing is due", async () => {
+    const h = harness({}, { reachable: async () => false, held: [] });
+    await h.keepAlive.handle(event({ profileIds: ["openai:pool-gone"] }));
+    expect(h.probes).toEqual([]);
+    expect(h.calls).toEqual([]);
+    expect(h.reports).toEqual([
+      {
+        claude: [],
+        chatgpt: [
+          { profileId: "openai:pool-gone", state: "needs_sign_in", expiresAt: null, code: "missing" },
+        ],
+      },
+    ]);
+    expect(h.lines).toContain(
+      "account pool keep-alive 0199a000-0000-7000-8000-0000000000r1: 0 ok, 1 needs sign-in, 0 transient",
+    );
+  });
+
+  it("a held due profile with the host unreachable is transient with no refresh; an unknown one beside it is missing", async () => {
+    const h = harness({}, { reachable: async () => false, held: ["openai:pool-a"] });
+    await h.keepAlive.handle(event({ profileIds: ["openai:pool-gone", "openai:pool-a"] }));
+    expect(h.probes).toEqual([1]);
+    expect(h.calls).toEqual([]);
+    expect(h.reports[0]?.chatgpt).toEqual([
+      { profileId: "openai:pool-gone", state: "needs_sign_in", expiresAt: null, code: "missing" },
+      { profileId: "openai:pool-a", state: "transient", expiresAt: null, code: "unknown" },
+    ]);
   });
 
   it("a probe that throws counts as unreachable; a reachable host refreshes as usual", async () => {
