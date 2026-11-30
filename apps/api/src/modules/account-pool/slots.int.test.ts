@@ -311,12 +311,12 @@ describe("a device's slots and the pool stay in step (07.18-13 T2)", () => {
         },
       ],
     };
-    const first = await inOrgA((tx) => applySlotsSync(tx, stack.built.core.audit, d, frame));
+    const first = await inOrgA((tx) => applySlotsSync(tx, stack.built.core, d, frame));
     expect(first.created.length).toBe(1);
     const before = await rowBySlot(d.deviceId, slotId);
     const auditBefore = await auditFor(orgA, before!.id);
 
-    const second = await inOrgA((tx) => applySlotsSync(tx, stack.built.core.audit, d, frame));
+    const second = await inOrgA((tx) => applySlotsSync(tx, stack.built.core, d, frame));
     expect(second).toEqual({ created: [], updated: [], removed: [] });
     expect(await rowBySlot(d.deviceId, slotId)).toEqual(before);
     expect(await auditFor(orgA, before!.id)).toEqual(auditBefore);
@@ -326,7 +326,7 @@ describe("a device's slots and the pool stay in step (07.18-13 T2)", () => {
     const third = await inOrgA((tx) =>
       applySlotsSync(
         tx,
-        stack.built.core.audit,
+        stack.built.core,
         d,
         {
           type: "accounts.sync",
@@ -343,5 +343,90 @@ describe("a device's slots and the pool stay in step (07.18-13 T2)", () => {
     expect(await rowBySlot(d.deviceId, signingIn)).toBeUndefined();
     expect(await rowBySlot(d.deviceId, signedOut)).toBeUndefined();
     expect((await slotRows(d.deviceId)).length).toBe(1);
+  });
+});
+
+describe("a slot's own Codex answer decides its health (07.13.1.1.1-06, D-07)", () => {
+  const apply = (codexSlots: AccountsSyncFrame["codexSlots"]) =>
+    inOrgA((tx) => applySlotsSync(tx, stack.built.core, d, { type: "accounts.sync", codexSlots }));
+  const slot = (slotId: string, over: Partial<AccountsSyncFrame["codexSlots"][number]> = {}) => ({
+    slotId,
+    label: "keep@acme",
+    origin: "cli" as const,
+    signedIn: true,
+    planType: "pro",
+    usage: null,
+    ...over,
+  });
+  const alertsOf = async (accountId: string) =>
+    (
+      await su.query(
+        "select payload from app.stream_events where type = 'account_pool.alert' and payload->>'accountId' = $1 order by seq",
+        [accountId],
+      )
+    ).rows.map((r: { payload: Json }) => r.payload);
+  const healthAudits = async (accountId: string) =>
+    (await auditFor(orgA, accountId)).filter(
+      (a) => a.action === "account_pool.account_updated" && a.metadata.changed?.includes("credentialState"),
+    );
+
+  it("auth wins over signedIn: needs_sign_in (refresh_failed), ok with its last refresh, unknown leaves it; audited and announced once", async () => {
+    const slotId = randomUUID();
+    await apply([slot(slotId)]);
+    const row = (await rowBySlot(d.deviceId, slotId))!;
+    expect(row.credential_state).toBe("ok");
+
+    // The slot's auth.json exists, but its Codex refused the refresh.
+    await apply([slot(slotId, { signedIn: true, auth: "needs_sign_in" })]);
+    expect(await rowBySlot(d.deviceId, slotId)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "refresh_failed",
+    });
+    const audits = await healthAudits(row.id);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      device_id: d.deviceId,
+      metadata: { credentialState: "needs_sign_in", reason: "refresh_failed", source: "device" },
+    });
+    expect(await alertsOf(row.id)).toEqual([
+      { accountId: row.id, provider: "chatgpt", reason: "needs_sign_in" },
+    ]);
+
+    // Unknown (Codex could not be asked) never decides: the state stays, nothing is written or announced.
+    await apply([slot(slotId, { auth: "unknown" })]);
+    expect((await rowBySlot(d.deviceId, slotId))?.credential_state).toBe("needs_sign_in");
+    expect(await healthAudits(row.id)).toHaveLength(1);
+
+    // Its Codex answers again: ok, the last refresh stored, the admins told it is resolved.
+    const refreshed = "2026-11-30T06:17:00.000Z";
+    await apply([slot(slotId, { auth: "ok", lastRefreshAt: refreshed })]);
+    const back = await rowBySlot(d.deviceId, slotId);
+    expect(back).toMatchObject({ credential_state: "ok", needs_sign_in_reason: null });
+    expect(new Date(back?.last_refresh_at).toISOString()).toBe(refreshed);
+    expect(await healthAudits(row.id)).toHaveLength(2);
+    expect((await alertsOf(row.id)).at(-1)).toEqual({
+      accountId: row.id,
+      provider: "chatgpt",
+      reason: "resolved",
+    });
+
+    // Unknown on an ok slot keeps it ok (a passing failure is never a needed sign-in).
+    await apply([slot(slotId, { auth: "unknown", lastRefreshAt: refreshed })]);
+    expect((await rowBySlot(d.deviceId, slotId))?.credential_state).toBe("ok");
+    expect(await healthAudits(row.id)).toHaveLength(2);
+  });
+
+  it("an older daemon without auth keeps the signedIn rule (signed_out when false)", async () => {
+    const slotId = randomUUID();
+    await apply([slot(slotId)]);
+    const row = (await rowBySlot(d.deviceId, slotId))!;
+    await apply([slot(slotId, { signedIn: false })]);
+    expect(await rowBySlot(d.deviceId, slotId)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "signed_out",
+    });
+    await apply([slot(slotId, { signedIn: true })]);
+    expect((await rowBySlot(d.deviceId, slotId))?.credential_state).toBe("ok");
+    expect(await healthAudits(row.id)).toHaveLength(2);
   });
 });

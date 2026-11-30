@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import {
   type AiChatPolicy,
   CHATGPT_MANAGE_USAGE_URL,
   type ChatgptPlanState,
   type ChatgptPlanStatus,
+  POOL_KEEPALIVE,
 } from "@ocw/contracts";
 import { type Tx, tenantOf, userModelCredentials } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
@@ -175,10 +176,31 @@ async function markNeedsReconnect(tx: Tx, core: Core, row: CredentialRow, reason
 }
 
 type RefreshOutcome =
-  | { kind: "token"; token: string }
+  | { kind: "token"; token: string; refreshed: boolean }
   | { kind: "wait" }
   | { kind: "refused"; reason: "not_connected" | "needs_reconnect" }
   | { kind: "transient"; code: string };
+
+/**
+ * A keep-alive's forced refresh (07.13.1.1.1, D-09): refresh even a fresh access token, but only while the row is still
+ * the one the keep-alive read (`since` = its `updated_at`) and still due (untouched for `POOL_KEEPALIVE.idleRefreshMs`
+ * or expiring within `POOL_KEEPALIVE.refreshWithinMs`). A refresh by anyone else moves `updated_at`, so a waiter never
+ * refreshes a second time (a reused refresh token would log the member out).
+ */
+interface ForceRefresh {
+  since: string;
+}
+
+function dueUnderLock(row: CredentialRow, force: ForceRefresh | undefined, now: number): boolean {
+  if (!force) return false;
+  const updated = new Date(row.updatedAt).getTime();
+  if (updated !== new Date(force.since).getTime()) return false;
+  const expires = row.accessExpiresAt === null ? null : new Date(row.accessExpiresAt).getTime();
+  return (
+    now - updated >= POOL_KEEPALIVE.idleRefreshMs ||
+    (expires !== null && expires - now <= POOL_KEEPALIVE.refreshWithinMs)
+  );
+}
 
 /**
  * One attempt, in its OWN transaction (so a `needs_reconnect` transition commits even though the caller's send
@@ -190,6 +212,7 @@ async function refreshAttempt(
   ctx: { organizationId: string; userId: string; credentialId: string },
   holdsLock: boolean,
   auth: () => Promise<Discovery>,
+  force?: ForceRefresh,
 ): Promise<RefreshOutcome> {
   return core.db.withTenant({ organizationId: ctx.organizationId, userId: ctx.userId }, async (tx) => {
     const [row] = await tx
@@ -202,7 +225,8 @@ async function refreshAttempt(
       return { kind: "refused", reason: "needs_reconnect" };
     const bundle = await openBundle(tx, core, row.secretId, ctx.organizationId, ctx.userId);
     if (!bundle) return { kind: "refused", reason: "needs_reconnect" };
-    if (fresh(bundle)) return { kind: "token", token: bundle.accessToken };
+    if (fresh(bundle) && !dueUnderLock(row, force, Date.now()))
+      return { kind: "token", token: bundle.accessToken, refreshed: false };
     if (!holdsLock) return { kind: "wait" };
 
     let tokens: Awaited<ReturnType<typeof refreshTokens>>;
@@ -260,7 +284,7 @@ async function refreshAttempt(
       })
       .where(eq(userModelCredentials.id, row.id));
     await core.secrets.remove(tx, row.secretId);
-    return { kind: "token", token: next.accessToken };
+    return { kind: "token", token: next.accessToken, refreshed: true };
   });
 }
 
@@ -273,6 +297,15 @@ async function refreshSerialized(
   core: Core,
   ctx: { organizationId: string; userId: string; credentialId: string },
 ): Promise<string> {
+  return (await refreshSerializedOutcome(core, ctx)).token;
+}
+
+/** `refreshSerialized`, also telling whether this caller refreshed; `force` = a keep-alive's forced refresh. */
+async function refreshSerializedOutcome(
+  core: Core,
+  ctx: { organizationId: string; userId: string; credentialId: string },
+  force?: ForceRefresh,
+): Promise<{ token: string; refreshed: boolean }> {
   const redis = core.bus.pub;
   const key = refreshLockKey(ctx.credentialId);
   const me = randomUUID();
@@ -289,13 +322,13 @@ async function refreshSerialized(
         .catch(() => null)) === "OK";
     let outcome: RefreshOutcome;
     try {
-      outcome = await refreshAttempt(core, ctx, holdsLock, auth);
+      outcome = await refreshAttempt(core, ctx, holdsLock, auth, force);
     } finally {
       if (holdsLock) await redis.eval(RELEASE_LOCK, { keys: [key], arguments: [me] }).catch(() => 0);
     }
     switch (outcome.kind) {
       case "token":
-        return outcome.token;
+        return { token: outcome.token, refreshed: outcome.refreshed };
       case "refused":
         throw new ModelUnavailableError(outcome.reason);
       case "transient":
@@ -322,6 +355,157 @@ export async function accessTokenFor(tx: Tx, core: Core, userId: string): Promis
   // An unreadable bundle is decided under the row lock: another send's refresh may have rotated (and deleted) the
   // secret this unlocked read named, so only the locked re-read can tell a rotation from a dead credential.
   return refreshSerialized(core, { organizationId, userId, credentialId: row.id });
+}
+
+// ---------------------------------------------------------------- 07.13.1.1.1 (D-09): the members' keep-alive
+
+/** One keep-alive job's credential (ids only, as `chatgpt_plan.keepalive` carries them). */
+export interface KeepAliveTarget {
+  organizationId: string;
+  userId: string;
+  credentialId: string;
+}
+
+export type KeepAliveOutcome =
+  /** The refresh token was used and rotated. */
+  | "refreshed"
+  /** Not due any more under its lock (refreshed meanwhile): nothing to do. */
+  | "fresh"
+  /** Not this tenant's, not this member's, not usable or already needing a reconnect: nothing done. */
+  | "skipped"
+  /** The grant is dead: `needs_reconnect`, the secret deleted, audited `ai_credential.refresh_failed`. */
+  | "needs_reconnect"
+  /** A passing failure: left as is for the next day. */
+  | "transient";
+
+const KEEPALIVE_DAILY_MAX = 1000;
+const KEEPALIVE_CHUNK = 50;
+const KEEPALIVE_SPREAD_MS = 3_600_000;
+const KEEPALIVE_SINGLETON_SECONDS = 3600;
+/** `chatgpt_plan.keepalive_tick`: once a day at a fixed UTC minute. */
+export const CHATGPT_KEEPALIVE_CRON = "29 3 * * *";
+export const chatgptKeepAliveKey = (credentialId: string) => `chatgpt_plan.keepalive:${credentialId}`;
+
+/**
+ * Keeps one member's own ChatGPT sign-in alive (D-09, ADR-0017): re-read in that member's tenant (RLS; a payload naming
+ * another organization's or another member's credential finds nothing), then the serialized refresh (Redis `SET NX` +
+ * row lock: one refresher across instances), forced only while the row is still the one read here and still due under
+ * its lock. A dead grant becomes `needs_reconnect` (the existing path and audit); a transient error leaves it for the
+ * next day. Never throws, never logs or returns a token: logs carry the credential id and a code only.
+ */
+export async function keepAliveCredential(core: Core, target: KeepAliveTarget): Promise<KeepAliveOutcome> {
+  const { organizationId, userId, credentialId } = target;
+  try {
+    const row = await core.db.withTenant({ organizationId, userId }, async (tx) => {
+      const [r] = await tx
+        .select()
+        .from(userModelCredentials)
+        .where(
+          and(
+            eq(userModelCredentials.id, credentialId),
+            eq(userModelCredentials.organizationId, organizationId),
+            eq(userModelCredentials.userId, userId),
+            eq(userModelCredentials.provider, "chatgpt_plan"),
+          ),
+        );
+      return r ?? null;
+    });
+    if (!row?.secretId || (row.status !== "connected" && row.status !== "plan_usage_disabled"))
+      return "skipped";
+    const res = await refreshSerializedOutcome(
+      core,
+      { organizationId, userId, credentialId },
+      { since: row.updatedAt },
+    );
+    return res.refreshed ? "refreshed" : "fresh";
+  } catch (err) {
+    if (err instanceof ModelUnavailableError) {
+      if (err.reason === "needs_reconnect") {
+        core.log.warn(
+          { credentialId, code: "needs_reconnect" },
+          "chatgpt plan keep-alive: sign-in needs a reconnect",
+        );
+        return "needs_reconnect";
+      }
+      return "skipped";
+    }
+    const code = err instanceof PlanTokenUnavailableError ? err.code : "error";
+    core.log.warn({ credentialId, code }, "chatgpt plan keep-alive refresh failed; retried tomorrow");
+    return "transient";
+  }
+}
+
+export interface ChatgptKeepAliveTickResult {
+  listed: number;
+  queued: number;
+  chunks: number;
+}
+
+/**
+ * The daily tick (D-09): the due members' sign-ins (`app.due_chatgpt_plan_credentials`, ids only, at most 1000 a day,
+ * oldest first) in chunks of 50; one `chatgpt_plan.keepalive` job per credential, enqueued in that credential's tenant
+ * transaction with a random `startAfter` within the next hour (the day's renewals spread over it) and the singleton key
+ * `chatgpt_plan.keepalive:<credentialId>` for an hour (a repeated tick adds no duplicate).
+ */
+export async function chatgptKeepAliveTick(
+  core: Core,
+  now = new Date(),
+): Promise<ChatgptKeepAliveTickResult> {
+  const due = await core.db.pool.query<{ id: string; organization_id: string; user_id: string }>(
+    "select id, organization_id, user_id from app.due_chatgpt_plan_credentials($1, $2)",
+    [KEEPALIVE_DAILY_MAX, now.toISOString()],
+  );
+  const result: ChatgptKeepAliveTickResult = { listed: due.rows.length, queued: 0, chunks: 0 };
+  for (let i = 0; i < due.rows.length; i += KEEPALIVE_CHUNK) {
+    const chunk = due.rows.slice(i, i + KEEPALIVE_CHUNK);
+    result.chunks++;
+    const sent = await Promise.all(
+      chunk.map(async (c) => {
+        try {
+          const id = await core.db.withTenant(
+            { organizationId: c.organization_id, userId: c.user_id },
+            (tx) =>
+              core.jobs.sendInTx(
+                tx,
+                "chatgpt_plan.keepalive",
+                { organizationId: c.organization_id, userId: c.user_id, credentialId: c.id },
+                {
+                  singletonKey: chatgptKeepAliveKey(c.id),
+                  singletonSeconds: KEEPALIVE_SINGLETON_SECONDS,
+                  startAfter: new Date(now.getTime() + randomInt(KEEPALIVE_SPREAD_MS)),
+                },
+              ),
+          );
+          return id !== null;
+        } catch (err) {
+          core.log.warn(
+            { credentialId: c.id, err: { name: (err as Error)?.name } },
+            "chatgpt plan keep-alive could not be queued",
+          );
+          return false;
+        }
+      }),
+    );
+    result.queued += sent.filter(Boolean).length;
+  }
+  if (result.listed > 0) core.log.info(result, "chatgpt plan keep-alive tick");
+  return result;
+}
+
+/** `chatgpt_plan.keepalive_tick` once a day (UTC) → `chatgpt_plan.keepalive` per due credential. */
+export function registerChatgptPlanJobs(core: Core): void {
+  core.jobs.schedule("chatgpt_plan.keepalive_tick", CHATGPT_KEEPALIVE_CRON);
+  core.jobs.work("chatgpt_plan.keepalive_tick", async () => {
+    await chatgptKeepAliveTick(core);
+  });
+  // Two at once per instance: a slow token endpoint never holds every member's renewal.
+  core.jobs.work(
+    "chatgpt_plan.keepalive",
+    async (data) => {
+      await keepAliveCredential(core, data);
+    },
+    { localConcurrency: 2 },
+  );
 }
 
 /**
