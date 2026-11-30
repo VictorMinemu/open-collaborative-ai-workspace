@@ -121,6 +121,10 @@ export async function onPoolAlertFrame(
   const { accountId, reason } = parsed.data;
   await refreshPool(qc).catch(() => undefined);
   if (reason !== "needs_sign_in") return;
+  // Review LO-02: the frame is durable (replayed on reconnect); only an account the re-read list still shows as needing
+  // a sign-in gets the toast, never one that was fixed since. A list this page never loaded cannot tell: shown.
+  const current = qc.getQueryData<PoolAlertList>(poolKeys.alerts)?.alerts;
+  if (current && !current.some((a) => a.accountId === accountId && a.reason === "needs_sign_in")) return;
   const label = knownLabel(qc, accountId) ?? "A pool account";
   toast.error(`${label} needs a new sign-in`, {
     id: `pool-alert-${accountId}`,
