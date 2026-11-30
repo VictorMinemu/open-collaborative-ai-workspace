@@ -256,3 +256,86 @@ describe("createGatewayHeal (D-03): flag, drain, persisted limit, report, kill",
     expect(reports).toHaveLength(1);
   });
 });
+
+// Review HI-03: the triggering turn is acknowledged (its seq committed, so the turns that finished after it are never
+// replayed) before the signal, and only its own event is kept for one re-run by the fresh process.
+describe("createGatewayHeal: acknowledged triggers, replayed once after the restart", () => {
+  const frameOf = (n: number) => ({
+    type: "agent.mention.v1",
+    seq: n,
+    data: { eventId: `evt-${n}`, seq: n, note: "x" },
+  });
+  const ack = () => {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+
+  it("records every restarting trigger for replay and signals only after each one acknowledged", async () => {
+    const h = heal();
+    const a = ack();
+    const b = ack();
+    expect(await h.request({ agentId: AGENT, drain: drained, replay: frameOf(2), acked: a.promise })).toBe(
+      "restarting",
+    );
+    // A trigger joining after the decision is kept too, and its ack awaited as well.
+    expect(await h.request({ agentId: AGENT, drain: drained, replay: frameOf(5), acked: b.promise })).toBe(
+      "restarting",
+    );
+    await tick();
+    expect(kills).toBe(0);
+    a.resolve();
+    await tick();
+    expect(kills).toBe(0);
+    b.resolve();
+    await tick();
+    expect(kills).toBe(1);
+    const record = JSON.parse(readFileSync(path.join(dir, HEAL_RECORD_FILE), "utf8"));
+    expect(record.restarts).toEqual(["2026-11-30T12:00:00.000Z"]);
+    expect(record.replay).toEqual([frameOf(2), frameOf(5)]);
+  });
+
+  it("an acknowledgement that never comes does not hold the restart past the ack timeout", async () => {
+    const h = createGatewayHeal({
+      stateDir: dir,
+      env: { OCW_CELL_RESTARTABLE: "1" },
+      kill: () => {
+        kills += 1;
+      },
+      now: () => clock,
+      graceMs: 0,
+      ackTimeoutMs: 20,
+    });
+    await h.request({ agentId: AGENT, drain: drained, acked: new Promise(() => undefined) });
+    await tick();
+    expect(kills).toBe(0);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(kills).toBe(1);
+  });
+
+  it("takeReplay hands the frames over once and keeps the restart record; a refused heal records none", async () => {
+    const refused = heal({ env: {} });
+    await refused.request({ agentId: AGENT, drain: drained, replay: frameOf(1) });
+    expect(await refused.takeReplay()).toEqual([]);
+    const h = heal();
+    await h.request({ agentId: AGENT, drain: drained, replay: frameOf(2) });
+    await tick();
+    const fresh = heal();
+    expect(await fresh.takeReplay()).toEqual([frameOf(2)]);
+    expect(await fresh.takeReplay()).toEqual([]);
+    expect(JSON.parse(readFileSync(path.join(dir, HEAL_RECORD_FILE), "utf8"))).toEqual({
+      restarts: ["2026-11-30T12:00:00.000Z"],
+    });
+  });
+
+  it("a malformed replay list is dropped while the restart limit still holds", async () => {
+    writeFileSync(
+      path.join(dir, HEAL_RECORD_FILE),
+      JSON.stringify({ restarts: ["2026-11-30T11:55:00.000Z"], replay: [{ type: 3 }] }),
+    );
+    expect(await heal().takeReplay()).toEqual([]);
+    expect(await heal().request({ agentId: AGENT, drain: drained })).toBe("refused");
+  });
+});

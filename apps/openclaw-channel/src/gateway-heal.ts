@@ -58,13 +58,32 @@ export function identityStreakThreshold(messages: readonly string[]): number {
 
 export type HealOutcome = "restarting" | "refused";
 
+/** Review HI-03: a triggering turn's event, kept in the record for one re-run by the fresh process. */
+export type HealReplayFrame = { type: string; seq: number; data: unknown };
+/** How long the signal waits for every restarting trigger to acknowledge (its handler returned). */
+export const HEAL_ACK_TIMEOUT_MS = 10_000;
+const REPLAY_MAX = 16;
+
 export type GatewayHeal = {
   /**
    * Asks for one restart of this gateway process for `agentId`. Refused at once without the deployment flag or past the
-   * rate limit; otherwise `drain()` must resolve (no other turn in flight, new turns held) before the record is written
-   * and the signal scheduled. A drain that rejects (timeout) is refused and nothing is killed. Never throws.
+   * rate limit; otherwise `drain()` must resolve (no other turn in flight, new turns held, no refresh or sign-in in
+   * flight) before the record is written and the signal scheduled. A drain that rejects (timeout) is refused and nothing
+   * is killed. Never throws.
+   *
+   * Review HI-03: `replay` is the trigger's event, recorded for one re-run after the restart (`takeReplay`), so the
+   * trigger itself can be acknowledged (`acked` resolves once its handler returned and the stream committed it): the
+   * turns that finished after it are then never replayed. The signal waits for every restarting request's `acked`
+   * (bounded by `ackTimeoutMs`), then the grace.
    */
-  request(req: { agentId: string; drain: () => Promise<void> }): Promise<HealOutcome>;
+  request(req: {
+    agentId: string;
+    drain: () => Promise<void>;
+    replay?: HealReplayFrame;
+    acked?: Promise<void>;
+  }): Promise<HealOutcome>;
+  /** Review HI-03: the triggers recorded by the restart before this process, once (removed from the record). */
+  takeReplay(): Promise<HealReplayFrame[]>;
 };
 
 export type GatewayHealOptions = {
@@ -80,9 +99,25 @@ export type GatewayHealOptions = {
   log?: { info?: (m: string) => void; warn?: (m: string) => void };
   graceMs?: number;
   reportTimeoutMs?: number;
+  ackTimeoutMs?: number;
 };
 
-type HealRecord = { restarts: string[] };
+type HealRecord = { restarts: string[]; replay?: HealReplayFrame[] };
+
+/** The record's replay list: well-formed frames only (at most REPLAY_MAX); anything else is dropped, never fatal. */
+function replayOf(value: unknown): HealReplayFrame[] {
+  if (!Array.isArray(value)) return [];
+  const ok = value.every(
+    (f) =>
+      f !== null &&
+      typeof f === "object" &&
+      typeof (f as HealReplayFrame).type === "string" &&
+      Number.isInteger((f as HealReplayFrame).seq) &&
+      (f as HealReplayFrame).data !== null &&
+      typeof (f as HealReplayFrame).data === "object",
+  );
+  return ok ? (value as HealReplayFrame[]).slice(0, REPLAY_MAX) : [];
+}
 
 class UnreadableRecord extends Error {}
 
@@ -107,7 +142,8 @@ async function readRecord(file: string): Promise<HealRecord> {
   ) {
     throw new UnreadableRecord("record has the wrong shape");
   }
-  return { restarts };
+  const replay = replayOf((parsed as { replay?: unknown }).replay);
+  return replay.length > 0 ? { restarts, replay } : { restarts };
 }
 
 async function writeRecord(file: string, record: HealRecord): Promise<void> {
@@ -125,6 +161,13 @@ export function createGatewayHeal(opts: GatewayHealOptions): GatewayHeal {
   const kill = opts.kill ?? (() => process.kill(process.pid, "SIGTERM"));
   const graceMs = opts.graceMs ?? HEAL_KILL_GRACE_MS;
   const reportTimeoutMs = opts.reportTimeoutMs ?? HEAL_REPORT_TIMEOUT_MS;
+  const ackTimeoutMs = opts.ackTimeoutMs ?? HEAL_ACK_TIMEOUT_MS;
+  /** Review HI-03: the triggers of the heal under way (recorded for replay) and their acknowledgements. */
+  let pendingReplay: HealReplayFrame[] = [];
+  let acks: Promise<void>[] = [];
+  /** The record as last written by this restart (late triggers are appended to it). */
+  let written: HealRecord | null = null;
+  let writes: Promise<void> = Promise.resolve();
   const file = path.join(opts.stateDir, HEAL_RECORD_FILE);
   /** One heal at a time: concurrent requests share its drain and outcome. */
   let inFlight: Promise<HealOutcome> | null = null;
@@ -160,14 +203,14 @@ export function createGatewayHeal(opts: GatewayHealOptions): GatewayHeal {
 
   async function decide(agentId: string, drain: () => Promise<void>): Promise<HealOutcome> {
     if (env.OCW_CELL_RESTARTABLE !== "1") return refuse(agentId, "not enabled for this deployment");
-    let record: HealRecord;
+    let prior: HealRecord;
     try {
-      record = await readRecord(file);
+      prior = await readRecord(file);
     } catch {
       return refuse(agentId, "restart record unreadable");
     }
     const t = now();
-    const recent = record.restarts.map((r) => Date.parse(r)).filter((at) => t - at < DAY_MS);
+    const recent = prior.restarts.map((r) => Date.parse(r)).filter((at) => t - at < DAY_MS);
     if (recent.some((at) => t - at < HEAL_MIN_INTERVAL_MS) || recent.length >= HEAL_MAX_PER_DAY) {
       return refuse(agentId, "rate limited");
     }
@@ -177,40 +220,114 @@ export function createGatewayHeal(opts: GatewayHealOptions): GatewayHeal {
       return refuse(agentId, "other turns still running");
     }
     const at = now();
+    const record: HealRecord = {
+      restarts: [...recent.map((r) => new Date(r).toISOString()), new Date(at).toISOString()],
+    };
+    // A replay list the previous process never took is kept (each trigger is still owed its answer).
+    const replay = [...(prior.replay ?? []), ...pendingReplay].slice(0, REPLAY_MAX);
+    if (replay.length > 0) record.replay = replay;
     try {
       // Written before the signal: a restart loop is bounded even if this process dies right after.
-      await writeRecord(file, {
-        restarts: [...recent.map((r) => new Date(r).toISOString()), new Date(at).toISOString()],
-      });
+      await writeRecord(file, record);
     } catch {
       return refuse(agentId, "restart record not written");
     }
+    written = record;
     restarting = true;
     log.warn?.(
       `restarting the OpenClaw gateway process after repeated agent database identity errors (bot ${agentId})`,
     );
     await report({ reason: "agent_db_identity", agentId, restarting: true });
+    void signalAfterAcks();
+    return "restarting";
+  }
+
+  /** Review HI-03: every restarting trigger acknowledged (or the ack timeout), the late records written, then the grace. */
+  async function signalAfterAcks(): Promise<void> {
+    const deadline = now() + ackTimeoutMs;
+    for (;;) {
+      const seen = acks.length;
+      let timer: NodeJS.Timeout | undefined;
+      const timedOut = await Promise.race([
+        Promise.all(acks).then(() => false),
+        new Promise<boolean>((r) => {
+          timer = setTimeout(() => r(true), Math.max(0, deadline - now()));
+        }),
+      ]);
+      clearTimeout(timer);
+      if (timedOut) {
+        log.warn?.("gateway restart: a triggering turn did not acknowledge in time; restarting anyway");
+        break;
+      }
+      if (acks.length === seen) break;
+    }
+    await writes;
     setTimeout(() => {
       try {
         kill();
       } catch {
+        // Not restarting after all: the bridge's watch re-runs the acknowledged triggers in this process.
         restarting = false;
+        pendingReplay = [];
+        acks = [];
+        written = null;
         log.warn?.("gateway restart signal failed");
       }
     }, graceMs);
-    return "restarting";
+  }
+
+  /** A trigger that joined after the decision: appended to the written record before the signal. */
+  function recordLate(frame: HealReplayFrame): void {
+    writes = writes.then(async () => {
+      if (!written) return;
+      const replay = [...(written.replay ?? []), frame].slice(0, REPLAY_MAX);
+      written = { ...written, replay };
+      await writeRecord(file, written).catch(() => {
+        log.warn?.("gateway restart: a late trigger was not recorded for replay");
+      });
+    });
   }
 
   return {
-    request({ agentId, drain }) {
-      if (restarting) return Promise.resolve("restarting");
+    request({ agentId, drain, replay, acked }) {
+      if (acked) acks.push(acked);
+      if (restarting) {
+        if (replay) recordLate(replay);
+        return Promise.resolve("restarting");
+      }
+      if (replay) pendingReplay.push(replay);
       if (inFlight) return inFlight;
       inFlight = decide(agentId, drain)
         .catch(() => "refused" as const)
+        .then((outcome) => {
+          if (outcome === "refused") {
+            pendingReplay = [];
+            acks = [];
+          }
+          return outcome;
+        })
         .finally(() => {
           inFlight = null;
         });
       return inFlight;
+    },
+    async takeReplay() {
+      let record: HealRecord;
+      try {
+        record = await readRecord(file);
+      } catch {
+        return [];
+      }
+      const replay = record.replay ?? [];
+      if (replay.length === 0) return [];
+      try {
+        await writeRecord(file, { restarts: record.restarts });
+      } catch {
+        // Not removed: never re-run (a second run would answer twice); the restart record stays as it is.
+        log.warn?.("gateway restart: the replay list could not be cleared; not re-run");
+        return [];
+      }
+      return replay;
     },
   };
 }

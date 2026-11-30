@@ -141,7 +141,12 @@ export type BridgeOptions = {
    * 07.13.1.1.1 (D-06): the pool keep-alive (keepalive.ts `createCellKeepAlive`) for `account_pool.keepalive.v1`;
    * omitted → those commands are ignored. Runs in the background; never throws.
    */
-  keepAlive?: { handle(event: AccountPoolKeepAliveEventType): Promise<void> };
+  keepAlive?: {
+    handle(event: AccountPoolKeepAliveEventType): Promise<void>;
+    /** Review CR-02: holds forced refreshes for the heal; resolves once none is in flight in OpenClaw. */
+    pause?(): Promise<void>;
+    resume?(): void;
+  };
   /**
    * 07.13.1.1.1 (D-04, D-05, D-08): reads credential refusals from OpenClaw's auth state after a failed or silent
    * attempt (turn-auth.ts `createTurnAuth`); omitted → only the delivered-text fallback. Never throws.
@@ -168,6 +173,8 @@ export type BridgeOptions = {
  */
 type ChainFacts = {
   eventId: string;
+  /** The event's seq on the cell stream (every delivered turn event carries it; review HI-03's replay record). */
+  seq?: number;
   agent: { id: string };
   type?: string;
   origin?: unknown;
@@ -315,6 +322,17 @@ class SilentRunError extends Error {
   constructor() {
     super("the agent ran but produced no visible reply");
     this.name = "SilentRunError";
+  }
+}
+
+/**
+ * Review HI-03: the gateway restarts for this turn. It posted RESTARTING_REPLY and now ends normally (no failure reply,
+ * no turn-done report), so the stream commits its seq; `ack` tells the heal it may signal. The fresh process re-runs it.
+ */
+class HealRestarting extends Error {
+  constructor(readonly ack: () => void) {
+    super("the gateway restarts for this turn");
+    this.name = "HealRestarting";
   }
 }
 
@@ -771,6 +789,8 @@ export function createBridge(opts: BridgeOptions) {
     let authRetried = false;
     /** Review HI-01: the profiles this turn's forced refresh renewed (the only ones it may report `auth_failed`). */
     let renewedThisTurn: string[] = [];
+    /** Review HI-03: set when the gateway restarts for this turn; called once the turn has fully ended. */
+    let healAck: (() => void) | null = null;
     try {
       // A just-provisioned agent can be briefly unavailable while OpenClaw hot-applies config or
       // swaps plugin instances: retry while nothing has been delivered yet.
@@ -932,6 +952,12 @@ export function createBridge(opts: BridgeOptions) {
       }
     } catch (error) {
       if (opts.signal.aborted) throw error; // stopping: leave the event for the successor to replay
+      if (error instanceof HealRestarting) {
+        // Review HI-03: acknowledged (committed) now; the fresh process re-runs it from the heal record.
+        healAck = error.ack;
+        log.info?.(`${label} ${event.eventId}: acknowledged for the gateway restart; re-run after it`);
+        return;
+      }
       log.error?.(
         `${label} ${event.eventId}: turn failed: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -958,23 +984,28 @@ export function createBridge(opts: BridgeOptions) {
       // 07.7 (D-04): a dispatched chain turn tells the API it ended, after its last post (stopping: nothing is sent,
       // the successor replays the event and reports it). 07.17.1.1.2 (PD-17): so does every task turn; one that
       // continued or finished its task replied, even when it posted nothing.
-      if (doneTurn && !opts.signal.aborted) {
+      // A turn re-run after the restart reports done then (HI-03), never now.
+      if (doneTurn && !opts.signal.aborted && !healAck) {
         await reportDone(event, mention.ocwAgentId, label, index > 0 || taskAnswered);
       }
       await stopTyping();
       // 07.18-19 R2.2: a token the provider refused during this turn is reported while OpenClaw still holds it out.
       if (!opts.signal.aborted) void opts.poolHealth?.check().catch(() => undefined);
       leaveGate(gateToken);
+      healAck?.();
     }
   }
 
   /**
    * 07.13.1.1.1 (D-03): the streak reached its threshold. Asks the heal (which drains the cell first; this turn waits on
-   * it and is not counted). Always throws:
-   *   - refused (no flag, rate limited, drain timeout) → the gate resumes, TerminalTurnError(RUNTIME_FAILURE_REPLY);
-   *   - restarting → RESTARTING_REPLY once (`evt:<eventId>:restarting`), then the stream stops and this rethrows (the
-   *     event stays uncommitted and is replayed by the fresh process); not stopped within healRestartWaitMs → the gate
-   *     resumes, RUNTIME_FAILURE_REPLY.
+   * it and is not counted; the drain also holds the forced refreshes and waits for the ones in flight, and a running
+   * sign-in refuses it: review CR-02). Always throws:
+   *   - refused (no flag, rate limited, drain timeout, a sign-in) → gate and refreshes resume,
+   *     TerminalTurnError(RUNTIME_FAILURE_REPLY);
+   *   - restarting → RESTARTING_REPLY once (`evt:<eventId>:restarting`), then HealRestarting: the turn ends normally,
+   *     so the stream commits its seq (review HI-03: the turns that finished after it are never replayed) and the heal
+   *     signals only after that acknowledgement. The event is in the heal record and re-run once by the fresh process
+   *     (`replayAfterHeal`); not stopped within healRestartWaitMs → gate and refreshes resume and it is re-run here.
    */
   async function healAfterIdentityErrors(
     event: ChainFacts,
@@ -985,9 +1016,20 @@ export function createBridge(opts: BridgeOptions) {
     waitingOnHeal.add(token);
     onTurnLeft?.(); // a drain already under way now has one turn fewer to wait for
     let outcome: HealOutcome = "refused";
+    let ack: () => void = () => undefined;
+    const acked = new Promise<void>((r) => {
+      ack = r;
+    });
     try {
       if (opts.heal) {
-        outcome = await opts.heal.request({ agentId: mention.ocwAgentId, drain: () => drain(healDrainMs) });
+        outcome = await opts.heal.request({
+          agentId: mention.ocwAgentId,
+          drain: drainForHeal,
+          ...(typeof event.seq === "number"
+            ? { replay: { type: event.type ?? AgentChannelEventTypes.mention, seq: event.seq, data: event } }
+            : {}),
+          acked,
+        });
       }
     } catch {
       outcome = "refused";
@@ -995,7 +1037,8 @@ export function createBridge(opts: BridgeOptions) {
       waitingOnHeal.delete(token);
     }
     if (outcome === "refused") {
-      resumeGate();
+      ack();
+      resumeAfterHeal();
       throw new TerminalTurnError("the bots runtime could not be restarted", RUNTIME_FAILURE_REPLY);
     }
     await opts.client
@@ -1016,16 +1059,119 @@ export function createBridge(opts: BridgeOptions) {
         const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
         log.warn?.(`${label} ${event.eventId}: restart reply not posted (${status})`);
       });
-    if (await stoppedWithin(healRestartWaitMs)) {
-      throw opts.signal.reason instanceof Error
-        ? opts.signal.reason
-        : new Error("stopping for the gateway restart");
-    }
-    resumeGate();
-    throw new TerminalTurnError("the gateway process did not restart in time", RUNTIME_FAILURE_REPLY);
+    restartTriggers.push(event);
+    watchRestart();
+    throw new HealRestarting(ack);
   }
 
+  /** Lifts everything a heal held: the dispatch gate and the forced refreshes. */
+  function resumeAfterHeal(): void {
+    resumeGate();
+    opts.keepAlive?.resume?.();
+  }
+
+  /**
+   * Review CR-02: the heal's drain. Refused while a subscription sign-in runs (its token exchange could be cut). Holds
+   * the forced refreshes first (none starts from now), then waits, within one `healDrainMs` budget, for every other turn
+   * and every refresh OpenClaw is still running (a slow one past the keep-alive's 60 s wait included). On any failure
+   * everything is resumed and the heal is refused; on success the gate and the refreshes stay held until the signal.
+   */
+  async function drainForHeal(): Promise<void> {
+    const signInRunning = () => (opts.subscriptions?.running().length ?? 0) > 0;
+    if (signInRunning()) throw new Error("a subscription sign-in is running");
+    const startedAt = Date.now();
+    const refreshesIdle = opts.keepAlive?.pause?.() ?? Promise.resolve();
+    try {
+      await drain(healDrainMs);
+    } catch (error) {
+      opts.keepAlive?.resume?.();
+      throw error;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const idle = await Promise.race([
+        refreshesIdle.then(() => true),
+        new Promise<boolean>((r) => {
+          timer = setTimeout(() => r(false), Math.max(0, healDrainMs - (Date.now() - startedAt)));
+        }),
+      ]);
+      if (!idle) throw new Error("a forced refresh is still running");
+      if (signInRunning()) throw new Error("a subscription sign-in started");
+    } catch (error) {
+      resumeAfterHeal();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Review HI-03: the turns the gateway restarts for (acknowledged, recorded in the heal record for one re-run). */
+  const restartTriggers: ChainFacts[] = [];
+  let watchingRestart = false;
+  /** Events re-run after a restart: the same event arriving from the stream as well is skipped (never twice). */
+  const replayedEventIds = new Set<string>();
+
+  /**
+   * The process should stop within `healRestartWaitMs` of the decision. If it does not (the signal failed), the heal is
+   * over here: the gate and the refreshes resume and the acknowledged triggers are re-run in this process (their record
+   * is taken, so a later start does not re-run them again).
+   */
+  function watchRestart(): void {
+    if (watchingRestart) return;
+    watchingRestart = true;
+    void stoppedWithin(healRestartWaitMs).then(async (stopped) => {
+      if (stopped) return;
+      log.warn?.("the gateway process did not restart in time; resuming and answering the held turns here");
+      resumeAfterHeal();
+      await opts.heal?.takeReplay().catch(() => []);
+      const triggers = restartTriggers.splice(0);
+      watchingRestart = false;
+      for (const t of triggers) {
+        if (typeof t.seq !== "number") continue;
+        await handleFrameNow({ type: t.type ?? AgentChannelEventTypes.mention, seq: t.seq, data: t }).catch(
+          () => undefined,
+        );
+      }
+    });
+  }
+
+  /**
+   * Review HI-03: after a restart, the triggers the previous process acknowledged are re-run once (taken from the heal
+   * record). Called once the cell is synced; runs them concurrently with the stream, never twice.
+   */
+  async function replayAfterHeal(): Promise<void> {
+    const frames = (await opts.heal?.takeReplay().catch(() => [])) ?? [];
+    if (frames.length === 0) return;
+    log.info?.(`re-running ${frames.length} turn(s) held by the gateway restart`);
+    for (const f of frames) {
+      const id = (f.data as { eventId?: unknown } | null)?.eventId;
+      if (readableId(id)) replayedEventIds.add(id);
+    }
+    await Promise.all(
+      frames.map((f) =>
+        handleFrameNow({ type: f.type, seq: f.seq, data: f.data }).catch((error: unknown) => {
+          if (opts.signal.aborted) return;
+          log.warn?.(
+            `seq=${f.seq}: re-run after the restart failed (${error instanceof Error ? error.name : "error"})`,
+          );
+        }),
+      ),
+    );
+  }
+
+  /** The stream's entry: a turn event already re-run after the restart is skipped. */
   async function handleFrame(frame: DurableFrame): Promise<void> {
+    if (replayedEventIds.size > 0 && TURN_EVENT_TYPES.has(frame.type)) {
+      const id = (frame.data as { eventId?: unknown } | null)?.eventId;
+      if (readableId(id) && replayedEventIds.has(id)) {
+        log.info?.(`seq=${frame.seq}: ${frame.type} already re-run after the restart; skipped`);
+        return;
+      }
+    }
+    await handleFrameNow(frame);
+  }
+
+  async function handleFrameNow(frame: DurableFrame): Promise<void> {
     switch (frame.type) {
       case AgentChannelEventTypes.mention: {
         const parsed = AgentMentionEvent.safeParse(frame.data);
@@ -1233,6 +1379,7 @@ export function createBridge(opts: BridgeOptions) {
   return {
     refreshCell,
     handleFrame,
+    replayAfterHeal,
     handleMention,
     handleCardAction,
     handleAutomationRun,

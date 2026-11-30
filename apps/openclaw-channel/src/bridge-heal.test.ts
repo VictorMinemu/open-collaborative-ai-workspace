@@ -5,10 +5,12 @@
  *     successful dispatch of that bot or any other error resets its streak; reply text never starts one.
  *   - The heal drains the cell first: new turns wait undispatched, the restart happens only after every other turn has
  *     ended; a drain timeout resumes dispatching, kills nothing and answers RUNTIME_FAILURE_REPLY.
- *   - A restart posts RESTARTING_REPLY once and leaves the triggering and held turns for replay (they rethrow on abort).
+ *   - A restart posts RESTARTING_REPLY once; the triggering turn is acknowledged before the signal (review HI-03) and
+ *     re-run once from the heal record by the fresh process; held turns rethrow on abort and are replayed. The drain
+ *     also waits for forced refreshes in flight, and a running sign-in refuses the heal (review CR-02).
  * Driven against the fake Agent Channel API over HTTP, with OpenClaw replaced by a scripted port (short delays).
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -185,12 +187,15 @@ function fakeHeal(outcome: "restarting" | "refused") {
       requests.push(agentId);
       return outcome;
     },
+    async takeReplay() {
+      return [];
+    },
   };
   return { heal, requests };
 }
 
 /** The real heal (temp state dir, the flag on, no grace), with a fake kill and a captured report. */
-function realHeal() {
+function realHeal(onKill: () => void = () => undefined) {
   const kills: string[][] = [];
   const reports: AgentChannelRuntimeHealReport[] = [];
   const requests: string[] = [];
@@ -203,6 +208,7 @@ function realHeal() {
     kill: () => {
       // What was posted when the signal went out.
       kills.push(api.messages.map((m) => m.text));
+      onKill();
     },
     graceMs: 0,
     log: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
@@ -211,15 +217,36 @@ function realHeal() {
   const heal: GatewayHeal = {
     request(req) {
       return inner.request({
-        agentId: req.agentId,
+        ...req,
         drain: () => {
           requests.push(req.agentId);
           return req.drain();
         },
       });
     },
+    takeReplay: () => inner.takeReplay(),
   };
   return { heal, kills, reports, requests };
+}
+
+/** A keep-alive whose pause resolves when the test says so (a refresh still running in OpenClaw). */
+function heldKeepAlive() {
+  let release: () => void = () => undefined;
+  const idle = new Promise<void>((r) => {
+    release = r;
+  });
+  const calls: string[] = [];
+  const keepAlive: NonNullable<BridgeOptions["keepAlive"]> = {
+    async handle() {},
+    pause() {
+      calls.push("pause");
+      return idle;
+    },
+    resume() {
+      calls.push("resume");
+    },
+  };
+  return { keepAlive, calls, release };
 }
 
 const texts = () => api.messages.map((m) => m.text);
@@ -353,8 +380,14 @@ describe("the identity streak (D-03): same bot, consecutive dispatches, thrown e
 });
 
 describe("the drain and the restart (D-03): never cut another turn", () => {
-  it("B mid-turn, C held: the kill waits for B, RESTARTING_REPLY once, A and C left for replay", async () => {
-    const { heal, kills, reports, requests } = realHeal();
+  // Review HI-03: the trigger A is acknowledged (its handler returns, so its seq and every finished turn after it are
+  // committed) BEFORE the signal, and kept in the heal record for one re-run; only the held C is left for the stream.
+  it("B mid-turn, C held: the kill waits for B and for A's acknowledgement; A recorded for re-run, C left for replay", async () => {
+    let aSettled = "";
+    let aSettledAtKill = "";
+    const { heal, kills, reports, requests } = realHeal(() => {
+      aSettledAtKill = aSettled;
+    });
     const bRelease = deferred();
     port.scripts.set(B.id, [{ wait: bRelease.promise, texts: ["B done."] }]);
     port.scripts.set(A.id, [{ throws: new Error(CREATION) }, { throws: new Error(CREATION) }]);
@@ -363,7 +396,10 @@ describe("the drain and the restart (D-03): never cut another turn", () => {
     const bTurn = b.handleFrame(frame(1, B));
     await until(() => port.dispatched.some((d) => d.agentId === B.id));
     const aTurn = b.handleFrame(frame(2, A)).then(
-      () => "resolved",
+      () => {
+        aSettled = "resolved";
+        return "resolved";
+      },
       () => "rejected",
     );
     await until(() => requests.length === 1);
@@ -379,12 +415,19 @@ describe("the drain and the restart (D-03): never cut another turn", () => {
     await bTurn;
     await until(() => kills.length === 1);
     expect(kills[0]).toContain("B done.");
-    await until(() => texts().includes(RESTARTING_REPLY));
+    expect(kills[0]).toContain(RESTARTING_REPLY);
+    expect(aSettledAtKill).toBe("resolved");
+    expect(await aTurn).toBe("resolved");
     expect(reports).toEqual([{ reason: "agent_db_identity", agentId: A.id, restarting: true }]);
+    const record = JSON.parse(readFileSync(path.join(dir, "ocw-heal.json"), "utf8")) as {
+      replay: Array<{ type: string; seq: number; data: { eventId: string } }>;
+    };
+    expect(record.replay.map((f) => [f.type, f.seq, f.data.eventId])).toEqual([
+      ["agent.mention.v1", 2, "evt-2"],
+    ]);
 
     // SIGTERM: OpenClaw stops the account, the stream signal aborts.
     stream.abort();
-    expect(await aTurn).toBe("rejected");
     expect(await cTurn).toBe("rejected");
     expect(port.dispatched.some((d) => d.agentId === C.id)).toBe(false);
     expect(texts().filter((t) => t === RESTARTING_REPLY)).toHaveLength(1);
@@ -430,16 +473,90 @@ describe("the drain and the restart (D-03): never cut another turn", () => {
     expect(texts()).toContain("B late.");
   });
 
-  it("restarting, but the process is not stopped in time: RUNTIME_FAILURE_REPLY and dispatching resumes", async () => {
+  it("restarting, but the process is not stopped in time: dispatching resumes and the trigger is answered here", async () => {
     const { heal } = fakeHeal("restarting");
-    port.scripts.set(A.id, [{ throws: new Error(CREATION) }, { throws: new Error(CREATION) }]);
+    port.scripts.set(A.id, [
+      { throws: new Error(CREATION) },
+      { throws: new Error(CREATION) },
+      { texts: ["A back."] },
+    ]);
     const b = await bridge({ heal, healRestartWaitMs: 100 });
     await b.handleFrame(frame(1, A));
-    expect(texts()).toEqual([RESTARTING_REPLY, RUNTIME_FAILURE_REPLY]);
-    expect(keys()).toEqual(["evt:evt-1:restarting", "evt:evt-1:failed"]);
+    expect(texts()).toEqual([RESTARTING_REPLY]);
+    await until(() => texts().includes("A back."));
+    expect(keys()).toEqual(["evt:evt-1:restarting", "evt:evt-1"]);
+    expect(texts()).not.toContain(RUNTIME_FAILURE_REPLY);
 
     await b.handleFrame(frame(2, C));
     expect(texts().at(-1)).toBe("Hi from c1.");
+  });
+
+  // Review CR-02: a forced refresh OpenClaw is still running holds the signal; a sign-in refuses the heal.
+  it("the kill waits for a refresh in flight (keep-alive paused first), and nothing is killed while it runs", async () => {
+    const { heal, kills } = realHeal();
+    const ka = heldKeepAlive();
+    port.scripts.set(A.id, [{ throws: new Error(CREATION) }, { throws: new Error(CREATION) }]);
+    const b = await bridge({ heal, keepAlive: ka.keepAlive, healDrainMs: 5_000, healRestartWaitMs: 5_000 });
+    const aTurn = b.handleFrame(frame(1, A));
+    await until(() => ka.calls.includes("pause"));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(kills).toEqual([]);
+    expect(texts()).toEqual([]);
+    ka.release();
+    await aTurn;
+    await until(() => kills.length === 1);
+    expect(ka.calls).toEqual(["pause"]);
+  });
+
+  it("a refresh still running past the drain budget: refused, nothing killed, refreshes and dispatching resume", async () => {
+    const { heal, kills } = realHeal();
+    const ka = heldKeepAlive();
+    port.scripts.set(A.id, [{ throws: new Error(CREATION) }, { throws: new Error(CREATION) }]);
+    const b = await bridge({ heal, keepAlive: ka.keepAlive, healDrainMs: 150 });
+    await b.handleFrame(frame(1, A));
+    expect(texts()).toEqual([RUNTIME_FAILURE_REPLY]);
+    expect(ka.calls[0]).toBe("pause");
+    expect(ka.calls.at(-1)).toBe("resume");
+    await b.handleFrame(frame(2, C));
+    expect(texts().at(-1)).toBe("Hi from c1.");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(kills).toEqual([]);
+  });
+
+  it("a subscription sign-in in flight refuses the heal: nothing drained or killed", async () => {
+    const { heal, kills, requests } = realHeal();
+    const subscriptions = {
+      running: () => [new Promise<void>(() => undefined)],
+      sync: async () => new Set<string>(),
+    } as unknown as NonNullable<BridgeOptions["subscriptions"]>;
+    port.scripts.set(A.id, [{ throws: new Error(CREATION) }, { throws: new Error(CREATION) }]);
+    const b = await bridge({ heal, subscriptions });
+    await b.handleFrame(frame(1, A));
+    expect(requests).toEqual([A.id]);
+    expect(texts()).toEqual([RUNTIME_FAILURE_REPLY]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(kills).toEqual([]);
+  });
+});
+
+// Review HI-03: the fresh process re-runs each acknowledged trigger once, and never a second time from the stream.
+describe("after the restart: the acknowledged trigger is re-run once", () => {
+  it("replayAfterHeal answers the recorded turn; the same event from the stream is skipped", async () => {
+    writeFileSync(
+      path.join(dir, "ocw-heal.json"),
+      JSON.stringify({ restarts: ["2026-11-30T12:00:00.000Z"], replay: [frame(7, A)] }),
+    );
+    const { heal } = realHeal();
+    port.scripts.set(A.id, [{ texts: ["Answered after the restart."] }]);
+    const b = await bridge({ heal });
+    await b.replayAfterHeal();
+    expect(texts()).toEqual(["Answered after the restart."]);
+    await b.handleFrame(frame(7, A));
+    expect(port.dispatched).toHaveLength(1);
+    expect(logs.some((l) => l.includes("seq=7") && l.includes("already re-run"))).toBe(true);
+    // Taken once: a second start re-runs nothing.
+    await b.replayAfterHeal();
+    expect(port.dispatched).toHaveLength(1);
   });
 });
 

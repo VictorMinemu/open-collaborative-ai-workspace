@@ -472,6 +472,50 @@ describe("createCellKeepAlive: circuit breaker", () => {
   });
 });
 
+// Review CR-02: the gateway self-heal must never stop the process while OpenClaw is refreshing a token.
+describe("createCellKeepAlive: pause for the gateway heal", () => {
+  it("pause resolves only once the refresh in flight settled; while paused no refresh starts; resume restores", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const h = harness({
+      "openai:pool-a": async () => {
+        await gate;
+        return { state: "ok", expiresAt: LATER, code: null };
+      },
+    });
+    const forced = h.keepAlive.refreshAfterRefusal(["openai:pool-a"]);
+    await expect.poll(() => h.calls.length).toBe(1);
+    let paused = false;
+    const pausing = h.keepAlive.pause().then(() => {
+      paused = true;
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(paused).toBe(false);
+    release();
+    await pausing;
+    await forced;
+    // Paused: a keep-alive and a refusal ask OpenClaw for nothing.
+    await h.keepAlive.handle(event({ profileIds: ["openai:pool-b"] }));
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-c"])).toEqual({ refreshed: [], failed: [] });
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    expect(h.reports.at(-1)?.chatgpt).toEqual([
+      { profileId: "openai:pool-b", state: "transient", expiresAt: null, code: "unknown" },
+    ]);
+    h.keepAlive.resume();
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-c"])).toEqual({
+      refreshed: ["openai:pool-c"],
+      failed: [],
+    });
+  });
+
+  it("pause resolves at once when nothing is refreshing", async () => {
+    const h = harness();
+    await expect(h.keepAlive.pause()).resolves.toBeUndefined();
+  });
+});
+
 describe("createCellKeepAlive: one run at a time", () => {
   it("a command arriving during a run runs once after it; a third one during the same run is dropped", async () => {
     let release: () => void = () => {};

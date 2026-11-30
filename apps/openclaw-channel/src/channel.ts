@@ -175,6 +175,9 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
   }
   const { topic } = startup;
   let startupBaseline: number | undefined = startup.lastSeq;
+  // Review HI-03: the turns a gateway self-restart acknowledged before its signal are re-run once, now that the cell
+  // is synced (in the background, beside the stream; the same events arriving from the stream are skipped).
+  void bridge.replayAfterHeal().catch(() => undefined);
 
   try {
     await runEventStream({

@@ -49,6 +49,13 @@ export type CellKeepAlive = {
    * `needs_sign_in` / `auth_failed` (with OpenClaw's stored expiry). No refresh. Never throws.
    */
   reportAuthFailed(profileIds: readonly string[]): Promise<void>;
+  /**
+   * Review CR-02: holds every forced refresh for the gateway heal (none starts; a keep-alive reports its profiles
+   * transient, untouched) and resolves once no refresh is in flight in OpenClaw, a slow one past its 60 s wait included.
+   */
+  pause(): Promise<void>;
+  /** Lifts `pause` (the heal was refused, or the process did not stop). */
+  resume(): void;
 };
 
 export type RefusalRefresh = { refreshed: string[]; failed: CellOAuthHealth[] };
@@ -91,6 +98,11 @@ export function createCellKeepAlive(opts: {
   const now = opts.now ?? Date.now;
   const log = opts.log ?? {};
 
+  /** Review CR-02: refreshes held for the gateway heal, the ones OpenClaw is running now, and who waits for none. */
+  let paused = false;
+  let busy = 0;
+  const idleWaiters: Array<() => void> = [];
+
   // One queue for every refresh this module asks for.
   let tail: Promise<unknown> = Promise.resolve();
   function exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -129,6 +141,13 @@ export function createCellKeepAlive(opts: {
   ): Promise<CellOAuthHealth> {
     return new Promise<CellOAuthHealth>((resolve) => {
       void exclusive(async () => {
+        if (paused) {
+          // Review CR-02: the gateway is about to restart; no refresh may start (it could be cut by the signal).
+          unclaim(profileId, entry);
+          resolve(transient(profileId, "unknown"));
+          return;
+        }
+        busy++;
         const refreshed = Promise.resolve()
           .then(() => opts.health.refresh(profileId))
           .then(
@@ -138,6 +157,8 @@ export function createCellKeepAlive(opts: {
           .then((result) => {
             entry.settled = result;
             entry.settle(result);
+            busy--;
+            if (busy === 0) for (const wake of idleWaiters.splice(0)) wake();
             return result;
           });
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -269,6 +290,9 @@ export function createCellKeepAlive(opts: {
     };
     if (candidates.length === 0) {
       // Nothing to refresh: no probe.
+    } else if (paused) {
+      log.info?.(`${label}: held while the gateway restarts; no refresh asked`);
+      untouched(candidates);
     } else if (now() < unhealthyUntil) {
       // The provider side failed a refresh minutes ago: no refresh now (the API never counts transient as dead).
       log.warn?.(`${label}: forced refreshes are held after a provider failure; no refresh asked`);
@@ -336,7 +360,10 @@ export function createCellKeepAlive(opts: {
       if (reuse) reused.push([id, reuse]);
       else due.push(id);
     }
-    if (due.length > 0 && now() < unhealthyUntil) {
+    if (due.length > 0 && paused) {
+      log.info?.("account pool: forced refresh after a refusal held while the gateway restarts");
+      due = [];
+    } else if (due.length > 0 && now() < unhealthyUntil) {
       log.info?.("account pool: forced refresh after a refusal held (a provider failure minutes ago)");
       due = [];
     }
@@ -427,6 +454,14 @@ export function createCellKeepAlive(opts: {
     refreshAfterRefusal: (ids) =>
       refreshAfterRefusal(ids).catch(() => ({ refreshed: [], failed: [] }) as RefusalRefresh),
     reportAuthFailed: (ids) => reportAuthFailed(ids).catch(() => undefined),
+    pause() {
+      paused = true;
+      if (busy === 0) return Promise.resolve();
+      return new Promise<void>((r) => idleWaiters.push(r));
+    },
+    resume() {
+      paused = false;
+    },
     handle(event) {
       if (!running) return drain(event);
       if (queued) {
