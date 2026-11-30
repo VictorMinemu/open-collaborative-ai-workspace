@@ -1501,6 +1501,62 @@ Plans:
 - [ ] 07.13.1.1-08-PLAN.md — e2e on a server and a desktop device, review screenshots at 390 and 1440 in both themes
 - [ ] 07.13.1.1-09-PLAN.md — ADR-0047, AGENTS.md rows in place, SERVER.md, STATUS, release notes v0.5.3, runtime 0.5.3
 
+### Phase 07.13.1.1.1: Subscription pool keep-alive and bot reliability: tokens of every pool account kept alive for OpenClaw bots and Work Zone devices, failed refresh fails over and tells admins; bots never purged by credential states; right reply on rejected credentials (INSERTED)
+
+**Goal**: Every subscription-pool account stays usable without people noticing, for OpenClaw bots and Work Zone devices
+alike: tokens are renewed before they lapse through each credential's own holder, an account that cannot be renewed
+leaves the rotation and the admins are told with a way to reconnect it, and bots stop breaking on credential trouble:
+they are never purged by a credential state, their OpenClaw store is never deleted under the running gateway, and the
+person always gets the right sentence.
+
+- **Never purge (P0):** the reconciler keeps every bot still in the snapshot (disabled, not signed in, withheld,
+  provider missing, failed status read); a really deleted bot goes through OpenClaw's own `agents.delete`.
+- **Right reply and self-heal:** no turn reaches OpenClaw for a bot in `error`; refused credentials are read from
+  OpenClaw's auth state, renewed once and retried once; OpenClaw's stale agent-database owner is healed by one
+  rate-limited, audited gateway process restart.
+- **Keep-alive per holder:** OpenClaw refreshes the bots' ChatGPT profiles every 6 h on the API's command; the daemon
+  renews idle Codex slots with `account/read { refreshToken: true }`; members' own ChatGPT sign-ins renew daily; Claude
+  setup-tokens store their expiry and warn admins 30 and 7 days before. Never a model call; usage is still never polled.
+
+**Requirements**: PKA-01, PKA-02, PKA-03, PKA-04, PKA-05, PKA-06, PKA-07, PKA-08, PKA-09, PKA-10, PKA-11
+**Depends on:** Phase 07.13.1.1; Phase 07.18 (account pool, ADR-0044), Phase 07.11 / 07.12 (service devices, runtime self-update), Phase 3.1 (OpenClaw cell, ADR-0006)
+**ADR:** 0048
+**Success Criteria** (what must be TRUE):
+
+  1. Disabling and re-enabling a bot, a subscription that is not signed in or withheld, a missing provider or a failed
+     status read never removes a bot's OpenClaw agent or store; a deleted bot leaves only through `agents.delete`; the
+     pinned-image smoke proves a re-enabled bot answers its next turn
+  2. A bot in `error` answers its status sentence without reaching OpenClaw; a refused credential gets AUTH_FAILURE_REPLY
+     even when OpenClaw delivers nothing; a refused ChatGPT profile is renewed once through OpenClaw's own refresh and
+     the turn retried once; an agent-database identity error that repeats for the same bot triggers, after a drain that
+     cuts no other turn, at most one audited self-restart (enabled by compose, rate-limited) and the turn is answered
+     after it; otherwise the restart is refused and nothing is killed
+  3. Bots' ChatGPT pool profiles are renewed every 6 h when due (OpenClaw's own refresh and lock, no token leaves the
+     cell), idle Codex slots on devices are renewed under the slot lock without a model call, members' own ChatGPT
+     sign-ins renew daily, and Claude setup-tokens warn admins 30 and 7 days before they expire
+  4. An account whose renewal fails, whose credential is refused or whose token expired is `needs_sign_in` with a
+     reason, leaves every selection and the bots' order (the pool fails over), is audited and alerts every admin once in
+     the app (banner with Reconnect, toast); Settings › Account pool shows the real health and Reconnect signs the same
+     account in again
+  5. Proven offline (fakes for OpenClaw and Codex, ephemeral PostgreSQL with cross-tenant cases), by the pinned-image
+     cell smoke and a CI e2e with screenshots at 390 px and 1440 px in both themes; documented in ADR-0048 (extends
+     ADR-0044 §7), AGENTS.md (≤ 200 lines), INSTALL, SERVER and the v0.5.4 release notes; the Local Runtime is 0.5.4
+
+**Plans:** 10 plans
+
+Plans:
+
+- [ ] 07.13.1.1.1-01-PLAN.md — Contracts (keep-alive command, health report, alerts, slot health, re-sign-in) and the additive migration, job queues and listers
+- [ ] 07.13.1.1.1-02-PLAN.md — Cell: never purge on credential state, delete only through `agents.delete`, the pinned-image lifecycle smoke
+- [ ] 07.13.1.1.1-03-PLAN.md — Cell: the keep-alive command through OpenClaw's own refresh, truthful profile health, the forced-refresh primitive
+- [ ] 07.13.1.1.1-04-PLAN.md — Cell bridge: no turns for bots in error, auth detection from run state with one renewal and retry
+- [ ] 07.13.1.1.1-05-PLAN.md — API: one credential-health writer, admin alerts, real health in Settings, Claude token expiry, reconnect the same account
+- [ ] 07.13.1.1.1-06-PLAN.md — API: the 6 h bots keep-alive, failover from dead credentials, slot health, daily Claude expiry and per-member ChatGPT renewal, restart audit
+- [ ] 07.13.1.1.1-07-PLAN.md — Device: idle Codex slots renewed with `account/read { refreshToken: true }` under the slot lock, health in `accounts.sync`
+- [ ] 07.13.1.1.1-08-PLAN.md — Web: the admin alert banner, real health and Reconnect in Settings › Account pool, CI e2e with screenshots
+- [ ] 07.13.1.1.1-09-PLAN.md — ADR-0048, AGENTS.md rows in place, INSTALL, SERVER, STATUS, release notes v0.5.4, runtime 0.5.4
+- [ ] 07.13.1.1.1-10-PLAN.md — Cell: the drained, rate-limited self-restart after repeated identity errors (compose flag, audit, replay) and its pinned-image smoke
+
 ### Phase 07.14: Organization connector auth (INSERTED)
 
 **Goal**: An admin can register any MCP server whatever its authentication, and give the organization's bots one shared
