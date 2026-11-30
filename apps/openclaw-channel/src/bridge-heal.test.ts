@@ -91,7 +91,11 @@ function mention(n: number, agent: CellAgent) {
     },
   };
 }
-const frame = (n: number, agent: CellAgent) => ({ seq: n, type: "agent.mention.v1", data: mention(n, agent) });
+const frame = (n: number, agent: CellAgent) => ({
+  seq: n,
+  type: "agent.mention.v1",
+  data: mention(n, agent),
+});
 
 /** One scripted dispatch of a bot: it may wait, deliver texts, throw. */
 type Step = { wait?: Promise<void>; texts?: string[]; throws?: Error };
@@ -105,15 +109,24 @@ function scriptedPort(): ScriptedPort {
     dispatched: [],
     scripts: new Map(),
     async dispatchMention(m: MappedMention, deliver) {
-      port.dispatched.push({ agentId: m.ocwAgentId, inbound: m.inboundMessageId, at: Date.now() });
-      const step = port.scripts.get(m.ocwAgentId)?.shift() ?? { texts: [`Hi from ${m.ocwAgentId.slice(-2)}.`] };
+      port.dispatched.push({
+        agentId: m.ocwAgentId,
+        inbound: m.inboundMessageId ?? m.eventId,
+        at: Date.now(),
+      });
+      const step = port.scripts.get(m.ocwAgentId)?.shift() ?? {
+        texts: [`Hi from ${m.ocwAgentId.slice(-2)}.`],
+      };
       if (step.wait) await step.wait;
       for (const text of step.texts ?? []) await deliver(text);
       if (step.throws) throw step.throws;
       return { task: null };
     },
     async reconcile(cell) {
-      return { changed: false, results: cell.agents.map((a) => ({ agentId: a.id, status: "ready" as const })) };
+      return {
+        changed: false,
+        results: cell.agents.map((a) => ({ agentId: a.id, status: "ready" as const })),
+      };
     },
   };
   return port;
@@ -192,11 +205,18 @@ function realHeal() {
       kills.push(api.messages.map((m) => m.text));
     },
     graceMs: 0,
+    log: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
   });
+  // Recorded when the drain starts (the gate is paused from then on), after the heal's own checks.
   const heal: GatewayHeal = {
     request(req) {
-      requests.push(req.agentId);
-      return inner.request(req);
+      return inner.request({
+        agentId: req.agentId,
+        drain: () => {
+          requests.push(req.agentId);
+          return req.drain();
+        },
+      });
     },
   };
   return { heal, kills, reports, requests };
@@ -270,7 +290,11 @@ describe("the identity streak (D-03): same bot, consecutive dispatches, thrown e
     expect(requests).toEqual([A.id]);
 
     // Two admission errors, then a success: no heal.
-    port.scripts.set(A.id, [{ throws: new Error(ADMISSION) }, { throws: new Error(ADMISSION) }, { texts: ["Ok."] }]);
+    port.scripts.set(A.id, [
+      { throws: new Error(ADMISSION) },
+      { throws: new Error(ADMISSION) },
+      { texts: ["Ok."] },
+    ]);
     await b.handleFrame(frame(2, A));
     expect(requests).toEqual([A.id]);
     expect(texts().at(-1)).toBe("Ok.");
@@ -395,7 +419,9 @@ describe("the drain and the restart (D-03): never cut another turn", () => {
     expect(kills).toEqual([]);
     expect(port.dispatched.some((d) => d.agentId === C.id)).toBe(true);
     expect(texts()).toContain("Hi from c1.");
-    expect(api.messages.find((m) => m.text === RUNTIME_FAILURE_REPLY)?.idempotencyKey).toBe("evt:evt-2:failed");
+    expect(api.messages.find((m) => m.text === RUNTIME_FAILURE_REPLY)?.idempotencyKey).toBe(
+      "evt:evt-2:failed",
+    );
     expect(texts()).not.toContain(RESTARTING_REPLY);
     expect(reports).toEqual([{ reason: "agent_db_identity", agentId: A.id, restarting: false }]);
 

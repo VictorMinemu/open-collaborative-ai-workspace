@@ -44,7 +44,9 @@ describe("identity errors (D-03): thrown errors only, fixture messages only", ()
 
   it("other errors, plain strings and non-errors are not", () => {
     expect(isAgentDbIdentityError(new Error("the agent produced no visible reply"))).toBe(false);
-    expect(isAgentDbIdentityError(new Error("OAuth token refresh failed for openai: invalid_grant"))).toBe(false);
+    expect(isAgentDbIdentityError(new Error("OAuth token refresh failed for openai: invalid_grant"))).toBe(
+      false,
+    );
     expect(isAgentDbIdentityError(CREATION)).toBe(false);
     expect(isAgentDbIdentityError({ message: CREATION })).toBe(false);
     expect(isAgentDbIdentityError(undefined)).toBe(false);
@@ -99,7 +101,8 @@ beforeEach(() => {
   drains = 0;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await tick(); // a test's pending kill timer fires before the next test resets the counters
   rmSync(dir, { recursive: true, force: true });
 });
 
