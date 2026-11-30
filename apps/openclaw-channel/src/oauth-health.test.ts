@@ -359,11 +359,12 @@ describe("createOpenClawOAuthHealth: refresh", () => {
 });
 
 describe("createOpenClawOAuthHealth: profiles", () => {
-  it("lists the ChatGPT OAuth profiles with their stored expiry; a fenced one is not usable", async () => {
+  it("lists the ChatGPT OAuth profiles with their expiry; a failed fence is not usable, a pending one is", async () => {
     const oc = fakeOpenClaw({
       profiles: {
         "openai:pool-a": oauth(),
         "openai:pool-f": oauth(failedFence),
+        "openai:pool-p": oauth(pendingFence),
         "openai:pool-n": oauth({ expires: undefined }),
         "anthropic:pool-x": { type: "token", provider: "anthropic", tokenRef: {} },
       },
@@ -371,6 +372,7 @@ describe("createOpenClawOAuthHealth: profiles", () => {
     expect(await oc.health.profiles()).toEqual([
       { profileId: "openai:pool-a", expiresAt: new Date(IN_1_HOUR).toISOString(), usable: true },
       { profileId: "openai:pool-f", expiresAt: null, usable: false },
+      { profileId: "openai:pool-p", expiresAt: null, usable: true },
       { profileId: "openai:pool-n", expiresAt: null, usable: true },
     ]);
   });

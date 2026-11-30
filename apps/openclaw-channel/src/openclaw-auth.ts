@@ -1,6 +1,6 @@
 import type { CellAuthProfileReport, SubscriptionProviderId } from "./agent-channel-protocol.js";
 import type { EventStreamLogger } from "./event-stream.js";
-import { isRefreshFence, storedExpiresAt } from "./oauth-health.js";
+import { isUsableCredential, storedExpiresAt } from "./oauth-health.js";
 import type { PluginRuntimeLike } from "./openclaw-port.js";
 import type { SubscriptionAccount, SubscriptionAuthDriver, SubscriptionSignIn } from "./subscription-auth.js";
 
@@ -46,11 +46,12 @@ export function emailFromProfileId(profileId: string): string | null {
 }
 
 /**
- * 07.13.1.1.1 (D-08): a credential OpenClaw fenced during a refresh (its `access` / `refresh` replaced by the inert
- * `openclaw-oauth-refresh-fence:v1:` marker) is not a sign-in, even though both fields are present.
+ * 07.13.1.1.1 (D-08, review HI-04): a credential OpenClaw left FAILED-fenced (its `access` / `refresh` replaced by the
+ * inert `openclaw-oauth-refresh-fence:v1:…:failed:` marker) is not a sign-in; a PENDING fence is a refresh in flight and
+ * still one (`isUsableCredential`).
  */
 function isUsable(cred: StoredCredential): boolean {
-  return !isRefreshFence(cred) && Boolean(cred.refresh || cred.access);
+  return isUsableCredential(cred);
 }
 
 function accountOf(id: string, cred: StoredCredential): SubscriptionAccount {

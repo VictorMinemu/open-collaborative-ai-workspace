@@ -276,9 +276,10 @@ describe("OpenClaw auth driver", () => {
     expect(accountFromStore(store, "openai")).toEqual({ email: "a@b.c", planType: "pro" });
   });
 
-  // 07.13.1.1.1 (D-08): a credential OpenClaw fenced during a refresh is not a sign-in, and every profile carries
+  // 07.13.1.1.1 (D-08, review HI-04): a credential OpenClaw left FAILED-fenced is not a sign-in; a PENDING fence is a
+  // refresh in flight (OCW's keep-alive or OpenClaw's own lazy refresh) and still a sign-in. Every profile carries
   // OpenClaw's stored expiry. Fence shapes from the pinned image (testing/fixtures/openclaw-2026.9.7-oauth.json).
-  it("a fenced profile is not usable and not an account; every profile carries its stored expiry", () => {
+  it("a failed fence is not usable; a pending fence is (a refresh in flight); every profile carries its expiry", () => {
     const fixture = JSON.parse(
       readFileSync(new URL("./testing/fixtures/openclaw-2026.9.7-oauth.json", import.meta.url), "utf8"),
     ) as {
@@ -331,7 +332,7 @@ describe("OpenClaw auth driver", () => {
     };
     expect(profilesFromStore(store, "openai")).toEqual([
       { profileId: "openai:pool-f", email: "f@y.z", planType: null, usable: false, expiresAt: null },
-      { profileId: "openai:pool-p", email: null, planType: null, usable: false, expiresAt: null },
+      { profileId: "openai:pool-p", email: null, planType: null, usable: true, expiresAt: null },
       { profileId: "openai:pool-h", email: null, planType: null, usable: false, expiresAt: null },
       {
         profileId: "openai:pool-ok",
@@ -342,6 +343,12 @@ describe("OpenClaw auth driver", () => {
       },
       { profileId: "openai:pool-bad", email: null, planType: null, usable: true, expiresAt: null },
     ]);
-    expect(accountFromStore(store, "openai")).toEqual({ email: "ok@y.z", planType: null });
+    // The pending one is the first usable credential: still signed in while OpenClaw refreshes it.
+    expect(accountFromStore(store, "openai")).toEqual({ email: null, planType: null });
+    const { "openai:pool-p": _pending, ...withoutPending } = store.profiles;
+    expect(accountFromStore({ profiles: withoutPending }, "openai")).toEqual({
+      email: "ok@y.z",
+      planType: null,
+    });
   });
 });

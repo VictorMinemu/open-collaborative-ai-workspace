@@ -70,8 +70,22 @@ export function isRefreshFence(cred: unknown): boolean {
 }
 
 /** Pure: a fence whose owner failed (terminal: the single-use refresh token is gone). */
-function isFailedFence(cred: Record<string, unknown>): boolean {
-  return [cred.access, cred.refresh].some((v) => fenceField(v) && v.includes(FAILED_FENCE_MARK));
+export function isFailedFence(cred: unknown): boolean {
+  if (!cred || typeof cred !== "object") return false;
+  const c = cred as Record<string, unknown>;
+  return [c.access, c.refresh].some((v) => fenceField(v) && v.includes(FAILED_FENCE_MARK));
+}
+
+/**
+ * Pure (review HI-04): whether a stored OAuth credential is a sign-in. A FAILED fence is not (only a new sign-in brings
+ * it back); a PENDING fence is a refresh in flight (OCW's forced one or OpenClaw's own lazy one before expiry) and still
+ * a sign-in, so a cell sync that lands inside that window never reports the account signed out.
+ */
+export function isUsableCredential(cred: unknown): boolean {
+  if (!cred || typeof cred !== "object") return false;
+  if (isRefreshFence(cred)) return !isFailedFence(cred);
+  const c = cred as Record<string, unknown>;
+  return Boolean(c.refresh || c.access);
 }
 
 /**
@@ -276,7 +290,7 @@ export function createOpenClawOAuthHealth(opts: {
         out.push({
           profileId,
           expiresAt: storedExpiresAt(cred),
-          usable: !isRefreshFence(cred) && Boolean(cred.refresh || cred.access),
+          usable: isUsableCredential(cred),
         });
       }
       return out;
