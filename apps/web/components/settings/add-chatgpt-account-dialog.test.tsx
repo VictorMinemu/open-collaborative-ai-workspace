@@ -486,10 +486,10 @@ describe("Reconnect the same account (07.13.1.1.1-08, D-08)", () => {
       label: "Ops",
       accountId: ACCOUNT,
     });
-    expect((vi.mocked(api.post).mock.calls[0]?.[1] as { body: unknown }).body).toEqual({
+    expect((vi.mocked(api.post).mock.calls[0]?.[1] as { body: unknown } | undefined)?.body).toEqual({
       poolAccount: { label: "Ops", accountId: ACCOUNT },
     });
-    expect((vi.mocked(api.post).mock.calls[1]?.[1] as { body: unknown }).body).toEqual({
+    expect((vi.mocked(api.post).mock.calls[1]?.[1] as { body: unknown } | undefined)?.body).toEqual({
       deviceId: SERVER,
       label: "Ops",
       accountId: ACCOUNT,

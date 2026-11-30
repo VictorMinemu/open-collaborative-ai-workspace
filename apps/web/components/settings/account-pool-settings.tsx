@@ -11,7 +11,7 @@ import {
   type UpdatePoolPolicyRequest,
 } from "@ocw/contracts";
 import { Info, Plus } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Badge } from "@/components/ui/badge";
@@ -23,7 +23,7 @@ import { moveInOrder, strategyOptions } from "@/lib/account-pool-format";
 import { useAccountPool, useReorderPool, useUpdatePoolPolicy } from "@/lib/account-pool-queries";
 import { errorMessage } from "@/lib/api";
 import { useCan, usePermissions } from "@/lib/permissions";
-import { AccountPoolRow } from "./account-pool-row";
+import { AccountPoolRow, highlightPoolAccount } from "./account-pool-row";
 import { AddChatgptAccountDialog } from "./add-chatgpt-account-dialog";
 import { AddClaudeAccountDialog } from "./add-claude-account-dialog";
 
@@ -97,7 +97,31 @@ export function AccountPoolSettings() {
   return <PoolSections view={pool.data} />;
 }
 
-type Adding = { provider: "claude"; replacing: PoolAccount | null } | { provider: "chatgpt" } | null;
+type Adding =
+  | { provider: "claude"; replacing: PoolAccount | null }
+  | { provider: "chatgpt"; reconnecting: PoolAccount | null }
+  | null;
+
+/**
+ * 07.13.1.1.1 (D-08): Reconnect brings the same account back. A token opens the Claude dialog replacing its token; a
+ * ChatGPT account (bots or a device) opens the ChatGPT dialog signing that very account in again.
+ */
+export function reconnectTarget(a: PoolAccount): NonNullable<Adding> {
+  return a.kind === "token" ? { provider: "claude", replacing: a } : { provider: "chatgpt", reconnecting: a };
+}
+
+/** `#pool-account-<id>` (the alert banner's link): that row, scrolled into view and highlighted once. */
+function useHashHighlight() {
+  useEffect(() => {
+    const go = () => {
+      const id = /^#pool-account-([\w-]+)$/.exec(window.location.hash)?.[1];
+      if (id) highlightPoolAccount(id);
+    };
+    go();
+    window.addEventListener("hashchange", go);
+    return () => window.removeEventListener("hashchange", go);
+  }, []);
+}
 
 /**
  * Both provider sections for a loaded view (the tests render this directly). `cellClaudeTokens` is the contract's
@@ -111,6 +135,7 @@ export function PoolSections({
   cellClaudeTokens?: boolean;
 }) {
   const [adding, setAdding] = useState<Adding>(null);
+  useHashHighlight();
   return (
     <div className="grid gap-8" data-testid="account-pool-settings">
       <p className="text-muted-foreground text-sm">
@@ -123,13 +148,15 @@ export function PoolSections({
         botsUseApiKey={!cellClaudeTokens}
         onAdd={() => setAdding({ provider: "claude", replacing: null })}
         onReplaceToken={(a) => setAdding({ provider: "claude", replacing: a })}
+        onReconnect={(a) => setAdding(reconnectTarget(a))}
       />
       <ProviderSection
         provider="chatgpt"
         pool={view.chatgpt}
         botsUseApiKey={false}
-        onAdd={() => setAdding({ provider: "chatgpt" })}
+        onAdd={() => setAdding({ provider: "chatgpt", reconnecting: null })}
         onReplaceToken={() => undefined}
+        onReconnect={(a) => setAdding(reconnectTarget(a))}
       />
       <AddClaudeAccountDialog
         open={adding?.provider === "claude"}
@@ -140,6 +167,7 @@ export function PoolSections({
       />
       <AddChatgptAccountDialog
         open={adding?.provider === "chatgpt"}
+        reconnecting={adding?.provider === "chatgpt" ? adding.reconnecting : null}
         onOpenChange={(o) => {
           if (!o) setAdding(null);
         }}
@@ -154,12 +182,14 @@ function ProviderSection({
   botsUseApiKey,
   onAdd,
   onReplaceToken,
+  onReconnect,
 }: {
   provider: PoolProvider;
   pool: AccountPoolView[PoolProvider];
   botsUseApiKey: boolean;
   onAdd: () => void;
   onReplaceToken: (a: PoolAccount) => void;
+  onReconnect: (a: PoolAccount) => void;
 }) {
   const copy = PROVIDER_COPY[provider];
   const reorder = useReorderPool();
@@ -236,6 +266,7 @@ function ProviderSection({
               reordering={reorder.isPending}
               onMove={(by) => void move(a.id, by)}
               onReplaceToken={() => onReplaceToken(a)}
+              onReconnect={() => onReconnect(a)}
             />
           ))}
         </ul>

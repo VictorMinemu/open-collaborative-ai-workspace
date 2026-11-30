@@ -18,6 +18,7 @@ import {
   type ProviderAuthState,
   ProviderAuthStatus,
   type StartClaudeSignInRequest,
+  type StartDeviceSignInRequest,
   topic,
   type UpdatePoolAccountRequest,
   type UpdatePoolPolicyRequest,
@@ -308,12 +309,18 @@ export function useBotPoolSignIn(enabled: boolean) {
   });
 }
 
-/** Start a sign-in for bots that becomes a pool account once the bots runtime reports it connected (PD-12). */
+/**
+ * Start a sign-in for bots that becomes a pool account once the bots runtime reports it connected (PD-12).
+ * 07.13.1.1.1 (D-08): `accountId` signs that live account in again (Reconnect) instead of adding one.
+ */
 export function startBotPoolSignInMutation(qc: QueryClient) {
   return {
-    mutationFn: ({ label, restart }: { label: string; restart?: boolean }) =>
+    mutationFn: ({ label, restart, accountId }: { label: string; restart?: boolean; accountId?: string }) =>
       api.post("/api/v1/model-providers/openai-codex/auth", {
-        body: { poolAccount: { label }, ...(restart ? { restart: true } : {}) },
+        body: {
+          poolAccount: { label, ...(accountId ? { accountId } : {}) },
+          ...(restart ? { restart: true } : {}),
+        },
         schema: ProviderAuthStatus,
       }),
     onSuccess: (status: ProviderAuthStatus) => qc.setQueryData(poolKeys.botSignIn, status),
@@ -352,10 +359,13 @@ export function useDeviceSignIn(deviceId: string | null, enabled: boolean) {
   });
 }
 
-/** Sign a ChatGPT account in on a server device: Codex's device code runs there, in a new slot. */
+/**
+ * Sign a ChatGPT account in on a server device: Codex's device code runs there, in a new slot; with `accountId`, in
+ * that account's own slot again (Reconnect, 07.13.1.1.1 D-08; the API refuses another device with `wrong_device`).
+ */
 export function startDeviceSignInMutation(qc: QueryClient) {
   return {
-    mutationFn: (body: { deviceId: string; label: string }) =>
+    mutationFn: (body: StartDeviceSignInRequest) =>
       api.post("/api/v1/account-pool/chatgpt/device-sign-ins", { body, schema: DeviceSignIn }),
     onSuccess: (signIn: DeviceSignIn) => qc.setQueryData(poolKeys.deviceSignIn(signIn.deviceId), signIn),
   };

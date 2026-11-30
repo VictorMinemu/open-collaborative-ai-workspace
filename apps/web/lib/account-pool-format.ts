@@ -4,6 +4,7 @@ import {
   POOL_LIMITS,
   POOL_STRATEGY_TEXT,
   type PoolAccount,
+  type PoolCredentialReason,
   type PoolStrategy,
 } from "@ocw/contracts";
 import { relativeTime } from "./utils";
@@ -76,6 +77,57 @@ export function accountLocationText(a: Pick<PoolAccount, "kind" | "device">): st
     case "cell_profile":
       return "Bots runtime";
   }
+}
+
+// ---- real health (07.13.1.1.1, D-07, D-08) ----
+
+/** A Claude token within this many days of its expiry is shown in the warning style (the API's alert window). */
+export const EXPIRY_WARNING_DAYS = 30;
+const DAY_MS = 86_400_000;
+
+const REASON_TEXT: Record<PoolCredentialReason, string> = {
+  expired: "Sign-in expired",
+  refresh_failed: "Renewal failed",
+  auth_failed: "The provider refused it",
+  signed_out: "Signed out",
+};
+
+/** Why an account needs a new sign-in; null while it is usable (or from an older API). */
+export function healthReasonText(reason: PoolCredentialReason | null | undefined): string | null {
+  return reason ? REASON_TEXT[reason] : null;
+}
+
+/** "Expires 24 Nov 2027" for a Claude token (warning within 30 days), "Expired" after; null otherwise. */
+export function expiryText(
+  a: Pick<PoolAccount, "provider" | "expiresAt">,
+  opts: { now?: number; timeZone?: string; locale?: string } = {},
+): { text: string; warning: boolean } | null {
+  if (a.provider !== "claude" || !a.expiresAt) return null;
+  const left = Date.parse(a.expiresAt) - (opts.now ?? Date.now());
+  if (left <= 0) return { text: "Expired", warning: true };
+  const { now: _now, ...format } = opts;
+  return { text: `Expires ${poolDate(a.expiresAt, format)}`, warning: left <= EXPIRY_WARNING_DAYS * DAY_MS };
+}
+
+/**
+ * "Renewed 2 hours ago" / "Not renewed yet" for a ChatGPT account (its holder renews it, D-06, D-07); null for a
+ * token, and when an older API did not send the field (nothing new to say).
+ */
+export function renewalText(
+  a: Pick<PoolAccount, "provider" | "lastRefreshAt">,
+  now: number = Date.now(),
+): string | null {
+  if (a.provider !== "chatgpt" || a.lastRefreshAt === undefined) return null;
+  return a.lastRefreshAt ? `Renewed ${relativeTime(a.lastRefreshAt, now)}` : "Not renewed yet";
+}
+
+/** Reconnect is offered when the account needs a new sign-in, or a Claude token is near or past its expiry. */
+export function showsReconnect(
+  a: Pick<PoolAccount, "status" | "provider" | "expiresAt" | "needsSignInReason">,
+  now: number = Date.now(),
+): boolean {
+  if (a.status === "needs_sign_in" || a.needsSignInReason) return true;
+  return expiryText(a, { now })?.warning ?? false;
 }
 
 const WINDOW_LABELS: Record<AccountUsageWindowKind, string> = {
