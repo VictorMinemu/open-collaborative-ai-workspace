@@ -4,6 +4,7 @@ import {
   AccountUsageSnapshot,
   type AddClaudeTokenRequest,
   normalizeStrategy,
+  POOL_KEEPALIVE,
   POOL_LIMITS,
   type PoolAccount,
   type PoolAccountKind,
@@ -59,6 +60,18 @@ export function poolAccountStatus(
   if (row.credentialState === "needs_sign_in") return "needs_sign_in";
   if (row.cooldownUntil !== null && new Date(row.cooldownUntil).getTime() > now.getTime()) return "cooling";
   return "ready";
+}
+
+/**
+ * When the credential expires (07.13.1.1.1, D-07): the stored `credential_expires_at`, else for a Claude setup-token
+ * its creation plus the token's lifetime (a token added before the expiry was stored), else unknown (null).
+ */
+export function credentialExpiry(
+  row: Pick<PoolAccountRow, "kind" | "credentialExpiresAt" | "createdAt">,
+): Date | null {
+  if (row.credentialExpiresAt !== null) return new Date(row.credentialExpiresAt);
+  if (row.kind !== "token") return null;
+  return new Date(new Date(row.createdAt).getTime() + POOL_KEEPALIVE.claudeTokenLifetimeDays * 86_400_000);
 }
 
 /** The admin DTO: no token, no secret id, no slot id, no profile id (P1); a slot carries its device. */

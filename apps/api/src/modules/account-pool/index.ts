@@ -1,6 +1,7 @@
 import type { ApiModule, Core } from "../../core";
 import { type AccountPoolDeps, registerAccountPoolRoutes } from "./routes";
 
+export { announcePoolAlert, listPoolAlerts, poolAlertRecipients } from "./alerts";
 export {
   CLAUDE_OAUTH,
   type ClaudeSignIns,
@@ -22,6 +23,17 @@ export {
   type DeviceSignIns,
   deviceSignInKey,
 } from "./device-sign-ins";
+export {
+  type CredentialHealthActor,
+  type CredentialHealthResult,
+  type CredentialHealthSource,
+  type CredentialHealthUpdate,
+  type PoolHealthPorts,
+  recordTransientFailure,
+  setCredentialHealth,
+  type TransientFailureInput,
+  type TransientFailureResult,
+} from "./health";
 export {
   earliestPoolReset,
   everyAccountLimitedSentence,
@@ -52,6 +64,7 @@ export {
 export { applySlotsSync, type SlotsSyncOptions, type SlotsSyncResult } from "./slots";
 export {
   addClaudeToken,
+  credentialExpiry,
   insertPoolAccount,
   listPoolAccounts,
   loadPoolPolicy,

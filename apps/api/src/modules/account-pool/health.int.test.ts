@@ -104,7 +104,7 @@ async function seed(s: Seed = {}): Promise<string> {
     );
     return added.id;
   }
-  const provider = s.provider ?? (kind === "token" ? "claude" : "chatgpt");
+  const provider = s.provider ?? "chatgpt";
   const id = randomUUID();
   await su.query(
     `insert into app.account_pool_accounts
@@ -149,7 +149,8 @@ const auditsOf = async (accountId: string, action: string) =>
 
 const counts = async () => ({
   alerts: Number(
-    (await su.query("select count(*) from app.stream_events where type = 'account_pool.alert'")).rows[0].count,
+    (await su.query("select count(*) from app.stream_events where type = 'account_pool.alert'")).rows[0]
+      .count,
   ),
   audits: Number(
     (
@@ -226,7 +227,10 @@ describe("a refused Work Zone account leaves the rotation and every admin is tol
       markNeedsSignIn(tx, ports, { ...report, account: await rowIn(tx, slot) }),
     );
     expect(result).toEqual({ until: null, changed: true });
-    expect(await dbRow(slot)).toMatchObject({ credential_state: "needs_sign_in", needs_sign_in_reason: "auth_failed" });
+    expect(await dbRow(slot)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "auth_failed",
+    });
     const limited = await auditsOf(slot, "account_pool.limited");
     expect(limited).toHaveLength(1);
     expect(limited[0]!.metadata).toMatchObject({ reason: "auth_failed", accountId: slot, label: "ops@acme" });
@@ -318,7 +322,10 @@ describe("a refused Work Zone account leaves the rotation and every admin is tol
       );
     expect(await flip()).toEqual({ changed: true, stateChanged: true });
     expect(await flip()).toEqual({ changed: false, stateChanged: false });
-    expect(await dbRow(profile)).toMatchObject({ credential_state: "needs_sign_in", needs_sign_in_reason: "signed_out" });
+    expect(await dbRow(profile)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "signed_out",
+    });
     const audits = await auditsOf(profile, "account_pool.account_updated");
     expect(audits.map((a) => a.metadata)).toEqual([
       {
@@ -331,7 +338,9 @@ describe("a refused Work Zone account leaves the rotation and every admin is tol
         source: "openclaw_cell",
       },
     ]);
-    expect(await alertsOn(anaId)).toEqual([{ accountId: profile, provider: "chatgpt", reason: "needs_sign_in" }]);
+    expect(await alertsOn(anaId)).toEqual([
+      { accountId: profile, provider: "chatgpt", reason: "needs_sign_in" },
+    ]);
   });
 });
 
@@ -363,7 +372,9 @@ describe("transient refresh failures (D-08, T-07.13.1.1.1-05-04)", () => {
     expect((await auditsOf(profile, "account_pool.account_updated")).map((a) => a.metadata.reason)).toEqual([
       "refresh_failed",
     ]);
-    expect(await alertsOn(anaId)).toEqual([{ accountId: profile, provider: "chatgpt", reason: "needs_sign_in" }]);
+    expect(await alertsOn(anaId)).toEqual([
+      { accountId: profile, provider: "chatgpt", reason: "needs_sign_in" },
+    ]);
   });
 
   it("the third failure with a reported past expiry flips at once", async () => {
@@ -386,7 +397,10 @@ describe("transient refresh failures (D-08, T-07.13.1.1.1-05-04)", () => {
       await fail(unknown, null);
     }
     expect(await dbRow(keeps)).toMatchObject({ credential_state: "ok", refresh_failures: 3 });
-    expect(await dbRow(flips)).toMatchObject({ credential_state: "needs_sign_in", needs_sign_in_reason: "refresh_failed" });
+    expect(await dbRow(flips)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "refresh_failed",
+    });
     expect(await dbRow(unknown)).toMatchObject({
       credential_state: "needs_sign_in",
       needs_sign_in_reason: "refresh_failed",
@@ -412,7 +426,12 @@ describe("transient refresh failures (D-08, T-07.13.1.1.1-05-04)", () => {
     const row = await inOrg(orgB, (tx) => rowIn(tx, theirs));
     // A row read elsewhere, written from A's transaction: RLS hides it, nothing changes.
     const res = await inOrg(orgA, (tx) =>
-      setCredentialHealth(tx, ports, { ...row }, { state: "needs_sign_in", reason: "auth_failed", source: "device" }),
+      setCredentialHealth(
+        tx,
+        ports,
+        { ...row },
+        { state: "needs_sign_in", reason: "auth_failed", source: "device" },
+      ),
     );
     expect(res.changed).toBe(false);
     expect((await dbRow(theirs)).credential_state).toBe("ok");
@@ -424,12 +443,22 @@ describe("transient refresh failures (D-08, T-07.13.1.1.1-05-04)", () => {
 describe("GET /account-pool/alerts (D-07, D-08)", () => {
   it("lists what admins must act on; a member gets 403; another organization's accounts never appear", async () => {
     const slot = await seed({ state: "needs_sign_in", reason: "auth_failed", label: "slot@acme" });
-    const soon = await seed({ kind: "token", label: "soon@acme", expiresAt: new Date(Date.now() + 20 * DAY) });
+    const soon = await seed({
+      kind: "token",
+      label: "soon@acme",
+      expiresAt: new Date(Date.now() + 20 * DAY),
+    });
     const old = await seed({ kind: "token", label: "old@acme", createdAt: new Date(Date.now() - 370 * DAY) });
     await seed({ kind: "token", label: "later@acme", expiresAt: new Date(Date.now() + 60 * DAY) });
     await seed({ state: "needs_sign_in", reason: "auth_failed", enabled: false, label: "off@acme" });
     await seed({ state: "needs_sign_in", reason: "auth_failed", removed: true, label: "gone@acme" });
-    await seed({ org: orgB, kind: "cell_profile", state: "needs_sign_in", reason: "auth_failed", label: "b@evil" });
+    await seed({
+      org: orgB,
+      kind: "cell_profile",
+      state: "needs_sign_in",
+      reason: "auth_failed",
+      label: "b@evil",
+    });
     await seed({ org: orgB, kind: "token", expiresAt: new Date(Date.now() + DAY), label: "b-token@evil" });
 
     const res = await fetch(`${stack.baseUrl}/api/v1/account-pool/alerts`, {
