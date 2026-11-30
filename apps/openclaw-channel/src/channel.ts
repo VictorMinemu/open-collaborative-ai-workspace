@@ -16,6 +16,7 @@ import { createOpenClawPort, type PluginRuntimeLike } from "./openclaw-port.js";
 import { createPluginInstaller, reportPluginViaChild } from "./plugin-installer.js";
 import { createSubscriptionAuth } from "./subscription-auth.js";
 import { setToolGuardClient } from "./tool-guard.js";
+import { createTurnAuth } from "./turn-auth.js";
 
 let pluginRuntime: PluginRuntimeLike | undefined;
 
@@ -92,6 +93,13 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     log,
     reachable: () => tokenHostReachable(),
   });
+  // 07.13.1.1.1 (D-04, D-05, D-08): a failed or silent turn asks OpenClaw's auth state whether a credential was
+  // refused; a refused ChatGPT pool profile gets one forced refresh, refused again after it → reported auth_failed.
+  const turnAuth = createTurnAuth({
+    failuresSince: (provider, sinceMs) => oauthHealth.authFailuresSince(provider, sinceMs),
+    refreshAfterRefusal: (ids) => keepAlive.refreshAfterRefusal(ids),
+    reportAuthFailed: (ids) => keepAlive.reportAuthFailed(ids),
+  });
   // Subscription sign-in (ChatGPT via Codex device code) runs here, inside OpenClaw (ADR-0006).
   const subscriptions = createSubscriptionAuth({
     client,
@@ -125,6 +133,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     plugins,
     poolHealth,
     keepAlive,
+    turnAuth,
   });
   bridgeRef = bridge;
   const cursorFile = path.join(resolveStateDir(runtime), "ocw-channel", `cursor-${account.accountId}.json`);
