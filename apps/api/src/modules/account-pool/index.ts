@@ -80,6 +80,8 @@ export {
   removeCellProfiles,
   removePoolAccount,
   reorderPool,
+  type TokenWriteOptions,
+  tokenExpiry,
   toPoolAccount,
   updatePoolAccount,
   updatePoolPolicy,

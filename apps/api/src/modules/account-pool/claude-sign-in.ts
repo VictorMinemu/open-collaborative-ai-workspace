@@ -114,10 +114,15 @@ export function parsePastedCode(input: string): { code: string; state: string } 
 }
 
 type Exchange =
-  | { ok: true; token: string }
+  /** `expiresInSeconds`: the answer's `expires_in` when it is a positive whole number (07.13.1.1.1, D-07), else null. */
+  | { ok: true; token: string; expiresInSeconds: number | null }
   | { ok: false; reason: "refused" | "unavailable" | "not_a_token"; status: number | null };
 
-const TokenResponse = z.object({ access_token: z.string() }).loose();
+const TokenResponse = z.object({ access_token: z.string(), expires_in: z.unknown().optional() }).loose();
+
+/** The answer's `expires_in` (seconds) when it is a positive safe integer; anything else is ignored. */
+const expiresInOf = (v: unknown): number | null =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
 
 /**
  * The setup-token code exchange: one POST with a JSON body in the CLI's key order. A 400/401/403 is Anthropic refusing
@@ -166,8 +171,8 @@ export async function exchangeClaudeCode(
   }
   const parsed = TokenResponse.safeParse(json);
   const token = parsed.success ? ClaudeSetupToken.safeParse(parsed.data.access_token) : null;
-  if (!token?.success) return { ok: false, reason: "not_a_token", status: res.status };
-  return { ok: true, token: token.data };
+  if (!token?.success || !parsed.success) return { ok: false, reason: "not_a_token", status: res.status };
+  return { ok: true, token: token.data, expiresInSeconds: expiresInOf(parsed.data.expires_in) };
 }
 
 export function createClaudeSignIns(core: Core) {
@@ -275,11 +280,14 @@ export function createClaudeSignIns(core: Core) {
       );
     }
 
+    // 07.13.1.1.1 (D-07): the token's expiry follows the exchange's `expires_in` (else its 365-day lifetime).
+    const lifetime = { expiresInSeconds: result.expiresInSeconds };
     return core.db.withTenant(ctx, async (tx) => {
+      const now = new Date();
       const account =
         target.kind === "replace"
-          ? await updatePoolAccount(tx, ports, target.accountId, { token: result.token })
-          : await addClaudeToken(tx, ports, { label: target.label, token: result.token });
+          ? await updatePoolAccount(tx, ports, target.accountId, { token: result.token }, now, lifetime)
+          : await addClaudeToken(tx, ports, { label: target.label, token: result.token }, now, lifetime);
       await core.audit.record(tx, {
         action: "account_pool.signed_in",
         resourceType: "account_pool_account",

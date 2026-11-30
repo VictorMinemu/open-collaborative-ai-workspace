@@ -90,6 +90,7 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
   const ports: PoolPorts = {
     audit: core.audit,
     secrets: core.secrets,
+    realtime: core.realtime,
     // PD-25: a removed slot is signed out on its device. The command waits in the queue while the device is offline;
     // the row is removed now either way. Then the module's own listener (the cell, plan 14).
     async onChange(tx, change) {

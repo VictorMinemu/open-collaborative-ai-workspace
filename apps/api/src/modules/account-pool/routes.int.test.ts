@@ -346,8 +346,14 @@ describe("admins run the whole pool, only in their organization (07.18-05 T2)", 
     await expect(
       inOrgA((tx) => stack.built.core.secrets.revealSealed(tx, after?.secret_id, poolTokenAad(orgA, first))),
     ).resolves.toBe(T3);
-    const [last] = (await auditRows(orgA, ["account_pool.account_updated"])).slice(-1);
-    expect(last?.metadata).toMatchObject({ changed: ["token"], tokenReplaced: true });
+    // 07.13.1.1.1: the token write, then the health writer's resolved sign-in (one row each).
+    const [replaced, resolved] = (await auditRows(orgA, ["account_pool.account_updated"])).slice(-2);
+    expect(replaced?.metadata).toMatchObject({ changed: ["token"], tokenReplaced: true });
+    expect(resolved?.metadata).toMatchObject({
+      changed: ["credentialState"],
+      credentialState: "ok",
+      source: "admin",
+    });
     await fails(patch(victor, first, { token: API_KEY }), 400, "api_key_not_allowed");
   });
 
