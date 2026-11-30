@@ -46,7 +46,11 @@ beforeAll(async () => {
   stack = await startTestStack();
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
-  ports = { audit: stack.built.core.audit, secrets: stack.built.core.secrets };
+  ports = {
+    audit: stack.built.core.audit,
+    secrets: stack.built.core.secrets,
+    realtime: stack.built.core.realtime,
+  };
   const admin = new TestClient(stack.baseUrl);
   const setup = await admin.request("POST", "/api/v1/setup", {
     token: TEST_SETUP_TOKEN,

@@ -2191,7 +2191,8 @@ export class WorkSessionService implements DeviceSessionHandler {
         if (!from || from.provider !== provider) return;
         const report = { account: from, now, deviceId: device.deviceId, sessionId: s.id };
         until = authFailed
-          ? (await markNeedsSignIn(tx, this.deps.audit, report)).until
+          ? (await markNeedsSignIn(tx, { audit: this.deps.audit, realtime: this.deps.realtime }, report))
+              .until
           : (await markLimited(tx, this.deps.audit, { ...report, reason: frame.reason, resetsAt })).until;
       } else if (!authFailed && resetsAt) {
         // The device's own login has no row to cool; the switch line still says until when it is limited.

@@ -10,6 +10,7 @@ import {
   IdParams,
   Ok,
   PoolAccount,
+  PoolAlertList,
   PoolPolicy,
   PoolProvider,
   ReorderPoolRequest,
@@ -27,6 +28,7 @@ import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, notFound } from "../../lib/errors";
 import { type DeviceHub, deviceFacts, loadDeviceAccess } from "../device";
 import { createPermissionService } from "../organization";
+import { listPoolAlerts } from "./alerts";
 import { createClaudeSignIns } from "./claude-sign-in";
 import { createDeviceSignIns } from "./device-sign-ins";
 import { previewAccountSources } from "./preview";
@@ -88,6 +90,7 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
   const ports: PoolPorts = {
     audit: core.audit,
     secrets: core.secrets,
+    realtime: core.realtime,
     // PD-25: a removed slot is signed out on its device. The command waits in the queue while the device is offline;
     // the row is removed now either way. Then the module's own listener (the cell, plan 14).
     async onChange(tx, change) {
@@ -122,6 +125,17 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
     async (req, reply) => {
       reply.header("cache-control", "no-store");
       return core.db.withTenant(tenant(req), (tx) => loadPoolView(tx, new Date()));
+    },
+  );
+
+  // 07.13.1.1.1 (D-07, D-08): what admins must act on (accounts needing a sign-in, Claude tokens expiring within 30
+  // days or expired), computed from the accounts' state; ids, labels, reasons and times only.
+  app.get(
+    "/account-pool/alerts",
+    { ...admin, schema: { tags, response: { 200: PoolAlertList } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) => listPoolAlerts(tx, new Date()));
     },
   );
 

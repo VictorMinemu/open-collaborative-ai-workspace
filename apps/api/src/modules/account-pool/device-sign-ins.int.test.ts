@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { POOL_LIMITS } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
@@ -623,5 +624,164 @@ describe("R3.2: a desktop device the admin may use signs a ChatGPT account in fr
     // Shared no more: refused again (decided on every start, never remembered).
     await ok(dana.request("PATCH", `/api/v1/devices/${danasDeskId}`, { shared: false }));
     await fails(start(victor, danasDeskId, "desk@acme"), 409, "device_not_allowed");
+  });
+});
+
+// ---------------------------------------------------------------- 07.13.1.1.1 (D-08): Reconnect the same slot
+
+describe("07.13.1.1.1 (D-08): Reconnect signs the same slot in again on its own device", () => {
+  let spare: Dev;
+
+  const startAgain = (deviceId: string, accountId: string, label = "typed@acme") =>
+    victor.request("POST", "/api/v1/account-pool/chatgpt/device-sign-ins", { deviceId, label, accountId });
+
+  /** A slot row of `deviceId` in org A (the device's own slot id). */
+  const insertSlot = async (deviceId: string, label: string, over: { removed?: boolean } = {}) => {
+    const id = randomUUID();
+    const slotId = randomUUID();
+    await su.query(
+      `insert into app.account_pool_accounts (id, organization_id, provider, kind, label, device_id, slot_id,
+         credential_state, needs_sign_in_reason, removed_at)
+       values ($1, $2, 'chatgpt', 'device_slot', $3, $4, $5, 'needs_sign_in', 'auth_failed', $6)`,
+      [id, orgA, label, deviceId, slotId, over.removed ? new Date().toISOString() : null],
+    );
+    return { id, slotId };
+  };
+
+  const liveRows = async () =>
+    Number(
+      (
+        await su.query(
+          "select count(*) from app.account_pool_accounts where organization_id = $1 and removed_at is null",
+          [orgA],
+        )
+      ).rows[0].count,
+    );
+
+  beforeAll(async () => {
+    spare = await connect("Spare server", { host: "service", accountPool: 1 });
+    // Whatever earlier tests left: no sign-in running on the build server, and room in the pool.
+    const cur = await ok(current(victor, server.deviceId));
+    if (cur && (cur.state === "starting" || cur.state === "pending"))
+      await ok(cancel(victor, server.deviceId));
+    await su.query(
+      "update app.account_pool_accounts set removed_at = now() where organization_id = $1 and provider = 'chatgpt'",
+      [orgA],
+    );
+  }, 120_000);
+
+  afterAll(async () => {
+    await spare?.device.close().catch(() => {});
+  });
+
+  it("a slot of another device is 409 wrong_device; removed, another kind or another organization's is 404", async () => {
+    const onSpare = await insertSlot(spare.deviceId, "spare@acme");
+    await fails(startAgain(server.deviceId, onSpare.id), 409, "wrong_device");
+    const removed = await insertSlot(server.deviceId, "gone@acme", { removed: true });
+    await fails(startAgain(server.deviceId, removed.id), 404, "account_not_found");
+    const profile = randomUUID();
+    await su.query(
+      "insert into app.account_pool_accounts (id, organization_id, provider, kind, label, cell_profile_id) values ($1, $2, 'chatgpt', 'cell_profile', 'bots@acme', $3)",
+      [profile, orgA, `openai:pool-${profile}`],
+    );
+    await fails(startAgain(server.deviceId, profile), 404, "account_not_found");
+    const orgB = (await su.query("select organization_id from app.org_members where display_name = 'Eve'"))
+      .rows[0].organization_id as string;
+    const foreign = randomUUID();
+    await su.query(
+      "insert into app.account_pool_accounts (id, organization_id, provider, kind, label, cell_profile_id) values ($1, $2, 'chatgpt', 'cell_profile', 'b@evil', $3)",
+      [foreign, orgB, `openai:pool-${foreign}`],
+    );
+    await fails(startAgain(server.deviceId, foreign), 404, "account_not_found");
+    await fails(startAgain(server.deviceId, randomUUID()), 404, "account_not_found");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(server.device.pending("account.login")).toEqual([]);
+    expect(spare.device.pending("account.login")).toEqual([]);
+  });
+
+  it("the same slot, even on a full device: its slot id and label, ok again through the health writer, no new row", async () => {
+    const target = await insertSlot(server.deviceId, "ops-again@acme");
+    // The device is full: a new sign-in is refused, the reconnect is not.
+    for (let i = 1; i < POOL_LIMITS.slotsPerDevice; i++)
+      await insertSlot(server.deviceId, `filler-${i}@acme`);
+    await fails(start(victor, server.deviceId, "new@acme"), 409, "too_many_accounts");
+    const rowsBefore = await liveRows();
+
+    const signIn = await ok(startAgain(server.deviceId, target.id));
+    expect(signIn).toMatchObject({ deviceId: server.deviceId, label: "ops-again@acme", state: "starting" });
+    const cmd = await server.device.command("account.login");
+    expect(cmd.id).toBe(signIn.id);
+    expect(cmd.payload).toEqual({ provider: "chatgpt", slotId: target.slotId, label: "ops-again@acme" });
+    const startedAudit = (await auditRows(["account_pool.sign_in_started"])).at(-1);
+    expect(startedAudit?.metadata).toMatchObject({ slotId: target.slotId, label: "ops-again@acme" });
+
+    server.device.send(codeFrame(cmd.id, target.slotId));
+    await settle(server, (s) => s.state === "pending");
+    const before = Date.now();
+    server.device.send({
+      type: "account.login",
+      requestId: cmd.id,
+      slotId: target.slotId,
+      phase: "completed",
+      planType: "plus",
+    });
+    server.device.ack(cmd.id);
+    const done = await settle(server, (s) => s.state === "connected");
+    expect(done.accountId).toBe(target.id);
+    expect(await liveRows()).toBe(rowsBefore);
+
+    const row = (await su.query("select * from app.account_pool_accounts where id = $1", [target.id]))
+      .rows[0] as Json;
+    expect(row).toMatchObject({ credential_state: "ok", needs_sign_in_reason: null, refresh_failures: 0 });
+    expect(new Date(row.last_refresh_at).getTime()).toBeGreaterThanOrEqual(before - 1000);
+    const audits = (
+      await auditRows([
+        "account_pool.account_updated",
+        "account_pool.signed_in",
+        "account_pool.account_added",
+      ])
+    ).filter((a) => a.resource_id === target.id);
+    expect(
+      audits.map((a) => [a.action, a.metadata.credentialState ?? null, a.metadata.source ?? null]),
+    ).toEqual([
+      ["account_pool.account_updated", "ok", "device"],
+      ["account_pool.signed_in", null, null],
+    ]);
+    const victorId = (await su.query("select id from auth.user where email = 'victor@example.test'")).rows[0]
+      .id as string;
+    const alerts = (
+      await su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'account_pool.alert' and payload->>'accountId' = $2",
+        [`user:${victorId}`, target.id],
+      )
+    ).rows.map((r: { payload: Json }) => r.payload);
+    expect(alerts).toEqual([{ accountId: target.id, provider: "chatgpt", reason: "resolved" }]);
+  });
+
+  it("cancelling a reconnect keeps the slot on its device: no sign-out is sent", async () => {
+    const target = await insertSlot(spare.deviceId, "keep@acme");
+    const signIn = await ok(startAgain(spare.deviceId, target.id));
+    const cmd = await spare.device.command("account.login");
+    expect(cmd.payload).toMatchObject({ slotId: target.slotId });
+    const logouts = async () =>
+      Number(
+        (
+          await su.query(
+            "select count(*) from app.device_commands where device_id = $1 and kind = 'account.logout'",
+            [spare.deviceId],
+          )
+        ).rows[0].count,
+      );
+    const before = await logouts();
+    const cancelled = await ok(cancel(victor, spare.deviceId));
+    expect(cancelled).toMatchObject({ id: signIn.id, state: "error", error: { code: "cancelled" } });
+    expect(await logouts()).toBe(before);
+    expect(
+      (
+        await su.query("select removed_at, credential_state from app.account_pool_accounts where id = $1", [
+          target.id,
+        ])
+      ).rows[0],
+    ).toEqual({ removed_at: null, credential_state: "needs_sign_in" });
   });
 });

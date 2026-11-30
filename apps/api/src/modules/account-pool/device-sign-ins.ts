@@ -21,6 +21,7 @@ import {
   loadDeviceAccess,
 } from "../device";
 import { createPermissionService } from "../organization";
+import { setCredentialHealth } from "./health";
 import { insertPoolAccount, type PoolAccountRow } from "./store";
 
 /**
@@ -57,6 +58,8 @@ interface SignInRecord {
   expiresAt: string | null;
   error: { code: PoolSignInErrorCode; message: string } | null;
   accountId: string | null;
+  /** 07.13.1.1.1 (D-08): the live slot account this sign-in signs in again (Reconnect); absent for a new slot. */
+  reconnect?: string | null;
 }
 
 const MESSAGES: Record<PoolSignInErrorCode, string> = {
@@ -209,6 +212,16 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
             slotId: rec.slotId,
             planType,
           }));
+        // 07.13.1.1.1 (D-08): a slot signed in again is usable again (reason cleared, the refresh time, admins told).
+        if (existing) {
+          await setCredentialHealth(
+            tx,
+            { audit: core.audit, realtime: core.realtime },
+            existing,
+            { state: "ok", source: "device", refreshedAt: new Date() },
+            { deviceId: rec.deviceId },
+          );
+        }
         await core.audit.record(tx, {
           action: "account_pool.signed_in",
           resourceType: "account_pool_account",
@@ -344,6 +357,33 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
     }
   }
 
+  /**
+   * 07.13.1.1.1 (D-08): the live `device_slot` account a Reconnect signs in again. Another organization's (RLS), a
+   * removed one or another kind is 404 `account_not_found`; a slot of another device is 409 `wrong_device`.
+   */
+  async function liveSlot(
+    tx: Tx,
+    accountId: string,
+    deviceId: string,
+  ): Promise<PoolAccountRow & { slotId: string }> {
+    const [row] = await tx
+      .select()
+      .from(accountPoolAccounts)
+      .where(
+        and(
+          eq(accountPoolAccounts.id, accountId),
+          eq(accountPoolAccounts.provider, "chatgpt"),
+          eq(accountPoolAccounts.kind, "device_slot"),
+          isNull(accountPoolAccounts.removedAt),
+        ),
+      );
+    if (!row?.slotId) throw notFound("This account is not in the pool.", "account_not_found");
+    if (row.deviceId !== deviceId) {
+      throw conflict("This account lives on another device. Reconnect it there.", "wrong_device");
+    }
+    return { ...row, slotId: row.slotId };
+  }
+
   const requireHub = (): DeviceHub => {
     if (!hub) throw new Error("device sign-ins need the device hub");
     return hub;
@@ -361,29 +401,33 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
     const rec = await core.db.withTenant(ctx, async (tx) => {
       const [d] = await tx.select().from(devices).where(eq(devices.id, body.deviceId));
       if (!d) throw notFound("Device not found");
+      // 07.13.1.1.1 (D-08): Reconnect. The live slot account of this very device (RLS: never another
+      // organization's), signed in again under its own slot id and label: no full-pool refusal, no new row.
+      const again = body.accountId ? await liveSlot(tx, body.accountId, d.id) : null;
       await refuseDevice(tx, d);
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtextextended(${`account_pool_sign_in:${org}:${d.id}`}, 0))`,
       );
       const cur = await read(org, d.id);
       if (isActive(cur) && aged(cur) === null) return cur;
-      await refuseFullPool(tx, d.id);
+      if (!again) await refuseFullPool(tx, d.id);
 
       const id = randomUUID();
-      const slotId = randomUUID();
-      const payload: AccountLoginPayload = { provider: "chatgpt", slotId, label: body.label };
+      const slotId = again?.slotId ?? randomUUID();
+      const label = again?.label ?? body.label;
+      const payload: AccountLoginPayload = { provider: "chatgpt", slotId, label };
       await h.enqueue(tx, { id, deviceId: d.id, workSessionId: null, kind: "account.login", payload });
       await core.audit.record(tx, {
         action: "account_pool.sign_in_started",
         resourceType: "account_pool",
         deviceId: d.id,
-        metadata: { provider: "chatgpt", deviceId: d.id, slotId, label: body.label },
+        metadata: { provider: "chatgpt", deviceId: d.id, slotId, label },
       });
       const next: SignInRecord = {
         id,
         deviceId: d.id,
         slotId,
-        label: body.label,
+        label,
         state: "starting",
         startedAt: new Date().toISOString(),
         startedBy: tenantOf(tx).userId ?? null,
@@ -392,6 +436,7 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
         expiresAt: null,
         error: null,
         accountId: null,
+        reconnect: again?.id ?? null,
       };
       // Written before commit, so a fast device report always finds its flow.
       await writeActive(org, next);
@@ -467,8 +512,11 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
       org,
       rec,
       async (tx) => {
-        const payload: AccountLogoutPayload = { slotId: rec.slotId };
-        await h.enqueue(tx, { deviceId, workSessionId: null, kind: "account.logout", payload });
+        // 07.13.1.1.1 (D-08): a Reconnect's slot is a live pool account; cancelling never signs it out or removes it.
+        if (!rec.reconnect) {
+          const payload: AccountLogoutPayload = { slotId: rec.slotId };
+          await h.enqueue(tx, { deviceId, workSessionId: null, kind: "account.logout", payload });
+        }
         await core.audit.record(tx, {
           action: "account_pool.sign_in_failed",
           resourceType: "account_pool",

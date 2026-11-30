@@ -4,6 +4,7 @@ import {
   AccountUsageSnapshot,
   type AddClaudeTokenRequest,
   normalizeStrategy,
+  POOL_KEEPALIVE,
   POOL_LIMITS,
   type PoolAccount,
   type PoolAccountKind,
@@ -19,6 +20,7 @@ import { and, asc, count, eq, inArray, isNull, max, sql } from "drizzle-orm";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { AuditService } from "../audit";
 import type { SecretsService } from "../secrets";
+import { type PoolHealthPorts, setCredentialHealth } from "./health";
 import { replacePoolToken, sealPoolToken } from "./tokens";
 
 /**
@@ -61,6 +63,18 @@ export function poolAccountStatus(
   return "ready";
 }
 
+/**
+ * When the credential expires (07.13.1.1.1, D-07): the stored `credential_expires_at`, else for a Claude setup-token
+ * its creation plus the token's lifetime (a token added before the expiry was stored), else unknown (null).
+ */
+export function credentialExpiry(
+  row: Pick<PoolAccountRow, "kind" | "credentialExpiresAt" | "createdAt">,
+): Date | null {
+  if (row.credentialExpiresAt !== null) return new Date(row.credentialExpiresAt);
+  if (row.kind !== "token") return null;
+  return new Date(new Date(row.createdAt).getTime() + POOL_KEEPALIVE.claudeTokenLifetimeDays * 86_400_000);
+}
+
 /** The admin DTO: no token, no secret id, no slot id, no profile id (P1); a slot carries its device. */
 export function toPoolAccount(
   row: PoolAccountRow,
@@ -94,6 +108,9 @@ export function toPoolAccount(
     origin: row.origin,
     device,
     createdAt: iso(row.createdAt),
+    needsSignInReason: row.credentialState === "needs_sign_in" ? row.needsSignInReason : null,
+    expiresAt: credentialExpiry(row)?.toISOString() ?? null,
+    lastRefreshAt: isoOrNull(row.lastRefreshAt),
   };
 }
 
@@ -190,6 +207,8 @@ export interface NewPoolAccount {
   slotId?: string | null;
   cellProfileId?: string | null;
   planType?: string | null;
+  /** When the credential expires (a Claude setup-token: now + its lifetime). */
+  credentialExpiresAt?: Date | null;
 }
 
 /**
@@ -230,6 +249,7 @@ export async function insertPoolAccount(
       cellProfileId: input.cellProfileId ?? null,
       origin,
       planType: input.planType ?? null,
+      credentialExpiresAt: input.credentialExpiresAt?.toISOString() ?? null,
       createdBy: tenantOf(tx).userId ?? null,
     })
     .returning();
@@ -247,10 +267,32 @@ export async function insertPoolAccount(
 // ---------------------------------------------------------------- admin writes (PD-19, PD-20, PD-25)
 
 /** What the writes need; `onChange` is called once per successful write, inside its transaction. */
-export interface PoolPorts {
+export interface PoolPorts extends PoolHealthPorts {
   audit: AuditService;
   secrets: SecretsService;
   onChange?: ((tx: Tx, change: PoolChange) => Promise<void>) | undefined;
+}
+
+/** Options of a token write: the lifetime the token exchange answered, when it did (`expires_in`, seconds). */
+export interface TokenWriteOptions {
+  expiresInSeconds?: number | null | undefined;
+}
+
+/** The longest `expires_in` taken as given (ten years); anything else falls back to the token's lifetime. */
+const MAX_EXPIRES_IN_S = 10 * 365 * 86_400;
+
+/**
+ * A Claude setup-token's expiry (07.13.1.1.1, D-07): now + the exchange's `expires_in` when it is a positive whole
+ * number of seconds (at most ten years), else now + `POOL_KEEPALIVE.claudeTokenLifetimeDays` (a pasted token, or an
+ * answer without a usable value).
+ */
+export function tokenExpiry(now: Date, expiresInSeconds?: number | null): Date {
+  const s = expiresInSeconds;
+  const seconds =
+    typeof s === "number" && Number.isSafeInteger(s) && s > 0 && s <= MAX_EXPIRES_IN_S
+      ? s
+      : POOL_KEEPALIVE.claudeTokenLifetimeDays * 86_400;
+  return new Date(now.getTime() + seconds * 1000);
 }
 
 const accountNotFound = () => notFound("This account is not in the pool.", "account_not_found");
@@ -272,12 +314,16 @@ const policyAudit = (p: Pick<PoolPolicy, "strategy" | "scope" | "fallbackToDevic
   fallbackToDeviceLogin: p.fallbackToDeviceLogin,
 });
 
-/** A Claude setup-token, sealed to a new account at the end of the order (D-02, PD-21). */
+/**
+ * A Claude setup-token, sealed to a new account at the end of the order (D-02, PD-21), with its expiry (07.13.1.1.1,
+ * D-07: `tokenExpiry`).
+ */
 export async function addClaudeToken(
   tx: Tx,
   ports: PoolPorts,
   body: AddClaudeTokenRequest,
   now = new Date(),
+  opts: TokenWriteOptions = {},
 ): Promise<PoolAccount> {
   // The id exists before the token is sealed, so the AAD binds the ciphertext to this one account.
   const id = randomUUID();
@@ -288,15 +334,18 @@ export async function addClaudeToken(
     kind: "token",
     label: body.label,
     secretId,
+    credentialExpiresAt: tokenExpiry(now, opts.expiresInSeconds),
   });
   await ports.onChange?.(tx, { provider: row.provider, reason: "added", account: row });
   return toPoolAccount(row, new Map(), now);
 }
 
 /**
- * Label, enabled, weight, or a token account's new token (re-sealed in the same secret row; the credential is `ok`
- * again). A token for a slot or a cell profile is 409 `wrong_kind`. Audited `account_pool.account_updated` with the
- * changed keys (`tokenReplaced: true`, never the value); nothing changed writes nothing.
+ * Label, enabled, weight, or a token account's new token (re-sealed in the same secret row). A token for a slot or a
+ * cell profile is 409 `wrong_kind`. Audited `account_pool.account_updated` with the changed keys (`tokenReplaced:
+ * true`, never the value); nothing changed writes nothing. 07.13.1.1.1 (D-07, D-08): a new token gets its expiry
+ * (`tokenExpiry`), and the credential is `ok` again through `setCredentialHealth` (source `admin`): the reason, the
+ * failure count and the expiry warnings are cleared, and a needed sign-in is audited and announced as resolved.
  */
 export async function updatePoolAccount(
   tx: Tx,
@@ -304,6 +353,7 @@ export async function updatePoolAccount(
   id: string,
   body: UpdatePoolAccountRequest,
   now = new Date(),
+  opts: TokenWriteOptions = {},
 ): Promise<PoolAccount> {
   const row = await lockLiveAccount(tx, id);
   if (body.token !== undefined && row.kind !== "token") {
@@ -326,7 +376,6 @@ export async function updatePoolAccount(
   if (body.token !== undefined) {
     if (row.secretId) await replacePoolToken(tx, ports.secrets, row.secretId, row.id, body.token);
     else patch.secretId = await sealPoolToken(tx, ports.secrets, row.id, body.token);
-    patch.credentialState = "ok";
     changed.push("token");
   }
   if (changed.length === 0) return toPoolAccount(row, await poolDevices(tx, [row]), now);
@@ -348,6 +397,14 @@ export async function updatePoolAccount(
       ...(body.token !== undefined ? { tokenReplaced: true } : {}),
     },
   });
+  if (body.token !== undefined) {
+    await setCredentialHealth(tx, ports, updated, {
+      state: "ok",
+      source: "admin",
+      expiresAt: tokenExpiry(now, opts.expiresInSeconds),
+      clearExpiryWarning: true,
+    });
+  }
   await ports.onChange?.(tx, { provider: updated.provider, reason: "updated", account: updated });
   return toPoolAccount(updated, await poolDevices(tx, [updated]), now);
 }
