@@ -1035,3 +1035,207 @@ describe("the cell reports the health of its Claude token profiles (07.18-19 R2.
     expect(res.status).toBe(401);
   });
 });
+
+// ---------------------------------------------------------------- 07.13.1.1.1-06 T2: failover and truthful reports
+
+describe("a dead ChatGPT account never serves a bot; the cell's reports are recorded truthfully (07.13.1.1.1-06)", () => {
+  beforeEach(resetPool);
+
+  const DAY = 86_400_000;
+  const setHealth = (id: string, state: "ok" | "needs_sign_in", reason: string | null = null) =>
+    su.query(
+      "update app.account_pool_accounts set credential_state = $2, needs_sign_in_reason = $3 where id = $1",
+      [id, state, reason],
+    );
+  const profileRow = async (id: string): Promise<Json> =>
+    (await su.query("select * from app.account_pool_accounts where id = $1", [id])).rows[0] as Json;
+  const adminId = async (): Promise<string> =>
+    (
+      await su.query("select user_id from app.org_members where organization_id = $1 and role = 'admin'", [
+        orgA,
+      ])
+    ).rows[0]?.user_id ??
+    (await su.query("select user_id from app.org_members where organization_id = $1", [orgA])).rows[0]
+      .user_id;
+  const alertsOf = async (accountId: string): Promise<Json[]> =>
+    (
+      await su.query(
+        "select payload from app.stream_events where type = 'account_pool.alert' and payload->>'accountId' = $1 order by seq",
+        [accountId],
+      )
+    ).rows.map((r: { payload: Json }) => r.payload);
+  const auditsOf = async (id: string): Promise<Json[]> =>
+    (
+      await su.query(
+        "select action, metadata from app.audit_events where resource_id = $1 and action like 'account_pool.%' order by occurred_at, id",
+        [id],
+      )
+    ).rows as Json[];
+  /** A credential state report of the connected subscription (connected first, as the cell's sign-in would). */
+  const stateReport = async (profiles: Json[]) => {
+    await inOrgA((tx) =>
+      applySubscriptionConnected(
+        stack.built.core,
+        tx,
+        "openai-codex",
+        { email: "bots@acme", planType: "plus" },
+        { flowId: null },
+      ),
+    );
+    return cell.reportAuth({
+      provider: "openai-codex",
+      flowId: null,
+      state: "connected",
+      account: { email: "bots@acme", planType: "plus" },
+      profiles,
+    });
+  };
+  const reported = (id: string, over: Json = {}) => ({
+    profileId: poolProfileId(id),
+    email: null,
+    planType: null,
+    usable: true,
+    ...over,
+  });
+
+  it("failover orders only the ok profiles; one needing a sign-in stays listed (its sign-in kept), out of the order", async () => {
+    const p1 = await insertProfile("one@acme", { priority: 0 });
+    const p2 = await insertProfile("two@acme", { priority: 1 });
+    const p3 = await insertProfile("three@acme", { priority: 2 });
+    await setHealth(p2, "needs_sign_in", "refresh_failed");
+    const pool = (await snapshot()).accountPool;
+    expect(pool.chatgpt).toEqual({
+      order: [poolProfileId(p1), poolProfileId(p3)],
+      profiles: [
+        { accountId: p1, profileId: poolProfileId(p1), enabled: true },
+        { accountId: p2, profileId: poolProfileId(p2), enabled: true },
+        { accountId: p3, profileId: poolProfileId(p3), enabled: true },
+      ],
+    });
+  });
+
+  it("round-robin with a dead profile sends an explicit order of the ok ones (never none); all ok again, none", async () => {
+    const p1 = await insertProfile("one@acme", { priority: 0 });
+    const p2 = await insertProfile("two@acme", { priority: 1 });
+    await setPolicy("chatgpt", { strategy: "round_robin" });
+    expect((await snapshot()).accountPool.chatgpt.order).toBeNull();
+    await setHealth(p2, "needs_sign_in", "auth_failed");
+    expect((await snapshot()).accountPool.chatgpt.order).toEqual([poolProfileId(p1)]);
+    await setHealth(p2, "ok");
+    expect((await snapshot()).accountPool.chatgpt.order).toBeNull();
+    await setPolicy("chatgpt", { strategy: "failover" });
+  });
+
+  it("every enabled profile needing a sign-in withholds the provider (the pool sentence, not a dead credential)", async () => {
+    await inOrgA((tx) =>
+      applySubscriptionConnected(
+        stack.built.core,
+        tx,
+        "openai-codex",
+        { email: "bots@acme", planType: "plus" },
+        { flowId: null },
+      ),
+    );
+    const p1 = await insertProfile("one@acme", { priority: 0 });
+    const p2 = await insertProfile("two@acme", { priority: 1 });
+    await setHealth(p1, "needs_sign_in", "refresh_failed");
+    let snap = await snapshot();
+    expect(snap.subscriptions.map((s: Json) => s.id)).toEqual(["openai-codex"]);
+    expect(snap.accountPool.chatgpt.order).toEqual([poolProfileId(p2)]);
+
+    await setHealth(p2, "needs_sign_in", "expired");
+    snap = await snapshot();
+    expect(snap.subscriptions).toEqual([]);
+    expect(snap.accountPool.withheldByPool).toEqual(["openai-codex"]);
+    expect(snap.accountPool.chatgpt.order).toBeNull();
+
+    await ok(admin.request("DELETE", "/api/v1/model-providers/openai-codex"));
+  });
+
+  it("a later expiry in a state report is stored and counts as a refresh, without an audit", async () => {
+    const p = await insertProfile("one@acme");
+    const stored = new Date(Date.now() + DAY);
+    await su.query("update app.account_pool_accounts set credential_expires_at = $2 where id = $1", [
+      p,
+      stored.toISOString(),
+    ]);
+    const before = await auditsOf(p);
+    // The same expiry: stored as is, not a refresh.
+    expect((await stateReport([reported(p, { expiresAt: stored.toISOString() })])).status).toBe(200);
+    expect((await profileRow(p)).last_refresh_at).toBeNull();
+
+    const later = new Date(Date.now() + 9 * DAY);
+    const at = Date.now();
+    expect((await stateReport([reported(p, { expiresAt: later.toISOString() })])).status).toBe(200);
+    const row = await profileRow(p);
+    expect(new Date(row.credential_expires_at).getTime()).toBe(later.getTime());
+    expect(new Date(row.last_refresh_at).getTime()).toBeGreaterThanOrEqual(at - 1000);
+    expect(row.credential_state).toBe("ok");
+    expect(await auditsOf(p)).toEqual(before);
+  });
+
+  it("usable: false needs a sign-in (signed_out) through the health writer; true lifts only its own verdict", async () => {
+    const p = await insertProfile("one@acme");
+    const q = await insertProfile("two@acme", { priority: 1 });
+    expect((await stateReport([reported(p, { usable: false }), reported(q)])).status).toBe(200);
+    expect(await profileRow(p)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "signed_out",
+    });
+    expect((await auditsOf(p)).at(-1)).toMatchObject({
+      action: "account_pool.account_updated",
+      metadata: {
+        changed: ["credentialState"],
+        credentialState: "needs_sign_in",
+        reason: "signed_out",
+        source: "openclaw_cell",
+      },
+    });
+    expect(await alertsOf(p)).toEqual([{ accountId: p, provider: "chatgpt", reason: "needs_sign_in" }]);
+
+    // Usable again: its own verdict is lifted (and the admins hear it resolved).
+    expect((await stateReport([reported(p), reported(q)])).status).toBe(200);
+    expect(await profileRow(p)).toMatchObject({ credential_state: "ok", needs_sign_in_reason: null });
+    expect((await alertsOf(p)).at(-1)).toEqual({ accountId: p, provider: "chatgpt", reason: "resolved" });
+
+    // A refresh's verdict is not lifted by the cell merely holding a token; a renewed token (later expiry) lifts it.
+    await setHealth(q, "needs_sign_in", "refresh_failed");
+    expect((await stateReport([reported(p), reported(q)])).status).toBe(200);
+    expect((await profileRow(q)).credential_state).toBe("needs_sign_in");
+    await su.query("update app.account_pool_accounts set credential_expires_at = $2 where id = $1", [
+      q,
+      new Date(Date.now() + DAY).toISOString(),
+    ]);
+    const renewed = new Date(Date.now() + 9 * DAY).toISOString();
+    expect((await stateReport([reported(p), reported(q, { expiresAt: renewed })])).status).toBe(200);
+    expect(await profileRow(q)).toMatchObject({ credential_state: "ok", needs_sign_in_reason: null });
+  });
+
+  it("a finished re-sign-in of a profile needing one makes it ok, clears the reason and tells the admins resolved", async () => {
+    const p = await insertProfile("bots@acme");
+    await setHealth(p, "needs_sign_in", "refresh_failed");
+    const started = await ok(
+      admin.request("POST", CODEX, { restart: true, poolAccount: { label: "bots@acme", accountId: p } }),
+    );
+    const ev = await lastStart();
+    expect(ev.profileId).toBe(poolProfileId(p));
+    const at = Date.now();
+    const res = await connected(started.flowId, {
+      account: { email: "bots@acme.test", planType: "plus" },
+      profileId: ev.profileId,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const row = await profileRow(p);
+    expect(row).toMatchObject({ credential_state: "ok", needs_sign_in_reason: null, refresh_failures: 0 });
+    expect(new Date(row.last_refresh_at).getTime()).toBeGreaterThanOrEqual(at - 1000);
+    const admins = await adminId();
+    const alerts = (
+      await su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'account_pool.alert' and payload->>'accountId' = $2",
+        [`user:${admins}`, p],
+      )
+    ).rows.map((r: { payload: Json }) => r.payload);
+    expect(alerts).toEqual([{ accountId: p, provider: "chatgpt", reason: "resolved" }]);
+    expect((await auditsOf(p)).map((a) => a.action)).toContain("account_pool.signed_in");
+  });
+});
