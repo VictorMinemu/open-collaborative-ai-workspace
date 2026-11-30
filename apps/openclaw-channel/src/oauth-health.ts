@@ -235,13 +235,36 @@ export function createOpenClawOAuthHealth(opts: {
 
   /** The profile's stored expiry from a fresh read of the store; null when it cannot be read. */
   function expiryAfter(rt: AgentRuntimeModule | null, profileId: string): string | null {
-    if (!rt) return null;
+    return storedExpiresAt(storedAfter(rt, profileId));
+  }
+
+  /** The profile's stored credential from a fresh read of the store; undefined when it cannot be read. */
+  function storedAfter(
+    rt: AgentRuntimeModule | null,
+    profileId: string,
+  ): Record<string, unknown> | undefined {
+    if (!rt) return undefined;
     try {
       const store = rt.ensureAuthProfileStore(undefined, { allowKeychainPrompt: false }) as StoreLike;
-      return storedExpiresAt(store?.profiles?.[profileId]);
+      return store?.profiles?.[profileId];
     } catch {
-      return null;
+      return undefined;
     }
+  }
+
+  /**
+   * A transient failure, unless OpenClaw already gave the credential up: 2026.9.7 leaves its failed fence behind when a
+   * refresh throws (seen in the pinned image with no network), and only a new sign-in brings that profile back.
+   */
+  function transientAfter(
+    rt: AgentRuntimeModule | null,
+    profileId: string,
+    code: CellOAuthRefreshCode,
+  ): CellOAuthHealth {
+    const after = storedAfter(rt, profileId);
+    if (after && isRefreshFence(after) && isFailedFence(after))
+      return answer(profileId, "needs_sign_in", "fenced");
+    return answer(profileId, "transient", code, storedExpiresAt(after));
   }
 
   return {
@@ -286,15 +309,15 @@ export function createOpenClawOAuthHealth(opts: {
         if (!renewed) return answer(profileId, "needs_sign_in", "missing");
         return answer(profileId, "ok", null, expiryAfter(rt, profileId));
       } catch (error) {
-        if (signal.aborted) return answer(profileId, "transient", "timeout", expiryAfter(rt, profileId));
-        const c = classifyRefreshError(error);
-        log.info?.(`account pool: refreshing ${profileId} failed (${c.state}, ${c.code})`);
-        return answer(
-          profileId,
-          c.state,
-          c.code,
-          c.state === "transient" ? expiryAfter(rt, profileId) : null,
-        );
+        const c: RefreshErrorClass = signal.aborted
+          ? { state: "transient", code: "timeout" }
+          : classifyRefreshError(error);
+        const result =
+          c.state === "transient"
+            ? transientAfter(rt, profileId, c.code)
+            : answer(profileId, c.state, c.code);
+        log.info?.(`account pool: refreshing ${profileId} failed (${result.state}, ${result.code})`);
+        return result;
       }
     },
 

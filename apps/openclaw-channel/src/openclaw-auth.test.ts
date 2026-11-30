@@ -284,11 +284,16 @@ describe("OpenClaw auth driver", () => {
     ) as {
       fence: {
         prefix: string;
+        shape: { claimHexChars: number; digestHexChars: number };
         pending: { accessAfterPrefix: string; refreshAfterPrefix: string };
         failed: { accessAfterPrefix: string; refreshAfterPrefix: string };
       };
     };
-    const { prefix, pending, failed } = fixture.fence;
+    const { prefix, shape, pending, failed } = fixture.fence;
+    const fill = (template: string) =>
+      template
+        .replace("<claim>", "c".repeat(shape.claimHexChars))
+        .replace("<digest>", "d".repeat(shape.digestHexChars));
     const expires = Date.parse("2026-12-08T12:00:00.000Z");
     const store = {
       profiles: {
@@ -296,22 +301,22 @@ describe("OpenClaw auth driver", () => {
           type: "oauth",
           provider: "openai",
           email: "f@y.z",
-          access: prefix + failed.accessAfterPrefix,
-          refresh: prefix + failed.refreshAfterPrefix,
+          access: prefix + fill(failed.accessAfterPrefix),
+          refresh: prefix + fill(failed.refreshAfterPrefix),
           expires: 1,
         },
         "openai:pool-p": {
           type: "oauth",
           provider: "openai",
-          access: prefix + pending.accessAfterPrefix,
-          refresh: prefix + pending.refreshAfterPrefix,
+          access: prefix + fill(pending.accessAfterPrefix),
+          refresh: prefix + fill(pending.refreshAfterPrefix),
           expires: 1,
         },
         "openai:pool-h": {
           type: "oauth",
           provider: "openai",
           access: "a",
-          refresh: prefix + failed.refreshAfterPrefix,
+          refresh: prefix + fill(failed.refreshAfterPrefix),
         },
         "openai:pool-ok": {
           type: "oauth",

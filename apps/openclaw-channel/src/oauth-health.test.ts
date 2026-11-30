@@ -19,6 +19,7 @@ type Fixture = {
   fence: {
     prefix: string;
     expiresMarker: number;
+    shape: { claimHexChars: number; digestHexChars: number };
     pending: { accessAfterPrefix: string; refreshAfterPrefix: string };
     failed: { accessAfterPrefix: string; refreshAfterPrefix: string };
   };
@@ -38,7 +39,7 @@ const fixture = JSON.parse(
   readFileSync(new URL("./testing/fixtures/openclaw-2026.9.7-oauth.json", import.meta.url), "utf8"),
 ) as Fixture;
 
-const SENTINEL = "eyJhbGciOiJSUzI1NiJ9.SENTINEL-access-token-0123456789abcdefghijklmnopqrstuvwxyz";
+const SENTINEL = "fake-access-token-SENTINEL-not-a-secret";
 const NOW = Date.parse("2026-11-30T12:00:00.000Z");
 const IN_8_DAYS = NOW + 8 * 24 * 3_600_000;
 const IN_1_HOUR = NOW + 3_600_000;
@@ -52,14 +53,19 @@ function sampleError(s: Fixture["samples"][number]): Error {
   return e;
 }
 
+/** The fence shapes are templates in the fixture (no secret-looking literal); filled with low-entropy hex here. */
+const fenceValue = (shape: string) =>
+  shape
+    .replace("<claim>", "c".repeat(fixture.fence.shape.claimHexChars))
+    .replace("<digest>", "d".repeat(fixture.fence.shape.digestHexChars));
 const pendingFence = {
-  access: fixture.fence.prefix + fixture.fence.pending.accessAfterPrefix,
-  refresh: fixture.fence.prefix + fixture.fence.pending.refreshAfterPrefix,
+  access: fixture.fence.prefix + fenceValue(fixture.fence.pending.accessAfterPrefix),
+  refresh: fixture.fence.prefix + fenceValue(fixture.fence.pending.refreshAfterPrefix),
   expires: fixture.fence.expiresMarker,
 };
 const failedFence = {
-  access: fixture.fence.prefix + fixture.fence.failed.accessAfterPrefix,
-  refresh: fixture.fence.prefix + fixture.fence.failed.refreshAfterPrefix,
+  access: fixture.fence.prefix + fenceValue(fixture.fence.failed.accessAfterPrefix),
+  refresh: fixture.fence.prefix + fenceValue(fixture.fence.failed.refreshAfterPrefix),
   expires: fixture.fence.expiresMarker,
 };
 
@@ -305,6 +311,22 @@ describe("createOpenClawOAuthHealth: refresh", () => {
       code: "network",
     });
     expect(oc.lines.join("\n")).not.toContain("SENTINEL");
+  });
+
+  it("a transient error that left OpenClaw's failed fence behind is needs_sign_in / fenced (seen in the pinned image)", async () => {
+    const dns = fixture.samples.find((s) => s.message.includes("EAI_AGAIN"))!;
+    const store: Store = { profiles: { "openai:pool-a": oauth() } };
+    const oc = fakeOpenClaw(store, async () => {
+      // What 2026.9.7 does when its refresh throws: the claimed generation stays fenced, terminally.
+      store.profiles["openai:pool-a"] = oauth(failedFence);
+      throw sampleError(dns);
+    });
+    expect(await oc.health.refresh("openai:pool-a", new AbortController().signal)).toEqual({
+      profileId: "openai:pool-a",
+      state: "needs_sign_in",
+      expiresAt: null,
+      code: "fenced",
+    });
   });
 
   it("an aborted refresh (the keep-alive's 60 s) is transient / timeout", async () => {

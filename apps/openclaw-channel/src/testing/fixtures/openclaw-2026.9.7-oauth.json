@@ -38,15 +38,22 @@
     "prefixLine": 6,
     "prefix": "openclaw-oauth-refresh-fence:v1:",
     "expiresMarker": 1,
+    "shape": {
+      "lines": "7-8",
+      "note": "<claim> = 32 lowercase hex chars, <digest> = 64 lowercase hex chars (a sha256 of the secret, never the secret)",
+      "claimHexChars": 32,
+      "digestHexChars": 64
+    },
     "pending": {
-      "lines": "7-8, 58-66",
-      "accessAfterPrefix": "0123456789abcdef0123456789abcdef:access:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      "refreshAfterPrefix": "0123456789abcdef0123456789abcdef:refresh:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      "lines": "58-66",
+      "accessAfterPrefix": "<claim>:access:<digest>",
+      "refreshAfterPrefix": "<claim>:refresh:<digest>"
     },
     "failed": {
       "lines": "78-85",
-      "accessAfterPrefix": "0123456789abcdef0123456789abcdef:failed:access:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      "refreshAfterPrefix": "0123456789abcdef0123456789abcdef:failed:refresh:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      "accessAfterPrefix": "<claim>:failed:access:<digest>",
+      "refreshAfterPrefix": "<claim>:failed:refresh:<digest>",
+      "observed": "a forced refresh that throws (here: no network) leaves this failed fence with expires 1; a further resolveApiKeyForProfile answers null (pinned image, docker run --network none, fake tokens)"
     }
   },
   "refreshFailure": {
@@ -209,6 +216,12 @@
       "message": "This operation was aborted",
       "name": "AbortError",
       "expect": { "state": "transient", "code": "timeout" }
+    },
+    {
+      "what": "DNS failure, captured from the pinned image (--network none, fake tokens)",
+      "message": "OAuth token refresh failed for openai: OpenAI Codex token refresh error: getaddrinfo EAI_AGAIN auth.openai.com. Please try again or re-authenticate.",
+      "name": "OAuthRefreshFailureError",
+      "expect": { "state": "transient", "code": "network" }
     },
     {
       "what": "ECONNRESET",
