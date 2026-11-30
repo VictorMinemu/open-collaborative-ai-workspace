@@ -41,7 +41,12 @@ import {
   replyIdempotencyKey,
 } from "./mention-mapper.js";
 import type { PluginInstaller } from "./plugin-installer.js";
-import type { AgentProvisioningResult } from "./reconciler.js";
+import {
+  type AgentProvisioningResult,
+  providerNotConfiguredDetail,
+  SUBSCRIPTION_NOT_SIGNED_IN,
+  SUBSCRIPTION_WITHHELD,
+} from "./reconciler.js";
 import type { SubscriptionAuth } from "./subscription-auth.js";
 import type { TaskTurnOutcome } from "./tool-guard.js";
 import { CONSULT_TOOL_NAME, TASK_CONTINUE_TOOL, TASK_TOOL_NAMES } from "./turn-scoped-tools.js";
@@ -130,6 +135,8 @@ export type BridgeOptions = {
    * omitted → those commands are ignored. Runs in the background; never throws.
    */
   keepAlive?: { handle(event: AccountPoolKeepAliveEventType): Promise<void> };
+  /** Clock for the status re-sync window (tests); default `Date.now`. */
+  now?: () => number;
 };
 
 /**
@@ -190,6 +197,32 @@ export const FAILURE_REPLY = "Sorry, I couldn't generate a reply right now. Plea
 /** Reply when the model provider rejected the cell's credentials (bad key, expired/revoked sign-in). */
 export const AUTH_FAILURE_REPLY =
   "I couldn't reach my model: the provider rejected my credentials. An admin can reconnect it in Settings › Models.";
+
+/** 07.13.1.1.1 (D-03): a bot in `error` because its model provider is not in the cell's config. */
+export const PROVIDER_MISSING_REPLY =
+  "I'm not set up yet: my model provider isn't configured. An admin can fix it in Settings › Models.";
+
+/** 07.13.1.1.1 (D-03): a bot in `error` for any other (or an unknown) reason. */
+export const UNAVAILABLE_REPLY = "I can't answer right now. An admin needs to check me in Settings › Bots.";
+
+/** A bot in `error` re-syncs the cell before answering with its status at most once in this window. */
+export const STATUS_RESYNC_MS = 60_000;
+
+/**
+ * 07.13.1.1.1 (D-03): the fixed sentence a bot in `error` answers with, chosen by the reconciler's exact detail (never
+ * by matching free text): no sign-in or withheld by the pool → AUTH_FAILURE_REPLY; provider missing →
+ * PROVIDER_MISSING_REPLY; anything else (or no result) → UNAVAILABLE_REPLY.
+ */
+export function statusReplyFor(agent: CellAgent, result: AgentProvisioningResult | undefined): string {
+  const detail = result?.detail;
+  if (detail === SUBSCRIPTION_NOT_SIGNED_IN || detail === SUBSCRIPTION_WITHHELD) return AUTH_FAILURE_REPLY;
+  if (detail !== undefined) {
+    const slash = agent.modelRef.indexOf("/");
+    const providerId = slash > 0 ? agent.modelRef.slice(0, slash) : agent.model.providerId;
+    if (detail === providerNotConfiguredDetail(providerId)) return PROVIDER_MISSING_REPLY;
+  }
+  return UNAVAILABLE_REPLY;
+}
 
 /** OpenClaw's own user-facing text for a failed turn; never forward it, treat it as a failure. */
 const OPENCLAW_GENERIC_FAILURE = /^\W*Something went wrong while processing your request/i;
@@ -267,6 +300,11 @@ export function createBridge(opts: BridgeOptions) {
   /** The one refresh queued behind the flight (see `refreshCell`). */
   let queued: Promise<CellSnapshot> | null = null;
   let lastSnapshot: CellSnapshot | undefined;
+  const now = opts.now ?? Date.now;
+  /** 07.13.1.1.1 (D-03): each bot's result from the last reconcile (its real status here, even if a report failed). */
+  const lastResults = new Map<string, AgentProvisioningResult>();
+  /** When a turn for a bot in `error` last re-synced the cell (at most once per STATUS_RESYNC_MS). */
+  let lastStatusResyncAt = Number.NEGATIVE_INFINITY;
 
   async function reportStatuses(results: AgentProvisioningResult[]): Promise<void> {
     for (const r of results) {
@@ -296,6 +334,8 @@ export function createBridge(opts: BridgeOptions) {
     const readySubscriptions = opts.subscriptions ? await opts.subscriptions.sync(cell) : new Set<string>();
     const { changed, results } = await opts.port.reconcile(cell, { readySubscriptions });
     lastSnapshot = cell;
+    lastResults.clear();
+    for (const r of results) lastResults.set(r.agentId, r);
     log.info?.(
       `cell synced: ${cell.agents.length} bot(s), ${cell.providers.length} provider(s), ${cell.mcpServers?.length ?? 0} MCP server(s)${changed ? ", OpenClaw updated" : ""}`,
     );
@@ -455,6 +495,51 @@ export function createBridge(opts: BridgeOptions) {
     if (facts) await reportSkipped(facts, `seq=${frame.seq}: ${frame.type}`);
   }
 
+  /** The bot's status in this cell: the last reconcile's result, else the API's (a disabled bot stays disabled). */
+  function statusOf(agent: CellAgent): CellAgent["status"] {
+    if (agent.status === "disabled") return "disabled";
+    return lastResults.get(agent.id)?.status ?? agent.status;
+  }
+
+  /**
+   * 07.13.1.1.1 (D-03): a turn for a bot in `error` posts its status sentence once (`evt:<eventId>:status`, typing on
+   * and off) and never reaches OpenClaw; a chain or task turn reports done as `failed`. Ids only in the log.
+   */
+  async function answerStatus(
+    event: ChainFacts,
+    label: string,
+    agent: CellAgent,
+    mention: MappedMention,
+  ): Promise<void> {
+    const stopTyping = startTyping(mention);
+    try {
+      await opts.client
+        .postMessage(
+          {
+            agentId: mention.ocwAgentId,
+            conversationId: mention.conversationId,
+            threadRootMessageId: mention.threadRootId,
+            inReplyToMessageId: mention.messageId,
+            eventId: event.eventId,
+            text: statusReplyFor(agent, lastResults.get(agent.id)),
+            idempotencyKey: `evt:${event.eventId}:status`,
+          },
+          opts.signal,
+        )
+        .catch((error: unknown) => {
+          if (opts.signal.aborted) throw error;
+          const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
+          log.warn?.(`${label} ${event.eventId}: status reply not posted (${status})`);
+        });
+      log.info?.(`${label} ${event.eventId} for bot ${agent.id} in error; answered with its status`);
+    } finally {
+      if (reportsDone(event) && !opts.signal.aborted) {
+        await reportDone(event, mention.ocwAgentId, label, false);
+      }
+      await stopTyping();
+    }
+  }
+
   async function runTurn(
     event: ChainFacts,
     label: string,
@@ -474,6 +559,23 @@ export function createBridge(opts: BridgeOptions) {
       log.info?.(`${label} ${event.eventId} for disabled agent ${agent.id}; skipped`);
       await reportSkipped(event, label);
       return;
+    }
+    // 07.13.1.1.1 (D-01, D-03): a bot in `error` is kept in OpenClaw but never dispatched; it answers why.
+    if (statusOf(agent) === "error") {
+      if (now() - lastStatusResyncAt >= STATUS_RESYNC_MS) {
+        lastStatusResyncAt = now();
+        await refreshCell().catch(() => undefined);
+        agent = agents.get(event.agent.id) ?? agent;
+      }
+      if (agent.status === "disabled") {
+        log.info?.(`${label} ${event.eventId} for disabled agent ${agent.id}; skipped`);
+        await reportSkipped(event, label);
+        return;
+      }
+      if (statusOf(agent) === "error") {
+        await answerStatus(event, label, agent, map(agent));
+        return;
+      }
     }
     const mention = map(agent);
     const doneTurn = reportsDone(event);

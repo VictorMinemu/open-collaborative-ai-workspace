@@ -131,8 +131,7 @@ function scriptedPort(): ScriptedPort {
     },
     async reconcile(cell: CellSnapshot) {
       port.reconciles += 1;
-      const results =
-        port.results ?? cell.agents.map((a) => ({ agentId: a.id, status: "ready" as const }));
+      const results = port.results ?? cell.agents.map((a) => ({ agentId: a.id, status: "ready" as const }));
       return { changed: false, results };
     },
   };
@@ -206,7 +205,9 @@ describe("Task 1 (D-01, D-03): a bot in error answers why instead of reaching Op
   it("withheld by the pool → AUTH_FAILURE_REPLY; provider missing → PROVIDER_MISSING_REPLY; anything else → UNAVAILABLE_REPLY", async () => {
     const cases: Array<[AgentProvisioningResult[], string]> = [
       [errorResult(SUBSCRIPTION_WITHHELD), AUTH_FAILURE_REPLY],
-      [errorResult(providerNotConfiguredDetail("anthropic")), PROVIDER_MISSING_REPLY],
+      [errorResult(providerNotConfiguredDetail("fake")), PROVIDER_MISSING_REPLY],
+      // Another provider's detail is not this bot's: the generic sentence.
+      [errorResult(providerNotConfiguredDetail("anthropic")), UNAVAILABLE_REPLY],
       [errorResult("Something else entirely"), UNAVAILABLE_REPLY],
       [errorResult(), UNAVAILABLE_REPLY],
     ];
@@ -224,7 +225,9 @@ describe("Task 1 (D-01, D-03): a bot in error answers why instead of reaching Op
     expect(PROVIDER_MISSING_REPLY).toBe(
       "I'm not set up yet: my model provider isn't configured. An admin can fix it in Settings › Models.",
     );
-    expect(UNAVAILABLE_REPLY).toBe("I can't answer right now. An admin needs to check me in Settings › Bots.");
+    expect(UNAVAILABLE_REPLY).toBe(
+      "I can't answer right now. An admin needs to check me in Settings › Bots.",
+    );
   });
 
   it("a re-sync that finds the bot ready dispatches the turn as usual", async () => {
