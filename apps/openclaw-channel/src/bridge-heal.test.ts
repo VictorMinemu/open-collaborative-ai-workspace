@@ -442,3 +442,19 @@ describe("the drain and the restart (D-03): never cut another turn", () => {
     expect(texts().at(-1)).toBe("Hi from c1.");
   });
 });
+
+describe("the fake Agent Channel API's POST /runtime-heal (the smoke's `runtimeHeal`)", () => {
+  it("records what the client reports; a body the mirror refuses is a 400 and is not recorded", async () => {
+    const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
+    await client.reportRuntimeHeal({ reason: "agent_db_identity", agentId: A.id, restarting: true });
+    const bad = await fetch(`${api.url}/agent-channel/v1/runtime-heal`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${api.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ reason: "agent_db_identity", agentId: A.id, restarting: true, text: "x" }),
+    });
+    expect(bad.status).toBe(400);
+    expect(api.runtimeHeal).toEqual([{ reason: "agent_db_identity", agentId: A.id, restarting: true }]);
+    const state = (await (await fetch(`${api.url}/__test/state`)).json()) as { runtimeHeal: unknown[] };
+    expect(state.runtimeHeal).toEqual(api.runtimeHeal);
+  });
+});
