@@ -261,6 +261,12 @@ the job workers unless `OCW_JOBS_WORKER=off` is set in `.env` (keep at least one
 passwords through Keychain, limits, retention and troubleshooting:
 [self-hosting/automations.md](self-hosting/automations.md).
 
+The same workers keep the [subscription account pool](self-hosting/account-pool.md) signed in on its own: the bots'
+ChatGPT accounts every 6 hours (inside the bots runtime), members' own ChatGPT sign-ins for AI chats daily, and Codex
+accounts on devices through each device's runtime (0.5.4 or newer). An account is renewed only when it is close to
+expiry or unused for 3 days, and never by calling a model. Claude setup-tokens cannot be renewed: admins are warned 30
+and 7 days before they expire ([ADR-0048](adr/0048-subscription-pool-keep-alive-and-bot-reliability.md)).
+
 ## Long bot conversations
 
 When a bot's conversation outgrows its model, the cell summarizes the older part. How (strict summaries, identifiers,
@@ -391,6 +397,23 @@ Check free space with `docker system df`.
 
 **The OpenClaw cell is not healthy yet.** On first boot its gateway can take a few minutes; `--wait` waits for it.
 `docker compose logs openclaw` shows its progress.
+
+**A bot stopped answering after a sign-in problem.** Since v0.5.4 a bot whose account was refused or could not be
+renewed answers why instead of failing silently ("I couldn't reach my model: the provider rejected my credentials…"),
+and its conversations are kept.
+
+- **Admins see it on every page:** a line at the top, for example "ChatGPT account “Ops” needs a new sign-in", with
+  **Reconnect**. It leads to **Settings › Account pool**, where the account shows **Needs sign-in** and the reason
+  ("Renewal failed", "The provider refused it", "Sign-in expired"). **Reconnect** signs that same account in again;
+  meanwhile the bots use the pool's other ready accounts.
+- **Restarting the bots runtime is no longer the fix.** If OpenClaw's agent store gets stuck, the runtime restarts
+  itself once: the bot says "Something went wrong in my runtime. I'm restarting it and will answer here in a minute.",
+  `docker compose logs openclaw` shows `restarting the OpenClaw gateway process after repeated agent database identity
+  errors (bot <id>)`, and the bot answers the same message afterwards. It restarts itself at most once every 15
+  minutes and 4 times a day.
+- **Only if it refuses** (the bot says "Ask an admin to restart the bots runtime." and the log shows `gateway restart
+  refused for bot <id> (…)`, for example `rate limited` or `other turns still running`), run
+  `docker compose restart openclaw`. Its state volume stays.
 
 ## Uninstall
 
