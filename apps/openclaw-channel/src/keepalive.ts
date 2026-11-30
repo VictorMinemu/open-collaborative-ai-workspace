@@ -12,9 +12,10 @@ import { isChatgptProfileId, type OAuthHealthDriver } from "./oauth-health.js";
  * queue, lock and fences, so there is no rotation race with OpenClaw's on-use refreshes), one at a time, and the result
  * goes back in one `POST /pool-health { claude: [], chatgpt }`.
  *
- * Bounded: only the `openai:` ids the API listed, at most 20 (`POOL_LIMITS.accountsPerProvider`), 60 s per profile, one
- * run at a time (a command arriving during a run is queued once, a further one is dropped: the next 6 h tick repeats
- * it). Every refresh of this module goes through one queue, so the same profile is never refreshed twice at once.
+ * Bounded: only the `openai:` ids the API listed, at most 20 (`POOL_LIMITS.accountsPerProvider`), a 60 s wait per profile
+ * (never an abort: a slow refresh finishes in the background and reports late, review HI-06), one run at a time (a
+ * command arriving during a run is queued once, a further one is dropped: the next 6 h tick repeats it). Every refresh
+ * of this module goes through one queue, so the same profile is never refreshed twice at once.
  *
  * Ids, states, codes and stored expiries only: the driver's answer is cut down to the contract's four fields, and no
  * error text is ever logged or reported (the access token a refresh produced never leaves the driver).
@@ -108,30 +109,51 @@ export function createCellKeepAlive(opts: {
     return { profileId, state: "transient", expiresAt: null, code };
   }
 
-  /** One forced refresh through the shared queue, cut at `timeoutMs`. Never throws. */
-  function refreshOne(profileId: string): Promise<CellOAuthHealth> {
-    return exclusive(async () => {
-      const abort = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timedOut = new Promise<CellOAuthHealth>((resolve) => {
-        timer = setTimeout(() => {
-          abort.abort();
-          resolve(transient(profileId, "timeout"));
-        }, timeoutMs);
-      });
-      try {
+  /**
+   * One forced refresh through the shared queue. Never aborted (review HI-06: in OpenClaw 2026.9.7 a refresh that throws
+   * mid-exchange leaves the failed fence, and the single-use refresh token may already be rotated): after `timeoutMs`
+   * the caller gets `transient` / `timeout`, while the refresh goes on in the background and keeps the queue held, so no
+   * other refresh starts until it settled. Its real result is then handed to `late` (reported by the caller). Never
+   * throws.
+   */
+  function refreshOne(
+    profileId: string,
+    late: (health: CellOAuthHealth) => Promise<void>,
+  ): Promise<CellOAuthHealth> {
+    return new Promise<CellOAuthHealth>((resolve) => {
+      void exclusive(async () => {
         const refreshed = Promise.resolve()
-          .then(() => opts.health.refresh(profileId, abort.signal))
+          .then(() => opts.health.refresh(profileId))
           .then(
             (answer) => sanitize(profileId, answer),
             () => transient(profileId, "unknown"),
           );
-        return await Promise.race([refreshed, timedOut]);
-      } finally {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const first = await Promise.race([
+          refreshed,
+          new Promise<null>((r) => {
+            timer = setTimeout(() => r(null), timeoutMs);
+          }),
+        ]);
         clearTimeout(timer);
-      }
+        if (first) {
+          resolve(first);
+          return;
+        }
+        resolve(transient(profileId, "timeout"));
+        // The queue stays held until OpenClaw's refresh settles: never a second refresh beside it.
+        const result = await refreshed;
+        log.info?.(
+          `account pool: refreshing ${profileId} settled after the ${Math.round(timeoutMs / 1000)} s wait (${result.state})`,
+        );
+        void late(result).catch(() => undefined);
+      });
     });
   }
+
+  /** A refresh that settled after its wait: its real result goes to the API (ok resets, needs_sign_in marks). */
+  const reportLate = (health: CellOAuthHealth) =>
+    report({ claude: [], chatgpt: [health] }, "account pool: a refresh that settled late");
 
   async function report(body: AgentChannelPoolHealthReport, what: string): Promise<void> {
     try {
@@ -172,7 +194,7 @@ export function createCellKeepAlive(opts: {
       return;
     }
     const chatgpt: CellOAuthHealth[] = [];
-    for (const id of ids) chatgpt.push(await refreshOne(id));
+    for (const id of ids) chatgpt.push(await refreshOne(id, reportLate));
     log.info?.(`${label}: ${counts(chatgpt)}`);
     await report({ claude: [], chatgpt }, label);
   }
@@ -190,7 +212,11 @@ export function createCellKeepAlive(opts: {
     // Claimed before the refresh, so a concurrent refusal of the same profile does not force a second one.
     for (const id of due) lastForcedAt.set(id, now());
     for (const id of due) {
-      const health = await refreshOne(id);
+      const health = await refreshOne(id, async (settled) => {
+        // Renewed after all: the profile deserves its turn back now; anything else is reported as it is.
+        if (settled.state === "ok") await opts.health.clearAuthCooldown(id).catch(() => false);
+        await reportLate(settled);
+      });
       if (health.state !== "ok") {
         failed.push(health);
         continue;

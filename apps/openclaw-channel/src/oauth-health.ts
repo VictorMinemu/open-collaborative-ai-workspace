@@ -40,8 +40,11 @@ export type OAuthProfileState = { profileId: string; expiresAt: string | null; u
 export interface OAuthHealthDriver {
   /** The ChatGPT OAuth profiles in the shared store, read-only. */
   profiles(): Promise<OAuthProfileState[]>;
-  /** OpenClaw's own forced refresh of one profile; the access token it returns is dropped at once. Never throws. */
-  refresh(profileId: string, signal: AbortSignal): Promise<CellOAuthHealth>;
+  /**
+   * OpenClaw's own forced refresh of one profile; the access token it returns is dropped at once. Never throws. Takes no
+   * abort signal on purpose (review HI-06): a refresh cut mid-exchange leaves OpenClaw's failed fence.
+   */
+  refresh(profileId: string): Promise<CellOAuthHealth>;
   /** Clears that profile's auth cooldown / disable window; false when there was nothing to clear. Never throws. */
   clearAuthCooldown(profileId: string): Promise<boolean>;
   /** Profile ids of `provider` with an `auth` / `auth_permanent` failure at or after `sinceMs`. Never throws. */
@@ -296,7 +299,7 @@ export function createOpenClawOAuthHealth(opts: {
       return out;
     },
 
-    async refresh(profileId, signal) {
+    async refresh(profileId) {
       if (!isChatgptProfileId(profileId)) return answer(profileId, "needs_sign_in", "missing");
       let rt: AgentRuntimeModule | null = null;
       try {
@@ -318,14 +321,11 @@ export function createOpenClawOAuthHealth(opts: {
             store,
             profileId,
             forceRefresh: true,
-            signal,
           })) != null;
         if (!renewed) return answer(profileId, "needs_sign_in", "missing");
         return answer(profileId, "ok", null, expiryAfter(rt, profileId));
       } catch (error) {
-        const c: RefreshErrorClass = signal.aborted
-          ? { state: "transient", code: "timeout" }
-          : classifyRefreshError(error);
+        const c: RefreshErrorClass = classifyRefreshError(error);
         const result =
           c.state === "transient"
             ? transientAfter(rt, profileId, c.code)

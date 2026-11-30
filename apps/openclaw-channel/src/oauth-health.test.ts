@@ -227,8 +227,7 @@ const oauth = (over: Record<string, unknown> = {}) => ({
 describe("createOpenClawOAuthHealth: refresh", () => {
   it("calls OpenClaw's resolveApiKeyForProfile with forceRefresh and answers ok with the re-read expiry", async () => {
     const oc = fakeOpenClaw({ profiles: { "openai:pool-a": oauth() } });
-    const signal = new AbortController().signal;
-    const result = await oc.health.refresh("openai:pool-a", signal);
+    const result = await oc.health.refresh("openai:pool-a");
     expect(result).toEqual({
       profileId: "openai:pool-a",
       state: "ok",
@@ -240,7 +239,8 @@ describe("createOpenClawOAuthHealth: refresh", () => {
     expect(call.forceRefresh).toBe(true);
     expect(call.profileId).toBe("openai:pool-a");
     expect(call.cfg).toBe(oc.cfg);
-    expect(call.signal).toBe(signal);
+    // Review HI-06: never an abort signal, so nothing can cut OpenClaw's refresh mid-exchange.
+    expect("signal" in call).toBe(false);
     expect((call.store as Store).profiles["openai:pool-a"]).toBeDefined();
     expect(oc.ensureCalls[0]).toEqual([undefined, { allowKeychainPrompt: false }]);
     expect(JSON.stringify({ result, lines: oc.lines })).not.toContain("SENTINEL");
@@ -248,7 +248,7 @@ describe("createOpenClawOAuthHealth: refresh", () => {
 
   it("a null answer (profile gone or incompatible) is needs_sign_in / missing", async () => {
     const oc = fakeOpenClaw({ profiles: { "openai:pool-a": oauth() } }, async () => null);
-    expect(await oc.health.refresh("openai:pool-a", new AbortController().signal)).toEqual({
+    expect(await oc.health.refresh("openai:pool-a")).toEqual({
       profileId: "openai:pool-a",
       state: "needs_sign_in",
       expiresAt: null,
@@ -261,7 +261,7 @@ describe("createOpenClawOAuthHealth: refresh", () => {
       profiles: { "openai:key": { type: "api_key", provider: "openai", key: "k" } },
     });
     for (const id of ["openai:pool-gone", "openai:key"]) {
-      expect(await oc.health.refresh(id, new AbortController().signal)).toEqual({
+      expect(await oc.health.refresh(id)).toEqual({
         profileId: id,
         state: "needs_sign_in",
         expiresAt: null,
@@ -275,13 +275,13 @@ describe("createOpenClawOAuthHealth: refresh", () => {
     const oc = fakeOpenClaw({
       profiles: { "openai:pool-f": oauth(failedFence), "openai:pool-p": oauth(pendingFence) },
     });
-    expect(await oc.health.refresh("openai:pool-f", new AbortController().signal)).toEqual({
+    expect(await oc.health.refresh("openai:pool-f")).toEqual({
       profileId: "openai:pool-f",
       state: "needs_sign_in",
       expiresAt: null,
       code: "fenced",
     });
-    expect(await oc.health.refresh("openai:pool-p", new AbortController().signal)).toEqual({
+    expect(await oc.health.refresh("openai:pool-p")).toEqual({
       profileId: "openai:pool-p",
       state: "transient",
       expiresAt: null,
@@ -297,14 +297,14 @@ describe("createOpenClawOAuthHealth: refresh", () => {
     const oc = fakeOpenClaw({ profiles: { "openai:pool-a": oauth() } }, async () => {
       throw Object.assign(next, { access: SENTINEL });
     });
-    expect(await oc.health.refresh("openai:pool-a", new AbortController().signal)).toEqual({
+    expect(await oc.health.refresh("openai:pool-a")).toEqual({
       profileId: "openai:pool-a",
       state: "needs_sign_in",
       expiresAt: null,
       code: "refresh_token_reused",
     });
     next = sampleError(reset);
-    expect(await oc.health.refresh("openai:pool-a", new AbortController().signal)).toEqual({
+    expect(await oc.health.refresh("openai:pool-a")).toEqual({
       profileId: "openai:pool-a",
       state: "transient",
       expiresAt: new Date(IN_1_HOUR).toISOString(),
@@ -321,7 +321,7 @@ describe("createOpenClawOAuthHealth: refresh", () => {
       store.profiles["openai:pool-a"] = oauth(failedFence);
       throw sampleError(dns);
     });
-    expect(await oc.health.refresh("openai:pool-a", new AbortController().signal)).toEqual({
+    expect(await oc.health.refresh("openai:pool-a")).toEqual({
       profileId: "openai:pool-a",
       state: "needs_sign_in",
       expiresAt: null,
@@ -329,13 +329,11 @@ describe("createOpenClawOAuthHealth: refresh", () => {
     });
   });
 
-  it("an aborted refresh (the keep-alive's 60 s) is transient / timeout", async () => {
-    const abort = new AbortController();
+  it("a refresh OpenClaw reports timed out is transient / timeout", async () => {
     const oc = fakeOpenClaw({ profiles: { "openai:pool-a": oauth() } }, async () => {
-      abort.abort();
-      throw new Error("OpenClaw went quiet");
+      throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
     });
-    expect((await oc.health.refresh("openai:pool-a", abort.signal)).code).toBe("timeout");
+    expect((await oc.health.refresh("openai:pool-a")).code).toBe("timeout");
   });
 
   it("a module that cannot be loaded is a transient unknown", async () => {
@@ -349,7 +347,7 @@ describe("createOpenClawOAuthHealth: refresh", () => {
         throw new Error("Cannot find module");
       },
     });
-    expect(await health.refresh("openai:pool-a", new AbortController().signal)).toEqual({
+    expect(await health.refresh("openai:pool-a")).toEqual({
       profileId: "openai:pool-a",
       state: "transient",
       expiresAt: null,

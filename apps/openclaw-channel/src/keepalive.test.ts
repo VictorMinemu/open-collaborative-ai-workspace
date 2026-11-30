@@ -364,20 +364,26 @@ describe("createCellKeepAlive: 60 s per profile", () => {
     vi.useRealTimers();
   });
 
-  it("cuts a refresh that never settles at 60 s and reports it transient / timeout, then goes on", async () => {
-    let signalSeen: AbortSignal | undefined;
+  // Review HI-06: a failed refresh kills the credential in OpenClaw 2026.9.7, so a slow one is never aborted. The wait
+  // stops at 60 s (transient / timeout), the refresh goes on in the background holding the queue (no second refresh
+  // starts meanwhile), and its real result is reported once it settles.
+  it("stops waiting at 60 s (transient / timeout) but never aborts; the queue stays held; the late result is reported", async () => {
+    const extraArgs: unknown[][] = [];
     const reports: AgentChannelPoolHealthReport[] = [];
     const calls: string[] = [];
+    let settleA: (v: CellOAuthHealth) => void = () => {};
     const keepAlive = createCellKeepAlive({
       health: {
         async profiles() {
           return [];
         },
-        refresh(profileId, signal) {
+        refresh(profileId: string, ...rest: unknown[]) {
           calls.push(profileId);
+          extraArgs.push(rest);
           if (profileId === "openai:pool-a") {
-            signalSeen = signal;
-            return new Promise(() => {});
+            return new Promise<CellOAuthHealth>((r) => {
+              settleA = r;
+            });
           }
           return Promise.resolve({ profileId, state: "ok", expiresAt: LATER, code: null });
         },
@@ -389,20 +395,35 @@ describe("createCellKeepAlive: 60 s per profile", () => {
         },
       },
       report: async (body) => {
-        reports.push(body);
+        reports.push(structuredClone(body));
       },
       now: () => NOW,
     });
-    const run = keepAlive.handle(event());
+    const run = keepAlive.handle(event({ profileIds: ["openai:pool-a"] }));
     await vi.advanceTimersByTimeAsync(59_999);
-    expect(calls).toEqual(["openai:pool-a"]);
+    expect(reports).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     await run;
-    expect(signalSeen?.aborted).toBe(true);
-    expect(reports[0]?.chatgpt).toEqual([
-      { profileId: "openai:pool-a", state: "transient", expiresAt: null, code: "timeout" },
-      { profileId: "openai:pool-b", state: "ok", expiresAt: LATER, code: null },
+    // Nothing the driver could abort was ever handed over.
+    expect(extraArgs).toEqual([[]]);
+    expect(reports).toEqual([
+      {
+        claude: [],
+        chatgpt: [{ profileId: "openai:pool-a", state: "transient", expiresAt: null, code: "timeout" }],
+      },
     ]);
+    // Still refreshing: a forced refresh of another profile waits behind it.
+    const forced = keepAlive.refreshAfterRefusal(["openai:pool-b"]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls).toEqual(["openai:pool-a"]);
+    settleA({ profileId: "openai:pool-a", state: "ok", expiresAt: LATER, code: null });
+    await vi.advanceTimersByTimeAsync(0);
+    await forced;
+    expect(calls).toEqual(["openai:pool-a", "openai:pool-b"]);
+    expect(reports[1]).toEqual({
+      claude: [],
+      chatgpt: [{ profileId: "openai:pool-a", state: "ok", expiresAt: LATER, code: null }],
+    });
   });
 });
 
