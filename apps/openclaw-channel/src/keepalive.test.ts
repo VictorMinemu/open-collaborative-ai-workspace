@@ -6,9 +6,11 @@ import {
   type CellOAuthHealth,
 } from "./agent-channel-protocol.js";
 import type { AgentChannelClient } from "./api-client.js";
+import { createAgentChannelClient } from "./api-client.js";
 import { type BridgeOptions, createBridge } from "./bridge.js";
 import { createCellKeepAlive } from "./keepalive.js";
-import type { OAuthHealthDriver } from "./oauth-health.js";
+import type { OAuthHealthDriver, OAuthProfileState } from "./oauth-health.js";
+import { startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
 
 /**
  * 07.13.1.1.1 (D-06): the API's `account_pool.keepalive.v1` reaches the cell's keep-alive, which refreshes each listed
@@ -35,7 +37,10 @@ function event(over: Partial<AccountPoolKeepAliveEvent> = {}): AccountPoolKeepAl
 
 type Outcome = Omit<CellOAuthHealth, "profileId"> | (() => Promise<Omit<CellOAuthHealth, "profileId">>);
 
-function harness(outcomes: Record<string, Outcome> = {}, opts: { reportFails?: boolean } = {}) {
+function harness(
+  outcomes: Record<string, Outcome> = {},
+  opts: { reportFails?: boolean; clock?: { t: number }; stored?: OAuthProfileState[] } = {},
+) {
   const calls: string[] = [];
   const active = new Set<string>();
   let overlap = false;
@@ -44,7 +49,7 @@ function harness(outcomes: Record<string, Outcome> = {}, opts: { reportFails?: b
   const cleared: string[] = [];
   const health: OAuthHealthDriver = {
     async profiles() {
-      return [];
+      return opts.stored ?? [];
     },
     async refresh(profileId) {
       calls.push(profileId);
@@ -82,7 +87,7 @@ function harness(outcomes: Record<string, Outcome> = {}, opts: { reportFails?: b
       reports.push(structuredClone(body));
     },
     log,
-    now: () => NOW,
+    now: () => opts.clock?.t ?? NOW,
   });
   return { keepAlive, calls, reports, lines, cleared, overlap: () => overlap };
 }
@@ -349,5 +354,158 @@ describe("createCellKeepAlive: 60 s per profile", () => {
       { profileId: "openai:pool-a", state: "transient", expiresAt: null, code: "timeout" },
       { profileId: "openai:pool-b", state: "ok", expiresAt: LATER, code: null },
     ]);
+  });
+});
+
+describe("createCellKeepAlive: refreshAfterRefusal (D-05)", () => {
+  it("refreshes only the ChatGPT ids, clears the renewed profile's auth cooldown and answers which were refreshed", async () => {
+    const h = harness();
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a", "anthropic:pool-x"])).toEqual({
+      refreshed: ["openai:pool-a"],
+      failed: [],
+    });
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    expect(h.cleared).toEqual(["openai:pool-a"]);
+    expect(h.reports).toEqual([]);
+  });
+
+  it("forces at most one refresh per profile per 10 minutes", async () => {
+    const clock = { t: NOW };
+    const h = harness({}, { clock });
+    await h.keepAlive.refreshAfterRefusal(["openai:pool-a"]);
+    clock.t = NOW + 9 * 60_000;
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a"])).toEqual({ refreshed: [], failed: [] });
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    clock.t = NOW + 10 * 60_000;
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a"])).toEqual({
+      refreshed: ["openai:pool-a"],
+      failed: [],
+    });
+    expect(h.calls).toEqual(["openai:pool-a", "openai:pool-a"]);
+  });
+
+  it("answers and reports a terminal failure at once, without clearing its cooldown", async () => {
+    const h = harness({
+      "openai:pool-a": { state: "needs_sign_in", expiresAt: null, code: "invalid_grant" },
+    });
+    const failed = {
+      profileId: "openai:pool-a",
+      state: "needs_sign_in",
+      expiresAt: null,
+      code: "invalid_grant",
+    };
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a"])).toEqual({
+      refreshed: [],
+      failed: [failed],
+    });
+    expect(h.reports).toEqual([{ claude: [], chatgpt: [failed] }]);
+    expect(h.cleared).toEqual([]);
+  });
+
+  it("answers and reports a transient failure the same way, so the API counts it", async () => {
+    const h = harness({
+      "openai:pool-a": { state: "transient", expiresAt: LATER, code: "network" },
+      "openai:pool-b": { state: "needs_sign_in", expiresAt: null, code: "refresh_token_reused" },
+    });
+    const result = await h.keepAlive.refreshAfterRefusal(["openai:pool-a", "openai:pool-b"]);
+    const chatgpt = [
+      { profileId: "openai:pool-a", state: "transient", expiresAt: LATER, code: "network" },
+      { profileId: "openai:pool-b", state: "needs_sign_in", expiresAt: null, code: "refresh_token_reused" },
+    ];
+    expect(result).toEqual({ refreshed: [], failed: chatgpt });
+    expect(h.reports).toEqual([{ claude: [], chatgpt }]);
+  });
+
+  it("never refreshes the same profile at the same time as a running keep-alive (one shared queue)", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let first = true;
+    const h = harness({
+      "openai:pool-a": async () => {
+        if (first) {
+          first = false;
+          await gate;
+        }
+        return { state: "ok", expiresAt: LATER, code: null };
+      },
+    });
+    const run = h.keepAlive.handle(event({ profileIds: ["openai:pool-a", "openai:pool-b"] }));
+    await expect.poll(() => h.calls.length).toBe(1);
+    const forced = h.keepAlive.refreshAfterRefusal(["openai:pool-a"]);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    release();
+    await Promise.all([run, forced]);
+    expect(h.overlap()).toBe(false);
+    expect(h.calls.filter((c) => c === "openai:pool-a")).toHaveLength(2);
+  });
+
+  it("a failed report is logged and swallowed; no token in the answer or the logs", async () => {
+    const h = harness({ "openai:pool-a": () => Promise.reject(new Error(SENTINEL)) }, { reportFails: true });
+    const result = await h.keepAlive.refreshAfterRefusal(["openai:pool-a"]);
+    expect(result.failed).toEqual([
+      { profileId: "openai:pool-a", state: "transient", expiresAt: null, code: "unknown" },
+    ]);
+    expect(JSON.stringify({ result, lines: h.lines })).not.toContain(SENTINEL);
+  });
+});
+
+describe("createCellKeepAlive: reportAuthFailed (D-05, D-08)", () => {
+  it("reports needs_sign_in / auth_failed with the stored expiry once, never refreshing; other ids ignored", async () => {
+    const h = harness({}, { stored: [{ profileId: "openai:pool-a", expiresAt: LATER, usable: true }] });
+    await h.keepAlive.reportAuthFailed(["openai:pool-a", "anthropic:pool-x", "openai:pool-a"]);
+    expect(h.calls).toEqual([]);
+    expect(h.reports).toEqual([
+      {
+        claude: [],
+        chatgpt: [
+          { profileId: "openai:pool-a", state: "needs_sign_in", expiresAt: LATER, code: "auth_failed" },
+        ],
+      },
+    ]);
+  });
+
+  it("reports nothing for no ChatGPT id, and a null expiry for a profile the store no longer lists", async () => {
+    const h = harness();
+    await h.keepAlive.reportAuthFailed(["anthropic:pool-x"]);
+    expect(h.reports).toEqual([]);
+    await h.keepAlive.reportAuthFailed(["openai:pool-gone"]);
+    expect(h.reports[0]?.chatgpt).toEqual([
+      { profileId: "openai:pool-gone", state: "needs_sign_in", expiresAt: null, code: "auth_failed" },
+    ]);
+  });
+});
+
+describe("fake Agent Channel API: POST /pool-health", () => {
+  it("validates the body with the mirror's schema and lists every report as poolHealth", async () => {
+    const api = await startFakeAgentChannelApi({ agents: [], providers: [] });
+    try {
+      const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
+      const body = {
+        claude: [],
+        chatgpt: [
+          {
+            profileId: "openai:pool-a",
+            state: "needs_sign_in" as const,
+            expiresAt: null,
+            code: "missing" as const,
+          },
+        ],
+      };
+      await client.reportPoolHealth(body);
+      const bad = await fetch(`${api.url}/agent-channel/v1/pool-health`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${api.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ chatgpt: [] }),
+      });
+      expect(bad.status).toBe(400);
+      const state = (await (await fetch(`${api.url}/__test/state`)).json()) as { poolHealth: unknown[] };
+      expect(state.poolHealth).toEqual([body]);
+      expect(api.poolHealth).toEqual([body]);
+    } finally {
+      await api.close();
+    }
   });
 });
