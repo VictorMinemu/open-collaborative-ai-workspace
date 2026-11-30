@@ -3,6 +3,7 @@
  * the real 2026.9.7 `openai` device-code method (openUrl(verification URL) first, then prompter.deviceCode,
  * then the credential lands in the auth store). The real module is exercised by the container smoke test.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   AUTH_AGENT_ID,
@@ -254,12 +255,76 @@ describe("OpenClaw auth driver", () => {
       },
     };
     expect(profilesFromStore(store, "openai")).toEqual([
-      { profileId: "openai:a@b.c", email: "a@b.c", planType: "pro", usable: true },
-      { profileId: "openai:pool-x", email: "x@y.z", planType: null, usable: false },
-      { profileId: "openai:pool-y", email: "y@y.z", planType: null, usable: true },
+      { profileId: "openai:a@b.c", email: "a@b.c", planType: "pro", usable: true, expiresAt: null },
+      { profileId: "openai:pool-x", email: "x@y.z", planType: null, usable: false, expiresAt: null },
+      { profileId: "openai:pool-y", email: "y@y.z", planType: null, usable: true, expiresAt: null },
     ]);
     expect(profilesFromStore(undefined, "openai")).toEqual([]);
     // The first usable one, as before.
     expect(accountFromStore(store, "openai")).toEqual({ email: "a@b.c", planType: "pro" });
+  });
+
+  // 07.13.1.1.1 (D-08): a credential OpenClaw fenced during a refresh is not a sign-in, and every profile carries
+  // OpenClaw's stored expiry. Fence shapes from the pinned image (testing/fixtures/openclaw-2026.9.7-oauth.json).
+  it("a fenced profile is not usable and not an account; every profile carries its stored expiry", () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL("./testing/fixtures/openclaw-2026.9.7-oauth.json", import.meta.url), "utf8"),
+    ) as {
+      fence: {
+        prefix: string;
+        pending: { accessAfterPrefix: string; refreshAfterPrefix: string };
+        failed: { accessAfterPrefix: string; refreshAfterPrefix: string };
+      };
+    };
+    const { prefix, pending, failed } = fixture.fence;
+    const expires = Date.parse("2026-12-08T12:00:00.000Z");
+    const store = {
+      profiles: {
+        "openai:pool-f": {
+          type: "oauth",
+          provider: "openai",
+          email: "f@y.z",
+          access: prefix + failed.accessAfterPrefix,
+          refresh: prefix + failed.refreshAfterPrefix,
+          expires: 1,
+        },
+        "openai:pool-p": {
+          type: "oauth",
+          provider: "openai",
+          access: prefix + pending.accessAfterPrefix,
+          refresh: prefix + pending.refreshAfterPrefix,
+          expires: 1,
+        },
+        "openai:pool-h": {
+          type: "oauth",
+          provider: "openai",
+          access: "a",
+          refresh: prefix + failed.refreshAfterPrefix,
+        },
+        "openai:pool-ok": {
+          type: "oauth",
+          provider: "openai",
+          email: "ok@y.z",
+          access: "a",
+          refresh: "r",
+          expires,
+        },
+        "openai:pool-bad": { type: "oauth", provider: "openai", refresh: "r", expires: "soon" },
+      },
+    };
+    expect(profilesFromStore(store, "openai")).toEqual([
+      { profileId: "openai:pool-f", email: "f@y.z", planType: null, usable: false, expiresAt: null },
+      { profileId: "openai:pool-p", email: null, planType: null, usable: false, expiresAt: null },
+      { profileId: "openai:pool-h", email: null, planType: null, usable: false, expiresAt: null },
+      {
+        profileId: "openai:pool-ok",
+        email: "ok@y.z",
+        planType: null,
+        usable: true,
+        expiresAt: "2026-12-08T12:00:00.000Z",
+      },
+      { profileId: "openai:pool-bad", email: null, planType: null, usable: true, expiresAt: null },
+    ]);
+    expect(accountFromStore(store, "openai")).toEqual({ email: "ok@y.z", planType: null });
   });
 });
