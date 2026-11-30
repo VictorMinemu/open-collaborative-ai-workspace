@@ -334,6 +334,7 @@ describe("Task 2 (D-04): the delivered-text fallback knows OpenClaw 2026.9.7's r
 function scriptedTurnAuth(verdicts: Array<TurnAuthVerdict | Error>) {
   const calls: Array<{ agentId: string; sinceMs: number; refresh: boolean | undefined }> = [];
   const reported: string[][] = [];
+  const later: string[][] = [];
   const turnAuth: TurnAuth = {
     async after({ agent, sinceMs, refresh }) {
       calls.push({ agentId: agent.id, sinceMs, refresh });
@@ -344,8 +345,11 @@ function scriptedTurnAuth(verdicts: Array<TurnAuthVerdict | Error>) {
     async reportAuthFailed(ids) {
       reported.push([...ids]);
     },
+    refreshLater(ids) {
+      later.push([...ids]);
+    },
   };
-  return { turnAuth, calls, reported };
+  return { turnAuth, calls, reported, later };
 }
 
 const REFRESHED: TurnAuthVerdict = { verdict: "refreshed", profiles: ["openai:pool-a"] };
@@ -376,6 +380,31 @@ describe("Task 2 (D-04, D-05, D-08): refused credentials are read from OpenClaw'
     expect(api.messages.map((m) => [m.text, m.idempotencyKey])).toEqual([
       [AUTH_FAILURE_REPLY, "evt:evt-1:failed"],
     ]);
+  });
+
+  // Review HI-01: only a profile THIS turn renewed and that was refused again is reported auth_failed. One refused for
+  // the first time on the retry (OpenClaw failed over to it, or another bot's turn) gets its one forced refresh in the
+  // background instead; nothing is reported when the retry's refusals are all such first-time ones.
+  it("refused on the retry: only the profile this turn renewed is reported; a first-time refusal is refreshed later", async () => {
+    const ta = scriptedTurnAuth([
+      REFRESHED,
+      { verdict: "refused", profiles: ["openai:pool-a", "openai:pool-b"] },
+    ]);
+    const b = await bridge({ turnAuth: ta.turnAuth, dispatchAttempts: 3 });
+    port.script = [{ texts: [] }, { throws: new Error("401") }];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+    expect(ta.reported).toEqual([["openai:pool-a"]]);
+    expect(ta.later).toEqual([["openai:pool-b"]]);
+    expect(api.messages.map((m) => m.text)).toEqual([AUTH_FAILURE_REPLY]);
+  });
+
+  it("refused on the retry by profiles this turn never renewed: nothing reported auth_failed", async () => {
+    const ta = scriptedTurnAuth([REFRESHED, { verdict: "refused", profiles: ["openai:pool-b"] }]);
+    const b = await bridge({ turnAuth: ta.turnAuth, dispatchAttempts: 3 });
+    port.script = [{ texts: [] }, { throws: new Error("401") }];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+    expect(ta.reported).toEqual([]);
+    expect(ta.later).toEqual([["openai:pool-b"]]);
   });
 
   it("a plain Error with a refused credential → AUTH_FAILURE_REPLY (not FAILURE_REPLY), no further attempt", async () => {

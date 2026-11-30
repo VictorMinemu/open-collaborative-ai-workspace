@@ -769,6 +769,8 @@ export function createBridge(opts: BridgeOptions) {
     const stopTyping = startTyping(mention);
     // 07.13.1.1.1 (D-05): at most one extra attempt per turn after a refused ChatGPT credential was renewed.
     let authRetried = false;
+    /** Review HI-01: the profiles this turn's forced refresh renewed (the only ones it may report `auth_failed`). */
+    let renewedThisTurn: string[] = [];
     try {
       // A just-provisioned agent can be briefly unavailable while OpenClaw hot-applies config or
       // swaps plugin instances: retry while nothing has been delivered yet.
@@ -888,16 +890,25 @@ export function createBridge(opts: BridgeOptions) {
             if (auth.verdict === "refreshed" && !ran && !authRetried) {
               // A new inbound id (the next attempt number) and outside `dispatchAttempts`; ids and counts only.
               authRetried = true;
+              renewedThisTurn = auth.profiles;
               log.info?.(
                 `${label} ${event.eventId}: credential refused, ${auth.profiles.length} profile(s) renewed; one more attempt`,
               );
               continue;
             }
             if (auth.verdict !== "none") {
-              // Refused again after the renewal: the account leaves the pool (plan 03 reports `auth_failed`).
-              if (authRetried) await opts.turnAuth.reportAuthFailed(auth.profiles).catch(() => undefined);
+              // Review HI-01: refused again after the renewal → only a profile THIS turn renewed leaves the pool (plan 03
+              // reports `auth_failed`). One refused for the first time on the retry (OpenClaw failed over to it, or
+              // another bot's turn) gets its one forced refresh in the background instead.
+              let again: string[] = [];
+              if (authRetried) {
+                again = auth.profiles.filter((p) => renewedThisTurn.includes(p));
+                const firstTime = auth.profiles.filter((p) => !renewedThisTurn.includes(p));
+                if (again.length > 0) await opts.turnAuth.reportAuthFailed(again).catch(() => undefined);
+                if (firstTime.length > 0) opts.turnAuth.refreshLater?.(firstTime);
+              }
               log.warn?.(
-                `${label} ${event.eventId}: credential refused (${auth.verdict}, ${auth.profiles.length} profile(s)${authRetried ? ", reported after the renewal" : ""})`,
+                `${label} ${event.eventId}: credential refused (${auth.verdict}, ${auth.profiles.length} profile(s)${again.length > 0 ? `, ${again.length} reported after the renewal` : ""})`,
               );
               throw new TerminalTurnError("the model provider refused the credentials", AUTH_FAILURE_REPLY);
             }

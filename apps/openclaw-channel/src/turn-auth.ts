@@ -25,8 +25,16 @@ export type TurnAuth = {
     /** False after the turn's one auth retry: no further refresh. Default true. */
     refresh?: boolean;
   }): Promise<TurnAuthVerdict>;
-  /** A credential refused again after its renewal: reported `needs_sign_in` / `auth_failed` (ChatGPT ids only). */
+  /**
+   * A credential this turn renewed and the provider refused again: reported `needs_sign_in` / `auth_failed` (ChatGPT ids
+   * only). Review HI-01: never a profile the turn did not renew.
+   */
   reportAuthFailed(profileIds: readonly string[]): Promise<void>;
+  /**
+   * Review HI-01: profiles refused for the first time on the turn's one retry get their one forced refresh (D-05) in
+   * the background; the turn does not wait and is not retried again. ChatGPT ids only. Never throws.
+   */
+  refreshLater?(profileIds: readonly string[]): void;
 };
 
 export const TURN_AUTH_TIMEOUT_MS = 2_000;
@@ -102,6 +110,13 @@ export function createTurnAuth(opts: {
       const ids = profileIds.filter((id) => id.startsWith(CHATGPT_PREFIX));
       if (ids.length === 0) return;
       await opts.reportAuthFailed(ids).catch(() => undefined);
+    },
+    refreshLater(profileIds) {
+      const ids = profileIds.filter((id) => id.startsWith(CHATGPT_PREFIX));
+      if (ids.length === 0) return;
+      void Promise.resolve()
+        .then(() => opts.refreshAfterRefusal(ids))
+        .catch(() => undefined);
     },
   };
 }

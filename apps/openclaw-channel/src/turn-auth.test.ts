@@ -167,3 +167,20 @@ describe("createTurnAuth().reportAuthFailed", () => {
     expect(h.calls.reported).toEqual([["openai:pool-a"]]);
   });
 });
+
+describe("createTurnAuth().refreshLater (review HI-01)", () => {
+  it("starts the forced refresh of the ChatGPT ids in the background, never waiting or throwing", async () => {
+    let started: string[] = [];
+    const h = harness({
+      refresh: (ids) => {
+        started = [...ids];
+        return new Promise(() => {});
+      },
+    });
+    h.turnAuth.refreshLater?.(["openai:pool-b", "anthropic:pool-x"]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(started).toEqual(["openai:pool-b"]);
+    const rejecting = harness({ refresh: () => Promise.reject(new Error("boom")) });
+    expect(() => rejecting.turnAuth.refreshLater?.(["openai:pool-b"])).not.toThrow();
+  });
+});
