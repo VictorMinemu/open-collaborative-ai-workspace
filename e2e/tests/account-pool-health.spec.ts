@@ -20,7 +20,7 @@ import { ADMIN, API_URL } from "./env";
  * - On any page the admin sees one calm line: "ChatGPT account “Ops” needs a new sign-in" with Reconnect, which lands on
  *   Ops's row in Settings › Account pool, scrolled into view and highlighted. With both, "2 pool accounts need
  *   attention"; a dismissed banner stays hidden after a reload.
- * - The rows tell the real health ("Renewal failed", "Expires …" in the warning style, "Not renewed yet") and Reconnect
+ * - The rows tell the real health ("Renewal failed", "Expires …" in the warning style, "Renewed …") and Reconnect
  *   on Ops opens "Reconnect “Ops”" without the where-picker (cancelled: no sign-in runs).
  * - Sam, a member, sees no banner and never asks for the alerts.
  * Every screen passes axe in light and dark, never scrolls sideways and has 44 px targets on a phone, with review
@@ -147,7 +147,8 @@ test("pool health: admins are alerted on any page, see real health and reconnect
     await expect(opsRow).toHaveAttribute("data-highlight", "", { timeout: 15_000 });
     await expect(opsRow).toBeInViewport();
     await expect(opsRow).toContainText("Renewal failed");
-    await expect(opsRow).toContainText("Not renewed yet");
+    // The sign-in just now is its last renewal (ADR-0048: a new sign-in sets the refresh time).
+    await expect(opsRow).toContainText(/Renewed /);
     await expect(opsRow.getByTestId("pool-account-status")).toHaveText("Needs sign-in");
 
     // ---- Main's token now expires in 20 days: the banner counts both, the row warns
