@@ -127,12 +127,11 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
   });
   // 07.13.1.1.1 (D-03): OpenClaw's stale agent-database owner heals only in a fresh process. After repeated identity
   // errors of one bot the cell drains and stops its own gateway process, only where the deployment restarts the
-  // container (OCW_CELL_RESTARTABLE=1), rate-limited by a record in the state volume.
+  // container (OCW_CELL_RESTARTABLE=1), rate-limited by a record in the state volume. Every decision is reported for
+  // the audit (POST /runtime-heal); a failed or slow report never holds the restart longer than 5 s.
   const heal = createGatewayHeal({
     stateDir: resolveStateDir(runtime),
-    report: async (body) => {
-      log.info(`runtime heal for bot ${body.agentId ?? "-"} (restarting: ${body.restarting})`);
-    },
+    report: (body) => client.reportRuntimeHeal(body, AbortSignal.any([signal, AbortSignal.timeout(5_000)])),
     log,
   });
   const bridge = createBridge({
