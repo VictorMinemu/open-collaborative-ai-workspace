@@ -111,7 +111,13 @@ export async function cellAccountPool(
     profileId: r.cellProfileId as string,
     enabled: r.enabled,
   }));
-  const enabledProfiles = profiles.filter((p) => p.enabled).map((p) => p.profileId);
+  // 07.13.1.1.1 (D-08): only an enabled profile whose credential is `ok` serves. A profile needing a new sign-in stays
+  // in `profiles` (the cell keeps its sign-in for a Reconnect) but leaves the order, which is then explicit under every
+  // strategy (OpenClaw fails over to the next one); none `ok` withholds the provider (the pool sentence, not a dead
+  // credential).
+  const enabledProfiles = profileRows
+    .filter((r) => r.enabled && r.credentialState === "ok")
+    .map((r) => r.cellProfileId as string);
   const chatgptManaged = rows.some((r) => r.kind === "cell_profile");
 
   return {
@@ -222,7 +228,12 @@ async function auditSignedIn(
   });
 }
 
-/** A finished sign-in: its profile joins the pool (or, signed in again, is ok again). A replay changes nothing. */
+/**
+ * A finished sign-in: its profile joins the pool (or, signed in again, is ok again). A replay changes nothing.
+ * 07.13.1.1.1 (D-06, D-08): the credential goes through the health writer (`ok`, the reason and failures cleared, the
+ * admins told `resolved` when it needed a sign-in), and a sign-in counts as a refresh (fresh tokens: no keep-alive
+ * refresh right after it).
+ */
 async function applySignedIn(
   core: Core,
   tx: Tx,
@@ -233,16 +244,22 @@ async function applySignedIn(
 ): Promise<boolean> {
   const plan = planOf(report.account?.planType);
   const pool = flow.poolAccount;
+  const now = new Date();
   const existing = (await liveProfiles(tx, provider)).find((r) => r.cellProfileId === profileId);
   if (existing) {
+    const before = { ...existing };
     const patch: AccountPatch = {};
-    if (existing.credentialState !== "ok") patch.credentialState = "ok";
     if (plan !== null && plan !== existing.planType) patch.planType = plan;
     // The cell listed the profile before this report arrived: the admin's label wins.
     if (pool && existing.origin === "adopted") Object.assign(patch, { origin: "admin", label: pool.label });
-    if (Object.keys(patch).length === 0) return false;
-    await patchAccount(tx, existing.id, patch);
-    await auditSignedIn(core, tx, { ...existing, ...patch }, flow.flowId);
+    const health = await setCredentialHealth(tx, core, existing, {
+      state: "ok",
+      source: "openclaw_cell",
+      refreshedAt: now,
+    });
+    if (!health.stateChanged && Object.keys(patch).length === 0) return false;
+    if (Object.keys(patch).length > 0) await patchAccount(tx, existing.id, patch);
+    await auditSignedIn(core, tx, { ...before, ...patch }, flow.flowId);
     return true;
   }
   if (pool) {
@@ -262,15 +279,76 @@ async function applySignedIn(
     planType: plan,
   });
   if (!row) return false;
+  await setCredentialHealth(tx, core, row, { state: "ok", source: "openclaw_cell", refreshedAt: now });
   await auditSignedIn(core, tx, row, flow.flowId);
   return true;
+}
+
+/** A reason a credential state report's `usable: true` may lift: the report's own `signed_out` (or none stored). */
+const liftedByUsable = (reason: PoolCredentialReason | null) => reason === null || reason === "signed_out";
+
+/**
+ * One reported profile's credential (07.13.1.1.1, D-06, D-08), through the health writer:
+ *   - `usable: false` → `needs_sign_in` (`signed_out`): audited (`source: openclaw_cell`) and announced once.
+ *   - `usable: true` → `ok` when the row is ok, when it was marked by such a report (`signed_out`), or when OpenClaw
+ *     renewed the token since (a later expiry). A verdict of a refresh or a provider (`refresh_failed`, `auth_failed`,
+ *     `expired`) is not lifted by the cell merely still holding a token: only a new sign-in or a renewal does.
+ *   - The reported expiry is stored; a later one than the stored one counts as a refresh (`last_refresh_at`), so a
+ *     profile OpenClaw renews on use is not refreshed again needlessly. The transient failure count is kept unless the
+ *     token was renewed.
+ */
+async function reconcileCredential(
+  core: Core,
+  tx: Tx,
+  row: PoolAccountRow,
+  p: CellAuthProfileReport,
+  now: Date,
+): Promise<boolean> {
+  const expiresAt = p.expiresAt ? new Date(p.expiresAt) : null;
+  const renewed =
+    expiresAt !== null &&
+    row.credentialExpiresAt !== null &&
+    expiresAt.getTime() > new Date(row.credentialExpiresAt).getTime();
+  const expiry = {
+    ...(expiresAt !== null ? { expiresAt } : {}),
+    ...(renewed ? { refreshedAt: now } : {}),
+  };
+  if (!p.usable) {
+    const res = await setCredentialHealth(tx, core, row, {
+      state: "needs_sign_in",
+      reason: "signed_out",
+      source: "openclaw_cell",
+      ...expiry,
+    });
+    return res.stateChanged;
+  }
+  const ok = row.credentialState === "ok" || renewed || liftedByUsable(row.needsSignInReason);
+  const res = await setCredentialHealth(
+    tx,
+    core,
+    row,
+    ok
+      ? {
+          state: "ok",
+          source: "openclaw_cell",
+          refreshFailures: renewed ? 0 : row.credentialState === "ok" ? row.refreshFailures : 0,
+          ...expiry,
+        }
+      : {
+          state: "needs_sign_in",
+          reason: row.needsSignInReason ?? "signed_out",
+          source: "openclaw_cell",
+          ...expiry,
+        },
+  );
+  return res.stateChanged;
 }
 
 /**
  * A credential state report's profile list (PD-12, E14): a profile the pool lacks is adopted (only while the
  * subscription is connected), a pool profile the cell no longer holds leaves the pool, and each one's credential
- * follows `usable`. The report binds to the cell's own organization (the transaction's tenant), so it never writes
- * another organization's rows.
+ * follows `usable` (`reconcileCredential`). The report binds to the cell's own organization (the transaction's tenant),
+ * so it never writes another organization's rows.
  */
 async function reconcileProfiles(
   core: Core,
@@ -284,35 +362,34 @@ async function reconcileProfiles(
   const live = await liveProfiles(tx, provider);
   const byProfile = new Map(live.map((r) => [r.cellProfileId, r]));
   const connected = (await subscriptionAccount(tx, report.provider)) !== null;
+  const now = new Date();
   let changed = false;
 
   for (const p of reported.values()) {
-    const state = p.usable ? "ok" : "needs_sign_in";
     const plan = planOf(p.planType);
     const row = byProfile.get(p.profileId);
     if (row) {
-      const patch: AccountPatch = {};
-      if (row.credentialState !== state) patch.credentialState = state;
-      if (plan !== null && plan !== row.planType) patch.planType = plan;
-      const keys = Object.keys(patch);
-      if (keys.length === 0) continue;
-      await patchAccount(tx, row.id, patch);
-      await core.audit.record(tx, {
-        action: "account_pool.account_updated",
-        resourceType: "account_pool_account",
-        resourceId: row.id,
-        actorKind: "system",
-        clientKind: "agent",
-        metadata: {
-          provider,
-          kind: row.kind,
-          label: row.label,
-          changed: keys,
-          credentialState: state,
-          source: "openclaw_cell",
-        },
-      });
-      changed = true;
+      if (plan !== null && plan !== row.planType) {
+        await patchAccount(tx, row.id, { planType: plan });
+        await core.audit.record(tx, {
+          action: "account_pool.account_updated",
+          resourceType: "account_pool_account",
+          resourceId: row.id,
+          actorKind: "system",
+          clientKind: "agent",
+          metadata: {
+            provider,
+            kind: row.kind,
+            label: row.label,
+            changed: ["planType"],
+            planType: plan,
+            source: "openclaw_cell",
+          },
+        });
+        row.planType = plan;
+        changed = true;
+      }
+      if (await reconcileCredential(core, tx, row, p, now)) changed = true;
       continue;
     }
     if (!connected) continue;
@@ -324,7 +401,7 @@ async function reconcileProfiles(
       planType: plan,
     });
     if (!added) continue;
-    if (!p.usable) await patchAccount(tx, added.id, { credentialState: "needs_sign_in" });
+    await reconcileCredential(core, tx, added, p, now);
     changed = true;
   }
 

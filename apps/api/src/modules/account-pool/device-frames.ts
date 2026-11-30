@@ -25,7 +25,7 @@ export function defaultDeviceAccountParts(core: Core): Required<DeviceAccountPar
       async onAccountsSync(device, frame) {
         const signingIn = await signIns.inFlightSlots(device.organizationId, device.deviceId);
         await core.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
-          applySlotsSync(tx, core.audit, device, frame, { signingIn }),
+          applySlotsSync(tx, core, device, frame, { signingIn }),
         );
       },
     },
