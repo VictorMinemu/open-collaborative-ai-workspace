@@ -907,7 +907,7 @@ describe("the cell reports the health of its Claude token profiles (07.18-19 R2.
   const tokenRow = async (id: string): Promise<Json> =>
     (
       await su.query(
-        "select credential_state, enabled, removed_at from app.account_pool_accounts where id = $1",
+        "select credential_state, needs_sign_in_reason, enabled, removed_at from app.account_pool_accounts where id = $1",
         [id],
       )
     ).rows[0] as Json;
@@ -965,9 +965,12 @@ describe("the cell reports the health of its Claude token profiles (07.18-19 R2.
         label: "ana@acme",
         changed: ["credentialState"],
         credentialState: "needs_sign_in",
+        // 07.13.1.1.1-06: through the one health writer (the reason stored, the admins told).
+        reason: "auth_failed",
         source: "openclaw_cell",
       },
     });
+    expect((await tokenRow(a)).needs_sign_in_reason).toBe("auth_failed");
     for (const s of SECRETS) expect(JSON.stringify(added)).not.toContain(s);
 
     // The token no longer reaches the cell; the cell was told to re-read its config.
