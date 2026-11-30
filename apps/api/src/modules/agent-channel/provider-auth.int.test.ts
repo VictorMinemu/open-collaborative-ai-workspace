@@ -393,6 +393,93 @@ describe("ChatGPT subscription sign-in (device code in the cell)", () => {
     expect(models.body.models.some((m) => m.provider === "openai-codex")).toBe(false);
   });
 
+  it("07.13.1.1.1 (D-08): Reconnect signs the same bot account in again under its profile id; no new account", async () => {
+    const CODEX = "/api/v1/model-providers/openai-codex/auth";
+    const poolRows = async () =>
+      (
+        await su.query(
+          "select id, credential_state, removed_at from app.account_pool_accounts where organization_id = $1 order by id",
+          [orgId],
+        )
+      ).rows as Array<{ id: string; credential_state: string; removed_at: string | null }>;
+    const insertProfile = async (org: string, label: string, removed = false) => {
+      const id = randomUUID();
+      await su.query(
+        `insert into app.account_pool_accounts (id, organization_id, provider, kind, label, cell_profile_id,
+           credential_state, needs_sign_in_reason, removed_at)
+         values ($1, $2, 'chatgpt', 'cell_profile', $3, $4, 'needs_sign_in', 'refresh_failed', $5)`,
+        [id, org, label, `openai:pool-${id}`, removed ? new Date().toISOString() : null],
+      );
+      return id;
+    };
+    const target = await insertProfile(orgId, "bots@acme");
+
+    // Not a live cell profile of this organization: 404, nothing asked of the cell.
+    const startsBefore = (await cellEventTypes()).filter((t) => t === "provider.auth.start").length;
+    const token = await call<{ id: string }>(admin, "POST", "/api/v1/account-pool/claude/accounts", {
+      label: "t@acme",
+      token: ["sk", "ant", "oat01", "R".repeat(48)].join("-"),
+    });
+    expect(token.status).toBe(200);
+    const removed = await insertProfile(orgId, "gone@acme", true);
+    const orgB = randomUUID();
+    await su.query("insert into auth.organization (id, name, slug) values ($1, 'Other', $2)", [
+      orgB,
+      `other-${orgB}`,
+    ]);
+    const foreign = await insertProfile(orgB, "b@evil");
+    for (const accountId of [token.body.id, removed, foreign, randomUUID()]) {
+      const res = await call<{ error: { code: string } }>(admin, "POST", CODEX, {
+        restart: true,
+        poolAccount: { label: "x@acme", accountId },
+      });
+      expect(res.status, accountId).toBe(404);
+      expect(res.body.error.code).toBe("account_not_found");
+    }
+    expect((await cellEventTypes()).filter((t) => t === "provider.auth.start")).toHaveLength(startsBefore);
+
+    const rowsBefore = await poolRows();
+    const started = await call<AuthStatus>(admin, "POST", CODEX, {
+      restart: true,
+      poolAccount: { label: "typed@acme", accountId: target },
+    });
+    expect(started.status).toBe(200);
+    const start = (
+      await su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'provider.auth.start' order by seq desc limit 1",
+        [`cell:${orgId}`],
+      )
+    ).rows[0].payload as { flowId: string; profileId?: string };
+    expect(start.flowId).toBe(started.body.flowId);
+    expect(start.profileId).toBe(`openai:pool-${target}`);
+    const signInStarted = (await audit("account_pool.sign_in_started")).at(-1);
+    expect(signInStarted?.metadata).toMatchObject({ kind: "cell_profile", label: "bots@acme" });
+    expect(
+      (
+        await su.query(
+          "select resource_id from app.audit_events where action = 'account_pool.sign_in_started' order by occurred_at desc, id desc limit 1",
+        )
+      ).rows[0].resource_id,
+    ).toBe(target);
+
+    const pending = await waitForState("pending");
+    userCodes.push(pending.userCode!);
+    expect(device.approve(pending.userCode!)).toBe(true);
+    await waitForState("connected");
+    const rowsAfter = await poolRows();
+    expect(rowsAfter.map((r) => r.id)).toEqual(rowsBefore.map((r) => r.id));
+    expect(rowsAfter.find((r) => r.id === target)).toMatchObject({
+      credential_state: "ok",
+      removed_at: null,
+    });
+    const signedIn = (
+      await su.query(
+        "select resource_id from app.audit_events where action = 'account_pool.signed_in' order by occurred_at desc, id desc limit 1",
+      )
+    ).rows[0];
+    expect(signedIn.resource_id).toBe(target);
+  });
+
   it("an expired code ends in `expired`", async () => {
     for (const p of plugins) await p.stop();
     const shortLived = await startFakeDeviceAuthServer({ codeTtlMs: 300 });
