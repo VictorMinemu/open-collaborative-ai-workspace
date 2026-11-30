@@ -6,6 +6,7 @@
  *     a renewed ChatGPT profile gets one more attempt; refused again → reported as auth_failed.
  * Driven against the fake Agent Channel API over HTTP, with OpenClaw replaced by a scripted port.
  */
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CellAgent, CellProvider, CellSnapshot } from "./agent-channel-protocol.js";
 import { createAgentChannelClient } from "./api-client.js";
@@ -14,8 +15,10 @@ import {
   type BridgeOptions,
   createBridge,
   FAILURE_REPLY,
+  isOpenClawAuthFailure,
   type OpenClawPort,
   PROVIDER_MISSING_REPLY,
+  TurnRanError,
   UNAVAILABLE_REPLY,
 } from "./bridge.js";
 import type { MappedMention } from "./mention-mapper.js";
@@ -26,6 +29,7 @@ import {
   SUBSCRIPTION_WITHHELD,
 } from "./reconciler.js";
 import { type FakeAgentChannelApi, startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
+import type { TurnAuth, TurnAuthVerdict } from "./turn-auth.js";
 
 const BEL: CellAgent = {
   id: "agent-bel",
@@ -298,5 +302,165 @@ describe("Task 1 (D-01, D-03): a bot in error answers why instead of reaching Op
     expect(port.dispatched).toHaveLength(1);
     expect(api.messages.map((m) => m.text)).toEqual(["Hi."]);
     expect(api.messages.map((m) => m.text)).not.toContain(FAILURE_REPLY);
+  });
+});
+
+type CopyEntry = { id: string; samples: string[] };
+const COPIES = JSON.parse(
+  readFileSync(new URL("./testing/fixtures/openclaw-2026.9.7-failure-copies.json", import.meta.url), "utf8"),
+) as { auth: CopyEntry[]; notAuth: CopyEntry[]; identityErrors: Array<{ message: string }> };
+
+describe("Task 2 (D-04): the delivered-text fallback knows OpenClaw 2026.9.7's real auth copies (fixture from /app/dist)", () => {
+  it("every auth copy matches", () => {
+    const samples = COPIES.auth.flatMap((e) => e.samples.map((s) => [e.id, s] as const));
+    expect(samples.length).toBeGreaterThanOrEqual(10);
+    for (const [id, text] of samples) {
+      expect({ id, text, auth: isOpenClawAuthFailure(text) }).toMatchObject({ auth: true });
+    }
+  });
+
+  it("rate-limit, overload, billing, unavailable copies, model prose and identity errors do not", () => {
+    const samples = [
+      ...COPIES.notAuth.flatMap((e) => e.samples.map((s) => [e.id, s] as const)),
+      ...COPIES.identityErrors.map((e) => ["identity", e.message] as const),
+    ];
+    for (const [id, text] of samples) {
+      expect({ id, text, auth: isOpenClawAuthFailure(text) }).toMatchObject({ auth: false });
+    }
+  });
+});
+
+/** A scripted turn-auth: one verdict per call (then none), every call recorded. */
+function scriptedTurnAuth(verdicts: Array<TurnAuthVerdict | Error>) {
+  const calls: Array<{ agentId: string; sinceMs: number; refresh: boolean | undefined }> = [];
+  const reported: string[][] = [];
+  const turnAuth: TurnAuth = {
+    async after({ agent, sinceMs, refresh }) {
+      calls.push({ agentId: agent.id, sinceMs, refresh });
+      const next = verdicts.shift() ?? { verdict: "none" };
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    async reportAuthFailed(ids) {
+      reported.push([...ids]);
+    },
+  };
+  return { turnAuth, calls, reported };
+}
+
+const REFRESHED: TurnAuthVerdict = { verdict: "refreshed", profiles: ["openai:pool-a"] };
+const REFUSED: TurnAuthVerdict = { verdict: "refused", profiles: ["openai:pool-a"] };
+
+describe("Task 2 (D-04, D-05, D-08): refused credentials are read from OpenClaw's state, renewed once, answered right", () => {
+  it("silent attempt + renewed → one more attempt (`<eventId>:2`, outside the attempt budget) whose reply is posted", async () => {
+    const ta = scriptedTurnAuth([REFRESHED]);
+    const b = await bridge({ turnAuth: ta.turnAuth, dispatchAttempts: 1 });
+    port.script = [{ texts: [], ran: false }, { texts: ["Hi again."] }];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+
+    expect(port.dispatched.map((m) => m.inboundMessageId)).toEqual(["evt-1", "evt-1:2"]);
+    expect(api.messages.map((m) => m.text)).toEqual(["Hi again."]);
+    expect(ta.calls).toEqual([{ agentId: BEL.id, sinceMs: clock, refresh: true }]);
+    expect(ta.reported).toEqual([]);
+  });
+
+  it("refused again after the renewal → reportAuthFailed once, AUTH_FAILURE_REPLY, no third attempt", async () => {
+    const ta = scriptedTurnAuth([REFRESHED, REFUSED]);
+    const b = await bridge({ turnAuth: ta.turnAuth, dispatchAttempts: 3 });
+    port.script = [{ texts: [] }, { throws: new Error("401") }];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+
+    expect(port.dispatched.map((m) => m.inboundMessageId)).toEqual(["evt-1", "evt-1:2"]);
+    expect(ta.calls.map((c) => c.refresh)).toEqual([true, false]);
+    expect(ta.reported).toEqual([["openai:pool-a"]]);
+    expect(api.messages.map((m) => [m.text, m.idempotencyKey])).toEqual([
+      [AUTH_FAILURE_REPLY, "evt:evt-1:failed"],
+    ]);
+  });
+
+  it("a plain Error with a refused credential → AUTH_FAILURE_REPLY (not FAILURE_REPLY), no further attempt", async () => {
+    const ta = scriptedTurnAuth([REFUSED]);
+    const b = await bridge({ turnAuth: ta.turnAuth, dispatchAttempts: 3 });
+    port.script = [{ throws: new Error("run failed") }];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+
+    expect(port.dispatched).toHaveLength(1);
+    expect(ta.reported).toEqual([]);
+    expect(api.messages.map((m) => [m.text, m.idempotencyKey])).toEqual([
+      [AUTH_FAILURE_REPLY, "evt:evt-1:failed"],
+    ]);
+  });
+
+  it("the model ran a tool (TurnRanError): never re-dispatched, even when renewed; the reply is AUTH_FAILURE_REPLY", async () => {
+    let n = 0;
+    for (const verdict of [REFUSED, REFRESHED]) {
+      n += 1;
+      const ta = scriptedTurnAuth([verdict]);
+      const b = await bridge({ turnAuth: ta.turnAuth, dispatchAttempts: 3 });
+      port.dispatched = [];
+      port.script = [{ throws: new TurnRanError(new Error("401"), null) }];
+      await b.handleFrame({ seq: n, type: "agent.mention.v1", data: mention(n) });
+      expect(port.dispatched).toHaveLength(1);
+      expect(api.messages.at(-1)?.text).toBe(AUTH_FAILURE_REPLY);
+    }
+  });
+
+  it("a silent run whose model ran, refused → AUTH_FAILURE_REPLY, not re-dispatched", async () => {
+    const ta = scriptedTurnAuth([REFRESHED]);
+    const b = await bridge({ turnAuth: ta.turnAuth });
+    port.script = [{ texts: [], ran: true }];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+    expect(port.dispatched).toHaveLength(1);
+    expect(api.messages.map((m) => m.text)).toEqual([AUTH_FAILURE_REPLY]);
+  });
+
+  it("OpenClaw's delivered auth copy + renewed → retried once and answered", async () => {
+    const ta = scriptedTurnAuth([REFRESHED]);
+    const b = await bridge({ turnAuth: ta.turnAuth });
+    port.script = [
+      {
+        texts: [
+          "⚠️ openai/gpt-6-astra request failed (authentication failed, HTTP 401). Re-authenticate the provider and try again.",
+        ],
+      },
+      { texts: ["Back."] },
+    ];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+    expect(port.dispatched).toHaveLength(2);
+    expect(api.messages.map((m) => m.text)).toEqual(["Back."]);
+  });
+
+  it("without a turn-auth, OpenClaw's 2026.9.7 auth copy still ends the turn with AUTH_FAILURE_REPLY", async () => {
+    const b = await bridge();
+    port.script = [
+      {
+        texts: [
+          "⚠️ Agent failed before reply: OAuth token refresh failed for openai: invalid_grant. Please try again.",
+        ],
+      },
+    ];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+    expect(port.dispatched).toHaveLength(1);
+    expect(api.messages.map((m) => m.text)).toEqual([AUTH_FAILURE_REPLY]);
+  });
+
+  it("a turn-auth that throws reads as none: the usual retry, then FAILURE_REPLY", async () => {
+    const ta = scriptedTurnAuth([new Error("store busy"), new Error("store busy")]);
+    const b = await bridge({ turnAuth: ta.turnAuth, dispatchAttempts: 2 });
+    port.script = [{ throws: new Error("x") }, { throws: new Error("y") }];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+    expect(port.dispatched).toHaveLength(2);
+    expect(api.messages.map((m) => m.text)).toEqual([FAILURE_REPLY]);
+    expect(ta.reported).toEqual([]);
+  });
+
+  it("nothing refused: the existing retry path is unchanged; logs carry ids and verdicts only", async () => {
+    const ta = scriptedTurnAuth([]);
+    const b = await bridge({ turnAuth: ta.turnAuth, dispatchAttempts: 2 });
+    port.script = [{ texts: [] }, { texts: ["Fine."] }];
+    await b.handleFrame({ seq: 1, type: "agent.mention.v1", data: mention(1) });
+    expect(port.dispatched).toHaveLength(2);
+    expect(api.messages.map((m) => m.text)).toEqual(["Fine."]);
+    expect(logs.join("\n")).not.toContain("pool-a");
   });
 });

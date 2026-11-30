@@ -1,0 +1,178 @@
+{
+  "source": {
+    "image": "ghcr.io/openclaw/openclaw@sha256:0da12cd49983fcb5e4915fd3135ce7a33d82f93649b1df6964946d2c1d1dbcfc",
+    "version": "2026.9.7",
+    "dir": "/app/dist",
+    "readWith": "docker run --rm --network none --entrypoint sh <image> -c 'cd /app/dist; sed -n <lines>p <file>'",
+    "readOn": "2026-11-30",
+    "note": "Copied from the pinned image offline. `template` is OpenClaw's code as written; `samples` render it as OpenClaw does (provider and model ids are test values). The bridge's delivered-text fallback (isOpenClawAuthFailure) must match every `auth` sample and no `notAuth` sample."
+  },
+  "auth": [
+    {
+      "id": "assistant-request-failure:auth",
+      "file": "assistant-request-failure-copy-Be3R8zw6.mjs",
+      "lines": "21,52,54",
+      "reason": "authentication failed",
+      "template": "`⚠️ ${target ? `${target} request failed` : \"LLM request failed\"}${details.length > 0 ? ` (${details.join(\", \")})` : \"\"}.` + ` Re-authenticate the provider and try again.`",
+      "samples": [
+        "⚠️ openai/gpt-6-astra request failed (authentication failed, HTTP 401). Re-authenticate the provider and try again.",
+        "⚠️ openai-codex/gpt-5.6-luna request failed (authentication failed, HTTP 401). Re-authenticate the provider and try again.",
+        "⚠️ anthropic/claude-sonnet-5-5 request failed (authentication failed). Re-authenticate the provider and try again.",
+        "⚠️ LLM request failed (authentication failed, HTTP 401). Re-authenticate the provider and try again."
+      ]
+    },
+    {
+      "id": "assistant-request-failure:auth_permanent",
+      "file": "assistant-request-failure-copy-Be3R8zw6.mjs",
+      "lines": "22,52,54",
+      "reason": "authentication was rejected",
+      "template": "`⚠️ ${target ? `${target} request failed` : \"LLM request failed\"}${details.length > 0 ? ` (${details.join(\", \")})` : \"\"}.` + ` Re-authenticate the provider and try again.`",
+      "samples": [
+        "⚠️ openai/gpt-6-astra request failed (authentication was rejected, HTTP 403). Re-authenticate the provider and try again.",
+        "⚠️ anthropic request failed (authentication was rejected). Re-authenticate the provider and try again."
+      ]
+    },
+    {
+      "id": "user-copy:auth-invalid-token",
+      "file": "user-facing-text-BYO02GUY.mjs",
+      "lines": "343",
+      "template": "Authentication failed (provider returned HTTP 401). Your provider token may have expired — try the request again in a moment. If the failure persists, re-authenticate this provider.",
+      "samples": [
+        "Authentication failed (provider returned HTTP 401). Your provider token may have expired — try the request again in a moment. If the failure persists, re-authenticate this provider.",
+        "⚠️ Authentication failed (provider returned HTTP 403)."
+      ]
+    },
+    {
+      "id": "auth-profile-cooldown:auth",
+      "file": "user-facing-text-BYO02GUY.mjs",
+      "lines": "579,590",
+      "template": "`Couldn't sign in to ${provider}. Your saved login looks expired or no longer works.`",
+      "samples": ["Couldn't sign in to openai. Your saved login looks expired or no longer works."]
+    },
+    {
+      "id": "auth-profile-cooldown:auth_permanent",
+      "file": "user-facing-text-BYO02GUY.mjs",
+      "lines": "580,598",
+      "template": "`${provider} isn't accepting your saved login anymore.` | `${provider} isn't accepting your saved login.`",
+      "samples": [
+        "openai isn't accepting your saved login anymore.",
+        "anthropic isn't accepting your saved login."
+      ]
+    },
+    {
+      "id": "oauth-refresh-failure",
+      "file": "oauth-refresh-failure-zBL0Uh7W.mjs",
+      "lines": "127",
+      "alsoIn": "oauth-D4axwyla.mjs:1260 (`… ${message}. Please try again or re-authenticate.`)",
+      "template": "`OAuth token refresh failed for ${params.credential.provider}: ${causeMessage}`",
+      "samples": [
+        "OAuth token refresh failed for openai: refresh_token_reused",
+        "⚠️ Agent failed before reply: OAuth token refresh failed for openai: invalid_grant. Please try again, or use /new to start a fresh session.",
+        "⚠️ Agent failed before reply: OAuth token refresh failed for openai-codex: unauthorized.\nTo view logs, run `openclaw logs --follow` in a terminal."
+      ]
+    },
+    {
+      "id": "auth-store-empty",
+      "file": "model-auth-provider-CakpoXjY.mjs",
+      "lines": "673",
+      "template": "`No API key found for provider \"${provider}\".` + ` Auth store: …`",
+      "samples": [
+        "No API key found for provider \"openai\". Auth store: <path>. Configure an API key …",
+        "⚠️ Agent failed before reply: No API key found for provider \"openai\". Auth store: <path>."
+      ]
+    }
+  ],
+  "wrappers": [
+    {
+      "id": "external-run-failure",
+      "file": "commentary-progress-owner-BjXHlbFf.mjs",
+      "lines": "121",
+      "template": "`⚠️ Agent failed before reply: ${detail}${/[.!?]$/u.test(detail) ? \"\" : \".\"} Please try again, or use /new to start a fresh session.`"
+    },
+    {
+      "id": "control-ui-agent-failure",
+      "file": "user-facing-text-BYO02GUY.mjs",
+      "lines": "623",
+      "template": "`⚠️ Agent failed before reply: ${errorText.trim().replace(/\\.\\s*$/, \"\")}.\\n${CONTROL_UI_LOG_HINT}`"
+    }
+  ],
+  "notAuth": [
+    {
+      "id": "assistant-request-failure:rate_limit",
+      "file": "assistant-request-failure-copy-Be3R8zw6.mjs",
+      "lines": "24,52,53",
+      "samples": [
+        "⚠️ openai/gpt-6-astra request failed (rate limited, HTTP 429). This is usually temporary — try again shortly."
+      ]
+    },
+    {
+      "id": "assistant-request-failure:overloaded",
+      "file": "assistant-request-failure-copy-Be3R8zw6.mjs",
+      "lines": "25,52,53",
+      "samples": [
+        "⚠️ anthropic/claude-sonnet-5-5 request failed (provider overloaded, HTTP 529). This is usually temporary — try again shortly."
+      ]
+    },
+    {
+      "id": "assistant-request-failure:billing",
+      "file": "assistant-request-failure-copy-Be3R8zw6.mjs",
+      "lines": "26,52,55",
+      "samples": [
+        "⚠️ openai/gpt-6-astra request failed (provider billing issue, HTTP 402). Check openai billing and try again."
+      ]
+    },
+    {
+      "id": "auth-profile-cooldown:rate_limit",
+      "file": "user-facing-text-BYO02GUY.mjs",
+      "lines": "582",
+      "samples": ["openai is asking us to slow down. Please wait a moment before trying again."]
+    },
+    {
+      "id": "auth-profile-cooldown:billing",
+      "file": "user-facing-text-BYO02GUY.mjs",
+      "lines": "584",
+      "samples": ["openai rejected the request — looks like a billing issue on the account."]
+    },
+    {
+      "id": "auth-profile-unavailable",
+      "file": "user-facing-text-BYO02GUY.mjs",
+      "lines": "577",
+      "samples": ["Couldn't reach openai with any of your saved logins right now."]
+    },
+    {
+      "id": "model-prose",
+      "file": null,
+      "lines": null,
+      "samples": [
+        "Here is why the login failed: authentication failed (provider returned HTTP 401) in your logs.",
+        "The OAuth token refresh failed for your app because the secret rotated."
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "text": "No available auth profile",
+      "note": "Named in RESEARCH.md ranked fix 4; not present anywhere in 2026.9.7's /app/dist (grep -rn -i over every file). The empty auth store surfaces as `auth-store-empty` above."
+    }
+  ],
+  "identityErrors": [
+    {
+      "id": "agent-creation-target",
+      "file": "openclaw-agent-execution-Cr5IVXlL.mjs",
+      "lines": "396",
+      "message": "Agent creation no longer owns its originally observed target"
+    },
+    {
+      "id": "agent-database-borrower",
+      "file": "openclaw-agent-execution-Cr5IVXlL.mjs",
+      "lines": "550",
+      "message": "Agent database borrower belongs to another physical file"
+    },
+    {
+      "id": "session-database-admission",
+      "file": "session-accessor.sqlite-entry-Ctz7VOWE.mjs",
+      "lines": "714",
+      "message": "Session database changed while waiting for admission"
+    }
+  ]
+}
