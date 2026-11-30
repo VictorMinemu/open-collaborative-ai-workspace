@@ -951,3 +951,53 @@ describe("task calls (07.17.1.1.2 D-02, PD-04): one attempt each, the ids and th
     ).rejects.toBeDefined();
   });
 });
+
+describe("reportRuntimeHeal (07.13.1.1.1 D-03): one attempt, the strict body, never the response body in the error", () => {
+  const BODY = {
+    reason: "agent_db_identity" as const,
+    agentId: "0a000000-0000-4000-8000-0000000000a1",
+    restarting: true,
+  };
+
+  it("POSTs /runtime-heal once with the bearer token and exactly the report", async () => {
+    const { fetchImpl, calls } = scriptedFetch([{ status: 204 }]);
+    const c = createAgentChannelClient({ apiUrl: "http://api:4000", token: () => "cell-t", fetch: fetchImpl });
+    await c.reportRuntimeHeal(BODY);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("http://api:4000/agent-channel/v1/runtime-heal");
+    expect(calls[0]?.init.method).toBe("POST");
+    expect((calls[0]?.init.headers as Record<string, string>).authorization).toBe("Bearer cell-t");
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual(BODY);
+  });
+
+  it("a body the mirror refuses is never sent", async () => {
+    const { fetchImpl, calls } = scriptedFetch([{ status: 204 }]);
+    const c = createAgentChannelClient({ apiUrl: "http://api", token: () => "t", fetch: fetchImpl });
+    await expect(c.reportRuntimeHeal({ ...BODY, extra: "x" } as unknown as typeof BODY)).rejects.toBeDefined();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("404 and 429 are not retried; 4xx and network errors reject without the response body", async () => {
+    for (const status of [404, 429, 400]) {
+      const { fetchImpl, calls } = scriptedFetch([{ status, body: { error: { message: "secret-ish detail" } } }]);
+      const c = createAgentChannelClient({
+        apiUrl: "http://api",
+        token: () => "t",
+        fetch: fetchImpl,
+        backoff: { baseMs: 1, maxMs: 2 },
+      });
+      const err = (await c.reportRuntimeHeal(BODY).catch((e: unknown) => e)) as Error;
+      expect(calls).toHaveLength(1);
+      expect(err.message).toContain(String(status));
+      expect(err.message).not.toContain("secret-ish detail");
+    }
+    const down = createAgentChannelClient({
+      apiUrl: "http://api",
+      token: () => "t",
+      fetch: (async () => {
+        throw new TypeError("fetch failed: connect ECONNREFUSED");
+      }) as typeof fetch,
+    });
+    await expect(down.reportRuntimeHeal(BODY)).rejects.toThrow(/runtime heal report not sent \(unreachable\)/);
+  });
+});
