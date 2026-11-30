@@ -3885,6 +3885,8 @@ describe("07.18 pool accounts on the device (D-02, D-07, PD-03, PD-04, PD-05)", 
           signedIn: true,
           planType: "plus",
           usage: null,
+          auth: "unknown",
+          lastRefreshAt: null,
         },
         {
           slotId: b.slotId,
@@ -3893,6 +3895,8 @@ describe("07.18 pool accounts on the device (D-02, D-07, PD-03, PD-04, PD-05)", 
           signedIn: false,
           planType: null,
           usage: null,
+          auth: "unknown",
+          lastRefreshAt: null,
         },
       ],
     });
@@ -4093,7 +4097,16 @@ describe("07.18-08 account.login / account.logout (D-02, D-10, PD-10)", () => {
     expect(frames[syncIndex]).toEqual({
       type: "accounts.sync",
       codexSlots: [
-        { slotId, label: "ops@acme", origin: "server", signedIn: true, planType: "pro", usage: null },
+        {
+          slotId,
+          label: "ops@acme",
+          origin: "server",
+          signedIn: true,
+          planType: "pro",
+          usage: null,
+          auth: "unknown",
+          lastRefreshAt: null,
+        },
       ],
     });
     // Codex ran under the slot, with API keys stripped; no e-mail, no token, no path left the device.
