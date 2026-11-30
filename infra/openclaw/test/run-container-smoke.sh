@@ -116,13 +116,19 @@
 # answered in the card's thread (`inReplyToMessageId` = the card, idempotency `evt:<eventId>`) and its model request
 # carries the "Your task (your own notes)" block and the active paragraph (never the offer one); a continuation whose
 # continue answers `quiet: true` posts nothing and reports done once (replied); the bot's notes reach no cell log line.
+# Scenario bot_lifecycle (07.13.1.1.1 / PKA-01, PKA-02, D-01, D-02): with two bots that both answered, one is disabled
+# and enabled again within OpenClaw's 30-minute database idle window: its OpenClaw agent entry is kept, its next mention
+# answers and no agent database identity error ("no longer owns its originally observed target") reaches the cell log;
+# the other bot, removed from the snapshot, is deleted through OpenClaw's own `agents.delete` (log line
+# `deleted OpenClaw agent ocw-<id> (agents.delete)`, its `agent/openclaw-agent.sqlite` gone from the state volume, no new
+# `.fs-safe-trash-*` container left), and the first bot still answers. Scenario dm-isolation deletes its bot the same way.
 #
 # Usage (repo root):  infra/openclaw/test/run-container-smoke.sh [--keep]
 #   SMOKE_ONLY=<comma list>  run only these scenarios (unset = all): mention, signin, dm, capabilities,
 #                            dm-isolation, memory, memory-files, card, board, connectors, mcp, approval, work_zone,
 #                            marketplace, breaker, bot_sandbox, bot_browser, bot_attachments, automation,
-#                            automation-tools, consult, bot_work_sessions, automation-fan-out, bot_tasks
-#                            and sandbox (runs when it is listed, with SMOKE_BUILD=1, or when ocw-mcp-sandbox:local
+#                            automation-tools, consult, bot_work_sessions, automation-fan-out, bot_tasks,
+#                            bot_lifecycle and sandbox (runs when it is listed, with SMOKE_BUILD=1, or when ocw-mcp-sandbox:local
 #                            exists; otherwise it prints "SKIP sandbox (image not built)")
 #   FAKE_MODEL_DEBUG=1       the fake model logs a preview of each tool-offering request (off by default)
 #   SMOKE_PREFIX=<name>      prefix of the smoke's container, network and volume names (default ocw-smoke)
@@ -3509,6 +3515,138 @@ if [[ "$(REPORT="$REPORT" node -e 'console.log(JSON.parse(process.env.REPORT)?.s
 fi
 fi
 
+if want bot_lifecycle; then
+# 07.13.1.1.1 (D-01, D-02): a bot disabled and re-enabled within OpenClaw's 30-minute database idle window keeps its
+# OpenClaw agent (no removal, no re-creation under the running gateway), so its next turn answers; a bot removed from
+# the snapshot is deleted through OpenClaw's own `agents.delete`, while another bot still answers.
+LIFE_A=0199a6f0-0000-7000-8000-00000000a001
+LIFE_B=0199a6f0-0000-7000-8000-00000000a0b1
+LIFE_STATE=/home/node/.openclaw
+LIFE_CONV=0199a6f0-0000-7000-8000-00000000c1a1
+IDENTITY_ERRORS="no longer owns its originally observed target|borrower belongs to another physical file|Session database changed while waiting for admission"
+# Writes a DM mention of bot `$2` (`$3` its display name) as event `$4`, message `$5`, conversation `$6` into `$1`.
+life_mention() {
+  node -e '
+const fs = require("fs");
+const [out, agentId, name, eventId, msgId, convId, fixture] = process.argv.slice(1);
+const base = JSON.parse(fs.readFileSync(fixture, "utf8"));
+const agent = { kind: "agent", id: agentId, displayName: name, handle: name.toLowerCase() };
+fs.writeFileSync(out, JSON.stringify({
+  ...base,
+  eventId,
+  agent: { id: agentId, handle: agent.handle, displayName: name },
+  conversation: { id: convId, kind: "dm", name: null },
+  thread: { rootMessageId: msgId },
+  message: { ...base.message, id: msgId, text: "still there?", mentions: [{ kind: "agent", id: agentId }] },
+  threadHistory: [],
+  roster: [base.roster.find((r) => r.kind === "user"), agent],
+}));
+' "$1" "$2" "$3" "$4" "$5" "$6" "$ROOT/infra/openclaw/test/mention-dm.json"
+}
+# Requires a reply to message `$2` in the state `$1` (printed by inject_and_wait); `$3` names the step.
+life_require_reply() {
+  REPLY_TO="$2" STEP="$3" node -e '
+const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const m = s.messages.find((x) => x.inReplyToMessageId === process.env.REPLY_TO);
+if (!m) { console.log(`FAIL: no reply (${process.env.STEP})`); process.exit(1); }
+console.log(`   ${process.env.STEP.padEnd(11)}: ${m.text.slice(0, 80)}`);
+' <<<"$1"
+}
+# Replaces the snapshot's bots (`$1`: a JS expression over `A`, Archie as GET /cell has him now), publishes
+# cell.config.changed with reason `$2` for agent `$3`, and waits for the cell's next `cell synced` line.
+life_set_cell() {
+  local before now
+  before="$(docker logs "${P}-openclaw" 2>&1 | grep -c "cell synced:" || true)"
+  api_exec "
+const auth = { authorization: 'Bearer ' + process.env.FAKE_API_TOKEN };
+const cell = await (await fetch('http://127.0.0.1:4000/agent-channel/v1/cell', { headers: auth })).json();
+const A = cell.agents.find((a) => a.id === '$LIFE_A');
+const agents = $1;
+await fetch('http://127.0.0.1:4000/__test/cell', { method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ agents, reason: '$2', agentId: '$3' }) });
+"
+  for i in $(seq 1 60); do
+    now="$(docker logs "${P}-openclaw" 2>&1 | grep -c "cell synced:" || true)"
+    [[ "$now" -gt "$before" ]] && return 0
+    sleep 1
+  done
+  echo "FAIL: the cell did not sync after $2 ($3)"
+  exit 1
+}
+# OpenClaw moves a deleted agent's files to /home/node/.Trash/.fs-safe-trash-*; the plugin removes the containers that
+# one call created. Counted before the delete, so other trash (an uninstalled plugin) never fails the check.
+life_trash_count() {
+  docker exec "${P}-openclaw" sh -c 'ls -A /home/node/.Trash 2>/dev/null | grep -c "^\.fs-safe-trash-" || true'
+}
+
+echo "== [bot_lifecycle] a second bot (Bel) joins; both answer, so both agents have an open OpenClaw database"
+BEL="{ ...A, id: '$LIFE_B', handle: 'bel', displayName: 'Bel', avatarUrl: null, status: 'provisioning', capabilities: { tools: [] } }"
+life_set_cell "[A, $BEL]" agent.created "$LIFE_B"
+for i in $(seq 1 60); do
+  CONFIG="$(docker exec "${P}-openclaw" cat "$LIFE_STATE/openclaw.json")"
+  B="$LIFE_B" node -e '
+const c = JSON.parse(require("fs").readFileSync(0, "utf8"));
+process.exit(c.agents?.entries?.[`ocw-${process.env.B}`] ? 0 : 1);' <<<"$CONFIG" && break
+  sleep 1
+done
+life_mention "$SECRETS/life-a1.json" "$LIFE_A" Archie 0199a6f0-0000-7000-8000-00000000e1a1 0199a6f0-0000-7000-8000-00000000d1a1 "$LIFE_CONV"
+life_mention "$SECRETS/life-b1.json" "$LIFE_B" Bel 0199a6f0-0000-7000-8000-00000000e1b1 0199a6f0-0000-7000-8000-00000000d1b1 0199a6f0-0000-7000-8000-00000000c1b1
+STATE="$(inject_and_wait "$SECRETS/life-a1.json" 0199a6f0-0000-7000-8000-00000000d1a1)"
+life_require_reply "$STATE" 0199a6f0-0000-7000-8000-00000000d1a1 "archie"
+STATE="$(inject_and_wait "$SECRETS/life-b1.json" 0199a6f0-0000-7000-8000-00000000d1b1)"
+life_require_reply "$STATE" 0199a6f0-0000-7000-8000-00000000d1b1 "bel"
+docker exec "${P}-openclaw" test -e "$LIFE_STATE/agents/ocw-${LIFE_B}/agent/openclaw-agent.sqlite" ||
+  { echo "FAIL: Bel's agent database was never created"; exit 1; }
+ERRORS_BEFORE="$(docker logs "${P}-openclaw" 2>&1 | grep -cE "$IDENTITY_ERRORS" || true)"
+
+echo "== [bot_lifecycle] Archie disabled, then enabled again within the same minute: OpenClaw keeps his agent"
+life_set_cell "[{ ...A, status: 'disabled' }, $BEL]" agent.disabled "$LIFE_A"
+CONFIG="$(docker exec "${P}-openclaw" cat "$LIFE_STATE/openclaw.json")"
+A="$LIFE_A" node -e '
+const c = JSON.parse(require("fs").readFileSync(0, "utf8"));
+if (!c.agents?.entries?.[`ocw-${process.env.A}`]) { console.log("FAIL: the disabled bot lost its OpenClaw agent entry"); process.exit(1); }
+console.log("   disabled   : agent entry kept");' <<<"$CONFIG"
+life_set_cell "[{ ...A, status: 'ready' }, $BEL]" agent.enabled "$LIFE_A"
+life_mention "$SECRETS/life-a2.json" "$LIFE_A" Archie 0199a6f0-0000-7000-8000-00000000e1a2 0199a6f0-0000-7000-8000-00000000d1a2 "$LIFE_CONV"
+STATE="$(inject_and_wait "$SECRETS/life-a2.json" 0199a6f0-0000-7000-8000-00000000d1a2)"
+life_require_reply "$STATE" 0199a6f0-0000-7000-8000-00000000d1a2 "re-enabled"
+CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)"
+ERRORS_AFTER="$(grep -cE "$IDENTITY_ERRORS" <<<"$CELL_LOG" || true)"
+if [[ "$ERRORS_AFTER" -gt "$ERRORS_BEFORE" ]]; then
+  echo "FAIL: the re-enabled bot hit OpenClaw's agent database identity error:"
+  grep -E "$IDENTITY_ERRORS" <<<"$CELL_LOG" | tail -n 3 | cut -c1-200 | sed 's/^/     /'
+  exit 1
+fi
+if grep -q "deleted OpenClaw agent ocw-${LIFE_A} " <<<"$CELL_LOG"; then
+  echo "FAIL: disabling the bot deleted its OpenClaw agent"; exit 1
+fi
+echo "   identity   : no agent database identity error"
+
+echo "== [bot_lifecycle] Bel removed from the snapshot: deleted through OpenClaw's agents.delete; Archie still answers"
+TRASH_BEFORE="$(life_trash_count)"
+life_set_cell "[A]" agent.deleted "$LIFE_B"
+for i in $(seq 1 60); do
+  CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)" # captured once: `docker logs | grep -q` under pipefail can SIGPIPE
+  grep -q "deleted OpenClaw agent ocw-${LIFE_B} (agents.delete)" <<<"$CELL_LOG" && break
+  sleep 1
+done
+grep -E "reconciled OpenClaw|OpenClaw agent ocw-${LIFE_B}" <<<"$CELL_LOG" | tail -n 3 | cut -c1-200 | sed 's/^/   /'
+grep -q "deleted OpenClaw agent ocw-${LIFE_B} (agents.delete)" <<<"$CELL_LOG" ||
+  { echo "FAIL: no 'deleted OpenClaw agent ocw-${LIFE_B} (agents.delete)' log line"; exit 1; }
+docker exec "${P}-openclaw" test ! -e "$LIFE_STATE/agents/ocw-${LIFE_B}/agent/openclaw-agent.sqlite" ||
+  { echo "FAIL: Bel's agent database is still in the state volume"; exit 1; }
+CONFIG="$(docker exec "${P}-openclaw" cat "$LIFE_STATE/openclaw.json")"
+B="$LIFE_B" node -e '
+const c = JSON.parse(require("fs").readFileSync(0, "utf8"));
+if (c.agents?.entries?.[`ocw-${process.env.B}`]) { console.log("FAIL: the deleted bot is still in the agent roster"); process.exit(1); }' <<<"$CONFIG"
+TRASH_AFTER="$(life_trash_count)"
+echo "   trash      : $TRASH_BEFORE container(s) before the delete, $TRASH_AFTER after"
+[[ "$TRASH_AFTER" -le "$TRASH_BEFORE" ]] || { echo "FAIL: OpenClaw's trash still holds the deleted agent's files"; exit 1; }
+life_mention "$SECRETS/life-a3.json" "$LIFE_A" Archie 0199a6f0-0000-7000-8000-00000000e1a3 0199a6f0-0000-7000-8000-00000000d1a3 "$LIFE_CONV"
+STATE="$(inject_and_wait "$SECRETS/life-a3.json" 0199a6f0-0000-7000-8000-00000000d1a3)"
+life_require_reply "$STATE" 0199a6f0-0000-7000-8000-00000000d1a3 "after delete"
+fi
+
 if want dm-isolation; then
 echo "== [dm-isolation] two humans DM the same bot: separate sessions, the second prompt holds nothing of the first"
 SECRET_WORD="zebra-secret-41"
@@ -3549,27 +3687,37 @@ if [[ "$B_FILES" -lt 1 || "$A_HITS" -lt 1 ]]; then echo "FAIL: model requests we
 if [[ "$B_LEAKS" -ne 0 ]]; then echo "FAIL: Bob's prompt contains Alice's private text"; exit 1; fi
 if [[ -z "$KEY_A" || -z "$KEY_B" || "$KEY_A" == "$KEY_B" ]]; then echo "FAIL: the two DMs did not run in separate sessions"; exit 1; fi
 
-echo "== [dm-isolation] deleting the bot leaves none of its DM transcripts in the state volume"
+echo "== [dm-isolation] deleting the bot leaves none of its DM transcripts in the state volume or OpenClaw's trash"
 AGENT_DIR="/home/node/.openclaw/agents/ocw-${BOT_ID}"
+KEEPER_ID="0199a6f0-0000-7000-8000-00000000a0c1"
 BEFORE="$(docker exec "${P}-openclaw" sh -c "grep -rl '$SECRET_WORD' /home/node/.openclaw 2>/dev/null | wc -l")"
 echo "   before     : $BEFORE state file(s) hold the secret"
-# Wait for THIS removal: earlier scenarios (07.7 `consult` removes Bea) already logged `remove=1`, so count the lines
-# from before the delete and wait for a new one and for the agent dir to be purged (both checks below stay strict).
-REMOVALS_BEFORE="$(docker logs "${P}-openclaw" 2>&1 | grep -c "reconciled OpenClaw: agents upsert=0 remove=1" || true)"
+# 07.13.1.1.1 (D-02): the bot is deleted through OpenClaw's own agents.delete, which moves its files to
+# /home/node/.Trash and refuses to delete the only configured agent; another bot (Kit) therefore joins in the same
+# snapshot, as in any organization that keeps a bot. The plugin then removes the trash containers of that call.
 api_exec "
-await fetch('http://127.0.0.1:4000/__test/cell', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agents: [], reason: 'agent.deleted', agentId: '$BOT_ID' }) });
+const auth = { authorization: 'Bearer ' + process.env.FAKE_API_TOKEN };
+const cell = await (await fetch('http://127.0.0.1:4000/agent-channel/v1/cell', { headers: auth })).json();
+const bot = cell.agents.find((a) => a.id === '$BOT_ID');
+const kit = { ...bot, id: '$KEEPER_ID', handle: 'kit', displayName: 'Kit', avatarUrl: null, status: 'provisioning', capabilities: { tools: [] } };
+await fetch('http://127.0.0.1:4000/__test/cell', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agents: [kit], reason: 'agent.deleted', agentId: '$BOT_ID' }) });
 "
 for i in $(seq 1 120); do
-  REMOVALS_NOW="$(docker logs "${P}-openclaw" 2>&1 | grep -c "reconciled OpenClaw: agents upsert=0 remove=1" || true)"
-  if [[ "$REMOVALS_NOW" -gt "$REMOVALS_BEFORE" ]] && ! docker exec "${P}-openclaw" test -e "$AGENT_DIR"; then break; fi
+  CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)" # captured once: `docker logs | grep -q` under pipefail can SIGPIPE
+  if grep -q "deleted OpenClaw agent ocw-${BOT_ID} (agents.delete)" <<<"$CELL_LOG" &&
+    ! docker exec "${P}-openclaw" test -e "$AGENT_DIR/agent/openclaw-agent.sqlite"; then break; fi
   sleep 1
 done
-docker logs "${P}-openclaw" 2>&1 | grep -E "reconciled OpenClaw|purged OpenClaw state|could not purge|agent removal refused" | tail -n 3 | sed 's/^/   /'
+grep -E "reconciled OpenClaw|OpenClaw agent ocw-${BOT_ID}" <<<"$CELL_LOG" | tail -n 3 | cut -c1-200 | sed 's/^/   /'
 LEFT="$(docker exec "${P}-openclaw" sh -c "grep -rl '$SECRET_WORD' /home/node/.openclaw/agents 2>/dev/null || true")"
+TRASHED="$(docker exec "${P}-openclaw" sh -c "grep -rl '$SECRET_WORD' /home/node/.Trash 2>/dev/null || true")"
 ELSEWHERE="$(docker exec "${P}-openclaw" sh -c "grep -rl '$SECRET_WORD' /home/node/.openclaw 2>/dev/null | grep -v '^/home/node/.openclaw/agents/' || true")"
-if docker exec "${P}-openclaw" test -e "$AGENT_DIR"; then echo "FAIL: $AGENT_DIR still exists"; exit 1; fi
+grep -q "deleted OpenClaw agent ocw-${BOT_ID} (agents.delete)" <<<"$CELL_LOG" ||
+  { echo "FAIL: the bot was not deleted through OpenClaw's agents.delete"; exit 1; }
+if docker exec "${P}-openclaw" test -e "$AGENT_DIR/agent/openclaw-agent.sqlite"; then echo "FAIL: the deleted bot's agent database still exists"; exit 1; fi
 if [[ -n "$LEFT" ]]; then echo "FAIL: the deleted bot's DM text is still in agent state:"; echo "$LEFT" | sed 's/^/     /'; exit 1; fi
-echo "   after      : agent state dir gone, no agent state file holds the secret"
+if [[ -n "$TRASHED" ]]; then echo "FAIL: the deleted bot's DM text is still in OpenClaw's trash:"; echo "$TRASHED" | sed 's/^/     /'; exit 1; fi
+echo "   after      : agent database gone, no agent state or trash file holds the secret"
 # Outside agent state (gateway logs, shared indexes) is reported for the record, not a transcript.
 [[ -z "$ELSEWHERE" ]] || { echo "   note       : the secret also appears outside agent state:"; echo "$ELSEWHERE" | sed 's/^/     /'; }
 fi

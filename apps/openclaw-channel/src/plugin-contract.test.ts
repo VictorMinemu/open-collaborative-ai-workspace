@@ -2523,21 +2523,32 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
   });
 });
 
-describe("real port reconcile: deleted bots leave no transcripts (Pitfall 12)", () => {
-  function runtimeWith(config: Record<string, unknown>) {
+describe("real port reconcile: a deleted bot goes through OpenClaw's agents.delete (D-02, Pitfall 12)", () => {
+  type WriteParams = Parameters<PluginRuntimeLike["config"]["mutateConfigFile"]>[0];
+  function runtimeWith(config: Record<string, unknown>, writes: WriteParams[]) {
     const runtime = {
       config: {
         current: () => config,
-        mutateConfigFile: async (p: { mutate: (d: Record<string, unknown>) => void }) => {
-          p.mutate(config);
+        mutateConfigFile: async (p: WriteParams) => {
+          writes.push(p);
+          p.mutate(config as never);
         },
       },
       channel: {} as PluginRuntimeLike["channel"],
     } as PluginRuntimeLike;
     return runtime;
   }
+  const snapshot = (agents: CellAgent[] = []) => ({
+    protocolVersion: 1 as const,
+    cellId: "c",
+    organizationId: "c",
+    topic: "cell:c",
+    lastSeq: 0,
+    agents,
+    providers: [],
+  });
 
-  it("purges <state>/agents/<ocw-id> of a removed bot after the write; never foreign agents", async () => {
+  it("never writes a roster removal or touches the state; asks the deleter for the removed ocw-* id only", async () => {
     const state = mkdtempSync(path.join(tmpdir(), "ocw-state-"));
     try {
       for (const id of ["ocw-gone", "main"]) {
@@ -2545,55 +2556,76 @@ describe("real port reconcile: deleted bots leave no transcripts (Pitfall 12)", 
         writeFileSync(path.join(state, "agents", id, "agent", "openclaw-agent.sqlite"), "zebra-secret-41");
       }
       const config = { agents: { entries: { "ocw-gone": { name: "Gone" }, main: { name: "main" } } } };
+      const writes: WriteParams[] = [];
+      const asked: string[] = [];
+      const logs: string[] = [];
       const p = createOpenClawPort({
-        runtime: runtimeWith(config),
+        runtime: runtimeWith(config, writes),
         accountId: "default",
         cfg: {},
-        stateDir: state,
+        log: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
+        deleter: {
+          async delete(id) {
+            asked.push(id);
+            return true;
+          },
+        },
       });
-      const r = await p.reconcile({
-        protocolVersion: 1,
-        cellId: "c",
-        organizationId: "c",
-        topic: "cell:c",
-        lastSeq: 0,
-        agents: [],
-        providers: [],
-      });
+      const r = await p.reconcile(snapshot());
       expect(r.changed).toBe(true);
-      expect(existsSync(path.join(state, "agents", "ocw-gone"))).toBe(false);
+      expect(asked).toEqual(["ocw-gone"]);
+      // The config write (compaction here) never declares or makes a roster removal: OpenClaw's delete does.
+      expect(writes.length).toBeGreaterThan(0);
+      for (const w of writes) expect(w.writeOptions?.allowedAgentRosterRemovals).toBeUndefined();
+      expect(Object.keys(config.agents.entries).sort()).toEqual(["main", "ocw-gone"]);
+      // The plugin never removes live state; OpenClaw moved it to its trash (here: the fake did nothing).
+      expect(existsSync(path.join(state, "agents", "ocw-gone", "agent", "openclaw-agent.sqlite"))).toBe(true);
       expect(existsSync(path.join(state, "agents", "main", "agent", "openclaw-agent.sqlite"))).toBe(true);
+      expect(logs.find((l) => l.startsWith("reconciled OpenClaw:"))).toContain("remove=1");
     } finally {
       rmSync(state, { recursive: true, force: true });
     }
   });
 
-  it("keeps the state when OpenClaw refused the removal (the bot is still configured)", async () => {
-    const state = mkdtempSync(path.join(tmpdir(), "ocw-state-"));
-    try {
-      mkdirSync(path.join(state, "agents", "ocw-gone"), { recursive: true });
-      const config = { agents: { entries: { "ocw-gone": { name: "Gone" } } } };
-      let calls = 0;
-      const runtime = runtimeWith(config);
-      runtime.config.mutateConfigFile = async (params) => {
-        calls++;
-        if (calls === 1) throw new Error("roster removal refused");
-        params.mutate(config as never);
-      };
-      const p = createOpenClawPort({ runtime, accountId: "default", cfg: {}, stateDir: state });
-      await p.reconcile({
-        protocolVersion: 1,
-        cellId: "c",
-        organizationId: "c",
-        topic: "t",
-        lastSeq: 0,
-        agents: [],
-        providers: [],
-      });
-      expect(existsSync(path.join(state, "agents", "ocw-gone"))).toBe(true);
-    } finally {
-      rmSync(state, { recursive: true, force: true });
-    }
+  it("a refused delete is reported as remove=0 and asked again on the next reconcile; bots in the snapshot are never asked", async () => {
+    const config = {
+      agents: { entries: { "ocw-gone": { name: "Gone" }, "ocw-off": { name: "Off" } } },
+    };
+    const writes: WriteParams[] = [];
+    const asked: string[] = [];
+    const logs: string[] = [];
+    let ok = false;
+    const p = createOpenClawPort({
+      runtime: runtimeWith(config, writes),
+      accountId: "default",
+      cfg: {},
+      log: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
+      deleter: {
+        async delete(id) {
+          asked.push(id);
+          return ok;
+        },
+      },
+    });
+    const off: CellAgent = {
+      id: "off",
+      handle: "off",
+      displayName: "Off",
+      avatarUrl: null,
+      description: null,
+      instructions: "",
+      status: "disabled",
+      modelRef: "anthropic/claude-sonnet-5-5",
+      model: { provider: "anthropic", providerId: "anthropic", id: "claude-sonnet-5-5" },
+    };
+    await p.reconcile(snapshot([off]));
+    expect(asked).toEqual(["ocw-gone"]);
+    expect(logs.filter((l) => l.startsWith("reconciled OpenClaw:")).at(-1)).toContain("remove=0");
+    ok = true;
+    await p.reconcile(snapshot([off]));
+    expect(asked).toEqual(["ocw-gone", "ocw-gone"]);
+    expect(logs.filter((l) => l.startsWith("reconciled OpenClaw:")).at(-1)).toContain("remove=1");
+    expect(Object.keys(config.agents.entries)).toContain("ocw-off");
   });
 });
 

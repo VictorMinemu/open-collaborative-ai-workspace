@@ -74,7 +74,6 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     accountId: account.accountId,
     cfg: ctx.cfg,
     log,
-    stateDir: resolveStateDir(runtime),
     poolDriver,
   });
   const poolHealth = createPoolHealthReporter({
