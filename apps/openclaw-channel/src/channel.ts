@@ -8,6 +8,7 @@ import { createOpenClawPoolDriver, createPoolHealthReporter } from "./cell-accou
 import { buildOcwAccountSnapshot } from "./channel-status.js";
 import { createFileCursorStore } from "./cursor-store.js";
 import { runEventStream } from "./event-stream.js";
+import { createGatewayHeal } from "./gateway-heal.js";
 import { createCellKeepAlive, tokenHostReachable } from "./keepalive.js";
 import { CHANNEL_ID, parseTarget } from "./mention-mapper.js";
 import { createOpenClawOAuthHealth } from "./oauth-health.js";
@@ -124,6 +125,15 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     reportFallback: (report) => reportPluginViaChild(apiUrl, readToken(), report),
     log,
   });
+  // 07.13.1.1.1 (D-03): OpenClaw's stale agent-database owner heals only in a fresh process. After repeated identity
+  // errors of one bot the cell drains and stops its own gateway process, only where the deployment restarts the
+  // container (OCW_CELL_RESTARTABLE=1), rate-limited by a record in the state volume. Every decision is reported for
+  // the audit (POST /runtime-heal); a failed or slow report never holds the restart longer than 5 s.
+  const heal = createGatewayHeal({
+    stateDir: resolveStateDir(runtime),
+    report: (body) => client.reportRuntimeHeal(body, AbortSignal.any([signal, AbortSignal.timeout(5_000)])),
+    log,
+  });
   const bridge = createBridge({
     client,
     port,
@@ -134,6 +144,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     poolHealth,
     keepAlive,
     turnAuth,
+    heal,
   });
   bridgeRef = bridge;
   const cursorFile = path.join(resolveStateDir(runtime), "ocw-channel", `cursor-${account.accountId}.json`);

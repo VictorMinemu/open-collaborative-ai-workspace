@@ -44,6 +44,7 @@ import {
   type AgentChannelProviderAuthReport,
   type AgentChannelRecordUpdate,
   AgentChannelRecordUpdateResponse,
+  AgentChannelRuntimeHealReport,
   type AgentChannelRuntimeReport,
   AgentChannelSentenceAnswer,
   type AgentChannelStatusReport,
@@ -389,6 +390,20 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     /** 07.18-19 R2.2: the health of the Claude pool token profiles this cell holds (ids and flags, never a token). */
     async reportPoolHealth(report: AgentChannelPoolHealthReport, signal?: AbortSignal): Promise<void> {
       await request("POST", "/pool-health", report, signal, 3);
+    },
+    /**
+     * 07.13.1.1.1 (D-03): the cell's self-heal after repeated agent-database identity errors, and whether the gateway
+     * process restarts; the API audits it (ids only). One attempt: a 404 (another organization's bot) and a 429 (the
+     * API's hourly cap) must not be retried. Rejects with the status only, never the response body.
+     */
+    async reportRuntimeHeal(report: AgentChannelRuntimeHealReport, signal?: AbortSignal): Promise<void> {
+      const body = AgentChannelRuntimeHealReport.parse(report);
+      try {
+        await request("POST", "/runtime-heal", body, signal, 1);
+      } catch (error) {
+        const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
+        throw new Error(`runtime heal report not sent (${status})`);
+      }
     },
     /**
      * The tool gate's question for one call (D-08). Single attempt, bounded by `timeoutMs` (default 10 s, under

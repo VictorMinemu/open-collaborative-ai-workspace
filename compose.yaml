@@ -210,6 +210,10 @@ services:
       OCW_SEARXNG_URL: ${OCW_SEARXNG_URL:-}
       OCW_BUNDLED_PLUGINS: ${OCW_BUNDLED_PLUGINS:-}
       OCW_CLAWHUB_URL: ${OCW_CLAWHUB_URL:-https://clawhub.ai}
+      # The bots runtime may restart its own gateway process once after a persistent agent-database identity error
+      # (ADR-0048; at most once per 15 min, 4 a day). It relies on this service's `restart: unless-stopped`: any other
+      # deployment sets it only beside an equivalent restart policy. The image never sets it.
+      OCW_CELL_RESTARTABLE: "1"
     secrets:
       - ocw_cell_token
     volumes:
