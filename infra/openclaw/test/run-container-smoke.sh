@@ -65,6 +65,10 @@
 # calls (and a 9th blocked at the cap) two reads still run on their own budget; once the bot's model is image-capable
 # an image answer reaches the model as an image part of the tool result; no model request or cell log carries a URL, a
 # storage key, a file name (logs) or the file's content outside the read's tool result.
+# Scenario keepalive (07.13.1.1.1 / PKA-05, PKA-06, D-06, D-11): an `account_pool.keepalive.v1` naming a ChatGPT pool
+# profile the cell does not hold reaches the plugin's keep-alive, which loads OpenClaw's own `agent-runtime` SDK module
+# in the real gateway, finds no such profile and reports it on `POST /pool-health` as `needs_sign_in` / `missing` (log
+# line `account pool keep-alive <requestId>: …`). No account, no token and no network to OpenAI.
 # Scenario breaker (stability 2026-10-06): SIGKILLed boots trip OpenClaw's restart-loop breaker, which refuses the ocw
 # channel's automatic start; the plugin reports the pause to the API and starts the channel itself after its back-off.
 # Scenario automation (07.6-24 / AUTO-01, AUTO-02, C-01, D-02, D-03): an `agent.automation_run.v1` (a scheduled run)
@@ -124,7 +128,7 @@
 # `.fs-safe-trash-*` container left), and the first bot still answers. Scenario dm-isolation deletes its bot the same way.
 #
 # Usage (repo root):  infra/openclaw/test/run-container-smoke.sh [--keep]
-#   SMOKE_ONLY=<comma list>  run only these scenarios (unset = all): mention, signin, dm, capabilities,
+#   SMOKE_ONLY=<comma list>  run only these scenarios (unset = all): mention, signin, keepalive, dm, capabilities,
 #                            dm-isolation, memory, memory-files, card, board, connectors, mcp, approval, work_zone,
 #                            marketplace, breaker, bot_sandbox, bot_browser, bot_attachments, automation,
 #                            automation-tools, consult, bot_work_sessions, automation-fan-out, bot_tasks,
@@ -3255,6 +3259,36 @@ if (!r || r.state !== "error" || !["failed", "unsupported"].includes(r.error?.co
   console.log("FAIL: expected a classified sign-in error from the cell"); process.exit(1);
 }
 '
+fi
+
+if want keepalive; then
+echo "== [keepalive] account_pool.keepalive.v1 → OpenClaw's forced refresh path in the cell → POST /pool-health"
+KA_REQUEST=0199a6f0-0000-7000-8000-0000000fa001
+KA_PROFILE=openai:pool-00000000-0000-4000-8000-0000000000aa
+api_exec "
+const startBefore = new Date(Date.now() + 60000).toISOString();
+const body = JSON.stringify({ type: 'account_pool.keepalive.v1', data: { requestId: '$KA_REQUEST', startBefore, profileIds: ['$KA_PROFILE'] } });
+await fetch('http://127.0.0.1:4000/__test/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+"
+KA_HEALTH="[]"
+for i in $(seq 1 30); do
+  KA_HEALTH="$(api_exec "const r = await fetch('http://127.0.0.1:4000/__test/state'); console.log(JSON.stringify((await r.json()).poolHealth ?? []));")"
+  if grep -q "\"$KA_PROFILE\"" <<<"$KA_HEALTH"; then break; fi
+  sleep 1
+done
+CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)" # captured once: `docker logs | grep -q` under pipefail can SIGPIPE
+grep -E "account pool keep-alive $KA_REQUEST" <<<"$CELL_LOG" | tail -n 1 | cut -c1-200 | sed 's/^/   /' || true
+KA_PROFILE="$KA_PROFILE" node -e '
+const reports = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const entry = reports.flatMap((r) => r.chatgpt ?? []).find((h) => h.profileId === process.env.KA_PROFILE);
+console.log("   pool-health:", entry ? `${entry.state} ${entry.code ?? ""}` : "none");
+if (!entry || entry.state !== "needs_sign_in" || entry.code !== "missing" || entry.expiresAt !== null) {
+  console.log("FAIL: expected the keep-alive to report the unknown profile needs_sign_in / missing"); process.exit(1);
+}
+if (reports.some((r) => !Array.isArray(r.claude))) { console.log("FAIL: a /pool-health report without claude[]"); process.exit(1); }
+' <<<"$KA_HEALTH"
+grep -q "account pool keep-alive $KA_REQUEST: 0 ok, 1 needs sign-in, 0 transient" <<<"$CELL_LOG" ||
+  { echo "FAIL: the cell did not log the keep-alive run"; exit 1; }
 fi
 
 if want marketplace; then

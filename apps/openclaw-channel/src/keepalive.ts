@@ -23,13 +23,28 @@ import { isChatgptProfileId, type OAuthHealthDriver } from "./oauth-health.js";
 /** Mirror of `POOL_LIMITS.accountsPerProvider` (packages/contracts account-pool.ts). */
 export const KEEPALIVE_PROFILE_CAP = 20;
 export const KEEPALIVE_TIMEOUT_MS = 60_000;
+/** D-05: OpenClaw's forced refresh runs at most once per refused profile in this window. */
+export const FORCED_REFRESH_WINDOW_MS = 10 * 60_000;
 
 type Report = (body: AgentChannelPoolHealthReport) => Promise<void>;
 
 export type CellKeepAlive = {
   /** Runs one keep-alive command; never throws. Resolves when its run ended (or at once when ignored / dropped). */
   handle(event: AccountPoolKeepAliveEvent): Promise<void>;
+  /**
+   * D-05: after the provider refused ChatGPT pool profiles, forces one refresh per profile (at most once per profile per
+   * 10 minutes), clears a renewed profile's auth cooldown so the retried turn is not held out, and reports every non-ok
+   * result at once (terminal and transient). Answers which profiles were renewed and which failed. Never throws.
+   */
+  refreshAfterRefusal(profileIds: readonly string[]): Promise<RefusalRefresh>;
+  /**
+   * D-05, D-08: the provider refused these ChatGPT profiles again right after a renewal: reports them
+   * `needs_sign_in` / `auth_failed` (with OpenClaw's stored expiry). No refresh. Never throws.
+   */
+  reportAuthFailed(profileIds: readonly string[]): Promise<void>;
 };
+
+export type RefusalRefresh = { refreshed: string[]; failed: CellOAuthHealth[] };
 
 export function createCellKeepAlive(opts: {
   health: OAuthHealthDriver;
@@ -127,6 +142,64 @@ export function createCellKeepAlive(opts: {
     await report({ claude: [], chatgpt }, label);
   }
 
+  const lastForcedAt = new Map<string, number>();
+
+  async function refreshAfterRefusal(profileIds: readonly string[]): Promise<RefusalRefresh> {
+    const refreshed: string[] = [];
+    const failed: CellOAuthHealth[] = [];
+    const due = chatgptIds(profileIds).filter((id) => {
+      const last = lastForcedAt.get(id);
+      return last === undefined || now() - last >= FORCED_REFRESH_WINDOW_MS;
+    });
+    if (due.length === 0) return { refreshed, failed };
+    // Claimed before the refresh, so a concurrent refusal of the same profile does not force a second one.
+    for (const id of due) lastForcedAt.set(id, now());
+    for (const id of due) {
+      const health = await refreshOne(id);
+      if (health.state !== "ok") {
+        failed.push(health);
+        continue;
+      }
+      refreshed.push(id);
+      // OpenClaw keeps the profile out until its auth cooldown ends; the renewed credential deserves the retry now.
+      await opts.health.clearAuthCooldown(id).catch(() => false);
+    }
+    const label = "account pool: forced refresh after a refusal";
+    const terminal = failed.filter((h) => h.state === "needs_sign_in").length;
+    log.info?.(
+      `${label}: ${refreshed.length} renewed, ${terminal} needs sign-in, ${failed.length - terminal} transient`,
+    );
+    if (failed.length > 0) await report({ claude: [], chatgpt: failed }, label);
+    return { refreshed, failed };
+  }
+
+  async function reportAuthFailed(profileIds: readonly string[]): Promise<void> {
+    const ids = chatgptIds(profileIds);
+    if (ids.length === 0) return;
+    let stored = new Map<string, string | null>();
+    try {
+      stored = new Map((await opts.health.profiles()).map((p) => [p.profileId, p.expiresAt]));
+    } catch {
+      // The expiry is informative only; the refusal is reported without it.
+    }
+    const chatgpt = ids.map((profileId) =>
+      sanitizeFailure({
+        profileId,
+        state: "needs_sign_in",
+        expiresAt: stored.get(profileId) ?? null,
+        code: "auth_failed",
+      }),
+    );
+    const label = "account pool: refused again after a renewal";
+    log.warn?.(`${label}: ${chatgpt.map((h) => h.profileId).join(", ")} reported needs sign-in`);
+    await report({ claude: [], chatgpt }, label);
+  }
+
+  /** An `auth_failed` entry with an unparsable stored expiry keeps the refusal and drops the date. */
+  function sanitizeFailure(entry: CellOAuthHealth): CellOAuthHealth {
+    return CellOAuthHealth.safeParse(entry).success ? entry : { ...entry, expiresAt: null };
+  }
+
   let running = false;
   let queued: { event: AccountPoolKeepAliveEvent; done: () => void } | null = null;
 
@@ -146,6 +219,9 @@ export function createCellKeepAlive(opts: {
   }
 
   return {
+    refreshAfterRefusal: (ids) =>
+      refreshAfterRefusal(ids).catch(() => ({ refreshed: [], failed: [] }) as RefusalRefresh),
+    reportAuthFailed: (ids) => reportAuthFailed(ids).catch(() => undefined),
     handle(event) {
       if (!running) return drain(event);
       if (queued) {

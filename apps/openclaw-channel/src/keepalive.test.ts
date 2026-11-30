@@ -18,7 +18,7 @@ import { startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
  * `POST /pool-health`. Ids, states and codes only: the access token a refresh produced never leaves the module.
  */
 
-const SENTINEL = "sk-access-SENTINEL-0123456789abcdefghijklmnopqrstuvwxyz";
+const SENTINEL = "fake-access-token-SENTINEL-not-a-secret";
 const NOW = Date.parse("2026-11-30T12:00:00.000Z");
 const LATER = "2026-12-08T12:00:00.000Z";
 
