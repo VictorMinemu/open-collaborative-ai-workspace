@@ -16,13 +16,21 @@
   },
   "forceRefresh": {
     "resolveApiKeyForProfile": { "file": "dist/oauth-D4axwyla.mjs", "line": 1112 },
-    "passesForceRefresh": { "file": "dist/oauth-D4axwyla.mjs", "line": 1183, "text": "forceRefresh: params.forceRefresh," },
+    "passesForceRefresh": {
+      "file": "dist/oauth-D4axwyla.mjs",
+      "line": 1183,
+      "text": "forceRefresh: params.forceRefresh,"
+    },
     "skipsUseAsIs": {
       "file": "dist/oauth-D4axwyla.mjs",
       "line": 835,
       "text": "if (!params.forceRefresh && !isOAuthRefreshFence(adoptedCredential) && hasUsableOAuthCredential(effectiveCredential)) return await buildValidatedAccess(effectiveCredential, params);"
     },
-    "resultHasApiKey": { "file": "dist/oauth-D4axwyla.mjs", "line": 953, "keys": ["apiKey", "provider", "email"] },
+    "resultHasApiKey": {
+      "file": "dist/oauth-D4axwyla.mjs",
+      "line": 953,
+      "keys": ["apiKey", "provider", "email"]
+    },
     "storeArgs": "ensureAuthProfileStore(agentDir, { allowKeychainPrompt: false })"
   },
   "fence": {
@@ -52,7 +60,11 @@
       "line": 127,
       "text": "OAuth token refresh failed for ${params.credential.provider}: ${causeMessage}"
     },
-    "structuredFields": { "file": "dist/oauth-refresh-failure-zBL0Uh7W.mjs", "lines": "95-107", "fields": ["reason", "status", "errorType", "summary"] },
+    "structuredFields": {
+      "file": "dist/oauth-refresh-failure-zBL0Uh7W.mjs",
+      "lines": "95-107",
+      "fields": ["reason", "status", "errorType", "summary"]
+    },
     "reasonSignals": {
       "file": "dist/oauth-refresh-failure-zBL0Uh7W.mjs",
       "lines": "233-246",
@@ -79,9 +91,15 @@
         "refresh_token_reused": "refresh_token_reused"
       }
     },
-    "defaultSummary": { "line": 47, "text": "OpenAI Codex token ${params.operation} failed (HTTP ${params.response.status})." },
+    "defaultSummary": {
+      "line": 47,
+      "text": "OpenAI Codex token ${params.operation} failed (HTTP ${params.response.status})."
+    },
     "timedOut": { "line": 67, "text": "OpenAI Codex token ${operation} timed out after ${timeoutMs}ms" },
-    "requestError": { "line": 69, "text": "OpenAI Codex token ${operation} error${detail ? `: ${detail}` : \"\"}" },
+    "requestError": {
+      "line": 69,
+      "text": "OpenAI Codex token ${operation} error${detail ? `: ${detail}` : \"\"}"
+    },
     "refreshGrant": { "lines": "148-153", "text": "grant_type: \"refresh_token\"" },
     "diagnostic": {
       "file": "dist/openai-chatgpt-oauth-flow.runtime-CoDAl2pA.mjs",
@@ -101,7 +119,11 @@
       "disabledUntil": "ms",
       "disabledReason": "auth_permanent | billing"
     },
-    "writer": { "file": "dist/usage-q4ql55g0.mjs", "lines": "670-711", "text": "freshStore.usageStats[profileId] = nextStats" }
+    "writer": {
+      "file": "dist/usage-q4ql55g0.mjs",
+      "lines": "670-711",
+      "text": "freshStore.usageStats[profileId] = nextStats"
+    }
   },
   "samples": [
     {

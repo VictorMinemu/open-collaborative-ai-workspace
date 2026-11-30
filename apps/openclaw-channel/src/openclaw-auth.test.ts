@@ -238,8 +238,20 @@ describe("OpenClaw auth driver", () => {
     expect(await driver.status("openai-codex")).toEqual({ email: "owner@example.test", planType: "pro" });
     const listed = await driver.profiles?.("openai-codex");
     expect(listed).toEqual([
-      { profileId: "openai:owner@example.test", email: "owner@example.test", planType: "pro", usable: true },
-      { profileId: POOL_B, email: "bots@example.test", planType: "plus", usable: true },
+      {
+        profileId: "openai:owner@example.test",
+        email: "owner@example.test",
+        planType: "pro",
+        usable: true,
+        expiresAt: expect.stringMatching(/Z$/),
+      },
+      {
+        profileId: POOL_B,
+        email: "bots@example.test",
+        planType: "plus",
+        usable: true,
+        expiresAt: expect.stringMatching(/Z$/),
+      },
     ]);
     expect(JSON.stringify(listed)).not.toMatch(/SECRET/);
   });
