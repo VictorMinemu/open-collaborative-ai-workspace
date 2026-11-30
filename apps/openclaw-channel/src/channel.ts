@@ -8,7 +8,7 @@ import { createOpenClawPoolDriver, createPoolHealthReporter } from "./cell-accou
 import { buildOcwAccountSnapshot } from "./channel-status.js";
 import { createFileCursorStore } from "./cursor-store.js";
 import { runEventStream } from "./event-stream.js";
-import { createCellKeepAlive } from "./keepalive.js";
+import { createCellKeepAlive, tokenHostReachable } from "./keepalive.js";
 import { CHANNEL_ID, parseTarget } from "./mention-mapper.js";
 import { createOpenClawOAuthHealth } from "./oauth-health.js";
 import { createOpenClawAuthDriver } from "./openclaw-auth.js";
@@ -90,6 +90,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     health: oauthHealth,
     report: (body) => client.reportPoolHealth(body, signal),
     log,
+    reachable: () => tokenHostReachable(),
   });
   // Subscription sign-in (ChatGPT via Codex device code) runs here, inside OpenClaw (ADR-0006).
   const subscriptions = createSubscriptionAuth({

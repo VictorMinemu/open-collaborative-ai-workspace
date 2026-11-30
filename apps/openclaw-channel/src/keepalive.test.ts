@@ -8,7 +8,7 @@ import {
 import type { AgentChannelClient } from "./api-client.js";
 import { createAgentChannelClient } from "./api-client.js";
 import { type BridgeOptions, createBridge } from "./bridge.js";
-import { createCellKeepAlive } from "./keepalive.js";
+import { CHATGPT_TOKEN_ORIGIN, createCellKeepAlive, tokenHostReachable } from "./keepalive.js";
 import type { OAuthHealthDriver, OAuthProfileState } from "./oauth-health.js";
 import { startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
 
@@ -39,7 +39,12 @@ type Outcome = Omit<CellOAuthHealth, "profileId"> | (() => Promise<Omit<CellOAut
 
 function harness(
   outcomes: Record<string, Outcome> = {},
-  opts: { reportFails?: boolean; clock?: { t: number }; stored?: OAuthProfileState[] } = {},
+  opts: {
+    reportFails?: boolean;
+    clock?: { t: number };
+    stored?: OAuthProfileState[];
+    reachable?: () => Promise<boolean>;
+  } = {},
 ) {
   const calls: string[] = [];
   const active = new Set<string>();
@@ -88,6 +93,7 @@ function harness(
     },
     log,
     now: () => opts.clock?.t ?? NOW,
+    reachable: opts.reachable,
   });
   return { keepAlive, calls, reports, lines, cleared, overlap: () => overlap };
 }
@@ -177,6 +183,49 @@ describe("bridge: account_pool.keepalive.v1 reaches the keep-alive", () => {
     const { bridge, lines } = bridgeWith(undefined);
     await bridge.handleFrame({ type: AgentChannelEventTypes.accountPoolKeepAlive, seq: 7, data: event() });
     expect(lines.some((l) => l.includes("seq=7") && l.includes("ignored"))).toBe(true);
+  });
+});
+
+describe("createCellKeepAlive: never a refresh it cannot finish", () => {
+  it("asks for no refresh while the token host is unreachable and reports every listed profile transient", async () => {
+    const h = harness({}, { reachable: async () => false });
+    await h.keepAlive.handle(event());
+    expect(h.calls).toEqual([]);
+    expect(h.reports).toEqual([
+      {
+        claude: [],
+        chatgpt: [
+          { profileId: "openai:pool-a", state: "transient", expiresAt: null, code: "unknown" },
+          { profileId: "openai:pool-b", state: "transient", expiresAt: null, code: "unknown" },
+        ],
+      },
+    ]);
+    expect(h.lines.some((l) => l.includes("token host is unreachable"))).toBe(true);
+  });
+
+  it("a probe that throws counts as unreachable; a reachable host refreshes as usual", async () => {
+    const down = harness({}, { reachable: async () => Promise.reject(new Error("dns")) });
+    await down.keepAlive.handle(event());
+    expect(down.calls).toEqual([]);
+    const up = harness({}, { reachable: async () => true });
+    await up.keepAlive.handle(event());
+    expect(up.calls).toEqual(["openai:pool-a", "openai:pool-b"]);
+  });
+
+  it("tokenHostReachable: any HTTP answer is reachable, a network error is not; a bare HEAD with no credential", async () => {
+    const seen: { url: string; init: RequestInit | undefined }[] = [];
+    const answers = (async (url: string, init?: RequestInit) => {
+      seen.push({ url, init });
+      return new Response(null, { status: 403 });
+    }) as unknown as typeof fetch;
+    expect(await tokenHostReachable(answers)).toBe(true);
+    expect(seen[0]?.url).toBe(CHATGPT_TOKEN_ORIGIN);
+    expect(seen[0]?.init?.method).toBe("HEAD");
+    expect(seen[0]?.init?.headers).toBeUndefined();
+    const fails = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    expect(await tokenHostReachable(fails)).toBe(false);
   });
 });
 

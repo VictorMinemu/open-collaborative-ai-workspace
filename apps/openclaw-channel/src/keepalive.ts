@@ -46,12 +46,39 @@ export type CellKeepAlive = {
 
 export type RefusalRefresh = { refreshed: string[]; failed: CellOAuthHealth[] };
 
+/** The ChatGPT sign-in's token host: OpenClaw's forced refresh calls it. */
+export const CHATGPT_TOKEN_ORIGIN = "https://auth.openai.com/";
+export const REACHABILITY_TIMEOUT_MS = 5_000;
+
+/**
+ * Whether the token host answers at all (any HTTP status counts; only a network error or a timeout does not). OpenClaw
+ * 2026.9.7 leaves a credential dead until a new sign-in after ANY failed refresh, a DNS error included, so a keep-alive
+ * never asks for a refresh it cannot finish. No credential is sent: a bare HEAD of the origin.
+ */
+export async function tokenHostReachable(
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = REACHABILITY_TIMEOUT_MS,
+): Promise<boolean> {
+  try {
+    await fetchImpl(CHATGPT_TOKEN_ORIGIN, {
+      method: "HEAD",
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function createCellKeepAlive(opts: {
   health: OAuthHealthDriver;
   report: Report;
   log?: EventStreamLogger;
   timeoutMs?: number;
   now?: () => number;
+  /** Checked once before a keep-alive run's forced refreshes; absent = assume reachable (tests). */
+  reachable?: () => Promise<boolean>;
 }): CellKeepAlive {
   const timeoutMs = opts.timeoutMs ?? KEEPALIVE_TIMEOUT_MS;
   const now = opts.now ?? Date.now;
@@ -134,6 +161,14 @@ export function createCellKeepAlive(opts: {
     const ids = chatgptIds(event.profileIds);
     if (ids.length === 0) {
       log.info?.(`${label}: no ChatGPT pool profile listed`);
+      return;
+    }
+    if (opts.reachable && !(await opts.reachable().catch(() => false))) {
+      // A refresh that cannot reach the token host would kill the credential: skip, report transient, retry next run.
+      log.warn?.(
+        `${label}: the ChatGPT token host is unreachable; no refresh asked (${ids.length} transient)`,
+      );
+      await report({ claude: [], chatgpt: ids.map((id) => transient(id, "unknown")) }, label);
       return;
     }
     const chatgpt: CellOAuthHealth[] = [];
