@@ -1,4 +1,6 @@
 import {
+  AccountPoolKeepAliveEvent,
+  type AccountPoolKeepAliveEvent as AccountPoolKeepAliveEventType,
   AgentAutomationItemEvent,
   type AgentAutomationItemEvent as AgentAutomationItemEventType,
   AgentAutomationRunEvent,
@@ -123,6 +125,11 @@ export type BridgeOptions = {
    * after every cell sync and after every bot turn, while OpenClaw's auth-failure window is still open. Never throws.
    */
   poolHealth?: { check(): Promise<void> };
+  /**
+   * 07.13.1.1.1 (D-06): the pool keep-alive (keepalive.ts `createCellKeepAlive`) for `account_pool.keepalive.v1`;
+   * omitted → those commands are ignored. Runs in the background; never throws.
+   */
+  keepAlive?: { handle(event: AccountPoolKeepAliveEventType): Promise<void> };
 };
 
 /**
@@ -803,6 +810,31 @@ export function createBridge(opts: BridgeOptions) {
             });
           }
         }
+        return;
+      }
+      case AgentChannelEventTypes.accountPoolKeepAlive: {
+        const keepAlive = opts.keepAlive;
+        if (!keepAlive) {
+          log.info?.(`seq=${frame.seq}: ${frame.type} ignored (pool keep-alive not available)`);
+          return;
+        }
+        // Ids only, but still untrusted until parsed; the warning names the seq and the field path only.
+        const parsed = AccountPoolKeepAliveEvent.safeParse(frame.data);
+        if (!parsed.success) {
+          log.warn?.(
+            `seq=${frame.seq}: invalid ${frame.type} payload; skipped (${parsed.error.issues[0]?.path.join(".") || "?"})`,
+          );
+          return;
+        }
+        // Runs in the background, like a sign-in: a slow refresh never holds the cursor, and a lost command is repeated
+        // by the API's next keep-alive tick.
+        void Promise.resolve()
+          .then(() => keepAlive.handle(parsed.data))
+          .catch(() => {
+            log.warn?.(
+              `seq=${frame.seq}: pool keep-alive ${parsed.data.requestId} failed; repeated by the next tick`,
+            );
+          });
         return;
       }
       default:

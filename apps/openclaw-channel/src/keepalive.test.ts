@@ -158,7 +158,11 @@ describe("bridge: account_pool.keepalive.v1 reaches the keep-alive", () => {
     ).resolves.toBeUndefined();
     const rejecting = bridgeWith({ handle: () => Promise.reject(new Error(SENTINEL)) });
     await expect(
-      rejecting.bridge.handleFrame({ type: AgentChannelEventTypes.accountPoolKeepAlive, seq: 7, data: event() }),
+      rejecting.bridge.handleFrame({
+        type: AgentChannelEventTypes.accountPoolKeepAlive,
+        seq: 7,
+        data: event(),
+      }),
     ).resolves.toBeUndefined();
     await new Promise((r) => setTimeout(r, 0));
     expect([...sync.lines, ...rejecting.lines].join("\n")).not.toContain(SENTINEL);
@@ -173,7 +177,9 @@ describe("bridge: account_pool.keepalive.v1 reaches the keep-alive", () => {
 
 describe("createCellKeepAlive: handle", () => {
   it("refreshes the ChatGPT ids one at a time and reports them once, never the anthropic id", async () => {
-    const h = harness({ "openai:pool-b": { state: "needs_sign_in", expiresAt: null, code: "refresh_token_reused" } });
+    const h = harness({
+      "openai:pool-b": { state: "needs_sign_in", expiresAt: null, code: "refresh_token_reused" },
+    });
     await h.keepAlive.handle(event());
     expect(h.calls).toEqual(["openai:pool-a", "openai:pool-b"]);
     expect(h.overlap()).toBe(false);
@@ -182,7 +188,12 @@ describe("createCellKeepAlive: handle", () => {
         claude: [],
         chatgpt: [
           { profileId: "openai:pool-a", state: "ok", expiresAt: LATER, code: null },
-          { profileId: "openai:pool-b", state: "needs_sign_in", expiresAt: null, code: "refresh_token_reused" },
+          {
+            profileId: "openai:pool-b",
+            state: "needs_sign_in",
+            expiresAt: null,
+            code: "refresh_token_reused",
+          },
         ],
       },
     ]);
