@@ -961,7 +961,11 @@ describe("reportRuntimeHeal (07.13.1.1.1 D-03): one attempt, the strict body, ne
 
   it("POSTs /runtime-heal once with the bearer token and exactly the report", async () => {
     const { fetchImpl, calls } = scriptedFetch([{ status: 204 }]);
-    const c = createAgentChannelClient({ apiUrl: "http://api:4000", token: () => "cell-t", fetch: fetchImpl });
+    const c = createAgentChannelClient({
+      apiUrl: "http://api:4000",
+      token: () => "cell-t",
+      fetch: fetchImpl,
+    });
     await c.reportRuntimeHeal(BODY);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("http://api:4000/agent-channel/v1/runtime-heal");
@@ -973,13 +977,17 @@ describe("reportRuntimeHeal (07.13.1.1.1 D-03): one attempt, the strict body, ne
   it("a body the mirror refuses is never sent", async () => {
     const { fetchImpl, calls } = scriptedFetch([{ status: 204 }]);
     const c = createAgentChannelClient({ apiUrl: "http://api", token: () => "t", fetch: fetchImpl });
-    await expect(c.reportRuntimeHeal({ ...BODY, extra: "x" } as unknown as typeof BODY)).rejects.toBeDefined();
+    await expect(
+      c.reportRuntimeHeal({ ...BODY, extra: "x" } as unknown as typeof BODY),
+    ).rejects.toBeDefined();
     expect(calls).toHaveLength(0);
   });
 
   it("404 and 429 are not retried; 4xx and network errors reject without the response body", async () => {
     for (const status of [404, 429, 400]) {
-      const { fetchImpl, calls } = scriptedFetch([{ status, body: { error: { message: "secret-ish detail" } } }]);
+      const { fetchImpl, calls } = scriptedFetch([
+        { status, body: { error: { message: "secret-ish detail" } } },
+      ]);
       const c = createAgentChannelClient({
         apiUrl: "http://api",
         token: () => "t",
@@ -998,6 +1006,8 @@ describe("reportRuntimeHeal (07.13.1.1.1 D-03): one attempt, the strict body, ne
         throw new TypeError("fetch failed: connect ECONNREFUSED");
       }) as typeof fetch,
     });
-    await expect(down.reportRuntimeHeal(BODY)).rejects.toThrow(/runtime heal report not sent \(unreachable\)/);
+    await expect(down.reportRuntimeHeal(BODY)).rejects.toThrow(
+      /runtime heal report not sent \(unreachable\)/,
+    );
   });
 });
