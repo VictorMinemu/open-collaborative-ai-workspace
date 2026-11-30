@@ -1993,6 +1993,42 @@ describe("CodexRuntime.refreshSlot — idle slots only, under the slot lock (07.
     }
   });
 
+  // Review MD-05: a Reconnect sign-in on an existing slot and the keep-alive's refresh never run Codex on the same
+  // CODEX_HOME at once (the old grant's refresh could overwrite the new sign-in's auth.json).
+  it("withSlotLock (a sign-in) and refreshSlot of the same slot run one after the other", async () => {
+    const { runtime, servers, next } = poolSetup();
+    const home = slotAccount(SLOT_A).codexHome;
+    let release: () => void = () => undefined;
+    const signIn = runtime.withSlotLock(
+      home,
+      () =>
+        new Promise<string>((r) => {
+          release = () => r("signed in");
+        }),
+    );
+    next.push((e) => new AccountServer(e));
+    let settled = false;
+    const refresh = runtime.refreshSlot(home).then((r) => {
+      settled = true;
+      return r;
+    });
+    await wait(20);
+    expect(settled).toBe(false);
+    expect(servers).toHaveLength(0);
+    release();
+    await expect(signIn).resolves.toBe("signed in");
+    await expect(refresh).resolves.toEqual({ auth: "ok", planType: "plus" });
+    // Another slot is never held by it.
+    let other = false;
+    const held = runtime.withSlotLock(home, () => new Promise<void>(() => undefined));
+    void held;
+    await runtime.withSlotLock(slotAccount(SLOT_B).codexHome, async () => {
+      other = true;
+    });
+    expect(other).toBe(true);
+    await runtime.stopAll();
+  });
+
   it("other slots and a slot with no session refresh at once", async () => {
     const { runtime, cwd, servers, next } = poolSetup();
     await startAs(runtime, cwd, "s1", slotAccount(SLOT_A));

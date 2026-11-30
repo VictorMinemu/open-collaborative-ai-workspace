@@ -1838,7 +1838,7 @@ export class Daemon {
       }
       const home = this.codexSlots.homeOf(slotId);
       const timeoutMs = this.opts.codexAccounts?.loginTimeoutMs;
-      const result = await this.admitCodex(() =>
+      const login = () =>
         runCodexDeviceLogin({
           spawn: this.codexAccountsSpawn(),
           home,
@@ -1849,7 +1849,12 @@ export class Daemon {
             userCode = code.userCode;
             this.send({ type: "account.login", requestId: cmd.id, slotId, phase: "code", ...code });
           },
-        }),
+        });
+      // Review MD-05: under the slot's lock, so a keep-alive refresh of the old grant already running on this
+      // CODEX_HOME finishes first (it never overwrites the new sign-in's auth.json), and none starts meanwhile.
+      const codex = this.runtimes.get("codex");
+      const result = await this.admitCodex(() =>
+        codex instanceof CodexRuntime ? codex.withSlotLock(home, login) : login(),
       );
       await this.codexSlots.setPlan(slotId, result.planType);
       // 07.13.1.1.1 (D-07): a fresh sign-in is a confirmed refresh: healthy from now, due again in 3 idle days.

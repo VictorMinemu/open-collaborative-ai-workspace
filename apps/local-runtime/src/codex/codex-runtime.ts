@@ -873,6 +873,19 @@ export class CodexRuntime implements AgentRuntime {
     }
   }
 
+  /**
+   * Review MD-05: runs `fn` holding the slot's turn on `slotLocks`, like a session start or `refreshSlot`, so a device
+   * sign-in on an existing slot (Reconnect) never runs Codex beside the keep-alive's refresh of the same `CODEX_HOME`.
+   */
+  async withSlotLock<T>(home: string, fn: () => Promise<T>): Promise<T> {
+    const release = await this.slotLocks.acquire(home);
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
   /** A session of this slot has a running app-server (07.11 D-03a: a dormant one has none). */
   private slotInUse(home: string): boolean {
     for (const s of this.sessions.values()) {
