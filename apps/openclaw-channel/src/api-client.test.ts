@@ -970,7 +970,9 @@ describe("reportRuntimeHeal (07.13.1.1.1 D-03): one attempt, the strict body, ne
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("http://api:4000/agent-channel/v1/runtime-heal");
     expect(calls[0]?.init.method).toBe("POST");
-    expect((calls[0]?.init.headers as Record<string, string>).authorization).toBe("Bearer cell-t");
+    expect((calls[0]?.init.headers as Record<string, string> | undefined)?.authorization).toBe(
+      "Bearer cell-t",
+    );
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual(BODY);
   });
 
