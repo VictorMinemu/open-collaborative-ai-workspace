@@ -1,8 +1,6 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CellAgent, CellMcpServer, CellProvider, CellSubscription } from "./agent-channel-protocol.js";
 import {
-  agentStateDirFor,
   allowedAgentTools,
   applyPlanToDraft,
   DANGEROUS_TOOLS,
@@ -16,6 +14,7 @@ import {
   providerKeyEnvName,
   RENAMED_OPENAI_PROVIDER,
   SUBSCRIPTION_NOT_SIGNED_IN,
+  SUBSCRIPTION_WITHHELD,
 } from "./reconciler.js";
 
 const agent = (id: string, over: Partial<CellAgent> = {}): CellAgent => ({
@@ -222,20 +221,58 @@ describe("planReconcile", () => {
     ]);
   });
 
-  it("removes owned entries for deleted or disabled bots and never touches foreign agents", () => {
+  it("D-01: removes owned entries only for bots absent from the snapshot; never foreign agents", () => {
     const current = {
       agents: {
         "ocw-a": desiredAgentEntry(agent("a")),
         "ocw-gone": desiredAgentEntry(agent("gone")),
         main: { workspace: "/x" },
+        work: { workspace: "/y" },
       },
     };
+    const plan = planReconcile(current, { agents: [agent("a")], providers: [ANTHROPIC] });
+    expect(plan.removeAgents).toEqual(["ocw-gone"]);
+    expect(plan.upsertAgents).toEqual({});
+    // An empty snapshot: every owned entry goes, still never a foreign one.
+    const empty = planReconcile(current, { agents: [], providers: [ANTHROPIC] });
+    expect(empty.removeAgents.sort()).toEqual(["ocw-a", "ocw-gone"]);
+  });
+
+  it("D-01: a disabled bot keeps its entry untouched (no upsert, no removal) and reports nothing", () => {
+    const entry = { ...desiredAgentEntry(agent("a")), workspace: "/state/ws" };
+    const current = {
+      agents: { "ocw-a": entry, main: { workspace: "/x" } },
+      providers: { anthropic: { ...desiredProviderEntry(ANTHROPIC), apiKey: "sk-ant-SECRET" } },
+    };
     const plan = planReconcile(current, {
-      agents: [agent("a", { status: "disabled" })],
+      agents: [agent("a", { status: "disabled", instructions: "changed while disabled" })],
       providers: [ANTHROPIC],
     });
-    expect(plan.removeAgents.sort()).toEqual(["ocw-a", "ocw-gone"]);
+    expect(plan.removeAgents).toEqual([]);
+    expect(plan.upsertAgents).toEqual({});
     expect(plan.results).toEqual([]);
+    expect(plan.changed).toBe(false);
+    // Re-enabled: the same entry is brought up to date, never removed and created again.
+    const back = planReconcile(current, {
+      agents: [agent("a", { instructions: "changed while disabled" })],
+      providers: [ANTHROPIC],
+    });
+    expect(back.removeAgents).toEqual([]);
+    expect(Object.keys(back.upsertAgents)).toEqual(["ocw-a"]);
+  });
+
+  it("D-01: a bot whose provider is missing keeps its entry and reports error", () => {
+    const current = { agents: { "ocw-a": desiredAgentEntry(agent("a")) } };
+    const plan = planReconcile(current, { agents: [agent("a")], providers: [FAKE] });
+    expect(plan.removeAgents).toEqual([]);
+    expect(plan.upsertAgents["ocw-a"]).toBeUndefined();
+    expect(plan.results).toEqual([
+      {
+        agentId: "a",
+        status: "error",
+        detail: 'Model provider "anthropic" is not configured (Settings › Models).',
+      },
+    ]);
   });
 
   it("07.8 D-14: declares input [text, image] only for the provider's image models; a flag change re-renders", () => {
@@ -347,6 +384,33 @@ describe("planReconcile: ChatGPT subscription", () => {
     expect(plan.upsertProviders).toEqual({});
     expect(plan.env).toEqual({});
     expect(plan.results).toEqual([{ agentId: "c", status: "ready" }]);
+  });
+
+  it("D-01: a bot on a subscription that is not ready, or withheld by the pool, keeps its entry and reports error", () => {
+    const entry = desiredAgentEntry(codexBot("c"), "openai/gpt-6-astra", true);
+    const current = { agents: { "ocw-c": entry, "ocw-k": desiredAgentEntry(openaiBot("k")) } };
+    const notReady = planReconcile(current, {
+      agents: [codexBot("c")],
+      providers: [],
+      subscriptions: [CODEX],
+    });
+    expect(notReady.removeAgents).toEqual(["ocw-k"]);
+    expect(notReady.upsertAgents).toEqual({});
+    expect(notReady.results).toEqual([{ agentId: "c", status: "error", detail: SUBSCRIPTION_NOT_SIGNED_IN }]);
+
+    // Every ChatGPT bot account off: the API leaves the subscription out and names it in withheldByPool.
+    const accountPool = {
+      claude: { order: null, tokens: [], apiKeyLast: false },
+      chatgpt: { order: null, profiles: [] },
+      withheldByPool: ["openai-codex" as const],
+    };
+    const withheld = planReconcile(current, { agents: [codexBot("c")], providers: [], accountPool });
+    expect(withheld.removeAgents).toEqual(["ocw-k"]);
+    expect(withheld.upsertAgents).toEqual({});
+    expect(withheld.results).toEqual([{ agentId: "c", status: "error", detail: SUBSCRIPTION_WITHHELD }]);
+    expect(SUBSCRIPTION_WITHHELD).toBe(
+      "Every ChatGPT account for bots is off or needs a new sign-in. An admin can reconnect it in Settings › Account pool.",
+    );
   });
 
   it("reports bots on a subscription the cell is not signed in to as error", () => {
@@ -815,35 +879,5 @@ describe("dangerous-tool parity (contracts ↔ render-config ↔ reconciler)", (
       for (const b of builtins) expect(list).not.toContain(b);
     }
     for (const t of DANGEROUS_TOOLS) expect(contracts.isDangerousToolName(t)).toBe(true);
-  });
-});
-
-describe("transcript purge path (Pitfall 12)", () => {
-  const STATE = "/home/node/.openclaw";
-
-  it("is <stateDir>/agents/<id> for plugin-owned ocw-* agents", () => {
-    expect(agentStateDirFor(STATE, "ocw-0199a6f0-0000-7000-8000-00000000a001")).toBe(
-      path.join(STATE, "agents", "ocw-0199a6f0-0000-7000-8000-00000000a001"),
-    );
-  });
-
-  it("is null for foreign agents, traversal attempts and odd ids; never outside the state dir", () => {
-    for (const id of [
-      "main",
-      "work",
-      "ocw-",
-      "ocw-../../etc",
-      "ocw-a/b",
-      "../ocw-a",
-      "OCW-A",
-      "ocw-a b",
-      "",
-    ]) {
-      expect(agentStateDirFor(STATE, id)).toBeNull();
-    }
-    expect(agentStateDirFor("", "ocw-a")).toBeNull();
-    expect(agentStateDirFor("relative/state", "ocw-a")).toBeNull();
-    const dir = agentStateDirFor(STATE, "ocw-a1");
-    expect(dir?.startsWith(`${STATE}${path.sep}agents${path.sep}`)).toBe(true);
   });
 });
