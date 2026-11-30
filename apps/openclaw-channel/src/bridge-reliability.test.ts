@@ -17,6 +17,7 @@ import {
   FAILURE_REPLY,
   isOpenClawAuthFailure,
   type OpenClawPort,
+  POOL_WITHHELD_REPLY,
   PROVIDER_MISSING_REPLY,
   TurnRanError,
   UNAVAILABLE_REPLY,
@@ -206,9 +207,21 @@ describe("Task 1 (D-01, D-03): a bot in error answers why instead of reaching Op
     expect(logs).toContain(`mention evt-1 for bot ${BEL.id} in error; answered with its status`);
   });
 
-  it("withheld by the pool → AUTH_FAILURE_REPLY; provider missing → PROVIDER_MISSING_REPLY; anything else → UNAVAILABLE_REPLY", async () => {
+  // Review LO-03 and the coordinator's wording: the refusal sentence points to the account pool first; a provider the
+  // pool withholds (every bot account off or needing a sign-in) says so instead of "rejected my credentials".
+  it("the fixed sentences name the account pool", () => {
+    expect(AUTH_FAILURE_REPLY).toBe(
+      "I couldn't reach my model: the provider rejected my credentials. An admin can reconnect it in Settings › Account pool (or Settings › Models).",
+    );
+    expect(POOL_WITHHELD_REPLY).toBe(
+      "I couldn't reach my model: every bot account for it is off or needs a new sign-in. An admin can fix it in Settings › Account pool.",
+    );
+  });
+
+  it("withheld by the pool → POOL_WITHHELD_REPLY; provider missing → PROVIDER_MISSING_REPLY; anything else → UNAVAILABLE_REPLY", async () => {
     const cases: Array<[AgentProvisioningResult[], string]> = [
-      [errorResult(SUBSCRIPTION_WITHHELD), AUTH_FAILURE_REPLY],
+      [errorResult(SUBSCRIPTION_WITHHELD), POOL_WITHHELD_REPLY],
+      [errorResult(SUBSCRIPTION_NOT_SIGNED_IN), AUTH_FAILURE_REPLY],
       [errorResult(providerNotConfiguredDetail("fake")), PROVIDER_MISSING_REPLY],
       // Another provider's detail is not this bot's: the generic sentence.
       [errorResult(providerNotConfiguredDetail("anthropic")), UNAVAILABLE_REPLY],
@@ -271,8 +284,8 @@ describe("Task 1 (D-01, D-03): a bot in error answers why instead of reaching Op
 
     expect(port.dispatched).toEqual([]);
     expect(api.messages.map((m) => [m.text, m.idempotencyKey])).toEqual([
-      [AUTH_FAILURE_REPLY, "evt:evt-1:status"],
-      [AUTH_FAILURE_REPLY, "evt:evt-2:status"],
+      [POOL_WITHHELD_REPLY, "evt:evt-1:status"],
+      [POOL_WITHHELD_REPLY, "evt:evt-2:status"],
     ]);
     expect(api.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([
       ["evt-1", "failed"],

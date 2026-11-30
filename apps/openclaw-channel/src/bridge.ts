@@ -224,9 +224,16 @@ function rawChainFacts(type: string, data: unknown): ChainFacts | null {
 
 export const FAILURE_REPLY = "Sorry, I couldn't generate a reply right now. Please try again in a moment.";
 
-/** Reply when the model provider rejected the cell's credentials (bad key, expired/revoked sign-in). */
+/**
+ * Reply when the model provider rejected the cell's credentials (bad key, expired/revoked sign-in). Bot accounts live in
+ * the account pool first; an organization key or a Models page sign-in in Settings › Models.
+ */
 export const AUTH_FAILURE_REPLY =
-  "I couldn't reach my model: the provider rejected my credentials. An admin can reconnect it in Settings › Models.";
+  "I couldn't reach my model: the provider rejected my credentials. An admin can reconnect it in Settings › Account pool (or Settings › Models).";
+
+/** Review LO-03: the account pool withholds the bot's provider (every bot account is off or needs a new sign-in). */
+export const POOL_WITHHELD_REPLY =
+  "I couldn't reach my model: every bot account for it is off or needs a new sign-in. An admin can fix it in Settings › Account pool.";
 
 /** 07.13.1.1.1 (D-03): a bot in `error` because its model provider is not in the cell's config. */
 export const PROVIDER_MISSING_REPLY =
@@ -253,12 +260,13 @@ export const HEAL_RESTART_WAIT_MS = 60_000;
 
 /**
  * 07.13.1.1.1 (D-03): the fixed sentence a bot in `error` answers with, chosen by the reconciler's exact detail (never
- * by matching free text): no sign-in or withheld by the pool → AUTH_FAILURE_REPLY; provider missing →
+ * by matching free text): no sign-in → AUTH_FAILURE_REPLY, withheld by the pool → POOL_WITHHELD_REPLY; provider missing →
  * PROVIDER_MISSING_REPLY; anything else (or no result) → UNAVAILABLE_REPLY.
  */
 export function statusReplyFor(agent: CellAgent, result: AgentProvisioningResult | undefined): string {
   const detail = result?.detail;
-  if (detail === SUBSCRIPTION_NOT_SIGNED_IN || detail === SUBSCRIPTION_WITHHELD) return AUTH_FAILURE_REPLY;
+  if (detail === SUBSCRIPTION_WITHHELD) return POOL_WITHHELD_REPLY;
+  if (detail === SUBSCRIPTION_NOT_SIGNED_IN) return AUTH_FAILURE_REPLY;
   if (detail !== undefined) {
     const slash = agent.modelRef.indexOf("/");
     const providerId = slash > 0 ? agent.modelRef.slice(0, slash) : agent.model.providerId;

@@ -83,8 +83,8 @@ is in the workspace.
      `error`; present but not listed (disconnected while offline) → removed.
    - `openai-codex/<model>` bots become `openai/<model>` pinned to the embedded runtime; with an OpenAI
      API key configured as well, the key-based provider is written as `ocw-openai`.
-   - A provider 401/403 during a turn is answered once with "the provider rejected my credentials… reconnect
-     in Settings › Models" instead of OpenClaw's own text.
+   - A provider 401/403 during a turn is answered once with "the provider rejected my credentials… reconnect it
+     in Settings › Account pool (or Settings › Models)" instead of OpenClaw's own text.
 
 7. **Marketplace plugins (`plugin.install.v1` / `plugin.uninstall.v1`, D-14).** `plugin-installer.ts` installs
    only an event that matches the snapshot's approved `plugins` (one refresh). It downloads from `OCW_CLAWHUB_URL`
