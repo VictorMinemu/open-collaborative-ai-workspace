@@ -54,7 +54,7 @@ export async function runTokenExpiryPass(core: Core, now = new Date()): Promise<
               ),
             )
             .for("update");
-          if (row?.credentialState !== "ok") return "none";
+          if (row?.credentialState !== "ok" || !row.enabled) return "none";
           const expiry = credentialExpiry(row);
           if (expiry === null) return "none";
           const left = expiry.getTime() - now.getTime();

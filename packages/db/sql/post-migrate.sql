@@ -1075,7 +1075,7 @@ GRANT EXECUTE ON FUNCTION app.due_bot_tasks(integer, timestamptz) TO ocw_app;
 -- where RLS applies again, and decides there. A null `p_now` is the database's own clock; a time is only passed by tests.
 -- - `pool_keepalive_orgs`: organizations with a live, enabled ChatGPT `cell_profile` account (the
 --   `account_pool.keepalive_tick` sends one `account_pool.keepalive` job per organization; the cell refreshes).
--- - `expiring_pool_tokens`: live Claude `token` accounts still `ok` whose expiry (`credential_expires_at`, else
+-- - `expiring_pool_tokens`: live, enabled Claude `token` accounts still `ok` whose expiry (`credential_expires_at`, else
 --   `created_at` + 365 days: no backfill) is within 30 days or past, soonest first (the `account_pool.daily` warnings
 --   and expiry).
 -- - `due_chatgpt_plan_credentials`: members' own ChatGPT sign-ins (ADR-0017) still usable (`connected` or
@@ -1097,7 +1097,7 @@ RETURNS TABLE (id uuid, organization_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   SELECT a.id, a.organization_id FROM app.account_pool_accounts a
   CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
-  WHERE a.kind = 'token' AND a.removed_at IS NULL AND a.credential_state = 'ok'
+  WHERE a.kind = 'token' AND a.enabled AND a.removed_at IS NULL AND a.credential_state = 'ok'
     AND coalesce(a.credential_expires_at, a.created_at + interval '365 days') <= c.at + interval '30 days'
   ORDER BY coalesce(a.credential_expires_at, a.created_at + interval '365 days'), a.id
   LIMIT least(greatest(p_limit, 1), 1000)

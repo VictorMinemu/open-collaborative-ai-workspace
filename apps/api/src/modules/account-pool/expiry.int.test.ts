@@ -164,6 +164,21 @@ describe("the daily Claude token expiry pass (D-07)", () => {
     expect(await alertsFor(foreign)).toEqual([]);
   });
 
+  // Review LO-01: the alert list hides disabled tokens, so their warnings and expiry would be alerts admins cannot see.
+  it("a disabled token is neither warned nor expired", async () => {
+    const now = new Date();
+    const warnable = await token(orgA, "off-soon@acme", { expiresAt: new Date(now.getTime() + 20 * DAY) });
+    const expirable = await token(orgA, "off-old@acme", { expiresAt: new Date(now.getTime() - DAY) });
+    await su.query("update app.account_pool_accounts set enabled = false where id = any($1)", [
+      [warnable, expirable],
+    ]);
+    await runTokenExpiryPass(stack.built.core, now);
+    expect((await row(warnable)).expiry_warned_days).toBeNull();
+    expect((await row(expirable)).credential_state).toBe("ok");
+    expect(await alertsFor(warnable)).toEqual([]);
+    expect(await alertsFor(expirable)).toEqual([]);
+  });
+
   it("a second run the same day changes and announces nothing", async () => {
     const before = await su.query(
       "select count(*)::int as n from app.stream_events where type = 'account_pool.alert'",
