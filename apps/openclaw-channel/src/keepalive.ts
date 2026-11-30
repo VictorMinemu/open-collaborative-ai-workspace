@@ -26,6 +26,8 @@ export const KEEPALIVE_PROFILE_CAP = 20;
 export const KEEPALIVE_TIMEOUT_MS = 60_000;
 /** D-05: OpenClaw's forced refresh runs at most once per refused profile in this window. */
 export const FORCED_REFRESH_WINDOW_MS = 10 * 60_000;
+/** Review CR-01: after a provider-side refresh failure, no forced refresh (keep-alive or refusal) for this long. */
+export const PROVIDER_BACKOFF_MS = 30 * 60_000;
 
 type Report = (body: AgentChannelPoolHealthReport) => Promise<void>;
 
@@ -185,19 +187,49 @@ export function createCellKeepAlive(opts: {
       log.info?.(`${label}: no ChatGPT pool profile listed`);
       return;
     }
+    const untouched = (rest: readonly string[]) => rest.map((id) => transient(id, "unknown"));
+    if (now() < unhealthyUntil) {
+      // The provider side failed a refresh minutes ago: no refresh now (the API never counts transient as dead).
+      log.warn?.(`${label}: forced refreshes are held after a provider failure; no refresh asked`);
+      await report({ claude: [], chatgpt: untouched(ids) }, label);
+      return;
+    }
     if (opts.reachable && !(await opts.reachable().catch(() => false))) {
       // A refresh that cannot reach the token host would kill the credential: skip, report transient, retry next run.
+      holdRefreshes();
       log.warn?.(
         `${label}: the ChatGPT token host is unreachable; no refresh asked (${ids.length} transient)`,
       );
-      await report({ claude: [], chatgpt: ids.map((id) => transient(id, "unknown")) }, label);
+      await report({ claude: [], chatgpt: untouched(ids) }, label);
       return;
     }
     const chatgpt: CellOAuthHealth[] = [];
-    for (const id of ids) chatgpt.push(await refreshOne(id, reportLate));
+    for (const id of ids) {
+      const health = await refreshOne(id, reportLate);
+      chatgpt.push(health);
+      if (health.state === "ok") continue;
+      // Review CR-01, the circuit breaker: any failed refresh kills a credential in OpenClaw 2026.9.7, so the first
+      // result that is not ok ends the run; the rest are left untouched (reported transient) for the next run.
+      if (endsRefreshes(health)) holdRefreshes();
+      const rest = ids.slice(chatgpt.length);
+      log.warn?.(`${label}: stopped after ${id} (${health.code ?? health.state}); ${rest.length} left`);
+      chatgpt.push(...untouched(rest));
+      break;
+    }
     log.info?.(`${label}: ${counts(chatgpt)}`);
     await report({ claude: [], chatgpt }, label);
   }
+
+  /**
+   * Review CR-01: after a refresh that failed on the provider side (transient: timeout, network, 5xx), or that left
+   * OpenClaw's failed fence, no forced refresh starts for `PROVIDER_BACKOFF_MS`, keep-alive or refusal.
+   */
+  let unhealthyUntil = Number.NEGATIVE_INFINITY;
+  const holdRefreshes = () => {
+    unhealthyUntil = now() + PROVIDER_BACKOFF_MS;
+  };
+  const endsRefreshes = (h: CellOAuthHealth) =>
+    h.state === "transient" || (h.state === "needs_sign_in" && h.code === "fenced");
 
   const lastForcedAt = new Map<string, number>();
 
@@ -209,9 +241,13 @@ export function createCellKeepAlive(opts: {
       return last === undefined || now() - last >= FORCED_REFRESH_WINDOW_MS;
     });
     if (due.length === 0) return { refreshed, failed };
+    if (now() < unhealthyUntil) {
+      log.info?.("account pool: forced refresh after a refusal held (a provider failure minutes ago)");
+      return { refreshed, failed };
+    }
     // Claimed before the refresh, so a concurrent refusal of the same profile does not force a second one.
     for (const id of due) lastForcedAt.set(id, now());
-    for (const id of due) {
+    for (const [i, id] of due.entries()) {
       const health = await refreshOne(id, async (settled) => {
         // Renewed after all: the profile deserves its turn back now; anything else is reported as it is.
         if (settled.state === "ok") await opts.health.clearAuthCooldown(id).catch(() => false);
@@ -219,7 +255,10 @@ export function createCellKeepAlive(opts: {
       });
       if (health.state !== "ok") {
         failed.push(health);
-        continue;
+        // Review CR-01: stop at the first failure; the rest were never refreshed, so they are not held by the window.
+        if (endsRefreshes(health)) holdRefreshes();
+        for (const rest of due.slice(i + 1)) lastForcedAt.delete(rest);
+        break;
       }
       refreshed.push(id);
       // OpenClaw keeps the profile out until its auth cooldown ends; the renewed credential deserves the retry now.

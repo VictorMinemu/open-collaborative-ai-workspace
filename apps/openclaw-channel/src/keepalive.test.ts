@@ -279,7 +279,8 @@ describe("createCellKeepAlive: handle", () => {
       { reportFails: true },
     );
     await expect(h.keepAlive.handle(event())).resolves.toBeUndefined();
-    expect(h.calls).toEqual(["openai:pool-a", "openai:pool-b"]);
+    // The circuit breaker (review CR-01): a transient result ends the run.
+    expect(h.calls).toEqual(["openai:pool-a"]);
     expect(h.lines.some((l) => l.includes("not reported"))).toBe(true);
     expect(h.lines.join("\n")).not.toContain(SENTINEL);
   });
@@ -322,6 +323,102 @@ describe("createCellKeepAlive: handle", () => {
     const everything = JSON.stringify({ reports: h.reports, lines: h.lines });
     expect(everything).not.toContain(SENTINEL);
     expect(everything).not.toContain("apiKey");
+  });
+});
+
+// Review CR-01: in OpenClaw 2026.9.7 any failed refresh kills the credential, so one provider or network failure must
+// never cost every due profile of the run.
+describe("createCellKeepAlive: circuit breaker", () => {
+  const three = () => event({ profileIds: ["openai:pool-a", "openai:pool-b", "openai:pool-c"] });
+
+  it("stops the run at the first result that is not ok; the rest are reported transient, untouched", async () => {
+    const h = harness({ "openai:pool-a": { state: "transient", expiresAt: LATER, code: "server_error" } });
+    await h.keepAlive.handle(three());
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    expect(h.reports).toEqual([
+      {
+        claude: [],
+        chatgpt: [
+          { profileId: "openai:pool-a", state: "transient", expiresAt: LATER, code: "server_error" },
+          { profileId: "openai:pool-b", state: "transient", expiresAt: null, code: "unknown" },
+          { profileId: "openai:pool-c", state: "transient", expiresAt: null, code: "unknown" },
+        ],
+      },
+    ]);
+    expect(h.lines.some((l) => l.includes("stopped after openai:pool-a") && l.includes("2 left"))).toBe(true);
+  });
+
+  it("a terminal result stops the run too (ok ones before it are kept)", async () => {
+    const h = harness({ "openai:pool-b": { state: "needs_sign_in", expiresAt: null, code: "fenced" } });
+    await h.keepAlive.handle(three());
+    expect(h.calls).toEqual(["openai:pool-a", "openai:pool-b"]);
+    expect(h.reports[0]?.chatgpt?.map((x) => [x.profileId, x.state])).toEqual([
+      ["openai:pool-a", "ok"],
+      ["openai:pool-b", "needs_sign_in"],
+      ["openai:pool-c", "transient"],
+    ]);
+  });
+
+  it("after a transient result no forced refresh starts for 30 minutes, keep-alive or refusal", async () => {
+    const clock = { t: NOW };
+    let down = true;
+    const h = harness(
+      {
+        "openai:pool-a": async () =>
+          down
+            ? { state: "transient", expiresAt: null, code: "network" }
+            : { state: "ok", expiresAt: LATER, code: null },
+      },
+      { clock },
+    );
+    await h.keepAlive.handle(three());
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    down = false;
+    clock.t = NOW + 29 * 60_000;
+    await h.keepAlive.handle({ ...three(), requestId: "0199a000-0000-7000-8000-0000000000r2" });
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    expect(h.reports[1]?.chatgpt?.every((x) => x.state === "transient" && x.code === "unknown")).toBe(true);
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-b"])).toEqual({ refreshed: [], failed: [] });
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    clock.t = NOW + 30 * 60_000;
+    await h.keepAlive.handle({ ...three(), requestId: "0199a000-0000-7000-8000-0000000000r3" });
+    expect(h.calls).toEqual(["openai:pool-a", "openai:pool-a", "openai:pool-b", "openai:pool-c"]);
+  });
+
+  it("an unreachable token host also holds every forced refresh for 30 minutes", async () => {
+    const clock = { t: NOW };
+    const h = harness({}, { clock, reachable: async () => false });
+    await h.keepAlive.handle(three());
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a"])).toEqual({ refreshed: [], failed: [] });
+    expect(h.calls).toEqual([]);
+  });
+
+  it("refreshAfterRefusal stops at the first result that is not ok; the rest stay refreshable later", async () => {
+    const clock = { t: NOW };
+    let down = true;
+    const h = harness(
+      {
+        "openai:pool-a": async () =>
+          down
+            ? { state: "transient", expiresAt: null, code: "timeout" }
+            : { state: "ok", expiresAt: LATER, code: null },
+      },
+      { clock },
+    );
+    const first = await h.keepAlive.refreshAfterRefusal(["openai:pool-a", "openai:pool-b"]);
+    expect(first).toEqual({
+      refreshed: [],
+      failed: [{ profileId: "openai:pool-a", state: "transient", expiresAt: null, code: "timeout" }],
+    });
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    expect(h.reports).toEqual([{ claude: [], chatgpt: first.failed }]);
+    down = false;
+    clock.t = NOW + 30 * 60_000;
+    // pool-b was never refreshed: it is not held by the once-per-10-minutes window.
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-b"])).toEqual({
+      refreshed: ["openai:pool-b"],
+      failed: [],
+    });
   });
 });
 
@@ -397,8 +494,9 @@ describe("createCellKeepAlive: 60 s per profile", () => {
       report: async (body) => {
         reports.push(structuredClone(body));
       },
-      now: () => NOW,
+      now: () => clock,
     });
+    let clock = NOW;
     const run = keepAlive.handle(event({ profileIds: ["openai:pool-a"] }));
     await vi.advanceTimersByTimeAsync(59_999);
     expect(reports).toEqual([]);
@@ -412,7 +510,8 @@ describe("createCellKeepAlive: 60 s per profile", () => {
         chatgpt: [{ profileId: "openai:pool-a", state: "transient", expiresAt: null, code: "timeout" }],
       },
     ]);
-    // Still refreshing: a forced refresh of another profile waits behind it.
+    // Still refreshing: a forced refresh of another profile (past the provider back-off) waits behind it.
+    clock = NOW + 31 * 60_000;
     const forced = keepAlive.refreshAfterRefusal(["openai:pool-b"]);
     await vi.advanceTimersByTimeAsync(120_000);
     expect(calls).toEqual(["openai:pool-a"]);
@@ -472,18 +571,16 @@ describe("createCellKeepAlive: refreshAfterRefusal (D-05)", () => {
     expect(h.cleared).toEqual([]);
   });
 
-  it("answers and reports a transient failure the same way, so the API counts it", async () => {
+  it("answers and reports a transient failure the same way (and stops there: review CR-01)", async () => {
     const h = harness({
       "openai:pool-a": { state: "transient", expiresAt: LATER, code: "network" },
       "openai:pool-b": { state: "needs_sign_in", expiresAt: null, code: "refresh_token_reused" },
     });
     const result = await h.keepAlive.refreshAfterRefusal(["openai:pool-a", "openai:pool-b"]);
-    const chatgpt = [
-      { profileId: "openai:pool-a", state: "transient", expiresAt: LATER, code: "network" },
-      { profileId: "openai:pool-b", state: "needs_sign_in", expiresAt: null, code: "refresh_token_reused" },
-    ];
+    const chatgpt = [{ profileId: "openai:pool-a", state: "transient", expiresAt: LATER, code: "network" }];
     expect(result).toEqual({ refreshed: [], failed: chatgpt });
     expect(h.reports).toEqual([{ claude: [], chatgpt }]);
+    expect(h.calls).toEqual(["openai:pool-a"]);
   });
 
   it("never refreshes the same profile at the same time as a running keep-alive (one shared queue)", async () => {
