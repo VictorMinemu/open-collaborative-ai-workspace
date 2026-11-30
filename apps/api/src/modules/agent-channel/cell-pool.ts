@@ -4,8 +4,10 @@ import {
   CELL_CLAUDE_TOKENS,
   type CellAccountPool,
   type CellAuthProfileReport,
+  type CellOAuthRefreshCode,
   claudeTokenProfileId,
   POOL_LIMITS,
+  type PoolCredentialReason,
   type PoolPolicy,
   type PoolProvider,
   poolTokenEnvName,
@@ -22,7 +24,9 @@ import {
   lockPool,
   openPoolToken,
   type PoolAccountRow,
+  recordTransientFailure,
   servesConsumer,
+  setCredentialHealth,
 } from "../account-pool";
 import { notifyCell, POOL_OF_SUBSCRIPTION, subscriptionAccount } from "../agent";
 
@@ -380,43 +384,105 @@ export async function applyCellProfileReport(
   };
 }
 
+/** The reason a terminal ChatGPT refresh code means (07.13.1.1.1, D-05, D-06, D-08). */
+function reasonOfCode(code: CellOAuthRefreshCode | null): PoolCredentialReason {
+  switch (code) {
+    case "auth_failed":
+      return "auth_failed";
+    case "refresh_token_expired":
+      return "expired";
+    case "missing":
+      return "signed_out";
+    default:
+      return "refresh_failed";
+  }
+}
+
+/** Whether a reported expiry is later than the stored one (or none is stored): OpenClaw renewed the token. */
+const laterThan = (stored: string | null, next: Date) =>
+  stored === null || next.getTime() > new Date(stored).getTime();
+
 /**
  * 07.18-19 R2.2: the cell's `POST /pool-health`. A Claude token profile OpenClaw refused for an auth failure (revoked,
- * disabled) moves its live pool account to `needs_sign_in`, as the Work Zone's `auth_failed` does: it leaves the cell's
- * snapshot and every selection until an admin pastes a new token. One-way: `usable: true` never revives an account (the
- * cell no longer holds its token). Only the transaction's organization (the cell's own) is read and written; unknown or
- * foreign profile ids are ignored. Audited `account_pool.account_updated` with ids and labels only, never a token.
+ * disabled) moves its live pool account to `needs_sign_in` (`auth_failed`), as the Work Zone's `auth_failed` does: it
+ * leaves the cell's snapshot and every selection until an admin pastes a new token. One-way: `usable: true` never
+ * revives an account (the cell no longer holds its token).
+ *
+ * 07.13.1.1.1 (D-05, D-06, D-08): `chatgpt` carries each ChatGPT pool profile's refresh result, applied through the one
+ * health writer and decided by `state` (never by `code` alone: `fenced` is either):
+ *   - `ok`: the credential is ok, the reported expiry stored, the failure count reset; a later expiry than the stored
+ *     one (or none reported or stored) counts as a refresh (`last_refresh_at` = now).
+ *   - `needs_sign_in`: needs a new sign-in, reason `auth_failed` (refused right after a refresh), `expired`
+ *     (`refresh_token_expired`), `signed_out` (`missing`) or `refresh_failed`; audited (`source: openclaw_cell`) and
+ *     announced to the admins once.
+ *   - `transient`: counted (`recordTransientFailure`, the reported expiry else the stored one).
+ *
+ * Only the transaction's organization (the cell's own) is read and written; unknown, removed or foreign profile ids are
+ * ignored. The cell re-reads its config only when a state changed. Ids, labels, states and reasons only, never a token.
  */
 export async function applyCellTokenHealth(
   core: Core,
   tx: Tx,
   report: AgentChannelPoolHealthReport,
+  now = new Date(),
 ): Promise<{ changed: number }> {
+  let changed = 0;
   const refused = new Set(report.claude.filter((p) => !p.usable).map((p) => p.profileId));
-  if (refused.size === 0) return { changed: 0 };
-  await lockPool(tx, "claude");
-  const rows = (await listPoolAccounts(tx, "claude")).filter(
-    (r) => r.kind === "token" && r.credentialState === "ok" && refused.has(claudeTokenProfileId(r.id)),
-  );
-  for (const row of rows) {
-    await patchAccount(tx, row.id, { credentialState: "needs_sign_in" });
-    await core.audit.record(tx, {
-      action: "account_pool.account_updated",
-      resourceType: "account_pool_account",
-      resourceId: row.id,
-      actorKind: "system",
-      clientKind: "agent",
-      metadata: {
-        provider: "claude",
-        kind: "token",
-        label: row.label,
-        changed: ["credentialState"],
-        credentialState: "needs_sign_in",
+  if (refused.size > 0) {
+    await lockPool(tx, "claude");
+    const rows = (await listPoolAccounts(tx, "claude")).filter(
+      (r) => r.kind === "token" && r.credentialState === "ok" && refused.has(claudeTokenProfileId(r.id)),
+    );
+    for (const row of rows) {
+      const res = await setCredentialHealth(tx, core, row, {
+        state: "needs_sign_in",
+        reason: "auth_failed",
         source: "openclaw_cell",
-      },
-    });
+      });
+      if (res.stateChanged) changed++;
+    }
   }
-  // The token leaves the snapshot: the cell re-reads its config and drops the profile.
-  if (rows.length > 0) await notifyCell(core, tx, "providers.updated", null);
-  return { changed: rows.length };
+
+  const chatgpt = report.chatgpt ?? [];
+  if (chatgpt.length > 0) {
+    await lockPool(tx, "chatgpt");
+    const byProfile = new Map((await liveProfiles(tx, "chatgpt")).map((r) => [r.cellProfileId, r] as const));
+    const seen = new Set<string>();
+    for (const entry of chatgpt) {
+      if (seen.has(entry.profileId)) continue;
+      seen.add(entry.profileId);
+      const row = byProfile.get(entry.profileId);
+      if (!row) continue;
+      const expiresAt = entry.expiresAt === null ? null : new Date(entry.expiresAt);
+      if (entry.state === "transient") {
+        const res = await recordTransientFailure(tx, core, row, {
+          reportedExpiresAt: expiresAt,
+          now,
+          source: "openclaw_cell",
+        });
+        if (res.flipped) changed++;
+        continue;
+      }
+      const res =
+        entry.state === "ok"
+          ? await setCredentialHealth(tx, core, row, {
+              state: "ok",
+              source: "openclaw_cell",
+              ...(expiresAt !== null ? { expiresAt } : {}),
+              ...(expiresAt === null || laterThan(row.credentialExpiresAt, expiresAt)
+                ? { refreshedAt: now }
+                : {}),
+            })
+          : await setCredentialHealth(tx, core, row, {
+              state: "needs_sign_in",
+              reason: reasonOfCode(entry.code),
+              source: "openclaw_cell",
+              ...(expiresAt !== null ? { expiresAt } : {}),
+            });
+      if (res.stateChanged) changed++;
+    }
+  }
+  // A state changed: the cell re-reads its config (a dead profile leaves the order, a token leaves the snapshot).
+  if (changed > 0) await notifyCell(core, tx, "providers.updated", null);
+  return { changed };
 }
