@@ -115,8 +115,16 @@ interface Connection {
   closed: Promise<void>;
 }
 
-/** One app-server under the slot for `fn`, always stopped afterwards. */
-async function withAppServer<T>(call: AppServerCall, fn: (c: Connection) => Promise<T>): Promise<T> {
+/**
+ * One app-server under the slot for `fn`, always stopped afterwards. `exitGraceMs` (review MD-04, refreshes only): its
+ * stdin is closed first and it gets that long to finish and exit on its own before any signal, so a token exchange in
+ * flight is never cut between the provider's answer and Codex writing `auth.json`.
+ */
+async function withAppServer<T>(
+  call: AppServerCall,
+  fn: (c: Connection) => Promise<T>,
+  exitGraceMs = 0,
+): Promise<T> {
   const env = { ...codexChildEnv(call.env ?? process.env, false), CODEX_HOME: call.home };
   let proc: AppServerProcess;
   try {
@@ -153,12 +161,21 @@ async function withAppServer<T>(call: AppServerCall, fn: (c: Connection) => Prom
   } finally {
     listeners.clear();
     proc.stdin.end();
-    proc.kill("SIGTERM");
-    const gone = await Promise.race([
-      exited.then(() => true),
-      new Promise<boolean>((r) => setTimeout(() => r(false), STOP_GRACE_MS).unref()),
-    ]);
-    if (!gone) proc.kill("SIGKILL");
+    const ownExit =
+      exitGraceMs > 0 &&
+      (await Promise.race([
+        exited.then(() => true),
+        new Promise<boolean>((r) => setTimeout(() => r(false), exitGraceMs).unref()),
+      ]));
+    // An app-server that exited on its own needs no signal.
+    if (!ownExit) {
+      proc.kill("SIGTERM");
+      const gone = await Promise.race([
+        exited.then(() => true),
+        new Promise<boolean>((r) => setTimeout(() => r(false), STOP_GRACE_MS).unref()),
+      ]);
+      if (!gone) proc.kill("SIGKILL");
+    }
     peer.close();
   }
 }
@@ -291,9 +308,19 @@ export async function readCodexAccount(
 export type SlotRefresh = { auth: "ok" | "needs_sign_in" | "unknown"; planType: string | null };
 
 export interface CodexRefreshCall extends AppServerCall {
-  /** Tests only: a shorter bound on the `account/read` answer than `REQUEST_TIMEOUT_MS`. */
+  /** Tests only: a shorter bound on the `account/read` answer than `REFRESH_ANSWER_TIMEOUT_MS`. */
   requestTimeoutMs?: number;
+  /** Tests only: a shorter own-exit grace than `REFRESH_EXIT_GRACE_MS`. */
+  exitGraceMs?: number;
 }
+
+/**
+ * Review MD-04: how long a refresh's answer is awaited. Long on purpose: Codex's own HTTP timeouts settle a token
+ * exchange well before it, and nothing may cut one in flight (the 30 s request bound once did, then SIGTERM).
+ */
+export const REFRESH_ANSWER_TIMEOUT_MS = 300_000;
+/** Review MD-04: after the answer (or its timeout) the app-server's stdin is closed and its own exit awaited this long. */
+export const REFRESH_EXIT_GRACE_MS = 60_000;
 
 /** Codex 0.172's refusals of a refresh that a retry cannot fix (the texts carry no token; never shown or logged). */
 const REFRESH_REFUSED = /could not be refreshed|sign in again|log out and sign in/i;
@@ -301,32 +328,41 @@ const REFRESH_REFUSED = /could not be refreshed|sign in again|log out and sign i
 /**
  * 07.13.1.1.1 (D-07): a proactive token refresh under the slot: one app-server (its `CODEX_HOME`, the slot arguments,
  * API keys stripped), `account/read` with `refreshToken` set (Codex 0.172 `GetAccountParams.refreshToken`: the normal
- * refresh-token flow, no model call, no quota), then stopped. Only the account type and plan are read; Codex's error
- * texts are classified here and never passed on. Never throws.
+ * refresh-token flow, no model call, no quota), then stopped: stdin closed and its own exit awaited before any signal
+ * (review MD-04: never cut mid-exchange). Only the account type and plan are read; Codex's error texts are classified
+ * here and never passed on. Never throws.
  */
 export async function refreshCodexAccount(call: CodexRefreshCall): Promise<SlotRefresh> {
   const unknown: SlotRefresh = { auth: "unknown", planType: null };
   try {
-    return await withAppServer(call, async ({ peer }) => {
-      let answer: unknown;
-      try {
-        answer = await peer.request(
-          "account/read",
-          { refreshToken: true },
-          call.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
-        );
-      } catch (err) {
-        if (err instanceof JsonRpcError && REFRESH_REFUSED.test(err.message)) {
-          return { auth: "needs_sign_in", planType: null };
+    return await withAppServer(
+      call,
+      async ({ peer }) => {
+        let answer: unknown;
+        try {
+          answer = await peer.request(
+            "account/read",
+            { refreshToken: true },
+            call.requestTimeoutMs ?? REFRESH_ANSWER_TIMEOUT_MS,
+          );
+        } catch (err) {
+          if (err instanceof JsonRpcError && REFRESH_REFUSED.test(err.message)) {
+            return { auth: "needs_sign_in", planType: null };
+          }
+          return unknown;
         }
+        const parsed = CodexAccountRead.safeParse(answer);
+        if (!parsed.success) return unknown;
+        const account = parsed.data.account;
+        if (account?.type === "chatgpt") return { auth: "ok", planType: account.planType ?? null };
+        // Review MD-04: needs a sign-in only when Codex says so explicitly (another account type, or none with
+        // `requiresOpenaiAuth`); an account-less answer without it may be a passing failure.
+        if (account || parsed.data.requiresOpenaiAuth === true)
+          return { auth: "needs_sign_in", planType: null };
         return unknown;
-      }
-      const parsed = CodexAccountRead.safeParse(answer);
-      if (!parsed.success) return unknown;
-      const account = parsed.data.account;
-      if (account?.type !== "chatgpt") return { auth: "needs_sign_in", planType: null };
-      return { auth: "ok", planType: account.planType ?? null };
-    });
+      },
+      call.exitGraceMs ?? REFRESH_EXIT_GRACE_MS,
+    );
   } catch {
     // No CLI, a failed start or initialize: Codex could not be asked.
     return unknown;

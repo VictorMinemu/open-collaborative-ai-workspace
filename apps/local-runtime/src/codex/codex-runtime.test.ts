@@ -1681,6 +1681,8 @@ function poolSetup(opts: { useApiKey?: boolean } = {}) {
   const runtime = new CodexRuntime({
     codexPath: "/usr/local/bin/codex",
     ...(opts.useApiKey ? { useApiKey: true } : {}),
+    // The fake app-server never exits on its own when its stdin closes: the refresh's grace, then the signal.
+    slotRefreshExitGraceMs: 10,
     spawnAppServer: ({ env, args }) => {
       const s = (next.shift() ?? ((e) => new FakeAppServer(e)))(env);
       s.args = args ?? [];

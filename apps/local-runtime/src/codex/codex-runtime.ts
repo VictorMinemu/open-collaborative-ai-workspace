@@ -263,6 +263,8 @@ export interface CodexRuntimeOptions extends FullAccessGateOptions {
   approvalTimeoutMs?: number;
   logger?: Logger;
   spawnAppServer?: SpawnAppServer;
+  /** Tests only: a shorter own-exit grace for a slot refresh's app-server (`REFRESH_EXIT_GRACE_MS`, review MD-04). */
+  slotRefreshExitGraceMs?: number;
   detect?: () => Promise<RuntimeInfo>;
   /** Observe every JSON-RPC message (fixture recording). */
   onRpcMessage?: (direction: "in" | "out", message: unknown) => void;
@@ -857,6 +859,9 @@ export class CodexRuntime implements AgentRuntime {
         this.opts.spawnAppServer ?? (({ cwd, env, args }) => this.spawnReal(cwd, env, args));
       return await refreshCodexAccount({
         home,
+        ...(this.opts.slotRefreshExitGraceMs !== undefined
+          ? { exitGraceMs: this.opts.slotRefreshExitGraceMs }
+          : {}),
         spawn: (o) => {
           const proc = spawnAny(o);
           proc.stderr?.resume();

@@ -6,7 +6,8 @@
 // no quota). The answer (ok / needs sign-in / unknown) is kept as the slot's health and reported in `accounts.sync`.
 //
 // Bounded (ADR-0044 § 7 "never polled" is about usage; this is token keep-alive, explicit and rare):
-// - due only when signed in (its credentials file exists), not `needs_sign_in` (a dead slot waits for a new sign-in),
+// - due only when signed in (its credentials file exists) and, for a slot whose Codex answered `needs_sign_in`, at most
+//   once a day (review MD-04: Codex has no fence, so a retry is harmless and a misclassification never strands it),
 //   and never refreshed or idle for `POOL_KEEPALIVE.idleRefreshMs` (3 days);
 // - a timer: the first run 2-10 minutes after start, then every 6 h ± 45 min (`POOL_KEEPALIVE`);
 // - one slot at a time; the caller's `refresh` skips a slot whose Codex app-server runs for a session (that live process
@@ -58,9 +59,19 @@ export interface CodexSlotKeepAliveOptions {
 
 const INITIAL_DELAY_MS: readonly [number, number] = [120_000, 600_000];
 
-/** The due rule (D-07): signed in, not waiting for a new sign-in, and never refreshed or idle for 3 days. */
-export function slotRefreshDue(slot: KeepAliveSlot, now: number): boolean {
-  if (!slot.signedIn || slot.auth === "needs_sign_in") return false;
+/** Review MD-04: a slot whose own Codex answered `needs_sign_in` is asked again at most this often. */
+export const NEEDS_SIGN_IN_RETRY_MS = 86_400_000;
+
+/**
+ * The due rule (D-07): signed in, and never refreshed or idle for 3 days. A slot whose Codex answered `needs_sign_in`
+ * is asked again once `NEEDS_SIGN_IN_RETRY_MS` has passed since that answer (`needsSignInCheckedAt`; unknown = not
+ * due): Codex has no refresh fence, so a retry is harmless, and a misclassified answer never strands the slot.
+ */
+export function slotRefreshDue(slot: KeepAliveSlot, now: number, needsSignInCheckedAt?: number): boolean {
+  if (!slot.signedIn) return false;
+  if (slot.auth === "needs_sign_in") {
+    return needsSignInCheckedAt !== undefined && now - needsSignInCheckedAt >= NEEDS_SIGN_IN_RETRY_MS;
+  }
   if (!slot.lastRefreshAt) return true;
   const last = Date.parse(slot.lastRefreshAt);
   if (Number.isNaN(last)) return true;
@@ -83,6 +94,9 @@ export class CodexSlotKeepAlive {
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<KeepAliveRun> | null = null;
   private stopped = false;
+  /** Review MD-04: when each slot last answered `needs_sign_in` (a slot already so at start counts from then). */
+  private readonly needsSignInAt = new Map<string, number>();
+  private readonly startedAt: number;
 
   constructor(private readonly opts: CodexSlotKeepAliveOptions) {
     this.log = opts.log ?? silentLogger;
@@ -91,6 +105,7 @@ export class CodexSlotKeepAlive {
     this.initialDelayMs = opts.timers?.initialDelayMs ?? INITIAL_DELAY_MS;
     this.intervalMs = opts.timers?.intervalMs ?? POOL_KEEPALIVE.intervalMs;
     this.jitterMs = opts.timers?.jitterMs ?? POOL_KEEPALIVE.jitterMs;
+    this.startedAt = this.now();
   }
 
   /** Schedules the first run (2-10 minutes from now by default); every run schedules the next. */
@@ -142,7 +157,8 @@ export class CodexSlotKeepAlive {
     }
     for (const slot of slots) {
       if (this.stopped) break;
-      if (!slotRefreshDue(slot, this.now())) continue;
+      const checkedAt = this.needsSignInAt.get(slot.slotId) ?? this.startedAt;
+      if (!slotRefreshDue(slot, this.now(), checkedAt)) continue;
       let result: KeepAliveRefresh;
       try {
         result = await this.opts.refresh(slot.slotId);
@@ -164,6 +180,8 @@ export class CodexSlotKeepAlive {
         this.log.warn("Codex account slot health not saved", { slotId: slot.slotId });
         continue;
       }
+      if (result.auth === "needs_sign_in") this.needsSignInAt.set(slot.slotId, this.now());
+      else this.needsSignInAt.delete(slot.slotId);
       run.refreshed++;
       // A confirmed refresh moves `lastRefreshAt`, so the server hears it even when the state stays `ok`.
       if (result.auth === "ok" || result.auth !== (slot.auth ?? "unknown")) run.changed = true;

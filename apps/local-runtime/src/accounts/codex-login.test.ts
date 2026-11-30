@@ -39,6 +39,10 @@ class FakeAccountServer extends EventEmitter implements AppServerProcess {
   };
   /** Completion sent right after the login/start answer (null = the test sends it). */
   autoComplete: { success: boolean; error: string | null } | null = null;
+  /** Like a stdio server: it exits once its stdin closed (false = it hangs until signalled). */
+  exitOnStdinEnd = true;
+  /** It exited because its stdin closed, not because of a signal. */
+  exitedOnItsOwn = false;
   private exited = false;
 
   constructor(
@@ -57,6 +61,13 @@ class FakeAccountServer extends EventEmitter implements AppServerProcess {
         if (line) this.handle(JSON.parse(line) as Msg);
         i = buf.indexOf("\n");
       }
+    });
+    this.stdin.on("end", () => {
+      if (!this.exitOnStdinEnd || this.exited) return;
+      this.exited = true;
+      this.exitedOnItsOwn = true;
+      this.stdout.end();
+      setImmediate(() => this.emit("exit", 0));
     });
   }
 
@@ -105,6 +116,7 @@ class FakeAccountServer extends EventEmitter implements AppServerProcess {
         this.send({ id: m.id, result: { status: "canceled" } });
         return;
       case "account/read":
+        if (this.account === "never") return;
         this.send({ id: m.id, result: this.account });
         return;
       case "account/logout":
@@ -434,7 +446,48 @@ describe("refreshCodexAccount (07.13.1.1.1 D-07)", () => {
     expect(s?.env.OCW_HOME).toBeUndefined();
     expect(s?.methods()).toEqual(["initialize", "initialized", "account/read"]);
     expect(s?.received.find((m) => m.method === "account/read")?.params).toEqual({ refreshToken: true });
-    expect(s?.killed.length).toBeGreaterThan(0);
+    // Stopped by closing its stdin: it exited on its own, so no signal was needed.
+    expect(s?.exitedOnItsOwn).toBe(true);
+    expect(s?.killed).toEqual([]);
     expect(JSON.stringify(out)).not.toContain("ana@example.com");
+  });
+
+  // Review MD-04: a refresh is never cut mid-exchange (the rotated single-use token could be lost before Codex writes
+  // auth.json). A slow answer is `unknown`, and the app-server then gets its stdin closed and time to finish and exit on
+  // its own; only one that never exits is signalled after that grace.
+  it("a slow refresh is never signalled while it can still finish: stdin closed, its own exit awaited", async () => {
+    const { spawn, servers } = fakeSpawn((s) => {
+      s.account = "never";
+    });
+    const out = await refreshCodexAccount({ spawn, home: HOME, requestTimeoutMs: 30, exitGraceMs: 2_000 });
+    expect(out).toEqual({ auth: "unknown", planType: null });
+    expect(servers[0]?.exitedOnItsOwn).toBe(true);
+    expect(servers[0]?.killed).toEqual([]);
+
+    const stuck = fakeSpawn((s) => {
+      s.account = "never";
+      s.exitOnStdinEnd = false;
+    });
+    const started = Date.now();
+    await refreshCodexAccount({ spawn: stuck.spawn, home: HOME, requestTimeoutMs: 30, exitGraceMs: 100 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+    expect(stuck.servers[0]?.killed[0]).toBe("SIGTERM");
+  });
+
+  it("no account is needs_sign_in only when Codex says it requires a sign-in; otherwise unknown", async () => {
+    const explicit = fakeSpawn((s) => {
+      s.account = { account: null, requiresOpenaiAuth: true };
+    });
+    expect(await refreshCodexAccount({ spawn: explicit.spawn, home: HOME })).toEqual({
+      auth: "needs_sign_in",
+      planType: null,
+    });
+    const unclear = fakeSpawn((s) => {
+      s.account = { account: null };
+    });
+    expect(await refreshCodexAccount({ spawn: unclear.spawn, home: HOME })).toEqual({
+      auth: "unknown",
+      planType: null,
+    });
   });
 });

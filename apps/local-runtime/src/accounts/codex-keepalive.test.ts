@@ -75,7 +75,17 @@ describe("slotRefreshDue (07.13.1.1.1 D-07)", () => {
     expect(due({ auth: undefined, lastRefreshAt: undefined })).toBe(true); // an older report shape
     expect(due({ lastRefreshAt: iso(NOW - 3 * DAY) })).toBe(true);
     expect(due({ lastRefreshAt: iso(NOW - 3 * DAY + 1000) })).toBe(false);
+    // Review MD-04: a local needs_sign_in is retried at most once a day (Codex has no fence: a retry is harmless, and a
+    // misclassified answer must not strand the slot until someone signs in again).
     expect(due({ auth: "needs_sign_in" })).toBe(false);
+    const retry = (checkedAgo: number) =>
+      slotRefreshDue(
+        { slotId: S1, signedIn: true, auth: "needs_sign_in", lastRefreshAt: null },
+        NOW,
+        NOW - checkedAgo,
+      );
+    expect(retry(DAY - 1000)).toBe(false);
+    expect(retry(DAY)).toBe(true);
     // A slot without its credentials file has nothing to keep alive (a sign-in may be running on it).
     expect(due({ signedIn: false })).toBe(false);
     expect(due({ lastRefreshAt: "not a time" })).toBe(true);
@@ -128,11 +138,19 @@ describe("CodexSlotKeepAlive (07.13.1.1.1 D-07)", () => {
     expect(onChange).not.toHaveBeenCalled();
     // A refused refresh is a change and is reported; the slot is not tried again.
     const refused = vi.fn(async (): Promise<KeepAliveRefresh> => ({ auth: "needs_sign_in", planType: null }));
-    const k2 = new CodexSlotKeepAlive({ slots, refresh: refused, onChange, now: () => NOW });
+    let t = NOW;
+    const k2 = new CodexSlotKeepAlive({ slots, refresh: refused, onChange, now: () => t });
     await k2.runOnce();
     expect(onChange).toHaveBeenCalledTimes(1);
     await k2.runOnce();
     expect(refused).toHaveBeenCalledTimes(1);
+    // Review MD-04: a day later it is asked once more (a misclassified answer never strands the slot for good).
+    t = NOW + DAY - 1000;
+    await k2.runOnce();
+    expect(refused).toHaveBeenCalledTimes(1);
+    t = NOW + DAY;
+    await k2.runOnce();
+    expect(refused).toHaveBeenCalledTimes(2);
   });
 
   it("a refresh that throws is logged by slot id and the run goes on", async () => {
