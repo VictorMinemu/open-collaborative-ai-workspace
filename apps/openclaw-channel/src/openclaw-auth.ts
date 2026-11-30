@@ -1,5 +1,6 @@
 import type { CellAuthProfileReport, SubscriptionProviderId } from "./agent-channel-protocol.js";
 import type { EventStreamLogger } from "./event-stream.js";
+import { isRefreshFence, storedExpiresAt } from "./oauth-health.js";
 import type { PluginRuntimeLike } from "./openclaw-port.js";
 import type { SubscriptionAccount, SubscriptionAuthDriver, SubscriptionSignIn } from "./subscription-auth.js";
 
@@ -44,8 +45,12 @@ export function emailFromProfileId(profileId: string): string | null {
   return rest.includes("@") ? rest : null;
 }
 
+/**
+ * 07.13.1.1.1 (D-08): a credential OpenClaw fenced during a refresh (its `access` / `refresh` replaced by the inert
+ * `openclaw-oauth-refresh-fence:v1:` marker) is not a sign-in, even though both fields are present.
+ */
 function isUsable(cred: StoredCredential): boolean {
-  return Boolean(cred.refresh || cred.access);
+  return !isRefreshFence(cred) && Boolean(cred.refresh || cred.access);
 }
 
 function accountOf(id: string, cred: StoredCredential): SubscriptionAccount {
@@ -57,7 +62,8 @@ function accountOf(id: string, cred: StoredCredential): SubscriptionAccount {
 
 /**
  * 07.18 (PD-12): every OAuth profile of `provider` in an auth store snapshot, in store order, with whether it can be
- * used (a refresh or an access token is present). Identity only, never a token (pure; unit-tested).
+ * used (a refresh or an access token is present and it is not a refresh fence) and (07.13.1.1.1, D-06) OpenClaw's
+ * stored expiry of its access token. Identity only, never a token (pure; unit-tested).
  */
 export function profilesFromStore(
   store: { profiles?: Record<string, StoredCredential> } | undefined,
@@ -66,7 +72,12 @@ export function profilesFromStore(
   const out: CellAuthProfileReport[] = [];
   for (const [id, cred] of Object.entries(store?.profiles ?? {})) {
     if (cred?.provider !== provider || cred.type !== "oauth") continue;
-    out.push({ profileId: id, ...accountOf(id, cred), usable: isUsable(cred) });
+    out.push({
+      profileId: id,
+      ...accountOf(id, cred),
+      usable: isUsable(cred),
+      expiresAt: storedExpiresAt(cred),
+    });
   }
   return out;
 }

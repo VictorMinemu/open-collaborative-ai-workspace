@@ -8,7 +8,9 @@ import { createOpenClawPoolDriver, createPoolHealthReporter } from "./cell-accou
 import { buildOcwAccountSnapshot } from "./channel-status.js";
 import { createFileCursorStore } from "./cursor-store.js";
 import { runEventStream } from "./event-stream.js";
+import { createCellKeepAlive } from "./keepalive.js";
 import { CHANNEL_ID, parseTarget } from "./mention-mapper.js";
+import { createOpenClawOAuthHealth } from "./oauth-health.js";
 import { createOpenClawAuthDriver } from "./openclaw-auth.js";
 import { createOpenClawPort, type PluginRuntimeLike } from "./openclaw-port.js";
 import { createPluginInstaller, reportPluginViaChild } from "./plugin-installer.js";
@@ -81,6 +83,14 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     report: (body) => client.reportPoolHealth(body, signal),
     log,
   });
+  // 07.13.1.1.1 (D-06): the API's keep-alive command refreshes the ChatGPT pool profiles through OpenClaw's own refresh
+  // and reports ids, states and expiries on the same `/pool-health` route.
+  const oauthHealth = createOpenClawOAuthHealth({ runtime, log });
+  const keepAlive = createCellKeepAlive({
+    health: oauthHealth,
+    report: (body) => client.reportPoolHealth(body, signal),
+    log,
+  });
   // Subscription sign-in (ChatGPT via Codex device code) runs here, inside OpenClaw (ADR-0006).
   const subscriptions = createSubscriptionAuth({
     client,
@@ -105,7 +115,16 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     reportFallback: (report) => reportPluginViaChild(apiUrl, readToken(), report),
     log,
   });
-  const bridge = createBridge({ client, port, signal, log, subscriptions, plugins, poolHealth });
+  const bridge = createBridge({
+    client,
+    port,
+    signal,
+    log,
+    subscriptions,
+    plugins,
+    poolHealth,
+    keepAlive,
+  });
   bridgeRef = bridge;
   const cursorFile = path.join(resolveStateDir(runtime), "ocw-channel", `cursor-${account.accountId}.json`);
 

@@ -124,6 +124,9 @@
  *                                          resets them; the records stay); `status` makes every route answer that status
  *                                          with an error body carrying FAKE_ERROR_CANARY
  *   POST /agent-channel/v1/mcp/probe-results  records the probe report (`mcpProbes`)
+ *   POST /agent-channel/v1/pool-health   (07.13.1.1.1) validates the body with the plugin's mirror
+ *                                          (`AgentChannelPoolHealthReport`; 400 when it does not parse) and records every
+ *                                          accepted report (`poolHealth`), Claude token health and ChatGPT keep-alive alike
  *   POST /agent-channel/v1/plugins/report     records the report (`pluginReports`) and moves the row's status
  *   POST /agent-channel/v1/plugins/verify-install  approves only a row `installing` with the same package, version
  *                                          and sha256 (`verifyCalls`); like the real API, the install gate's authority
@@ -167,6 +170,8 @@ import type {
   CellSnapshot,
   CellSubscription,
 } from "../agent-channel-protocol.js";
+// A value import runs under plain `node` in the smoke (type stripping, no extension rewrite): hence `.ts`.
+import { AgentChannelPoolHealthReport } from "../agent-channel-protocol.ts";
 
 export type StoredEvent = { seq: number; type: string; data: Record<string, unknown> };
 export type StoredMessage = AgentChannelPostMessage & { messageId: string; receivedAt: number };
@@ -757,6 +762,8 @@ export type FakeAgentChannelApi = {
   mcpServers: CellMcpServer[];
   /** Every POST /mcp/probe-results, in order. */
   mcpProbes: AgentChannelMcpProbeResult[];
+  /** Every accepted POST /pool-health, in order (07.13.1.1.1). */
+  poolHealth: AgentChannelPoolHealthReport[];
   /** Number of GET /cell requests served. */
   cellReads: number;
   /** Snapshot `plugins` (approved marketplace plugins); publishing a plugin event moves its row's status. */
@@ -1002,6 +1009,7 @@ export async function startFakeAgentChannelApi(
     connectorToken: opts.connectorToken ?? "fake-connector-token",
     mcpServers: opts.mcpServers ?? ([] as CellMcpServer[]),
     mcpProbes: [] as AgentChannelMcpProbeResult[],
+    poolHealth: [] as AgentChannelPoolHealthReport[],
     cellReads: 0,
     plugins: opts.plugins ?? ([] as CellApprovedPlugin[]),
     pluginReports: [] as AgentChannelPluginReport[],
@@ -1221,6 +1229,7 @@ export async function startFakeAgentChannelApi(
             consultations: state.consultations,
             turnsDone: state.turnsDone,
             mcpProbes: state.mcpProbes,
+            poolHealth: state.poolHealth,
             cellReads: state.cellReads,
             plugins: state.plugins,
             pluginReports: state.pluginReports,
@@ -1238,6 +1247,12 @@ export async function startFakeAgentChannelApi(
       if (req.method === "GET" && route === "/cell") {
         state.cellReads++;
         return json(res, 200, snapshot());
+      }
+      if (req.method === "POST" && route === "/pool-health") {
+        const parsed = AgentChannelPoolHealthReport.safeParse(await readJson(req));
+        if (!parsed.success) return json(res, 400, { error: { code: "bad_request" } });
+        state.poolHealth.push(parsed.data);
+        return json(res, 200, { ok: true });
       }
       if (req.method === "POST" && route === "/mcp/probe-results") {
         const body = (await readJson(req)) as AgentChannelMcpProbeResult;
@@ -2219,6 +2234,9 @@ export async function startFakeAgentChannelApi(
     },
     get mcpProbes() {
       return state.mcpProbes;
+    },
+    get poolHealth() {
+      return state.poolHealth;
     },
     get cellReads() {
       return state.cellReads;
