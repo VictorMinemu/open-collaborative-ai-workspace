@@ -435,7 +435,6 @@ describe("keep-alive and health (07.13.1.1.1 D-06, D-07, D-08)", () => {
       jitterMs: 2_700_000,
       refreshWithinMs: 86_400_000,
       idleRefreshMs: 259_200_000,
-      transientFailuresBeforeSignIn: 3,
       expiryWarnDays: [30, 7],
       claudeTokenLifetimeDays: 365,
     });

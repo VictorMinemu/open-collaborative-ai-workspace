@@ -354,56 +354,38 @@ describe("transient refresh failures (D-08, T-07.13.1.1.1-05-04)", () => {
       }),
     );
 
-  it("three in a row flip only once the reported expiry has passed; a future one keeps the account", async () => {
-    const profile = await seed({ kind: "cell_profile" });
-    const future = new Date(Date.now() + DAY);
-    expect(await fail(profile, future)).toEqual({ failures: 1, flipped: false });
-    expect(await fail(profile, future)).toEqual({ failures: 2, flipped: false });
-    expect(await dbRow(profile)).toMatchObject({ credential_state: "ok", refresh_failures: 2 });
-    expect(await fail(profile, future)).toEqual({ failures: 3, flipped: false });
-    expect(await dbRow(profile)).toMatchObject({ credential_state: "ok", refresh_failures: 3 });
-    expect(await alertsOn(anaId)).toEqual([]);
-
-    const past = new Date(Date.now() - 60_000);
-    expect(await fail(profile, past)).toEqual({ failures: 4, flipped: true });
-    const row = await dbRow(profile);
-    expect(row).toMatchObject({ credential_state: "needs_sign_in", needs_sign_in_reason: "refresh_failed" });
-    expect(new Date(row.credential_expires_at).getTime()).toBe(past.getTime());
-    expect((await auditsOf(profile, "account_pool.account_updated")).map((a) => a.metadata.reason)).toEqual([
-      "refresh_failed",
-    ]);
-    expect(await alertsOn(anaId)).toEqual([
-      { accountId: profile, provider: "chatgpt", reason: "needs_sign_in" },
-    ]);
-  });
-
-  it("the third failure with a reported past expiry flips at once", async () => {
-    const profile = await seed({ kind: "cell_profile" });
-    const past = new Date(Date.now() - DAY);
-    await fail(profile, past);
-    await fail(profile, past);
-    expect((await dbRow(profile)).credential_state).toBe("ok");
-    expect(await fail(profile, past)).toEqual({ failures: 3, flipped: true });
-    expect(await alertsOn(beaId)).toHaveLength(1);
-  });
-
-  it("without a reported expiry the stored one decides; an unknown expiry counts as passed", async () => {
-    const keeps = await seed({ kind: "cell_profile", expiresAt: new Date(Date.now() + DAY) });
-    const flips = await seed({ kind: "cell_profile", expiresAt: new Date(Date.now() - DAY) });
+  // Review HI-05: a transient failure (an outage, an unreachable token host, a refresh the cell never tried) says
+  // nothing about the credential; in OpenClaw 2026.9.7 a refresh that really failed leaves the failed fence, which the
+  // cell reports as needs_sign_in / fenced. So transient reports are counted, never turned into needs_sign_in.
+  it("transient failures are counted but never flip the account, whatever the expiry (review HI-05)", async () => {
+    const future = await seed({ kind: "cell_profile", expiresAt: new Date(Date.now() + DAY) });
+    const past = await seed({ kind: "cell_profile", expiresAt: new Date(Date.now() - DAY) });
     const unknown = await seed({ kind: "cell_profile", expiresAt: null });
-    for (let i = 0; i < 3; i++) {
-      await fail(keeps, null);
-      await fail(flips, null);
-      await fail(unknown, null);
+    const reportedPast = new Date(Date.now() - 60_000);
+    for (let i = 1; i <= 5; i++) {
+      expect(await fail(future, null)).toEqual({ failures: i, flipped: false });
+      expect(await fail(past, null)).toEqual({ failures: i, flipped: false });
+      expect(await fail(unknown, reportedPast)).toEqual({ failures: i, flipped: false });
     }
-    expect(await dbRow(keeps)).toMatchObject({ credential_state: "ok", refresh_failures: 3 });
-    expect(await dbRow(flips)).toMatchObject({
+    for (const id of [future, past, unknown]) {
+      expect(await dbRow(id)).toMatchObject({
+        credential_state: "ok",
+        needs_sign_in_reason: null,
+        refresh_failures: 5,
+      });
+      expect(await auditsOf(id, "account_pool.account_updated")).toEqual([]);
+    }
+    // A reported expiry is still stored.
+    expect(new Date((await dbRow(unknown)).credential_expires_at).getTime()).toBe(reportedPast.getTime());
+    expect(await alertsOn(anaId)).toEqual([]);
+  });
+
+  it("an account already marked keeps its state and its first reason", async () => {
+    const profile = await seed({ kind: "cell_profile", state: "needs_sign_in", reason: "auth_failed" });
+    expect(await fail(profile, null)).toEqual({ failures: 1, flipped: false });
+    expect(await dbRow(profile)).toMatchObject({
       credential_state: "needs_sign_in",
-      needs_sign_in_reason: "refresh_failed",
-    });
-    expect(await dbRow(unknown)).toMatchObject({
-      credential_state: "needs_sign_in",
-      needs_sign_in_reason: "refresh_failed",
+      needs_sign_in_reason: "auth_failed",
     });
   });
 
@@ -416,8 +398,7 @@ describe("transient refresh failures (D-08, T-07.13.1.1.1-05-04)", () => {
     );
     expect((await dbRow(profile)).refresh_failures).toBe(0);
     await fail(profile, null);
-    await fail(profile, null);
-    expect((await dbRow(profile)).credential_state).toBe("ok");
+    expect((await dbRow(profile)).refresh_failures).toBe(1);
   });
 
   it("another organization's account is never written (RLS)", async () => {

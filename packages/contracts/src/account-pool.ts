@@ -31,8 +31,8 @@ export const POOL_LIMITS = {
  * 07.13.1.1.1 (D-06, D-07, D-08; ADR-0048): the one place the pool keep-alive's timings live. Every 6 h (jittered by up
  * to 45 min) the API asks each holder (the cell, each service device) to refresh the profiles and slots that expire
  * within 24 h or have not been refreshed for 3 days, through the provider's own refresh (no model call, no quota).
- * Three transient failures in a row turn an account into "needs sign-in"; Claude setup-tokens cannot be refreshed, so
- * admins are warned 30 and 7 days before their 365-day lifetime ends.
+ * A transient failure is counted but never turns an account into "needs sign-in" (ADR-0048, review HI-05); Claude
+ * setup-tokens cannot be refreshed, so admins are warned 30 and 7 days before their 365-day lifetime ends.
  */
 export const POOL_KEEPALIVE = Object.freeze({
   tickCron: "17 */6 * * *",
@@ -40,7 +40,6 @@ export const POOL_KEEPALIVE = Object.freeze({
   jitterMs: 2_700_000,
   refreshWithinMs: 86_400_000,
   idleRefreshMs: 259_200_000,
-  transientFailuresBeforeSignIn: 3,
   expiryWarnDays: Object.freeze([30, 7] as const),
   claudeTokenLifetimeDays: 365,
 });

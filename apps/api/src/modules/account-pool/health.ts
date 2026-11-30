@@ -1,4 +1,4 @@
-import { POOL_KEEPALIVE, type PoolCredentialReason } from "@ocw/contracts";
+import type { PoolCredentialReason } from "@ocw/contracts";
 import { accountPoolAccounts, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { AuditService } from "../audit";
@@ -140,12 +140,13 @@ export interface TransientFailureResult {
 }
 
 /**
- * A refresh that failed for a reason that may pass (a network error, a provider outage; T-07.13.1.1.1-05-04): counted,
- * and at `POOL_KEEPALIVE.transientFailuresBeforeSignIn` in a row the account needs a new sign-in (`refresh_failed`)
- * once its expiry has passed, so a still-working credential stays in rotation during an outage. The expiry is the one
- * just reported, else the stored one; an unknown expiry counts as passed (an account nobody can date never stays `ok`
- * through endless failures). A reported expiry is also stored. Any success (`setCredentialHealth(ok)`) resets the
- * count.
+ * A refresh that failed for a reason that may pass (a network error, a provider outage, an unreachable token host, a
+ * profile the cell left untouched after its circuit breaker; T-07.13.1.1.1-05-04): counted (`refresh_failures`, for
+ * the record) and the reported expiry stored, but never turned into `needs_sign_in` (review HI-05). A transient result
+ * says nothing about the credential: in OpenClaw 2026.9.7 a refresh that really failed leaves its failed fence, which
+ * the cell reports as `needs_sign_in` / `fenced`, and a credential the provider refuses is reported by the turn that
+ * renewed it (`auth_failed`). Counting alone once stranded a healthy account in "needs sign-in" after an outage. Any
+ * success (`setCredentialHealth(ok)`) resets the count. `flipped` is always false (kept for the callers).
  */
 export async function recordTransientFailure(
   tx: Tx,
@@ -155,23 +156,19 @@ export async function recordTransientFailure(
   actor: CredentialHealthActor = {},
 ): Promise<TransientFailureResult> {
   const failures = Math.min(row.refreshFailures + 1, 1000);
-  const stored = row.credentialExpiresAt === null ? null : new Date(row.credentialExpiresAt);
-  const expiry = input.reportedExpiresAt ?? stored;
-  const passed = expiry === null || expiry.getTime() <= input.now.getTime();
-  const flip =
-    row.credentialState === "ok" && failures >= POOL_KEEPALIVE.transientFailuresBeforeSignIn && passed;
-  const res = await setCredentialHealth(
+  // The state is the row's own: this never changes it (no audit, no alert), only the count and the expiry.
+  await setCredentialHealth(
     tx,
     ports,
     row,
     {
-      state: flip ? "needs_sign_in" : row.credentialState,
-      reason: flip ? "refresh_failed" : (row.needsSignInReason ?? "refresh_failed"),
+      state: row.credentialState,
+      reason: row.needsSignInReason ?? "refresh_failed",
       source: input.source,
       refreshFailures: failures,
       ...(input.reportedExpiresAt !== null ? { expiresAt: input.reportedExpiresAt } : {}),
     },
     actor,
   );
-  return { failures, flipped: res.stateChanged };
+  return { failures, flipped: false };
 }
