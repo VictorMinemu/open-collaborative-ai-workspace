@@ -10,7 +10,7 @@
 // minutes, `POOL_LIMITS.signInCodeTtlMs`) and the app-server is always stopped at the end.
 //
 // 07.13.1.1.1 (D-07): the keep-alive's `refreshCodexAccount` asks the same short-lived app-server for a proactive token
-// refresh (`account/read { refreshToken: true }`); Codex renews the tokens in the slot itself. The answer is reduced to
+// refresh (`account/read` with `refreshToken` set); Codex renews the tokens in the slot itself. The answer is reduced to
 // ok / needs sign-in / unknown and the plan: no e-mail, no Codex error text, nothing from the slot's credentials file.
 
 import { spawn } from "node:child_process";
@@ -300,7 +300,7 @@ const REFRESH_REFUSED = /could not be refreshed|sign in again|log out and sign i
 
 /**
  * 07.13.1.1.1 (D-07): a proactive token refresh under the slot: one app-server (its `CODEX_HOME`, the slot arguments,
- * API keys stripped), `account/read { refreshToken: true }` (Codex 0.172 `GetAccountParams.refreshToken`: the normal
+ * API keys stripped), `account/read` with `refreshToken` set (Codex 0.172 `GetAccountParams.refreshToken`: the normal
  * refresh-token flow, no model call, no quota), then stopped. Only the account type and plan are read; Codex's error
  * texts are classified here and never passed on. Never throws.
  */

@@ -1892,11 +1892,19 @@ describe("CodexRuntime — app-servers of one slot start one at a time (07.18-19
 // 07.13.1.1.1 (D-07): the keep-alive renews an idle slot through a short-lived app-server of its own, never while a
 // session's app-server of that slot runs (that process refreshes itself), and under the same slot lock as session starts.
 describe("CodexRuntime.refreshSlot — idle slots only, under the slot lock (07.13.1.1.1 D-07)", () => {
-  /** Answers `account/read` like Codex 0.172 for a signed-in ChatGPT account; can hold the session's first read. */
+  /** Answers `account/read` like Codex 0.172 for a signed-in ChatGPT account; can hold a session start's `initialize`. */
   class AccountServer extends FakeAppServer {
-    holdRateLimits = false;
-    release: () => void = () => undefined;
+    holdInitialize = false;
+    /** Answers the held `initialize` (true) or refuses it (false). */
+    release: (ok: boolean) => void = () => undefined;
     protected override handleExtra(m: Msg): boolean {
+      if (m.method === "initialize" && this.holdInitialize) {
+        this.release = (ok) =>
+          ok
+            ? this.send({ id: m.id, result: { userAgent: "fake", codexHome: "/x" } })
+            : this.send({ id: m.id, error: { code: -32000, message: "no" } });
+        return true;
+      }
       if (m.method === "account/read") {
         this.send({
           id: m.id,
@@ -1905,11 +1913,6 @@ describe("CodexRuntime.refreshSlot — idle slots only, under the slot lock (07.
             requiresOpenaiAuth: true,
           },
         });
-        return true;
-      }
-      if (m.method === "account/rateLimits/read" && this.holdRateLimits) {
-        this.release = () =>
-          this.send({ id: m.id, result: { rateLimits: { primary: null, secondary: null } } });
         return true;
       }
       return false;
@@ -1953,25 +1956,39 @@ describe("CodexRuntime.refreshSlot — idle slots only, under the slot lock (07.
     await runtime.stopAll();
   });
 
-  it("refreshSlot waits for the slot lock a session start holds, then finds the slot in use", async () => {
-    const { runtime, cwd, servers, next } = poolSetup();
-    const held = new AccountServer({});
-    held.holdRateLimits = true;
-    next.push(() => held);
-    const account = slotAccount(SLOT_A);
-    // start() returns before the session's first authenticated read; the slot stays locked until it settles.
-    await startAs(runtime, cwd, "s1", account);
-    let settled = false;
-    const refresh = runtime.refreshSlot(account.codexHome).then((r) => {
-      settled = true;
-      return r;
-    });
-    await wait(20);
-    expect(settled).toBe(false);
-    held.release();
-    await expect(refresh).resolves.toBe("busy");
-    expect(servers).toHaveLength(1);
-    await runtime.stopAll();
+  it("refreshSlot waits for the slot lock a session start holds: refreshes after a failed start, busy after a live one", async () => {
+    for (const outcome of ["fails", "runs"] as const) {
+      const { runtime, cwd, servers, next } = poolSetup();
+      const starting = new AccountServer({});
+      starting.holdInitialize = true;
+      next.push(
+        () => starting,
+        (e) => new AccountServer(e),
+      );
+      const account = slotAccount(SLOT_A);
+      // The start holds the slot from before its spawn; the session is not registered until its thread exists.
+      const start = startAs(runtime, cwd, "s1", account).catch(() => "refused");
+      await wait(5);
+      let settled = false;
+      const refresh = runtime.refreshSlot(account.codexHome).then((r) => {
+        settled = true;
+        return r;
+      });
+      await wait(20);
+      expect(settled, outcome).toBe(false);
+      expect(servers).toHaveLength(1);
+      starting.release(outcome === "runs");
+      if (outcome === "fails") {
+        await expect(start).resolves.toBe("refused");
+        await expect(refresh).resolves.toEqual({ auth: "ok", planType: "plus" });
+        expect(refreshes(servers)).toEqual([servers[1]]);
+      } else {
+        await start;
+        await expect(refresh).resolves.toBe("busy");
+        expect(servers).toHaveLength(1);
+      }
+      await runtime.stopAll();
+    }
   });
 
   it("other slots and a slot with no session refresh at once", async () => {
