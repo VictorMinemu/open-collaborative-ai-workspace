@@ -214,6 +214,12 @@ export const EventTypes = {
   watchedRecordUpdated: "watched_record.updated",
   /** On `user:<reader>` only (D-11), never `ws:` or `org:`: a session's memory summary changed. */
   workSessionMemoryUpdated: "work_session_memory.updated",
+  // Phase 07.13.1.1.1 (D-08).
+  /**
+   * Durable on `user:<admin>` only (provider.manage holders), ids and the reason only (PoolAlertEvent): a pool account
+   * needs a new sign-in, expires soon, expired or is usable again.
+   */
+  accountPoolAlert: "account_pool.alert",
 } as const;
 
 export const MemberUpdatedPayload = z.object({ userId: z.uuid(), changed: z.array(z.string()) });

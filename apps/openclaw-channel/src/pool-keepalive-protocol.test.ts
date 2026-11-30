@@ -9,7 +9,7 @@ import {
   CellOAuthHealth,
   CellOAuthRefreshCode,
   poolProfileId,
-} from "./agent-channel-protocol";
+} from "./agent-channel-protocol.js";
 
 /**
  * 07.13.1.1.1 (D-03, D-05, D-06): the keep-alive command, the ChatGPT pool health and the runtime heal report read the
@@ -46,7 +46,12 @@ const needsSignIn = {
   expiresAt: null,
   code: "refresh_token_reused",
 };
-const ok = { profileId: poolProfileId(ACCOUNT), state: "ok", expiresAt: "2026-12-10T08:00:00.000Z", code: null };
+const ok = {
+  profileId: poolProfileId(ACCOUNT),
+  state: "ok",
+  expiresAt: "2026-12-10T08:00:00.000Z",
+  code: null,
+};
 const transient = { profileId: poolProfileId(ACCOUNT), state: "transient", expiresAt: null, code: "network" };
 
 /** Parses with both schemas: same verdict, and what the contract accepts reads the same in the mirror. */
@@ -101,7 +106,11 @@ describe("pool keep-alive mirror parity (07.13.1.1.1: plugin ↔ packages/contra
   it("a profile report with its stored expiry, and an older one without it, read the same", async () => {
     const c = await loadContract();
     const profile = { profileId: poolProfileId(ACCOUNT), email: null, planType: "plus", usable: true };
-    for (const payload of [profile, { ...profile, expiresAt: "2026-12-10T08:00:00.000Z" }, { ...profile, expiresAt: null }])
+    for (const payload of [
+      profile,
+      { ...profile, expiresAt: "2026-12-10T08:00:00.000Z" },
+      { ...profile, expiresAt: null },
+    ])
       expectParity(c.CellAuthProfileReport as Schema, CellAuthProfileReport, payload);
     expect(CellAuthProfileReport.parse(profile).expiresAt).toBeUndefined();
   });
@@ -116,16 +125,16 @@ describe("pool keep-alive mirror parity (07.13.1.1.1: plugin ↔ packages/contra
       { reason: "agent_db_identity", agentId: AGENT, restarting: true, detail: "free text" },
     ])
       expectParity(schema, AgentChannelRuntimeHealReport, payload);
-    expect(schema.safeParse({ reason: "agent_db_identity", agentId: AGENT, restarting: true }).success).toBe(true);
+    expect(schema.safeParse({ reason: "agent_db_identity", agentId: AGENT, restarting: true }).success).toBe(
+      true,
+    );
   });
 });
 
 describe("an older API reads a newer cell's /pool-health body (07.13.1.1.1 D-06: never a 400)", () => {
   /** The 0.5.3 API's schema, copied as it shipped: a non-strict object with only the Claude list. */
   const AgentChannelPoolHealthReport053 = z.object({
-    claude: z
-      .array(z.object({ profileId: z.string().min(1).max(120), usable: z.boolean() }))
-      .max(20),
+    claude: z.array(z.object({ profileId: z.string().min(1).max(120), usable: z.boolean() })).max(20),
   });
 
   it("accepts the new body and drops the ChatGPT list it does not know", () => {

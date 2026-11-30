@@ -350,7 +350,12 @@ describe("keep-alive and health (07.13.1.1.1 D-06, D-07, D-08)", () => {
     expect(old.lastRefreshAt).toBeUndefined();
     const healthy = { ...cellRow, needsSignInReason: null, expiresAt: SOON, lastRefreshAt: AT };
     expect(PoolAccount.parse(healthy)).toEqual(healthy);
-    const failed = { ...cellRow, status: "needs_sign_in", needsSignInReason: "refresh_failed", expiresAt: null };
+    const failed = {
+      ...cellRow,
+      status: "needs_sign_in",
+      needsSignInReason: "refresh_failed",
+      expiresAt: null,
+    };
     expect(PoolAccount.parse(failed)).toEqual(failed);
     expect(PoolAccount.safeParse({ ...cellRow, needsSignInReason: "other" }).success).toBe(false);
     expect(PoolAccount.safeParse({ ...cellRow, expiresAt: "tomorrow" }).success).toBe(false);
@@ -378,9 +383,18 @@ describe("keep-alive and health (07.13.1.1.1 D-06, D-07, D-08)", () => {
       const { [key]: _, ...rest } = alert;
       expect(PoolAlert.safeParse(rest).success, key).toBe(false);
     }
-    expect(PoolAlert.safeParse({ ...alert, label: "x".repeat(POOL_LIMITS.labelMax + 1) }).success).toBe(false);
+    expect(PoolAlert.safeParse({ ...alert, label: "x".repeat(POOL_LIMITS.labelMax + 1) }).success).toBe(
+      false,
+    );
     expect(PoolAlert.safeParse({ ...alert, reason: "resolved" }).success).toBe(false);
-    const soon = { ...alert, provider: "claude", kind: "token", reason: "expires_soon", needsSignInReason: null, expiresAt: SOON };
+    const soon = {
+      ...alert,
+      provider: "claude",
+      kind: "token",
+      reason: "expires_soon",
+      needsSignInReason: null,
+      expiresAt: SOON,
+    };
     expect(PoolAlert.parse(soon)).toEqual(soon);
   });
 
@@ -404,7 +418,10 @@ describe("keep-alive and health (07.13.1.1.1 D-06, D-07, D-08)", () => {
   });
 
   it("both re-sign-in requests take an optional account id to sign the same account in again", () => {
-    expect(BotPoolSignIn.parse({ label: "Ops", accountId: uuid(3) })).toEqual({ label: "Ops", accountId: uuid(3) });
+    expect(BotPoolSignIn.parse({ label: "Ops", accountId: uuid(3) })).toEqual({
+      label: "Ops",
+      accountId: uuid(3),
+    });
     expect(BotPoolSignIn.safeParse({ label: "Ops", accountId: "acct-3" }).success).toBe(false);
     const device = { deviceId: uuid(9), label: "Ops", accountId: uuid(2) };
     expect(StartDeviceSignInRequest.parse(device)).toEqual(device);
@@ -427,7 +444,14 @@ describe("keep-alive and health (07.13.1.1.1 D-06, D-07, D-08)", () => {
   });
 
   it("CodexSlotReport reads an older daemon's report and one with the slot's own health", () => {
-    const older = { slotId: uuid(40), label: "Ops", origin: "server", signedIn: true, planType: "plus", usage: null };
+    const older = {
+      slotId: uuid(40),
+      label: "Ops",
+      origin: "server",
+      signedIn: true,
+      planType: "plus",
+      usage: null,
+    };
     const parsed = CodexSlotReport.parse(older);
     expect(parsed.auth).toBeUndefined();
     expect(parsed.lastRefreshAt).toBeUndefined();

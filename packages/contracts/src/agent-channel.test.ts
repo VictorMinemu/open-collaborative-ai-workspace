@@ -335,13 +335,15 @@ describe("pool keep-alive and runtime heal (07.13.1.1.1 D-03, D-05, D-06)", () =
   });
 
   it("names profiles only: bounded ids, at most one provider's accounts, never a token field", () => {
-    expect(
-      AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, profileIds: ["x".repeat(121)] }).success,
-    ).toBe(false);
+    expect(AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, profileIds: ["x".repeat(121)] }).success).toBe(
+      false,
+    );
     const many = Array.from({ length: POOL_LIMITS.accountsPerProvider + 1 }, () => poolProfileId(ACCOUNT));
     expect(AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, profileIds: many }).success).toBe(false);
     expect(AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, startBefore: "soon" }).success).toBe(false);
-    expect(AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, type: "provider.auth.start" }).success).toBe(false);
+    expect(AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, type: "provider.auth.start" }).success).toBe(
+      false,
+    );
     expect(Object.keys(AccountPoolKeepAliveEvent.shape).sort()).toEqual(
       ["cellId", "organizationId", "profileIds", "requestId", "seq", "startBefore", "type"].sort(),
     );
@@ -366,8 +368,10 @@ describe("pool keep-alive and runtime heal (07.13.1.1.1 D-03, D-05, D-06)", () =
         .success,
     ).toBe(false);
     expect(
-      AgentChannelPoolHealthReport.safeParse({ claude: [], chatgpt: [{ ...chatgpt, code: "Token was reused" }] })
-        .success,
+      AgentChannelPoolHealthReport.safeParse({
+        claude: [],
+        chatgpt: [{ ...chatgpt, code: "Token was reused" }],
+      }).success,
     ).toBe(false);
     // Non-strict, like the 0.5.3 schema: a later key is dropped, never a 400.
     expect(AgentChannelPoolHealthReport.parse({ claude: [], later: 1 })).toEqual({ claude: [] });
@@ -411,8 +415,11 @@ describe("pool keep-alive and runtime heal (07.13.1.1.1 D-03, D-05, D-06)", () =
       AgentChannelRuntimeHealReport.safeParse({ reason: "crash", agentId: null, restarting: true }).success,
     ).toBe(false);
     expect(
-      AgentChannelRuntimeHealReport.safeParse({ reason: "agent_db_identity", agentId: "ocw-a", restarting: true })
-        .success,
+      AgentChannelRuntimeHealReport.safeParse({
+        reason: "agent_db_identity",
+        agentId: "ocw-a",
+        restarting: true,
+      }).success,
     ).toBe(false);
     expect(
       AgentChannelRuntimeHealReport.safeParse({
