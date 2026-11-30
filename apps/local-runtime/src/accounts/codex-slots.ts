@@ -12,7 +12,11 @@
 //
 // `auth.json` is Codex's own: written and refreshed by Codex in the slot's directory. This module never reads, copies
 // or writes it; it only checks whether it exists (`signedIn`). No path from here is ever put in a frame: a report
-// carries the slot id, the label, the origin, the plan and usage only (P2).
+// carries the slot id, the label, the origin, the plan, usage and health only (P2).
+//
+// 07.13.1.1.1 (D-07): a slot's health (`auth`, `lastRefreshAt`) is what the slot's own Codex last answered to the
+// keep-alive's proactive refresh (`accounts/codex-keepalive.ts`) or a finished sign-in, never anything read from
+// `auth.json`. A `slots.json` written before (0.5.3) has no health keys: they read as `unknown` and null.
 
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
@@ -35,8 +39,13 @@ const SlotRecordSchema = z.object({
   origin: z.enum(["server", "cli"]),
   createdAt: z.string(),
   planType: z.string().max(64).nullable().default(null),
+  /** 07.13.1.1.1 (D-07): what the slot's own Codex last answered (`unknown` = not asked yet, or it could not say). */
+  auth: z.enum(["ok", "needs_sign_in", "unknown"]).default("unknown").catch("unknown"),
+  /** 07.13.1.1.1 (D-07): the last refresh (or sign-in) Codex confirmed; null = none yet. A bad value reads as null. */
+  lastRefreshAt: z.iso.datetime({ offset: true }).nullable().default(null).catch(null),
 });
 export type CodexSlot = z.infer<typeof SlotRecordSchema>;
+export type CodexSlotAuth = CodexSlot["auth"];
 
 const SlotsFileSchema = z.object({ slots: z.array(SlotRecordSchema).default([]) });
 
@@ -119,6 +128,8 @@ export class CodexSlotStore {
         signedIn: await exists(join(this.homeOf(s.slotId), "auth.json")),
         planType: s.planType,
         usage: null,
+        auth: s.auth,
+        lastRefreshAt: s.lastRefreshAt,
       })),
     );
   }
@@ -155,6 +166,8 @@ export class CodexSlotStore {
           origin: input.origin,
           createdAt: new Date().toISOString(),
           planType: null,
+          auth: "unknown",
+          lastRefreshAt: null,
         };
         await this.save([...slots, slot]);
         return slot;
@@ -172,6 +185,27 @@ export class CodexSlotStore {
       const slot = slots.find((s) => s.slotId === slotId);
       if (!slot) return;
       slot.planType = planType === null ? null : planType.slice(0, 64);
+      await this.save(slots);
+    });
+  }
+
+  /**
+   * 07.13.1.1.1 (D-07): records what the slot's own Codex answered at `at`. `ok` moves `lastRefreshAt` (and the plan,
+   * when Codex reported one); `needs_sign_in` and `unknown` keep the last confirmed time. An unknown slot is ignored.
+   */
+  setHealth(
+    slotId: string,
+    health: { auth: CodexSlotAuth; at: Date; planType?: string | null },
+  ): Promise<void> {
+    return this.serial(async () => {
+      const slots = await this.list();
+      const slot = slots.find((s) => s.slotId === slotId);
+      if (!slot) return;
+      slot.auth = health.auth;
+      if (health.auth === "ok") {
+        slot.lastRefreshAt = health.at.toISOString();
+        if (health.planType) slot.planType = health.planType.slice(0, 64);
+      }
       await this.save(slots);
     });
   }

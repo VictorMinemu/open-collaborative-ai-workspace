@@ -56,6 +56,7 @@ import {
   WORK_SESSION_MCP_SERVER,
   type WorkSessionStatus,
 } from "@ocw/contracts";
+import { refreshCodexAccount, type SlotRefresh } from "../accounts/codex-login.js";
 import { CodexRateLimits } from "../accounts/codex-protocol.js";
 import { KeyedLock } from "../accounts/slot-lock.js";
 import type { SessionBrowserTools } from "../browser/manager.js";
@@ -838,6 +839,41 @@ export class CodexRuntime implements AgentRuntime {
       }),
     );
     return idle.length;
+  }
+
+  /**
+   * 07.13.1.1.1 (D-07): the keep-alive's proactive refresh of an idle slot (`accounts/codex-keepalive.ts`). `busy` while a
+   * session's app-server of that slot runs (not dormant, not finished): that live process refreshes the slot itself.
+   * Otherwise it takes the slot's turn on `slotLocks` like a session start or wake-up (so a dormant session waking now
+   * waits, and so does this behind a start), checks again, and runs `refreshCodexAccount` on a short-lived app-server
+   * of its own (stderr drained unread). Never throws.
+   */
+  async refreshSlot(home: string): Promise<SlotRefresh | "busy"> {
+    if (this.slotInUse(home)) return "busy";
+    const release = await this.slotLocks.acquire(home);
+    try {
+      if (this.slotInUse(home)) return "busy";
+      const spawnAny: SpawnAppServer =
+        this.opts.spawnAppServer ?? (({ cwd, env, args }) => this.spawnReal(cwd, env, args));
+      return await refreshCodexAccount({
+        home,
+        spawn: (o) => {
+          const proc = spawnAny(o);
+          proc.stderr?.resume();
+          return proc;
+        },
+      });
+    } finally {
+      release();
+    }
+  }
+
+  /** A session of this slot has a running app-server (07.11 D-03a: a dormant one has none). */
+  private slotInUse(home: string): boolean {
+    for (const s of this.sessions.values()) {
+      if (s.account?.codexHome === home && !s.dormant && !s.finished) return true;
+    }
+    return false;
   }
 
   /** After an update: find the CLI again (unless configured) and collect a fresh catalog next time. */

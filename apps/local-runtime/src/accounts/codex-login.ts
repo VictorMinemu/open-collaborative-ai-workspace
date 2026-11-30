@@ -8,6 +8,10 @@
 // owner's terminal); it is never logged, and Codex's stderr is drained unread (it may echo the code). The account's
 // e-mail from `account/read` is dropped here (P2): callers get the plan type only. The whole login is bounded (15
 // minutes, `POOL_LIMITS.signInCodeTtlMs`) and the app-server is always stopped at the end.
+//
+// 07.13.1.1.1 (D-07): the keep-alive's `refreshCodexAccount` asks the same short-lived app-server for a proactive token
+// refresh (`account/read` with `refreshToken` set); Codex renews the tokens in the slot itself. The answer is reduced to
+// ok / needs sign-in / unknown and the plan: no e-mail, no Codex error text, nothing from the slot's credentials file.
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -277,6 +281,56 @@ export async function readCodexAccount(
   call: AppServerCall,
 ): Promise<{ signedIn: boolean; planType: string | null }> {
   return withAppServer(call, ({ peer }) => readAccount(peer));
+}
+
+/**
+ * 07.13.1.1.1 (D-07): what the slot's own Codex answered to a proactive refresh. `ok` = a ChatGPT account whose tokens
+ * Codex just renewed (or found fresh); `needs_sign_in` = no account, or Codex refused the refresh for good; `unknown` =
+ * Codex could not be asked or answered something a retry may change (a timeout, a failed start, a network error).
+ */
+export type SlotRefresh = { auth: "ok" | "needs_sign_in" | "unknown"; planType: string | null };
+
+export interface CodexRefreshCall extends AppServerCall {
+  /** Tests only: a shorter bound on the `account/read` answer than `REQUEST_TIMEOUT_MS`. */
+  requestTimeoutMs?: number;
+}
+
+/** Codex 0.172's refusals of a refresh that a retry cannot fix (the texts carry no token; never shown or logged). */
+const REFRESH_REFUSED = /could not be refreshed|sign in again|log out and sign in/i;
+
+/**
+ * 07.13.1.1.1 (D-07): a proactive token refresh under the slot: one app-server (its `CODEX_HOME`, the slot arguments,
+ * API keys stripped), `account/read` with `refreshToken` set (Codex 0.172 `GetAccountParams.refreshToken`: the normal
+ * refresh-token flow, no model call, no quota), then stopped. Only the account type and plan are read; Codex's error
+ * texts are classified here and never passed on. Never throws.
+ */
+export async function refreshCodexAccount(call: CodexRefreshCall): Promise<SlotRefresh> {
+  const unknown: SlotRefresh = { auth: "unknown", planType: null };
+  try {
+    return await withAppServer(call, async ({ peer }) => {
+      let answer: unknown;
+      try {
+        answer = await peer.request(
+          "account/read",
+          { refreshToken: true },
+          call.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+        );
+      } catch (err) {
+        if (err instanceof JsonRpcError && REFRESH_REFUSED.test(err.message)) {
+          return { auth: "needs_sign_in", planType: null };
+        }
+        return unknown;
+      }
+      const parsed = CodexAccountRead.safeParse(answer);
+      if (!parsed.success) return unknown;
+      const account = parsed.data.account;
+      if (account?.type !== "chatgpt") return { auth: "needs_sign_in", planType: null };
+      return { auth: "ok", planType: account.planType ?? null };
+    });
+  } catch {
+    // No CLI, a failed start or initialize: Codex could not be asked.
+    return unknown;
+  }
 }
 
 /** Signs the slot out in Codex (`account/logout`); the caller removes the slot afterwards. */

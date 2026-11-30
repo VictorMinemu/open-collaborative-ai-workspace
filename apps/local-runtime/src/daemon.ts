@@ -28,6 +28,11 @@
 // (`onPrompt`), the turns it sees in `forwardEvent` (`onTurnStarted` / `onTurnEnded`), session ends, the owner's local
 // opt-in (re-read by `reloadConfig`; off closes every page), the `browser.*` server frames, browser approval answers
 // (before the adapter's) and the shim's `browserCall` on the control socket. Adapters get `StartSessionOptions.browser`.
+//
+// Codex slot keep-alive (07.13.1.1.1, D-07): a paired daemon driving its real Codex adapter (or a test that passes
+// `DaemonOptions.slotKeepAlive`) renews idle slots through `CodexRuntime.refreshSlot` (`accounts/codex-keepalive.ts`):
+// never during a sign-in of the slot or while Codex's gate is closed, and a slot whose health changed reaches the server
+// in `accounts.sync` at once (offline, the next handshake carries it). A demo daemon (`OCW_RUNTIME_FAKE`) never runs it.
 
 import { realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -84,6 +89,7 @@ import {
   WORK_PROMPT_UPLOADS_DIR,
   withPromptFilesNote,
 } from "@ocw/contracts";
+import { CodexSlotKeepAlive, type CodexSlotKeepAliveOptions } from "./accounts/codex-keepalive.js";
 import {
   CodexLoginError,
   codexAccountSpawner,
@@ -387,6 +393,11 @@ export interface DaemonOptions {
    */
   codexAccounts?: { spawn?: SpawnAppServer; loginTimeoutMs?: number };
   /**
+   * Tests only (07.13.1.1.1, D-07): the Codex slot keep-alive's timers. A daemon built with test runtimes runs the
+   * keep-alive only when this is given (and its Codex runtime is a `CodexRuntime`, whose spawn the test scripts).
+   */
+  slotKeepAlive?: CodexSlotKeepAliveOptions["timers"];
+  /**
    * Tests only (07.13-12): the browser manager's seams (a scratch browsers root, the pinned browser from the test
    * cache, a scripted child, the child's entry, a shorter idle close). Every rule stays the manager's.
    */
@@ -600,6 +611,8 @@ export class Daemon {
   private isolated: { on: boolean; source: IsolatedServerSource } = { on: false, source: "config" };
   /** 07.18 (T-07.18-08-05): the Codex sign-ins running now, by slot id; aborted on stop. */
   private readonly accountLogins = new Map<string, AbortController>();
+  /** 07.13.1.1.1 (D-07): idle Codex slots renewed by their own Codex; null where it does not run (fake, tests). */
+  private slotKeepAlive: CodexSlotKeepAlive | null = null;
   /** 07.13 (D-10, PD-18, PD-27): the owner's local browser opt-in and sandbox mode, re-read on `reloadConfig`. */
   private browserCfg: { optIn: boolean; source: BrowserOptInSource; sandbox: BrowserSandboxMode };
   /** 07.13: where browsers and the sessions' run dirs live (`browsersRoot` under this daemon's OCW home). */
@@ -718,6 +731,8 @@ export class Daemon {
         }),
       ];
     const daemon = new Daemon(home, config, token, runtimes, log, opts, env, gate, codexSlots);
+    // 07.13.1.1.1 (D-07, T-07.13.1.1.1-07-05): the real Codex adapter, or a test's scripted one with its own timers.
+    if ((opts.runtimes === undefined && !fake) || opts.slotKeepAlive) daemon.buildSlotKeepAlive();
     // 07.16 (PD-18): the entry is the running script; it is compared with the installed bundle here only.
     daemon.hostKind = await resolveHostKind({ env, home, entry: process.argv[1] });
     daemon.isolated = resolveIsolatedServer(config, env);
@@ -960,6 +975,7 @@ export class Daemon {
     this.log.info("connecting to server", { serverUrl: this.config.serverUrl });
     this.maintenance?.start({ paired: true });
     this.selfUpdate?.start();
+    this.slotKeepAlive?.start();
   }
 
   /**
@@ -1001,6 +1017,8 @@ export class Daemon {
     // 07.18: a sign-in in progress is cancelled at Codex (its slot removed); the admin starts it again.
     for (const login of this.accountLogins.values()) login.abort();
     for (const gate of this.gates.values()) gate.seal();
+    // 07.13.1.1.1 (D-07): a slot refresh in flight finishes (never cut mid-exchange); no other slot starts.
+    await this.slotKeepAlive?.stop();
     // 07.13.1 (D-07): the app's hold keeps its gates sealed; no timer reopens anything and nobody is told.
     this.appHold.stop();
     await this.selfUpdate?.stop();
@@ -1768,6 +1786,30 @@ export class Daemon {
     return codexAccountSpawner(path, this.log);
   }
 
+  /**
+   * 07.13.1.1.1 (D-07): the keep-alive over this device's slots, when the Codex runtime is the real adapter. A slot with a
+   * sign-in running, or Codex's gate closed (its CLI updating, the daemon stopping), answers `busy` and waits for the
+   * next run; otherwise the refresh holds the gate open like a sign-in does. A changed health goes out in
+   * `accounts.sync` (only while connected).
+   */
+  private buildSlotKeepAlive(): void {
+    const codex = this.runtimes.get("codex");
+    if (!(codex instanceof CodexRuntime)) return;
+    this.slotKeepAlive = new CodexSlotKeepAlive({
+      slots: this.codexSlots,
+      refresh: async (slotId) => {
+        if (this.accountLogins.has(slotId)) return "busy";
+        const gate = this.gates.get("codex");
+        if (gate && !gate.isOpen) return "busy";
+        const run = () => codex.refreshSlot(this.codexSlots.homeOf(slotId));
+        return gate ? gate.admit(run) : run();
+      },
+      onChange: () => this.sendAccountsSync(),
+      log: this.log,
+      ...(this.opts.slotKeepAlive ? { timers: this.opts.slotKeepAlive } : {}),
+    });
+  }
+
   /** Runs `fn` through Codex's gate (a sign-in never starts while its CLI updates, and holds the update meanwhile). */
   private admitCodex<T>(fn: () => Promise<T>): Promise<T> {
     const gate = this.gates.get("codex");
@@ -1810,6 +1852,8 @@ export class Daemon {
         }),
       );
       await this.codexSlots.setPlan(slotId, result.planType);
+      // 07.13.1.1.1 (D-07): a fresh sign-in is a confirmed refresh: healthy from now, due again in 3 idle days.
+      await this.codexSlots.setHealth(slotId, { auth: "ok", at: new Date() });
       this.send({
         type: "account.login",
         requestId: cmd.id,

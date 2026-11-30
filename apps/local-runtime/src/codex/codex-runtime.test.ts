@@ -1889,6 +1889,121 @@ describe("CodexRuntime — app-servers of one slot start one at a time (07.18-19
   });
 });
 
+// 07.13.1.1.1 (D-07): the keep-alive renews an idle slot through a short-lived app-server of its own, never while a
+// session's app-server of that slot runs (that process refreshes itself), and under the same slot lock as session starts.
+describe("CodexRuntime.refreshSlot — idle slots only, under the slot lock (07.13.1.1.1 D-07)", () => {
+  /** Answers `account/read` like Codex 0.172 for a signed-in ChatGPT account; can hold a session start's `initialize`. */
+  class AccountServer extends FakeAppServer {
+    holdInitialize = false;
+    /** Answers the held `initialize` (true) or refuses it (false). */
+    release: (ok: boolean) => void = () => undefined;
+    protected override handleExtra(m: Msg): boolean {
+      if (m.method === "initialize" && this.holdInitialize) {
+        this.release = (ok) =>
+          ok
+            ? this.send({ id: m.id, result: { userAgent: "fake", codexHome: "/x" } })
+            : this.send({ id: m.id, error: { code: -32000, message: "no" } });
+        return true;
+      }
+      if (m.method === "account/read") {
+        this.send({
+          id: m.id,
+          result: {
+            account: { type: "chatgpt", email: "ana@example.com", planType: "plus" },
+            requiresOpenaiAuth: true,
+          },
+        });
+        return true;
+      }
+      return false;
+    }
+  }
+  const startAs = (runtime: CodexRuntime, cwd: string, sessionId: string, account: RuntimeAccount) =>
+    runtime.start({ sessionId, cwd, permissionMode: "default", account }, () => undefined);
+  const refreshes = (servers: FakeAppServer[]) =>
+    servers.filter((s) => s.received.some((m) => m.method === "account/read"));
+
+  it("refreshSlot answers busy without spawning while a session of that slot has a live app-server", async () => {
+    const { runtime, cwd, servers, next } = poolSetup();
+    next.push((e) => new AccountServer(e));
+    const account = slotAccount(SLOT_A);
+    await startAs(runtime, cwd, "s1", account);
+    await wait();
+    await expect(runtime.refreshSlot(account.codexHome)).resolves.toBe("busy");
+    expect(servers).toHaveLength(1);
+    expect(refreshes(servers)).toEqual([]);
+    await runtime.stopAll();
+  });
+
+  it("refreshSlot refreshes a slot whose only session is dormant (its app-server stopped while idle)", async () => {
+    const { runtime, cwd, servers, next } = poolSetup();
+    const account = slotAccount(SLOT_A);
+    await startAs(runtime, cwd, "s1", account);
+    await expect(runtime.retireIdle()).resolves.toBe(1);
+    next.push((e) => new AccountServer(e));
+    await expect(runtime.refreshSlot(account.codexHome)).resolves.toEqual({ auth: "ok", planType: "plus" });
+    expect(servers).toHaveLength(2);
+    const refresh = servers[1] as FakeAppServer;
+    expect(refresh.env.CODEX_HOME).toBe(account.codexHome);
+    expect(refresh.env.OPENAI_API_KEY).toBeUndefined();
+    expect(refresh.args).toEqual(CODEX_SLOT_APP_SERVER_ARGS);
+    expect(refresh.received.find((m) => m.method === "account/read")?.params).toEqual({ refreshToken: true });
+    expect(refresh.killed.length).toBeGreaterThan(0);
+    // The session is still there and wakes on its next turn.
+    await runtime.prompt("s1", { promptId: "p1", text: "wake" });
+    await wait();
+    expect(servers[2]?.received.map((m) => m.method)).toContain("thread/resume");
+    await runtime.stopAll();
+  });
+
+  it("refreshSlot waits for the slot lock a session start holds: refreshes after a failed start, busy after a live one", async () => {
+    for (const outcome of ["fails", "runs"] as const) {
+      const { runtime, cwd, servers, next } = poolSetup();
+      const starting = new AccountServer({});
+      starting.holdInitialize = true;
+      next.push(
+        () => starting,
+        (e) => new AccountServer(e),
+      );
+      const account = slotAccount(SLOT_A);
+      // The start holds the slot from before its spawn; the session is not registered until its thread exists.
+      const start = startAs(runtime, cwd, "s1", account).catch(() => "refused");
+      await wait(5);
+      let settled = false;
+      const refresh = runtime.refreshSlot(account.codexHome).then((r) => {
+        settled = true;
+        return r;
+      });
+      await wait(20);
+      expect(settled, outcome).toBe(false);
+      expect(servers).toHaveLength(1);
+      starting.release(outcome === "runs");
+      if (outcome === "fails") {
+        await expect(start).resolves.toBe("refused");
+        await expect(refresh).resolves.toEqual({ auth: "ok", planType: "plus" });
+        expect(refreshes(servers)).toEqual([servers[1]]);
+      } else {
+        await start;
+        await expect(refresh).resolves.toBe("busy");
+        expect(servers).toHaveLength(1);
+      }
+      await runtime.stopAll();
+    }
+  });
+
+  it("other slots and a slot with no session refresh at once", async () => {
+    const { runtime, cwd, servers, next } = poolSetup();
+    await startAs(runtime, cwd, "s1", slotAccount(SLOT_A));
+    next.push((e) => new AccountServer(e));
+    await expect(runtime.refreshSlot(slotAccount(SLOT_B).codexHome)).resolves.toEqual({
+      auth: "ok",
+      planType: "plus",
+    });
+    expect(servers[1]?.env.CODEX_HOME).toBe(slotAccount(SLOT_B).codexHome);
+    await runtime.stopAll();
+  });
+});
+
 describe("CodexRuntime — useAccount moves the thread to another slot between turns (07.18 D-08, PD-03, A-02)", () => {
   const sessionEnds = (events: SessionEvent[]) =>
     events.filter(

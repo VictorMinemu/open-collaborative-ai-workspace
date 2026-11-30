@@ -124,8 +124,78 @@ describe("CodexSlotStore (07.18 PD-10)", () => {
     writeFileSync(join(store.homeOf(a.slotId), "auth.json"), "{}");
     await store.setPlan(a.slotId, "plus");
     expect(await store.report()).toEqual([
-      { slotId: a.slotId, label: "A", origin: "server", signedIn: true, planType: "plus", usage: null },
-      { slotId: b.slotId, label: "B", origin: "cli", signedIn: false, planType: null, usage: null },
+      {
+        slotId: a.slotId,
+        label: "A",
+        origin: "server",
+        signedIn: true,
+        planType: "plus",
+        usage: null,
+        auth: "unknown",
+        lastRefreshAt: null,
+      },
+      {
+        slotId: b.slotId,
+        label: "B",
+        origin: "cli",
+        signedIn: false,
+        planType: null,
+        usage: null,
+        auth: "unknown",
+        lastRefreshAt: null,
+      },
+    ]);
+  });
+
+  // 07.13.1.1.1 (D-07): what the slot's own Codex last answered to a refresh, kept beside the plan.
+  it("setHealth keeps auth and lastRefreshAt; unknown keeps the previous time; report carries both", async () => {
+    const a = await store.create({ label: "A", origin: "server" });
+    writeFileSync(join(store.homeOf(a.slotId), "auth.json"), "{}");
+    const t1 = new Date("2026-11-30T10:00:00.000Z");
+    await store.setHealth(a.slotId, { auth: "ok", at: t1 });
+    expect(await store.get(a.slotId)).toMatchObject({ auth: "ok", lastRefreshAt: t1.toISOString() });
+    await store.setHealth(a.slotId, { auth: "unknown", at: new Date("2026-11-30T16:00:00.000Z") });
+    expect(await store.get(a.slotId)).toMatchObject({ auth: "unknown", lastRefreshAt: t1.toISOString() });
+    await store.setHealth(a.slotId, {
+      auth: "needs_sign_in",
+      at: new Date("2026-12-01T10:00:00.000Z"),
+    });
+    const [report] = await store.report();
+    expect(report).toMatchObject({ auth: "needs_sign_in", lastRefreshAt: t1.toISOString(), signedIn: true });
+    // An ok answer with a plan updates the plan too; an unknown slot is ignored.
+    const t2 = new Date("2026-12-02T10:00:00.000Z");
+    await store.setHealth(a.slotId, { auth: "ok", at: t2, planType: "pro" });
+    expect(await store.get(a.slotId)).toMatchObject({
+      auth: "ok",
+      lastRefreshAt: t2.toISOString(),
+      planType: "pro",
+    });
+    await store.setHealth(randomUUID(), { auth: "ok", at: t2 });
+    expect(await store.list()).toHaveLength(1);
+  });
+
+  it("a slots.json written by 0.5.3 (no health keys) parses and reports unknown / null", async () => {
+    const slotId = randomUUID();
+    mkdirSync(join(ocw, "accounts", "codex", slotId), { recursive: true });
+    writeFileSync(
+      join(ocw, "accounts", "codex", "slots.json"),
+      JSON.stringify({
+        slots: [
+          { slotId, label: "Old", origin: "cli", createdAt: "2026-11-01T00:00:00.000Z", planType: "plus" },
+        ],
+      }),
+    );
+    expect(await store.report()).toEqual([
+      {
+        slotId,
+        label: "Old",
+        origin: "cli",
+        signedIn: false,
+        planType: "plus",
+        usage: null,
+        auth: "unknown",
+        lastRefreshAt: null,
+      },
     ]);
   });
 

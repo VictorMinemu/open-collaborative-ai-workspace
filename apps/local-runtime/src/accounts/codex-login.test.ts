@@ -1,12 +1,23 @@
+import { spawn as spawnChild } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type AppServerProcess, CODEX_SLOT_APP_SERVER_ARGS } from "../codex/codex-runtime.js";
+import {
+  type AppServerProcess,
+  CODEX_SLOT_APP_SERVER_ARGS,
+  type SpawnAppServer,
+} from "../codex/codex-runtime.js";
 import {
   CODEX_LOGIN_TIMEOUT_MS,
   CodexLoginError,
+  codexAccountSpawner,
   logoutCodex,
   readCodexAccount,
+  refreshCodexAccount,
   runCodexDeviceLogin,
 } from "./codex-login.js";
 
@@ -295,5 +306,135 @@ describe("readCodexAccount / logoutCodex", () => {
     expect(servers[0]?.methods()).toEqual(["initialize", "initialized", "account/logout"]);
     expect(servers[0]?.env.CODEX_HOME).toBe(HOME);
     expect(servers[0]?.killed.length).toBeGreaterThan(0);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------
+// 07.13.1.1.1 (D-07): the keep-alive asks the slot's own Codex for a proactive refresh. The offline fake
+// (`fake-codex/fake-codex-accounts.mjs`) runs as a real child under a scratch slot home: no real Codex, no real account.
+
+const FAKE_CODEX = fileURLToPath(new URL("./fake-codex/fake-codex-accounts.mjs", import.meta.url));
+
+/** Spawns the fake as `codex app-server` would be: node + the fake + the slot arguments, stderr drained. */
+const spawnFake: SpawnAppServer = ({ cwd, env, args = CODEX_SLOT_APP_SERVER_ARGS }) => {
+  const child = spawnChild(process.execPath, [FAKE_CODEX, ...args], {
+    cwd,
+    env: env as NodeJS.ProcessEnv,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  child.stderr?.resume();
+  return child as unknown as AppServerProcess;
+};
+
+describe("refreshCodexAccount (07.13.1.1.1 D-07)", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  /** A signed-in slot (the fake's own dummy auth.json) and the file the fake logs `account/read` params to. */
+  function slot(): { home: string; log: string } {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-refresh-")));
+    dirs.push(home);
+    writeFileSync(join(home, "auth.json"), JSON.stringify({ fake: true }), { mode: 0o600 });
+    return { home, log: join(home, "reads.jsonl") };
+  }
+  const reads = (log: string) =>
+    existsSync(log)
+      ? readFileSync(log, "utf8")
+          .trim()
+          .split("\n")
+          .map((l) => JSON.parse(l) as unknown)
+      : [];
+  const noLeak = (out: unknown, home: string) => {
+    const text = JSON.stringify(out);
+    expect(text).not.toContain("someone@example.test");
+    expect(text).not.toContain(home);
+    expect(text).not.toMatch(/rt-fake|refresh_token|could not be refreshed/);
+  };
+
+  it("sends one account/read { refreshToken: true } under the slot and answers ok with the plan", async () => {
+    const { home, log } = slot();
+    const out = await refreshCodexAccount({
+      spawn: spawnFake,
+      home,
+      env: {
+        PATH: process.env.PATH,
+        FAKE_CODEX_REFRESH: "ok",
+        FAKE_CODEX_LOG: log,
+        FAKE_CODEX_PLAN: "plus",
+      },
+    });
+    expect(out).toEqual({ auth: "ok", planType: "plus" });
+    expect(reads(log)).toEqual([{ refreshToken: true }]);
+    noLeak(out, home);
+  }, 20_000);
+
+  it("no account, or either 0.172 refusal text, answers needs_sign_in", async () => {
+    for (const knob of ["signed_out", "terminal", "terminal_logout"]) {
+      const { home, log } = slot();
+      const out = await refreshCodexAccount({
+        spawn: spawnFake,
+        home,
+        env: { PATH: process.env.PATH, FAKE_CODEX_REFRESH: knob, FAKE_CODEX_LOG: log },
+      });
+      expect(out, knob).toEqual({ auth: "needs_sign_in", planType: null });
+      expect(reads(log)).toEqual([{ refreshToken: true }]);
+      noLeak(out, home);
+    }
+  }, 30_000);
+
+  it("a transient error, no answer within the bound or a missing CLI answers unknown (never throws)", async () => {
+    const transient = slot();
+    const a = await refreshCodexAccount({
+      spawn: spawnFake,
+      home: transient.home,
+      env: { PATH: process.env.PATH, FAKE_CODEX_REFRESH: "transient" },
+    });
+    expect(a).toEqual({ auth: "unknown", planType: null });
+    noLeak(a, transient.home);
+
+    const slow = slot();
+    const started = Date.now();
+    const b = await refreshCodexAccount({
+      spawn: spawnFake,
+      home: slow.home,
+      env: { PATH: process.env.PATH, FAKE_CODEX_REFRESH: "slow", FAKE_CODEX_LOG: slow.log },
+      requestTimeoutMs: 300,
+    });
+    expect(b).toEqual({ auth: "unknown", planType: null });
+    expect(reads(slow.log)).toEqual([{ refreshToken: true }]);
+    expect(Date.now() - started).toBeLessThan(10_000);
+
+    const missing = slot();
+    const c = await refreshCodexAccount({ spawn: codexAccountSpawner(null), home: missing.home });
+    expect(c).toEqual({ auth: "unknown", planType: null });
+    const d = await refreshCodexAccount({
+      spawn: () => {
+        throw new Error(`codex not found at ${missing.home}`);
+      },
+      home: missing.home,
+    });
+    expect(d).toEqual({ auth: "unknown", planType: null });
+  }, 30_000);
+
+  it("runs with the slot arguments, CODEX_HOME = the slot and no API key; the app-server is stopped", async () => {
+    const { spawn, servers } = fakeSpawn();
+    const out = await refreshCodexAccount({
+      spawn,
+      home: HOME,
+      env: { PATH: "/usr/bin", OPENAI_API_KEY: "sk-x", CODEX_API_KEY: "ck-x", OCW_HOME: "/x" },
+    });
+    expect(out).toEqual({ auth: "ok", planType: "plus" });
+    expect(spawn.mock.calls[0]?.[0].args).toEqual(CODEX_SLOT_APP_SERVER_ARGS);
+    const s = servers[0];
+    expect(s?.env.CODEX_HOME).toBe(HOME);
+    expect(s?.env.OPENAI_API_KEY).toBeUndefined();
+    expect(s?.env.CODEX_API_KEY).toBeUndefined();
+    expect(s?.env.OCW_HOME).toBeUndefined();
+    expect(s?.methods()).toEqual(["initialize", "initialized", "account/read"]);
+    expect(s?.received.find((m) => m.method === "account/read")?.params).toEqual({ refreshToken: true });
+    expect(s?.killed.length).toBeGreaterThan(0);
+    expect(JSON.stringify(out)).not.toContain("ana@example.com");
   });
 });
