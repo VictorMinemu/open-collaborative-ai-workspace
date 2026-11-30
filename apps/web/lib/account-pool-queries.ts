@@ -8,19 +8,27 @@ import {
   type CompleteClaudeSignInRequest,
   DeviceSignIn,
   type DeviceSignInState,
+  EventTypes,
   Ok,
   PoolAccount,
+  PoolAlertEvent,
+  PoolAlertList,
   PoolPolicy,
   type PoolProvider,
   type ProviderAuthState,
   ProviderAuthStatus,
   type StartClaudeSignInRequest,
+  type StartDeviceSignInRequest,
+  topic,
   type UpdatePoolAccountRequest,
   type UpdatePoolPolicyRequest,
 } from "@ocw/contracts";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { api, isApiError } from "./api";
 import { botKeys } from "./bots-queries";
+import { useMe } from "./queries";
+import { useTopic } from "./realtime";
 
 /**
  * The subscription account pool (Phase 07.18). Members read only the preview: what a new Work Zone session on a device
@@ -31,6 +39,8 @@ import { botKeys } from "./bots-queries";
 export const poolKeys = {
   all: ["account-pool"] as const,
   view: ["account-pool", "view"] as const,
+  /** 07.13.1.1.1 (D-08): the accounts an admin must act on (the banner on every page). */
+  alerts: ["account-pool", "alerts"] as const,
   previews: ["account-pool", "preview"] as const,
   preview: (deviceId: string) => ["account-pool", "preview", deviceId] as const,
   /** The ChatGPT sign-in for bots this admin started (the Models sign-in route with `poolAccount`). */
@@ -68,6 +78,63 @@ export function useAccountPool(enabled: boolean) {
     queryKey: poolKeys.view,
     queryFn: ({ signal }) => api.get("/api/v1/account-pool", { schema: AccountPoolView, signal }),
     retry: noRetryOn4xx,
+  });
+}
+
+// ---- admins: pool alerts on every page (07.13.1.1.1, D-08) ----
+
+/** `GET /account-pool/alerts`: accounts needing a new sign-in, Claude tokens expiring or expired. Admins only. */
+export function usePoolAlerts(enabled: boolean) {
+  return useQuery({
+    enabled,
+    queryKey: poolKeys.alerts,
+    queryFn: ({ signal }) => api.get("/api/v1/account-pool/alerts", { schema: PoolAlertList, signal }),
+    retry: noRetryOn4xx,
+    staleTime: 60_000,
+  });
+}
+
+/** The label of a pool account this page already knows (the alerts, else Settings' view); null otherwise. */
+function knownLabel(qc: QueryClient, accountId: string): string | null {
+  const alerts = qc.getQueryData<PoolAlertList>(poolKeys.alerts)?.alerts ?? [];
+  const fromAlerts = alerts.find((a) => a.accountId === accountId)?.label;
+  if (fromAlerts) return fromAlerts;
+  const view = qc.getQueryData<AccountPoolView>(poolKeys.view);
+  const accounts = [...(view?.claude?.accounts ?? []), ...(view?.chatgpt?.accounts ?? [])];
+  return accounts.find((a) => a.id === accountId)?.label ?? null;
+}
+
+/**
+ * One `account_pool.alert` frame (strictly parsed; anything else is ignored): it only re-reads the alerts and the pool
+ * over REST, which decide what is shown (T-07.13.1.1.1-08-03). A needed sign-in also shows one toast, after the re-read
+ * so it can name the account, with Reconnect.
+ */
+export async function onPoolAlertFrame(
+  qc: QueryClient,
+  type: string,
+  data: unknown,
+  onReconnect: (accountId: string) => void,
+): Promise<void> {
+  if (type !== EventTypes.accountPoolAlert) return;
+  const parsed = PoolAlertEvent.safeParse(data);
+  if (!parsed.success) return;
+  const { accountId, reason } = parsed.data;
+  await refreshPool(qc).catch(() => undefined);
+  if (reason !== "needs_sign_in") return;
+  const label = knownLabel(qc, accountId) ?? "A pool account";
+  toast.error(`${label} needs a new sign-in`, {
+    id: `pool-alert-${accountId}`,
+    action: { label: "Reconnect", onClick: () => onReconnect(accountId) },
+  });
+}
+
+/** The admin's `user:` topic carries `account_pool.alert` (durable, `provider.manage` holders only). */
+export function usePoolAlertsRealtime(enabled: boolean, onReconnect: (accountId: string) => void) {
+  const qc = useQueryClient();
+  const me = useMe({ enabled: false });
+  const userId = me.data?.user.id ?? null;
+  useTopic(enabled && userId ? topic("user", userId) : null, (frame) => {
+    if (frame.op === "ev") void onPoolAlertFrame(qc, frame.type, frame.data, onReconnect);
   });
 }
 
@@ -242,12 +309,18 @@ export function useBotPoolSignIn(enabled: boolean) {
   });
 }
 
-/** Start a sign-in for bots that becomes a pool account once the bots runtime reports it connected (PD-12). */
+/**
+ * Start a sign-in for bots that becomes a pool account once the bots runtime reports it connected (PD-12).
+ * 07.13.1.1.1 (D-08): `accountId` signs that live account in again (Reconnect) instead of adding one.
+ */
 export function startBotPoolSignInMutation(qc: QueryClient) {
   return {
-    mutationFn: ({ label, restart }: { label: string; restart?: boolean }) =>
+    mutationFn: ({ label, restart, accountId }: { label: string; restart?: boolean; accountId?: string }) =>
       api.post("/api/v1/model-providers/openai-codex/auth", {
-        body: { poolAccount: { label }, ...(restart ? { restart: true } : {}) },
+        body: {
+          poolAccount: { label, ...(accountId ? { accountId } : {}) },
+          ...(restart ? { restart: true } : {}),
+        },
         schema: ProviderAuthStatus,
       }),
     onSuccess: (status: ProviderAuthStatus) => qc.setQueryData(poolKeys.botSignIn, status),
@@ -286,10 +359,13 @@ export function useDeviceSignIn(deviceId: string | null, enabled: boolean) {
   });
 }
 
-/** Sign a ChatGPT account in on a server device: Codex's device code runs there, in a new slot. */
+/**
+ * Sign a ChatGPT account in on a server device: Codex's device code runs there, in a new slot; with `accountId`, in
+ * that account's own slot again (Reconnect, 07.13.1.1.1 D-08; the API refuses another device with `wrong_device`).
+ */
 export function startDeviceSignInMutation(qc: QueryClient) {
   return {
-    mutationFn: (body: { deviceId: string; label: string }) =>
+    mutationFn: (body: StartDeviceSignInRequest) =>
       api.post("/api/v1/account-pool/chatgpt/device-sign-ins", { body, schema: DeviceSignIn }),
     onSuccess: (signIn: DeviceSignIn) => qc.setQueryData(poolKeys.deviceSignIn(signIn.deviceId), signIn),
   };

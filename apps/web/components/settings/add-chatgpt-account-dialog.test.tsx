@@ -1,4 +1,4 @@
-import type { Device, DeviceList, DeviceSignIn, ProviderAuthStatus } from "@ocw/contracts";
+import type { Device, DeviceList, DeviceSignIn, PoolAccount, ProviderAuthStatus } from "@ocw/contracts";
 import { MutationObserver, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -395,5 +395,104 @@ describe("the sign-in routes (Task 3)", () => {
     forgetSignIn(qc, SERVER);
     expect(qc.getQueryData(poolKeys.deviceSignIn(SERVER))).toBeUndefined();
     expect(qc.getQueryData(poolKeys.botSignIn)).toBeUndefined();
+  });
+});
+
+describe("Reconnect the same account (07.13.1.1.1-08, D-08)", () => {
+  const ACCOUNT = "01a11635-d6e7-7c87-9f17-0000000000e1";
+
+  function poolAccount(over: Partial<PoolAccount> = {}): PoolAccount {
+    return {
+      id: ACCOUNT,
+      provider: "chatgpt",
+      kind: "cell_profile",
+      label: "Ops",
+      enabled: true,
+      priority: 0,
+      weight: 1,
+      status: "needs_sign_in",
+      cooldownUntil: null,
+      limitReason: null,
+      lastUsedAt: null,
+      usage: null,
+      planType: null,
+      origin: "admin",
+      device: null,
+      createdAt: T,
+      needsSignInReason: "refresh_failed",
+      ...over,
+    };
+  }
+
+  it("a bots account: titled Reconnect, no where-picker, no device list, no label to type", () => {
+    const html = render(
+      <ChatgptAccountForm onDone={() => undefined} reconnecting={poolAccount()} />,
+      withDevices(),
+    );
+    expect(text(html)).toContain("Reconnect “Ops”");
+    expect(text(html)).not.toContain(WHERE_QUESTION);
+    expect(tagsOf(html, "chatgpt-where-bots")).toHaveLength(0);
+    expect(tagsOf(html, "chatgpt-devices")).toHaveLength(0);
+    expect(tagsOf(html, "chatgpt-account-label")).toHaveLength(0);
+    expect(text(from(html, "chatgpt-reconnect-target"))).toContain("Bots runtime");
+    expect(tagsOf(html, "chatgpt-account-start")[0]).not.toContain(` disabled=""`);
+  });
+
+  it("a device account: fixed to its device, without the device picker", () => {
+    const html = render(
+      <ChatgptAccountForm
+        onDone={() => undefined}
+        reconnecting={poolAccount({
+          kind: "device_slot",
+          device: { id: SERVER, name: "Build server", online: true },
+        })}
+      />,
+      withDevices(),
+    );
+    expect(text(html)).toContain("Reconnect “Ops”");
+    expect(tagsOf(html, "chatgpt-devices")).toHaveLength(0);
+    expect(tagsOf(html, "chatgpt-where-device")).toHaveLength(0);
+    expect(text(from(html, "chatgpt-reconnect-target"))).toContain("On Build server");
+    expect(tagsOf(html, "chatgpt-account-start")[0]).not.toContain(` disabled=""`);
+  });
+
+  it("a device account whose device is offline cannot start, and says why", () => {
+    const html = render(
+      <ChatgptAccountForm
+        onDone={() => undefined}
+        reconnecting={poolAccount({
+          kind: "device_slot",
+          device: { id: ASLEEP, name: "Rack 2", online: false },
+        })}
+      />,
+      withDevices(),
+    );
+    expect(text(html)).toContain("Rack 2 is offline");
+    expect(tagsOf(html, "chatgpt-account-start")[0]).toContain(` disabled=""`);
+  });
+
+  it("starts with the account's id, so the same account signs in again", async () => {
+    vi.mocked(api.post).mockResolvedValueOnce(botStatus({ state: "starting", userCode: null }));
+    vi.mocked(api.post).mockResolvedValueOnce(
+      signIn({ state: "starting", userCode: null, verificationUrl: null }),
+    );
+    const qc = new QueryClient();
+    await new MutationObserver(qc, startBotPoolSignInMutation(qc)).mutate({
+      label: "Ops",
+      accountId: ACCOUNT,
+    });
+    await new MutationObserver(qc, startDeviceSignInMutation(qc)).mutate({
+      deviceId: SERVER,
+      label: "Ops",
+      accountId: ACCOUNT,
+    });
+    expect((vi.mocked(api.post).mock.calls[0]?.[1] as { body: unknown } | undefined)?.body).toEqual({
+      poolAccount: { label: "Ops", accountId: ACCOUNT },
+    });
+    expect((vi.mocked(api.post).mock.calls[1]?.[1] as { body: unknown } | undefined)?.body).toEqual({
+      deviceId: SERVER,
+      label: "Ops",
+      accountId: ACCOUNT,
+    });
   });
 });

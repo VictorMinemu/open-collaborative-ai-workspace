@@ -19,7 +19,7 @@ import {
   updatePoolPolicyMutation,
 } from "@/lib/account-pool-queries";
 import { api } from "@/lib/api";
-import { PoolSections } from "./account-pool-settings";
+import { PoolSections, reconnectTarget } from "./account-pool-settings";
 import { ClaudeAccountForm, claudeTokenError, SETUP_TOKEN_HELP } from "./add-claude-account-dialog";
 import { SETTINGS_SECTIONS } from "./settings-nav";
 
@@ -433,5 +433,72 @@ describe("the row and policy writes (Task 2)", () => {
     await new MutationObserver(qc, removePoolAccountMutation(qc)).mutate(CAI);
     expect(vi.mocked(api.del).mock.calls[0]?.[0]).toBe(`/api/v1/account-pool/accounts/${CAI}`);
     expect(qc.getQueryState(poolKeys.view)?.isInvalidated).toBe(true);
+  });
+});
+
+describe("real health and Reconnect (07.13.1.1.1-08, D-07, D-08)", () => {
+  const OPS = "01a11635-d6e7-7c87-9f17-0000000000e1";
+  const SLOT = "01a11635-d6e7-7c87-9f17-0000000000e2";
+  const MAIN = "01a11635-d6e7-7c87-9f17-0000000000e3";
+  const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+  const ops = account({
+    id: OPS,
+    provider: "chatgpt",
+    kind: "cell_profile",
+    label: "Ops",
+    status: "needs_sign_in",
+    needsSignInReason: "refresh_failed",
+    lastRefreshAt: null,
+  });
+  const slot = account({
+    id: SLOT,
+    provider: "chatgpt",
+    kind: "device_slot",
+    label: "Build",
+    device: BUILD,
+    lastRefreshAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+  });
+  const main = account({ id: MAIN, label: "Main", expiresAt: inDays(20) });
+  const html = render(<PoolSections view={view({ claude: [main, account()], chatgpt: [ops, slot] })} />);
+  const row = (id: string) => {
+    const at = html.indexOf(`data-testid="pool-account-${id}"`);
+    const end = html.indexOf('data-testid="pool-account"', at);
+    return html.slice(at, end < 0 ? undefined : end);
+  };
+
+  it("shows why a sign-in is needed, when a token expires and when a ChatGPT account was renewed", () => {
+    expect(text(row(OPS))).toContain("Renewal failed");
+    expect(text(row(OPS))).toContain("Not renewed yet");
+    expect(text(row(SLOT))).toContain("Renewed 2 hours ago");
+    expect(text(row(MAIN))).toMatch(/Expires \d{1,2} [A-Z][a-z]{2} \d{4}/);
+    expect(row(MAIN)).toMatch(/data-testid="pool-account-expiry"[^>]*data-warning="true"/);
+    // Nothing new for a ready account an older API sent without health.
+    expect(text(row(ANA))).not.toMatch(/Renewed|Not renewed|Expires|Expired/);
+  });
+
+  it("puts a worded Reconnect first in the actions of an account that needs it, 44 px on phones", () => {
+    const button = named(html, "Reconnect Ops");
+    expect(button).toContain("max-md:h-11");
+    expect(text(row(OPS))).toContain("Reconnect");
+    expect(row(OPS).indexOf('aria-label="Reconnect Ops"')).toBeLessThan(
+      row(OPS).indexOf('aria-label="Move Ops up"'),
+    );
+    // An expiring token too; a ready account does not get one, and nothing else went away.
+    expect(named(html, "Reconnect Main")).not.toBe("");
+    expect(named(html, "Reconnect Build")).toBe("");
+    expect(named(html, "Reconnect ana@acme")).toBe("");
+    expect(named(html, "Replace the token of Main")).not.toBe("");
+    expect(named(html, "Use Ops")).not.toBe("");
+    expect(named(html, "Remove Ops")).not.toBe("");
+  });
+
+  it("anchors every row for the banner's link", () => {
+    expect(html).toContain(`id="pool-account-${OPS}"`);
+  });
+
+  it("Reconnect opens the Claude dialog to replace a token and the ChatGPT dialog for the same account", () => {
+    expect(reconnectTarget(main)).toEqual({ provider: "claude", replacing: main });
+    expect(reconnectTarget(ops)).toEqual({ provider: "chatgpt", reconnecting: ops });
+    expect(reconnectTarget(slot)).toEqual({ provider: "chatgpt", reconnecting: slot });
   });
 });
