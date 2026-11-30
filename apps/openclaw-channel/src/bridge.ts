@@ -41,9 +41,15 @@ import {
   replyIdempotencyKey,
 } from "./mention-mapper.js";
 import type { PluginInstaller } from "./plugin-installer.js";
-import type { AgentProvisioningResult } from "./reconciler.js";
+import {
+  type AgentProvisioningResult,
+  providerNotConfiguredDetail,
+  SUBSCRIPTION_NOT_SIGNED_IN,
+  SUBSCRIPTION_WITHHELD,
+} from "./reconciler.js";
 import type { SubscriptionAuth } from "./subscription-auth.js";
 import type { TaskTurnOutcome } from "./tool-guard.js";
+import type { TurnAuth, TurnAuthVerdict } from "./turn-auth.js";
 import { CONSULT_TOOL_NAME, TASK_CONTINUE_TOOL, TASK_TOOL_NAMES } from "./turn-scoped-tools.js";
 
 /**
@@ -130,6 +136,13 @@ export type BridgeOptions = {
    * omitted → those commands are ignored. Runs in the background; never throws.
    */
   keepAlive?: { handle(event: AccountPoolKeepAliveEventType): Promise<void> };
+  /**
+   * 07.13.1.1.1 (D-04, D-05, D-08): reads credential refusals from OpenClaw's auth state after a failed or silent
+   * attempt (turn-auth.ts `createTurnAuth`); omitted → only the delivered-text fallback. Never throws.
+   */
+  turnAuth?: TurnAuth;
+  /** Clock for the status re-sync window and the attempt start (OpenClaw's `lastFailureAt`); default `Date.now`. */
+  now?: () => number;
 };
 
 /**
@@ -191,10 +204,53 @@ export const FAILURE_REPLY = "Sorry, I couldn't generate a reply right now. Plea
 export const AUTH_FAILURE_REPLY =
   "I couldn't reach my model: the provider rejected my credentials. An admin can reconnect it in Settings › Models.";
 
+/** 07.13.1.1.1 (D-03): a bot in `error` because its model provider is not in the cell's config. */
+export const PROVIDER_MISSING_REPLY =
+  "I'm not set up yet: my model provider isn't configured. An admin can fix it in Settings › Models.";
+
+/** 07.13.1.1.1 (D-03): a bot in `error` for any other (or an unknown) reason. */
+export const UNAVAILABLE_REPLY = "I can't answer right now. An admin needs to check me in Settings › Bots.";
+
+/** A bot in `error` re-syncs the cell before answering with its status at most once in this window. */
+export const STATUS_RESYNC_MS = 60_000;
+
+/**
+ * 07.13.1.1.1 (D-03): the fixed sentence a bot in `error` answers with, chosen by the reconciler's exact detail (never
+ * by matching free text): no sign-in or withheld by the pool → AUTH_FAILURE_REPLY; provider missing →
+ * PROVIDER_MISSING_REPLY; anything else (or no result) → UNAVAILABLE_REPLY.
+ */
+export function statusReplyFor(agent: CellAgent, result: AgentProvisioningResult | undefined): string {
+  const detail = result?.detail;
+  if (detail === SUBSCRIPTION_NOT_SIGNED_IN || detail === SUBSCRIPTION_WITHHELD) return AUTH_FAILURE_REPLY;
+  if (detail !== undefined) {
+    const slash = agent.modelRef.indexOf("/");
+    const providerId = slash > 0 ? agent.modelRef.slice(0, slash) : agent.model.providerId;
+    if (detail === providerNotConfiguredDetail(providerId)) return PROVIDER_MISSING_REPLY;
+  }
+  return UNAVAILABLE_REPLY;
+}
+
 /** OpenClaw's own user-facing text for a failed turn; never forward it, treat it as a failure. */
 const OPENCLAW_GENERIC_FAILURE = /^\W*Something went wrong while processing your request/i;
-/** OpenClaw's text when the provider answered 401/403 (e.g. a ChatGPT sign-in that is no longer valid). */
-const OPENCLAW_AUTH_FAILURE = /^\W*Authentication failed \(provider returned HTTP 40[13]\)/i;
+/**
+ * OpenClaw's texts when the provider refused the credentials, anchored at the start after the warning sign. 07.13.1.1.1
+ * (D-04): 2026.9.7's real copies, pinned by testing/fixtures/openclaw-2026.9.7-failure-copies.json (file and line in
+ * /app/dist). A fallback only: the bridge reads refusals from OpenClaw's auth state first (turn-auth.ts), and text never
+ * triggers a refresh or an account report.
+ */
+const OPENCLAW_AUTH_FAILURES: readonly RegExp[] = [
+  // user-facing-text:343 (a 401/403 sanitized from the raw error).
+  /^\W*Authentication failed \(provider returned HTTP 40[13]\)/i,
+  // assistant-request-failure-copy:21-22,52-54 (`⚠️ <provider>/<model> request failed (authentication failed, HTTP 401).`).
+  /^\W*[^\s()]{1,200} request failed \((?:authentication failed|authentication was rejected)[,)]/i,
+  // oauth-refresh-failure:127, optionally wrapped by "Agent failed before reply: " (commentary-progress-owner:121).
+  /^\W*(?:Agent failed before reply: )?OAuth token refresh failed for /i,
+  // model-auth-provider:673: the auth store holds no credential for the provider.
+  /^\W*(?:Agent failed before reply: )?No API key found for provider /i,
+  // user-facing-text:579-580,590,598: every saved login of the provider is out for an auth reason.
+  /^\W*Couldn't sign in to [^\n]{1,200}?\. Your saved login looks expired or no longer works/i,
+  /^\W*[^\s]{1,200} isn't accepting your saved login\b/i,
+];
 
 /**
  * OpenClaw's texts when it could not summarize a conversation that outgrew the model's context (2026.9.7:
@@ -220,7 +276,8 @@ export function isOpenClawGenericFailure(text: string): boolean {
 }
 
 export function isOpenClawAuthFailure(text: string): boolean {
-  return OPENCLAW_AUTH_FAILURE.test(text.trim());
+  const trimmed = text.trim();
+  return OPENCLAW_AUTH_FAILURES.some((re) => re.test(trimmed));
 }
 
 /** Code review WR-01: the run ended silent after its model ran (a tool call): not retried. */
@@ -267,6 +324,11 @@ export function createBridge(opts: BridgeOptions) {
   /** The one refresh queued behind the flight (see `refreshCell`). */
   let queued: Promise<CellSnapshot> | null = null;
   let lastSnapshot: CellSnapshot | undefined;
+  const now = opts.now ?? Date.now;
+  /** 07.13.1.1.1 (D-03): each bot's result from the last reconcile (its real status here, even if a report failed). */
+  const lastResults = new Map<string, AgentProvisioningResult>();
+  /** When a turn for a bot in `error` last re-synced the cell (at most once per STATUS_RESYNC_MS). */
+  let lastStatusResyncAt = Number.NEGATIVE_INFINITY;
 
   async function reportStatuses(results: AgentProvisioningResult[]): Promise<void> {
     for (const r of results) {
@@ -296,6 +358,8 @@ export function createBridge(opts: BridgeOptions) {
     const readySubscriptions = opts.subscriptions ? await opts.subscriptions.sync(cell) : new Set<string>();
     const { changed, results } = await opts.port.reconcile(cell, { readySubscriptions });
     lastSnapshot = cell;
+    lastResults.clear();
+    for (const r of results) lastResults.set(r.agentId, r);
     log.info?.(
       `cell synced: ${cell.agents.length} bot(s), ${cell.providers.length} provider(s), ${cell.mcpServers?.length ?? 0} MCP server(s)${changed ? ", OpenClaw updated" : ""}`,
     );
@@ -455,6 +519,51 @@ export function createBridge(opts: BridgeOptions) {
     if (facts) await reportSkipped(facts, `seq=${frame.seq}: ${frame.type}`);
   }
 
+  /** The bot's status in this cell: the last reconcile's result, else the API's (a disabled bot stays disabled). */
+  function statusOf(agent: CellAgent): CellAgent["status"] {
+    if (agent.status === "disabled") return "disabled";
+    return lastResults.get(agent.id)?.status ?? agent.status;
+  }
+
+  /**
+   * 07.13.1.1.1 (D-03): a turn for a bot in `error` posts its status sentence once (`evt:<eventId>:status`, typing on
+   * and off) and never reaches OpenClaw; a chain or task turn reports done as `failed`. Ids only in the log.
+   */
+  async function answerStatus(
+    event: ChainFacts,
+    label: string,
+    agent: CellAgent,
+    mention: MappedMention,
+  ): Promise<void> {
+    const stopTyping = startTyping(mention);
+    try {
+      await opts.client
+        .postMessage(
+          {
+            agentId: mention.ocwAgentId,
+            conversationId: mention.conversationId,
+            threadRootMessageId: mention.threadRootId,
+            inReplyToMessageId: mention.messageId,
+            eventId: event.eventId,
+            text: statusReplyFor(agent, lastResults.get(agent.id)),
+            idempotencyKey: `evt:${event.eventId}:status`,
+          },
+          opts.signal,
+        )
+        .catch((error: unknown) => {
+          if (opts.signal.aborted) throw error;
+          const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
+          log.warn?.(`${label} ${event.eventId}: status reply not posted (${status})`);
+        });
+      log.info?.(`${label} ${event.eventId} for bot ${agent.id} in error; answered with its status`);
+    } finally {
+      if (reportsDone(event) && !opts.signal.aborted) {
+        await reportDone(event, mention.ocwAgentId, label, false);
+      }
+      await stopTyping();
+    }
+  }
+
   async function runTurn(
     event: ChainFacts,
     label: string,
@@ -474,6 +583,23 @@ export function createBridge(opts: BridgeOptions) {
       log.info?.(`${label} ${event.eventId} for disabled agent ${agent.id}; skipped`);
       await reportSkipped(event, label);
       return;
+    }
+    // 07.13.1.1.1 (D-01, D-03): a bot in `error` is kept in OpenClaw but never dispatched; it answers why.
+    if (statusOf(agent) === "error") {
+      if (now() - lastStatusResyncAt >= STATUS_RESYNC_MS) {
+        lastStatusResyncAt = now();
+        await refreshCell().catch(() => undefined);
+        agent = agents.get(event.agent.id) ?? agent;
+      }
+      if (agent.status === "disabled") {
+        log.info?.(`${label} ${event.eventId} for disabled agent ${agent.id}; skipped`);
+        await reportSkipped(event, label);
+        return;
+      }
+      if (statusOf(agent) === "error") {
+        await answerStatus(event, label, agent, map(agent));
+        return;
+      }
     }
     const mention = map(agent);
     const doneTurn = reportsDone(event);
@@ -506,10 +632,13 @@ export function createBridge(opts: BridgeOptions) {
       }
     };
     const stopTyping = startTyping(mention);
+    // 07.13.1.1.1 (D-05): at most one extra attempt per turn after a refused ChatGPT credential was renewed.
+    let authRetried = false;
     try {
       // A just-provisioned agent can be briefly unavailable while OpenClaw hot-applies config or
       // swaps plugin instances: retry while nothing has been delivered yet.
       for (let attempt = 1; ; attempt++) {
+        const attemptStartedAt = now();
         try {
           const held: string[] = [];
           /** OpenClaw's compaction-failure text, held back while it may still be recovered from. */
@@ -585,7 +714,38 @@ export function createBridge(opts: BridgeOptions) {
           if (error instanceof TurnRanError) {
             taskAnswered = error.task !== null && (error.task.continued || error.task.finished);
           }
-          if (index > 0 || opts.signal.aborted || attempt >= dispatchAttempts) throw error;
+          // 07.13.1.1.1 (D-04, D-05, D-08): before nothing was delivered, ask OpenClaw's auth state whether the bot's
+          // provider refused a credential during this attempt (a compaction or reset failure is not about credentials).
+          const authAsked =
+            index === 0 &&
+            !opts.signal.aborted &&
+            opts.turnAuth !== undefined &&
+            !(error instanceof TerminalTurnError && error.reply !== AUTH_FAILURE_REPLY);
+          if (authAsked && opts.turnAuth) {
+            const ran = error instanceof TurnRanError || error instanceof SilentRunError;
+            const auth: TurnAuthVerdict = await opts.turnAuth
+              .after({ agent, snapshot: lastSnapshot, sinceMs: attemptStartedAt, refresh: !authRetried })
+              .catch(() => ({ verdict: "none" }) as const);
+            if (auth.verdict === "refreshed" && !ran && !authRetried) {
+              // A new inbound id (the next attempt number) and outside `dispatchAttempts`; ids and counts only.
+              authRetried = true;
+              log.info?.(
+                `${label} ${event.eventId}: credential refused, ${auth.profiles.length} profile(s) renewed; one more attempt`,
+              );
+              continue;
+            }
+            if (auth.verdict !== "none") {
+              // Refused again after the renewal: the account leaves the pool (plan 03 reports `auth_failed`).
+              if (authRetried) await opts.turnAuth.reportAuthFailed(auth.profiles).catch(() => undefined);
+              log.warn?.(
+                `${label} ${event.eventId}: credential refused (${auth.verdict}, ${auth.profiles.length} profile(s)${authRetried ? ", reported after the renewal" : ""})`,
+              );
+              throw new TerminalTurnError("the model provider refused the credentials", AUTH_FAILURE_REPLY);
+            }
+          }
+          if (index > 0 || opts.signal.aborted || attempt >= dispatchAttempts + (authRetried ? 1 : 0)) {
+            throw error;
+          }
           // Code review WR-01: only a failure before the model produced anything is retried.
           if (
             error instanceof TerminalTurnError ||

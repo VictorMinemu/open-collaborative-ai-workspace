@@ -370,6 +370,10 @@ export const SUBSCRIPTION_NOT_SIGNED_IN =
 /** 07.13.1.1.1 (D-01): the account pool keeps bots off the subscription (`accountPool.withheldByPool`). */
 export const SUBSCRIPTION_WITHHELD =
   "Every ChatGPT account for bots is off or needs a new sign-in. An admin can reconnect it in Settings › Account pool.";
+/** The status detail of a bot whose model provider is not in the cell's config (the bridge answers by it, D-03). */
+export function providerNotConfiguredDetail(providerId: string): string {
+  return `Model provider "${providerId}" is not configured (Settings › Models).`;
+}
 
 /**
  * Pure diff between OpenClaw's current config and what the cell snapshot asks for.
@@ -462,11 +466,7 @@ export function planReconcile(
     }
     if (!providersById.has(providerId)) {
       keptAgents.add(id);
-      results.push({
-        agentId: agent.id,
-        status: "error",
-        detail: `Model provider "${providerId}" is not configured (Settings › Models).`,
-      });
+      results.push({ agentId: agent.id, status: "error", detail: providerNotConfiguredDetail(providerId) });
       continue;
     }
     declareModel(providerId, modelId);
