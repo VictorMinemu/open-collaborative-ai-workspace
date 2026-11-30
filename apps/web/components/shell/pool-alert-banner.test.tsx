@@ -92,9 +92,7 @@ describe("what the banner says (Task 1)", () => {
 
   it("names a Claude token that expires soon, with its date, and one that expired", () => {
     expect(bannerText([MAIN_SOON], date)).toBe("Claude account “Main” expires on D(2026-12-20)");
-    expect(bannerText([{ ...MAIN_SOON, reason: "expired" }], date)).toBe(
-      "Claude account “Main” has expired",
-    );
+    expect(bannerText([{ ...MAIN_SOON, reason: "expired" }], date)).toBe("Claude account “Main” has expired");
   });
 
   it("counts two or more and links to the page", () => {
@@ -221,7 +219,12 @@ describe("live alerts (Task 1)", () => {
   it("refreshes without a toast when the account is usable again or only expires", async () => {
     for (const reason of ["resolved", "expires_soon"] as const) {
       const qc = primed();
-      await onPoolAlertFrame(qc, EventTypes.accountPoolAlert, { accountId: OPS, provider: "chatgpt", reason }, () => {});
+      await onPoolAlertFrame(
+        qc,
+        EventTypes.accountPoolAlert,
+        { accountId: OPS, provider: "chatgpt", reason },
+        () => {},
+      );
       expect(qc.getQueryState(poolKeys.alerts)?.isInvalidated).toBe(true);
     }
     expect(toast.error).not.toHaveBeenCalled();
@@ -229,7 +232,12 @@ describe("live alerts (Task 1)", () => {
 
   it("ignores other events and frames that are not the strict payload", async () => {
     const qc = primed();
-    await onPoolAlertFrame(qc, EventTypes.accountPoolAlert, { accountId: OPS, reason: "needs_sign_in", x: 1 }, () => {});
+    await onPoolAlertFrame(
+      qc,
+      EventTypes.accountPoolAlert,
+      { accountId: OPS, reason: "needs_sign_in", x: 1 },
+      () => {},
+    );
     await onPoolAlertFrame(qc, "agent.updated", { accountId: OPS }, () => {});
     expect(qc.getQueryState(poolKeys.alerts)?.isInvalidated).toBe(false);
     expect(toast.error).not.toHaveBeenCalled();

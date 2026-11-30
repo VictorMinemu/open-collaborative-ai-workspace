@@ -38,6 +38,16 @@ export function poolTime(
   return `${weekday} ${time}`;
 }
 
+/** A day: "24 Nov 2027" (day, short month, year; fixed English words), in the viewer's time zone unless given. */
+export function poolDate(iso: string, opts: { timeZone?: string; locale?: string } = {}): string {
+  return new Date(iso).toLocaleDateString(opts.locale ?? "en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
+  });
+}
+
 /** The status chip: Ready, Cooling until 15:40, Needs sign-in (a token: Paste a new token), Off. */
 export function accountStatusText(
   a: Pick<PoolAccount, "status" | "kind" | "cooldownUntil">,

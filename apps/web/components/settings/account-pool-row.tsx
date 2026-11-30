@@ -73,6 +73,23 @@ function planText(a: PoolAccount): string | null {
   return `Claude ${a.planType.charAt(0).toUpperCase()}${a.planType.slice(1)}`;
 }
 
+/** How long an account's row stays highlighted after Reconnect brought the admin to it. */
+const HIGHLIGHT_MS = 3000;
+
+/**
+ * 07.13.1.1.1 (D-08): scrolls an account's row into view and highlights it once (the alert banner's Reconnect, or
+ * `#pool-account-<id>` on arrival). False when the row is not on the page.
+ */
+export function highlightPoolAccount(accountId: string): boolean {
+  const row = document.getElementById(`pool-account-${accountId}`);
+  if (!row) return false;
+  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  row.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
+  row.setAttribute("data-highlight", "");
+  window.setTimeout(() => row.removeAttribute("data-highlight"), HIGHLIGHT_MS);
+  return true;
+}
+
 /**
  * One pool account (D-09, D-10): label, plan, status, where it lives, when it was used and its usage; and its actions:
  * on/off, rename, move up or down, weight (weighted only), a new token (token accounts) and remove. One line on wide
@@ -116,9 +133,10 @@ export function AccountPoolRow({
   return (
     <li data-testid="pool-account" data-status={a.status}>
       <div
+        id={`pool-account-${a.id}`}
         data-testid={`pool-account-${a.id}`}
         className={cn(
-          "flex flex-wrap items-start gap-3 px-4 py-3.5 sm:flex-nowrap sm:items-center sm:gap-4 sm:px-5",
+          "flex scroll-mt-4 flex-wrap items-start gap-3 px-4 py-3.5 transition-colors duration-700 data-highlight:bg-brand-soft/50 sm:flex-nowrap sm:items-center sm:gap-4 sm:px-5",
           !a.enabled && "bg-muted/30",
         )}
       >
