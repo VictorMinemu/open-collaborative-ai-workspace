@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  AccountPoolKeepAliveEvent,
   AgentAutomationItemEvent,
   AgentChannelAttachmentRead,
   AgentChannelAttachmentReadResponse,
   AgentChannelEventTypes,
+  AgentChannelPoolHealthReport,
+  AgentChannelRuntimeHealReport,
   AgentMentionEvent,
   AgentWorkSessionEvent,
   ATTACHMENT_READ_LIMITS,
@@ -11,6 +14,11 @@ import {
   AttachmentImageType,
   AttachmentReadRefusal,
   automationItemSentence,
+  CellAuthProfileReport,
+  CellOAuthHealth,
+  CellOAuthRefreshCode,
+  POOL_LIMITS,
+  poolProfileId,
   SANDBOX_LIMITS,
   WorkSessionTransition,
 } from "./index";
@@ -303,5 +311,116 @@ describe("automation item event (07.17 D-04, D-08, PD-09, PD-16)", () => {
     expect(AgentAutomationItemEvent.safeParse({ ...bare }).success).toBe(false);
     expect(AgentAutomationItemEvent.safeParse({ ...item(), type: "agent.mention.v1" }).success).toBe(false);
     expect(AgentMentionEvent.safeParse(item()).success).toBe(false);
+  });
+});
+
+describe("pool keep-alive and runtime heal (07.13.1.1.1 D-03, D-05, D-06)", () => {
+  const ORG = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a80";
+  const CELL = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a81";
+  const REQUEST = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a82";
+  const ACCOUNT = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a83";
+  const keepAlive = {
+    type: "account_pool.keepalive.v1",
+    organizationId: ORG,
+    cellId: CELL,
+    seq: 12,
+    requestId: REQUEST,
+    startBefore: "2026-11-30T12:00:00.000Z",
+    profileIds: [poolProfileId(ACCOUNT)],
+  } as const;
+
+  it("the keep-alive command is its own cell event type", () => {
+    expect(AgentChannelEventTypes.accountPoolKeepAlive).toBe("account_pool.keepalive.v1");
+    expect(AccountPoolKeepAliveEvent.parse(keepAlive)).toEqual(keepAlive);
+  });
+
+  it("names profiles only: bounded ids, at most one provider's accounts, never a token field", () => {
+    expect(
+      AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, profileIds: ["x".repeat(121)] }).success,
+    ).toBe(false);
+    const many = Array.from({ length: POOL_LIMITS.accountsPerProvider + 1 }, () => poolProfileId(ACCOUNT));
+    expect(AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, profileIds: many }).success).toBe(false);
+    expect(AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, startBefore: "soon" }).success).toBe(false);
+    expect(AccountPoolKeepAliveEvent.safeParse({ ...keepAlive, type: "provider.auth.start" }).success).toBe(false);
+    expect(Object.keys(AccountPoolKeepAliveEvent.shape).sort()).toEqual(
+      ["cellId", "organizationId", "profileIds", "requestId", "seq", "startBefore", "type"].sort(),
+    );
+  });
+
+  const chatgpt = {
+    profileId: poolProfileId(ACCOUNT),
+    state: "needs_sign_in",
+    expiresAt: null,
+    code: "refresh_token_reused",
+  } as const;
+
+  it("the pool health report reads an older cell's Claude list and a newer one with ChatGPT health", () => {
+    const older = { claude: [{ profileId: `anthropic:pool-${ACCOUNT}`, usable: false }] };
+    expect(AgentChannelPoolHealthReport.parse(older)).toEqual(older);
+    const newer = { claude: [], chatgpt: [chatgpt] };
+    expect(AgentChannelPoolHealthReport.parse(newer)).toEqual(newer);
+    const ok = { ...chatgpt, state: "ok", expiresAt: "2026-12-10T08:00:00.000Z", code: null };
+    expect(AgentChannelPoolHealthReport.parse({ claude: [], chatgpt: [ok] }).chatgpt).toEqual([ok]);
+    expect(
+      AgentChannelPoolHealthReport.safeParse({ claude: [], chatgpt: [{ ...chatgpt, state: "expired" }] })
+        .success,
+    ).toBe(false);
+    expect(
+      AgentChannelPoolHealthReport.safeParse({ claude: [], chatgpt: [{ ...chatgpt, code: "Token was reused" }] })
+        .success,
+    ).toBe(false);
+    // Non-strict, like the 0.5.3 schema: a later key is dropped, never a 400.
+    expect(AgentChannelPoolHealthReport.parse({ claude: [], later: 1 })).toEqual({ claude: [] });
+  });
+
+  it("the cell's refresh codes are a closed list and the health holds ids, states and codes only", () => {
+    expect(CellOAuthRefreshCode.options).toEqual([
+      "refresh_token_reused",
+      "refresh_token_invalidated",
+      "refresh_token_expired",
+      "invalid_grant",
+      "unauthorized",
+      "auth_failed",
+      "missing",
+      "fenced",
+      "network",
+      "timeout",
+      "server_error",
+      "unknown",
+    ]);
+    expect(Object.keys(CellOAuthHealth.shape).sort()).toEqual(["code", "expiresAt", "profileId", "state"]);
+    for (const state of ["ok", "needs_sign_in", "transient"] as const)
+      expect(CellOAuthHealth.safeParse({ ...chatgpt, state }).success).toBe(true);
+  });
+
+  it("a cell's profile report may carry its stored expiry", () => {
+    const profile = { profileId: poolProfileId(ACCOUNT), email: null, planType: "plus", usable: true };
+    expect(CellAuthProfileReport.parse(profile).expiresAt).toBeUndefined();
+    const withExpiry = { ...profile, expiresAt: "2026-12-10T08:00:00.000Z" };
+    expect(CellAuthProfileReport.parse(withExpiry)).toEqual(withExpiry);
+    expect(CellAuthProfileReport.parse({ ...profile, expiresAt: null }).expiresAt).toBeNull();
+  });
+
+  it("the runtime heal report names the identity error, the bot and whether the gateway restarts", () => {
+    for (const report of [
+      { reason: "agent_db_identity", agentId: ACCOUNT, restarting: true },
+      { reason: "agent_db_identity", agentId: null, restarting: false },
+    ] as const)
+      expect(AgentChannelRuntimeHealReport.parse(report)).toEqual(report);
+    expect(
+      AgentChannelRuntimeHealReport.safeParse({ reason: "crash", agentId: null, restarting: true }).success,
+    ).toBe(false);
+    expect(
+      AgentChannelRuntimeHealReport.safeParse({ reason: "agent_db_identity", agentId: "ocw-a", restarting: true })
+        .success,
+    ).toBe(false);
+    expect(
+      AgentChannelRuntimeHealReport.safeParse({
+        reason: "agent_db_identity",
+        agentId: null,
+        restarting: true,
+        detail: "Agent creation no longer owns its originally observed target",
+      }).success,
+    ).toBe(false);
   });
 });

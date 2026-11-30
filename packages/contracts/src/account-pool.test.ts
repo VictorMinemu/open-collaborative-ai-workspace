@@ -12,9 +12,16 @@ import {
   CELL_CLAUDE_TOKENS,
   DeviceSignIn,
   normalizeStrategy,
+  POOL_KEEPALIVE,
+  POOL_LIMITS,
   POOL_PROVIDER_OF_RUNTIME,
   POOL_STRATEGY_TEXT,
   PoolAccount,
+  PoolAlert,
+  PoolAlertEvent,
+  PoolAlertList,
+  PoolAlertReason,
+  PoolCredentialReason,
   PoolPolicy,
   PoolStrategy,
   PoolStrategyChoice,
@@ -24,6 +31,7 @@ import {
   UpdatePoolAccountRequest,
   UpdatePoolPolicyRequest,
 } from "./account-pool";
+import { CodexSlotReport } from "./device-link";
 import { SERVER_ONLY_SESSION_EVENTS, SessionEvent } from "./session-events";
 import { WorkSession } from "./work-session";
 
@@ -329,5 +337,103 @@ describe("WorkSession.poolAccount", () => {
     expect(
       WorkSession.safeParse({ ...session0717, poolAccount: { ...ref, provider: "gemini" } }).success,
     ).toBe(false);
+  });
+});
+
+describe("keep-alive and health (07.13.1.1.1 D-06, D-07, D-08)", () => {
+  const SOON = "2026-12-01T10:00:00.000Z";
+
+  it("PoolAccount reads a 07.18 row without the health keys and round-trips them when present", () => {
+    const old = PoolAccount.parse(tokenRow);
+    expect(old.needsSignInReason).toBeUndefined();
+    expect(old.expiresAt).toBeUndefined();
+    expect(old.lastRefreshAt).toBeUndefined();
+    const healthy = { ...cellRow, needsSignInReason: null, expiresAt: SOON, lastRefreshAt: AT };
+    expect(PoolAccount.parse(healthy)).toEqual(healthy);
+    const failed = { ...cellRow, status: "needs_sign_in", needsSignInReason: "refresh_failed", expiresAt: null };
+    expect(PoolAccount.parse(failed)).toEqual(failed);
+    expect(PoolAccount.safeParse({ ...cellRow, needsSignInReason: "other" }).success).toBe(false);
+    expect(PoolAccount.safeParse({ ...cellRow, expiresAt: "tomorrow" }).success).toBe(false);
+  });
+
+  it("names the four credential reasons and the three alert reasons", () => {
+    expect(PoolCredentialReason.options).toEqual(["auth_failed", "refresh_failed", "expired", "signed_out"]);
+    expect(PoolAlertReason.options).toEqual(["needs_sign_in", "expires_soon", "expired"]);
+  });
+
+  const alert = {
+    accountId: uuid(3),
+    provider: "chatgpt",
+    kind: "cell_profile",
+    label: "Bots 1",
+    reason: "needs_sign_in",
+    needsSignInReason: "refresh_failed",
+    expiresAt: null,
+    since: AT,
+  } as const;
+
+  it("PoolAlert requires the account, its provider, kind, label, reason and since", () => {
+    expect(PoolAlert.parse(alert)).toEqual(alert);
+    for (const key of ["accountId", "provider", "kind", "label", "reason", "since"] as const) {
+      const { [key]: _, ...rest } = alert;
+      expect(PoolAlert.safeParse(rest).success, key).toBe(false);
+    }
+    expect(PoolAlert.safeParse({ ...alert, label: "x".repeat(POOL_LIMITS.labelMax + 1) }).success).toBe(false);
+    expect(PoolAlert.safeParse({ ...alert, reason: "resolved" }).success).toBe(false);
+    const soon = { ...alert, provider: "claude", kind: "token", reason: "expires_soon", needsSignInReason: null, expiresAt: SOON };
+    expect(PoolAlert.parse(soon)).toEqual(soon);
+  });
+
+  it("PoolAlertList holds at most twice the accounts of one provider", () => {
+    const max = 2 * POOL_LIMITS.accountsPerProvider;
+    const alerts = Array.from({ length: max }, (_, i) => ({ ...alert, accountId: uuid(100 + i) }));
+    expect(PoolAlertList.safeParse({ alerts }).success).toBe(true);
+    expect(PoolAlertList.safeParse({ alerts: [...alerts, alert] }).success).toBe(false);
+    expect(PoolAlertList.parse({ alerts: [] })).toEqual({ alerts: [] });
+  });
+
+  it("PoolAlertEvent carries the account id, provider and reason only (strict)", () => {
+    for (const reason of ["needs_sign_in", "expires_soon", "expired", "resolved"] as const) {
+      const event = { accountId: uuid(3), provider: "chatgpt", reason } as const;
+      expect(PoolAlertEvent.parse(event)).toEqual(event);
+    }
+    const event = { accountId: uuid(3), provider: "claude", reason: "expired" } as const;
+    expect(PoolAlertEvent.safeParse({ ...event, label: "Ana's Max" }).success).toBe(false);
+    expect(PoolAlertEvent.safeParse({ ...event, email: "ana@example.com" }).success).toBe(false);
+    expect(PoolAlertEvent.safeParse({ ...event, reason: "cooling" }).success).toBe(false);
+  });
+
+  it("both re-sign-in requests take an optional account id to sign the same account in again", () => {
+    expect(BotPoolSignIn.parse({ label: "Ops", accountId: uuid(3) })).toEqual({ label: "Ops", accountId: uuid(3) });
+    expect(BotPoolSignIn.safeParse({ label: "Ops", accountId: "acct-3" }).success).toBe(false);
+    const device = { deviceId: uuid(9), label: "Ops", accountId: uuid(2) };
+    expect(StartDeviceSignInRequest.parse(device)).toEqual(device);
+    expect(StartDeviceSignInRequest.safeParse({ ...device, accountId: "slot-2" }).success).toBe(false);
+  });
+
+  it("POOL_KEEPALIVE is the one frozen set of keep-alive timings", () => {
+    expect(POOL_KEEPALIVE).toEqual({
+      tickCron: "17 */6 * * *",
+      intervalMs: 21_600_000,
+      jitterMs: 2_700_000,
+      refreshWithinMs: 86_400_000,
+      idleRefreshMs: 259_200_000,
+      transientFailuresBeforeSignIn: 3,
+      expiryWarnDays: [30, 7],
+      claudeTokenLifetimeDays: 365,
+    });
+    expect(Object.isFrozen(POOL_KEEPALIVE)).toBe(true);
+    expect(Object.isFrozen(POOL_KEEPALIVE.expiryWarnDays)).toBe(true);
+  });
+
+  it("CodexSlotReport reads an older daemon's report and one with the slot's own health", () => {
+    const older = { slotId: uuid(40), label: "Ops", origin: "server", signedIn: true, planType: "plus", usage: null };
+    const parsed = CodexSlotReport.parse(older);
+    expect(parsed.auth).toBeUndefined();
+    expect(parsed.lastRefreshAt).toBeUndefined();
+    const newer = { ...older, auth: "needs_sign_in", lastRefreshAt: AT };
+    expect(CodexSlotReport.parse(newer)).toEqual(newer);
+    expect(CodexSlotReport.parse({ ...older, auth: "unknown", lastRefreshAt: null }).auth).toBe("unknown");
+    expect(CodexSlotReport.safeParse({ ...older, auth: "expired" }).success).toBe(false);
   });
 });
