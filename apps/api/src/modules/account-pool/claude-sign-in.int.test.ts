@@ -492,3 +492,94 @@ describe("Connect a Claude account (R3.1): the claude setup-token flow, run by t
     expect(JSON.stringify(r.body)).not.toContain(API_KEY);
   });
 });
+
+describe("07.13.1.1.1 (D-07): a connected Claude account carries its expiry", () => {
+  const DAY = 86_400_000;
+
+  beforeAll(async () => {
+    // Room under the 20-account cap whatever ran before.
+    await su.query("update app.account_pool_accounts set removed_at = now() where organization_id = $1", [
+      orgA,
+    ]);
+  });
+
+  const connectWith = async (label: string, body: Json) => {
+    const { started, pasted } = await begin();
+    fake.next.push({
+      status: 200,
+      body: { token_type: "Bearer", access_token: oat("M"), scope: "user:inference", ...body },
+    });
+    const before = Date.now();
+    const account = await ok(complete(victor, { flowId: started.flowId, code: pasted, label }));
+    const after = Date.now();
+    const row = (
+      await su.query("select credential_expires_at from app.account_pool_accounts where id = $1", [
+        account.id,
+      ])
+    ).rows[0] as Json;
+    return { account, before, after, expiresAt: new Date(row.credential_expires_at).getTime() };
+  };
+
+  it("expires_in from Anthropic's answer is stored: one year, one day; absent or invalid means 365 days", async () => {
+    const cases: Array<[string, Json, number]> = [
+      ["year@acme", { expires_in: 31_536_000 }, 365 * DAY],
+      ["day@acme", { expires_in: 86_400 }, DAY],
+      ["none@acme", {}, 365 * DAY],
+      ["text@acme", { expires_in: "86400" }, 365 * DAY],
+      ["negative@acme", { expires_in: -5 }, 365 * DAY],
+    ];
+    for (const [label, body, lifetime] of cases) {
+      const r = await connectWith(label, body);
+      expect(r.expiresAt, label).toBeGreaterThanOrEqual(r.before + lifetime - 1000);
+      expect(r.expiresAt, label).toBeLessThanOrEqual(r.after + lifetime + 1000);
+      expect(r.account.expiresAt, label).toBe(new Date(r.expiresAt).toISOString());
+      expect(r.account).toMatchObject({ needsSignInReason: null, lastRefreshAt: null });
+    }
+    expect(await persistedText()).not.toContain(oat("M"));
+  });
+
+  it("connecting again a token that needs a sign-in: new expiry, reason and warnings cleared, resolved once", async () => {
+    const { account } = await connectWith("again@acme", { expires_in: 86_400 });
+    await su.query(
+      "update app.account_pool_accounts set credential_state = 'needs_sign_in', needs_sign_in_reason = 'expired', refresh_failures = 2, expiry_warned_days = 7 where id = $1",
+      [account.id],
+    );
+    const { started, pasted } = await begin(victor, { accountId: account.id });
+    fake.next.push(tokenAnswer(oat("N")));
+    const before = Date.now();
+    const replaced = await ok(complete(victor, { flowId: started.flowId, code: pasted }));
+    expect(replaced).toMatchObject({ id: account.id, status: "ready", needsSignInReason: null });
+    const row = (await su.query("select * from app.account_pool_accounts where id = $1", [account.id]))
+      .rows[0] as Json;
+    expect(row).toMatchObject({
+      credential_state: "ok",
+      needs_sign_in_reason: null,
+      refresh_failures: 0,
+      expiry_warned_days: null,
+    });
+    expect(new Date(row.credential_expires_at).getTime()).toBeGreaterThanOrEqual(before + 365 * DAY - 1000);
+    const alerts = (
+      await su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'account_pool.alert' and payload->>'accountId' = $2",
+        [`user:${victorId}`, account.id],
+      )
+    ).rows.map((r: { payload: Json }) => r.payload);
+    expect(alerts).toEqual([{ accountId: account.id, provider: "claude", reason: "resolved" }]);
+    const updated = (await auditRows(["account_pool.account_updated"])).filter(
+      (r) => r.resource_id === account.id,
+    );
+    expect(updated.map((r) => r.metadata)).toEqual([
+      { provider: "claude", kind: "token", label: "again@acme", changed: ["token"], tokenReplaced: true },
+      {
+        provider: "claude",
+        kind: "token",
+        label: "again@acme",
+        changed: ["credentialState"],
+        credentialState: "ok",
+        reason: null,
+        source: "admin",
+      },
+    ]);
+    expect(JSON.stringify(updated)).not.toContain(oat("N"));
+  });
+});

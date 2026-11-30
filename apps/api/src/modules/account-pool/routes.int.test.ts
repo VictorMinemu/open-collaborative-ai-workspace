@@ -430,7 +430,7 @@ describe("admins run the whole pool, only in their organization (07.18-05 T2)", 
       changes.push({ provider: c.provider, reason: c.reason, account: c.account?.id ?? null });
     };
     const core = stack.built.core;
-    const ports = { audit: core.audit, secrets: core.secrets, onChange };
+    const ports = { audit: core.audit, secrets: core.secrets, realtime: core.realtime, onChange };
     const asVictor = <T>(fn: Parameters<typeof core.db.withTenant>[1]) =>
       core.db.withTenant({ organizationId: orgA, userId: victorId }, fn) as Promise<T>;
     const added = await asVictor<Json>((tx) => addClaudeToken(tx, ports, { label: "spy@acme", token: T5 }));
@@ -485,5 +485,124 @@ describe("admins run the whole pool, only in their organization (07.18-05 T2)", 
     expect(await claudeIds(victor)).toHaveLength(20);
     await fails(addToken(victor, "n20@acme", setupToken("z")), 409, "too_many_accounts");
     expect(await claudeIds(victor)).toHaveLength(20);
+  });
+});
+
+describe("07.13.1.1.1 (D-07, D-08): Settings get the real health; Claude tokens carry their expiry", () => {
+  const DAY = 86_400_000;
+  const clock = new Date("2026-11-30T09:00:00.000Z");
+  const core = () => stack.built.core;
+  const ports = () => ({ audit: core().audit, secrets: core().secrets, realtime: core().realtime });
+  const asVictor = <T>(fn: Parameters<TestStack["built"]["core"]["db"]["withTenant"]>[1]) =>
+    core().db.withTenant({ organizationId: orgA, userId: victorId }, fn) as Promise<T>;
+
+  beforeAll(async () => {
+    await su.query("update app.account_pool_accounts set removed_at = now() where organization_id = $1", [
+      orgA,
+    ]);
+  });
+
+  it("every account in GET /account-pool carries needsSignInReason, expiresAt and lastRefreshAt", async () => {
+    const fresh = (await ok(addToken(victor, "fresh@acme", setupToken("P")))).id as string;
+    const legacy = (await ok(addToken(victor, "legacy@acme", setupToken("Q")))).id as string;
+    // A token added before this phase: no stored expiry, read as its creation + 365 days.
+    await su.query(
+      "update app.account_pool_accounts set credential_expires_at = null, created_at = $2 where id = $1",
+      [legacy, "2026-01-10T08:00:00.000Z"],
+    );
+    const slot = randomUUID();
+    await su.query(
+      `insert into app.account_pool_accounts (id, organization_id, provider, kind, label, cell_profile_id,
+         credential_state, needs_sign_in_reason, last_refresh_at)
+       values ($1, $2, 'chatgpt', 'cell_profile', 'bots@acme', $3, 'needs_sign_in', 'refresh_failed', $4)`,
+      [slot, orgA, `openai:pool-${slot}`, "2026-11-29T10:00:00.000Z"],
+    );
+    const view = await ok(victor.request("GET", "/api/v1/account-pool"));
+    const all = [...(view.claude.accounts as Json[]), ...(view.chatgpt.accounts as Json[])];
+    for (const a of all) {
+      for (const key of ["needsSignInReason", "expiresAt", "lastRefreshAt"]) expect(a).toHaveProperty(key);
+    }
+    const byId = new Map(all.map((a) => [a.id, a]));
+    const freshRow = await accountRow(fresh);
+    expect(byId.get(fresh)).toMatchObject({
+      needsSignInReason: null,
+      expiresAt: new Date(freshRow!.credential_expires_at).toISOString(),
+      lastRefreshAt: null,
+    });
+    expect(byId.get(legacy)?.expiresAt).toBe(
+      new Date(Date.parse("2026-01-10T08:00:00.000Z") + 365 * DAY).toISOString(),
+    );
+    expect(byId.get(slot)).toMatchObject({
+      status: "needs_sign_in",
+      needsSignInReason: "refresh_failed",
+      expiresAt: null,
+      lastRefreshAt: "2026-11-29T10:00:00.000Z",
+    });
+  });
+
+  it("a pasted token at a fixed clock expires 365 days later; replacing a needs-sign-in token resolves it once", async () => {
+    const added = await asVictor<Json>((tx) =>
+      addClaudeToken(tx, ports(), { label: "clock@acme", token: setupToken("R") }, clock),
+    );
+    const at = (id: string) => accountRow(id).then((r) => new Date(r!.credential_expires_at).getTime());
+    expect(await at(added.id)).toBe(clock.getTime() + 365 * DAY);
+    expect(added.expiresAt).toBe(new Date(clock.getTime() + 365 * DAY).toISOString());
+
+    await su.query(
+      "update app.account_pool_accounts set credential_state = 'needs_sign_in', needs_sign_in_reason = 'expired', refresh_failures = 3, expiry_warned_days = 30 where id = $1",
+      [added.id],
+    );
+    const later = new Date(clock.getTime() + 400 * DAY);
+    const replaced = await asVictor<Json>((tx) =>
+      updatePoolAccount(tx, ports(), added.id, { token: setupToken("S") }, later),
+    );
+    expect(replaced).toMatchObject({ status: "ready", needsSignInReason: null });
+    expect(await at(added.id)).toBe(later.getTime() + 365 * DAY);
+    expect(await accountRow(added.id)).toMatchObject({
+      credential_state: "ok",
+      needs_sign_in_reason: null,
+      refresh_failures: 0,
+      expiry_warned_days: null,
+    });
+    const updates = (await auditRows(orgA, ["account_pool.account_updated"])).filter(
+      (r) => r.resource_id === added.id,
+    );
+    expect(updates.map((r) => r.metadata)).toEqual([
+      { provider: "claude", kind: "token", label: "clock@acme", changed: ["token"], tokenReplaced: true },
+      {
+        provider: "claude",
+        kind: "token",
+        label: "clock@acme",
+        changed: ["credentialState"],
+        credentialState: "ok",
+        reason: null,
+        source: "admin",
+      },
+    ]);
+    const alerts = (
+      await su.query(
+        "select stream_id, payload from app.stream_events where type = 'account_pool.alert' and payload->>'accountId' = $1",
+        [added.id],
+      )
+    ).rows as Json[];
+    expect(alerts).toEqual([
+      {
+        stream_id: `user:${victorId}`,
+        payload: { accountId: added.id, provider: "claude", reason: "resolved" },
+      },
+    ]);
+
+    // A token replaced on an account that was fine: a new expiry, no health audit, no alert.
+    await asVictor((tx) => updatePoolAccount(tx, ports(), added.id, { token: setupToken("U") }, clock));
+    expect(await at(added.id)).toBe(clock.getTime() + 365 * DAY);
+    expect(
+      (await auditRows(orgA, ["account_pool.account_updated"])).filter((r) => r.resource_id === added.id),
+    ).toHaveLength(3);
+    const persisted = JSON.stringify(
+      (await su.query("select metadata from app.audit_events")).rows.concat(
+        (await su.query("select payload from app.stream_events")).rows,
+      ),
+    );
+    for (const t of [setupToken("R"), setupToken("S"), setupToken("U")]) expect(persisted).not.toContain(t);
   });
 });
