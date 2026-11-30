@@ -488,11 +488,12 @@ const laterThan = (stored: string | null, next: Date) =>
  * 07.13.1.1.1 (D-05, D-06, D-08): `chatgpt` carries each ChatGPT pool profile's refresh result, applied through the one
  * health writer and decided by `state` (never by `code` alone: `fenced` is either):
  *   - `ok`: the credential is ok, the reported expiry stored, the failure count reset; a later expiry than the stored
- *     one (or none reported or stored) counts as a refresh (`last_refresh_at` = now).
+ *     one (or none reported or stored) counts as a refresh (`last_refresh_at` = now). Never lifts `auth_failed`
+ *     (review MD-01: only a new sign-in does).
  *   - `needs_sign_in`: needs a new sign-in, reason `auth_failed` (refused right after a refresh), `expired`
  *     (`refresh_token_expired`), `signed_out` (`missing`) or `refresh_failed`; audited (`source: openclaw_cell`) and
  *     announced to the admins once.
- *   - `transient`: counted (`recordTransientFailure`, the reported expiry else the stored one).
+ *   - `transient`: counted and the reported expiry stored (`recordTransientFailure`), never a needs-sign-in (HI-05).
  *
  * Only the transaction's organization (the cell's own) is read and written; unknown, removed or foreign profile ids are
  * ignored. The cell re-reads its config only when a state changed. Ids, labels, states and reasons only, never a token.
@@ -538,6 +539,16 @@ export async function applyCellTokenHealth(
           source: "openclaw_cell",
         });
         if (res.flipped) changed++;
+        continue;
+      }
+      // Review MD-01: a refused-again verdict (`auth_failed`, reported by the turn that renewed the profile) is lifted
+      // only by a new sign-in, never by an `ok` that may have been asked for before it (the keep-alive's answer can
+      // land up to 20 minutes later). Any other needs-sign-in reason is revived by a refresh that worked.
+      if (
+        entry.state === "ok" &&
+        row.credentialState === "needs_sign_in" &&
+        row.needsSignInReason === "auth_failed"
+      ) {
         continue;
       }
       const res =

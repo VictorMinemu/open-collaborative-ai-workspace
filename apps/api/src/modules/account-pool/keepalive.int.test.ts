@@ -323,41 +323,54 @@ describe("the cell's ChatGPT answers land in the pool (D-05, D-06, D-08)", () =>
     expect(await updatedAudits(b.id)).toEqual([]);
   });
 
-  it("transient: three in a row with a passed expiry need a sign-in; a future expiry keeps it ok", async () => {
+  // Review HI-05: transient (an outage, an unreachable host, a profile the cell's circuit breaker left untouched) is
+  // counted, never turned into needs_sign_in, whatever the expiry; only a terminal verdict takes a profile out.
+  it("transient never takes a profile out, whatever the expiry; it is counted and an ok resets the count", async () => {
     const past = new Date(Date.now() - HOUR).toISOString();
     const p = await profile();
-    for (let i = 0; i < 2; i++)
+    for (let i = 0; i < 4; i++)
       await ok(health([{ profileId: p.profileId, state: "transient", expiresAt: past, code: "network" }]));
-    expect(await row(p.id)).toMatchObject({ credential_state: "ok", refresh_failures: 2 });
-    await ok(health([{ profileId: p.profileId, state: "transient", expiresAt: past, code: "network" }]));
-    expect(await row(p.id)).toMatchObject({
-      credential_state: "needs_sign_in",
-      needs_sign_in_reason: "refresh_failed",
-    });
+    expect(await row(p.id)).toMatchObject({ credential_state: "ok", refresh_failures: 4 });
 
-    const future = new Date(Date.now() + 2 * DAY).toISOString();
     const q = await profile({ priority: 1 });
     for (let i = 0; i < 4; i++)
-      await ok(health([{ profileId: q.profileId, state: "transient", expiresAt: future, code: "timeout" }]));
+      await ok(health([{ profileId: q.profileId, state: "transient", expiresAt: null, code: "unknown" }]));
     expect(await row(q.id)).toMatchObject({ credential_state: "ok", refresh_failures: 4 });
+    expect(await updatedAudits(p.id)).toEqual([]);
+    expect(await alertsOf(adminA, q.id)).toEqual([]);
 
     // An ok resets the count.
+    const future = new Date(Date.now() + 2 * DAY).toISOString();
     await ok(health([{ profileId: q.profileId, state: "ok", expiresAt: future, code: null }]));
     expect((await row(q.id)).refresh_failures).toBe(0);
   });
 
-  it("transient with no expiry reported or stored needs a sign-in at the third", async () => {
-    const p = await profile();
-    for (let i = 0; i < 2; i++)
-      await ok(
-        health([{ profileId: p.profileId, state: "transient", expiresAt: null, code: "server_error" }]),
-      );
-    expect((await row(p.id)).credential_state).toBe("ok");
-    await ok(health([{ profileId: p.profileId, state: "transient", expiresAt: null, code: "server_error" }]));
-    expect(await row(p.id)).toMatchObject({
+  // Review MD-01: the keep-alive's ok can arrive after a turn reported the same profile refused again (auth_failed).
+  // That verdict is lifted only by a new sign-in; any other needs-sign-in reason is revived by a refresh that worked.
+  it("ok never lifts a confirmed auth_failed; it revives any other needs-sign-in reason", async () => {
+    const a = await profile();
+    const r = await profile({ priority: 1 });
+    const future = new Date(Date.now() + 2 * DAY).toISOString();
+    await ok(
+      health([
+        { profileId: a.profileId, state: "needs_sign_in", expiresAt: null, code: "auth_failed" },
+        { profileId: r.profileId, state: "needs_sign_in", expiresAt: null, code: "fenced" },
+      ]),
+    );
+    await ok(
+      health([
+        { profileId: a.profileId, state: "ok", expiresAt: future, code: null },
+        { profileId: r.profileId, state: "ok", expiresAt: future, code: null },
+      ]),
+    );
+    expect(await row(a.id)).toMatchObject({
       credential_state: "needs_sign_in",
-      needs_sign_in_reason: "refresh_failed",
+      needs_sign_in_reason: "auth_failed",
     });
+    expect(await alertsOf(adminA, a.id)).toEqual([
+      { accountId: a.id, provider: "chatgpt", reason: "needs_sign_in" },
+    ]);
+    expect(await row(r.id)).toMatchObject({ credential_state: "ok", needs_sign_in_reason: null });
   });
 
   it("the code names the reason: auth_failed, refresh_token_expired → expired, missing → signed_out", async () => {
