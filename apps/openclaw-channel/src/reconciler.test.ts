@@ -245,7 +245,7 @@ describe("planReconcile", () => {
       providers: { anthropic: { ...desiredProviderEntry(ANTHROPIC), apiKey: "sk-ant-SECRET" } },
     };
     const plan = planReconcile(current, {
-      agents: [agent("a", { status: "disabled", instructions: "changed while disabled" })],
+      agents: [agent("a", { status: "disabled", displayName: "Renamed while disabled" })],
       providers: [ANTHROPIC],
     });
     expect(plan.removeAgents).toEqual([]);
@@ -254,7 +254,7 @@ describe("planReconcile", () => {
     expect(plan.changed).toBe(false);
     // Re-enabled: the same entry is brought up to date, never removed and created again.
     const back = planReconcile(current, {
-      agents: [agent("a", { instructions: "changed while disabled" })],
+      agents: [agent("a", { displayName: "Renamed while disabled" })],
       providers: [ANTHROPIC],
     });
     expect(back.removeAgents).toEqual([]);

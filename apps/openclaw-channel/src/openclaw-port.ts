@@ -1,6 +1,6 @@
-import { rm } from "node:fs/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
 import { type CellSnapshot, POOL_TOKEN_ENV_PREFIX } from "./agent-channel-protocol.js";
+import { type AgentDeleter, createAgentDeleter } from "./agent-delete.js";
 import { type OpenClawPort, TurnRanError, type TurnRun } from "./bridge.js";
 import {
   applyCellAccountPool,
@@ -10,7 +10,6 @@ import {
 } from "./cell-account-pool.js";
 import { CHANNEL_ID, type MappedMention } from "./mention-mapper.js";
 import {
-  agentStateDirFor,
   applyPlanToDraft,
   type MutableConfig,
   planReconcile,
@@ -92,8 +91,11 @@ export type RealPortOptions = {
   log?: { info?: (m: string) => void; warn?: (m: string) => void };
   /** Call-time tool gate (defaults to the module singleton the plugin's hooks use). */
   guard?: ToolGuard;
-  /** OpenClaw state dir (default: the runtime's, then OPENCLAW_STATE_DIR); removed bots' state is purged there. */
-  stateDir?: string;
+  /**
+   * D-02 (07.13.1.1.1): removes a bot absent from the snapshot through OpenClaw's own `agents.delete` (default
+   * `createAgentDeleter`). The plugin never deletes agent state itself.
+   */
+  deleter?: AgentDeleter;
   /** Test seam: the `openclaw/plugin-sdk/session-store-runtime` module (quick 261113-id6). */
   sessionStore?: () => Promise<SessionStoreModule>;
   /** Test seam (07.18): the auth store driver the account pool is applied through. */
@@ -127,6 +129,7 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
   const { runtime, accountId } = opts;
   const guard = opts.guard ?? toolGuard;
   const poolDriver = opts.poolDriver ?? createOpenClawPoolDriver({ runtime });
+  const deleter = opts.deleter ?? createAgentDeleter({ log: opts.log });
   /**
    * One run at a time per OpenClaw session: the tool gate keys the active turn by session key, so two turns of
    * one session must never overlap (the event stream processes events concurrently).
@@ -216,32 +219,28 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
         await applyPool();
         return { changed: false, results: plan.results };
       }
-      const write = (p: ReconcilePlan) =>
-        runtime.config.mutateConfigFile({
+      // D-02 (07.13.1.1.1): the config write never drops a roster entry. A bot absent from the snapshot is deleted after
+      // it, one at a time, through OpenClaw's `agents.delete`, which closes and fences the agent's databases and removes
+      // the entry itself; a refused or failed delete is logged by the deleter and asked again on the next reconcile.
+      const configPlan: ReconcilePlan = { ...plan, removeAgents: [] };
+      const configChanged =
+        configPlan.webSearchProvider !== null ||
+        configPlan.compaction !== null ||
+        Object.keys(configPlan.upsertMcpServers).length > 0 ||
+        configPlan.removeMcpServers.length > 0 ||
+        Object.keys(configPlan.upsertAgents).length > 0 ||
+        Object.keys(configPlan.upsertProviders).length > 0 ||
+        configPlan.removeProviders.length > 0;
+      if (configChanged) {
+        await runtime.config.mutateConfigFile({
           afterWrite: { mode: "auto" },
-          // OpenClaw refuses writes that drop agent roster entries unless the removal is declared
-          // (same mechanism as `openclaw agents delete`).
-          ...(p.removeAgents.length > 0
-            ? { writeOptions: { allowedAgentRosterRemovals: p.removeAgents } }
-            : {}),
           mutate(draft) {
-            applyPlanToDraft(draft as MutableConfig, p);
+            applyPlanToDraft(draft as MutableConfig, configPlan);
           },
         });
-      let removed = plan.removeAgents.length;
-      try {
-        await write(plan);
-      } catch (error) {
-        if (plan.removeAgents.length === 0) throw error;
-        // Never let a refused deletion block bot sync: stale agents are inert (the bridge skips
-        // unknown/disabled bots and the API stops sending them mentions).
-        opts.log?.warn?.(
-          `agent removal refused (${error instanceof Error ? error.message : String(error)}); keeping stale entries`,
-        );
-        await write({ ...plan, removeAgents: [] });
-        removed = 0;
       }
-      if (removed > 0) await purgeRemovedAgents(plan.removeAgents);
+      let removed = 0;
+      for (const id of plan.removeAgents) if (await deleter.delete(id)) removed++;
       // A removed MCP server's credentials leave the gateway env too (`OCW_MCP_<SAFE>_<i>`).
       for (const name of plan.removeMcpServers) {
         const prefix = `OCW_MCP_${name.toUpperCase()}_`;
@@ -251,7 +250,7 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       opts.log?.info?.(
         `reconciled OpenClaw: agents upsert=${Object.keys(plan.upsertAgents).length} remove=${removed}, providers upsert=${Object.keys(plan.upsertProviders).length} remove=${plan.removeProviders.length}, mcp servers upsert=${Object.keys(plan.upsertMcpServers).length} remove=${plan.removeMcpServers.length}${plan.webSearchProvider ? `, web search=${plan.webSearchProvider}` : ""}${plan.compaction ? ", compaction" : ""}`,
       );
-      return { changed: true, results: plan.results };
+      return { changed: configChanged || removed > 0, results: plan.results };
     },
 
     async dispatchMention(m: MappedMention, deliver, signal) {
@@ -289,28 +288,6 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       });
     },
   };
-
-  /**
-   * A deleted bot's DM transcripts must not stay in the cell volume (Pitfall 12): a config-only roster removal
-   * keeps `<stateDir>/agents/<id>`, so delete it once the removal is written. Only plugin-owned `ocw-*` ids,
-   * only inside the state dir (agentStateDirFor); failures are logged, never thrown.
-   */
-  async function purgeRemovedAgents(ids: readonly string[]): Promise<void> {
-    const stateDir =
-      opts.stateDir ?? runtime.state?.resolveStateDir?.(process.env) ?? process.env.OPENCLAW_STATE_DIR ?? "";
-    for (const id of ids) {
-      const dir = agentStateDirFor(stateDir, id);
-      if (!dir) continue;
-      try {
-        await rm(dir, { recursive: true, force: true });
-        opts.log?.info?.(`purged OpenClaw state of removed bot ${id}`);
-      } catch (error) {
-        opts.log?.warn?.(
-          `could not purge the state of removed bot ${id}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
-  }
 
   async function dispatchOne(
     m: MappedMention,
