@@ -194,7 +194,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   refreshes idle Codex slots with `account/read { refreshToken: true }` under the slot lock and reports `auth` /
   `lastRefreshAt` in `accounts.sync`; `chatgpt_plan.keepalive_tick` (`29 3 * * *`) renews members' ADR-0017 sign-ins
   through the serialized refresh; `account_pool.daily` (`43 4 * * *`) warns about Claude setup-tokens at 30 and 7 days
-  and retires them at expiry. One health writer (`setCredentialHealth`: reasons, three transient failures past expiry,
+  and retires them at expiry. One health writer (`setCredentialHealth`: reasons, transient failures counted but never a sign-in,
   audit, `account_pool.alert` to every `provider.manage` holder, `GET /account-pool/alerts`); bots' order holds only
   `ok` profiles (none → withheld); the web shows an admin banner and toast with Reconnect on every page, real health and
   expiry in Settings › Account pool, and Reconnect of the same account (cell profile or device slot). One additive

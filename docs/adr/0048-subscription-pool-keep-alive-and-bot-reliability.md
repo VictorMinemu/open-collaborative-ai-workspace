@@ -83,7 +83,9 @@ it nothing) until another bot exists, and the next reconcile deletes it.
 
 - **Status gate.** A bot in `error` is never dispatched. The bridge re-syncs the cell at most once a minute, reads the
   bot again, and otherwise posts one fixed sentence (`evt:<eventId>:status`): AUTH_FAILURE_REPLY for a subscription
-  that is not signed in or withheld, PROVIDER_MISSING_REPLY for a missing provider, UNAVAILABLE_REPLY for anything else.
+  that is not signed in ("…An admin can reconnect it in Settings › Account pool (or Settings › Models)."),
+  POOL_WITHHELD_REPLY when the pool withholds it (every bot account off or needing a sign-in), PROVIDER_MISSING_REPLY
+  for a missing provider, UNAVAILABLE_REPLY for anything else.
 - **Run-state detection.** When an attempt fails or goes silent and nothing was delivered, `turn-auth.ts` asks
   OpenClaw's own auth store (`usageStats`) whether a profile of the bot's provider got an `auth` / `auth_permanent`
   failure since the attempt started. That, not reply text, decides a credential refusal. The text check remains a
@@ -93,8 +95,20 @@ it nothing) until another bot exists, and the next reconcile deletes it.
 - **One forced refresh, one retry.** A refused ChatGPT pool profile gets one forced refresh through OpenClaw
   (`refreshAfterRefusal`, at most once per profile per 10 minutes, the turn waits at most 30 s), its auth cooldown is
   cleared after success, and the turn gets one more attempt with a new inbound id, only if the model did not run. A
-  turn whose model ran is never re-dispatched. A credential refused again after a renewal is reported `auth_failed`; a
-  failed refresh is reported by the refresh itself. The person gets AUTH_FAILURE_REPLY.
+  turn whose model ran is never re-dispatched. Only a profile **this turn renewed** and that the provider refused again
+  is reported `auth_failed`; a profile refused for the first time on the retry (OpenClaw failed over to it, or another
+  bot's turn) gets its own forced refresh in the background instead. A failed refresh is reported by the refresh
+  itself. The person gets AUTH_FAILURE_REPLY.
+- **One forced refresh per profile, never doubled** (every rotation of a single-use refresh token is a risk). The cell
+  keeps the last forced refresh it asked for per profile: one in flight is awaited (a turn refused while its profile
+  is being renewed gets that renewal and its retry), one claimed in the last 10 minutes is reused (a renewal counts, a
+  failure is neither repeated nor reported again), a keep-alive command for a profile renewed in the last 6 h answers
+  `ok` from that renewal, and a replayed `requestId` is ignored.
+- **Never cut, never cascaded.** A forced refresh is never aborted: after its 60 s wait the caller reads `transient` /
+  `timeout`, while OpenClaw's refresh goes on holding the cell's one refresh queue and its real result is reported once
+  it settles. The first refresh that is not `ok` ends a keep-alive run (the circuit breaker; the rest are reported
+  `transient`, untouched) and a refusal batch, and after a provider-side failure (`transient`, or a failed fence) or an
+  unreachable token host no forced refresh starts for 30 minutes.
 
 ### 4. The cell heals OpenClaw's stale database owner with one fresh process (D-03)
 
@@ -107,9 +121,11 @@ one, under these rules:
   one of the three identity errors. The same bot must fail on consecutive dispatches: 2, or 3 when every error is the
   admission one (it can be transient), 5 s apart. Any success or other error resets the streak. A turn whose model
   already ran (tools may have run) never counts.
-- **Drain.** The bridge pauses its cell-wide dispatch gate and waits until every in-flight turn is over or itself
-  waiting on the heal, at most 120 s. On timeout, or if the stream stops, the gate resumes and the heal is refused:
-  nothing is killed.
+- **Drain.** A running subscription sign-in refuses the heal. Otherwise the bridge holds every forced refresh (none
+  starts), pauses its cell-wide dispatch gate and waits, within one 120 s budget, until every in-flight turn is over or
+  itself waiting on the heal **and** no refresh is running in OpenClaw (a slow one past its 60 s wait included): a
+  signal between the token endpoint's answer and OpenClaw's store write would lose the rotated token. On timeout, or if
+  the stream stops, the gate and the refreshes resume and the heal is refused: nothing is killed.
 - **Enabled by the deployment only.** The flag `OCW_CELL_RESTARTABLE=1` is set in `compose.yaml`'s `openclaw` service,
   beside its `restart: unless-stopped`. The image and the entrypoint never set it. A future Helm chart sets it beside its
   own restart policy; without the flag every heal is refused.
@@ -117,26 +133,30 @@ one, under these rules:
   written by rename) **before** the signal. An unreadable record means refuse.
 - **What people see.** Going ahead: the bot posts RESTARTING_REPLY once ("Something went wrong in my runtime. I'm
   restarting it and will answer here in a minute."), the cell logs `restarting the OpenClaw gateway process after
-  repeated agent database identity errors (bot <id>)` and sends SIGTERM to itself 3 s later. Refused: the bot answers
+  repeated agent database identity errors (bot <id>)` and sends SIGTERM to itself 3 s after every triggering turn
+  acknowledged (below; at most 10 s). Refused: the bot answers
   RUNTIME_FAILURE_REPLY ("Something went wrong in my runtime. Ask an admin to restart the bots runtime.") and the cell
   logs `gateway restart refused for bot <id> (<reason>)`, at most once per 15 minutes.
 - **Audit.** Every decision is reported on the new `POST /agent-channel/v1/runtime-heal` (strict `{ reason, agentId,
   restarting }`), which audits `agent.runtime_restarted` or `agent.runtime_restart_refused` with ids only. The route
   looks the bot up in the cell's own organization (404 otherwise) and takes 10 reports an hour per cell (429 after);
   the cell never retries either.
-- **Replay.** The triggering turn and the turns held at the gate leave their events uncommitted, so the fresh process
-  replays them. Held turns were never dispatched and the triggering turn failed before its model ran, so a replay is
-  normally harmless; at-least-once remains possible (see Consequences).
+- **Replay.** The triggering turn is acknowledged before the signal: after RESTARTING_REPLY it ends normally, so the
+  stream commits its seq and with it every turn that finished after it (those are never run twice). Its event is kept
+  in `ocw-heal.json` (`replay`, at most 16) and the fresh process re-runs it once after its first cell sync, taking it
+  from the record and skipping the same event if the stream delivers it too. If the process does not stop within 60 s
+  the gate and refreshes resume and the trigger is re-run in place. Turns held at the gate were never dispatched and
+  stay uncommitted, so the stream replays them.
 
 ### 5. Keep-alive through each credential's own holder (D-06, D-07, D-09)
 
 Timings live in one frozen constant, `POOL_KEEPALIVE` in `@ocw/contracts` (6 h tick, 45 min jitter, due within 24 h of
-expiry or after 3 idle days, 3 transient failures, warnings at 30 and 7 days, 365-day Claude token lifetime).
+expiry or after 3 idle days, warnings at 30 and 7 days, 365-day Claude token lifetime).
 
 | Credential | Holder | Keep-alive, as built |
 | --- | --- | --- |
-| ChatGPT for bots (OpenClaw profiles `openai:pool-*` / adopted `openai:*`) | OpenClaw, in the cell | `account_pool.keepalive_tick` (`17 */6 * * *` UTC) queues one `account_pool.keepalive` per organization with a live, enabled cell profile (start within 45 min, one per org per 6 h). It lists the organization's enabled `ok` profiles that are **due** and appends one `account_pool.keepalive.v1` (ids only, `startBefore` = now + 6 h) on `cell:<org>`. The cell first checks that the token host answers (a bare HEAD to `https://auth.openai.com/`); if not, every listed profile is reported transient and nothing is refreshed. Otherwise it refreshes each one, one at a time, 60 s each, with OpenClaw's own `resolveApiKeyForProfile({ forceRefresh: true })` (OpenClaw's queue, lock and fences, so no rotation race with its on-use refresh), drops the returned token at once, and reports `ok` (with the new expiry), `needs_sign_in` or `transient` on `/pool-health`. The token never leaves OpenClaw. |
-| Codex slots on devices (`CODEX_HOME` per slot) | Codex, on the device | The daemon's `CodexSlotKeepAlive` (first run 2–10 min after start, then every 6 h ± 45 min) refreshes each signed-in slot not marked `needs_sign_in` whose last good refresh is null or 3 days old: a short-lived app-server under that slot's `CODEX_HOME` answers `account/read { refreshToken: true }` (Codex's proactive refresh, no model call, no quota), under the same slot lock as session starts, never while a live session, a sign-in or a CLI update uses the slot. Each slot's `auth` (`ok` / `needs_sign_in` / `unknown`) and `lastRefreshAt` go to the API in `accounts.sync`. Ships in runtime 0.5.4. |
+| ChatGPT for bots (OpenClaw profiles `openai:pool-*` / adopted `openai:*`) | OpenClaw, in the cell | `account_pool.keepalive_tick` (`17 */6 * * *` UTC) queues one `account_pool.keepalive` per organization with a live, enabled cell profile (start within 45 min, one per org per 6 h). It lists the organization's enabled `ok` profiles that are **due** and appends one `account_pool.keepalive.v1` (ids only, `startBefore` = now + 6 h) on `cell:<org>`. The cell first answers from its store, with no network, what needs no refresh (a profile it does not hold is `needs_sign_in` / `missing`, a fence is `fenced`); only if a profile is left to refresh does it check that the token host answers (a bare HEAD to `https://auth.openai.com/`); if not, those profiles are reported transient and nothing is refreshed. Otherwise it refreshes each one, one at a time (a 60 s wait each, never an abort, the circuit breaker and back-off of § 3), with OpenClaw's own `resolveApiKeyForProfile({ forceRefresh: true })` (OpenClaw's queue, lock and fences, so no rotation race with its on-use refresh), drops the returned token at once, and reports `ok` (with the new expiry), `needs_sign_in` or `transient` on `/pool-health`. The token never leaves OpenClaw. |
+| Codex slots on devices (`CODEX_HOME` per slot) | Codex, on the device | The daemon's `CodexSlotKeepAlive` (first run 2–10 min after start, then every 6 h ± 45 min) refreshes each signed-in slot whose last good refresh is null or 3 days old (a slot its Codex answered `needs_sign_in` for is asked again at most once a day: Codex has no fence, so the retry is harmless): a short-lived app-server under that slot's `CODEX_HOME` answers `account/read { refreshToken: true }` (Codex's proactive refresh, no model call, no quota), under the same slot lock as session starts and device sign-ins (Reconnect included), never while a live session, a sign-in or a CLI update uses the slot. The answer is awaited up to 5 minutes and the app-server then gets its stdin closed and 60 s to exit on its own before any signal, so an exchange is never cut; no account is `needs_sign_in` only when Codex says it requires a sign-in. Each slot's `auth` (`ok` / `needs_sign_in` / `unknown`) and `lastRefreshAt` go to the API in `accounts.sync`. Ships in runtime 0.5.4. |
 | ChatGPT per member (ADR-0017, AI chats only) | The API (sealed bundle) | `chatgpt_plan.keepalive_tick` (`29 3 * * *` UTC) lists credentials untouched for 3 days or expiring within 24 h (at most 1000 a day) and queues one job each (start within 1 h, 2 at a time per instance). Each job forces the existing serialized refresh (Redis lock + row lock), valid only if the row is unchanged and still due. A dead grant takes the existing path: `needs_reconnect`, the secret deleted, audited `ai_credential.refresh_failed`. |
 | Claude setup-tokens (`pool_token`, bots and Work Zone) | Nobody can renew them | Their expiry is stored (`expires_in` when the sign-in returns it, else added + 365 days). `account_pool.daily` (`43 4 * * *` UTC) warns admins once at 30 and once at 7 days before (`expires_soon`) and, at expiry, marks the account `needs_sign_in` / `expired`, so it leaves the pool. An admin pastes or signs in a new token. |
 
@@ -152,12 +172,16 @@ does not make it due, because a failed refresh kills the credential (Context); a
   alert. A call that changes nothing writes nothing.
 - **Reasons.** `needs_sign_in` carries `refresh_failed`, `auth_failed`, `expired` or `signed_out`, shown in Settings
   ("Renewal failed", "The provider refused it", "Sign-in expired", "Signed out").
-- **Transient failures** (network, timeout, 5xx, a pending fence) increment a counter. The account flips to
-  `needs_sign_in` / `refresh_failed` only at the third in a row **and** once its expiry (reported, else stored, unknown
-  counts as passed) has passed, so a network outage never takes a working account out. Any success resets the count.
-  A device slot reported `unknown` ("could not ask") changes nothing.
+- **Transient failures** (network, timeout, 5xx, a pending fence, an unreachable host, a profile the circuit breaker
+  left untouched) increment a counter and store a reported expiry, and **never** turn an account into
+  `needs_sign_in`: a transient result says nothing about the credential. A refresh that really failed leaves
+  OpenClaw's failed fence (reported `needs_sign_in` / `fenced`), and a refused credential is reported by the turn that
+  renewed it. Any success resets the count. A device slot reported `unknown` ("could not ask") changes nothing. A
+  pending fence is a refresh in flight and still counts as signed in; only a failed fence is unusable.
 - **A dead credential stays dead** until a new sign-in or a renewal that reports a later expiry: a cell's `usable:
-  true` no longer revives a profile the keep-alive found dead. Reconnect signs the **same** account in again (the
+  true` no longer revives a profile the keep-alive found dead. A confirmed `auth_failed` is lifted only by a new
+  sign-in: neither a keep-alive `ok` that may predate it nor a device's own `ok` (its slot health never saw the
+  session's refusal) revives it; any other reason is revived by a refresh that worked. Reconnect signs the **same** account in again (the
   cell profile or the device slot, `accountId` on both sign-in starts; 409 `wrong_device` for a slot on another
   device), and the writer clears the reason, the failures and the expiry warning and sends `resolved`.
 - **Failover.** Work Zone selection already skips accounts that are not `ok` (ADR-0044). The bots' order sent to the
@@ -207,14 +231,16 @@ Every new wire key is optional and nullable, and the receivers stay non-strict, 
 
 ### Negative and limits
 
-- **A self-restart replays the turns it held.** They were never dispatched and the triggering turn failed before its
-  model ran, but a turn may run more than once in rare races (accepted risk). A self-restart briefly stops every bot of
-  the cell (at most 120 s of drain plus the restart).
+- **A self-restart replays the turns it held and re-runs its trigger once.** Held turns were never dispatched and the
+  trigger failed before its model ran; turns that finished meanwhile are committed and never run again. The trigger's
+  event is kept in the cell's state volume until it is re-run. A self-restart briefly stops every bot of the cell (at
+  most 120 s of drain plus the restart) and waits for any refresh in flight.
 - **Claude setup-tokens still expire.** They are warned about, not renewed; an admin replaces each one at least yearly.
 - **Keep-alive needs its holders running:** the bots runtime for bot accounts, each device's runtime (0.5.4 or newer)
   for its slots. An older device runtime keeps slots alive only while a session uses them.
 - **A failed OpenClaw refresh kills the credential**, even for a network error during the refresh itself; the preflight
-  reduces that exposure but cannot remove it. The account then needs a new sign-in, and admins are told.
+  (asked only for profiles to refresh), the circuit breaker, the 30-minute back-off, no abort and one refresh per
+  profile reduce that exposure but cannot remove it. The account then needs a new sign-in, and admins are told.
 - AGENTS.md's "Subscription account pool" and "OpenClaw bots" rows cite this record.
 
 ### Deferred
