@@ -48,8 +48,8 @@ describe("automation.item queue", () => {
  * RLS).
  */
 describe("bot task queues", () => {
-  it("are the catalog's newest queues, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.slice(-2)).toEqual(["bot_task.continue", "bot_task.tick"]);
+  it("are in both catalogs (07.13.1.1.1 appended the keep-alive queues after them)", () => {
+    expect(JOB_QUEUE_NAMES.slice(-7, -5)).toEqual(["bot_task.continue", "bot_task.tick"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(["bot_task.continue", "bot_task.tick"]));
   });
 
@@ -66,5 +66,53 @@ describe("bot task queues", () => {
     const schema = JOB_QUEUES["bot_task.tick"];
     expect(schema.parse({})).toEqual({});
     expect(schema.safeParse({ taskId: randomUUID() }).success).toBe(false);
+  });
+});
+
+/**
+ * Phase 07.13.1.1.1 (D-06, D-07, D-09; ADR-0048): the pool and per-member ChatGPT keep-alive are ids-only jobs. Never a
+ * label, a profile id, a token or an e-mail (job tables live outside RLS).
+ */
+describe("keep-alive queues", () => {
+  const KEEPALIVE = [
+    "account_pool.keepalive_tick",
+    "account_pool.keepalive",
+    "account_pool.daily",
+    "chatgpt_plan.keepalive_tick",
+    "chatgpt_plan.keepalive",
+  ];
+
+  it("are the catalog's newest queues, in both catalogs", () => {
+    expect(JOB_QUEUE_NAMES.slice(-5)).toEqual(KEEPALIVE);
+    expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(KEEPALIVE));
+  });
+
+  it("the three ticks carry nothing", () => {
+    for (const q of [
+      "account_pool.keepalive_tick",
+      "account_pool.daily",
+      "chatgpt_plan.keepalive_tick",
+    ] as const) {
+      expect(JOB_QUEUES[q].parse({})).toEqual({});
+      expect(JOB_QUEUES[q].safeParse({ organizationId: randomUUID() }).success, q).toBe(false);
+    }
+  });
+
+  it("account_pool.keepalive carries the organization id only", () => {
+    const schema = JOB_QUEUES["account_pool.keepalive"];
+    const ids = { organizationId: randomUUID() };
+    expect(schema.parse(ids)).toEqual(ids);
+    expect(schema.safeParse({ ...ids, profileIds: ["openai:pool-1"] }).success).toBe(false);
+    expect(schema.safeParse({ organizationId: "not-an-id" }).success).toBe(false);
+  });
+
+  it("chatgpt_plan.keepalive carries the organization, member and credential ids only", () => {
+    const schema = JOB_QUEUES["chatgpt_plan.keepalive"];
+    const ids = { organizationId: randomUUID(), userId: randomUUID(), credentialId: randomUUID() };
+    expect(schema.parse(ids)).toEqual(ids);
+    const { credentialId: _, ...noCredential } = ids;
+    expect(schema.safeParse(noCredential).success).toBe(false);
+    expect(schema.safeParse({ ...ids, email: "ana@example.com" }).success).toBe(false);
+    expect(schema.safeParse({ ...ids, credentialId: "not-an-id" }).success).toBe(false);
   });
 });

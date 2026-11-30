@@ -53,6 +53,15 @@ export const JOB_QUEUES = {
   // the schedule are registered by 07.17.1.1.2-09).
   "bot_task.continue": z.object({ organizationId: Id, taskId: Id }).strict(),
   "bot_task.tick": Empty,
+  // Phase 07.13.1.1.1 (D-06, D-07, D-09; ADR-0048): the pool keep-alive (the 6-hourly tick reads
+  // `app.pool_keepalive_orgs` and asks each organization's cell to refresh its ChatGPT profiles), the daily Claude token
+  // expiry warnings (`app.expiring_pool_tokens`) and the per-member ChatGPT keep-alive (`app.due_chatgpt_plan_credentials`,
+  // one job per credential through the serialized refresh). Ids only; the workers and schedules are registered by plan 06.
+  "account_pool.keepalive_tick": Empty,
+  "account_pool.keepalive": z.object({ organizationId: Id }).strict(),
+  "account_pool.daily": Empty,
+  "chatgpt_plan.keepalive_tick": Empty,
+  "chatgpt_plan.keepalive": z.object({ organizationId: Id, userId: Id, credentialId: Id }).strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -81,7 +90,10 @@ export type TickQueue =
   | "watched.tick"
   | "maintenance.daily"
   | "consult.tick"
-  | "bot_task.tick";
+  | "bot_task.tick"
+  | "account_pool.keepalive_tick"
+  | "account_pool.daily"
+  | "chatgpt_plan.keepalive_tick";
 
 export interface JobContext {
   /** Aborted when pg-boss gives up on the job (expiry or shutdown past the grace period). */

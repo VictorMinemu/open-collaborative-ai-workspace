@@ -71,6 +71,8 @@ import { TOOL_APPROVAL_LIMITS } from "./tool-approvals";
  * gate, 03.1-04), `POST /memories` (memory saves, 03.1-07), the MCP probe result (`AgentChannelMcpProbeResult`,
  * route wired by 03.1-10) and the marketplace plugin report (`AgentChannelPluginReport`, route wired by 03.1-12).
  * `POST /runtime` (`AgentChannelRuntimeReport`) tells admins why a running cell has no channel connected.
+ * 07.13.1.1.1 adds the `account_pool.keepalive.v1` event (`AccountPoolKeepAliveEvent`, answered on `POST /pool-health`
+ * with the optional `chatgpt` health) and `POST /runtime-heal` (`AgentChannelRuntimeHealReport`).
  */
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -122,6 +124,12 @@ export const AgentChannelEventTypes = {
    * skip the unknown type.
    */
   task: "agent.task.v1",
+  /**
+   * Phase 07.13.1.1.1 (D-06, ADR-0048): the API asks the cell to refresh these pool profiles through OpenClaw's own
+   * refresh and lock (the token never leaves OpenClaw); the cell answers on `POST /pool-health`. Ids only. Older
+   * plugins skip the unknown type.
+   */
+  accountPoolKeepAlive: "account_pool.keepalive.v1",
 } as const;
 
 const UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -486,6 +494,8 @@ export const CellAuthProfileReport = z.object({
   email: z.string().max(320).nullable(),
   planType: z.string().max(64).nullable(),
   usable: z.boolean(),
+  /** 07.13.1.1.1 (D-06): OpenClaw's stored expiry of the profile's access token; null when unknown. Older cells omit it. */
+  expiresAt: IsoDateTime.nullable().optional(),
 });
 export type CellAuthProfileReport = z.infer<typeof CellAuthProfileReport>;
 
@@ -523,17 +533,85 @@ export const AgentChannelProviderAuthReport = z.object({
 export type AgentChannelProviderAuthReport = z.infer<typeof AgentChannelProviderAuthReport>;
 
 /**
+ * 07.13.1.1.1 (D-05, D-06; T-01-04): the codes a cell may report for a ChatGPT pool profile's refresh, a closed list so
+ * free text from OpenClaw or the provider never reaches the API. `auth_failed` = the provider refused a turn again right
+ * after a successful refresh.
+ */
+export const CellOAuthRefreshCode = z.enum([
+  "refresh_token_reused",
+  "refresh_token_invalidated",
+  "refresh_token_expired",
+  "invalid_grant",
+  "unauthorized",
+  "auth_failed",
+  "missing",
+  "fenced",
+  "network",
+  "timeout",
+  "server_error",
+  "unknown",
+]);
+export type CellOAuthRefreshCode = z.infer<typeof CellOAuthRefreshCode>;
+
+/**
+ * 07.13.1.1.1 (D-06): one ChatGPT pool profile's health as the cell reports it: `ok` (refreshed or still valid),
+ * `needs_sign_in` (the refresh failed for good) or `transient` (network, timeout, a server error: try again later).
+ * Ids, states, codes and times only; never a token.
+ */
+export const CellOAuthHealth = z.object({
+  profileId: z.string().min(1).max(120),
+  state: z.enum(["ok", "needs_sign_in", "transient"]),
+  expiresAt: IsoDateTime.nullable(),
+  code: CellOAuthRefreshCode.nullable(),
+});
+export type CellOAuthHealth = z.infer<typeof CellOAuthHealth>;
+
+/**
  * 07.18-19 R2.2: `POST /agent-channel/v1/pool-health` — the health of the Claude pool token profiles the cell holds
  * (`anthropic:pool-<accountId>`), read from OpenClaw's own failure state: `usable: false` = OpenClaw refused the token
  * for an auth failure (revoked, disabled). The API then marks the account `needs_sign_in` (a new token restores it).
  * Profile ids and flags only, never a token.
+ *
+ * 07.13.1.1.1 (D-05, D-06): `chatgpt` (optional) carries the health of the ChatGPT pool profiles
+ * (`openai:pool-<accountId>`) after a keep-alive or a forced refresh. `claude` stays required (an older API requires
+ * it; a keep-alive answer sends `claude: []`, which changes nothing). Non-strict on purpose: an older API drops
+ * `chatgpt` instead of answering 400, and this schema drops a later key the same way.
  */
 export const AgentChannelPoolHealthReport = z.object({
   claude: z
     .array(z.object({ profileId: z.string().min(1).max(120), usable: z.boolean() }))
     .max(POOL_LIMITS.accountsPerProvider),
+  chatgpt: z.array(CellOAuthHealth).max(POOL_LIMITS.accountsPerProvider).optional(),
 });
 export type AgentChannelPoolHealthReport = z.infer<typeof AgentChannelPoolHealthReport>;
+
+/**
+ * 07.13.1.1.1 (D-06): `account_pool.keepalive.v1` — refresh these pool profiles now, with OpenClaw's own refresh and
+ * lock, and report each one on `POST /pool-health`. Profile ids only, never a token.
+ */
+export const AccountPoolKeepAliveEvent = z.object({
+  type: z.literal(AgentChannelEventTypes.accountPoolKeepAlive),
+  organizationId: Id,
+  cellId: Id,
+  seq: z.number().int().positive(),
+  requestId: Id,
+  /** A cell that sees this event after this instant (e.g. replay after downtime) must ignore it. */
+  startBefore: IsoDateTime,
+  profileIds: z.array(z.string().min(1).max(120)).max(POOL_LIMITS.accountsPerProvider),
+});
+export type AccountPoolKeepAliveEvent = z.infer<typeof AccountPoolKeepAliveEvent>;
+
+/**
+ * 07.13.1.1.1 (D-03): `POST /agent-channel/v1/runtime-heal` — the cell met OpenClaw's agent-database identity error
+ * ("Agent creation no longer owns its originally observed target") and is (or, rate-limited, is not) restarting its
+ * gateway once. The API audits it. The bot's id, or null when the error was not tied to one bot; never free text.
+ */
+export const AgentChannelRuntimeHealReport = z.strictObject({
+  reason: z.literal("agent_db_identity"),
+  agentId: Id.nullable(),
+  restarting: z.boolean(),
+});
+export type AgentChannelRuntimeHealReport = z.infer<typeof AgentChannelRuntimeHealReport>;
 
 // ---------------------------------------------------------------- MCP probe (Phase 3.1, D-13, additive)
 
