@@ -65,6 +65,10 @@
 # calls (and a 9th blocked at the cap) two reads still run on their own budget; once the bot's model is image-capable
 # an image answer reaches the model as an image part of the tool result; no model request or cell log carries a URL, a
 # storage key, a file name (logs) or the file's content outside the read's tool result.
+# Scenario keepalive (07.13.1.1.1 / PKA-05, PKA-06, D-06, D-11): an `account_pool.keepalive.v1` naming a ChatGPT pool
+# profile the cell does not hold reaches the plugin's keep-alive, which loads OpenClaw's own `agent-runtime` SDK module
+# in the real gateway, finds no such profile and reports it on `POST /pool-health` as `needs_sign_in` / `missing` (log
+# line `account pool keep-alive <requestId>: …`). No account, no token and no network to OpenAI.
 # Scenario breaker (stability 2026-10-06): SIGKILLed boots trip OpenClaw's restart-loop breaker, which refuses the ocw
 # channel's automatic start; the plugin reports the pause to the API and starts the channel itself after its back-off.
 # Scenario automation (07.6-24 / AUTO-01, AUTO-02, C-01, D-02, D-03): an `agent.automation_run.v1` (a scheduled run)
@@ -116,13 +120,27 @@
 # answered in the card's thread (`inReplyToMessageId` = the card, idempotency `evt:<eventId>`) and its model request
 # carries the "Your task (your own notes)" block and the active paragraph (never the offer one); a continuation whose
 # continue answers `quiet: true` posts nothing and reports done once (replied); the bot's notes reach no cell log line.
+# Scenario bot_lifecycle (07.13.1.1.1 / PKA-01, PKA-02, D-01, D-02): with two bots that both answered, one is disabled
+# and enabled again within OpenClaw's 30-minute database idle window: its OpenClaw agent entry is kept, its next mention
+# answers and no agent database identity error ("no longer owns its originally observed target") reaches the cell log;
+# the other bot, removed from the snapshot, is deleted through OpenClaw's own `agents.delete` (log line
+# `deleted OpenClaw agent ocw-<id> (agents.delete)`, its `agent/openclaw-agent.sqlite` gone from the state volume, no new
+# `.fs-safe-trash-*` container left), and the first bot still answers. Scenario dm-isolation deletes its bot the same way.
+# Scenario heal (07.13.1.1.1 / PKA-03, D-03, D-11): the cell runs with OCW_CELL_RESTARTABLE=1 and --restart
+# unless-stopped (compose's `openclaw` service). A bot (Hal) answers, its agent directory is removed under the running
+# gateway (test only, the research's reproduction of OpenClaw's stale database owner), and its next mention hits the
+# identity error on consecutive dispatches: the bot posts the restart sentence once, the cell reports
+# `POST /runtime-heal {restarting: true}` and stops its own gateway process, the container's RestartCount goes up by
+# exactly one, the cell reconnects and the replayed turn is answered. The same failure again within 15 minutes is
+# refused: RUNTIME_FAILURE_REPLY, a `restarting: false` report, no further restart; a manual restart then leaves a
+# clean cell.
 #
 # Usage (repo root):  infra/openclaw/test/run-container-smoke.sh [--keep]
-#   SMOKE_ONLY=<comma list>  run only these scenarios (unset = all): mention, signin, dm, capabilities,
+#   SMOKE_ONLY=<comma list>  run only these scenarios (unset = all): mention, signin, keepalive, dm, capabilities,
 #                            dm-isolation, memory, memory-files, card, board, connectors, mcp, approval, work_zone,
 #                            marketplace, breaker, bot_sandbox, bot_browser, bot_attachments, automation,
-#                            automation-tools, consult, bot_work_sessions, automation-fan-out, bot_tasks
-#                            and sandbox (runs when it is listed, with SMOKE_BUILD=1, or when ocw-mcp-sandbox:local
+#                            automation-tools, consult, bot_work_sessions, automation-fan-out, bot_tasks,
+#                            bot_lifecycle, heal and sandbox (runs when it is listed, with SMOKE_BUILD=1, or when ocw-mcp-sandbox:local
 #                            exists; otherwise it prints "SKIP sandbox (image not built)")
 #   FAKE_MODEL_DEBUG=1       the fake model logs a preview of each tool-offering request (off by default)
 #   SMOKE_PREFIX=<name>      prefix of the smoke's container, network and volume names (default ocw-smoke)
@@ -350,7 +368,10 @@ fi
 # Only SearXNG is bundled: DuckDuckGo is the marketplace scenario's install target (an image-bundled copy would
 # shadow it); the capabilities scenario searches through SearXNG either way. The executor downloads only from
 # OCW_CLAWHUB_URL (the fake ClawHub on the fake model).
+# 07.13.1.1.1 (D-03): OCW_CELL_RESTARTABLE=1 with --restart unless-stopped, as compose's `openclaw` service; only the
+# heal scenario ever triggers it (docker kill/restart/stop of the other scenarios are manual and stay manual).
 docker create --name "${P}-openclaw" "${OOM[@]}" ${CELL_LIMIT[@]+"${CELL_LIMIT[@]}"} --network "$NET" \
+  --restart unless-stopped \
   -v "$VOL:/home/node/.openclaw" \
   -v "$SECRETS/cell_token:/run/secrets/ocw_cell_token:ro" \
   ${OVERLAY[@]+"${OVERLAY[@]}"} \
@@ -360,6 +381,7 @@ docker create --name "${P}-openclaw" "${OOM[@]}" ${CELL_LIMIT[@]+"${CELL_LIMIT[@
   -e OCW_BUNDLED_PLUGINS=searxng \
   -e OCW_CLAWHUB_URL=http://fake-model:18999 \
   -e OCW_BREAKER_BACKOFF_MS=5000 \
+  -e OCW_CELL_RESTARTABLE=1 \
   -e NODE_OPTIONS="${CELL_NODE_OPTIONS:---max-old-space-size=512}" \
   "$CELL_IMAGE" >/dev/null
 if [[ "${SMOKE_BUILD:-0}" != "1" ]]; then
@@ -3251,6 +3273,36 @@ if (!r || r.state !== "error" || !["failed", "unsupported"].includes(r.error?.co
 '
 fi
 
+if want keepalive; then
+echo "== [keepalive] account_pool.keepalive.v1 → OpenClaw's forced refresh path in the cell → POST /pool-health"
+KA_REQUEST=0199a6f0-0000-7000-8000-0000000fa001
+KA_PROFILE=openai:pool-00000000-0000-4000-8000-0000000000aa
+api_exec "
+const startBefore = new Date(Date.now() + 60000).toISOString();
+const body = JSON.stringify({ type: 'account_pool.keepalive.v1', data: { requestId: '$KA_REQUEST', startBefore, profileIds: ['$KA_PROFILE'] } });
+await fetch('http://127.0.0.1:4000/__test/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+"
+KA_HEALTH="[]"
+for i in $(seq 1 30); do
+  KA_HEALTH="$(api_exec "const r = await fetch('http://127.0.0.1:4000/__test/state'); console.log(JSON.stringify((await r.json()).poolHealth ?? []));")"
+  if grep -q "\"$KA_PROFILE\"" <<<"$KA_HEALTH"; then break; fi
+  sleep 1
+done
+CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)" # captured once: `docker logs | grep -q` under pipefail can SIGPIPE
+grep -E "account pool keep-alive $KA_REQUEST" <<<"$CELL_LOG" | tail -n 1 | cut -c1-200 | sed 's/^/   /' || true
+KA_PROFILE="$KA_PROFILE" node -e '
+const reports = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const entry = reports.flatMap((r) => r.chatgpt ?? []).find((h) => h.profileId === process.env.KA_PROFILE);
+console.log("   pool-health:", entry ? `${entry.state} ${entry.code ?? ""}` : "none");
+if (!entry || entry.state !== "needs_sign_in" || entry.code !== "missing" || entry.expiresAt !== null) {
+  console.log("FAIL: expected the keep-alive to report the unknown profile needs_sign_in / missing"); process.exit(1);
+}
+if (reports.some((r) => !Array.isArray(r.claude))) { console.log("FAIL: a /pool-health report without claude[]"); process.exit(1); }
+' <<<"$KA_HEALTH"
+grep -q "account pool keep-alive $KA_REQUEST: 0 ok, 1 needs sign-in, 0 transient" <<<"$CELL_LOG" ||
+  { echo "FAIL: the cell did not log the keep-alive run"; exit 1; }
+fi
+
 if want marketplace; then
 # Marketplace (03.1-12, D-14). The fake Agent Channel API plays the API's part: it delivers the approved rows in GET /cell
 # (CellApprovedPlugin), publishes plugin.install.v1 / plugin.uninstall.v1 (moving the row to installing / uninstalling),
@@ -3509,6 +3561,138 @@ if [[ "$(REPORT="$REPORT" node -e 'console.log(JSON.parse(process.env.REPORT)?.s
 fi
 fi
 
+if want bot_lifecycle; then
+# 07.13.1.1.1 (D-01, D-02): a bot disabled and re-enabled within OpenClaw's 30-minute database idle window keeps its
+# OpenClaw agent (no removal, no re-creation under the running gateway), so its next turn answers; a bot removed from
+# the snapshot is deleted through OpenClaw's own `agents.delete`, while another bot still answers.
+LIFE_A=0199a6f0-0000-7000-8000-00000000a001
+LIFE_B=0199a6f0-0000-7000-8000-00000000a0b1
+LIFE_STATE=/home/node/.openclaw
+LIFE_CONV=0199a6f0-0000-7000-8000-00000000c1a1
+IDENTITY_ERRORS="no longer owns its originally observed target|borrower belongs to another physical file|Session database changed while waiting for admission"
+# Writes a DM mention of bot `$2` (`$3` its display name) as event `$4`, message `$5`, conversation `$6` into `$1`.
+life_mention() {
+  node -e '
+const fs = require("fs");
+const [out, agentId, name, eventId, msgId, convId, fixture] = process.argv.slice(1);
+const base = JSON.parse(fs.readFileSync(fixture, "utf8"));
+const agent = { kind: "agent", id: agentId, displayName: name, handle: name.toLowerCase() };
+fs.writeFileSync(out, JSON.stringify({
+  ...base,
+  eventId,
+  agent: { id: agentId, handle: agent.handle, displayName: name },
+  conversation: { id: convId, kind: "dm", name: null },
+  thread: { rootMessageId: msgId },
+  message: { ...base.message, id: msgId, text: "still there?", mentions: [{ kind: "agent", id: agentId }] },
+  threadHistory: [],
+  roster: [base.roster.find((r) => r.kind === "user"), agent],
+}));
+' "$1" "$2" "$3" "$4" "$5" "$6" "$ROOT/infra/openclaw/test/mention-dm.json"
+}
+# Requires a reply to message `$2` in the state `$1` (printed by inject_and_wait); `$3` names the step.
+life_require_reply() {
+  REPLY_TO="$2" STEP="$3" node -e '
+const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const m = s.messages.find((x) => x.inReplyToMessageId === process.env.REPLY_TO);
+if (!m) { console.log(`FAIL: no reply (${process.env.STEP})`); process.exit(1); }
+console.log(`   ${process.env.STEP.padEnd(11)}: ${m.text.slice(0, 80)}`);
+' <<<"$1"
+}
+# Replaces the snapshot's bots (`$1`: a JS expression over `A`, Archie as GET /cell has him now), publishes
+# cell.config.changed with reason `$2` for agent `$3`, and waits for the cell's next `cell synced` line.
+life_set_cell() {
+  local before now
+  before="$(docker logs "${P}-openclaw" 2>&1 | grep -c "cell synced:" || true)"
+  api_exec "
+const auth = { authorization: 'Bearer ' + process.env.FAKE_API_TOKEN };
+const cell = await (await fetch('http://127.0.0.1:4000/agent-channel/v1/cell', { headers: auth })).json();
+const A = cell.agents.find((a) => a.id === '$LIFE_A');
+const agents = $1;
+await fetch('http://127.0.0.1:4000/__test/cell', { method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ agents, reason: '$2', agentId: '$3' }) });
+"
+  for i in $(seq 1 60); do
+    now="$(docker logs "${P}-openclaw" 2>&1 | grep -c "cell synced:" || true)"
+    [[ "$now" -gt "$before" ]] && return 0
+    sleep 1
+  done
+  echo "FAIL: the cell did not sync after $2 ($3)"
+  exit 1
+}
+# OpenClaw moves a deleted agent's files to /home/node/.Trash/.fs-safe-trash-*; the plugin removes the containers that
+# one call created. Counted before the delete, so other trash (an uninstalled plugin) never fails the check.
+life_trash_count() {
+  docker exec "${P}-openclaw" sh -c 'ls -A /home/node/.Trash 2>/dev/null | grep -c "^\.fs-safe-trash-" || true'
+}
+
+echo "== [bot_lifecycle] a second bot (Bel) joins; both answer, so both agents have an open OpenClaw database"
+BEL="{ ...A, id: '$LIFE_B', handle: 'bel', displayName: 'Bel', avatarUrl: null, status: 'provisioning', capabilities: { tools: [] } }"
+life_set_cell "[A, $BEL]" agent.created "$LIFE_B"
+for i in $(seq 1 60); do
+  CONFIG="$(docker exec "${P}-openclaw" cat "$LIFE_STATE/openclaw.json")"
+  B="$LIFE_B" node -e '
+const c = JSON.parse(require("fs").readFileSync(0, "utf8"));
+process.exit(c.agents?.entries?.[`ocw-${process.env.B}`] ? 0 : 1);' <<<"$CONFIG" && break
+  sleep 1
+done
+life_mention "$SECRETS/life-a1.json" "$LIFE_A" Archie 0199a6f0-0000-7000-8000-00000000e1a1 0199a6f0-0000-7000-8000-00000000d1a1 "$LIFE_CONV"
+life_mention "$SECRETS/life-b1.json" "$LIFE_B" Bel 0199a6f0-0000-7000-8000-00000000e1b1 0199a6f0-0000-7000-8000-00000000d1b1 0199a6f0-0000-7000-8000-00000000c1b1
+STATE="$(inject_and_wait "$SECRETS/life-a1.json" 0199a6f0-0000-7000-8000-00000000d1a1)"
+life_require_reply "$STATE" 0199a6f0-0000-7000-8000-00000000d1a1 "archie"
+STATE="$(inject_and_wait "$SECRETS/life-b1.json" 0199a6f0-0000-7000-8000-00000000d1b1)"
+life_require_reply "$STATE" 0199a6f0-0000-7000-8000-00000000d1b1 "bel"
+docker exec "${P}-openclaw" test -e "$LIFE_STATE/agents/ocw-${LIFE_B}/agent/openclaw-agent.sqlite" ||
+  { echo "FAIL: Bel's agent database was never created"; exit 1; }
+ERRORS_BEFORE="$(docker logs "${P}-openclaw" 2>&1 | grep -cE "$IDENTITY_ERRORS" || true)"
+
+echo "== [bot_lifecycle] Archie disabled, then enabled again within the same minute: OpenClaw keeps his agent"
+life_set_cell "[{ ...A, status: 'disabled' }, $BEL]" agent.disabled "$LIFE_A"
+CONFIG="$(docker exec "${P}-openclaw" cat "$LIFE_STATE/openclaw.json")"
+A="$LIFE_A" node -e '
+const c = JSON.parse(require("fs").readFileSync(0, "utf8"));
+if (!c.agents?.entries?.[`ocw-${process.env.A}`]) { console.log("FAIL: the disabled bot lost its OpenClaw agent entry"); process.exit(1); }
+console.log("   disabled   : agent entry kept");' <<<"$CONFIG"
+life_set_cell "[{ ...A, status: 'ready' }, $BEL]" agent.enabled "$LIFE_A"
+life_mention "$SECRETS/life-a2.json" "$LIFE_A" Archie 0199a6f0-0000-7000-8000-00000000e1a2 0199a6f0-0000-7000-8000-00000000d1a2 "$LIFE_CONV"
+STATE="$(inject_and_wait "$SECRETS/life-a2.json" 0199a6f0-0000-7000-8000-00000000d1a2)"
+life_require_reply "$STATE" 0199a6f0-0000-7000-8000-00000000d1a2 "re-enabled"
+CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)"
+ERRORS_AFTER="$(grep -cE "$IDENTITY_ERRORS" <<<"$CELL_LOG" || true)"
+if [[ "$ERRORS_AFTER" -gt "$ERRORS_BEFORE" ]]; then
+  echo "FAIL: the re-enabled bot hit OpenClaw's agent database identity error:"
+  grep -E "$IDENTITY_ERRORS" <<<"$CELL_LOG" | tail -n 3 | cut -c1-200 | sed 's/^/     /'
+  exit 1
+fi
+if grep -q "deleted OpenClaw agent ocw-${LIFE_A} " <<<"$CELL_LOG"; then
+  echo "FAIL: disabling the bot deleted its OpenClaw agent"; exit 1
+fi
+echo "   identity   : no agent database identity error"
+
+echo "== [bot_lifecycle] Bel removed from the snapshot: deleted through OpenClaw's agents.delete; Archie still answers"
+TRASH_BEFORE="$(life_trash_count)"
+life_set_cell "[A]" agent.deleted "$LIFE_B"
+for i in $(seq 1 60); do
+  CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)" # captured once: `docker logs | grep -q` under pipefail can SIGPIPE
+  grep -q "deleted OpenClaw agent ocw-${LIFE_B} (agents.delete)" <<<"$CELL_LOG" && break
+  sleep 1
+done
+grep -E "reconciled OpenClaw|OpenClaw agent ocw-${LIFE_B}" <<<"$CELL_LOG" | tail -n 3 | cut -c1-200 | sed 's/^/   /'
+grep -q "deleted OpenClaw agent ocw-${LIFE_B} (agents.delete)" <<<"$CELL_LOG" ||
+  { echo "FAIL: no 'deleted OpenClaw agent ocw-${LIFE_B} (agents.delete)' log line"; exit 1; }
+docker exec "${P}-openclaw" test ! -e "$LIFE_STATE/agents/ocw-${LIFE_B}/agent/openclaw-agent.sqlite" ||
+  { echo "FAIL: Bel's agent database is still in the state volume"; exit 1; }
+CONFIG="$(docker exec "${P}-openclaw" cat "$LIFE_STATE/openclaw.json")"
+B="$LIFE_B" node -e '
+const c = JSON.parse(require("fs").readFileSync(0, "utf8"));
+if (c.agents?.entries?.[`ocw-${process.env.B}`]) { console.log("FAIL: the deleted bot is still in the agent roster"); process.exit(1); }' <<<"$CONFIG"
+TRASH_AFTER="$(life_trash_count)"
+echo "   trash      : $TRASH_BEFORE container(s) before the delete, $TRASH_AFTER after"
+[[ "$TRASH_AFTER" -le "$TRASH_BEFORE" ]] || { echo "FAIL: OpenClaw's trash still holds the deleted agent's files"; exit 1; }
+life_mention "$SECRETS/life-a3.json" "$LIFE_A" Archie 0199a6f0-0000-7000-8000-00000000e1a3 0199a6f0-0000-7000-8000-00000000d1a3 "$LIFE_CONV"
+STATE="$(inject_and_wait "$SECRETS/life-a3.json" 0199a6f0-0000-7000-8000-00000000d1a3)"
+life_require_reply "$STATE" 0199a6f0-0000-7000-8000-00000000d1a3 "after delete"
+fi
+
 if want dm-isolation; then
 echo "== [dm-isolation] two humans DM the same bot: separate sessions, the second prompt holds nothing of the first"
 SECRET_WORD="zebra-secret-41"
@@ -3549,29 +3733,191 @@ if [[ "$B_FILES" -lt 1 || "$A_HITS" -lt 1 ]]; then echo "FAIL: model requests we
 if [[ "$B_LEAKS" -ne 0 ]]; then echo "FAIL: Bob's prompt contains Alice's private text"; exit 1; fi
 if [[ -z "$KEY_A" || -z "$KEY_B" || "$KEY_A" == "$KEY_B" ]]; then echo "FAIL: the two DMs did not run in separate sessions"; exit 1; fi
 
-echo "== [dm-isolation] deleting the bot leaves none of its DM transcripts in the state volume"
+echo "== [dm-isolation] deleting the bot leaves none of its DM transcripts in the state volume or OpenClaw's trash"
 AGENT_DIR="/home/node/.openclaw/agents/ocw-${BOT_ID}"
+KEEPER_ID="0199a6f0-0000-7000-8000-00000000a0c1"
 BEFORE="$(docker exec "${P}-openclaw" sh -c "grep -rl '$SECRET_WORD' /home/node/.openclaw 2>/dev/null | wc -l")"
 echo "   before     : $BEFORE state file(s) hold the secret"
-# Wait for THIS removal: earlier scenarios (07.7 `consult` removes Bea) already logged `remove=1`, so count the lines
-# from before the delete and wait for a new one and for the agent dir to be purged (both checks below stay strict).
-REMOVALS_BEFORE="$(docker logs "${P}-openclaw" 2>&1 | grep -c "reconciled OpenClaw: agents upsert=0 remove=1" || true)"
+# 07.13.1.1.1 (D-02): the bot is deleted through OpenClaw's own agents.delete, which moves its files to
+# /home/node/.Trash and refuses to delete the only configured agent; another bot (Kit) therefore joins in the same
+# snapshot, as in any organization that keeps a bot. The plugin then removes the trash containers of that call.
 api_exec "
-await fetch('http://127.0.0.1:4000/__test/cell', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agents: [], reason: 'agent.deleted', agentId: '$BOT_ID' }) });
+const auth = { authorization: 'Bearer ' + process.env.FAKE_API_TOKEN };
+const cell = await (await fetch('http://127.0.0.1:4000/agent-channel/v1/cell', { headers: auth })).json();
+const bot = cell.agents.find((a) => a.id === '$BOT_ID');
+const kit = { ...bot, id: '$KEEPER_ID', handle: 'kit', displayName: 'Kit', avatarUrl: null, status: 'provisioning', capabilities: { tools: [] } };
+await fetch('http://127.0.0.1:4000/__test/cell', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agents: [kit], reason: 'agent.deleted', agentId: '$BOT_ID' }) });
 "
 for i in $(seq 1 120); do
-  REMOVALS_NOW="$(docker logs "${P}-openclaw" 2>&1 | grep -c "reconciled OpenClaw: agents upsert=0 remove=1" || true)"
-  if [[ "$REMOVALS_NOW" -gt "$REMOVALS_BEFORE" ]] && ! docker exec "${P}-openclaw" test -e "$AGENT_DIR"; then break; fi
+  CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)" # captured once: `docker logs | grep -q` under pipefail can SIGPIPE
+  if grep -q "deleted OpenClaw agent ocw-${BOT_ID} (agents.delete)" <<<"$CELL_LOG" &&
+    ! docker exec "${P}-openclaw" test -e "$AGENT_DIR/agent/openclaw-agent.sqlite"; then break; fi
   sleep 1
 done
-docker logs "${P}-openclaw" 2>&1 | grep -E "reconciled OpenClaw|purged OpenClaw state|could not purge|agent removal refused" | tail -n 3 | sed 's/^/   /'
+grep -E "reconciled OpenClaw|OpenClaw agent ocw-${BOT_ID}" <<<"$CELL_LOG" | tail -n 3 | cut -c1-200 | sed 's/^/   /'
 LEFT="$(docker exec "${P}-openclaw" sh -c "grep -rl '$SECRET_WORD' /home/node/.openclaw/agents 2>/dev/null || true")"
+TRASHED="$(docker exec "${P}-openclaw" sh -c "grep -rl '$SECRET_WORD' /home/node/.Trash 2>/dev/null || true")"
 ELSEWHERE="$(docker exec "${P}-openclaw" sh -c "grep -rl '$SECRET_WORD' /home/node/.openclaw 2>/dev/null | grep -v '^/home/node/.openclaw/agents/' || true")"
-if docker exec "${P}-openclaw" test -e "$AGENT_DIR"; then echo "FAIL: $AGENT_DIR still exists"; exit 1; fi
+grep -q "deleted OpenClaw agent ocw-${BOT_ID} (agents.delete)" <<<"$CELL_LOG" ||
+  { echo "FAIL: the bot was not deleted through OpenClaw's agents.delete"; exit 1; }
+if docker exec "${P}-openclaw" test -e "$AGENT_DIR/agent/openclaw-agent.sqlite"; then echo "FAIL: the deleted bot's agent database still exists"; exit 1; fi
 if [[ -n "$LEFT" ]]; then echo "FAIL: the deleted bot's DM text is still in agent state:"; echo "$LEFT" | sed 's/^/     /'; exit 1; fi
-echo "   after      : agent state dir gone, no agent state file holds the secret"
+if [[ -n "$TRASHED" ]]; then echo "FAIL: the deleted bot's DM text is still in OpenClaw's trash:"; echo "$TRASHED" | sed 's/^/     /'; exit 1; fi
+echo "   after      : agent database gone, no agent state or trash file holds the secret"
 # Outside agent state (gateway logs, shared indexes) is reported for the record, not a transcript.
 [[ -z "$ELSEWHERE" ]] || { echo "   note       : the secret also appears outside agent state:"; echo "$ELSEWHERE" | sed 's/^/     /'; }
+fi
+
+if want heal; then
+# 07.13.1.1.1 (D-03, D-11): OpenClaw keeps its agent-database owners in a process-global singleton, so a bot whose
+# database disappears under an open owner fails every turn until the process is replaced. The cell (created with
+# OCW_CELL_RESTARTABLE=1 and --restart unless-stopped, like compose's `openclaw` service) restarts its own gateway
+# process once, and the turn it held is answered by the fresh process; a second failure within 15 minutes is refused.
+HEAL_BOT=0199a6f0-0000-7000-8000-00000000a0d1
+HEAL_CONV=0199a6f0-0000-7000-8000-00000000c1d1
+HEAL_DIR="/home/node/.openclaw/agents/ocw-${HEAL_BOT}"
+RESTARTING_TEXT="Something went wrong in my runtime. I'm restarting it and will answer here in a minute."
+RUNTIME_FAILURE_TEXT="Something went wrong in my runtime. Ask an admin to restart the bots runtime."
+heal_state() { api_exec "const r = await fetch('http://127.0.0.1:4000/__test/state'); console.log(JSON.stringify(await r.json()));"; }
+heal_restarts() { docker inspect -f '{{.RestartCount}}' "${P}-openclaw"; }
+heal_connects() { docker logs "${P}-openclaw" 2>&1 | grep -c "agent channel connected" || true; }
+# Publishes a DM mention of Hal as event `$1`, message `$2` (test-only fixture in $SECRETS).
+heal_mention() {
+  node -e '
+const fs = require("fs");
+const [out, agentId, eventId, msgId, convId, fixture] = process.argv.slice(1);
+const base = JSON.parse(fs.readFileSync(fixture, "utf8"));
+const agent = { kind: "agent", id: agentId, displayName: "Hal", handle: "hal" };
+fs.writeFileSync(out, JSON.stringify({
+  ...base,
+  eventId,
+  agent: { id: agentId, handle: "hal", displayName: "Hal" },
+  conversation: { id: convId, kind: "dm", name: null },
+  thread: { rootMessageId: msgId },
+  message: { ...base.message, id: msgId, text: "are you there?", mentions: [{ kind: "agent", id: agentId }] },
+  threadHistory: [],
+  roster: [base.roster.find((r) => r.kind === "user"), agent],
+}));
+' "$SECRETS/heal-$1.json" "$HEAL_BOT" "$1" "$2" "$HEAL_CONV" "$ROOT/infra/openclaw/test/mention-dm.json"
+  api_exec "
+const body = await new Response(process.stdin).text();
+const r = await fetch('http://127.0.0.1:4000/__test/mention', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+console.log('   published seq', (await r.json()).seq);
+" <"$SECRETS/heal-$1.json"
+}
+# Waits (up to `$3` s) until a message keyed `$1` is stored; prints its text (empty on timeout).
+heal_wait_key() {
+  local state text
+  for i in $(seq 1 "$3"); do
+    state="$(heal_state 2>/dev/null || echo '{}')"
+    text="$(KEY="$1" node -e '
+const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const m = (s.messages ?? []).find((x) => x.idempotencyKey === process.env.KEY);
+if (m) process.stdout.write(m.text);' <<<"$state")"
+    if [[ -n "$text" ]]; then printf '%s' "$text"; return 0; fi
+    sleep 1
+  done
+  [[ -n "$2" ]] && echo "FAIL: no message keyed $1 ($2)" >&2
+  return 1
+}
+
+echo "== [heal] a third bot (Hal) joins and answers, so its OpenClaw agent database is open in the gateway"
+api_exec "
+const auth = { authorization: 'Bearer ' + process.env.FAKE_API_TOKEN };
+const cell = await (await fetch('http://127.0.0.1:4000/agent-channel/v1/cell', { headers: auth })).json();
+const base = cell.agents[0];
+const hal = { ...base, id: '$HEAL_BOT', handle: 'hal', displayName: 'Hal', avatarUrl: null, status: 'provisioning', capabilities: { tools: [] } };
+const agents = [...cell.agents.filter((a) => a.id !== '$HEAL_BOT'), hal];
+await fetch('http://127.0.0.1:4000/__test/cell', { method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ agents, reason: 'agent.created', agentId: '$HEAL_BOT' }) });
+"
+for i in $(seq 1 60); do
+  CONFIG="$(docker exec "${P}-openclaw" cat /home/node/.openclaw/openclaw.json)"
+  B="$HEAL_BOT" node -e '
+const c = JSON.parse(require("fs").readFileSync(0, "utf8"));
+process.exit(c.agents?.entries?.[`ocw-${process.env.B}`] ? 0 : 1);' <<<"$CONFIG" && break
+  sleep 1
+done
+heal_mention 0199a6f0-0000-7000-8000-00000000e1d1 0199a6f0-0000-7000-8000-00000000d1d1
+TEXT="$(heal_wait_key "evt:0199a6f0-0000-7000-8000-00000000e1d1" "Hal's first answer" 90)" || exit 1
+echo "   first      : ${TEXT:0:80}"
+docker exec "${P}-openclaw" test -e "$HEAL_DIR/agent/openclaw-agent.sqlite" ||
+  { echo "FAIL: Hal's agent database was never created"; exit 1; }
+
+echo "== [heal] Hal's agent directory removed under the running gateway (test only): one restart, the turn replayed"
+RESTARTS_BEFORE="$(heal_restarts)"
+CONNECTS_BEFORE="$(heal_connects)"
+docker exec "${P}-openclaw" rm -rf "$HEAL_DIR"
+heal_mention 0199a6f0-0000-7000-8000-00000000e1d2 0199a6f0-0000-7000-8000-00000000d1d2
+TEXT="$(heal_wait_key "evt:0199a6f0-0000-7000-8000-00000000e1d2:restarting" "the restart sentence" 90)" || exit 1
+[[ "$TEXT" == "$RESTARTING_TEXT" ]] || { echo "FAIL: unexpected restart sentence: $TEXT"; exit 1; }
+echo "   sentence   : $TEXT"
+for i in $(seq 1 90); do
+  [[ "$(heal_restarts)" -gt "$RESTARTS_BEFORE" ]] && break
+  sleep 1
+done
+RESTARTS_AFTER="$(heal_restarts)"
+echo "   restarts   : $RESTARTS_BEFORE → $RESTARTS_AFTER"
+[[ "$RESTARTS_AFTER" -eq $((RESTARTS_BEFORE + 1)) ]] ||
+  { echo "FAIL: expected exactly one container restart within 90 s"; exit 1; }
+for i in $(seq 1 120); do
+  [[ "$(heal_connects)" -gt "$CONNECTS_BEFORE" ]] && break
+  sleep 1
+done
+[[ "$(heal_connects)" -gt "$CONNECTS_BEFORE" ]] || { echo "FAIL: the cell did not reconnect after the restart"; exit 1; }
+TEXT="$(heal_wait_key "evt:0199a6f0-0000-7000-8000-00000000e1d2" "the replayed turn's answer" 120)" || exit 1
+echo "   replayed   : ${TEXT:0:80}"
+[[ "$TEXT" != "$RUNTIME_FAILURE_TEXT" && "$TEXT" != "$RESTARTING_TEXT" ]] ||
+  { echo "FAIL: the replayed turn answered with a fixed sentence"; exit 1; }
+HEAL_STATE="$(heal_state)"
+B="$HEAL_BOT" node -e '
+const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const sentences = s.messages.filter((m) => m.idempotencyKey === "evt:0199a6f0-0000-7000-8000-00000000e1d2:restarting");
+const reports = s.runtimeHeal ?? [];
+console.log("   reports    :", JSON.stringify(reports));
+if (sentences.length !== 1) { console.log("FAIL: the restart sentence was posted", sentences.length, "times"); process.exit(1); }
+if (s.messages.some((m) => m.idempotencyKey === "evt:0199a6f0-0000-7000-8000-00000000e1d2:failed")) {
+  console.log("FAIL: the replayed turn also answered it failed"); process.exit(1);
+}
+if (!reports.some((r) => r.reason === "agent_db_identity" && r.agentId === process.env.B && r.restarting === true)) {
+  console.log("FAIL: no runtime-heal report with restarting: true"); process.exit(1);
+}' <<<"$HEAL_STATE"
+CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)" # captured once: `docker logs | grep -q` under pipefail can SIGPIPE
+grep -q "restarting the OpenClaw gateway process after repeated agent database identity errors (bot ${HEAL_BOT})" <<<"$CELL_LOG" ||
+  { echo "FAIL: the cell did not log the restart"; exit 1; }
+
+echo "== [heal] the same failure again within 15 minutes: refused, RUNTIME_FAILURE_REPLY, no further restart"
+RESTARTS_BEFORE="$(heal_restarts)"
+docker exec "${P}-openclaw" rm -rf "$HEAL_DIR"
+heal_mention 0199a6f0-0000-7000-8000-00000000e1d3 0199a6f0-0000-7000-8000-00000000d1d3
+TEXT="$(heal_wait_key "evt:0199a6f0-0000-7000-8000-00000000e1d3:failed" "the refused turn's sentence" 90)" || exit 1
+echo "   refused    : $TEXT"
+[[ "$TEXT" == "$RUNTIME_FAILURE_TEXT" ]] || { echo "FAIL: expected RUNTIME_FAILURE_REPLY"; exit 1; }
+sleep 10
+[[ "$(heal_restarts)" -eq "$RESTARTS_BEFORE" ]] || { echo "FAIL: the refused heal restarted the cell"; exit 1; }
+HEAL_STATE="$(heal_state)"
+B="$HEAL_BOT" node -e '
+const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const reports = s.runtimeHeal ?? [];
+if (!reports.some((r) => r.agentId === process.env.B && r.restarting === false)) {
+  console.log("FAIL: no runtime-heal report with restarting: false"); process.exit(1);
+}
+if (s.messages.some((m) => m.idempotencyKey === "evt:0199a6f0-0000-7000-8000-00000000e1d3:restarting")) {
+  console.log("FAIL: a refused heal posted the restart sentence"); process.exit(1);
+}
+console.log("   reports    :", reports.length, "runtime-heal report(s), the last restarting:", reports.at(-1)?.restarting);' <<<"$HEAL_STATE"
+grep -q "gateway restart refused for bot ${HEAL_BOT} (rate limited)" <<<"$(docker logs "${P}-openclaw" 2>&1)" ||
+  { echo "FAIL: the cell did not log the refusal"; exit 1; }
+
+echo "== [heal] a manual restart leaves a clean cell for the next scenarios"
+T0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+docker restart "${P}-openclaw" >/dev/null
+for i in $(seq 1 120); do
+  if docker logs --since "$T0" "${P}-openclaw" 2>&1 | grep "agent channel connected" >/dev/null; then break; fi
+  sleep 1
+done
+docker logs --since "$T0" "${P}-openclaw" 2>&1 | grep "agent channel connected" >/dev/null ||
+  { echo "FAIL: the cell did not reconnect after the manual restart"; exit 1; }
 fi
 
 if want breaker; then

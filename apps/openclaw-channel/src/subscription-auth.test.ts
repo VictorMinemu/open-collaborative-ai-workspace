@@ -395,6 +395,61 @@ describe("subscription sign-in in the cell", () => {
     expect(driver.logouts).toBe(1);
   });
 
+  it("D-01: a failed status read is no change: ready stays ready, never-read stays not ready, nothing reported", async () => {
+    const { auth, driver, logs } = setup();
+    const status = driver.driver.status;
+    let throwing = false;
+    driver.driver.status = async (provider) => {
+      if (throwing) throw new Error("auth store busy");
+      return status(provider);
+    };
+
+    // A provider whose very first read throws is not ready; nothing is reported.
+    throwing = true;
+    expect((await auth.sync({ subscriptions: [CODEX] })).size).toBe(0);
+    expect(api.authReports).toEqual([]);
+
+    throwing = false;
+    driver.stored.set("openai-codex", ACCOUNT);
+    expect([...(await auth.sync({ subscriptions: [CODEX] }))]).toEqual(["openai-codex"]);
+
+    // The read throws: still ready (the last good read), a warning with the provider, nothing reported, no logout.
+    throwing = true;
+    expect([...(await auth.sync({ subscriptions: [CODEX] }))]).toEqual(["openai-codex"]);
+    expect(logs.at(-1)).toContain("openai-codex");
+    expect(logs.at(-1)).toContain("auth store busy");
+    expect(api.authReports).toEqual([]);
+    expect(driver.logouts).toBe(0);
+
+    // A real sign-out (the read answers none): not ready, `disconnected` reported once, as before.
+    throwing = false;
+    driver.stored.clear();
+    expect((await auth.sync({ subscriptions: [CODEX] })).size).toBe(0);
+    await auth.sync({ subscriptions: [CODEX] });
+    expect(api.authReports.filter((r) => r.state === "disconnected")).toHaveLength(1);
+    // And a throwing read after it keeps it not ready.
+    throwing = true;
+    expect((await auth.sync({ subscriptions: [CODEX] })).size).toBe(0);
+
+    // Not listed while the store cannot be read: never a logout on an unreadable store.
+    driver.stored.set("openai-codex", ACCOUNT);
+    await auth.sync({ subscriptions: [] });
+    expect(driver.logouts).toBe(0);
+  });
+
+  it("D-01: an admin's full revoke forgets the last good read", async () => {
+    const { auth, driver } = setup();
+    driver.stored.set("openai-codex", ACCOUNT);
+    expect([...(await auth.sync({ subscriptions: [CODEX] }))]).toEqual(["openai-codex"]);
+    await auth.handleRevoke({ type: "provider.auth.revoke", seq: 9, provider: "openai-codex" });
+    const status = driver.driver.status;
+    driver.driver.status = async () => {
+      throw new Error("auth store busy");
+    };
+    expect((await auth.sync({ subscriptions: [CODEX] })).size).toBe(0);
+    driver.driver.status = status;
+  });
+
   it("every ChatGPT bot account off keeps the stored profiles; one back on serves again with no new sign-in (07.18 gap)", async () => {
     const { auth, driver } = setup(fakeDriver({ profiles: true }));
     driver.profileStore.set(PROFILE_B, { ...BOTS_ACCOUNT, usable: true });

@@ -4,6 +4,7 @@ import {
   type Device,
   type DeviceSignIn,
   POOL_LIMITS,
+  type PoolAccount,
   PoolLabel,
   type PoolSignInErrorCode,
   type ProviderAuthErrorCode,
@@ -38,6 +39,7 @@ import {
 } from "@/components/ui/panel-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { useCopy } from "@/hooks/use-copy";
+import { accountLocationText, healthReasonText } from "@/lib/account-pool-format";
 import {
   cancelBotPoolSignInMutation,
   cancelDeviceSignInMutation,
@@ -204,31 +206,39 @@ function useNow(active: boolean, fixed?: number): number {
  * Settings › Account pool › Add ChatGPT account (D-02, D-10): for bots (the sign-in runs inside the bots runtime) or
  * on a server device (Codex's device code runs there). The dialog shows the verification link and the one-time code
  * and closes once the account is connected. Closing it while a sign-in runs cancels the sign-in, and the code leaves
- * the page (T-07.18-15-02).
+ * the page (T-07.18-15-02). `reconnecting` (07.13.1.1.1, D-08): the same flow for one existing account, signed in
+ * again where it lives (the bots runtime or its own device), never a second account.
  */
 export function AddChatgptAccountDialog({
   open,
   onOpenChange,
+  reconnecting = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  reconnecting?: PoolAccount | null;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-testid="add-chatgpt-account-dialog" className="sm:max-w-lg">
-        {open ? <ChatgptAccountForm onDone={() => onOpenChange(false)} /> : null}
+        {open ? <ChatgptAccountForm onDone={() => onOpenChange(false)} reconnecting={reconnecting} /> : null}
       </DialogContent>
     </Dialog>
   );
 }
 
-/** The whole flow; `initial` is only for tests that render a chosen state. */
+/**
+ * The whole flow; `initial` is only for tests that render a chosen state. `reconnecting` fixes where (the bots runtime,
+ * or the account's own device) and the label, and sends the account's id with the start.
+ */
 export function ChatgptAccountForm({
   onDone,
   initial,
+  reconnecting = null,
 }: {
   onDone: () => void;
   initial?: { where?: Where; label?: string; deviceId?: string };
+  reconnecting?: PoolAccount | null;
 }) {
   const qc = useQueryClient();
   const id = useId();
@@ -238,8 +248,14 @@ export function ChatgptAccountForm({
   const cancelBot = useCancelBotPoolSignIn();
   const cancelDevice = useCancelDeviceSignIn();
 
-  const [where, setWhere] = useState<Where>(initial?.where ?? "bots");
-  const [label, setLabel] = useState(initial?.label ?? "");
+  const fixedWhere: Where | null = reconnecting
+    ? reconnecting.kind === "device_slot"
+      ? "device"
+      : "bots"
+    : null;
+  const fixedDevice = reconnecting?.kind === "device_slot" ? reconnecting.device : null;
+  const [where, setWhere] = useState<Where>(fixedWhere ?? initial?.where ?? "bots");
+  const [label, setLabel] = useState(reconnecting?.label ?? initial?.label ?? "");
   const [picked, setPicked] = useState<string | null>(initial?.deviceId ?? null);
   const [signing, setSigning] = useState(false);
   const [flowId, setFlowId] = useState<string | null>(null);
@@ -247,11 +263,17 @@ export function ChatgptAccountForm({
 
   const choices = deviceChoices(devices.data ?? []);
   const usable = choices.filter((c) => !c.disabled);
-  const deviceId = picked && usable.some((c) => c.id === picked) ? picked : (usable[0]?.id ?? null);
+  const deviceId = reconnecting
+    ? (fixedDevice?.id ?? null)
+    : picked && usable.some((c) => c.id === picked)
+      ? picked
+      : (usable[0]?.id ?? null);
   const chosen = choices.find((c) => c.id === deviceId) ?? null;
-  const deviceName = chosen?.name ?? "the device";
-  // R3.2: a laptop not shared with this admin gets the command to run there, not a sign-in from here.
-  const byCommand = where === "device" && chosen?.command === true;
+  const deviceName = fixedDevice?.name ?? chosen?.name ?? "the device";
+  // R3.2: a laptop not shared with this admin gets the command to run there, not a sign-in from here. Never for a
+  // Reconnect: that command adds a new account; the API decides whether this admin may sign in on the device.
+  const byCommand = !reconnecting && where === "device" && chosen?.command === true;
+  const deviceOffline = reconnecting?.kind === "device_slot" && !fixedDevice?.online;
   const command = byCommand ? codexAddCommand(label) : null;
 
   const botFlow = useBotPoolSignIn(signing && where === "bots");
@@ -270,10 +292,11 @@ export function ChatgptAccountForm({
   const running = signing && (shown.state === "starting" || shown.state === "pending");
   const starting = startBot.isPending || startDevice.isPending;
   const labelOk = PoolLabel.safeParse(label).success;
-  const canStart = labelOk && (where === "bots" || (deviceId !== null && !byCommand)) && !starting;
+  const canStart =
+    labelOk && (where === "bots" || (deviceId !== null && !byCommand && !deviceOffline)) && !starting;
 
   // Closing the dialog mid-flow (Escape, the X, the backdrop) cancels the sign-in and drops the code.
-  const live = useRef({ running, where, deviceId, stopped: false });
+  const live = useRef({ running, where, deviceId, stopped: false, reconnect: !!reconnecting });
   live.current = { ...live.current, running, where, deviceId };
   const done = useRef(onDone);
   done.current = onDone;
@@ -298,7 +321,11 @@ export function ChatgptAccountForm({
   useEffect(() => {
     if (!connected) return;
     onSignInConnected(qc);
-    toast.success("ChatGPT account added", { description: "It's in the pool and ready to use." });
+    if (live.current.reconnect) {
+      toast.success("ChatGPT account reconnected", { description: "It's back in the rotation." });
+    } else {
+      toast.success("ChatGPT account added", { description: "It's in the pool and ready to use." });
+    }
     const t = setTimeout(() => done.current(), 1200);
     return () => clearTimeout(t);
   }, [connected, qc]);
@@ -306,11 +333,16 @@ export function ChatgptAccountForm({
   async function start(restart = false) {
     setStartError(null);
     try {
+      const accountId = reconnecting ? { accountId: reconnecting.id } : {};
       if (where === "bots") {
-        const status = await startBot.mutateAsync({ label: label.trim(), ...(restart ? { restart } : {}) });
+        const status = await startBot.mutateAsync({
+          label: label.trim(),
+          ...accountId,
+          ...(restart ? { restart } : {}),
+        });
         setFlowId(status.flowId);
       } else if (deviceId) {
-        await startDevice.mutateAsync({ deviceId, label: label.trim() });
+        await startDevice.mutateAsync({ deviceId, label: label.trim(), ...accountId });
       }
       setSigning(true);
     } catch (err) {
@@ -339,10 +371,14 @@ export function ChatgptAccountForm({
     return (
       <div className="flex min-h-0 flex-col">
         <DialogHeader>
-          <DialogTitle>Sign in {label.trim()}</DialogTitle>
+          <DialogTitle>
+            {reconnecting ? `Reconnect “${reconnecting.label}”` : `Sign in ${label.trim()}`}
+          </DialogTitle>
           <DialogDescription>
-            {where === "bots" ? "In the bots runtime." : `On ${deviceName}.`} Use the ChatGPT account you want
-            to add.
+            {where === "bots" ? "In the bots runtime." : `On ${deviceName}.`}{" "}
+            {reconnecting
+              ? "Sign in with the same ChatGPT account."
+              : "Use the ChatGPT account you want to add."}
           </DialogDescription>
         </DialogHeader>
         <DialogBody>
@@ -363,6 +399,41 @@ export function ChatgptAccountForm({
           </DialogFooter>
         )}
       </div>
+    );
+  }
+
+  if (reconnecting) {
+    return (
+      <form onSubmit={submit} noValidate className="flex min-h-0 flex-col">
+        <DialogHeader>
+          <DialogTitle>Reconnect “{reconnecting.label}”</DialogTitle>
+          <DialogDescription>
+            Sign the same ChatGPT account in again. It keeps its place and settings in the pool.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="grid gap-4">
+          <ReconnectTarget account={reconnecting} />
+          {deviceOffline ? (
+            <p className="rounded-xl border border-dashed px-3 py-3 text-muted-foreground text-sm">
+              {deviceName} is offline. Start the OCW runtime there, then try again.
+            </p>
+          ) : null}
+          {startError ? (
+            <p role="alert" className="text-destructive text-sm" data-testid="chatgpt-reconnect-error">
+              {startError}
+            </p>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onDone} className={TOUCH}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={!canStart} className={TOUCH} data-testid="chatgpt-account-start">
+            {starting ? <Spinner /> : <LogIn />}
+            Start sign-in
+          </Button>
+        </DialogFooter>
+      </form>
     );
   }
 
@@ -491,6 +562,27 @@ export function ChatgptAccountForm({
         )}
       </DialogFooter>
     </form>
+  );
+}
+
+/** The account a Reconnect signs in again: its label, where it lives and why it needs it. */
+function ReconnectTarget({ account: a }: { account: PoolAccount }) {
+  const Icon = a.kind === "device_slot" ? Server : Bot;
+  const reason = healthReasonText(a.needsSignInReason);
+  return (
+    <div
+      className="flex min-w-0 items-start gap-3 rounded-xl border bg-muted/30 p-3.5 text-sm"
+      data-testid="chatgpt-reconnect-target"
+    >
+      <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <span className="grid min-w-0 gap-0.5">
+        <span className="truncate font-medium">{a.label}</span>
+        <span className="text-muted-foreground text-xs">
+          {accountLocationText(a)}
+          {reason ? <span className="text-destructive"> · {reason}</span> : null}
+        </span>
+      </span>
+    </div>
   );
 }
 

@@ -103,6 +103,11 @@ export function createSubscriptionAuth(opts: SubscriptionAuthOptions) {
    * out when it changes (the first sync after start included), so the API adopts and updates its pool rows.
    */
   const reportedProfiles = new Map<string, string>();
+  /**
+   * 07.13.1.1.1 (D-01): the readiness of each provider's last successful status read. A read that throws keeps it (a
+   * failed read is no change); a provider never read successfully is not ready.
+   */
+  const lastReady = new Map<string, boolean>();
 
   /** Every stored profile (at most the contract's 20), or undefined when the driver cannot list them. */
   async function storedProfiles(
@@ -246,6 +251,7 @@ export function createSubscriptionAuth(opts: SubscriptionAuthOptions) {
     if (!only) {
       await opts.driver.logout(ev.provider);
       reportedMissing.delete(ev.provider);
+      lastReady.delete(ev.provider);
       log.info?.(`subscription ${ev.provider}: credentials removed (disconnected by an admin)`);
       return;
     }
@@ -253,7 +259,13 @@ export function createSubscriptionAuth(opts: SubscriptionAuthOptions) {
     log.info?.(`subscription ${ev.provider}: ${only.length} profile(s) removed (by an admin)`);
     // The API learns what is left: the other profiles, or that the provider is signed out.
     const [account, profiles] = await Promise.all([
-      opts.driver.status(ev.provider).catch(() => null),
+      opts.driver.status(ev.provider).then(
+        (a) => {
+          lastReady.set(ev.provider, a !== null);
+          return a;
+        },
+        () => null,
+      ),
       storedProfiles(ev.provider),
     ]);
     if (account) reportedMissing.delete(ev.provider);
@@ -270,6 +282,9 @@ export function createSubscriptionAuth(opts: SubscriptionAuthOptions) {
    *   Only when the API sent the field at all (older APIs omit it).
    * - not listed because the account pool withholds it (`accountPool.withheldByPool`: every bot account off) → keep
    *   the stored profiles; bots simply do not use the provider, and turning one account back on needs no new sign-in.
+   * - a status read that throws is no change (07.13.1.1.1, D-01): the provider keeps the readiness of its last
+   *   successful read (never read = not ready), nothing is reported and nothing is signed out. With the reconcile rule
+   *   (planReconcile keeps every bot still in the snapshot) a hiccup reading the auth store can never remove a bot.
    */
   async function sync(cell: Pick<CellSnapshot, "subscriptions" | "accountPool">): Promise<Set<string>> {
     const ready = new Set<string>();
@@ -281,11 +296,13 @@ export function createSubscriptionAuth(opts: SubscriptionAuthOptions) {
       try {
         account = await opts.driver.status(provider);
       } catch (error) {
+        if (lastReady.get(provider) === true) ready.add(sub.id);
         log.warn?.(
-          `subscription ${provider}: status check failed: ${error instanceof Error ? error.message : String(error)}`,
+          `subscription ${provider}: status check failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`,
         );
         continue;
       }
+      lastReady.set(provider, account !== null);
       const profiles = await storedProfiles(provider);
       const profilesChanged =
         profiles !== undefined && reportedProfiles.get(provider) !== JSON.stringify(profiles);

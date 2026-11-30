@@ -2,7 +2,7 @@ import type { AccountsSyncFrame, CodexSlotReport } from "@ocw/contracts";
 import { accountPoolAccounts, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { HttpError } from "../../lib/errors";
-import type { AuditService } from "../audit";
+import { type PoolHealthPorts, setCredentialHealth } from "./health";
 import { insertPoolAccount, type PoolAccountRow } from "./store";
 
 /**
@@ -41,7 +41,7 @@ export interface SlotsSyncResult {
  */
 export async function applySlotsSync(
   tx: Tx,
-  audit: AuditService,
+  ports: PoolHealthPorts,
   device: { deviceId: string },
   frame: AccountsSyncFrame,
   opts: SlotsSyncOptions = {},
@@ -66,11 +66,11 @@ export async function applySlotsSync(
   for (const report of reported.values()) {
     const row = bySlot.get(report.slotId);
     if (row) {
-      if (await updateSlot(tx, audit, row, report, now)) result.updated.push(row.id);
+      if (await updateSlot(tx, ports, row, report, now)) result.updated.push(row.id);
       continue;
     }
     if (!report.signedIn || signingIn.has(report.slotId)) continue;
-    const created = await reportSlot(tx, audit, device.deviceId, report, now);
+    const created = await reportSlot(tx, ports, device.deviceId, report, now);
     if (created) result.created.push(created);
   }
 
@@ -81,7 +81,7 @@ export async function applySlotsSync(
       .update(accountPoolAccounts)
       .set({ removedAt: at, updatedAt: at })
       .where(and(eq(accountPoolAccounts.id, row.id), isNull(accountPoolAccounts.removedAt)));
-    await audit.record(tx, {
+    await ports.audit.record(tx, {
       action: "account_pool.account_removed",
       resourceType: "account_pool_account",
       resourceId: row.id,
@@ -102,14 +102,14 @@ export async function applySlotsSync(
 /** A signed-in slot no admin started: a disabled pool account of this device (PD-11). Null when the pool is full. */
 async function reportSlot(
   tx: Tx,
-  audit: AuditService,
+  ports: PoolHealthPorts,
   deviceId: string,
   report: CodexSlotReport,
   now: Date,
 ): Promise<string | null> {
   let row: PoolAccountRow;
   try {
-    row = await insertPoolAccount(tx, audit, {
+    row = await insertPoolAccount(tx, ports.audit, {
       provider: "chatgpt",
       kind: "device_slot",
       label: report.label,
@@ -124,13 +124,18 @@ async function reportSlot(
     if (err instanceof HttpError && err.code === "too_many_accounts") return null;
     throw err;
   }
-  if (report.usage !== null) {
-    await tx
-      .update(accountPoolAccounts)
-      .set({ usage: report.usage, usageAt: now.toISOString() })
-      .where(eq(accountPoolAccounts.id, row.id));
+  // The slot's own health as reported (07.13.1.1.1, D-07): it arrives disabled, so nobody is alerted.
+  const initial: Partial<typeof accountPoolAccounts.$inferInsert> = {
+    ...(report.usage !== null ? { usage: report.usage, usageAt: now.toISOString() } : {}),
+    ...(report.lastRefreshAt ? { lastRefreshAt: report.lastRefreshAt } : {}),
+    ...(report.auth === "needs_sign_in"
+      ? { credentialState: "needs_sign_in" as const, needsSignInReason: "refresh_failed" as const }
+      : {}),
+  };
+  if (Object.keys(initial).length > 0) {
+    await tx.update(accountPoolAccounts).set(initial).where(eq(accountPoolAccounts.id, row.id));
   }
-  await audit.record(tx, {
+  await ports.audit.record(tx, {
     action: "account_pool.slot_reported",
     resourceType: "account_pool_account",
     resourceId: row.id,
@@ -148,55 +153,99 @@ async function reportSlot(
 }
 
 /**
- * Credential state, plan and usage as reported; the label is never replaced by the device's (an admin's, or the
- * admin's rename of a reported one). A credential or plan change is audited `account_pool.account_updated`
- * (`source: device`); a usage reading alone is not (D-09: numbers only, never audited).
+ * The credential health a slot report means (07.13.1.1.1, D-07): the slot's own Codex answer (`auth`) wins over
+ * `signedIn` (which only says its `auth.json` exists). `needs_sign_in` → `refresh_failed`; `ok` → ok; `unknown` (Codex
+ * could not be asked: it may be a passing failure) → the state is left as it is, never `needs_sign_in`. A report
+ * without `auth` (an older daemon) keeps the `signedIn` rule (`signed_out` when false). Null: the state stays.
+ */
+function slotHealth(
+  report: CodexSlotReport,
+): { state: "ok" } | { state: "needs_sign_in"; reason: "refresh_failed" | "signed_out" } | null {
+  switch (report.auth) {
+    case "ok":
+      return { state: "ok" };
+    case "needs_sign_in":
+      return { state: "needs_sign_in", reason: "refresh_failed" };
+    case "unknown":
+      return null;
+    default:
+      return report.signedIn ? { state: "ok" } : { state: "needs_sign_in", reason: "signed_out" };
+  }
+}
+
+/**
+ * Credential health, plan and usage as reported; the label is never replaced by the device's (an admin's, or the
+ * admin's rename of a reported one). The credential goes through the health writer (`setCredentialHealth`: a state
+ * change is audited `account_pool.account_updated` with `source: device` and announced to the admins; the slot's
+ * `lastRefreshAt` is stored); a plan change is audited `account_pool.account_updated` (`changed: ["planType"]`); a
+ * usage reading alone is not (D-09: numbers only, never audited).
  */
 async function updateSlot(
   tx: Tx,
-  audit: AuditService,
+  ports: PoolHealthPorts,
   row: PoolAccountRow,
   report: CodexSlotReport,
   now: Date,
 ): Promise<boolean> {
   const patch: Partial<typeof accountPoolAccounts.$inferInsert> = {};
-  const changed: string[] = [];
-  const credentialState = report.signedIn ? "ok" : "needs_sign_in";
-  if (credentialState !== row.credentialState) {
-    patch.credentialState = credentialState;
-    changed.push("credentialState");
-  }
-  if (report.planType !== null && report.planType !== row.planType) {
-    patch.planType = report.planType;
-    changed.push("planType");
-  }
+  if (report.planType !== null && report.planType !== row.planType) patch.planType = report.planType;
   if (report.usage !== null && stable(report.usage) !== stable(row.usage)) {
     patch.usage = report.usage;
     patch.usageAt = now.toISOString();
   }
-  if (Object.keys(patch).length === 0) return false;
-  await tx
-    .update(accountPoolAccounts)
-    .set({ ...patch, updatedAt: now.toISOString() })
-    .where(eq(accountPoolAccounts.id, row.id));
-  if (changed.length > 0) {
-    await audit.record(tx, {
-      action: "account_pool.account_updated",
-      resourceType: "account_pool_account",
-      resourceId: row.id,
-      deviceId: row.deviceId,
-      metadata: {
-        provider: row.provider,
-        kind: row.kind,
-        label: row.label,
-        changed,
-        source: "device",
-        ...(patch.credentialState ? { credentialState: patch.credentialState } : {}),
-        ...(patch.planType ? { planType: patch.planType } : {}),
-      },
-    });
+  let written = false;
+  if (Object.keys(patch).length > 0) {
+    await tx
+      .update(accountPoolAccounts)
+      .set({ ...patch, updatedAt: now.toISOString() })
+      .where(eq(accountPoolAccounts.id, row.id));
+    written = true;
+    if (patch.planType) {
+      await ports.audit.record(tx, {
+        action: "account_pool.account_updated",
+        resourceType: "account_pool_account",
+        resourceId: row.id,
+        deviceId: row.deviceId,
+        metadata: {
+          provider: row.provider,
+          kind: row.kind,
+          label: row.label,
+          changed: ["planType"],
+          source: "device",
+          planType: patch.planType,
+        },
+      });
+    }
   }
-  return true;
+  let health = slotHealth(report);
+  // Review HI-02: an `auth_failed` the server recorded (a session's provider refused the account) is never lifted by the
+  // device's own view: the daemon's slot health never saw it, so its "ok" (or an older daemon's `signedIn`) would
+  // revive a dead account and flip the admins' alert back and forth. Only a new sign-in (`device-sign-ins.ts`) lifts it.
+  if (
+    health?.state === "ok" &&
+    row.credentialState === "needs_sign_in" &&
+    row.needsSignInReason === "auth_failed"
+  ) {
+    health = null;
+  }
+  const refreshedAt = report.lastRefreshAt ? new Date(report.lastRefreshAt) : undefined;
+  if (health !== null || refreshedAt !== undefined) {
+    const next =
+      health === null
+        ? row.credentialState === "ok"
+          ? ({ state: "ok", refreshFailures: row.refreshFailures } as const)
+          : ({ state: "needs_sign_in", reason: row.needsSignInReason ?? "refresh_failed" } as const)
+        : health;
+    const res = await setCredentialHealth(
+      tx,
+      ports,
+      row,
+      { ...next, source: "device", ...(refreshedAt ? { refreshedAt } : {}) },
+      { deviceId: row.deviceId },
+    );
+    if (res.changed) written = true;
+  }
+  return written;
 }
 
 /** JSON with sorted keys (jsonb reorders keys), so an unchanged snapshot compares equal. */

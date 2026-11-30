@@ -1656,6 +1656,9 @@ const POOL_LIMIT_REASONS = [
   "unknown",
 ] as const;
 
+/** `@ocw/contracts` `PoolCredentialReason` (07.13.1.1.1 D-08): why a pool account needs a new sign-in. */
+const POOL_CREDENTIAL_REASONS = ["auth_failed", "refresh_failed", "expired", "signed_out"] as const;
+
 /** The stored shape of `@ocw/contracts` `AccountUsageSnapshot` (the contract parses it at the API boundary). */
 type StoredAccountUsage = {
   windows: Array<{ kind: string; usedPercent: number | null; resetsAt: string | null }>;
@@ -1698,6 +1701,20 @@ export const accountPoolAccounts = appSchema.table(
     /** The last usage the runtime reported (PD-09); never polled. */
     usage: jsonb("usage").$type<StoredAccountUsage>(),
     usageAt: ts("usage_at"),
+    // 07.13.1.1.1 (D-06, D-07, D-08; ADR-0048): the credential's real health.
+    /**
+     * When the credential expires. Claude token: sealing time + its lifetime; ChatGPT cell profile: OpenClaw's stored
+     * expiry as the cell reports it; device slot: null. A token row without it is read as `created_at + 365 days`.
+     */
+    credentialExpiresAt: ts("credential_expires_at"),
+    /** The last refresh that succeeded, as its holder (the cell, the device) reported it. */
+    lastRefreshAt: ts("last_refresh_at"),
+    /** Consecutive transient refresh failures; reset by any success. */
+    refreshFailures: integer("refresh_failures").notNull().default(0),
+    /** `PoolCredentialReason`: why it needs a new sign-in, set together with `credential_state = 'needs_sign_in'`. */
+    needsSignInReason: text("needs_sign_in_reason", { enum: POOL_CREDENTIAL_REASONS }),
+    /** The last expiry warning sent to admins (30 or 7 days); reset when a token is replaced. */
+    expiryWarnedDays: integer("expiry_warned_days"),
     createdBy: uuid("created_by"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
@@ -1743,6 +1760,15 @@ export const accountPoolAccounts = appSchema.table(
     check(
       "account_pool_accounts_cell_profile_id_ck",
       sql`${t.cellProfileId} is null or char_length(${t.cellProfileId}) between 1 and 120`,
+    ),
+    check("account_pool_accounts_refresh_failures_ck", sql`${t.refreshFailures} between 0 and 1000`),
+    check(
+      "account_pool_accounts_needs_sign_in_reason_ck",
+      sql`${t.needsSignInReason} is null or ${t.needsSignInReason} in (${sqlList(POOL_CREDENTIAL_REASONS)})`,
+    ),
+    check(
+      "account_pool_accounts_expiry_warned_days_ck",
+      sql`${t.expiryWarnedDays} is null or ${t.expiryWarnedDays} in (30, 7)`,
     ),
     // Kind ↔ provider ↔ columns. A removed token may have lost its secret (PD-25).
     check(

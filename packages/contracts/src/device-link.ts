@@ -400,6 +400,13 @@ export const CodexSlotReport = z.object({
   signedIn: z.boolean(),
   planType: z.string().max(64).nullable(),
   usage: AccountUsageSnapshot.nullable(),
+  /**
+   * 07.13.1.1.1 (D-07): what the slot's own Codex answered to `account/read` (`unknown` = it could not be asked). When
+   * present it wins over `signedIn`, which only says the slot's `auth.json` exists. An older daemon omits it.
+   */
+  auth: z.enum(["ok", "needs_sign_in", "unknown"]).optional(),
+  /** 07.13.1.1.1 (D-07): the slot's last refresh that succeeded; an older daemon omits it. */
+  lastRefreshAt: IsoDateTime.nullable().optional(),
 });
 export type CodexSlotReport = z.infer<typeof CodexSlotReport>;
 

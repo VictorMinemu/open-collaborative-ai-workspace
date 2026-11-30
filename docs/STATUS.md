@@ -179,6 +179,31 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   Proven by integration tests on real PostgreSQL (transfer, refusals, cross-tenant, backstop reclaim, rename, agent
   rename, rules), offline device and shim tests, web tests with 390 and 1440 px screenshots in both themes and the
   CI-only e2e journey on a `service` and a `desktop` fake device (ADR-0047, docs/releases/v0.5.3.md).
+- **07.13.1.1.1 Pool keep-alive and bot reliability (v0.5.4):** the fix for the v0.5.3 incident (a bot broken after
+  a ChatGPT token expiry) and keep-alive for every pool credential. The cell keeps the OpenClaw agent of every bot still
+  in the snapshot (disabled, not signed in, withheld by the pool, provider missing; a failed status read keeps the last
+  readiness) and deletes a really deleted bot only through OpenClaw's `agents.delete` over `callGatewayFromCli`, with a
+  scoped trash cleanup (`agent-delete.ts`). The bridge never dispatches a bot in `error` (one fixed sentence, at most one
+  re-sync a minute), reads credential refusals from OpenClaw's auth store, not reply text (`turn-auth.ts`, copies pinned
+  in `openclaw-2026.9.7-failure-copies.json`), and renews a refused ChatGPT profile once with OpenClaw's forced refresh
+  before one retry. Two (three for admission) consecutive agent-database identity errors of one bot drain the cell
+  (≤ 120 s, else refused) and end the gateway process for compose to restart (`gateway-heal.ts`, `OCW_CELL_RESTARTABLE`
+  in compose.yaml only, 15 min / 4 a day in `ocw-heal.json`, audited over `POST /runtime-heal`, held turns replayed).
+  Keep-alive per holder, never a model call: `account_pool.keepalive_tick` (`17 */6 * * *`) sends due bot profiles
+  (expiry < 24 h or 3 idle days) to the cell as `account_pool.keepalive.v1` after a token-host preflight; the daemon
+  refreshes idle Codex slots with `account/read { refreshToken: true }` under the slot lock and reports `auth` /
+  `lastRefreshAt` in `accounts.sync`; `chatgpt_plan.keepalive_tick` (`29 3 * * *`) renews members' ADR-0017 sign-ins
+  through the serialized refresh; `account_pool.daily` (`43 4 * * *`) warns about Claude setup-tokens at 30 and 7 days
+  and retires them at expiry. One health writer (`setCredentialHealth`: reasons, transient failures counted but never a sign-in,
+  audit, `account_pool.alert` to every `provider.manage` holder, `GET /account-pool/alerts`); bots' order holds only
+  `ok` profiles (none → withheld); the web shows an admin banner and toast with Reconnect on every page, real health and
+  expiry in Settings › Account pool, and Reconnect of the same account (cell profile or device slot). One additive
+  migration (`pool_keepalive`); runtime 0.5.4. Proven by contract and plugin-mirror parity tests, plugin tests against
+  pinned-image fixtures, API integration tests on real PostgreSQL with cross-tenant cases, daemon tests with the fake
+  Codex app-server, web tests, the CI-only pinned-image smoke (`bot_lifecycle`, `keepalive`, `heal`) and the CI-only
+  e2e `account-pool-health.spec.ts` at 390 and 1440 px in both themes. Limits: Claude setup-tokens are warned, not
+  renewed; keep-alive needs the cell and the devices running; any failed OpenClaw refresh ends that sign-in
+  (ADR-0048, docs/releases/v0.5.4.md).
 - **07.14 Organization connector auth:** MCP servers take five auth modes. Besides Organization headers and the two
   member modes, **Organization sign-in** (an admin with `mcp.manage` signs in once with the 07.4 OAuth client: PKCE
   S256, `resource`, `iss`, pre-registered → CIMD → DCR; only that admin completes the flow and `mcp.manage` is

@@ -35,6 +35,12 @@ export const JOB_QUEUE_NAMES = [
   // turns and expired tasks (ids only; the workers are registered by 07.17.1.1.2-09).
   "bot_task.continue",
   "bot_task.tick",
+  // 07.13.1.1.1 (D-06, D-07, D-09, ADR-0048): the pool and per-member ChatGPT keep-alive, ids only (workers by plan 06).
+  "account_pool.keepalive_tick",
+  "account_pool.keepalive",
+  "account_pool.daily",
+  "chatgpt_plan.keepalive_tick",
+  "chatgpt_plan.keepalive",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

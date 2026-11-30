@@ -27,6 +27,23 @@ export const POOL_LIMITS = {
   signInCodeTtlMs: 900_000,
 } as const;
 
+/**
+ * 07.13.1.1.1 (D-06, D-07, D-08; ADR-0048): the one place the pool keep-alive's timings live. Every 6 h (jittered by up
+ * to 45 min) the API asks each holder (the cell, each service device) to refresh the profiles and slots that expire
+ * within 24 h or have not been refreshed for 3 days, through the provider's own refresh (no model call, no quota).
+ * A transient failure is counted but never turns an account into "needs sign-in" (ADR-0048, review HI-05); Claude
+ * setup-tokens cannot be refreshed, so admins are warned 30 and 7 days before their 365-day lifetime ends.
+ */
+export const POOL_KEEPALIVE = Object.freeze({
+  tickCron: "17 */6 * * *",
+  intervalMs: 21_600_000,
+  jitterMs: 2_700_000,
+  refreshWithinMs: 86_400_000,
+  idleRefreshMs: 259_200_000,
+  expiryWarnDays: Object.freeze([30, 7] as const),
+  claudeTokenLifetimeDays: 365,
+});
+
 /** A label an admin types (e.g. the account's e-mail); never read from a device or a provider. */
 export const PoolLabel = z.string().trim().min(1).max(POOL_LIMITS.labelMax);
 export type PoolLabel = z.infer<typeof PoolLabel>;
@@ -161,6 +178,19 @@ export type PoolAccountKind = z.infer<typeof PoolAccountKind>;
 export const PoolAccountStatus = z.enum(["ready", "cooling", "needs_sign_in", "disabled"]);
 export type PoolAccountStatus = z.infer<typeof PoolAccountStatus>;
 
+/** 07.13.1.1.1 (D-05, D-07, D-08): why an account needs a new sign-in (set together with `needs_sign_in`). */
+export const PoolCredentialReason = z.enum([
+  /** The provider refused a turn right after a successful refresh (or the cell held the token out for auth). */
+  "auth_failed",
+  /** The holder's refresh failed for good (refresh token reused, invalidated or expired), or failed 3 times running. */
+  "refresh_failed",
+  /** The credential reached its expiry (a Claude setup-token after its lifetime). */
+  "expired",
+  /** The holder no longer has the sign-in (the slot's or profile's credentials are gone). */
+  "signed_out",
+]);
+export type PoolCredentialReason = z.infer<typeof PoolCredentialReason>;
+
 /** Who added the row: an admin, a device owner's CLI (arrives disabled, PD-11), or the pre-07.18 bot sign-in (PD-12). */
 export const PoolAccountOrigin = z.enum(["admin", "device_cli", "adopted"]);
 export type PoolAccountOrigin = z.infer<typeof PoolAccountOrigin>;
@@ -185,8 +215,50 @@ export const PoolAccount = z.object({
   /** The device a `device_slot` lives on; null for the other kinds. */
   device: z.object({ id: Id, name: z.string().max(200), online: z.boolean() }).nullable(),
   createdAt: IsoDateTime,
+  // 07.13.1.1.1 (D-07, D-08): the account's real health. An older API omits these keys; read `undefined` as `null`.
+  /** Why the account needs a new sign-in; null while it is usable. */
+  needsSignInReason: PoolCredentialReason.nullable().optional(),
+  /** When the credential expires (a Claude token's lifetime, a cell profile's stored expiry); null when unknown. */
+  expiresAt: IsoDateTime.nullable().optional(),
+  /** The last refresh that succeeded, as its holder reported it; null when never refreshed. */
+  lastRefreshAt: IsoDateTime.nullable().optional(),
 });
 export type PoolAccount = z.infer<typeof PoolAccount>;
+
+// ---- admin alerts (07.13.1.1.1 D-08; `provider.manage` holders only) ----
+
+/** Why an account shows in the admins' alert banner. */
+export const PoolAlertReason = z.enum(["needs_sign_in", "expires_soon", "expired"]);
+export type PoolAlertReason = z.infer<typeof PoolAlertReason>;
+
+/** One account an admin must act on (Settings › Account pool banner). No token, no e-mail field. */
+export const PoolAlert = z.object({
+  accountId: Id,
+  provider: PoolProvider,
+  kind: PoolAccountKind,
+  label: z.string().max(POOL_LIMITS.labelMax),
+  reason: PoolAlertReason,
+  needsSignInReason: PoolCredentialReason.nullable(),
+  expiresAt: IsoDateTime.nullable(),
+  since: IsoDateTime,
+});
+export type PoolAlert = z.infer<typeof PoolAlert>;
+
+export const PoolAlertList = z.object({
+  alerts: z.array(PoolAlert).max(2 * POOL_LIMITS.accountsPerProvider),
+});
+export type PoolAlertList = z.infer<typeof PoolAlertList>;
+
+/**
+ * `account_pool.alert` on `user:<admin>` (durable; `provider.manage` holders only): ids and the reason only; the web
+ * refetches the alert list. `resolved` = the account is usable again.
+ */
+export const PoolAlertEvent = z.strictObject({
+  accountId: Id,
+  provider: PoolProvider,
+  reason: z.enum([...PoolAlertReason.options, "resolved"]),
+});
+export type PoolAlertEvent = z.infer<typeof PoolAlertEvent>;
 
 export const PoolPolicy = z.object({
   provider: PoolProvider,
@@ -274,12 +346,22 @@ export const CompleteClaudeSignInRequest = z.strictObject({
 });
 export type CompleteClaudeSignInRequest = z.infer<typeof CompleteClaudeSignInRequest>;
 
-/** Sign a ChatGPT account in on a service device (a new Codex slot there). */
-export const StartDeviceSignInRequest = z.strictObject({ deviceId: Id, label: PoolLabel });
+/**
+ * Sign a ChatGPT account in on a service device (a new Codex slot there). 07.13.1.1.1 (D-08): `accountId` signs this
+ * live account in again (Reconnect); absent = a new account.
+ */
+export const StartDeviceSignInRequest = z.strictObject({
+  deviceId: Id,
+  label: PoolLabel,
+  accountId: Id.optional(),
+});
 export type StartDeviceSignInRequest = z.infer<typeof StartDeviceSignInRequest>;
 
-/** Sign a ChatGPT account in inside the cell, for bots. */
-export const BotPoolSignIn = z.strictObject({ label: PoolLabel });
+/**
+ * Sign a ChatGPT account in inside the cell, for bots. 07.13.1.1.1 (D-08): `accountId` signs this live account in
+ * again (Reconnect); absent = a new account.
+ */
+export const BotPoolSignIn = z.strictObject({ label: PoolLabel, accountId: Id.optional() });
 export type BotPoolSignIn = z.infer<typeof BotPoolSignIn>;
 
 // ---- device sign-ins (D-10) ----

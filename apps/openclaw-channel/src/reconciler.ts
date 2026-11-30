@@ -1,4 +1,3 @@
-import path from "node:path";
 import type {
   CellAgent,
   CellConversations,
@@ -80,22 +79,6 @@ export function allowedAgentTools(tools: readonly string[] | undefined): string[
       !IN_CELL_SESSION_TOOL.test(lower)
     );
   });
-}
-
-/** A plugin-owned OpenClaw agent id (`openClawAgentIdFor`): `ocw-` + lower-case letters, digits, `-`, `_`. */
-const OWNED_AGENT_ID = /^ocw-[a-z0-9_-]+$/u;
-
-/**
- * The directory holding a removed bot's OpenClaw state (session rows, transcripts, archives):
- * `<stateDir>/agents/<agentId>`. Removing an entry from config does not delete it (only
- * `openclaw agents delete` does), so the port purges it after a successful write (research Pitfall 12).
- * Null — never purge — for anything but a plugin-owned `ocw-*` id under an absolute state dir.
- */
-export function agentStateDirFor(stateDir: string, agentId: string): string | null {
-  if (!stateDir || !path.isAbsolute(stateDir) || !OWNED_AGENT_ID.test(agentId)) return null;
-  const agentsRoot = path.resolve(stateDir, "agents");
-  const dir = path.resolve(agentsRoot, agentId);
-  return path.dirname(dir) === agentsRoot ? dir : null;
 }
 
 /** Env var that carries a provider key inside the gateway process (never written to config). */
@@ -359,6 +342,10 @@ function sameCompaction(current: Record<string, unknown>, desired: CompactionSet
 
 export type ReconcilePlan = {
   upsertAgents: Record<string, AgentEntry>;
+  /**
+   * Owned entries of bots absent from the snapshot (D-01). The port removes them only through OpenClaw's
+   * `agents.delete` (agent-delete.ts, D-02) and passes `[]` to `applyPlanToDraft`, so a config write never drops one.
+   */
   removeAgents: string[];
   upsertProviders: Record<string, ProviderEntry>;
   /** Plugin-written provider entries that must go (the API-key OpenAI entry moving to/from its renamed id). */
@@ -380,11 +367,24 @@ export type ReconcilePlan = {
 
 export const SUBSCRIPTION_NOT_SIGNED_IN =
   "The ChatGPT subscription is not signed in on the bot runtime. Reconnect it in Settings › Models.";
+/** 07.13.1.1.1 (D-01): the account pool keeps bots off the subscription (`accountPool.withheldByPool`). */
+export const SUBSCRIPTION_WITHHELD =
+  "Every ChatGPT account for bots is off or needs a new sign-in. An admin can reconnect it in Settings › Account pool.";
+/** The status detail of a bot whose model provider is not in the cell's config (the bridge answers by it, D-03). */
+export function providerNotConfiguredDetail(providerId: string): string {
+  return `Model provider "${providerId}" is not configured (Settings › Models).`;
+}
 
 /**
  * Pure diff between OpenClaw's current config and what the cell snapshot asks for.
  * `readySubscriptions`: subscription ids whose credentials OpenClaw holds right now (see
  * subscription-auth.ts); bots on any other listed subscription are reported as `error`.
+ *
+ * 07.13.1.1.1 (D-01): only a bot absent from the snapshot (really deleted) is ever in `removeAgents`. A bot still in
+ * the snapshot keeps its existing OpenClaw entry, untouched, when it cannot run right now: disabled (no report), on a
+ * subscription that is not ready or that the pool withholds, or on a provider missing from the snapshot (`error`).
+ * Removing and later re-creating such a bot under the running gateway is what broke every later turn of it (research
+ * root cause B); its entry and transcripts simply wait until it can run again.
  */
 export function planReconcile(
   current: {
@@ -424,39 +424,54 @@ export function planReconcile(
   /** OpenClaw provider id for an API-key provider of the cell. */
   const openClawProviderId = (id: string) => (renameOpenAI && id === "openai" ? RENAMED_OPENAI_PROVIDER : id);
 
+  const withheld: ReadonlySet<string> = new Set(cell.accountPool?.withheldByPool ?? []);
   const results: AgentProvisioningResult[] = [];
   const desiredAgents = new Map<string, AgentEntry>();
+  /** D-01: bots in the snapshot that cannot run now; their existing entries are neither upserted nor removed. */
+  const keptAgents = new Set<string>();
   const extraModels = new Map<string, string[]>();
+  const declareModel = (providerId: string, modelId: string) => {
+    const list = extraModels.get(providerId) ?? [];
+    list.push(modelId);
+    extraModels.set(providerId, list);
+  };
   for (const agent of cell.agents) {
-    if (agent.status === "disabled") continue;
+    const id = openClawAgentIdFor(agent.id);
     const slash = agent.modelRef.indexOf("/");
     const providerId = slash > 0 ? agent.modelRef.slice(0, slash) : agent.model.providerId;
     const modelId = slash > 0 ? agent.modelRef.slice(slash + 1) : agent.model.id;
     const subscription = subscriptions.get(providerId);
+    if (agent.status === "disabled") {
+      keptAgents.add(id);
+      // A kept entry may still name its model: keep it declared on its provider (API-key providers only).
+      if (!subscription && providersById.has(providerId)) declareModel(providerId, modelId);
+      continue;
+    }
     if (subscription) {
       if (!ready.has(providerId)) {
+        keptAgents.add(id);
         results.push({ agentId: agent.id, status: "error", detail: SUBSCRIPTION_NOT_SIGNED_IN });
         continue;
       }
       // The subscription's credential and catalog belong to OpenClaw's own provider (`openai/<model>`).
       const ref = `${subscription.runtimeProvider}/${modelId}`;
-      desiredAgents.set(openClawAgentIdFor(agent.id), desiredAgentEntry(agent, ref, true));
+      desiredAgents.set(id, desiredAgentEntry(agent, ref, true));
       results.push({ agentId: agent.id, status: "ready" });
       continue;
     }
-    if (!providersById.has(providerId)) {
-      results.push({
-        agentId: agent.id,
-        status: "error",
-        detail: `Model provider "${providerId}" is not configured (Settings › Models).`,
-      });
+    if (withheld.has(providerId)) {
+      keptAgents.add(id);
+      results.push({ agentId: agent.id, status: "error", detail: SUBSCRIPTION_WITHHELD });
       continue;
     }
-    const list = extraModels.get(providerId) ?? [];
-    list.push(modelId);
-    extraModels.set(providerId, list);
+    if (!providersById.has(providerId)) {
+      keptAgents.add(id);
+      results.push({ agentId: agent.id, status: "error", detail: providerNotConfiguredDetail(providerId) });
+      continue;
+    }
+    declareModel(providerId, modelId);
     const ref = `${openClawProviderId(providerId)}/${modelId}`;
-    desiredAgents.set(openClawAgentIdFor(agent.id), desiredAgentEntry(agent, ref));
+    desiredAgents.set(id, desiredAgentEntry(agent, ref));
     results.push({ agentId: agent.id, status: "ready" });
   }
 
@@ -465,8 +480,9 @@ export function planReconcile(
     // Compare only the keys we own so OpenClaw-added defaults (workspace, agentDir) don't cause churn.
     if (!sameOwnedKeys(existingAgents[id], entry)) upsertAgents[id] = entry;
   }
+  // D-01: only bots absent from the snapshot (really deleted). The port deletes them through OpenClaw (D-02).
   const removeAgents = Object.keys(existingAgents).filter(
-    (id) => id.startsWith(OWNED_AGENT_PREFIX) && !desiredAgents.has(id),
+    (id) => id.startsWith(OWNED_AGENT_PREFIX) && !desiredAgents.has(id) && !keptAgents.has(id),
   );
 
   const upsertProviders: Record<string, ProviderEntry> = {};

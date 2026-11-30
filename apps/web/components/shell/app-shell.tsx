@@ -9,12 +9,14 @@ import { SearchPalette, SearchPaletteProvider, useSearchPalette } from "@/compon
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { AppRail } from "./app-rail";
 import { MOBILE_NAV_SELECTOR, MobileTopBar } from "./mobile-nav";
+import { PoolAlertBanner } from "./pool-alert-banner";
 import { ShellContext, type ShellContextValue } from "./shell-context";
 
 /**
  * Workspace chrome: rail (desktop) or top bar + drawer (mobile), and a flex main area that pages fill.
  * Pages render `<SectionSidebar>` (optional) followed by their content. `OsNotifier` runs once here, on every page
- * (OS notifications, title count and the desktop badge, CHAT-10).
+ * (OS notifications, title count and the desktop badge, CHAT-10). `PoolAlertBanner` sits above every page for admins
+ * while a pool account needs them (07.13.1.1.1, D-08).
  */
 export function AppShell({ me, children }: { me: MeResponse; children: ReactNode }) {
   const isDesktop = useIsDesktop();
@@ -75,6 +77,8 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
               {isDesktop ? null : (
                 <MobileTopBar me={me} open={mobileOpen} onOpenChange={setMobileOpen} onSlot={setSlot} />
               )}
+              {/* 07.13.1.1.1 (D-08): admins only, while a pool account needs them; it takes its own row. */}
+              <PoolAlertBanner />
               {/* 07.8-26: the phone live dock sets --live-dock-h, so the composer stays above it (UI-SPEC §1.5). */}
               <main className="flex min-h-0 min-w-0 flex-1 pb-[var(--live-dock-h,0px)]">{children}</main>
             </div>

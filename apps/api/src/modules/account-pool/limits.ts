@@ -2,6 +2,8 @@ import type { AccountUsageSnapshot, PoolLimitReason, PoolProvider } from "@ocw/c
 import { accountPoolAccounts, type Tx, workSessions } from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { AuditService } from "../audit";
+import { announcePoolAlert } from "./alerts";
+import type { PoolHealthPorts } from "./health";
 import { cooldownUntil, earliestReset, isCooling } from "./select";
 import { type PoolConsumer, servesConsumer } from "./selection";
 import { listPoolAccounts, loadPoolPolicy, type PoolAccountRow } from "./store";
@@ -82,23 +84,25 @@ export async function markLimited(tx: Tx, audit: AuditService, input: LimitInput
 /**
  * The account's credential was refused (`auth_failed`, D-07, PD-24): it needs a new sign-in (a new token, or a slot
  * signed in again) and is never chosen until then. No cooldown. Audited `account_pool.limited` with reason
- * `auth_failed`; an account already marked writes and audits nothing.
+ * `auth_failed` (unchanged for its readers). 07.13.1.1.1 (D-08): the reason is stored and every admin is told once
+ * (`announcePoolAlert`). An account already marked writes, audits and announces nothing.
  */
 export async function markNeedsSignIn(
   tx: Tx,
-  audit: AuditService,
+  ports: PoolHealthPorts,
   input: Omit<LimitInput, "reason" | "resetsAt">,
 ): Promise<LimitResult> {
   const { account } = input;
   if (account.credentialState === "needs_sign_in") return { until: null, changed: false };
   const [row] = await tx
     .update(accountPoolAccounts)
-    .set({ credentialState: "needs_sign_in", updatedAt: sql`now()` })
+    .set({ credentialState: "needs_sign_in", needsSignInReason: "auth_failed", updatedAt: sql`now()` })
     .where(and(eq(accountPoolAccounts.id, account.id), isNull(accountPoolAccounts.removedAt)))
     .returning({ id: accountPoolAccounts.id });
   if (!row) return { until: null, changed: false };
   account.credentialState = "needs_sign_in";
-  await audit.record(tx, {
+  account.needsSignInReason = "auth_failed";
+  await ports.audit.record(tx, {
     action: "account_pool.limited",
     resourceType: "account_pool_account",
     resourceId: account.id,
@@ -115,6 +119,11 @@ export async function markNeedsSignIn(
       resetsAt: null,
       cooldownUntil: null,
     },
+  });
+  await announcePoolAlert(tx, ports.realtime, {
+    accountId: account.id,
+    provider: account.provider,
+    reason: "needs_sign_in",
   });
   return { until: null, changed: true };
 }

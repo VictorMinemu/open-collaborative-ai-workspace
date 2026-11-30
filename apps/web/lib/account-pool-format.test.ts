@@ -3,9 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   accountLocationText,
   accountStatusText,
+  expiryText,
+  healthReasonText,
   lastUsedText,
   moveInOrder,
+  poolDate,
   poolTime,
+  renewalText,
+  showsReconnect,
   strategyOptions,
   usageBars,
   weightError,
@@ -154,5 +159,60 @@ describe("weightError", () => {
     ["", "Enter a whole number from 1 to 100"],
   ])("%s", (value, error) => {
     expect(weightError(value)).toBe(error);
+  });
+});
+
+describe("real health (07.13.1.1.1-08, D-07, D-08)", () => {
+  const DAY = 86_400_000;
+  // 24 Nov 2027, 09:00 UTC; the clock 200 days, then 20 days before it.
+  const EXPIRY = "2027-11-24T09:00:00.000Z";
+  const at = (daysBefore: number) => Date.parse(EXPIRY) - daysBefore * DAY;
+  const opts = (now: number) => ({ now, timeZone: "UTC", locale: "en-GB" });
+
+  it("says why an account needs a new sign-in", () => {
+    expect(healthReasonText("expired")).toBe("Sign-in expired");
+    expect(healthReasonText("refresh_failed")).toBe("Renewal failed");
+    expect(healthReasonText("auth_failed")).toBe("The provider refused it");
+    expect(healthReasonText("signed_out")).toBe("Signed out");
+    expect(healthReasonText(null)).toBeNull();
+    expect(healthReasonText(undefined)).toBeNull();
+  });
+
+  it("dates a Claude token's expiry, warning within 30 days and once expired", () => {
+    expect(poolDate(EXPIRY, { timeZone: "UTC" })).toBe("24 Nov 2027");
+    const token = account({ expiresAt: EXPIRY });
+    expect(expiryText(token, opts(at(200)))).toEqual({ text: "Expires 24 Nov 2027", warning: false });
+    expect(expiryText(token, opts(at(20)))).toEqual({ text: "Expires 24 Nov 2027", warning: true });
+    expect(expiryText(token, opts(at(-1)))).toEqual({ text: "Expired", warning: true });
+  });
+
+  it("dates nothing for a ChatGPT account or without an expiry (an older API omits it)", () => {
+    const chatgpt = account({ provider: "chatgpt", kind: "cell_profile", expiresAt: EXPIRY });
+    expect(expiryText(chatgpt, opts(at(20)))).toBeNull();
+    expect(expiryText(account({ expiresAt: null }), opts(at(20)))).toBeNull();
+    expect(expiryText(account(), opts(at(20)))).toBeNull();
+  });
+
+  it("says when a ChatGPT account was last renewed", () => {
+    const now = Date.parse("2026-11-23T12:00:00.000Z");
+    const slot = account({ provider: "chatgpt", kind: "device_slot" });
+    expect(renewalText({ ...slot, lastRefreshAt: "2026-11-23T10:00:00.000Z" }, now)).toBe(
+      "Renewed 2 hours ago",
+    );
+    expect(renewalText({ ...slot, lastRefreshAt: null }, now)).toBe("Not renewed yet");
+    // An older API sends no health: nothing new is shown.
+    expect(renewalText(slot, now)).toBeNull();
+    expect(renewalText(account({ lastRefreshAt: "2026-11-23T10:00:00.000Z" }), now)).toBeNull();
+  });
+
+  it("offers Reconnect when a sign-in is needed or a token is about to run out", () => {
+    const now = at(200);
+    expect(showsReconnect(account(), now)).toBe(false);
+    expect(showsReconnect(account({ status: "needs_sign_in" }), now)).toBe(true);
+    expect(
+      showsReconnect(account({ status: "disabled", enabled: false, needsSignInReason: "auth_failed" }), now),
+    ).toBe(true);
+    expect(showsReconnect(account({ expiresAt: EXPIRY }), now)).toBe(false);
+    expect(showsReconnect(account({ expiresAt: EXPIRY }), at(20))).toBe(true);
   });
 });

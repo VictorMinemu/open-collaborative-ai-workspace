@@ -8,12 +8,16 @@ import { createOpenClawPoolDriver, createPoolHealthReporter } from "./cell-accou
 import { buildOcwAccountSnapshot } from "./channel-status.js";
 import { createFileCursorStore } from "./cursor-store.js";
 import { runEventStream } from "./event-stream.js";
+import { createGatewayHeal } from "./gateway-heal.js";
+import { createCellKeepAlive, tokenHostReachable } from "./keepalive.js";
 import { CHANNEL_ID, parseTarget } from "./mention-mapper.js";
+import { createOpenClawOAuthHealth } from "./oauth-health.js";
 import { createOpenClawAuthDriver } from "./openclaw-auth.js";
 import { createOpenClawPort, type PluginRuntimeLike } from "./openclaw-port.js";
 import { createPluginInstaller, reportPluginViaChild } from "./plugin-installer.js";
 import { createSubscriptionAuth } from "./subscription-auth.js";
 import { setToolGuardClient } from "./tool-guard.js";
+import { createTurnAuth } from "./turn-auth.js";
 
 let pluginRuntime: PluginRuntimeLike | undefined;
 
@@ -74,13 +78,28 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     accountId: account.accountId,
     cfg: ctx.cfg,
     log,
-    stateDir: resolveStateDir(runtime),
     poolDriver,
   });
   const poolHealth = createPoolHealthReporter({
     driver: poolDriver,
     report: (body) => client.reportPoolHealth(body, signal),
     log,
+  });
+  // 07.13.1.1.1 (D-06): the API's keep-alive command refreshes the ChatGPT pool profiles through OpenClaw's own refresh
+  // and reports ids, states and expiries on the same `/pool-health` route.
+  const oauthHealth = createOpenClawOAuthHealth({ runtime, log });
+  const keepAlive = createCellKeepAlive({
+    health: oauthHealth,
+    report: (body) => client.reportPoolHealth(body, signal),
+    log,
+    reachable: () => tokenHostReachable(),
+  });
+  // 07.13.1.1.1 (D-04, D-05, D-08): a failed or silent turn asks OpenClaw's auth state whether a credential was
+  // refused; a refused ChatGPT pool profile gets one forced refresh, refused again after it → reported auth_failed.
+  const turnAuth = createTurnAuth({
+    failuresSince: (provider, sinceMs) => oauthHealth.authFailuresSince(provider, sinceMs),
+    refreshAfterRefusal: (ids) => keepAlive.refreshAfterRefusal(ids),
+    reportAuthFailed: (ids) => keepAlive.reportAuthFailed(ids),
   });
   // Subscription sign-in (ChatGPT via Codex device code) runs here, inside OpenClaw (ADR-0006).
   const subscriptions = createSubscriptionAuth({
@@ -106,7 +125,27 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     reportFallback: (report) => reportPluginViaChild(apiUrl, readToken(), report),
     log,
   });
-  const bridge = createBridge({ client, port, signal, log, subscriptions, plugins, poolHealth });
+  // 07.13.1.1.1 (D-03): OpenClaw's stale agent-database owner heals only in a fresh process. After repeated identity
+  // errors of one bot the cell drains and stops its own gateway process, only where the deployment restarts the
+  // container (OCW_CELL_RESTARTABLE=1), rate-limited by a record in the state volume. Every decision is reported for
+  // the audit (POST /runtime-heal); a failed or slow report never holds the restart longer than 5 s.
+  const heal = createGatewayHeal({
+    stateDir: resolveStateDir(runtime),
+    report: (body) => client.reportRuntimeHeal(body, AbortSignal.any([signal, AbortSignal.timeout(5_000)])),
+    log,
+  });
+  const bridge = createBridge({
+    client,
+    port,
+    signal,
+    log,
+    subscriptions,
+    plugins,
+    poolHealth,
+    keepAlive,
+    turnAuth,
+    heal,
+  });
   bridgeRef = bridge;
   const cursorFile = path.join(resolveStateDir(runtime), "ocw-channel", `cursor-${account.accountId}.json`);
 
@@ -136,6 +175,9 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
   }
   const { topic } = startup;
   let startupBaseline: number | undefined = startup.lastSeq;
+  // Review HI-03: the turns a gateway self-restart acknowledged before its signal are re-run once, now that the cell
+  // is synced (in the background, beside the stream; the same events arriving from the stream are skipped).
+  void bridge.replayAfterHeal().catch(() => undefined);
 
   try {
     await runEventStream({

@@ -9,6 +9,7 @@ import {
   KeyRound,
   type LucideIcon,
   Pencil,
+  RefreshCw,
   Server,
   ShieldCheck,
   Trash2,
@@ -34,7 +35,11 @@ import { Switch } from "@/components/ui/switch";
 import {
   accountLocationText,
   accountStatusText,
+  expiryText,
+  healthReasonText,
   lastUsedText,
+  renewalText,
+  showsReconnect,
   type UsageBar,
   usageBars,
   weightError,
@@ -73,10 +78,29 @@ function planText(a: PoolAccount): string | null {
   return `Claude ${a.planType.charAt(0).toUpperCase()}${a.planType.slice(1)}`;
 }
 
+/** How long an account's row stays highlighted after Reconnect brought the admin to it. */
+const HIGHLIGHT_MS = 3000;
+
+/**
+ * 07.13.1.1.1 (D-08): scrolls an account's row into view and highlights it once (the alert banner's Reconnect, or
+ * `#pool-account-<id>` on arrival). False when the row is not on the page.
+ */
+export function highlightPoolAccount(accountId: string): boolean {
+  const row = document.getElementById(`pool-account-${accountId}`);
+  if (!row) return false;
+  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  row.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
+  row.setAttribute("data-highlight", "");
+  window.setTimeout(() => row.removeAttribute("data-highlight"), HIGHLIGHT_MS);
+  return true;
+}
+
 /**
  * One pool account (D-09, D-10): label, plan, status, where it lives, when it was used and its usage; and its actions:
  * on/off, rename, move up or down, weight (weighted only), a new token (token accounts) and remove. One line on wide
- * screens; under 640 px it stacks with a compact action bar, never scrolling sideways.
+ * screens; under 640 px it stacks with a compact action bar, never scrolling sideways. 07.13.1.1.1 (D-07, D-08): the
+ * meta line also tells the real health (why a sign-in is needed, a token's expiry, a ChatGPT account's last renewal)
+ * and an account that needs it gets a worded Reconnect first in its actions.
  */
 export function AccountPoolRow({
   account: a,
@@ -86,6 +110,7 @@ export function AccountPoolRow({
   reordering,
   onMove,
   onReplaceToken,
+  onReconnect,
 }: {
   account: PoolAccount;
   weighted: boolean;
@@ -94,6 +119,8 @@ export function AccountPoolRow({
   reordering: boolean;
   onMove: (by: -1 | 1) => void;
   onReplaceToken: () => void;
+  /** A token: the replace flow; a ChatGPT account: its sign-in again, for this very account. */
+  onReconnect: () => void;
 }) {
   const update = useUpdatePoolAccount();
   const [editing, setEditing] = useState(false);
@@ -101,6 +128,11 @@ export function AccountPoolRow({
   const bars = usageBars(a.usage);
   const plan = planText(a);
   const KindIcon = KIND_ICON[a.kind];
+  const reason = healthReasonText(a.needsSignInReason);
+  const expiry = expiryText(a);
+  const renewal = renewalText(a);
+  const reconnect = showsReconnect(a);
+  const signInNeeded = a.status === "needs_sign_in" || !!a.needsSignInReason || expiry?.text === "Expired";
 
   async function save(body: { label?: string; enabled?: boolean; weight?: number }, done?: string) {
     try {
@@ -116,9 +148,10 @@ export function AccountPoolRow({
   return (
     <li data-testid="pool-account" data-status={a.status}>
       <div
+        id={`pool-account-${a.id}`}
         data-testid={`pool-account-${a.id}`}
         className={cn(
-          "flex flex-wrap items-start gap-3 px-4 py-3.5 sm:flex-nowrap sm:items-center sm:gap-4 sm:px-5",
+          "flex scroll-mt-4 flex-wrap items-start gap-3 px-4 py-3.5 transition-colors duration-700 data-highlight:bg-brand-soft/50 sm:flex-nowrap sm:items-center sm:gap-4 sm:px-5",
           !a.enabled && "bg-muted/30",
         )}
       >
@@ -154,7 +187,22 @@ export function AccountPoolRow({
               <KindIcon aria-hidden className="size-3.5 shrink-0" />
               <span className="truncate">{accountLocationText(a)}</span>
             </span>
+            {reason ? (
+              <span className="font-medium text-destructive" data-testid="pool-account-reason">
+                {reason}
+              </span>
+            ) : null}
+            {expiry ? (
+              <span
+                data-testid="pool-account-expiry"
+                data-warning={expiry.warning}
+                className={cn(expiry.warning && "font-medium text-amber-700 dark:text-amber-300")}
+              >
+                {expiry.text}
+              </span>
+            ) : null}
             <span>{lastUsedText(a.lastUsedAt)}</span>
+            {renewal ? <span data-testid="pool-account-renewal">{renewal}</span> : null}
             {a.origin === "device_cli" ? <span>Signed in on the device</span> : null}
           </div>
           {bars.length > 0 ? <UsageBars bars={bars} /> : null}
@@ -162,6 +210,23 @@ export function AccountPoolRow({
 
         {/* On a phone the switch sits on the label's line and the actions take their own line below. */}
         <div className="order-3 -ml-2.5 flex basis-full flex-wrap items-center gap-1 sm:order-2 sm:ml-0 sm:basis-auto sm:shrink-0 sm:flex-nowrap">
+          {reconnect ? (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={`Reconnect ${a.label}`}
+              onClick={onReconnect}
+              data-testid="pool-account-reconnect"
+              className={cn(
+                "mr-1 max-md:h-11 max-sm:ml-2.5",
+                signInNeeded &&
+                  "border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive dark:border-destructive/40",
+              )}
+            >
+              <RefreshCw />
+              Reconnect
+            </Button>
+          ) : null}
           {weighted ? <WeightField account={a} onSave={(weight) => save({ weight })} /> : null}
           <Button
             variant="ghost"

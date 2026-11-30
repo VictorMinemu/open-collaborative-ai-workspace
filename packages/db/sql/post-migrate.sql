@@ -1067,3 +1067,54 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.due_bot_tasks(integer, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.due_bot_tasks(integer, timestamptz) TO ocw_app;
+
+-- Phase 07.13.1.1.1 (D-06, D-07, D-09; ADR-0048): the pre-tenant reads of the pool keep-alive jobs. Same shape as the
+-- listers above: SECURITY DEFINER as ocw_migrator, fixed search_path, schema-qualified tables, limit clamped to
+-- 1..1000, across organizations by design, ids and organization ids only (never a label, a profile id, a token, an
+-- e-mail or a plan). Every handler re-reads each row by id inside its organization's own withTenant() transaction,
+-- where RLS applies again, and decides there. A null `p_now` is the database's own clock; a time is only passed by tests.
+-- - `pool_keepalive_orgs`: organizations with a live, enabled ChatGPT `cell_profile` account (the
+--   `account_pool.keepalive_tick` sends one `account_pool.keepalive` job per organization; the cell refreshes).
+-- - `expiring_pool_tokens`: live, enabled Claude `token` accounts still `ok` whose expiry (`credential_expires_at`, else
+--   `created_at` + 365 days: no backfill) is within 30 days or past, soonest first (the `account_pool.daily` warnings
+--   and expiry).
+-- - `due_chatgpt_plan_credentials`: members' own ChatGPT sign-ins (ADR-0017) still usable (`connected` or
+--   `plan_usage_disabled`) with a sealed secret, untouched for 3 days or whose access token expires within 24 hours,
+--   oldest first (the `chatgpt_plan.keepalive_tick` sends one job per credential; the refresh stays serialized).
+CREATE OR REPLACE FUNCTION app.pool_keepalive_orgs(p_limit integer, p_now timestamptz)
+RETURNS TABLE (organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT DISTINCT a.organization_id FROM app.account_pool_accounts a
+  WHERE a.kind = 'cell_profile' AND a.enabled AND a.removed_at IS NULL
+  ORDER BY a.organization_id
+  LIMIT least(greatest(p_limit, 1), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.pool_keepalive_orgs(integer, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.pool_keepalive_orgs(integer, timestamptz) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.expiring_pool_tokens(p_limit integer, p_now timestamptz)
+RETURNS TABLE (id uuid, organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT a.id, a.organization_id FROM app.account_pool_accounts a
+  CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+  WHERE a.kind = 'token' AND a.enabled AND a.removed_at IS NULL AND a.credential_state = 'ok'
+    AND coalesce(a.credential_expires_at, a.created_at + interval '365 days') <= c.at + interval '30 days'
+  ORDER BY coalesce(a.credential_expires_at, a.created_at + interval '365 days'), a.id
+  LIMIT least(greatest(p_limit, 1), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.expiring_pool_tokens(integer, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.expiring_pool_tokens(integer, timestamptz) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.due_chatgpt_plan_credentials(p_limit integer, p_now timestamptz)
+RETURNS TABLE (id uuid, organization_id uuid, user_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT u.id, u.organization_id, u.user_id FROM app.user_model_credentials u
+  CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+  WHERE u.provider = 'chatgpt_plan' AND u.status IN ('connected', 'plan_usage_disabled')
+    AND u.secret_id IS NOT NULL
+    AND (u.updated_at <= c.at - interval '3 days' OR u.access_expires_at <= c.at + interval '24 hours')
+  ORDER BY u.updated_at, u.id
+  LIMIT least(greatest(p_limit, 1), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.due_chatgpt_plan_credentials(integer, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_chatgpt_plan_credentials(integer, timestamptz) TO ocw_app;

@@ -32,6 +32,7 @@ import {
   credentialOf,
   PLAN_USAGE_SCOPE,
   planStatusOf,
+  registerChatgptPlanJobs,
 } from "./chatgpt-plan/credentials";
 import { registerChatgptPlanRoutes } from "./chatgpt-plan/routes";
 import {
@@ -494,6 +495,9 @@ export function createModelGatewayModule(core: Core, gateway: ModelGateway): Api
     register(app: App) {
       registerModelRoutes(app, core, gateway);
       registerChatgptPlanRoutes(app, core);
+      // 07.13.1.1.1 (D-09): the daily keep-alive of the members' own ChatGPT sign-ins (registered before `core.jobs`
+      // starts).
+      registerChatgptPlanJobs(core);
     },
   };
 }

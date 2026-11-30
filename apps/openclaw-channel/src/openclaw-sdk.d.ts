@@ -358,15 +358,57 @@ declare module "openclaw/plugin-sdk/provider-auth" {
     stateDir?: string;
   }): Promise<unknown | null>;
 
-  /** A locked read-modify-write of the auth store; `updater` returns whether it changed anything (07.18, A-04). */
+  /**
+   * A locked read-modify-write of the auth store; `updater` returns whether it changed anything (07.18, A-04).
+   * 07.13.1.1.1: the store it hands over carries `usageStats` (per-profile cooldowns and failures; OpenClaw's own
+   * `markAuthProfileFailure` writes them the same way, `dist/usage-q4ql55g0.mjs:670-711`).
+   */
   export function updateAuthProfileStoreWithLock(params: {
     agentDir?: string;
     saveOptions?: { preserveOrderProfileIds?: string[] };
     updater: (store: {
       profiles: Record<string, Record<string, unknown>>;
       order?: Record<string, string[]>;
+      usageStats?: Record<string, Record<string, unknown>>;
     }) => boolean;
   }): Promise<unknown | null>;
+}
+
+/**
+ * Public `openclaw/plugin-sdk/agent-runtime` (subset; 07.13.1.1.1, D-05/D-06). Read from the pinned 2026.9.7 dist
+ * (`dist/plugin-sdk/agent-runtime.js:36` export list; no d.ts ships in the image) and pinned by
+ * `src/testing/fixtures/openclaw-2026.9.7-oauth.json`. Re-check on every bump.
+ *
+ * - `ensureAuthProfileStore(agentDir?, { allowKeychainPrompt })` (`dist/store-runtime-COM_sCW2.mjs`, a native binding):
+ *   the auth store snapshot; omitted `agentDir` = the shared `main` store. OpenClaw's own callers pass
+ *   `{ allowKeychainPrompt: false }`.
+ * - `resolveApiKeyForProfile` (`dist/oauth-D4axwyla.mjs:1112-1263`): resolves one profile into the provider key. For an
+ *   OAuth profile it passes `forceRefresh` to `oauthManager.resolveOAuthAccess` (l.1176-1185), which then skips its
+ *   "use as is" shortcut (l.835) and refreshes through OpenClaw's refresh queue, lock and fences. It answers null for a
+ *   missing or config-incompatible profile and throws `OAuthRefreshFailureError` ("OAuth token refresh failed for
+ *   <provider>: …", l.1260, with `reason` / `status`) when the refresh fails. The answer carries the access token
+ *   (`apiKey`, l.953): callers must drop it.
+ */
+declare module "openclaw/plugin-sdk/agent-runtime" {
+  export type AuthProfileStoreSnapshot = {
+    profiles: Record<string, Record<string, unknown>>;
+    order?: Record<string, string[]>;
+    usageStats?: Record<string, Record<string, unknown>>;
+  };
+
+  export function ensureAuthProfileStore(
+    agentDir?: string,
+    options?: { allowKeychainPrompt?: boolean; readOnly?: boolean },
+  ): AuthProfileStoreSnapshot;
+
+  export function resolveApiKeyForProfile(params: {
+    cfg?: Record<string, unknown>;
+    store: AuthProfileStoreSnapshot;
+    profileId: string;
+    agentDir?: string;
+    forceRefresh?: boolean;
+    signal?: AbortSignal;
+  }): Promise<{ apiKey: string; provider: string; email?: string } | null>;
 }
 
 /**

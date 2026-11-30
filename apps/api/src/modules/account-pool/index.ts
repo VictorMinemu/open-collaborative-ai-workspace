@@ -1,6 +1,8 @@
 import type { ApiModule, Core } from "../../core";
+import { registerAccountPoolJobs } from "./keepalive";
 import { type AccountPoolDeps, registerAccountPoolRoutes } from "./routes";
 
+export { announcePoolAlert, listPoolAlerts, poolAlertRecipients } from "./alerts";
 export {
   CLAUDE_OAUTH,
   type ClaudeSignIns,
@@ -22,6 +24,26 @@ export {
   type DeviceSignIns,
   deviceSignInKey,
 } from "./device-sign-ins";
+export { runTokenExpiryPass, type TokenExpiryResult } from "./expiry";
+export {
+  type CredentialHealthActor,
+  type CredentialHealthResult,
+  type CredentialHealthSource,
+  type CredentialHealthUpdate,
+  type PoolHealthPorts,
+  recordTransientFailure,
+  setCredentialHealth,
+  type TransientFailureInput,
+  type TransientFailureResult,
+} from "./health";
+export {
+  keepAliveDue,
+  keepAliveSingletonKey,
+  keepAliveTick,
+  type OrgKeepAliveResult,
+  registerAccountPoolJobs,
+  runOrgKeepAlive,
+} from "./keepalive";
 export {
   earliestPoolReset,
   everyAccountLimitedSentence,
@@ -52,6 +74,7 @@ export {
 export { applySlotsSync, type SlotsSyncOptions, type SlotsSyncResult } from "./slots";
 export {
   addClaudeToken,
+  credentialExpiry,
   insertPoolAccount,
   listPoolAccounts,
   loadPoolPolicy,
@@ -67,6 +90,8 @@ export {
   removeCellProfiles,
   removePoolAccount,
   reorderPool,
+  type TokenWriteOptions,
+  tokenExpiry,
   toPoolAccount,
   updatePoolAccount,
   updatePoolPolicy,
@@ -102,6 +127,9 @@ export function createAccountPoolModule(core: Core, deps: AccountPoolDeps = {}):
     name: "account-pool",
     register(app) {
       registerAccountPoolRoutes(app, core, deps);
+      // 07.13.1.1.1 (D-06, D-07): the bots' 6-hourly keep-alive and the daily token expiry pass. Workers and ticks
+      // register here, before `core.jobs` starts (onReady).
+      registerAccountPoolJobs(core);
     },
   };
 }

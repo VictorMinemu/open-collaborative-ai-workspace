@@ -3,6 +3,7 @@
  * the real 2026.9.7 `openai` device-code method (openUrl(verification URL) first, then prompter.deviceCode,
  * then the credential lands in the auth store). The real module is exercised by the container smoke test.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   AUTH_AGENT_ID,
@@ -237,8 +238,20 @@ describe("OpenClaw auth driver", () => {
     expect(await driver.status("openai-codex")).toEqual({ email: "owner@example.test", planType: "pro" });
     const listed = await driver.profiles?.("openai-codex");
     expect(listed).toEqual([
-      { profileId: "openai:owner@example.test", email: "owner@example.test", planType: "pro", usable: true },
-      { profileId: POOL_B, email: "bots@example.test", planType: "plus", usable: true },
+      {
+        profileId: "openai:owner@example.test",
+        email: "owner@example.test",
+        planType: "pro",
+        usable: true,
+        expiresAt: expect.stringMatching(/Z$/),
+      },
+      {
+        profileId: POOL_B,
+        email: "bots@example.test",
+        planType: "plus",
+        usable: true,
+        expiresAt: expect.stringMatching(/Z$/),
+      },
     ]);
     expect(JSON.stringify(listed)).not.toMatch(/SECRET/);
   });
@@ -254,12 +267,88 @@ describe("OpenClaw auth driver", () => {
       },
     };
     expect(profilesFromStore(store, "openai")).toEqual([
-      { profileId: "openai:a@b.c", email: "a@b.c", planType: "pro", usable: true },
-      { profileId: "openai:pool-x", email: "x@y.z", planType: null, usable: false },
-      { profileId: "openai:pool-y", email: "y@y.z", planType: null, usable: true },
+      { profileId: "openai:a@b.c", email: "a@b.c", planType: "pro", usable: true, expiresAt: null },
+      { profileId: "openai:pool-x", email: "x@y.z", planType: null, usable: false, expiresAt: null },
+      { profileId: "openai:pool-y", email: "y@y.z", planType: null, usable: true, expiresAt: null },
     ]);
     expect(profilesFromStore(undefined, "openai")).toEqual([]);
     // The first usable one, as before.
     expect(accountFromStore(store, "openai")).toEqual({ email: "a@b.c", planType: "pro" });
+  });
+
+  // 07.13.1.1.1 (D-08, review HI-04): a credential OpenClaw left FAILED-fenced is not a sign-in; a PENDING fence is a
+  // refresh in flight (OCW's keep-alive or OpenClaw's own lazy refresh) and still a sign-in. Every profile carries
+  // OpenClaw's stored expiry. Fence shapes from the pinned image (testing/fixtures/openclaw-2026.9.7-oauth.json).
+  it("a failed fence is not usable; a pending fence is (a refresh in flight); every profile carries its expiry", () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL("./testing/fixtures/openclaw-2026.9.7-oauth.json", import.meta.url), "utf8"),
+    ) as {
+      fence: {
+        prefix: string;
+        shape: { claimHexChars: number; digestHexChars: number };
+        pending: { accessAfterPrefix: string; refreshAfterPrefix: string };
+        failed: { accessAfterPrefix: string; refreshAfterPrefix: string };
+      };
+    };
+    const { prefix, shape, pending, failed } = fixture.fence;
+    const fill = (template: string) =>
+      template
+        .replace("<claim>", "c".repeat(shape.claimHexChars))
+        .replace("<digest>", "d".repeat(shape.digestHexChars));
+    const expires = Date.parse("2026-12-08T12:00:00.000Z");
+    const store = {
+      profiles: {
+        "openai:pool-f": {
+          type: "oauth",
+          provider: "openai",
+          email: "f@y.z",
+          access: prefix + fill(failed.accessAfterPrefix),
+          refresh: prefix + fill(failed.refreshAfterPrefix),
+          expires: 1,
+        },
+        "openai:pool-p": {
+          type: "oauth",
+          provider: "openai",
+          access: prefix + fill(pending.accessAfterPrefix),
+          refresh: prefix + fill(pending.refreshAfterPrefix),
+          expires: 1,
+        },
+        "openai:pool-h": {
+          type: "oauth",
+          provider: "openai",
+          access: "a",
+          refresh: prefix + fill(failed.refreshAfterPrefix),
+        },
+        "openai:pool-ok": {
+          type: "oauth",
+          provider: "openai",
+          email: "ok@y.z",
+          access: "a",
+          refresh: "r",
+          expires,
+        },
+        "openai:pool-bad": { type: "oauth", provider: "openai", refresh: "r", expires: "soon" },
+      },
+    };
+    expect(profilesFromStore(store, "openai")).toEqual([
+      { profileId: "openai:pool-f", email: "f@y.z", planType: null, usable: false, expiresAt: null },
+      { profileId: "openai:pool-p", email: null, planType: null, usable: true, expiresAt: null },
+      { profileId: "openai:pool-h", email: null, planType: null, usable: false, expiresAt: null },
+      {
+        profileId: "openai:pool-ok",
+        email: "ok@y.z",
+        planType: null,
+        usable: true,
+        expiresAt: "2026-12-08T12:00:00.000Z",
+      },
+      { profileId: "openai:pool-bad", email: null, planType: null, usable: true, expiresAt: null },
+    ]);
+    // The pending one is the first usable credential: still signed in while OpenClaw refreshes it.
+    expect(accountFromStore(store, "openai")).toEqual({ email: null, planType: null });
+    const { "openai:pool-p": _pending, ...withoutPending } = store.profiles;
+    expect(accountFromStore({ profiles: withoutPending }, "openai")).toEqual({
+      email: "ok@y.z",
+      planType: null,
+    });
   });
 });

@@ -7,6 +7,7 @@ import {
   AgentChannelPostMessage,
   AgentChannelPostMessageResponse,
   AgentChannelProviderAuthReport,
+  AgentChannelRuntimeHealReport,
   AgentChannelRuntimeReport,
   AgentChannelStatusReport,
   AgentChannelTyping,
@@ -646,6 +647,42 @@ export function createAgentChannelModule(
             },
             async (req) => {
               await presence.reportRuntime(cellOf(req).organizationId, req.body.paused);
+              return { ok: true as const };
+            },
+          );
+
+          // 07.13.1.1.1 (D-03): the cell met OpenClaw's agent-database identity error and restarts its gateway once
+          // (or, rate-limited on its side, does not). Audited in the cell's own organization with the reason and the
+          // bot's id only; a bot of another organization is a 404; at most 10 reports an hour per cell.
+          const runtimeHealLimit = scope.rateLimit({
+            max: 10,
+            timeWindow: "1 hour",
+            keyGenerator: (req) => `agent-channel-runtime-heal:${cellOf(req).organizationId}`,
+          });
+          scope.post(
+            "/runtime-heal",
+            {
+              ...cellRoute,
+              // After the cell hook (onRequest), so the key is the cell's organization.
+              preHandler: runtimeHealLimit,
+              schema: { tags, security: bearer, body: AgentChannelRuntimeHealReport, response: { 200: Ok } },
+            },
+            async (req) => {
+              const ctx = { organizationId: cellOf(req).organizationId, userId: null };
+              const body = req.body;
+              await core.db.withTenant(ctx, async (tx) => {
+                if (body.agentId !== null && !(await findAgent(tx, body.agentId))) {
+                  throw notFound("Agent not found in this cell", "agent_not_found");
+                }
+                await core.audit.record(tx, {
+                  action: body.restarting ? "agent.runtime_restarted" : "agent.runtime_restart_refused",
+                  resourceType: "agent",
+                  resourceId: body.agentId,
+                  actorKind: "system",
+                  clientKind: "agent",
+                  metadata: { reason: body.reason, agentId: body.agentId },
+                });
+              });
               return { ok: true as const };
             },
           );

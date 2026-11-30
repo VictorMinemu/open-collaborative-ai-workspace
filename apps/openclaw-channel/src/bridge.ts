@@ -1,4 +1,6 @@
 import {
+  AccountPoolKeepAliveEvent,
+  type AccountPoolKeepAliveEvent as AccountPoolKeepAliveEventType,
   AgentAutomationItemEvent,
   type AgentAutomationItemEvent as AgentAutomationItemEventType,
   AgentAutomationRunEvent,
@@ -26,6 +28,12 @@ import {
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
 import { sleep } from "./backoff.js";
 import type { DurableFrame, EventStreamLogger } from "./event-stream.js";
+import {
+  agentDbIdentityMessage,
+  type GatewayHeal,
+  type HealOutcome,
+  identityStreakThreshold,
+} from "./gateway-heal.js";
 import { handleMcpProbe, type probeMcpServer } from "./mcp-probe.js";
 import {
   type MappedMention,
@@ -39,9 +47,15 @@ import {
   replyIdempotencyKey,
 } from "./mention-mapper.js";
 import type { PluginInstaller } from "./plugin-installer.js";
-import type { AgentProvisioningResult } from "./reconciler.js";
+import {
+  type AgentProvisioningResult,
+  providerNotConfiguredDetail,
+  SUBSCRIPTION_NOT_SIGNED_IN,
+  SUBSCRIPTION_WITHHELD,
+} from "./reconciler.js";
 import type { SubscriptionAuth } from "./subscription-auth.js";
 import type { TaskTurnOutcome } from "./tool-guard.js";
+import type { TurnAuth, TurnAuthVerdict } from "./turn-auth.js";
 import { CONSULT_TOOL_NAME, TASK_CONTINUE_TOOL, TASK_TOOL_NAMES } from "./turn-scoped-tools.js";
 
 /**
@@ -123,6 +137,34 @@ export type BridgeOptions = {
    * after every cell sync and after every bot turn, while OpenClaw's auth-failure window is still open. Never throws.
    */
   poolHealth?: { check(): Promise<void> };
+  /**
+   * 07.13.1.1.1 (D-06): the pool keep-alive (keepalive.ts `createCellKeepAlive`) for `account_pool.keepalive.v1`;
+   * omitted → those commands are ignored. Runs in the background; never throws.
+   */
+  keepAlive?: {
+    handle(event: AccountPoolKeepAliveEventType): Promise<void>;
+    /** Review CR-02: holds forced refreshes for the heal; resolves once none is in flight in OpenClaw. */
+    pause?(): Promise<void>;
+    resume?(): void;
+  };
+  /**
+   * 07.13.1.1.1 (D-04, D-05, D-08): reads credential refusals from OpenClaw's auth state after a failed or silent
+   * attempt (turn-auth.ts `createTurnAuth`); omitted → only the delivered-text fallback. Never throws.
+   */
+  turnAuth?: TurnAuth;
+  /** Clock for the status re-sync window and the attempt start (OpenClaw's `lastFailureAt`); default `Date.now`. */
+  now?: () => number;
+  /**
+   * 07.13.1.1.1 (D-03): the self-heal for OpenClaw's stale agent-database owner (gateway-heal.ts `createGatewayHeal`);
+   * omitted → identity errors take the usual retry path.
+   */
+  heal?: GatewayHeal;
+  /** Wait before the same turn is dispatched again after an identity error (default IDENTITY_RETRY_MS). */
+  identityRetryMs?: number;
+  /** How long a heal waits for the other turns in flight before it gives up (default HEAL_DRAIN_MS). */
+  healDrainMs?: number;
+  /** How long a turn waits for the process to stop after a restart was decided (default HEAL_RESTART_WAIT_MS). */
+  healRestartWaitMs?: number;
 };
 
 /**
@@ -131,6 +173,8 @@ export type BridgeOptions = {
  */
 type ChainFacts = {
   eventId: string;
+  /** The event's seq on the cell stream (every delivered turn event carries it; review HI-03's replay record). */
+  seq?: number;
   agent: { id: string };
   type?: string;
   origin?: unknown;
@@ -180,14 +224,78 @@ function rawChainFacts(type: string, data: unknown): ChainFacts | null {
 
 export const FAILURE_REPLY = "Sorry, I couldn't generate a reply right now. Please try again in a moment.";
 
-/** Reply when the model provider rejected the cell's credentials (bad key, expired/revoked sign-in). */
+/**
+ * Reply when the model provider rejected the cell's credentials (bad key, expired/revoked sign-in). Bot accounts live in
+ * the account pool first; an organization key or a Models page sign-in in Settings › Models.
+ */
 export const AUTH_FAILURE_REPLY =
-  "I couldn't reach my model: the provider rejected my credentials. An admin can reconnect it in Settings › Models.";
+  "I couldn't reach my model: the provider rejected my credentials. An admin can reconnect it in Settings › Account pool (or Settings › Models).";
+
+/** Review LO-03: the account pool withholds the bot's provider (every bot account is off or needs a new sign-in). */
+export const POOL_WITHHELD_REPLY =
+  "I couldn't reach my model: every bot account for it is off or needs a new sign-in. An admin can fix it in Settings › Account pool.";
+
+/** 07.13.1.1.1 (D-03): a bot in `error` because its model provider is not in the cell's config. */
+export const PROVIDER_MISSING_REPLY =
+  "I'm not set up yet: my model provider isn't configured. An admin can fix it in Settings › Models.";
+
+/** 07.13.1.1.1 (D-03): a bot in `error` for any other (or an unknown) reason. */
+export const UNAVAILABLE_REPLY = "I can't answer right now. An admin needs to check me in Settings › Bots.";
+
+/** A bot in `error` re-syncs the cell before answering with its status at most once in this window. */
+export const STATUS_RESYNC_MS = 60_000;
+
+/** 07.13.1.1.1 (D-03): the bot's runtime could not be healed (restart refused, timed out or not enabled). */
+export const RUNTIME_FAILURE_REPLY =
+  "Something went wrong in my runtime. Ask an admin to restart the bots runtime.";
+/** 07.13.1.1.1 (D-03): posted once (`evt:<eventId>:restarting`) when the cell restarts its gateway process. */
+export const RESTARTING_REPLY =
+  "Something went wrong in my runtime. I'm restarting it and will answer here in a minute.";
+/** After one agent-database identity error the same turn is dispatched again this much later. */
+export const IDENTITY_RETRY_MS = 5_000;
+/** A heal waits at most this long for every other turn in flight to end; on timeout nothing is killed. */
+export const HEAL_DRAIN_MS = 120_000;
+/** A turn whose restart was decided waits at most this long for the process to stop, then answers it failed. */
+export const HEAL_RESTART_WAIT_MS = 60_000;
+
+/**
+ * 07.13.1.1.1 (D-03): the fixed sentence a bot in `error` answers with, chosen by the reconciler's exact detail (never
+ * by matching free text): no sign-in → AUTH_FAILURE_REPLY, withheld by the pool → POOL_WITHHELD_REPLY; provider missing →
+ * PROVIDER_MISSING_REPLY; anything else (or no result) → UNAVAILABLE_REPLY.
+ */
+export function statusReplyFor(agent: CellAgent, result: AgentProvisioningResult | undefined): string {
+  const detail = result?.detail;
+  if (detail === SUBSCRIPTION_WITHHELD) return POOL_WITHHELD_REPLY;
+  if (detail === SUBSCRIPTION_NOT_SIGNED_IN) return AUTH_FAILURE_REPLY;
+  if (detail !== undefined) {
+    const slash = agent.modelRef.indexOf("/");
+    const providerId = slash > 0 ? agent.modelRef.slice(0, slash) : agent.model.providerId;
+    if (detail === providerNotConfiguredDetail(providerId)) return PROVIDER_MISSING_REPLY;
+  }
+  return UNAVAILABLE_REPLY;
+}
 
 /** OpenClaw's own user-facing text for a failed turn; never forward it, treat it as a failure. */
 const OPENCLAW_GENERIC_FAILURE = /^\W*Something went wrong while processing your request/i;
-/** OpenClaw's text when the provider answered 401/403 (e.g. a ChatGPT sign-in that is no longer valid). */
-const OPENCLAW_AUTH_FAILURE = /^\W*Authentication failed \(provider returned HTTP 40[13]\)/i;
+/**
+ * OpenClaw's texts when the provider refused the credentials, anchored at the start after the warning sign. 07.13.1.1.1
+ * (D-04): 2026.9.7's real copies, pinned by testing/fixtures/openclaw-2026.9.7-failure-copies.json (file and line in
+ * /app/dist). A fallback only: the bridge reads refusals from OpenClaw's auth state first (turn-auth.ts), and text never
+ * triggers a refresh or an account report.
+ */
+const OPENCLAW_AUTH_FAILURES: readonly RegExp[] = [
+  // user-facing-text:343 (a 401/403 sanitized from the raw error).
+  /^\W*Authentication failed \(provider returned HTTP 40[13]\)/i,
+  // assistant-request-failure-copy:21-22,52-54 (`⚠️ <provider>/<model> request failed (authentication failed, HTTP 401).`).
+  /^\W*[^\s()]{1,200} request failed \((?:authentication failed|authentication was rejected)[,)]/i,
+  // oauth-refresh-failure:127, optionally wrapped by "Agent failed before reply: " (commentary-progress-owner:121).
+  /^\W*(?:Agent failed before reply: )?OAuth token refresh failed for /i,
+  // model-auth-provider:673: the auth store holds no credential for the provider.
+  /^\W*(?:Agent failed before reply: )?No API key found for provider /i,
+  // user-facing-text:579-580,590,598: every saved login of the provider is out for an auth reason.
+  /^\W*Couldn't sign in to [^\n]{1,200}?\. Your saved login looks expired or no longer works/i,
+  /^\W*[^\s]{1,200} isn't accepting your saved login\b/i,
+];
 
 /**
  * OpenClaw's texts when it could not summarize a conversation that outgrew the model's context (2026.9.7:
@@ -213,7 +321,8 @@ export function isOpenClawGenericFailure(text: string): boolean {
 }
 
 export function isOpenClawAuthFailure(text: string): boolean {
-  return OPENCLAW_AUTH_FAILURE.test(text.trim());
+  const trimmed = text.trim();
+  return OPENCLAW_AUTH_FAILURES.some((re) => re.test(trimmed));
 }
 
 /** Code review WR-01: the run ended silent after its model ran (a tool call): not retried. */
@@ -221,6 +330,17 @@ class SilentRunError extends Error {
   constructor() {
     super("the agent ran but produced no visible reply");
     this.name = "SilentRunError";
+  }
+}
+
+/**
+ * Review HI-03: the gateway restarts for this turn. It posted RESTARTING_REPLY and now ends normally (no failure reply,
+ * no turn-done report), so the stream commits its seq; `ack` tells the heal it may signal. The fresh process re-runs it.
+ */
+class HealRestarting extends Error {
+  constructor(readonly ack: () => void) {
+    super("the gateway restarts for this turn");
+    this.name = "HealRestarting";
   }
 }
 
@@ -260,6 +380,112 @@ export function createBridge(opts: BridgeOptions) {
   /** The one refresh queued behind the flight (see `refreshCell`). */
   let queued: Promise<CellSnapshot> | null = null;
   let lastSnapshot: CellSnapshot | undefined;
+  const now = opts.now ?? Date.now;
+  /** 07.13.1.1.1 (D-03): each bot's result from the last reconcile (its real status here, even if a report failed). */
+  const lastResults = new Map<string, AgentProvisioningResult>();
+  /** When a turn for a bot in `error` last re-synced the cell (at most once per STATUS_RESYNC_MS). */
+  let lastStatusResyncAt = Number.NEGATIVE_INFINITY;
+  /** 07.13.1.1.1 (D-03): each bot's consecutive agent-database identity errors (the fixture messages). */
+  const identityStreaks = new Map<string, string[]>();
+  const identityRetryMs = opts.identityRetryMs ?? IDENTITY_RETRY_MS;
+  const healDrainMs = opts.healDrainMs ?? HEAL_DRAIN_MS;
+  const healRestartWaitMs = opts.healRestartWaitMs ?? HEAL_RESTART_WAIT_MS;
+  /**
+   * 07.13.1.1.1 (D-03): the cell-wide dispatch gate. Every turn passes it once before its first dispatch and stays
+   * `inFlight` until it ends; a heal pauses it (new turns wait, undispatched) and drains: it waits until every turn in
+   * flight is either over or itself waiting on the heal.
+   */
+  const inFlight = new Set<symbol>();
+  const waitingOnHeal = new Set<symbol>();
+  let paused: { promise: Promise<void>; resume: () => void } | null = null;
+  let onTurnLeft: (() => void) | null = null;
+
+  /** Waits while the gate is paused, then joins the turns in flight (synchronously, so a drain always sees it). */
+  async function enterGate(token: symbol): Promise<void> {
+    while (paused) {
+      const gate = paused.promise;
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => reject(opts.signal.reason ?? new Error("stopping"));
+        if (opts.signal.aborted) {
+          onAbort();
+          return;
+        }
+        opts.signal.addEventListener("abort", onAbort, { once: true });
+        void gate.then(() => {
+          opts.signal.removeEventListener("abort", onAbort);
+          resolve();
+        });
+      });
+    }
+    inFlight.add(token);
+  }
+
+  function leaveGate(token: symbol): void {
+    inFlight.delete(token);
+    waitingOnHeal.delete(token);
+    onTurnLeft?.();
+  }
+
+  function resumeGate(): void {
+    const gate = paused;
+    paused = null;
+    gate?.resume();
+  }
+
+  /**
+   * Pauses the gate and resolves once no turn is in flight but the ones waiting on the heal; rejects after `ms` (or
+   * when the stream stops) and resumes the gate. On success the gate stays paused until the process stops (or the
+   * caller resumes it).
+   */
+  function drain(ms: number): Promise<void> {
+    if (!paused) {
+      let resume: () => void = () => undefined;
+      const promise = new Promise<void>((r) => {
+        resume = r;
+      });
+      paused = { promise, resume };
+    }
+    return new Promise<void>((resolve, reject) => {
+      const finish = (ok: boolean) => {
+        clearTimeout(timer);
+        opts.signal.removeEventListener("abort", onAbort);
+        onTurnLeft = null;
+        if (ok) {
+          resolve();
+          return;
+        }
+        resumeGate();
+        reject(new Error("other turns still in flight"));
+      };
+      const onAbort = () => finish(false);
+      const timer = setTimeout(() => finish(false), ms);
+      opts.signal.addEventListener("abort", onAbort, { once: true });
+      onTurnLeft = () => {
+        for (const t of inFlight) if (!waitingOnHeal.has(t)) return;
+        finish(true);
+      };
+      onTurnLeft();
+    });
+  }
+
+  /** Resolves true when the stream stops within `ms`, false otherwise. */
+  function stoppedWithin(ms: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      if (opts.signal.aborted) {
+        resolve(true);
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        opts.signal.removeEventListener("abort", onAbort);
+        resolve(false);
+      }, ms);
+      opts.signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
 
   async function reportStatuses(results: AgentProvisioningResult[]): Promise<void> {
     for (const r of results) {
@@ -289,6 +515,8 @@ export function createBridge(opts: BridgeOptions) {
     const readySubscriptions = opts.subscriptions ? await opts.subscriptions.sync(cell) : new Set<string>();
     const { changed, results } = await opts.port.reconcile(cell, { readySubscriptions });
     lastSnapshot = cell;
+    lastResults.clear();
+    for (const r of results) lastResults.set(r.agentId, r);
     log.info?.(
       `cell synced: ${cell.agents.length} bot(s), ${cell.providers.length} provider(s), ${cell.mcpServers?.length ?? 0} MCP server(s)${changed ? ", OpenClaw updated" : ""}`,
     );
@@ -448,6 +676,51 @@ export function createBridge(opts: BridgeOptions) {
     if (facts) await reportSkipped(facts, `seq=${frame.seq}: ${frame.type}`);
   }
 
+  /** The bot's status in this cell: the last reconcile's result, else the API's (a disabled bot stays disabled). */
+  function statusOf(agent: CellAgent): CellAgent["status"] {
+    if (agent.status === "disabled") return "disabled";
+    return lastResults.get(agent.id)?.status ?? agent.status;
+  }
+
+  /**
+   * 07.13.1.1.1 (D-03): a turn for a bot in `error` posts its status sentence once (`evt:<eventId>:status`, typing on
+   * and off) and never reaches OpenClaw; a chain or task turn reports done as `failed`. Ids only in the log.
+   */
+  async function answerStatus(
+    event: ChainFacts,
+    label: string,
+    agent: CellAgent,
+    mention: MappedMention,
+  ): Promise<void> {
+    const stopTyping = startTyping(mention);
+    try {
+      await opts.client
+        .postMessage(
+          {
+            agentId: mention.ocwAgentId,
+            conversationId: mention.conversationId,
+            threadRootMessageId: mention.threadRootId,
+            inReplyToMessageId: mention.messageId,
+            eventId: event.eventId,
+            text: statusReplyFor(agent, lastResults.get(agent.id)),
+            idempotencyKey: `evt:${event.eventId}:status`,
+          },
+          opts.signal,
+        )
+        .catch((error: unknown) => {
+          if (opts.signal.aborted) throw error;
+          const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
+          log.warn?.(`${label} ${event.eventId}: status reply not posted (${status})`);
+        });
+      log.info?.(`${label} ${event.eventId} for bot ${agent.id} in error; answered with its status`);
+    } finally {
+      if (reportsDone(event) && !opts.signal.aborted) {
+        await reportDone(event, mention.ocwAgentId, label, false);
+      }
+      await stopTyping();
+    }
+  }
+
   async function runTurn(
     event: ChainFacts,
     label: string,
@@ -467,6 +740,23 @@ export function createBridge(opts: BridgeOptions) {
       log.info?.(`${label} ${event.eventId} for disabled agent ${agent.id}; skipped`);
       await reportSkipped(event, label);
       return;
+    }
+    // 07.13.1.1.1 (D-01, D-03): a bot in `error` is kept in OpenClaw but never dispatched; it answers why.
+    if (statusOf(agent) === "error") {
+      if (now() - lastStatusResyncAt >= STATUS_RESYNC_MS) {
+        lastStatusResyncAt = now();
+        await refreshCell().catch(() => undefined);
+        agent = agents.get(event.agent.id) ?? agent;
+      }
+      if (agent.status === "disabled") {
+        log.info?.(`${label} ${event.eventId} for disabled agent ${agent.id}; skipped`);
+        await reportSkipped(event, label);
+        return;
+      }
+      if (statusOf(agent) === "error") {
+        await answerStatus(event, label, agent, map(agent));
+        return;
+      }
     }
     const mention = map(agent);
     const doneTurn = reportsDone(event);
@@ -498,11 +788,22 @@ export function createBridge(opts: BridgeOptions) {
         );
       }
     };
+    // 07.13.1.1.1 (D-03): held, undispatched, while a heal drains the cell; when the stream stops meanwhile this
+    // rethrows and the event is replayed after the restart.
+    const gateToken = Symbol(event.eventId);
+    await enterGate(gateToken);
     const stopTyping = startTyping(mention);
+    // 07.13.1.1.1 (D-05): at most one extra attempt per turn after a refused ChatGPT credential was renewed.
+    let authRetried = false;
+    /** Review HI-01: the profiles this turn's forced refresh renewed (the only ones it may report `auth_failed`). */
+    let renewedThisTurn: string[] = [];
+    /** Review HI-03: set when the gateway restarts for this turn; called once the turn has fully ended. */
+    let healAck: (() => void) | null = null;
     try {
       // A just-provisioned agent can be briefly unavailable while OpenClaw hot-applies config or
       // swaps plugin instances: retry while nothing has been delivered yet.
       for (let attempt = 1; ; attempt++) {
+        const attemptStartedAt = now();
         try {
           const held: string[] = [];
           /** OpenClaw's compaction-failure text, held back while it may still be recovered from. */
@@ -531,6 +832,8 @@ export function createBridge(opts: BridgeOptions) {
             },
             opts.signal,
           );
+          // The dispatch went through: OpenClaw opened this bot's database (D-03).
+          identityStreaks.delete(agent.id);
           if (compaction.text !== null) {
             if (run?.ran === true || index > 0 || held.length > 0) {
               // Code review WR-01: a run whose model already ran (or that answered) is never dispatched again; the text
@@ -578,7 +881,69 @@ export function createBridge(opts: BridgeOptions) {
           if (error instanceof TurnRanError) {
             taskAnswered = error.task !== null && (error.task.continued || error.task.finished);
           }
-          if (index > 0 || opts.signal.aborted || attempt >= dispatchAttempts) throw error;
+          // 07.13.1.1.1 (D-03): OpenClaw's stale agent-database owner, recognised only from an error the dispatch threw
+          // before the model ran (never from reply text, never after a tool call). The same turn is dispatched again
+          // after ~5 s; at the streak's threshold the cell is drained and its gateway process restarted once.
+          const identity =
+            opts.heal !== undefined && index === 0 && !opts.signal.aborted && !(error instanceof TurnRanError)
+              ? agentDbIdentityMessage(error)
+              : null;
+          if (identity === null) {
+            identityStreaks.delete(agent.id);
+          } else {
+            const streak = [...(identityStreaks.get(agent.id) ?? []), identity];
+            if (streak.length < identityStreakThreshold(streak)) {
+              identityStreaks.set(agent.id, streak);
+              log.warn?.(
+                `${label} ${event.eventId}: agent database identity error for bot ${agent.id} (${streak.length} in a row); dispatching again`,
+              );
+              await sleep(identityRetryMs, opts.signal);
+              continue;
+            }
+            identityStreaks.delete(agent.id);
+            await healAfterIdentityErrors(event, label, mention, gateToken);
+          }
+          // 07.13.1.1.1 (D-04, D-05, D-08): before nothing was delivered, ask OpenClaw's auth state whether the bot's
+          // provider refused a credential during this attempt (a compaction or reset failure is not about credentials).
+          const authAsked =
+            index === 0 &&
+            !opts.signal.aborted &&
+            opts.turnAuth !== undefined &&
+            !(error instanceof TerminalTurnError && error.reply !== AUTH_FAILURE_REPLY);
+          if (authAsked && opts.turnAuth) {
+            const ran = error instanceof TurnRanError || error instanceof SilentRunError;
+            const auth: TurnAuthVerdict = await opts.turnAuth
+              .after({ agent, snapshot: lastSnapshot, sinceMs: attemptStartedAt, refresh: !authRetried })
+              .catch(() => ({ verdict: "none" }) as const);
+            if (auth.verdict === "refreshed" && !ran && !authRetried) {
+              // A new inbound id (the next attempt number) and outside `dispatchAttempts`; ids and counts only.
+              authRetried = true;
+              renewedThisTurn = auth.profiles;
+              log.info?.(
+                `${label} ${event.eventId}: credential refused, ${auth.profiles.length} profile(s) renewed; one more attempt`,
+              );
+              continue;
+            }
+            if (auth.verdict !== "none") {
+              // Review HI-01: refused again after the renewal → only a profile THIS turn renewed leaves the pool (plan 03
+              // reports `auth_failed`). One refused for the first time on the retry (OpenClaw failed over to it, or
+              // another bot's turn) gets its one forced refresh in the background instead.
+              let again: string[] = [];
+              if (authRetried) {
+                again = auth.profiles.filter((p) => renewedThisTurn.includes(p));
+                const firstTime = auth.profiles.filter((p) => !renewedThisTurn.includes(p));
+                if (again.length > 0) await opts.turnAuth.reportAuthFailed(again).catch(() => undefined);
+                if (firstTime.length > 0) opts.turnAuth.refreshLater?.(firstTime);
+              }
+              log.warn?.(
+                `${label} ${event.eventId}: credential refused (${auth.verdict}, ${auth.profiles.length} profile(s)${again.length > 0 ? `, ${again.length} reported after the renewal` : ""})`,
+              );
+              throw new TerminalTurnError("the model provider refused the credentials", AUTH_FAILURE_REPLY);
+            }
+          }
+          if (index > 0 || opts.signal.aborted || attempt >= dispatchAttempts + (authRetried ? 1 : 0)) {
+            throw error;
+          }
           // Code review WR-01: only a failure before the model produced anything is retried.
           if (
             error instanceof TerminalTurnError ||
@@ -595,6 +960,12 @@ export function createBridge(opts: BridgeOptions) {
       }
     } catch (error) {
       if (opts.signal.aborted) throw error; // stopping: leave the event for the successor to replay
+      if (error instanceof HealRestarting) {
+        // Review HI-03: acknowledged (committed) now; the fresh process re-runs it from the heal record.
+        healAck = error.ack;
+        log.info?.(`${label} ${event.eventId}: acknowledged for the gateway restart; re-run after it`);
+        return;
+      }
       log.error?.(
         `${label} ${event.eventId}: turn failed: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -621,16 +992,194 @@ export function createBridge(opts: BridgeOptions) {
       // 07.7 (D-04): a dispatched chain turn tells the API it ended, after its last post (stopping: nothing is sent,
       // the successor replays the event and reports it). 07.17.1.1.2 (PD-17): so does every task turn; one that
       // continued or finished its task replied, even when it posted nothing.
-      if (doneTurn && !opts.signal.aborted) {
+      // A turn re-run after the restart reports done then (HI-03), never now.
+      if (doneTurn && !opts.signal.aborted && !healAck) {
         await reportDone(event, mention.ocwAgentId, label, index > 0 || taskAnswered);
       }
       await stopTyping();
       // 07.18-19 R2.2: a token the provider refused during this turn is reported while OpenClaw still holds it out.
       if (!opts.signal.aborted) void opts.poolHealth?.check().catch(() => undefined);
+      leaveGate(gateToken);
+      healAck?.();
     }
   }
 
+  /**
+   * 07.13.1.1.1 (D-03): the streak reached its threshold. Asks the heal (which drains the cell first; this turn waits on
+   * it and is not counted; the drain also holds the forced refreshes and waits for the ones in flight, and a running
+   * sign-in refuses it: review CR-02). Always throws:
+   *   - refused (no flag, rate limited, drain timeout, a sign-in) → gate and refreshes resume,
+   *     TerminalTurnError(RUNTIME_FAILURE_REPLY);
+   *   - restarting → RESTARTING_REPLY once (`evt:<eventId>:restarting`), then HealRestarting: the turn ends normally,
+   *     so the stream commits its seq (review HI-03: the turns that finished after it are never replayed) and the heal
+   *     signals only after that acknowledgement. The event is in the heal record and re-run once by the fresh process
+   *     (`replayAfterHeal`); not stopped within healRestartWaitMs → gate and refreshes resume and it is re-run here.
+   */
+  async function healAfterIdentityErrors(
+    event: ChainFacts,
+    label: string,
+    mention: MappedMention,
+    token: symbol,
+  ): Promise<never> {
+    waitingOnHeal.add(token);
+    onTurnLeft?.(); // a drain already under way now has one turn fewer to wait for
+    let outcome: HealOutcome = "refused";
+    let ack: () => void = () => undefined;
+    const acked = new Promise<void>((r) => {
+      ack = r;
+    });
+    try {
+      if (opts.heal) {
+        outcome = await opts.heal.request({
+          agentId: mention.ocwAgentId,
+          drain: drainForHeal,
+          ...(typeof event.seq === "number"
+            ? { replay: { type: event.type ?? AgentChannelEventTypes.mention, seq: event.seq, data: event } }
+            : {}),
+          acked,
+        });
+      }
+    } catch {
+      outcome = "refused";
+    } finally {
+      waitingOnHeal.delete(token);
+    }
+    if (outcome === "refused") {
+      ack();
+      resumeAfterHeal();
+      throw new TerminalTurnError("the bots runtime could not be restarted", RUNTIME_FAILURE_REPLY);
+    }
+    await opts.client
+      .postMessage(
+        {
+          agentId: mention.ocwAgentId,
+          conversationId: mention.conversationId,
+          threadRootMessageId: mention.threadRootId,
+          inReplyToMessageId: mention.messageId,
+          eventId: event.eventId,
+          text: RESTARTING_REPLY,
+          idempotencyKey: `evt:${event.eventId}:restarting`,
+        },
+        opts.signal,
+      )
+      .catch((error: unknown) => {
+        if (opts.signal.aborted) throw error;
+        const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
+        log.warn?.(`${label} ${event.eventId}: restart reply not posted (${status})`);
+      });
+    restartTriggers.push(event);
+    watchRestart();
+    throw new HealRestarting(ack);
+  }
+
+  /** Lifts everything a heal held: the dispatch gate and the forced refreshes. */
+  function resumeAfterHeal(): void {
+    resumeGate();
+    opts.keepAlive?.resume?.();
+  }
+
+  /**
+   * Review CR-02: the heal's drain. Refused while a subscription sign-in runs (its token exchange could be cut). Holds
+   * the forced refreshes first (none starts from now), then waits, within one `healDrainMs` budget, for every other turn
+   * and every refresh OpenClaw is still running (a slow one past the keep-alive's 60 s wait included). On any failure
+   * everything is resumed and the heal is refused; on success the gate and the refreshes stay held until the signal.
+   */
+  async function drainForHeal(): Promise<void> {
+    const signInRunning = () => (opts.subscriptions?.running().length ?? 0) > 0;
+    if (signInRunning()) throw new Error("a subscription sign-in is running");
+    const startedAt = Date.now();
+    const refreshesIdle = opts.keepAlive?.pause?.() ?? Promise.resolve();
+    try {
+      await drain(healDrainMs);
+    } catch (error) {
+      opts.keepAlive?.resume?.();
+      throw error;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const idle = await Promise.race([
+        refreshesIdle.then(() => true),
+        new Promise<boolean>((r) => {
+          timer = setTimeout(() => r(false), Math.max(0, healDrainMs - (Date.now() - startedAt)));
+        }),
+      ]);
+      if (!idle) throw new Error("a forced refresh is still running");
+      if (signInRunning()) throw new Error("a subscription sign-in started");
+    } catch (error) {
+      resumeAfterHeal();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Review HI-03: the turns the gateway restarts for (acknowledged, recorded in the heal record for one re-run). */
+  const restartTriggers: ChainFacts[] = [];
+  let watchingRestart = false;
+  /** Events re-run after a restart: the same event arriving from the stream as well is skipped (never twice). */
+  const replayedEventIds = new Set<string>();
+
+  /**
+   * The process should stop within `healRestartWaitMs` of the decision. If it does not (the signal failed), the heal is
+   * over here: the gate and the refreshes resume and the acknowledged triggers are re-run in this process (their record
+   * is taken, so a later start does not re-run them again).
+   */
+  function watchRestart(): void {
+    if (watchingRestart) return;
+    watchingRestart = true;
+    void stoppedWithin(healRestartWaitMs).then(async (stopped) => {
+      if (stopped) return;
+      log.warn?.("the gateway process did not restart in time; resuming and answering the held turns here");
+      resumeAfterHeal();
+      await opts.heal?.takeReplay().catch(() => []);
+      const triggers = restartTriggers.splice(0);
+      watchingRestart = false;
+      for (const t of triggers) {
+        if (typeof t.seq !== "number") continue;
+        await handleFrameNow({ type: t.type ?? AgentChannelEventTypes.mention, seq: t.seq, data: t }).catch(
+          () => undefined,
+        );
+      }
+    });
+  }
+
+  /**
+   * Review HI-03: after a restart, the triggers the previous process acknowledged are re-run once (taken from the heal
+   * record). Called once the cell is synced; runs them concurrently with the stream, never twice.
+   */
+  async function replayAfterHeal(): Promise<void> {
+    const frames = (await opts.heal?.takeReplay().catch(() => [])) ?? [];
+    if (frames.length === 0) return;
+    log.info?.(`re-running ${frames.length} turn(s) held by the gateway restart`);
+    for (const f of frames) {
+      const id = (f.data as { eventId?: unknown } | null)?.eventId;
+      if (readableId(id)) replayedEventIds.add(id);
+    }
+    await Promise.all(
+      frames.map((f) =>
+        handleFrameNow({ type: f.type, seq: f.seq, data: f.data }).catch((error: unknown) => {
+          if (opts.signal.aborted) return;
+          log.warn?.(
+            `seq=${f.seq}: re-run after the restart failed (${error instanceof Error ? error.name : "error"})`,
+          );
+        }),
+      ),
+    );
+  }
+
+  /** The stream's entry: a turn event already re-run after the restart is skipped. */
   async function handleFrame(frame: DurableFrame): Promise<void> {
+    if (replayedEventIds.size > 0 && TURN_EVENT_TYPES.has(frame.type)) {
+      const id = (frame.data as { eventId?: unknown } | null)?.eventId;
+      if (readableId(id) && replayedEventIds.has(id)) {
+        log.info?.(`seq=${frame.seq}: ${frame.type} already re-run after the restart; skipped`);
+        return;
+      }
+    }
+    await handleFrameNow(frame);
+  }
+
+  async function handleFrameNow(frame: DurableFrame): Promise<void> {
     switch (frame.type) {
       case AgentChannelEventTypes.mention: {
         const parsed = AgentMentionEvent.safeParse(frame.data);
@@ -805,6 +1354,31 @@ export function createBridge(opts: BridgeOptions) {
         }
         return;
       }
+      case AgentChannelEventTypes.accountPoolKeepAlive: {
+        const keepAlive = opts.keepAlive;
+        if (!keepAlive) {
+          log.info?.(`seq=${frame.seq}: ${frame.type} ignored (pool keep-alive not available)`);
+          return;
+        }
+        // Ids only, but still untrusted until parsed; the warning names the seq and the field path only.
+        const parsed = AccountPoolKeepAliveEvent.safeParse(frame.data);
+        if (!parsed.success) {
+          log.warn?.(
+            `seq=${frame.seq}: invalid ${frame.type} payload; skipped (${parsed.error.issues[0]?.path.join(".") || "?"})`,
+          );
+          return;
+        }
+        // Runs in the background, like a sign-in: a slow refresh never holds the cursor, and a lost command is repeated
+        // by the API's next keep-alive tick.
+        void Promise.resolve()
+          .then(() => keepAlive.handle(parsed.data))
+          .catch(() => {
+            log.warn?.(
+              `seq=${frame.seq}: pool keep-alive ${parsed.data.requestId} failed; repeated by the next tick`,
+            );
+          });
+        return;
+      }
       default:
         log.info?.(`seq=${frame.seq}: ignoring unknown event type ${frame.type}`);
     }
@@ -813,6 +1387,7 @@ export function createBridge(opts: BridgeOptions) {
   return {
     refreshCell,
     handleFrame,
+    replayAfterHeal,
     handleMention,
     handleCardAction,
     handleAutomationRun,

@@ -159,6 +159,12 @@ Then sign in as that account. Neither needs a browser on the server:
 For a system unit, run them as its account: `sudo -u <account> -i claude auth login`. The doctor prints these lines
 with the right account.
 
+ChatGPT accounts of the organization's [account pool](self-hosting/account-pool.md) signed in on this server stay
+signed in even when no session uses them, with runtime 0.5.4 or newer (which the server gets through its
+[self-update](#updates)): every few days the runtime asks Codex to renew each idle one, without calling a model
+([ADR-0048](adr/0048-subscription-pool-keep-alive-and-bot-reliability.md)). One that can no longer be renewed shows
+**Needs sign-in** in Settings › Account pool, and **Reconnect** there signs it in again on this server.
+
 ### `~/.ocw/service.env`
 
 An optional file for the runtime's environment, such as `CLAUDE_CODE_OAUTH_TOKEN`, `HTTPS_PROXY` or

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn as spawnChild } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
@@ -46,7 +46,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import { type WebSocket, WebSocketServer } from "ws";
 import { CodexSlotStore } from "./accounts/codex-slots.js";
 import type { ChildFactoryOptions, ManagedChild } from "./browser/manager.js";
-import { CodexRuntime } from "./codex/codex-runtime.js";
+import { type AppServerProcess, CodexRuntime } from "./codex/codex-runtime.js";
 import { setBrowserOptIn, setFullAccessOptIn, setIsolatedServer, setRuntimeUpdatesLevel } from "./config.js";
 import { type ControlRequest, controlRequest } from "./control-socket.js";
 import { Daemon, SELF_UPDATE_UNAVAILABLE_MESSAGE, toBrowserApiUrl, toRuntimeFileUrl } from "./daemon.js";
@@ -3885,6 +3885,8 @@ describe("07.18 pool accounts on the device (D-02, D-07, PD-03, PD-04, PD-05)", 
           signedIn: true,
           planType: "plus",
           usage: null,
+          auth: "unknown",
+          lastRefreshAt: null,
         },
         {
           slotId: b.slotId,
@@ -3893,6 +3895,8 @@ describe("07.18 pool accounts on the device (D-02, D-07, PD-03, PD-04, PD-05)", 
           signedIn: false,
           planType: null,
           usage: null,
+          auth: "unknown",
+          lastRefreshAt: null,
         },
       ],
     });
@@ -4093,7 +4097,16 @@ describe("07.18-08 account.login / account.logout (D-02, D-10, PD-10)", () => {
     expect(frames[syncIndex]).toEqual({
       type: "accounts.sync",
       codexSlots: [
-        { slotId, label: "ops@acme", origin: "server", signedIn: true, planType: "pro", usage: null },
+        {
+          slotId,
+          label: "ops@acme",
+          origin: "server",
+          signedIn: true,
+          planType: "pro",
+          usage: null,
+          auth: "ok",
+          lastRefreshAt: expect.any(String),
+        },
       ],
     });
     // Codex ran under the slot, with API keys stripped; no e-mail, no token, no path left the device.
@@ -4306,6 +4319,158 @@ describe("07.18-11 the Codex catalog under a slot when the device's own login is
     const caps = await server.frame("capabilities");
     expect(caps.catalogs).toEqual([]);
     expect(spawned).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 07.13.1.1.1 (D-07): idle Codex slots are kept alive by their own Codex (`account/read { refreshToken: true }`) and
+// the server hears each slot's health. The offline fake (`accounts/fake-codex/fake-codex-accounts.mjs`) runs as a real
+// child under scratch slot homes; no real Codex, no real account, no model call. Short timers through the test seam.
+
+const FAKE_CODEX_ACCOUNTS = fileURLToPath(
+  new URL("./accounts/fake-codex/fake-codex-accounts.mjs", import.meta.url),
+);
+
+describe("07.13.1.1.1 slot keep-alive (D-07)", () => {
+  let refreshKnob = "ok";
+  let readsLog: string;
+  let spawnedHomes: string[];
+  const reads = () =>
+    existsSync(readsLog) ? readFileSync(readsLog, "utf8").trim().split("\n").filter(Boolean) : [];
+
+  async function keepAliveDaemon(o: { keepAlive?: boolean } = {}): Promise<void> {
+    await daemon.stop();
+    spawnedHomes = [];
+    readsLog = join(home, "reads.jsonl");
+    daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex-default") },
+      token: "device-token-123",
+      config: { serverUrl: server.url },
+      runtimes: (allowFullAccess) => [
+        new CodexRuntime({
+          allowFullAccess,
+          // No catalog: only the keep-alive spawns here.
+          detect: async () => ({ id: "codex", installed: false, version: null, loggedIn: false }),
+          spawnAppServer: ({ cwd, env, args }) => {
+            spawnedHomes.push(env.CODEX_HOME ?? "");
+            const child = spawnChild(process.execPath, [FAKE_CODEX_ACCOUNTS, ...(args ?? [])], {
+              cwd,
+              env: {
+                ...(env as NodeJS.ProcessEnv),
+                FAKE_CODEX_REFRESH: refreshKnob,
+                FAKE_CODEX_LOG: readsLog,
+              },
+              stdio: ["pipe", "pipe", "pipe"],
+            });
+            return child as unknown as AppServerProcess;
+          },
+        }),
+      ],
+      logger: silentLogger,
+      controlSocket: socketPath(),
+      link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+      ...(o.keepAlive === false
+        ? {}
+        : { slotKeepAlive: { initialDelayMs: [20, 20] as const, intervalMs: 150, jitterMs: 0 } }),
+    });
+  }
+
+  async function signedInSlot(label = "ops@acme"): Promise<string> {
+    const slot = await daemon.codexSlots.create({ label, origin: "server" });
+    writeFileSync(join(daemon.codexSlots.homeOf(slot.slotId), "auth.json"), JSON.stringify({ fake: true }));
+    return slot.slotId;
+  }
+
+  afterEach(() => {
+    refreshKnob = "ok";
+  });
+
+  it("a signed-in slot never refreshed is renewed and accounts.sync reports auth ok and lastRefreshAt", async () => {
+    await keepAliveDaemon();
+    const slotId = await signedInSlot();
+    await daemon.start();
+    const sync = await server.frame(
+      "accounts.sync",
+      (f) => f.codexSlots.some((s) => s.slotId === slotId && s.auth === "ok"),
+      10_000,
+    );
+    const slot = sync.codexSlots.find((s) => s.slotId === slotId);
+    expect(slot).toMatchObject({ signedIn: true, auth: "ok", planType: "plus" });
+    expect(Date.parse(slot?.lastRefreshAt ?? "")).toBeGreaterThan(Date.now() - 60_000);
+    expect(reads()[0]).toBe(JSON.stringify({ refreshToken: true }));
+    expect(spawnedHomes[0]).toBe(daemon.codexSlots.homeOf(slotId));
+    // Refreshed today: the next runs leave it alone.
+    await sleep(400);
+    expect(reads()).toHaveLength(1);
+    // No e-mail, no path, nothing of the credentials file left the device.
+    const wire = JSON.stringify(server.allFrames);
+    expect(wire).not.toContain("someone@example.test");
+    expect(wire).not.toContain(home);
+    expect(wire).not.toContain('fake\\":true');
+  }, 20_000);
+
+  it("a refused refresh reports needs_sign_in and the slot is not tried again", async () => {
+    refreshKnob = "terminal";
+    await keepAliveDaemon();
+    const slotId = await signedInSlot();
+    await daemon.start();
+    const sync = await server.frame(
+      "accounts.sync",
+      (f) => f.codexSlots.some((s) => s.slotId === slotId && s.auth === "needs_sign_in"),
+      10_000,
+    );
+    expect(sync.codexSlots[0]).toMatchObject({ auth: "needs_sign_in", lastRefreshAt: null });
+    await sleep(450);
+    expect(reads()).toHaveLength(1);
+    expect(JSON.stringify(server.allFrames)).not.toContain("could not be refreshed");
+  }, 20_000);
+
+  it("a daemon without slots never spawns Codex; without the seam a test daemon never starts the keep-alive", async () => {
+    await keepAliveDaemon();
+    await daemon.start();
+    await server.frame("hello");
+    await sleep(400);
+    expect(spawnedHomes).toEqual([]);
+
+    await keepAliveDaemon({ keepAlive: false });
+    await signedInSlot();
+    await daemon.start();
+    await server.frame("hello");
+    await sleep(300);
+    expect(spawnedHomes).toEqual([]);
+  }, 20_000);
+
+  it("a completed account.login sets auth ok and the time", async () => {
+    await daemon.stop();
+    const codex = new ScriptedCodexAccounts();
+    daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex-default") },
+      token: "device-token-123",
+      config: { serverUrl: server.url },
+      runtimes: [runtime],
+      logger: silentLogger,
+      controlSocket: socketPath(),
+      link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+      codexAccounts: { spawn: codex.spawn },
+    });
+    await daemon.start();
+    await server.frame("hello");
+    const slotId = randomUUID();
+    const id = randomUUID();
+    const before = Date.now();
+    server.send({
+      id,
+      kind: "account.login",
+      sessionId: id,
+      payload: { provider: "chatgpt", slotId, label: "ops@acme" },
+    });
+    expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+    const sync = await server.frame("accounts.sync", (f) => f.codexSlots.some((s) => s.slotId === slotId));
+    const slot = sync.codexSlots.find((s) => s.slotId === slotId);
+    expect(slot).toMatchObject({ auth: "ok", signedIn: true });
+    expect(Date.parse(slot?.lastRefreshAt ?? "")).toBeGreaterThanOrEqual(before - 1000);
   });
 });
 
