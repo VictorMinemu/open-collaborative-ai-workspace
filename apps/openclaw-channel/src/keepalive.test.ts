@@ -490,14 +490,14 @@ describe("createCellKeepAlive: one run at a time", () => {
     });
     const one = h.keepAlive.handle(event({ requestId: "r-1", profileIds: ["openai:pool-a"] }));
     await expect.poll(() => h.calls.length).toBe(1);
-    const two = h.keepAlive.handle(event({ requestId: "r-2", profileIds: ["openai:pool-a"] }));
+    const two = h.keepAlive.handle(event({ requestId: "r-2", profileIds: ["openai:pool-b"] }));
     const three = h.keepAlive.handle(event({ requestId: "r-3", profileIds: ["openai:pool-a"] }));
     await three;
     expect(h.lines.some((l) => l.includes("r-3") && l.includes("dropped"))).toBe(true);
     expect(h.calls).toEqual(["openai:pool-a"]);
     release();
     await Promise.all([one, two]);
-    expect(h.calls).toEqual(["openai:pool-a", "openai:pool-a"]);
+    expect(h.calls).toEqual(["openai:pool-a", "openai:pool-b"]);
     expect(h.reports).toHaveLength(2);
     expect(h.overlap()).toBe(false);
   });
@@ -588,12 +588,15 @@ describe("createCellKeepAlive: refreshAfterRefusal (D-05)", () => {
     expect(h.reports).toEqual([]);
   });
 
-  it("forces at most one refresh per profile per 10 minutes", async () => {
+  it("forces at most one refresh per profile per 10 minutes (a repeat within it reuses the renewal)", async () => {
     const clock = { t: NOW };
     const h = harness({}, { clock });
     await h.keepAlive.refreshAfterRefusal(["openai:pool-a"]);
     clock.t = NOW + 9 * 60_000;
-    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a"])).toEqual({ refreshed: [], failed: [] });
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a"])).toEqual({
+      refreshed: ["openai:pool-a"],
+      failed: [],
+    });
     expect(h.calls).toEqual(["openai:pool-a"]);
     clock.t = NOW + 10 * 60_000;
     expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a"])).toEqual({
@@ -654,9 +657,97 @@ describe("createCellKeepAlive: refreshAfterRefusal (D-05)", () => {
     await new Promise((r) => setTimeout(r, 5));
     expect(h.calls).toEqual(["openai:pool-a"]);
     release();
-    await Promise.all([run, forced]);
+    const [, answer] = await Promise.all([run, forced]);
     expect(h.overlap()).toBe(false);
-    expect(h.calls.filter((c) => c === "openai:pool-a")).toHaveLength(2);
+    // Review MD-02/MD-03: the refusal waits for the keep-alive's renewal of that profile instead of a second one.
+    expect(h.calls.filter((c) => c === "openai:pool-a")).toHaveLength(1);
+    expect(answer).toEqual({ refreshed: ["openai:pool-a"], failed: [] });
+    expect(h.cleared).toEqual(["openai:pool-a"]);
+  });
+
+  it("two concurrent refusals of one profile share one refresh; both are answered renewed", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const h = harness({
+      "openai:pool-a": async () => {
+        await gate;
+        return { state: "ok", expiresAt: LATER, code: null };
+      },
+    });
+    const one = h.keepAlive.refreshAfterRefusal(["openai:pool-a"]);
+    const two = h.keepAlive.refreshAfterRefusal(["openai:pool-a"]);
+    await new Promise((r) => setTimeout(r, 5));
+    release();
+    expect(await one).toEqual({ refreshed: ["openai:pool-a"], failed: [] });
+    expect(await two).toEqual({ refreshed: ["openai:pool-a"], failed: [] });
+    expect(h.calls).toEqual(["openai:pool-a"]);
+  });
+
+  it("a recent failed forced refresh is neither repeated nor reported again", async () => {
+    const clock = { t: NOW };
+    const h = harness(
+      { "openai:pool-a": { state: "needs_sign_in", expiresAt: null, code: "invalid_grant" } },
+      { clock },
+    );
+    await h.keepAlive.refreshAfterRefusal(["openai:pool-a"]);
+    clock.t = NOW + 5 * 60_000;
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a"])).toEqual({ refreshed: [], failed: [] });
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    expect(h.reports).toHaveLength(1);
+  });
+});
+
+// Review MD-02: every forced rotation is a risk, so a repeated command never rotates the same token again.
+describe("createCellKeepAlive: no needless rotation", () => {
+  it("a keep-alive success within 6 h answers ok from it (no refresh); later it refreshes again", async () => {
+    const clock = { t: NOW };
+    const h = harness({}, { clock });
+    await h.keepAlive.handle(event({ profileIds: ["openai:pool-a"] }));
+    clock.t = NOW + 5 * 60 * 60_000;
+    await h.keepAlive.handle(
+      event({
+        requestId: "0199a000-0000-7000-8000-0000000000r2",
+        profileIds: ["openai:pool-a"],
+        startBefore: new Date(clock.t + 60_000).toISOString(),
+      }),
+    );
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    expect(h.reports[1]?.chatgpt).toEqual([
+      { profileId: "openai:pool-a", state: "ok", expiresAt: LATER, code: null },
+    ]);
+    clock.t = NOW + 6 * 60 * 60_000;
+    await h.keepAlive.handle(
+      event({
+        requestId: "0199a000-0000-7000-8000-0000000000r3",
+        profileIds: ["openai:pool-a"],
+        startBefore: new Date(clock.t + 60_000).toISOString(),
+      }),
+    );
+    expect(h.calls).toEqual(["openai:pool-a", "openai:pool-a"]);
+  });
+
+  it("a refusal within 10 minutes of a keep-alive success is answered renewed without a refresh", async () => {
+    const clock = { t: NOW };
+    const h = harness({}, { clock });
+    await h.keepAlive.handle(event({ profileIds: ["openai:pool-a"] }));
+    clock.t = NOW + 9 * 60_000;
+    expect(await h.keepAlive.refreshAfterRefusal(["openai:pool-a"])).toEqual({
+      refreshed: ["openai:pool-a"],
+      failed: [],
+    });
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    expect(h.cleared).toEqual(["openai:pool-a"]);
+  });
+
+  it("a command whose requestId was already handled (a replay) is ignored", async () => {
+    const h = harness();
+    await h.keepAlive.handle(event({ profileIds: ["openai:pool-a"] }));
+    await h.keepAlive.handle(event({ profileIds: ["openai:pool-a"] }));
+    expect(h.calls).toEqual(["openai:pool-a"]);
+    expect(h.reports).toHaveLength(1);
+    expect(h.lines.some((l) => l.includes("already handled"))).toBe(true);
   });
 
   it("a failed report is logged and swallowed; no token in the answer or the logs", async () => {

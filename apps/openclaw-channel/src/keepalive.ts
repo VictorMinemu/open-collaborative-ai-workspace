@@ -28,6 +28,10 @@ export const KEEPALIVE_TIMEOUT_MS = 60_000;
 export const FORCED_REFRESH_WINDOW_MS = 10 * 60_000;
 /** Review CR-01: after a provider-side refresh failure, no forced refresh (keep-alive or refusal) for this long. */
 export const PROVIDER_BACKOFF_MS = 30 * 60_000;
+/** Review MD-02: a profile this cell renewed less than this long ago is answered from that renewal (the tick's 6 h). */
+export const KEEPALIVE_REPEAT_MS = 6 * 60 * 60_000;
+/** Review MD-02: the keep-alive request ids already handled (a replayed command is ignored). */
+const HANDLED_REQUESTS_KEPT = 64;
 
 type Report = (body: AgentChannelPoolHealthReport) => Promise<void>;
 
@@ -121,6 +125,7 @@ export function createCellKeepAlive(opts: {
   function refreshOne(
     profileId: string,
     late: (health: CellOAuthHealth) => Promise<void>,
+    entry: Forced = claim(profileId),
   ): Promise<CellOAuthHealth> {
     return new Promise<CellOAuthHealth>((resolve) => {
       void exclusive(async () => {
@@ -129,7 +134,12 @@ export function createCellKeepAlive(opts: {
           .then(
             (answer) => sanitize(profileId, answer),
             () => transient(profileId, "unknown"),
-          );
+          )
+          .then((result) => {
+            entry.settled = result;
+            entry.settle(result);
+            return result;
+          });
         let timer: ReturnType<typeof setTimeout> | undefined;
         const first = await Promise.race([
           refreshed,
@@ -151,6 +161,48 @@ export function createCellKeepAlive(opts: {
         void late(result).catch(() => undefined);
       });
     });
+  }
+
+  /**
+   * Review MD-02, MD-03: the last forced refresh this cell asked for, per profile: when it was claimed, the promise of
+   * its real result (OpenClaw's, never the 60 s wait's) and that result once settled. A refresh in flight is awaited,
+   * never doubled; a recent one is reused instead of rotating the same single-use token again.
+   */
+  type Forced = {
+    at: number;
+    real: Promise<CellOAuthHealth>;
+    settle: (h: CellOAuthHealth) => void;
+    settled: CellOAuthHealth | null;
+  };
+  const forced = new Map<string, Forced>();
+
+  function claim(profileId: string): Forced {
+    let settle: (h: CellOAuthHealth) => void = () => undefined;
+    const real = new Promise<CellOAuthHealth>((r) => {
+      settle = r;
+    });
+    const entry: Forced = { at: now(), real, settle, settled: null };
+    forced.set(profileId, entry);
+    return entry;
+  }
+
+  /** A claim that was never refreshed (the circuit breaker stopped first): dropped, its waiters told it did not renew. */
+  function unclaim(profileId: string, entry: Forced): void {
+    if (forced.get(profileId) === entry) forced.delete(profileId);
+    entry.settle(transient(profileId, "unknown"));
+  }
+
+  /**
+   * A forced refresh of this profile that makes another one needless: one in flight (awaited), or one settled less than
+   * `withinMs` ago. `okOnly`: only a success counts (a keep-alive retries a recent failure at its next run anyway).
+   */
+  function reusable(profileId: string, withinMs: number, okOnly: boolean): Promise<CellOAuthHealth> | null {
+    const entry = forced.get(profileId);
+    if (!entry) return null;
+    if (!entry.settled) return entry.real;
+    if (now() - entry.at >= withinMs) return null;
+    if (okOnly && entry.settled.state !== "ok") return null;
+    return entry.real;
   }
 
   /** A refresh that settled after its wait: its real result goes to the API (ok resets, needs_sign_in marks). */
@@ -175,6 +227,8 @@ export function createCellKeepAlive(opts: {
     return [...new Set(ids.filter(isChatgptProfileId))].slice(0, KEEPALIVE_PROFILE_CAP);
   }
 
+  const handledRequests: string[] = [];
+
   async function run(event: AccountPoolKeepAliveEvent): Promise<void> {
     const label = `account pool keep-alive ${event.requestId}`;
     const startBefore = Date.parse(event.startBefore);
@@ -182,6 +236,12 @@ export function createCellKeepAlive(opts: {
       log.info?.(`${label}: ignored (seen after startBefore)`);
       return;
     }
+    if (handledRequests.includes(event.requestId)) {
+      log.info?.(`${label}: ignored (already handled)`);
+      return;
+    }
+    handledRequests.push(event.requestId);
+    if (handledRequests.length > HANDLED_REQUESTS_KEPT) handledRequests.shift();
     const ids = chatgptIds(event.profileIds);
     if (ids.length === 0) {
       log.info?.(`${label}: no ChatGPT pool profile listed`);
@@ -195,6 +255,14 @@ export function createCellKeepAlive(opts: {
       const verdict = await precheck(id);
       if (verdict) results.set(id, verdict);
       else candidates.push(id);
+    }
+    // Review MD-02: a profile renewed by this cell in the last 6 h (a repeated command, a lost report) or being renewed
+    // right now is answered from that renewal, never rotated again.
+    for (const id of [...candidates]) {
+      const reuse = reusable(id, KEEPALIVE_REPEAT_MS, true);
+      if (!reuse) continue;
+      results.set(id, await reuse);
+      candidates.splice(candidates.indexOf(id), 1);
     }
     const untouched = (rest: readonly string[]) => {
       for (const id of rest) results.set(id, transient(id, "unknown"));
@@ -214,7 +282,9 @@ export function createCellKeepAlive(opts: {
       untouched(candidates);
     } else {
       for (const [i, id] of candidates.entries()) {
-        const health = await refreshOne(id, reportLate);
+        // A refusal may have renewed (or be renewing) it since the check above.
+        const reuse = reusable(id, KEEPALIVE_REPEAT_MS, true);
+        const health = reuse ? await reuse : await refreshOne(id, reportLate);
         results.set(id, health);
         if (health.state === "ok") continue;
         // Review CR-01, the circuit breaker: any failed refresh kills a credential in OpenClaw 2026.9.7, so the first
@@ -253,37 +323,50 @@ export function createCellKeepAlive(opts: {
   const endsRefreshes = (h: CellOAuthHealth) =>
     h.state === "transient" || (h.state === "needs_sign_in" && h.code === "fenced");
 
-  const lastForcedAt = new Map<string, number>();
-
   async function refreshAfterRefusal(profileIds: readonly string[]): Promise<RefusalRefresh> {
     const refreshed: string[] = [];
     const failed: CellOAuthHealth[] = [];
-    const due = chatgptIds(profileIds).filter((id) => {
-      const last = lastForcedAt.get(id);
-      return last === undefined || now() - last >= FORCED_REFRESH_WINDOW_MS;
-    });
-    if (due.length === 0) return { refreshed, failed };
-    if (now() < unhealthyUntil) {
-      log.info?.("account pool: forced refresh after a refusal held (a provider failure minutes ago)");
-      return { refreshed, failed };
+    // Review MD-02, MD-03: a refresh of the profile in flight (keep-alive or another turn) is awaited, and one claimed
+    // in the last 10 minutes is reused: at most one forced refresh per profile per window, and a turn refused while
+    // its profile is being renewed gets that renewal instead of a refusal.
+    const reused: Array<[string, Promise<CellOAuthHealth>]> = [];
+    let due: string[] = [];
+    for (const id of chatgptIds(profileIds)) {
+      const reuse = reusable(id, FORCED_REFRESH_WINDOW_MS, false);
+      if (reuse) reused.push([id, reuse]);
+      else due.push(id);
     }
-    // Claimed before the refresh, so a concurrent refusal of the same profile does not force a second one.
-    for (const id of due) lastForcedAt.set(id, now());
-    for (const [i, id] of due.entries()) {
-      const health = await refreshOne(id, async (settled) => {
-        // Renewed after all: the profile deserves its turn back now; anything else is reported as it is.
-        if (settled.state === "ok") await opts.health.clearAuthCooldown(id).catch(() => false);
-        await reportLate(settled);
-      });
+    if (due.length > 0 && now() < unhealthyUntil) {
+      log.info?.("account pool: forced refresh after a refusal held (a provider failure minutes ago)");
+      due = [];
+    }
+    // Claimed before the first refresh, so a concurrent refusal of the same profile awaits this one.
+    const claims = due.map((id) => [id, claim(id)] as const);
+    for (const [i, [id, entry]] of claims.entries()) {
+      const health = await refreshOne(
+        id,
+        async (settled) => {
+          // Renewed after all: the profile deserves its turn back now; anything else is reported as it is.
+          if (settled.state === "ok") await opts.health.clearAuthCooldown(id).catch(() => false);
+          await reportLate(settled);
+        },
+        entry,
+      );
       if (health.state !== "ok") {
         failed.push(health);
         // Review CR-01: stop at the first failure; the rest were never refreshed, so they are not held by the window.
         if (endsRefreshes(health)) holdRefreshes();
-        for (const rest of due.slice(i + 1)) lastForcedAt.delete(rest);
+        for (const [restId, restEntry] of claims.slice(i + 1)) unclaim(restId, restEntry);
         break;
       }
       refreshed.push(id);
       // OpenClaw keeps the profile out until its auth cooldown ends; the renewed credential deserves the retry now.
+      await opts.health.clearAuthCooldown(id).catch(() => false);
+    }
+    for (const [id, reuse] of reused) {
+      // Its owner reported a failure already; a renewal is this turn's too (its cooldown came after it: cleared again).
+      if ((await reuse).state !== "ok") continue;
+      refreshed.push(id);
       await opts.health.clearAuthCooldown(id).catch(() => false);
     }
     const label = "account pool: forced refresh after a refusal";
