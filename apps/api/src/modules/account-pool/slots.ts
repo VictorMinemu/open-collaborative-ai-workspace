@@ -217,7 +217,17 @@ async function updateSlot(
       });
     }
   }
-  const health = slotHealth(report);
+  let health = slotHealth(report);
+  // Review HI-02: an `auth_failed` the server recorded (a session's provider refused the account) is never lifted by the
+  // device's own view: the daemon's slot health never saw it, so its "ok" (or an older daemon's `signedIn`) would
+  // revive a dead account and flip the admins' alert back and forth. Only a new sign-in (`device-sign-ins.ts`) lifts it.
+  if (
+    health?.state === "ok" &&
+    row.credentialState === "needs_sign_in" &&
+    row.needsSignInReason === "auth_failed"
+  ) {
+    health = null;
+  }
   const refreshedAt = report.lastRefreshAt ? new Date(report.lastRefreshAt) : undefined;
   if (health !== null || refreshedAt !== undefined) {
     const next =

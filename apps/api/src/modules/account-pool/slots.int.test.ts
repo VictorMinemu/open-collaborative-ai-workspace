@@ -416,6 +416,28 @@ describe("a slot's own Codex answer decides its health (07.13.1.1.1-06, D-07)", 
     expect(await healthAudits(row.id)).toHaveLength(2);
   });
 
+  // Review HI-02: a Work Zone session's `auth_failed` (the provider refused the account) is the server's verdict. The
+  // daemon's local health never saw it, so its "ok" (or an older daemon's signedIn) must not revive the account; only
+  // a new sign-in on the device does.
+  it("a slot's local ok never lifts an auth_failed the server recorded; nothing is announced", async () => {
+    const slotId = randomUUID();
+    await apply([slot(slotId, { auth: "ok", lastRefreshAt: "2026-11-30T06:00:00.000Z" })]);
+    const row = (await rowBySlot(d.deviceId, slotId))!;
+    await su.query(
+      "update app.account_pool_accounts set credential_state = 'needs_sign_in', needs_sign_in_reason = 'auth_failed' where id = $1",
+      [row.id],
+    );
+    const before = (await alertsOf(row.id)).length;
+    await apply([slot(slotId, { auth: "ok", lastRefreshAt: "2026-11-30T12:00:00.000Z" })]);
+    await apply([slot(slotId, { auth: undefined, signedIn: true })]);
+    expect(await rowBySlot(d.deviceId, slotId)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "auth_failed",
+    });
+    expect(await alertsOf(row.id)).toHaveLength(before);
+    expect(await healthAudits(row.id)).toEqual([]);
+  });
+
   it("an older daemon without auth keeps the signedIn rule (signed_out when false)", async () => {
     const slotId = randomUUID();
     await apply([slot(slotId)]);
