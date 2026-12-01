@@ -5,17 +5,20 @@ import { dirname, join } from "node:path";
 import {
   normalizeSessionTitle,
   SESSION_RENAME_REFUSAL_TEXT,
+  SESSION_SETTLE_REFUSAL_TEXT,
+  SESSION_SETTLED_TEXT,
   type SessionRenameFrame,
   type SessionRenameRefusal,
   type SessionRenameResultFrame,
   type SessionSettleFrame,
+  type SessionSettleRefusal,
   type SessionSettleResultFrame,
   type SessionToolsGrant,
 } from "@ocw/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SessionToolResult } from "../runtime.js";
 import { SessionToolRelay } from "./relay.js";
-import { renameDescription } from "./tools.js";
+import { renameDescription, settleDescription } from "./tools.js";
 
 const ALLOW: SessionToolsGrant = { rename: true, namingRules: null, settle: false };
 const LOCKED: SessionToolsGrant = { rename: false, namingRules: null, settle: false };
@@ -266,5 +269,133 @@ describe("SessionToolRelay: the shim token and the shim entry points (07.13.1.1 
       { name: "rename", description: relay.forSession(sid).description("rename") },
     ]);
     await expect(relay.shimList({ session: sid, token: "0".repeat(64) })).rejects.toThrow("not allowed");
+  });
+
+  it("07.13.1.1.2: shimList lists settle too while the grant offers it; shimCall relays it", async () => {
+    const sid = inTurn(SETTLE);
+    const token = readFileSync(await relay.forSession(sid).shimTokenFile(), "utf8").trim();
+    expect(await relay.shimList({ session: sid, token })).toEqual([
+      { name: "rename", description: relay.forSession(sid).description("rename") },
+      { name: "settle", description: settleDescription() },
+    ]);
+    expect(await relay.shimCall({ session: sid, token: "0".repeat(64), tool: "settle", args: {} })).toEqual(
+      settleRefused("not_available"),
+    );
+    expect(settleFrames).toEqual([]);
+    expect(await relay.shimCall({ session: sid, token, tool: "settle", args: {} })).toEqual(SETTLED_RESULT);
+    expect(settleFrames).toHaveLength(1);
+  });
+});
+
+const SETTLE: SessionToolsGrant = { rename: true, namingRules: null, settle: true };
+
+const settleRefused = (reason: SessionSettleRefusal): SessionToolResult => ({
+  content: [{ type: "text", text: SESSION_SETTLE_REFUSAL_TEXT[reason] }],
+  isError: true,
+});
+
+const SETTLED_RESULT: SessionToolResult = {
+  content: [{ type: "text", text: SESSION_SETTLED_TEXT }],
+  isError: false,
+};
+
+const settle = (sid: string, args: unknown = {}) => relay.forSession(sid).call("settle", args);
+
+describe("SessionToolRelay: settle (07.13.1.1.2 D-06, D-08)", () => {
+  it("tools() follows the latest grant; onChange fires only when the set changes", () => {
+    const sid = randomUUID();
+    const handle = relay.forSession(sid);
+    let changes = 0;
+    handle.onChange(() => changes++);
+    expect(handle.tools()).toEqual([]);
+    relay.onPrompt(sid, null, SETTLE);
+    expect(handle.tools()).toEqual(["rename", "settle"]);
+    expect(changes).toBe(1);
+    relay.onPrompt(sid, "p1", { rename: true, namingRules: null, settle: false });
+    expect(handle.tools()).toEqual(["rename"]);
+    expect(changes).toBe(2);
+    relay.onPrompt(sid, "p2", { rename: true, namingRules: null, settle: false });
+    expect(changes).toBe(2);
+    relay.onPrompt(sid, "p3", SETTLE);
+    expect(changes).toBe(3);
+    handle.markUnavailable("shadowed");
+    expect(handle.tools()).toEqual([]);
+    expect(changes).toBe(4);
+    expect(handle.description("settle")).toBe(settleDescription());
+  });
+
+  it("inside a turn whose grant allows it: one session.settle with the turn's prompt, the settled sentence", async () => {
+    const sid = inTurn(SETTLE, "p7");
+    expect(await settle(sid)).toEqual(SETTLED_RESULT);
+    expect(settleFrames).toEqual([
+      { type: "session.settle", requestId: expect.any(String), sessionId: sid, promptId: "p7" },
+    ]);
+    expect(frames).toEqual([]);
+  });
+
+  it("outside a turn: no_turn, no frame", async () => {
+    const sid = randomUUID();
+    relay.onPrompt(sid, null, SETTLE);
+    expect(await settle(sid)).toEqual(settleRefused("no_turn"));
+    expect(settleFrames).toEqual([]);
+  });
+
+  it("a turn whose grant lacks settle while the latest grant has it (a stale Codex list): not_available", async () => {
+    const sid = inTurn({ rename: true, namingRules: null, settle: false }, "p1");
+    relay.onPrompt(sid, "p2", SETTLE);
+    expect(relay.forSession(sid).tools()).toEqual(["rename", "settle"]);
+    expect(await settle(sid)).toEqual(settleRefused("not_available"));
+    expect(settleFrames).toEqual([]);
+  });
+
+  it.each([
+    ["an argument", { reason: "done" }],
+    ["not an object", "now"],
+    ["null", null],
+  ])("%s → not_available, no frame", async (_label, args) => {
+    const sid = inTurn(SETTLE);
+    expect(await settle(sid, args)).toEqual(settleRefused("not_available"));
+    expect(settleFrames).toEqual([]);
+  });
+
+  it("a session without a grant: not_available, no frame", async () => {
+    const sid = inTurn(null);
+    expect(relay.forSession(sid).tools()).toEqual([]);
+    expect(await settle(sid)).toEqual(settleRefused("not_available"));
+    expect(settleFrames).toEqual([]);
+  });
+
+  it("two settles in one turn send two frames (the API's settle is idempotent)", async () => {
+    const sid = inTurn(SETTLE);
+    expect(await settle(sid)).toEqual(SETTLED_RESULT);
+    expect(await settle(sid)).toEqual(SETTLED_RESULT);
+    expect(settleFrames).toHaveLength(2);
+  });
+
+  it("the API's refusals give their sentences; no answer in time gives not_available", async () => {
+    const sid = inTurn(SETTLE);
+    settleAnswer = () => ({ ok: false, reason: "no_turn" });
+    expect(await settle(sid)).toEqual(settleRefused("no_turn"));
+    settleAnswer = () => null;
+    expect(await settle(sid)).toEqual(settleRefused("not_available"));
+  });
+
+  it("a rename answer for a settle's request id is dropped", async () => {
+    const sid = inTurn(SETTLE);
+    settleAnswer = () => null;
+    const call = settle(sid);
+    const sent = settleFrames[0];
+    if (!sent) throw new Error("no settle frame");
+    expect(
+      relay.onServerFrame({
+        type: "session.rename.result",
+        requestId: sent.requestId,
+        result: { ok: true, title: "Fix login redirect" },
+      }),
+    ).toBe(false);
+    expect(
+      relay.onServerFrame({ type: "session.settle.result", requestId: sent.requestId, result: { ok: true } }),
+    ).toBe(true);
+    expect(await call).toEqual(SETTLED_RESULT);
   });
 });

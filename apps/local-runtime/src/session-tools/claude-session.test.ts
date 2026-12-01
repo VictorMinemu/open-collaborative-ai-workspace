@@ -22,6 +22,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   type PermissionMode,
   SESSION_RENAME_REFUSAL_TEXT,
+  SESSION_SETTLE_REFUSAL_TEXT,
+  SESSION_SETTLED_TEXT,
   type SessionEvent,
   type SessionToolsGrant,
 } from "@ocw/contracts";
@@ -34,7 +36,7 @@ import { ClaudeEventMapper } from "../claude/mapper.js";
 import type { StartSessionOptions } from "../runtime.js";
 import { sanitizeEvent } from "../sanitize.js";
 import { SessionToolRelay } from "./relay.js";
-import { renameDescription } from "./tools.js";
+import { renameDescription, settleDescription } from "./tools.js";
 
 const ALLOW: SessionToolsGrant = { rename: true, namingRules: null, settle: false };
 
@@ -439,5 +441,191 @@ describe("ClaudeEventMapper: ocw_session calls (07.13.1.1, the synthetic fixture
       ok: true,
       summary: "ocw_session_rename completed",
     });
+  });
+});
+
+describe("07.13.1.1.2 settle: Claude Code's in-process ocw_session (D-06, D-07, D-08)", () => {
+  const SETTLE: SessionToolsGrant = { rename: true, namingRules: null, settle: true };
+  const listedOf = async (server: McpSdkServerConfigWithInstance | undefined) => {
+    if (!server) throw new Error("no ocw_session server");
+    const client = await mcpClient(server);
+    try {
+      return (await client.listTools()).tools;
+    } finally {
+      await client.close();
+    }
+  };
+
+  it("a handle offering both tools registers rename and settle, settle with its own description", async () => {
+    const h = harness();
+    const sid = randomUUID();
+    h.relay.onPrompt(sid, null, SETTLE);
+    const { q } = await h.start({ sessionId: sid, sessionTools: h.relay.forSession(sid) });
+    const tools = await listedOf(sdkServer(q.params.options.mcpServers, "ocw_session"));
+    expect(tools.map((t) => t.name)).toEqual(["rename", "settle"]);
+    const settleTool = tools.find((t) => t.name === "settle");
+    expect(settleTool?.description).toBe(settleDescription());
+    expect(settleTool?.inputSchema.properties ?? {}).toEqual({});
+    expect(settleTool?._meta?.["anthropic/alwaysLoad"]).toBe(true);
+  });
+
+  it("settle going away between turns re-registers with rename only, ocw_browser kept; mid-turn waits", async () => {
+    const h = harness();
+    const sid = randomUUID();
+    h.relay.onPrompt(sid, null, SETTLE);
+    const browser = new StubBrowser();
+    browser.available = true;
+    const { q } = await h.start({ sessionId: sid, sessionTools: h.relay.forSession(sid), browser });
+    h.relay.onPrompt(sid, "p1", SETTLE);
+    await h.runtime.prompt(sid, { promptId: "p1", text: "one" });
+    await settle();
+    const before = q.methodCalls("setMcpServers").length;
+    // The next prompt's author may not settle: the set changes, but only once the running turn ends.
+    h.relay.onPrompt(sid, "p2", ALLOW);
+    await h.runtime.prompt(sid, { promptId: "p2", text: "two" });
+    await settle();
+    expect(q.methodCalls("setMcpServers")).toHaveLength(before);
+    q.emit({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+    await settle();
+    const calls = q.methodCalls("setMcpServers") as Array<Record<string, unknown>>;
+    expect(calls).toHaveLength(before + 1);
+    expect(Object.keys(calls.at(-1) ?? {}).sort()).toEqual(["ocw_browser", "ocw_session"]);
+    expect((await listedOf(sdkServer(calls.at(-1), "ocw_session"))).map((t) => t.name)).toEqual(["rename"]);
+    // And back: a grant with settle again re-registers both tools before the next turn's message (p2 is running).
+    h.relay.onPrompt(sid, "p3", SETTLE);
+    await settle();
+    expect(q.methodCalls("setMcpServers")).toHaveLength(before + 1);
+    q.emit({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+    await settle();
+    await h.runtime.prompt(sid, { promptId: "p3", text: "three" });
+    await settle();
+    expect(q.log.lastIndexOf("setMcpServers:ocw_browser,ocw_session")).toBeLessThan(
+      q.log.indexOf("prompt:three"),
+    );
+    const again = q.methodCalls("setMcpServers") as Array<Record<string, unknown>>;
+    expect(again).toHaveLength(before + 2);
+    expect((await listedOf(sdkServer(again.at(-1), "ocw_session"))).map((t) => t.name)).toEqual([
+      "rename",
+      "settle",
+    ]);
+  });
+
+  it("canUseTool allows our sdk settle without an approval; another source is denied with settle's sentence", async () => {
+    const h = harness();
+    const sid = randomUUID();
+    h.relay.onPrompt(sid, null, SETTLE);
+    const { q } = await h.start({ sessionId: sid, sessionTools: h.relay.forSession(sid) });
+    const canUseTool = q.params.options.canUseTool;
+    await expect(
+      canUseTool?.("mcp__ocw_session__settle", {}, {
+        signal: signal(),
+        mcpServer: { name: "ocw_session", source: "sdk" },
+      } as never),
+    ).resolves.toEqual({ behavior: "allow", updatedInput: {} });
+    for (const mcpServer of [{ name: "ocw_session", source: "project" }, undefined]) {
+      await expect(
+        canUseTool?.("mcp__ocw_session__settle", {}, {
+          signal: signal(),
+          ...(mcpServer ? { mcpServer } : {}),
+        } as never),
+      ).resolves.toEqual({ behavior: "deny", message: SESSION_SETTLE_REFUSAL_TEXT.not_available });
+    }
+    expect(h.events.some((e) => e.type === "approval.requested")).toBe(false);
+  });
+
+  it.each<PermissionMode>(["default", "acceptEdits", "plan", "fullAccess"])(
+    "the PreToolUse hook denies a foreign ocw_session settle in %s and lets ours through",
+    async (mode) => {
+      const h = harness({ allowFullAccess: true });
+      const sid = randomUUID();
+      h.relay.onPrompt(sid, null, SETTLE);
+      const { q } = await h.start({
+        sessionId: sid,
+        permissionMode: mode,
+        sessionTools: h.relay.forSession(sid),
+      });
+      const hook = q.params.options.hooks?.PreToolUse?.[0]?.hooks[0] as HookCallback;
+      const pre = (server?: { name: string; source: string }) =>
+        hook(
+          {
+            hook_event_name: "PreToolUse",
+            tool_name: "mcp__ocw_session__settle",
+            tool_input: {},
+            ...(server ? { mcp_server: server } : {}),
+          } as never,
+          undefined,
+          { signal: signal() },
+        );
+      await expect(pre({ name: "ocw_session", source: "project" })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      });
+      await expect(pre()).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      await expect(pre({ name: "ocw_session", source: "sdk" })).resolves.toEqual({});
+    },
+  );
+
+  it("maps the settle fixture to ocw_session_settle with its summaries and never the input", () => {
+    const lines = readFileSync(
+      join(
+        import.meta.dirname,
+        "..",
+        "claude",
+        "__fixtures__",
+        "claude-code-2.1.332.session-settle.synthetic.sdk.jsonl",
+      ),
+      "utf8",
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const [head, ...messages] = lines;
+    expect(head).toMatchObject({
+      synthetic: true,
+      derivedFrom: expect.stringContaining("0.3.282"),
+      toolsListed: ["rename", "settle"],
+    });
+    const mapper = new ClaudeEventMapper();
+    mapper.currentPromptId = "p1";
+    const events = messages
+      .flatMap((m) => mapper.map(m as unknown as SDKMessage))
+      .map((e) => sanitizeEvent(e, ["/tmp/ocw-fixture-repo"]));
+    const tools = events.filter((e) => e.type === "tool.started" || e.type === "tool.completed");
+    expect(tools).toEqual([
+      {
+        type: "tool.started",
+        toolUseId: "toolu_synthetic_settle",
+        name: "ocw_session_settle",
+        summary: "Settling the session",
+      },
+      {
+        type: "tool.completed",
+        toolUseId: "toolu_synthetic_settle",
+        ok: true,
+        summary: SESSION_SETTLED_TEXT,
+      },
+      {
+        type: "tool.started",
+        toolUseId: "toolu_synthetic_settle_refused",
+        name: "ocw_session_settle",
+        summary: "Settling the session",
+      },
+      {
+        type: "tool.completed",
+        toolUseId: "toolu_synthetic_settle_refused",
+        ok: false,
+        summary: SESSION_SETTLE_REFUSAL_TEXT.not_available,
+      },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('"input"');
   });
 });

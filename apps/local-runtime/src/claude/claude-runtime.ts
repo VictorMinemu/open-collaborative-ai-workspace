@@ -47,6 +47,7 @@ import {
   type RuntimeCatalog,
   type RuntimeInfo,
   SESSION_RENAME_REFUSAL_TEXT,
+  SESSION_SETTLE_REFUSAL_TEXT,
   type SessionEvent,
   type SessionSettingsPatch,
   slashDisposition,
@@ -1164,10 +1165,16 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     void this.serially(s, () => this.syncServers(s));
   }
 
-  /** The `ocw_session` description to register now, or null when the tool is not offered (or shadowed). */
+  /**
+   * The `ocw_session` registration key now (the offered tools and each one's description, 07.13.1.1.2 D-06), or null
+   * when nothing is offered (or the server is shadowed). A different key re-registers between turns.
+   */
   private wantedSession(s: Session): string | null {
-    if (!s.sessionTools?.offered || s.sessionShadowed) return null;
-    return s.sessionTools.description("rename");
+    const handle = s.sessionTools;
+    if (!handle?.offered || s.sessionShadowed) return null;
+    const tools = handle.tools();
+    if (tools.length === 0) return null;
+    return JSON.stringify(tools.map((tool) => [tool, handle.description(tool)]));
   }
 
   /**
@@ -1262,7 +1269,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       return ours ? null : WORK_BROWSER_REFUSAL_TEXT.not_allowed;
     }
     const ours = s.sessionTools !== null && s.sessionRegistered !== null && !s.sessionShadowed && fromUs;
-    return ours ? null : SESSION_RENAME_REFUSAL_TEXT.not_available;
+    if (ours) return null;
+    // 07.13.1.1.2: each tool's own fixed sentence.
+    return toolName === `mcp__${WORK_SESSION_MCP_SERVER}__settle`
+      ? SESSION_SETTLE_REFUSAL_TEXT.not_available
+      : SESSION_RENAME_REFUSAL_TEXT.not_available;
   }
 
   /** PD-23: screenshots reach the model only when the session's current model reads images. */
