@@ -6,10 +6,11 @@ import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { errorMessage } from "@/lib/api";
-import { useArchiveSession, useSettleSession } from "@/lib/workzone-queries";
+import { useSettleSession } from "@/lib/workzone-queries";
 import { AssignReasonItem, AssignSessionDialog } from "../session-owner/assign-dialog";
 import { RenameSessionDialog } from "../session-owner/rename-dialog";
-import { ARCHIVE_COPY, menuEntries, SETTLE_COPY, type SessionAction, type SessionMenu } from "./model";
+import { ArchiveSessionDialog } from "./archive-dialog";
+import { menuEntries, SETTLE_COPY, type SessionAction, type SessionMenu } from "./model";
 
 const ICON: Record<SessionAction, LucideIcon> = {
   rename: PencilLine,
@@ -57,8 +58,9 @@ export function SessionMenuItems({
 }
 
 /**
- * The menu's effects for one session (D-04, D-05): Settle / Move back to active and Archive with their toasts (a
- * refusal toasts the API's message as worded), and the Rename and Assign to me dialogs. The dialogs live outside the
+ * The menu's effects for one session (D-04, D-05): Settle / Move back to active with their toasts (a refusal toasts the
+ * API's message as worded), and the Rename, Assign to me and Archive dialogs (Archive asks first: review WR-05, for the
+ * header and every row alike). The dialogs live outside the
  * menu (closing the menu never unmounts them), mount on first use and stay mounted (their close animation), so a long
  * list of rows runs no assign preview it never needs.
  */
@@ -67,14 +69,18 @@ export function useSessionActions(
   opts: { onArchived?: () => void; onRenamed?: (session: WorkSession) => void } = {},
 ): { onSelect: (action: SessionAction) => void; dialogs: ReactNode } {
   const settle = useSettleSession(session.id);
-  const archive = useArchiveSession(session.id);
-  const [dialog, setDialog] = useState<"assign" | "rename" | null>(null);
-  const [used, setUsed] = useState<{ assign: boolean; rename: boolean }>({ assign: false, rename: false });
+  const [dialog, setDialog] = useState<"assign" | "rename" | "archive" | null>(null);
+  const [used, setUsed] = useState<{ assign: boolean; rename: boolean; archive: boolean }>({
+    assign: false,
+    rename: false,
+    archive: false,
+  });
 
   const onSelect = (action: SessionAction) => {
     switch (action) {
       case "rename":
       case "assign":
+      case "archive":
         setUsed((u) => (u[action] ? u : { ...u, [action]: true }));
         setDialog(action);
         return;
@@ -87,15 +93,6 @@ export function useSessionActions(
         });
         return;
       }
-      case "archive":
-        archive.mutate(undefined, {
-          onSuccess: () => {
-            toast.success(ARCHIVE_COPY.done);
-            opts.onArchived?.();
-          },
-          onError: (err) => toast.error(errorMessage(err)),
-        });
-        return;
     }
   };
 
@@ -114,6 +111,14 @@ export function useSessionActions(
           open={dialog === "rename"}
           onOpenChange={(o) => setDialog(o ? "rename" : null)}
           {...(opts.onRenamed ? { onRenamed: opts.onRenamed } : {})}
+        />
+      ) : null}
+      {used.archive ? (
+        <ArchiveSessionDialog
+          session={session}
+          open={dialog === "archive"}
+          onOpenChange={(o) => setDialog(o ? "archive" : null)}
+          {...(opts.onArchived ? { onArchived: opts.onArchived } : {})}
         />
       ) : null}
     </>

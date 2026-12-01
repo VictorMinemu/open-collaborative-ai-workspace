@@ -97,7 +97,9 @@ active is the other way, and the only one that is audited.
   the menu key on a focused row opens it (the browser's own follow-up `contextmenu` is suppressed). The ⋯ is not an
   arrow-key stop; Tab reaches it. Items, each only when allowed: Rename…, Assign to me… (or its one-line reason),
   **Settle** / **Move back to active**, Archive (last, after a separator). Move back to active is offered only where
-  clearing `settled_at` moves the row back (never on a failed or completed session). Toasts: "Session settled" /
+  clearing `settled_at` moves the row back (never on a failed or completed session). Archive asks first, in one small
+  confirm for the header and every row ("Archive this session?", the session named, "This can't be undone.", a
+  destructive Archive session, focus on Cancel, 44 px targets on phones). Toasts: "Session settled" /
   "Session moved back to active". Settle is offered only on a session the sidebar shows as active (an idle session
   older than 24 h already sits in Settled). The header's ⋯ is disabled, not hidden, when it has nothing to offer.
 - **Per-viewer rights.** Settle and Move back to active reuse `canRename` (the same `work_session.configure` decision);

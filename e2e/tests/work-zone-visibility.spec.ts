@@ -558,6 +558,9 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     await closePanel(pia.page);
     await pia.page.getByRole("button", { name: "Session actions" }).click();
     await pia.page.getByRole("menuitem", { name: "Archive session" }).click();
+    // 07.13.1.1.2 review WR-05: Archive asks first.
+    await expect(pia.page.getByTestId("archive-session")).toContainText("This can't be undone.");
+    await pia.page.getByTestId("archive-session-submit").click();
     await expect(pia.page).toHaveURL(/\/work-zone$/);
   } finally {
     await f.cleanup();
