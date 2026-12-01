@@ -8,7 +8,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { menuEntries, rowAssignHint, sessionMenu } from "./model";
+import { menuEntries, rowAssignHint, type SessionMenu, sessionMenu } from "./model";
 import { SessionMenuItems, useSessionActions } from "./session-actions-menu";
 
 /**
@@ -60,8 +60,6 @@ export function SessionRowActions({
   testId?: string;
   className?: string;
 }) {
-  const router = useRouter();
-  const pathname = usePathname();
   const menu = sessionMenu({
     session,
     now,
@@ -69,7 +67,31 @@ export function SessionRowActions({
     canArchive: session.canArchive === true,
     assign: rowAssignHint(session, viewerId),
   });
-  const empty = menuEntries(menu).length === 0;
+  // Nothing to offer: the bare link, and no mutation observers or router for a row that never needs them
+  // (07.13.1.1.2-05: a long sidebar mounts one of these per row).
+  if (menuEntries(menu).length === 0) return <>{children}</>;
+  return (
+    <RowActionsMenu session={session} menu={menu} testId={testId} className={className}>
+      {children}
+    </RowActionsMenu>
+  );
+}
+
+function RowActionsMenu({
+  session,
+  menu,
+  children,
+  testId,
+  className,
+}: {
+  session: WorkSession;
+  menu: SessionMenu;
+  children: ReactNode;
+  testId: string;
+  className: string | undefined;
+}) {
+  const router = useRouter();
+  const pathname = usePathname();
   const actions = useSessionActions(session, {
     // Archiving the open session leaves its page, as the header does; archiving another row stays where it is.
     onArchived: () => {
@@ -90,15 +112,6 @@ export function SessionRowActions({
     });
     return () => cancelAnimationFrame(frame);
   }, [open]);
-
-  if (empty) {
-    return (
-      <>
-        {children}
-        {actions.dialogs}
-      </>
-    );
-  }
 
   const items = <SessionMenuItems menu={menu} onSelect={actions.onSelect} />;
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
