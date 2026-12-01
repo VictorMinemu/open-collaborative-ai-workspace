@@ -32,15 +32,24 @@ export const SEARCH_CAPS = { projects: 5, sessions: 10, repos: 5 } as const;
 /** Idle sessions touched within this window stay active (D-17); older ones settle. */
 const ACTIVE_IDLE_MS = 24 * 60 * 60 * 1000;
 
-const ACTIVE: ReadonlyArray<WorkSession["status"]> = [
-  "provisioning",
-  "running",
-  "waiting_approval",
-  "host_offline",
-];
+/** Statuses that mean a turn is under way (or about to be): always active, settled or not. */
+const WORKING: ReadonlyArray<WorkSession["status"]> = ["provisioning", "running", "waiting_approval"];
 
+/** Work in progress: a turn under way, an approval pending or a prompt queued (07.13.1.1.2, D-02). */
+export function hasWorkInProgress(s: WorkSession): boolean {
+  return WORKING.includes(s.status) || s.pendingApprovals > 0 || s.queuedCount > 0;
+}
+
+/**
+ * Whether the sidebar shows a session as active (else it sits in Settled):
+ * - work in progress always wins (D-02 of 07.13.1.1.2, ADR-0049);
+ * - a session someone (or its agent) settled (`settledAt`) is not active, a host-offline one included;
+ * - otherwise the 07.10 rule (D-17): host offline, or idle and touched within 24 h.
+ */
 export function isActiveSession(s: WorkSession, now: number): boolean {
-  if (ACTIVE.includes(s.status) || s.pendingApprovals > 0 || s.queuedCount > 0) return true;
+  if (hasWorkInProgress(s)) return true;
+  if (s.settledAt) return false;
+  if (s.status === "host_offline") return true;
   return s.status === "idle" && now - new Date(s.updatedAt).getTime() < ACTIVE_IDLE_MS;
 }
 
@@ -375,6 +384,9 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
   const reasonRank: Record<NeedsReason, number> = { approval: 0, turn: 1 };
   const waiting = input.sessions
     .filter((s) => scope.has(s.id))
+    // A settled session never asks for the viewer's turn (07.13.1.1.2, D-02); an approval waiting on them is work in
+    // progress, so it still shows.
+    .filter((s) => !s.settledAt || hasWorkInProgress(s) || s.attention?.approval === true)
     .flatMap((s) => {
       const reason = needsViewer(s, input.seen ?? {}, input.now, input.openSessionId);
       return reason ? [{ session: s, reason, place: rowProject(s).name }] : [];

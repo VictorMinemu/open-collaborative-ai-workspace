@@ -299,7 +299,9 @@ describe("isActiveSession with settledAt (07.13.1.1.2, D-02)", () => {
   const recent = "2026-10-27T11:59:00Z";
 
   it("a settled idle session is not active, even touched a minute ago", () => {
-    expect(isActiveSession(session({ status: "idle", updatedAt: recent, settledAt: SETTLED }), NOW)).toBe(false);
+    expect(isActiveSession(session({ status: "idle", updatedAt: recent, settledAt: SETTLED }), NOW)).toBe(
+      false,
+    );
   });
 
   it("a settled host-offline session is not active", () => {
@@ -323,7 +325,9 @@ describe("isActiveSession with settledAt (07.13.1.1.2, D-02)", () => {
         isActiveSession(session({ status: "idle", updatedAt: "2026-10-26T11:59:59Z", settledAt }), NOW),
       ).toBe(false);
       expect(isActiveSession(session({ status: "host_offline", settledAt }), NOW)).toBe(true);
-      expect(isActiveSession(session({ status: "completed", updatedAt: recent, settledAt }), NOW)).toBe(false);
+      expect(isActiveSession(session({ status: "completed", updatedAt: recent, settledAt }), NOW)).toBe(
+        false,
+      );
     }
   });
 });
