@@ -550,6 +550,9 @@ export async function queueWorkPrompt(
       ...(opts.tainted ? { tainted: true } : {}),
     })
     .returning();
+  // 07.13.1.1.2 (D-03): a prompt submitted to a settled session (a person, the slash passthrough or a bot) reopens it;
+  // every caller emits the session afterwards. No audit: the prompt is audited below.
+  await svc.reopen(tx, s);
   // 06.1 (P-05): the sender's own ready files of this session's conversation, or one uniform 409 (the whole
   // transaction rolls back: nothing is queued, sent or audited).
   const linked = await linkWorkPromptAttachments(tx, {
