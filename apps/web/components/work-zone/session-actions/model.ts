@@ -91,11 +91,20 @@ export type MenuEntry =
   | { kind: "reason"; text: string; testId: "session-assign-reason" }
   | { kind: "separator" };
 
+/** The items' testids (e2e and unit tests find the items by these). */
+export const SESSION_MENU_TEST_IDS: Record<SessionAction, string> = {
+  rename: "session-rename",
+  assign: "session-assign",
+  settle: "session-settle",
+  unsettle: "session-unsettle",
+  archive: "session-archive",
+};
+
 const item = (action: SessionAction, label: string): MenuEntry => ({
   kind: "item",
   action,
   label,
-  testId: `session-${action}`,
+  testId: SESSION_MENU_TEST_IDS[action],
 });
 
 /**
