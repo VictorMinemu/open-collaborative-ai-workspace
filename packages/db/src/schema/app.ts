@@ -2087,7 +2087,10 @@ export const workPrompts = appSchema.table(
       .notNull()
       .default("queued"),
     position: integer("position").notNull(),
-    /** The authorized mode this turn was dispatched with (P-04, P-07); null before dispatch. */
+    /**
+     * The authorized mode this turn was dispatched with (P-04, P-07); null before its first dispatch. A requeue keeps it,
+     * so a non-null value on a queued prompt means it was sent before (ADR-0049 § 4: only a first dispatch reopens).
+     */
     permissionMode: text("permission_mode", { enum: PERMISSION_MODES }),
     createdAt: createdAt(),
     dispatchedAt: ts("dispatched_at"),

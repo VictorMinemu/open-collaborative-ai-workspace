@@ -217,6 +217,45 @@ describe("the session's agent settles it (D-06)", () => {
   });
 });
 
+describe("a re-dispatched turn keeps its own settle (D-03, review WR-01)", () => {
+  it("the agent settles in its turn, the daemon lost the runtime, the arbiter re-sends that prompt: still settled; a new prompt reopens", async () => {
+    const id = await started();
+    const res = await pia.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "go on" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const promptId = res.body!.id as string;
+    const cmd = await pias.command("prompt", id);
+    expect(await settle(pias, id, promptId)).toEqual({ ok: true });
+    const { settled_at: settledAt } = await sessionRow(id);
+    expect(settledAt).not.toBeNull();
+
+    // The daemon restarted and lost the runtime: the prompt goes back to the head of the queue, the session restarts
+    // and the arbiter sends the SAME prompt again once it is idle. That is the same work, not new work.
+    pias.ack(cmd.id, false, "Session not active");
+    const restart = await pias.command("session.start", id);
+    pias.ack(restart.id);
+    pias.event(id, {
+      type: "session.started",
+      runtime: "claude-code",
+      runtimeSessionId: `rt-${id}`,
+      permissionMode: "default",
+    });
+    pias.event(id, { type: "session.state", status: "idle" });
+    const again = await pias.command("prompt", id);
+    expect(again.payload.promptId).toBe(promptId);
+    pias.ack(again.id);
+    await eventually(async () => (await promptStatus(promptId)) === "dispatched");
+    expect((await sessionRow(id)).settled_at).toBe(settledAt);
+    await complete(id, promptId);
+    await sleep(100);
+    expect((await sessionRow(id)).settled_at).toBe(settledAt);
+
+    // Genuinely new work still brings it back (D-03).
+    const next = await inFlight(id);
+    expect((await sessionRow(id)).settled_at).toBeNull();
+    await complete(id, next);
+  });
+});
+
 describe("refused settles change nothing (D-06, T-07.13.1.1.2-02-02)", () => {
   it("another device of the organization and a device of another organization: not_available; replies stay on their socket", async () => {
     const id = await started();

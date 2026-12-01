@@ -1000,8 +1000,12 @@ export class WorkSessionService implements DeviceSessionHandler {
         .set({ status: "dispatched", dispatchedAt: sql`now()`, permissionMode: mode })
         .where(eq(workPrompts.id, next.id))
         .returning();
-      // 07.13.1.1.2 (D-03): a queued prompt that starts reopens a settled session; `setStatus` below emits it.
-      await this.reopen(tx, s);
+      // 07.13.1.1.2 (D-03): a queued prompt that starts reopens a settled session; `setStatus` below emits it. Only on
+      // its FIRST dispatch: a prompt re-queued after it was sent (07.18 account failover, a lost runtime, a device that
+      // never started it) is the same work, and a settle made since (by its own turn's agent, or a person while it ran)
+      // stands (review WR-01). `permission_mode` is written only here and never cleared by a requeue, so null = never
+      // dispatched.
+      if (next.permissionMode === null) await this.reopen(tx, s);
       // ADR-0045: the transfers exist only for a prompt that is actually sent.
       const files = await openPromptFileTransfers(tx, s, next.id, prepared);
       await this.deps.hub.enqueue(tx, {

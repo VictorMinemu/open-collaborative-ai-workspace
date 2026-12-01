@@ -71,7 +71,10 @@ is already audited):
 
 - `queueWorkPrompt` (`start.ts`) right after the prompt is inserted: every person, slash passthrough and bot prompt,
   and the first prompt of `createWorkSession`;
-- `tryDispatch` (`service.ts`) when a queued prompt is dispatched (its `setStatus("running")` emits the session).
+- `tryDispatch` (`service.ts`) when a queued prompt is dispatched **for the first time** (its `setStatus("running")`
+  emits the session). A prompt re-queued after it was sent (the 07.18 account failover, a lost runtime, a device that
+  never started it) is the same work: its re-dispatch never clears a settle made since, by its own turn's agent or by a
+  person while it ran. `work_prompts.permission_mode` is the marker: written only at dispatch, kept by every requeue.
 
 Never on the device's `prompt.started`: a turn's own settle always follows its dispatch, so a late event must not undo
 it. A turn that settles its session leaves it settled when the turn ends; the next prompt brings it back. Move back to
