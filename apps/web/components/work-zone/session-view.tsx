@@ -11,7 +11,6 @@ import {
   type WorkSessionOrigin,
 } from "@ocw/contracts";
 import {
-  Archive,
   ArrowLeft,
   FileDiff,
   Globe,
@@ -20,16 +19,13 @@ import {
   ListOrdered,
   Lock,
   MoreHorizontal,
-  PencilLine,
   SearchX,
   SquareArrowOutUpRight,
-  UserRoundCheck,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import { DropZone } from "@/components/chat/attachments/drop-zone";
 import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
@@ -37,19 +33,19 @@ import { PresenceStack, usePresentPeople } from "@/components/presence/presence-
 import { PageHeader } from "@/components/shell/page-header";
 import { UserAvatar } from "@/components/ui/avatar";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useToastClearance } from "@/hooks/use-toast-clearance";
-import { errorMessage, isApiError } from "@/lib/api";
+import { isApiError } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { permalinkPath } from "@/lib/permalink";
 import { useMe, useMembers } from "@/lib/queries";
 import { type LiveSession, useLiveSession } from "@/lib/use-live-session";
 import { cn } from "@/lib/utils";
-import { useArchiveSession, useDevices, useDiff, useWorkSessions } from "@/lib/workzone-queries";
+import { useDevices, useDiff, useWorkSessions } from "@/lib/workzone-queries";
 import { AgentBar } from "./agent-bar";
 import { ApprovalBanner } from "./approval-banner";
 import { WorkLivePanel } from "./browser/work-live-panel";
@@ -60,16 +56,13 @@ import { EventStream } from "./event-stream";
 import { FullAccessBadge } from "./full-access-badge";
 import { RUNTIMES, StatusChip, StatusDot } from "./meta";
 import { QueuePanel } from "./queue-panel";
+import { menuEntries, sessionMenu } from "./session-actions/model";
+import { SessionMenuItems, useSessionActions } from "./session-actions/session-actions-menu";
 import { SessionFooter } from "./session-footer";
 import { SessionMemoryStrip } from "./session-memory-strip";
-import {
-  ASSIGN_DIALOG_COPY,
-  AssignReasonItem,
-  AssignSessionDialog,
-  assignMenuState,
-} from "./session-owner/assign-dialog";
+import { assignMenuState } from "./session-owner/assign-dialog";
 import { absentParticipants, OwnerChip, OwnerLine } from "./session-owner/owner-chip";
-import { RENAME_COPY, RenameSessionDialog, renameAllowed } from "./session-owner/rename-dialog";
+import { renameAllowed } from "./session-owner/rename-dialog";
 import { projectInitials } from "./session-sidebar";
 import { VisibilityChip } from "./visibility/visibility-chip";
 
@@ -671,13 +664,18 @@ function SessionHeader({
   assign: WorkSessionAssign | undefined;
 }) {
   const router = useRouter();
-  const archive = useArchiveSession(session.id);
-  // The menu's dialogs live outside the menu, so closing the menu never unmounts them.
-  const [dialog, setDialog] = useState<"assign" | "rename" | null>(null);
   // The API's answer to a rename, shown until the live stream brings a session at least as new (no flash of the old
   // title between the dialog closing and the `ws:` frame).
   const [renamed, setRenamed] = useState<Pick<WorkSession, "title" | "updatedAt"> | null>(null);
   const shownTitle = renamed && renamed.updatedAt > session.updatedAt ? renamed.title : session.title;
+  // The shared session actions menu (07.13.1.1.2, D-05): its mutations, toasts and dialogs (mounted outside the menu).
+  const actions = useSessionActions(
+    { id: session.id, title: shownTitle, createdByName: session.createdByName },
+    {
+      onArchived: () => router.push("/work-zone"),
+      onRenamed: (s) => setRenamed({ title: s.title, updatedAt: s.updatedAt }),
+    },
+  );
   const participants = useMemo(() => {
     const m = new Map<string, string>();
     m.set(session.createdBy, session.createdByName ?? "Owner");
@@ -716,9 +714,18 @@ function SessionHeader({
   // own line, so the 44 px controls never squeeze the title (07.9 polish).
   const md = useMediaQuery("(min-width: 768px)", true);
   const browserOn = session.browser?.status === "available";
-  // 07.13.1.1 (D-04, PD-14): Assign to me, or why not, as the API decided it for this viewer.
-  const assignMenu = assignMenuState({ assign, session }, me);
-  const menuTop = (!md && browserOn) || canRename || assignMenu.kind !== "none";
+  // The menu (D-05): Rename, Assign to me (or why not, as the API decided it for this viewer, 07.13.1.1 PD-14),
+  // Settle / Move back to active and Archive, each only when allowed.
+  const menu = sessionMenu({
+    session,
+    now: Date.now(),
+    canConfigure: canRename,
+    canArchive,
+    assign: assignMenuState({ assign, session }, me),
+  });
+  const browserItem = !md && browserOn;
+  // Nothing to offer (an archived session, a reader): the button stays in place but opens no empty menu.
+  const menuEmpty = !browserItem && menuEntries(menu).length === 0;
 
   useEffect(() => {
     document.title = `${shownTitle} · Work Zone`;
@@ -834,7 +841,7 @@ function SessionHeader({
             {/* Below 768 a fourth 44 px button would push the row off a 390 px screen: Browser is in the menu there. */}
             {md && browserOn ? panelButton("browser", "Browser", <Globe />, 0) : null}
           </div>
-          <Menu.Root>
+          <Menu.Root disabled={menuEmpty}>
             <Menu.Trigger
               render={
                 <Button
@@ -848,7 +855,7 @@ function SessionHeader({
               <MoreHorizontal />
             </Menu.Trigger>
             <DropdownMenuContent align="end">
-              {!md && browserOn ? (
+              {browserItem ? (
                 <DropdownMenuItem
                   data-testid="open-browser"
                   className="max-md:min-h-11"
@@ -857,60 +864,10 @@ function SessionHeader({
                   <Globe /> Browser
                 </DropdownMenuItem>
               ) : null}
-              {canRename ? (
-                <DropdownMenuItem
-                  data-testid="session-rename"
-                  className="max-md:min-h-11"
-                  onClick={() => setDialog("rename")}
-                >
-                  <PencilLine /> {RENAME_COPY.menuItem}
-                </DropdownMenuItem>
-              ) : null}
-              {assignMenu.kind === "item" ? (
-                <DropdownMenuItem
-                  data-testid="session-assign"
-                  className="max-md:min-h-11"
-                  onClick={() => setDialog("assign")}
-                >
-                  <UserRoundCheck /> {ASSIGN_DIALOG_COPY.menuItem}
-                </DropdownMenuItem>
-              ) : assignMenu.kind === "reason" ? (
-                // One quiet line that says why Assign to me is not offered (D-04), as a menu item (IN-06).
-                <AssignReasonItem text={assignMenu.text} testId="session-assign-reason" />
-              ) : null}
-              {menuTop ? <DropdownMenuSeparator /> : null}
-              <DropdownMenuItem
-                className="max-md:min-h-11"
-                disabled={session.status === "archived" || !canArchive}
-                onClick={() =>
-                  archive.mutate(undefined, {
-                    onSuccess: () => {
-                      toast.success("Session archived");
-                      router.push("/work-zone");
-                    },
-                    onError: (err) => toast.error(errorMessage(err)),
-                  })
-                }
-              >
-                <Archive /> Archive session
-              </DropdownMenuItem>
+              <SessionMenuItems menu={menu} onSelect={actions.onSelect} leading={browserItem} />
             </DropdownMenuContent>
           </Menu.Root>
-          {assignMenu.kind === "item" || dialog === "assign" ? (
-            <AssignSessionDialog
-              session={session}
-              open={dialog === "assign"}
-              onOpenChange={(o) => setDialog(o ? "assign" : null)}
-            />
-          ) : null}
-          {canRename || dialog === "rename" ? (
-            <RenameSessionDialog
-              session={{ id: session.id, title: shownTitle }}
-              open={dialog === "rename"}
-              onOpenChange={(o) => setDialog(o ? "rename" : null)}
-              onRenamed={(s) => setRenamed({ title: s.title, updatedAt: s.updatedAt })}
-            />
-          ) : null}
+          {actions.dialogs}
         </div>
       </div>
       {md ? null : title}

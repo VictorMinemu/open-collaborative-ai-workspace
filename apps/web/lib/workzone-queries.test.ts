@@ -398,7 +398,9 @@ describe("Settle and Move back to active requests (07.13.1.1.2)", () => {
     expect(row?.attention).toEqual(attention);
     expect(row?.canRename).toBe(true);
     expect(row?.canArchive).toBe(true);
-    settleSessionOptions(qc, ID, false).onSuccess(session(ID, "2026-10-22T10:06:00.000Z", { settledAt: null }));
+    settleSessionOptions(qc, ID, false).onSuccess(
+      session(ID, "2026-10-22T10:06:00.000Z", { settledAt: null }),
+    );
     row = qc.getQueryData<WorkSessionList>(wzKeys.sessions)?.sessions[0];
     expect(row?.settledAt).toBeNull();
     expect(row?.canArchive).toBe(true);

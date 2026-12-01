@@ -49,7 +49,12 @@ function session(over: Partial<WorkSession> = {}): WorkSession {
 }
 
 /** The header's inputs: its detail's `viewerCan` and `assign`, as `session-view.tsx` passes them. */
-function header(s: WorkSession, viewerCan: string[], viewerId = OWNER, assign = { allowed: false, reason: null }) {
+function header(
+  s: WorkSession,
+  viewerCan: string[],
+  viewerId = OWNER,
+  assign = { allowed: false, reason: null },
+) {
   const can = viewerCan as Parameters<typeof renameAllowed>[0];
   return sessionMenu({
     session: s,
@@ -138,7 +143,9 @@ describe("menuEntries: the ordered entries SessionMenuItems draws", () => {
   });
 
   it("is empty when nothing is allowed", () => {
-    expect(menuEntries({ rename: false, assign: { kind: "none" }, settle: null, archive: false })).toEqual([]);
+    expect(menuEntries({ rename: false, assign: { kind: "none" }, settle: null, archive: false })).toEqual(
+      [],
+    );
   });
 
   it("names the toasts", () => {
