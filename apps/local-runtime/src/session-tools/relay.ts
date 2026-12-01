@@ -399,13 +399,14 @@ export class SessionToolRelay {
     // The turn's own grant decides (a Codex list fixed at app-server start may still show the tool).
     if (turn.grant?.settle !== true) return this.refuseSettle(s, "not_available");
     if (turn.settled) return settleResult({ ok: true });
-    const settling = (turn.settling ??= this.request(
+    turn.settling ??= this.request(
       s.id,
       turn.promptId,
       "session.settle.result",
       (requestId) => ({ type: "session.settle", requestId, sessionId: s.id, promptId: turn.promptId }),
       signal,
-    ).then((reply) => (reply?.type === "session.settle.result" ? reply.result : null)));
+    ).then((reply) => (reply?.type === "session.settle.result" ? reply.result : null));
+    const settling = turn.settling;
     const result = await settling;
     if (turn.settling === settling) turn.settling = null;
     if (result?.ok) turn.settled = true;
