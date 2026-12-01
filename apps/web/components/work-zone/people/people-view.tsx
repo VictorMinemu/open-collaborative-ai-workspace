@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useMe, useMembers } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { useWorkSessions } from "@/lib/workzone-queries";
+import { useNow } from "../sidebar/work-zone-sidebar";
 import {
   type FilterOption,
   filtersFrom,
@@ -24,7 +25,7 @@ import {
   type PeopleModel,
   peopleModel,
 } from "./model";
-import { PeopleRow, ROW_COPY, RowMenu } from "./people-row";
+import { PeopleRow, ROW_COPY } from "./people-row";
 
 export const PEOPLE_COPY = {
   title: "Sessions by person",
@@ -122,6 +123,8 @@ export function PeopleViewBody({
   onFilters: (next: PeopleFilters) => void;
 }) {
   const empty = model !== undefined && model.total === 0;
+  // The rows' shared menu reads the clock for its Settle rule (07.13.1.1.2-05); every 30 s is enough for a 24 h rule.
+  const now = useNow(() => false);
   return (
     <>
       {empty ? null : <PeopleFilterBar model={model} filters={filters} onFilters={onFilters} />}
@@ -147,12 +150,7 @@ export function PeopleViewBody({
             {model.groups.map((g) => (
               <PeopleGroupSection key={g.ownerId} group={g} avatarUrl={avatars.get(g.ownerId) ?? null}>
                 {g.sessions.map((s) => (
-                  <PeopleRow
-                    key={s.id}
-                    session={s}
-                    viewerId={viewerId}
-                    actions={<RowMenu session={s} viewerId={viewerId} />}
-                  />
+                  <PeopleRow key={s.id} session={s} viewerId={viewerId} now={now} />
                 ))}
               </PeopleGroupSection>
             ))}
