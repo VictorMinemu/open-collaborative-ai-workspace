@@ -549,3 +549,25 @@ describe("owner, Assign to me and the typed rename (07.13.1.1-01, D-04, D-05, D-
     expect(SERVER_ONLY_SESSION_EVENTS.has("account.switched")).toBe(true);
   });
 });
+
+describe("the settled state and the per-viewer archive hint (07.13.1.1.2-01, D-01, D-05)", () => {
+  it("an older API's session (no settledAt, no canArchive) parses unchanged", () => {
+    const parsed = WorkSession.parse(oldSession);
+    expect(parsed.settledAt).toBeUndefined();
+    expect(parsed.canArchive).toBeUndefined();
+    const withOlderFields = { ...oldSession, canRename: true, deviceHostKind: "service" };
+    expect(WorkSession.parse(withOlderFields)).toEqual(withOlderFields);
+  });
+
+  it("settledAt is a nullable ISO timestamp", () => {
+    expect(WorkSession.parse({ ...oldSession, settledAt: null }).settledAt).toBeNull();
+    expect(WorkSession.parse({ ...oldSession, settledAt: now }).settledAt).toBe(now);
+    expect(WorkSession.safeParse({ ...oldSession, settledAt: "yesterday" }).success).toBe(false);
+  });
+
+  it("canArchive is an optional boolean", () => {
+    expect(WorkSession.parse({ ...oldSession, canArchive: true }).canArchive).toBe(true);
+    expect(WorkSession.parse({ ...oldSession, canArchive: false }).canArchive).toBe(false);
+    expect(WorkSession.safeParse({ ...oldSession, canArchive: "yes" }).success).toBe(false);
+  });
+});

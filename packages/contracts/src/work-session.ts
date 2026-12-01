@@ -116,6 +116,13 @@ export const WorkSession = z.object({
   diffStat: DiffStat.nullable(),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
+  /**
+   * 07.13.1.1.2 (D-01, D-02, ADR-0049): when a person or the session's agent marked the session settled (its work is
+   * done); cleared by a new prompt and by Move back to active. Shared by every viewer like the title, so viewer-neutral
+   * and on every surface (`ws:`, the list, the detail, `user:` frames). null = not settled; absent = an older API (read
+   * as not settled). Never archives, never stops a turn.
+   */
+  settledAt: IsoDateTime.nullable().optional(),
   /** Who can see the session (Phase 07.9). Always sent by the API from 07.9; optional so replayed DTOs parse. */
   visibility: WorkSessionVisibilitySummary.optional(),
   /**
@@ -142,6 +149,12 @@ export const WorkSession = z.object({
    * API decides the PATCH again. Per viewer like `attention`: absent on `ws:` (absent = not offered).
    */
   canRename: z.boolean().optional(),
+  /**
+   * 07.13.1.1.2 (D-05): whether this viewer may archive the session (`work_session.archive` through the resolver, on a
+   * session that is not archived), so a row menu offers Archive only where the archive route would be allowed. A UI
+   * hint: the API decides the archive again. Per viewer like `canRename`: absent on `ws:` (absent = not offered).
+   */
+  canArchive: z.boolean().optional(),
   /**
    * 07.16 (D-06): the bot that started the session (its sponsor is `createdBy`). Viewer-neutral, so it may ride every
    * surface; null = started by a person; optional so older payloads parse.
