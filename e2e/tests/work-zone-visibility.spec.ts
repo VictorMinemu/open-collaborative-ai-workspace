@@ -556,7 +556,10 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
       `You left ${portalName}, so you can't change this.`,
     );
     await closePanel(pia.page);
-    await pia.page.getByRole("button", { name: "Session actions" }).click();
+    await pia.page
+      .getByTestId("session-header")
+      .getByRole("button", { name: "Session actions", exact: true })
+      .click();
     await pia.page.getByRole("menuitem", { name: "Archive session" }).click();
     // 07.13.1.1.2 review WR-05: Archive asks first.
     await expect(pia.page.getByTestId("archive-session")).toContainText("This can't be undone.");
