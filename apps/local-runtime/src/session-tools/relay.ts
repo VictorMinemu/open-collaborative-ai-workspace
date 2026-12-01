@@ -190,7 +190,10 @@ export class SessionToolRelay {
   }): Promise<Array<{ name: WorkSessionTool; description: string }>> {
     const s = await this.shimSession(req.session, req.token);
     if (!s) throw new Error("not allowed");
-    return WorkSessionTool.options.map((name) => ({ name, description: s.handle.description(name) }));
+    // 07.13.1.1.2-01 holding filter: the contracts name `settle`; the device offers it from plan 03.
+    return WorkSessionTool.options
+      .filter((name) => name === "rename")
+      .map((name) => ({ name, description: s.handle.description(name) }));
   }
 
   /** The Codex shim's call (plan 05): the session's own token and a known tool, else an error result, no frame. */

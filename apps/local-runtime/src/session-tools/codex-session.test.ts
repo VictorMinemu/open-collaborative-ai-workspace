@@ -537,7 +537,7 @@ describe("ocw-runtime session-mcp (the hidden CLI command)", () => {
   it("serves the daemon's rename tool on stdio and relays a call (offline: not_available)", async () => {
     const { daemon, home } = await daemonOnSocket();
     const sid = randomUUID();
-    const grant: SessionToolsGrant = { rename: true, namingRules: "Start with the area." };
+    const grant: SessionToolsGrant = { rename: true, namingRules: "Start with the area.", settle: false };
     daemon.sessionTools.onPrompt(sid, null, grant);
     daemon.sessionTools.onPrompt(sid, "p1", grant);
     daemon.sessionTools.onTurnStarted(sid, "p1");

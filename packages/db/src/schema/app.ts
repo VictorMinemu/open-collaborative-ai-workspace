@@ -1900,6 +1900,12 @@ export const workSessions = appSchema.table(
      * replaced at the next dispatch when the account stops being usable; a deleted account only unlinks.
      */
     poolAccountId: uuid("pool_account_id"),
+    /**
+     * Phase 07.13.1.1.2 (D-01, D-03; ADR-0049): when the session was marked settled (its work is done), by a person
+     * (`POST /work-sessions/:id/settle`) or the session's agent (`ocw_session` › `settle`); null = not settled. Cleared
+     * by a new prompt, a queued prompt that starts and Move back to active. Shared by every viewer; never archives.
+     */
+    settledAt: ts("settled_at"),
   },
   (t) => [
     index("work_sessions_org_idx").on(t.organizationId, t.projectId),

@@ -1755,7 +1755,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (!s) return undefined;
     const rename = s.titleSource !== "user";
     const fullAccess = cmd.payload.permissionMode === "fullAccess" || s.permissionMode === "fullAccess";
-    return { rename, namingRules: rename && !fullAccess ? await namingRulesFor(tx, s) : null };
+    // 07.13.1.1.2-01 holding value: no settle offered until plan 02 decides it (`work_session.configure`, D-06).
+    return { rename, namingRules: rename && !fullAccess ? await namingRulesFor(tx, s) : null, settle: false };
   }
 
   /**

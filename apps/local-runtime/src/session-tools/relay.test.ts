@@ -14,8 +14,8 @@ import type { SessionToolResult } from "../runtime.js";
 import { SessionToolRelay } from "./relay.js";
 import { renameDescription } from "./tools.js";
 
-const ALLOW: SessionToolsGrant = { rename: true, namingRules: null };
-const LOCKED: SessionToolsGrant = { rename: false, namingRules: null };
+const ALLOW: SessionToolsGrant = { rename: true, namingRules: null, settle: false };
+const LOCKED: SessionToolsGrant = { rename: false, namingRules: null, settle: false };
 
 const refused = (reason: SessionRenameRefusal): SessionToolResult => ({
   content: [{ type: "text", text: SESSION_RENAME_REFUSAL_TEXT[reason] }],
@@ -186,10 +186,10 @@ describe("SessionToolRelay: the daemon's own checks (07.13.1.1 D-07, PD-11, Pitf
     expect(handle.description("rename")).toBe(renameDescription(null));
     relay.onPrompt(sid, "p1", ALLOW);
     expect(changes).toBe(1);
-    relay.onPrompt(sid, "p2", { rename: true, namingRules: "Start with the ticket id." });
+    relay.onPrompt(sid, "p2", { rename: true, namingRules: "Start with the ticket id.", settle: false });
     expect(changes).toBe(2);
     expect(handle.description("rename")).toBe(renameDescription("Start with the ticket id."));
-    relay.onPrompt(sid, "p3", { rename: false, namingRules: "Start with the ticket id." });
+    relay.onPrompt(sid, "p3", { rename: false, namingRules: "Start with the ticket id.", settle: false });
     expect(changes).toBe(2);
   });
 });
@@ -243,7 +243,7 @@ describe("SessionToolRelay: the shim token and the shim entry points (07.13.1.1 
 
   it("shimList: one tool whose description is description('rename'); a wrong token is refused", async () => {
     const sid = randomUUID();
-    relay.onPrompt(sid, null, { rename: true, namingRules: "Use the ticket id." });
+    relay.onPrompt(sid, null, { rename: true, namingRules: "Use the ticket id.", settle: false });
     const token = readFileSync(await relay.forSession(sid).shimTokenFile(), "utf8").trim();
     expect(await relay.shimList({ session: sid, token })).toEqual([
       { name: "rename", description: relay.forSession(sid).description("rename") },

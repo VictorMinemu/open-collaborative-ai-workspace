@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   DeviceToServerFrame,
   PromptPayload,
   ServerToDeviceFrame,
   SessionRenameFrame,
   SessionRenameResultFrame,
+  SessionSettleFrame,
+  SessionSettleResultFrame,
   SessionStartPayload,
   SessionTitlePayload,
 } from "./device-link";
@@ -16,9 +19,14 @@ import {
   NamingRule,
   NamingRules,
   SESSION_RENAME_REFUSAL_TEXT,
+  SESSION_SETTLE_REFUSAL_TEXT,
+  SESSION_SETTLED_TEXT,
   SessionRenameInput,
   SessionRenameRefusal,
+  SessionSettleInput,
+  SessionSettleRefusal,
   SessionToolsGrant,
+  SessionToolsGrantField,
   WORK_SESSION_MCP_SERVER,
   WorkSessionTool,
 } from "./work-session-tools";
@@ -34,9 +42,9 @@ const prompt0713 = { promptId: "p-1", text: "fix the login", permissionMode: "de
 const title0713 = { runtime: "claude-code", model: "haiku", prompt: "fix the login redirect" } as const;
 
 describe("ocw_session tool names and input (07.13.1.1-01, D-07, PD-08)", () => {
-  it("names the MCP server and its one tool", () => {
+  it("names the MCP server and its tools (rename, then 07.13.1.1.2 settle)", () => {
     expect(WORK_SESSION_MCP_SERVER).toBe("ocw_session");
-    expect(WorkSessionTool.options).toEqual(["rename"]);
+    expect(WorkSessionTool.options).toEqual(["rename", "settle"]);
   });
 
   it("the rename input is a strict title of at most 200 characters", () => {
@@ -66,6 +74,7 @@ describe("ocw_session tool names and input (07.13.1.1-01, D-07, PD-08)", () => {
     expect(SessionToolsGrant.parse({ rename: true, namingRules: null })).toEqual({
       rename: true,
       namingRules: null,
+      settle: false,
     });
     expect(SessionToolsGrant.parse({ rename: false, namingRules: "Use the module name" }).namingRules).toBe(
       "Use the module name",
@@ -73,8 +82,13 @@ describe("ocw_session tool names and input (07.13.1.1-01, D-07, PD-08)", () => {
     expect(SessionToolsGrant.parse({ rename: true, namingRules: null, archive: true })).toEqual({
       rename: true,
       namingRules: null,
+      settle: false,
     });
-    expect(SessionToolsGrant.parse({ rename: true })).toEqual({ rename: true, namingRules: null });
+    expect(SessionToolsGrant.parse({ rename: true })).toEqual({
+      rename: true,
+      namingRules: null,
+      settle: false,
+    });
     expect(
       SessionToolsGrant.parse({ rename: true, namingRules: "a".repeat(NAMING_RULES_MAX_CHARS + 1) })
         .namingRules,
@@ -87,10 +101,12 @@ describe("ocw_session tool names and input (07.13.1.1-01, D-07, PD-08)", () => {
     expect(SessionStartPayload.parse({ ...start0713, sessionTools: newer }).sessionTools).toEqual({
       rename: true,
       namingRules: "Use the module name",
+      settle: false,
     });
     expect(PromptPayload.parse({ ...prompt0713, sessionTools: newer }).sessionTools).toEqual({
       rename: true,
       namingRules: "Use the module name",
+      settle: false,
     });
     for (const broken of [{ rename: "yes" }, "rename", null]) {
       expect(SessionStartPayload.parse({ ...start0713, sessionTools: broken }).sessionTools).toBeUndefined();
@@ -184,12 +200,14 @@ describe("session.rename Device Link frames and payload keys (07.13.1.1-01, PD-0
     expect(PromptPayload.parse(prompt0713).sessionTools).toBeUndefined();
     expect(SessionTitlePayload.parse(title0713)).toEqual(title0713);
     const tools = { rename: true, namingRules: "Start with the ticket" };
-    expect(SessionStartPayload.parse({ ...start0713, sessionTools: tools }).sessionTools).toEqual(tools);
-    expect(PromptPayload.parse({ ...prompt0713, sessionTools: tools }).sessionTools).toEqual(tools);
+    // 07.13.1.1.2: a 07.13.1.1 grant (no `settle`) reads `settle: false` and keeps the rest.
+    const read = { ...tools, settle: false };
+    expect(SessionStartPayload.parse({ ...start0713, sessionTools: tools }).sessionTools).toEqual(read);
+    expect(PromptPayload.parse({ ...prompt0713, sessionTools: tools }).sessionTools).toEqual(read);
     expect(SessionTitlePayload.parse({ ...title0713, namingRules: "A\n\nB" }).namingRules).toBe("A\n\nB");
     // WR-04: a key a later API adds to the grant is stripped, never a failed prompt.
     expect(PromptPayload.parse({ ...prompt0713, sessionTools: { ...tools, extra: 1 } }).sessionTools).toEqual(
-      tools,
+      read,
     );
     expect(
       SessionTitlePayload.safeParse({ ...title0713, namingRules: "a".repeat(NAMING_RULES_MAX_CHARS + 1) })
@@ -244,5 +262,101 @@ describe("naming rule settings (07.13.1.1-01, D-08, PD-16)", () => {
     expect(WorkProjectDetail.parse({ ...detail, namingRule: "Use the module name" }).namingRule).toBe(
       "Use the module name",
     );
+  });
+});
+
+describe("the settle tool, its grant and its Device Link frames (07.13.1.1.2-01, D-06, D-07, D-08)", () => {
+  it("the settle input takes no argument (strict)", () => {
+    expect(SessionSettleInput.parse({})).toEqual({});
+    expect(SessionSettleInput.safeParse({ reason: "done" }).success).toBe(false);
+    expect(SessionSettleInput.safeParse(null).success).toBe(false);
+  });
+
+  it("two refusals, each with one fixed sentence; one fixed success sentence", () => {
+    expect(SessionSettleRefusal.options).toEqual(["no_turn", "not_available"]);
+    for (const code of SessionSettleRefusal.options) {
+      const text = SESSION_SETTLE_REFUSAL_TEXT[code];
+      expect(text.length, code).toBeGreaterThan(1);
+      expect(text.endsWith("."), code).toBe(true);
+    }
+    expect(Object.keys(SESSION_SETTLE_REFUSAL_TEXT).sort()).toEqual([...SessionSettleRefusal.options].sort());
+    expect(SESSION_SETTLE_REFUSAL_TEXT.no_turn).toBe(
+      "The session can be settled only during one of its turns.",
+    );
+    expect(SESSION_SETTLE_REFUSAL_TEXT.not_available).toBe(
+      "Settling the session is not available right now.",
+    );
+    expect(SESSION_SETTLED_TEXT).toBe("Marked the session settled. It moves to Settled when this turn ends.");
+  });
+
+  it("the grant reads settle tolerantly: missing or unreadable is false, the rest is kept", () => {
+    expect(SessionToolsGrant.parse({ rename: true, namingRules: null })).toEqual({
+      rename: true,
+      namingRules: null,
+      settle: false,
+    });
+    expect(
+      SessionToolsGrant.parse({ rename: false, namingRules: "Use the module name", settle: "yes" }),
+    ).toEqual({
+      rename: false,
+      namingRules: "Use the module name",
+      settle: false,
+    });
+    expect(SessionToolsGrant.parse({ rename: false, namingRules: null, settle: true })).toEqual({
+      rename: false,
+      namingRules: null,
+      settle: true,
+    });
+  });
+
+  it("an older daemon (the 07.13.1.1 grant shape) reads a new grant and drops settle", () => {
+    const grant0713_1_1 = z.object({ rename: z.boolean(), namingRules: NamingRules.nullable().catch(null) });
+    expect(grant0713_1_1.parse({ rename: true, namingRules: null, settle: true })).toEqual({
+      rename: true,
+      namingRules: null,
+    });
+  });
+
+  it("a grant with settle alone (no rename) is unreadable, so no tool is offered and the command runs", () => {
+    expect(SessionToolsGrantField.parse({ settle: true })).toBeUndefined();
+    expect(
+      PromptPayload.parse({ ...prompt0713, sessionTools: { settle: true } }).sessionTools,
+    ).toBeUndefined();
+  });
+
+  const settle = {
+    type: "session.settle",
+    requestId: REQUEST_ID,
+    sessionId: SESSION_ID,
+    promptId: "p-1",
+  };
+
+  it("the device asks with session.settle (strict, no argument)", () => {
+    expect(DeviceToServerFrame.parse(settle)).toEqual(settle);
+    expect(SessionSettleFrame.parse(settle)).toEqual(settle);
+    expect(SessionSettleFrame.safeParse({ ...settle, title: "Done" }).success).toBe(false);
+    expect(SessionSettleFrame.safeParse({ ...settle, requestId: "r-1" }).success).toBe(false);
+    expect(SessionSettleFrame.safeParse({ ...settle, sessionId: "s-1" }).success).toBe(false);
+    expect(SessionSettleFrame.safeParse({ ...settle, promptId: "" }).success).toBe(false);
+    expect(SessionSettleFrame.safeParse({ ...settle, promptId: "p".repeat(129) }).success).toBe(false);
+    expect(SessionSettleFrame.parse({ ...settle, promptId: "p".repeat(128) }).promptId).toHaveLength(128);
+  });
+
+  it("the server answers with session.settle.result (strict, ok and both refusals)", () => {
+    const ok = { type: "session.settle.result", requestId: REQUEST_ID, result: { ok: true } };
+    expect(ServerToDeviceFrame.parse(ok)).toEqual(ok);
+    for (const reason of SessionSettleRefusal.options) {
+      const no = { type: "session.settle.result", requestId: REQUEST_ID, result: { ok: false, reason } };
+      expect(ServerToDeviceFrame.parse(no)).toEqual(no);
+      expect(SessionSettleResultFrame.parse(no)).toEqual(no);
+    }
+    expect(SessionSettleResultFrame.safeParse({ ...ok, result: { ok: true, title: "x" } }).success).toBe(
+      false,
+    );
+    expect(
+      SessionSettleResultFrame.safeParse({ ...ok, result: { ok: false, reason: "title_locked" } }).success,
+    ).toBe(false);
+    expect(SessionSettleResultFrame.safeParse({ ...ok, sessionId: SESSION_ID }).success).toBe(false);
+    expect(SessionSettleResultFrame.safeParse({ ...ok, requestId: "r-1" }).success).toBe(false);
   });
 });
