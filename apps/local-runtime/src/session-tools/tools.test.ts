@@ -49,10 +49,13 @@ describe("ocw_session tool text (07.13.1.1 D-07, D-08, PD-13)", () => {
     }
   });
 
-  it("the table has one tool, rename, with the strict input", () => {
-    expect(Object.keys(WORK_SESSION_TOOL_TABLE)).toEqual(["rename"]);
+  it("the table has rename and settle (07.13.1.1.2), each with its strict input", () => {
+    expect(Object.keys(WORK_SESSION_TOOL_TABLE)).toEqual(["rename", "settle"]);
     expect(WORK_SESSION_TOOL_TABLE.rename.input.safeParse({ title: "Fix login" }).success).toBe(true);
     expect(WORK_SESSION_TOOL_TABLE.rename.input.safeParse({ title: "Fix login", x: 1 }).success).toBe(false);
+    expect(WORK_SESSION_TOOL_TABLE.settle.input.safeParse({}).success).toBe(true);
+    expect(WORK_SESSION_TOOL_TABLE.settle.input.safeParse({ reason: "done" }).success).toBe(false);
     expect(canonicalSessionTool("rename")).toBe("ocw_session_rename");
+    expect(canonicalSessionTool("settle")).toBe("ocw_session_settle");
   });
 });

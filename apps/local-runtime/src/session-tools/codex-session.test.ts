@@ -164,6 +164,7 @@ function scriptedTools(offered: boolean, opts: { tokenFails?: boolean } = {}): S
     get offered() {
       return on;
     },
+    tools: () => (on ? ["rename"] : []),
     description: () => description,
     call: async () => {
       throw new Error("the Codex adapter never calls the tool itself");

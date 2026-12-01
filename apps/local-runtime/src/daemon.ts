@@ -983,8 +983,9 @@ export class Daemon {
    * self-update then checks what the workspace serves (nothing at `off`).
    */
   private onServerFrame(frame: Exclude<ServerToDeviceFrame, CommandFrame>): void {
-    // 07.13.1.1 (PD-09): the API's answer to one of this device's renames; ephemeral, never queued or acked.
-    if (frame.type === "session.rename.result") {
+    // 07.13.1.1 (PD-09): the API's answer to one of this device's renames (07.13.1.1.2 D-06: or settles); ephemeral,
+    // never queued or acked.
+    if (frame.type === "session.rename.result" || frame.type === "session.settle.result") {
       this.sessionTools.onServerFrame(frame);
       return;
     }

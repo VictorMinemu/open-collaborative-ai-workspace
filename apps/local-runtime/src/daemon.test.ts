@@ -4927,7 +4927,7 @@ describe("07.13.1.1 session tools", () => {
   });
 
   /** The default daemon (scripted stub runtime) with a started session whose turn is held in flight. */
-  async function heldTurn(): Promise<{
+  async function heldTurn(grant: Record<string, unknown> = RENAME_ALLOWED): Promise<{
     sid: string;
     handle: NonNullable<StartSessionOptions["sessionTools"]>;
   }> {
@@ -4939,7 +4939,7 @@ describe("07.13.1.1 session tools", () => {
       id: `start-${sid}`,
       kind: "session.start",
       sessionId: sid,
-      payload: { projectLocalId: localId, permissionMode: "acceptEdits", sessionTools: RENAME_ALLOWED },
+      payload: { projectLocalId: localId, permissionMode: "acceptEdits", sessionTools: grant },
     });
     await server.frame("ack", (f) => f.commandId === `start-${sid}`);
     runtime.promptHold = new Promise(() => {});
@@ -4947,7 +4947,7 @@ describe("07.13.1.1 session tools", () => {
       id: `prompt-${sid}`,
       kind: "prompt",
       sessionId: sid,
-      payload: { promptId: "hp1", text: "work", sessionTools: RENAME_ALLOWED },
+      payload: { promptId: "hp1", text: "work", sessionTools: grant },
     });
     await server.frame("event", (f) => f.sessionId === sid && f.event.type === "prompt.started");
     const handle = runtime.started.find((s) => s.sessionId === sid)?.sessionTools;
@@ -4982,6 +4982,112 @@ describe("07.13.1.1 session tools", () => {
     await server.frame("session.rename", (f) => f.sessionId === sid);
     await daemon.stop();
     expect(await call).toEqual({ content: [{ type: "text", text: NOT_AVAILABLE }], isError: true });
+  });
+
+  describe("07.13.1.1.2 settle", () => {
+    const SETTLE_ALLOWED = { rename: true, namingRules: null, settle: true };
+    const SETTLED = "Marked the session settled. It moves to Settled when this turn ends.";
+    const SETTLE_NOT_AVAILABLE = "Settling the session is not available right now.";
+
+    function settlePrompt(sid: string, promptId: string, sessionTools: Record<string, unknown> | undefined) {
+      server.send({
+        id: `prompt-${promptId}`,
+        kind: "prompt",
+        sessionId: sid,
+        payload: { promptId, text: "session settle {}", ...(sessionTools ? { sessionTools } : {}) },
+      });
+    }
+
+    it("a fake-runtime turn sends one session.settle and reads the API's answer", async () => {
+      const localId = await fakeRuntimeDaemon();
+      const sid = await startRenameSession(localId, SETTLE_ALLOWED);
+      expect(daemon.sessionTools.forSession(sid).tools()).toEqual(["rename", "settle"]);
+      settlePrompt(sid, "sp1", SETTLE_ALLOWED);
+      const asked = await server.frame("session.settle", (f) => f.sessionId === sid);
+      expect(asked).toEqual({
+        type: "session.settle",
+        requestId: asked.requestId,
+        sessionId: sid,
+        promptId: "sp1",
+      });
+      server.push({ type: "session.settle.result", requestId: asked.requestId, result: { ok: true } });
+      const done = await renameCompleted(sid);
+      expect(done.event).toMatchObject({ type: "tool.completed", ok: true, summary: SETTLED });
+      const started = await server.frame(
+        "event",
+        (f) =>
+          f.sessionId === sid && f.event.type === "tool.started" && f.event.toolUseId.includes("-session-"),
+      );
+      expect(started.event).toMatchObject({ name: "ocw_session_settle", summary: "Settling the session" });
+      const completed = await server.frame(
+        "event",
+        (f) => f.sessionId === sid && f.event.type === "prompt.completed",
+      );
+      expect(completed.event).not.toHaveProperty("isError");
+      expect(server.allFrames.filter((f) => f.type === "session.settle")).toHaveLength(1);
+    });
+
+    it("no answer from the API: the call ends after the timeout with not_available", async () => {
+      const localId = await fakeRuntimeDaemon({ timeoutMs: 50 });
+      const sid = await startRenameSession(localId, SETTLE_ALLOWED);
+      settlePrompt(sid, "sp2", SETTLE_ALLOWED);
+      await server.frame("session.settle", (f) => f.sessionId === sid);
+      const done = await renameCompleted(sid);
+      expect(done.event).toMatchObject({ ok: false, summary: SETTLE_NOT_AVAILABLE });
+      await server.frame("event", (f) => f.sessionId === sid && f.event.type === "prompt.completed");
+    });
+
+    it("an older API's grant (no settle): settle answers not_available locally, no frame; rename still works", async () => {
+      const localId = await fakeRuntimeDaemon();
+      const sid = await startRenameSession(localId, RENAME_ALLOWED);
+      expect(daemon.sessionTools.forSession(sid).tools()).toEqual(["rename"]);
+      settlePrompt(sid, "sp3", RENAME_ALLOWED);
+      const done = await renameCompleted(sid);
+      expect(done.event).toMatchObject({ ok: false, summary: SETTLE_NOT_AVAILABLE });
+      await server.frame("event", (f) => f.sessionId === sid && f.event.type === "prompt.completed");
+      expect(server.allFrames.filter((f) => f.type === "session.settle")).toEqual([]);
+      renamePrompt(sid, "sp3-rename", RENAME_ALLOWED);
+      const asked = await server.frame("session.rename", (f) => f.sessionId === sid);
+      expect(asked).toMatchObject({ promptId: "sp3-rename", title: "Fix login redirect" });
+    });
+
+    it("a result for another requestId, or answering a pending rename, is dropped", async () => {
+      const { sid, handle } = await heldTurn(SETTLE_ALLOWED);
+      const rename = handle.call("rename", { title: "Fix login redirect" });
+      const askedRename = await server.frame("session.rename", (f) => f.sessionId === sid);
+      const settle = handle.call("settle", {});
+      const asked = await server.frame("session.settle", (f) => f.sessionId === sid);
+      expect(asked).toMatchObject({ promptId: "hp1" });
+      // A settle answer under the rename's request id never ends the rename.
+      server.push({ type: "session.settle.result", requestId: askedRename.requestId, result: { ok: true } });
+      server.push({ type: "session.settle.result", requestId: randomUUID(), result: { ok: true } });
+      server.push({
+        type: "session.settle.result",
+        requestId: asked.requestId,
+        result: { ok: false, reason: "no_turn" },
+      });
+      expect(await settle).toEqual({
+        content: [{ type: "text", text: "The session can be settled only during one of its turns." }],
+        isError: true,
+      });
+      server.push({
+        type: "session.rename.result",
+        requestId: askedRename.requestId,
+        result: { ok: true, title: "Fix login redirect" },
+      });
+      expect(await rename).toEqual({
+        content: [{ type: "text", text: 'Renamed the session to "Fix login redirect".' }],
+        isError: false,
+      });
+    });
+
+    it("daemon.stop() resolves a pending settle with not_available", async () => {
+      const { sid, handle } = await heldTurn(SETTLE_ALLOWED);
+      const call = handle.call("settle", {});
+      await server.frame("session.settle", (f) => f.sessionId === sid);
+      await daemon.stop();
+      expect(await call).toEqual({ content: [{ type: "text", text: SETTLE_NOT_AVAILABLE }], isError: true });
+    });
   });
 });
 

@@ -108,10 +108,10 @@ export interface StartSessionOptions {
    */
   browser?: SessionBrowserTools;
   /**
-   * 07.13.1.1 (D-07, D-08, PD-08, PD-10): the session's `ocw_session` tools (rename). The adapter only exposes them
-   * (Claude: the in-process `ocw_session` MCP server; Codex: the stdio shim), and offers them only while `offered`;
-   * every rule (a turn in flight, the turn's grant, once per turn, the title's shape, no path or secret) is the relay's
-   * or the API's, decided per call. Absent = no session tools.
+   * 07.13.1.1 (D-07, D-08, PD-08, PD-10): the session's `ocw_session` tools (rename; 07.13.1.1.2 D-06: settle). The
+   * adapter only exposes them (Claude: the in-process `ocw_session` MCP server; Codex: the stdio shim), and offers
+   * exactly `tools()` while `offered`; every rule (a turn in flight, the turn's grant, once per turn, the title's shape,
+   * no path or secret) is the relay's or the API's, decided per call. Absent = no session tools.
    */
   sessionTools?: SessionToolsHandle;
 }
@@ -126,13 +126,21 @@ export interface SessionToolResult {
 export interface SessionToolsHandle {
   /** The session's latest grant carried `sessionTools` and the adapter did not mark the tools off. */
   readonly offered: boolean;
-  /** The tool's description for the model, with the organization's and project's naming rules as delimited data. */
+  /**
+   * 07.13.1.1.2 (D-06): the tools offered now, in table order: none while not `offered`, else `rename`, plus `settle`
+   * while the latest grant says `settle: true`.
+   */
+  tools(): readonly WorkSessionTool[];
+  /**
+   * Each tool's own description for the model: `rename` carries the organization's and project's naming rules as
+   * delimited data; `settle` is fixed (07.13.1.1.2 D-07).
+   */
   description(tool: WorkSessionTool): string;
   /** One tool call. Never throws: a refusal, a bad body or no answer from the API is an `isError` result. */
   call(tool: WorkSessionTool, args: unknown, signal?: AbortSignal): Promise<SessionToolResult>;
   /** The adapter cannot offer the tools (a project MCP server shadows `ocw_session`, or the runtime refused them). */
   markUnavailable(reason: "shadowed" | "runtime"): void;
-  /** Called whenever `offered` or the description changes; returns the unsubscribe. */
+  /** Called whenever `offered`, `tools()` or a description changes; returns the unsubscribe. */
   onChange(cb: () => void): () => void;
   /** The session's 0600 shim token file (created once), for the Codex shim's env (PD-08). */
   shimTokenFile(): Promise<string>;

@@ -26,10 +26,11 @@
 // after the behaviours above, with `tool.started` / `tool.completed` carrying the summary only (no `output`). The
 // answer lists each summary, `Signed in: yes|no` when the result says, and for a snapshot with `expect` only
 // `Contains "<expect>": yes|no`, never page text. The fake's models accept images (`setImageInput(true)`).
-// Session tools (07.13.1.1 D-07, the PD-28 precedent): each prompt line `session rename <json>` (e.g.
-// `session rename {"title":"Fix login redirect"}`) runs `ocw_session` › `rename` through the session's
-// `SessionToolsHandle`, after the browser lines, with `tool.started` / `tool.completed` named `ocw_session_rename` and
-// carrying the result's first line as summary only (never the arguments). No handle = the `not_available` sentence.
+// Session tools (07.13.1.1 D-07, the PD-28 precedent; 07.13.1.1.2 D-06): each prompt line `session <tool> <json>`
+// (`session rename {"title":"Fix login redirect"}`, `session settle {}`; the JSON defaults to `{}`) runs that
+// `ocw_session` tool through the session's `SessionToolsHandle`, after the browser lines, with `tool.started` /
+// `tool.completed` named `ocw_session_<tool>`, the started summary per tool and the result's first line as completed
+// summary only (never the arguments). No handle = the tool's `not_available` sentence.
 
 import { execFile } from "node:child_process";
 import { access, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -55,6 +56,7 @@ import {
   SESSION_TITLE_MAX_WORDS,
   type SessionSettingsPatch,
   WorkBrowserTool,
+  type WorkSessionTool,
 } from "@ocw/contracts";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import {
@@ -77,7 +79,11 @@ import {
   type StartSessionOptions,
   type TitleRequest,
 } from "../runtime.js";
-import { canonicalSessionTool, RENAME_STARTED_SUMMARY, refusalResult } from "../session-tools/tools.js";
+import {
+  canonicalSessionTool,
+  notAvailableResult,
+  sessionToolStartedSummary,
+} from "../session-tools/tools.js";
 
 interface FakeSettings {
   model: string;
@@ -582,19 +588,21 @@ export class FakeRuntime implements AgentRuntime {
   }
 
   /**
-   * 07.13.1.1 (D-07): the prompt's `session rename <json>` lines, in order, through the session's `ocw_session` tools.
-   * The timeline and the answer carry the result's first line only, never the arguments.
+   * 07.13.1.1 (D-07), 07.13.1.1.2 (D-06): the prompt's `session rename|settle <json>` lines, in order, through the
+   * session's `ocw_session` tools. The timeline and the answer carry the result's first line only, never the arguments.
    */
   private async runSessionLines(s: FakeSession, prompt: PromptPayload): Promise<void> {
+    const directive = /^session\s+(rename|settle)(?:\s|$)/;
     const lines = prompt.text
       .split("\n")
       .map((l) => l.trim())
-      .filter((l) => /^session\s+rename(?:\s|$)/.test(l));
+      .filter((l) => directive.test(l));
     if (lines.length === 0) return;
     const out: string[] = [];
     for (const [i, line] of lines.entries()) {
       if (s.aborted) return;
-      const raw = line.replace(/^session\s+rename/, "").trim();
+      const tool: WorkSessionTool = directive.exec(line)?.[1] === "settle" ? "settle" : "rename";
+      const raw = line.replace(directive, "").trim();
       let args: unknown = {};
       if (raw) {
         try {
@@ -607,12 +615,10 @@ export class FakeRuntime implements AgentRuntime {
       this.emit(s, {
         type: "tool.started",
         toolUseId,
-        name: canonicalSessionTool("rename"),
-        summary: RENAME_STARTED_SUMMARY,
+        name: canonicalSessionTool(tool),
+        summary: sessionToolStartedSummary(tool),
       });
-      const result = s.sessionTools
-        ? await s.sessionTools.call("rename", args)
-        : refusalResult("not_available");
+      const result = s.sessionTools ? await s.sessionTools.call(tool, args) : notAvailableResult(tool);
       const summary = (result.content[0]?.text ?? "").split("\n", 1)[0] ?? "";
       this.emit(s, { type: "tool.completed", toolUseId, ok: !result.isError, summary });
       out.push(`- ${summary}`);

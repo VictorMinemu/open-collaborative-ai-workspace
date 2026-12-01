@@ -63,17 +63,21 @@ const textOf = (r: object): string =>
     .map((c) => c.text ?? "")
     .join("\n");
 
-/** A relay whose fake Device Link answers every rename with ok, behind the daemon's two control cases. */
+/** A relay whose fake Device Link answers every rename and settle with ok, behind the daemon's two control cases. */
 async function relayBehindSocket(): Promise<{ home: string; relay: SessionToolRelay; socket: string }> {
   const home = scratchHome();
   const relay: SessionToolRelay = new SessionToolRelay({
     send: (frame) => {
       queueMicrotask(() =>
-        relay.onServerFrame({
-          type: "session.rename.result",
-          requestId: frame.requestId,
-          result: { ok: true, title: frame.title },
-        }),
+        relay.onServerFrame(
+          frame.type === "session.settle"
+            ? { type: "session.settle.result", requestId: frame.requestId, result: { ok: true } }
+            : {
+                type: "session.rename.result",
+                requestId: frame.requestId,
+                result: { ok: true, title: frame.title },
+              },
+        ),
       );
       return true;
     },

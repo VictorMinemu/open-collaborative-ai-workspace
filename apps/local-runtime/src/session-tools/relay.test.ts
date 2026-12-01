@@ -7,6 +7,9 @@ import {
   SESSION_RENAME_REFUSAL_TEXT,
   type SessionRenameFrame,
   type SessionRenameRefusal,
+  type SessionRenameResultFrame,
+  type SessionSettleFrame,
+  type SessionSettleResultFrame,
   type SessionToolsGrant,
 } from "@ocw/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -25,17 +28,31 @@ const refused = (reason: SessionRenameRefusal): SessionToolResult => ({
 let home: string;
 let project: string;
 let frames: SessionRenameFrame[];
+/** 07.13.1.1.2: the `session.settle` frames sent, apart from the renames. */
+let settleFrames: SessionSettleFrame[];
 let relay: SessionToolRelay;
 /** What the fake API answers each frame with (null = no answer). */
-let answer: (f: SessionRenameFrame) => Parameters<SessionToolRelay["onServerFrame"]>[0]["result"] | null;
+let answer: (f: SessionRenameFrame) => SessionRenameResultFrame["result"] | null;
+let settleAnswer: (f: SessionSettleFrame) => SessionSettleResultFrame["result"] | null;
 
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-session-tools-")));
   project = join(home, "acme");
   frames = [];
+  settleFrames = [];
   answer = (f) => ({ ok: true, title: f.title });
+  settleAnswer = () => ({ ok: true });
   relay = new SessionToolRelay({
     send: (frame) => {
+      if (frame.type === "session.settle") {
+        settleFrames.push(frame);
+        const result = settleAnswer(frame);
+        if (result)
+          queueMicrotask(() =>
+            relay.onServerFrame({ type: "session.settle.result", requestId: frame.requestId, result }),
+          );
+        return true;
+      }
       frames.push(frame);
       const result = answer(frame);
       if (result)
