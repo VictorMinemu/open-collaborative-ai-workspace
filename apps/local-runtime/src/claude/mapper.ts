@@ -8,6 +8,8 @@ import {
   FastModeState,
   originOf,
   SESSION_RENAME_REFUSAL_TEXT,
+  SESSION_SETTLE_REFUSAL_TEXT,
+  SESSION_SETTLED_TEXT,
   type SessionEvent,
   type Usage,
   WORK_BROWSER_MCP_SERVER,
@@ -19,7 +21,11 @@ import {
 } from "@ocw/contracts";
 import { INVALID_REQUEST_TEXT } from "../browser/tools.js";
 import { truncateBytes } from "../sanitize.js";
-import { canonicalSessionTool, RENAME_STARTED_SUMMARY } from "../session-tools/tools.js";
+import {
+  canonicalSessionTool,
+  RENAME_STARTED_SUMMARY,
+  sessionToolStartedSummary,
+} from "../session-tools/tools.js";
 import { summarizeToolInput } from "./tool-policy.js";
 
 export const TOOL_OUTPUT_MAX_BYTES = 4 * 1024;
@@ -180,14 +186,30 @@ function sessionToolNameOf(name: string): string | null {
   return tool.success ? canonicalSessionTool(tool.data) : WORK_SESSION_MCP_SERVER;
 }
 
+/** The `tool.started` summary of a tool of `ocw_session` (07.13.1.1.2 D-07: per tool), never its arguments. */
+function sessionStartedSummaryOf(name: string): string {
+  const tool = WorkSessionTool.safeParse(name.slice(SESSION_PREFIX.length));
+  return tool.success ? sessionToolStartedSummary(tool.data) : RENAME_STARTED_SUMMARY;
+}
+
 /** The relay's answers: the stored title (one line, bounded) or a refusal's fixed sentence. */
 const RENAMED = /^Renamed the session to "[^"\n]{1,200}"\.$/;
 const SESSION_REFUSALS: ReadonlySet<string> = new Set(Object.values(SESSION_RENAME_REFUSAL_TEXT));
+/** 07.13.1.1.2 (D-07): settle's refusals. */
+const SETTLE_REFUSALS: ReadonlySet<string> = new Set(Object.values(SESSION_SETTLE_REFUSAL_TEXT));
 
-/** `tool.completed` summary: the result's first line when it is one of the relay's sentences, else a fixed one. */
+/** `tool.completed` summary: the result's first line when it is one of that tool's sentences, else a fixed one. */
 function sessionCompletedSummary(name: string, ok: boolean, content: unknown): string {
   const line = firstTextLine(content);
-  if (ok ? RENAMED.test(line) : SESSION_REFUSALS.has(line)) return line;
+  const known =
+    name === canonicalSessionTool("settle")
+      ? ok
+        ? line === SESSION_SETTLED_TEXT
+        : SETTLE_REFUSALS.has(line)
+      : ok
+        ? RENAMED.test(line)
+        : SESSION_REFUSALS.has(line);
+  if (known) return line;
   return `${name} ${ok ? "completed" : "failed"}`;
 }
 
@@ -311,8 +333,13 @@ export class ClaudeEventMapper {
         }
         const session = sessionToolNameOf(name);
         if (session) {
-          // 07.13.1.1: the canonical name and a fixed summary, never the arguments (the agent's title).
-          out.push({ type: "tool.started", toolUseId, name: session, summary: RENAME_STARTED_SUMMARY });
+          // 07.13.1.1: the canonical name and a fixed summary per tool, never the arguments (the agent's title).
+          out.push({
+            type: "tool.started",
+            toolUseId,
+            name: session,
+            summary: sessionStartedSummaryOf(name),
+          });
           continue;
         }
         out.push({

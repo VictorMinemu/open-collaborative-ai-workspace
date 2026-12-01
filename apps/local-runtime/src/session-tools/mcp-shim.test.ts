@@ -18,7 +18,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { SESSION_RENAME_REFUSAL_TEXT, type SessionToolsGrant } from "@ocw/contracts";
+import {
+  SESSION_RENAME_REFUSAL_TEXT,
+  SESSION_SETTLE_REFUSAL_TEXT,
+  SESSION_SETTLED_TEXT,
+  type SessionToolsGrant,
+} from "@ocw/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type ControlRequest,
@@ -31,12 +36,14 @@ import { Daemon } from "../daemon.js";
 import { silentLogger } from "../logger.js";
 import {
   createSessionMcpServer,
+  fetchSessionTools,
   readSessionShimConfig,
   SESSION_SHIM_SESSION_ENV,
   SESSION_SHIM_TOKEN_FILE_ENV,
   SessionMcpShimError,
 } from "./mcp-shim.js";
 import { SessionToolRelay } from "./relay.js";
+import { settleDescription } from "./tools.js";
 
 const ALLOW: SessionToolsGrant = {
   rename: true,
@@ -44,6 +51,9 @@ const ALLOW: SessionToolsGrant = {
   settle: false,
 };
 const TOKEN_HEX = /^[0-9a-f]{64}$/;
+/** A list as the shim got it from the daemon. */
+const RENAME_ONLY = [{ name: "rename" as const, description: "Rename this session." }];
+const BOTH = [...RENAME_ONLY, { name: "settle" as const, description: "Settle this session." }];
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -63,17 +73,21 @@ const textOf = (r: object): string =>
     .map((c) => c.text ?? "")
     .join("\n");
 
-/** A relay whose fake Device Link answers every rename with ok, behind the daemon's two control cases. */
+/** A relay whose fake Device Link answers every rename and settle with ok, behind the daemon's two control cases. */
 async function relayBehindSocket(): Promise<{ home: string; relay: SessionToolRelay; socket: string }> {
   const home = scratchHome();
   const relay: SessionToolRelay = new SessionToolRelay({
     send: (frame) => {
       queueMicrotask(() =>
-        relay.onServerFrame({
-          type: "session.rename.result",
-          requestId: frame.requestId,
-          result: { ok: true, title: frame.title },
-        }),
+        relay.onServerFrame(
+          frame.type === "session.settle"
+            ? { type: "session.settle.result", requestId: frame.requestId, result: { ok: true } }
+            : {
+                type: "session.rename.result",
+                requestId: frame.requestId,
+                result: { ok: true, title: frame.title },
+              },
+        ),
       );
       return true;
     },
@@ -124,7 +138,9 @@ describe("ocw-runtime session-mcp: a Codex-style client renames through the shim
     const list = await controlRequest(socket, { cmd: "sessionToolList", session: sid, token: config.token });
     expect(list.ok).toBe(true);
     const description = relay.forSession(sid).description("rename");
-    const client = await link(createSessionMcpServer(config, description));
+    const listed = await fetchSessionTools(config);
+    expect(listed).toEqual([{ name: "rename", description }]);
+    const client = await link(createSessionMcpServer(config, listed));
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual(["rename"]);
     expect(tools[0]?.description).toBe(description);
@@ -156,7 +172,7 @@ describe("ocw-runtime session-mcp: a Codex-style client renames through the shim
       [SESSION_SHIM_TOKEN_FILE_ENV]: tokenFile,
     });
     writeFileSync(tokenFile, `${randomBytes(32).toString("hex")}\n`);
-    const client = await link(createSessionMcpServer(config, "Rename this session."));
+    const client = await link(createSessionMcpServer(config, RENAME_ONLY));
     const res = await client.callTool({ name: "rename", arguments: { title: "Fix login redirect" } });
     expect(res.isError).toBe(true);
     expect(textOf(res)).toBe(SESSION_RENAME_REFUSAL_TEXT.not_available);
@@ -167,12 +183,74 @@ describe("ocw-runtime session-mcp: a Codex-style client renames through the shim
     const client = await link(
       createSessionMcpServer(
         { session: randomUUID(), token: randomBytes(32).toString("hex"), socket: controlSocketPath(home) },
-        "Rename this session.",
+        BOTH,
       ),
     );
     const res = await client.callTool({ name: "rename", arguments: { title: "Fix login redirect" } });
     expect(res.isError).toBe(true);
     expect(textOf(res)).toBe(SESSION_RENAME_REFUSAL_TEXT.not_available);
+    // 07.13.1.1.2: each tool's own not_available sentence.
+    const settled = await client.callTool({ name: "settle", arguments: {} });
+    expect(settled.isError).toBe(true);
+    expect(textOf(settled)).toBe(SESSION_SETTLE_REFUSAL_TEXT.not_available);
+  });
+});
+
+describe("07.13.1.1.2 settle through the shim (D-06, D-08)", () => {
+  const SETTLE: SessionToolsGrant = { ...ALLOW, settle: true };
+
+  async function shimFor(start: SessionToolsGrant, turn: SessionToolsGrant = start) {
+    const { home, relay } = await relayBehindSocket();
+    const sid = randomUUID();
+    relay.onPrompt(sid, null, start);
+    relay.onPrompt(sid, "p1", turn);
+    relay.onTurnStarted(sid, "p1");
+    const tokenFile = await relay.forSession(sid).shimTokenFile();
+    const config = await readSessionShimConfig({
+      OCW_HOME: home,
+      [SESSION_SHIM_SESSION_ENV]: sid,
+      [SESSION_SHIM_TOKEN_FILE_ENV]: tokenFile,
+    });
+    return { relay, sid, config };
+  }
+
+  it("lists rename and settle with the relay's descriptions; a settle call with {} returns the settled sentence", async () => {
+    const { relay, sid, config } = await shimFor(SETTLE);
+    const listed = await fetchSessionTools(config);
+    expect(listed).toEqual([
+      { name: "rename", description: relay.forSession(sid).description("rename") },
+      { name: "settle", description: settleDescription() },
+    ]);
+    const client = await link(createSessionMcpServer(config, listed));
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).toEqual(["rename", "settle"]);
+    expect(tools[1]?.description).toBe(settleDescription());
+    expect(tools[1]?.inputSchema.properties ?? {}).toEqual({});
+    const res = await client.callTool({ name: "settle", arguments: {} });
+    expect(res.isError).toBe(false);
+    expect(textOf(res)).toBe(SESSION_SETTLED_TEXT);
+  });
+
+  it("a start grant without settle lists rename only", async () => {
+    const { config } = await shimFor(ALLOW);
+    const listed = await fetchSessionTools(config);
+    expect(listed.map((t) => t.name)).toEqual(["rename"]);
+    const client = await link(createSessionMcpServer(config, listed));
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["rename"]);
+  });
+
+  it("a list fixed at start still shows settle, but a turn whose grant lacks it is refused by the relay", async () => {
+    const { config } = await shimFor(SETTLE, ALLOW);
+    const client = await link(createSessionMcpServer(config, BOTH));
+    const res = await client.callTool({ name: "settle", arguments: {} });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toBe(SESSION_SETTLE_REFUSAL_TEXT.not_available);
+  });
+
+  it("a list with no tool the shim knows fails before serving, in fixed words", async () => {
+    const { relay, sid, config } = await shimFor(SETTLE);
+    relay.forSession(sid).markUnavailable("runtime");
+    await expect(fetchSessionTools(config)).rejects.toThrow("the daemon did not allow this session's tools");
   });
 });
 
@@ -247,8 +325,11 @@ describe("ControlRequestSchema: the two session tool requests are strict", () =>
   const token = randomBytes(32).toString("hex");
   const ok = (req: unknown) => ControlRequestSchema.safeParse(req).success;
 
-  it("sessionToolCall: rename only, a uuid session, a 64-hex token, no other key", () => {
+  it("sessionToolCall: rename or settle only, a uuid session, a 64-hex token, no other key", () => {
     expect(ok({ cmd: "sessionToolCall", session, token, tool: "rename", args: { title: "x" } })).toBe(true);
+    expect(ok({ cmd: "sessionToolCall", session, token, tool: "settle", args: {} })).toBe(true);
+    expect(ok({ cmd: "sessionToolCall", session, token, tool: "settle", args: {}, extra: 1 })).toBe(false);
+    expect(ok({ cmd: "sessionToolCall", session, token: "abc", tool: "settle", args: {} })).toBe(false);
     expect(ok({ cmd: "sessionToolCall", session, token, tool: "rename", args: {}, extra: 1 })).toBe(false);
     expect(ok({ cmd: "sessionToolCall", session, token, tool: "open", args: {} })).toBe(false);
     expect(ok({ cmd: "sessionToolCall", session, token: "abc", tool: "rename", args: {} })).toBe(false);
@@ -326,7 +407,7 @@ describe("the daemon answers the two requests only through the relay's token che
       [SESSION_SHIM_SESSION_ENV]: sid,
       [SESSION_SHIM_TOKEN_FILE_ENV]: tokenFile,
     });
-    const client = await link(createSessionMcpServer(config, "Rename this session."));
+    const client = await link(createSessionMcpServer(config, RENAME_ONLY));
     // An invalid title is the relay's own refusal, before any frame: the daemon routed the call there.
     const bad = await client.callTool({ name: "rename", arguments: { title: "a b c d e f g h" } });
     expect(textOf(bad)).toBe(SESSION_RENAME_REFUSAL_TEXT.invalid_title);

@@ -113,7 +113,8 @@ export const ControlRequestSchema = z.discriminatedUnion("cmd", [
     .strict(),
   /**
    * 07.13.1.1 (D-07, PD-08): the Codex `ocw_session` shim (`ocw-runtime session-mcp`) asks for its tool list before it
-   * serves (the rename tool's description, naming rules included). Local only (never reachable from the server).
+   * serves: the session's offered tools (`rename`, and `settle` while the grant offers it, 07.13.1.1.2 D-06), each with
+   * its description (rename's with the naming rules). Local only (never reachable from the server).
    * `token` is the session's 256-bit token from its 0600 `<ocwHome>/run/sessions/<session>/shim-token`: it binds a shim
    * to its own session, and is not a boundary against other processes of the same OS user (Pitfall 5, ADR-0035).
    * Carries no host data; strict, so no other key is taken.
@@ -129,7 +130,7 @@ export const ControlRequestSchema = z.discriminatedUnion("cmd", [
   /**
    * 07.13.1.1 (D-07, PD-08): one `ocw_session` tool call from the Codex shim, with the same token. The session's relay
    * checks the token, then decides the call exactly as it decides a Claude call (turn, grant, once per turn, the title's
-   * shape, the API). Local only; no host data; strict, `rename` only.
+   * shape, the API). Local only; no host data; strict, a `WorkSessionTool` only (`rename`, `settle`).
    */
   z
     .object({
