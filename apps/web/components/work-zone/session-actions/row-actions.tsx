@@ -1,0 +1,155 @@
+"use client";
+
+import { Menu } from "@base-ui/react/menu";
+import type { WorkSession } from "@ocw/contracts";
+import { MoreHorizontal } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { DropdownMenuContent } from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
+import { menuEntries, rowAssignHint, sessionMenu } from "./model";
+import { SessionMenuItems, useSessionActions } from "./session-actions-menu";
+
+/**
+ * A session row's actions (Phase 07.13.1.1.2, D-05): the shared session menu on any row, three ways.
+ * - Right-click (a long press on touch) anywhere on the row opens it as a context menu at the pointer.
+ * - A ⋯ button beside the row link (never inside it: a button inside a link is invalid markup and steals its clicks),
+ *   named "Session actions for {title}". With a fine pointer it shows on the row's hover or keyboard focus and what
+ *   sits in its slot steps aside (`ROW_SLOT_STEP_ASIDE`); on a coarse pointer it is always shown, 44 px.
+ * - Shift+F10 or the menu key on the focused row opens the ⋯ menu anchored to the button, focus on its first item;
+ *   Escape returns focus to the row. The ⋯ carries `data-row-actions` so the sidebar's arrow-key order skips it (Tab
+ *   reaches it).
+ * The items come from the row's per-viewer hints (`canRename`, `canArchive`, the assign hint); they only hide, the
+ * API decides every action again. A row with nothing to offer stays a plain link.
+ */
+
+export const ROW_ACTIONS_COPY = {
+  menu: (title: string) => `Session actions for ${title}`,
+} as const;
+
+/** Rows put this on their right slot (status, time, "Your turn"), so the ⋯ takes its place with a fine pointer. */
+export const ROW_SLOT_STEP_ASIDE =
+  "pointer-fine:group-hover/row:invisible pointer-fine:group-has-[:focus-visible]/row:invisible";
+
+/** Hidden with a fine pointer until the row is hovered or focused, or its menu is open; 44 px on touch. */
+const DOTS =
+  "absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground outline-none transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-sidebar-accent data-popup-open:text-foreground pointer-fine:opacity-0 pointer-fine:group-hover/row:opacity-100 pointer-fine:group-has-[:focus-visible]/row:opacity-100 pointer-fine:focus-visible:opacity-100 pointer-fine:data-popup-open:opacity-100 pointer-coarse:right-0 pointer-coarse:size-11 [@media(hover:none)]:size-11";
+
+/** A keyboard-made `contextmenu` follows the key that opened the ⋯ menu: the context menu ignores it for this long. */
+const KEY_OPEN_GRACE_MS = 800;
+
+const isMenuKey = (e: KeyboardEvent) => e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+
+export function SessionRowActions({
+  session,
+  viewerId,
+  now,
+  children,
+  testId = "session-row-actions",
+  className,
+}: {
+  session: WorkSession;
+  viewerId: string | null;
+  now: number;
+  /** The row link, kept exactly as the row draws it. */
+  children: ReactNode;
+  testId?: string;
+  className?: string;
+}) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const menu = sessionMenu({
+    session,
+    now,
+    canConfigure: session.canRename === true,
+    canArchive: session.canArchive === true,
+    assign: rowAssignHint(session, viewerId),
+  });
+  const empty = menuEntries(menu).length === 0;
+  const actions = useSessionActions(session, {
+    // Archiving the open session leaves its page, as the header does; archiving another row stays where it is.
+    onArchived: () => {
+      if (pathname === `/work-zone/${session.id}`) router.push("/work-zone");
+    },
+  });
+  const [open, setOpen] = useState(false);
+  const keyOpenedAt = useRef<number | null>(null);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+
+  // Opened from the keyboard: focus the first item (an item, not the popup, so the arrows and Enter work at once).
+  useEffect(() => {
+    if (!open || keyOpenedAt.current === null) return;
+    const frame = requestAnimationFrame(() => {
+      const first = popupRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
+      first?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+
+  if (empty) {
+    return (
+      <>
+        {children}
+        {actions.dialogs}
+      </>
+    );
+  }
+
+  const items = <SessionMenuItems menu={menu} onSelect={actions.onSelect} />;
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!isMenuKey(e)) return;
+    e.preventDefault();
+    keyOpenedAt.current = Date.now();
+    setOpen(true);
+  };
+  const rowLink = () => wrapperRef.current?.querySelector<HTMLElement>("a[href]") ?? true;
+
+  // The ⋯ menu is a sibling of the context-menu trigger, not inside it: its portaled popup's events bubble through the
+  // React tree, and a right-click or a touch in it must never reach the row's context-menu trigger.
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the keys are the row link's (Shift+F10, the menu key)
+    <div ref={wrapperRef} className={cn("group/row relative", className)} onKeyDown={onKeyDown}>
+      <ContextMenu
+        onOpenChange={(next, details) => {
+          // The ⋯ menu already answered the menu key; never a second menu at the row's corner.
+          const at = keyOpenedAt.current;
+          if (next && at !== null && Date.now() - at < KEY_OPEN_GRACE_MS) details.cancel();
+        }}
+      >
+        <ContextMenuTrigger>{children}</ContextMenuTrigger>
+        <ContextMenuContent>{items}</ContextMenuContent>
+      </ContextMenu>
+      <Menu.Root
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (next) keyOpenedAt.current = null;
+        }}
+      >
+        <Menu.Trigger
+          aria-label={ROW_ACTIONS_COPY.menu(session.title)}
+          data-row-actions=""
+          data-testid={testId}
+          className={DOTS}
+          onContextMenu={(e) => {
+            // A right-click on the ⋯ opens the same menu, never the browser's.
+            e.preventDefault();
+            setOpen(true);
+          }}
+        >
+          <MoreHorizontal aria-hidden className="size-4" />
+        </Menu.Trigger>
+        <DropdownMenuContent
+          ref={popupRef}
+          align="end"
+          finalFocus={() => (keyOpenedAt.current !== null ? rowLink() : true)}
+        >
+          {items}
+        </DropdownMenuContent>
+      </Menu.Root>
+      {actions.dialogs}
+    </div>
+  );
+}
