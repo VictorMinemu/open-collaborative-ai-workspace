@@ -1,9 +1,11 @@
 import { ASSIGN_REFUSAL_TEXT, type WorkSession } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { menuEntries, rowAssignHint, sessionMenu } from "../session-actions/model";
 import { SidebarFooterLinks } from "../sidebar/work-zone-sidebar";
 import { filtersFrom, filtersQuery, hasFilters, NO_FILTERS, peopleModel } from "./model";
-import { PeopleRow, RowMenu, rowActions } from "./people-row";
+import { PeopleRow, rowActions } from "./people-row";
 import { PEOPLE_COPY, PeopleFilterBar, PeopleViewBody } from "./people-view";
 
 vi.mock("next/link", () => ({
@@ -14,12 +16,20 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+// The rows' shared actions menu (07.13.1.1.2-05) holds mutations and the router: a provider and a navigation mock.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/work-zone/people",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
 /**
  * Sessions by person (07.13.1.1-07, D-01): a pure grouping of the list the API already returned (`useWorkSessions()`,
  * the resolver's readable set). The model never adds a session and filters only by the three filters the viewer picks.
  */
 
-const html = (node: React.ReactElement) => renderToStaticMarkup(node);
+const html = (node: React.ReactElement) =>
+  renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
 const text = (markup: string) =>
   markup
     .replace(/<[^>]+>/g, " ")
@@ -353,21 +363,75 @@ describe("rowActions (D-04, D-06): a hint from viewer-neutral fields; the dialog
   });
 });
 
-describe("PeopleRow and its menu (D-01, D-04, D-06)", () => {
+const NOW = Date.parse("2026-11-27T10:00:00.000Z");
+
+describe("PeopleRow and its menu (D-01, D-04, D-06; 07.13.1.1.2-05 D-05)", () => {
   it("puts the 44 px menu button outside the session link, named after the session", () => {
     const s = pia({ title: "Fix the login page" });
-    const markup = html(
-      <PeopleRow session={s} viewerId={ANA} actions={<RowMenu session={s} viewerId={ANA} />} />,
-    );
+    const markup = html(<PeopleRow session={s} viewerId={ANA} now={NOW} />);
     const link = markup.match(/<a [^>]*href="\/work-zone\/[^"]+"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
     expect(link).not.toBe("");
     expect(link).not.toContain("Session actions");
     const button =
       markup.match(/<button[^>]*aria-label="Session actions for Fix the login page"[^>]*>/)?.[0] ?? "";
     expect(button).not.toBe("");
+    expect(button).toContain('data-testid="people-row-actions"');
     expect(button).toContain("size-9");
     expect(button).toContain("max-md:size-11");
     expect(markup.indexOf("</a>")).toBeLessThan(markup.indexOf("Session actions for"));
+  });
+
+  it("the ⋯ is the shared session menu's trigger: data-row-actions, beside the context-menu trigger around the link", () => {
+    const s = pia({ title: "Fix the login page" });
+    const markup = html(<PeopleRow session={s} viewerId={ANA} now={NOW} />);
+    const button = markup.match(/<button[^>]*data-testid="people-row-actions"[^>]*>/)?.[0] ?? "";
+    expect(button).toContain("data-row-actions");
+    // The card keeps its <li>; inside it one row group holds the right-click area (around the link) and the ⋯.
+    expect(markup).toMatch(/^<li data-testid="people-row"[^>]*><div[^>]*class="[^"]*group\/row relative/);
+    const li = markup.match(/^<li[^>]*class="([^"]*)"/)?.[1] ?? "";
+    expect(li).toContain("rounded-xl border bg-card");
+  });
+
+  it("an archived session still opens from its ⋯ (Open stays first; nothing else applies)", () => {
+    const s = pia({ title: "Old one", status: "archived", canArchive: true });
+    const markup = html(<PeopleRow session={s} viewerId={ANA} now={NOW} />);
+    expect(markup).toContain('data-testid="people-row-actions"');
+  });
+
+  /** What the shared items offer a people row (after Open and a separator), from the row's per-viewer fields. */
+  const shared = (s: WorkSession) =>
+    menuEntries(
+      sessionMenu({
+        session: s,
+        now: NOW,
+        canConfigure: s.canRename === true,
+        canArchive: s.canArchive === true,
+        assign: rowAssignHint(s, ANA),
+      }),
+    ).map((e) => (e.kind === "item" ? e.testId : e.kind));
+
+  it("offers Settle on an active session, Move back to active on a settled one, Archive last", () => {
+    const active = pia({ status: "running", canRename: true, canArchive: true });
+    expect(shared(active)).toEqual([
+      "session-rename",
+      "session-assign",
+      "session-settle",
+      "separator",
+      "session-archive",
+    ]);
+    const settled = pia({ settledAt: "2026-11-27T09:30:00.000Z", canRename: true });
+    expect(shared(settled)).toEqual(["session-rename", "session-assign", "session-unsettle"]);
+    const desktop = pia({ deviceHostKind: "desktop", canRename: false });
+    expect(shared(desktop)).toEqual(["reason"]);
+  });
+
+  it("rowActions keeps its 07.13.1.1 answers through the shared assign hint", () => {
+    for (const s of [pia(), pia({ deviceHostKind: "desktop" }), pia({ startedByAgent: BOT }), ana()]) {
+      const hint = rowAssignHint(s, ANA);
+      const { actions, reason } = rowActions(s, ANA);
+      expect(actions.includes("assign")).toBe(hint.kind === "item");
+      expect(reason).toBe(hint.kind === "reason" ? hint.text : null);
+    }
   });
 });
 

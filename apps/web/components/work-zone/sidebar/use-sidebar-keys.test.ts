@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { leftSidebar, moveFocus, nextAfterRemoval, toggleKey } from "./use-sidebar-keys";
+import {
+  arrowTargets,
+  leftSidebar,
+  moveFocus,
+  nextAfterRemoval,
+  TARGETS,
+  toggleKey,
+} from "./use-sidebar-keys";
 
 /**
  * The sidebar's arrow keys (07.10-04, UI-SPEC § Keyboard): ↑/↓ step through the row-level targets in DOM order, Home
@@ -69,5 +76,29 @@ describe("leftSidebar (07.10-07, LO-03)", () => {
   it("is false while focus stays in the sidebar, or when the row itself left (focus survival then applies)", () => {
     expect(leftSidebar({ rowConnected: true, focusInside: true })).toBe(false);
     expect(leftSidebar({ rowConnected: false, focusInside: false })).toBe(false);
+  });
+});
+
+describe("arrowTargets (07.13.1.1.2-05, D-05): a row's ⋯ is reached with Tab, never with the arrows", () => {
+  /** A DOM-like fixture: what `querySelectorAll(TARGETS)` returns, in document order (the web project has no DOM). */
+  const el = (name: string, attrs: Record<string, string>) => ({
+    name,
+    hasAttribute: (a: string) => a in attrs,
+  });
+  const toggle = el("toggle", { id: "wz-section-settled", "aria-expanded": "true" });
+  const first = el("first link", { href: "/work-zone/a" });
+  const firstDots = el("first ⋯", { "aria-expanded": "false", "data-row-actions": "" });
+  const second = el("second link", { href: "/work-zone/b" });
+  const secondDots = el("second ⋯", { "aria-expanded": "false", "data-row-actions": "" });
+
+  it("the candidates are links and expanding buttons (a Base UI menu trigger carries aria-expanded)", () => {
+    expect(TARGETS).toBe("a[href], button[aria-expanded]");
+  });
+
+  it("keeps the section toggle and the two links, skips both ⋯; ArrowDown from the first link reaches the second", () => {
+    const targets = arrowTargets([toggle, first, firstDots, second, secondDots]);
+    expect(targets.map((t) => t.name)).toEqual(["toggle", "first link", "second link"]);
+    const to = moveFocus(targets.length, targets.indexOf(first), "ArrowDown");
+    expect(to === null ? null : targets[to]?.name).toBe("second link");
   });
 });

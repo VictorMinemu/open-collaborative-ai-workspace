@@ -1,6 +1,8 @@
 import type { Project, WorkSession, WorkSessionVisibilitySummary } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE } from "../session-actions/row-actions";
 import type { ProjectRowModel, RepoRowModel } from "./model";
 import { OnboardingLine } from "./onboarding-line";
 import { HIDDEN_PROJECT_HINT, MoreRow, ProjectRow, RepoRow, SessionSubRow, subRowDetail } from "./rows";
@@ -14,13 +16,20 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+// The rows' shared actions menu (07.13.1.1.2-05) holds mutations and the router: a provider and a navigation mock.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/work-zone",
+}));
+
 /**
  * The Work Zone sidebar rows (07.10-03, UI-SPEC § 5-§ 7, Accessibility Contract) as static markup: silence on the
  * default audience (N2), the 07.9 marker only where it differs, project links that say their team and live count to
  * screen readers, repository rows that are not links and carry the hidden-project hint only when it applies.
  */
 
-const html = (node: React.ReactElement) => renderToStaticMarkup(node);
+const html = (node: React.ReactElement) =>
+  renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
 const NOW = Date.parse("2026-10-27T12:00:00Z");
 const ANA = "01a11635-d6e7-7c87-9f17-0000000000a1";
 const PORTAL = "01a11635-d6e7-7c87-9f17-0000000000d1";
@@ -138,6 +147,44 @@ describe("SessionSubRow", () => {
     expect(out).toContain('data-tone="warning"');
     expect(out).toContain("lucide-hand");
     expect(spoken(out)).toBe("Fix the login redirect, Needs approval");
+  });
+});
+
+/** The row link alone (the shared ⋯ is its sibling, 07.13.1.1.2-05). */
+const linkOf = (markup: string) => markup.match(/<a [^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+const dotsOf = (markup: string) => markup.match(/<button[^>]*data-row-actions[^>]*>/)?.[0] ?? "";
+
+describe("SessionSubRow's actions (07.13.1.1.2-05, D-05): right-click and ⋯ on the row", () => {
+  it("keeps the link as it was and puts the named ⋯ beside it; the status steps aside, the link reserves the ⋯", () => {
+    const s = session({ canRename: true });
+    const out = html(<SessionSubRow s={s} now={NOW} active={false} viewerId={ANA} />);
+    const link = linkOf(out);
+    expect(link).toContain('data-testid="session-row"');
+    expect(link).toContain(`href="/work-zone/${s.id}"`);
+    expect(link).toContain('aria-label="Fix the login redirect, Working 2m"');
+    expect(link).not.toContain("<button");
+    expect(link).toContain(ROW_LINK_RESERVE);
+    const dots = dotsOf(out);
+    expect(dots).toContain('aria-label="Session actions for Fix the login redirect"');
+    expect(dots).toContain('data-testid="session-row-actions"');
+    expect(out.indexOf("</a>")).toBeLessThan(out.indexOf("data-row-actions"));
+    const status = out.match(/<span data-testid="row-status"[^>]*>/)?.[0] ?? "";
+    expect(status).toContain(ROW_SLOT_STEP_ASIDE);
+    expect(out).toMatch(/^<div[^>]*class="[^"]*group\/row relative/);
+  });
+
+  it("a session the viewer can do nothing with keeps the bare link, no ⋯", () => {
+    const own = session();
+    for (const s of [own, session({ status: "archived", canRename: true, canArchive: true })]) {
+      const out = html(<SessionSubRow s={s} now={NOW} active={false} viewerId={ANA} />);
+      expect(out).not.toContain("data-row-actions");
+      expect(out.startsWith("<a ")).toBe(true);
+    }
+  });
+
+  it("someone else's session on a desktop still has a ⋯: it says why Assign to me is not offered", () => {
+    const s = session({ createdBy: "01a11635-d6e7-7c87-9f17-0000000000a9", deviceHostKind: "desktop" });
+    expect(dotsOf(html(<SessionSubRow s={s} now={NOW} active={false} viewerId={ANA} />))).not.toBe("");
   });
 });
 

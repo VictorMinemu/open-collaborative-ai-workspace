@@ -4,11 +4,11 @@ import { Menu } from "@base-ui/react/menu";
 import type { WorkSession } from "@ocw/contracts";
 import { MoreHorizontal } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { DropdownMenuContent } from "@/components/ui/dropdown-menu";
+import { DropdownMenuContent, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { menuEntries, rowAssignHint, sessionMenu } from "./model";
+import { menuEntries, rowAssignHint, type SessionMenu, sessionMenu } from "./model";
 import { SessionMenuItems, useSessionActions } from "./session-actions-menu";
 
 /**
@@ -22,6 +22,8 @@ import { SessionMenuItems, useSessionActions } from "./session-actions-menu";
  *   reaches it).
  * The items come from the row's per-viewer hints (`canRename`, `canArchive`, the assign hint); they only hide, the
  * API decides every action again. A row with nothing to offer stays a plain link.
+ * 07.13.1.1.2-05: a row may draw its own items first (`lead`: the people view's Open, then a separator) and its own ⋯
+ * (`trigger`: the people row's always-shown button); the right-click area then takes `triggerClassName`.
  */
 
 export const ROW_ACTIONS_COPY = {
@@ -51,6 +53,9 @@ export function SessionRowActions({
   children,
   testId = "session-row-actions",
   className,
+  lead,
+  trigger,
+  triggerClassName,
 }: {
   session: WorkSession;
   viewerId: string | null;
@@ -59,9 +64,13 @@ export function SessionRowActions({
   children: ReactNode;
   testId?: string;
   className?: string;
+  /** Items drawn before the shared ones in both menus (a separator follows when shared items come after). */
+  lead?: ReactNode;
+  /** The ⋯ element to render instead of the hover-revealed one (its own look; it keeps the name and testid). */
+  trigger?: ReactElement;
+  /** The right-click area's classes (it wraps the link). */
+  triggerClassName?: string;
 }) {
-  const router = useRouter();
-  const pathname = usePathname();
   const menu = sessionMenu({
     session,
     now,
@@ -69,7 +78,49 @@ export function SessionRowActions({
     canArchive: session.canArchive === true,
     assign: rowAssignHint(session, viewerId),
   });
-  const empty = menuEntries(menu).length === 0;
+  // Nothing to offer: the bare link, and no mutation observers or router for a row that never needs them
+  // (07.13.1.1.2-05: a long sidebar mounts one of these per row).
+  const shared = menuEntries(menu).length > 0;
+  if (!shared && lead === undefined) return <>{children}</>;
+  return (
+    <RowActionsMenu
+      session={session}
+      menu={menu}
+      shared={shared}
+      testId={testId}
+      className={className}
+      lead={lead}
+      trigger={trigger}
+      triggerClassName={triggerClassName}
+    >
+      {children}
+    </RowActionsMenu>
+  );
+}
+
+function RowActionsMenu({
+  session,
+  menu,
+  shared,
+  children,
+  testId,
+  className,
+  lead,
+  trigger,
+  triggerClassName,
+}: {
+  session: WorkSession;
+  menu: SessionMenu;
+  shared: boolean;
+  children: ReactNode;
+  testId: string;
+  className: string | undefined;
+  lead: ReactNode | undefined;
+  trigger: ReactElement | undefined;
+  triggerClassName: string | undefined;
+}) {
+  const router = useRouter();
+  const pathname = usePathname();
   const actions = useSessionActions(session, {
     // Archiving the open session leaves its page, as the header does; archiving another row stays where it is.
     onArchived: () => {
@@ -91,16 +142,13 @@ export function SessionRowActions({
     return () => cancelAnimationFrame(frame);
   }, [open]);
 
-  if (empty) {
-    return (
-      <>
-        {children}
-        {actions.dialogs}
-      </>
-    );
-  }
-
-  const items = <SessionMenuItems menu={menu} onSelect={actions.onSelect} />;
+  const items = (
+    <>
+      {lead}
+      {lead !== undefined && shared ? <DropdownMenuSeparator /> : null}
+      <SessionMenuItems menu={menu} onSelect={actions.onSelect} />
+    </>
+  );
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!isMenuKey(e)) return;
     e.preventDefault();
@@ -121,7 +169,7 @@ export function SessionRowActions({
           if (next && at !== null && Date.now() - at < KEY_OPEN_GRACE_MS) details.cancel();
         }}
       >
-        <ContextMenuTrigger>{children}</ContextMenuTrigger>
+        <ContextMenuTrigger className={triggerClassName}>{children}</ContextMenuTrigger>
         <ContextMenuContent>{items}</ContextMenuContent>
       </ContextMenu>
       <Menu.Root
@@ -135,14 +183,14 @@ export function SessionRowActions({
           aria-label={ROW_ACTIONS_COPY.menu(session.title)}
           data-row-actions=""
           data-testid={testId}
-          className={DOTS}
+          {...(trigger ? { render: trigger } : { className: DOTS })}
           onContextMenu={(e) => {
             // A right-click on the ⋯ opens the same menu, never the browser's.
             e.preventDefault();
             setOpen(true);
           }}
         >
-          <MoreHorizontal aria-hidden className="size-4" />
+          <MoreHorizontal aria-hidden className={trigger ? undefined : "size-4"} />
         </Menu.Trigger>
         <DropdownMenuContent
           ref={popupRef}

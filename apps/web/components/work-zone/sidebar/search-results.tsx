@@ -92,6 +92,7 @@ function SessionResult({ s, ctx }: { s: WorkSession; ctx: RowContext }) {
       right={{ text: status.text, tone: status.tone }}
       active={active}
       viewerId={ctx.viewerId}
+      now={ctx.now}
       testId="session-row"
     />
   );
