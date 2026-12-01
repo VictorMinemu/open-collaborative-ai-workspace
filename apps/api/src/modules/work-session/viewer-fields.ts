@@ -23,6 +23,8 @@ import { answersPending, pendingApprovers } from "./browser-grant";
  *   `lastTurnEndedAt` when the session's last finished turn ran this person's prompt.
  * - Rename (07.13.1.1 WR-03): `canRename` when the resolver lets this person `work_session.configure` the session (the
  *   rename PATCH's decision) and it is not archived, decided in memory on the facts already built (no query).
+ * - Archive (07.13.1.1.2 D-05): `canArchive` when the resolver lets this person `work_session.archive` the session (the
+ *   archive route's decision) and it is not archived, decided the same way, so the row menus offer Archive only then.
  *
  * These fields travel only on a viewer's own surfaces: the list and the detail (shaped for the requester) and each
  * `user:` frame (shaped for its recipient). The shared `ws:` stream and the public `WorkSessionService.session` /
@@ -64,6 +66,8 @@ export interface ViewerFields {
   attention: WorkSessionAttention;
   /** 07.13.1.1 (WR-03): `work_session.configure` on a session that is not archived (the rename PATCH's decision). */
   canRename: boolean;
+  /** 07.13.1.1.2 (D-05): `work_session.archive` on a session that is not archived (the archive route's decision). */
+  canArchive: boolean;
 }
 
 /** The request's own decision for its viewer (`perms.filter(req, tx, …)`: principal facts memoized per request). */
@@ -73,7 +77,7 @@ export type ViewerFilter = <T>(
   toResource: (item: T) => ResourceFacts,
 ) => Promise<T[]>;
 
-const PER_VIEWER_KEYS = ["teamProject", "teamProjectHidden", "attention", "canRename"] as const;
+const PER_VIEWER_KEYS = ["teamProject", "teamProjectHidden", "attention", "canRename", "canArchive"] as const;
 
 /** The viewer-neutral DTO: none of the per-viewer fields (the `ws:` snapshot, the public session readers). */
 export function withoutViewerFields(dto: WorkSession): WorkSession {
@@ -90,19 +94,23 @@ export function withViewerFields(dto: WorkSession, fields: ViewerFields): WorkSe
     ...(fields.teamProjectHidden ? { teamProjectHidden: true } : {}),
     attention: fields.attention,
     canRename: fields.canRename,
+    canArchive: fields.canArchive,
   };
 }
+
+/** What a viewer may do from the session's menus: `canRename` (Rename; Settle uses the same decision), `canArchive`. */
+type ViewerRights = Pick<ViewerFields, "canRename" | "canArchive">;
 
 function fieldsOf(
   project: SessionProject | null,
   named: boolean,
   attention: WorkSessionAttention,
-  canRename: boolean,
+  rights: ViewerRights,
 ): ViewerFields {
-  if (!project) return { teamProject: null, teamProjectHidden: false, attention, canRename };
+  if (!project) return { teamProject: null, teamProjectHidden: false, attention, ...rights };
   return named
-    ? { teamProject: { id: project.id, name: project.name }, teamProjectHidden: false, attention, canRename }
-    : { teamProject: null, teamProjectHidden: true, attention, canRename };
+    ? { teamProject: { id: project.id, name: project.name }, teamProjectHidden: false, attention, ...rights }
+    : { teamProject: null, teamProjectHidden: true, attention, ...rights };
 }
 
 /** Distinct team projects of `sources` (by unit id). */
@@ -225,15 +233,14 @@ export async function loadViewerFields(
   ).map((s) => s.dto.id);
   const rules = await pendingApprovers(tx, mayApprove);
   const approves = new Set(mayApprove.filter((id) => answersPending(rules, id, a.viewerId)));
-  // 07.13.1.1 (WR-03): the rename PATCH's decision on the facts already built (in memory, no query).
+  // 07.13.1.1 (WR-03): the rename PATCH's decision on the facts already built (in memory, no query); 07.13.1.1.2
+  // (D-05): the archive route's decision the same way.
+  const nonArchived = a.sessions.filter((s) => s.dto.status !== "archived");
   const renames = new Set(
-    (
-      await a.filter(
-        a.sessions.filter((s) => s.dto.status !== "archived"),
-        "work_session.configure",
-        (s) => s.facts,
-      )
-    ).map((s) => s.dto.id),
+    (await a.filter(nonArchived, "work_session.configure", (s) => s.facts)).map((s) => s.dto.id),
+  );
+  const archives = new Set(
+    (await a.filter(nonArchived, "work_session.archive", (s) => s.facts)).map((s) => s.dto.id),
   );
   const out = new Map<string, ViewerFields>();
   for (const s of a.sessions) {
@@ -247,7 +254,7 @@ export async function loadViewerFields(
           approval: approves.has(s.dto.id),
           lastTurnEndedAt: lastTurnFor(turns.get(s.dto.id), a.viewerId),
         },
-        renames.has(s.dto.id),
+        { canRename: renames.has(s.dto.id), canArchive: archives.has(s.dto.id) },
       ),
     );
   }
@@ -326,16 +333,23 @@ export async function loadViewerFieldsForRecipients(
     });
     for (const uid of allowed) if (answersPending(rules, d.dto.id, uid)) approves.add(key(d.dto.id, uid));
   }
-  // 07.13.1.1 (WR-03): who among each session's recipients may rename it, on the facts the delivery built.
+  // 07.13.1.1 (WR-03): who among each session's recipients may rename it, and 07.13.1.1.2 (D-05) archive it, on the
+  // facts the delivery built.
   const renames = new Set<string>();
+  const archives = new Set<string>();
   for (const d of deliveries) {
     if (d.dto.status === "archived" || d.recipients.length === 0) continue;
-    const allowed = decider.allowed([...d.recipients], "work_session.configure", (uid) => {
+    const factsOf = (uid: string) => {
       const f = d.facts.get(uid);
       if (!f) throw new Error("session facts missing for a recipient");
       return f;
-    });
-    for (const uid of allowed) renames.add(key(d.dto.id, uid));
+    };
+    for (const uid of decider.allowed([...d.recipients], "work_session.configure", factsOf)) {
+      renames.add(key(d.dto.id, uid));
+    }
+    for (const uid of decider.allowed([...d.recipients], "work_session.archive", factsOf)) {
+      archives.add(key(d.dto.id, uid));
+    }
   }
   const out = new Map<string, Map<string, ViewerFields>>();
   for (const d of deliveries) {
@@ -351,7 +365,7 @@ export async function loadViewerFieldsForRecipients(
             approval: approves.has(key(d.dto.id, uid)),
             lastTurnEndedAt: lastTurnFor(turns.get(d.dto.id), uid),
           },
-          renames.has(key(d.dto.id, uid)),
+          { canRename: renames.has(key(d.dto.id, uid)), canArchive: archives.has(key(d.dto.id, uid)) },
         ),
       );
     }

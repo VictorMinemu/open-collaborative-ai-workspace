@@ -14,6 +14,9 @@ import {
   pairDevice,
   startSession,
 } from "../../testing-workzone";
+import { createPermissionService } from "../organization";
+import { submitWorkPrompt } from "./controller";
+import type { WorkSessionService } from "./service";
 
 /**
  * Phase 07.13.1.1.2-02 (D-01, D-03, D-04, ADR-0049): people settle a session (its work is done) and move it back to
@@ -145,6 +148,12 @@ async function dispatched(id: string, body = "go on"): Promise<string> {
   device.ack(cmd.id);
   await eventually(async () => (await promptStatus(promptId)) === "dispatched");
   return promptId;
+}
+
+function complete(id: string, promptId: string) {
+  device.event(id, { type: "prompt.started", promptId });
+  device.event(id, { type: "prompt.completed", promptId, usage: { inputTokens: 1, outputTokens: 1 } });
+  return eventually(async () => (await promptStatus(promptId)) === "completed");
 }
 
 beforeAll(async () => {
@@ -333,5 +342,87 @@ describe("a person settles a session and moves it back to active (D-01, D-04)", 
     expect(await sessionRow(id)).toEqual(archivedRow);
     expect(await audits("work_session.settled", id)).toEqual([]);
     expect(await audits("work_session.unsettled", id)).toEqual([]);
+  });
+});
+
+describe("reopen: new work brings a settled session back, with no audit (D-03)", () => {
+  const svc = () => stack.built.deviceHub.sessionHandler as unknown as WorkSessionService;
+
+  it("a person's prompt clears settled_at; the session frame of the answer carries settledAt null", async () => {
+    const id = await startSession(pia, device, projectId, { title: "Reopen by prompt" });
+    await ok(settle(pia, id));
+    const promptId = (await ok(pia.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "more" })))
+      .id as string;
+    expect((await sessionRow(id)).settled_at).toBeNull();
+    expect((await lastWs(id)).settledAt).toBeNull();
+    expect((await detailOf(pia, id)).settledAt).toBeNull();
+    expect(await audits("work_session.unsettled", id)).toEqual([]);
+    const cmd = await device.command("prompt", id);
+    device.ack(cmd.id);
+    await complete(id, promptId);
+  });
+
+  it("a bot's prompt (the one submitWorkPrompt path) clears it too", async () => {
+    const id = await startSession(pia, device, projectId, { title: "Reopen by bot" });
+    await ok(settle(pia, id));
+    const botId = (
+      await su.query(
+        "insert into app.agents (organization_id, name, username, instructions, model_provider, model_id) values ($1, 'Scout', 'scout', 'Help', 'mock', 'mock-1') returning id",
+        [orgId],
+      )
+    ).rows[0].id as string;
+    const core = stack.built.core;
+    await core.db.withTenant({ organizationId: orgId, userId: piaId }, async (tx) => {
+      const s = await svc().lock(tx, id);
+      if (!s) throw new Error("no session");
+      await submitWorkPrompt(
+        tx,
+        {
+          core,
+          svc: svc(),
+          startDeps: { core, perms: createPermissionService(core), svc: svc(), hub: stack.built.deviceHub },
+        },
+        { userId: piaId, organizationId: orgId, clientKind: null },
+        s,
+        "bot work",
+        { authorAgentId: botId },
+      );
+    });
+    expect((await sessionRow(id)).settled_at).toBeNull();
+    expect((await lastWs(id)).settledAt).toBeNull();
+    expect(await audits("work_session.unsettled", id)).toEqual([]);
+  });
+
+  it("a queued prompt the arbiter dispatches after the turn reopens it; the next ws: DTO says so", async () => {
+    const id = await startSession(pia, device, projectId, { title: "Reopen by dispatch" });
+    const first = await dispatched(id);
+    const queued = (
+      await ok(pia.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "after that" }))
+    ).id as string;
+    await ok(settle(pia, id));
+    expect((await sessionRow(id)).settled_at).not.toBeNull();
+    await complete(id, first);
+    await eventually(async () => (await promptStatus(queued)) === "dispatched");
+    expect((await sessionRow(id)).settled_at).toBeNull();
+    await eventually(async () => (await lastWs(id)).settledAt === null);
+    expect(await audits("work_session.unsettled", id)).toEqual([]);
+    const cmd = await device.command("prompt", id);
+    expect(cmd.payload.promptId).toBe(queued);
+    device.ack(cmd.id);
+    await complete(id, queued);
+  });
+
+  it("a turn that settled its own session leaves it settled when it ends with nothing queued", async () => {
+    const id = await startSession(pia, device, projectId, { title: "Stays settled" });
+    const only = await dispatched(id);
+    const res = await ok(settle(pia, id));
+    await complete(id, only);
+    await eventually(async () => (await sessionRow(id)).status === "idle");
+    await sleep(200);
+    expect((await sessionRow(id)).settled_at).not.toBeNull();
+    const ws = await lastWs(id);
+    expect(ws.status).toBe("idle");
+    expect(ws.settledAt).toBe(res.settledAt);
+    expect((await detailOf(pia, id)).settledAt).toBe(res.settledAt);
   });
 });

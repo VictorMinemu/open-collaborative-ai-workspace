@@ -6,6 +6,8 @@ import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict } from "../../lib/errors";
 import type { AuditService } from "../audit";
+import type { PermissionService } from "../organization";
+import { sessionFactsForUsers } from "./facts";
 import type { SessionRow, WorkSessionService } from "./service";
 
 /**
@@ -22,6 +24,27 @@ import type { SessionRow, WorkSessionService } from "./service";
  */
 
 const SessionParams = z.object({ id: z.uuid() });
+
+/**
+ * D-06: whether `userId` may have the session's agent settle it: the resolver's `work_session.read` and
+ * `work_session.configure` on that person's own session facts (`sessionFactsForUsers`, the builder every reader uses),
+ * as `stillReading` decides. The grant's `settle` at send time and the agent's call at decision time both ask here; a
+ * bot's prompt is decided on the person it speaks for (its author user), as the rename is.
+ */
+export async function authorMaySettle(
+  tx: Tx,
+  perms: PermissionService,
+  s: Pick<SessionRow, "id" | "createdBy" | "deviceId">,
+  userId: string,
+): Promise<boolean> {
+  const facts = (await sessionFactsForUsers(tx, s, [userId])).get(userId);
+  if (!facts) return false;
+  // One load of the person's principal facts and the rules, then both decisions in memory (as `usersAllowed` decides).
+  const decider = await perms.usersDecider(tx, [userId]);
+  return (["work_session.read", "work_session.configure"] as const).every((permission) =>
+    decider.allowed([userId], permission, () => facts).includes(userId),
+  );
+}
 
 export interface ApplySettledDeps {
   audit: AuditService;
