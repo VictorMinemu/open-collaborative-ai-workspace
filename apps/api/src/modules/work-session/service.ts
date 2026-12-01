@@ -466,6 +466,8 @@ export class WorkSessionService implements DeviceSessionHandler {
           status: s.status,
           title: s.title,
           titleSource: s.titleSource,
+          // 07.13.1.1.2 (D-01, ADR-0049): one session-level state, viewer-neutral like the title (null = not settled).
+          settledAt: iso(s.settledAt),
           createdBy: s.createdBy,
           createdByName: dir.get(s.createdBy)?.displayName ?? null,
           queuedCount: q.get(s.id) ?? 0,

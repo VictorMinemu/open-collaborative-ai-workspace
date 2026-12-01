@@ -74,6 +74,7 @@ import {
 } from "./policy";
 import { registerRenameRoutes } from "./rename";
 import { type SessionRow, type WorkSessionService, wsTopic } from "./service";
+import { registerSettleRoutes } from "./settle";
 import { runSessionCommand } from "./slash";
 import {
   createWorkSession,
@@ -933,6 +934,8 @@ export function registerWorkSessionRoutes(
   registerAssignRoutes(app, core, { perms, svc, visible, assertDeviceUsable });
   // 07.13.1.1 (D-06, PD-07): people rename a session; the same grain as its settings.
   registerRenameRoutes(app, core, { svc, lockedFor });
+  // 07.13.1.1.2 (D-04): people settle a session and move it back to active; the rename's grain.
+  registerSettleRoutes(app, core, { svc, lockedFor });
 }
 
 /** A refused start as the error `POST /work-sessions` has always answered with (status, code, message, denial). */

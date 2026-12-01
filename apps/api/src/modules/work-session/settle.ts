@@ -1,0 +1,117 @@
+import { WorkSession } from "@ocw/contracts";
+import { type Tx, workSessions } from "@ocw/db";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
+import { z } from "zod";
+import { type App, authOf, type Core, tenant } from "../../core";
+import { conflict } from "../../lib/errors";
+import type { AuditService } from "../audit";
+import type { SessionRow, WorkSessionService } from "./service";
+
+/**
+ * Settling a Work Zone session (Phase 07.13.1.1.2, D-01 … D-06, ADR-0049). Settled is ONE session-level state
+ * (`work_sessions.settled_at`), the same for every viewer like the title: the session's work is done, so it moves to
+ * Settled in everyone's sidebar. It is not Archive: settling never stops a turn, cancels a prompt, touches the device or
+ * changes the status, and the session stays fully usable; new work (a queued prompt, a queued prompt that starts:
+ * `WorkSessionService.reopen`) brings it back without an audit (D-03).
+ *
+ * Who decides: a person through `POST /work-sessions/:id/settle` and `/unsettle`, with the rename's grain
+ * (`work_session.configure`, on a session that is not archived); the session's agent through `ocw_session` › `settle`,
+ * decided here by the API alone over the Device Link, for its own turn and only for an author who may configure the
+ * session. `applySettled` is the one writer for both.
+ */
+
+const SessionParams = z.object({ id: z.uuid() });
+
+export interface ApplySettledDeps {
+  audit: AuditService;
+  svc: Pick<WorkSessionService, "emitSession" | "session">;
+}
+
+export interface ApplySettledAudit {
+  by: "user" | "agent";
+  userId: string | null;
+  agentId?: string | null;
+  /** The turn an agent settled the session in (agent settles only). */
+  promptId?: string;
+  /** `device` when the settle arrived from the session's device (the agent's tool); the actor is then the device. */
+  actorKind?: "user" | "device";
+}
+
+/**
+ * Settles (or, with `settled = false`, reopens) the LOCKED session `s`: one conditional UPDATE of `settled_at` and
+ * `updated_at` (a freshly settled session sorts first in Settled; one moved back stays in the active list for the idle
+ * window); already in that state = no write, no audit, no emit. Then the `work_session.settled` / `unsettled` audit
+ * (`{ by }`, plus the turn for an agent) and the session on `ws:` and to its readers. Answers whether it changed and
+ * the session as this transaction reads it.
+ */
+export async function applySettled(
+  tx: Tx,
+  deps: ApplySettledDeps,
+  s: SessionRow,
+  settled: boolean,
+  audit: ApplySettledAudit,
+): Promise<{ changed: boolean; session: WorkSession | null }> {
+  const [row] = await tx
+    .update(workSessions)
+    .set(
+      settled ? { settledAt: sql`now()`, updatedAt: sql`now()` } : { settledAt: null, updatedAt: sql`now()` },
+    )
+    .where(
+      and(
+        eq(workSessions.id, s.id),
+        settled ? isNull(workSessions.settledAt) : isNotNull(workSessions.settledAt),
+      ),
+    )
+    .returning({ settledAt: workSessions.settledAt });
+  if (!row) return { changed: false, session: await deps.svc.session(tx, s.id) };
+  s.settledAt = row.settledAt;
+  const device = audit.actorKind === "device";
+  await deps.audit.record(tx, {
+    action: settled ? "work_session.settled" : "work_session.unsettled",
+    resourceType: "work_session",
+    resourceId: s.id,
+    sessionId: s.id,
+    deviceId: s.deviceId,
+    userId: audit.userId,
+    ...(device ? { actorKind: "device" as const, actorId: s.deviceId } : {}),
+    ...(audit.agentId ? { agentId: audit.agentId } : {}),
+    metadata: { by: audit.by, ...(audit.promptId ? { promptId: audit.promptId } : {}) },
+  });
+  return { changed: true, session: await deps.svc.emitSession(tx, s.id) };
+}
+
+export interface SettleRouteDeps {
+  svc: WorkSessionService;
+  /** The route family's lock + audience 404 + grain assertion (routes.ts `lockedFor`). */
+  lockedFor(
+    req: FastifyRequest,
+    tx: Tx,
+    id: string,
+    permission: "work_session.configure",
+  ): Promise<SessionRow>;
+}
+
+/** D-04: `POST /work-sessions/:id/settle` and `/unsettle`, the rename's grain, 409 on an archived session. */
+export function registerSettleRoutes(app: App, core: Core, deps: SettleRouteDeps): void {
+  const { svc, lockedFor } = deps;
+  const tags = ["work-session"];
+  const user = { config: { authz: "user" as const }, preHandler: core.identity.requireUser };
+  const route = (path: "settle" | "unsettle", settled: boolean, archivedMessage: string) =>
+    app.post(
+      `/work-sessions/:id/${path}`,
+      { ...user, schema: { tags, params: SessionParams, response: { 200: WorkSession } } },
+      async (req) =>
+        core.db.withTenant(tenant(req), async (tx) => {
+          const s = await lockedFor(req, tx, req.params.id, "work_session.configure");
+          if (s.status === "archived") throw conflict(archivedMessage, "session_archived");
+          const { session } = await applySettled(tx, { audit: core.audit, svc }, s, settled, {
+            by: "user",
+            userId: authOf(req).userId,
+          });
+          return session!;
+        }),
+    );
+  route("settle", true, "Archived sessions can't be settled");
+  route("unsettle", false, "Archived sessions can't be moved back to active");
+}
