@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { relativeTime, shortAge } from "@/lib/utils";
 import { OnlineDot, RuntimeLogo, STATUS, StatusChip } from "../meta";
-import { rowAssignHint } from "../session-actions/model";
 import { SessionRowActions } from "../session-actions/row-actions";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
 
@@ -17,31 +16,6 @@ export const ROW_COPY = {
   serverHint: "Runs on a server",
   open: "Open",
 } as const;
-
-export type RowAction = "open" | "rename" | "assign";
-
-/**
- * What a row's menu offers (D-04, D-06). A UI hint only, from fields of the list row (the DTO carries no device owner
- * and none is inferred): it hides what cannot apply; the dialogs show the API's decision (the assign preview's
- * `allowed`/`reason`, a refused rename), and the API refuses the write anyway (T-07.13.1.1-07-02).
- * - archived: Open only;
- * - Rename only when the row's per-viewer `canRename` (the API's `work_session.configure` decision) says so (WR-03);
- * - the viewer's own session (the session's owner, never the device's): no Assign and no reason;
- * - bot-started: the sponsor keeps it (the API checks this first);
- * - not on a server (`desktop`, or a host the device never reported): the server sentence;
- * - otherwise Assign to me.
- */
-export function rowActions(
-  session: Pick<WorkSession, "createdBy" | "deviceHostKind" | "startedByAgent" | "status" | "canRename">,
-  viewerId: string | null,
-): { actions: RowAction[]; reason: string | null } {
-  if (session.status === "archived") return { actions: ["open"], reason: null };
-  const base: RowAction[] = session.canRename === true ? ["open", "rename"] : ["open"];
-  // The assign part is the shared session menu's hint (07.13.1.1.2-04 moved it there unchanged).
-  const assign = rowAssignHint(session, viewerId);
-  if (assign.kind === "item") return { actions: [...base, "assign"], reason: null };
-  return { actions: base, reason: assign.kind === "reason" ? assign.text : null };
-}
 
 /** The people row's own first item (D-01): Open, a link; the shared session items follow it after a separator. */
 function OpenItem({ sessionId }: { sessionId: string }) {

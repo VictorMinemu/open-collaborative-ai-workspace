@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { menuEntries, rowAssignHint, sessionMenu } from "../session-actions/model";
 import { SidebarFooterLinks } from "../sidebar/work-zone-sidebar";
 import { filtersFrom, filtersQuery, hasFilters, NO_FILTERS, peopleModel } from "./model";
-import { PeopleRow, rowActions } from "./people-row";
+import { PeopleRow } from "./people-row";
 import { PEOPLE_COPY, PeopleFilterBar, PeopleViewBody } from "./people-view";
 
 vi.mock("next/link", () => ({
@@ -293,19 +293,39 @@ describe("PeopleViewBody (D-01)", () => {
 
 const BOT = { agentId: "01a11635-d6e7-7c87-9f17-0000000000f1", displayName: "Scout", handle: "scout" };
 
-describe("rowActions (D-04, D-06): a hint from viewer-neutral fields; the dialogs show the API's decision", () => {
+/**
+ * What a people row's shared items offer about Rename and Assign to me (review IN-02: the row renders `sessionMenu` with
+ * `rowAssignHint`, so these cases test that; Open is the row's own first item and always there).
+ */
+function rowMenu(s: WorkSession) {
+  return sessionMenu({
+    session: s,
+    now: NOW,
+    canConfigure: s.canRename === true,
+    canArchive: s.canArchive === true,
+    assign: rowAssignHint(s, ANA),
+  });
+}
+
+function offers(s: WorkSession) {
+  const menu = rowMenu(s);
+  return { rename: menu.rename, assign: menu.assign };
+}
+
+const ITEM = { kind: "item" } as const;
+const NONE = { kind: "none" } as const;
+const reasonOf = (text: string) => ({ kind: "reason", text }) as const;
+
+describe("a people row's Rename and Assign to me (D-04, D-06): hints from the row's fields; the dialogs show the API's decision", () => {
   it("offers Assign to me on someone else's session on a server", () => {
-    expect(rowActions(pia({ deviceHostKind: "service" }), ANA)).toEqual({
-      actions: ["open", "rename", "assign"],
-      reason: null,
-    });
+    expect(offers(pia({ deviceHostKind: "service" }))).toEqual({ rename: true, assign: ITEM });
   });
 
   it("explains why not on a desktop or an unreported host", () => {
     for (const deviceHostKind of ["desktop", null, undefined] as const) {
-      expect(rowActions(pia({ deviceHostKind }), ANA)).toEqual({
-        actions: ["open", "rename"],
-        reason: "Only sessions on a server can be assigned.",
+      expect(offers(pia({ deviceHostKind }))).toEqual({
+        rename: true,
+        assign: reasonOf("Only sessions on a server can be assigned."),
       });
     }
     expect(ASSIGN_REFUSAL_TEXT.not_on_server).toBe("Only sessions on a server can be assigned.");
@@ -313,53 +333,50 @@ describe("rowActions (D-04, D-06): a hint from viewer-neutral fields; the dialog
 
   it("explains why not on a bot-started session (the sponsor keeps it)", () => {
     for (const deviceHostKind of ["service", "desktop"] as const) {
-      expect(rowActions(pia({ deviceHostKind, startedByAgent: BOT }), ANA)).toEqual({
-        actions: ["open", "rename"],
-        reason: "A bot started this session; it stays with the bot's sponsor.",
+      expect(offers(pia({ deviceHostKind, startedByAgent: BOT }))).toEqual({
+        rename: true,
+        assign: reasonOf("A bot started this session; it stays with the bot's sponsor."),
       });
     }
   });
 
   it("gives the viewer's own session neither the item nor a reason, bot-started or not", () => {
-    expect(rowActions(ana({ deviceHostKind: "service" }), ANA)).toEqual({
-      actions: ["open", "rename"],
-      reason: null,
-    });
-    expect(rowActions(ana({ deviceHostKind: "desktop" }), ANA)).toEqual({
-      actions: ["open", "rename"],
-      reason: null,
-    });
-    expect(rowActions(ana({ startedByAgent: BOT }), ANA)).toEqual({
-      actions: ["open", "rename"],
-      reason: null,
-    });
+    for (const over of [
+      { deviceHostKind: "service" as const },
+      { deviceHostKind: "desktop" as const },
+      { startedByAgent: BOT },
+    ]) {
+      expect(offers(ana(over))).toEqual({ rename: true, assign: NONE });
+    }
   });
 
   it("offers Rename only to a viewer the API says may rename (WR-03); Assign still follows the row's fields", () => {
     for (const canRename of [false, undefined] as const) {
-      expect(rowActions(pia({ deviceHostKind: "service", canRename }), ANA)).toEqual({
-        actions: ["open", "assign"],
-        reason: null,
-      });
-      expect(rowActions(ana({ canRename }), ANA)).toEqual({ actions: ["open"], reason: null });
-      expect(rowActions(pia({ deviceHostKind: "desktop", canRename }), ANA)).toEqual({
-        actions: ["open"],
-        reason: "Only sessions on a server can be assigned.",
+      expect(offers(pia({ deviceHostKind: "service", canRename }))).toEqual({ rename: false, assign: ITEM });
+      expect(offers(ana({ canRename }))).toEqual({ rename: false, assign: NONE });
+      expect(offers(pia({ deviceHostKind: "desktop", canRename }))).toEqual({
+        rename: false,
+        assign: reasonOf("Only sessions on a server can be assigned."),
       });
     }
   });
 
-  it("an archived session only opens", () => {
-    expect(rowActions(pia({ status: "archived" }), ANA)).toEqual({ actions: ["open"], reason: null });
-    expect(rowActions(ana({ status: "archived" }), ANA)).toEqual({ actions: ["open"], reason: null });
+  it("an archived session offers nothing but the row's own Open", () => {
+    for (const s of [
+      pia({ status: "archived", canRename: true, canArchive: true }),
+      ana({ status: "archived" }),
+    ]) {
+      expect(offers(s)).toEqual({ rename: false, assign: NONE });
+      expect(menuEntries(rowMenu(s))).toEqual([]);
+    }
   });
 
   it("compares the session's owner, never the device's: Pia's session on Ana's own server is Ana's to take", () => {
     // The DTO carries no device owner; Ana owning the server changes nothing for the hint (the API decides device.use).
     const onAnasServer = pia({ deviceHostKind: "service", deviceId: D1, deviceName: "Ana's server" });
-    expect(rowActions(onAnasServer, ANA).actions).toContain("assign");
+    expect(offers(onAnasServer).assign).toEqual(ITEM);
     const anasOwn = ana({ deviceHostKind: "service", deviceId: D1, deviceName: "Ana's server" });
-    expect(rowActions(anasOwn, ANA)).toEqual({ actions: ["open", "rename"], reason: null });
+    expect(offers(anasOwn)).toEqual({ rename: true, assign: NONE });
   });
 });
 
@@ -423,15 +440,6 @@ describe("PeopleRow and its menu (D-01, D-04, D-06; 07.13.1.1.2-05 D-05)", () =>
     expect(shared(settled)).toEqual(["session-rename", "session-assign", "session-unsettle"]);
     const desktop = pia({ deviceHostKind: "desktop", canRename: false });
     expect(shared(desktop)).toEqual(["reason"]);
-  });
-
-  it("rowActions keeps its 07.13.1.1 answers through the shared assign hint", () => {
-    for (const s of [pia(), pia({ deviceHostKind: "desktop" }), pia({ startedByAgent: BOT }), ana()]) {
-      const hint = rowAssignHint(s, ANA);
-      const { actions, reason } = rowActions(s, ANA);
-      expect(actions.includes("assign")).toBe(hint.kind === "item");
-      expect(reason).toBe(hint.kind === "reason" ? hint.text : null);
-    }
   });
 });
 
