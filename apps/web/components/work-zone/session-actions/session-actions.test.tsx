@@ -1,8 +1,18 @@
 import { ASSIGN_REFUSAL_TEXT, type WorkSession } from "@ocw/contracts";
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { ContextMenuContent } from "@/components/ui/context-menu";
 import { assignMenuState } from "../session-owner/assign-dialog";
 import { renameAllowed } from "../session-owner/rename-dialog";
 import { menuEntries, rowAssignHint, SETTLE_COPY, sessionMenu } from "./model";
+import { ROW_SLOT_STEP_ASIDE, SessionRowActions } from "./row-actions";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/work-zone",
+}));
 
 /**
  * The shared session actions menu (07.13.1.1.2-04, D-05): one model decides the items for the session header and every
@@ -254,5 +264,85 @@ describe("rowAssignHint (07.13.1.1 rowActions' assign part, unchanged)", () => {
     expect(rowAssignHint(session({ status: "archived", deviceHostKind: "service" }), VIEWER)).toEqual({
       kind: "none",
     });
+  });
+});
+
+const html = (node: ReactElement) =>
+  renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
+
+describe("SessionRowActions: right-click, ⋯ and keyboard on a row (D-05)", () => {
+  const link = (s: WorkSession) => (
+    <a href={`/work-zone/${s.id}`} data-testid="session-row">
+      {s.title}
+    </a>
+  );
+  const recent = "2026-12-01T11:00:00Z";
+
+  it("puts a named ⋯ beside the link (never inside it), revealed on hover or focus, 44 px on a coarse pointer", () => {
+    const s = session({ title: "Fix <b>x</b> login", updatedAt: recent, canRename: true });
+    const markup = html(
+      <SessionRowActions session={s} viewerId={OWNER} now={NOW}>
+        {link(s)}
+      </SessionRowActions>,
+    );
+    const button = markup.match(/<button[^>]*data-row-actions[^>]*>/)?.[0] ?? "";
+    expect(button).toContain('aria-label="Session actions for Fix &lt;b&gt;x&lt;/b&gt; login"');
+    expect(button).toContain('data-testid="session-row-actions"');
+    // Hidden with a fine pointer until the row is hovered or holds keyboard focus; always shown and 44 px on touch.
+    for (const cls of [
+      "pointer-fine:opacity-0",
+      "pointer-fine:group-hover/row:opacity-100",
+      "pointer-fine:group-has-[:focus-visible]/row:opacity-100",
+      "pointer-coarse:size-11",
+      "[@media(hover:none)]:size-11",
+    ]) {
+      expect(button).toContain(cls);
+    }
+    // A sibling of the link: the link closes before the button opens.
+    const a = markup.match(/<a [^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    expect(a).not.toContain("<button");
+    expect(markup.indexOf("</a>")).toBeLessThan(markup.indexOf("data-row-actions"));
+    // The wrapper is the context-menu trigger and the hover group.
+    expect(markup).toMatch(/<div[^>]*class="[^"]*group\/row relative/);
+    expect(markup).not.toContain("<b>x</b>");
+  });
+
+  it("takes a custom testid", () => {
+    const s = session({ updatedAt: recent, canArchive: true });
+    const markup = html(
+      <SessionRowActions session={s} viewerId={OWNER} now={NOW} testId="settled-row-actions">
+        {link(s)}
+      </SessionRowActions>,
+    );
+    expect(markup).toContain('data-testid="settled-row-actions"');
+  });
+
+  it("a session with nothing to offer stays a plain link: no ⋯, no context-menu wrapper", () => {
+    const archived = session({ status: "archived", canRename: true, canArchive: true });
+    const markup = html(
+      <SessionRowActions session={archived} viewerId={OWNER} now={NOW}>
+        {link(archived)}
+      </SessionRowActions>,
+    );
+    expect(markup).not.toContain("data-row-actions");
+    expect(markup).not.toContain("group/row");
+    expect(markup.startsWith("<a ")).toBe(true);
+  });
+
+  it("exports the step-aside class a row puts on its right slot", () => {
+    expect(ROW_SLOT_STEP_ASIDE).toContain("pointer-fine:group-hover/row:invisible");
+    expect(ROW_SLOT_STEP_ASIDE).toContain("pointer-fine:group-has-[:focus-visible]/row:invisible");
+  });
+});
+
+describe("ContextMenuContent (Base UI ContextMenu, the dropdown's look)", () => {
+  it("renders the dropdown's popup classes with its own data-slot", () => {
+    // Portal > Positioner > Popup: the popup element is two levels down.
+    const portal = ContextMenuContent({ className: "extra" }) as ReactElement<{ children: ReactElement }>;
+    const positioner = portal.props.children as ReactElement<{ children: ReactElement }>;
+    const popup = positioner.props.children as ReactElement<Record<string, string>>;
+    expect(popup.props["data-slot"]).toBe("context-menu-content");
+    expect(popup.props.className).toContain("rounded-lg border bg-popover");
+    expect(popup.props.className).toContain("extra");
   });
 });
