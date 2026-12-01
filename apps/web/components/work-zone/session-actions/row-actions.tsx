@@ -44,7 +44,19 @@ const DOTS =
 /** A keyboard-made `contextmenu` follows the key that opened the ⋯ menu: the context menu ignores it for this long. */
 const KEY_OPEN_GRACE_MS = 800;
 
-const isMenuKey = (e: KeyboardEvent) => e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+/**
+ * Whether a key on the row's wrapper opens the row's ⋯ menu: Shift+F10 or the menu key, and only when the event comes
+ * from the row's own DOM (the link or the ⋯). React bubbles synthetic events through portals, so keys pressed in the
+ * row's context menu, its ⋯ menu or its Rename / Assign / Archive dialogs also reach the wrapper; those never open a
+ * second menu, and the Rename field keeps its own Shift+F10 (review WR-04).
+ */
+export function opensRowMenu(
+  e: { key: string; shiftKey: boolean; target: unknown },
+  row: Pick<Node, "contains"> | null,
+): boolean {
+  if (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey)) return false;
+  return row !== null && e.target instanceof Object && row.contains(e.target as Node);
+}
 
 export function SessionRowActions({
   session,
@@ -150,7 +162,7 @@ function RowActionsMenu({
     </>
   );
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!isMenuKey(e)) return;
+    if (!opensRowMenu(e, wrapperRef.current)) return;
     e.preventDefault();
     keyOpenedAt.current = Date.now();
     setOpen(true);

@@ -7,7 +7,7 @@ import { ContextMenuContent } from "@/components/ui/context-menu";
 import { assignMenuState } from "../session-owner/assign-dialog";
 import { renameAllowed } from "../session-owner/rename-dialog";
 import { menuEntries, rowAssignHint, SETTLE_COPY, sessionMenu } from "./model";
-import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "./row-actions";
+import { opensRowMenu, ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "./row-actions";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => undefined }),
@@ -346,6 +346,30 @@ describe("SessionRowActions: right-click, ⋯ and keyboard on a row (D-05)", () 
     expect(markup).not.toContain("data-row-actions");
     expect(markup).not.toContain("group/row");
     expect(markup.startsWith("<a ")).toBe(true);
+  });
+
+  it("Shift+F10 and the menu key open the row's menu only from inside the row's DOM, never from a portaled popup or dialog (review WR-04)", () => {
+    const link = { id: "row link" };
+    const dots = { id: "⋯" };
+    const renameInput = { id: "the Rename dialog's field (portaled)" };
+    const contextItem = { id: "a context-menu item (portaled)" };
+    const row = { contains: (n: unknown) => n === link || n === dots };
+    const key = (target: unknown, over: { key?: string; shiftKey?: boolean } = {}) => ({
+      key: "F10",
+      shiftKey: true,
+      target,
+      ...over,
+    });
+    expect(opensRowMenu(key(link), row)).toBe(true);
+    expect(opensRowMenu(key(link, { key: "ContextMenu", shiftKey: false }), row)).toBe(true);
+    expect(opensRowMenu(key(dots), row)).toBe(true);
+    // Keys that bubble through React portals: the Rename field keeps its own context menu, no second menu opens.
+    expect(opensRowMenu(key(renameInput), row)).toBe(false);
+    expect(opensRowMenu(key(contextItem, { key: "ContextMenu", shiftKey: false }), row)).toBe(false);
+    // Other keys, and F10 without Shift, never do.
+    expect(opensRowMenu(key(link, { shiftKey: false }), row)).toBe(false);
+    expect(opensRowMenu(key(link, { key: "Enter" }), row)).toBe(false);
+    expect(opensRowMenu(key(link), null)).toBe(false);
   });
 
   it("exports the step-aside class a row puts on its right slot", () => {
