@@ -6,6 +6,8 @@ import {
   canonicalBrowserTool,
   originOf,
   SESSION_RENAME_REFUSAL_TEXT,
+  SESSION_SETTLE_REFUSAL_TEXT,
+  SESSION_SETTLED_TEXT,
   type SessionEvent,
   type Usage,
   WORK_BROWSER_MCP_SERVER,
@@ -17,7 +19,11 @@ import {
 import { INVALID_REQUEST_TEXT } from "../browser/tools.js";
 import { rawEvent, TOOL_OUTPUT_MAX_BYTES } from "../claude/mapper.js";
 import { truncateBytes } from "../sanitize.js";
-import { canonicalSessionTool, RENAME_STARTED_SUMMARY } from "../session-tools/tools.js";
+import {
+  canonicalSessionTool,
+  RENAME_STARTED_SUMMARY,
+  sessionToolStartedSummary,
+} from "../session-tools/tools.js";
 import type { AgentMessageDeltaNotification } from "./generated/v2/AgentMessageDeltaNotification.js";
 import type { ApprovalsReviewer } from "./generated/v2/ApprovalsReviewer.js";
 import type { AskForApproval } from "./generated/v2/AskForApproval.js";
@@ -144,9 +150,10 @@ function browserCompletion(item: McpItem): { ok: boolean; summary: string } {
 
 // ------------------------------------------------------------------ the session's own tools (07.13.1.1 D-07, PD-08)
 //
-// An `ocw_session` call (our `session-mcp` shim) shows under its canonical name (`ocw_session_rename`) with a fixed
-// started summary; the completed summary is the relay's sentence (the stored title or a refusal) and only when it is
-// one, else a fixed one. The item's `arguments` (the title the model typed) and its `result` never reach an event.
+// An `ocw_session` call (our `session-mcp` shim) shows under its canonical name (`ocw_session_rename`,
+// `ocw_session_settle`) with a fixed started summary per tool; the completed summary is that tool's relay sentence (the
+// stored title, settled, or a refusal) and only when it is one, else a fixed one. The item's `arguments` (the title the
+// model typed) and its `result` never reach an event.
 
 /** The item when it is an `ocw_session` call, else null. */
 const sessionItem = (item: ThreadItem): McpItem | null =>
@@ -157,12 +164,21 @@ function sessionName(item: McpItem): string {
   return tool.success ? canonicalSessionTool(tool.data) : WORK_SESSION_MCP_SERVER;
 }
 
+/** The `tool.started` summary per tool (07.13.1.1.2 D-07); an unknown tool of the server keeps rename's. */
+function sessionStartedSummary(item: McpItem): string {
+  const tool = WorkSessionTool.safeParse(item.tool);
+  return tool.success ? sessionToolStartedSummary(tool.data) : RENAME_STARTED_SUMMARY;
+}
+
 /** The relay's answers: the stored title (one line, bounded) or a refusal's fixed sentence. */
 const RENAMED = /^Renamed the session to "[^"\n]{1,200}"\.$/;
 const SESSION_REFUSALS: ReadonlySet<string> = new Set(Object.values(SESSION_RENAME_REFUSAL_TEXT));
+/** 07.13.1.1.2 (D-07): settle's refusals. */
+const SETTLE_REFUSALS: ReadonlySet<string> = new Set(Object.values(SESSION_SETTLE_REFUSAL_TEXT));
 
 function sessionCompletion(item: McpItem): { ok: boolean; summary: string } {
   const name = sessionName(item);
+  const settle = name === canonicalSessionTool("settle");
   if (item.error !== null || item.status !== "completed") return { ok: false, summary: `${name} failed` };
   const content = Array.isArray(item.result?.content) ? item.result.content : [];
   const first = content.find(
@@ -173,8 +189,8 @@ function sessionCompletion(item: McpItem): { ok: boolean; summary: string } {
       typeof (c as { text?: unknown }).text === "string",
   );
   const line = first?.text.split("\n")[0] ?? "";
-  if (RENAMED.test(line)) return { ok: true, summary: line };
-  if (SESSION_REFUSALS.has(line)) return { ok: false, summary: line };
+  if (settle ? line === SESSION_SETTLED_TEXT : RENAMED.test(line)) return { ok: true, summary: line };
+  if ((settle ? SETTLE_REFUSALS : SESSION_REFUSALS).has(line)) return { ok: false, summary: line };
   return { ok: true, summary: `${name} completed` };
 }
 
@@ -211,7 +227,8 @@ function clip(s: string, max: number): string {
 export function summarizeItem(item: ThreadItem): string {
   const browser = browserItem(item);
   if (browser) return browserStartedSummary(browser);
-  if (sessionItem(item)) return RENAME_STARTED_SUMMARY;
+  const session = sessionItem(item);
+  if (session) return sessionStartedSummary(session);
   switch (item.type) {
     case "commandExecution":
       return `$ ${clip(item.command, 300)}`;
