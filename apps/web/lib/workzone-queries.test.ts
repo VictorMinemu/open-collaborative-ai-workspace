@@ -363,13 +363,13 @@ describe("Settle and Move back to active requests (07.13.1.1.2)", () => {
     const qc = new QueryClient();
     const answer = session(ID, "2026-10-22T10:05:00.000Z", { settledAt: "2026-10-22T10:05:00.000Z" });
     post.mockResolvedValueOnce(answer);
-    await expect(settleSessionOptions(qc, ID, true).mutationFn()).resolves.toEqual(answer);
+    await expect(settleSessionOptions(qc, ID).mutationFn(true)).resolves.toEqual(answer);
     expect(post).toHaveBeenLastCalledWith(
       `/api/v1/work-sessions/${ID}/settle`,
       expect.objectContaining({ body: {}, schema: expect.anything() }),
     );
     post.mockResolvedValueOnce({ ...answer, settledAt: null });
-    await settleSessionOptions(qc, ID, false).mutationFn();
+    await settleSessionOptions(qc, ID).mutationFn(false);
     expect(post).toHaveBeenLastCalledWith(
       `/api/v1/work-sessions/${ID}/unsettle`,
       expect.objectContaining({ body: {} }),
@@ -389,7 +389,7 @@ describe("Settle and Move back to active requests (07.13.1.1.2)", () => {
         }),
       ),
     );
-    settleSessionOptions(qc, ID, true).onSuccess(
+    settleSessionOptions(qc, ID).onSuccess(
       session(ID, "2026-10-22T10:05:00.000Z", { settledAt: "2026-10-22T10:05:00.000Z" }),
     );
     let row = qc.getQueryData<WorkSessionList>(wzKeys.sessions)?.sessions[0];
@@ -398,9 +398,7 @@ describe("Settle and Move back to active requests (07.13.1.1.2)", () => {
     expect(row?.attention).toEqual(attention);
     expect(row?.canRename).toBe(true);
     expect(row?.canArchive).toBe(true);
-    settleSessionOptions(qc, ID, false).onSuccess(
-      session(ID, "2026-10-22T10:06:00.000Z", { settledAt: null }),
-    );
+    settleSessionOptions(qc, ID).onSuccess(session(ID, "2026-10-22T10:06:00.000Z", { settledAt: null }));
     row = qc.getQueryData<WorkSessionList>(wzKeys.sessions)?.sessions[0];
     expect(row?.settledAt).toBeNull();
     expect(row?.canArchive).toBe(true);

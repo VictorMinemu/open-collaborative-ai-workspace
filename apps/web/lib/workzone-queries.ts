@@ -344,9 +344,10 @@ export function useRenameSession(sessionId: string) {
  * once (the row keeps its per-viewer fields, so it moves between its group and Settled without waiting for the `user:`
  * frame) and every open view takes `settledAt` from its `ws:` stream. Settling never stops a turn or archives.
  */
-export function settleSessionOptions(qc: QueryClient, sessionId: string, settled: boolean) {
+export function settleSessionOptions(qc: QueryClient, sessionId: string) {
   return {
-    mutationFn: () =>
+    /** `true` settles, `false` moves the session back to active. */
+    mutationFn: (settled: boolean) =>
       api.post(`/api/v1/work-sessions/${sessionId}/${settled ? "settle" : "unsettle"}`, {
         body: {},
         schema: WorkSession,
@@ -358,10 +359,7 @@ export function settleSessionOptions(qc: QueryClient, sessionId: string, settled
 /** `mutate(true)` settles, `mutate(false)` moves the session back to active. */
 export function useSettleSession(sessionId: string) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (settled: boolean) => settleSessionOptions(qc, sessionId, settled).mutationFn(),
-    onSuccess: (session: WorkSession) => upsertListSession(qc, session),
-  });
+  return useMutation(settleSessionOptions(qc, sessionId));
 }
 
 export function useDiff(sessionId: string, enabled: boolean) {
