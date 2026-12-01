@@ -362,7 +362,7 @@ describe("reopen: new work brings a settled session back, with no audit (D-03)",
     await complete(id, promptId);
   });
 
-  it("a bot's prompt (the one submitWorkPrompt path) clears it too", async () => {
+  it("a bot's prompt the arbiter refuses (no Work Zone profile) leaves it settled: no work was done (review IN-07)", async () => {
     const id = await startSession(pia, device, projectId, { title: "Reopen by bot" });
     await ok(settle(pia, id));
     const botId = (
@@ -388,9 +388,36 @@ describe("reopen: new work brings a settled session back, with no audit (D-03)",
         { authorAgentId: botId },
       );
     });
-    expect((await sessionRow(id)).settled_at).toBeNull();
-    expect((await lastWs(id)).settledAt).toBeNull();
+    const [refused] = (
+      await su.query("select status from app.work_prompts where work_session_id = $1 and author_agent_id = $2", [
+        id,
+        botId,
+      ])
+    ).rows as Json[];
+    expect(refused?.status).toBe("failed");
+    expect((await sessionRow(id)).settled_at).not.toBeNull();
+    expect((await lastWs(id)).settledAt).toEqual(expect.any(String));
     expect(await audits("work_session.unsettled", id)).toEqual([]);
+  });
+
+  it("a prompt queued behind a running turn reopens only when it is dispatched; cancelled first, it never does", async () => {
+    const id = await startSession(pia, device, projectId, { title: "Queued then cancelled" });
+    const first = await dispatched(id);
+    const queued = (
+      await ok(pia.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "maybe later" }))
+    ).id as string;
+    await ok(settle(pia, id));
+    const later = (
+      await ok(pia.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "or this" }))
+    ).id as string;
+    // Queued work shows the session as active in every sidebar (D-02); `settled_at` waits for the dispatch.
+    expect((await sessionRow(id)).settled_at).not.toBeNull();
+    for (const p of [queued, later]) {
+      expect((await pia.request("DELETE", `/api/v1/work-sessions/${id}/prompts/${p}`)).status).toBe(200);
+    }
+    await complete(id, first);
+    await eventually(async () => (await sessionRow(id)).status === "idle");
+    expect((await sessionRow(id)).settled_at).not.toBeNull();
   });
 
   it("a queued prompt the arbiter dispatches after the turn reopens it; the next ws: DTO says so", async () => {

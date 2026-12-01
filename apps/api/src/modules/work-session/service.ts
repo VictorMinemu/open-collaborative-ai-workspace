@@ -794,9 +794,10 @@ export class WorkSessionService implements DeviceSessionHandler {
   }
 
   /**
-   * 07.13.1.1.2 (D-03, ADR-0049): new work brings a settled session back. Call with the session LOCKED when a prompt is
-   * queued (`queueWorkPrompt`) and when a queued prompt is dispatched (`tryDispatch`); never on the device's
-   * `prompt.started`, so a turn's own settle (which always follows its dispatch) is not undone by a late event. No
+   * 07.13.1.1.2 (D-03, ADR-0049): new work brings a settled session back. Called with the session LOCKED when a queued
+   * prompt is dispatched for the first time (`tryDispatch`); never when it is queued (a refused or cancelled prompt did no
+   * work), on a re-dispatch, or on the device's `prompt.started`, so a turn's own settle (which always follows its
+   * dispatch) is not undone by a late event. No
    * audit (the prompt is audited) and no emit (the caller emits the session after its own change); `updated_at` is
    * left to the caller's write. Answers whether it cleared `settled_at`.
    */

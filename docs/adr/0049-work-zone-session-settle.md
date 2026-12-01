@@ -54,7 +54,7 @@ audits nothing and emits nothing.
 | The session | fully usable: prompt, approve, rename, assign | read-only |
 | Status | unchanged | `archived` |
 | Who | `work_session.configure` (the rename's grain), or the session's agent for an author who has it | `work_session.archive` |
-| Undone by | Move back to active, or any new prompt | not undone |
+| Undone by | Move back to active, or a new prompt once it is dispatched | not undone |
 
 ### 3. The sidebar rule (D-02)
 
@@ -66,19 +66,21 @@ keeps its 07.10 place and scope (a collapsed section at the end, ADR-0031).
 
 ### 4. Reopen (D-03)
 
-`settled_at` is cleared by new work at the API's own two points, both under the session lock, with no audit (the prompt
-is already audited):
+`settled_at` is cleared by new work at one point, under the session lock, with no audit (the prompt is already
+audited): `tryDispatch` (`service.ts`) when a queued prompt is dispatched **for the first time** (its
+`setStatus("running")` emits the session). That covers every person, slash passthrough and bot prompt.
 
-- `queueWorkPrompt` (`start.ts`) right after the prompt is inserted: every person, slash passthrough and bot prompt,
-  and the first prompt of `createWorkSession`;
-- `tryDispatch` (`service.ts`) when a queued prompt is dispatched **for the first time** (its `setStatus("running")`
-  emits the session). A prompt re-queued after it was sent (the 07.18 account failover, a lost runtime, a device that
-  never started it) is the same work: its re-dispatch never clears a settle made since, by its own turn's agent or by a
-  person while it ran. `work_prompts.permission_mode` is the marker: written only at dispatch, kept by every requeue.
+- **Not when a prompt is queued.** A prompt the arbiter then refuses (a bot without a profile, a mode or access lost)
+  or that is cancelled while it waits did no work and leaves the settle standing. While it waits, its `queuedCount`
+  already shows the session as active in every sidebar (work in progress wins, § 3).
+- **Not on a re-dispatch.** A prompt re-queued after it was sent (the 07.18 account failover, a lost runtime, a device
+  that never started it) is the same work: its re-dispatch never clears a settle made since, by its own turn's agent or
+  by a person while it ran. `work_prompts.permission_mode` is the marker: written only at dispatch, kept by every
+  requeue.
 
 Never on the device's `prompt.started`: a turn's own settle always follows its dispatch, so a late event must not undo
 it. A turn that settles its session leaves it settled when the turn ends; the next prompt brings it back. Move back to
-active is the third way, and the only one that is audited.
+active is the other way, and the only one that is audited.
 
 ### 5. People settle and move back (D-04, D-05)
 
