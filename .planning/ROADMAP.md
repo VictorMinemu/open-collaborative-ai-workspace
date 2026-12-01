@@ -1585,7 +1585,16 @@ Settled for everyone at once, and bring it back; settling never stops a turn, ca
   5. Proven by integration tests on real PostgreSQL, offline runtime fixtures and a CI e2e with review screenshots;
      documented in ADR-0049, AGENTS.md, STATUS and the v0.5.5 release notes; the Local Runtime is 0.5.5
 
-**Plans:** TBD
+**Plans:** 6 plans
+
+Plans:
+
+- [ ] 07.13.1.1.2-01-PLAN.md — Contracts (`settledAt`, `canArchive`, the `settle` tool, grant and frames) and the additive `settled_at` migration
+- [ ] 07.13.1.1.2-02-PLAN.md — API: settle / unsettle routes, reopen on a queued or dispatched prompt, the grant's `settle`, `canArchive`, the agent's `session.settle` decision
+- [ ] 07.13.1.1.2-03-PLAN.md — Device: `ocw_session` › `settle` in the relay, Claude in-process, Codex shim, mappers, fixtures, fake runtime
+- [ ] 07.13.1.1.2-04-PLAN.md — Web: the shared session actions menu, settle hooks, the header, the sidebar's settled rule, the row wrapper and context menu
+- [ ] 07.13.1.1.2-05-PLAN.md — Web: right-click and ⋯ on every session row (sidebar, people view), keyboard order, CI e2e with screenshots
+- [ ] 07.13.1.1.2-06-PLAN.md — ADR-0049, AGENTS.md rows in place, STATUS, release notes v0.5.5, runtime 0.5.5
 
 ### Phase 07.14: Organization connector auth (INSERTED)
 
