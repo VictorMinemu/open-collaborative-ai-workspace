@@ -1,14 +1,21 @@
-import { WorkSession } from "@ocw/contracts";
-import { type Tx, workSessions } from "@ocw/db";
+import {
+  SESSION_RENAME_DECIDE_WITHIN_MS,
+  type SessionSettleFrame,
+  type SessionSettleRefusal,
+  type SessionSettleResultFrame,
+  WorkSession,
+} from "@ocw/contracts";
+import { type Tx, workPrompts, workSessions } from "@ocw/db";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict } from "../../lib/errors";
 import type { AuditService } from "../audit";
+import type { DeviceRef, SendResult } from "../device";
 import type { PermissionService } from "../organization";
 import { sessionFactsForUsers } from "./facts";
-import type { SessionRow, WorkSessionService } from "./service";
+import { ACTIVE_STATES, IN_FLIGHT, type SessionRow, type WorkSessionService } from "./service";
 
 /**
  * Settling a Work Zone session (Phase 07.13.1.1.2, D-01 … D-06, ADR-0049). Settled is ONE session-level state
@@ -137,4 +144,97 @@ export function registerSettleRoutes(app: App, core: Core, deps: SettleRouteDeps
     );
   route("settle", true, "Archived sessions can't be settled");
   route("unsettle", false, "Archived sessions can't be moved back to active");
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What the agent settle decision answers: settled (already settled included), or one refusal. */
+type SettleDecision = SessionSettleResultFrame["result"];
+
+/**
+ * D-06, D-08: the device's `session.settle` frames, the agent of a session calling `ocw_session` › `settle`. Decided in
+ * the tenant of the device the link authenticated (never an organization the frame names), under the session's lock,
+ * in this order: the session is this device's (else `not_available`, the same answer as another organization's id,
+ * which RLS hides), it is active (an archived session never is) and the named prompt of this session is in flight
+ * (else `no_turn`), its author still reads the session and may configure it (`authorMaySettle`, else
+ * `not_available`), and the device is still waiting: nothing is written once `SESSION_RENAME_DECIDE_WITHIN_MS` passed
+ * since the link received the frame (`not_available`). Then `applySettled` with the device as actor; a session already
+ * settled is a success with no write.
+ *
+ * The answer goes through `reply`, on the requesting socket only, after the transaction. A refusal writes nothing; an
+ * error answers `not_available` and is logged by its name with the device and session ids only.
+ */
+export function createSessionSettleHandler(
+  core: Core,
+  svc: WorkSessionService,
+  perms: PermissionService,
+): {
+  onSessionSettle(
+    device: DeviceRef,
+    frame: SessionSettleFrame,
+    reply: (frame: SessionSettleResultFrame) => SendResult,
+    receivedAt?: number,
+  ): Promise<void>;
+} {
+  return {
+    async onSessionSettle(device, frame, reply, receivedAt = Date.now()) {
+      let result: SettleDecision;
+      try {
+        result = await core.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
+          decideAgentSettle(tx, core, svc, perms, device, frame, receivedAt),
+        );
+      } catch (err) {
+        core.log.warn(
+          { deviceId: device.deviceId, sessionId: frame.sessionId, error: (err as Error | undefined)?.name },
+          "work session agent settle failed",
+        );
+        result = { ok: false, reason: "not_available" };
+      }
+      try {
+        reply({ type: "session.settle.result", requestId: frame.requestId, result });
+      } catch (err) {
+        core.log.warn(
+          { deviceId: device.deviceId, sessionId: frame.sessionId, error: (err as Error | undefined)?.name },
+          "work session agent settle reply failed",
+        );
+      }
+    },
+  };
+}
+
+async function decideAgentSettle(
+  tx: Tx,
+  core: Core,
+  svc: WorkSessionService,
+  perms: PermissionService,
+  device: DeviceRef,
+  frame: SessionSettleFrame,
+  receivedAt: number,
+): Promise<SettleDecision> {
+  const refuse = (reason: SessionSettleRefusal): SettleDecision => ({ ok: false, reason });
+  const s = await svc.lock(tx, frame.sessionId);
+  if (!s || s.deviceId !== device.deviceId) return refuse("not_available");
+  if (!ACTIVE_STATES.includes(s.status) || !UUID_RE.test(frame.promptId)) return refuse("no_turn");
+  const [prompt] = await tx
+    .select({
+      status: workPrompts.status,
+      authorUserId: workPrompts.authorUserId,
+      authorAgentId: workPrompts.authorAgentId,
+    })
+    .from(workPrompts)
+    .where(and(eq(workPrompts.id, frame.promptId), eq(workPrompts.workSessionId, s.id)));
+  if (!prompt || !IN_FLIGHT.includes(prompt.status)) return refuse("no_turn");
+  // A turn keeps running after its author lost the session or its configure grain (no cut turn), but it no longer
+  // speaks for them: decided again now, not only when the grant was sent (T-07.13.1.1.2-02-03).
+  if (!(await authorMaySettle(tx, perms, s, prompt.authorUserId))) return refuse("not_available");
+  // The device has stopped waiting (or is about to); a settle now would be one the agent was told failed.
+  if (Date.now() - receivedAt > SESSION_RENAME_DECIDE_WITHIN_MS) return refuse("not_available");
+  await applySettled(tx, { audit: core.audit, svc }, s, true, {
+    by: "agent",
+    userId: prompt.authorUserId,
+    agentId: prompt.authorAgentId,
+    promptId: frame.promptId,
+    actorKind: "device",
+  });
+  return { ok: true };
 }

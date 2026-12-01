@@ -228,6 +228,14 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
               (reply) => hub.replyOn(socket, reply),
               receivedAt,
             );
+          // 07.13.1.1.2 (D-06): the agent's settle, decided the same way; the answer goes on this socket only.
+          case "session.settle":
+            return hub.sessionToolHandler?.onSessionSettle?.(
+              device,
+              frame,
+              (reply) => hub.replyOn(socket, reply),
+              receivedAt,
+            );
         }
       };
 

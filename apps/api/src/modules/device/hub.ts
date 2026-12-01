@@ -24,6 +24,8 @@ import {
   type SessionAccountLimitedFrame,
   type SessionRenameFrame,
   SessionRenameResultFrame,
+  type SessionSettleFrame,
+  SessionSettleResultFrame,
   stripImageData,
   type TitleResultFrame,
 } from "@ocw/contracts";
@@ -166,6 +168,17 @@ export interface DeviceSessionToolHandler {
     device: DeviceRef,
     frame: SessionRenameFrame,
     reply: (frame: SessionRenameResultFrame) => SendResult,
+    /** When the link received the frame (`Date.now()`), before it waited behind earlier frames (IN-03). */
+    receivedAt?: number,
+  ): Promise<void>;
+  /**
+   * 07.13.1.1.2 (D-06): the agent's `ocw_session` › `settle`; answered with `session.settle.result` through `reply`, on
+   * the requesting socket only. Same contract as `onSessionRename`.
+   */
+  onSessionSettle?(
+    device: DeviceRef,
+    frame: SessionSettleFrame,
+    reply: (frame: SessionSettleResultFrame) => SendResult,
     /** When the link received the frame (`Date.now()`), before it waited behind earlier frames (IN-03). */
     receivedAt?: number,
   ): Promise<void>;
@@ -357,7 +370,7 @@ export class DeviceHub {
     return this.browsers;
   }
 
-  /** 07.13.1.1: where the device's session tool requests go (`session.rename`, the work-session module). */
+  /** 07.13.1.1: where the device's session tool requests go (`session.rename`, `session.settle`: the work-session module). */
   setSessionToolHandler(handler: DeviceSessionToolHandler): void {
     this.sessionTools = handler;
   }
@@ -533,16 +546,21 @@ export class DeviceHub {
   }
 
   /**
-   * 07.13 (PD-16, P7), 07.13.1.1 (PD-09): a frame answering a request on `socket` (the `browser.signin.state` or the
-   * `session.rename.result` reply), sent on that socket only: validated with its own schema (throws otherwise) and
-   * size-checked like every frame. Never queued, never published, never logged (a sign-in state is the only frame
-   * carrying a storage state).
+   * 07.13 (PD-16, P7), 07.13.1.1 (PD-09), 07.13.1.1.2 (D-06): a frame answering a request on `socket` (the
+   * `browser.signin.state`, `session.rename.result` or `session.settle.result` reply), sent on that socket only:
+   * validated with its own schema (throws otherwise) and size-checked like every frame. Never queued, never published,
+   * never logged (a sign-in state is the only frame carrying a storage state).
    */
-  replyOn(socket: WebSocket, frame: BrowserServerFrame | SessionRenameResultFrame): SendResult {
+  replyOn(
+    socket: WebSocket,
+    frame: BrowserServerFrame | SessionRenameResultFrame | SessionSettleResultFrame,
+  ): SendResult {
     const parsed =
       frame.type === "session.rename.result"
         ? SessionRenameResultFrame.parse(frame)
-        : BrowserServerFrame.parse(frame);
+        : frame.type === "session.settle.result"
+          ? SessionSettleResultFrame.parse(frame)
+          : BrowserServerFrame.parse(frame);
     return this.send(socket, parsed);
   }
 
