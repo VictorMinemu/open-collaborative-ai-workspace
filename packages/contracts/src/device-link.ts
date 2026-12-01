@@ -38,7 +38,12 @@ import {
 } from "./work-browser";
 import { WORK_PROMPT_MAX_ATTACHMENTS } from "./work-prompt-files";
 import { BOT_FILE_LIMITS, WorkSessionFilePath } from "./work-session-files";
-import { NamingRules, SessionRenameRefusal, SessionToolsGrantField } from "./work-session-tools";
+import {
+  NamingRules,
+  SessionRenameRefusal,
+  SessionSettleRefusal,
+  SessionToolsGrantField,
+} from "./work-session-tools";
 
 /**
  * Device Link protocol: JSON frames on `GET /runtime/ws` (Authorization: Bearer <device token>).
@@ -493,6 +498,21 @@ export const SessionRenameFrame = z.strictObject({
 });
 export type SessionRenameFrame = z.infer<typeof SessionRenameFrame>;
 
+/**
+ * 07.13.1.1.2 (D-06, D-08, ADR-0049): the session's agent called `ocw_session` › `settle` during a turn. The request
+ * half of a pair modelled on `session.rename`: the API decides it from its own state (same device, that turn in
+ * flight, the author may still configure the session, not archived, within the decide window) and answers
+ * `session.settle.result` on the same socket only. The device sends it only for a turn in flight; it carries no title
+ * and no argument.
+ */
+export const SessionSettleFrame = z.strictObject({
+  type: z.literal("session.settle"),
+  requestId: z.uuid(),
+  sessionId: z.uuid(),
+  promptId: z.string().min(1).max(128),
+});
+export type SessionSettleFrame = z.infer<typeof SessionSettleFrame>;
+
 export const DeviceToServerFrame = z.discriminatedUnion("type", [
   HelloFrame,
   ProjectsSyncFrame,
@@ -512,6 +532,7 @@ export const DeviceToServerFrame = z.discriminatedUnion("type", [
   BrowserSignInLoadFrame,
   BrowserFocusFrame,
   SessionRenameFrame,
+  SessionSettleFrame,
 ]);
 export type DeviceToServerFrame = z.infer<typeof DeviceToServerFrame>;
 
@@ -644,6 +665,21 @@ export const SessionRenameResultFrame = z.strictObject({
 });
 export type SessionRenameResultFrame = z.infer<typeof SessionRenameResultFrame>;
 
+/**
+ * 07.13.1.1.2 (D-06, D-07): the answer to `session.settle`, sent on the same socket only (ephemeral, never queued in
+ * the device command table). `ok: true` = the session is settled (already settled included); `ok: false` one refusal,
+ * whose fixed sentence (`SESSION_SETTLE_REFUSAL_TEXT`) the device gives the agent. No text crosses the wire.
+ */
+export const SessionSettleResultFrame = z.strictObject({
+  type: z.literal("session.settle.result"),
+  requestId: z.uuid(),
+  result: z.discriminatedUnion("ok", [
+    z.strictObject({ ok: z.literal(true) }),
+    z.strictObject({ ok: z.literal(false), reason: SessionSettleRefusal }),
+  ]),
+});
+export type SessionSettleResultFrame = z.infer<typeof SessionSettleResultFrame>;
+
 export const ServerToDeviceFrame = z.discriminatedUnion("type", [
   z.object({ type: z.literal("welcome"), deviceId: z.uuid(), organizationId: z.uuid() }),
   CommandFrame,
@@ -660,6 +696,7 @@ export const ServerToDeviceFrame = z.discriminatedUnion("type", [
   BrowserCloseFrame,
   BrowserSignInStateFrame,
   SessionRenameResultFrame,
+  SessionSettleResultFrame,
 ]);
 export type ServerToDeviceFrame = z.infer<typeof ServerToDeviceFrame>;
 

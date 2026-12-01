@@ -38,7 +38,11 @@ import {
 } from "./mcp-shim.js";
 import { SessionToolRelay } from "./relay.js";
 
-const ALLOW: SessionToolsGrant = { rename: true, namingRules: "Start with the area, then the change." };
+const ALLOW: SessionToolsGrant = {
+  rename: true,
+  namingRules: "Start with the area, then the change.",
+  settle: false,
+};
 const TOKEN_HEX = /^[0-9a-f]{64}$/;
 
 const cleanups: Array<() => Promise<void> | void> = [];

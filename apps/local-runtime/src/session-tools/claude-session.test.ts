@@ -36,7 +36,7 @@ import { sanitizeEvent } from "../sanitize.js";
 import { SessionToolRelay } from "./relay.js";
 import { renameDescription } from "./tools.js";
 
-const ALLOW: SessionToolsGrant = { rename: true, namingRules: null };
+const ALLOW: SessionToolsGrant = { rename: true, namingRules: null, settle: false };
 
 class FakeQuery implements QueryHandle {
   readonly out = new AsyncQueue<SDKMessage>();
@@ -237,7 +237,7 @@ describe("ClaudeCodeRuntime registers the in-process ocw_session server (07.13.1
     await h.runtime.prompt(sid, { promptId: "p1", text: "one" });
     await settle();
     const before = q.methodCalls("setMcpServers").length;
-    h.relay.onPrompt(sid, "p2", { rename: true, namingRules: "Start with the ticket id." });
+    h.relay.onPrompt(sid, "p2", { rename: true, namingRules: "Start with the ticket id.", settle: false });
     await h.runtime.prompt(sid, { promptId: "p2", text: "two" });
     await settle();
     expect(q.methodCalls("setMcpServers")).toHaveLength(before);
@@ -350,7 +350,7 @@ describe("ClaudeCodeRuntime registers the in-process ocw_session server (07.13.1
       } as never),
     ).resolves.toMatchObject({ behavior: "deny" });
     // A later grant does not bring it back for this session.
-    h.relay.onPrompt(sid, "p1", { rename: true, namingRules: "New rules." });
+    h.relay.onPrompt(sid, "p1", { rename: true, namingRules: "New rules.", settle: false });
     await settle();
     expect(q.log.at(-1)).toBe("setMcpServers:ocw_browser");
   });

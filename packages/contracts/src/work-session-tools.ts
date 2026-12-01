@@ -11,6 +11,11 @@ import { z } from "zod";
  * the tool's description and the title call, wrapped by the device in `<naming-rules>` tags that `joinNamingRules`
  * makes sure no rule can close. The API never puts them in the description of a Full access turn (ADR-0047 § 7).
  *
+ * 07.13.1.1.2 (D-06, D-07, D-08, ADR-0049): the second tool, `settle` (no argument), marks the session settled (its work
+ * is done) so it moves to Settled for every viewer once the turn ends. Same bridge, same trust surface: the API decides
+ * every call (`session.settle` on the Device Link, answered by `session.settle.result`); the agent gets only the fixed
+ * sentences below.
+ *
  * Imports only `zod`, so `device-link`, `work-zone-policy` and `work-projects` import it without a cycle; nothing here
  * uses `node:*`, so the web imports it.
  */
@@ -18,8 +23,8 @@ import { z } from "zod";
 /** The MCP server name both runtimes see (`mcp__ocw_session__rename` in Claude Code, PD-08). */
 export const WORK_SESSION_MCP_SERVER = "ocw_session";
 
-/** The tools' short names inside the MCP server: renaming the session is the only one (D-07). */
-export const WorkSessionTool = z.enum(["rename"]);
+/** The tools' short names inside the MCP server: renaming the session (D-07) and, from 07.13.1.1.2, settling it (D-06). */
+export const WorkSessionTool = z.enum(["rename", "settle"]);
 export type WorkSessionTool = z.infer<typeof WorkSessionTool>;
 
 /**
@@ -52,16 +57,45 @@ export const SESSION_RENAME_REFUSAL_TEXT: Readonly<Record<SessionRenameRefusal, 
   not_available: "Renaming the session is not available right now.",
 };
 
-/** How long the device waits for the API's answer to a rename (PD-09); then the agent is told `not_available`. */
+/**
+ * How long the device waits for the API's answer to a rename (PD-09); then the agent is told `not_available`. A
+ * `settle` call (07.13.1.1.2, D-06) uses the same budget.
+ */
 export const SESSION_RENAME_TIMEOUT_MS = 5_000;
 
 /**
  * 07.13.1.1 (IN-03): the API decides a `session.rename` only while the device is still waiting for it. A frame whose
  * decision reaches its first write later than this after it arrived (the link handles frames one at a time, the
  * session lock may be held) answers `not_available` and changes nothing, so the device's "not available" is never a
- * rename that happened anyway. Below `SESSION_RENAME_TIMEOUT_MS`, leaving room for the commit and the reply.
+ * rename that happened anyway. Below `SESSION_RENAME_TIMEOUT_MS`, leaving room for the commit and the reply. A
+ * `session.settle` (07.13.1.1.2, D-06) is decided within the same window.
  */
 export const SESSION_RENAME_DECIDE_WITHIN_MS = 4_000;
+
+/**
+ * 07.13.1.1.2 (D-06, D-08): what the agent passes to `settle`: nothing (strict, so any argument is refused before the
+ * device asks the API).
+ */
+export const SessionSettleInput = z.strictObject({});
+export type SessionSettleInput = z.infer<typeof SessionSettleInput>;
+
+/**
+ * Why the API refused a settle (07.13.1.1.2, D-06): no turn of the session is in flight (the named prompt is not the
+ * one running), or settling is not available (unknown session, other device, archived, the author may no longer
+ * configure it, an invalid body, the API is busy or past its decide window). Settling a settled session is a success,
+ * never a refusal (idempotent, D-04).
+ */
+export const SessionSettleRefusal = z.enum(["no_turn", "not_available"]);
+export type SessionSettleRefusal = z.infer<typeof SessionSettleRefusal>;
+
+/** The one fixed sentence the agent gets for each settle refusal (never a server-built string, D-07). */
+export const SESSION_SETTLE_REFUSAL_TEXT: Readonly<Record<SessionSettleRefusal, string>> = {
+  no_turn: "The session can be settled only during one of its turns.",
+  not_available: "Settling the session is not available right now.",
+};
+
+/** The fixed sentence the agent gets when the API settled the session, or it already was settled (D-07). */
+export const SESSION_SETTLED_TEXT = "Marked the session settled. It moves to Settled when this turn ends.";
 
 /** One naming rule (the organization's or a project's), in characters (D-08, PD-16). */
 export const NAMING_RULE_MAX_CHARS = 600;
@@ -95,7 +129,8 @@ export type NamingRules = z.infer<typeof NamingRules>;
 /**
  * Phase 07.13.1.1 (D-07, D-08, PD-10, PD-13): what the session's agent may do with `ocw_session` this turn, decided by
  * the API at send time and added to the sent `session.start` / `prompt` copy only. `rename` = the title is not
- * person-typed; `namingRules` = the joined rules shown in the tool's description (null = none).
+ * person-typed; `namingRules` = the joined rules shown in the tool's description (null = none); `settle` (07.13.1.1.2,
+ * D-06) = the prompt's author may `work_session.configure` the session, so the agent is offered `settle`.
  *
  * Parsed on the device inside payloads whose compatibility rests on being non-strict (ADR-0047 § 8), so it is
  * tolerant too (WR-04): a key a later API adds is stripped, and a rule this daemon cannot take (longer than its limit,
@@ -104,6 +139,11 @@ export type NamingRules = z.infer<typeof NamingRules>;
 export const SessionToolsGrant = z.object({
   rename: z.boolean(),
   namingRules: NamingRules.nullable().catch(null),
+  /**
+   * 07.13.1.1.2 (D-06): true = the prompt's author may `work_session.configure` the session, decided by the API at
+   * send time. Missing (an older API) or unreadable = false, so no settle is offered; an older daemon strips the key.
+   */
+  settle: z.boolean().catch(false),
 });
 export type SessionToolsGrant = z.infer<typeof SessionToolsGrant>;
 

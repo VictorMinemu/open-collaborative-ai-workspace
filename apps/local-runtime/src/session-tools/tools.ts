@@ -22,10 +22,14 @@ export interface WorkSessionToolSpec {
   timeoutMs: number;
 }
 
-/** The tools of `ocw_session`: renaming the session is the only one (D-07). */
-export const WORK_SESSION_TOOL_TABLE: Readonly<Record<WorkSessionTool, WorkSessionToolSpec>> = {
-  rename: { input: SessionRenameInput, timeoutMs: 15_000 },
-};
+/**
+ * The tools of `ocw_session`: renaming the session is the only one the device offers (D-07). 07.13.1.1.2-01 holding
+ * type: the contracts name `settle` too; the device adds it to this table in plan 03.
+ */
+export const WORK_SESSION_TOOL_TABLE: Readonly<Pick<Record<WorkSessionTool, WorkSessionToolSpec>, "rename">> =
+  {
+    rename: { input: SessionRenameInput, timeoutMs: 15_000 },
+  };
 
 /** The timeline's name for a tool (`ocw_session_rename`), as `canonicalBrowserTool` does for the browser. */
 export function canonicalSessionTool(

@@ -144,10 +144,10 @@ afterAll(async () => {
 describe("the session tool grant on start and prompt frames (D-07, PD-10)", () => {
   it("without rules: rename on, no rules; the stored commands never hold the grant", async () => {
     const { id, start: s } = await start(atlasRepo);
-    expect(grantOf(s)).toEqual({ rename: true, namingRules: null });
+    expect(grantOf(s)).toEqual({ rename: true, namingRules: null, settle: false });
     expect(await storedPayload(s.id)).not.toHaveProperty("sessionTools");
     const p = await prompt(id);
-    expect(grantOf(p)).toEqual({ rename: true, namingRules: null });
+    expect(grantOf(p)).toEqual({ rename: true, namingRules: null, settle: false });
     expect(await storedPayload(p.id)).not.toHaveProperty("sessionTools");
     await finish(id, p);
   });
@@ -163,9 +163,9 @@ describe("the session tool grant on start and prompt frames (D-07, PD-10)", () =
     const both = joinNamingRules(ORG_RULE, PROJECT_RULE);
 
     const { id, start: s } = await start(atlasRepo);
-    expect(grantOf(s)).toEqual({ rename: true, namingRules: both });
+    expect(grantOf(s)).toEqual({ rename: true, namingRules: both, settle: false });
     let p = await prompt(id);
-    expect(grantOf(p)).toEqual({ rename: true, namingRules: both });
+    expect(grantOf(p)).toEqual({ rename: true, namingRules: both, settle: false });
     expect(await storedPayload(p.id)).not.toHaveProperty("sessionTools");
     await finish(id, p);
 
@@ -184,7 +184,7 @@ describe("the session tool grant on start and prompt frames (D-07, PD-10)", () =
     );
     p = await prompt(id);
     // CR-01: the rules are shown only beside the rename tool, so none once it is off.
-    expect(grantOf(p)).toEqual({ rename: false, namingRules: null });
+    expect(grantOf(p)).toEqual({ rename: false, namingRules: null, settle: false });
 
     // Neither an interrupt nor a settings change nor a diff request carries it.
     device.ack(p.id);
@@ -220,7 +220,7 @@ describe("the session tool grant on start and prompt frames (D-07, PD-10)", () =
 
   it("a personal repository gets the organization's rule only", async () => {
     const { id, start: s } = await start(notesRepo);
-    expect(grantOf(s)).toEqual({ rename: true, namingRules: ORG_RULE });
+    expect(grantOf(s)).toEqual({ rename: true, namingRules: ORG_RULE, settle: false });
     const p = await prompt(id);
     expect(grantOf(p).namingRules).toBe(ORG_RULE);
     await finish(id, p);
@@ -247,7 +247,7 @@ describe("no naming rules in the agent's context while its turn runs in Full acc
       const id = res.body!.id as string;
       const s = (await device.command("session.start", id)) as Cmd;
       expect(s.payload.permissionMode).toBe("fullAccess");
-      expect(grantOf(s)).toEqual({ rename: true, namingRules: null });
+      expect(grantOf(s)).toEqual({ rename: true, namingRules: null, settle: false });
       const title = (await device.command("session.title", id)) as Cmd;
       expect(title.payload.namingRules).toBe(joinNamingRules(ORG_RULE, PROJECT_RULE));
       device.ack(s.id);
@@ -260,7 +260,7 @@ describe("no naming rules in the agent's context while its turn runs in Full acc
       device.event(id, { type: "session.state", status: "idle" });
       const p = (await device.command("prompt", id)) as Cmd;
       expect(p.payload.permissionMode).toBe("fullAccess");
-      expect(grantOf(p)).toEqual({ rename: true, namingRules: null });
+      expect(grantOf(p)).toEqual({ rename: true, namingRules: null, settle: false });
       await finish(id, p);
     } finally {
       expect(

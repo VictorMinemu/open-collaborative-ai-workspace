@@ -220,7 +220,7 @@ describe("tracer: a linked image reaches the device as base64 while the database
       promptId: prompt.id,
       text: "just text",
       permissionMode: "default",
-      sessionTools: { rename: false, namingRules: null },
+      sessionTools: { rename: false, namingRules: null, settle: false },
     });
     const row = await commandRow(main, cmd.id);
     expect(row.payload).toEqual({ promptId: prompt.id, text: "just text", permissionMode: "default" });
