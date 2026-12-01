@@ -207,9 +207,11 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
 - **07.13.1.1.2 Settle Work Zone sessions (v0.5.5):** `work_sessions.settled_at` is one shared, viewer-neutral state
   (`settledAt` on every session surface, `ws:` included). People settle and move back with `POST
   /work-sessions/:id/settle` and `/unsettle` (`work_session.configure`, 404 outside the audience, 409
-  `session_archived`, idempotent, audited `work_session.settled` / `unsettled { by }`, `updated_at` moved); one
-  `applySettled` writer. Settling never stops a turn, cancels a prompt or archives; new work reopens the session with no
-  audit (`queueWorkPrompt` and `tryDispatch`, never the device's `prompt.started`). The sidebar files a settled session
+  `session_archived`, 409 `session_ended` on a failed or completed session, idempotent, audited `work_session.settled` /
+  `unsettled { by }`, `updated_at` moved); one `applySettled` writer. Settling never stops a turn, cancels a prompt or
+  archives; new work reopens the session with no audit (a prompt's first dispatch in `tryDispatch`; never when it is
+  queued, re-dispatched or started on the device). Archive asks first from the shared menu; the agent's settle reaches
+  the API at most once accepted per turn. The sidebar files a settled session
   in Settled unless work is in progress (`hasWorkInProgress`) and keeps it out of Needs you; the 24 h idle rule stays
   for unsettled sessions. One shared session menu (`session-actions/`) on the header's ⋯ and every row of the sidebar
   and Sessions by person: right-click at the pointer, a ⋯ (hover/focus, always 44 px on touch), Shift+F10 or the menu
