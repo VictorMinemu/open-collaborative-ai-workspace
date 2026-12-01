@@ -10,6 +10,7 @@ import { sessionLabels } from "@/lib/session-visibility";
 import { cn } from "@/lib/utils";
 import { projectHref } from "@/lib/work-zone-routes";
 import { RUNTIMES } from "../meta";
+import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "../session-actions/row-actions";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
 import { needsApproval, type ProjectRowModel, type RepoRowModel, rowStatusText } from "./model";
 
@@ -170,6 +171,11 @@ const TONE: Record<"primary" | "warning" | "muted", string> = {
   muted: "text-muted-foreground",
 };
 
+/**
+ * One active session under its project or repository (UI-SPEC § 6). 07.13.1.1.2-05 (D-05): the shared session menu by
+ * right-click or the ⋯ beside the link; the status steps aside for the ⋯ with a fine pointer, and the link reserves the
+ * always-shown 44 px ⋯ on touch. The link itself (testid, name, href, click) is unchanged.
+ */
 export function SessionSubRow({
   s,
   now,
@@ -186,33 +192,36 @@ export function SessionSubRow({
   // A settled session shows here only while it is open (UI-SPEC § 6).
   const settled = !["provisioning", "running", "waiting_approval", "host_offline", "idle"].includes(s.status);
   return (
-    <Link
-      href={`/work-zone/${s.id}`}
-      data-testid="session-row"
-      data-status={s.status}
-      aria-current={active ? "page" : undefined}
-      aria-label={`${s.title}, ${status.text}${srSuffix}`}
-      title={subRowDetail(s)}
-      className={cn(
-        sectionItemClass(active),
-        "h-7 gap-2 pr-2.5 pl-8 max-md:h-11",
-        settled && !active && "text-muted-foreground",
-      )}
-    >
-      <StatusGlyph s={s} />
-      <span data-testid="row-title" title={s.title} className="min-w-0 flex-1 truncate">
-        {s.title}
-      </span>
-      <VisibilityMarker session={s} viewerId={viewerId} />
-      <VisibilitySrSuffix session={s} viewerId={viewerId} />
-      <span
-        data-testid="row-status"
-        data-tone={status.tone}
-        className={cn("shrink-0 text-[12px] tabular-nums", TONE[status.tone])}
+    <SessionRowActions session={s} viewerId={viewerId} now={now}>
+      <Link
+        href={`/work-zone/${s.id}`}
+        data-testid="session-row"
+        data-status={s.status}
+        aria-current={active ? "page" : undefined}
+        aria-label={`${s.title}, ${status.text}${srSuffix}`}
+        title={subRowDetail(s)}
+        className={cn(
+          sectionItemClass(active),
+          "h-7 gap-2 pr-2.5 pl-8 max-md:h-11",
+          ROW_LINK_RESERVE,
+          settled && !active && "text-muted-foreground",
+        )}
       >
-        {status.text}
-      </span>
-    </Link>
+        <StatusGlyph s={s} />
+        <span data-testid="row-title" title={s.title} className="min-w-0 flex-1 truncate">
+          {s.title}
+        </span>
+        <VisibilityMarker session={s} viewerId={viewerId} />
+        <VisibilitySrSuffix session={s} viewerId={viewerId} />
+        <span
+          data-testid="row-status"
+          data-tone={status.tone}
+          className={cn("shrink-0 text-[12px] tabular-nums", TONE[status.tone], ROW_SLOT_STEP_ASIDE)}
+        >
+          {status.text}
+        </span>
+      </Link>
+    </SessionRowActions>
   );
 }
 

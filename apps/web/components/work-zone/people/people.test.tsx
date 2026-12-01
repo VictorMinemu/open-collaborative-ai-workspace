@@ -1,9 +1,11 @@
 import { ASSIGN_REFUSAL_TEXT, type WorkSession } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { menuEntries, rowAssignHint, sessionMenu } from "../session-actions/model";
 import { SidebarFooterLinks } from "../sidebar/work-zone-sidebar";
 import { filtersFrom, filtersQuery, hasFilters, NO_FILTERS, peopleModel } from "./model";
-import { PeopleRow, RowMenu, rowActions } from "./people-row";
+import { PeopleRow } from "./people-row";
 import { PEOPLE_COPY, PeopleFilterBar, PeopleViewBody } from "./people-view";
 
 vi.mock("next/link", () => ({
@@ -14,12 +16,20 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+// The rows' shared actions menu (07.13.1.1.2-05) holds mutations and the router: a provider and a navigation mock.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/work-zone/people",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
 /**
  * Sessions by person (07.13.1.1-07, D-01): a pure grouping of the list the API already returned (`useWorkSessions()`,
  * the resolver's readable set). The model never adds a session and filters only by the three filters the viewer picks.
  */
 
-const html = (node: React.ReactElement) => renderToStaticMarkup(node);
+const html = (node: React.ReactElement) =>
+  renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
 const text = (markup: string) =>
   markup
     .replace(/<[^>]+>/g, " ")
@@ -283,19 +293,39 @@ describe("PeopleViewBody (D-01)", () => {
 
 const BOT = { agentId: "01a11635-d6e7-7c87-9f17-0000000000f1", displayName: "Scout", handle: "scout" };
 
-describe("rowActions (D-04, D-06): a hint from viewer-neutral fields; the dialogs show the API's decision", () => {
+/**
+ * What a people row's shared items offer about Rename and Assign to me (review IN-02: the row renders `sessionMenu` with
+ * `rowAssignHint`, so these cases test that; Open is the row's own first item and always there).
+ */
+function rowMenu(s: WorkSession) {
+  return sessionMenu({
+    session: s,
+    now: NOW,
+    canConfigure: s.canRename === true,
+    canArchive: s.canArchive === true,
+    assign: rowAssignHint(s, ANA),
+  });
+}
+
+function offers(s: WorkSession) {
+  const menu = rowMenu(s);
+  return { rename: menu.rename, assign: menu.assign };
+}
+
+const ITEM = { kind: "item" } as const;
+const NONE = { kind: "none" } as const;
+const reasonOf = (text: string) => ({ kind: "reason", text }) as const;
+
+describe("a people row's Rename and Assign to me (D-04, D-06): hints from the row's fields; the dialogs show the API's decision", () => {
   it("offers Assign to me on someone else's session on a server", () => {
-    expect(rowActions(pia({ deviceHostKind: "service" }), ANA)).toEqual({
-      actions: ["open", "rename", "assign"],
-      reason: null,
-    });
+    expect(offers(pia({ deviceHostKind: "service" }))).toEqual({ rename: true, assign: ITEM });
   });
 
   it("explains why not on a desktop or an unreported host", () => {
     for (const deviceHostKind of ["desktop", null, undefined] as const) {
-      expect(rowActions(pia({ deviceHostKind }), ANA)).toEqual({
-        actions: ["open", "rename"],
-        reason: "Only sessions on a server can be assigned.",
+      expect(offers(pia({ deviceHostKind }))).toEqual({
+        rename: true,
+        assign: reasonOf("Only sessions on a server can be assigned."),
       });
     }
     expect(ASSIGN_REFUSAL_TEXT.not_on_server).toBe("Only sessions on a server can be assigned.");
@@ -303,71 +333,113 @@ describe("rowActions (D-04, D-06): a hint from viewer-neutral fields; the dialog
 
   it("explains why not on a bot-started session (the sponsor keeps it)", () => {
     for (const deviceHostKind of ["service", "desktop"] as const) {
-      expect(rowActions(pia({ deviceHostKind, startedByAgent: BOT }), ANA)).toEqual({
-        actions: ["open", "rename"],
-        reason: "A bot started this session; it stays with the bot's sponsor.",
+      expect(offers(pia({ deviceHostKind, startedByAgent: BOT }))).toEqual({
+        rename: true,
+        assign: reasonOf("A bot started this session; it stays with the bot's sponsor."),
       });
     }
   });
 
   it("gives the viewer's own session neither the item nor a reason, bot-started or not", () => {
-    expect(rowActions(ana({ deviceHostKind: "service" }), ANA)).toEqual({
-      actions: ["open", "rename"],
-      reason: null,
-    });
-    expect(rowActions(ana({ deviceHostKind: "desktop" }), ANA)).toEqual({
-      actions: ["open", "rename"],
-      reason: null,
-    });
-    expect(rowActions(ana({ startedByAgent: BOT }), ANA)).toEqual({
-      actions: ["open", "rename"],
-      reason: null,
-    });
+    for (const over of [
+      { deviceHostKind: "service" as const },
+      { deviceHostKind: "desktop" as const },
+      { startedByAgent: BOT },
+    ]) {
+      expect(offers(ana(over))).toEqual({ rename: true, assign: NONE });
+    }
   });
 
   it("offers Rename only to a viewer the API says may rename (WR-03); Assign still follows the row's fields", () => {
     for (const canRename of [false, undefined] as const) {
-      expect(rowActions(pia({ deviceHostKind: "service", canRename }), ANA)).toEqual({
-        actions: ["open", "assign"],
-        reason: null,
-      });
-      expect(rowActions(ana({ canRename }), ANA)).toEqual({ actions: ["open"], reason: null });
-      expect(rowActions(pia({ deviceHostKind: "desktop", canRename }), ANA)).toEqual({
-        actions: ["open"],
-        reason: "Only sessions on a server can be assigned.",
+      expect(offers(pia({ deviceHostKind: "service", canRename }))).toEqual({ rename: false, assign: ITEM });
+      expect(offers(ana({ canRename }))).toEqual({ rename: false, assign: NONE });
+      expect(offers(pia({ deviceHostKind: "desktop", canRename }))).toEqual({
+        rename: false,
+        assign: reasonOf("Only sessions on a server can be assigned."),
       });
     }
   });
 
-  it("an archived session only opens", () => {
-    expect(rowActions(pia({ status: "archived" }), ANA)).toEqual({ actions: ["open"], reason: null });
-    expect(rowActions(ana({ status: "archived" }), ANA)).toEqual({ actions: ["open"], reason: null });
+  it("an archived session offers nothing but the row's own Open", () => {
+    for (const s of [
+      pia({ status: "archived", canRename: true, canArchive: true }),
+      ana({ status: "archived" }),
+    ]) {
+      expect(offers(s)).toEqual({ rename: false, assign: NONE });
+      expect(menuEntries(rowMenu(s))).toEqual([]);
+    }
   });
 
   it("compares the session's owner, never the device's: Pia's session on Ana's own server is Ana's to take", () => {
     // The DTO carries no device owner; Ana owning the server changes nothing for the hint (the API decides device.use).
     const onAnasServer = pia({ deviceHostKind: "service", deviceId: D1, deviceName: "Ana's server" });
-    expect(rowActions(onAnasServer, ANA).actions).toContain("assign");
+    expect(offers(onAnasServer).assign).toEqual(ITEM);
     const anasOwn = ana({ deviceHostKind: "service", deviceId: D1, deviceName: "Ana's server" });
-    expect(rowActions(anasOwn, ANA)).toEqual({ actions: ["open", "rename"], reason: null });
+    expect(offers(anasOwn)).toEqual({ rename: true, assign: NONE });
   });
 });
 
-describe("PeopleRow and its menu (D-01, D-04, D-06)", () => {
+const NOW = Date.parse("2026-11-27T10:00:00.000Z");
+
+describe("PeopleRow and its menu (D-01, D-04, D-06; 07.13.1.1.2-05 D-05)", () => {
   it("puts the 44 px menu button outside the session link, named after the session", () => {
     const s = pia({ title: "Fix the login page" });
-    const markup = html(
-      <PeopleRow session={s} viewerId={ANA} actions={<RowMenu session={s} viewerId={ANA} />} />,
-    );
+    const markup = html(<PeopleRow session={s} viewerId={ANA} now={NOW} />);
     const link = markup.match(/<a [^>]*href="\/work-zone\/[^"]+"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
     expect(link).not.toBe("");
     expect(link).not.toContain("Session actions");
     const button =
       markup.match(/<button[^>]*aria-label="Session actions for Fix the login page"[^>]*>/)?.[0] ?? "";
     expect(button).not.toBe("");
+    expect(button).toContain('data-testid="people-row-actions"');
     expect(button).toContain("size-9");
     expect(button).toContain("max-md:size-11");
     expect(markup.indexOf("</a>")).toBeLessThan(markup.indexOf("Session actions for"));
+  });
+
+  it("the ⋯ is the shared session menu's trigger: data-row-actions, beside the context-menu trigger around the link", () => {
+    const s = pia({ title: "Fix the login page" });
+    const markup = html(<PeopleRow session={s} viewerId={ANA} now={NOW} />);
+    const button = markup.match(/<button[^>]*data-testid="people-row-actions"[^>]*>/)?.[0] ?? "";
+    expect(button).toContain("data-row-actions");
+    // The card keeps its <li>; inside it one row group holds the right-click area (around the link) and the ⋯.
+    expect(markup).toMatch(/^<li data-testid="people-row"[^>]*><div[^>]*class="[^"]*group\/row relative/);
+    const li = markup.match(/^<li[^>]*class="([^"]*)"/)?.[1] ?? "";
+    expect(li).toContain("rounded-xl border bg-card");
+  });
+
+  it("an archived session still opens from its ⋯ (Open stays first; nothing else applies)", () => {
+    const s = pia({ title: "Old one", status: "archived", canArchive: true });
+    const markup = html(<PeopleRow session={s} viewerId={ANA} now={NOW} />);
+    expect(markup).toContain('data-testid="people-row-actions"');
+  });
+
+  /** What the shared items offer a people row (after Open and a separator), from the row's per-viewer fields. */
+  const shared = (s: WorkSession) =>
+    menuEntries(
+      sessionMenu({
+        session: s,
+        now: NOW,
+        canConfigure: s.canRename === true,
+        canArchive: s.canArchive === true,
+        assign: rowAssignHint(s, ANA),
+      }),
+    ).map((e) => (e.kind === "item" ? e.testId : e.kind));
+
+  it("offers Settle on an active session, Move back to active on a settled one, Archive last", () => {
+    const active = pia({ status: "running", canRename: true, canArchive: true });
+    expect(shared(active)).toEqual([
+      "session-rename",
+      "session-assign",
+      "session-settle",
+      "separator",
+      "session-archive",
+    ]);
+    const settled = pia({ settledAt: "2026-11-27T09:30:00.000Z", canRename: true });
+    expect(shared(settled)).toEqual(["session-rename", "session-assign", "session-unsettle"]);
+    const desktop = pia({ deviceHostKind: "desktop", canRename: false });
+    expect(shared(desktop)).toEqual(["reason"]);
   });
 });
 

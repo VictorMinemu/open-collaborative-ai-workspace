@@ -180,7 +180,10 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
         "1 watching now",
       );
       // At 390 the stack must not push the header actions off-screen.
-      const box = await page.getByRole("button", { name: "Session actions" }).boundingBox();
+      const box = await page
+        .getByTestId("session-header")
+        .getByRole("button", { name: "Session actions", exact: true })
+        .boundingBox();
       expect(box && box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
       await shot(page, `workzone-presence-${tag}`);
       await page.emulateMedia({ colorScheme: "dark" });

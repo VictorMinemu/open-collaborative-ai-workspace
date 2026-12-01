@@ -550,6 +550,10 @@ export async function queueWorkPrompt(
       ...(opts.tainted ? { tainted: true } : {}),
     })
     .returning();
+  // 07.13.1.1.2 (D-03, review IN-07): a settled session is reopened when this prompt is first DISPATCHED
+  // (`tryDispatch`), not here: a prompt the arbiter refuses (a bot without a profile, a mode or access lost) or that is
+  // cancelled while queued did no work and leaves the settle standing. While it waits, its `queuedCount` already shows
+  // the session as active in every sidebar (work in progress wins, D-02).
   // 06.1 (P-05): the sender's own ready files of this session's conversation, or one uniform 409 (the whole
   // transaction rolls back: nothing is queued, sent or audited).
   const linked = await linkWorkPromptAttachments(tx, {

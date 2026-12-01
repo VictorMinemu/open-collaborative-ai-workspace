@@ -204,6 +204,28 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   e2e `account-pool-health.spec.ts` at 390 and 1440 px in both themes. Limits: Claude setup-tokens are warned, not
   renewed; keep-alive needs the cell and the devices running; any failed OpenClaw refresh ends that sign-in
   (ADR-0048, docs/releases/v0.5.4.md).
+- **07.13.1.1.2 Settle Work Zone sessions (v0.5.5):** `work_sessions.settled_at` is one shared, viewer-neutral state
+  (`settledAt` on every session surface, `ws:` included). People settle and move back with `POST
+  /work-sessions/:id/settle` and `/unsettle` (`work_session.configure`, 404 outside the audience, 409
+  `session_archived`, 409 `session_ended` on a failed or completed session, idempotent, audited `work_session.settled` /
+  `unsettled { by }`, `updated_at` moved); one `applySettled` writer. Settling never stops a turn, cancels a prompt or
+  archives; new work reopens the session with no audit (a prompt's first dispatch in `tryDispatch`; never when it is
+  queued, re-dispatched or started on the device). Archive asks first from the shared menu; the agent's settle reaches
+  the API at most once accepted per turn. The sidebar files a settled session
+  in Settled unless work is in progress (`hasWorkInProgress`) and keeps it out of Needs you; the 24 h idle rule stays
+  for unsettled sessions. One shared session menu (`session-actions/`) on the header's ⋯ and every row of the sidebar
+  and Sessions by person: right-click at the pointer, a ⋯ (hover/focus, always 44 px on touch), Shift+F10 or the menu
+  key, outside the arrow-key order; Rename, Assign to me, Settle / Move back to active, Archive, each only when allowed
+  (Settle reuses `canRename`; `canArchive` is a new per-viewer field, never on `ws:`). The session's agent settles
+  through `ocw_session` › `settle` (no argument) on both runtimes: offered per the grant's tolerant `settle` (the
+  author may configure), allowed by the in-flight turn's grant (Codex's list is fixed at app-server start), decided by
+  the API over `session.settle` / `session.settle.result` (this device, a turn in flight, the author re-decided, the
+  decide window), audited with the device as actor, fixed sentences, only when a person asked. One additive migration
+  (`session_settled`); runtime 0.5.5; older runtimes keep working without the tool. Proven by contract tests,
+  integration tests on real PostgreSQL (routes, reopen, grant, `canArchive`, agent decision order, cross-device and
+  cross-tenant), offline device tests with synthetic Claude and Codex fixtures, web tests for the menu, the sidebar
+  rule and the rows, and the CI-only e2e `work-zone-session-settle.spec.ts` at 390 and 1440 px in both themes
+  (ADR-0049, docs/releases/v0.5.5.md).
 - **07.14 Organization connector auth:** MCP servers take five auth modes. Besides Organization headers and the two
   member modes, **Organization sign-in** (an admin with `mcp.manage` signs in once with the 07.4 OAuth client: PKCE
   S256, `resource`, `iss`, pre-registered → CIMD → DCR; only that admin completes the flow and `mcp.manage` is

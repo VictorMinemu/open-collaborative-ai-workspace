@@ -23,6 +23,7 @@ import {
 import { CommandUndeliverableError, type DeviceCommandRow } from "../device";
 import { AuthzDeniedError, createPermissionService, type ResourceFacts } from "../organization";
 import { sessionFacts } from "./facts";
+import { UUID_RE } from "./states";
 
 /**
  * The catalog row of the model the session's next turn runs (P-08), the composer's rule (`sessionModel` in the web's
@@ -109,8 +110,6 @@ export function createWorkSessionAttachmentScope(core: Core): AttachmentScope {
 }
 
 // ------------------------------------------------------------------ dispatch to the device (06.1-02, P-03)
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The longest edge sent to a runtime (06.1 RESEARCH Q2): Anthropic rejects requests with more than 20 images unless

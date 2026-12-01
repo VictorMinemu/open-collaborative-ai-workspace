@@ -1,6 +1,8 @@
 import type { WorkSession, WorkSessionVisibilitySummary } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE } from "../session-actions/row-actions";
 import type { ProjectRowModel, RepoRowModel, SearchModel, SettledModel } from "./model";
 import { SidebarSearchResults } from "./search-results";
 import { SettledSection } from "./settled-section";
@@ -13,13 +15,20 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+// The rows' shared actions menu (07.13.1.1.2-05) holds mutations and the router: a provider and a navigation mock.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/work-zone",
+}));
+
 /**
  * Settled as a collapsed section (07.10-04, D-04, UI-SPEC § 8) and the grouped search results (D-08, § 11) as static
  * markup: the existing Settled test ids on the new section, no count on Settled, grouped results with one heading
  * per group, project and repository rows without "+", and a polite live region.
  */
 
-const html = (node: React.ReactElement) => renderToStaticMarkup(node);
+const html = (node: React.ReactElement) =>
+  renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
 const NOW = Date.parse("2026-10-27T12:00:00Z");
 const ANA = "01a11635-d6e7-7c87-9f17-0000000000a1";
 const noop = () => {};
@@ -200,5 +209,44 @@ describe("SidebarSearchResults", () => {
     expect(out).not.toContain("search-group-projects");
     expect(out).not.toContain("search-group-sessions");
     expect(out).toContain(">1 result<");
+  });
+});
+
+describe("Settled and search rows' actions (07.13.1.1.2-05, D-05)", () => {
+  const dots = (markup: string) => markup.match(/<button[^>]*data-row-actions[^>]*>/g) ?? [];
+
+  it("a settled row keeps its link and gets the named ⋯ when there is something to offer; its time steps aside", () => {
+    const s = session({ title: "Done one", settledAt: "2026-10-27T11:30:00Z", canRename: true });
+    const out = html(<SettledSection model={settled({ rows: [s], total: 1 })} {...ctx} />);
+    const link = out.match(/<a [^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    expect(link).toContain('data-testid="session-row"');
+    expect(link).toContain(`href="/work-zone/${s.id}"`);
+    expect(link).toContain(ROW_LINK_RESERVE);
+    expect(dots(out)).toHaveLength(1);
+    expect(dots(out)[0]).toContain('aria-label="Session actions for Done one"');
+    expect(out).toMatch(
+      new RegExp(`<span class="[^"]*${ROW_SLOT_STEP_ASIDE.replace(/[[\]:/()]/g, "\\$&")}[^"]*">1h<`),
+    );
+  });
+
+  it("active and settled search results both carry it; a row with nothing to offer does not", () => {
+    const active = session({
+      title: "Live one",
+      status: "running",
+      runningSince: "2026-10-27T11:59:50Z",
+      canRename: true,
+    });
+    const done = session({ title: "Done one", canArchive: true });
+    const bare = session({ title: "Bare one" });
+    const out = html(
+      <SidebarSearchResults
+        query="one"
+        result={result({ sessions: group([active, done, bare]) })}
+        {...ctx}
+      />,
+    );
+    expect(out.match(/data-testid="session-row"/g)).toHaveLength(3);
+    const labels = dots(out).map((b) => b.match(/aria-label="([^"]*)"/)?.[1]);
+    expect(labels).toEqual(["Session actions for Live one", "Session actions for Done one"]);
   });
 });

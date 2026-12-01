@@ -121,7 +121,10 @@ async function idle(page: Page, timeout = TURN): Promise<void> {
 /** Opens the session's Browser tab: the side panel at ≥ 1280, the session menu's Browser item (a sheet) on a phone. */
 async function openBrowserTab(page: Page, mobile: boolean): Promise<Locator> {
   if (mobile) {
-    await page.getByRole("button", { name: "Session actions" }).click();
+    await page
+      .getByTestId("session-header")
+      .getByRole("button", { name: "Session actions", exact: true })
+      .click();
     await page.getByTestId("open-browser").click();
   } else {
     const tab = page.getByTestId("tab-browser");

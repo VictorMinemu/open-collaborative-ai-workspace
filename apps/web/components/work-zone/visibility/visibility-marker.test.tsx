@@ -1,4 +1,5 @@
 import type { WorkSession, WorkSessionVisibilitySummary } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { orderActiveSessions, rowProject, SettledRow } from "../session-sidebar";
@@ -13,6 +14,12 @@ vi.mock("next/link", () => ({
       {children as never}
     </a>
   ),
+}));
+
+// The rows' shared actions menu (07.13.1.1.2-05) holds mutations and the router: a provider and a navigation mock.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/work-zone",
 }));
 
 /**
@@ -70,7 +77,8 @@ function session(over: Partial<WorkSession> = {}): WorkSession {
   };
 }
 
-const html = (node: React.ReactElement) => renderToStaticMarkup(node);
+const html = (node: React.ReactElement) =>
+  renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
 const markers = (markup: string) => markup.match(/data-testid="visibility-marker"/g)?.length ?? 0;
 
 describe("VisibilityMarker", () => {
@@ -157,7 +165,16 @@ describe("sidebar rows", () => {
   // the right slot (`row-status`), where it came before `row-branch`.
   const activeRows = (s: WorkSession) => [
     html(<SessionSubRow s={s} now={NOW} active={false} viewerId={ANA} />),
-    html(<NeedsYouRow s={s} reason="approval" place={rowProject(s).name} active={false} viewerId={ANA} />),
+    html(
+      <NeedsYouRow
+        s={s}
+        reason="approval"
+        place={rowProject(s).name}
+        active={false}
+        viewerId={ANA}
+        now={NOW}
+      />,
+    ),
   ];
 
   it("an active row of a marked session carries the marker after the title and the suffix in its link", () => {

@@ -1,13 +1,23 @@
 // The session's `ocw_session` tools on the device (07.13.1.1 D-07, D-08, PD-08 … PD-11; ADR-0047). One relay per
 // daemon, fed at the same call sites as the browser manager: each start's and prompt's `sessionTools` grant, the turn
-// events, the session's end and the `session.rename.result` frames.
+// events, the session's end and the `session.rename.result` / `session.settle.result` frames.
 //
-// The relay refuses on its own what it can, before any frame and in this order: not offered (`not_available`), no
-// turn in flight (`no_turn`), the turn's grant says a person typed the title (`title_locked`), the turn already renamed
+// What is offered (07.13.1.1.2 D-06): nothing without a grant; `rename` with one; `settle` too while the newest grant
+// says `settle: true` (`tools()`). `onChange` fires whenever that set or a description changes.
+//
+// A rename is refused on the device, before any frame and in this order: not offered (`not_available`), no turn in
+// flight (`no_turn`), the turn's grant says a person typed the title (`title_locked`), the turn already renamed
 // (`already_renamed`), a body that is not `SessionRenameInput`, a title longer than the shape allows or that normalizes
 // to nothing, that `sanitizeString` would change (a host path or a secret), or that fails `SessionTitle`
 // (`invalid_title`). Refused, never fixed (Pitfall 11). The API decides the rest (`session.rename`, answered by
 // `session.rename.result` with the same `requestId`, or nothing within 5 s: then `not_available`).
+//
+// A settle (07.13.1.1.2 D-06, D-08) is refused on the device in this order: not offered or a body other than `{}`
+// (`not_available`), no turn in flight (`no_turn`), the turn's grant missing or without `settle` (`not_available`; a
+// Codex list fixed at app-server start may still show it). Then `session.settle`, answered by `session.settle.result`
+// with the same `requestId` within the same budget. Once the API accepted one, later calls in that turn answer the
+// settled sentence with no frame, and calls made while it waits share its answer (review WR-03: no Device Link frame
+// and no session lock per call of a looping agent); a refused or unanswered settle may be tried again.
 //
 // A title, a rule or the call's arguments are never logged: log lines carry the session id and the refusal code only.
 // The Codex shim reaches the relay through the control socket with the session's 0600 token (`shimList`, `shimCall`).
@@ -24,6 +34,10 @@ import {
   SessionRenameInput,
   type SessionRenameRefusal,
   type SessionRenameResultFrame,
+  type SessionSettleFrame,
+  SessionSettleInput,
+  type SessionSettleRefusal,
+  type SessionSettleResultFrame,
   SessionTitle,
   type SessionToolsGrant,
   titleWords,
@@ -33,7 +47,15 @@ import { ensureShimToken, verifyShimToken } from "../browser/shim-token.js";
 import type { Logger } from "../logger.js";
 import type { SessionToolResult, SessionToolsHandle } from "../runtime.js";
 import { sanitizeString } from "../sanitize.js";
-import { refusalResult, renameDescription, renameResult } from "./tools.js";
+import {
+  notAvailableResult,
+  refusalResult,
+  renameDescription,
+  renameResult,
+  settleDescription,
+  settleRefusalResult,
+  settleResult,
+} from "./tools.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -45,25 +67,30 @@ const MAX_PENDING = 64;
 
 export interface SessionToolRelayOptions {
   /** The Device Link's send: false when the frame could not go out now (offline), so the call ends at once. */
-  send: (frame: SessionRenameFrame) => boolean;
+  send: (frame: SessionRenameFrame | SessionSettleFrame) => boolean;
   /** The session's roots for `sanitizeString` (project, worktree and their realpaths). */
   rootsFor: (sessionId: string) => readonly string[];
   /** The daemon's OCW home: shim tokens live under `<ocwHome>/run/sessions/<sessionId>/`. */
   ocwHome: string;
-  /** How long a rename waits for the API (default `SESSION_RENAME_TIMEOUT_MS`). */
+  /** How long a rename or a settle waits for the API (default `SESSION_RENAME_TIMEOUT_MS`). */
   timeoutMs?: number;
   /** `contain()`'s home (tests); default the OS user's. */
   home?: string;
   log?: Logger;
 }
 
-type RenameResult = SessionRenameResultFrame["result"];
+/** The API's answers this relay waits for. */
+type ResultFrame = SessionRenameResultFrame | SessionSettleResultFrame;
 
 interface Turn {
   promptId: string;
   grant: SessionToolsGrant | undefined;
   /** A rename of this turn was accepted, or one is on its way (a second call is `already_renamed`). */
   renamed: boolean;
+  /** 07.13.1.1.2 (review WR-03): the API accepted a settle of this turn; later calls answer it with no frame. */
+  settled: boolean;
+  /** The turn's settle on its way to the API; calls made meanwhile wait for its answer instead of sending another. */
+  settling: Promise<SessionSettleResultFrame["result"] | null> | null;
 }
 
 interface SessionState {
@@ -76,18 +103,20 @@ interface SessionState {
   unavailable: "shadowed" | "runtime" | null;
   handle: SessionToolsHandle;
   listeners: Set<() => void>;
-  /** `offered` and the description as the listeners last saw them. */
+  /** `offered`, the tool set and the descriptions as the listeners last saw them. */
   lastSeen: string;
 }
 
-interface PendingRename {
+interface PendingCall {
   sessionId: string;
-  resolve: (result: RenameResult | null) => void;
+  /** The only answer type that settles this request (a rename's id answered as a settle is dropped). */
+  answer: ResultFrame["type"];
+  resolve: (frame: ResultFrame | null) => void;
 }
 
 export class SessionToolRelay {
   private readonly sessions = new Map<string, SessionState>();
-  private readonly waiting = new Map<string, PendingRename>();
+  private readonly waiting = new Map<string, PendingCall>();
 
   constructor(private readonly opts: SessionToolRelayOptions) {}
 
@@ -127,7 +156,7 @@ export class SessionToolRelay {
     const pending = s.pending.get(promptId);
     s.pending.delete(promptId);
     if (pending?.steer && s.turn) return;
-    s.turn = { promptId, grant: pending?.grant, renamed: false };
+    s.turn = { promptId, grant: pending?.grant, renamed: false, settled: false, settling: null };
   }
 
   /** `prompt.completed`: calls outside a turn are refused `no_turn`. */
@@ -166,11 +195,14 @@ export class SessionToolRelay {
     }
   }
 
-  /** `session.rename.result`: the answer to one of this device's renames (by request id); any other is dropped. */
-  onServerFrame(frame: SessionRenameResultFrame): boolean {
+  /**
+   * `session.rename.result` / `session.settle.result`: the answer to one of this device's calls (by request id and of
+   * the call's own kind); any other is dropped.
+   */
+  onServerFrame(frame: ResultFrame): boolean {
     const p = this.waiting.get(frame.requestId);
-    if (!p) return false;
-    p.resolve(frame.result);
+    if (!p || p.answer !== frame.type) return false;
+    p.resolve(frame);
     return true;
   }
 
@@ -190,7 +222,7 @@ export class SessionToolRelay {
   }): Promise<Array<{ name: WorkSessionTool; description: string }>> {
     const s = await this.shimSession(req.session, req.token);
     if (!s) throw new Error("not allowed");
-    return WorkSessionTool.options.map((name) => ({ name, description: s.handle.description(name) }));
+    return s.handle.tools().map((name) => ({ name, description: s.handle.description(name) }));
   }
 
   /** The Codex shim's call (plan 05): the session's own token and a known tool, else an error result, no frame. */
@@ -202,7 +234,8 @@ export class SessionToolRelay {
   }): Promise<SessionToolResult> {
     const s = await this.shimSession(req.session, req.token);
     const tool = WorkSessionTool.safeParse(req.tool);
-    if (!s || !tool.success) return refusalResult("not_available");
+    if (!tool.success) return refusalResult("not_available");
+    if (!s) return notAvailableResult(tool.data);
     return s.handle.call(tool.data, req.args);
   }
 
@@ -238,7 +271,9 @@ export class SessionToolRelay {
       get offered() {
         return relay.offered(s);
       },
-      description: () => renameDescription(s.latestGrant?.namingRules ?? null),
+      tools: () => relay.tools(s),
+      description: (tool) =>
+        tool === "settle" ? settleDescription() : renameDescription(s.latestGrant?.namingRules ?? null),
       call: (tool, args, signal) => this.call(s, tool, args, signal),
       markUnavailable: (reason) => {
         s.unavailable = reason;
@@ -264,11 +299,19 @@ export class SessionToolRelay {
     );
   }
 
-  private seen(s: SessionState): string {
-    return `${this.offered(s)}\u0000${s.handle?.description("rename") ?? ""}`;
+  /** 07.13.1.1.2 (D-06): none while not offered, else `rename`, plus `settle` while the newest grant says so. */
+  private tools(s: SessionState): readonly WorkSessionTool[] {
+    if (!this.offered(s)) return [];
+    return s.latestGrant?.settle === true ? ["rename", "settle"] : ["rename"];
   }
 
-  /** Tells the adapter when `offered` or the description changed (never for an unchanged grant). */
+  private seen(s: SessionState): string {
+    if (!s.handle) return "";
+    const tools = this.tools(s);
+    return [String(this.offered(s)), ...tools.flatMap((t) => [t, s.handle.description(t)])].join("\u0000");
+  }
+
+  /** Tells the adapter when `offered`, the tool set or a description changed (never for an unchanged grant). */
   private notify(s: SessionState): void {
     const now = this.seen(s);
     if (now === s.lastSeen) return;
@@ -285,6 +328,11 @@ export class SessionToolRelay {
   private refuse(s: SessionState, reason: SessionRenameRefusal): SessionToolResult {
     this.opts.log?.debug("session rename refused on the device", { sessionId: s.id, reason });
     return refusalResult(reason);
+  }
+
+  private refuseSettle(s: SessionState, reason: SessionSettleRefusal): SessionToolResult {
+    this.opts.log?.debug("session settle refused on the device", { sessionId: s.id, reason });
+    return settleRefusalResult(reason);
   }
 
   /** The title to send, or null when it must be refused (`invalid_title`): checked, never fixed. */
@@ -312,7 +360,11 @@ export class SessionToolRelay {
     args: unknown,
     signal?: AbortSignal,
   ): Promise<SessionToolResult> {
-    if (tool !== "rename" || !this.offered(s)) return this.refuse(s, "not_available");
+    return tool === "settle" ? this.settle(s, args, signal) : this.rename(s, args, signal);
+  }
+
+  private async rename(s: SessionState, args: unknown, signal?: AbortSignal): Promise<SessionToolResult> {
+    if (!this.offered(s)) return this.refuse(s, "not_available");
     const turn = s.turn;
     if (!turn) return this.refuse(s, "no_turn");
     if (!turn.grant) return this.refuse(s, "not_available");
@@ -321,7 +373,14 @@ export class SessionToolRelay {
     const title = this.titleOf(s, args);
     if (title === null) return this.refuse(s, "invalid_title");
     turn.renamed = true;
-    const result = await this.request(s.id, turn.promptId, title, signal);
+    const reply = await this.request(
+      s.id,
+      turn.promptId,
+      "session.rename.result",
+      (requestId) => ({ type: "session.rename", requestId, sessionId: s.id, promptId: turn.promptId, title }),
+      signal,
+    );
+    const result = reply?.type === "session.rename.result" ? reply.result : null;
     // Only an accepted rename, or the API saying the turn already renamed, uses up the turn's rename.
     turn.renamed = result !== null && (result.ok || result.reason === "already_renamed");
     if (!result) return this.refuse(s, "not_available");
@@ -330,29 +389,60 @@ export class SessionToolRelay {
     return renameResult(result);
   }
 
-  /** Sends `session.rename` and waits for the matching answer; null on timeout, abort, offline or session end. */
+  /** 07.13.1.1.2 (D-06, D-08, review WR-03): the settle path; one accepted settle per turn reaches the API. */
+  private async settle(s: SessionState, args: unknown, signal?: AbortSignal): Promise<SessionToolResult> {
+    if (!this.offered(s) || !SessionSettleInput.safeParse(args).success) {
+      return this.refuseSettle(s, "not_available");
+    }
+    const turn = s.turn;
+    if (!turn) return this.refuseSettle(s, "no_turn");
+    // The turn's own grant decides (a Codex list fixed at app-server start may still show the tool).
+    if (turn.grant?.settle !== true) return this.refuseSettle(s, "not_available");
+    if (turn.settled) return settleResult({ ok: true });
+    turn.settling ??= this.request(
+      s.id,
+      turn.promptId,
+      "session.settle.result",
+      (requestId) => ({ type: "session.settle", requestId, sessionId: s.id, promptId: turn.promptId }),
+      signal,
+    ).then((reply) => (reply?.type === "session.settle.result" ? reply.result : null));
+    const settling = turn.settling;
+    const result = await settling;
+    if (turn.settling === settling) turn.settling = null;
+    if (result?.ok) turn.settled = true;
+    if (!result) return this.refuseSettle(s, "not_available");
+    if (!result.ok)
+      this.opts.log?.debug("session settle refused by the API", { sessionId: s.id, reason: result.reason });
+    return settleResult(result);
+  }
+
+  /**
+   * Sends one request frame and waits for the answer of type `answer` with its request id; null on timeout, abort,
+   * offline or session end.
+   */
   private request(
     sessionId: string,
     promptId: string,
-    title: string,
+    answer: ResultFrame["type"],
+    frame: (requestId: string) => SessionRenameFrame | SessionSettleFrame,
     signal?: AbortSignal,
-  ): Promise<RenameResult | null> {
+  ): Promise<ResultFrame | null> {
     if (!UUID.test(sessionId) || promptId.length < 1 || promptId.length > 128) return Promise.resolve(null);
     const requestId = randomUUID();
-    return new Promise<RenameResult | null>((resolve) => {
-      const timer = setTimeout(() => settle(null), this.opts.timeoutMs ?? SESSION_RENAME_TIMEOUT_MS);
+    return new Promise<ResultFrame | null>((resolve) => {
+      const timer = setTimeout(() => finish(null), this.opts.timeoutMs ?? SESSION_RENAME_TIMEOUT_MS);
       timer.unref?.();
-      const onAbort = () => settle(null);
-      const settle = (result: RenameResult | null) => {
+      const onAbort = () => finish(null);
+      const finish = (reply: ResultFrame | null) => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
         if (!this.waiting.delete(requestId)) return;
-        resolve(result);
+        resolve(reply);
       };
-      this.waiting.set(requestId, { sessionId, resolve: settle });
-      if (signal?.aborted) return settle(null);
+      this.waiting.set(requestId, { sessionId, answer, resolve: finish });
+      if (signal?.aborted) return finish(null);
       signal?.addEventListener("abort", onAbort, { once: true });
-      if (!this.opts.send({ type: "session.rename", requestId, sessionId, promptId, title })) settle(null);
+      if (!this.opts.send(frame(requestId))) finish(null);
     });
   }
 }

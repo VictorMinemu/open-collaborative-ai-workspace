@@ -10,17 +10,21 @@ import {
   invite,
   linkRepo,
   pairDevice,
+  shareDevice,
 } from "../../testing-workzone";
 
 /**
  * Phase 07.13.1.1-03 Task 3 (D-07, D-08, PD-06, PD-10, PD-13): the naming rules reach the places they are used. The
  * `session.title` command carries the organization's rule, then the session's team project's rule (`joinNamingRules`;
  * the stored command holds it, the audit never does). Every `session.start` and `prompt` a device receives carries
- * `sessionTools { rename, namingRules }`, decided at send time and added to the sent copy only: the stored
+ * `sessionTools { rename, namingRules, settle }`, decided at send time and added to the sent copy only: the stored
  * `device_commands` payload never has it, and no other command carries it. Real PostgreSQL + Redis.
+ * 07.13.1.1.2-02 (D-06): `settle` is true when the frame's author (the session's owner for a start, the prompt's
+ * author for a prompt) reads the session and may `work_session.configure` it.
  *
  * Organization A: Víctor (admin), Pia (developer) owns "Pia's Mac" with `atlas` (linked to team project Atlas) and
- * `notes` (a personal repository).
+ * `notes` (a personal repository). Olga (developer) is in Atlas and may use Pia's Mac, but a deny rule takes
+ * `work_session.configure` from her.
  */
 
 const ADMIN = { name: "Víctor Ruiz", email: "victor@example.test", password: "correct-horse-battery" };
@@ -36,6 +40,8 @@ let su: pg.Client;
 let admin: TestClient;
 let pia: TestClient;
 let piaId: string;
+let olga: TestClient;
+let olgaId: string;
 let device: FakeDevice;
 let deviceId: string;
 let atlasRepo: string;
@@ -102,6 +108,13 @@ beforeAll(async () => {
   const orgId = (setup.body!.organization as Json).id as string;
   const adminId = (setup.body!.user as Json).id as string;
   ({ client: pia, userId: piaId } = await invite(stack, admin, "pia@example.test", "Pia Paz", "developer"));
+  ({ client: olga, userId: olgaId } = await invite(
+    stack,
+    admin,
+    "olga@example.test",
+    "Olga Ortiz",
+    "developer",
+  ));
 
   const paired = await pairDevice(stack, pia, "Pia's Mac");
   deviceId = paired.deviceId;
@@ -122,7 +135,17 @@ beforeAll(async () => {
   const repos = (await su.query("select id, name from app.projects where device_id = $1", [deviceId])).rows;
   atlasRepo = repos.find((r) => r.name === "atlas")!.id as string;
   notesRepo = repos.find((r) => r.name === "notes")!.id as string;
-  atlasUnit = (await createTeamProject(stack, admin, { name: "Atlas", members: [{ userId: piaId }] })).unitId;
+  atlasUnit = (
+    await createTeamProject(stack, admin, { name: "Atlas", members: [{ userId: piaId }, { userId: olgaId }] })
+  ).unitId;
+  await shareDevice(pia, deviceId, olgaId, "acceptEdits");
+  const denied = await admin.request("POST", "/api/v1/permission-rules", {
+    subjectKind: "user",
+    subjectId: olgaId,
+    permission: "work_session.configure",
+    effect: "deny",
+  });
+  expect(denied.status, JSON.stringify(denied.body)).toBe(200);
   await linkRepo(stack, {
     organizationId: orgId,
     unitId: atlasUnit,
@@ -144,10 +167,10 @@ afterAll(async () => {
 describe("the session tool grant on start and prompt frames (D-07, PD-10)", () => {
   it("without rules: rename on, no rules; the stored commands never hold the grant", async () => {
     const { id, start: s } = await start(atlasRepo);
-    expect(grantOf(s)).toEqual({ rename: true, namingRules: null });
+    expect(grantOf(s)).toEqual({ rename: true, namingRules: null, settle: true });
     expect(await storedPayload(s.id)).not.toHaveProperty("sessionTools");
     const p = await prompt(id);
-    expect(grantOf(p)).toEqual({ rename: true, namingRules: null });
+    expect(grantOf(p)).toEqual({ rename: true, namingRules: null, settle: true });
     expect(await storedPayload(p.id)).not.toHaveProperty("sessionTools");
     await finish(id, p);
   });
@@ -163,9 +186,9 @@ describe("the session tool grant on start and prompt frames (D-07, PD-10)", () =
     const both = joinNamingRules(ORG_RULE, PROJECT_RULE);
 
     const { id, start: s } = await start(atlasRepo);
-    expect(grantOf(s)).toEqual({ rename: true, namingRules: both });
+    expect(grantOf(s)).toEqual({ rename: true, namingRules: both, settle: true });
     let p = await prompt(id);
-    expect(grantOf(p)).toEqual({ rename: true, namingRules: both });
+    expect(grantOf(p)).toEqual({ rename: true, namingRules: both, settle: true });
     expect(await storedPayload(p.id)).not.toHaveProperty("sessionTools");
     await finish(id, p);
 
@@ -184,7 +207,7 @@ describe("the session tool grant on start and prompt frames (D-07, PD-10)", () =
     );
     p = await prompt(id);
     // CR-01: the rules are shown only beside the rename tool, so none once it is off.
-    expect(grantOf(p)).toEqual({ rename: false, namingRules: null });
+    expect(grantOf(p)).toEqual({ rename: false, namingRules: null, settle: true });
 
     // Neither an interrupt nor a settings change nor a diff request carries it.
     device.ack(p.id);
@@ -220,10 +243,33 @@ describe("the session tool grant on start and prompt frames (D-07, PD-10)", () =
 
   it("a personal repository gets the organization's rule only", async () => {
     const { id, start: s } = await start(notesRepo);
-    expect(grantOf(s)).toEqual({ rename: true, namingRules: ORG_RULE });
+    expect(grantOf(s)).toEqual({ rename: true, namingRules: ORG_RULE, settle: true });
     const p = await prompt(id);
     expect(grantOf(p).namingRules).toBe(ORG_RULE);
     await finish(id, p);
+  });
+});
+
+describe("the grant's settle follows the frame's author (07.13.1.1.2 D-06)", () => {
+  it("the owner's start and prompt offer settle; a member who may prompt but not configure gets none", async () => {
+    const { id, start: s } = await start(atlasRepo);
+    expect(grantOf(s).settle).toBe(true);
+    const own = await prompt(id);
+    expect(grantOf(own).settle).toBe(true);
+    await finish(id, own);
+
+    // Olga prompts Pia's session (an Atlas member with a grant on the device) but may not configure it.
+    expect((await olga.request("PATCH", `/api/v1/work-sessions/${id}`, { title: "Olga's" })).status).toBe(
+      403,
+    );
+    const res = await olga.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "from Olga" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const hers = (await device.command("prompt", id)) as Cmd;
+    expect(hers.payload.promptId).toBe(res.body!.id);
+    // The rename keeps its own decision (nobody typed the title); settle follows Olga's grain.
+    expect(grantOf(hers)).toMatchObject({ rename: true, settle: false });
+    expect(await storedPayload(hers.id)).not.toHaveProperty("sessionTools");
+    await finish(id, hers);
   });
 });
 
@@ -247,7 +293,7 @@ describe("no naming rules in the agent's context while its turn runs in Full acc
       const id = res.body!.id as string;
       const s = (await device.command("session.start", id)) as Cmd;
       expect(s.payload.permissionMode).toBe("fullAccess");
-      expect(grantOf(s)).toEqual({ rename: true, namingRules: null });
+      expect(grantOf(s)).toEqual({ rename: true, namingRules: null, settle: true });
       const title = (await device.command("session.title", id)) as Cmd;
       expect(title.payload.namingRules).toBe(joinNamingRules(ORG_RULE, PROJECT_RULE));
       device.ack(s.id);
@@ -260,7 +306,7 @@ describe("no naming rules in the agent's context while its turn runs in Full acc
       device.event(id, { type: "session.state", status: "idle" });
       const p = (await device.command("prompt", id)) as Cmd;
       expect(p.payload.permissionMode).toBe("fullAccess");
-      expect(grantOf(p)).toEqual({ rename: true, namingRules: null });
+      expect(grantOf(p)).toEqual({ rename: true, namingRules: null, settle: true });
       await finish(id, p);
     } finally {
       expect(

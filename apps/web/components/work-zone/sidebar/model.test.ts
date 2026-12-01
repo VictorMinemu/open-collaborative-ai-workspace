@@ -294,6 +294,44 @@ describe("moved helpers", () => {
   });
 });
 
+describe("isActiveSession with settledAt (07.13.1.1.2, D-02)", () => {
+  const SETTLED = "2026-10-27T11:59:00Z";
+  const recent = "2026-10-27T11:59:00Z";
+
+  it("a settled idle session is not active, even touched a minute ago", () => {
+    expect(isActiveSession(session({ status: "idle", updatedAt: recent, settledAt: SETTLED }), NOW)).toBe(
+      false,
+    );
+  });
+
+  it("a settled host-offline session is not active", () => {
+    expect(isActiveSession(session({ status: "host_offline", settledAt: SETTLED }), NOW)).toBe(false);
+  });
+
+  it("work in progress wins: provisioning, running, waiting for approval, a pending approval or a queued prompt", () => {
+    for (const status of ["running", "provisioning", "waiting_approval"] as const) {
+      expect(isActiveSession(session({ status, settledAt: SETTLED }), NOW)).toBe(true);
+    }
+    expect(isActiveSession(session({ status: "idle", settledAt: SETTLED, queuedCount: 1 }), NOW)).toBe(true);
+    expect(isActiveSession(session({ status: "idle", settledAt: SETTLED, pendingApprovals: 1 }), NOW)).toBe(
+      true,
+    );
+  });
+
+  it("without settledAt the 07.10 rule is unchanged (the 24 h idle window, host offline)", () => {
+    for (const settledAt of [null, undefined]) {
+      expect(isActiveSession(session({ status: "idle", updatedAt: recent, settledAt }), NOW)).toBe(true);
+      expect(
+        isActiveSession(session({ status: "idle", updatedAt: "2026-10-26T11:59:59Z", settledAt }), NOW),
+      ).toBe(false);
+      expect(isActiveSession(session({ status: "host_offline", settledAt }), NOW)).toBe(true);
+      expect(isActiveSession(session({ status: "completed", updatedAt: recent, settledAt }), NOW)).toBe(
+        false,
+      );
+    }
+  });
+});
+
 // ---------------------------------------------------------------- 07.10-03 Task 2: Personal, collapse, caps
 
 const REPO_A = "01a11635-d6e7-7c87-9f17-0000000000b1";
@@ -683,6 +721,18 @@ describe("Needs you (D-05, UI-SPEC § 3, PD-05, PD-07)", () => {
     expect(eng?.hidden).toBe(1);
   });
 
+  it("never lists a settled session with no work in progress; an approval waiting on the viewer still shows (D-02)", () => {
+    const ended = "2026-10-27T11:30:00Z";
+    const turn = session({ teamProject: ref, title: "turn", attention: attention(false, ended) });
+    expect(build({ index: index([portal]), sessions: [turn] }).needsYou?.rows).toHaveLength(1);
+    const settledTurn = { ...turn, settledAt: "2026-10-27T11:40:00Z" };
+    expect(build({ index: index([portal]), sessions: [settledTurn] }).needsYou).toBeNull();
+    const settledApproval = approval({ teamProject: ref, settledAt: "2026-10-27T11:40:00Z" });
+    expect(
+      build({ index: index([portal]), sessions: [settledApproval] }).needsYou?.rows.map((r) => r.reason),
+    ).toEqual(["approval"]);
+  });
+
   it("a turn the viewer already saw is not in it", () => {
     const turn = session({ teamProject: ref, attention: attention(false, "2026-10-27T11:30:00Z") });
     expect(build({ index: index([portal]), sessions: [turn] }).needsYou?.rows).toHaveLength(1);
@@ -715,6 +765,26 @@ describe("Settled (D-04, UI-SPEC § 8, scope rule)", () => {
     });
     expect(model.settled?.rows.map((s) => s.title)).toEqual(["b", "a", "mine"]);
     expect(model.settled?.total).toBe(3);
+  });
+
+  it("files a settled idle session in Settled and not under its project; a running settled one stays active (D-02)", () => {
+    const idle = session({
+      teamProject: at(portal),
+      title: "settled idle",
+      status: "idle",
+      updatedAt: "2026-10-27T11:58:00Z",
+      settledAt: "2026-10-27T11:58:00Z",
+    });
+    const running = session({
+      teamProject: at(portal),
+      title: "settled running",
+      status: "running",
+      settledAt: "2026-10-27T11:58:00Z",
+    });
+    const model = build({ index: index([portal]), sessions: [idle, running] });
+    expect(model.settled?.rows.map((s) => s.title)).toEqual(["settled idle"]);
+    const project = model.sections[0]?.projects.find((p) => p.name === "Customer portal");
+    expect(project?.sessions.map((s) => s.title)).toEqual(["settled running"]);
   });
 
   it("is collapsed by default (no rows drawn, no count) and absent when nothing settled", () => {

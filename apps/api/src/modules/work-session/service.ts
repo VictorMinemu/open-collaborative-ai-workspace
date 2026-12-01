@@ -108,6 +108,8 @@ import {
   openPromptFileTransfers,
   type PromptFilesDispatchRefusal,
 } from "./prompt-files";
+import { authorMaySettle } from "./settle";
+import { ACTIVE_STATES, IN_FLIGHT, UUID_RE } from "./states";
 import { decideTitleRequest, heuristicTitle, loadTitleContext } from "./title";
 import {
   type DeliverySource,
@@ -226,18 +228,9 @@ type ApprovalRow = typeof workApprovals.$inferSelect;
 /** 07.13 (PD-10): `work_approvals.request` with the optional browser part (absent on every other approval). */
 export type StoredApprovalRequest = ApprovalRow["request"] & { browser?: WorkBrowserApprovalRequest };
 
-/** States in which the session is attached (or attaching) to a runtime on its device. */
-export const ACTIVE_STATES: WorkSessionStatus[] = [
-  "provisioning",
-  "idle",
-  "running",
-  "waiting_approval",
-  "host_offline",
-];
+export { ACTIVE_STATES, IN_FLIGHT } from "./states";
+
 const TERMINAL_RESTARTABLE: WorkSessionStatus[] = ["failed", "completed"];
-/** A turn the device holds: sent, or running. Assign to me (07.13.1.1) reads it for the confirm dialog. */
-export const IN_FLIGHT: PromptRow["status"][] = ["dispatched", "running"];
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const wsTopic = (sessionId: string) => `ws:${sessionId}`;
 
@@ -466,6 +459,8 @@ export class WorkSessionService implements DeviceSessionHandler {
           status: s.status,
           title: s.title,
           titleSource: s.titleSource,
+          // 07.13.1.1.2 (D-01, ADR-0049): one session-level state, viewer-neutral like the title (null = not settled).
+          settledAt: iso(s.settledAt),
           createdBy: s.createdBy,
           createdByName: dir.get(s.createdBy)?.displayName ?? null,
           queuedCount: q.get(s.id) ?? 0,
@@ -790,6 +785,24 @@ export class WorkSessionService implements DeviceSessionHandler {
     return row ?? null;
   }
 
+  /**
+   * 07.13.1.1.2 (D-03, ADR-0049): new work brings a settled session back. Called with the session LOCKED when a queued
+   * prompt is dispatched for the first time (`tryDispatch`); never when it is queued (a refused or cancelled prompt did no
+   * work), on a re-dispatch, or on the device's `prompt.started`, so a turn's own settle (which always follows its
+   * dispatch) is not undone by a late event. No
+   * audit (the prompt is audited) and no emit (the caller emits the session after its own change); `updated_at` is
+   * left to the caller's write. Answers whether it cleared `settled_at`.
+   */
+  async reopen(tx: Tx, s: SessionRow): Promise<boolean> {
+    const cleared = await tx
+      .update(workSessions)
+      .set({ settledAt: null })
+      .where(and(eq(workSessions.id, s.id), isNotNull(workSessions.settledAt)))
+      .returning({ id: workSessions.id });
+    s.settledAt = null;
+    return cleared.length > 0;
+  }
+
   async setStatus(
     tx: Tx,
     s: SessionRow,
@@ -980,6 +993,12 @@ export class WorkSessionService implements DeviceSessionHandler {
         .set({ status: "dispatched", dispatchedAt: sql`now()`, permissionMode: mode })
         .where(eq(workPrompts.id, next.id))
         .returning();
+      // 07.13.1.1.2 (D-03): a queued prompt that starts reopens a settled session; `setStatus` below emits it. Only on
+      // its FIRST dispatch: a prompt re-queued after it was sent (07.18 account failover, a lost runtime, a device that
+      // never started it) is the same work, and a settle made since (by its own turn's agent, or a person while it ran)
+      // stands (review WR-01). `permission_mode` is written only here and never cleared by a requeue, so null = never
+      // dispatched.
+      if (next.permissionMode === null) await this.reopen(tx, s);
       // ADR-0045: the transfers exist only for a prompt that is actually sent.
       const files = await openPromptFileTransfers(tx, s, next.id, prepared);
       await this.deps.hub.enqueue(tx, {
@@ -1740,12 +1759,19 @@ export class WorkSessionService implements DeviceSessionHandler {
    * ADR-0047 § 7 (CR-01): the rules are text other people write, so they reach the live agent only beside the rename
    * tool, and never while the turn (or the session) runs in Full access, where nothing a step asks for needs an
    * approval. The title call keeps them.
+   *
+   * 07.13.1.1.2 (D-06): `settle` when the frame's author (the session's creator for a start, the prompt's author for a
+   * prompt; a bot's prompt is decided on the person it speaks for) reads the session and may `work_session.configure`
+   * it (`authorMaySettle`); the API decides each call again (`createSessionSettleHandler`).
    */
   private async prepareSessionTools(tx: Tx, cmd: DeviceCommandRow): Promise<SessionToolsGrant | undefined> {
     const sessionId = cmd.workSessionId;
     if (!sessionId || (cmd.kind !== "session.start" && cmd.kind !== "prompt")) return undefined;
     const [s] = await tx
       .select({
+        id: workSessions.id,
+        createdBy: workSessions.createdBy,
+        deviceId: workSessions.deviceId,
         titleSource: workSessions.titleSource,
         projectId: workSessions.projectId,
         permissionMode: workSessions.permissionMode,
@@ -1755,7 +1781,20 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (!s) return undefined;
     const rename = s.titleSource !== "user";
     const fullAccess = cmd.payload.permissionMode === "fullAccess" || s.permissionMode === "fullAccess";
-    return { rename, namingRules: rename && !fullAccess ? await namingRulesFor(tx, s) : null };
+    const author = cmd.kind === "session.start" ? s.createdBy : await this.promptAuthor(tx, sessionId, cmd);
+    const settle = author !== null && (await authorMaySettle(tx, this.deps.perms, s, author));
+    return { rename, namingRules: rename && !fullAccess ? await namingRulesFor(tx, s) : null, settle };
+  }
+
+  /** The author of the `prompt` command's prompt, read by its id within the session; null when there is none. */
+  private async promptAuthor(tx: Tx, sessionId: string, cmd: DeviceCommandRow): Promise<string | null> {
+    const promptId = cmd.payload.promptId;
+    if (typeof promptId !== "string" || !UUID_RE.test(promptId)) return null;
+    const [p] = await tx
+      .select({ userId: workPrompts.authorUserId })
+      .from(workPrompts)
+      .where(and(eq(workPrompts.id, promptId), eq(workPrompts.workSessionId, sessionId)));
+    return p?.userId ?? null;
   }
 
   /**

@@ -336,6 +336,32 @@ export function useRenameSession(sessionId: string) {
   return useMutation(renameSessionOptions(qc, sessionId));
 }
 
+// ---- settle (07.13.1.1.2: the work is done; the session moves to Settled for every viewer) ----
+
+/**
+ * A person settles the session or moves it back to active (`POST …/settle` / `…/unsettle`, D-04, D-05): the API
+ * decides with `work_session.configure` and answers the session. As with a rename, the answer goes into the list at
+ * once (the row keeps its per-viewer fields, so it moves between its group and Settled without waiting for the `user:`
+ * frame) and every open view takes `settledAt` from its `ws:` stream. Settling never stops a turn or archives.
+ */
+export function settleSessionOptions(qc: QueryClient, sessionId: string) {
+  return {
+    /** `true` settles, `false` moves the session back to active. */
+    mutationFn: (settled: boolean) =>
+      api.post(`/api/v1/work-sessions/${sessionId}/${settled ? "settle" : "unsettle"}`, {
+        body: {},
+        schema: WorkSession,
+      }),
+    onSuccess: (session: WorkSession) => upsertListSession(qc, session),
+  };
+}
+
+/** `mutate(true)` settles, `mutate(false)` moves the session back to active. */
+export function useSettleSession(sessionId: string) {
+  const qc = useQueryClient();
+  return useMutation(settleSessionOptions(qc, sessionId));
+}
+
 export function useDiff(sessionId: string, enabled: boolean) {
   return useQuery({
     queryKey: wzKeys.diff(sessionId),
@@ -395,6 +421,7 @@ export function mergeSessionSnapshot(prev: WorkSession, next: WorkSession): Work
   }
   if (!("attention" in next) && "attention" in prev) out.attention = prev.attention;
   if (!("canRename" in next) && "canRename" in prev) out.canRename = prev.canRename;
+  if (!("canArchive" in next) && "canArchive" in prev) out.canArchive = prev.canArchive;
   return out;
 }
 

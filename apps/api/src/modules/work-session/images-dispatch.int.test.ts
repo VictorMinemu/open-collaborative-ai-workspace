@@ -216,11 +216,12 @@ describe("tracer: a linked image reaches the device as base64 while the database
     const prompt = await ok(submit(main, "just text"));
     const cmd = (await main.device.command("prompt", main.sessionId)) as Cmd;
     // 07.13.1.1 (PD-10): the sent copy adds the turn's session tools grant (a typed title: no rename); never stored.
+    // 07.13.1.1.2 (D-06): its author (the admin, who owns the session) may configure it, so settle is offered.
     expect(cmd.payload).toEqual({
       promptId: prompt.id,
       text: "just text",
       permissionMode: "default",
-      sessionTools: { rename: false, namingRules: null },
+      sessionTools: { rename: false, namingRules: null, settle: true },
     });
     const row = await commandRow(main, cmd.id);
     expect(row.payload).toEqual({ promptId: prompt.id, text: "just text", permissionMode: "default" });

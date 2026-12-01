@@ -518,7 +518,7 @@ describe("attention is decided per viewer on the list, the detail and each user:
 // ---------------------------------------------------------------- 07.10-07: every other session surface (HI-01)
 
 /** The per-viewer keys no write answer carries (they are shaped only on the list, the detail and `user:`). */
-const PER_VIEWER = ["teamProject", "teamProjectHidden", "attention", "canRename"] as const;
+const PER_VIEWER = ["teamProject", "teamProjectHidden", "attention", "canRename", "canArchive"] as const;
 
 describe("the visibility panel and the write answers never name a project the viewer can't open (HI-01, T-07.10-02-05)", () => {
   /** A team assigned to Payroll, whose only member is Tom (not a direct Payroll member). */
@@ -684,6 +684,65 @@ describe("the visibility panel and the write answers never name a project the vi
       } finally {
         s.socket.close();
       }
+    }
+  });
+});
+
+// ---------------------------------------------------------------- 07.13.1.1.2: canArchive per viewer (D-05)
+
+describe("each viewer's surfaces say whether they may archive (07.13.1.1.2 D-05)", () => {
+  it("the list, the detail and the user: frames carry canArchive = the archive decision; ws: never does", async () => {
+    const id = await startSession(leo, device, apiRepo, { title: "Who may archive" });
+    expect((await row(leo, id))?.canArchive, "Leo (creator) list").toBe(true);
+    expect((await detail(leo, id)).session.canArchive, "Leo (creator) detail").toBe(true);
+    expect((await row(admin, id))?.canArchive, "Víctor (admin) list").toBe(true);
+
+    // Pia reads the session (a Payroll member); a deny rule takes `work_session.archive` from her.
+    await ok(
+      admin.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: piaId,
+        permission: "work_session.archive",
+        effect: "deny",
+      }),
+    );
+    expect((await row(pia, id))?.canArchive, "Pia list").toBe(false);
+    expect((await detail(pia, id)).session.canArchive, "Pia detail").toBe(false);
+
+    const leoSock = await openSocket(leo);
+    const piaSock = await openSocket(pia);
+    try {
+      expect((await leoSock.sub(`user:${leoId}`)).op).toBe("subscribed");
+      expect((await piaSock.sub(`user:${piaId}`)).op).toBe("subscribed");
+      await ok(leo.request("PATCH", `/api/v1/work-sessions/${id}`, { title: "Archive frames" }));
+      const framesOf = (s: Awaited<ReturnType<typeof openSocket>>, topic: string) =>
+        s.frames.filter(
+          (f) => f.topic === topic && f.type === "work_session.updated" && f.data?.title === "Archive frames",
+        );
+      await eventually(async () => framesOf(leoSock, `user:${leoId}`).length > 0, 3000);
+      await eventually(async () => framesOf(piaSock, `user:${piaId}`).length > 0, 3000);
+      for (const f of framesOf(leoSock, `user:${leoId}`)) expect(f.data.canArchive).toBe(true);
+      for (const f of framesOf(piaSock, `user:${piaId}`)) expect(f.data.canArchive).toBe(false);
+    } finally {
+      leoSock.socket.close();
+      piaSock.socket.close();
+    }
+    const ws = await su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'work_session.updated'",
+      [`ws:${id}`],
+    );
+    for (const r of ws.rows) expect(Object.keys(r.payload as Json)).not.toContain("canArchive");
+
+    await ok(leo.request("POST", `/api/v1/work-sessions/${id}/archive`));
+    for (const [name, as] of [
+      ["Leo", leo],
+      ["Víctor", admin],
+      ["Pia", pia],
+    ] as const) {
+      const archived = (
+        (await ok(as.request("GET", "/api/v1/work-sessions?archived=1"))).sessions as Json[]
+      ).find((s) => s.id === id);
+      expect(archived?.canArchive, `${name} (archived)`).toBe(false);
     }
   });
 });

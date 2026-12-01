@@ -8,6 +8,7 @@ import { sectionItemClass } from "@/components/shell/section-sidebar";
 import { SidebarSectionHeader } from "@/components/shell/sidebar-section-header";
 import { sessionLabels } from "@/lib/session-visibility";
 import { cn } from "@/lib/utils";
+import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "../session-actions/row-actions";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
 import type { NeedsReason, NeedsYouModel } from "./model";
 import { ProjectBadge } from "./session-rows";
@@ -44,6 +45,8 @@ const TONE: Record<RowRight["tone"], string> = {
  * A one-line session row with its project badge (the Needs-you look, UI-SPEC § 3; search results reuse it for active
  * sessions, § 11): badge, title, the 07.9 marker, the right slot. The project or repository is named only to screen
  * readers (`row-project`, sr-only) and in the hover `title`; the link's name is "{title}, {right}, in {place}".
+ * 07.13.1.1.2-05 (D-05): the shared session menu by right-click or the ⋯ beside the link; the right slot steps aside
+ * for the ⋯ with a fine pointer and the link reserves the always-shown ⋯ on touch.
  */
 export function BadgeSessionRow({
   s,
@@ -51,6 +54,7 @@ export function BadgeSessionRow({
   right,
   active,
   viewerId,
+  now,
   testId,
 }: {
   s: WorkSession;
@@ -58,41 +62,45 @@ export function BadgeSessionRow({
   right: RowRight;
   active: boolean;
   viewerId: string | null;
+  now: number;
   testId: string;
 }) {
   const { srSuffix } = sessionLabels(s, viewerId);
   return (
-    <Link
-      href={`/work-zone/${s.id}`}
-      data-testid={testId}
-      data-status={s.status}
-      aria-current={active ? "page" : undefined}
-      aria-label={`${s.title}, ${right.label ?? right.text}, in ${place}${srSuffix}`}
-      title={`${s.title} · ${place}`}
-      className={cn(sectionItemClass(active), "gap-2 max-md:h-11")}
-    >
-      <ProjectBadge name={place} />
-      <span data-testid="row-title" className="min-w-0 flex-1 truncate">
-        {s.title}
-      </span>
-      <VisibilityMarker session={s} viewerId={viewerId} />
-      <VisibilitySrSuffix session={s} viewerId={viewerId} />
-      <span data-testid="row-project" className="sr-only">
-        {place}
-      </span>
-      <span
-        data-testid="row-status"
-        data-tone={right.tone}
-        title={right.label}
-        className={cn(
-          "inline-flex shrink-0 items-center gap-1 font-normal text-[12px] tabular-nums",
-          TONE[right.tone],
-        )}
+    <SessionRowActions session={s} viewerId={viewerId} now={now}>
+      <Link
+        href={`/work-zone/${s.id}`}
+        data-testid={testId}
+        data-status={s.status}
+        aria-current={active ? "page" : undefined}
+        aria-label={`${s.title}, ${right.label ?? right.text}, in ${place}${srSuffix}`}
+        title={`${s.title} · ${place}`}
+        className={cn(sectionItemClass(active), "gap-2 max-md:h-11", ROW_LINK_RESERVE)}
       >
-        {right.icon}
-        {right.text}
-      </span>
-    </Link>
+        <ProjectBadge name={place} />
+        <span data-testid="row-title" className="min-w-0 flex-1 truncate">
+          {s.title}
+        </span>
+        <VisibilityMarker session={s} viewerId={viewerId} />
+        <VisibilitySrSuffix session={s} viewerId={viewerId} />
+        <span data-testid="row-project" className="sr-only">
+          {place}
+        </span>
+        <span
+          data-testid="row-status"
+          data-tone={right.tone}
+          title={right.label}
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 font-normal text-[12px] tabular-nums",
+            TONE[right.tone],
+            ROW_SLOT_STEP_ASIDE,
+          )}
+        >
+          {right.icon}
+          {right.text}
+        </span>
+      </Link>
+    </SessionRowActions>
   );
 }
 
@@ -115,12 +123,14 @@ export function NeedsYouRow({
   place,
   active,
   viewerId,
+  now,
 }: {
   s: WorkSession;
   reason: NeedsReason;
   place: string;
   active: boolean;
   viewerId: string | null;
+  now: number;
 }) {
   return (
     <BadgeSessionRow
@@ -129,6 +139,7 @@ export function NeedsYouRow({
       right={REASON[reason]}
       active={active}
       viewerId={viewerId}
+      now={now}
       testId="needs-you-row"
     />
   );
@@ -218,6 +229,7 @@ export function SectionShell({
 
 export function NeedsYouSection({
   model,
+  now,
   viewerId,
   openSessionId,
   onToggle,
@@ -248,6 +260,7 @@ export function NeedsYouSection({
             place={r.place}
             active={r.session.id === openSessionId}
             viewerId={viewerId}
+            now={now}
           />
         </li>
       ))}

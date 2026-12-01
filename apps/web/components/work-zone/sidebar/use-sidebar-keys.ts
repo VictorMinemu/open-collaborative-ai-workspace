@@ -9,11 +9,21 @@ import { type KeyboardEvent, type RefObject, useCallback, useEffect } from "reac
  * native order. ←/→ collapse and expand a section on its toggle (Enter and Space toggle natively); ArrowDown in the
  * search field enters the rows or the results, Escape clears the query and keeps focus in the field. When the focused
  * row disappears on a live update (its approval decided, its session settled), focus moves to the next row of the same
- * section, else to that section's toggle; never to the top.
+ * section, else to that section's toggle; never to the top. 07.13.1.1.2-05 (D-05): a session row's ⋯ (the shared
+ * session menu's trigger, `data-row-actions`) is never an arrow stop: the order is the one it was before the ⋯, and Tab
+ * reaches the ⋯ natively.
  */
 
-/** Row-level targets: links and the buttons that expand something (toggles, inline "more"); never a "+" or a retry. */
-const TARGETS = "a[href], button[aria-expanded]";
+/**
+ * Row-level candidates: links and the buttons that expand something (toggles, inline "more"); never a "+" or a retry.
+ * A Base UI menu trigger carries `aria-expanded` too, so the rows' ⋯ match here and `arrowTargets` drops them.
+ */
+export const TARGETS = "a[href], button[aria-expanded]";
+
+/** The candidates the arrows stop on, in document order: a row's ⋯ (`data-row-actions`) never is one. */
+export function arrowTargets<T extends Pick<Element, "hasAttribute">>(candidates: readonly T[]): T[] {
+  return candidates.filter((el) => !el.hasAttribute("data-row-actions"));
+}
 
 /** A section's toggle carries the `wz-section-{key}` id (`SidebarSectionHeader`). */
 const isToggle = (el: Element) => el.id.startsWith("wz-section-");
@@ -23,7 +33,7 @@ function visible(el: HTMLElement): boolean {
 }
 
 function targetsIn(root: ParentNode): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(TARGETS)].filter(visible);
+  return arrowTargets([...root.querySelectorAll<HTMLElement>(TARGETS)]).filter(visible);
 }
 
 /** The index to focus after `key` from `index` among `count` rows; -1 = the search field; null = not ours. */

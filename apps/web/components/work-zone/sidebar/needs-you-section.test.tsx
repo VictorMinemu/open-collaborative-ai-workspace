@@ -1,6 +1,8 @@
 import type { WorkSession, WorkSessionVisibilitySummary } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE } from "../session-actions/row-actions";
 import type { NeedsYouModel } from "./model";
 import { NeedsYouRow, NeedsYouSection } from "./needs-you-section";
 
@@ -12,13 +14,20 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+// The rows' shared actions menu (07.13.1.1.2-05) holds mutations and the router: a provider and a navigation mock.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/work-zone",
+}));
+
 /**
  * Needs you (07.10-04, D-05, UI-SPEC § 3, Accessibility Contract "Needs-you row") as static markup: one line per
  * session with its project badge, title, the 07.9 marker and the reason in the right slot; the project is named only
  * to screen readers and in the hover title; the section is absent when empty.
  */
 
-const html = (node: React.ReactElement) => renderToStaticMarkup(node);
+const html = (node: React.ReactElement) =>
+  renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
 const NOW = Date.parse("2026-10-27T12:00:00Z");
 const ANA = "01a11635-d6e7-7c87-9f17-0000000000a1";
 
@@ -84,7 +93,7 @@ describe("NeedsYouRow", () => {
   it("an approval: badge, title, the warning reason; the project only in sr-only text, the title and the name", () => {
     const s = session();
     const out = html(
-      <NeedsYouRow s={s} reason="approval" place="Customer portal" active={false} viewerId={ANA} />,
+      <NeedsYouRow s={s} reason="approval" place="Customer portal" active={false} viewerId={ANA} now={NOW} />,
     );
     expect(out).toContain('data-testid="needs-you-row"');
     expect(out).toContain(`href="/work-zone/${s.id}"`);
@@ -108,7 +117,7 @@ describe("NeedsYouRow", () => {
   it("your turn: plain foreground text, no icon, no colour", () => {
     const s = session({ status: "idle", pendingApprovals: 0 });
     const out = html(
-      <NeedsYouRow s={s} reason="turn" place="Customer portal" active={false} viewerId={ANA} />,
+      <NeedsYouRow s={s} reason="turn" place="Customer portal" active={false} viewerId={ANA} now={NOW} />,
     );
     expect(out).toMatch(/data-testid="row-status" data-tone="foreground"[^>]*class="[^"]*text-foreground/);
     expect(out).toContain(">Your turn<");
@@ -120,7 +129,7 @@ describe("NeedsYouRow", () => {
 
   it("carries the 07.9 marker after the title and its suffix in the name when the audience differs", () => {
     const s = session({ visibility: vis({ kind: "owner", differsFromDefault: true }) });
-    const out = html(<NeedsYouRow s={s} reason="approval" place="web-app" active viewerId={ANA} />);
+    const out = html(<NeedsYouRow s={s} reason="approval" place="web-app" active viewerId={ANA} now={NOW} />);
     expect(out).toContain('data-testid="visibility-marker"');
     expect(out.indexOf('data-testid="row-title"')).toBeLessThan(
       out.indexOf('data-testid="visibility-marker"'),
@@ -129,6 +138,38 @@ describe("NeedsYouRow", () => {
       'aria-label="Fix the login redirect, Needs approval, in web-app, only visible to you"',
     );
     expect(out).toContain('aria-current="page"');
+  });
+});
+
+describe("NeedsYouRow's actions (07.13.1.1.2-05, D-05)", () => {
+  it("keeps the link and puts the named ⋯ beside it; the reason steps aside, the link reserves the ⋯", () => {
+    const s = session({ status: "idle", pendingApprovals: 0, canRename: true });
+    const out = html(
+      <NeedsYouRow s={s} reason="turn" place="Customer portal" active={false} viewerId={ANA} now={NOW} />,
+    );
+    const link = out.match(/<a [^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    expect(link).toContain('data-testid="needs-you-row"');
+    expect(link).toContain('aria-label="Fix the login redirect, Your turn, in Customer portal"');
+    expect(link).toContain(ROW_LINK_RESERVE);
+    expect(link).not.toContain("<button");
+    const dots = out.match(/<button[^>]*data-row-actions[^>]*>/)?.[0] ?? "";
+    expect(dots).toContain('aria-label="Session actions for Fix the login redirect"');
+    expect(out.match(/<span data-testid="row-status"[^>]*>/)?.[0]).toContain(ROW_SLOT_STEP_ASIDE);
+  });
+
+  it("an own session the viewer may not configure or archive is the bare link", () => {
+    const out = html(
+      <NeedsYouRow
+        s={session()}
+        reason="approval"
+        place="Customer portal"
+        active={false}
+        viewerId={ANA}
+        now={NOW}
+      />,
+    );
+    expect(out).not.toContain("data-row-actions");
+    expect(out.startsWith("<a ")).toBe(true);
   });
 });
 

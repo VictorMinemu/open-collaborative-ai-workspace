@@ -152,6 +152,7 @@ const HEAD_ONLY = [
   "20261125164903_work_zone_browser",
   "20261127204827_session_owners_rename",
   "20261130144046_pool_keepalive",
+  "20261201161257_session_settled",
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
