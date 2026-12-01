@@ -343,6 +343,22 @@ describe("a person settles a session and moves it back to active (D-01, D-04)", 
     expect(await audits("work_session.settled", id)).toEqual([]);
     expect(await audits("work_session.unsettled", id)).toEqual([]);
   });
+
+  it("refuses a failed or completed session (409 session_ended): it sits in Settled either way (review WR-02)", async () => {
+    for (const status of ["failed", "completed"]) {
+      const id = await startSession(pia, device, projectId, { title: `Ended ${status}` });
+      await su.query("update app.work_sessions set status = $2 where id = $1", [id, status]);
+      expect((await fails(settle(pia, id), 409)).code).toBe("session_ended");
+      expect((await sessionRow(id)).settled_at).toBeNull();
+      // Settled while idle, then it ended (a revoked device, a runtime that stopped): Move back to active moves nothing.
+      await su.query("update app.work_sessions set settled_at = now() where id = $1", [id]);
+      const before = await sessionRow(id);
+      expect((await fails(unsettle(pia, id), 409)).code).toBe("session_ended");
+      expect(await sessionRow(id)).toEqual(before);
+      expect(await audits("work_session.settled", id)).toEqual([]);
+      expect(await audits("work_session.unsettled", id)).toEqual([]);
+    }
+  });
 });
 
 describe("reopen: new work brings a settled session back, with no audit (D-03)", () => {

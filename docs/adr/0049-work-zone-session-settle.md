@@ -86,7 +86,8 @@ active is the other way, and the only one that is audited.
 
 - **Routes.** `POST /api/v1/work-sessions/:id/settle` and `/unsettle`, through the route family's `lockedFor(…,
   "work_session.configure")`: 404 outside the session's audience or organization, 409 `session_archived` on an archived
-  session, idempotent (a second settle is 200 with no write and no audit). Allowed while a turn runs. Each answers the
+  session and 409 `session_ended` on a failed or completed one (it sits in Settled either way), idempotent (a second
+  settle is 200 with no write and no audit). Allowed while a turn runs. Each answers the
   session; audit `work_session.settled { by: "user" }` / `work_session.unsettled { by: "user" }`; the session goes to
   `ws:` and its readers.
 - **One shared menu** (`apps/web/components/work-zone/session-actions/`): a pure model (`sessionMenu`) feeds the
@@ -95,9 +96,10 @@ active is the other way, and the only one that is audited.
   shown on hover and focus with a fine pointer and always shown as a 44 px target with a coarse one; **Shift+F10** or
   the menu key on a focused row opens it (the browser's own follow-up `contextmenu` is suppressed). The ⋯ is not an
   arrow-key stop; Tab reaches it. Items, each only when allowed: Rename…, Assign to me… (or its one-line reason),
-  **Settle** / **Move back to active**, Archive (last, after a separator). Toasts: "Session settled" / "Session moved
-  back to active". Settle is offered only on a session the sidebar shows as active (an idle session older than 24 h
-  already sits in Settled). The header's ⋯ is disabled, not hidden, when it has nothing to offer.
+  **Settle** / **Move back to active**, Archive (last, after a separator). Move back to active is offered only where
+  clearing `settled_at` moves the row back (never on a failed or completed session). Toasts: "Session settled" /
+  "Session moved back to active". Settle is offered only on a session the sidebar shows as active (an idle session
+  older than 24 h already sits in Settled). The header's ⋯ is disabled, not hidden, when it has nothing to offer.
 - **Per-viewer rights.** Settle and Move back to active reuse `canRename` (the same `work_session.configure` decision);
   the new `canArchive` (`work_session.archive`) is a per-viewer field like `canRename`: on the list, the detail and
   `user:` frames, in `PER_VIEWER_KEYS`, never on `ws:` (ADR-0031). The client decides nothing; the routes decide again.

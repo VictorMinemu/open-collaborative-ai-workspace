@@ -61,7 +61,8 @@ export function rowAssignHint(
  * - Assign to me or its reason, as given (the header from its detail's `assign`, rows from `rowAssignHint`);
  * - Settle when the viewer may configure, the session is not archived, has no `settledAt` and the sidebar shows it
  *   active (an idle session older than 24 h already sits in Settled: settling it would change nothing visible);
- * - Move back to active when the viewer may configure, the session is not archived and has `settledAt`;
+ * - Move back to active when the viewer may configure, the session is not archived, has `settledAt` and clearing it
+ *   moves the row back to active (never on a failed or completed session, which sits in Settled either way);
  * - Archive when the viewer may archive and the session is not archived.
  * `canConfigure` is the API's `work_session.configure` (the settle routes' and rename's decision).
  */
@@ -76,8 +77,12 @@ export function sessionMenu(input: {
   const archived = session.status === "archived";
   const configure = input.canConfigure && !archived;
   let settle: SessionMenu["settle"] = null;
-  if (configure && session.settledAt) settle = "unsettle";
-  else if (configure && isActiveSession(session, now)) settle = "settle";
+  if (configure && session.settledAt) {
+    // Review WR-02: only where clearing `settledAt` moves the row back (the unsettle bumps `updated_at`, so an idle or
+    // host-offline session returns to the active list; a failed or completed one would stay in Settled).
+    const back = { ...session, settledAt: null, updatedAt: new Date(now).toISOString() };
+    if (isActiveSession(back, now)) settle = "unsettle";
+  } else if (configure && isActiveSession(session, now)) settle = "settle";
   return {
     rename: configure,
     assign: archived ? { kind: "none" } : input.assign,

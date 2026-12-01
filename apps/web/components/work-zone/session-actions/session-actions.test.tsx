@@ -191,6 +191,25 @@ describe("sessionMenu: a session row (D-02, D-05)", () => {
     expect(row(session({ updatedAt: recent, canRename: true, settledAt: recent })).settle).toBe("unsettle");
   });
 
+  it("a settled session that failed or completed: no Move back to active, since nothing would move (review WR-02)", () => {
+    for (const status of ["failed", "completed"] as const) {
+      expect(
+        row(session({ status, updatedAt: recent, canRename: true, settledAt: recent })).settle,
+      ).toBeNull();
+      expect(header(session({ status, settledAt: recent }), OWNER_CAN).settle).toBeNull();
+    }
+  });
+
+  it("a settled session long idle, host offline or with a turn running: Move back to active (it stays active)", () => {
+    for (const over of [
+      { updatedAt: "2026-11-20T06:00:00Z" },
+      { status: "host_offline" as const },
+      { status: "running" as const },
+    ]) {
+      expect(row(session({ ...over, canRename: true, settledAt: recent })).settle).toBe("unsettle");
+    }
+  });
+
   it("idle 30 h and not settled (already in Settled): neither Settle nor Move back to active", () => {
     expect(row(session({ updatedAt: "2026-11-30T06:00:00Z", canRename: true })).settle).toBeNull();
   });

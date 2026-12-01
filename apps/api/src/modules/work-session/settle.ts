@@ -123,12 +123,20 @@ export interface SettleRouteDeps {
   ): Promise<SessionRow>;
 }
 
-/** D-04: `POST /work-sessions/:id/settle` and `/unsettle`, the rename's grain, 409 on an archived session. */
+/**
+ * D-04: `POST /work-sessions/:id/settle` and `/unsettle`, the rename's grain, 409 `session_archived` on an archived
+ * session and 409 `session_ended` on a failed or completed one (review WR-02).
+ */
 export function registerSettleRoutes(app: App, core: Core, deps: SettleRouteDeps): void {
   const { svc, lockedFor } = deps;
   const tags = ["work-session"];
   const user = { config: { authz: "user" as const }, preHandler: core.identity.requireUser };
-  const route = (path: "settle" | "unsettle", settled: boolean, archivedMessage: string) =>
+  const route = (
+    path: "settle" | "unsettle",
+    settled: boolean,
+    archivedMessage: string,
+    endedMessage: string,
+  ) =>
     app.post(
       `/work-sessions/:id/${path}`,
       { ...user, schema: { tags, params: SessionParams, response: { 200: WorkSession } } },
@@ -136,6 +144,10 @@ export function registerSettleRoutes(app: App, core: Core, deps: SettleRouteDeps
         core.db.withTenant(tenant(req), async (tx) => {
           const s = await lockedFor(req, tx, req.params.id, "work_session.configure");
           if (s.status === "archived") throw conflict(archivedMessage, "session_archived");
+          // Review WR-02: a failed or completed session sits in Settled whatever `settled_at` says; settling it or
+          // moving it back would change nothing anyone sees (a prompt that restarts it reopens it, D-03).
+          if (s.status === "failed" || s.status === "completed")
+            throw conflict(endedMessage, "session_ended");
           const { session } = await applySettled(tx, { audit: core.audit, svc }, s, settled, {
             by: "user",
             userId: authOf(req).userId,
@@ -143,8 +155,13 @@ export function registerSettleRoutes(app: App, core: Core, deps: SettleRouteDeps
           return session!;
         }),
     );
-  route("settle", true, "Archived sessions can't be settled");
-  route("unsettle", false, "Archived sessions can't be moved back to active");
+  route("settle", true, "Archived sessions can't be settled", "Ended sessions can't be settled");
+  route(
+    "unsettle",
+    false,
+    "Archived sessions can't be moved back to active",
+    "Ended sessions can't be moved back to active",
+  );
 }
 
 /** What the agent settle decision answers: settled (already settled included), or one refusal. */
