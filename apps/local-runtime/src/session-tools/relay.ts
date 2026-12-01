@@ -15,7 +15,9 @@
 // A settle (07.13.1.1.2 D-06, D-08) is refused on the device in this order: not offered or a body other than `{}`
 // (`not_available`), no turn in flight (`no_turn`), the turn's grant missing or without `settle` (`not_available`; a
 // Codex list fixed at app-server start may still show it). Then `session.settle`, answered by `session.settle.result`
-// with the same `requestId` within the same budget. Not limited per turn: the API's settle is idempotent.
+// with the same `requestId` within the same budget. Once the API accepted one, later calls in that turn answer the
+// settled sentence with no frame, and calls made while it waits share its answer (review WR-03: no Device Link frame
+// and no session lock per call of a looping agent); a refused or unanswered settle may be tried again.
 //
 // A title, a rule or the call's arguments are never logged: log lines carry the session id and the refusal code only.
 // The Codex shim reaches the relay through the control socket with the session's 0600 token (`shimList`, `shimCall`).
@@ -85,6 +87,10 @@ interface Turn {
   grant: SessionToolsGrant | undefined;
   /** A rename of this turn was accepted, or one is on its way (a second call is `already_renamed`). */
   renamed: boolean;
+  /** 07.13.1.1.2 (review WR-03): the API accepted a settle of this turn; later calls answer it with no frame. */
+  settled: boolean;
+  /** The turn's settle on its way to the API; calls made meanwhile wait for its answer instead of sending another. */
+  settling: Promise<SessionSettleResultFrame["result"] | null> | null;
 }
 
 interface SessionState {
@@ -150,7 +156,7 @@ export class SessionToolRelay {
     const pending = s.pending.get(promptId);
     s.pending.delete(promptId);
     if (pending?.steer && s.turn) return;
-    s.turn = { promptId, grant: pending?.grant, renamed: false };
+    s.turn = { promptId, grant: pending?.grant, renamed: false, settled: false, settling: null };
   }
 
   /** `prompt.completed`: calls outside a turn are refused `no_turn`. */
@@ -383,7 +389,7 @@ export class SessionToolRelay {
     return renameResult(result);
   }
 
-  /** 07.13.1.1.2 (D-06, D-08): the settle path; never limited per turn (the API's settle is idempotent). */
+  /** 07.13.1.1.2 (D-06, D-08, review WR-03): the settle path; one accepted settle per turn reaches the API. */
   private async settle(s: SessionState, args: unknown, signal?: AbortSignal): Promise<SessionToolResult> {
     if (!this.offered(s) || !SessionSettleInput.safeParse(args).success) {
       return this.refuseSettle(s, "not_available");
@@ -392,14 +398,17 @@ export class SessionToolRelay {
     if (!turn) return this.refuseSettle(s, "no_turn");
     // The turn's own grant decides (a Codex list fixed at app-server start may still show the tool).
     if (turn.grant?.settle !== true) return this.refuseSettle(s, "not_available");
-    const reply = await this.request(
+    if (turn.settled) return settleResult({ ok: true });
+    const settling = (turn.settling ??= this.request(
       s.id,
       turn.promptId,
       "session.settle.result",
       (requestId) => ({ type: "session.settle", requestId, sessionId: s.id, promptId: turn.promptId }),
       signal,
-    );
-    const result = reply?.type === "session.settle.result" ? reply.result : null;
+    ).then((reply) => (reply?.type === "session.settle.result" ? reply.result : null)));
+    const result = await settling;
+    if (turn.settling === settling) turn.settling = null;
+    if (result?.ok) turn.settled = true;
     if (!result) return this.refuseSettle(s, "not_available");
     if (!result.ok)
       this.opts.log?.debug("session settle refused by the API", { sessionId: s.id, reason: result.reason });

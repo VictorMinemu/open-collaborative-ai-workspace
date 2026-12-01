@@ -119,7 +119,10 @@ active is the other way, and the only one that is audited.
 - **Device pre-checks**, before any frame: offered and a body of exactly `{}`, else `not_available`; a turn in flight,
   else `no_turn`; the turn's grant carries `settle`, else `not_available`. Then `session.settle { requestId, sessionId,
   promptId }`; the device waits `SESSION_RENAME_TIMEOUT_MS` (5 s) and drops any answer whose type does not match its
-  request. Settle is not limited per turn (it is idempotent).
+  request. **One accepted settle per turn reaches the API**: after it, later calls in the same turn answer the settled
+  sentence with no frame, and calls made while it waits share its answer, so an agent looping on the tool costs no
+  Device Link frame and no session lock per call (as rename's once per turn). A refused or unanswered settle may be
+  tried again; the next turn asks the API again.
 - **The API decides** (`createSessionSettleHandler`), in the device's tenant under the session lock, in order: the
   session runs on this device (`not_available`); it is active and `promptId` is a uuid (`no_turn`); that prompt is in
   flight (`no_turn`); its author still reads and may configure the session, decided again now (`not_available`); the

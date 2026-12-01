@@ -365,11 +365,39 @@ describe("SessionToolRelay: settle (07.13.1.1.2 D-06, D-08)", () => {
     expect(settleFrames).toEqual([]);
   });
 
-  it("two settles in one turn send two frames (the API's settle is idempotent)", async () => {
+  it("once a settle of the turn is accepted, later calls in that turn answer the settled sentence with no frame (review WR-03)", async () => {
     const sid = inTurn(SETTLE);
     expect(await settle(sid)).toEqual(SETTLED_RESULT);
+    for (let i = 0; i < 5; i++) expect(await settle(sid)).toEqual(SETTLED_RESULT);
+    expect(settleFrames).toHaveLength(1);
+    // A bad body is still refused, even after the turn settled.
+    expect(await settle(sid, { reason: "again" })).toEqual(settleRefused("not_available"));
+    // The next turn asks the API again.
+    relay.onTurnEnded(sid, "p1");
+    relay.onPrompt(sid, "p2", SETTLE);
+    relay.onTurnStarted(sid, "p2");
     expect(await settle(sid)).toEqual(SETTLED_RESULT);
     expect(settleFrames).toHaveLength(2);
+  });
+
+  it("calls made while the turn's settle waits share its one frame; a refused or unanswered one may be tried again", async () => {
+    const sid = inTurn(SETTLE);
+    settleAnswer = () => null;
+    const first = settle(sid);
+    const second = settle(sid);
+    expect(settleFrames).toHaveLength(1);
+    const sent = settleFrames[0];
+    if (!sent) throw new Error("no settle frame");
+    relay.onServerFrame({ type: "session.settle.result", requestId: sent.requestId, result: { ok: true } });
+    expect(await first).toEqual(SETTLED_RESULT);
+    expect(await second).toEqual(SETTLED_RESULT);
+
+    const other = inTurn(SETTLE);
+    settleAnswer = () => ({ ok: false, reason: "not_available" });
+    expect(await settle(other)).toEqual(settleRefused("not_available"));
+    settleAnswer = () => ({ ok: true });
+    expect(await settle(other)).toEqual(SETTLED_RESULT);
+    expect(settleFrames.filter((f) => f.sessionId === other)).toHaveLength(2);
   });
 
   it("the API's refusals give their sentences; no answer in time gives not_available", async () => {
