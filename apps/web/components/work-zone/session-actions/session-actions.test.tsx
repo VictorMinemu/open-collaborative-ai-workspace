@@ -2,7 +2,7 @@ import { ASSIGN_REFUSAL_TEXT, type WorkSession } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { assignMenuState } from "../session-owner/assign-dialog";
 import { renameAllowed } from "../session-owner/rename-dialog";
-import { menuEntries, SETTLE_COPY, sessionMenu } from "./model";
+import { menuEntries, rowAssignHint, SETTLE_COPY, sessionMenu } from "./model";
 
 /**
  * The shared session actions menu (07.13.1.1.2-04, D-05): one model decides the items for the session header and every
@@ -154,6 +154,105 @@ describe("menuEntries: the ordered entries SessionMenuItems draws", () => {
       unsettle: "Move back to active",
       settled: "Session settled",
       unsettled: "Session moved back to active",
+    });
+  });
+});
+
+/** A row's inputs: its per-viewer `canRename` / `canArchive` and the row's assign hint (07.13.1.1.2 D-05). */
+function row(s: WorkSession, viewerId = OWNER) {
+  return sessionMenu({
+    session: s,
+    now: NOW,
+    canConfigure: s.canRename === true,
+    canArchive: s.canArchive === true,
+    assign: rowAssignHint(s, viewerId),
+  });
+}
+
+describe("sessionMenu: a session row (D-02, D-05)", () => {
+  const recent = "2026-12-01T11:00:00Z";
+
+  it("owner, idle within 24 h, not settled: Rename and Settle", () => {
+    const menu = row(session({ updatedAt: recent, canRename: true }));
+    expect(menu).toEqual({ rename: true, assign: { kind: "none" }, settle: "settle", archive: false });
+  });
+
+  it("with settledAt: Move back to active", () => {
+    expect(row(session({ updatedAt: recent, canRename: true, settledAt: recent })).settle).toBe("unsettle");
+  });
+
+  it("idle 30 h and not settled (already in Settled): neither Settle nor Move back to active", () => {
+    expect(row(session({ updatedAt: "2026-11-30T06:00:00Z", canRename: true })).settle).toBeNull();
+  });
+
+  it("archived: no Rename, Settle, Move back to active or Archive", () => {
+    for (const settledAt of [null, recent]) {
+      expect(row(session({ status: "archived", canRename: true, canArchive: true, settledAt }))).toEqual({
+        rename: false,
+        assign: { kind: "none" },
+        settle: null,
+        archive: false,
+      });
+    }
+  });
+
+  it("canConfigure false: no Rename and no Settle / Move back to active", () => {
+    for (const canRename of [false, undefined]) {
+      for (const settledAt of [null, recent]) {
+        const menu = row(session({ updatedAt: recent, canRename, settledAt, canArchive: true }));
+        expect(menu.rename).toBe(false);
+        expect(menu.settle).toBeNull();
+        expect(menu.archive).toBe(true);
+      }
+    }
+  });
+
+  it("canArchive false or absent: no Archive", () => {
+    for (const canArchive of [false, undefined]) {
+      expect(row(session({ updatedAt: recent, canRename: true, canArchive })).archive).toBe(false);
+    }
+  });
+
+  it("passes the assign hint through as item, reason or nothing", () => {
+    expect(row(session({ deviceHostKind: "service" }), VIEWER).assign).toEqual({ kind: "item" });
+    expect(row(session({ deviceHostKind: "desktop" }), VIEWER).assign).toEqual({
+      kind: "reason",
+      text: ASSIGN_REFUSAL_TEXT.not_on_server,
+    });
+    expect(row(session({ deviceHostKind: "service" }), OWNER).assign).toEqual({ kind: "none" });
+  });
+});
+
+describe("rowAssignHint (07.13.1.1 rowActions' assign part, unchanged)", () => {
+  const BOT = { agentId: "01a11635-d6e7-7c87-9f17-0000000000f1", displayName: "Scout", handle: "scout" };
+
+  it("offers Assign to me on someone else's session on a server", () => {
+    expect(rowAssignHint(session({ deviceHostKind: "service" }), VIEWER)).toEqual({ kind: "item" });
+  });
+
+  it("explains why not on a desktop or an unreported host", () => {
+    for (const deviceHostKind of ["desktop", null, undefined] as const) {
+      expect(rowAssignHint(session({ deviceHostKind }), VIEWER)).toEqual({
+        kind: "reason",
+        text: "Only sessions on a server can be assigned.",
+      });
+    }
+  });
+
+  it("explains why not on a bot-started session (the sponsor keeps it)", () => {
+    for (const deviceHostKind of ["service", "desktop"] as const) {
+      expect(rowAssignHint(session({ deviceHostKind, startedByAgent: BOT }), VIEWER)).toEqual({
+        kind: "reason",
+        text: "A bot started this session; it stays with the bot's sponsor.",
+      });
+    }
+  });
+
+  it("gives the viewer's own session nothing, bot-started or not, and an archived session nothing", () => {
+    expect(rowAssignHint(session({ deviceHostKind: "service" }), OWNER)).toEqual({ kind: "none" });
+    expect(rowAssignHint(session({ startedByAgent: BOT }), OWNER)).toEqual({ kind: "none" });
+    expect(rowAssignHint(session({ status: "archived", deviceHostKind: "service" }), VIEWER)).toEqual({
+      kind: "none",
     });
   });
 });
