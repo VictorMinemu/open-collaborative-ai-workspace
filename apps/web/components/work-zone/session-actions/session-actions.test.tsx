@@ -7,7 +7,7 @@ import { ContextMenuContent } from "@/components/ui/context-menu";
 import { assignMenuState } from "../session-owner/assign-dialog";
 import { renameAllowed } from "../session-owner/rename-dialog";
 import { menuEntries, rowAssignHint, SETTLE_COPY, sessionMenu } from "./model";
-import { ROW_SLOT_STEP_ASIDE, SessionRowActions } from "./row-actions";
+import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "./row-actions";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => undefined }),
@@ -332,6 +332,11 @@ describe("SessionRowActions: right-click, ⋯ and keyboard on a row (D-05)", () 
   it("exports the step-aside class a row puts on its right slot", () => {
     expect(ROW_SLOT_STEP_ASIDE).toContain("pointer-fine:group-hover/row:invisible");
     expect(ROW_SLOT_STEP_ASIDE).toContain("pointer-fine:group-has-[:focus-visible]/row:invisible");
+  });
+
+  it("exports the link's reserve for touch, where the 44 px ⋯ is always shown", () => {
+    expect(ROW_LINK_RESERVE).toContain("pointer-coarse:pr-12");
+    expect(ROW_LINK_RESERVE).toContain("[@media(hover:none)]:pr-12");
   });
 });
 

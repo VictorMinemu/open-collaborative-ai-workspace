@@ -32,6 +32,9 @@ export const ROW_ACTIONS_COPY = {
 export const ROW_SLOT_STEP_ASIDE =
   "pointer-fine:group-hover/row:invisible pointer-fine:group-has-[:focus-visible]/row:invisible";
 
+/** Rows put this on their link: on touch the ⋯ is always shown (44 px), so the link's content stops before it. */
+export const ROW_LINK_RESERVE = "pointer-coarse:pr-12 [@media(hover:none)]:pr-12";
+
 /** Hidden with a fine pointer until the row is hovered or focused, or its menu is open; 44 px on touch. */
 const DOTS =
   "absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground outline-none transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-sidebar-accent data-popup-open:text-foreground pointer-fine:opacity-0 pointer-fine:group-hover/row:opacity-100 pointer-fine:group-has-[:focus-visible]/row:opacity-100 pointer-fine:focus-visible:opacity-100 pointer-fine:data-popup-open:opacity-100 pointer-coarse:right-0 pointer-coarse:size-11 [@media(hover:none)]:size-11";
