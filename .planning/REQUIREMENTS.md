@@ -495,6 +495,14 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [ ] **WZO-08**: Proven test-first: integration tests on real ephemeral PostgreSQL for the transfer (audience rule, RLS backstop, cross-tenant 404, desktop / unreported host / bot refusals, no cut turn, cancelled prompts), the manual rename and the agent rename decision; offline runtime fixtures for the tool on both runtimes; an e2e in CI with review screenshots of the view, the header and the dialog at 390 px and 1440 px in light and dark
 - [ ] **WZO-09**: Documented in ADR-0047 (extends ADR-0014, ADR-0030 and ADR-0035 without editing them), the AGENTS.md Work Zone rows edited in place (≤ 200 lines), `docs/SERVER.md`, `docs/STATUS.md` and the v0.5.3 release notes; the Local Runtime is version 0.5.3 so service devices pick the tool up through their self-update
 
+### Settle Work Zone Sessions (WZT) — added 2026-12-01 by the owner
+
+- [ ] **WZT-01**: A session carries one shared `settledAt` (additive `work_sessions.settled_at`, on the DTO, live on `ws:` and to readers); the sidebar shows a settled session in Settled unless work is in progress (provisioning, running, waiting for approval, pending approvals, queued prompts) and never in Needs you; a prompt submitted to it or a queued prompt that starts clears it; settling never stops a turn, cancels a prompt or archives
+- [ ] **WZT-02**: `POST /work-sessions/:id/settle` and `/unsettle` decided with `work_session.configure`, 409 `session_archived` on archived sessions, 404 outside the caller's audience and across organizations, idempotent, audited `work_session.settled` / `work_session.unsettled` `{ by: "user" }`
+- [ ] **WZT-03**: One shared session actions menu (Rename, Assign to me with its reason, Settle / Move back to active, Archive, each only when allowed) opens by right-click and by a ⋯ button on every session row (sidebar sections, Needs you, Settled, search results, people view) and from the session header; keyboard (menu key, Shift+F10) and coarse pointers (⋯ always visible, 44 px) included; axe clean in both themes, no sideways scroll at 390 px; toasts "Session settled" / "Session moved back to active"
+- [ ] **WZT-04**: The session's agent marks it settled with `ocw_session` › `settle` (Claude Code in-process, Codex through the stdio shim), offered only when the grant's `settle` is true (author may configure the session; parsed tolerantly so older APIs and daemons keep working), decided by the API over the Device Link (`session.settle` → `session.settle.result`: same device, a turn in flight, author still reads and may configure, not archived, decide window), audited `{ by: "agent", promptId }` with the device as actor; the description tells it to settle only when a person asked; fixed result sentences; no listening port
+- [ ] **WZT-05**: Proven by integration tests on real PostgreSQL, offline runtime fixtures, web unit tests and a CI e2e with review screenshots at 390 and 1440 px in both themes; documented in ADR-0049, AGENTS.md rows in place (≤ 200 lines), `docs/STATUS.md` and the v0.5.5 release notes; the Local Runtime is 0.5.5
+
 ### Pool Keep-alive and Bot Reliability (PKA) — added 2026-11-30 by the owner (production incident after v0.5.3)
 
 - [ ] **PKA-01**: A bot is never removed from OpenClaw because of a credential or transient state: a disabled bot, a bot whose subscription is not signed in or withheld by the pool, a bot whose provider is missing and a failed subscription status read (which counts as no change) all keep the bot's OpenClaw agent entry and its store; only a bot absent from the snapshot (really deleted) is removed
@@ -810,6 +818,11 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | WZO-07 | Phase 07.13.1.1 | Pending | New (owner, 2026-11-27; plans 01, 03, 04, 05, 07, 08) |
 | WZO-08 | Phase 07.13.1.1 | Pending | New (owner, 2026-11-27; plans 01-08) |
 | WZO-09 | Phase 07.13.1.1 | Pending | New (owner, 2026-11-27; plan 09) |
+| WZT-01 | Phase 07.13.1.1.2 | Pending | New (owner, 2026-12-01) |
+| WZT-02 | Phase 07.13.1.1.2 | Pending | New (owner, 2026-12-01) |
+| WZT-03 | Phase 07.13.1.1.2 | Pending | New (owner, 2026-12-01) |
+| WZT-04 | Phase 07.13.1.1.2 | Pending | New (owner, 2026-12-01) |
+| WZT-05 | Phase 07.13.1.1.2 | Pending | New (owner, 2026-12-01) |
 | PKA-01 | Phase 07.13.1.1.1 | Pending | New (owner, 2026-11-30; plans 02, 04, 09) |
 | PKA-02 | Phase 07.13.1.1.1 | Pending | New (owner, 2026-11-30; plans 02, 09) |
 | PKA-03 | Phase 07.13.1.1.1 | Pending | New (owner, 2026-11-30; plans 01, 04, 06, 10) |

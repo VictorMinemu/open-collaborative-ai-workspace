@@ -1557,6 +1557,36 @@ Plans:
 - [ ] 07.13.1.1.1-09-PLAN.md — ADR-0048, AGENTS.md rows in place, INSTALL, SERVER, STATUS, release notes v0.5.4, runtime 0.5.4
 - [ ] 07.13.1.1.1-10-PLAN.md — Cell: the drained, rate-limited self-restart after repeated identity errors (compose flag, audit, replay) and its pinned-image smoke
 
+### Phase 07.13.1.1.2: Settle Work Zone sessions from the list, the header and by the session's own agent (INSERTED)
+
+**Goal**: A person or the session's own agent can mark a Work Zone session settled when its work is done, so it moves to
+Settled for everyone at once, and bring it back; settling never stops a turn, cancels a prompt or archives.
+
+- **One shared state:** `work_sessions.settled_at`, on the session DTO and live; new work (a prompt submitted or
+  started) reopens it; "Move back to active" too.
+- **People:** right-click on any session row or its ⋯ button (and the header ⋯) opens one shared actions menu:
+  Rename, Assign to me, Settle / Move back to active, Archive; decided with `work_session.configure`, audited.
+- **Agent:** `ocw_session` › `settle` beside `rename` (Claude in-process, Codex shim), offered only when the author may
+  configure the session, decided by the API over the Device Link, used only when a person asked for it.
+
+**Requirements**: WZT-01, WZT-02, WZT-03, WZT-04, WZT-05
+**Depends on:** Phase 07.13.1.1 (`ocw_session`, rename), Phase 07.10 (Settled section)
+**ADR:** 0049
+**Success Criteria** (what must be TRUE):
+
+  1. Right-click or ⋯ on a session row (sidebar sections, Needs you, Settled, search, people view) and the header ⋯ show
+     one menu with only the allowed items; Settle moves the row to Settled for every viewer live, Move back to active
+     returns it; 44 px targets on phones, axe clean in both themes, no sideways scroll at 390 px
+  2. `POST /work-sessions/:id/settle|unsettle` decided with `work_session.configure`, 409 on archived, 404 across
+     audiences and organizations, idempotent, audited `work_session.settled` / `unsettled` by user
+  3. A submitted or started prompt clears `settled_at`; settling never stops a turn, cancels a prompt or archives
+  4. The agent's `ocw_session` › `settle` works on Claude Code and Codex, decided by the API (same device, turn in flight,
+     author reads and may configure), audited by agent with the prompt; older daemons and APIs keep working
+  5. Proven by integration tests on real PostgreSQL, offline runtime fixtures and a CI e2e with review screenshots;
+     documented in ADR-0049, AGENTS.md, STATUS and the v0.5.5 release notes; the Local Runtime is 0.5.5
+
+**Plans:** TBD
+
 ### Phase 07.14: Organization connector auth (INSERTED)
 
 **Goal**: An admin can register any MCP server whatever its authentication, and give the organization's bots one shared
