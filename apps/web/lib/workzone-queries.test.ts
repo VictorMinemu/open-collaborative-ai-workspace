@@ -16,6 +16,7 @@ import {
   mergeSessionSnapshot,
   renameSessionOptions,
   sessionListStale,
+  settleSessionOptions,
   wzKeys,
 } from "./workzone-queries";
 
@@ -185,6 +186,16 @@ describe("mergeSessionSnapshot (07.10, PD-03: the session view keeps its per-vie
     ).toBe(false);
   });
 
+  it("keeps the viewer's canArchive across a ws: snapshot; a snapshot that carries it wins (07.13.1.1.2)", () => {
+    const mine = session(A, prev.updatedAt, { canArchive: true });
+    expect(mergeSessionSnapshot(mine, session(A, "2026-10-22T10:05:00.000Z")).canArchive).toBe(true);
+    expect(
+      mergeSessionSnapshot(mine, session(A, "2026-10-22T10:05:00.000Z", { canArchive: false })).canArchive,
+    ).toBe(false);
+    const bare = mergeSessionSnapshot(session(A, prev.updatedAt), session(A, prev.updatedAt));
+    expect("canArchive" in bare).toBe(false);
+  });
+
   it("a session without the fields stays without them", () => {
     const bare = session(A, prev.updatedAt);
     const merged = mergeSessionSnapshot(bare, session(A, "2026-10-22T10:05:00.000Z"));
@@ -332,5 +343,66 @@ describe("Assign to me and rename requests (07.13.1.1)", () => {
     qc.setQueryData(wzKeys.sessions, list(session(ID, "2026-10-22T10:10:00.000Z", { title: "Newer" })));
     renameSessionOptions(qc, ID).onSuccess(session(ID, "2026-10-22T10:05:00.000Z", { title: "Older" }));
     expect(qc.getQueryData<WorkSessionList>(wzKeys.sessions)?.sessions[0]?.title).toBe("Newer");
+  });
+});
+
+/**
+ * 07.13.1.1.2-04 (D-04, D-05): Settle and Move back to active are one POST each; the answer goes into the list at once
+ * and keeps the row's per-viewer fields, so the row moves to Settled (or back) without waiting for the `user:` frame.
+ */
+describe("Settle and Move back to active requests (07.13.1.1.2)", () => {
+  const post = vi.mocked(api.post);
+  const ID = A;
+  const TEAM = { id: "4d4d4d4d-4444-4444-8444-444444444444", name: "Payroll" };
+  const attention = { approval: false, lastTurnEndedAt: "2026-10-22T10:04:00.000Z" };
+  beforeEach(() => {
+    post.mockReset();
+  });
+
+  it("settle POSTs /settle with {} and parses the session; unsettle POSTs /unsettle", async () => {
+    const qc = new QueryClient();
+    const answer = session(ID, "2026-10-22T10:05:00.000Z", { settledAt: "2026-10-22T10:05:00.000Z" });
+    post.mockResolvedValueOnce(answer);
+    await expect(settleSessionOptions(qc, ID, true).mutationFn()).resolves.toEqual(answer);
+    expect(post).toHaveBeenLastCalledWith(
+      `/api/v1/work-sessions/${ID}/settle`,
+      expect.objectContaining({ body: {}, schema: expect.anything() }),
+    );
+    post.mockResolvedValueOnce({ ...answer, settledAt: null });
+    await settleSessionOptions(qc, ID, false).mutationFn();
+    expect(post).toHaveBeenLastCalledWith(
+      `/api/v1/work-sessions/${ID}/unsettle`,
+      expect.objectContaining({ body: {} }),
+    );
+  });
+
+  it("the answer moves the row at once and keeps its teamProject, attention, canRename and canArchive", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(
+      wzKeys.sessions,
+      list(
+        session(ID, "2026-10-22T10:00:00.000Z", {
+          teamProject: TEAM,
+          attention,
+          canRename: true,
+          canArchive: true,
+        }),
+      ),
+    );
+    settleSessionOptions(qc, ID, true).onSuccess(
+      session(ID, "2026-10-22T10:05:00.000Z", { settledAt: "2026-10-22T10:05:00.000Z" }),
+    );
+    let row = qc.getQueryData<WorkSessionList>(wzKeys.sessions)?.sessions[0];
+    expect(row?.settledAt).toBe("2026-10-22T10:05:00.000Z");
+    expect(row?.teamProject).toEqual(TEAM);
+    expect(row?.attention).toEqual(attention);
+    expect(row?.canRename).toBe(true);
+    expect(row?.canArchive).toBe(true);
+    settleSessionOptions(qc, ID, false).onSuccess(
+      session(ID, "2026-10-22T10:06:00.000Z", { settledAt: null }),
+    );
+    row = qc.getQueryData<WorkSessionList>(wzKeys.sessions)?.sessions[0];
+    expect(row?.settledAt).toBeNull();
+    expect(row?.canArchive).toBe(true);
   });
 });
