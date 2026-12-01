@@ -16,7 +16,8 @@ import { conflict } from "../../lib/errors";
 import type { AuditService } from "../audit";
 import type { DeviceRef, SendResult } from "../device";
 import type { PermissionService } from "../organization";
-import { ACTIVE_STATES, IN_FLIGHT, type SessionRow, type WorkSessionService } from "./service";
+import type { SessionRow, WorkSessionService } from "./service";
+import { ACTIVE_STATES, IN_FLIGHT, UUID_RE } from "./states";
 import { stillReading } from "./visibility";
 
 /**
@@ -128,8 +129,6 @@ export function registerRenameRoutes(app: App, core: Core, deps: RenameRouteDeps
       }),
   );
 }
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** What the agent rename decision answers: the stored title, or one refusal. */
 type RenameDecision = SessionRenameResultFrame["result"];

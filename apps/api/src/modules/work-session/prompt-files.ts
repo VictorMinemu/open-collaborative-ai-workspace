@@ -23,6 +23,7 @@ import { catalogFor } from "./controls";
 import { checkImageBudget, currentSessionModel } from "./images";
 import { loadBotFileLimit } from "./policy";
 import type { SessionRow } from "./service";
+import { UUID_RE } from "./states";
 
 /**
  * Files on a person's Work Zone prompt (ADR-0045). The person who sends the prompt is the actor: every attachment was
@@ -34,7 +35,6 @@ import type { SessionRow } from "./service";
  */
 
 const INLINE = new Set<string>(INLINE_IMAGE_TYPES);
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A prompt's attachments as they reach the runtime: inline images, and files with the path they are offered at. */
 export interface PromptAttachmentPlan {

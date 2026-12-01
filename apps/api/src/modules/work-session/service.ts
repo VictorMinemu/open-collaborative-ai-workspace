@@ -109,6 +109,7 @@ import {
   type PromptFilesDispatchRefusal,
 } from "./prompt-files";
 import { authorMaySettle } from "./settle";
+import { ACTIVE_STATES, IN_FLIGHT, UUID_RE } from "./states";
 import { decideTitleRequest, heuristicTitle, loadTitleContext } from "./title";
 import {
   type DeliverySource,
@@ -227,18 +228,9 @@ type ApprovalRow = typeof workApprovals.$inferSelect;
 /** 07.13 (PD-10): `work_approvals.request` with the optional browser part (absent on every other approval). */
 export type StoredApprovalRequest = ApprovalRow["request"] & { browser?: WorkBrowserApprovalRequest };
 
-/** States in which the session is attached (or attaching) to a runtime on its device. */
-export const ACTIVE_STATES: WorkSessionStatus[] = [
-  "provisioning",
-  "idle",
-  "running",
-  "waiting_approval",
-  "host_offline",
-];
+export { ACTIVE_STATES, IN_FLIGHT } from "./states";
+
 const TERMINAL_RESTARTABLE: WorkSessionStatus[] = ["failed", "completed"];
-/** A turn the device holds: sent, or running. Assign to me (07.13.1.1) reads it for the confirm dialog. */
-export const IN_FLIGHT: PromptRow["status"][] = ["dispatched", "running"];
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const wsTopic = (sessionId: string) => `ws:${sessionId}`;
 
