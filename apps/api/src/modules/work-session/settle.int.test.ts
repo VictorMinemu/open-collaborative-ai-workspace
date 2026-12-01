@@ -389,10 +389,10 @@ describe("reopen: new work brings a settled session back, with no audit (D-03)",
       );
     });
     const [refused] = (
-      await su.query("select status from app.work_prompts where work_session_id = $1 and author_agent_id = $2", [
-        id,
-        botId,
-      ])
+      await su.query(
+        "select status from app.work_prompts where work_session_id = $1 and author_agent_id = $2",
+        [id, botId],
+      )
     ).rows as Json[];
     expect(refused?.status).toBe("failed");
     expect((await sessionRow(id)).settled_at).not.toBeNull();
@@ -407,9 +407,8 @@ describe("reopen: new work brings a settled session back, with no audit (D-03)",
       await ok(pia.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "maybe later" }))
     ).id as string;
     await ok(settle(pia, id));
-    const later = (
-      await ok(pia.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "or this" }))
-    ).id as string;
+    const later = (await ok(pia.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "or this" })))
+      .id as string;
     // Queued work shows the session as active in every sidebar (D-02); `settled_at` waits for the dispatch.
     expect((await sessionRow(id)).settled_at).not.toBeNull();
     for (const p of [queued, later]) {
