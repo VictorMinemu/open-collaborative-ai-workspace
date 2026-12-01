@@ -371,12 +371,13 @@ test("the session's agent settles it when asked; the next prompt brings it back"
   const anaList = await goHome(anaPage);
   await expect(activeRow(anaList, T.agent)).toBeVisible({ timeout: 15_000 });
 
-  // ---- `session settle {}`: the row stays active while the turn runs (work in progress wins, D-02)
+  // ---- `session settle {}`. The fake settles at the very end of its turn, so "the row stays active while the turn
+  // runs" cannot be told apart here from an unsettled idle row; that rule (work in progress wins, D-02) is covered by
+  // `sidebar/model.test.ts` (review IN-05 removed an assertion that could not fail).
   await sendPrompt(piaPage, "Settle this session once the notes are done.\nsession settle {}");
   await expect(piaPage.getByTestId("session-view")).toHaveAttribute("data-status", "running", {
     timeout: 15_000,
   });
-  await expect(activeRow(await sidebar(anaPage), T.agent)).toBeVisible();
   // The tool card is in the timeline; once the turn ends it folds into "Worked for …", so it is attached, not shown.
   await expect(
     piaPage.getByTestId("tool-card").filter({ hasText: "ocw_session_settle" }).first(),
