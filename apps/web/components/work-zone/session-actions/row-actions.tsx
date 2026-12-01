@@ -197,8 +197,10 @@ function RowActionsMenu({
           data-testid={testId}
           {...(trigger ? { render: trigger } : { className: DOTS })}
           onContextMenu={(e) => {
-            // A right-click on the ⋯ opens the same menu, never the browser's.
+            // A right-click on the ⋯ opens the same menu, never the browser's. A pointer open: no first-item focus, and
+            // focus returns to the ⋯, not the row link (review IN-06; `onOpenChange` does not run for this open).
             e.preventDefault();
+            keyOpenedAt.current = null;
             setOpen(true);
           }}
         >
