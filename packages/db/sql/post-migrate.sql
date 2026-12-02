@@ -95,6 +95,8 @@ REVOKE TRUNCATE ON app.account_pool_accounts, app.account_pool_policies FROM ocw
 -- session browsers or every member's sealed sign-ins (stated explicitly, as for 07.16). DELETE stays granted for the
 -- cascades of a session, a secret or a sign-in and for the API's own writes.
 REVOKE TRUNCATE ON app.work_browsers, app.work_browser_signins FROM ocw_app;
+-- Work Zone start preferences (Phase 07.13.1.1.3, D-01): TRUNCATE ignores RLS (the owner-only policy below).
+REVOKE TRUNCATE ON app.work_zone_user_preferences FROM ocw_app;
 
 -- ADR-0010 ("the human can see and clear the notes; admins cannot" / admins "can never read its chat, memory or
 -- instructions"): every memory row of a personal scope, or of a personal bot's notebook, carries
@@ -301,6 +303,15 @@ CREATE POLICY personal_owner_only ON app.browser_sessions AS RESTRICTIVE FOR ALL
 -- it.
 DROP POLICY IF EXISTS personal_owner_only ON app.work_browser_signins;
 CREATE POLICY personal_owner_only ON app.work_browser_signins AS RESTRICTIVE FOR ALL
+  USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- Work Zone start preferences (Phase 07.13.1.1.3, D-01; ADR-0050): a member's Work Zone preference is theirs alone, as
+-- their Work Zone sign-ins are. Same RESTRICTIVE shape on the row's own `user_id`: an admin, another member and a
+-- session without a user read 0 rows and cannot insert, update or delete one. FK cascades (a deleted organization) are
+-- not subject to it.
+DROP POLICY IF EXISTS personal_owner_only ON app.work_zone_user_preferences;
+CREATE POLICY personal_owner_only ON app.work_zone_user_preferences AS RESTRICTIVE FOR ALL
   USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
 

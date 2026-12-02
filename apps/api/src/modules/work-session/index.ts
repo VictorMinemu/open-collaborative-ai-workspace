@@ -19,6 +19,7 @@ import { type BotSessions, createBotSessions } from "./bot-sessions";
 import { sessionFacts } from "./facts";
 import { registerFileTransferRoutes } from "./file-transfer-routes";
 import { loadWorkZonePolicy, serverFileMaxBytes } from "./policy";
+import { registerWorkZonePreferenceRoutes } from "./preferences";
 import { registerProjectRoutes } from "./projects";
 import {
   listProposableProjects,
@@ -289,6 +290,8 @@ export function createWorkSessionModule(
     register(app) {
       registerWorkSessionRoutes(app, core, hub, service);
       registerProjectRoutes(app, core, perms);
+      // 07.13.1.1.3 (D-02): the caller's own Work Zone start preference, `GET` / `PUT /me/work-zone-preferences`.
+      registerWorkZonePreferenceRoutes(app, core, perms);
       // 07.16 (D-01 … D-03): a bot's Work Zone profile and the per-bot device consent; changes sweep the device.
       registerBotProfileRoutes(app, core, perms, service);
       // 07.17.1.1 (D-08, PD-05): the device side of a bot's file move, `GET /api/v1/runtime/files/:transferId`.
