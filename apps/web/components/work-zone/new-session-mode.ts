@@ -30,11 +30,16 @@ export function startModeNote(preferred: PermissionMode, mode: PermissionMode): 
   return `${label(preferred)} isn't available here, so this session starts in ${label(mode)}.`;
 }
 
+/** The dialog's fallback: Supervised, never recorded as the person's last used mode. */
+const SUPERVISED: StartMode = { mode: "default", note: null, remember: false };
+
 /**
- * An available pick wins for this session; else the preferred mode (Supervised while the preferences load or after a
- * failed load); a preferred mode the device, runtime or model does not offer is lowered to the highest available mode
- * under it on `PERMISSION_MODE_RANK` (as the API's `highestAvailableMode`), else the first available option in display
- * order. The note shows only once the device's controls have loaded (`optionsFinal`), so it never flashes on open.
+ * An available pick wins for this session. Until the device's controls have loaded (`optionsFinal`; also after they
+ * failed) the preference stays out and the dialog shows Supervised (review WR-03: the legacy list shown meanwhile is not
+ * what the device offers). Then the preferred mode (Supervised while the preferences load or after a failed load); a
+ * preferred mode the device, runtime or model does not offer is lowered to the highest available mode under it on
+ * `PERMISSION_MODE_RANK` (as the API's `highestAvailableMode`), else the first available option in display order, with
+ * the note. Nothing available at all = Supervised.
  */
 export function resolveStartMode(input: {
   prefs: WorkZoneUserPreferences | undefined;
@@ -45,16 +50,16 @@ export function resolveStartMode(input: {
   const { prefs, picked, options, optionsFinal } = input;
   const isAvailable = (mode: PermissionMode) => options.some((o) => o.value === mode && o.available);
   if (picked && isAvailable(picked)) return { mode: picked, note: null, remember: true };
-
-  const preferred = prefs ? preferredPermissionMode(prefs) : "default";
-  if (options.length === 0) return { mode: preferred, note: null, remember: !!prefs };
-  if (isAvailable(preferred)) return { mode: preferred, note: null, remember: !!prefs };
+  if (!optionsFinal) return SUPERVISED;
 
   const available = options.filter((o) => o.available);
-  if (available.length === 0) return { mode: preferred, note: null, remember: false };
+  if (available.length === 0) return SUPERVISED;
+  const preferred = prefs ? preferredPermissionMode(prefs) : "default";
+  if (isAvailable(preferred)) return { mode: preferred, note: null, remember: !!prefs };
+
   const under = available
     .filter((o) => PERMISSION_MODE_RANK[o.value] < PERMISSION_MODE_RANK[preferred])
     .sort((a, b) => PERMISSION_MODE_RANK[b.value] - PERMISSION_MODE_RANK[a.value])[0];
   const mode = (under ?? available[0])?.value ?? preferred;
-  return { mode, note: optionsFinal ? startModeNote(preferred, mode) : null, remember: false };
+  return { mode, note: startModeNote(preferred, mode), remember: false };
 }

@@ -66,11 +66,29 @@ describe("resolveStartMode", () => {
       note: "Full access isn't available here, so this session starts in Auto.",
       remember: false,
     });
-    expect(resolveStartMode({ prefs: p, picked: null, options, optionsFinal: false })).toEqual({
-      mode: "auto",
-      note: null,
-      remember: false,
-    });
+  });
+
+  it("keeps the preference out until the device's controls load (or after they fail): Supervised, nothing recorded", () => {
+    // Review WR-03: before the catalog is known the dialog lists the legacy modes as available; trusting them would
+    // send a preference the device may refuse, or lower Full access to Auto-accept edits with no note.
+    const legacy = opts(["default", "acceptEdits", "plan"], ["default", "acceptEdits", "plan"]);
+    for (const defaultPermissionMode of ["acceptEdits", "plan", "auto", "fullAccess"] as const) {
+      const p = prefs({ defaultPermissionMode, rememberLastMode: false });
+      expect(resolveStartMode({ prefs: p, picked: null, options: legacy, optionsFinal: false })).toEqual({
+        mode: "default",
+        note: null,
+        remember: false,
+      });
+    }
+    // A mode the person picks meanwhile still wins for this session.
+    expect(
+      resolveStartMode({
+        prefs: prefs({ defaultPermissionMode: "fullAccess" }),
+        picked: "plan",
+        options: legacy,
+        optionsFinal: false,
+      }),
+    ).toEqual({ mode: "plan", note: null, remember: true });
   });
 
   it("lowers a preference the runtime hides", () => {
@@ -131,17 +149,17 @@ describe("resolveStartMode", () => {
     ).toEqual({ mode: "auto", note: null, remember: true });
   });
 
-  it("keeps the preferred mode when nothing is available or there is no option at all", () => {
+  it("falls back to Supervised, recording nothing, when nothing is available or there is no option at all", () => {
     const p = prefs({ defaultPermissionMode: "auto", rememberLastMode: false });
     expect(resolveStartMode({ prefs: p, picked: null, options: opts([]), optionsFinal: true })).toEqual({
-      mode: "auto",
+      mode: "default",
       note: null,
       remember: false,
     });
     expect(resolveStartMode({ prefs: p, picked: null, options: [], optionsFinal: true })).toEqual({
-      mode: "auto",
+      mode: "default",
       note: null,
-      remember: true,
+      remember: false,
     });
     expect(resolveStartMode({ prefs: undefined, picked: null, options: [], optionsFinal: true })).toEqual({
       mode: "default",

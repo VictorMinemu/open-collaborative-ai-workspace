@@ -202,6 +202,8 @@ export function startBlocker(s: {
   project: Pick<Project, "deviceName" | "deviceOnline" | "teamProjectHidden"> | null;
   runtimeLabel: string;
   runtimeReady: boolean;
+  /** The device's controls for this runtime are still loading: the start mode is not known yet (review WR-03). */
+  controlsLoading?: boolean;
 }): string | null {
   if (!s.project) {
     if (s.loading) return "Loading your projects…";
@@ -210,6 +212,7 @@ export function startBlocker(s: {
   if (s.project.teamProjectHidden) return "Choose a project";
   if (!s.project.deviceOnline) return `${s.project.deviceName} is offline`;
   if (!s.runtimeReady) return `${s.runtimeLabel} isn't ready on ${s.project.deviceName}`;
+  if (s.controlsLoading) return `Loading ${s.runtimeLabel}'s options on ${s.project.deviceName}…`;
   return null;
 }
 
@@ -443,14 +446,19 @@ export function NewSessionDialog({
   }
 
   const runtimeReady = cardState(runtime).ready;
+  // Review WR-03: Start waits for the device's controls, so the mode it sends was resolved on the real catalog (a
+  // failed request does not block: the dialog then starts in Supervised).
+  const controlsLoading = !!device && !rc && controls.isPending;
   const blocker = startBlocker({
     loading: projects.isPending,
     hasProjects: available.length > 0,
     project,
     runtimeLabel: RUNTIMES[runtime].label,
     runtimeReady,
+    controlsLoading,
   });
-  const canSubmit = !!project && isStartable(project) && runtimeReady && !create.isPending;
+  const canSubmit =
+    !!project && isStartable(project) && runtimeReady && !controlsLoading && !create.isPending;
   const tree = worktreeChoice(project, worktree);
 
   async function onSubmit(e: FormEvent) {
