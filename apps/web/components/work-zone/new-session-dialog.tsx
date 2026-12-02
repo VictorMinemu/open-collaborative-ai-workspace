@@ -58,7 +58,7 @@ import {
   wzKeys,
 } from "@/lib/workzone-queries";
 import { controlReasonText, isShown, PERMISSION_MODES, RUNTIMES, RuntimeLogo } from "./meta";
-import { resolveStartMode } from "./new-session-mode";
+import { preferencesForStart, resolveStartMode } from "./new-session-mode";
 import {
   AccountLine,
   AddServerLink,
@@ -408,7 +408,7 @@ export function NewSessionDialog({
     note: modeNote,
     remember,
   } = resolveStartMode({
-    prefs: prefs.data,
+    prefs: preferencesForStart(prefs),
     picked,
     options: modeOptions.map((o) => ({ value: o.meta.value, available: o.available })),
     optionsFinal: !!rc,

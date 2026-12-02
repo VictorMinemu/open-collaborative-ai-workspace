@@ -30,6 +30,17 @@ export function startModeNote(preferred: PermissionMode, mode: PermissionMode): 
   return `${label(preferred)} isn't available here, so this session starts in ${label(mode)}.`;
 }
 
+/**
+ * The preference the dialog may use: the loaded one, or none after a failed read (review IN-01: React Query keeps the
+ * previous data when a refetch fails, and D-04 says a failed load opens on Supervised).
+ */
+export function preferencesForStart(query: {
+  data: WorkZoneUserPreferences | undefined;
+  isError: boolean;
+}): WorkZoneUserPreferences | undefined {
+  return query.isError ? undefined : query.data;
+}
+
 /** The dialog's fallback: Supervised, never recorded as the person's last used mode. */
 const SUPERVISED: StartMode = { mode: "default", note: null, remember: false };
 

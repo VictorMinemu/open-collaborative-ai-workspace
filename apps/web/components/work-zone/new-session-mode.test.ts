@@ -4,7 +4,7 @@ import {
   type WorkZoneUserPreferences,
 } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { resolveStartMode, startModeNote } from "./new-session-mode";
+import { preferencesForStart, resolveStartMode, startModeNote } from "./new-session-mode";
 
 /**
  * 07.13.1.1.3 D-04: which mode the New session dialog shows, the note when the preferred one is lowered, and whether
@@ -166,6 +166,15 @@ describe("resolveStartMode", () => {
       note: null,
       remember: false,
     });
+  });
+});
+
+describe("preferencesForStart (review IN-01)", () => {
+  it("uses the loaded preference, and none after a failed refetch even with an older one cached", () => {
+    const p = prefs({ defaultPermissionMode: "fullAccess" });
+    expect(preferencesForStart({ data: p, isError: false })).toEqual(p);
+    expect(preferencesForStart({ data: undefined, isError: false })).toBeUndefined();
+    expect(preferencesForStart({ data: p, isError: true })).toBeUndefined();
   });
 });
 
