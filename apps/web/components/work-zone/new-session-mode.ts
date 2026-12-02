@@ -41,6 +41,19 @@ export function preferencesForStart(query: {
   return query.isError ? undefined : query.data;
 }
 
+/**
+ * A pick survives only while the options shown offer it (review IN-05, the old fallback's rule): Full access picked on
+ * one device is dropped when another device does not offer it, so going back never preselects it without a new choice.
+ * No option list at all keeps it.
+ */
+export function keptPick(
+  picked: PermissionMode | null,
+  options: readonly StartModeOption[],
+): PermissionMode | null {
+  if (!picked || options.length === 0) return picked;
+  return options.some((o) => o.value === picked && o.available) ? picked : null;
+}
+
 /** The dialog's fallback: Supervised, never recorded as the person's last used mode. */
 const SUPERVISED: StartMode = { mode: "default", note: null, remember: false };
 

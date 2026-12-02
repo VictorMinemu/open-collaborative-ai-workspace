@@ -58,7 +58,7 @@ import {
   wzKeys,
 } from "@/lib/workzone-queries";
 import { controlReasonText, isShown, PERMISSION_MODES, RUNTIMES, RuntimeLogo } from "./meta";
-import { preferencesForStart, resolveStartMode } from "./new-session-mode";
+import { keptPick, preferencesForStart, resolveStartMode } from "./new-session-mode";
 import {
   AccountLine,
   AddServerLink,
@@ -402,6 +402,14 @@ export function NewSessionDialog({
   useEffect(() => {
     if (effort !== "default" && !efforts.some((e) => e.value === effort)) setEffort("default");
   }, [effort, efforts]);
+  const startOptions = useMemo(
+    () => modeOptions.map((o) => ({ value: o.meta.value, available: o.available })),
+    [modeOptions],
+  );
+  // A pick the device, runtime or model now shown does not offer is dropped for good (review IN-05).
+  useEffect(() => {
+    setPicked((p) => keptPick(p, startOptions));
+  }, [startOptions]);
   // The mode shown: a pick the device offers, else the preference lowered to what it offers, with the note (D-04).
   const {
     mode,
@@ -410,7 +418,7 @@ export function NewSessionDialog({
   } = resolveStartMode({
     prefs: preferencesForStart(prefs),
     picked,
-    options: modeOptions.map((o) => ({ value: o.meta.value, available: o.available })),
+    options: startOptions,
     optionsFinal: !!rc,
   });
 

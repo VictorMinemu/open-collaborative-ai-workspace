@@ -4,7 +4,7 @@ import {
   type WorkZoneUserPreferences,
 } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { preferencesForStart, resolveStartMode, startModeNote } from "./new-session-mode";
+import { keptPick, preferencesForStart, resolveStartMode, startModeNote } from "./new-session-mode";
 
 /**
  * 07.13.1.1.3 D-04: which mode the New session dialog shows, the note when the preferred one is lowered, and whether
@@ -175,6 +175,18 @@ describe("preferencesForStart (review IN-01)", () => {
     expect(preferencesForStart({ data: p, isError: false })).toEqual(p);
     expect(preferencesForStart({ data: undefined, isError: false })).toBeUndefined();
     expect(preferencesForStart({ data: p, isError: true })).toBeUndefined();
+  });
+});
+
+describe("keptPick (review IN-05)", () => {
+  it("drops a pick the current device, runtime or model does not offer, for good", () => {
+    expect(keptPick("fullAccess", opts(["default", "acceptEdits", "plan"]))).toBeNull();
+    expect(keptPick("fullAccess", opts(["default", "fullAccess"]))).toBe("fullAccess");
+    expect(keptPick(null, opts(ALL))).toBeNull();
+  });
+
+  it("keeps it while there is no option list at all", () => {
+    expect(keptPick("plan", [])).toBe("plan");
   });
 });
 
