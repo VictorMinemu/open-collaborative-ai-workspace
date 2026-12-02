@@ -38,7 +38,7 @@ and [ADR-0038](0038-bot-work-zone-orchestration.md) (a proposal never passes a m
 
 ### 1. One preference per member, on the server (D-01)
 
-Table `app.work_zone_user_preferences` (additive migration `<ts>_work_zone_user_preferences`, chained after
+Table `app.work_zone_user_preferences` (additive migration `20261202162741_work_zone_user_preferences`, chained after
 `20261201161257_session_settled`): `organization_id`, `user_id`, `default_permission_mode` text not null default
 `'default'`, `remember_last_mode` boolean not null default `true`, `last_permission_mode` text null, `updated_at`;
 primary key (organization_id, user_id); both mode columns checked against the `PermissionMode` set
