@@ -53,4 +53,5 @@ export * from "./work-session-files";
 export * from "./work-session-tools";
 export * from "./work-zone-memory";
 export * from "./work-zone-policy";
+export * from "./work-zone-preferences";
 export * from "./work-zone-proposals";

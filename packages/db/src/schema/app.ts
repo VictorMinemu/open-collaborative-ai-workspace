@@ -1593,6 +1593,31 @@ export const workZonePolicies = appSchema.table(
   ],
 );
 
+/**
+ * Phase 07.13.1.1.3 (D-01, D-03; ADR-0050): a member's own Work Zone start preference, one row per member and
+ * organization; an absent row means the defaults. The member's own row only (RESTRICTIVE `personal_owner_only` in
+ * post-migrate.sql). `last_permission_mode` is written only by the API, on the person's own start and accepted mode
+ * change. It only preselects the New session dialog; the start mode is still decided by the API (ADR-0012).
+ */
+export const workZoneUserPreferences = appSchema.table(
+  "work_zone_user_preferences",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    defaultPermissionMode: text("default_permission_mode", { enum: PERMISSION_MODES })
+      .notNull()
+      .default("default"),
+    rememberLastMode: boolean("remember_last_mode").notNull().default(true),
+    lastPermissionMode: text("last_permission_mode", { enum: PERMISSION_MODES }),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId] }),
+    modeCheck("work_zone_user_preferences_default_mode_ck", t.defaultPermissionMode),
+    modeCheck("work_zone_user_preferences_last_mode_ck", t.lastPermissionMode),
+  ],
+);
+
 export const deviceEnrollments = appSchema.table(
   "device_enrollments",
   {
