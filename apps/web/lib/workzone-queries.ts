@@ -33,7 +33,7 @@ import {
 } from "@ocw/contracts";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { api } from "./api";
+import { api, isApiError } from "./api";
 import { useMe } from "./queries";
 import { useRealtimeStatus, useTopic } from "./realtime";
 
@@ -176,18 +176,27 @@ export function useCreateWorkSession() {
 
 /**
  * The member's own Work Zone start preference (07.13.1.1.3 D-01, D-04; ADR-0050): what the New session dialog opens
- * on. Read fresh on every open (`staleTime: 0`) so another client's change counts; a failed read is not retried (the
- * dialog opens on Supervised, no error).
+ * on. Read fresh on every open (`staleTime: 0`) so another client's change counts; by default a failed read is not
+ * retried (the dialog opens on Supervised, no error). Settings › Work Zone passes `settingsPreferencesRetry`.
  */
-export function useWorkZonePreferences(enabled = true) {
+export function useWorkZonePreferences(
+  enabled = true,
+  opts: { retry?: false | ((failureCount: number, error: Error) => boolean) } = {},
+) {
   return useQuery({
     enabled,
     queryKey: wzKeys.preferences,
     queryFn: ({ signal }) =>
       api.get("/api/v1/me/work-zone-preferences", { schema: WorkZoneUserPreferences, signal }),
     staleTime: 0,
-    retry: false,
+    retry: opts.retry ?? false,
   });
+}
+
+/** Settings › Work Zone (review IN-04): a transient failure is retried twice; a refusal (403, 404) never. */
+export function settingsPreferencesRetry(failureCount: number, error: unknown): boolean {
+  if (isApiError(error, 403) || isApiError(error, 404)) return false;
+  return failureCount < 2;
 }
 
 /** Saves one or both editable keys (D-05); the cache takes the saved row. */

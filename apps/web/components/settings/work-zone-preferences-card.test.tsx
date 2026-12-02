@@ -2,7 +2,8 @@ import { DEFAULT_WORK_ZONE_USER_PREFERENCES, type WorkZoneUserPreferences } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { PERMISSION_MODES } from "@/components/work-zone/meta";
-import { lastUsedLine, WorkZonePreferencesForm } from "./work-zone-preferences-card";
+import { ApiRequestError } from "@/lib/api";
+import { lastUsedLine, PreferencesLoadError, WorkZonePreferencesForm } from "./work-zone-preferences-card";
 
 /**
  * Settings › Work Zone (07.13.1.1.3 D-05, ADR-0050): the member's own start preference. Static markup in node: the
@@ -89,6 +90,29 @@ describe("WorkZonePreferencesForm", () => {
     const html = render(prefs());
     for (const m of PERMISSION_MODES) expect(tagOf(html, `wz-prefs-mode-${m.value}`)).toContain("min-h-11");
     expect(tagOf(html, "wz-prefs-remember-row")).toContain("min-h-11");
+  });
+});
+
+/** Review IN-04: a load error says what happened and offers Try again; a role that can't start sessions is told so. */
+describe("PreferencesLoadError", () => {
+  const renderError = (error: unknown) =>
+    renderToStaticMarkup(<PreferencesLoadError error={error} onRetry={() => {}} retrying={false} />);
+
+  it("a role without work_session.create reads a plain sentence, no raw 403 and no retry", () => {
+    const html = renderError(new ApiRequestError(403, "forbidden", "Forbidden: work_session.create"));
+    expect(text(html)).toBe(
+      "Your role can't start Work Zone sessions, so there's no start mode to set here.",
+    );
+    expect(html).toContain('data-testid="wz-prefs-forbidden"');
+    expect(html).not.toContain("Try again");
+  });
+
+  it("any other failure names what failed and offers Try again", () => {
+    for (const error of [new ApiRequestError(0, "network", "Failed to fetch"), new Error("boom")]) {
+      const html = renderError(error);
+      expect(text(html)).toContain("Couldn't load your Work Zone preferences");
+      expect(text(html)).toContain("Try again");
+    }
   });
 });
 

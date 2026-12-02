@@ -3,13 +3,18 @@
 import type { UpdateWorkZoneUserPreferencesRequest, WorkZoneUserPreferences } from "@ocw/contracts";
 import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { PERMISSION_MODES, permissionModeMeta } from "@/components/work-zone/meta";
 import { onRadioGroupKeyDown, RowCheck, radioRowClass } from "@/components/work-zone/new-session-sections";
-import { errorMessage } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { useSaveWorkZonePreferences, useWorkZonePreferences } from "@/lib/workzone-queries";
+import {
+  settingsPreferencesRetry,
+  useSaveWorkZonePreferences,
+  useWorkZonePreferences,
+} from "@/lib/workzone-queries";
 import { preferenceSaves } from "./preference-saves";
 
 /**
@@ -18,7 +23,7 @@ import { preferenceSaves } from "./preference-saves";
  * any mode can be saved here and a device that does not offer it lowers it with a note.
  */
 export function WorkZonePreferencesCard() {
-  const prefs = useWorkZonePreferences();
+  const prefs = useWorkZonePreferences(true, { retry: settingsPreferencesRetry });
   const save = useSaveWorkZonePreferences();
   return (
     <section className="grid gap-3" aria-labelledby="wz-prefs-heading" data-testid="wz-prefs-card">
@@ -33,13 +38,49 @@ export function WorkZonePreferencesCard() {
       {prefs.isPending ? (
         <Skeleton className="h-[26rem] rounded-2xl" />
       ) : prefs.isError ? (
-        <p className="rounded-2xl border bg-card px-4 py-3 text-muted-foreground text-sm">
-          {errorMessage(prefs.error)}
-        </p>
+        <PreferencesLoadError
+          error={prefs.error}
+          onRetry={() => void prefs.refetch()}
+          retrying={prefs.isFetching}
+        />
       ) : (
         <WorkZonePreferencesForm saved={prefs.data} onChange={(patch) => save.mutateAsync(patch)} />
       )}
     </section>
+  );
+}
+
+/**
+ * The card when the preference could not be read (review IN-04): a role without `work_session.create` (the module may
+ * still be on) is told so in words; any other failure names what failed and offers Try again.
+ */
+export function PreferencesLoadError({
+  error,
+  onRetry,
+  retrying,
+}: {
+  error: unknown;
+  onRetry: () => void;
+  retrying: boolean;
+}) {
+  if (isApiError(error, 403)) {
+    return (
+      <p
+        data-testid="wz-prefs-forbidden"
+        className="rounded-2xl border border-dashed px-4 py-6 text-center text-muted-foreground text-sm"
+      >
+        Your role can't start Work Zone sessions, so there's no start mode to set here.
+      </p>
+    );
+  }
+  return (
+    <div className="rounded-2xl border bg-card">
+      <ServerUnreachable
+        title="Couldn't load your Work Zone preferences"
+        onRetry={onRetry}
+        retrying={retrying}
+      />
+    </div>
   );
 }
 

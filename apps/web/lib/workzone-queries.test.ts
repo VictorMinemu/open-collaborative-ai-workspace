@@ -8,7 +8,7 @@ import {
 } from "@ocw/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./api";
+import { ApiRequestError, api } from "./api";
 import {
   applySessionFrame,
   assignPreviewOptions,
@@ -16,6 +16,7 @@ import {
   mergeSessionSnapshot,
   renameSessionOptions,
   sessionListStale,
+  settingsPreferencesRetry,
   settleSessionOptions,
   wzKeys,
 } from "./workzone-queries";
@@ -402,5 +403,18 @@ describe("Settle and Move back to active requests (07.13.1.1.2)", () => {
     row = qc.getQueryData<WorkSessionList>(wzKeys.sessions)?.sessions[0];
     expect(row?.settledAt).toBeNull();
     expect(row?.canArchive).toBe(true);
+  });
+});
+
+/** Review IN-04: Settings › Work Zone retries a transient failure twice, never a refusal (the New session dialog none). */
+describe("settingsPreferencesRetry", () => {
+  it("retries a network or server failure twice, a 403 or 404 never", () => {
+    const offline = new ApiRequestError(0, "network", "Failed to fetch");
+    const server = new ApiRequestError(500, "internal", "boom");
+    expect(settingsPreferencesRetry(0, offline)).toBe(true);
+    expect(settingsPreferencesRetry(1, server)).toBe(true);
+    expect(settingsPreferencesRetry(2, server)).toBe(false);
+    expect(settingsPreferencesRetry(0, new ApiRequestError(403, "forbidden", "Forbidden"))).toBe(false);
+    expect(settingsPreferencesRetry(0, new ApiRequestError(404, "not_found", "Not found"))).toBe(false);
   });
 });
