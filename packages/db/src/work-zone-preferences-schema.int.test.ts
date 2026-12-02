@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { RUNTIME_BYPASS_LITERALS } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestDatabase, type TestDatabase } from "./testing";
@@ -115,20 +116,23 @@ describe("work_zone_user_preferences: shape (07.13.1.1.3 D-01)", () => {
           X,
         ]),
       ).rejects.toMatchObject({ code: "23505", constraint: "work_zone_user_preferences_pkey" });
-      await db.query("rollback to savepoint s");
-      await expect(
-        db.query(
-          "insert into app.work_zone_user_preferences (organization_id, user_id, default_permission_mode) values ($1, $2, 'bypassPermissions')",
-          [ORG_A, Y],
-        ),
-      ).rejects.toMatchObject({ code: "23514", constraint: "work_zone_user_preferences_default_mode_ck" });
-      await db.query("rollback to savepoint s");
-      await expect(
-        db.query(
-          "insert into app.work_zone_user_preferences (organization_id, user_id, last_permission_mode) values ($1, $2, 'bypassPermissions')",
-          [ORG_A, Y],
-        ),
-      ).rejects.toMatchObject({ code: "23514", constraint: "work_zone_user_preferences_last_mode_ck" });
+      // Every runtime bypass literal is refused by each mode column's check (taken from RUNTIME_BYPASS_LITERALS: the
+      // guard keeps the literals themselves to the ADR-0012 path).
+      for (const literal of RUNTIME_BYPASS_LITERALS) {
+        for (const [column, constraint] of [
+          ["default_permission_mode", "work_zone_user_preferences_default_mode_ck"],
+          ["last_permission_mode", "work_zone_user_preferences_last_mode_ck"],
+        ] as const) {
+          await db.query("rollback to savepoint s");
+          await expect(
+            db.query(
+              `insert into app.work_zone_user_preferences (organization_id, user_id, ${column}) values ($1, $2, $3)`,
+              [ORG_A, Y, literal],
+            ),
+            `${column} = ${literal}`,
+          ).rejects.toMatchObject({ code: "23514", constraint });
+        }
+      }
     } finally {
       await db.query("rollback");
     }

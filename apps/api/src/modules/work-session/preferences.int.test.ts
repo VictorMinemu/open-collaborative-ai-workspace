@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_WORK_ZONE_USER_PREFERENCES } from "@ocw/contracts";
+import { DEFAULT_WORK_ZONE_USER_PREFERENCES, RUNTIME_BYPASS_LITERALS } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
@@ -150,12 +150,13 @@ describe("GET / PUT /me/work-zone-preferences (07.13.1.1.3 D-02)", () => {
     expect((await rowOf(samId))!.updated_at).toBe(before!.updated_at);
   });
 
-  it("400 for an empty body, the API-only last mode, a runtime literal and a wrong type; nothing written", async () => {
+  it("400 for an empty body, the API-only last mode, every runtime literal and a wrong type; nothing written", async () => {
     const before = await rowOf(samId);
     for (const body of [
       {},
       { lastPermissionMode: "plan" },
-      { defaultPermissionMode: "bypassPermissions" },
+      // The runtime bypass literals come from the contracts (the guard keeps them to the ADR-0012 path).
+      ...RUNTIME_BYPASS_LITERALS.map((literal) => ({ defaultPermissionMode: literal })),
       { rememberLastMode: "no" },
     ]) {
       const res = await sam.request("PUT", PATH, body);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RUNTIME_BYPASS_LITERALS } from "./session-events";
 import {
   DEFAULT_WORK_ZONE_USER_PREFERENCES,
   preferredPermissionMode,
@@ -21,19 +22,20 @@ describe("WorkZoneUserPreferences (07.13.1.1.3 D-01, D-02)", () => {
     expect(WorkZoneUserPreferences.parse(saved)).toEqual(saved);
   });
 
-  it("refuses runtime literals in either mode", () => {
-    expect(
-      WorkZoneUserPreferences.safeParse({
-        ...DEFAULT_WORK_ZONE_USER_PREFERENCES,
-        defaultPermissionMode: "bypassPermissions",
-      }).success,
-    ).toBe(false);
-    expect(
-      WorkZoneUserPreferences.safeParse({
-        ...DEFAULT_WORK_ZONE_USER_PREFERENCES,
-        lastPermissionMode: "danger-full-access",
-      }).success,
-    ).toBe(false);
+  it("refuses every runtime bypass literal in either mode", () => {
+    // Taken from RUNTIME_BYPASS_LITERALS (the guard keeps the literals themselves to the ADR-0012 path).
+    for (const literal of RUNTIME_BYPASS_LITERALS) {
+      for (const key of ["defaultPermissionMode", "lastPermissionMode"] as const) {
+        expect(
+          WorkZoneUserPreferences.safeParse({ ...DEFAULT_WORK_ZONE_USER_PREFERENCES, [key]: literal })
+            .success,
+          `${key} = ${literal}`,
+        ).toBe(false);
+      }
+      expect(UpdateWorkZoneUserPreferencesRequest.safeParse({ defaultPermissionMode: literal }).success).toBe(
+        false,
+      );
+    }
   });
 });
 
