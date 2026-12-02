@@ -21,6 +21,7 @@ import {
   topic,
   type UpdateDeviceRequest,
   type UpdatePromptRequest,
+  type UpdateWorkZoneUserPreferencesRequest,
   WorkApproval,
   WorkPrompt,
   WorkSession,
@@ -28,6 +29,7 @@ import {
   WorkSessionDiff,
   WorkSessionList,
   WorkSessionRemovedEvent,
+  WorkZoneUserPreferences,
 } from "@ocw/contracts";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
@@ -44,6 +46,8 @@ export const wzKeys = {
   controls: (id: string) => ["wz", "controls", id] as const,
   runtimeControls: (deviceId: string, runtime: RuntimeId) =>
     ["wz", "controls", "runtime", deviceId, runtime] as const,
+  /** The member's own start preference (07.13.1.1.3, ADR-0050). */
+  preferences: ["wz", "preferences"] as const,
 };
 
 // ---- devices & projects ----
@@ -162,7 +166,37 @@ export function useCreateWorkSession() {
   return useMutation({
     mutationFn: (body: CreateWorkSessionRequest) =>
       api.post("/api/v1/work-sessions", { body, schema: WorkSession }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: wzKeys.sessions }),
+    onSuccess: () => {
+      // The API may have recorded the start mode as the person's last used one (07.13.1.1.3 D-03).
+      void qc.invalidateQueries({ queryKey: wzKeys.preferences });
+      return qc.invalidateQueries({ queryKey: wzKeys.sessions });
+    },
+  });
+}
+
+/**
+ * The member's own Work Zone start preference (07.13.1.1.3 D-01, D-04; ADR-0050): what the New session dialog opens
+ * on. Read fresh on every open (`staleTime: 0`) so another client's change counts; a failed read is not retried (the
+ * dialog opens on Supervised, no error).
+ */
+export function useWorkZonePreferences(enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: wzKeys.preferences,
+    queryFn: ({ signal }) =>
+      api.get("/api/v1/me/work-zone-preferences", { schema: WorkZoneUserPreferences, signal }),
+    staleTime: 0,
+    retry: false,
+  });
+}
+
+/** Saves one or both editable keys (D-05); the cache takes the saved row. */
+export function useSaveWorkZonePreferences() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: UpdateWorkZoneUserPreferencesRequest) =>
+      api.put("/api/v1/me/work-zone-preferences", { body, schema: WorkZoneUserPreferences }),
+    onSuccess: (saved) => qc.setQueryData(wzKeys.preferences, saved),
   });
 }
 
@@ -223,7 +257,10 @@ export function useUpdateSessionSettings(sessionId: string) {
   return useMutation({
     mutationFn: (body: SessionSettingsPatch) =>
       api.patch(`/api/v1/work-sessions/${sessionId}/settings`, { body, schema: WorkSession }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: wzKeys.preferences });
+      return qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) });
+    },
   });
 }
 
@@ -240,7 +277,9 @@ export function useSessionCommand(sessionId: string) {
         schema: SessionCommandResult,
       }),
     onSuccess: (result) => {
-      if (result.kind === "settings") void qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) });
+      if (result.kind !== "settings") return;
+      void qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) });
+      void qc.invalidateQueries({ queryKey: wzKeys.preferences });
     },
   });
 }

@@ -15,6 +15,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "notifications",
       "digest",
       "ai-chat",
+      "work-zone",
       "connections",
       "keychain",
     ]);
@@ -26,13 +27,14 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "security",
       "notifications",
       "ai-chat",
+      "work-zone",
     ]);
   });
 
   it("Bots off: Keychain stays while the member has keys to manage, so they can find and delete them", () => {
     expect(
       ids(["connector.connect", "vault.use", "automation.create"], { connections: false, keychain: true }),
-    ).toEqual(["profile", "security", "notifications", "ai-chat", "keychain"]);
+    ).toEqual(["profile", "security", "notifications", "ai-chat", "work-zone", "keychain"]);
   });
 
   it("Bots off: Connections stays while the member has something to withdraw (#196)", () => {
@@ -52,6 +54,21 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
         connections: false,
         keychain: true,
       }),
-    ).toEqual(["profile", "security", "notifications", "keychain"]);
+    ).toEqual(["profile", "security", "notifications", "work-zone", "keychain"]);
+  });
+
+  it("Work Zone sits right after AI chat and leaves once starting sessions is decided off (07.13.1.1.3 D-05)", () => {
+    const all = ids([], nothingToKeep);
+    expect(all.slice(all.indexOf("ai-chat"), all.indexOf("ai-chat") + 2)).toEqual(["ai-chat", "work-zone"]);
+    expect(ids(["work_session.create"], nothingToKeep)).toEqual([
+      "profile",
+      "security",
+      "notifications",
+      "digest",
+      "ai-chat",
+      "connections",
+      "keychain",
+    ]);
+    expect(ids(["work_session.create"], { connections: true, keychain: true })).not.toContain("work-zone");
   });
 });

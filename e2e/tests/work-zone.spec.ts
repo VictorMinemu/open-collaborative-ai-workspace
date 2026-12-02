@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { apiAs, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
+import { opensOnSupervised } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -102,7 +103,10 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     await expect(card).toContainText("Claude Code");
     await shot(page, `workzone-devices-${tag}`);
 
-    // ---- new session
+    // ---- new session (the dialog opens on Supervised, so the fake asks before writing: 07.13.1.1.3)
+    const prefsApi = await apiAs(ADMIN);
+    await opensOnSupervised(prefsApi);
+    await prefsApi.dispose();
     await page.goto("/work-zone");
     await page.getByTestId("new-session").click();
     const dialog = page.getByTestId("new-session-dialog");

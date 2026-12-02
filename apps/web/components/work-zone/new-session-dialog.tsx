@@ -54,9 +54,11 @@ import {
   useDevices,
   useProjects,
   useRuntimeControls,
+  useWorkZonePreferences,
   wzKeys,
 } from "@/lib/workzone-queries";
 import { controlReasonText, isShown, PERMISSION_MODES, RUNTIMES, RuntimeLogo } from "./meta";
+import { resolveStartMode } from "./new-session-mode";
 import {
   AccountLine,
   AddServerLink,
@@ -303,7 +305,10 @@ export function NewSessionDialog({
   const [runtime, setRuntime] = useState<RuntimeId>("claude-code");
   const [model, setModel] = useState("default");
   const [effort, setEffort] = useState("default");
-  const [mode, setMode] = useState<PermissionMode>("default");
+  /** A mode the person chose in this dialog (null = follow their preference); reset on every open (D-04). */
+  const [picked, setPicked] = useState<PermissionMode | null>(null);
+  // 07.13.1.1.3 (D-04, ADR-0050): the person's own start preference, read fresh on each open.
+  const prefs = useWorkZonePreferences(open);
   const [worktree, setWorktree] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -316,6 +321,7 @@ export function NewSessionDialog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when the dialog opens, never on a later change
   useEffect(() => {
     if (!open) return;
+    setPicked(null);
     const last = readNewSessionPrefs().runtime;
     if (last && last !== runtime) {
       setRuntime(last);
@@ -393,13 +399,17 @@ export function NewSessionDialog({
   useEffect(() => {
     if (effort !== "default" && !efforts.some((e) => e.value === effort)) setEffort("default");
   }, [effort, efforts]);
-  useEffect(() => {
-    if (modeOptions.length === 0 || modeOptions.some((o) => o.meta.value === mode && o.available)) return;
-    const fallback =
-      modeOptions.find((o) => o.meta.value === "default" && o.available) ??
-      modeOptions.find((o) => o.available);
-    if (fallback) setMode(fallback.meta.value);
-  }, [modeOptions, mode]);
+  // The mode shown: a pick the device offers, else the preference lowered to what it offers, with the note (D-04).
+  const {
+    mode,
+    note: modeNote,
+    remember,
+  } = resolveStartMode({
+    prefs: prefs.data,
+    picked,
+    options: modeOptions.map((o) => ({ value: o.meta.value, available: o.available })),
+    optionsFinal: !!rc,
+  });
 
   useEffect(() => {
     // Prefer a runtime that is ready on the chosen device.
@@ -454,6 +464,8 @@ export function NewSessionDialog({
         projectId: project.id,
         runtime,
         permissionMode: mode,
+        // Only a mode the person chose becomes their last used one (D-03): not a lowered or unloaded preference.
+        ...(remember ? {} : { rememberMode: false }),
         worktree: tree.checked,
         ...(visibility ? { visibility } : {}),
         ...(model !== "default" ? { model } : {}),
@@ -700,7 +712,10 @@ export function NewSessionDialog({
                         </span>
                       </span>
                       {mode === "fullAccess" ? (
-                        <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 font-medium text-[12px] text-amber-800 dark:text-amber-300">
+                        <span
+                          data-testid="new-session-full-access-pill"
+                          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 font-medium text-[12px] text-amber-800 dark:text-amber-300"
+                        >
                           <LockOpen aria-hidden className="size-3.5" />
                           Full access
                         </span>
@@ -806,7 +821,7 @@ export function NewSessionDialog({
                                   tabIndex={modeStop === meta.value ? 0 : -1}
                                   data-testid={`mode-${meta.value}`}
                                   disabled={!ok}
-                                  onClick={() => setMode(meta.value)}
+                                  onClick={() => setPicked(meta.value)}
                                   className={cn(radioRowClass, "items-start")}
                                 >
                                   <Icon
@@ -845,6 +860,14 @@ export function NewSessionDialog({
                               );
                             })}
                           </div>
+                          {modeNote ? (
+                            <p
+                              data-testid="new-session-mode-note"
+                              className="text-muted-foreground text-xs leading-snug"
+                            >
+                              {modeNote}
+                            </p>
+                          ) : null}
                         </div>
 
                         {/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control inside the label */}

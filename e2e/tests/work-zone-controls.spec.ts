@@ -3,6 +3,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { isExposed } from "../../packages/contracts/src/runtime-controls/index.ts";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
+import { opensOnSupervised } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -374,6 +375,8 @@ test("New session dialog: only the chosen device's catalog models and the modes 
     expect(policy.ok(), await policy.text()).toBe(true);
     device = await startFakeDevice(adminApi, { name: `E2E New session ${tag}`, projectName });
 
+    // The admin's earlier sessions recorded a last mode; this test reads the dialog opening on Supervised (07.13.1.1.3).
+    await opensOnSupervised(adminApi);
     await signIn(page);
     await page.goto("/work-zone");
     await page.getByTestId("new-session").click();

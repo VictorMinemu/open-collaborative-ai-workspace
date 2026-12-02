@@ -3,8 +3,9 @@ import type { RuntimeId } from "@ocw/contracts";
 /**
  * What the New session dialog opens on next time: the repository and the agent the viewer last started a session
  * with. A per-viewer convenience in this browser only (never shared, never trusted: the dialog re-checks the repository
- * against `GET /projects` and the agent against the device). Permission modes are never remembered, so a riskier mode
- * is never preselected.
+ * against `GET /projects` and the agent against the device). The permission mode the dialog opens on is the person's
+ * own server preference (`GET /me/work-zone-preferences`, ADR-0050), which follows them across clients; nothing about
+ * modes is stored in this browser.
  */
 export type NewSessionPrefs = { projectId?: string; runtime?: RuntimeId };
 

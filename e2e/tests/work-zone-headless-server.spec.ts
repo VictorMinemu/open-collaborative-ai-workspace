@@ -6,6 +6,7 @@ import { type APIRequestContext, type Browser, expect, type Page, test } from "@
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { type HeadlessDevice, type HeadlessServer, startHeadlessServer } from "../support/headless-server";
 import { approvePairingInUi } from "../support/pairing";
+import { opensOnSupervised } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -117,6 +118,10 @@ test.beforeAll(async () => {
   });
   adminApi = await apiAs(ADMIN);
   samId = await ensureMember(adminApi, SAM, "developer");
+  // Sam's sessions here start from the dialog on Supervised (07.13.1.1.3: it follows his last mode otherwise).
+  const samApi = await apiAs(SAM);
+  await opensOnSupervised(samApi);
+  await samApi.dispose();
 });
 
 test.afterAll(async () => {

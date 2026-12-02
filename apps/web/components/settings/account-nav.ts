@@ -1,5 +1,14 @@
 import type { Permission } from "@ocw/contracts";
-import { Bell, KeyRound, Link2, Newspaper, ShieldCheck, Sparkles, UserRound } from "lucide-react";
+import {
+  Bell,
+  KeyRound,
+  Link2,
+  Newspaper,
+  ShieldCheck,
+  Sparkles,
+  SquareTerminal,
+  UserRound,
+} from "lucide-react";
 import type { SettingsSection } from "./settings-nav";
 
 /**
@@ -19,6 +28,15 @@ export const ACCOUNT_SECTIONS: readonly SettingsSection[] = [
     permission: "automation.create",
   },
   { id: "ai-chat", label: "AI chat", href: "/settings/ai-chat", icon: Sparkles, permission: "ai_chat.use" },
+  // Phase 07.13.1.1.3 (D-05): the member's own start preference; it leaves once starting Work Zone sessions is decided
+  // off, the Work Zone module included.
+  {
+    id: "work-zone",
+    label: "Work Zone",
+    href: "/settings/work-zone",
+    icon: SquareTerminal,
+    permission: "work_session.create",
+  },
   // Phase 07.4 (UI-SPEC Layout › Navigation): the member's own accounts and keys, both in the Bots module (ADR-0024).
   {
     id: "connections",

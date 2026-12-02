@@ -16,6 +16,7 @@ import {
 } from "../support/layout";
 import { apiRequests, finishedBodies } from "../support/responses";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
+import { opensOnSupervised } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -154,6 +155,8 @@ test("new session: grouped repositories, one 'Visible to' line, a draft choice a
     const payroll = await createTeamProject(f.api, { name: payrollName, members: [] });
     f.projects.push(payroll);
     await linkRepo(f.api, payroll.unitId, own.projectId);
+    // Her sessions here start in Supervised and the summary row says so (07.13.1.1.3: the dialog follows her last mode).
+    await opensOnSupervised(piaApi);
 
     const pia = await openAs(browser, PIA, info.project.name);
     f.contexts.push(pia.context);
