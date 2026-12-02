@@ -1,8 +1,9 @@
 import type { Project } from "@ocw/contracts";
+import type { KeyboardEvent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { groupRepos } from "@/lib/new-session-groups";
-import { ProjectList, ProjectsEmpty, ProjectsLoading } from "./new-session-sections";
+import { onRadioGroupKeyDown, ProjectList, ProjectsEmpty, ProjectsLoading } from "./new-session-sections";
 
 /**
  * The New session dialog's Project step (owner feedback 2026-11-06, "the panel is chaos"): one bordered list with the
@@ -122,5 +123,37 @@ describe("ProjectsEmpty", () => {
     expect(out).toContain("Add project from this computer");
     const web = renderToStaticMarkup(<ProjectsEmpty kind="no-projects" canPair desktop={false} />);
     expect(web).not.toContain("Add project from this computer");
+  });
+});
+
+/** Arrow keys in a radio group: the dialog's groups choose as they move; Settings' (select: false) only move focus. */
+describe("onRadioGroupKeyDown", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function group(n: number, focused: number) {
+    const radios = Array.from({ length: n }, () => ({ focus: vi.fn(), click: vi.fn() }));
+    vi.stubGlobal("document", { activeElement: radios[focused] });
+    const event = {
+      key: "ArrowDown",
+      preventDefault: vi.fn(),
+      currentTarget: { querySelectorAll: () => radios },
+    } as unknown as KeyboardEvent<HTMLElement>;
+    return { radios, event };
+  }
+
+  it("focuses and chooses the next option by default", () => {
+    const { radios, event } = group(3, 0);
+    onRadioGroupKeyDown(event);
+    expect(radios[1]!.focus).toHaveBeenCalledOnce();
+    expect(radios[1]!.click).toHaveBeenCalledOnce();
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+  });
+
+  it("only moves focus with select: false (Space or Enter chooses, so arrowing past an option saves nothing)", () => {
+    const { radios, event } = group(5, 0);
+    onRadioGroupKeyDown(event, { select: false });
+    expect(radios[1]!.focus).toHaveBeenCalledOnce();
+    for (const r of radios) expect(r.click).not.toHaveBeenCalled();
+    expect(event.preventDefault).toHaveBeenCalledOnce();
   });
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import type { UpdateWorkZoneUserPreferencesRequest, WorkZoneUserPreferences } from "@ocw/contracts";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -10,6 +10,7 @@ import { onRadioGroupKeyDown, RowCheck, radioRowClass } from "@/components/work-
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useSaveWorkZonePreferences, useWorkZonePreferences } from "@/lib/workzone-queries";
+import { preferenceSaves } from "./preference-saves";
 
 /**
  * Settings › Work Zone (07.13.1.1.3 D-05, ADR-0050): the member's own start preference. It only chooses what the New
@@ -53,33 +54,35 @@ const FULL_ACCESS_HINT =
   "Commands and edits run without prompts. Your organization and each device must still allow it.";
 
 /**
- * The form: a local draft so a click shows at once; each change saves only the changed key with the toast "Saved", and
- * a refused save puts back what was saved.
+ * The form: a local draft so a choice shows at once; each change saves only the changed key with the toast "Saved",
+ * one save at a time in the order they were made (review WR-02), and a refused save goes back to the last saved row.
+ * Arrow keys only move focus in the radio group; Space, Enter or a click chooses (and saves).
  */
 export function WorkZonePreferencesForm({
   saved,
   onChange,
 }: {
   saved: WorkZoneUserPreferences;
-  onChange: (patch: UpdateWorkZoneUserPreferencesRequest) => Promise<unknown>;
+  onChange: (patch: UpdateWorkZoneUserPreferencesRequest) => Promise<WorkZoneUserPreferences>;
 }) {
   const [draft, setDraft] = useState<WorkZoneUserPreferences>(saved);
   const lastUsedId = useId();
+  const send = useRef(onChange);
+  send.current = onChange;
+  const [saves] = useState(() => preferenceSaves(saved, (patch) => send.current(patch)));
 
   // A save elsewhere (another tab, a start that recorded the last mode) arrives as new saved values.
   useEffect(() => {
-    setDraft(saved);
-  }, [saved]);
+    setDraft(saves.confirm(saved));
+  }, [saves, saved]);
 
   async function change(patch: UpdateWorkZoneUserPreferencesRequest) {
-    setDraft((d) => ({ ...d, ...patch }));
-    try {
-      await onChange(patch);
-      toast.success("Saved");
-    } catch (err) {
-      setDraft(saved);
-      toast.error("Couldn't save your Work Zone preferences", { description: errorMessage(err) });
-    }
+    const done = saves.change(patch);
+    setDraft(saves.shown());
+    const result = await done;
+    setDraft(result.shown);
+    if (result.ok) toast.success("Saved");
+    else toast.error("Couldn't save your Work Zone preferences", { description: errorMessage(result.error) });
   }
 
   return (
@@ -92,7 +95,7 @@ export function WorkZonePreferencesForm({
           className="divide-y overflow-hidden rounded-lg border"
           role="radiogroup"
           aria-label="Default permission mode"
-          onKeyDown={onRadioGroupKeyDown}
+          onKeyDown={(e) => onRadioGroupKeyDown(e, { select: false })}
         >
           {PERMISSION_MODES.map((meta) => {
             const Icon = meta.icon;
