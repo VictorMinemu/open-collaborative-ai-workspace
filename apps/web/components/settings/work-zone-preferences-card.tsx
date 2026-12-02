@@ -1,0 +1,168 @@
+"use client";
+
+import type { UpdateWorkZoneUserPreferencesRequest, WorkZoneUserPreferences } from "@ocw/contracts";
+import { useEffect, useId, useState } from "react";
+import { toast } from "sonner";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { PERMISSION_MODES, permissionModeMeta } from "@/components/work-zone/meta";
+import { onRadioGroupKeyDown, RowCheck, radioRowClass } from "@/components/work-zone/new-session-sections";
+import { errorMessage } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { useSaveWorkZonePreferences, useWorkZonePreferences } from "@/lib/workzone-queries";
+
+/**
+ * Settings › Work Zone (07.13.1.1.3 D-05, ADR-0050): the member's own start preference. It only chooses what the New
+ * session dialog opens on; the API still decides every start mode (ADR-0012: org policy ∩ device opt-in ∩ grain), so
+ * any mode can be saved here and a device that does not offer it lowers it with a note.
+ */
+export function WorkZonePreferencesCard() {
+  const prefs = useWorkZonePreferences();
+  const save = useSaveWorkZonePreferences();
+  return (
+    <section className="grid gap-3" aria-labelledby="wz-prefs-heading" data-testid="wz-prefs-card">
+      <div>
+        <h2 id="wz-prefs-heading" className="font-semibold text-[15px] tracking-tight">
+          New sessions
+        </h2>
+        <p className="mt-0.5 text-muted-foreground text-sm">
+          The permission mode the New session dialog starts in. You can still change it for any session.
+        </p>
+      </div>
+      {prefs.isPending ? (
+        <Skeleton className="h-[26rem] rounded-2xl" />
+      ) : prefs.isError ? (
+        <p className="rounded-2xl border bg-card px-4 py-3 text-muted-foreground text-sm">
+          {errorMessage(prefs.error)}
+        </p>
+      ) : (
+        <WorkZonePreferencesForm saved={prefs.data} onChange={(patch) => save.mutateAsync(patch)} />
+      )}
+    </section>
+  );
+}
+
+/** "Last used: {Mode}", or "Not used yet" before the person chose any mode (D-05). */
+export function lastUsedLine(prefs: WorkZoneUserPreferences): string {
+  const last = prefs.lastPermissionMode;
+  return last ? `Last used: ${permissionModeMeta(last)?.label ?? last}` : "Not used yet";
+}
+
+/** Full access in Settings: what it does and what still decides it (D-05). */
+const FULL_ACCESS_HINT =
+  "Commands and edits run without prompts. Your organization and each device must still allow it.";
+
+/**
+ * The form: a local draft so a click shows at once; each change saves only the changed key with the toast "Saved", and
+ * a refused save puts back what was saved.
+ */
+export function WorkZonePreferencesForm({
+  saved,
+  onChange,
+}: {
+  saved: WorkZoneUserPreferences;
+  onChange: (patch: UpdateWorkZoneUserPreferencesRequest) => Promise<unknown>;
+}) {
+  const [draft, setDraft] = useState<WorkZoneUserPreferences>(saved);
+  const lastUsedId = useId();
+
+  // A save elsewhere (another tab, a start that recorded the last mode) arrives as new saved values.
+  useEffect(() => {
+    setDraft(saved);
+  }, [saved]);
+
+  async function change(patch: UpdateWorkZoneUserPreferencesRequest) {
+    setDraft((d) => ({ ...d, ...patch }));
+    try {
+      await onChange(patch);
+      toast.success("Saved");
+    } catch (err) {
+      setDraft(saved);
+      toast.error("Couldn't save your Work Zone preferences", { description: errorMessage(err) });
+    }
+  }
+
+  return (
+    <div className="overflow-hidden rounded-2xl border bg-card shadow-xs">
+      <div className="grid gap-2 p-4 sm:p-5">
+        <div className="font-medium text-sm" aria-hidden>
+          Default permission mode
+        </div>
+        <div
+          className="divide-y overflow-hidden rounded-lg border"
+          role="radiogroup"
+          aria-label="Default permission mode"
+          onKeyDown={onRadioGroupKeyDown}
+        >
+          {PERMISSION_MODES.map((meta) => {
+            const Icon = meta.icon;
+            const selected = draft.defaultPermissionMode === meta.value;
+            const warning = meta.tone === "warning";
+            return (
+              <button
+                key={meta.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                tabIndex={selected ? 0 : -1}
+                data-testid={`wz-prefs-mode-${meta.value}`}
+                onClick={() => {
+                  if (!selected) void change({ defaultPermissionMode: meta.value });
+                }}
+                className={cn(radioRowClass, "min-h-11 items-start")}
+              >
+                <Icon
+                  aria-hidden
+                  className={cn(
+                    "mt-0.5 size-4 shrink-0",
+                    warning
+                      ? "text-amber-600 dark:text-amber-400"
+                      : selected
+                        ? "text-primary"
+                        : "text-foreground/80",
+                  )}
+                />
+                <span className="grid min-w-0 flex-1 gap-0.5">
+                  <span className="font-medium text-[13px] leading-tight">{meta.label}</span>
+                  <span
+                    className={cn(
+                      "text-xs leading-snug",
+                      warning ? "text-amber-700 dark:text-amber-300/90" : "text-muted-foreground",
+                    )}
+                  >
+                    {warning ? FULL_ACCESS_HINT : meta.hint}
+                  </span>
+                </span>
+                <RowCheck checked={selected} />
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control inside the label */}
+      <label
+        data-testid="wz-prefs-remember-row"
+        className="flex min-h-11 cursor-pointer items-center justify-between gap-4 border-t p-4 sm:p-5"
+      >
+        <span className="grid min-w-0 gap-0.5">
+          <span className="font-medium text-sm">Start in the last mode I used</span>
+          <span
+            id={lastUsedId}
+            data-testid="wz-prefs-last-used"
+            className="text-[12.5px] text-muted-foreground leading-snug"
+          >
+            {lastUsedLine(draft)}
+          </span>
+        </span>
+        <Switch
+          data-testid="wz-prefs-remember"
+          checked={draft.rememberLastMode}
+          onCheckedChange={(on) => void change({ rememberLastMode: on })}
+          aria-label="Start in the last mode I used"
+          aria-describedby={lastUsedId}
+        />
+      </label>
+    </div>
+  );
+}
