@@ -431,3 +431,111 @@ describe("the API records the last mode a person chose, and nothing else (07.13.
     });
   });
 });
+
+// ---------------------------------------------------------------- overlapping saves (review WR-01)
+
+describe("overlapping PUTs are applied one after the other, each audited from the row it changed (07.13.1.1.3 WR-01)", () => {
+  let riley: TestClient;
+  let rileyId: string;
+  let jo: TestClient;
+  let joId: string;
+
+  beforeAll(async () => {
+    ({ client: riley, userId: rileyId } = await invite(
+      stack,
+      admin,
+      "riley@example.test",
+      "Riley",
+      "developer",
+    ));
+    ({ client: jo, userId: joId } = await invite(stack, admin, "jo@example.test", "Jo", "developer"));
+  }, 180_000);
+
+  type Res = Awaited<ReturnType<TestClient["request"]>>;
+
+  /**
+   * Hold the member's row (an uncommitted insert or a row lock) in a superuser transaction until every PUT waits on it,
+   * then let go: the requests then run in the same instant, as two quick changes in Settings do.
+   */
+  async function overlapBehind(
+    hold: string,
+    params: unknown[],
+    puts: Array<() => Promise<Res>>,
+  ): Promise<Res[]> {
+    const holder = new pg.Client({ connectionString: stack.db.superuserUrl });
+    await holder.connect();
+    try {
+      await holder.query("begin");
+      await holder.query(hold, params);
+      const pending = puts.map((put) => put());
+      await eventually(async () => {
+        const r = await su.query(
+          "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%work_zone_user_preferences%'",
+        );
+        return r.rows[0].n >= puts.length;
+      }, 15_000);
+      await holder.query("commit");
+      return await Promise.all(pending);
+    } finally {
+      await holder.end();
+    }
+  }
+
+  const auditsOf = async (userId: string) =>
+    (await audit("work_zone_preferences.updated")).filter((r) => r.resource_id === userId);
+
+  it("the switch and the default mode, saved at once on a saved row, both stay saved", async () => {
+    await su.query("insert into app.work_zone_user_preferences (organization_id, user_id) values ($1, $2)", [
+      orgId,
+      rileyId,
+    ]);
+    const [a, b] = await overlapBehind(
+      "select 1 from app.work_zone_user_preferences where user_id = $1 for update",
+      [rileyId],
+      [
+        () => riley.request("PUT", PATH, { rememberLastMode: false }),
+        () => riley.request("PUT", PATH, { defaultPermissionMode: "fullAccess" }),
+      ],
+    );
+    expect(a!.status, JSON.stringify(a!.body)).toBe(200);
+    expect(b!.status, JSON.stringify(b!.body)).toBe(200);
+    expect(await rowOf(rileyId)).toMatchObject({
+      default_permission_mode: "fullAccess",
+      remember_last_mode: false,
+    });
+    const stored = { defaultPermissionMode: "fullAccess", rememberLastMode: false, lastPermissionMode: null };
+    expect([a!.body, b!.body]).toContainEqual(stored);
+    expect((await riley.request("GET", PATH)).body).toEqual(stored);
+    const rows = (await auditsOf(rileyId)).map((r) => r.metadata);
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual({ changed: ["rememberLastMode"] });
+    expect(rows).toContainEqual({ changed: ["defaultPermissionMode"], from: "default", to: "fullAccess" });
+  });
+
+  it("the same change sent twice before the first row exists is written and audited once", async () => {
+    const [a, b] = await overlapBehind(
+      "insert into app.work_zone_user_preferences (organization_id, user_id) values ($1, $2)",
+      [orgId, joId],
+      [
+        () => jo.request("PUT", PATH, { defaultPermissionMode: "plan" }),
+        () => jo.request("PUT", PATH, { defaultPermissionMode: "plan" }),
+      ],
+    );
+    const stored = { defaultPermissionMode: "plan", rememberLastMode: true, lastPermissionMode: null };
+    expect(a!.body).toEqual(stored);
+    expect(b!.body).toEqual(stored);
+    expect(await rowOf(joId)).toMatchObject({ default_permission_mode: "plan", remember_last_mode: true });
+    expect((await auditsOf(joId)).map((r) => r.metadata)).toEqual([
+      { changed: ["defaultPermissionMode"], from: "default", to: "plan" },
+    ]);
+  });
+
+  it("a PUT that changes nothing for a member without a row writes no row and no audit", async () => {
+    const { client: kim, userId: kimId } = await invite(stack, admin, "kim@example.test", "Kim", "developer");
+    const res = await kim.request("PUT", PATH, { defaultPermissionMode: "default", rememberLastMode: true });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual(DEFAULT_WORK_ZONE_USER_PREFERENCES);
+    expect(await rowOf(kimId)).toBeUndefined();
+    expect(await auditsOf(kimId)).toHaveLength(0);
+  });
+});

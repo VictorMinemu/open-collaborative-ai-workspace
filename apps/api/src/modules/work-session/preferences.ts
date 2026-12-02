@@ -20,6 +20,14 @@ import { orgResource, type PermissionService } from "../organization";
 
 const EDITABLE = ["defaultPermissionMode", "rememberLastMode"] as const;
 
+type PreferenceRow = typeof workZoneUserPreferences.$inferSelect;
+
+const toPreferences = (row: PreferenceRow): WorkZoneUserPreferences => ({
+  defaultPermissionMode: row.defaultPermissionMode,
+  rememberLastMode: row.rememberLastMode,
+  lastPermissionMode: row.lastPermissionMode ?? null,
+});
+
 /** The member's preference (the defaults when never saved). RLS also keeps the read to the tenant and to the caller. */
 export async function loadWorkZonePreferences(tx: Tx, userId: string): Promise<WorkZoneUserPreferences> {
   const [row] = await tx
@@ -27,13 +35,23 @@ export async function loadWorkZonePreferences(tx: Tx, userId: string): Promise<W
     .from(workZoneUserPreferences)
     .where(eq(workZoneUserPreferences.userId, userId))
     .limit(1);
-  if (!row) return { ...DEFAULT_WORK_ZONE_USER_PREFERENCES };
-  return {
-    defaultPermissionMode: row.defaultPermissionMode,
-    rememberLastMode: row.rememberLastMode,
-    lastPermissionMode: row.lastPermissionMode ?? null,
-  };
+  return row ? toPreferences(row) : { ...DEFAULT_WORK_ZONE_USER_PREFERENCES };
 }
+
+/** The member's row, locked until the transaction ends (review WR-01: overlapping saves run one after the other). */
+async function lockedRow(tx: Tx, userId: string): Promise<PreferenceRow | undefined> {
+  const [row] = await tx
+    .select()
+    .from(workZoneUserPreferences)
+    .where(eq(workZoneUserPreferences.userId, userId))
+    .for("update")
+    .limit(1);
+  return row;
+}
+
+/** The editable keys `body` would change on `prefs`, sorted. */
+const changedKeys = (prefs: WorkZoneUserPreferences, body: UpdateWorkZoneUserPreferencesRequest) =>
+  EDITABLE.filter((k) => body[k] !== undefined && body[k] !== prefs[k]).sort();
 
 /**
  * D-03: record `mode` as the acting person's last used Work Zone mode, in the caller's transaction. The person is always
@@ -90,27 +108,40 @@ export function registerWorkZonePreferenceRoutes(app: App, core: Core, perms: Pe
       core.db.withTenant(tenant(req), async (tx) => {
         await perms.assertCan(req, tx, "work_session.create", orgResource());
         const auth = authOf(req);
-        const before = await loadWorkZonePreferences(tx, auth.userId);
+        const body = req.body;
+        // Review WR-01: the row is read under a lock, so an overlapping save waits and then sees this one's result;
+        // `changed` and the audit's from / to come from that locked row, never from a stale read.
+        let row = await lockedRow(tx, auth.userId);
+        if (!row) {
+          // Nothing to change against the defaults: no row is written (a first GET writes none either).
+          if (changedKeys(DEFAULT_WORK_ZONE_USER_PREFERENCES, body).length === 0)
+            return { ...DEFAULT_WORK_ZONE_USER_PREFERENCES };
+          // The defaults row, unless an overlapping save just created it (that one is then waited for and locked).
+          await tx
+            .insert(workZoneUserPreferences)
+            .values({ organizationId: tenantOf(tx).organizationId, userId: auth.userId })
+            .onConflictDoNothing();
+          row = await lockedRow(tx, auth.userId);
+          if (!row) throw new Error("work_zone_user_preferences row missing after insert");
+        }
+        const before = toPreferences(row);
         // D-02: any `PermissionMode` may be saved; whether it is available is decided at start, per device.
-        const next: WorkZoneUserPreferences = { ...before };
-        if (req.body.defaultPermissionMode !== undefined)
-          next.defaultPermissionMode = req.body.defaultPermissionMode;
-        if (req.body.rememberLastMode !== undefined) next.rememberLastMode = req.body.rememberLastMode;
-        const changed = EDITABLE.filter((k) => before[k] !== next[k]);
+        const changed = changedKeys(before, body);
         if (changed.length === 0) return before;
-        // Only the two editable columns: `last_permission_mode` is the API's alone (D-03).
-        const values = {
-          defaultPermissionMode: next.defaultPermissionMode,
-          rememberLastMode: next.rememberLastMode,
-          updatedAt: new Date().toISOString(),
-        };
-        await tx
-          .insert(workZoneUserPreferences)
-          .values({ organizationId: tenantOf(tx).organizationId, userId: auth.userId, ...values })
-          .onConflictDoUpdate({
-            target: [workZoneUserPreferences.organizationId, workZoneUserPreferences.userId],
-            set: values,
-          });
+        // Only the keys this body changes: `last_permission_mode` is the API's alone (D-03).
+        const [saved] = await tx
+          .update(workZoneUserPreferences)
+          .set({
+            ...(changed.includes("defaultPermissionMode")
+              ? { defaultPermissionMode: body.defaultPermissionMode }
+              : {}),
+            ...(changed.includes("rememberLastMode") ? { rememberLastMode: body.rememberLastMode } : {}),
+            updatedAt: new Date().toISOString(),
+          })
+          .where(eq(workZoneUserPreferences.userId, auth.userId))
+          .returning();
+        if (!saved) throw new Error("work_zone_user_preferences row missing on update");
+        const after = toPreferences(saved);
         const modeChanged = changed.includes("defaultPermissionMode");
         await core.audit.record(tx, {
           action: "work_zone_preferences.updated",
@@ -118,11 +149,11 @@ export function registerWorkZonePreferenceRoutes(app: App, core: Core, perms: Pe
           resourceId: auth.userId,
           sessionId: auth.sessionId,
           metadata: {
-            changed: [...changed].sort(),
-            ...(modeChanged ? { from: before.defaultPermissionMode, to: next.defaultPermissionMode } : {}),
+            changed,
+            ...(modeChanged ? { from: before.defaultPermissionMode, to: after.defaultPermissionMode } : {}),
           },
         });
-        return next;
+        return after;
       }),
   );
 }
