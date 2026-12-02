@@ -72,6 +72,7 @@ import {
   saveWorkZonePolicy,
   serverFileMaxBytes,
 } from "./policy";
+import { recordLastPermissionMode } from "./preferences";
 import { registerRenameRoutes } from "./rename";
 import { type SessionRow, type WorkSessionService, wsTopic } from "./service";
 import { registerSettleRoutes } from "./settle";
@@ -481,6 +482,11 @@ export function registerWorkSessionRoutes(
         clientKind: auth.clientKind,
         metadata: { from, to, source },
       });
+    }
+    // 07.13.1.1.3 (D-03): the caller's own accepted mode change (`source` user or slash command) is their last used
+    // mode. A refused change threw above, and `decideSettings` never adjusts the mode, so this is the mode they picked.
+    if (decision.changed.includes("permissionMode")) {
+      await recordLastPermissionMode(tx, next.permissionMode ?? s.permissionMode);
     }
     // 07.16 code review WR-07: a bot's session shows its mode and model on its live card; the card follows the change.
     await svc.syncBotCard(tx, s);

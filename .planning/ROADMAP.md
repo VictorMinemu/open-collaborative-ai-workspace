@@ -1596,6 +1596,50 @@ Plans:
 - [ ] 07.13.1.1.2-05-PLAN.md — Web: right-click and ⋯ on every session row (sidebar, people view), keyboard order, CI e2e with screenshots
 - [ ] 07.13.1.1.2-06-PLAN.md — ADR-0049, AGENTS.md rows in place, STATUS, release notes v0.5.5, runtime 0.5.5
 
+### Phase 07.13.1.1.3: Default permission mode for new Work Zone sessions, and the last one used (INSERTED)
+
+**Goal**: Each person chooses, for themselves, the permission mode their new Work Zone sessions start in (for example
+always Full access) and whether the last mode they used wins over it; the New session dialog opens on that mode, while
+the API still decides and refuses every start mode exactly as before.
+
+- **One per-member preference, on the server:** additive `work_zone_user_preferences` (default mode, "start in the
+  last mode I used", the last mode used), RLS tenant + the caller's own row, `GET` / `PUT /me/work-zone-preferences`
+  decided with `work_session.create`, audited `work_zone_preferences.updated`.
+- **Last used, recorded by the API:** on a person's own start with a mode they chose and on an accepted user or slash
+  command mode change; never for bots, proposals, automations, a device, a refused change or a lowered mode.
+- **Web:** Settings › Work Zone (default mode, the remember switch, "Last used"); the New session dialog opens on the
+  preferred mode, lowered to the highest available one with a one-line note; the browser keeps repository and agent only.
+
+**Requirements**: WZP-01, WZP-02, WZP-03, WZP-04
+**Depends on:** Phase 07.13.1.1.2 (base), Phase 03.2 (session controls, ADR-0012 Full access path), Phase 07.3 (module access)
+**ADR:** 0050
+**Success Criteria** (what must be TRUE):
+
+  1. Settings › Work Zone (account section, only while the caller may start Work Zone sessions) sets the default
+     permission mode and "Start in the last mode I used", saved on change ("Saved") on the server so it follows the
+     person across web, desktop and phone; 44 px targets on phones, axe clean in both themes, no sideways scroll at 390 px
+  2. `GET` / `PUT /me/work-zone-preferences` are per caller, decided with `work_session.create`, partial and strictly
+     validated, audited with the changed keys and the mode's from/to only; RLS keeps every row to its organization and
+     its own member, proven across tenants and between members
+  3. The API records the last mode on a person's own start with a mode they chose and on an accepted user or slash
+     command change, in the same transaction; never for a bot, a proposal, an automation, a device, a refused change or
+     a lowered mode
+  4. The New session dialog opens on `rememberLastMode && lastPermissionMode ? lastPermissionMode :
+     defaultPermissionMode`, lowered to the highest available mode under it with "{Preferred} isn't available here, so
+     this session starts in {Mode}."; Supervised while loading or after a failed load; a choice in the dialog wins; the
+     start gate (org policy ∩ device opt-in ∩ grain) is unchanged
+  5. Proven by contract tests, integration tests on real PostgreSQL, web unit tests and a CI e2e with review
+     screenshots at 390 and 1440 px in both themes; documented in ADR-0050, STATUS and the v0.5.6 release notes; the
+     Local Runtime is 0.5.6
+
+**Plans:** 3 plans
+
+Plans:
+
+- [ ] 07.13.1.1.3-01-PLAN.md — Contracts, the additive `work_zone_user_preferences` table with owner-only RLS, `GET` / `PUT /me/work-zone-preferences`, last mode recorded on starts and accepted changes
+- [ ] 07.13.1.1.3-02-PLAN.md — Web: the dialog's preferred mode (pure resolver, note), Settings › Work Zone and its nav entry, CI e2e with review screenshots
+- [ ] 07.13.1.1.3-03-PLAN.md — ADR-0050, STATUS, release notes v0.5.6, Local Runtime 0.5.6
+
 ### Phase 07.14: Organization connector auth (INSERTED)
 
 **Goal**: An admin can register any MCP server whatever its authentication, and give the organization's bots one shared

@@ -38,6 +38,7 @@ import {
   highestAvailableMode,
   storedSettings,
 } from "./controls";
+import { recordLastPermissionMode } from "./preferences";
 import { defaultVisibilityOf } from "./projects";
 import { decidePromptAttachments } from "./prompt-files";
 import type { SessionRow, WorkSessionService } from "./service";
@@ -452,6 +453,18 @@ export async function createWorkSession(
       ...(opts.agent?.layer.tainted ? { tainted: true } : {}),
     },
   });
+  // 07.13.1.1.3 (D-03): the person's own explicit start is their last used mode. Never a bot's, a proposal's or an
+  // automation's start (automations start through the bot path), and never an implicit or lowered mode.
+  if (
+    input.permissionMode !== undefined &&
+    input.rememberMode !== false &&
+    !opts.agent &&
+    !opts.proposedByAgentId &&
+    !opts.approvalId &&
+    s!.permissionMode === input.permissionMode
+  ) {
+    await recordLastPermissionMode(tx, s!.permissionMode);
+  }
   if (prompt) {
     await queueWorkPrompt(tx, deps, actor, s!, prompt, [], {
       ...(opts.proposedByAgentId ? { proposedByAgentId: opts.proposedByAgentId } : {}),

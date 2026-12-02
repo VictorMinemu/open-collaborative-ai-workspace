@@ -236,6 +236,11 @@ async function seedOrg(c: pg.Client, org: string) {
     user,
   ]);
   await q("insert into app.ai_user_preferences (organization_id, user_id) values ($1, $2)", [org, user]);
+  // 07.13.1.1.3 (D-01): the member's Work Zone start preference, owner-only like their Work Zone sign-ins.
+  await q("insert into app.work_zone_user_preferences (organization_id, user_id) values ($1, $2)", [
+    org,
+    user,
+  ]);
   await q(
     "insert into app.ai_generations (id, organization_id, conversation_id, assistant_message_id, requester_user_id, backend, provider, model_id, status, instance_id, finished_at) values ($1, $2, $3, $4, $5, 'org_key', 'anthropic', 'claude-sonnet-5-5', 'completed', 'api-1', now())",
     [completedGen, org, conv, assistant, user],
@@ -1043,8 +1048,8 @@ describe("tenant isolation (RLS)", () => {
       expect(seeded.rows[0].n, `${tbl} has no fixture row: add one to seedOrg()`).toBeGreaterThan(0);
 
       // Same tenant sees its rows (sanity), minus the personal keys (07.4-07), the member connector connections
-      // (07.4-10), the sealed browser sessions (07.8-02) and the Work Zone sign-ins (07.13-03) only their owner's
-      // session sees …
+      // (07.4-10), the sealed browser sessions (07.8-02), the Work Zone sign-ins (07.13-03) and the Work Zone start
+      // preferences (07.13.1.1.3) only their owner's session sees …
       const ownerOnly =
         tbl === "app.vault_items"
           ? (
@@ -1055,7 +1060,8 @@ describe("tenant isolation (RLS)", () => {
             ).rows[0].n
           : tbl === "app.connector_connections" ||
               tbl === "app.browser_sessions" ||
-              tbl === "app.work_browser_signins"
+              tbl === "app.work_browser_signins" ||
+              tbl === "app.work_zone_user_preferences"
             ? seeded.rows[0].n
             : tbl === "app.agent_vault_grants"
               ? (
@@ -1976,6 +1982,7 @@ describe("tenant isolation (RLS)", () => {
         "memory_scopes",
         "vault_items",
         "work_browser_signins",
+        "work_zone_user_preferences",
       ].map((tablename) => ({
         tablename,
         cmd: "ALL",

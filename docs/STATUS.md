@@ -226,6 +226,25 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   cross-tenant), offline device tests with synthetic Claude and Codex fixtures, web tests for the menu, the sidebar
   rule and the rows, and the CI-only e2e `work-zone-session-settle.spec.ts` at 390 and 1440 px in both themes
   (ADR-0049, docs/releases/v0.5.5.md).
+- **07.13.1.1.3 Default permission mode for new Work Zone sessions (v0.5.6):** each member sets, for themselves, the
+  mode their new sessions start in. One additive table `app.work_zone_user_preferences` (`default_permission_mode`
+  default `default`, `remember_last_mode` default true, `last_permission_mode`; both checked against `PermissionMode`;
+  no row = the defaults; tenant RLS plus a RESTRICTIVE `personal_owner_only` on `user_id`), read and saved only by the
+  caller through `GET` / `PUT /me/work-zone-preferences` (decided with `work_session.create`, Work Zone module deny
+  included; strict partial body, any mode savable; audited `work_zone_preferences.updated { changed, from?, to? }`,
+  nothing on a no-op). The API records the last used mode (`recordLastPermissionMode`, same transaction, no extra
+  audit) on a person's own explicit start (`createWorkSession`, unless `rememberMode: false`) and on their accepted
+  mode change (`applySettingsChange`, user or `/permissions`); never for bots, proposals, automations, devices, refused
+  changes or lowered modes. The New session dialog preselects `preferredPermissionMode` through `resolveStartMode`
+  (remembered last mode, else the default; lowered on the `PERMISSION_MODE_RANK` ladder with one note "{Preferred}
+  isn't available here, so this session starts in {Mode}."; Supervised while loading or after a failed load; a pick
+  wins); Settings › Work Zone (`/settings/work-zone`) sets "Default permission mode" and "Start in the last mode I
+  used", saved on change. The start gate (ADR-0012), its audits and `controls.ts` are unchanged; the browser keeps only
+  repository and agent. Runtime 0.5.6 with no change of its own. Proven by contract tests, integration tests on real
+  PostgreSQL (routes, audit, other-member and cross-tenant cases, the recording rule, the unchanged gate), web unit
+  tests for the resolver and the settings form, and the CI-only e2e `work-zone-start-mode.spec.ts` at 390 and 1440 px
+  in both themes. Limits: one preference per member and organization; remembering is on by default (ADR-0050,
+  docs/releases/v0.5.6.md).
 - **07.14 Organization connector auth:** MCP servers take five auth modes. Besides Organization headers and the two
   member modes, **Organization sign-in** (an admin with `mcp.manage` signs in once with the 07.4 OAuth client: PKCE
   S256, `resource`, `iss`, pre-registered → CIMD → DCR; only that admin completes the flow and `mcp.manage` is

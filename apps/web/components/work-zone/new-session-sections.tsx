@@ -43,14 +43,18 @@ export function stepRadio(count: number, from: number, key: string): number | nu
   }
 }
 
-/** On a `role="radiogroup"`: arrow keys focus and choose the next enabled option (one tab stop per group). */
-export function onRadioGroupKeyDown(e: KeyboardEvent<HTMLElement>): void {
+/**
+ * On a `role="radiogroup"`: arrow keys focus and choose the next enabled option (one tab stop per group). With
+ * `select: false` they only move focus and Space or Enter chooses, for a group where choosing saves (Settings › Work
+ * Zone, review WR-02: arrowing past Full access must not save it).
+ */
+export function onRadioGroupKeyDown(e: KeyboardEvent<HTMLElement>, opts: { select?: boolean } = {}): void {
   const radios = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)')];
   const next = stepRadio(radios.length, radios.indexOf(document.activeElement as HTMLButtonElement), e.key);
   if (next === null) return;
   e.preventDefault();
   radios[next]?.focus();
-  radios[next]?.click();
+  if (opts.select !== false) radios[next]?.click();
 }
 
 /** A row of a radio list: tinted when chosen, a check at the end, an inset focus ring. */

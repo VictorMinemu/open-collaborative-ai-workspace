@@ -193,6 +193,16 @@ describe("startBlocker", () => {
     );
     expect(startBlocker({ ...base, runtimeReady: false })).toBe("Claude Code isn't ready on Ana's MacBook");
   });
+
+  it("waits for the device's controls, so the start mode comes from its real catalog (review WR-03)", () => {
+    expect(startBlocker({ ...base, controlsLoading: true })).toBe(
+      "Loading Claude Code's options on Ana's MacBook…",
+    );
+    expect(startBlocker({ ...base, controlsLoading: true, runtimeReady: false })).toBe(
+      "Claude Code isn't ready on Ana's MacBook",
+    );
+    expect(startBlocker({ ...base, controlsLoading: false })).toBeNull();
+  });
 });
 
 /** The one-line summary on the collapsed Model and permissions row. */
