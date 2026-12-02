@@ -712,7 +712,10 @@ export function NewSessionDialog({
                         </span>
                       </span>
                       {mode === "fullAccess" ? (
-                        <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 font-medium text-[12px] text-amber-800 dark:text-amber-300">
+                        <span
+                          data-testid="new-session-full-access-pill"
+                          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 font-medium text-[12px] text-amber-800 dark:text-amber-300"
+                        >
                           <LockOpen aria-hidden className="size-3.5" />
                           Full access
                         </span>
