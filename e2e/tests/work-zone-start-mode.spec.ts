@@ -74,10 +74,20 @@ async function prefsOf(api: APIRequestContext): Promise<Prefs> {
   return (await res.json()) as Prefs;
 }
 
+/** A toast `text` is on screen. Before a second change, `waitOutToasts` first (review IN-06). */
 async function expectToast(page: Page, text: string): Promise<void> {
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: text }).first()).toBeVisible({
     timeout: 10_000,
   });
+}
+
+/**
+ * Let every toast close before the next change (the pointer moved off: Sonner pauses a hovered toast), so the next
+ * `expectToast` can only pass on that change's own toast, never on the previous change's "Saved".
+ */
+async function waitOutToasts(page: Page): Promise<void> {
+  await page.mouse.move(0, 0);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 15_000 });
 }
 
 /** Settings › Work Zone, loaded (the form, not its skeleton). */
@@ -199,6 +209,7 @@ test("Settings › Work Zone sets Full access as the default, and the New sessio
   await remember.click();
   await expectToast(page, "Saved");
   await expect(remember).toHaveAttribute("aria-checked", "false");
+  await waitOutToasts(page);
   await card.getByTestId("wz-prefs-mode-fullAccess").click();
   await expectToast(page, "Saved");
   await expect(card.getByTestId("wz-prefs-mode-fullAccess")).toHaveAttribute("aria-checked", "true");
