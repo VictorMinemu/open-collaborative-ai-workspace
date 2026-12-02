@@ -21,7 +21,9 @@ const prefs = (p: Partial<WorkZoneUserPreferences>): WorkZoneUserPreferences => 
 
 describe("resolveStartMode", () => {
   it("opens on Supervised while the preferences load or after a failed load, and records nothing", () => {
-    expect(resolveStartMode({ prefs: undefined, picked: null, options: opts(ALL), optionsFinal: true })).toEqual({
+    expect(
+      resolveStartMode({ prefs: undefined, picked: null, options: opts(ALL), optionsFinal: true }),
+    ).toEqual({
       mode: "default",
       note: null,
       remember: false,
@@ -29,7 +31,11 @@ describe("resolveStartMode", () => {
   });
 
   it("follows the default mode while remembering is off, whatever was used last", () => {
-    const p = prefs({ defaultPermissionMode: "fullAccess", rememberLastMode: false, lastPermissionMode: "auto" });
+    const p = prefs({
+      defaultPermissionMode: "fullAccess",
+      rememberLastMode: false,
+      lastPermissionMode: "auto",
+    });
     expect(resolveStartMode({ prefs: p, picked: null, options: opts(ALL), optionsFinal: true })).toEqual({
       mode: "fullAccess",
       note: null,
@@ -42,7 +48,11 @@ describe("resolveStartMode", () => {
     expect(resolveStartMode({ prefs: last, picked: null, options: opts(ALL), optionsFinal: true }).mode).toBe(
       "auto",
     );
-    const none = prefs({ defaultPermissionMode: "acceptEdits", rememberLastMode: true, lastPermissionMode: null });
+    const none = prefs({
+      defaultPermissionMode: "acceptEdits",
+      rememberLastMode: true,
+      lastPermissionMode: null,
+    });
     expect(resolveStartMode({ prefs: none, picked: null, options: opts(ALL), optionsFinal: true }).mode).toBe(
       "acceptEdits",
     );
@@ -75,7 +85,12 @@ describe("resolveStartMode", () => {
 
   it("takes Plan under Supervised, and the first available option when nothing ranks under the preference", () => {
     const sup = prefs({ defaultPermissionMode: "default", rememberLastMode: false });
-    const r1 = resolveStartMode({ prefs: sup, picked: null, options: opts(["plan", "auto"]), optionsFinal: true });
+    const r1 = resolveStartMode({
+      prefs: sup,
+      picked: null,
+      options: opts(["plan", "auto"]),
+      optionsFinal: true,
+    });
     expect(r1.mode).toBe("plan");
     expect(r1.note).toBe("Supervised isn't available here, so this session starts in Plan.");
     expect(r1.remember).toBe(false);
@@ -94,7 +109,9 @@ describe("resolveStartMode", () => {
 
   it("lets an available pick win for this session, and ignores a pick the device does not offer", () => {
     const p = prefs({ defaultPermissionMode: "plan", rememberLastMode: false });
-    expect(resolveStartMode({ prefs: p, picked: "acceptEdits", options: opts(ALL), optionsFinal: true })).toEqual({
+    expect(
+      resolveStartMode({ prefs: p, picked: "acceptEdits", options: opts(ALL), optionsFinal: true }),
+    ).toEqual({
       mode: "acceptEdits",
       note: null,
       remember: true,
@@ -136,6 +153,8 @@ describe("resolveStartMode", () => {
 
 describe("startModeNote", () => {
   it("names both modes with the composer's labels", () => {
-    expect(startModeNote("plan", "default")).toBe("Plan isn't available here, so this session starts in Supervised.");
+    expect(startModeNote("plan", "default")).toBe(
+      "Plan isn't available here, so this session starts in Supervised.",
+    );
   });
 });
