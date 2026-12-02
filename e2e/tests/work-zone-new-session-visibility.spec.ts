@@ -16,7 +16,7 @@ import {
 } from "../support/layout";
 import { apiRequests, finishedBodies } from "../support/responses";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
-import { opensOnSupervised } from "../support/work-zone-preferences";
+import { opensOnSupervised, restoreStartMode } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -52,6 +52,8 @@ class Fixture {
   readonly devices: FakeDeviceHandle[] = [];
   readonly contexts: BrowserContext[] = [];
   readonly apis: APIRequestContext[] = [];
+  /** Settings this test changed for a shared actor, put back before the APIs are disposed (review IN-02). */
+  readonly restores: Array<() => Promise<void>> = [];
 
   constructor(readonly api: APIRequestContext) {}
 
@@ -73,6 +75,7 @@ class Fixture {
     }
     for (const p of this.projects) await removeTeamProject(this.api, p).catch(() => undefined);
     for (const d of this.devices) await d.stop().catch(() => undefined);
+    for (const restore of this.restores) await restore().catch(() => undefined);
     for (const a of this.apis) await a.dispose().catch(() => undefined);
     await this.api.dispose();
   }
@@ -157,6 +160,7 @@ test("new session: grouped repositories, one 'Visible to' line, a draft choice a
     await linkRepo(f.api, payroll.unitId, own.projectId);
     // Her sessions here start in Supervised and the summary row says so (07.13.1.1.3: the dialog follows her last mode).
     await opensOnSupervised(piaApi);
+    f.restores.push(() => restoreStartMode(piaApi));
 
     const pia = await openAs(browser, PIA, info.project.name);
     f.contexts.push(pia.context);

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { apiAs, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
-import { opensOnSupervised } from "../support/work-zone-preferences";
+import { opensOnSupervised, restoreStartMode } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -65,6 +65,8 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
   let adminApi: APIRequestContext | null = null;
   let samToRestore: string | null = null;
   let team: TeamProject | null = null;
+  /** The admin's start mode was set to Supervised for this test: put the shipped defaults back (review IN-02). */
+  let startModeSet = false;
   // Cleanup never throws from `finally` (that would replace the body's error: a stuck click was once reported as a
   // hung cleanup request); its failures fail the test after a passing body.
   const cleanupErrors: unknown[] = [];
@@ -106,6 +108,7 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     // ---- new session (the dialog opens on Supervised, so the fake asks before writing: 07.13.1.1.3)
     const prefsApi = await apiAs(ADMIN);
     await opensOnSupervised(prefsApi);
+    startModeSet = true;
     await prefsApi.dispose();
     await page.goto("/work-zone");
     await page.getByTestId("new-session").click();
@@ -258,6 +261,16 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
         await tidy(() => removeTeamProject(api, project));
       }
       await tidy(() => api.dispose());
+    }
+    if (startModeSet) {
+      await tidy(async () => {
+        const prefsApi = await apiAs(ADMIN);
+        try {
+          await restoreStartMode(prefsApi);
+        } finally {
+          await prefsApi.dispose();
+        }
+      });
     }
     daemon?.kill("SIGTERM");
     // Archive the e2e session so repeated runs do not clutter the demo workspace.

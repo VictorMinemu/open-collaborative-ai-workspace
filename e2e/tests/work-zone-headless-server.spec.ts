@@ -6,7 +6,7 @@ import { type APIRequestContext, type Browser, expect, type Page, test } from "@
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { type HeadlessDevice, type HeadlessServer, startHeadlessServer } from "../support/headless-server";
 import { approvePairingInUi } from "../support/pairing";
-import { opensOnSupervised } from "../support/work-zone-preferences";
+import { opensOnSupervised, restoreStartMode } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -131,6 +131,10 @@ test.afterAll(async () => {
   }
   if (team) await removeTeamProject(adminApi, team).catch(() => undefined);
   await server?.stop();
+  // Sam's start mode goes back to the shipped defaults for every later spec (review IN-02).
+  const samApi = await apiAs(SAM);
+  await restoreStartMode(samApi).catch(() => undefined);
+  await samApi.dispose();
   await adminApi.dispose();
 });
 
