@@ -1,10 +1,11 @@
 import {
   DEFAULT_WORK_ZONE_USER_PREFERENCES,
+  type PermissionMode,
   UpdateWorkZoneUserPreferencesRequest,
   WorkZoneUserPreferences,
 } from "@ocw/contracts";
 import { type Tx, tenantOf, workZoneUserPreferences } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { orgResource, type PermissionService } from "../organization";
 
@@ -32,6 +33,29 @@ export async function loadWorkZonePreferences(tx: Tx, userId: string): Promise<W
     rememberLastMode: row.rememberLastMode,
     lastPermissionMode: row.lastPermissionMode ?? null,
   };
+}
+
+/**
+ * D-03: record `mode` as the acting person's last used Work Zone mode, in the caller's transaction. The person is always
+ * the transaction's own user (`tenantOf(tx).userId`); never called from a transaction without one. Two callers only:
+ * `createWorkSession` on the person's own start with a mode they chose, and the settings path (`PATCH /settings`, the
+ * `/permissions` slash command) once a mode change is accepted. Never recorded: a start without a mode, a mode the
+ * dialog lowered on its own (`rememberMode: false`), a bot's, a proposal's or an automation's start, a refused change
+ * and anything a device reports. No audit row of its own (the start and the settings change are already audited); no
+ * write when the stored value is already `mode`.
+ */
+export async function recordLastPermissionMode(tx: Tx, mode: PermissionMode): Promise<void> {
+  const { organizationId, userId } = tenantOf(tx);
+  if (!userId) throw new Error("recordLastPermissionMode needs a person's tenant transaction");
+  const updatedAt = new Date().toISOString();
+  await tx
+    .insert(workZoneUserPreferences)
+    .values({ organizationId, userId, lastPermissionMode: mode, updatedAt })
+    .onConflictDoUpdate({
+      target: [workZoneUserPreferences.organizationId, workZoneUserPreferences.userId],
+      set: { lastPermissionMode: mode, updatedAt },
+      setWhere: sql`${workZoneUserPreferences.lastPermissionMode} is distinct from ${mode}`,
+    });
 }
 
 export function registerWorkZonePreferenceRoutes(app: App, core: Core, perms: PermissionService): void {

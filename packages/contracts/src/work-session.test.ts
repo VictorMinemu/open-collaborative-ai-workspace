@@ -182,6 +182,16 @@ describe("session audience input (07.9-01, D-04, D-07)", () => {
       CreateWorkSessionRequest.safeParse({ projectId, visibility: { kind: "teams", teamIds: [] } }).success,
     ).toBe(false);
   });
+
+  it("CreateWorkSessionRequest takes an optional boolean rememberMode (07.13.1.1.3 D-03, D-04)", () => {
+    const projectId = uuid(103);
+    expect(CreateWorkSessionRequest.parse({ projectId })).not.toHaveProperty("rememberMode");
+    expect(
+      CreateWorkSessionRequest.parse({ projectId, permissionMode: "plan", rememberMode: false }).rememberMode,
+    ).toBe(false);
+    expect(CreateWorkSessionRequest.parse({ projectId, rememberMode: true }).rememberMode).toBe(true);
+    expect(CreateWorkSessionRequest.safeParse({ projectId, rememberMode: "no" }).success).toBe(false);
+  });
 });
 
 describe("work session list DTO summary (07.9-01, R1)", () => {

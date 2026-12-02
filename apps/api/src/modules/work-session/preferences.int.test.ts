@@ -3,7 +3,18 @@ import { DEFAULT_WORK_ZONE_USER_PREFERENCES } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { errorCode, invite } from "../../testing-workzone";
+import { eventually, type FakeDevice } from "../../testing-device";
+import {
+  CLAUDE_CATALOG,
+  CODEX_CATALOG,
+  connectWithProject,
+  errorCode,
+  invite,
+  pairDevice,
+  startSession,
+} from "../../testing-workzone";
+import type { AgentControlsLayer } from "./context";
+import type { WorkSessionStartInput, WorkSessionStartOptions, WorkSessionStartResult } from "./start";
 
 /**
  * Phase 07.13.1.1.3 (D-01, D-02, D-03, D-08; ADR-0050): a member's own Work Zone start preference. `GET` / `PUT
@@ -86,6 +97,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await device?.close().catch(() => {});
   await su?.end();
   await stack?.stop();
 });
@@ -222,5 +234,199 @@ describe("GET / PUT /me/work-zone-preferences (07.13.1.1.3 D-02)", () => {
     const back = await dana.request("GET", PATH);
     expect(back.status, JSON.stringify(back.body)).toBe(200);
     expect(back.body).toEqual(DEFAULT_WORK_ZONE_USER_PREFERENCES);
+  });
+});
+
+// ---------------------------------------------------------------- the last used mode (D-03)
+
+let device: FakeDevice;
+let deviceId: string;
+let projectId: string;
+let botId: string;
+
+/** A member's last used mode as stored (null when there is no row or none recorded). */
+async function lastOf(userId: string): Promise<string | null> {
+  return (await rowOf(userId))?.last_permission_mode ?? null;
+}
+
+/** Start through the app's own module as Sam, in his tenant transaction (what the bot and proposal routes do). */
+function startAsSam(
+  body: WorkSessionStartInput,
+  opts?: WorkSessionStartOptions,
+): Promise<WorkSessionStartResult> {
+  return stack.built.core.db.withTenant({ organizationId: orgId, userId: samId }, (tx) =>
+    stack.built.workSession.start(tx, { userId: samId, organizationId: orgId, clientKind: null }, body, opts),
+  );
+}
+
+/** The device takes the session.start command; the API has processed the ack before the next step. */
+async function ackStart(sessionId: string) {
+  const command = await device.command("session.start", sessionId);
+  device.ack(command.id);
+  await eventually(async () => {
+    const r = await su.query("select status from app.device_commands where id = $1", [command.id]);
+    return r.rows[0]?.status === "acked";
+  });
+}
+
+const botLayer = (): AgentControlsLayer => ({
+  agentId: botId,
+  maxMode: "acceptEdits",
+  allowFullAccess: false,
+  tainted: false,
+  isolated: false,
+  models: ["opus", "sonnet"],
+  efforts: ["low", "medium", "high"],
+  contextWindows: [],
+  fastMode: "allowed",
+});
+
+describe("the API records the last mode a person chose, and nothing else (07.13.1.1.3 D-03)", () => {
+  let alexBefore: Awaited<ReturnType<typeof rowOf>>;
+  let prefAudits: number;
+
+  beforeAll(async () => {
+    const paired = await pairDevice(stack, sam, "Sam's MacBook");
+    deviceId = paired.deviceId;
+    ({ device, projectId } = await connectWithProject(stack, sam, paired.token, {
+      localId: "lp_billing",
+      name: "billing-api",
+    }));
+    // The device opts in to Full access; the organization's policy (the defaults) still refuses it.
+    device.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], true);
+    await eventually(async () => {
+      const r = await su.query("select runtime_catalog, full_access_opt_in from app.devices where id = $1", [
+        deviceId,
+      ]);
+      return (r.rows[0].runtime_catalog as unknown[]).length === 2 && r.rows[0].full_access_opt_in === true;
+    });
+    // Sam's personal bot, seeded directly: no OpenClaw cell is involved in starting a session.
+    botId = randomUUID();
+    await su.query(
+      `insert into app.agents (id, organization_id, name, username, instructions, model_provider, model_id, status, scope, owner_user_id)
+       values ($1, $2, 'Scout', 'scout', '', 'mock', 'mock', 'ready', 'personal', $3)`,
+      [botId, orgId, samId],
+    );
+    alexBefore = await rowOf(alexId);
+    prefAudits = (await audit("work_zone_preferences.updated")).length;
+  }, 180_000);
+
+  it("the gate is unchanged: a saved Full access default never changes what a start runs in", async () => {
+    expect((await sam.request("GET", PATH)).body).toMatchObject({ defaultPermissionMode: "fullAccess" });
+    const implicit = await sam.request("POST", "/api/v1/work-sessions", { projectId });
+    expect(implicit.status, JSON.stringify(implicit.body)).toBe(200);
+    expect(implicit.body).toMatchObject({ permissionMode: "default" });
+    await ackStart(implicit.body!.id as string);
+    const refused = await sam.request("POST", "/api/v1/work-sessions", {
+      projectId,
+      permissionMode: "fullAccess",
+    });
+    expect(refused.status, JSON.stringify(refused.body)).toBe(403);
+    // Neither a start without a mode nor a refused one is a last used mode.
+    expect(await lastOf(samId)).toBeNull();
+  });
+
+  it("a person's own start with an explicit mode is recorded; rememberMode: false is not", async () => {
+    const res = await sam.request("POST", "/api/v1/work-sessions", {
+      projectId,
+      permissionMode: "acceptEdits",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    await ackStart(res.body!.id as string);
+    expect(await lastOf(samId)).toBe("acceptEdits");
+
+    const lowered = await sam.request("POST", "/api/v1/work-sessions", {
+      projectId,
+      permissionMode: "plan",
+      rememberMode: false,
+    });
+    expect(lowered.status, JSON.stringify(lowered.body)).toBe(200);
+    expect(lowered.body).toMatchObject({ permissionMode: "plan" });
+    await ackStart(lowered.body!.id as string);
+    expect(await lastOf(samId)).toBe("acceptEdits");
+  });
+
+  it("an accepted PATCH /settings and a /permissions command are recorded as the decided mode", async () => {
+    const id = await startSession(sam, device, projectId, { permissionMode: "acceptEdits" });
+    const patched = await sam.request("PATCH", `/api/v1/work-sessions/${id}/settings`, {
+      permissionMode: "plan",
+    });
+    expect(patched.status, JSON.stringify(patched.body)).toBe(200);
+    expect(await lastOf(samId)).toBe("plan");
+
+    const slash = await sam.request("POST", `/api/v1/work-sessions/${id}/commands`, {
+      text: "/permissions auto-accept",
+    });
+    expect(slash.status, JSON.stringify(slash.body)).toBe(200);
+    expect(await lastOf(samId)).toBe("acceptEdits");
+  });
+
+  it("a bot's start, a proposal's start, a refused or model-only change and a device report are not recorded", async () => {
+    const bot = await startAsSam(
+      { projectId, deviceId, runtime: "claude-code", permissionMode: "plan", prompt: "fix the login bug" },
+      { agent: { layer: botLayer() } },
+    );
+    expect(bot.ok, JSON.stringify(bot)).toBe(true);
+    if (bot.ok) await ackStart(bot.session.id);
+    expect(await lastOf(samId)).toBe("acceptEdits");
+
+    const proposal = await startAsSam(
+      {
+        projectId,
+        deviceId,
+        runtime: "claude-code",
+        permissionMode: "plan",
+        prompt: "fix the rounding error",
+      },
+      { proposedByAgentId: botId, approvalId: randomUUID() },
+    );
+    expect(proposal.ok, JSON.stringify(proposal)).toBe(true);
+    if (proposal.ok) await ackStart(proposal.session.id);
+    expect(await lastOf(samId)).toBe("acceptEdits");
+
+    const id = await startSession(sam, device, projectId);
+    const full = await sam.request("PATCH", `/api/v1/work-sessions/${id}/settings`, {
+      permissionMode: "fullAccess",
+    });
+    expect(full.status, JSON.stringify(full.body)).toBe(403);
+    expect(await lastOf(samId)).toBe("acceptEdits");
+
+    const model = await sam.request("PATCH", `/api/v1/work-sessions/${id}/settings`, { model: "sonnet" });
+    expect(model.status, JSON.stringify(model.body)).toBe(200);
+    expect(await lastOf(samId)).toBe("acceptEdits");
+
+    // The device reports another mode for a session started without one.
+    const reported = await sam.request("POST", "/api/v1/work-sessions", { projectId });
+    expect(reported.status, JSON.stringify(reported.body)).toBe(200);
+    const rid = reported.body!.id as string;
+    await ackStart(rid);
+    device.event(rid, {
+      type: "session.started",
+      runtime: "claude-code",
+      runtimeSessionId: `rt-${rid}`,
+      model: "claude-opus-5-5",
+      permissionMode: "auto",
+    });
+    device.event(rid, { type: "session.state", status: "idle" });
+    await eventually(async () => {
+      const d = await sam.request("GET", `/api/v1/work-sessions/${rid}`);
+      return (d.body?.session as { status?: string } | undefined)?.status === "idle";
+    });
+    expect(await lastOf(samId)).toBe("acceptEdits");
+  });
+
+  it("every write landed on Sam's row only, and none of them added an audit row of its own", async () => {
+    expect(await rowOf(alexId)).toEqual(alexBefore);
+    expect(await lastOf(alexId)).toBeNull();
+    expect(await audit("work_zone_preferences.updated")).toHaveLength(prefAudits);
+    const own = await su.query(
+      "select count(*)::int as n from app.audit_events where organization_id = $1 and action like '%preference%' and action <> 'work_zone_preferences.updated'",
+      [orgId],
+    );
+    expect(own.rows[0].n).toBe(0);
+    expect(await rowOf(userB)).toMatchObject({
+      last_permission_mode: "auto",
+      default_permission_mode: "fullAccess",
+    });
   });
 });

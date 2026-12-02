@@ -215,6 +215,12 @@ export const CreateWorkSessionRequest = z.object({
    * (e.g. `plan` under a capped grant). A picked mode is never lowered; it is refused with its reason (WINDOWS #205).
    */
   permissionMode: PermissionMode.optional(),
+  /**
+   * Phase 07.13.1.1.3 (D-03, D-04; ADR-0050): false = the New session dialog lowered the person's preferred mode on its
+   * own and they did not pick one, so this start is not recorded as their last used mode; absent or true = an explicit
+   * `permissionMode` is recorded. It never changes how the mode is decided.
+   */
+  rememberMode: z.boolean().optional(),
   effort: EffortLevel.optional(),
   fastMode: z.boolean().optional(),
   contextWindow: ContextWindow.optional(),
