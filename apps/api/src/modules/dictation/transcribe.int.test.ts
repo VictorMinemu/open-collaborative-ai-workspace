@@ -1,7 +1,7 @@
 import { DEFAULT_SELF_HOSTED_WHISPER_MODEL, DICTATION_ERRORS, DICTATION_MAX_BYTES } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { type TestClient, WEB_ORIGIN } from "../../testing";
 import {
   clearDictationSettings,
   type DictationStack,
@@ -310,6 +310,87 @@ describe("the audio itself (D-05)", () => {
       expect(res.status, `${contentType}: ${JSON.stringify(res.body)}`).toBe(200);
     }
     expect(transcriptions()).toHaveLength(cases.length);
+  });
+});
+
+describe("the server measures the clip, never the client's durationMs (review CR-01)", () => {
+  const OPENAI_KEY = "test-openai-key-not-real-measure-4242";
+  /** `bytes` of webm: an EBML header and zeros (the fake engine reads none of it). */
+  const webmOf = (bytes: number) => {
+    const body = new Uint8Array(bytes);
+    body.set(webmBytes());
+    return body;
+  };
+
+  it("OpenAI (no engine duration), 1 s declared, 1.5 MB of webm: counted as the 250 s the bytes last", async () => {
+    const put = await victor.request("PUT", "/api/v1/dictation/settings", {
+      engine: "openai",
+      apiKey: OPENAI_KEY,
+    });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    const res = await postAudio(stack.baseUrl, sam, webmOf(1_500_000), {
+      contentType: "audio/webm;codecs=opus",
+      durationMs: 1000,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body?.durationMs).toBe(250_000);
+    expect(transcriptions()).toHaveLength(1);
+    expect((await usageOf(samId))[0]).toMatchObject({ engine: "openai", audio_ms: 250_000 });
+    const last = (await auditsOf("dictation.transcribed")).at(-1);
+    expect(last?.metadata).toMatchObject({ engine: "openai", seconds: 250 });
+  });
+
+  it("webm over its type's cap (more than 5 minutes even at 48 kbps): 413 before any engine call", async () => {
+    expectContract(
+      await postAudio(stack.baseUrl, sam, webmOf(2_000_000), {
+        contentType: "audio/webm",
+        durationMs: 1000,
+      }),
+      "dictation_too_large",
+    );
+    expect(transcriptions()).toHaveLength(0);
+    expect(await usageOf(samId)).toHaveLength(0);
+  });
+
+  it("the same body streamed without a content-length is cut while it streams", async () => {
+    const big = webmOf(2_000_000);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let at = 0; at < big.byteLength; at += 64 * 1024)
+          controller.enqueue(big.subarray(at, at + 64 * 1024));
+        controller.close();
+      },
+    });
+    const res = await fetch(`${stack.baseUrl}/api/v1/me/dictation?durationMs=1000`, {
+      method: "POST",
+      headers: { origin: WEB_ORIGIN, cookie: sam.cookieHeader, "content-type": "audio/webm" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    expectContract({ status: res.status, body }, "dictation_too_large");
+    expect(transcriptions()).toHaveLength(0);
+  });
+
+  it("WAV is measured from its header: 400 s of 8 kHz 8-bit with 1 s declared is too long, no engine call", async () => {
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes({ seconds: 400, sampleRate: 8_000, bitsPerSample: 8 }), {
+        contentType: "audio/wav",
+        durationMs: 1000,
+      }),
+      "dictation_too_long",
+    );
+    expect(transcriptions()).toHaveLength(0);
+    expect(await usageOf(samId)).toHaveLength(0);
+  });
+
+  it("a WAV of 10 s declared as 1 s is counted 10 s", async () => {
+    const res = await postAudio(stack.baseUrl, sam, wavBytes({ seconds: 10 }), {
+      contentType: "audio/wav",
+      durationMs: 1000,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((await usageOf(samId))[0]?.audio_ms).toBe(10_000);
   });
 });
 

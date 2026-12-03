@@ -1,4 +1,4 @@
-import { DictationResult } from "@ocw/contracts";
+import { DICTATION_RECORDER_BITS_PER_SECOND, DictationResult } from "@ocw/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import { api } from "./api";
@@ -134,7 +134,7 @@ class FakeMediaRecorder {
   onerror: (() => void) | null = null;
   constructor(
     readonly stream: MediaStreamLike,
-    readonly options: { mimeType?: string; audioBitsPerSecond?: number },
+    readonly options: { mimeType?: string; audioBitsPerSecond?: number; audioBitrateMode?: string },
   ) {
     this.mimeType = options.mimeType ?? "";
     FakeMediaRecorder.instances.push(this);
@@ -204,7 +204,12 @@ describe("createDictationRecorder", () => {
     expect(h.getUserMedia).toHaveBeenCalledWith({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
     });
-    expect(h.media().options).toEqual({ mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 32000 });
+    // Review CR-01: the fixed rate the API's byte bound assumes, constant where the browser allows it.
+    expect(h.media().options).toEqual({
+      mimeType: "audio/webm;codecs=opus",
+      audioBitsPerSecond: DICTATION_RECORDER_BITS_PER_SECOND,
+      audioBitrateMode: "constant",
+    });
     expect(h.media().timeslice).toBe(1000);
     expect(h.snapshots.at(-1)).toEqual({ phase: "recording", elapsedMs: 0, levels: [0, 0, 0, 0, 0] });
   });

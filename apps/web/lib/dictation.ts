@@ -4,7 +4,7 @@
  * pure or takes its browser APIs as arguments, so it runs in node tests with fakes.
  */
 
-import { DICTATION_MAX_MS } from "@ocw/contracts";
+import { DICTATION_MAX_MS, DICTATION_RECORDER_BITS_PER_SECOND } from "@ocw/contracts";
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -241,7 +241,10 @@ export interface MediaRecorderLike {
 }
 
 export interface MediaRecorderCtor {
-  new (stream: MediaStreamLike, options: { mimeType: string; audioBitsPerSecond: number }): MediaRecorderLike;
+  new (
+    stream: MediaStreamLike,
+    options: { mimeType: string; audioBitsPerSecond: number; audioBitrateMode: "constant" },
+  ): MediaRecorderLike;
   isTypeSupported(type: string): boolean;
 }
 
@@ -276,7 +279,6 @@ export interface DictationRecorder {
   dispose(): void;
 }
 
-const BITRATE = 32_000;
 const TIMESLICE_MS = 1_000;
 const TICK_MS = 100;
 const SILENT = [0, 0, 0, 0, 0];
@@ -368,7 +370,11 @@ export function createDictationRecorder(deps: DictationRecorderDeps): DictationR
     }
     stream = granted;
     try {
-      media = new deps.MediaRecorder(granted, { mimeType: type, audioBitsPerSecond: BITRATE });
+      media = new deps.MediaRecorder(granted, {
+        mimeType: type,
+        audioBitsPerSecond: DICTATION_RECORDER_BITS_PER_SECOND,
+        audioBitrateMode: "constant",
+      });
       mimeType = media.mimeType || type;
       media.ondataavailable = (e) => {
         if (e.data.size > 0) chunks.push(e.data);

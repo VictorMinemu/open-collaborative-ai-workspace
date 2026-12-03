@@ -1,4 +1,4 @@
-import { DICTATION_AUDIO_TYPES, type DictationAudioType } from "@ocw/contracts";
+import { DICTATION_AUDIO_TYPES, type DictationAudioType, dictationBytesToMs } from "@ocw/contracts";
 import { fileTypeFromBuffer } from "file-type";
 
 /**
@@ -28,4 +28,45 @@ export async function matchesAudio(essence: DictationAudioType, bytes: Uint8Arra
   if (bytes.byteLength === 0) return false;
   const found = await fileTypeFromBuffer(bytes).catch(() => undefined);
   return found !== undefined && EXTENSIONS[essence].includes(found.ext);
+}
+
+/** WAV formats whose bytes per second follow from the header: PCM, IEEE float, A-law, µ-law, extensible. */
+const WAV_FORMATS = new Set([1, 3, 6, 7, 0xfffe]);
+
+/**
+ * A WAV's length from its own header (PURE): every byte after the `data` chunk's header, at the `fmt ` chunk's sample
+ * rate × channels × sample size. The declared data size is ignored (a decoder reads to the end when it lies), so this
+ * is never shorter than what an engine decodes. Null when there is no usable header.
+ */
+function wavDurationMs(bytes: Uint8Array): number | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  if (bytes.byteLength < 12 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  let bytesPerSecond: number | null = null;
+  for (let at = 12; at + 8 <= bytes.byteLength; ) {
+    const id = tag(at);
+    const size = view.getUint32(at + 4, true);
+    if (id === "fmt " && size >= 16 && at + 24 <= bytes.byteLength) {
+      const format = view.getUint16(at + 8, true);
+      const channels = view.getUint16(at + 10, true);
+      const rate = view.getUint32(at + 12, true);
+      const bits = view.getUint16(at + 22, true);
+      if (!WAV_FORMATS.has(format) || channels === 0 || rate === 0 || bits < 8) return null;
+      bytesPerSecond = rate * channels * Math.ceil(bits / 8);
+    } else if (id === "data") {
+      if (bytesPerSecond === null) return null;
+      return Math.ceil(((bytes.byteLength - (at + 8)) * 1000) / bytesPerSecond);
+    }
+    at += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+/**
+ * Review CR-01: the server's own measure of a clip, never the client's. WAV from its header; a compressed type from its
+ * bytes at the type's ceiling (`dictationBytesToMs`), the shortest it can last. Null = not measurable (refused).
+ */
+export function measuredAudioMs(essence: DictationAudioType, bytes: Uint8Array): number | null {
+  if (essence === "audio/wav") return wavDurationMs(bytes);
+  return dictationBytesToMs(essence, bytes.byteLength);
 }

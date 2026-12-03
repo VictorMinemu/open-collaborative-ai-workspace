@@ -209,6 +209,41 @@ export const DICTATION_AUDIO_TYPES = [
 ] as const;
 export type DictationAudioType = (typeof DICTATION_AUDIO_TYPES)[number];
 
+/**
+ * Review CR-01: the server never trusts the client's `durationMs` for a limit, the cap or the usage. The web recorder
+ * records at this fixed bitrate (constant where the browser allows it), and the server bounds each upload by its bytes:
+ * a compressed type's ceiling is the highest bitrate a recording of that type from the web recorder can have (the
+ * 32 kbps plus container overhead and VBR peaks; AAC with room for a browser that ignores the requested rate). WAV has
+ * no ceiling: its length is measured from its PCM header.
+ */
+export const DICTATION_RECORDER_BITS_PER_SECOND = 32_000;
+export const DICTATION_AUDIO_CEILING_BPS: Readonly<Record<DictationAudioType, number | null>> = {
+  "audio/webm": 48_000,
+  "audio/ogg": 48_000,
+  "audio/mp4": 128_000,
+  "audio/mpeg": 128_000,
+  "audio/wav": null,
+};
+/** Container headers and the last partial second on top of a type's 5 minutes. */
+export const DICTATION_AUDIO_SLACK_BYTES = 64 * 1024;
+
+/** The largest body of this type the API reads: 5 minutes at its ceiling plus headers, never over 10 MB. */
+export function dictationMaxBytes(type: DictationAudioType): number {
+  const bps = DICTATION_AUDIO_CEILING_BPS[type];
+  if (bps === null) return DICTATION_MAX_BYTES;
+  return Math.min(DICTATION_MAX_BYTES, (DICTATION_MAX_MS / 1000) * (bps / 8) + DICTATION_AUDIO_SLACK_BYTES);
+}
+
+/**
+ * The shortest a clip of `bytes` of this type can last (at its ceiling), so a short declared length never lowers what
+ * is counted; null for WAV (measured from its header instead).
+ */
+export function dictationBytesToMs(type: DictationAudioType, bytes: number): number | null {
+  const bps = DICTATION_AUDIO_CEILING_BPS[type];
+  if (bps === null) return null;
+  return Math.ceil((Math.max(0, bytes) * 8 * 1000) / bps);
+}
+
 const DailyMinutesCap = z.number().int().min(1).max(MAX_DICTATION_DAILY_MINUTES);
 
 // ---------------------------------------------------------------- admin settings (D-02)

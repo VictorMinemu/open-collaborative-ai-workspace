@@ -3,6 +3,8 @@ import {
   DEFAULT_DICTATION_DAILY_MINUTES,
   DEFAULT_DICTATION_LANGUAGE,
   DEFAULT_SELF_HOSTED_WHISPER_MODEL,
+  DICTATION_AUDIO_CEILING_BPS,
+  DICTATION_AUDIO_SLACK_BYTES,
   DICTATION_AUDIO_TYPES,
   DICTATION_CLOUD_MODELS,
   DICTATION_ENGINE_META,
@@ -10,6 +12,7 @@ import {
   DICTATION_LANGUAGE_CODES,
   DICTATION_MAX_BYTES,
   DICTATION_MAX_MS,
+  DICTATION_RECORDER_BITS_PER_SECOND,
   DictationEngine,
   DictationErrorCode,
   DictationLanguage,
@@ -17,6 +20,8 @@ import {
   DictationSettings,
   DictationTranscribeQuery,
   defaultDictationModel,
+  dictationBytesToMs,
+  dictationMaxBytes,
   isMultilingualWhisperModel,
   MAX_DICTATION_DAILY_MINUTES,
   MyDictation,
@@ -287,5 +292,37 @@ describe("DICTATION_ERRORS (D-05)", () => {
       expect(message.endsWith("."), code).toBe(true);
       expect(message, code).not.toMatch(/\$|€|per hour|\/h\b|price|cost/i);
     }
+  });
+});
+
+describe("audio bounds measured on the server (review CR-01)", () => {
+  it("the recorder's fixed bitrate sits under every compressed type's ceiling", () => {
+    expect(DICTATION_RECORDER_BITS_PER_SECOND).toBe(32_000);
+    for (const type of DICTATION_AUDIO_TYPES) {
+      const ceiling = DICTATION_AUDIO_CEILING_BPS[type];
+      if (ceiling !== null) expect(ceiling, type).toBeGreaterThan(DICTATION_RECORDER_BITS_PER_SECOND);
+    }
+    expect(DICTATION_AUDIO_CEILING_BPS["audio/wav"]).toBeNull();
+  });
+
+  it("the body cap per type is 5 minutes at that type's ceiling plus headers, never over 10 MB", () => {
+    expect(dictationMaxBytes("audio/webm")).toBe(300 * 6_000 + DICTATION_AUDIO_SLACK_BYTES);
+    expect(dictationMaxBytes("audio/ogg")).toBe(dictationMaxBytes("audio/webm"));
+    expect(dictationMaxBytes("audio/mp4")).toBe(300 * 16_000 + DICTATION_AUDIO_SLACK_BYTES);
+    expect(dictationMaxBytes("audio/wav")).toBe(DICTATION_MAX_BYTES);
+    for (const type of DICTATION_AUDIO_TYPES)
+      expect(dictationMaxBytes(type)).toBeLessThanOrEqual(DICTATION_MAX_BYTES);
+    // A 5-minute recording from the web recorder always fits.
+    expect(dictationMaxBytes("audio/webm")).toBeGreaterThan(300 * (DICTATION_RECORDER_BITS_PER_SECOND / 8));
+  });
+
+  it("the byte estimate is the shortest a clip of that size can last at its type's ceiling", () => {
+    // 48 kbps = 6 000 bytes a second: 600 000 bytes last at least 100 s.
+    expect(dictationBytesToMs("audio/webm", 600_000)).toBe(100_000);
+    expect(dictationBytesToMs("audio/mp4", 16_000)).toBe(1_000);
+    expect(dictationBytesToMs("audio/webm", 1)).toBe(1);
+    expect(dictationBytesToMs("audio/webm", 0)).toBe(0);
+    // WAV is measured from its header, never estimated.
+    expect(dictationBytesToMs("audio/wav", 1_000_000)).toBeNull();
   });
 });

@@ -143,9 +143,16 @@ export async function clearDictationSettings(su: pg.Client, organizationId: stri
 
 const ascii = (text: string | undefined) => Buffer.from(text ?? "", "latin1");
 
-/** A valid 16-bit mono 16 kHz PCM WAV of `seconds` of silence, `marker` appended after the data chunk. */
-export function wavBytes(opts: { seconds?: number; marker?: string } = {}): Uint8Array {
-  const dataBytes = Math.round((opts.seconds ?? 1) * 16_000) * 2;
+/**
+ * A valid mono PCM WAV of `seconds` of silence (16-bit 16 kHz unless `sampleRate` / `bitsPerSample` say otherwise),
+ * `marker` appended after the data chunk.
+ */
+export function wavBytes(
+  opts: { seconds?: number; marker?: string; sampleRate?: number; bitsPerSample?: number } = {},
+): Uint8Array {
+  const rate = opts.sampleRate ?? 16_000;
+  const bytesPerSample = (opts.bitsPerSample ?? 16) / 8;
+  const dataBytes = Math.round((opts.seconds ?? 1) * rate) * bytesPerSample;
   const header = Buffer.alloc(44);
   header.write("RIFF", 0, "ascii");
   header.writeUInt32LE(36 + dataBytes, 4);
@@ -154,10 +161,10 @@ export function wavBytes(opts: { seconds?: number; marker?: string } = {}): Uint
   header.writeUInt32LE(16, 16);
   header.writeUInt16LE(1, 20);
   header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(16_000, 24);
-  header.writeUInt32LE(32_000, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * bytesPerSample, 28);
+  header.writeUInt16LE(bytesPerSample, 32);
+  header.writeUInt16LE(bytesPerSample * 8, 34);
   header.write("data", 36, "ascii");
   header.writeUInt32LE(dataBytes, 40);
   return new Uint8Array(Buffer.concat([header, Buffer.alloc(dataBytes), ascii(opts.marker)]));
