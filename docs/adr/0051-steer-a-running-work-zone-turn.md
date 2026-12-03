@@ -68,6 +68,9 @@ ADR-0049 § 4 (a settled session reopens on a prompt's first dispatch).
   5. `steer_unsupported`: the session device's stored entry for the session's runtime lacks `steer` (§ 2).
   6. `author_not_allowed`: the per-author decision below refuses. The route only answers: it writes no
      `work_prompt.refused` and leaves the prompt to be decided again at its own turn, exactly as before.
+  7. `account_unavailable` (review WR-06): the arbiter's own account check (`ensureAccount`) would move the session
+     to another pool account, or finds none, so the steer would ride an account the next turn will not use. The
+     refusal rolls back what the check wrote; the arbiter switches at the next turn as before.
 - **The per-author decision is one method.** `WorkSessionService.authorTurn(tx, s, p, policy?)` (the bot layer and
   taint, the author's live access and mode cap through `loadControlsContext`, `highestAvailableMode`, the turn's mode)
   is used by both `tryDispatch` and the steer route, so a steer never runs on rights the arbiter would refuse.
@@ -78,9 +81,11 @@ ADR-0049 § 4 (a settled session reopens on a prompt's first dispatch).
   a settled session like any other (ADR-0049 § 4). The device gets one `prompt` command
   `{ promptId, text, permissionMode, delivery: "steer" }`, never with files, images or a pool `account` (the running
   turn already has one).
-- **Audit** `work_prompt.steered { promptId, intoPromptId, authorId, effectiveMode }`, the caller as actor, the
-  device and session on the row; never the prompt text. `effectiveMode` is there because a steer that cannot join
-  runs as its own turn in that mode, and every turn's mode is audited.
+- **Audit** `work_prompt.steered { promptId, intoPromptId, authorId, requestedMode, effectiveMode, capped,
+  fullAccess? }`, the caller as actor, the device and session on the row; never the prompt text. The mode flags are
+  `work_prompt.dispatched`'s, because a steer that cannot join runs as its own turn in that mode; when it does
+  (`prompt.started` clears `steered_into`), the API also writes `work_prompt.dispatched { …, steered: true }`, so
+  every turn's mode is audited (D-04, review IN-08).
 
 ### 2. The capability (D-02)
 
@@ -114,14 +119,33 @@ ADR-0049 § 4 (a settled session reopens on a prompt's first dispatch).
   the next normal turn (`prompt.started` … `prompt.completed`), with no error and no `prompt.steered`.
 - **A joined steer ends with its turn.** When the joined turn ends, the device sends one `prompt.completed` per joined
   steer with zero usage and the turn's `isError` / `interrupted`, after the turn's own completion.
+- **Never taken, never lost; never shown, never hidden** (review WR-01 … WR-03). When the runtime's process ends, the
+  device reports nothing for a steer it never took (Claude: not echoed, or kept and not started; Codex: not
+  confirmed), and the API puts every `dispatched` prompt with `steered_into` back in the queue at its own place before
+  it fails what was in flight, like any prompt sent but never started (07.17.1 PD-27). A steer that ends while still
+  `dispatched` (a refused command, a kept steer that never started) loses `steered_into`, so it reads as its own
+  failed or cancelled prompt, and its reason reaches `lastError` at once even while the turn runs. When a pool account
+  hits its limit mid-turn (ADR-0044), the steers of that turn, joined or not, go back to the queue with it, behind it,
+  and re-run on the next account; whatever the device says of them afterwards is moot.
+- **Another member's sign-in (LO-04, ADR-0035).** A joined steer emits no `prompt.started`, so the daemon runs the
+  browser guard before it hands a steer to the adapter (`BrowserManager.onSteer`): a steer by anyone but the running
+  turn's asker makes the turn mixed (no sign-in loads in the rest of it), and a page holding anyone else's sign-in (or
+  hand-signed page) is re-sealed and closed before the runtime can read the steer. A sign-in still loading then is
+  dropped.
+- **Steers are not turns** (review WR-07): "Your turn" (`lastTurns`) and a bot's wake summary (turn count, last
+  finished prompt) skip joined steers, so a steer ending after its turn never takes the turn from its author.
 
 ### 4. Codex (D-04)
 
 - `turn/steer { threadId, input, expectedTurnId, clientUserMessageId: promptId }` on the running turn
   (`apps/local-runtime/src/codex/codex-runtime.ts`). On success the adapter emits `prompt.steered` (the target captured
   before the request is awaited).
-- **Any error falls back to `prompt()`** for that prompt: no active turn, an expected-turn mismatch, a review or
-  compact turn (`activeTurnNotSteerable`), or anything else. The error message is logged redacted, never the text.
+- **The app-server's refusal falls back to `prompt()`** for that prompt: no active turn, an expected-turn mismatch, a
+  review or compact turn (`activeTurnNotSteerable`), any JSON-RPC error. The error message is logged redacted, never
+  the text. **At most once** (review WR-05): `turn/steer` has no local timeout, because a timed-out steer may already
+  be in the turn and re-sending it would run it twice; any failure that is not the app-server's own refusal is logged
+  and the prompt is not sent again (the session's end settles it). The steered `userMessage` item (`clientId` = the
+  prompt) confirms the join even before the request answers.
 - **The pending-request race.** A `turn/completed` can arrive in the same chunk as the `turn/steer` response and run
   first. The adapter records the steer before the request and settles it when the request answers: confirmed after
   the turn ended → `prompt.steered` and its zero-usage completion, exactly once; failed after the turn ended → the
@@ -140,14 +164,27 @@ ADR-0049 § 4 (a settled session reopens on a prompt's first dispatch).
   which is what "steer" means here. A future change to `"now"` needs a new ADR.
 - **Joined by the echo.** An assistant or result message of the running turn whose `user_message_uuids` (else
   `user_message_uuid`) lists the steer marks it joined and emits `prompt.steered`, once.
-- **Own turn by `queued_turn_count`.** A steer the turn's result does not echo was not folded in (a text-only reply
-  takes no input until it ends). `queued_turn_count` absent or above 0: the CLI still holds it and runs it as its own
-  turn next; the adapter starts that turn (`prompt.started`) without a second push. `queued_turn_count === 0`: the CLI
-  dropped it; the adapter re-sends it as a normal turn at the head of its queue.
-- **Fallbacks to `prompt()`**: no live turn (not yet pushed, dormant, input closed), prompts already waiting in the
-  adapter, images, a slash command (refused as `prompt()` refuses it), and an author's cap below the running turn's
-  mode. A Stop ends joined steers `interrupted`; unjoined ones follow the `queued_turn_count` rule. The process ending
-  ends every steer `isError`.
+- **Not echoed: the CLI is asked, once** (review CR-02). A steer the turn's result does not echo was not folded in (a
+  text-only reply takes no input until it ends). `queued_turn_count` is a snapshot taken when the result was produced,
+  never proof that a send was dropped, so the adapter asks the CLI by uuid with `cancel_async_message` (sdk.d.ts
+  3865-3871; `Query.cancelAsyncMessage` in the pinned 0.3.282 runtime, untyped there): **withdrawn** → it can never
+  run, so it goes back to the head of the adapter's queue and runs as a normal turn through `dispatch`; **the CLI has
+  it** (already dequeued), or no answer (an older SDK, an error) → it is the CLI's own next turn and is never sent
+  again. At most once, never twice.
+- **A turn the CLI starts by itself is set up like any turn** (review CR-03). Its `prompt.started` waits for its first
+  SDK message; then `syncServers`, the held change and the mode min(configured, the author's cap) are applied as
+  `dispatch` applies them. What needs a new process cannot happen inside a running turn: one that would have to leave
+  Full access or change account is interrupted and reported ("The steered prompt was stopped …"), never run above
+  what `dispatch` allows. To keep that rare, a held settings change withdraws the steers still in the CLI's queue
+  (they run as normal turns after it), and a steer while a change or another account is held waits for a normal turn.
+- **Bounded** (review WR-04): a kept steer whose turn has not started 30 s after the result ends failed with
+  "Claude Code did not start the steered prompt …" (never re-sent). Stop withdraws every steer the CLI has not run
+  (ended `cancelled`) and interrupts a kept one as its turn starts.
+- **Fallbacks to `prompt()`**: no live turn (not yet pushed, dormant, input closed, a kept steer not yet started),
+  prompts already waiting in the adapter, a held settings change or account, images, a slash command (refused as
+  `prompt()` refuses it), and an author's cap below the running turn's mode. A Stop ends joined steers `interrupted`.
+  After an account limit a withdrawn steer ends failed instead of running on the limited account (the API re-runs it
+  with the turn). The process ending fails joined steers; one never taken ends with no event (§ 3).
 - **The fake runtime steers too** (`apps/local-runtime/src/fake/fake-runtime.ts`): `prompt.steered` at once while a
   turn runs, one `Steered: <first line>` line per steer in the turn's final answer, zero-usage completions after the
   main one, so the CI e2e can prove the join.
@@ -185,8 +222,11 @@ authority, one turn at a time on one tree (principle 4).
   ⌘/Ctrl+Shift+Enter: it queues, then steers, two calls, so the shared queue stays the single entry. Disabled with
   "Files wait for the next turn" while the tray holds files. `not_running` and `prompt_not_queued` from the steer step
   are silent (the prompt simply runs next); any other refusal toasts the API's sentence; no success toast.
-- **The timeline**: `prompt.steered` puts the prompt inside the open turn, never a new turn; its zero-usage
-  completion adds no "Turn finished" line; a steering prompt is never shown as a pending bubble.
+- **The timeline**: `prompt.steered` puts the prompt inside the turn it joined, never a new turn (outside the loaded
+  window it stays loose, never in another open turn); its zero-usage completion adds no "Turn finished" line; a
+  steering prompt is never shown as a pending bubble; a steer that ended with neither `prompt.steered` nor
+  `prompt.started` shows its own bubble and turn line. The Queue's Steer keeps the same races silent as the composer;
+  ⌘/Ctrl+Shift+Enter with files in the tray shows the files note.
 - 44 px targets below 1024 px for the new controls, axe clean in both themes, no sideways scroll at 390 px.
 
 ### 9. Compatibility
@@ -219,8 +259,11 @@ authority, one turn at a time on one tree (principle 4).
 
 ### Limits
 
-- **A steer belongs to the turn it joined.** If that turn is interrupted (Stop), fails, or is re-run on another pool
-  account after a limit (ADR-0044), the joined steer ends with it (cancelled or failed) and is not repeated.
+- **A steer belongs to the turn it joined.** If that turn is interrupted (Stop) or fails, the joined steer ends with it
+  (cancelled or failed) and is not repeated; if it is re-run on another pool account after a limit (ADR-0044), its
+  steers re-run behind it as turns of their own.
+- **At most once over at least once.** A Claude Code steer the CLI kept but never started, and a Codex steer whose
+  request failed without a refusal, are not sent again: the person sees it failed and may send it again.
 - **Files and bots cannot steer.** Prompts with attachments (images included) and bots' prompts wait for their own
   turn.
 - **Claude Code takes a steer only at a tool boundary.** During a text-only reply a steer waits for the reply to
@@ -249,4 +292,11 @@ e2e `e2e/tests/work-zone-steer.spec.ts` (a prompt queued while the fake runtime 
 it joins the running turn → the answer lists it → the prompt behind it runs) with review screenshots `07131114-*` at
 390 and 1440 px in both themes; 05 these notes and the runtime at 0.5.7 (`bundle.test.ts`,
 `check-runtime-version.mjs`). No test uses a real login, the real `~/.ocw` or a metered API. The owner's UAT confirms
-steering on real Claude Code and Codex sessions.
+steering on real Claude Code and Codex sessions. The code review fixes (`07.13.1.1.4-REVIEW.md`, Fixes) add: the
+daemon-level LO-04 test (`daemon.test.ts`, a sign-in loaded through the real `prompt` path) and the manager's
+`onSteer` tests; Claude adapter tests for the cancel answer (withdrawn, kept, unknown), held settings, the Full access
+refusal, the 30 s bound, Stop and an account limit; Codex tests for the absent timeout and the item confirmation; API
+tests for the requeue on a session's end and on an account limit, `account_unavailable`, the cleared `steered_into`,
+the immediate `lastError`, the audit flags and "Your turn" / the wake summary; web tests for the unjoined bubble and
+the loose steer. The Claude fixtures stay synthetic (derived from sdk.d.ts); a recorded 2.1.332 run is deferred to the
+owner's UAT.
