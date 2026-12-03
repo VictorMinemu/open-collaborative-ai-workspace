@@ -5,7 +5,7 @@ import {
   DictationTranscribeQuery,
   dictationMaxBytes,
 } from "@ocw/contracts";
-import type { FastifyError, FastifyRequest } from "fastify";
+import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type {
@@ -20,6 +20,7 @@ import { audioEssence, matchesAudio, measuredAudioMs } from "./audio";
 import { loadDictationLanguage } from "./preferences";
 import { buildDictationPrompt, dictationTerms } from "./prompt";
 import { dictationChoice, dictationError, loadDictationSettingsRow } from "./settings";
+import type { DictationSlots } from "./slots";
 import { msUsedToday, recordDictationUsage } from "./usage";
 
 /**
@@ -91,9 +92,9 @@ const decided = new WeakMap<FastifyRequest, { choice: TranscriptionChoice; defau
 export function registerTranscribeRoute(
   app: App,
   core: Core,
-  deps: { gateway: ModelGateway; perms: PermissionService },
+  deps: { gateway: ModelGateway; perms: PermissionService; slots: DictationSlots },
 ): void {
-  const { gateway, perms } = deps;
+  const { gateway, perms, slots } = deps;
 
   app.register(async (raw) => {
     const scope = raw as unknown as App;
@@ -124,7 +125,7 @@ export function registerTranscribeRoute(
     });
 
     /** Every refusal that needs no body, before Fastify reads one. */
-    async function beforeBody(req: FastifyRequest): Promise<void> {
+    async function beforeBody(req: FastifyRequest, reply: FastifyReply): Promise<void> {
       const query = DictationTranscribeQuery.safeParse(req.query);
       if (!query.success) throw new HttpError(400, "validation_error", "Request validation failed");
       if (query.data.durationMs > DICTATION_MAX_MS) throw dictationError("dictation_too_long");
@@ -134,6 +135,13 @@ export function registerTranscribeRoute(
       if (Number.isFinite(declared) && declared > dictationMaxBytes(essence))
         throw dictationError("dictation_too_large");
       const auth = authOf(req);
+      // Review WR-01, WR-02: one dictation per member (held from before the cap is read until the usage row is
+      // written, so a burst cannot overrun the cap) and a bounded number per instance. Given back when the response
+      // closes, whatever the outcome.
+      const slot = await slots.acquire(auth.userId);
+      if (slot === "server_busy") throw dictationError("dictation_busy");
+      if (slot === "member_busy") throw dictationError("dictation_in_progress");
+      reply.raw.once("close", () => void slot.release());
       const verdict = await core.db.withTenant(tenant(req), async (tx) => {
         await perms.assertCan(req, tx, "dictation.use", orgResource());
         const row = await loadDictationSettingsRow(tx);

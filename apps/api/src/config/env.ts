@@ -338,6 +338,14 @@ export const EnvSchema = z
       z.coerce.number().int().min(1).max(10_000).default(20),
     ),
     /**
+     * Review WR-02: dictations one API instance transcribes at once (each holds its audio, at most 10 MB, in memory);
+     * the next is refused with `dictation_busy`. One per member applies on top, across instances.
+     */
+    OCW_DICTATION_MAX_CONCURRENT: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.coerce.number().int().min(1).max(256).default(8),
+    ),
+    /**
      * TEST-ONLY (07.13.1.1.5): the OpenAI-compatible API the Groq and OpenAI dictation engines call
      * (`/audio/transcriptions`). Unset = https://api.groq.com/openai/v1 and https://api.openai.com/v1. Refused when
      * NODE_ENV is production.

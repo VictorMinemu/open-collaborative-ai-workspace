@@ -266,6 +266,16 @@ describe("dictation variables (07.13.1.1.5, D-01, D-05)", () => {
     }
   });
 
+  it("OCW_DICTATION_MAX_CONCURRENT: 8 dictations at once per API instance unless the operator says otherwise", () => {
+    expect(loadEnv(base).OCW_DICTATION_MAX_CONCURRENT).toBe(8);
+    expect(loadEnv({ ...base, OCW_DICTATION_MAX_CONCURRENT: "" }).OCW_DICTATION_MAX_CONCURRENT).toBe(8);
+    expect(loadEnv({ ...base, OCW_DICTATION_MAX_CONCURRENT: "2" }).OCW_DICTATION_MAX_CONCURRENT).toBe(2);
+    expect(() => loadEnv({ ...base, OCW_DICTATION_MAX_CONCURRENT: "0" })).toThrow(
+      /OCW_DICTATION_MAX_CONCURRENT/,
+    );
+    expect(() => loadEnv({ ...base, OCW_DICTATION_MAX_CONCURRENT: "257" })).toThrow(EnvError);
+  });
+
   it("refuses a bad URL and an out-of-range limit", () => {
     expect(() => loadEnv({ ...base, OCW_WHISPER_URL: "not a url" })).toThrow(/OCW_WHISPER_URL/);
     expect(() => loadEnv({ ...base, OCW_DICTATION_RATE_LIMIT_PER_MINUTE: "0" })).toThrow(EnvError);

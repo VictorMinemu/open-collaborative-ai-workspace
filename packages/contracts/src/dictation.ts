@@ -340,6 +340,8 @@ export const DictationErrorCode = z.enum([
   "dictation_key_not_applicable",
   "dictation_model_invalid",
   "dictation_self_hosted_unavailable",
+  "dictation_in_progress",
+  "dictation_busy",
 ]);
 export type DictationErrorCode = z.infer<typeof DictationErrorCode>;
 
@@ -385,4 +387,11 @@ export const DICTATION_ERRORS: Readonly<Record<DictationErrorCode, { status: num
     status: 409,
     message: "The self-hosted Whisper service isn't running. Turn on the whisper profile first.",
   },
+  /** Review WR-01: one dictation in flight per member. */
+  dictation_in_progress: {
+    status: 429,
+    message: "Another dictation is still being transcribed. Wait for it to finish.",
+  },
+  /** Review WR-02: this API instance already runs `OCW_DICTATION_MAX_CONCURRENT` dictations. */
+  dictation_busy: { status: 503, message: "Dictation is busy right now. Try again in a moment." },
 };

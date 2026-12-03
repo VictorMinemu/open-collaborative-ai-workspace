@@ -2,6 +2,7 @@ import type { ApiModule, App, Core } from "../../core";
 import type { ModelGateway } from "../model-gateway";
 import { createPermissionService } from "../organization";
 import { registerDictationRoutes } from "./routes";
+import { createDictationSlots } from "./slots";
 import { registerTranscribeRoute } from "./transcribe-route";
 import { createWhisperHealth } from "./whisper-health";
 
@@ -15,11 +16,16 @@ export function createDictationModule(core: Core, deps: { gateway: ModelGateway 
   const perms = createPermissionService(core);
   // One probe of the self-hosted engine for the process, cached 30 s (Settings › Dictation offers it only while it answers).
   const health = createWhisperHealth({ url: core.env.OCW_WHISPER_URL ?? null });
+  // Review WR-01, WR-02: one dictation in flight per member (Redis), at most OCW_DICTATION_MAX_CONCURRENT per instance.
+  const slots = createDictationSlots({
+    redis: core.bus.pub,
+    maxConcurrent: core.env.OCW_DICTATION_MAX_CONCURRENT,
+  });
   return {
     name: "dictation",
     register(app: App) {
       registerDictationRoutes(app, core, { gateway: deps.gateway, health, perms });
-      registerTranscribeRoute(app, core, { gateway: deps.gateway, perms });
+      registerTranscribeRoute(app, core, { gateway: deps.gateway, perms, slots });
     },
   };
 }

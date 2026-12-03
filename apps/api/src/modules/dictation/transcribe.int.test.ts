@@ -287,6 +287,43 @@ describe("refusals that cost nothing come before the body (D-05)", () => {
   });
 });
 
+describe("one dictation in flight per member, so the cap holds under a burst (review WR-01)", () => {
+  it("at 59:50 of 60 minutes, a second clip during the first is refused; after it, the cap is reached", async () => {
+    await seedUsage(samId, 3_590_000);
+    const slow = postAudio(stack.baseUrl, sam, wavBytes({ seconds: 1, marker: "FAKE:SLOW=1.5" }), {
+      contentType: "audio/wav",
+      durationMs: 60_000,
+    });
+    // Let the first one take its slot before the burst.
+    await new Promise((r) => setTimeout(r, 300));
+    const burst = await Promise.all(
+      [1, 2, 3].map(() => postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" })),
+    );
+    for (const res of burst) expectContract(res, "dictation_in_progress");
+    // Another member is not held up by Sam's dictation.
+    const other = await postAudio(stack.baseUrl, victor, wavBytes(), { contentType: "audio/wav" });
+    expect(other.status, JSON.stringify(other.body)).toBe(200);
+    const first = await slow;
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(transcriptions()).toHaveLength(2);
+    expect(await usageOf(samId)).toHaveLength(2);
+    // The slot is free again, and the cap now refuses.
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" }),
+      "dictation_cap",
+    );
+  });
+
+  it("a refused request gives its slot back at once", async () => {
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/webm" }),
+      "dictation_unsupported_audio",
+    );
+    const res = await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+  });
+});
+
 describe("the audio itself (D-05)", () => {
   it("bytes that are not the declared format are refused before any engine call", async () => {
     expectContract(

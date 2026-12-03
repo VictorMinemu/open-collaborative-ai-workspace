@@ -284,6 +284,11 @@ describe("DICTATION_ERRORS (D-05)", () => {
         status: 409,
         message: "The self-hosted Whisper service isn't running. Turn on the whisper profile first.",
       },
+      dictation_in_progress: {
+        status: 429,
+        message: "Another dictation is still being transcribed. Wait for it to finish.",
+      },
+      dictation_busy: { status: 503, message: "Dictation is busy right now. Try again in a moment." },
     });
   });
 
