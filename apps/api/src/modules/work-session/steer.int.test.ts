@@ -486,6 +486,41 @@ describe("the queue never stalls, whichever prompt ends last (D-06)", () => {
     completed(mac, s, p1);
     await dispatchedNext(mac, s, p3);
   });
+
+  it("Codex race: the join is confirmed after the main turn ended and the device said idle; p3 waits for the steer", async () => {
+    const { s, p1 } = await running(mac, macProject, "Late join");
+    const { id: p2 } = await steeredPrompt(mac, s, "Steer");
+    const p3 = await prompt(admin, s, "Next");
+    completed(mac, s, p1);
+    mac.event(s, { type: "session.state", status: "idle" });
+    await promptIs(p1, "completed");
+    await stillWaits(mac, s, p3);
+    await join(mac, s, p2, p1);
+    expect((await promptRow(p2)).steered_into).toBe(p1);
+    expect(await steeredEvents(s)).toEqual([{ type: "prompt.steered", promptId: p2, intoPromptId: p1 }]);
+    await stillWaits(mac, s, p3);
+    completed(mac, s, p2);
+    await promptIs(p2, "completed");
+    await dispatchedNext(mac, s, p3);
+  });
+
+  it("an interrupted joined turn ends its steers with it (cancelled, failed); then the queue moves", async () => {
+    const { s, p1 } = await running(mac, macProject, "Interrupted");
+    const { id: p2 } = await steeredPrompt(mac, s, "Steer");
+    const { id: p4 } = await steeredPrompt(mac, s, "Steer again");
+    await join(mac, s, p2, p1);
+    await join(mac, s, p4, p1);
+    const p3 = await prompt(admin, s, "Next");
+    completed(mac, s, p1, { interrupted: true });
+    completed(mac, s, p2, { isError: true, interrupted: true });
+    await promptIs(p2, "cancelled");
+    await stillWaits(mac, s, p3);
+    // The Codex process died: its steer closes with isError.
+    completed(mac, s, p4, { isError: true });
+    await promptIs(p4, "failed");
+    expect((await promptRow(p1)).status).toBe("cancelled");
+    await dispatchedNext(mac, s, p3);
+  });
 });
 
 describe("the device cannot forge a join (D-03, T-07.13.1.1.4-02-02)", () => {
