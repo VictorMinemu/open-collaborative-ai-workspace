@@ -4503,11 +4503,20 @@ class ScriptedBrowserChild implements ManagedChild {
   }
   async call(op: string, input: Readonly<Record<string, unknown>>): Promise<unknown> {
     this.ops.push(op);
-    if (op === "open") {
+    if (op === "open" || op === "openWithState") {
       const origin = originOf(String(input.url));
       if (origin) this.o.onEvent({ event: "navigated", origin });
-      return { host: new URL(String(input.url)).host, secure: false, title: "T", signedIn: false };
+      const signedIn = op === "openWithState";
+      return {
+        host: new URL(String(input.url)).host,
+        secure: false,
+        title: "T",
+        signedIn,
+        ...(signedIn ? { fingerprint: "fp-loaded" } : {}),
+      };
     }
+    // 07.13.1.1.4 review CR-01: a re-seal exports the same state it loaded (nothing changed, nothing is written).
+    if (op === "exportState") return { state: { cookies: [], origins: [] }, fingerprint: "fp-loaded" };
     if (op === "snapshot") return { host: "h", secure: false, title: "T", text: "x", truncated: false };
     return { closed: true };
   }
@@ -5321,5 +5330,93 @@ describe("07.13.1.1.4 steer: announced per runtime, a prompt with files is never
     expect(await fileAck(filesId)).toMatchObject({ ok: true });
     expect(steered).toEqual(["sp1"]);
     expect(runtime.prompts.map((p) => p.promptId)).toEqual(["sp2"]);
+  });
+});
+
+// -------------------------------------------------------------------------------------------------
+// 07.13.1.1.4 review CR-01 (LO-04, ADR-0035): a joined steer never emits `prompt.started`, so the daemon closes another
+// member's signed-in page before it hands the steer to the adapter.
+
+describe("07.13.1.1.4 steer and a loaded sign-in (review CR-01, LO-04)", () => {
+  const MEMBER = BROWSER_GRANT.askerId as string;
+  const OTHER = "00000000-0000-4000-8000-000000000002";
+  const SIGNIN_GRANT: SessionBrowserGrant = { ...BROWSER_GRANT, signinAllowed: true };
+
+  /** A session whose running turn (M's) loaded M's sign-in for a loopback site; `seen` = open pages at each steer. */
+  async function signedInTurn(): Promise<{ sid: string; seen: number[] }> {
+    await browserDaemon();
+    const seen: number[] = [];
+    runtime.supportsSteer = true;
+    runtime.steer = async (_sessionId, p) => {
+      runtime.calls.push(`steer:${p.promptId}`);
+      seen.push(daemon.browser.openPages);
+    };
+    await daemon.start();
+    await server.frame("hello");
+    // M's turn runs (started, never completed); the stub's prompt() returns as a real adapter's does once it is sent.
+    const localId = await addProject();
+    const sid = randomUUID();
+    server.send({
+      id: `start-${sid}`,
+      kind: "session.start",
+      sessionId: sid,
+      payload: { projectLocalId: localId, permissionMode: "acceptEdits", browser: SIGNIN_GRANT },
+    });
+    await server.frame("ack", (f) => f.commandId === `start-${sid}`);
+    server.send({
+      id: `prompt-${sid}`,
+      kind: "prompt",
+      sessionId: sid,
+      payload: { promptId: randomUUID(), text: "browse", browser: SIGNIN_GRANT },
+    });
+    await server.frame("ack", (f) => f.commandId === `prompt-${sid}`);
+    const open = daemon.browser.forSession(sid).call("open", { url: "http://127.0.0.1:5555/account" });
+    const load = await server.frame("browser.signin.load", (f) => f.sessionId === sid);
+    if (load.type !== "browser.signin.load") throw new Error("unreachable");
+    server.push({
+      type: "browser.signin.state",
+      requestId: load.requestId,
+      result: {
+        ok: true,
+        signinId: "00000000-0000-4000-8000-0000000000aa",
+        state: { cookies: [], origins: [] },
+        expiresAt: "2026-12-25T00:00:00.000Z",
+      },
+    });
+    expect((await open).isError).toBe(false);
+    expect(daemon.browser.pages()).toEqual([{ sessionId: sid, signedIn: true }]);
+    return { sid, seen };
+  }
+
+  function steer(sid: string, promptId: string, askerId: string): string {
+    const id = randomUUID();
+    server.send({
+      id,
+      kind: "prompt",
+      sessionId: sid,
+      payload: { promptId, text: "and this", delivery: "steer", browser: { ...SIGNIN_GRANT, askerId } },
+    });
+    return id;
+  }
+
+  it("another member's steer: the page is re-sealed and closed before the adapter gets the steer", async () => {
+    const { sid, seen } = await signedInTurn();
+    const id = steer(sid, "sp-other", OTHER);
+    expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+    expect(seen).toEqual([0]);
+    expect(daemon.browser.pages()).toEqual([]);
+    // The turn is mixed now: a later open in it never asks for anyone's sign-in again.
+    const loads = server.allFrames.filter((f) => f.type === "browser.signin.load").length;
+    const again = await daemon.browser.forSession(sid).call("open", { url: "http://127.0.0.1:5555/other" });
+    expect(again.isError).toBe(false);
+    expect(server.allFrames.filter((f) => f.type === "browser.signin.load")).toHaveLength(loads);
+  });
+
+  it("the member's own steer keeps their sign-in loaded", async () => {
+    const { sid, seen } = await signedInTurn();
+    const id = steer(sid, "sp-own", MEMBER);
+    expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+    expect(seen).toEqual([1]);
+    expect(daemon.browser.pages()).toEqual([{ sessionId: sid, signedIn: true }]);
   });
 });

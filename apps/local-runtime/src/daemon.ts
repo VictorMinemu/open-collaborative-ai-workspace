@@ -1978,6 +1978,9 @@ export class Daemon {
     });
     // 07.13.1.1 (PD-10): this turn's `ocw_session` grant (absent = no tool); a steer joins the running turn.
     this.sessionTools.onPrompt(cmd.sessionId, prompt.promptId, prompt.sessionTools, { steer });
+    // 07.13.1.1.4 review CR-01 (LO-04): a joined steer emits no `prompt.started`, so another member's signed-in page is
+    // closed (and the running turn marked mixed) before the runtime can read the steer.
+    if (steer) await this.browser.onSteer(cmd.sessionId, prompt.promptId);
     if (paths !== null) {
       turn.text = withPromptFilesNote(turn.text, paths);
       await s.runtime.prompt(cmd.sessionId, turn);
