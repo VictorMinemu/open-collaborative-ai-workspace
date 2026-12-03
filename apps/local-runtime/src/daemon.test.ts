@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import {
   type ApprovalDecision,
   type CommandFrame,
+  DEVICE_STEER_VERSION,
   type DeviceToServerFrame,
   originOf,
   type PromptPayload,
@@ -89,7 +90,7 @@ class FakeRuntime implements AgentRuntime {
   constructor(private readonly allowFullAccess: () => boolean = () => false) {}
   get capabilities(): RuntimeCapabilities {
     return {
-      supportsSteer: false,
+      supportsSteer: this.supportsSteer,
       supportsResume: true,
       supportsPermissionModes: [
         "default",
@@ -103,6 +104,9 @@ class FakeRuntime implements AgentRuntime {
   }
   /** 06.1-03: whether this stub says it can take images (the daemon refuses image prompts otherwise). */
   supportsImages = false;
+  /** 07.13.1.1.4: whether this stub says it can steer; a test also sets `steer` to make it real. */
+  supportsSteer = false;
+  steer?: (sessionId: string, p: PromptPayload) => Promise<void>;
   /** 07.18: the pool account kinds this stub accepts. */
   supportsAccounts: ("token" | "device_slot")[] = ["token"];
   /** 07.18: every `useAccount` call, in order (null = the device's own login). */
@@ -5247,4 +5251,75 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
       expect(text).toContain(`Files: .ocw/uploads/data.csv (${bytes.byteLength} bytes)`);
     });
   }
+});
+
+// -------------------------------------------------------------------------------------------------
+// 07.13.1.1.4 (D-02, ADR-0051): the daemon announces steer per runtime and steers only prompts without files
+
+describe("07.13.1.1.4 steer: announced per runtime, a prompt with files is never steered", () => {
+  function steerable(): string[] {
+    const steered: string[] = [];
+    runtime.supportsSteer = true;
+    runtime.steer = async (_sessionId, p) => {
+      runtime.calls.push(`steer:${p.promptId}`);
+      steered.push(p.promptId);
+    };
+    return steered;
+  }
+
+  it("the hello's entry of a runtime that can steer carries steer: 1", async () => {
+    steerable();
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello.runtimes).toEqual([
+      { id: "claude-code", installed: true, version: "9.9.9", loggedIn: true, steer: DEVICE_STEER_VERSION },
+    ]);
+  });
+
+  it("no steer key without the capability", async () => {
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello.runtimes[0]).not.toHaveProperty("steer");
+  });
+
+  it("no steer key with the capability but no steer()", async () => {
+    runtime.supportsSteer = true;
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello.runtimes[0]).not.toHaveProperty("steer");
+  });
+
+  it("delivery steer goes to steer(); with files it is a normal prompt() after the files land", async () => {
+    const steered = steerable();
+    await fileDaemon();
+    await activeSession("st-1");
+    const plainId = randomUUID();
+    server.send({
+      id: plainId,
+      kind: "prompt",
+      sessionId: "st-1",
+      payload: { promptId: "sp1", text: "and this", delivery: "steer" },
+    });
+    expect(await fileAck(plainId)).toMatchObject({ ok: true });
+    expect(steered).toEqual(["sp1"]);
+
+    const bytes = Buffer.from("a,b\n");
+    server.fileBody = bytes;
+    const file = {
+      transferId: randomUUID(),
+      path: ".ocw/uploads/d.csv",
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+    };
+    const filesId = randomUUID();
+    server.send({
+      id: filesId,
+      kind: "prompt",
+      sessionId: "st-1",
+      payload: { promptId: "sp2", text: "use this", delivery: "steer", files: [file] },
+    });
+    expect(await fileAck(filesId)).toMatchObject({ ok: true });
+    expect(steered).toEqual(["sp1"]);
+    expect(runtime.prompts.map((p) => p.promptId)).toEqual(["sp2"]);
+  });
 });

@@ -94,6 +94,7 @@ import type { ThreadStartParams } from "./generated/v2/ThreadStartParams.js";
 import type { ThreadStartResponse } from "./generated/v2/ThreadStartResponse.js";
 import type { TurnStartParams } from "./generated/v2/TurnStartParams.js";
 import type { TurnStartResponse } from "./generated/v2/TurnStartResponse.js";
+import type { TurnSteerParams } from "./generated/v2/TurnSteerParams.js";
 import type { UserInput } from "./generated/v2/UserInput.js";
 import { JsonRpcError, type JsonRpcNotification, JsonRpcPeer, type JsonRpcRequest } from "./jsonrpc.js";
 import { type CodexWindows, codexLimitSignal, codexUsage, mergeCodexWindows } from "./limits.js";
@@ -350,7 +351,11 @@ interface Session {
   sink: EventSink;
   queue: PromptPayload[];
   running: PromptPayload | null;
-  steered: string[];
+  /**
+   * 07.13.1.1.4 (D-04, ADR-0051): steers by prompt id. `into` = the prompt of the turn it was sent into; `confirmed` =
+   * Codex accepted the `turn/steer`; `ended` = that turn's end flags when it ended before the request answered.
+   */
+  steering: Map<string, SteerEntry>;
   interruptRequested: boolean;
   approvals: Map<string, (o: Outcome, comment?: string) => void>;
   status: WorkSessionStatus | null;
@@ -396,9 +401,35 @@ function ourShimServer(s: Session, server: unknown): boolean {
   );
 }
 
-/** A turn in flight: running, waiting on an approval or with prompts queued in the adapter (07.11 D-03). */
+/** How a turn ended, as its `prompt.completed` said (07.13.1.1.4). */
+interface TurnEnd {
+  isError: boolean;
+  interrupted: boolean;
+}
+
+interface SteerEntry {
+  into: string;
+  confirmed: boolean;
+  ended: TurnEnd | null;
+}
+
+/** A steer's own `prompt.completed`: zero usage (the running turn's asker pays, D-06) and the turn's end flags. */
+function steerCompleted(promptId: string, end: TurnEnd): SessionEvent {
+  return {
+    type: "prompt.completed",
+    promptId,
+    usage: { inputTokens: 0, outputTokens: 0 },
+    ...(end.isError ? { isError: true } : {}),
+    ...(end.interrupted ? { interrupted: true } : {}),
+  };
+}
+
+/**
+ * A turn in flight: running, waiting on an approval, with prompts queued in the adapter (07.11 D-03) or a steer not yet
+ * settled (07.13.1.1.4).
+ */
 function isBusy(s: Session): boolean {
-  return s.running !== null || s.queue.length > 0 || s.approvals.size > 0;
+  return s.running !== null || s.queue.length > 0 || s.approvals.size > 0 || s.steering.size > 0;
 }
 
 /** The `thread/start` / `thread/resume` parameters of a session (one builder for both, 07.11 D-03a). */
@@ -615,7 +646,7 @@ export class CodexRuntime implements AgentRuntime {
       sink,
       queue: [],
       running: null,
-      steered: [],
+      steering: new Map(),
       interruptRequested: false,
       approvals: new Map(),
       status: null,
@@ -760,13 +791,36 @@ export class CodexRuntime implements AgentRuntime {
     if (s.turnMode && PERMISSION_MODE_RANK[cap] < PERMISSION_MODE_RANK[s.turnMode]) {
       return this.prompt(sessionId, prompt);
     }
-    await s.peer.request("turn/steer", {
-      threadId: s.threadId,
-      input: toInput(prompt),
-      expectedTurnId: turnId,
-    });
-    s.steered.push(prompt.promptId);
-    this.emit(s, { type: "prompt.started", promptId: prompt.promptId });
+    // 07.13.1.1.4 (D-04, ADR-0051): recorded before the request, because a `turn/completed` read in the same chunk as
+    // the answer is handled before this code resumes; `into` is captured now for the same reason.
+    const entry: SteerEntry = { into: s.running.promptId, confirmed: false, ended: null };
+    s.steering.set(prompt.promptId, entry);
+    try {
+      await s.peer.request("turn/steer", {
+        threadId: s.threadId,
+        input: toInput(prompt),
+        expectedTurnId: turnId,
+        clientUserMessageId: prompt.promptId,
+      } satisfies TurnSteerParams);
+    } catch (err) {
+      // The session ended meanwhile (`finish` already ended this steer).
+      if (s.steering.get(prompt.promptId) !== entry) return;
+      s.steering.delete(prompt.promptId);
+      // D-04: any refusal (no active turn, another turn, a review or compact turn) → the prompt runs as the next turn.
+      this.log.info("codex steer not taken; it runs as the next turn", {
+        sessionId,
+        promptId: prompt.promptId,
+        error: redact(errorMessage(err)),
+      });
+      return this.prompt(sessionId, prompt);
+    }
+    if (s.steering.get(prompt.promptId) !== entry) return;
+    entry.confirmed = true;
+    this.emit(s, { type: "prompt.steered", promptId: prompt.promptId, intoPromptId: entry.into });
+    if (entry.ended) {
+      s.steering.delete(prompt.promptId);
+      this.emit(s, steerCompleted(prompt.promptId, entry.ended));
+    }
   }
 
   /**
@@ -1360,8 +1414,17 @@ export class CodexRuntime implements AgentRuntime {
       }
       if (ev.type === "prompt.completed") {
         this.emit(s, ev);
-        for (const promptId of s.steered.splice(0)) {
-          this.emit(s, { ...ev, promptId, usage: { inputTokens: 0, outputTokens: 0 } });
+        // 07.13.1.1.4 (D-03, D-04): steers Codex took into this turn end with it; one whose request has not answered
+        // yet keeps the turn's end and settles when it answers (joined → completed then; refused → the next turn).
+        const end: TurnEnd = { isError: ev.isError === true, interrupted: ev.interrupted === true };
+        for (const [promptId, entry] of s.steering) {
+          if (entry.into !== ev.promptId) continue;
+          if (!entry.confirmed) {
+            entry.ended = end;
+            continue;
+          }
+          s.steering.delete(promptId);
+          this.emit(s, steerCompleted(promptId, end));
         }
         this.onTurnComplete(s);
         continue;
@@ -1490,6 +1553,11 @@ export class CodexRuntime implements AgentRuntime {
       });
       s.running = null;
     }
+    // 07.13.1.1.4: every steer not yet ended ends with the session (its request, if pending, is dropped on answer).
+    for (const promptId of s.steering.keys()) {
+      this.emit(s, steerCompleted(promptId, { isError: true, interrupted: s.interruptRequested }));
+    }
+    s.steering.clear();
     if (error) {
       this.emit(s, { type: "session.error", message: error });
       this.emit(s, { type: "session.state", status: "failed" });

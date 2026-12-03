@@ -41,7 +41,10 @@ export interface TitleRequest {
 }
 
 export interface RuntimeCapabilities {
-  /** Adding input to the RUNNING turn (`steer()`). Claude Code: false (prompts queue). Codex: true. */
+  /**
+   * Adding input to the RUNNING turn (`steer()`). Claude Code and Codex: true (07.13.1.1.4, ADR-0051). With a `steer()`
+   * method, the daemon announces `steer` on the runtime's hello entry (D-02).
+   */
   supportsSteer: boolean;
   /** Can reattach to an earlier runtime session id. */
   supportsResume: boolean;
@@ -168,8 +171,12 @@ export interface AgentRuntime {
   /** Queue a prompt. Prompts run one at a time, in order. */
   prompt(sessionId: string, prompt: PromptPayload): Promise<void>;
   /**
-   * Add input to the running turn. Only when `capabilities.supportsSteer`; if no turn is running
-   * it behaves like `prompt()`.
+   * Add input to the running turn (07.13.1.1.4 D-03, ADR-0051). Only when `capabilities.supportsSteer`. A steer the
+   * runtime joins into the running turn emits `prompt.steered { promptId, intoPromptId }` (never `prompt.started`) and
+   * ends with that turn: a `prompt.completed` with zero usage and the turn's `isError` / `interrupted`. One that cannot
+   * join (no turn running, the turn ended first, the runtime refused it, the author's cap is below the turn's mode, a
+   * slash command or images where the runtime cannot take them) runs as the next turn like `prompt()`: never lost, never
+   * an error. Steering never resolves or declines a pending approval (D-07).
    */
   steer?(sessionId: string, prompt: PromptPayload): Promise<void>;
   /** Interrupt the running turn (if any). The session stays alive. */
