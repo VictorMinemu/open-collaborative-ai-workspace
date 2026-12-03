@@ -10,6 +10,7 @@
 // "Test dictation (<code>).". Directives, found as ASCII anywhere in the file bytes:
 //   FAKE:STATUS=<nnn>     answer that status with an OpenAI-shaped error body
 //   FAKE:SILENCE          empty text (and no segment)
+//   FAKE:ECHO             the request's `prompt` as the text (Whisper's echo on silence, 07.13.1.1.5 review WR-03)
 //   FAKE:DUR=<seconds>    the reported duration (else 2.5)
 //   FAKE:SLOW=<seconds>   wait that long (at most 30) before answering
 // `response_format` `json` or absent → `{ text }`; `verbose_json` → OpenAI's verbose shape with one full segment;
@@ -59,6 +60,7 @@ function directives(bytes) {
   return {
     status: status ? Number(status[1]) : null,
     silence: ascii.includes("FAKE:SILENCE"),
+    echo: ascii.includes("FAKE:ECHO"),
     duration: number("DUR"),
     slow: number("SLOW"),
   };
@@ -123,7 +125,7 @@ export function createFakeTranscription({ report } = {}) {
       return sendError(res, flags.status, `fake-transcription: forced status ${flags.status}.`, type);
     }
 
-    const text = flags.silence ? "" : textFor(fields.language);
+    const text = flags.silence ? "" : flags.echo ? (fields.prompt ?? "") : textFor(fields.language);
     const format = fields.response_format ?? "json";
     if (format === "text") {
       res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });

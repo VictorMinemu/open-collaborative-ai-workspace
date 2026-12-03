@@ -143,6 +143,12 @@ describe("fake transcription engine", () => {
     assert.equal(silence.text, "");
     assert.deepEqual(silence.segments, []);
 
+    // Whisper's echo of its prompt on silence (07.13.1.1.5 review WR-03).
+    const echo = await (
+      await transcribe({ file: audio("FAKE:ECHO"), fields: { prompt: "Nombres: Autofy Labs, OCW." } })
+    ).json();
+    assert.equal(echo.text, "Nombres: Autofy Labs, OCW.");
+
     // The directive may sit anywhere in the bytes, not only at the start.
     const middle = audio("", 128);
     middle.set(Buffer.from("FAKE:STATUS=503", "latin1"), 40);

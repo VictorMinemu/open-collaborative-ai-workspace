@@ -509,10 +509,23 @@ describe("language and spelling prompt (D-03)", () => {
     expect(res.status).toBe(200);
     const body = transcriptions()[0]?.body as Record<string, string | null>;
     expect(body.language).toBe("es");
-    expect(body.prompt).toMatch(/^Hola, ¿qué tal\? Esto es un dictado en español/);
+    // Review WR-03: the names only, never a sentence the engine could echo as if it had been said.
+    expect(body.prompt).toMatch(/^Nombres: /);
+    expect(body.prompt).not.toMatch(/Hola|qué tal/);
     expect(body.prompt).toContain("Autofy Labs");
     expect(body.prompt).toContain("Proyecto Cañón");
     expect(body.prompt).not.toContain(CHAT_SECRET);
+  });
+
+  it("the engine echoing the prompt back on silence is no speech: 422, nothing inserted, counted", async () => {
+    await setLanguage(null);
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes({ marker: "FAKE:ECHO" }), { contentType: "audio/wav" }),
+      "dictation_no_speech",
+    );
+    expect(transcriptions()).toHaveLength(1);
+    expect((await auditsOf("dictation.transcribed")).at(-1)?.metadata).toMatchObject({ result: "no_speech" });
+    expect(await usageOf(samId)).toHaveLength(1);
   });
 
   it("the member's English", async () => {
@@ -521,7 +534,7 @@ describe("language and spelling prompt (D-03)", () => {
     expect(res.body).toMatchObject({ text: FAKE_DICTATION_TEXT.en, language: "en" });
     const body = transcriptions()[0]?.body as Record<string, string | null>;
     expect(body.language).toBe("en");
-    expect(body.prompt).toMatch(/^Hello, how are you\? This is a dictation in English/);
+    expect(body.prompt).toMatch(/^Names: /);
   });
 
   it("automatic: no language sent, the engine's detection answered", async () => {
@@ -554,8 +567,8 @@ describe("nothing leaks (T-01)", () => {
     for (const text of [
       FAKE_DICTATION_TEXT.es,
       FAKE_DICTATION_TEXT.en,
-      "Esto es un dictado en español",
-      "This is a dictation in English",
+      "Nombres: Autofy Labs",
+      "Names: Autofy Labs",
       "Proyecto Cañón",
       ...MARKERS,
     ]) {

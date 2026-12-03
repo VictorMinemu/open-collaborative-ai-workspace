@@ -18,7 +18,7 @@ import { TranscriptionError } from "../model-gateway";
 import { orgResource, type PermissionService } from "../organization";
 import { audioEssence, matchesAudio, measuredAudioMs } from "./audio";
 import { loadDictationLanguage } from "./preferences";
-import { buildDictationPrompt, dictationTerms } from "./prompt";
+import { buildDictationPrompt, dictationTerms, isNotSpeech } from "./prompt";
 import { dictationChoice, dictationError, loadDictationSettingsRow } from "./settings";
 import type { DictationSlots } from "./slots";
 import { msUsedToday, recordDictationUsage } from "./usage";
@@ -213,6 +213,12 @@ export function registerTranscribeRoute(
         // Under-declaring never lowers the count: the largest of the recorder's, the server's and the engine's measure.
         const engineMs = outcome?.durationSeconds != null ? Math.round(outcome.durationSeconds * 1000) : 0;
         const audioMs = Math.max(durationMs, measuredMs, engineMs);
+        // Review WR-03: blank text, a known silence phrase or the prompt echoed back is no speech (the engine still
+        // processed the audio, so it is counted), never text inserted as if the member had said it.
+        if (outcome && isNotSpeech(outcome.text, prompt)) {
+          failure = new TranscriptionError("no_speech");
+          outcome = null;
+        }
         await core.db.withTenant(tenant(req), async (tx) => {
           // The engine processed the audio (a transcript or silence): it counts toward the cap and the bill.
           if (outcome || failure?.code === "no_speech") {
