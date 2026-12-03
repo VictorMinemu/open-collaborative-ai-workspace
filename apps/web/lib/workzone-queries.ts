@@ -227,6 +227,18 @@ export function useUpdatePrompt(sessionId: string) {
   });
 }
 
+/**
+ * 07.13.1.1.4 (D-01, D-08, ADR-0051): steers a queued prompt into the running turn. 200 = the prompt, `dispatched` with
+ * `steeredInto`; 409 = one of the `SteerRefusal` codes with its fixed sentence (the prompt stays queued). The live
+ * stream carries the change to every viewer.
+ */
+export function useSteerPrompt(sessionId: string) {
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.post(`/api/v1/work-sessions/${sessionId}/prompts/${id}/steer`, { body: {}, schema: WorkPrompt }),
+  });
+}
+
 export function useInterrupt(sessionId: string) {
   return useMutation({
     mutationFn: () => api.post(`/api/v1/work-sessions/${sessionId}/interrupt`, { body: {}, schema: Ok }),
