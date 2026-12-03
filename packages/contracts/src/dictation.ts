@@ -272,7 +272,7 @@ export const MyDictation = z.strictObject({
 });
 export type MyDictation = z.infer<typeof MyDictation>;
 
-/** `PUT /me/dictation/preferences`: the member's language; null = back to the organization default. */
+/** `PUT /me/dictation-preferences`: the member's language; null = back to the organization default. */
 export const UpdateMyDictationPreferencesRequest = z.strictObject({ language: DictationLanguage.nullable() });
 export type UpdateMyDictationPreferencesRequest = z.infer<typeof UpdateMyDictationPreferencesRequest>;
 
