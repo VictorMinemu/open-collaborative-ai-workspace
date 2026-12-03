@@ -12,6 +12,7 @@ import {
   type UpdateDictationSettingsRequest,
 } from "@ocw/contracts";
 import { dictationSettings, type Tx, tenantOf } from "@ocw/db";
+import { sql } from "drizzle-orm";
 import type { Env } from "../../config/env";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
@@ -174,6 +175,11 @@ export async function saveDictationSettings(
   health: { reachable(): Promise<boolean> },
 ): Promise<{ view: DictationSettings; changed: string[]; keyChanged: boolean }> {
   const env = core.env;
+  // Review IN-08: `FOR UPDATE` locks nothing while the organization has no row yet, so two first saves would both seal
+  // a key and one would be left unreferenced. One save per organization at a time, row or not.
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`dictation_settings:${tenantOf(tx).organizationId}`}, 0))`,
+  );
   const [row] = await tx.select().from(dictationSettings).for("update").limit(1);
   const modelsKeys = await gateway.transcriptionModelsKeys(tx);
   const current: Snapshot = {

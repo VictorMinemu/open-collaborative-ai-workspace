@@ -358,3 +358,21 @@ describe("the member's own dictation", () => {
     expect(errorCode(await putLanguage(eve, { language: "zz" }))).toBe("validation_error");
   });
 });
+
+describe("two first saves at once (review IN-08)", () => {
+  it("leave exactly one sealed key, the one the settings reference", async () => {
+    for (let round = 0; round < 5; round++) {
+      await su.query("delete from app.dictation_settings where organization_id = $1", [orgId]);
+      await su.query("delete from app.secrets where name = 'Groq dictation key'");
+      const saves = await Promise.all(
+        ["test-groq-key-not-real-race-a1", "test-groq-key-not-real-race-b2"].map((apiKey) =>
+          putSettings(victor, { engine: "groq", apiKey }),
+        ),
+      );
+      for (const res of saves) expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const secrets = await dictationSecrets("Groq dictation key");
+      expect(secrets, `round ${round}`).toHaveLength(1);
+      expect((await settingsRow())?.groq_secret_ref).toMatchObject({ secretId: secrets[0]?.id });
+    }
+  });
+});
