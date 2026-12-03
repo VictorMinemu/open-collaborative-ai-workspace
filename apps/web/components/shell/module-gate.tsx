@@ -5,6 +5,7 @@ import {
   Bot,
   Container,
   type LucideIcon,
+  Mic,
   MonitorPlay,
   NotebookText,
   Sparkles,
@@ -56,6 +57,8 @@ const OFF_COPY: Record<ModuleId, { icon: LucideIcon; verb: "is" | "are"; extra: 
     extra: " Files are kept and come back when it is turned on again.",
   },
   browser: { icon: MonitorPlay, verb: "is", extra: " Saved sign-ins stay in Settings › Keychain." },
+  // Phase 07.13.1.1.5 (D-04): nothing is kept, so nothing to reassure about.
+  dictation: { icon: Mic, verb: "is", extra: "" },
 };
 
 /** The in-place explanation shown instead of a denied module's page (never a redirect). */

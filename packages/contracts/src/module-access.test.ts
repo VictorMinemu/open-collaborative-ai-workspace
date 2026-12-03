@@ -56,8 +56,23 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
   });
 
   it("is exactly the agreed catalog (P-03)", () => {
-    // Phase 07.8 (07.8-30, D-09): Sandbox and Browser appended after Memory.
-    expect(ModuleId.options).toEqual(["work_zone", "ai_chats", "bots", "memory", "sandbox", "browser"]);
+    // Phase 07.8 (07.8-30, D-09): Sandbox and Browser appended after Memory; 07.13.1.1.5 (D-04): Dictation last.
+    expect(ModuleId.options).toEqual([
+      "work_zone",
+      "ai_chats",
+      "bots",
+      "memory",
+      "sandbox",
+      "browser",
+      "dictation",
+    ]);
+    expect(MODULE_CATALOG.dictation).toEqual({
+      label: "Dictation",
+      description: "Speak instead of typing in every message box",
+      entry: "dictation.use",
+      patterns: ["dictation.*"],
+    });
+    expect(modulesMatching("dictation.use")).toEqual(["dictation"]);
     expect(MODULE_CATALOG.work_zone).toMatchObject({
       entry: "work_session.read",
       patterns: ["work_session.*", "device.pair", "device.use", "device.full_access"],
@@ -120,6 +135,8 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
     expect(modulePatternOf("memory.*")).toBe("memory");
     expect(modulePatternOf("sandbox.*")).toBe("sandbox");
     expect(modulePatternOf("browser.*")).toBe("browser");
+    expect(modulePatternOf("dictation.*")).toBe("dictation");
+    expect(modulePatternOf("dictation.use")).toBeNull();
     expect(modulePatternOf("browser.watch")).toBeNull();
     expect(modulePatternOf("memory.read")).toBeNull();
     expect(modulePatternOf("device.revoke")).toBeNull();
