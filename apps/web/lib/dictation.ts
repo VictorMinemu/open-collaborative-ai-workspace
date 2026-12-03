@@ -56,6 +56,29 @@ export function insertAtCaret(value: string, caret: number, text: string): { val
   return { value: `${head}${trail}${after}`, caret: head.length };
 }
 
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+/**
+ * Review WR-05: where the caret saved when recording started (`caret` in `before`) is in `now`, the text after the
+ * member kept editing while dictating. The text before the caret still there → the same place; else the text after it
+ * still there → just before it; else the end. A place carried through edits never lands inside a word (it moves to
+ * the word's end). Unchanged text keeps the caret exactly.
+ */
+export function mapCaret(before: string, caret: number, now: string): number {
+  const at = Math.min(Math.max(0, Math.trunc(Number.isFinite(caret) ? caret : before.length)), before.length);
+  if (now === before) return at;
+  const head = before.slice(0, at);
+  const tail = before.slice(at);
+  let pos: number;
+  if (head && now.startsWith(head)) pos = head.length;
+  else if (now.endsWith(tail)) pos = now.length - tail.length;
+  else if (!head) pos = 0;
+  else pos = now.length;
+  while (pos > 0 && pos < now.length && WORD_CHAR.test(now[pos - 1] ?? "") && WORD_CHAR.test(now[pos] ?? ""))
+    pos++;
+  return pos;
+}
+
 /** `m:ss` (65 000 → "1:05"). */
 export function formatElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));

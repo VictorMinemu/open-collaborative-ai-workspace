@@ -14,6 +14,7 @@ import {
   insertAtCaret,
   type MediaStreamLike,
   MIC_LOST_NOTE,
+  mapCaret,
   micBlockedMessage,
   pickRecordingMime,
   platformOf,
@@ -62,6 +63,43 @@ describe("insertAtCaret", () => {
 
   it("keeps a newline as the separator", () => {
     expect(insertAtCaret("Línea\n", 6, "otra")).toEqual({ value: "Línea\notra", caret: 10 });
+  });
+});
+
+describe("mapCaret: the caret saved at the start, carried through edits made while recording (review WR-05)", () => {
+  it("unchanged text keeps the caret", () => {
+    expect(mapCaret("Revisa el PR", 7, "Revisa el PR")).toBe(7);
+  });
+
+  it("text typed before the caret moves it along (the review's case)", () => {
+    const now = "Urgente: Revisa el PR";
+    expect(mapCaret("Revisa el PR", 12, now)).toBe(now.length);
+    expect(insertAtCaret(now, mapCaret("Revisa el PR", 12, now), "hoy").value).toBe(
+      "Urgente: Revisa el PR hoy",
+    );
+  });
+
+  it("text typed or deleted after the caret leaves it where it was", () => {
+    expect(mapCaret("Hola ", 5, "Hola  y adiós")).toBe(5);
+    expect(mapCaret("Hola mundo cruel", 10, "Hola mundo")).toBe(10);
+  });
+
+  it("text deleted before the caret moves it back", () => {
+    expect(mapCaret("Hola mundo cruel", 10, "mundo cruel")).toBe(5);
+  });
+
+  it("both sides edited: the end of the text, never inside a word", () => {
+    expect(mapCaret("abc def", 3, "xyz uvw")).toBe(7);
+  });
+
+  it("a carried caret that lands inside a word moves to the word's end", () => {
+    // "Rev|isa": the start kept "Rev", the rest of the word was typed after it.
+    expect(mapCaret("Rev", 3, "Revisa el PR")).toBe(6);
+  });
+
+  it("a caret out of range is clamped first", () => {
+    expect(mapCaret("abc", 99, "abc")).toBe(3);
+    expect(mapCaret("abc", -4, "abc")).toBe(0);
   });
 });
 

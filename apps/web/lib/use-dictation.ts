@@ -19,6 +19,7 @@ import {
   type MediaRecorderCtor,
   type MediaStreamLike,
   MIC_LOST_NOTE,
+  mapCaret,
   platformOf,
   recorderErrorMessage,
   recordingKeyAction,
@@ -124,6 +125,8 @@ export function useDictation({
 
   const recorderRef = useRef<DictationRecorder | null>(null);
   const caretRef = useRef(0);
+  /** The text when recording started, so the caret can be carried through edits made meanwhile (WR-05). */
+  const startValueRef = useRef("");
   /** Bumped by every start and cancel: a transcript that arrives for an older run is dropped. */
   const runRef = useRef(0);
   const mountedRef = useRef(true);
@@ -186,7 +189,9 @@ export function useDictation({
     try {
       const { text } = await transcribeRef.current({ blob: result.blob, durationMs: result.durationMs });
       if (run !== runRef.current || !mountedRef.current) return;
-      const next = insertAtCaret(valueRef.current, caretRef.current, text);
+      // Review WR-05: the saved caret, carried through whatever the member typed while dictating.
+      const now = valueRef.current;
+      const next = insertAtCaret(now, mapCaret(startValueRef.current, caretRef.current, now), text);
       onValueChangeRef.current(next.value, next.caret);
       requestAnimationFrame(() => {
         const textarea = textareaRef.current;
@@ -215,6 +220,7 @@ export function useDictation({
     const textarea = textareaRef.current;
     caretRef.current =
       textarea && document.activeElement === textarea ? textarea.selectionEnd : valueRef.current.length;
+    startValueRef.current = valueRef.current;
     const run = ++runRef.current;
     const maxMs = limitRef.current;
     const recorder = createDictationRecorder({
