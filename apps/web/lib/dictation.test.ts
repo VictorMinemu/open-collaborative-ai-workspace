@@ -6,9 +6,9 @@ import {
   autoStopNote,
   bandLevels,
   createDictationRecorder,
-  dictationBlockedReason,
   type DictationRecorderDeps,
   type DictationRecorderError,
+  dictationBlockedReason,
   dictationSupported,
   formatElapsed,
   insertAtCaret,
@@ -395,7 +395,9 @@ describe("shortcutAction: hold Ctrl+M (or Cmd+M) in a focused composer to talk",
   it("starts push-to-talk with Ctrl+M or Cmd+M when idle and focused", () => {
     expect(shortcutAction({ ...key, ctrlKey: true, focused: true, phase: "idle" })).toBe("start-ptt");
     expect(shortcutAction({ ...key, metaKey: true, focused: true, phase: "idle" })).toBe("start-ptt");
-    expect(shortcutAction({ ...key, key: "M", ctrlKey: true, focused: true, phase: "idle" })).toBe("start-ptt");
+    expect(shortcutAction({ ...key, key: "M", ctrlKey: true, focused: true, phase: "idle" })).toBe(
+      "start-ptt",
+    );
   });
 
   it("ignores a held key's repeats, an unfocused composer, a missing modifier, Alt, and a running dictation", () => {
@@ -410,7 +412,8 @@ describe("shortcutAction: hold Ctrl+M (or Cmd+M) in a focused composer to talk",
 
 describe("releaseAction: letting go finishes push-to-talk", () => {
   it("M, Control or Meta released during push-to-talk is Done", () => {
-    for (const k of ["m", "M", "Control", "Meta"]) expect(releaseAction({ key: k, pushToTalk: true })).toBe("done");
+    for (const k of ["m", "M", "Control", "Meta"])
+      expect(releaseAction({ key: k, pushToTalk: true })).toBe("done");
   });
 
   it("anything else, or a click-started recording, is nothing", () => {
@@ -505,8 +508,12 @@ describe("micBlockedMessage: one line on how to allow the microphone", () => {
   it("recorderErrorMessage: denied is that line, no_device and the rest their own", () => {
     const ctx = { desktop: false } as const;
     expect(recorderErrorMessage({ kind: "denied" }, ctx)).toBe(micBlockedMessage(ctx));
-    expect(recorderErrorMessage({ kind: "no_device" }, ctx)).toBe("No microphone found. Connect one and try again.");
-    expect(recorderErrorMessage({ kind: "unsupported" }, ctx)).toBe("This browser can't record audio for dictation.");
+    expect(recorderErrorMessage({ kind: "no_device" }, ctx)).toBe(
+      "No microphone found. Connect one and try again.",
+    );
+    expect(recorderErrorMessage({ kind: "unsupported" }, ctx)).toBe(
+      "This browser can't record audio for dictation.",
+    );
     expect(recorderErrorMessage({ kind: "failed" }, ctx)).toBe("The microphone couldn't start. Try again.");
   });
 

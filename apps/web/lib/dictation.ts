@@ -4,6 +4,8 @@
  * pure or takes its browser APIs as arguments, so it runs in node tests with fakes.
  */
 
+import { DICTATION_MAX_MS } from "@ocw/contracts";
+
 // ---------------------------------------------------------------- pure helpers
 
 /** What `dictationSupported` reads from `window` (a structural subset, so tests pass plain objects). */
@@ -58,6 +60,148 @@ export function insertAtCaret(value: string, caret: number, text: string): { val
 export function formatElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+// ---------------------------------------------------------------- keyboard (D-06)
+
+/** Every dictation phase the composer shows. */
+export type DictationPhase = "idle" | "requesting" | "recording" | "transcribing";
+
+/**
+ * Ctrl+M (or ⌘M where the system lets it through) held in this composer's focused textarea starts push-to-talk.
+ * Repeats of a held key, Alt combinations and a dictation already running do nothing.
+ */
+export function shortcutAction(e: {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  repeat: boolean;
+  focused: boolean;
+  phase: DictationPhase;
+}): "start-ptt" | null {
+  if (!e.focused || e.repeat || e.altKey || e.phase !== "idle") return null;
+  if (!(e.ctrlKey || e.metaKey)) return null;
+  return e.key.toLowerCase() === "m" ? "start-ptt" : null;
+}
+
+/** Releasing M or its modifier during push-to-talk finishes the recording. */
+export function releaseAction(e: { key: string; pushToTalk: boolean }): "done" | null {
+  if (!e.pushToTalk) return null;
+  return e.key.toLowerCase() === "m" || e.key === "Control" || e.key === "Meta" ? "done" : null;
+}
+
+/**
+ * Enter and Esc while this composer dictates: Esc cancels, Enter is Done while recording and is swallowed while the
+ * browser asks or the text is on its way, so the composer never sends mid-dictation (T-04-03). Shift+Enter stays a
+ * newline in the still-editable textarea.
+ */
+export function recordingKeyAction(e: {
+  key: string;
+  shiftKey: boolean;
+  phase: DictationPhase;
+}): "cancel" | "done" | "swallow" | null {
+  if (e.phase === "idle") return null;
+  if (e.key === "Escape") return "cancel";
+  if (e.key !== "Enter" || e.shiftKey) return null;
+  return e.phase === "recording" ? "done" : "swallow";
+}
+
+// ---------------------------------------------------------------- limits (D-05, D-06)
+
+/** The smaller of the clip limit (5 minutes, or the API's `maxSeconds`) and today's remaining minutes; 0 = none left. */
+export function recordingLimitMs({
+  cap,
+  secondsUsedToday,
+  maxSeconds,
+}: {
+  cap: number;
+  secondsUsedToday: number;
+  maxSeconds?: number;
+}): number {
+  const clip = Math.min(DICTATION_MAX_MS, maxSeconds !== undefined ? maxSeconds * 1000 : DICTATION_MAX_MS);
+  const left = (cap * 60 - secondsUsedToday) * 1000;
+  return left <= 0 ? 0 : Math.min(clip, left);
+}
+
+/** Why the microphone is off for the rest of the day, else null. */
+export function dictationBlockedReason(limitMs: number): string | null {
+  return limitMs <= 0 ? "You've used today's dictation minutes." : null;
+}
+
+/** The one note after the recorder stopped itself. */
+export function autoStopNote(limitMs: number): string {
+  return limitMs >= DICTATION_MAX_MS
+    ? "Stopped at 5 minutes."
+    : "Stopped: today's dictation minutes are used.";
+}
+
+// ---------------------------------------------------------------- the blocked microphone (D-06, D-07)
+
+export type DictationPlatform = "mac" | "windows" | "linux" | "other";
+
+/** The platform from the desktop bridge (`process.platform`) when there is one, else from the user agent. */
+export function platformOf(desktopPlatform: string | undefined, userAgent: string): DictationPlatform {
+  const p = desktopPlatform ?? "";
+  if (p === "darwin" || (!p && /Mac OS X|Macintosh/.test(userAgent))) return "mac";
+  if (p === "win32" || (!p && /Windows/.test(userAgent))) return "windows";
+  if (p === "linux" || (!p && /Linux|X11/.test(userAgent))) return "linux";
+  return "other";
+}
+
+export interface MicContext {
+  desktop: boolean;
+  platform?: DictationPlatform;
+}
+
+/** One line on how to allow the microphone, worded for the browser or for the desktop app. */
+export function micBlockedMessage({ desktop, platform }: MicContext): string {
+  if (!desktop)
+    return "Microphone blocked. Allow it for this site in your browser's site settings, then try again.";
+  if (platform === "mac")
+    return "Microphone blocked. Allow OCW in System Settings › Privacy & Security › Microphone, then try again.";
+  if (platform === "windows")
+    return "Microphone blocked. Allow OCW in Settings › Privacy & security › Microphone, then try again.";
+  return "Microphone blocked. Allow microphone access for OCW in your system settings, then try again.";
+}
+
+export function recorderErrorMessage(err: DictationRecorderError, ctx: MicContext): string {
+  switch (err.kind) {
+    case "denied":
+      return micBlockedMessage(ctx);
+    case "no_device":
+      return "No microphone found. Connect one and try again.";
+    case "unsupported":
+      return "This browser can't record audio for dictation.";
+    default:
+      return "The microphone couldn't start. Try again.";
+  }
+}
+
+// ---------------------------------------------------------------- live levels
+
+/** Bin ranges of a 128-bin spectrum (fftSize 256 at 44.1–48 kHz, ~180 Hz a bin) covering the voice, ~90 Hz–4 kHz. */
+const BANDS: ReadonlyArray<readonly [number, number]> = [
+  [1, 3],
+  [3, 6],
+  [6, 10],
+  [10, 15],
+  [15, 23],
+];
+
+/** Five 0…1 levels from an analyser's byte frequency data: each band's mean, lifted so speech fills the bars. */
+export function bandLevels(bins: ArrayLike<number>): number[] {
+  return BANDS.map(([from, to]) => {
+    let sum = 0;
+    let n = 0;
+    for (let i = from; i < to && i < bins.length; i++) {
+      sum += bins[i] ?? 0;
+      n++;
+    }
+    const mean = n > 0 ? sum / n / 255 : 0;
+    return Math.min(1, Math.round(Math.sqrt(mean) * 1.15 * 100) / 100);
+  });
 }
 
 // ---------------------------------------------------------------- the recorder
