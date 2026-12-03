@@ -105,7 +105,7 @@ ADR-0049 § 4 (a settled session reopens on a prompt's first dispatch).
   fanned out; anything else (a queued prompt, another target, another session, an ended prompt) is dropped before the
   stream with a warning naming the session and the type only. A device cannot invent a join.
 - **One additive column**, `app.work_prompts.steered_into` (uuid, nullable, no default, no FK, no index; migration
-  `…_work_prompt_steered_into`, chained after `20261202162741_work_zone_user_preferences`), surfaced as
+  `20261203183531_work_prompt_steered_into`, chained after `20261202162741_work_zone_user_preferences`), surfaced as
   `WorkPrompt.steeredInto`. A column, not derived state: the queue must show "Steering…" after a reload and the
   timeline needs the join. Set with `dispatched` by the route, kept by `prompt.steered`; cleared when the prompt
   starts as its own turn (`prompt.started`) and by every requeue (a daemon restart, a failed or undelivered command,
