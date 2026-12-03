@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_DICTATION_DAILY_MINUTES,
@@ -96,6 +97,14 @@ describe("dictation engines and models (D-01)", () => {
     ]) {
       expect(isMultilingualWhisperModel(id), id).toBe(true);
     }
+  });
+
+  it("review IN-03: the same cases as fetch-model.py (infra/whisper/model-language-cases.json)", () => {
+    const cases = JSON.parse(
+      readFileSync(new URL("../../../infra/whisper/model-language-cases.json", import.meta.url), "utf8"),
+    ) as { englishOnly: string[]; multilingual: string[] };
+    for (const id of cases.englishOnly) expect(isMultilingualWhisperModel(id), id).toBe(false);
+    for (const id of cases.multilingual) expect(isMultilingualWhisperModel(id), id).toBe(true);
   });
 
   it("the cloud catalog: one default per engine, labels and hints", () => {

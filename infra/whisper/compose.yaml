@@ -24,7 +24,7 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     command: ["python", "/opt/ocw/fetch-model.py"]
     environment:
-      # Multilingual only (fetch-model.py refuses `.en`, distil and Parakeet models).
+      # Multilingual only (fetch-model.py refuses `.en`, `-en`, distil, Parakeet and Moonshine models).
       OCW_WHISPER_MODEL: ${OCW_WHISPER_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
       # The model's commit (40 hex characters). Empty = the default model's verified commit, sha256-checked; another
       # model needs its own (fetch-model.py refuses it otherwise).

@@ -289,6 +289,20 @@ describe("whisper profile (infra/whisper)", () => {
     });
   });
 
+  describe("fetch-model.py applies the contracts' English-only rule (review IN-03)", () => {
+    const cases = JSON.parse(readFileSync(path.join(DIR, "model-language-cases.json"), "utf8"));
+    const check = (id) =>
+      spawnSync("python3", ["-I", path.join(DIR, "fetch-model.py"), "--is-multilingual", id], {
+        cwd: tmp,
+        env: { PATH: process.env.PATH },
+        encoding: "utf8",
+      }).status;
+    it("every English-only case is refused and every multilingual one accepted", needsPython, () => {
+      for (const id of cases.englishOnly) assert.equal(check(id), 2, id);
+      for (const id of cases.multilingual) assert.equal(check(id), 0, id);
+    });
+  });
+
   describe("fetch-model.py refuses English-only models", () => {
     for (const model of [
       "Systran/faster-whisper-large-v3.en",

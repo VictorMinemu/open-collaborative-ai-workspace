@@ -53,15 +53,15 @@ export const DICTATION_CLOUD_MODELS: Readonly<Record<"groq" | "openai", readonly
 export const DEFAULT_SELF_HOSTED_WHISPER_MODEL = "deepdml/faster-whisper-large-v3-turbo-ct2";
 
 /**
- * D-01: false for English-only models (an id ending in `.en`, a `distil` path or dash segment, any Parakeet), true
- * otherwise. T3 Code's Spanish problem was exactly an English-only default.
+ * D-01: false for English-only models, true otherwise. T3 Code's Spanish problem was exactly an English-only default.
+ * Review IN-03: one rule, the same in `infra/whisper/fetch-model.py` (both tested on
+ * `infra/whisper/model-language-cases.json`): the id, trimmed and lowercased, ends in `.en`, `-en` or `_en`, or names
+ * an English-only family anywhere (`distil`, `parakeet`, `moonshine`).
  */
 export function isMultilingualWhisperModel(id: string): boolean {
   const lower = id.trim().toLowerCase();
-  if (lower.endsWith(".en")) return false;
-  if (lower.includes("parakeet")) return false;
-  if (lower.split(/[/-]/).includes("distil")) return false;
-  return true;
+  if ([".en", "-en", "_en"].some((suffix) => lower.endsWith(suffix))) return false;
+  return !["distil", "parakeet", "moonshine"].some((family) => lower.includes(family));
 }
 
 /** The model an engine uses when the admin picked none: the catalog default, or the operator's self-hosted model. */

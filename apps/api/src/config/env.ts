@@ -330,7 +330,7 @@ export const EnvSchema = z
     OCW_WHISPER_URL: optionalUrl,
     /** The self-hosted engine's model (empty = the default); never an English-only one (D-01: Spanish first). */
     OCW_WHISPER_MODEL: withDefault(DEFAULT_SELF_HOSTED_WHISPER_MODEL).refine(isMultilingualWhisperModel, {
-      message: "must be a multilingual Whisper model (no .en, distil or parakeet)",
+      message: "must be a multilingual Whisper model (no .en, -en, distil, parakeet or moonshine)",
     }),
     /** Dictations per member per minute (D-05). Keep the default in production; tests and the e2e raise it. */
     OCW_DICTATION_RATE_LIMIT_PER_MINUTE: z.preprocess(

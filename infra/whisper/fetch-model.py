@@ -44,8 +44,11 @@ COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
 
 def is_multilingual(model: str) -> bool:
-    lowered = model.lower()
-    return not (lowered.endswith(".en") or "distil" in lowered or "parakeet" in lowered)
+    """`isMultilingualWhisperModel` in @ocw/contracts, rule for rule (both tested on model-language-cases.json)."""
+    lowered = model.strip().lower()
+    if lowered.endswith((".en", "-en", "_en")):
+        return False
+    return not any(family in lowered for family in ("distil", "parakeet", "moonshine"))
 
 
 def sha256_of(path: str) -> str:
@@ -93,6 +96,8 @@ def fetch(model: str, revision: str) -> str:
 
 
 def main(argv: list) -> int:
+    if len(argv) == 2 and argv[0] == "--is-multilingual":
+        return 0 if is_multilingual(argv[1]) else 2
     if len(argv) == 2 and argv[0] == "--verify":
         problem = manifest_problem(argv[1], MANIFEST)
         print(f"failed {DEFAULT_MODEL}: {problem}" if problem else f"verified {DEFAULT_MODEL}", file=sys.stderr)

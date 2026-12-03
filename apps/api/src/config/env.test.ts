@@ -261,7 +261,7 @@ describe("dictation variables (07.13.1.1.5, D-01, D-05)", () => {
   it("an English-only model fails the boot naming the variable", () => {
     for (const model of ["Systran/faster-whisper-small.en", "Systran/faster-distil-whisper-large-v3"]) {
       expect(() => loadEnv({ ...base, OCW_WHISPER_MODEL: model })).toThrow(
-        /OCW_WHISPER_MODEL: must be a multilingual Whisper model \(no \.en, distil or parakeet\)/,
+        /OCW_WHISPER_MODEL: must be a multilingual Whisper model \(no \.en, -en, distil, parakeet or moonshine\)/,
       );
     }
   });
