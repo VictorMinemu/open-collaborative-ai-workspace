@@ -22,6 +22,7 @@ import { buildDictationPrompt, dictationTerms, isNotSpeech } from "./prompt";
 import { dictationChoice, dictationError, loadDictationSettingsRow } from "./settings";
 import type { DictationSlots } from "./slots";
 import { msUsedToday, recordDictationUsage } from "./usage";
+import type { WhisperHealth } from "./whisper-health";
 
 /**
  * 07.13.1.1.5 (D-04, D-05): `POST /me/dictation?durationMs=<int>`, raw audio in, text out. Its own encapsulated scope:
@@ -92,9 +93,9 @@ const decided = new WeakMap<FastifyRequest, { choice: TranscriptionChoice; defau
 export function registerTranscribeRoute(
   app: App,
   core: Core,
-  deps: { gateway: ModelGateway; perms: PermissionService; slots: DictationSlots },
+  deps: { gateway: ModelGateway; perms: PermissionService; slots: DictationSlots; health: WhisperHealth },
 ): void {
-  const { gateway, perms, slots } = deps;
+  const { gateway, perms, slots, health } = deps;
 
   app.register(async (raw) => {
     const scope = raw as unknown as App;
@@ -152,6 +153,9 @@ export function registerTranscribeRoute(
           throw dictationError("dictation_cap");
         return { choice, defaultLanguage: row.defaultLanguage };
       });
+      // Review IN-05: a self-hosted engine that does not answer its probe is refused before the audio is uploaded.
+      if (verdict.choice.engine === "self_hosted" && !(await health.reachable()))
+        throw dictationError("dictation_engine_down");
       decided.set(req, verdict);
     }
 

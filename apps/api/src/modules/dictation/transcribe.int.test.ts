@@ -613,3 +613,34 @@ describe("the per-member rate limit (D-05)", () => {
     );
   });
 });
+
+describe("the self-hosted engine down (review IN-05)", () => {
+  let down: DictationStack;
+  let dsu: pg.Client;
+  let member: TestClient;
+
+  beforeAll(async () => {
+    // Nothing listens on the discard port: the health probe fails.
+    down = await startDictationStack({ OCW_WHISPER_URL: "http://127.0.0.1:9" });
+    dsu = new pg.Client({ connectionString: down.db.superuserUrl });
+    await dsu.connect();
+    const admin = await setupAdmin(down);
+    ({ client: member } = await invite(down, admin.client, "sam@example.test", "Sam Rivera", "standard"));
+    await seedDictationSettings(dsu, admin.organizationId, { engine: "self_hosted" });
+  }, 180_000);
+  afterAll(async () => {
+    await dsu?.end();
+    await down?.stop();
+  });
+
+  it("members see no microphone, and an upload is refused before its body: 502 engine down", async () => {
+    const me = await member.request("GET", "/api/v1/me/dictation");
+    expect(me.status, JSON.stringify(me.body)).toBe(200);
+    expect(me.body).toMatchObject({ available: false, engine: "self_hosted" });
+    expectContract(
+      await postAudio(down.baseUrl, member, wavBytes(), { contentType: "audio/wav" }),
+      "dictation_engine_down",
+    );
+    expect(down.fake.requests("transcription")).toHaveLength(0);
+  });
+});

@@ -25,7 +25,7 @@ export function createDictationModule(core: Core, deps: { gateway: ModelGateway 
     name: "dictation",
     register(app: App) {
       registerDictationRoutes(app, core, { gateway: deps.gateway, health, perms });
-      registerTranscribeRoute(app, core, { gateway: deps.gateway, perms, slots });
+      registerTranscribeRoute(app, core, { gateway: deps.gateway, perms, slots, health });
     },
   };
 }

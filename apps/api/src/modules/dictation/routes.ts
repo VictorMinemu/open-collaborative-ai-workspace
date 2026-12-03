@@ -91,8 +91,11 @@ export function registerDictationRoutes(
     const choice = dictationChoice(row, core.env, await gateway.transcriptionModelsKeys(tx));
     const language = await loadDictationLanguage(tx, userId);
     const orgDefaultLanguage = (row?.defaultLanguage ?? DEFAULT_DICTATION_LANGUAGE) as DictationLanguageCode;
+    // Review IN-05: the self-hosted engine counts only while it answers (the cached 30 s probe), so nobody records
+    // into an engine that is down.
+    const engineUp = choice?.engine !== "self_hosted" || (await health.reachable());
     return {
-      available: choice !== null,
+      available: choice !== null && engineUp,
       engine: choice?.engine ?? null,
       language,
       effectiveLanguage: language ?? orgDefaultLanguage,
