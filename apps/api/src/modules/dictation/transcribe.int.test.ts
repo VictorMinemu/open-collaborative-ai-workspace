@@ -1,4 +1,4 @@
-import { DEFAULT_SELF_HOSTED_WHISPER_MODEL, DICTATION_ERRORS } from "@ocw/contracts";
+import { DEFAULT_SELF_HOSTED_WHISPER_MODEL, DICTATION_ERRORS, DICTATION_MAX_BYTES } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
@@ -6,11 +6,16 @@ import {
   clearDictationSettings,
   type DictationStack,
   FAKE_DICTATION_TEXT,
+  m4aBytes,
+  moveToNewOrganization,
+  mp3Bytes,
+  oggOpusBytes,
   postAudio,
   seedDictationSettings,
   setupAdmin,
   startDictationStack,
   wavBytes,
+  webmBytes,
 } from "../../testing-dictation";
 import { errorCode, invite } from "../../testing-workzone";
 
@@ -206,5 +211,274 @@ describe("cloud engines through the route (D-01, D-02)", () => {
     const logs = stack.logs.join("\n");
     expect(logs).not.toContain(GROQ_KEY);
     expect(logs).not.toContain(OPENAI_KEY);
+  });
+});
+
+/** The contract's exact refusal body. */
+function expectContract(
+  res: { status: number; body: Record<string, unknown> | null },
+  code: keyof typeof DICTATION_ERRORS,
+) {
+  expect(res.status, JSON.stringify(res.body)).toBe(DICTATION_ERRORS[code].status);
+  expect(res.body).toEqual({ error: { code, message: DICTATION_ERRORS[code].message } });
+}
+
+const seedUsage = (userId: string, audioMs: number, at = "now()") =>
+  su.query(
+    `insert into app.dictation_usage_records (organization_id, user_id, engine, model, audio_ms, metered, created_at)
+     values ($1, $2, 'self_hosted', 'm', $3, false, ${at})`,
+    [orgId, userId, audioMs],
+  );
+
+describe("refusals that cost nothing come before the body (D-05)", () => {
+  it("a declared duration over 5 minutes", async () => {
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav", durationMs: 300_001 }),
+      "dictation_too_long",
+    );
+    expect(transcriptions()).toHaveLength(0);
+  });
+
+  it("a content type that is not one of the five", async () => {
+    for (const contentType of ["text/plain", "audio/flac", null]) {
+      expectContract(
+        await postAudio(stack.baseUrl, sam, wavBytes(), { contentType }),
+        "dictation_unsupported_audio",
+      );
+    }
+    expect(transcriptions()).toHaveLength(0);
+  });
+
+  it("a body over 10 MB", async () => {
+    const big = new Uint8Array(DICTATION_MAX_BYTES + 1);
+    big.set(wavBytes({ seconds: 0.1 }));
+    expectContract(
+      await postAudio(stack.baseUrl, sam, big, { contentType: "audio/wav" }),
+      "dictation_too_large",
+    );
+    expect(transcriptions()).toHaveLength(0);
+  });
+
+  it("a missing duration", async () => {
+    const res = await postAudio(stack.baseUrl, sam, wavBytes(), {
+      contentType: "audio/wav",
+      durationMs: null,
+    });
+    expect(res.status).toBe(400);
+    expect(transcriptions()).toHaveLength(0);
+  });
+
+  it("the daily cap: yesterday does not count, the clip that crosses it is kept, then 429", async () => {
+    await seedUsage(samId, 10 * 3_600_000, "now() - interval '1 day'");
+    await seedUsage(samId, 3_599_000);
+    const crossing = await postAudio(stack.baseUrl, sam, wavBytes(), {
+      contentType: "audio/wav",
+      durationMs: 5000,
+    });
+    expect(crossing.status, JSON.stringify(crossing.body)).toBe(200);
+    stack.fake.reset();
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" }),
+      "dictation_cap",
+    );
+    expect(transcriptions()).toHaveLength(0);
+    const me = await sam.request("GET", "/api/v1/me/dictation");
+    expect(me.body?.secondsUsedToday).toBe(3604);
+  });
+});
+
+describe("the audio itself (D-05)", () => {
+  it("bytes that are not the declared format are refused before any engine call", async () => {
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/webm" }),
+      "dictation_unsupported_audio",
+    );
+    expect(transcriptions()).toHaveLength(0);
+  });
+
+  it("every recorder format is accepted", async () => {
+    const cases: Array<[string, Uint8Array]> = [
+      ["audio/webm;codecs=opus", webmBytes()],
+      ["audio/webm", webmBytes()],
+      ["audio/ogg", oggOpusBytes()],
+      ["audio/mp4", m4aBytes()],
+      ["audio/mpeg", mp3Bytes()],
+      ["audio/wav", wavBytes()],
+    ];
+    for (const [contentType, bytes] of cases) {
+      const res = await postAudio(stack.baseUrl, sam, bytes, { contentType });
+      expect(res.status, `${contentType}: ${JSON.stringify(res.body)}`).toBe(200);
+    }
+    expect(transcriptions()).toHaveLength(cases.length);
+  });
+});
+
+describe("engine outcomes answer the contract's sentences (D-05)", () => {
+  const lastAudit = async () => (await auditsOf("dictation.transcribed")).at(-1)?.metadata;
+
+  it("engine down: 502, audited, no usage", async () => {
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes({ marker: "FAKE:STATUS=503" }), {
+        contentType: "audio/wav",
+      }),
+      "dictation_engine_down",
+    );
+    expect(await lastAudit()).toMatchObject({ engine: "self_hosted", result: "engine_down" });
+    expect(await usageOf(samId)).toHaveLength(0);
+  });
+
+  it("engine refused: 502", async () => {
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes({ marker: "FAKE:STATUS=401" }), {
+        contentType: "audio/wav",
+      }),
+      "dictation_engine_refused",
+    );
+    expect(await lastAudit()).toMatchObject({ result: "engine_refused" });
+  });
+
+  it("the engine's own size refusal: 413", async () => {
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes({ marker: "FAKE:STATUS=413" }), {
+        contentType: "audio/wav",
+      }),
+      "dictation_too_long",
+    );
+  });
+
+  it("silence: 422, audited, and counted (the engine processed it)", async () => {
+    expectContract(
+      await postAudio(stack.baseUrl, sam, wavBytes({ marker: "FAKE:SILENCE" }), { contentType: "audio/wav" }),
+      "dictation_no_speech",
+    );
+    expect(await lastAudit()).toMatchObject({ result: "no_speech", seconds: 3 });
+    expect(await usageOf(samId)).toHaveLength(1);
+  });
+});
+
+describe("language and spelling prompt (D-03)", () => {
+  const CHAT_SECRET = "chat-body-never-in-a-prompt-91c2";
+  const setLanguage = (language: string | null) =>
+    sam.request("PUT", "/api/v1/me/dictation-preferences", { language });
+
+  beforeAll(async () => {
+    const department = await victor.request("POST", "/api/v1/units", {
+      kind: "department",
+      name: "Ingeniería",
+      parentId: null,
+    });
+    expect([200, 201], JSON.stringify(department.body)).toContain(department.status);
+    const unit = await victor.request("POST", "/api/v1/units", {
+      kind: "project",
+      name: "Proyecto Cañón",
+      parentId: department.body?.id,
+    });
+    expect([200, 201], JSON.stringify(unit.body)).toContain(unit.status);
+    const channel = await victor.request("POST", "/api/v1/channels", { name: "general-dictation" });
+    expect([200, 201], JSON.stringify(channel.body)).toContain(channel.status);
+    const msg = await victor.request("POST", `/api/v1/conversations/${channel.body?.id as string}/messages`, {
+      body: CHAT_SECRET,
+    });
+    expect([200, 201], JSON.stringify(msg.body)).toContain(msg.status);
+  });
+  afterAll(async () => {
+    await setLanguage(null);
+  });
+
+  it("the organization's default: Spanish, its sentence and the names; never a chat message", async () => {
+    await setLanguage(null);
+    const res = await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" });
+    expect(res.status).toBe(200);
+    const body = transcriptions()[0]?.body as Record<string, string | null>;
+    expect(body.language).toBe("es");
+    expect(body.prompt).toMatch(/^Hola, ¿qué tal\? Esto es un dictado en español/);
+    expect(body.prompt).toContain("Autofy Labs");
+    expect(body.prompt).toContain("Proyecto Cañón");
+    expect(body.prompt).not.toContain(CHAT_SECRET);
+  });
+
+  it("the member's English", async () => {
+    await setLanguage("en");
+    const res = await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" });
+    expect(res.body).toMatchObject({ text: FAKE_DICTATION_TEXT.en, language: "en" });
+    const body = transcriptions()[0]?.body as Record<string, string | null>;
+    expect(body.language).toBe("en");
+    expect(body.prompt).toMatch(/^Hello, how are you\? This is a dictation in English/);
+  });
+
+  it("automatic: no language sent, the engine's detection answered", async () => {
+    await setLanguage("auto");
+    const res = await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" });
+    expect(res.body).toMatchObject({ language: "es" });
+    const body = transcriptions()[0]?.body as Record<string, string | null>;
+    expect(body.language).toBeNull();
+    expect(body.prompt).not.toMatch(/Hola|Hello/);
+    expect(body.prompt).toContain("Autofy Labs");
+  });
+});
+
+describe("another organization (T-06)", () => {
+  it("a member of an organization without dictation gets 409 while this one's engine is on; usage never crosses", async () => {
+    await seedUsage(samId, 60_000);
+    const { client: eve, userId: eveId } = await invite(stack, victor, "eve@example.test", "Eve", "standard");
+    await moveToNewOrganization(su, eveId, "standard");
+    const res = await postAudio(stack.baseUrl, eve, wavBytes(), { contentType: "audio/wav" });
+    expectContract(res, "dictation_not_configured");
+    expect(transcriptions()).toHaveLength(0);
+    const me = await eve.request("GET", "/api/v1/me/dictation");
+    expect(me.body).toMatchObject({ available: false, secondsUsedToday: 0 });
+  });
+});
+
+describe("nothing leaks (T-01)", () => {
+  it("no transcript, marker or prompt in any log line", () => {
+    const logs = stack.logs.join("\n");
+    for (const text of [
+      FAKE_DICTATION_TEXT.es,
+      FAKE_DICTATION_TEXT.en,
+      "Esto es un dictado en español",
+      "This is a dictation in English",
+      "Proyecto Cañón",
+      ...MARKERS,
+    ]) {
+      expect(logs).not.toContain(text);
+    }
+  });
+});
+
+describe("the per-member rate limit (D-05)", () => {
+  let limited: DictationStack;
+  let lsu: pg.Client;
+  let first: TestClient;
+  let second: TestClient;
+
+  beforeAll(async () => {
+    limited = await startDictationStack({ OCW_DICTATION_RATE_LIMIT_PER_MINUTE: "3" });
+    lsu = new pg.Client({ connectionString: limited.db.superuserUrl });
+    await lsu.connect();
+    const admin = await setupAdmin(limited);
+    ({ client: first } = await invite(limited, admin.client, "sam@example.test", "Sam Rivera", "standard"));
+    ({ client: second } = await invite(limited, admin.client, "alex@example.test", "Alex Kim", "standard"));
+    await seedDictationSettings(lsu, admin.organizationId, { engine: "self_hosted" });
+  }, 180_000);
+  afterAll(async () => {
+    await lsu?.end();
+    await limited?.stop();
+  });
+
+  it("the fourth dictation within a minute is refused, per member", async () => {
+    for (let i = 0; i < 3; i++) {
+      const res = await postAudio(limited.baseUrl, first, wavBytes(), { contentType: "audio/wav" });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    }
+    limited.fake.reset();
+    expectContract(
+      await postAudio(limited.baseUrl, first, wavBytes(), { contentType: "audio/wav" }),
+      "dictation_rate_limited",
+    );
+    expect(limited.fake.requests("transcription")).toHaveLength(0);
+    expect((await postAudio(limited.baseUrl, second, wavBytes(), { contentType: "audio/wav" })).status).toBe(
+      200,
+    );
   });
 });

@@ -44,7 +44,9 @@ const isGroqHost = (url: string | null) => {
  * OpenAI's own; Groq = an `openai-compatible` provider on https://api.groq.com. Enabled and keyed in both cases. The
  * row's base URL is never used for the call: the engine's fixed host is.
  */
-export function modelsKeyRows<T extends ModelsKeyCandidate>(rows: readonly T[]): { groq: T | null; openai: T | null } {
+export function modelsKeyRows<T extends ModelsKeyCandidate>(
+  rows: readonly T[],
+): { groq: T | null; openai: T | null } {
   const usable = (r: T) => r.enabled && r.secretRef !== null;
   const openai =
     rows.find(
@@ -53,7 +55,8 @@ export function modelsKeyRows<T extends ModelsKeyCandidate>(rows: readonly T[]):
         r.provider === "openai" &&
         (r.baseUrl === null || trimSlash(r.baseUrl) === OPENAI_TRANSCRIPTION_BASE_URL),
     ) ?? null;
-  const groq = rows.find((r) => usable(r) && r.provider === "openai-compatible" && isGroqHost(r.baseUrl)) ?? null;
+  const groq =
+    rows.find((r) => usable(r) && r.provider === "openai-compatible" && isGroqHost(r.baseUrl)) ?? null;
   return { groq, openai };
 }
 

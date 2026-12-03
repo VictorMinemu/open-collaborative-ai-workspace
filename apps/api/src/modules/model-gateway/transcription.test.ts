@@ -187,7 +187,11 @@ describe("transcriptionBaseUrl", () => {
 });
 
 describe("modelsKeyRows: which Settings › Models key each cloud engine may reuse", () => {
-  const ref = { provider: "db", secretId: "00000000-0000-0000-0000-000000000001", organizationId: "o" } as const;
+  const ref = {
+    provider: "db",
+    secretId: "00000000-0000-0000-0000-000000000001",
+    organizationId: "o",
+  } as const;
   const row = (over: Partial<ModelsKeyCandidate>): ModelsKeyCandidate => ({
     provider: "openai",
     enabled: true,
