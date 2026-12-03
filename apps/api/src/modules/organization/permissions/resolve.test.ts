@@ -155,6 +155,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "record.watch": true,
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
+    "dictation.use": true,
   },
   developer: {
     "org.read": true,
@@ -236,6 +237,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "record.watch": true,
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
+    "dictation.use": true,
   },
   lead: {
     "org.read": true,
@@ -317,6 +319,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "record.watch": true,
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
+    "dictation.use": true,
   },
   admin: {
     "org.read": true,
@@ -398,6 +401,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "record.watch": true,
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
+    "dictation.use": true,
   },
 };
 

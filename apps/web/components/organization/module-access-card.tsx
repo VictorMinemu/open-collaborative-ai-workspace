@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Container,
   type LucideIcon,
+  Mic,
   MonitorPlay,
   NotebookText,
   Search,
@@ -65,6 +66,8 @@ const MODULE_ICONS: Record<ModuleId, LucideIcon> = {
   // Phase 07.8 (UI-SPEC §4.1, P-02): rows like every module, with the organization switch's hint below.
   sandbox: Container,
   browser: MonitorPlay,
+  // Phase 07.13.1.1.5 (D-04).
+  dictation: Mic,
 };
 
 /** D-12, P-02: Sandbox and Browser run only while the organization switch in Settings › Sandbox & Browser is on. */

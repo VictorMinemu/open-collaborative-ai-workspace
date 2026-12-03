@@ -258,6 +258,17 @@ async function seedOrg(c: pg.Client, org: string) {
     [org, user],
   );
   await q("insert into app.ai_chat_policies (organization_id) values ($1)", [org]);
+  // 07.13.1.1.5 (D-02, D-03, D-05): the organization's dictation engine, the member's language (owner-only) and one
+  // append-only usage record.
+  await q("insert into app.dictation_settings (organization_id, engine) values ($1, 'self_hosted')", [org]);
+  await q(
+    "insert into app.dictation_user_preferences (organization_id, user_id, language) values ($1, $2, 'es')",
+    [org, user],
+  );
+  await q(
+    "insert into app.dictation_usage_records (organization_id, user_id, engine, model, audio_ms, metered) values ($1, $2, 'self_hosted', 'm', 3000, false)",
+    [org, user],
+  );
   await q(
     "insert into app.secrets (id, organization_id, name, kind, provider, ciphertext, iv, tag) values ($1, $2, 'chatgpt', 'user_model_credential', 'chatgpt_plan', 'c', 'i', 't')",
     [credentialSecret, org],
@@ -897,6 +908,12 @@ const AI_CHAT_TABLES = [
   "app.ai_chat_shares",
 ] as const;
 
+const DICTATION_TABLES = [
+  "app.dictation_settings",
+  "app.dictation_user_preferences",
+  "app.dictation_usage_records",
+] as const;
+
 const MULTIPLAYER_AI_TABLES = [
   "app.ai_chat_grants",
   "app.ai_message_context",
@@ -1061,7 +1078,8 @@ describe("tenant isolation (RLS)", () => {
           : tbl === "app.connector_connections" ||
               tbl === "app.browser_sessions" ||
               tbl === "app.work_browser_signins" ||
-              tbl === "app.work_zone_user_preferences"
+              tbl === "app.work_zone_user_preferences" ||
+              tbl === "app.dictation_user_preferences"
             ? seeded.rows[0].n
             : tbl === "app.agent_vault_grants"
               ? (
@@ -1250,6 +1268,36 @@ describe("tenant isolation (RLS)", () => {
         ),
       ),
     ).rejects.toThrow(/ai_usage_records_generation_kind_uq/);
+  });
+
+  it("Phase 07.13.1.1.5: the dictation tables are org-scoped and forced, and dictation usage is append-only", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    for (const tbl of DICTATION_TABLES) {
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true });
+      expect(scoped.get(tbl)?.policies, tbl).toBeGreaterThan(0);
+    }
+    const seeded = (
+      await migrator.query("select user_id from app.dictation_usage_records where organization_id = $1", [A])
+    ).rows[0];
+    const inserted = await inTenant(A, () =>
+      app.query(
+        "insert into app.dictation_usage_records (organization_id, user_id, engine, model, audio_ms, metered) values ($1, $2, 'groq', 'whisper-large-v3-turbo', 1200, true)",
+        [A, seeded.user_id],
+      ),
+    );
+    expect(inserted.rowCount).toBe(1);
+    for (const stmt of [
+      "update app.dictation_usage_records set audio_ms = 1",
+      "delete from app.dictation_usage_records",
+      "truncate app.dictation_usage_records",
+      "truncate app.dictation_settings",
+      "truncate app.dictation_user_preferences",
+    ]) {
+      await expect(
+        inTenant(A, () => app.query(stmt)),
+        stmt,
+      ).rejects.toThrow(/permission denied/);
+    }
   });
 
   it("Phase 5: at most one running generation per conversation", async () => {
@@ -1965,9 +2013,9 @@ describe("tenant isolation (RLS)", () => {
       ).rejects.toThrow(/row-level security/);
     }
     // The four memory tables (and, since 07.4-07, the keychain's personal keys, their grants since 07.4-14 and member
-    // connections since 07.4-10, sealed browser sessions since 07.8-02, Work Zone sign-ins since 07.13-03) carry the
-    // restrictive owner-only policy on top
-    // of the tenant policy.
+    // connections since 07.4-10, sealed browser sessions since 07.8-02, Work Zone sign-ins since 07.13-03, Work Zone start
+    // preferences since 07.13.1.1.3, dictation languages since 07.13.1.1.5) carry the restrictive owner-only policy on
+    // top of the tenant policy.
     const restrictive = await migrator.query(
       "select tablename, cmd, permissive from pg_policies where schemaname = 'app' and policyname = 'personal_owner_only' order by tablename",
     );
@@ -1976,6 +2024,7 @@ describe("tenant isolation (RLS)", () => {
         "agent_vault_grants",
         "browser_sessions",
         "connector_connections",
+        "dictation_user_preferences",
         "memory_file_revisions",
         "memory_files",
         "memory_proposals",
