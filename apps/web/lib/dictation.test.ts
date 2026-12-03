@@ -539,7 +539,8 @@ describe("recordingKeyAction: Enter and Esc while dictating never reach the comp
   it("while the browser asks or the text is on its way, Esc cancels and Enter is swallowed (nothing sends early)", () => {
     expect(k("Escape", "requesting")).toBe("cancel");
     expect(k("Enter", "requesting")).toBe("swallow");
-    expect(k("Escape", "transcribing")).toBe("cancel");
+    // Review IN-06: the clip is already sent and counted; Esc no longer throws its text away.
+    expect(k("Escape", "transcribing")).toBe("swallow");
     expect(k("Enter", "transcribing")).toBe("swallow");
   });
 

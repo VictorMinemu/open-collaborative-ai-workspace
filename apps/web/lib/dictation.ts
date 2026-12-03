@@ -116,7 +116,8 @@ export function releaseAction(e: { key: string; pushToTalk: boolean }): "done" |
 }
 
 /**
- * Enter and Esc while this composer dictates: Esc cancels, Enter is Done while recording and is swallowed while the
+ * Enter and Esc while this composer dictates: Esc cancels (but is swallowed once the clip is being transcribed, review
+ * IN-06), Enter is Done while recording and is swallowed while the
  * browser asks or the text is on its way, so the composer never sends mid-dictation (T-04-03). Only a plain
  * Shift+Enter passes (a newline in the still-editable textarea); review WR-07: every other Enter combination (⌘/Ctrl
  * +Enter, ⌘/Ctrl+Shift+Enter, Alt+Enter …) is swallowed, so no submit or steer shortcut of any composer or dialog fires
@@ -131,7 +132,8 @@ export function recordingKeyAction(e: {
   phase: DictationPhase;
 }): "cancel" | "done" | "swallow" | null {
   if (e.phase === "idle") return null;
-  if (e.key === "Escape") return "cancel";
+  // Review IN-06: once the clip is on its way it is counted; Esc then keeps the text instead of dropping it.
+  if (e.key === "Escape") return e.phase === "transcribing" ? "swallow" : "cancel";
   if (e.key !== "Enter") return null;
   const modified = e.ctrlKey || e.metaKey || e.altKey;
   if (e.shiftKey && !modified) return null;
