@@ -2139,6 +2139,12 @@ export const workPrompts = appSchema.table(
      * update, so one rename per turn.
      */
     titleRenamedAt: ts("title_renamed_at"),
+    /**
+     * 07.13.1.1.4 (D-01, D-03, ADR-0051): the in-flight prompt of the same session this one was steered into; set with
+     * `dispatched` by the steer route, kept when the device confirms the join (`prompt.steered`), cleared when it starts
+     * as its own turn or goes back to the queue. Written only by the API; no FK (removed with the session's prompts).
+     */
+    steeredInto: uuid("steered_into"),
   },
   (t) => [
     index("work_prompts_session_idx").on(t.organizationId, t.workSessionId, t.position),

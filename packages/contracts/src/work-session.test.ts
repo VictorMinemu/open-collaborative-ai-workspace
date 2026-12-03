@@ -581,3 +581,34 @@ describe("the settled state and the per-viewer archive hint (07.13.1.1.2-01, D-0
     expect(WorkSession.safeParse({ ...oldSession, canArchive: "yes" }).success).toBe(false);
   });
 });
+
+describe("steer state on the prompt and session DTOs (07.13.1.1.4 D-01, D-03, D-08)", () => {
+  /** A `prompt.updated` payload as stored before 07.13.1.1.4 (no `steeredInto`). */
+  const storedPrompt = {
+    id: uuid(500),
+    workSessionId: oldSession.id,
+    authorUserId: uuid(104),
+    authorName: "Ana",
+    originDeviceId: null,
+    body: "Also add a test",
+    status: "dispatched",
+    position: 2,
+    createdAt: now,
+    dispatchedAt: now,
+    completedAt: null,
+  };
+
+  it("WorkPrompt.steeredInto: absent on older payloads, null for its own turn, an id when steered", () => {
+    expect(WorkPrompt.parse(storedPrompt).steeredInto).toBeUndefined();
+    expect(WorkPrompt.parse({ ...storedPrompt, steeredInto: null }).steeredInto).toBeNull();
+    expect(WorkPrompt.parse({ ...storedPrompt, steeredInto: uuid(501) }).steeredInto).toBe(uuid(501));
+    expect(WorkPrompt.safeParse({ ...storedPrompt, steeredInto: "p1" }).success).toBe(false);
+  });
+
+  it("WorkSession.steerable: absent on older payloads, a boolean otherwise", () => {
+    expect(WorkSession.parse(oldSession).steerable).toBeUndefined();
+    expect(WorkSession.parse({ ...oldSession, steerable: true }).steerable).toBe(true);
+    expect(WorkSession.parse({ ...oldSession, steerable: false }).steerable).toBe(false);
+    expect(WorkSession.safeParse({ ...oldSession, steerable: "yes" }).success).toBe(false);
+  });
+});

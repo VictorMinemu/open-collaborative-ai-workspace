@@ -1,0 +1,159 @@
+import type { WorkPrompt, WorkSession } from "@ocw/contracts";
+import { describe, expect, it } from "vitest";
+import { ApiRequestError } from "@/lib/api";
+import {
+  composerSteer,
+  isSteering,
+  STEER_TOOLTIP,
+  silentSteerFailure,
+  steerAvailability,
+  steerShortcutAction,
+  steerShortcutLabel,
+} from "./steer";
+
+/**
+ * 07.13.1.1.4 (D-08, ADR-0051): when a queued Work Zone prompt offers Steer, and how a steered prompt reads. The API
+ * decides every steer again; these only decide what the web shows.
+ */
+
+const P1 = "00000000-0000-4000-8000-000000000001";
+const P2 = "00000000-0000-4000-8000-000000000002";
+
+const session = (over: Partial<WorkSession> = {}): WorkSession =>
+  ({ id: "s1", status: "running", steerable: true, ...over }) as WorkSession;
+
+const prompt = (over: Partial<WorkPrompt> = {}): WorkPrompt =>
+  ({
+    id: P2,
+    status: "queued",
+    authorUserId: "u1",
+    authorAgent: null,
+    attachments: [],
+    steeredInto: null,
+    ...over,
+  }) as WorkPrompt;
+
+const file = { id: "a1" } as WorkPrompt["attachments"][number];
+
+describe("steerAvailability", () => {
+  it("offers Steer on a person's queued prompt while a turn runs on a device that steers", () => {
+    expect(steerAvailability({ session: session(), prompt: prompt(), canPrompt: true })).toBe("steer");
+  });
+
+  it("offers it while the turn waits for an approval too", () => {
+    const s = session({ status: "waiting_approval" });
+    expect(steerAvailability({ session: s, prompt: prompt(), canPrompt: true })).toBe("steer");
+  });
+
+  it("says files wait for the next turn when the prompt carries attachments", () => {
+    const p = prompt({ attachments: [file] });
+    expect(steerAvailability({ session: session(), prompt: p, canPrompt: true })).toBe("files");
+  });
+
+  it.each([
+    ["a bot wrote the prompt", session(), prompt({ authorAgent: { id: "b1" } as never }), true],
+    ["the viewer may not prompt", session(), prompt(), false],
+    ["the device does not steer", session({ steerable: false }), prompt(), true],
+    ["an older API sent no steerable", session({ steerable: undefined }), prompt(), true],
+    ["the session is idle", session({ status: "idle" }), prompt(), true],
+    ["the session is provisioning", session({ status: "provisioning" }), prompt(), true],
+    ["the prompt is no longer queued", session(), prompt({ status: "dispatched" }), true],
+  ])("hides it when %s", (_why, s, p, canPrompt) => {
+    expect(steerAvailability({ session: s, prompt: p, canPrompt })).toBe("hidden");
+  });
+
+  it("hides it for a bot's prompt with files too (no reason to explain)", () => {
+    const p = prompt({ authorAgent: { id: "b1" } as never, attachments: [file] });
+    expect(steerAvailability({ session: session(), prompt: p, canPrompt: true })).toBe("hidden");
+  });
+});
+
+describe("isSteering", () => {
+  it("a dispatched prompt with steeredInto is travelling into the turn", () => {
+    expect(isSteering(prompt({ status: "dispatched", steeredInto: P1 }))).toBe(true);
+  });
+
+  it.each(["running", "completed", "failed", "cancelled"] as const)(
+    "a %s prompt is no longer steering",
+    (status) => {
+      expect(isSteering(prompt({ status, steeredInto: P1 }))).toBe(false);
+    },
+  );
+
+  it("a prompt without steeredInto (null or an older API) is not steering", () => {
+    for (const p of [
+      prompt({ status: "dispatched" }),
+      prompt({ status: "running", steeredInto: undefined }),
+      prompt({ status: "queued", steeredInto: P1 }),
+    ]) {
+      expect(isSteering(p)).toBe(false);
+    }
+  });
+});
+
+describe("steerShortcutAction (review IN-05)", () => {
+  it("steers when Steer is ready, explains the files note when the tray holds files, else leaves the key alone", () => {
+    expect(steerShortcutAction("ready")).toBe("steer");
+    expect(steerShortcutAction("files")).toBe("explain");
+    expect(steerShortcutAction("hidden")).toBe("none");
+  });
+});
+
+describe("steerShortcutLabel / STEER_TOOLTIP", () => {
+  it("names ⌘⇧Enter on Apple and Ctrl+Shift+Enter elsewhere", () => {
+    expect(steerShortcutLabel(true)).toBe("⌘⇧Enter");
+    expect(steerShortcutLabel(false)).toBe("Ctrl+Shift+Enter");
+  });
+
+  it("is the D-08 tooltip", () => {
+    expect(STEER_TOOLTIP("⌘⇧Enter")).toBe("Send into the current turn · ⌘⇧Enter");
+  });
+});
+
+describe("composerSteer", () => {
+  const base = { session: session(), canPrompt: true, text: "also check b.ts", trayCount: 0 };
+
+  it("is ready while a turn runs on a device that steers", () => {
+    expect(composerSteer(base)).toBe("ready");
+    expect(composerSteer({ ...base, session: session({ status: "waiting_approval" }) })).toBe("ready");
+  });
+
+  it("says files wait for the next turn while the tray holds files", () => {
+    expect(composerSteer({ ...base, trayCount: 2 })).toBe("files");
+  });
+
+  it.each([
+    ["the session is idle", { session: session({ status: "idle" }) }],
+    ["the device does not steer", { session: session({ steerable: false }) }],
+    ["an older API sent no steerable", { session: session({ steerable: undefined }) }],
+    ["the viewer may not prompt", { canPrompt: false }],
+    ["the text is a /command", { text: "  /model opus" }],
+  ])("is hidden when %s", (_why, over) => {
+    expect(composerSteer({ ...base, ...over })).toBe("hidden");
+  });
+
+  it("stays offered for an empty text (the button is disabled like Send)", () => {
+    expect(composerSteer({ ...base, text: "" })).toBe("ready");
+  });
+});
+
+describe("silentSteerFailure", () => {
+  it.each(["not_running", "prompt_not_queued"])(
+    "a %s refusal is silent: the prompt runs as its own turn",
+    (code) => {
+      expect(silentSteerFailure(new ApiRequestError(409, code, "x"))).toBe(true);
+    },
+  );
+
+  it.each(["has_files", "steer_unsupported", "author_not_allowed", "bot_prompt", "forbidden"])(
+    "a %s refusal is said",
+    (code) => {
+      expect(silentSteerFailure(new ApiRequestError(409, code, "x"))).toBe(false);
+    },
+  );
+
+  it("any other error is said", () => {
+    expect(silentSteerFailure(new Error("boom"))).toBe(false);
+    expect(silentSteerFailure(new ApiRequestError(0, "network", "offline"))).toBe(false);
+  });
+});

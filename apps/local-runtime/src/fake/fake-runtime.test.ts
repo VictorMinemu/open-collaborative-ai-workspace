@@ -704,3 +704,94 @@ describe("FakeRuntime browser directive (07.13 PD-28)", () => {
     });
   });
 });
+
+describe("FakeRuntime steer (07.13.1.1.4, D-03, D-10)", () => {
+  /** A fake whose turns hold before their write until `release()` (OCW_RUNTIME_FAKE_HOLD_FILE). */
+  async function held(sessionId: string) {
+    const hold = join(tmp(), "release");
+    const prev = process.env.OCW_RUNTIME_FAKE_HOLD_FILE;
+    process.env.OCW_RUNTIME_FAKE_HOLD_FILE = hold;
+    const rt = new FakeRuntime("claude-code", 1);
+    if (prev === undefined) delete process.env.OCW_RUNTIME_FAKE_HOLD_FILE;
+    else process.env.OCW_RUNTIME_FAKE_HOLD_FILE = prev;
+    const events: SessionEvent[] = [];
+    await rt.start({ sessionId, cwd: tmp(), permissionMode: "acceptEdits" }, (e) => events.push(e));
+    return { rt, events, release: () => writeFileSync(hold, "") };
+  }
+  const lifecycle = (events: SessionEvent[]) => events.filter((e) => e.type.startsWith("prompt."));
+
+  it("says it can steer", () => {
+    expect(new FakeRuntime("codex", 1).capabilities.supportsSteer).toBe(true);
+  });
+
+  it("a steer joins the held turn at once; the answer lists it and it ends with zero usage after the main one", async () => {
+    const { rt, events, release } = await held("st1");
+    await rt.prompt("st1", { promptId: "p1", text: "add notes" });
+    await until(events, (e) => e.type === "tool.completed");
+    await rt.steer("st1", { promptId: "p2", text: "Also update the docs\nand the changelog" });
+    expect(lifecycle(events)).toEqual([
+      { type: "prompt.started", promptId: "p1" },
+      { type: "prompt.steered", promptId: "p2", intoPromptId: "p1" },
+    ]);
+    expect(rt.activeTurns()).toBe(1);
+    release();
+    await until(events, (e) => e.type === "prompt.completed" && e.promptId === "p2");
+    const answer = events.find((e) => e.type === "assistant.message" && e.messageId === "p1-done");
+    const lines = answer?.type === "assistant.message" ? answer.text.trimEnd().split("\n") : [];
+    expect(lines.slice(-3)).toEqual(["Model: opus", "Mode: acceptEdits", "Steered: Also update the docs"]);
+    expect(lifecycle(events).slice(2)).toEqual([
+      {
+        type: "prompt.completed",
+        promptId: "p1",
+        usage: { inputTokens: 1201, outputTokens: 240 },
+        costUsd: 0,
+      },
+      { type: "prompt.completed", promptId: "p2", usage: { inputTokens: 0, outputTokens: 0 } },
+    ]);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+    expect(rt.activeTurns()).toBe(0);
+  });
+
+  it("with no turn running a steer is a normal turn", async () => {
+    const events: SessionEvent[] = [];
+    const rt = new FakeRuntime("codex", 1);
+    await rt.start({ sessionId: "st2", cwd: tmp(), permissionMode: "plan" }, (e) => events.push(e));
+    await rt.steer("st2", { promptId: "p1", text: "plan it" });
+    await until(events, (e) => e.type === "prompt.completed");
+    expect(lifecycle(events).map((e) => e.type)).toEqual(["prompt.started", "prompt.completed"]);
+  });
+
+  it("a cap below the running turn's mode waits for its own turn (P-07)", async () => {
+    const { rt, events, release } = await held("st3");
+    await rt.prompt("st3", { promptId: "p1", text: "add notes" });
+    await until(events, (e) => e.type === "tool.completed");
+    await rt.steer("st3", { promptId: "p2", text: "only look", permissionMode: "plan" });
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    release();
+    await until(events, (e) => e.type === "prompt.completed" && e.promptId === "p2");
+    expect(lifecycle(events).map((e) => [e.type, (e as { promptId: string }).promptId])).toEqual([
+      ["prompt.started", "p1"],
+      ["prompt.completed", "p1"],
+      ["prompt.started", "p2"],
+      ["prompt.completed", "p2"],
+    ]);
+  });
+
+  it("an interrupt during the hold ends the turn and its steers interrupted", async () => {
+    const { rt, events } = await held("st4");
+    await rt.prompt("st4", { promptId: "p1", text: "add notes" });
+    await until(events, (e) => e.type === "tool.completed");
+    await rt.steer("st4", { promptId: "p2", text: "and this" });
+    await rt.interrupt("st4");
+    await until(events, (e) => e.type === "prompt.completed" && e.promptId === "p2");
+    expect(lifecycle(events).slice(2)).toEqual([
+      expect.objectContaining({ promptId: "p1", interrupted: true }),
+      {
+        type: "prompt.completed",
+        promptId: "p2",
+        usage: { inputTokens: 0, outputTokens: 0 },
+        interrupted: true,
+      },
+    ]);
+  });
+});

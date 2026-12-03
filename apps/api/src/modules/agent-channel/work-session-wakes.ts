@@ -31,7 +31,7 @@ import {
   workPrompts,
   workSessions,
 } from "@ocw/db";
-import { and, asc, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import type { JobData } from "../../lib/jobs";
@@ -333,12 +333,25 @@ async function decide(
   const [ran] = await tx
     .select({ n: count() })
     .from(workPrompts)
-    .where(and(eq(workPrompts.workSessionId, s.id), isNotNull(workPrompts.dispatchedAt)));
+    // 07.13.1.1.4 review WR-07: a steer that joined a turn is part of it, never a turn of its own (nor the last one).
+    .where(
+      and(
+        eq(workPrompts.workSessionId, s.id),
+        isNotNull(workPrompts.dispatchedAt),
+        isNull(workPrompts.steeredInto),
+      ),
+    );
   const turn = Number(ran?.n ?? 0);
   const [lastDone] = await tx
     .select({ id: workPrompts.id })
     .from(workPrompts)
-    .where(and(eq(workPrompts.workSessionId, s.id), inArray(workPrompts.status, ["completed", "failed"])))
+    .where(
+      and(
+        eq(workPrompts.workSessionId, s.id),
+        inArray(workPrompts.status, ["completed", "failed"]),
+        isNull(workPrompts.steeredInto),
+      ),
+    )
     .orderBy(desc(workPrompts.position), desc(workPrompts.completedAt))
     .limit(1);
   const approvals = await tx

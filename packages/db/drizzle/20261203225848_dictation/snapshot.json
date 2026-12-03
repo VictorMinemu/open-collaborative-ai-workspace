@@ -1,8 +1,8 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "4cc5a222-def1-4c10-8375-73bddcc413a7",
-  "prevIds": ["e7fe3e3c-f556-486a-aef6-bee7dcfa8376"],
+  "id": "515b83e7-1b92-4fdb-84c2-056585237e5b",
+  "prevIds": ["1fd70e1b-4b68-4624-a4f4-57b2d8a79a2e"],
   "ddl": [
     {
       "name": "app",
@@ -19711,6 +19711,19 @@
       "generated": null,
       "identity": null,
       "name": "title_renamed_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_prompts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "steered_into",
       "entityType": "columns",
       "schema": "app",
       "table": "work_prompts"

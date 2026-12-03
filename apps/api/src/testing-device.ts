@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   RUNTIME_FILE_ROUTE,
   RuntimeFilePutAnswer,
+  type RuntimeId,
   type RuntimeSelfStatus,
   SessionFileReadPayload,
   SessionFileWritePayload,
@@ -89,9 +90,16 @@ export class FakeDevice {
       browserPages?: Array<{ sessionId: string; signedIn: boolean }>;
       /** ADR-0045: the daemon copies prompt files into the tree (`hello.promptFiles`); sent only when given. */
       promptFiles?: 1;
+      /**
+       * 07.13.1.1.4 (D-02): the daemon steers a running turn (`steer: 1` on a hello runtime entry); sent only when given.
+       * `1` announces it for both runtimes, `{ runtimes }` for the listed ones only.
+       */
+      steer?: 1 | { runtimes: RuntimeId[] };
     } = {},
   ): Promise<FakeDevice> {
     const d = await FakeDevice.open(baseUrl, await FakeDevice.exchange(baseUrl, deviceToken));
+    const steerFor = (id: RuntimeId) =>
+      opts.steer === 1 || opts.steer?.runtimes.includes(id) ? { steer: 1 } : {};
     d.send({
       type: "hello",
       protocolVersion: 1,
@@ -107,6 +115,7 @@ export class FakeDevice {
           installed: true,
           version: opts.claudeVersion === undefined ? "2.1.287" : opts.claudeVersion,
           loggedIn: opts.claudeLoggedIn ?? true,
+          ...steerFor("claude-code"),
         },
         opts.codexInstalled === false
           ? { id: "codex", installed: false, version: null, loggedIn: false }
@@ -115,6 +124,7 @@ export class FakeDevice {
               installed: true,
               version: opts.codexVersion === undefined ? "0.160.0" : opts.codexVersion,
               loggedIn: opts.codexLoggedIn ?? false,
+              ...steerFor("codex"),
             },
       ],
       ...(sessions ? { sessions } : {}),

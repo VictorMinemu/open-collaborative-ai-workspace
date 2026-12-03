@@ -31,6 +31,11 @@
 // `ocw_session` tool through the session's `SessionToolsHandle`, after the browser lines, with `tool.started` /
 // `tool.completed` named `ocw_session_<tool>`, the started summary per tool and the result's first line as completed
 // summary only (never the arguments). No handle = the tool's `not_available` sentence.
+// Steer (07.13.1.1.4, D-03, ADR-0051): `supportsSteer: true`. While a turn runs and before its answer is written (e.g.
+// held by OCW_RUNTIME_FAKE_HOLD_FILE), `steer()` emits `prompt.steered { promptId, intoPromptId }` at once (never
+// `prompt.started`); the turn's answer gains one line `Steered: <first line of the steer>` per steer after the footer's
+// other lines, and each steer ends right after the main `prompt.completed` with zero usage and the same `isError` /
+// `interrupted`. No turn running, its answer already written, or a cap below the turn's mode (P-07) = the next turn.
 
 import { execFile } from "node:child_process";
 import { access, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -48,6 +53,7 @@ import {
   canonicalBrowserTool,
   minMode,
   originOf,
+  PERMISSION_MODE_RANK,
   parseRuntimeVersion,
   promptFilesNotePaths,
   type RuntimeCatalog,
@@ -102,6 +108,12 @@ interface FakeSession {
   sink: EventSink;
   queue: PromptPayload[];
   running: PromptPayload | null;
+  /** 07.13.1.1.4: the running turn's mode (P-07: a steer capped below it waits for its own turn). */
+  turnMode: PermissionMode | null;
+  /** 07.13.1.1.4: the running turn takes steers until its answer is written. */
+  steerOpen: boolean;
+  /** 07.13.1.1.4: the prompts steered into the running turn, in order. */
+  steered: PromptPayload[];
   aborted: boolean;
   approvals: Map<string, (outcome: ApprovalOutcome, comment?: string) => void>;
   allowAll: boolean;
@@ -131,8 +143,9 @@ export interface FakeRuntimeOptions extends FullAccessGateOptions {
   findExecutable?: (name: string) => string | null;
 }
 
-/** A turn in flight: running, waiting on an approval or with prompts queued. */
-const busy = (s: FakeSession) => s.running !== null || s.queue.length > 0 || s.approvals.size > 0;
+/** A turn in flight: running, waiting on an approval, with prompts queued or steers not yet ended. */
+const busy = (s: FakeSession) =>
+  s.running !== null || s.queue.length > 0 || s.approvals.size > 0 || s.steered.length > 0;
 
 const EFFORTS = (levels: string[]) => levels.map((value) => ({ value, description: null }));
 const fakeModel = (id: string, displayName: string, extra: Partial<RuntimeModel> = {}): RuntimeModel => ({
@@ -260,7 +273,7 @@ export class FakeRuntime implements AgentRuntime {
 
   get capabilities(): RuntimeCapabilities {
     return {
-      supportsSteer: false,
+      supportsSteer: true,
       supportsResume: true,
       supportsPermissionModes: [
         "default",
@@ -359,6 +372,9 @@ export class FakeRuntime implements AgentRuntime {
       sink,
       queue: [],
       running: null,
+      turnMode: null,
+      steerOpen: false,
+      steered: [],
       aborted: false,
       approvals: new Map(),
       allowAll: false,
@@ -392,6 +408,23 @@ export class FakeRuntime implements AgentRuntime {
     }
     this.wake(s);
     void this.run(s, prompt);
+  }
+
+  /** 07.13.1.1.4 (D-03): joins the running turn until its answer is written; otherwise the next turn (`prompt()`). */
+  async steer(sessionId: string, prompt: PromptPayload): Promise<void> {
+    const s = this.get(sessionId);
+    const running = s.running;
+    const cap = minMode(s.mode, prompt.permissionMode ?? s.mode);
+    if (
+      !running ||
+      !s.steerOpen ||
+      !s.turnMode ||
+      PERMISSION_MODE_RANK[cap] < PERMISSION_MODE_RANK[s.turnMode]
+    ) {
+      return this.prompt(sessionId, prompt);
+    }
+    s.steered.push(prompt);
+    this.emit(s, { type: "prompt.steered", promptId: prompt.promptId, intoPromptId: running.promptId });
   }
 
   /** 07.18: the next turns run on `account` (the label in the footer changes); a running turn keeps its own. */
@@ -656,6 +689,8 @@ export class FakeRuntime implements AgentRuntime {
     }
     // P-07: the turn runs at most at the mode the server authorized for it.
     const mode = prompt.permissionMode ? minMode(s.mode, prompt.permissionMode) : s.mode;
+    s.turnMode = mode;
+    s.steerOpen = true;
     const echo = this.echoPrompt ? `\n\n${prompt.text}` : "";
     const images = prompt.images?.length
       ? `\nImages: ${prompt.images.length} (${prompt.images.map((i) => i.mediaType).join(", ")})`
@@ -667,7 +702,12 @@ export class FakeRuntime implements AgentRuntime {
     this.emit(s, { type: "session.state", status: "running" });
     // After the turn started, so its events keep their order; the daemon landed the files before the prompt came.
     const files = await this.filesLine(s, prompt.text);
-    const footer = `${echo}\n\nModel: ${model}\nMode: ${mode}${images}${files}${accountLine}`;
+    // 07.13.1.1.4: built when the answer is written, so steers that joined until then are listed (and no later one).
+    const footer = () => {
+      s.steerOpen = false;
+      const steered = s.steered.map((p) => `\nSteered: ${p.text.split("\n")[0]}`).join("");
+      return `${echo}\n\nModel: ${model}\nMode: ${mode}${images}${files}${accountLine}${steered}`;
+    };
     let isError = false;
     try {
       // 07.18: a limited fake account reports the limit before the turn ends, as the Claude adapter does (PD-05).
@@ -716,20 +756,20 @@ export class FakeRuntime implements AgentRuntime {
           await this.stream(
             s,
             `${pid}-done`,
-            `Done. I created \`${target}\` with your request:\n\n> ${prompt.text.split("\n")[0]}\n\n- Read \`README.md\` for context\n- Wrote **1 file**${footer}\n`,
+            `Done. I created \`${target}\` with your request:\n\n> ${prompt.text.split("\n")[0]}\n\n- Read \`README.md\` for context\n- Wrote **1 file**${footer()}\n`,
           );
         } else {
           await this.stream(
             s,
             `${pid}-done`,
-            `Understood, I won't write \`${target}\`.${comment ? ` Your note: _${comment}_` : ""}${footer}`,
+            `Understood, I won't write \`${target}\`.${comment ? ` Your note: _${comment}_` : ""}${footer()}`,
           );
         }
       } else if (!s.aborted) {
         await this.stream(
           s,
           `${pid}-plan`,
-          `Here is my plan (plan mode, no changes made):\n\n1. Read the README\n2. Make the change: _${prompt.text.split("\n")[0]}_\n3. Run the tests${footer}\n`,
+          `Here is my plan (plan mode, no changes made):\n\n1. Read the README\n2. Make the change: _${prompt.text.split("\n")[0]}_\n3. Run the tests${footer()}\n`,
         );
       }
       if (!s.aborted) await this.runBrowserLines(s, prompt);
@@ -747,7 +787,19 @@ export class FakeRuntime implements AgentRuntime {
       ...(isError ? { isError: true } : {}),
       ...(interrupted ? { interrupted: true } : {}),
     });
+    // 07.13.1.1.4 (D-03): the steers end with the turn, zero usage and its flags.
+    for (const steered of s.steered.splice(0)) {
+      this.emit(s, {
+        type: "prompt.completed",
+        promptId: steered.promptId,
+        usage: { inputTokens: 0, outputTokens: 0 },
+        ...(isError ? { isError: true } : {}),
+        ...(interrupted ? { interrupted: true } : {}),
+      });
+    }
     s.running = null;
+    s.turnMode = null;
+    s.steerOpen = false;
     s.aborted = false;
     const next = s.queue.shift();
     if (next && this.sessions.has(s.id)) void this.run(s, next);

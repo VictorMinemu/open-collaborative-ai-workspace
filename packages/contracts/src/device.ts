@@ -18,12 +18,22 @@ export type DeviceHostKind = z.infer<typeof DeviceHostKind>;
 export const DeviceStatus = z.enum(["online", "offline"]);
 export type DeviceStatus = z.infer<typeof DeviceStatus>;
 
+/**
+ * 07.13.1.1.4 (D-02, ADR-0051): the steer version a daemon announces per runtime in `hello.runtimes[].steer` (and every
+ * `runtime.maintenance` snapshot's `runtimeInfo`). The API steers a queued prompt into a running turn only on a device
+ * whose entry for the session's runtime carries it, so an older daemon never receives `delivery: "steer"`. Lives here,
+ * not in `device-link.ts`, because `device-link.ts` imports this module (the `DeviceHostKind` precedent).
+ */
+export const DEVICE_STEER_VERSION = 1;
+
 export const RuntimeInfo = z.object({
   id: RuntimeId,
   installed: z.boolean(),
   version: z.string().nullable(),
   /** Logged in with the user's own subscription (Claude Pro/Max, ChatGPT). */
   loggedIn: z.boolean(),
+  /** 07.13.1.1.4 (D-02): the adapter can steer a running turn; absent = it cannot, or an older daemon. */
+  steer: z.literal(DEVICE_STEER_VERSION).optional(),
 });
 export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
 

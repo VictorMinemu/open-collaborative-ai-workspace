@@ -450,6 +450,26 @@ export class BrowserManager {
   }
 
   /**
+   * 07.13.1.1.4 review CR-01 (LO-04): the daemon is about to hand `promptId` to the adapter as a steer of the running
+   * turn. A steer that joins is announced by `prompt.steered`, never `prompt.started`, so the guard runs here, before
+   * the runtime can read the message: a steer by anyone but the running turn's asker makes the turn mixed (no sign-in
+   * loads in the rest of it), and when the open page holds the sign-in (or hand-signed page) of anyone but the steer's
+   * asker, it is re-sealed and closed now. The turn keeps its prompt id and member data. A steer that ends up as its own
+   * turn starts clean through `onTurnStarted` as usual. Resolves once the page is closed.
+   */
+  async onSteer(sessionId: string, promptId: string): Promise<void> {
+    const s = this.sessions.get(sessionId);
+    const turn = s?.turn;
+    if (!s || !turn || turn.ended) return;
+    const grant = s.pendingGrants.get(promptId)?.grant;
+    const asker = grant && !grant.askerIsBot ? grant.askerId : null;
+    const turnAsker = turn.grant && !turn.grant.askerIsBot ? turn.grant.askerId : null;
+    if (asker === null || asker !== turnAsker) turn.mixed = true;
+    const owner = s.loaded?.userId ?? (s.child ? s.memberPage : null);
+    if (owner && owner !== asker) await this.closePage(s, "closed", turn.promptId).catch(() => {});
+  }
+
+  /**
    * `prompt.completed`: calls outside a turn are refused, and an approval still waiting ends as `deny`. A loaded
    * sign-in is re-sealed and unloaded now (D-32: the transcript keeps what the agent read, so it lives one turn).
    */
@@ -691,8 +711,14 @@ export class BrowserManager {
       return null;
     }
     // The turn may have ended, the opt-in gone off, or another person's session started (HI-06) while the API answered:
-    // then nothing is loaded.
-    if (s.turn !== turn || !this.opts.optIn() || s.child !== child || this.sharedWith(s, grant.askerId)) {
+    // then nothing is loaded. 07.13.1.1.4 review CR-01: so too when another person steered into the turn meanwhile.
+    if (
+      s.turn !== turn ||
+      turn.mixed ||
+      !this.opts.optIn() ||
+      s.child !== child ||
+      this.sharedWith(s, grant.askerId)
+    ) {
       this.event(s, turn.promptId, "signin_unloaded", origin);
       return null;
     }
@@ -717,7 +743,7 @@ export class BrowserManager {
     // page is then re-sealed and closed now, and never becomes the session's loaded sign-in.
     // HI-03: a lease taken while the state loaded may be another person's: the page is not theirs to see.
     const heldByOther = this.takeover.isPaused(s.id) && !this.mayHold(s, grant.askerId);
-    const stale = s.turn !== turn || turn.ended || !this.opts.optIn() || s.child !== child;
+    const stale = s.turn !== turn || turn.ended || turn.mixed || !this.opts.optIn() || s.child !== child;
     if (stale || heldByOther || this.sharedWith(s, grant.askerId)) {
       await this.killChild(s, child, turn.promptId, loaded);
       this.event(s, turn.promptId, "signin_unloaded", origin);

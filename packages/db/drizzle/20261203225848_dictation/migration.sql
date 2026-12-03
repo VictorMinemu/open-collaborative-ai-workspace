@@ -8,7 +8,7 @@
 -- reads them).
 -- RLS: the generic tenant loop, the owner-only policy (`personal_owner_only` on the member's language) and the
 -- append-only grants (usage records) are applied by post-migrate.sql.
--- Chained after 20261202162741_work_zone_user_preferences (earlier migrations are never edited).
+-- Chained after 20261203183531_work_prompt_steered_into (earlier migrations are never edited).
 -- Forward-only. Rollback (as ocw_migrator): DROP TABLE app.dictation_usage_records, app.dictation_user_preferences,
 -- app.dictation_settings; (their policies go with them), then DELETE FROM app.secrets WHERE kind = 'provider_api_key'
 -- AND name IN ('Groq dictation key', 'OpenAI dictation key'); (the keys sealed for dictation), then delete this
