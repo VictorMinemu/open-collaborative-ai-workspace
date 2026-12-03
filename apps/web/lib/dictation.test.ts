@@ -3,15 +3,25 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import { api } from "./api";
 import {
+  autoStopNote,
+  bandLevels,
   createDictationRecorder,
+  dictationBlockedReason,
   type DictationRecorderDeps,
   type DictationRecorderError,
   dictationSupported,
   formatElapsed,
   insertAtCaret,
   type MediaStreamLike,
+  micBlockedMessage,
   pickRecordingMime,
+  platformOf,
   type RecorderSnapshot,
+  recorderErrorMessage,
+  recordingKeyAction,
+  recordingLimitMs,
+  releaseAction,
+  shortcutAction,
 } from "./dictation";
 import { dictationKeys, transcribeDictation, transcribeMutation } from "./dictation-queries";
 
@@ -374,5 +384,154 @@ describe("transcribeDictation: one raw POST of the recording", () => {
     const mutation = client.getMutationCache().build(client, options);
     await mutation.execute({ blob: new Blob(["x"], { type: "audio/webm" }), durationMs: 1000 });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: dictationKeys.mine });
+  });
+});
+
+// ---------------------------------------------------------------- keyboard (Task 2)
+
+describe("shortcutAction: hold Ctrl+M (or Cmd+M) in a focused composer to talk", () => {
+  const key = { key: "m", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false };
+
+  it("starts push-to-talk with Ctrl+M or Cmd+M when idle and focused", () => {
+    expect(shortcutAction({ ...key, ctrlKey: true, focused: true, phase: "idle" })).toBe("start-ptt");
+    expect(shortcutAction({ ...key, metaKey: true, focused: true, phase: "idle" })).toBe("start-ptt");
+    expect(shortcutAction({ ...key, key: "M", ctrlKey: true, focused: true, phase: "idle" })).toBe("start-ptt");
+  });
+
+  it("ignores a held key's repeats, an unfocused composer, a missing modifier, Alt, and a running dictation", () => {
+    expect(shortcutAction({ ...key, ctrlKey: true, repeat: true, focused: true, phase: "idle" })).toBeNull();
+    expect(shortcutAction({ ...key, ctrlKey: true, focused: false, phase: "idle" })).toBeNull();
+    expect(shortcutAction({ ...key, focused: true, phase: "idle" })).toBeNull();
+    expect(shortcutAction({ ...key, ctrlKey: true, altKey: true, focused: true, phase: "idle" })).toBeNull();
+    expect(shortcutAction({ ...key, ctrlKey: true, focused: true, phase: "recording" })).toBeNull();
+    expect(shortcutAction({ ...key, key: "n", ctrlKey: true, focused: true, phase: "idle" })).toBeNull();
+  });
+});
+
+describe("releaseAction: letting go finishes push-to-talk", () => {
+  it("M, Control or Meta released during push-to-talk is Done", () => {
+    for (const k of ["m", "M", "Control", "Meta"]) expect(releaseAction({ key: k, pushToTalk: true })).toBe("done");
+  });
+
+  it("anything else, or a click-started recording, is nothing", () => {
+    expect(releaseAction({ key: "Shift", pushToTalk: true })).toBeNull();
+    expect(releaseAction({ key: "m", pushToTalk: false })).toBeNull();
+  });
+});
+
+describe("recordingKeyAction: Enter and Esc while dictating never reach the composer", () => {
+  const k = (key: string, phase: Parameters<typeof recordingKeyAction>[0]["phase"], shiftKey = false) =>
+    recordingKeyAction({ key, shiftKey, phase });
+
+  it("recording: Esc cancels, Enter is Done, Shift+Enter stays a newline", () => {
+    expect(k("Escape", "recording")).toBe("cancel");
+    expect(k("Enter", "recording")).toBe("done");
+    expect(k("Enter", "recording", true)).toBeNull();
+    expect(k("a", "recording")).toBeNull();
+  });
+
+  it("while the browser asks or the text is on its way, Esc cancels and Enter is swallowed (nothing sends early)", () => {
+    expect(k("Escape", "requesting")).toBe("cancel");
+    expect(k("Enter", "requesting")).toBe("swallow");
+    expect(k("Escape", "transcribing")).toBe("cancel");
+    expect(k("Enter", "transcribing")).toBe("swallow");
+  });
+
+  it("idle: nothing", () => {
+    expect(k("Escape", "idle")).toBeNull();
+    expect(k("Enter", "idle")).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- limits (Task 2)
+
+describe("recordingLimitMs: 5 minutes, or what is left of today's minutes", () => {
+  it("is the smaller of the clip limit and today's remaining minutes", () => {
+    expect(recordingLimitMs({ cap: 60, secondsUsedToday: 3570 })).toBe(30_000);
+    expect(recordingLimitMs({ cap: 60, secondsUsedToday: 0 })).toBe(300_000);
+    expect(recordingLimitMs({ cap: 60, secondsUsedToday: 0, maxSeconds: 120 })).toBe(120_000);
+  });
+
+  it("is 0 at or over the cap, and the button then says why", () => {
+    expect(recordingLimitMs({ cap: 60, secondsUsedToday: 3600 })).toBe(0);
+    expect(recordingLimitMs({ cap: 60, secondsUsedToday: 4000 })).toBe(0);
+    expect(dictationBlockedReason(0)).toBe("You've used today's dictation minutes.");
+    expect(dictationBlockedReason(30_000)).toBeNull();
+  });
+
+  it("the auto-stop note names the limit that stopped it", () => {
+    expect(autoStopNote(300_000)).toBe("Stopped at 5 minutes.");
+    expect(autoStopNote(30_000)).toBe("Stopped: today's dictation minutes are used.");
+  });
+});
+
+describe("the recorder stops by itself at maxMs", () => {
+  it("resolves autoStopped once the limit passes, and tells the caller", async () => {
+    const onAutoStop = vi.fn();
+    const h = harness({ maxMs: 30_000, onAutoStop });
+    await h.recorder.start();
+    h.media().emit("abc");
+    h.advance(29_900);
+    expect(onAutoStop).not.toHaveBeenCalled();
+    h.advance(200);
+    expect(onAutoStop).toHaveBeenCalledTimes(1);
+    const result = await h.recorder.stop();
+    expect(result).toMatchObject({ autoStopped: true, durationMs: 30_000 });
+    for (const t of h.tracks) expect(t.stop).toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------- the blocked microphone (Task 2)
+
+describe("micBlockedMessage: one line on how to allow the microphone", () => {
+  it("in a browser: the site settings", () => {
+    expect(micBlockedMessage({ desktop: false })).toBe(
+      "Microphone blocked. Allow it for this site in your browser's site settings, then try again.",
+    );
+  });
+
+  it("in the desktop app: the system's privacy settings, per platform", () => {
+    expect(micBlockedMessage({ desktop: true, platform: "mac" })).toBe(
+      "Microphone blocked. Allow OCW in System Settings › Privacy & Security › Microphone, then try again.",
+    );
+    expect(micBlockedMessage({ desktop: true, platform: "windows" })).toBe(
+      "Microphone blocked. Allow OCW in Settings › Privacy & security › Microphone, then try again.",
+    );
+    expect(micBlockedMessage({ desktop: true, platform: "linux" })).toBe(
+      "Microphone blocked. Allow microphone access for OCW in your system settings, then try again.",
+    );
+  });
+
+  it("recorderErrorMessage: denied is that line, no_device and the rest their own", () => {
+    const ctx = { desktop: false } as const;
+    expect(recorderErrorMessage({ kind: "denied" }, ctx)).toBe(micBlockedMessage(ctx));
+    expect(recorderErrorMessage({ kind: "no_device" }, ctx)).toBe("No microphone found. Connect one and try again.");
+    expect(recorderErrorMessage({ kind: "unsupported" }, ctx)).toBe("This browser can't record audio for dictation.");
+    expect(recorderErrorMessage({ kind: "failed" }, ctx)).toBe("The microphone couldn't start. Try again.");
+  });
+
+  it("platformOf reads the desktop bridge first, then the user agent", () => {
+    expect(platformOf("darwin", "")).toBe("mac");
+    expect(platformOf("win32", "")).toBe("windows");
+    expect(platformOf("linux", "")).toBe("linux");
+    expect(platformOf(undefined, "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)")).toBe("mac");
+    expect(platformOf(undefined, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("windows");
+    expect(platformOf(undefined, "Mozilla/5.0 (X11; Linux x86_64)")).toBe("linux");
+  });
+});
+
+describe("bandLevels: five voice bands of an analyser's spectrum, 0…1", () => {
+  it("silence is five zeros, a loud spectrum caps at 1", () => {
+    expect(bandLevels(new Uint8Array(128))).toEqual([0, 0, 0, 0, 0]);
+    const loud = bandLevels(new Uint8Array(128).fill(255));
+    expect(loud).toHaveLength(5);
+    for (const l of loud) expect(l).toBe(1);
+  });
+
+  it("a mid-level spectrum lands strictly between", () => {
+    for (const l of bandLevels(new Uint8Array(128).fill(60))) {
+      expect(l).toBeGreaterThan(0);
+      expect(l).toBeLessThan(1);
+    }
   });
 });
