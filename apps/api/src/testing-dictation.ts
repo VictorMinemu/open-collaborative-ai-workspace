@@ -102,6 +102,9 @@ export async function seedDictationSettings(
   );
 }
 
+/** The better-auth membership role that goes with each org role a test moves someone in as. */
+const BETTER_AUTH_ROLE = { admin: "owner", standard: "member" } as const;
+
 /**
  * An invited member moved, as the superuser, into a fresh organization B (pattern of module-access.int.test.ts): their
  * session now acts in B with `role`. Cross-tenant cases read and write as this person.
@@ -121,7 +124,7 @@ export async function moveToNewOrganization(
   await su.query("insert into auth.member (organization_id, user_id, role) values ($1, $2, $3)", [
     orgB,
     userId,
-    role === "admin" ? "owner" : "member",
+    BETTER_AUTH_ROLE[role],
   ]);
   await su.query(
     "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'Other', $3)",
