@@ -1,0 +1,94 @@
+# Profile `whisper`: the optional self-hosted dictation engine (07.13.1.1.5 D-01, D-08, ADR-0052). Included by
+# compose.yaml; its services start only when COMPOSE_PROFILES names `whisper`. Enable it with
+#   COMPOSE_PROFILES=whisper OCW_WHISPER_URL=http://whisper:8000   (in .env), then docker compose up -d --wait
+# speaches (MIT, OpenAI-compatible `/v1/audio/transcriptions`), CPU image 0.9.0-rc.3-cpu pinned by its index digest
+# (linux/amd64 + linux/arm64), resolved from GHCR on 2026-12-03. The model is fetched once by `whisper-model` over its
+# own egress network into the `whisper-models` volume (later starts find it cached and skip the network); `whisper`
+# then runs offline (HF_HUB_OFFLINE=1) on an internal network shared only with the api, so audio never leaves the host.
+# No published port, no secret, read-only roots, no capabilities. On CPU it serves one request at a time.
+# The image ships no curl or python3: the healthcheck and the fetch use the image's venv `python` (on its PATH).
+# No `cpus:` limit on purpose: a value above the host's core count makes `docker compose up` fail.
+services:
+  whisper-model:
+    profiles: ["whisper"]
+    image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cpu@sha256:2163775b6df5e451a71200e8f675fed68dbd8ab184fc604453d549e486f22fd2
+    restart: "no"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 1g
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    command: ["python", "/opt/ocw/fetch-model.py"]
+    environment:
+      # Multilingual only (fetch-model.py refuses `.en`, distil and Parakeet models).
+      OCW_WHISPER_MODEL: ${OCW_WHISPER_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    volumes:
+      - type: bind
+        source: ./fetch-model.py
+        target: /opt/ocw/fetch-model.py
+        read_only: true
+      - type: volume
+        source: whisper-models
+        target: /home/ubuntu/.cache/huggingface
+    networks:
+      - whisper-fetch
+
+  whisper:
+    profiles: ["whisper"]
+    image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cpu@sha256:2163775b6df5e451a71200e8f675fed68dbd8ab184fc604453d549e486f22fd2
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    # large-v3-turbo int8 resident (about 1 GB) plus decoding and audio buffers.
+    mem_limit: 4g
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+    environment:
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      WHISPER__COMPUTE_TYPE: int8
+      WHISPER__INFERENCE_DEVICE: cpu
+      # Keep the model loaded: the first dictation after a start pays the load, later ones do not.
+      STT_MODEL_TTL: "-1"
+      ENABLE_UI: "false"
+      # speaches logs at debug by default, which can carry transcript text; uvicorn's access log goes too.
+      LOG_LEVEL: warning
+      UVICORN_LOG_LEVEL: warning
+    volumes:
+      - type: volume
+        source: whisper-models
+        target: /home/ubuntu/.cache/huggingface
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+      interval: 10s
+      timeout: 3s
+      start_period: 120s
+      retries: 6
+    depends_on:
+      whisper-model:
+        condition: service_completed_successfully
+    networks:
+      - whisper
+
+volumes:
+  whisper-models:
+
+networks:
+  # Shared only by whisper and the api (compose.yaml); created empty when the profile is off.
+  whisper:
+    internal: true
+  # The fetcher's own route out (Hugging Face); nothing else joins it.
+  whisper-fetch: {}

@@ -46,7 +46,8 @@
 // bearers, the ChatGPT-plan catalog on `GET /v1/models`. Every route also honours `[[slow]]` (40 deltas 100 ms
 // apart) and appends ` [images:N]` / ` [files:N]` when the last user message carries images / files (PDFs).
 // `createFakeModelServer({ onRequest })` reports `{kind, path, headers, body}` for every model request
-// (kinds: models, responses, openai, anthropic, and search for the fake SearXNG with its query string in `path`).
+// (kinds: models, responses, openai, anthropic, transcription, and search for the fake SearXNG with its query string in
+// `path`).
 //
 // Fake MCP server (fake-mcp.mjs): `/mcp` (streamable HTTP) and `/sse` + `/sse/messages` (HTTP+SSE), tools
 // `echo` (read-only) and `write_note` (destructive).
@@ -60,6 +61,12 @@
 // mcp-oauth`), authorize / token / revoke / register and the bearer-protected MCP endpoint under `/mcp-oauth`, plus the
 // keychain test targets under `/kc`. Pre-registered public client `ocw-e2e` (redirect URIs: FAKE_MCP_OAUTH_REDIRECTS)
 // and a confidential client-credentials client beside it (07.14, see createFakeModelServer).
+//
+// Fake transcription engine (fake-transcription.mjs, 07.13.1.1.5 D-10): `POST /v1/audio/transcriptions` (multipart,
+// bearer required) answers deterministic Spanish (`language` es or absent) or English (`en`) text as `json`,
+// `verbose_json` (one full OpenAI segment) or `text`. ASCII directives anywhere in the file bytes: `FAKE:STATUS=<nnn>`,
+// `FAKE:SILENCE`, `FAKE:DUR=<seconds>`, `FAKE:SLOW=<seconds>`. Reported as kind `transcription` (fields, file name,
+// type and size; never the audio).
 //
 // Fake ERP MCP server (fake-erp-mcp.mjs, 07.6-04): streamable HTTP at `/erp-mcp` behind its own bearer
 // (OCW_FAKE_ERP_TOKEN, default `e2e-erp-token`), tools get_record / update_record (expectedUpdatedAt) / add_note /
@@ -127,6 +134,14 @@ try {
 } catch (error) {
   if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
   console.warn("fake-model: fake-sandboxd.mjs not found, /__sandboxd disabled");
+}
+// And the fake transcription engine (07.13.1.1.5).
+let createFakeTranscription = null;
+try {
+  ({ createFakeTranscription } = await import("./fake-transcription.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  console.warn("fake-model: fake-transcription.mjs not found, /v1/audio/transcriptions disabled");
 }
 // And the fake Responses API (Phase 5).
 let fakeResponses = null;
@@ -753,6 +768,7 @@ export function createFakeModelServer(opts = {}) {
     sandboxToken && createFakeSandboxd
       ? createFakeSandboxd({ token: sandboxToken, namespace: "ocw-e2e-fake" })
       : null;
+  const transcription = createFakeTranscription?.({ report }) ?? null;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -795,6 +811,7 @@ export function createFakeModelServer(opts = {}) {
         report("anthropic", req, url.pathname, body);
         return await anthropicMessages(res, body);
       }
+      if (transcription && (await transcription(req, res, url))) return;
       sendJson(res, 404, { error: { message: `fake-model: no route ${req.method} ${url.pathname}` } });
     } catch (error) {
       // A streaming handler fails after its headers went out: just end the stream.
