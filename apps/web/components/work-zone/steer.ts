@@ -1,4 +1,5 @@
 import type { WorkPrompt, WorkSession } from "@ocw/contracts";
+import { ApiRequestError } from "@/lib/api";
 
 /**
  * 07.13.1.1.4 (D-08, ADR-0051): when the web offers Steer (send a queued prompt into the turn that is running) and how
@@ -49,3 +50,34 @@ export function steerShortcutLabel(apple: boolean = isApple()): string {
 
 /** D-08: the Steer button's tooltip. */
 export const STEER_TOOLTIP = (label: string): string => `Send into the current turn · ${label}`;
+
+/** What the composer offers beside Queue: Steer, Steer disabled because the tray holds files, or nothing. */
+export type ComposerSteer = "ready" | "files" | "hidden";
+
+/**
+ * D-08: while a turn runs on a device that steers, the composer adds Steer (button and ⌘/Ctrl+Shift+Enter) beside
+ * Queue, for a viewer who may prompt. A `/command` never joins the queue, so it never steers.
+ */
+export function composerSteer({
+  session,
+  canPrompt,
+  text,
+  trayCount,
+}: {
+  session: Pick<WorkSession, "status" | "steerable">;
+  canPrompt: boolean;
+  text: string;
+  trayCount: number;
+}): ComposerSteer {
+  if (!canPrompt || session.steerable !== true || !turnRuns(session)) return "hidden";
+  if (text.trimStart().startsWith("/")) return "hidden";
+  return trayCount > 0 ? "files" : "ready";
+}
+
+/** The turn ended (or the prompt left the queue) between queueing and steering: it simply runs next, nothing to say. */
+const SILENT = new Set(["not_running", "prompt_not_queued"]);
+
+/** A steer refusal the composer keeps quiet about; every other failure toasts the API's sentence. */
+export function silentSteerFailure(err: unknown): boolean {
+  return err instanceof ApiRequestError && SILENT.has(err.code);
+}

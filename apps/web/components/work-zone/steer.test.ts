@@ -1,6 +1,15 @@
 import type { WorkPrompt, WorkSession } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { isJoinedSteer, isSteering, STEER_TOOLTIP, steerAvailability, steerShortcutLabel } from "./steer";
+import { ApiRequestError } from "@/lib/api";
+import {
+  composerSteer,
+  isJoinedSteer,
+  isSteering,
+  STEER_TOOLTIP,
+  silentSteerFailure,
+  steerAvailability,
+  steerShortcutLabel,
+} from "./steer";
 
 /**
  * 07.13.1.1.4 (D-08, ADR-0051): when a queued Work Zone prompt offers Steer, and how a steered prompt reads. The API
@@ -95,5 +104,53 @@ describe("steerShortcutLabel / STEER_TOOLTIP", () => {
 
   it("is the D-08 tooltip", () => {
     expect(STEER_TOOLTIP("⌘⇧Enter")).toBe("Send into the current turn · ⌘⇧Enter");
+  });
+});
+
+describe("composerSteer", () => {
+  const base = { session: session(), canPrompt: true, text: "also check b.ts", trayCount: 0 };
+
+  it("is ready while a turn runs on a device that steers", () => {
+    expect(composerSteer(base)).toBe("ready");
+    expect(composerSteer({ ...base, session: session({ status: "waiting_approval" }) })).toBe("ready");
+  });
+
+  it("says files wait for the next turn while the tray holds files", () => {
+    expect(composerSteer({ ...base, trayCount: 2 })).toBe("files");
+  });
+
+  it.each([
+    ["the session is idle", { session: session({ status: "idle" }) }],
+    ["the device does not steer", { session: session({ steerable: false }) }],
+    ["an older API sent no steerable", { session: session({ steerable: undefined }) }],
+    ["the viewer may not prompt", { canPrompt: false }],
+    ["the text is a /command", { text: "  /model opus" }],
+  ])("is hidden when %s", (_why, over) => {
+    expect(composerSteer({ ...base, ...over })).toBe("hidden");
+  });
+
+  it("stays offered for an empty text (the button is disabled like Send)", () => {
+    expect(composerSteer({ ...base, text: "" })).toBe("ready");
+  });
+});
+
+describe("silentSteerFailure", () => {
+  it.each(["not_running", "prompt_not_queued"])(
+    "a %s refusal is silent: the prompt runs as its own turn",
+    (code) => {
+      expect(silentSteerFailure(new ApiRequestError(409, code, "x"))).toBe(true);
+    },
+  );
+
+  it.each(["has_files", "steer_unsupported", "author_not_allowed", "bot_prompt", "forbidden"])(
+    "a %s refusal is said",
+    (code) => {
+      expect(silentSteerFailure(new ApiRequestError(409, code, "x"))).toBe(false);
+    },
+  );
+
+  it("any other error is said", () => {
+    expect(silentSteerFailure(new Error("boom"))).toBe(false);
+    expect(silentSteerFailure(new ApiRequestError(0, "network", "offline"))).toBe(false);
   });
 });
