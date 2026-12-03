@@ -274,11 +274,14 @@ describe("steer a queued prompt into the running turn (D-01, D-03)", () => {
     const audit = await auditOf("work_prompt.steered", p2);
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({ result: "success", user_id: adminId, device_id: macId, session_id: s });
+    // Review IN-08: the same mode flags as `work_prompt.dispatched`.
     expect(audit[0]!.metadata).toEqual({
       promptId: p2,
       intoPromptId: p1,
       authorId: adminId,
+      requestedMode: "default",
       effectiveMode: "default",
+      capped: false,
     });
 
     mac.event(s, { type: "prompt.steered", promptId: p2, intoPromptId: p1 });
@@ -471,16 +474,31 @@ describe("the queue never stalls, whichever prompt ends last (D-06)", () => {
     await promptIs(p2, "running");
     expect((await promptRow(p2)).steered_into).toBeNull();
     expect(await sessionStatus(s)).toBe("running");
+    // Review IN-08: a steer that runs as its own turn is a turn: its mode is audited as every dispatched turn's is.
+    const dispatched = await auditOf("work_prompt.dispatched", p2);
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]!.metadata).toMatchObject({
+      promptId: p2,
+      authorUserId: adminId,
+      requestedMode: "default",
+      effectiveMode: "default",
+      capped: false,
+      steered: true,
+    });
     completed(mac, s, p2);
     await dispatchedNext(mac, s, p3);
   });
 
-  it("a failed steer command fails the steer only; the turn runs on and p3 waits for it", async () => {
+  it("a failed steer command fails the steer only, visibly; the turn runs on and p3 waits for it", async () => {
     const { s, p1 } = await running(mac, macProject, "Failed steer");
     const { id: p2, cmd } = await steeredPrompt(mac, s, "Steer", false);
     const p3 = await prompt(admin, s, "Next");
     mac.ack(cmd.id, false, "The runtime refused the message");
     await promptIs(p2, "failed");
+    // Review WR-02, IN-02: it never joined, so it reads as its own failed prompt, and its reason is shown at once.
+    expect((await promptRow(p2)).steered_into).toBeNull();
+    const err = await su.query("select last_error from app.work_sessions where id = $1", [s]);
+    expect(err.rows[0].last_error).toBe("The runtime refused the message");
     await stillWaits(mac, s, p3);
     expect((await promptRow(p1)).status).toBe("running");
     completed(mac, s, p1);
@@ -589,5 +607,57 @@ describe("requeues and approvals (D-03, D-07)", () => {
     const approval = await su.query("select status from app.work_approvals where id = $1", [approvalId]);
     expect(approval.rows[0].status).toBe("pending");
     expect(await sessionStatus(s)).toBe("waiting_approval");
+  });
+});
+
+describe("07.13.1.1.4 review: a steer is never lost, never hidden and never the turn's owner", () => {
+  it("WR-01: a steer the runtime never took goes back to the queue (before p3) when the session fails", async () => {
+    const { s, p1 } = await running(mac, macProject, "Process died");
+    const { id: p2 } = await steeredPrompt(mac, s, "Never taken");
+    const { id: p4 } = await steeredPrompt(mac, s, "Joined");
+    await join(mac, s, p4, p1);
+    const p3 = await prompt(admin, s, "Next");
+    // The device fails the running turn and the joined steer, says nothing of p2, then the session ends.
+    completed(mac, s, p1, { isError: true });
+    completed(mac, s, p4, { isError: true });
+    mac.event(s, { type: "session.state", status: "failed" });
+    await sessionIs(s, "failed");
+    expect(await promptRow(p2)).toMatchObject({ status: "queued", steered_into: null });
+    expect((await promptRow(p4)).status).toBe("failed");
+    expect((await promptRow(p1)).status).toBe("failed");
+    const order = await su.query(
+      "select id from app.work_prompts where work_session_id = $1 and status = 'queued' order by position",
+      [s],
+    );
+    expect(order.rows.map((r) => r.id)).toEqual([p2, p3]);
+  });
+
+  it("WR-02: a steer that ends without joining (never started) reads as its own failed prompt", async () => {
+    const { s, p1 } = await running(mac, macProject, "Ended unjoined");
+    const { id: p2 } = await steeredPrompt(mac, s, "Kept, never started");
+    completed(mac, s, p1);
+    await promptIs(p1, "completed");
+    completed(mac, s, p2, { isError: true });
+    await promptIs(p2, "failed");
+    expect((await promptRow(p2)).steered_into).toBeNull();
+    await sessionIs(s, "idle");
+  });
+
+  it("WR-07: a joined steer that ends last never takes the turn's 'Your turn' from its author", async () => {
+    await grant(samId, "acceptEdits");
+    const { s, p1 } = await running(mac, macProject, "Your turn");
+    const p2 = await prompt(sam, s, "Sam's steer");
+    const res = await steer(sam, s, p2);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    mac.ack(((await mac.command("prompt", s)) as Cmd).id);
+    await join(mac, s, p2, p1);
+    completed(mac, s, p1);
+    await promptIs(p1, "completed");
+    await sleep(20);
+    completed(mac, s, p2);
+    await promptIs(p2, "completed");
+    await sessionIs(s, "idle");
+    expect(((await sessionDto(admin, s)).attention as Json).lastTurnEndedAt).toEqual(expect.any(String));
+    expect(((await sessionDto(sam, s)).attention as Json).lastTurnEndedAt).toBeNull();
   });
 });

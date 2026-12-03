@@ -186,7 +186,7 @@ beforeAll(async () => {
     }),
   );
   ({ client: sam } = await invite(stack, victor, "sam@example.test", "Sam", "developer"));
-  pool = await connectDevice("Pool Mac", "pool-repo", { accountPool: 1 });
+  pool = await connectDevice("Pool Mac", "pool-repo", { accountPool: 1, steer: 1 });
   other = await connectDevice("Other Mac", "other-repo", { accountPool: 1 });
   noLogin = await connectDevice("Fresh Mac", "fresh-repo", { accountPool: 1, claudeLoggedIn: false });
 }, 180_000);
@@ -416,6 +416,79 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
     expect(until).toBeGreaterThanOrEqual(before + 300_000);
     expect(until).toBeLessThanOrEqual(Date.now() + 300_000);
     await finishTurn(pool, id, again);
+  });
+});
+
+describe("07.13.1.1.4 review: steers and the session's account (WR-03, WR-06)", () => {
+  const steer = (id: string, promptId: string) =>
+    sam.request("POST", `/api/v1/work-sessions/${id}/prompts/${promptId}/steer`);
+
+  /** `p` was dispatched with `frame`; the device acks and starts it. */
+  async function started(id: string, frame: { id: string; payload: Json }) {
+    pool.device.ack(frame.id);
+    pool.device.event(id, { type: "prompt.started", promptId: frame.payload.promptId });
+    await eventually(async () => (await promptRow(frame.payload.promptId as string)).status === "running");
+  }
+
+  /** Queue `body` and steer it; the steer command is acked. */
+  async function steered(id: string, body: string): Promise<string> {
+    const q = await prompt(id, body);
+    await ok(steer(id, q));
+    const cmd = await pool.device.command("prompt", id);
+    expect(cmd.payload).toMatchObject({ promptId: q, delivery: "steer" });
+    pool.device.ack(cmd.id);
+    return q;
+  }
+
+  it("WR-03: a limit re-runs the turn first, then its joined and unjoined steers, in order, on the next account", async () => {
+    const a = await addToken("A", TA);
+    const b = await addToken("B", TB);
+    const { id } = await startIdle(pool);
+    const p = await prompt(id, "Main");
+    const first = await pool.device.command("prompt", id);
+    await started(id, first);
+    const joined = await steered(id, "Joined steer");
+    pool.device.event(id, { type: "prompt.steered", promptId: joined, intoPromptId: p });
+    await eventually(async () => (await promptRow(joined)).status === "running");
+    const unjoined = await steered(id, "Unjoined steer");
+
+    limited(pool, id, { promptId: p, accountId: a, resetsAt: hours(1) });
+    failTurn(pool, id, p);
+    // What the device then says of the steers changes nothing: they are back in the queue behind the turn.
+    failTurn(pool, id, joined);
+    failTurn(pool, id, unjoined);
+    const again = await pool.device.command("prompt", id);
+    expect(again.payload).toMatchObject({ promptId: p, account: { accountId: b } });
+    for (const q of [joined, unjoined]) {
+      const row = await su.query("select status, steered_into from app.work_prompts where id = $1", [q]);
+      expect(row.rows[0]).toEqual({ status: "queued", steered_into: null });
+    }
+    await finishTurn(pool, id, again);
+    for (const q of [joined, unjoined]) {
+      const next = await pool.device.command("prompt", id);
+      expect(next.payload.promptId).toBe(q);
+      expect(next.payload).not.toHaveProperty("delivery");
+      expect((next.payload.account as Json).accountId).toBe(b);
+      await finishTurn(pool, id, next);
+    }
+  });
+
+  it("WR-06: no steer onto an account the arbiter would replace: 409 account_unavailable, the prompt stays queued", async () => {
+    const a = await addToken("A", TA);
+    await addToken("B", TB);
+    const { id } = await startIdle(pool);
+    await prompt(id, "Main");
+    const first = await pool.device.command("prompt", id);
+    await started(id, first);
+    await setEnabled(a, false);
+    const q = await prompt(id, "Steer me");
+    const res = await steer(id, q);
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect((res.body as Json).error.code).toBe("account_unavailable");
+    const row = await su.query("select status, steered_into from app.work_prompts where id = $1", [q]);
+    expect(row.rows[0]).toEqual({ status: "queued", steered_into: null });
+    expect((await sessionRow(id)).pool_account_id).toBe(a);
+    expect(pool.device.pending("prompt").filter((f) => (f.payload as Json).promptId === q)).toHaveLength(0);
   });
 });
 

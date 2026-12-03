@@ -6,7 +6,7 @@ import {
   type WorkSessionAttention,
 } from "@ocw/contracts";
 import { type Tx, workPrompts } from "@ocw/db";
-import { and, desc, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { type ResourceFacts, type UsersDecider, uuidArray, workProjectResource } from "../organization";
 import { answersPending, pendingApprovers } from "./browser-grant";
 
@@ -151,6 +151,8 @@ async function lastTurns(tx: Tx, sessionIds: readonly string[]): Promise<Map<str
         inArray(workPrompts.status, ["completed", "failed"]),
         isNotNull(workPrompts.dispatchedAt),
         isNotNull(workPrompts.completedAt),
+        // 07.13.1.1.4 review WR-07: a joined steer is part of the turn it joined, never a turn of its own.
+        isNull(workPrompts.steeredInto),
         sql`${workPrompts.completedAt} > now() - make_interval(secs => ${TURN_WINDOW_SECONDS})`,
       ),
     )

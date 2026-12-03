@@ -386,6 +386,26 @@ describe("tracer: a finished turn wakes Atlas in its card's thread and the card 
     expect(updates).toHaveLength(1);
   });
 
+  it("07.13.1.1.4 review WR-07: a steer that joined the turn is neither a turn of its own nor the last one", async () => {
+    const s = await botSession();
+    await drainWakes();
+    await finishTurn(s.workSessionId, s.first);
+    await eventually(async () => (await statusOf(s.workSessionId)) === "idle");
+    // A person's prompt steered into the first turn, ended after it (completed later, placed behind it).
+    await su.query(
+      `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, position, status,
+                                     permission_mode, dispatched_at, completed_at, steered_into)
+       select organization_id, work_session_id, author_user_id, 'steered in', position + 1, 'completed',
+              permission_mode, now(), now() + interval '1 second', id
+         from app.work_prompts where id = $1`,
+      [s.first.payload.promptId],
+    );
+    expect(await drainWakes()).toBe(1);
+    const card = await cardOf(s.cardMessageId);
+    expect(fieldOf(card, WORK_SESSION_CARD_LABELS.step)).toBe("Turn 1 done");
+    expect((await botRowOf(s.workSessionId)).last_woken_prompt_id).toBe(s.first.payload.promptId);
+  });
+
   it("the cell gets one agent.work_session.v1 for Atlas, as Ana, with the four tools; the row and the audit follow", async () => {
     const s = await botSession();
     await drainWakes();

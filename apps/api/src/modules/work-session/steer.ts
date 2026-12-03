@@ -49,7 +49,10 @@ export function registerSteerRoutes(app: App, core: Core, deps: SteerRouteDeps):
 }
 
 export interface SteerDeps {
-  svc: Pick<WorkSessionService, "authorTurn" | "reopen" | "emitPrompt" | "emitSession" | "prompts">;
+  svc: Pick<
+    WorkSessionService,
+    "authorTurn" | "ensureAccount" | "reopen" | "emitPrompt" | "emitSession" | "prompts"
+  >;
   hub: Pick<DeviceHub, "enqueue">;
   audit: AuditService;
 }
@@ -59,10 +62,11 @@ const refuse = (code: SteerRefusal) => conflict(STEER_REFUSAL_TEXT[code], code);
 /**
  * Steers queued prompt `promptId` of the LOCKED session `s` into the turn it runs, as `actorUserId`. Checks, cheapest
  * and most stable first, one refusal per call: a prompt of another session (404), `prompt_not_queued`, `bot_prompt`,
- * `has_files`, `not_running`, `steer_unsupported`, `author_not_allowed`. Then the prompt is `dispatched` into the joined
- * prompt (the oldest in-flight prompt not itself steered: a turn handed to the device but not started yet counts), one
- * `prompt` command with `delivery: "steer"` and no files, images or account (the turn's own account serves it), one
- * `work_prompt.steered` audit (ids and the mode, never the text), and the prompt and session on `ws:`.
+ * `has_files`, `not_running`, `steer_unsupported`, `author_not_allowed`, `account_unavailable`. Then the prompt is
+ * `dispatched` into the joined prompt (the oldest in-flight prompt not itself steered: a turn handed to the device but
+ * not started yet counts), one `prompt` command with `delivery: "steer"` and no files, images or account (the turn's
+ * own account serves it), one `work_prompt.steered` audit (ids and the mode flags, never the text), and the prompt and
+ * session on `ws:`.
  */
 export async function steerQueuedPrompt(
   tx: Tx,
@@ -107,6 +111,12 @@ export async function steerQueuedPrompt(
   // The arbiter's own per-author decision, with no write: the prompt is decided again at its own turn.
   const decided = await deps.svc.authorTurn(tx, s, p);
   if (!decided.ok) throw refuse("author_not_allowed");
+  // Review WR-06: the arbiter's account check too. A steer rides the turn's own account, so the session must still be
+  // able to serve on it: one the arbiter would replace (removed, disabled, needing a sign-in, cooling) or could not
+  // serve at all is refused, and the refusal rolls back whatever the check wrote (the switch happens at the next turn).
+  const accountBefore = s.poolAccountId;
+  const account = await deps.svc.ensureAccount(tx, s);
+  if (!account.ok || s.poolAccountId !== accountBefore) throw refuse("account_unavailable");
   const mode = decided.mode;
   const [steered] = await tx
     .update(workPrompts)
@@ -129,7 +139,16 @@ export async function steerQueuedPrompt(
     userId: actorUserId,
     deviceId: s.deviceId,
     sessionId: s.id,
-    metadata: { promptId: p.id, intoPromptId: into.id, authorId: p.authorUserId, effectiveMode: mode },
+    // Review IN-08: the mode flags `work_prompt.dispatched` carries (D-04).
+    metadata: {
+      promptId: p.id,
+      intoPromptId: into.id,
+      authorId: p.authorUserId,
+      requestedMode: s.permissionMode,
+      effectiveMode: mode,
+      capped: mode !== s.permissionMode,
+      ...(mode === "fullAccess" ? { fullAccess: true } : {}),
+    },
   });
   await deps.svc.emitPrompt(tx, steered);
   await deps.svc.emitSession(tx, s.id);

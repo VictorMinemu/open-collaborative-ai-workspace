@@ -191,8 +191,15 @@ const PROMPT_FILES_REFUSED_SENTENCE: Partial<Record<PromptFilesDispatchRefusal, 
 /** 07.18 (PD-02): the hub-origin reason of a command whose pool token could not be opened at send time. */
 const ACCOUNT_UNAVAILABLE = "account_unavailable";
 
+/**
+ * 07.13.1.1.4 review WR-02: the `steered_into` a prompt keeps when it ends. A steer still `dispatched` never joined a
+ * turn (it never ran, or its device refused it): it then reads as a prompt of its own, so the timeline and the queue
+ * show it (failed or cancelled) instead of hiding it inside a turn it never joined. A joined steer (`running`) keeps it.
+ */
+const STEERED_INTO_AT_END = sql`case when ${workPrompts.status} = 'dispatched' then null else ${workPrompts.steeredInto} end`;
+
 /** `ensureAccount`'s answer: the account a command names (undefined = no pool support, null = the device's login). */
-type AccountCheck =
+export type AccountCheck =
   | { ok: true; account: StoredSessionAccount | null | undefined }
   | { ok: false; message: string };
 
@@ -1079,9 +1086,9 @@ export class WorkSessionService implements DeviceSessionHandler {
    * replaced by the strategy's next usable account, else by the device's own login under fallback when that login is
    * signed in, else refused. A session on the device's own login stays there (a limit moves it: plan 10). `account`
    * is what the command names: undefined for a device without pool support (no key at all), null for the device's
-   * own login.
+   * own login. 07.13.1.1.4 review WR-06: the steer route calls it too (and refuses on a switch or a refusal).
    */
-  private async ensureAccount(tx: Tx, s: SessionRow): Promise<AccountCheck> {
+  async ensureAccount(tx: Tx, s: SessionRow): Promise<AccountCheck> {
     const pool = this.deps.pool;
     if (!pool) return { ok: true, account: undefined };
     const device = await this.deviceAccountState(tx, s);
@@ -1605,7 +1612,7 @@ export class WorkSessionService implements DeviceSessionHandler {
   private async failInFlight(tx: Tx, s: SessionRow, reason: string): Promise<void> {
     const failed = await tx
       .update(workPrompts)
-      .set({ status: "failed", completedAt: sql`now()` })
+      .set({ status: "failed", completedAt: sql`now()`, steeredInto: STEERED_INTO_AT_END })
       .where(and(eq(workPrompts.workSessionId, s.id), inArray(workPrompts.status, IN_FLIGHT)))
       .returning();
     for (const p of failed) await this.emitPrompt(tx, p);
@@ -1726,6 +1733,26 @@ export class WorkSessionService implements DeviceSessionHandler {
       s.deviceId,
       stale.map((c) => c.id),
     );
+    for (const p of requeued) await this.emitPrompt(tx, p);
+  }
+
+  /**
+   * 07.13.1.1.4 review WR-01 (D-03 "no loss", 07.17.1.1 PD-27): the session's runtime ended with steers it never took
+   * (sent, never joined, never started: the device reports nothing for them). Each goes back to `queued` at its own
+   * place, steered no more, like any prompt sent but never started. Call with the session LOCKED, before `failInFlight`.
+   */
+  private async requeueUnjoinedSteers(tx: Tx, s: SessionRow): Promise<void> {
+    const requeued = await tx
+      .update(workPrompts)
+      .set({ status: "queued", dispatchedAt: null, steeredInto: null })
+      .where(
+        and(
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.status, "dispatched"),
+          isNotNull(workPrompts.steeredInto),
+        ),
+      )
+      .returning();
     for (const p of requeued) await this.emitPrompt(tx, p);
   }
 
@@ -2009,6 +2036,9 @@ export class WorkSessionService implements DeviceSessionHandler {
             .returning();
           if (p) await this.emitPrompt(tx, p);
           await this.afterPromptEnded(tx, s);
+          // 07.13.1.1.4 review IN-03: not a second dispatch. `afterPromptEnded` runs the arbiter only for a running
+          // session; one already idle (it never reported the turn) still gets its queue moved here. `tryDispatch` does
+          // nothing while anything is in flight or the session is not idle.
           await this.tryDispatch(tx, s);
           return;
         }
@@ -2032,7 +2062,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         }
         const [p] = await tx
           .update(workPrompts)
-          .set({ status: "failed", completedAt: sql`now()` })
+          .set({ status: "failed", completedAt: sql`now()`, steeredInto: STEERED_INTO_AT_END })
           .where(and(eq(workPrompts.id, promptId), inArray(workPrompts.status, IN_FLIGHT)))
           .returning();
         if (p) await this.emitPrompt(tx, p);
@@ -2046,10 +2076,14 @@ export class WorkSessionService implements DeviceSessionHandler {
    * undelivered, or went back to the queue). A steered prompt ends after or before the turn it joined; only the last
    * one to end moves the queue: while anything is in flight nothing changes (the turn, or a steer joined to it, still
    * runs); otherwise a running session (or one waiting on an approval) goes idle, with `lastError` when given, and the
-   * arbiter runs. Approvals are untouched (D-07).
+   * arbiter runs. Approvals are untouched (D-07). Review IN-02: a reason (a refused steer's) is shown at once, even
+   * while the turn it was steered into still runs.
    */
   private async afterPromptEnded(tx: Tx, s: SessionRow, lastError?: string | null): Promise<void> {
-    if (await this.hasInFlight(tx, s.id)) return;
+    if (await this.hasInFlight(tx, s.id)) {
+      if (lastError) await this.setStatus(tx, s, s.status, { lastError });
+      return;
+    }
     if (s.status !== "running" && s.status !== "waiting_approval") return;
     await this.setStatus(tx, s, "idle", lastError !== undefined ? { lastError } : {});
     await this.tryDispatch(tx, s);
@@ -2069,7 +2103,7 @@ export class WorkSessionService implements DeviceSessionHandler {
   ): Promise<void> {
     const [p] = await tx
       .update(workPrompts)
-      .set({ status: "failed", completedAt: sql`now()` })
+      .set({ status: "failed", completedAt: sql`now()`, steeredInto: STEERED_INTO_AT_END })
       .where(and(eq(workPrompts.id, promptId), inArray(workPrompts.status, IN_FLIGHT)))
       .returning();
     if (!p) return;
@@ -2328,6 +2362,20 @@ export class WorkSessionService implements DeviceSessionHandler {
         .where(and(eq(workPrompts.id, p.id), inArray(workPrompts.status, IN_FLIGHT)))
         .returning();
       if (requeued) await this.emitPrompt(tx, requeued);
+      // 07.13.1.1.4 review WR-03: the prompts steered into that turn (joined or not) go back with it, each at its own
+      // place behind it, and re-run on the next account after it; whatever the device then reports for them is moot.
+      const steers = await tx
+        .update(workPrompts)
+        .set({ status: "queued", dispatchedAt: null, steeredInto: null })
+        .where(
+          and(
+            eq(workPrompts.workSessionId, s.id),
+            eq(workPrompts.steeredInto, p.id),
+            inArray(workPrompts.status, IN_FLIGHT),
+          ),
+        )
+        .returning();
+      for (const steer of steers) await this.emitPrompt(tx, steer);
       await this.switchAccount(tx, s, {
         from,
         to,
@@ -2457,6 +2505,18 @@ export class WorkSessionService implements DeviceSessionHandler {
         return this.applyDeviceState(tx, s, ev.status);
       case "prompt.started": {
         if (!UUID_RE.test(ev.promptId)) return;
+        // 07.13.1.1.4 review IN-08: a steer that starts as its own turn is a turn (D-04): its mode is audited as
+        // `work_prompt.dispatched`, like every turn the arbiter sends.
+        const [before] = await tx
+          .select({ steeredInto: workPrompts.steeredInto })
+          .from(workPrompts)
+          .where(
+            and(
+              eq(workPrompts.id, ev.promptId),
+              eq(workPrompts.workSessionId, s.id),
+              inArray(workPrompts.status, ["dispatched", "queued"]),
+            ),
+          );
         // 07.13.1.1.4 (D-03): a steered prompt that starts as its own turn (it could not join) is steered no more.
         const [p] = await tx
           .update(workPrompts)
@@ -2470,6 +2530,25 @@ export class WorkSessionService implements DeviceSessionHandler {
           )
           .returning();
         if (p) await this.emitPrompt(tx, p);
+        if (p && before?.steeredInto && p.permissionMode) {
+          await this.deps.audit.record(tx, {
+            action: "work_prompt.dispatched",
+            resourceType: "work_prompt",
+            resourceId: p.id,
+            userId: p.authorUserId,
+            deviceId: s.deviceId,
+            sessionId: s.id,
+            metadata: {
+              promptId: p.id,
+              authorUserId: p.authorUserId,
+              requestedMode: s.permissionMode,
+              effectiveMode: p.permissionMode,
+              capped: p.permissionMode !== s.permissionMode,
+              ...(p.permissionMode === "fullAccess" ? { fullAccess: true } : {}),
+              steered: true,
+            },
+          });
+        }
         if (s.status === "idle" || s.status === "provisioning") await this.setStatus(tx, s, "running");
         return;
       }
@@ -2478,7 +2557,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         const status = ev.interrupted ? "cancelled" : ev.isError ? "failed" : "completed";
         const [p] = await tx
           .update(workPrompts)
-          .set({ status, completedAt: sql`now()` })
+          .set({ status, completedAt: sql`now()`, steeredInto: STEERED_INTO_AT_END })
           .where(
             and(
               eq(workPrompts.id, ev.promptId),
@@ -2633,6 +2712,8 @@ export class WorkSessionService implements DeviceSessionHandler {
         // A session the server already failed (access revoked, unauthorized mode) stays failed with its reason
         // when the device then reports the stopped session as ended.
         if (s.status === "failed" && status === "completed") return;
+        // 07.13.1.1.4 review WR-01: a steer the runtime never took (still `dispatched`, no join) is not lost with it.
+        await this.requeueUnjoinedSteers(tx, s);
         await this.failInFlight(tx, s, status === "failed" ? "The session failed" : "The session ended");
         await this.setStatus(tx, s, status);
         return;
