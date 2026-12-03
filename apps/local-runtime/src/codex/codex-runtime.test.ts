@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { type PermissionMode, type SessionEvent, stripImageData } from "@ocw/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
@@ -25,6 +25,7 @@ import type { ItemStartedNotification } from "./generated/v2/ItemStartedNotifica
 import type { TurnStartParams } from "./generated/v2/TurnStartParams.js";
 import type { TurnSteerParams } from "./generated/v2/TurnSteerParams.js";
 import type { UserInput } from "./generated/v2/UserInput.js";
+import { JsonRpcPeer } from "./jsonrpc.js";
 
 type Msg = {
   id?: number | string;
@@ -33,6 +34,18 @@ type Msg = {
   result?: unknown;
   error?: unknown;
 };
+
+/** 07.13.1.1.4 (D-04): the recorded `turn/steer` cases of the synthetic 0.172.0 fixture. */
+type SteerCase = "ok" | "no_active_turn" | "turn_mismatch" | "compact";
+type SteerLine = { case: SteerCase; dir: "in" | "out"; msg: Msg };
+const STEER_FIXTURE: SteerLine[] = readFileSync(
+  join(import.meta.dirname, "__fixtures__", "codex-0.172.0.steer.synthetic.rpc.jsonl"),
+  "utf8",
+)
+  .split("\n")
+  .filter(Boolean)
+  .map((l) => JSON.parse(l) as Partial<SteerLine>)
+  .filter((l): l is SteerLine => !!l.case && !!l.dir && !!l.msg);
 
 /** In-memory stand-in for `codex app-server`, scripted per test. */
 class FakeAppServer extends EventEmitter implements AppServerProcess {
@@ -47,6 +60,13 @@ class FakeAppServer extends EventEmitter implements AppServerProcess {
   /** Thread settings as the fake currently holds them (thread/start + sticky turn/start overrides). */
   threadSettings: Record<string, unknown> = {};
   compactError = false;
+  /** 07.13.1.1.4: which recorded `turn/steer` answer the fake gives (a fixture case). */
+  steerCase: SteerCase = "ok";
+  /** The `turn/steer` answer and `turn/completed` leave in one stdout chunk (the race of D-04). */
+  steerRace = false;
+  /** `turn/steer` requests wait for `answerSteers()` (the turn may complete first). */
+  holdSteers = false;
+  private readonly heldSteers: Msg[] = [];
   private nextServerId = 1000;
   private readonly waiters = new Map<number, (m: Msg) => void>();
   onTurnStart: (params: Record<string, unknown>) => void = () => undefined;
@@ -103,6 +123,24 @@ class FakeAppServer extends EventEmitter implements AppServerProcess {
       threadId: "thread-1",
       turn: { id: "turn-1", status: "completed", error: null, items: [] },
     });
+  }
+
+  /** Answers the held `turn/steer` requests with the current `steerCase`. */
+  answerSteers(): void {
+    for (const m of this.heldSteers.splice(0)) this.answerSteer(m);
+  }
+
+  /** The fixture's server lines of `steerCase` (the response re-keyed to the request id), in one chunk. */
+  private answerSteer(m: Msg): void {
+    const lines = STEER_FIXTURE.filter((l) => l.case === this.steerCase && l.dir === "in").map((l) =>
+      l.msg.id !== undefined ? { ...l.msg, id: m.id } : l.msg,
+    );
+    if (this.steerRace)
+      lines.push({
+        method: "turn/completed",
+        params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed", error: null, items: [] } },
+      });
+    this.stdout.write(lines.map((l) => `${JSON.stringify(l)}\n`).join(""));
   }
 
   kill(signal: NodeJS.Signals = "SIGTERM"): void {
@@ -184,7 +222,8 @@ class FakeAppServer extends EventEmitter implements AppServerProcess {
           turn: { id: "turn-1", status: "interrupted", error: null, items: [] },
         });
       case "turn/steer":
-        return this.send({ id: m.id, result: { turnId: "turn-1" } });
+        if (this.holdSteers) return this.heldSteers.push(m);
+        return this.answerSteer(m);
       default:
         if (m.id !== undefined) this.send({ id: m.id, result: {} });
     }
@@ -494,17 +533,232 @@ describe("CodexRuntime — turns and approvals", () => {
     await wait(10);
     await runtime.steer("s1", { promptId: "p2", text: "also do this" });
     await wait(10);
-    expect(server.received.find((m) => m.method === "turn/steer")?.params).toMatchObject({
-      expectedTurnId: "turn-1",
-    });
-    server.notify("turn/completed", {
+    // The request is exactly the fixture's (07.13.1.1.4 D-04): clientUserMessageId names the platform prompt.
+    expect(server.received.find((m) => m.method === "turn/steer")?.params).toStrictEqual(
+      STEER_FIXTURE.find((l) => l.case === "ok" && l.dir === "out")?.msg.params,
+    );
+    server.notify("thread/tokenUsage/updated", {
       threadId: "thread-1",
-      turn: { id: "turn-1", status: "completed", error: null, items: [] },
+      turnId: "turn-1",
+      tokenUsage: {
+        last: { inputTokens: 12, cachedInputTokens: 2, cacheWriteInputTokens: 0, outputTokens: 5 },
+        modelContextWindow: null,
+      },
     });
+    server.completeTurn();
     await wait(10);
-    expect(
-      events.filter((e) => e.type === "prompt.completed").map((e) => (e as { promptId: string }).promptId),
-    ).toEqual(["p1", "p2"]);
+    const turn = events.filter((e) => e.type.startsWith("prompt."));
+    expect(turn).toEqual([
+      { type: "prompt.started", promptId: "p1" },
+      { type: "prompt.steered", promptId: "p2", intoPromptId: "p1" },
+      {
+        type: "prompt.completed",
+        promptId: "p1",
+        usage: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 2, cacheCreationInputTokens: 0 },
+      },
+      { type: "prompt.completed", promptId: "p2", usage: { inputTokens: 0, outputTokens: 0 } },
+    ]);
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
+  const promptIds = (events: SessionEvent[], type: SessionEvent["type"]) =>
+    events.filter((e) => e.type === type).map((e) => (e as { promptId: string }).promptId);
+
+  for (const steerCase of ["no_active_turn", "turn_mismatch", "compact"] as const) {
+    it(`a refused steer (${steerCase}) runs as the next turn, never lost and never an error (D-04)`, async () => {
+      const { start, runtime, events } = setup();
+      const server = await start();
+      server.steerCase = steerCase;
+      await runtime.prompt("s1", { promptId: "p1", text: "first" });
+      await wait(10);
+      await runtime.steer("s1", { promptId: "p2", text: "also do this" });
+      await wait(10);
+      expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+      expect(turnStarts(server)).toHaveLength(1);
+      server.completeTurn();
+      await wait(10);
+      expect(turnStarts(server)[1]?.params).toMatchObject({
+        input: [{ type: "text", text: "also do this" }],
+      });
+      expect(events.filter((e) => e.type.startsWith("prompt.")).map((e) => e.type)).toEqual([
+        "prompt.started",
+        "prompt.completed",
+        "prompt.started",
+      ]);
+      expect(promptIds(events, "prompt.started")).toEqual(["p1", "p2"]);
+      expect(events.some((e) => e.type === "session.error")).toBe(false);
+    });
+  }
+
+  it("a steer answered in the same chunk as turn/completed is confirmed and completed exactly once", async () => {
+    const { start, runtime, events } = setup();
+    const server = await start();
+    server.steerRace = true;
+    await runtime.prompt("s1", { promptId: "p1", text: "first" });
+    await wait(10);
+    await runtime.steer("s1", { promptId: "p2", text: "also do this" });
+    await wait(10);
+    expect(events.filter((e) => e.type === "prompt.steered")).toEqual([
+      { type: "prompt.steered", promptId: "p2", intoPromptId: "p1" },
+    ]);
+    expect(promptIds(events, "prompt.completed")).toEqual(["p1", "p2"]);
+    expect(promptIds(events, "prompt.started")).toEqual(["p1"]);
+    expect(turnStarts(server)).toHaveLength(1);
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
+  it("a steer request still pending at the turn's end settles when it answers: joined, or the next turn", async () => {
+    const { start, runtime, events } = setup();
+    const server = await start();
+    server.holdSteers = true;
+    await runtime.prompt("s1", { promptId: "p1", text: "first" });
+    await wait(10);
+    const joined = runtime.steer("s1", { promptId: "p2", text: "also do this" });
+    await wait(10);
+    server.completeTurn();
+    await wait(10);
+    // The turn ended; the steer is still in flight, so the session is not free yet.
+    expect(promptIds(events, "prompt.completed")).toEqual(["p1"]);
+    expect(runtime.activeTurns()).toBe(1);
+    server.answerSteers();
+    await joined;
+    await wait(10);
+    expect(events.filter((e) => e.type === "prompt.steered")).toHaveLength(1);
+    expect(promptIds(events, "prompt.completed")).toEqual(["p1", "p2"]);
+    expect(runtime.activeTurns()).toBe(0);
+
+    await runtime.prompt("s1", { promptId: "p3", text: "next" });
+    await wait(10);
+    const late = runtime.steer("s1", { promptId: "p4", text: "too late" });
+    await wait(10);
+    server.completeTurn();
+    await wait(10);
+    server.steerCase = "no_active_turn";
+    server.answerSteers();
+    await late;
+    await wait(10);
+    expect(events.filter((e) => e.type === "prompt.steered")).toHaveLength(1);
+    expect(turnStarts(server).at(-1)?.params).toMatchObject({ input: [{ type: "text", text: "too late" }] });
+    expect(promptIds(events, "prompt.started")).toEqual(["p1", "p3", "p4"]);
+  });
+
+  it("an interrupted turn ends its joined steers interrupted", async () => {
+    const { start, runtime, events } = setup();
+    const server = await start();
+    await runtime.prompt("s1", { promptId: "p1", text: "long" });
+    await wait(10);
+    await runtime.steer("s1", { promptId: "p2", text: "and this" });
+    await wait(10);
+    await runtime.interrupt("s1");
+    await wait(10);
+    expect(events.filter((e) => e.type === "prompt.completed")).toEqual([
+      expect.objectContaining({ promptId: "p1", interrupted: true }),
+      {
+        type: "prompt.completed",
+        promptId: "p2",
+        usage: { inputTokens: 0, outputTokens: 0 },
+        interrupted: true,
+      },
+    ]);
+    expect(server.received.filter((m) => m.method === "turn/start")).toHaveLength(1);
+  });
+
+  it("review WR-05: turn/steer has no local timeout, so a slow answer can never make the steer run twice", async () => {
+    const request = vi.spyOn(JsonRpcPeer.prototype, "request");
+    try {
+      const { start, runtime } = setup();
+      await start();
+      await runtime.prompt("s1", { promptId: "p1", text: "long" });
+      await wait(10);
+      await runtime.steer("s1", { promptId: "p2", text: "and this" });
+      const call = request.mock.calls.find((c) => c[0] === "turn/steer");
+      expect(call?.[2]).toBe(0);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it("review WR-05: the steered userMessage (clientId) confirms the join before the answer; the answer adds nothing", async () => {
+    const { start, runtime, events } = setup();
+    const server = await start();
+    server.holdSteers = true;
+    await runtime.prompt("s1", { promptId: "p1", text: "first" });
+    await wait(10);
+    const steering = runtime.steer("s1", { promptId: "p2", text: "also do this" });
+    await wait(10);
+    for (const l of STEER_FIXTURE.filter((f) => f.case === "ok" && f.dir === "in" && f.msg.method)) {
+      server.send(l.msg);
+    }
+    await wait(10);
+    expect(events.filter((e) => e.type === "prompt.steered")).toEqual([
+      { type: "prompt.steered", promptId: "p2", intoPromptId: "p1" },
+    ]);
+    server.completeTurn();
+    await wait(10);
+    expect(promptIds(events, "prompt.completed")).toEqual(["p1", "p2"]);
+    server.answerSteers();
+    await steering;
+    await wait(10);
+    expect(events.filter((e) => e.type === "prompt.steered")).toHaveLength(1);
+    expect(promptIds(events, "prompt.completed")).toEqual(["p1", "p2"]);
+    expect(turnStarts(server)).toHaveLength(1);
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
+  it("review WR-01: an app-server that dies fails its joined steers; one still in flight ends with no event", async () => {
+    const { start, runtime, events } = setup();
+    const server = await start();
+    await runtime.prompt("s1", { promptId: "p1", text: "long" });
+    await wait(10);
+    await runtime.steer("s1", { promptId: "p2", text: "joined" });
+    server.holdSteers = true;
+    const pending = runtime.steer("s1", { promptId: "p3", text: "in flight" });
+    await wait(10);
+    server.kill();
+    await pending;
+    await wait(10);
+    expect(events.filter((e) => e.type === "prompt.completed")).toEqual([
+      expect.objectContaining({ promptId: "p1", isError: true }),
+      { type: "prompt.completed", promptId: "p2", usage: { inputTokens: 0, outputTokens: 0 }, isError: true },
+    ]);
+    // Never taken: the session's end puts it back in the API's queue (no `prompt.completed`, no re-send here).
+    expect(turnStarts(server)).toHaveLength(1);
+    expect(events.filter((e) => e.type === "prompt.started").map((e) => e.type)).toHaveLength(1);
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
+  it("a steer never resolves a pending approval (D-07)", async () => {
+    const { start, runtime, events, cwd } = setup();
+    const server = await start();
+    let answered = false;
+    server.onTurnStart = () => {
+      void server
+        .request("item/commandExecution/requestApproval", {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          itemId: "c1",
+          command: "pnpm test",
+          cwd,
+          reason: "run tests",
+        })
+        .then(() => {
+          answered = true;
+        });
+    };
+    await runtime.prompt("s1", { promptId: "p1", text: "run the tests" });
+    await wait(20);
+    await runtime.steer("s1", { promptId: "p2", text: "then lint" });
+    await wait(20);
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(true);
+    expect(events.some((e) => e.type === "approval.resolved")).toBe(false);
+    expect(answered).toBe(false);
+    const req = events.find((e) => e.type === "approval.requested") as Extract<
+      SessionEvent,
+      { type: "approval.requested" }
+    >;
+    expect(runtime.resolveApproval("s1", req.approvalId, "once")).toBe(true);
+    await wait(10);
+    expect(answered).toBe(true);
   });
 
   it("stop() kills the app-server and reports completed", async () => {
@@ -938,6 +1192,7 @@ describe("CodexRuntime — prompt images (06.1-03)", () => {
       threadId: "thread-1",
       input: [imageInput("image/png", PNG), textInput("and look at this")],
       expectedTurnId: "turn-1",
+      clientUserMessageId: "p2",
     };
     expect(steer).toStrictEqual(expected);
     expect(server.received.filter((m) => m.method === "turn/start")).toHaveLength(1);

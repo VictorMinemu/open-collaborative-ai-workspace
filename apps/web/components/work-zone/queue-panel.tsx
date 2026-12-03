@@ -1,7 +1,7 @@
 "use client";
 
-import type { WorkPrompt } from "@ocw/contracts";
-import { ArrowDown, ArrowUp, GripVertical, ListOrdered, Pencil, Trash2 } from "lucide-react";
+import { STEER_FILES_NOTE, type WorkPrompt, type WorkSession } from "@ocw/contracts";
+import { ArrowDown, ArrowUp, CornerDownRight, GripVertical, ListOrdered, Pencil, Trash2 } from "lucide-react";
 import { type DragEvent, useState } from "react";
 import { toast } from "sonner";
 import { FileIcon } from "@/components/chat/attachments/file-card";
@@ -10,22 +10,52 @@ import { UserAvatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { useRuntimeConfig } from "@/lib/config";
 import { cn, relativeTime } from "@/lib/utils";
-import { useUpdatePrompt } from "@/lib/workzone-queries";
+import { useSteerPrompt, useUpdatePrompt } from "@/lib/workzone-queries";
 import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
 import { ProposedByLine } from "./proposed-by-line";
+import {
+  isSteering,
+  STEER_TOOLTIP,
+  type SteerAvailability,
+  silentSteerFailure,
+  steerAvailability,
+  steerShortcutLabel,
+} from "./steer";
 
-/** The shared queue: anyone can edit, remove or reorder queued prompts (drag, or the arrow buttons). */
-export function QueuePanel({ sessionId, prompts }: { sessionId: string; prompts: WorkPrompt[] }) {
+/**
+ * The shared queue: anyone can edit, remove or reorder queued prompts (drag, or the arrow buttons). 07.13.1.1.4 (D-08):
+ * a person's queued prompt can be steered into the running turn; it reads "Steering…" in place until it joins, then
+ * leaves the queue for that turn's timeline.
+ */
+export function QueuePanel({
+  session,
+  prompts,
+  canPrompt,
+}: {
+  session: WorkSession;
+  prompts: WorkPrompt[];
+  /** The viewer may prompt the session (`work_session.prompt`): steering needs it too. */
+  canPrompt: boolean;
+}) {
+  const sessionId = session.id;
   const update = useUpdatePrompt(sessionId);
+  const steer = useSteerPrompt(sessionId);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
+  // A steering prompt keeps its place until the device confirms it joined (D-08).
   const queued = prompts
-    .filter((p) => p.status === "queued")
+    .filter((p) => p.status === "queued" || isSteering(p))
     .sort((a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt));
-  const current = prompts.find((p) => p.status === "dispatched" || p.status === "running");
+  const movable = queued.filter((p) => p.status === "queued");
+  // "Running now" is the turn's own prompt, never a prompt steered into it.
+  const current = prompts.find(
+    (p) => (p.status === "dispatched" || p.status === "running") && !p.steeredInto,
+  );
+  const shortcut = steerShortcutLabel();
   const done = prompts.filter((p) => ["completed", "failed", "cancelled"].includes(p.status)).length;
 
   function act(body: Parameters<typeof update.mutate>[0]) {
@@ -62,43 +92,70 @@ export function QueuePanel({ sessionId, prompts }: { sessionId: string; prompts:
         </div>
       ) : (
         <ol className="grid gap-2">
-          {queued.map((p, i) => (
-            <li
-              key={p.id}
-              data-testid="queued-prompt"
-              draggable
-              onDragStart={(e) => {
-                setDragId(p.id);
-                e.dataTransfer.effectAllowed = "move";
-              }}
-              onDragEnd={() => {
-                setDragId(null);
-                setOverIndex(null);
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setOverIndex(i);
-              }}
-              onDrop={(e) => onDrop(e, i)}
-              className={cn(
-                "group rounded-lg border bg-card transition-[box-shadow,opacity,border-color]",
-                dragId === p.id && "opacity-50",
-                overIndex === i &&
-                  dragId &&
-                  dragId !== p.id &&
-                  "border-primary/60 ring-[3px] ring-primary/15",
-              )}
-            >
-              <QueuedItem
-                p={p}
-                index={i}
-                last={i === queued.length - 1}
-                onMove={(index) => act({ id: p.id, index })}
-                onEdit={(body) => act({ id: p.id, body })}
-                onRemove={() => act({ id: p.id, status: "cancelled" })}
-              />
-            </li>
-          ))}
+          {queued.map((p) => {
+            if (isSteering(p)) {
+              return (
+                <li
+                  key={p.id}
+                  data-testid="queued-prompt"
+                  className="rounded-lg border border-dashed bg-card"
+                >
+                  <SteeringItem p={p} />
+                </li>
+              );
+            }
+            // Moves and the number count only prompts still waiting (what the API's `index` means).
+            const i = movable.indexOf(p);
+            return (
+              <li
+                key={p.id}
+                data-testid="queued-prompt"
+                draggable
+                onDragStart={(e) => {
+                  setDragId(p.id);
+                  e.dataTransfer.effectAllowed = "move";
+                }}
+                onDragEnd={() => {
+                  setDragId(null);
+                  setOverIndex(null);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setOverIndex(i);
+                }}
+                onDrop={(e) => onDrop(e, i)}
+                className={cn(
+                  "group rounded-lg border bg-card transition-[box-shadow,opacity,border-color]",
+                  dragId === p.id && "opacity-50",
+                  overIndex === i &&
+                    dragId &&
+                    dragId !== p.id &&
+                    "border-primary/60 ring-[3px] ring-primary/15",
+                )}
+              >
+                <QueuedItem
+                  p={p}
+                  index={i}
+                  last={i === movable.length - 1}
+                  steer={steerAvailability({ session, prompt: p, canPrompt })}
+                  steerTooltip={STEER_TOOLTIP(shortcut)}
+                  steerPending={steer.isPending && steer.variables === p.id}
+                  onSteer={() =>
+                    steer.mutate(p.id, {
+                      // Review IN-04: the races the composer keeps silent (the turn ended, the prompt left the queue)
+                      // stay silent here too: the prompt simply runs next.
+                      onError: (err) => {
+                        if (!silentSteerFailure(err)) toast.error(errorMessage(err));
+                      },
+                    })
+                  }
+                  onMove={(index) => act({ id: p.id, index })}
+                  onEdit={(body) => act({ id: p.id, body })}
+                  onRemove={() => act({ id: p.id, status: "cancelled" })}
+                />
+              </li>
+            );
+          })}
         </ol>
       )}
       {done > 0 ? (
@@ -197,10 +254,84 @@ function ImageThumbs({ images, apiUrl }: { images: WorkPrompt["attachments"]; ap
   );
 }
 
+/** 07.13.1.1.4 (D-08): handed to the device as a steer; no actions until it joins the turn (or runs as its own). */
+function SteeringItem({ p }: { p: WorkPrompt }) {
+  return (
+    <div className="flex gap-2 p-2.5">
+      <div className="flex w-4 flex-col items-center pt-0.5">
+        <CornerDownRight aria-hidden className="size-4 text-primary/70" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <PromptMeta p={p} />
+          <span
+            data-testid="steering"
+            className="ml-auto inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-primary/10 px-2 font-medium text-[11.5px] text-primary"
+          >
+            <Spinner className="size-3" />
+            Steering…
+          </span>
+        </div>
+        <p className="mt-1 line-clamp-4 whitespace-pre-wrap break-words text-[13px] text-muted-foreground">
+          {p.body}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 07.13.1.1.4 (D-08): the row's Steer (icon and label, always visible) or why it waits. Sized to 44 × 44 below 1024.
+ */
+function SteerAction({
+  steer,
+  tooltip,
+  pending,
+  onSteer,
+}: {
+  steer: SteerAvailability;
+  tooltip: string;
+  pending: boolean;
+  onSteer: () => void;
+}) {
+  if (steer === "hidden") return null;
+  if (steer === "files") {
+    return (
+      <p data-testid="steer-files-note" className="mt-2 text-[11.5px] text-muted-foreground">
+        {STEER_FILES_NOTE}
+      </p>
+    );
+  }
+  return (
+    <div className="mt-2 flex">
+      <Tooltip content={tooltip}>
+        <span data-testid="steer-actions" className="inline-flex">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            data-testid="steer-prompt"
+            disabled={pending}
+            onClick={onSteer}
+            className="max-lg:min-h-11 max-lg:min-w-11"
+          >
+            {pending ? <Spinner /> : <CornerDownRight />}
+            Steer
+          </Button>
+        </span>
+      </Tooltip>
+    </div>
+  );
+}
+
 function QueuedItem({
   p,
   index,
   last,
+  steer,
+  steerTooltip,
+  steerPending,
+  onSteer,
   onMove,
   onEdit,
   onRemove,
@@ -208,6 +339,10 @@ function QueuedItem({
   p: WorkPrompt;
   index: number;
   last: boolean;
+  steer: SteerAvailability;
+  steerTooltip: string;
+  steerPending: boolean;
+  onSteer: () => void;
   onMove: (index: number) => void;
   onEdit: (body: string) => void;
   onRemove: () => void;
@@ -298,6 +433,7 @@ function QueuedItem({
           <>
             <p className="mt-1 line-clamp-4 whitespace-pre-wrap break-words text-[13px]">{p.body}</p>
             <PromptThumbs p={p} />
+            <SteerAction steer={steer} tooltip={steerTooltip} pending={steerPending} onSteer={onSteer} />
           </>
         )}
       </div>

@@ -1,7 +1,12 @@
 "use client";
 
-import { WORK_PROMPT_MAX_ATTACHMENTS, type WorkSession } from "@ocw/contracts";
-import { ArrowUp, ListPlus, Paperclip } from "lucide-react";
+import {
+  STEER_FILES_NOTE,
+  WORK_PROMPT_MAX_ATTACHMENTS,
+  type WorkPrompt,
+  type WorkSession,
+} from "@ocw/contracts";
+import { ArrowUp, CornerDownRight, ListPlus, Paperclip } from "lucide-react";
 import {
   type ClipboardEvent,
   type FormEvent,
@@ -25,13 +30,25 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { ApiRequestError, errorMessage } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { cn } from "@/lib/utils";
-import { useQueuePrompt, useSessionCommand, useSessionControls } from "@/lib/workzone-queries";
+import {
+  useQueuePrompt,
+  useSessionCommand,
+  useSessionControls,
+  useSteerPrompt,
+} from "@/lib/workzone-queries";
 import { useSheetSurface } from "./control-surface";
 import { attachmentGate, SLASH_REASON, TOO_MANY_REASON } from "./image-gate";
 import { RUNTIMES } from "./meta";
 import { currentModelControl, ModelPicker } from "./model-picker";
 import { PermissionMenu } from "./permission-menu";
 import { ReasoningMenu } from "./reasoning-menu";
+import {
+  composerSteer,
+  STEER_TOOLTIP,
+  silentSteerFailure,
+  steerShortcutAction,
+  steerShortcutLabel,
+} from "./steer";
 
 /** Thin divider between the composer chips (ref-1). */
 const ChipDivider = () => <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />;
@@ -96,6 +113,7 @@ export function Composer({
 }) {
   const queue = useQueuePrompt(session.id);
   const command = useSessionCommand(session.id);
+  const steer = useSteerPrompt(session.id);
   const controls = useSessionControls(session.id);
   const phone = useSheetSurface();
   const [text, setText] = useState("");
@@ -104,7 +122,7 @@ export function Composer({
   const willQueue =
     busy || session.status === "provisioning" || session.status === "host_offline" || queued > 0;
   const archived = session.status === "archived";
-  const sending = queue.isPending || command.isPending;
+  const sending = queue.isPending || command.isPending || steer.isPending;
   // Phase 4 rule: storage not configured (or `attachment.upload` refused) hides the paperclip; the API decides again.
   const filesConfig = useAttachmentsConfig();
   const attachable = filesConfig.data?.enabled === true && canPrompt;
@@ -169,6 +187,9 @@ export function Composer({
         : undefined;
   // A `/command` never joins the queue (D-13): the button says Queue only for a prompt that will wait.
   const queueLabel = willQueue && !text.trimStart().startsWith("/");
+  // 07.13.1.1.4 (D-08): while a turn runs on a device that steers, Steer sits beside Queue (Queue stays Enter's action).
+  const steerMode = composerSteer({ session, canPrompt, text, trayCount: tray.items.length });
+  const steerShortcut = steerShortcutLabel();
 
   useEffect(() => {
     const el = ref.current;
@@ -206,6 +227,30 @@ export function Composer({
     }
   }
 
+  /**
+   * 07.13.1.1.4 (D-08): queue the text (the shared queue stays the single entry), then steer it into the running turn.
+   * No success toast. A turn that ended in between (`not_running`, `prompt_not_queued`) just runs the prompt next, so
+   * that stays silent; any other refusal says the API's sentence and the prompt waits in the queue.
+   */
+  async function steerSubmit() {
+    const body = text.trim();
+    if (steerMode !== "ready" || !body || sending || uploading || archived) return;
+    let queuedPrompt: WorkPrompt;
+    try {
+      queuedPrompt = await queue.mutateAsync({ body });
+    } catch (err) {
+      toast.error(errorMessage(err));
+      return;
+    }
+    setText("");
+    if (queuedPrompt.status !== "queued") return;
+    try {
+      await steer.mutateAsync(queuedPrompt.id);
+    } catch (err) {
+      if (!silentSteerFailure(err)) toast.error(errorMessage(err));
+    }
+  }
+
   function addFiles(files: File[]) {
     if (!canAttach || files.length === 0) return;
     tray.add(files);
@@ -224,6 +269,21 @@ export function Composer({
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    // D-08: ⌘/Ctrl+Shift+Enter steers while Steer is offered; plain Shift+Enter still inserts a newline. Review IN-05:
+    // with files in the tray the key says why it did not steer instead of doing nothing.
+    const shortcut = steerShortcutAction(steerMode);
+    if (
+      e.key === "Enter" &&
+      e.shiftKey &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.nativeEvent.isComposing &&
+      shortcut !== "none"
+    ) {
+      e.preventDefault();
+      if (shortcut === "explain") toast.info(STEER_FILES_NOTE);
+      else void steerSubmit();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void submit();
@@ -345,6 +405,24 @@ export function Composer({
                 </Tooltip>
               </>
             ) : null}
+            {steerMode === "hidden" ? null : (
+              <Tooltip content={steerMode === "files" ? STEER_FILES_NOTE : STEER_TOOLTIP(steerShortcut)}>
+                <span data-testid="composer-steer" className="inline-flex">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    data-testid="steer-send"
+                    disabled={steerMode === "files" || !text.trim() || sending || archived || uploading}
+                    title={steerMode === "files" ? STEER_FILES_NOTE : undefined}
+                    onClick={() => void steerSubmit()}
+                    className="rounded-full max-lg:min-h-11 max-lg:min-w-11"
+                  >
+                    {steer.isPending ? <Spinner /> : <CornerDownRight />}
+                    Steer
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
             {/* Stop lives in the agent bar above the card (ref-4): same `interrupt` mutation and test id. */}
             <Button
               type="submit"

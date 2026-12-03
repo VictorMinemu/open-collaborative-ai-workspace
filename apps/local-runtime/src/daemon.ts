@@ -49,6 +49,7 @@ import {
   DEVICE_LINK_MAX_DEVICE_FRAME_BYTES,
   DEVICE_LINK_PROTOCOL_VERSION,
   DEVICE_PROMPT_FILES_VERSION,
+  DEVICE_STEER_VERSION,
   DeviceAccessToken,
   type DeviceBrowserReport,
   type DeviceHostKind,
@@ -1129,9 +1130,15 @@ export class Daemon {
   private async detectRuntimes(): Promise<RuntimeInfo[]> {
     if (this.detectCache && Date.now() - this.detectCache.at < DETECT_CACHE_MS) return this.detectCache.value;
     const value = await Promise.all(
-      [...this.runtimes.values()].map((r) =>
-        r.detect().catch((): RuntimeInfo => ({ id: r.id, installed: false, version: null, loggedIn: false })),
-      ),
+      [...this.runtimes.values()].map(async (r): Promise<RuntimeInfo> => {
+        const info = await r
+          .detect()
+          .catch((): RuntimeInfo => ({ id: r.id, installed: false, version: null, loggedIn: false }));
+        // 07.13.1.1.4 (D-02, ADR-0051): the steer version on the entry of every adapter that can steer, decided here
+        // once so the hello and every `runtime.maintenance` snapshot (same list) agree; the API steers only into a
+        // runtime whose entry carries it.
+        return r.capabilities.supportsSteer && r.steer ? { ...info, steer: DEVICE_STEER_VERSION } : info;
+      }),
     );
     this.detectCache = { at: Date.now(), value };
     return value;
@@ -1971,6 +1978,9 @@ export class Daemon {
     });
     // 07.13.1.1 (PD-10): this turn's `ocw_session` grant (absent = no tool); a steer joins the running turn.
     this.sessionTools.onPrompt(cmd.sessionId, prompt.promptId, prompt.sessionTools, { steer });
+    // 07.13.1.1.4 review CR-01 (LO-04): a joined steer emits no `prompt.started`, so another member's signed-in page is
+    // closed (and the running turn marked mixed) before the runtime can read the steer.
+    if (steer) await this.browser.onSteer(cmd.sessionId, prompt.promptId);
     if (paths !== null) {
       turn.text = withPromptFilesNote(turn.text, paths);
       await s.runtime.prompt(cmd.sessionId, turn);

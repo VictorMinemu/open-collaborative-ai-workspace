@@ -1,7 +1,8 @@
-import type { SessionEvent, WorkSession } from "@ocw/contracts";
+import type { SessionEvent, WorkPrompt, WorkSession } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import type { LiveSession } from "@/lib/use-live-session";
 import { buildItems } from "./event-stream";
+import { groupTurns } from "./turn-summary";
 
 /**
  * The session timeline's runtime update line (07.11-10, D-03): a turn held while the device updates its coding CLI says
@@ -214,5 +215,123 @@ describe("buildItems › session.owner_changed", () => {
       "account-switch-line",
     ]);
     expect(items[1]).toMatchObject({ text: "Switched to account B: A is no longer available" });
+  });
+});
+
+/**
+ * 07.13.1.1.4 (D-03, D-08, ADR-0051): a steered prompt joins the turn that is running. `prompt.steered` puts it inside
+ * that turn (never a new turn), its zero-usage `prompt.completed` adds no "Turn finished" line, and a prompt still
+ * travelling (`dispatched` with `steeredInto`) is never a pending bubble.
+ */
+describe("buildItems + groupTurns › prompt.steered", () => {
+  const P1 = "00000000-0000-4000-8000-000000000001";
+  const P2 = "00000000-0000-4000-8000-000000000002";
+  const P3 = "00000000-0000-4000-8000-000000000003";
+  const zero = { inputTokens: 0, outputTokens: 0 };
+  const prompt = (id: string, over: Partial<WorkPrompt> = {}): WorkPrompt =>
+    ({ id, status: "running", body: id, attachments: [], steeredInto: null, ...over }) as WorkPrompt;
+  const withPrompts = (events: SessionEvent[], prompts: WorkPrompt[]): LiveSession => ({
+    ...live(events),
+    prompts,
+  });
+  const joined: SessionEvent[] = [
+    { type: "prompt.started", promptId: P1 },
+    { type: "tool.started", toolUseId: "t1", name: "Read", summary: "Read a.ts" },
+    { type: "tool.completed", toolUseId: "t1", ok: true, summary: "ok" },
+    { type: "prompt.steered", promptId: P2, intoPromptId: P1 },
+    { type: "assistant.message", messageId: "m1", text: "Done. Steered: also b" },
+    { type: "prompt.completed", promptId: P1, usage: { inputTokens: 10, outputTokens: 5 } },
+    { type: "prompt.completed", promptId: P2, usage: zero },
+  ];
+  const completed = [
+    prompt(P1, { status: "completed" }),
+    prompt(P2, { status: "completed", steeredInto: P1 }),
+  ];
+
+  it("puts the steered prompt inside the running turn and adds no turn line for it", () => {
+    const items = buildItems(withPrompts(joined, completed));
+    const steered = items.filter((i) => i.kind === "prompt" && i.steered);
+    expect(steered).toHaveLength(1);
+    expect(steered[0]).toMatchObject({ kind: "prompt", promptId: P2, steered: true, intoPromptId: P1 });
+    const turnLines = items.filter((i) => i.kind === "turn");
+    expect(turnLines.map((i) => (i.kind === "turn" ? i.promptId : null))).toEqual([P1]);
+
+    const turns = groupTurns(items, completed);
+    expect(turns.map((t) => t.promptId)).toEqual([P1]);
+    const [turn] = turns;
+    expect(turn?.done).toBe(true);
+    expect(turn?.items.some((i) => i.kind === "prompt" && i.promptId === P2 && i.steered)).toBe(true);
+    expect(turn?.finalMessage?.text).toBe("Done. Steered: also b");
+  });
+
+  it("keeps the turn open while it runs, with the steered prompt inside", () => {
+    const running = [prompt(P1), prompt(P2, { steeredInto: P1 })];
+    const turns = groupTurns(buildItems(withPrompts(joined.slice(0, 4), running)), running);
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.done).toBe(false);
+    expect(turns[0]?.items.at(-1)).toMatchObject({ kind: "prompt", promptId: P2, steered: true });
+  });
+
+  it("a steer confirmed after its turn ended (Codex race) still joins that turn", () => {
+    const late: SessionEvent[] = [
+      { type: "prompt.started", promptId: P1 },
+      { type: "prompt.completed", promptId: P1, usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: "prompt.steered", promptId: P2, intoPromptId: P1 },
+      { type: "prompt.completed", promptId: P2, usage: zero },
+    ];
+    const turns = groupTurns(buildItems(withPrompts(late, completed)), completed);
+    expect(turns.map((t) => t.promptId)).toEqual([P1]);
+    expect(turns[0]?.items.some((i) => i.kind === "prompt" && i.promptId === P2)).toBe(true);
+  });
+
+  it("review WR-02: a steer that ended without prompt.steered shows as its own bubble and turn line, never hidden", () => {
+    const events: SessionEvent[] = [
+      { type: "prompt.started", promptId: P1 },
+      { type: "prompt.completed", promptId: P1, usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: "prompt.completed", promptId: P2, usage: zero, isError: true },
+    ];
+    const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed", steeredInto: P1 })];
+    const items = buildItems(withPrompts(events, prompts));
+    const bubble = items.findIndex((i) => i.kind === "prompt" && i.promptId === P2);
+    const line = items.findIndex((i) => i.kind === "turn" && i.promptId === P2);
+    expect(bubble).toBeGreaterThan(-1);
+    expect(items[bubble]).not.toHaveProperty("steered");
+    expect(line).toBeGreaterThan(bubble);
+    expect(items[line]).toMatchObject({ label: "Turn failed", tone: "error" });
+    const turns = groupTurns(items, prompts);
+    expect(turns.map((t) => t.promptId)).toEqual([P1, P2]);
+  });
+
+  it("review IN-07: a steer whose turn is outside the loaded window stays loose, never in another open turn", () => {
+    const window: SessionEvent[] = [
+      { type: "prompt.started", promptId: P3 },
+      { type: "prompt.steered", promptId: P2, intoPromptId: P1 },
+    ];
+    const prompts = [prompt(P3), prompt(P2, { steeredInto: P1 })];
+    const turns = groupTurns(buildItems(withPrompts(window, prompts)), prompts);
+    const p3 = turns.find((t) => t.promptId === P3);
+    expect(p3?.items.some((i) => i.kind === "prompt" && i.promptId === P2)).toBe(false);
+    expect(turns.some((t) => t.promptId === null && t.items.some((i) => i.kind === "prompt"))).toBe(true);
+  });
+
+  it("never shows a prompt that is still steering as a pending bubble", () => {
+    const steering = [prompt(P1), prompt(P2, { status: "dispatched", steeredInto: P1 })];
+    const items = buildItems(withPrompts([{ type: "prompt.started", promptId: P1 }], steering));
+    expect(
+      items.filter((i) => i.kind === "prompt").map((i) => (i.kind === "prompt" ? i.promptId : null)),
+    ).toEqual([P1]);
+  });
+
+  it("a prompt that ran as its own turn stays its own turn", () => {
+    const own: SessionEvent[] = [
+      { type: "prompt.started", promptId: P1 },
+      { type: "prompt.completed", promptId: P1, usage: zero },
+      { type: "prompt.started", promptId: P3 },
+      { type: "prompt.completed", promptId: P3, usage: zero },
+    ];
+    const prompts = [prompt(P1, { status: "completed" }), prompt(P3, { status: "completed" })];
+    const turns = groupTurns(buildItems(withPrompts(own, prompts)), prompts);
+    expect(turns.map((t) => t.promptId)).toEqual([P1, P3]);
+    expect(turns.every((t) => t.items.every((i) => i.kind !== "prompt"))).toBe(true);
   });
 });

@@ -122,6 +122,18 @@ class FakeQuery implements QueryHandle {
     this.calls.push({ method: "mcpServerStatus", arg: undefined });
     return Promise.resolve(this.mcpStatus);
   }
+  /**
+   * 07.13.1.1.4 review CR-02: `cancel_async_message` by uuid (the SDK's `cancelAsyncMessage`): true = withdrawn from the
+   * CLI's queue (never runs), false = already dequeued (the CLI runs it). `cancelDefault` answers any uuid not listed.
+   */
+  readonly cancelAnswers = new Map<string, boolean | Error>();
+  cancelDefault = true;
+  cancelAsyncMessage(uuid: string): Promise<boolean> {
+    this.calls.push({ method: "cancelAsyncMessage", arg: uuid });
+    this.log.push(`cancelAsyncMessage:${uuid}`);
+    const answer = this.cancelAnswers.get(uuid) ?? this.cancelDefault;
+    return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+  }
   methodCalls(method: string): unknown[] {
     return this.calls.filter((c) => c.method === method).map((c) => c.arg);
   }
@@ -143,6 +155,7 @@ function setup(
     prepare?: (q: FakeQuery) => void;
     detect?: () => Promise<RuntimeInfo>;
     allowFullAccess?: () => boolean;
+    ownTurnStartMs?: number;
   } = {},
 ) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ocw-claude-rt-")));
@@ -163,6 +176,7 @@ function setup(
     ...(extra.approvalTimeoutMs ? { approvalTimeoutMs: extra.approvalTimeoutMs } : {}),
     ...(extra.useApiKey !== undefined ? { useApiKey: extra.useApiKey } : {}),
     ...(extra.allowFullAccess ? { allowFullAccess: extra.allowFullAccess } : {}),
+    ...(extra.ownTurnStartMs !== undefined ? { ownTurnStartMs: extra.ownTurnStartMs } : {}),
   });
   let session: FakeQuery | null = null;
   const start = async (
@@ -2069,5 +2083,481 @@ describe("ClaudeCodeRuntime — the Work Zone browser (07.13-13 PD-07, PD-23, A-
     expect(claudeImageInput(catalog, "text-only")).toBe(false);
     expect(claudeImageInput(catalog, "missing")).toBe(false);
     expect(claudeImageInput(null, "opus")).toBe(false);
+  });
+});
+
+// -------------------------------------------------------------------------------------------------
+// 07.13.1.1.4 (D-03, D-05, D-07, ADR-0051): steer a running turn with a "next" message, confirmed by the echo
+
+const MAIN = "11111111-1111-4111-8111-111111111111";
+const STEER = "22222222-2222-4222-8222-222222222222";
+const STEER_2 = "33333333-3333-4333-8333-333333333333";
+
+/** The SDK messages of a synthetic 2.1.332 fixture (its header record skipped). */
+function sdkFixture(name: string): Array<Record<string, unknown>> {
+  return readFileSync(join(import.meta.dirname, "__fixtures__", name), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as Record<string, unknown>)
+    .filter((m) => typeof m.type === "string");
+}
+
+const lifecycle = (events: SessionEvent[]) => events.filter((e) => e.type.startsWith("prompt."));
+const sends = (q: FakeQuery) => q.prompts.map((p) => ({ uuid: p.uuid, priority: p.priority }));
+const zero = { inputTokens: 0, outputTokens: 0 };
+const echo = (uuids: string[], more: Record<string, unknown> = {}) => ({
+  type: "assistant",
+  message: { id: "m-echo", role: "assistant", content: [{ type: "text", text: "…" }] },
+  parent_tool_use_id: null,
+  user_message_uuid: uuids[0],
+  user_message_uuids: uuids,
+  ...more,
+});
+const resultEcho = (uuids: string[], queued: number, more: Record<string, unknown> = {}) => ({
+  ...result(),
+  user_message_uuid: uuids[0],
+  user_message_uuids: uuids,
+  queued_turn_count: queued,
+  ...more,
+});
+
+describe("ClaudeCodeRuntime — steer (07.13.1.1.4, D-05)", () => {
+  it("supports steer; every send carries uuid = promptId (UUIDs only), only a steer adds priority next", async () => {
+    const { start, runtime } = setup();
+    expect(runtime.capabilities.supportsSteer).toBe(true);
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(resultEcho([MAIN, STEER], 0));
+    await settle();
+    await runtime.prompt("s1", { promptId: "p-not-a-uuid", text: "plain" });
+    await settle();
+    expect(sends(q)).toEqual([
+      { uuid: MAIN, priority: undefined },
+      { uuid: STEER, priority: "next" },
+      { uuid: undefined, priority: undefined },
+    ]);
+    expect(q.prompts[2]).not.toHaveProperty("uuid");
+    expect(q.prompts.some((p) => p.priority === "now")).toBe(false);
+  });
+
+  it("joined (fixture steer): prompt.steered once, then main with its usage and the steer with zero usage", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    const lines = sdkFixture("claude-code-2.1.332.steer.synthetic.sdk.jsonl");
+    await runtime.prompt("s1", { promptId: MAIN, text: "read the README" });
+    await settle();
+    for (const m of lines.slice(0, 2)) q.emit(m);
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "also check the other files" });
+    await settle();
+    expect(sends(q)).toEqual([
+      { uuid: MAIN, priority: undefined },
+      { uuid: STEER, priority: "next" },
+    ]);
+    for (const m of lines.slice(2)) q.emit(m);
+    await settle();
+    expect(lifecycle(events)).toEqual([
+      { type: "prompt.started", promptId: MAIN },
+      { type: "prompt.steered", promptId: STEER, intoPromptId: MAIN },
+      expect.objectContaining({
+        type: "prompt.completed",
+        promptId: MAIN,
+        usage: expect.objectContaining({ outputTokens: 30 }),
+      }),
+      { type: "prompt.completed", promptId: STEER, usage: zero },
+    ]);
+    expect(q.prompts).toHaveLength(2);
+    expect(runtime.activeTurns()).toBe(0);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+  it("own turn (fixture steer-own-turn): the CLI already took it (cancel false), so it starts with its first message, never re-sent", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    q.cancelDefault = false;
+    const lines = sdkFixture("claude-code-2.1.332.steer-own-turn.synthetic.sdk.jsonl");
+    await runtime.prompt("s1", { promptId: MAIN, text: "hello" });
+    await settle();
+    for (const m of lines.slice(0, 2)) q.emit(m);
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "answer in Spanish" });
+    await settle();
+    q.emit(lines[2]!); // the main result: echoes only MAIN
+    await settle();
+    // review CR-02: the CLI is asked, never guessed from queued_turn_count; started only once its turn begins.
+    expect(q.methodCalls("cancelAsyncMessage")).toEqual([STEER]);
+    expect(lifecycle(events)).toEqual([
+      { type: "prompt.started", promptId: MAIN },
+      expect.objectContaining({ type: "prompt.completed", promptId: MAIN }),
+    ]);
+    expect(runtime.activeTurns()).toBe(1);
+    expect(q.prompts).toHaveLength(2);
+    await runtime.prompt("s1", { promptId: "p3", text: "next" });
+    for (const m of lines.slice(3)) q.emit(m);
+    await settle();
+    expect(lifecycle(events).slice(2)).toEqual([
+      { type: "prompt.started", promptId: STEER },
+      expect.objectContaining({
+        type: "prompt.completed",
+        promptId: STEER,
+        usage: expect.objectContaining({ outputTokens: 9 }),
+      }),
+      { type: "prompt.started", promptId: "p3" },
+    ]);
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    // The adapter's own queue continues behind it.
+    expect(q.prompts.map((p) => p.message.content)).toEqual(["hello", "answer in Spanish", "next"]);
+  });
+
+  it("withdrawn: not echoed and the CLI cancels it from its queue → re-sent once as a normal next turn", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    await settle();
+    q.emit(resultEcho([MAIN], 1)); // the count is a snapshot; only the cancel's answer decides (review CR-02)
+    await settle();
+    expect(q.log.filter((l) => l.startsWith("cancel") || l.startsWith("prompt:"))).toEqual([
+      "prompt:main",
+      "prompt:steer",
+      `cancelAsyncMessage:${STEER}`,
+      "prompt:steer",
+    ]);
+    expect(sends(q)).toEqual([
+      { uuid: MAIN, priority: undefined },
+      { uuid: STEER, priority: "next" },
+      { uuid: STEER, priority: undefined },
+    ]);
+    expect(lifecycle(events).map((e) => [e.type, (e as { promptId: string }).promptId])).toEqual([
+      ["prompt.started", MAIN],
+      ["prompt.completed", MAIN],
+      ["prompt.started", STEER],
+    ]);
+  });
+
+  it("falls back to prompt(): nothing running, main not yet pushed, prompts queued, images, a lower cap", async () => {
+    const { start, runtime } = setup();
+    const q = await start("acceptEdits");
+    await runtime.steer("s1", { promptId: "a1", text: "idle steer" }); // nothing running → a normal turn
+    await settle();
+    q.emit(result());
+    await settle();
+    const pushing = runtime.prompt("s1", { promptId: "a2", text: "main" });
+    await runtime.steer("s1", { promptId: "a3", text: "too early" }); // main not yet pushed
+    await pushing;
+    await runtime.steer("s1", { promptId: "a4", text: "behind a3" }); // a3 waits in the adapter
+    await settle();
+    expect(q.prompts.map((p) => p.message.content)).toEqual(["idle steer", "main"]);
+    q.emit(result());
+    await settle();
+    q.emit(result());
+    await settle();
+    const png = { mediaType: "image/png" as const, dataBase64: "iVBORw0KGgo=" };
+    await runtime.steer("s1", { promptId: "a5", text: "look", images: [png] }); // images
+    await runtime.steer("s1", { promptId: "a6", text: "capped", permissionMode: "plan" }); // cap below the turn
+    await settle();
+    expect(q.prompts.map((p) => p.message.content)).toEqual(["idle steer", "main", "too early", "behind a3"]);
+    expect(q.prompts.every((p) => p.priority === undefined)).toBe(true);
+    await expect(runtime.steer("s1", { promptId: "a7", text: "/model opus" })).rejects.toMatchObject({
+      code: "slash_command_refused",
+    });
+  });
+  it("interrupt: a joined steer ends interrupted; Stop withdraws an unjoined one and ends it cancelled (review WR-04)", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "long task" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "joined" });
+    q.emit(echo([MAIN, STEER]));
+    await runtime.steer("s1", { promptId: STEER_2, text: "not yet taken" });
+    await settle();
+    await runtime.interrupt("s1");
+    q.emit(
+      resultEcho([MAIN, STEER], 0, {
+        subtype: "error_during_execution",
+        is_error: true,
+        errors: ["interrupted"],
+      }),
+    );
+    await settle();
+    expect(lifecycle(events)).toEqual([
+      { type: "prompt.started", promptId: MAIN },
+      { type: "prompt.steered", promptId: STEER, intoPromptId: MAIN },
+      // Stop clears what the CLI had not run yet: withdrawn by uuid, ended cancelled, never re-sent.
+      { type: "prompt.completed", promptId: STEER_2, usage: zero, isError: true, interrupted: true },
+      expect.objectContaining({ type: "prompt.completed", promptId: MAIN, isError: true, interrupted: true }),
+      // The turn's own flags: an interrupted Claude turn ends with an error result.
+      { type: "prompt.completed", promptId: STEER, usage: zero, isError: true, interrupted: true },
+    ]);
+    expect(q.methodCalls("cancelAsyncMessage")).toEqual([STEER_2]);
+    expect(sends(q).filter((p) => p.uuid === STEER_2)).toHaveLength(1);
+    expect(events.some((e) => e.type === "session.error")).toBe(false);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+
+  it("review WR-01: the process ending fails a joined steer; one the runtime never took is left to the API (requeued)", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "joined" });
+    q.emit(echo([MAIN, STEER]));
+    await runtime.steer("s1", { promptId: STEER_2, text: "pending" });
+    await settle();
+    q.close();
+    await settle();
+    expect(lifecycle(events).slice(2)).toEqual([
+      expect.objectContaining({ type: "prompt.completed", promptId: MAIN, isError: true }),
+      { type: "prompt.completed", promptId: STEER, usage: zero, isError: true },
+    ]);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "failed" });
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
+  it("a steer never resolves a pending approval (D-07)", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "run the tests" });
+    await settle();
+    let answered = false;
+    const pending = q.params.options
+      .canUseTool?.("Bash", { command: "pnpm test" }, { signal: signal(), toolUseID: "t1" } as never)
+      .then((r) => {
+        answered = true;
+        return r;
+      });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "then lint" });
+    await settle();
+    expect(sends(q).at(-1)).toEqual({ uuid: STEER, priority: "next" });
+    expect(answered).toBe(false);
+    expect(events.some((e) => e.type === "approval.resolved")).toBe(false);
+    const req = events.find((e) => e.type === "approval.requested") as Extract<
+      SessionEvent,
+      { type: "approval.requested" }
+    >;
+    expect(runtime.resolveApproval("s1", req.approvalId, "once")).toBe(true);
+    await expect(pending).resolves.toMatchObject({ behavior: "allow" });
+  });
+});
+
+// 07.13.1.1.4 review CR-02, CR-03, WR-03, WR-04: a steer runs at most once, with the per-turn setup, and never hangs.
+
+describe("ClaudeCodeRuntime — steer: at most once, set up like any turn, bounded (07.13.1.1.4 review)", () => {
+  const started = (events: SessionEvent[]) =>
+    lifecycle(events).map((e) => `${e.type.slice(7)}:${(e as { promptId: string }).promptId}`);
+  /** Past a 20 ms `ownTurnStartMs`, then the follow-up events. */
+  const pastOwnWait = async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    await settle();
+  };
+
+  it("CR-02: the lost race (not echoed, count 0, the CLI already took it) is the CLI's turn, never re-sent", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(resultEcho([MAIN], 0));
+    await settle();
+    q.emit(init("default"));
+    q.emit(echo([STEER]));
+    q.emit(resultEcho([STEER], 0));
+    await settle();
+    expect(sends(q)).toEqual([
+      { uuid: MAIN, priority: undefined },
+      { uuid: STEER, priority: "next" },
+    ]);
+    expect(started(events)).toEqual([
+      "started:" + MAIN,
+      "completed:" + MAIN,
+      "started:" + STEER,
+      "completed:" + STEER,
+    ]);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+
+  it("CR-02: without cancel_async_message (older SDK) an unechoed steer is never re-sent", async () => {
+    const { start, runtime, events } = setup({
+      ownTurnStartMs: 20,
+      prepare: (q) => Object.assign(q, { cancelAsyncMessage: undefined }),
+    });
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(resultEcho([MAIN], 0));
+    await pastOwnWait();
+    expect(sends(q).filter((p) => p.uuid === STEER)).toHaveLength(1);
+    expect(started(events)).toEqual(["started:" + MAIN, "completed:" + MAIN, "completed:" + STEER]);
+    expect(lifecycle(events).at(-1)).toMatchObject({ promptId: STEER, isError: true, usage: zero });
+  });
+
+  it("CR-03: a steer while a settings change is held runs as a normal turn, after the change", async () => {
+    const { start, runtime } = setup();
+    const q = await start("acceptEdits");
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.configure("s1", { permissionMode: "default" });
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    await settle();
+    expect(sends(q)).toEqual([{ uuid: MAIN, priority: undefined }]);
+    q.emit(resultEcho([MAIN], 0));
+    await settle();
+    const tail = q.log.slice(q.log.indexOf("prompt:main") + 1);
+    expect(tail).toEqual(['setPermissionMode:"default"', "prompt:steer"]);
+    expect(sends(q).at(-1)).toEqual({ uuid: STEER, priority: undefined });
+  });
+
+  it("CR-03: a change held after the steer withdraws it; it then runs as a normal turn at the lowered mode", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start("acceptEdits");
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    await runtime.configure("s1", { permissionMode: "default" });
+    await settle();
+    expect(q.methodCalls("cancelAsyncMessage")).toEqual([STEER]);
+    q.emit(resultEcho([MAIN], 0));
+    await settle();
+    const tail = q.log.slice(q.log.indexOf(`cancelAsyncMessage:${STEER}`) + 1);
+    expect(tail).toEqual(['setPermissionMode:"default"', "prompt:steer"]);
+    expect(started(events)).toEqual(["started:" + MAIN, "completed:" + MAIN, "started:" + STEER]);
+  });
+
+  it("CR-03: a CLI-held steer (cancel false) gets the held change and its mode when its own turn starts", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start("acceptEdits");
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer", permissionMode: "acceptEdits" });
+    await runtime.configure("s1", { permissionMode: "default" });
+    q.emit(resultEcho([MAIN], 1));
+    await settle();
+    expect(q.methodCalls("setPermissionMode")).toEqual([]);
+    q.emit(echo([STEER]));
+    await settle();
+    expect(started(events)).toEqual(["started:" + MAIN, "completed:" + MAIN, "started:" + STEER]);
+    expect(q.methodCalls("setPermissionMode")).toEqual(["default"]);
+    expect(sends(q).filter((p) => p.uuid === STEER)).toHaveLength(1);
+  });
+
+  it("CR-03: a CLI-held steer that would have to leave Full access is stopped and reported, never run in bypass", async () => {
+    const { start, runtime, events } = setup({ allowFullAccess: () => true });
+    const q = await start("fullAccess");
+    q.cancelDefault = false;
+    q.emit(init("bypassPermissions"));
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    await runtime.configure("s1", { permissionMode: "acceptEdits" });
+    q.emit(resultEcho([MAIN], 1));
+    await settle();
+    const before = q.interrupts;
+    q.emit(echo([STEER]));
+    await settle();
+    expect(q.interrupts).toBe(before + 1);
+    expect(events).toContainEqual({
+      type: "session.error",
+      message: expect.stringContaining("steered prompt"),
+    });
+    q.emit(
+      resultEcho([STEER], 0, { subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }),
+    );
+    await settle();
+    expect(lifecycle(events).at(-1)).toMatchObject({ promptId: STEER, isError: true, interrupted: true });
+    expect(q.methodCalls("setPermissionMode")).toEqual([]);
+  });
+
+  it("WR-04: a CLI-held steer whose turn never starts ends failed after the wait, and the session goes idle", async () => {
+    const { start, runtime, events } = setup({ ownTurnStartMs: 20 });
+    const q = await start();
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(resultEcho([MAIN], 1));
+    await pastOwnWait();
+    expect(lifecycle(events).at(-1)).toEqual({
+      type: "prompt.completed",
+      promptId: STEER,
+      usage: zero,
+      isError: true,
+    });
+    expect(events).toContainEqual({
+      type: "session.error",
+      message: expect.stringContaining("steered prompt"),
+    });
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
+  it("WR-04: Stop while a CLI-held steer waits interrupts its turn as it starts; it ends cancelled", async () => {
+    const { start, runtime, events } = setup({ ownTurnStartMs: 1_000 });
+    const q = await start();
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(resultEcho([MAIN], 1));
+    await settle();
+    await runtime.interrupt("s1");
+    const after = q.interrupts;
+    q.emit(echo([STEER]));
+    await settle();
+    expect(q.interrupts).toBe(after + 1);
+    q.emit(
+      resultEcho([STEER], 0, { subtype: "error_during_execution", is_error: true, errors: ["interrupted"] }),
+    );
+    await settle();
+    expect(lifecycle(events).at(-1)).toMatchObject({ promptId: STEER, isError: true, interrupted: true });
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+
+  it("WR-04: Stop while a CLI-held steer waits ends it cancelled when the CLI never starts it", async () => {
+    const { start, runtime, events } = setup({ ownTurnStartMs: 20 });
+    const q = await start();
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(resultEcho([MAIN], 1));
+    await settle();
+    await runtime.interrupt("s1");
+    await pastOwnWait();
+    expect(lifecycle(events).at(-1)).toMatchObject({ promptId: STEER, isError: true, interrupted: true });
+    expect(events.some((e) => e.type === "session.error")).toBe(false);
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
+  it("WR-03: a turn that hit the account's limit never re-sends its steer on that account; the steer ends failed", async () => {
+    const signals: AccountSignal[] = [];
+    const { start, runtime, events } = setup();
+    const q = await start("default", {
+      account: tokenAccount("a", POOL_TOKEN_A),
+      onAccountSignal: (sig) => signals.push(sig),
+    });
+    q.emit(init("default"));
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } });
+    q.emit(
+      resultEcho([MAIN], 1, { subtype: "error_during_execution", is_error: true, errors: ["rate limited"] }),
+    );
+    await settle();
+    expect(signals.some((s) => s.kind === "limited")).toBe(true);
+    expect(sends(q).filter((p) => p.uuid === STEER)).toHaveLength(1);
+    expect(lifecycle(events).at(-1)).toEqual({
+      type: "prompt.completed",
+      promptId: STEER,
+      usage: zero,
+      isError: true,
+    });
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
   });
 });

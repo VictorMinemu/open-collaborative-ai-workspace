@@ -84,6 +84,7 @@ import {
   type WorkSessionStartDeps,
   type WorkSessionStartFailure,
 } from "./start";
+import { registerSteerRoutes } from "./steer";
 import { loadViewerFields, type ViewerFilter, withViewerFields } from "./viewer-fields";
 import { audienceError, registerVisibilityRoutes, viewerStateOf } from "./visibility";
 
@@ -942,6 +943,8 @@ export function registerWorkSessionRoutes(
   registerRenameRoutes(app, core, { svc, lockedFor });
   // 07.13.1.1.2 (D-04): people settle a session and move it back to active; the rename's grain.
   registerSettleRoutes(app, core, { svc, lockedFor });
+  // 07.13.1.1.4 (D-01): people steer a queued prompt into the running turn; the queue's own grain.
+  registerSteerRoutes(app, core, { svc, hub, lockedFor });
 }
 
 /** A refused start as the error `POST /work-sessions` has always answered with (status, code, message, denial). */

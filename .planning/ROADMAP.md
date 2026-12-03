@@ -1640,6 +1640,50 @@ Plans:
 - [ ] 07.13.1.1.3-02-PLAN.md — Web: the dialog's preferred mode (pure resolver, note), Settings › Work Zone and its nav entry, CI e2e with review screenshots
 - [ ] 07.13.1.1.3-03-PLAN.md — ADR-0050, STATUS, release notes v0.5.6, Local Runtime 0.5.6
 
+### Phase 07.13.1.1.4: Steer a running Work Zone turn with a queued prompt (INSERTED)
+
+**Goal**: While a Work Zone agent works, a person can send a queued prompt (or what they are typing) into the turn it is
+running to redirect it, instead of waiting for the turn to end; a steer the runtime cannot take runs as the next turn,
+so nothing is lost.
+
+- **API:** `POST /work-sessions/:id/prompts/:pid/steer` with the queue's rule (`work_session.prompt`), fixed refusal
+  codes, the arbiter's per-author re-check, audited `work_prompt.steered`; the device's `prompt.steered` trusted only for
+  a prompt the API steered; the arbiter moves the queue only when the last prompt of the turn ends.
+- **Device:** steer announced per runtime in the hello; Codex `turn/steer` with a fallback on any error; Claude Code a
+  `priority: "next"` message confirmed by the result's echo, else its own turn.
+- **Web:** Steer on queued prompts and in the composer (⌘/Ctrl+Shift+Enter), "Steering…", the steered message inside
+  the running turn.
+
+**Requirements**: WZST-01, WZST-02, WZST-03, WZST-04, WZST-05
+**Depends on:** Phase 07.13.1.1.3 (base), Phase 03.2 (session protocol and controls), Phase 07.18 (pool accounts), Phase 07.17.1 (runtime self-update)
+**ADR:** 0051
+**Success Criteria** (what must be TRUE):
+
+  1. A member who may prompt the session steers a queued person's prompt without files into a running turn (also while
+     it waits on an approval) on a device that announces steer for that runtime; every other case is a 409 with a fixed
+     sentence that leaves the prompt queued; audience and cross-tenant 404, grain 403; audited
+  2. The device joins the steer (Codex `turn/steer`, Claude Code `priority: "next"`, never `"now"`) and confirms it with
+     `prompt.steered`; one it cannot join runs as the next turn; input capped below the turn's mode gets its own turn;
+     an older daemon never receives a steer
+  3. The queue never stalls: the session goes idle and the next prompt runs only after the last prompt of the turn ends,
+     in either order; steered prompts report zero usage; approvals are never resolved by a steer
+  4. The queue shows Steer (or "Files wait for the next turn"), "Steering…", then the message inside the running turn
+     attributed to its author; the composer keeps Queue (Enter) and adds Steer (⌘/Ctrl+Shift+Enter); toasts on failure
+     only; 44 px targets on phones, axe clean in both themes, no sideways scroll at 390 px
+  5. Proven by contract tests, integration tests on real PostgreSQL, adapter fixtures for both runtimes, web unit tests
+     and a CI e2e with review screenshots at 390 and 1440 px in both themes; documented in ADR-0051, the AGENTS.md
+     Runtime adapters row, STATUS and the v0.5.7 release notes; the Local Runtime is 0.5.7
+
+**Plans:** 5 plans
+
+Plans:
+
+- [ ] 07.13.1.1.4-01-PLAN.md — Contracts: per-runtime steer capability, `prompt.steered`, refusal codes and sentences, `steeredInto` / `steerable`
+- [ ] 07.13.1.1.4-02-PLAN.md — API: additive `work_prompts.steered_into`, the steer route, the shared per-author check, the trusted join, the arbiter fix
+- [ ] 07.13.1.1.4-03-PLAN.md — Device: hello capability, Codex `turn/steer` with fallback, Claude `priority: "next"` with echo and own-turn rules, fake runtime, fixtures
+- [ ] 07.13.1.1.4-04-PLAN.md — Web: Steer in the queue and the composer, "Steering…", the steered message in the running turn, CI e2e with review screenshots
+- [ ] 07.13.1.1.4-05-PLAN.md — ADR-0051, AGENTS.md Runtime adapters row, STATUS, release notes v0.5.7, Local Runtime 0.5.7
+
 ### Phase 07.14: Organization connector auth (INSERTED)
 
 **Goal**: An admin can register any MCP server whatever its authentication, and give the organization's bots one shared

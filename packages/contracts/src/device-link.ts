@@ -799,7 +799,11 @@ export const PromptPayload = z.object({
    * announced `hello.promptFiles`, and never with `delivery: "steer"` (a running turn owns the tree, principle 4).
    */
   files: z.array(PromptFile).max(WORK_PROMPT_MAX_ATTACHMENTS).optional(),
-  /** `steer` adds the input to the running turn when the runtime supports it (Codex); otherwise queued. */
+  /**
+   * `steer` adds the input to the running turn (Codex `turn/steer`, Claude Code a `priority: "next"` message; 07.13.1.1.4
+   * D-04, D-05). The API sends it only to a device whose `hello.runtimes` entry for the session's runtime carries
+   * `steer` (`DEVICE_STEER_VERSION`), never with files or images; a steer the runtime cannot join runs as the next turn.
+   */
   delivery: z.enum(["queue", "steer"]).optional(),
   /**
    * P-07: the most permissive mode this turn may run in (min of the session mode and the author's cap). The

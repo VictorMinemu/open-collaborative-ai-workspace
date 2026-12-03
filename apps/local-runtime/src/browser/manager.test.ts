@@ -1539,6 +1539,49 @@ describe("signin load and unload (07.13-19 Task 3: D-24 … D-26, D-32, PD-16, P
     expect(t.frames.filter((f) => f.type === "browser.signin.load")).toHaveLength(1);
   });
 
+  it("07.13.1.1.4 review CR-01: another person's steer closes the sign-in before it is delivered (onSteer)", async () => {
+    const { put } = sequenced();
+    const t = scripted({ api: { put } }, HAS_SIGNIN);
+    const turn = t.turn(SIGNIN);
+    await t.tools.call("open", { url: `${SITE}/account` });
+    t.manager.onPrompt(t.sid, "steer-1", { ...SIGNIN, askerId: OTHER_MEMBER }, { steer: true });
+    await t.manager.onSteer(t.sid, "steer-1");
+    // Closed by the time onSteer resolves, and the running turn keeps its prompt (its own completion ends it).
+    expect(t.manager.openPages).toBe(0);
+    expect(browserEvents(t).map((e) => e.kind)).toContain("signin_unloaded");
+    expect((await t.tools.call("open", { url: `${SITE}/again` })).isError).toBe(false);
+    expect(t.frames.filter((f) => f.type === "browser.signin.load")).toHaveLength(1);
+    t.manager.onTurnEnded(t.sid, turn);
+    expect((await t.tools.call("snapshot", {})).isError).toBe(true);
+  });
+
+  it("07.13.1.1.4 review CR-01: a sign-in still loading when another person steers is never kept", async () => {
+    let release: () => void = () => {};
+    const hold = new Promise<void>((r) => {
+      release = r;
+    });
+    const t = scripted(
+      {
+        createChild: (o) => {
+          const c = new ScriptedChild(o);
+          c.holdLoad = hold;
+          t.children.push(c);
+          return c;
+        },
+      },
+      HAS_SIGNIN,
+    );
+    t.turn(SIGNIN);
+    const opening = t.tools.call("open", { url: `${SITE}/account` });
+    for (let i = 0; i < 50 && !t.children[0]?.calls.some((c) => c.op === "openWithState"); i++) await flush();
+    expect(t.children[0]?.calls.some((c) => c.op === "openWithState")).toBe(true);
+    t.manager.onPrompt(t.sid, "steer-1", { ...SIGNIN, askerId: OTHER_MEMBER }, { steer: true });
+    await t.manager.onSteer(t.sid, "steer-1");
+    release();
+    expect((await opening).isError).toBe(true);
+    expect(t.manager.pages().some((p) => p.signedIn)).toBe(false);
+  });
+
   it("LO-04: the member's own steer keeps their sign-in loaded", async () => {
     const { put } = sequenced();
     const t = scripted({ api: { put } }, HAS_SIGNIN);
