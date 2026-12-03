@@ -245,6 +245,31 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   tests for the resolver and the settings form, and the CI-only e2e `work-zone-start-mode.spec.ts` at 390 and 1440 px
   in both themes. Limits: one preference per member and organization; remembering is on by default (ADR-0050,
   docs/releases/v0.5.6.md).
+- **07.13.1.1.5 Voice dictation in every composer (v0.5.8):** members speak instead of typing in the chat, AI chat,
+  Work Zone and New session composers, Spanish first. One organization engine chosen by an admin: Groq
+  (`whisper-large-v3-turbo`, `whisper-large-v3`) or OpenAI (`gpt-4o-mini-transcribe`, `gpt-4o-transcribe`), both
+  metered and billed to the organization, or self-hosted Whisper (optional compose profile `whisper`: speaches
+  `0.9.0-rc.3-cpu` pinned by digest, a one-shot model fetch on its own network, the engine offline on an internal one,
+  `OCW_WHISPER_URL` / `OCW_WHISPER_MODEL`); never a subscription or an English-only model. Grain `dictation.use` and a
+  seventh module `dictation` (bots never). One additive migration (`dictation`): `app.dictation_settings`,
+  `app.dictation_user_preferences` (RESTRICTIVE `personal_owner_only`), append-only `app.dictation_usage_records`.
+  Routes: `GET` / `PUT /dictation/settings` (`provider.manage`; keys sealed as `SecretReference` or reused from
+  Settings › Models, never returned or audited; audited `dictation.settings_updated { changed, keyChanged }`),
+  `GET /me/dictation`, `PUT /me/dictation-preferences` (language: the organization's `es` by default, `auto` opt-in) and
+  `POST /me/dictation?durationMs=` (raw audio, webm / ogg / mp4 / mpeg / wav, magic bytes, ≤ 10 MB, ≤ 5 min, daily
+  minutes per member, per-member rate limit, one usage row at the larger of declared and engine duration, audited
+  `dictation.transcribed { engine, model, seconds, result }` without text, fixed sentences). Only model-gateway builds
+  the model (`resolveTranscription`, `transcribe`, `@ai-sdk/openai`'s `.transcription()` for all three engines, fixed
+  hosts, no retries, temperature 0, a spelling prompt from the organization and project names only). Audio lives only
+  in the request's memory: never stored, logged, in Garage or audited. Web: one `useDictation` hook with
+  `DictationButton` and `DictationBar` (click or hold Ctrl+M, Esc / Enter, "Transcribing…", inserted at the caret,
+  never sent), Settings › Dictation and Settings › Dictation language. Desktop: the microphone for audio only from the
+  workspace origin, `NSMicrophoneUsageDescription`. Runtime 0.5.8 with no change of its own. Proven by contract tests,
+  integration tests on real PostgreSQL against the fake engine (limits, cap, usage, audit and log capture without
+  text, cross-tenant, other-member, module and bot cases), gateway unit tests, web unit tests with a mocked
+  `MediaRecorder`, desktop unit tests, compose config tests, and the CI-only e2e `dictation.spec.ts` at 390 and 1440 px
+  in both themes. Limits: no streaming; HTTPS or localhost only; the self-hosted engine does one request at a time;
+  one clip may cross the daily cap (ADR-0052, docs/releases/v0.5.8.md).
 - **07.14 Organization connector auth:** MCP servers take five auth modes. Besides Organization headers and the two
   member modes, **Organization sign-in** (an admin with `mcp.manage` signs in once with the 07.4 OAuth client: PKCE
   S256, `resource`, `iss`, pre-registered → CIMD → DCR; only that admin completes the flow and `mcp.manage` is
