@@ -542,7 +542,13 @@ function LoadedSession({
               </Button>
             </div>
             <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-4">
-              <PanelBody tab={openTab} session={session} state={state} takeRequest={takeRequest} />
+              <PanelBody
+                tab={openTab}
+                session={session}
+                state={state}
+                takeRequest={takeRequest}
+                canPrompt={canPrompt}
+              />
             </div>
           </aside>
         ) : null}
@@ -559,7 +565,13 @@ function LoadedSession({
             className="pr-12"
           />
           <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-4">
-            <PanelBody tab={sheetTab ?? "queue"} session={session} state={state} takeRequest={takeRequest} />
+            <PanelBody
+              tab={sheetTab ?? "queue"}
+              session={session}
+              state={state}
+              takeRequest={takeRequest}
+              canPrompt={canPrompt}
+            />
           </div>
         </SheetContent>
       </Sheet>
@@ -573,19 +585,22 @@ function PanelBody({
   session,
   state,
   takeRequest,
+  canPrompt,
 }: {
   tab: PanelTab;
   session: WorkSession;
   state: LiveSession;
   /** 07.13-21: bumped by "Open and sign in", so the Browser panel takes control once the server allows it. */
   takeRequest: number;
+  /** `work_session.prompt`: the queue offers Steer only with it (07.13.1.1.4 D-08). */
+  canPrompt: boolean;
 }) {
   if (tab === "browser")
     return <WorkLivePanel key={session.id} session={session} takeRequest={takeRequest} />;
   if (tab === "changes") {
     return <ChangesPanel sessionId={session.id} live={state.changes} deviceOnline={session.deviceOnline} />;
   }
-  return <QueuePanel sessionId={session.id} prompts={state.prompts} />;
+  return <QueuePanel session={session} prompts={state.prompts} canPrompt={canPrompt} />;
 }
 
 export function PanelTabs({

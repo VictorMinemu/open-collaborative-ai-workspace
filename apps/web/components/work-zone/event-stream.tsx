@@ -11,6 +11,7 @@ import {
   ChevronRight,
   CircleAlert,
   Copy,
+  CornerDownRight,
   FilePen,
   FileText,
   Globe,
@@ -42,7 +43,15 @@ import { groupTurns, type Turn, TurnSummary } from "./turn-summary";
 
 /** One rendered stream entry. `at` is the event time (absent for live text and prompts not started yet). */
 export type Item = { key: string; at?: string } & (
-  | { kind: "prompt"; prompt: WorkPrompt | undefined; promptId?: string; pending?: boolean }
+  | {
+      kind: "prompt";
+      prompt: WorkPrompt | undefined;
+      promptId?: string;
+      pending?: boolean;
+      /** 07.13.1.1.4 (D-03): steered into the running turn of `intoPromptId`; shown inside it, never its own turn. */
+      steered?: boolean;
+      intoPromptId?: string;
+    }
   | { kind: "assistant"; text: string; streaming?: boolean }
   | {
       kind: "tool";
@@ -97,6 +106,8 @@ export function buildItems(
   const tools = new Map<string, Extract<Item, { kind: "tool" }>>();
   const started = new Set<string>();
   const finals = new Set<string>();
+  /** 07.13.1.1.4 (D-03): prompts that joined another turn; their own zero-usage completion draws no turn line. */
+  const steered = new Set<string>();
 
   for (const { seq, at, event: e } of state.events) {
     const key = `e${seq}`;
@@ -112,6 +123,18 @@ export function buildItems(
       case "prompt.started":
         started.add(e.promptId);
         items.push({ kind: "prompt", key, at, promptId: e.promptId, prompt: prompts.get(e.promptId) });
+        break;
+      case "prompt.steered":
+        steered.add(e.promptId);
+        items.push({
+          kind: "prompt",
+          key,
+          at,
+          promptId: e.promptId,
+          prompt: prompts.get(e.promptId),
+          steered: true,
+          intoPromptId: e.intoPromptId,
+        });
         break;
       case "assistant.message":
         finals.add(e.messageId);
@@ -148,6 +171,7 @@ export function buildItems(
         });
         break;
       case "prompt.completed": {
+        if (steered.has(e.promptId)) break;
         const tokens = e.usage.inputTokens + e.usage.outputTokens;
         const label = e.interrupted
           ? "Interrupted"
@@ -221,9 +245,10 @@ export function buildItems(
         break;
     }
   }
-  // Prompts handed to the device that have not started yet.
+  // Prompts handed to the device that have not started yet. A steer (07.13.1.1.4) is never one: the queue shows it
+  // "Steering…" until it joins, then `prompt.steered` places it inside the running turn.
   for (const p of state.prompts) {
-    if ((p.status === "dispatched" || p.status === "running") && !started.has(p.id)) {
+    if ((p.status === "dispatched" || p.status === "running") && !started.has(p.id) && !p.steeredInto) {
       items.push({ kind: "prompt", key: `p${p.id}`, prompt: p, pending: true });
     }
   }
@@ -471,7 +496,10 @@ function PromptBubble({ item, session }: { item: Extract<Item, { kind: "prompt" 
   const images = attachments.filter((a) => a.isImage && a.previewUrl);
   // Multiplayer attribution stays on every prompt (an intentional difference from ref-4).
   return (
-    <div className="flex flex-col items-end gap-1.5 pl-8 sm:pl-20" data-testid="prompt-bubble">
+    <div
+      className="flex flex-col items-end gap-1.5 pl-8 sm:pl-20"
+      data-testid={item.steered ? "steered-prompt" : "prompt-bubble"}
+    >
       <p
         className={cn(
           "flex items-center gap-1.5 text-muted-foreground text-xs",
@@ -481,6 +509,16 @@ function PromptBubble({ item, session }: { item: Extract<Item, { kind: "prompt" 
       >
         {/* 07.16 (D-08): visible to everyone in the session. */}
         {p?.tainted ? <OutsideContentChip /> : null}
+        {/* 07.13.1.1.4 (D-08): sent into this turn while it ran, by the author named beside it. */}
+        {item.steered ? (
+          <span
+            data-testid="steered-mark"
+            className="inline-flex h-5 items-center gap-1 rounded-full bg-primary/10 px-1.5 font-medium text-[11px] text-primary"
+          >
+            <CornerDownRight aria-hidden className="size-3" />
+            Steered
+          </span>
+        ) : null}
         {item.pending ? (
           <span className="inline-flex items-center gap-1">
             <Spinner className="size-3" /> sending to {session.deviceName}

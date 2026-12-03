@@ -52,6 +52,16 @@ export function groupTurns(items: Item[], prompts: WorkPrompt[]): Turn[] {
   };
 
   for (const item of items) {
+    // 07.13.1.1.4 (D-03): a steered prompt goes into the turn it joined (still open, or just closed when the device
+    // confirmed it late), else the running turn; it never opens a turn.
+    if (item.kind === "prompt" && item.steered) {
+      const into =
+        turns.findLast((t) => t.promptId !== null && t.promptId === item.intoPromptId) ??
+        turns.findLast((t) => t.promptId !== null && !t.done);
+      if (into) into.items.push(item);
+      else loose(item);
+      continue;
+    }
     if (item.kind === "prompt" && !item.pending && item.promptId) {
       const p = byId.get(item.promptId);
       open = {
