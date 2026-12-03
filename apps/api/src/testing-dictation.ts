@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { TEST_SETUP_TOKEN, TestClient, WEB_ORIGIN } from "./testing";
 import { type AiStack, type FakeModel, startAiStack, startFakeModel } from "./testing-ai";
@@ -99,6 +100,35 @@ export async function seedDictationSettings(
       values.dailyMinutesCap ?? null,
     ],
   );
+}
+
+/**
+ * An invited member moved, as the superuser, into a fresh organization B (pattern of module-access.int.test.ts): their
+ * session now acts in B with `role`. Cross-tenant cases read and write as this person.
+ */
+export async function moveToNewOrganization(
+  su: pg.Client,
+  userId: string,
+  role: "admin" | "standard",
+): Promise<string> {
+  const orgB = randomUUID();
+  await su.query("insert into auth.organization (id, name, slug) values ($1, 'Other Org', $2)", [
+    orgB,
+    `other-${orgB}`,
+  ]);
+  await su.query("delete from auth.member where user_id = $1", [userId]);
+  await su.query("delete from app.org_members where user_id = $1", [userId]);
+  await su.query("insert into auth.member (organization_id, user_id, role) values ($1, $2, $3)", [
+    orgB,
+    userId,
+    role === "admin" ? "owner" : "member",
+  ]);
+  await su.query(
+    "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'Other', $3)",
+    [orgB, userId, role],
+  );
+  await su.query("update auth.session set active_organization_id = $1 where user_id = $2", [orgB, userId]);
+  return orgB;
 }
 
 /** Removes the organization's settings row (dictation off). */

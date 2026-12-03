@@ -45,6 +45,8 @@ import { loadAiChatPolicy } from "./policy";
 import { mockLanguageModel, type OrgProviderKind, orgLanguageModel, orgModelCaps } from "./registry";
 import { registerModelRoutes } from "./routes";
 import {
+  buildTranscriptionModel,
+  modelsKeyRows,
   type ResolvedTranscription,
   runTranscription,
   selfHostedTranscription,
@@ -52,7 +54,13 @@ import {
   TranscriptionError,
   type TranscriptionInput,
   type TranscriptionOutcome,
+  transcriptionBaseUrl,
 } from "./transcription";
+
+/** 07.13.1.1.5: the Settings › Models rows each cloud dictation engine may take its key from (`modelsKeyRows`). */
+async function dictationModelsKeyRows(tx: Tx) {
+  return modelsKeyRows(await tx.select().from(modelProviders));
+}
 
 /**
  * Model Gateway (P-04): the ONLY module that imports `@ai-sdk/*` and the only place a `LanguageModel` is built,
@@ -365,17 +373,38 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
   const gateway: ModelGateway = {
     classify,
 
-    async resolveTranscription(_tx, choice) {
-      if (choice.engine === "self_hosted") return selfHostedTranscription(core.env, fetchImpl);
-      throw new TranscriptionError("not_configured");
+    async resolveTranscription(tx, choice) {
+      const { engine, modelId } = choice;
+      if (engine === "self_hosted") return selfHostedTranscription(core.env, fetchImpl);
+      // Groq and OpenAI: always their fixed official host (or the test-only override), never a stored base URL.
+      const baseURL = transcriptionBaseUrl(engine, core.env);
+      const ref =
+        choice.key.source === "own"
+          ? choice.key.ref
+          : ((await dictationModelsKeyRows(tx))[engine]?.secretRef ?? null);
+      if (!baseURL || !ref) throw new TranscriptionError("not_configured");
+      let apiKey: string;
+      try {
+        apiKey = await core.secrets.resolve(tx, ref);
+      } catch (err) {
+        if (err instanceof MissingSecretError) throw new TranscriptionError("not_configured");
+        throw err;
+      }
+      return {
+        engine,
+        modelId,
+        metered: true,
+        model: buildTranscriptionModel({ engine, modelId, apiKey, baseURL, fetch: fetchImpl }),
+      };
     },
 
     transcribe(resolved, input) {
       return runTranscription(resolved, input, core.log);
     },
 
-    async transcriptionModelsKeys(_tx) {
-      return { groq: false, openai: false };
+    async transcriptionModelsKeys(tx) {
+      const rows = await dictationModelsKeyRows(tx);
+      return { groq: rows.groq !== null, openai: rows.openai !== null };
     },
 
     labelOf(ref) {

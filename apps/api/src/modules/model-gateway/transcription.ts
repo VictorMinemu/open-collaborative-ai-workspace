@@ -19,6 +19,44 @@ export const DICTATION_ENGINE_TIMEOUT_MS = 120_000;
 /** The self-hosted engine has no key; speaches ignores the bearer, the client library needs one. */
 const SELF_HOSTED_PLACEHOLDER_KEY = "ocw-internal";
 
+/** The fields of a Settings › Models provider row the reuse rule reads. */
+export interface ModelsKeyCandidate {
+  provider: string;
+  enabled: boolean;
+  secretRef: SecretReference | null;
+  baseUrl: string | null;
+}
+
+const trimSlash = (url: string) => url.replace(/\/+$/u, "");
+const isGroqHost = (url: string | null) => {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && u.hostname.toLowerCase() === "api.groq.com";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Which Settings › Models row's KEY each cloud dictation engine may reuse (PURE). Only a row aimed at the engine's own
+ * host, so the key is never sent somewhere it was not meant for: OpenAI = the `openai` provider with no base URL or
+ * OpenAI's own; Groq = an `openai-compatible` provider on https://api.groq.com. Enabled and keyed in both cases. The
+ * row's base URL is never used for the call: the engine's fixed host is.
+ */
+export function modelsKeyRows<T extends ModelsKeyCandidate>(rows: readonly T[]): { groq: T | null; openai: T | null } {
+  const usable = (r: T) => r.enabled && r.secretRef !== null;
+  const openai =
+    rows.find(
+      (r) =>
+        usable(r) &&
+        r.provider === "openai" &&
+        (r.baseUrl === null || trimSlash(r.baseUrl) === OPENAI_TRANSCRIPTION_BASE_URL),
+    ) ?? null;
+  const groq = rows.find((r) => usable(r) && r.provider === "openai-compatible" && isGroqHost(r.baseUrl)) ?? null;
+  return { groq, openai };
+}
+
 export type TranscriptionErrorCode =
   | "not_configured"
   | "engine_down"

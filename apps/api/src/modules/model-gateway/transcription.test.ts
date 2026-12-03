@@ -7,6 +7,8 @@ import { FAKE_DICTATION_TEXT, wavBytes } from "../../testing-dictation";
 import {
   buildTranscriptionModel,
   GROQ_TRANSCRIPTION_BASE_URL,
+  type ModelsKeyCandidate,
+  modelsKeyRows,
   OPENAI_TRANSCRIPTION_BASE_URL,
   type ResolvedTranscription,
   runTranscription,
@@ -181,5 +183,42 @@ describe("transcriptionBaseUrl", () => {
     expect(transcriptionBaseUrl("self_hosted", env({ OCW_WHISPER_URL: "http://whisper:8000/" }))).toBe(
       "http://whisper:8000/v1",
     );
+  });
+});
+
+describe("modelsKeyRows: which Settings › Models key each cloud engine may reuse", () => {
+  const ref = { provider: "db", secretId: "00000000-0000-0000-0000-000000000001", organizationId: "o" } as const;
+  const row = (over: Partial<ModelsKeyCandidate>): ModelsKeyCandidate => ({
+    provider: "openai",
+    enabled: true,
+    secretRef: ref,
+    baseUrl: null,
+    ...over,
+  });
+
+  it("OpenAI: the openai provider, enabled, with a key, on OpenAI's own host", () => {
+    expect(modelsKeyRows([row({})]).openai).not.toBeNull();
+    expect(modelsKeyRows([row({ baseUrl: "https://api.openai.com/v1" })]).openai).not.toBeNull();
+    expect(modelsKeyRows([row({ baseUrl: "https://api.openai.com/v1/" })]).openai).not.toBeNull();
+    expect(modelsKeyRows([row({ baseUrl: "https://proxy.example.com/v1" })]).openai).toBeNull();
+    expect(modelsKeyRows([row({ enabled: false })]).openai).toBeNull();
+    expect(modelsKeyRows([row({ secretRef: null })]).openai).toBeNull();
+    expect(modelsKeyRows([row({ provider: "openrouter" })]).openai).toBeNull();
+  });
+
+  it("Groq: an OpenAI-compatible provider on https://api.groq.com, enabled, with a key", () => {
+    const groq = (baseUrl: string | null, over: Partial<ModelsKeyCandidate> = {}) =>
+      modelsKeyRows([row({ provider: "openai-compatible", baseUrl, ...over })]).groq;
+    expect(groq("https://api.groq.com/openai/v1")).not.toBeNull();
+    expect(groq("https://API.groq.com/openai/v1")).not.toBeNull();
+    expect(groq("http://api.groq.com/openai/v1")).toBeNull();
+    expect(groq("https://api.groq.com.evil.example/openai/v1")).toBeNull();
+    expect(groq("https://groq.example.com/openai/v1")).toBeNull();
+    expect(groq(null)).toBeNull();
+    expect(groq("not a url")).toBeNull();
+    expect(groq("https://api.groq.com/openai/v1", { enabled: false })).toBeNull();
+    expect(groq("https://api.groq.com/openai/v1", { secretRef: null })).toBeNull();
+    // The openai provider pointed at Groq is not Groq's key (only OpenAI-compatible rows are).
+    expect(modelsKeyRows([row({ baseUrl: "https://api.groq.com/openai/v1" })]).groq).toBeNull();
   });
 });

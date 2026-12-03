@@ -147,3 +147,64 @@ describe("POST /api/v1/me/dictation through the self-hosted engine (tracer)", ()
     for (const m of MARKERS) expect(audits).not.toContain(m);
   });
 });
+
+describe("cloud engines through the route (D-01, D-02)", () => {
+  const GROQ_KEY = "test-groq-key-not-real-route-1234";
+  const OPENAI_KEY = "test-openai-key-not-real-route-5678";
+
+  it("Groq with its own key: the engine sees that key and Groq's default model; the usage is metered", async () => {
+    const put = await victor.request("PUT", "/api/v1/dictation/settings", {
+      engine: "groq",
+      apiKey: GROQ_KEY,
+    });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    const res = await postAudio(stack.baseUrl, sam, wavBytes(), {
+      contentType: "audio/wav",
+      durationMs: 4000,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const [req] = transcriptions();
+    expect(req?.headers.authorization).toBe(`Bearer ${GROQ_KEY}`);
+    expect(req?.body).toMatchObject({ model: "whisper-large-v3-turbo", response_format: "verbose_json" });
+    expect((await usageOf(samId))[0]).toMatchObject({ engine: "groq", metered: true, audio_ms: 4000 });
+  });
+
+  it("OpenAI with the Settings › Models key: that key, the default model, the declared duration", async () => {
+    const provider = await victor.request("POST", "/api/v1/model-providers", {
+      provider: "openai",
+      apiKey: OPENAI_KEY,
+      allowedModels: ["gpt-5.5"],
+    });
+    expect(provider.status, JSON.stringify(provider.body)).toBe(200);
+    const put = await victor.request("PUT", "/api/v1/dictation/settings", {
+      engine: "openai",
+      keySource: "models",
+    });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    const res = await postAudio(stack.baseUrl, sam, wavBytes(), {
+      contentType: "audio/wav",
+      durationMs: 3000,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body?.durationMs).toBe(3000);
+    const [req] = transcriptions();
+    expect(req?.headers.authorization).toBe(`Bearer ${OPENAI_KEY}`);
+    expect(req?.body).toMatchObject({ model: "gpt-4o-mini-transcribe", response_format: "json" });
+    expect((await usageOf(samId))[0]).toMatchObject({ engine: "openai", metered: true, audio_ms: 3000 });
+
+    // The Models key gone: dictation is off again, and nothing reaches an engine.
+    const gone = await victor.request("DELETE", "/api/v1/model-providers/openai");
+    expect([200, 204], JSON.stringify(gone.body)).toContain(gone.status);
+    stack.fake.reset();
+    const off = await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" });
+    expect(off.status).toBe(409);
+    expect(errorCode(off)).toBe("dictation_not_configured");
+    expect(transcriptions()).toHaveLength(0);
+  });
+
+  it("no key reaches a log line", () => {
+    const logs = stack.logs.join("\n");
+    expect(logs).not.toContain(GROQ_KEY);
+    expect(logs).not.toContain(OPENAI_KEY);
+  });
+});
