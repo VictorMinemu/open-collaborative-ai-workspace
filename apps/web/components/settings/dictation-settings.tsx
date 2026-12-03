@@ -457,7 +457,7 @@ function KeySection({
       ) : (
         <FormField
           id={inputId}
-          label="API key"
+          label={`${DICTATION_ENGINE_META[engine].label} API key`}
           error={typed ? errors.apiKey : undefined}
           hint={errors.apiKey ?? "Saved when you press Save, then never shown again."}
           action={

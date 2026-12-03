@@ -102,6 +102,7 @@ describe("DictationSettingsForm", () => {
     expect(input).toContain('type="password"');
     expect(input).toContain('autoComplete="off"');
     expect(input).toContain('value=""');
+    expect(text(html)).toContain("OpenAI API key");
   });
 
   it("the Settings › Models row is disabled with the contract's sentence when that key is unusable", () => {
