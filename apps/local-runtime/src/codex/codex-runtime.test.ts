@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { type PermissionMode, type SessionEvent, stripImageData } from "@ocw/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
@@ -25,6 +25,7 @@ import type { ItemStartedNotification } from "./generated/v2/ItemStartedNotifica
 import type { TurnStartParams } from "./generated/v2/TurnStartParams.js";
 import type { TurnSteerParams } from "./generated/v2/TurnSteerParams.js";
 import type { UserInput } from "./generated/v2/UserInput.js";
+import { JsonRpcPeer } from "./jsonrpc.js";
 
 type Msg = {
   id?: number | string;
@@ -662,7 +663,49 @@ describe("CodexRuntime — turns and approvals", () => {
     expect(server.received.filter((m) => m.method === "turn/start")).toHaveLength(1);
   });
 
-  it("an app-server that dies ends its steers with isError, joined or still in flight", async () => {
+  it("review WR-05: turn/steer has no local timeout, so a slow answer can never make the steer run twice", async () => {
+    const request = vi.spyOn(JsonRpcPeer.prototype, "request");
+    try {
+      const { start, runtime } = setup();
+      await start();
+      await runtime.prompt("s1", { promptId: "p1", text: "long" });
+      await wait(10);
+      await runtime.steer("s1", { promptId: "p2", text: "and this" });
+      const call = request.mock.calls.find((c) => c[0] === "turn/steer");
+      expect(call?.[2]).toBe(0);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it("review WR-05: the steered userMessage (clientId) confirms the join before the answer; the answer adds nothing", async () => {
+    const { start, runtime, events } = setup();
+    const server = await start();
+    server.holdSteers = true;
+    await runtime.prompt("s1", { promptId: "p1", text: "first" });
+    await wait(10);
+    const steering = runtime.steer("s1", { promptId: "p2", text: "also do this" });
+    await wait(10);
+    for (const l of STEER_FIXTURE.filter((f) => f.case === "ok" && f.dir === "in" && f.msg.method)) {
+      server.send(l.msg);
+    }
+    await wait(10);
+    expect(events.filter((e) => e.type === "prompt.steered")).toEqual([
+      { type: "prompt.steered", promptId: "p2", intoPromptId: "p1" },
+    ]);
+    server.completeTurn();
+    await wait(10);
+    expect(promptIds(events, "prompt.completed")).toEqual(["p1", "p2"]);
+    server.answerSteers();
+    await steering;
+    await wait(10);
+    expect(events.filter((e) => e.type === "prompt.steered")).toHaveLength(1);
+    expect(promptIds(events, "prompt.completed")).toEqual(["p1", "p2"]);
+    expect(turnStarts(server)).toHaveLength(1);
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
+  it("review WR-01: an app-server that dies fails its joined steers; one still in flight ends with no event", async () => {
     const { start, runtime, events } = setup();
     const server = await start();
     await runtime.prompt("s1", { promptId: "p1", text: "long" });
@@ -677,8 +720,9 @@ describe("CodexRuntime — turns and approvals", () => {
     expect(events.filter((e) => e.type === "prompt.completed")).toEqual([
       expect.objectContaining({ promptId: "p1", isError: true }),
       { type: "prompt.completed", promptId: "p2", usage: { inputTokens: 0, outputTokens: 0 }, isError: true },
-      { type: "prompt.completed", promptId: "p3", usage: { inputTokens: 0, outputTokens: 0 }, isError: true },
     ]);
+    // Never taken: the session's end puts it back in the API's queue (no `prompt.completed`, no re-send here).
+    expect(turnStarts(server)).toHaveLength(1);
     expect(events.filter((e) => e.type === "prompt.started").map((e) => e.type)).toHaveLength(1);
     expect(runtime.activeTurns()).toBe(0);
   });

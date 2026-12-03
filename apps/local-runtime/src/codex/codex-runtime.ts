@@ -796,15 +796,30 @@ export class CodexRuntime implements AgentRuntime {
     const entry: SteerEntry = { into: s.running.promptId, confirmed: false, ended: null };
     s.steering.set(prompt.promptId, entry);
     try {
-      await s.peer.request("turn/steer", {
-        threadId: s.threadId,
-        input: toInput(prompt),
-        expectedTurnId: turnId,
-        clientUserMessageId: prompt.promptId,
-      } satisfies TurnSteerParams);
+      // Review WR-05: no local timeout. A timeout is not a refusal (the app-server may have taken it), so it would be
+      // re-sent as a turn and run twice; the answer, the steered `userMessage` item or the session's end settles it.
+      await s.peer.request(
+        "turn/steer",
+        {
+          threadId: s.threadId,
+          input: toInput(prompt),
+          expectedTurnId: turnId,
+          clientUserMessageId: prompt.promptId,
+        } satisfies TurnSteerParams,
+        0,
+      );
     } catch (err) {
-      // The session ended meanwhile (`finish` already ended this steer).
-      if (s.steering.get(prompt.promptId) !== entry) return;
+      // The session ended meanwhile (`finish` already settled this steer), or the item confirmed it first.
+      if (s.steering.get(prompt.promptId) !== entry || entry.confirmed) return;
+      // Only the app-server's own refusal (a JSON-RPC error) means it was not taken; anything else is not known to be.
+      if (!(err instanceof JsonRpcError)) {
+        this.log.warn("codex steer request failed; it is not sent again", {
+          sessionId,
+          promptId: prompt.promptId,
+          error: redact(errorMessage(err)),
+        });
+        return;
+      }
       s.steering.delete(prompt.promptId);
       // D-04: any refusal (no active turn, another turn, a review or compact turn) → the prompt runs as the next turn.
       this.log.info("codex steer not taken; it runs as the next turn", {
@@ -815,12 +830,31 @@ export class CodexRuntime implements AgentRuntime {
       return this.prompt(sessionId, prompt);
     }
     if (s.steering.get(prompt.promptId) !== entry) return;
+    this.confirmSteer(s, prompt.promptId, entry);
+  }
+
+  /**
+   * 07.13.1.1.4 (D-03, D-04): Codex took the steer into its turn: `prompt.steered` once, and its completion now when
+   * that turn already ended. Review WR-05: reached from the request's answer or from the steered `userMessage` item
+   * (`clientId` = the prompt), whichever comes first.
+   */
+  private confirmSteer(s: Session, promptId: string, entry: SteerEntry): void {
+    if (entry.confirmed) return;
     entry.confirmed = true;
-    this.emit(s, { type: "prompt.steered", promptId: prompt.promptId, intoPromptId: entry.into });
+    this.emit(s, { type: "prompt.steered", promptId, intoPromptId: entry.into });
     if (entry.ended) {
-      s.steering.delete(prompt.promptId);
-      this.emit(s, steerCompleted(prompt.promptId, entry.ended));
+      s.steering.delete(promptId);
+      this.emit(s, steerCompleted(promptId, entry.ended));
     }
+  }
+
+  /** Review WR-05: a `userMessage` item naming an unconfirmed steer (`clientId`) is Codex taking it into the turn. */
+  private noteSteerItem(s: Session, n: JsonRpcNotification): void {
+    if (s.steering.size === 0 || (n.method !== "item/started" && n.method !== "item/completed")) return;
+    const item = (n.params as { item?: { type?: unknown; clientId?: unknown } } | undefined)?.item;
+    if (item?.type !== "userMessage" || typeof item.clientId !== "string") return;
+    const entry = s.steering.get(item.clientId);
+    if (entry) this.confirmSteer(s, item.clientId, entry);
   }
 
   /**
@@ -1404,6 +1438,8 @@ export class CodexRuntime implements AgentRuntime {
   private onNotification(s: Session, n: JsonRpcNotification): void {
     // 07.18 (PD-05): limits and usage first, so a limit reaches the server before this turn's prompt.completed.
     this.noteAccount(s, n);
+    // 07.13.1.1.4 review WR-05: a steer the item shows Codex took is confirmed before this turn can end.
+    this.noteSteerItem(s, n);
     for (const ev of s.mapper.map(n)) {
       if (ev.type === "session.error" && s.interruptRequested) continue;
       if (ev.type === "session.settings") {
@@ -1553,8 +1589,10 @@ export class CodexRuntime implements AgentRuntime {
       });
       s.running = null;
     }
-    // 07.13.1.1.4: every steer not yet ended ends with the session (its request, if pending, is dropped on answer).
-    for (const promptId of s.steering.keys()) {
+    // 07.13.1.1.4, review WR-01: a steer Codex took ends with the session (failed, like its turn). One it never confirmed
+    // ends with no event: the session's end puts it back in the API's queue, like any prompt sent but never started.
+    for (const [promptId, entry] of s.steering) {
+      if (!entry.confirmed) continue;
       this.emit(s, steerCompleted(promptId, { isError: true, interrupted: s.interruptRequested }));
     }
     s.steering.clear();
