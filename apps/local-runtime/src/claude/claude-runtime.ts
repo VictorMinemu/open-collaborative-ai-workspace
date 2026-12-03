@@ -123,6 +123,12 @@ export interface QueryHandle extends AsyncIterable<SDKMessage> {
   setMcpServers?(servers: Record<string, McpServerConfig>): Promise<unknown>;
   /** 07.13 (A-4): the servers the CLI runs and where each came from (`source`, sdk.d.ts:3016, 1260). */
   mcpServerStatus?(): Promise<McpServerStatus[]>;
+  /**
+   * 07.13.1.1.4 review CR-02: drops a send still waiting in the CLI's command queue, by its uuid (the control request
+   * `cancel_async_message`, sdk.d.ts:3865-3871; the SDK 0.3.282 runtime's `Query.cancelAsyncMessage`, untyped there).
+   * true = withdrawn, it never runs; false = already dequeued for execution (the CLI runs it). Absent on older SDKs.
+   */
+  cancelAsyncMessage?(uuid: string): Promise<boolean>;
 }
 
 type SdkPermissionMode = NonNullable<Options["permissionMode"]>;
@@ -153,7 +159,18 @@ export interface ClaudeCodeRuntimeOptions extends FullAccessGateOptions {
   detect?: () => Promise<RuntimeInfo>;
   /** Working directory of the throw-away catalog query. Default: the OCW home. */
   catalogCwd?: string;
+  /** 07.13.1.1.4 review WR-04: how long a steer the CLI kept may take to start its own turn (default 30 s). */
+  ownTurnStartMs?: number;
 }
+
+/** 07.13.1.1.4 review WR-04: a steer the CLI kept for its own turn that has not started by then ends failed. */
+export const OWN_TURN_START_MS = 30_000;
+/** 07.13.1.1.4 review WR-04: the CLI never started a steer it kept (at most once: it is never sent again). */
+export const OWN_STEER_NOT_STARTED_MESSAGE =
+  "Claude Code did not start the steered prompt, so it was not run. Send it again.";
+/** 07.13.1.1.4 review CR-03: a steer the CLI started on its own could not get the turn's settings (mode, account). */
+export const OWN_STEER_REFUSED_MESSAGE =
+  "The steered prompt was stopped: it could not run with the session's current settings. Send it again.";
 
 /** How long a collected catalog is reused (P-05: the daemon re-sends it on every handshake). */
 export const CATALOG_TTL_MS = 10 * 60 * 1000;
@@ -169,6 +186,10 @@ interface SteerItem {
   prompt: PromptPayload;
   into: string;
   state: "pending" | "joined" | "own";
+  /** Stop was pressed before the CLI ran it: ended cancelled, or its own turn interrupted as it starts (WR-04). */
+  stop?: boolean;
+  /** The one `cancel_async_message` asked for it (review CR-02): true = withdrawn, false = the CLI has it, null = unknown. */
+  withdrawal?: Promise<boolean | null>;
 }
 
 /** 07.18: the pool token account a session runs on (null = the device's own login). Memory only. */
@@ -215,6 +236,11 @@ interface Session {
    * without it and the CLI still holds it, so it runs as its own next turn.
    */
   steering: SteerItem[];
+  /**
+   * 07.13.1.1.4 review CR-03, WR-04: the `own` steer that is `running` while the CLI has not started its turn yet. Its
+   * `prompt.started` and per-turn setup wait for the turn's first message; the timer ends it if that never comes.
+   */
+  ownWait: { item: SteerItem; timer: NodeJS.Timeout } | null;
   interruptRequested: boolean;
   approvals: Map<string, PendingApproval>;
   sessionAllowedTools: Set<string>;
@@ -343,6 +369,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   /** Re-resolved by `refreshInstall()` (an update may install the CLI where none was found at start). */
   private claudePath: string | null;
   private readonly allowFullAccess: () => boolean;
+  private readonly ownTurnStartMs: number;
   private catalogCache: { at: number; value: RuntimeCatalog } | null = null;
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
 
@@ -352,6 +379,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.log = opts.logger ?? silentLogger;
     this.claudePath = opts.claudePath ?? findExecutable("claude");
     this.allowFullAccess = opts.allowFullAccess ?? (() => false);
+    this.ownTurnStartMs = opts.ownTurnStartMs ?? OWN_TURN_START_MS;
   }
 
   detect(): Promise<RuntimeInfo> {
@@ -532,6 +560,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       queue: [],
       running: null,
       steering: [],
+      ownWait: null,
       interruptRequested: false,
       approvals: new Map(),
       sessionAllowedTools: new Set(),
@@ -725,11 +754,19 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
     const running = s.running;
     const live =
-      running !== null && !s.dormant && !s.input.isClosed && s.mapper.currentPromptId === running.promptId;
+      running !== null &&
+      !s.dormant &&
+      !s.input.isClosed &&
+      s.ownWait === null &&
+      s.mapper.currentPromptId === running.promptId;
     const configured = s.configured.permissionMode;
     const cap = minMode(configured, prompt.permissionMode ?? configured);
+    // Review CR-03: a held settings change or another account for the next turn would not reach a steer the CLI runs
+    // as a turn of its own, so the steer waits for a normal turn instead (set up by `dispatch`).
+    const held = s.pending !== null || (s.account?.ref ?? null) !== s.launchedAccountRef;
     if (
       !live ||
+      held ||
       s.queue.length > 0 ||
       (prompt.images?.length ?? 0) > 0 ||
       slashDisposition(prompt.text, "claude-code") !== null ||
@@ -756,7 +793,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       throw new RuntimeError(`permission mode ${patch.permissionMode} is not supported`, "settings_rejected");
     }
     s.pending = { ...(s.pending ?? {}), ...patch };
-    if (s.running) return;
+    if (s.running) {
+      // Review CR-03: steers still in the CLI's queue are withdrawn and run as normal turns after this change; one the
+      // CLI already took joins this turn (or gets the change when its own turn starts, `prepareOwnTurn`).
+      await this.withdrawSteers(s, "settings");
+      return;
+    }
     await this.serially(s, async () => {
       // A retired CLI wakes directly in the mode being set, so the change costs one launch.
       if (s.dormant) await this.wake(s, s.pending?.permissionMode ?? s.configured.permissionMode);
@@ -787,11 +829,15 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (!s.running) return;
     s.interruptRequested = true;
     this.settleAllApprovals(s, "deny", "Interrupted");
+    // Review WR-04: Stop also stops every steer the CLI has not run yet (a joined one ends with the interrupted turn).
+    if (s.ownWait) s.ownWait.item.stop = true;
+    for (const item of s.steering) if (item.state !== "joined") item.stop = true;
     try {
       await s.q?.interrupt();
     } catch (err) {
       this.log.warn("interrupt failed", { sessionId, error: errorMessage(err) });
     }
+    await this.withdrawSteers(s, "stop");
   }
 
   resolveApproval(
@@ -1083,6 +1129,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     try {
       for await (const message of q) {
         if (s.retired.has(q)) break;
+        // Review CR-03: the first message after a result while a kept steer waits is that steer's own turn starting.
+        if (s.ownWait) this.startOwnTurn(s);
         if (isInit(message)) {
           s.accountSwitching = false;
           if ((s.browser || s.sessionTools) && !s.browserChecked.has(q)) {
@@ -1117,7 +1165,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           if (ev.type === "prompt.completed") {
             if (s.interruptRequested) ev.interrupted = true;
             this.emit(s, ev);
-            this.endSteers(s, ev, message);
+            await this.settleSteers(s, ev, message);
             void this.onTurnComplete(s).catch((err: unknown) =>
               this.log.error("next turn failed", { sessionId: s.id, error: errorMessage(err) }),
             );
@@ -1184,23 +1232,27 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   /**
-   * 07.13.1.1.4 (D-03, D-05): the running turn ended (`ev`, from `result`). Its joined steers end with it (zero usage,
-   * the turn's flags); `own` steers the result echoes ran inside it (the CLI coalesced them): started and ended too.
-   * Every other steer was not taken: with `queued_turn_count === 0` the CLI dropped it, so it goes back to the head of
-   * the adapter's queue and is re-sent as a normal turn; otherwise (absent or > 0) the CLI still holds it and runs it
-   * as its own next turn (`onTurnComplete`).
+   * 07.13.1.1.4 (D-03, D-05; review CR-02, WR-03): the running turn ended (`ev`, from `result`). Its joined steers end
+   * with it (zero usage, the turn's flags); `own` steers the result echoes ran inside it (the CLI coalesced them):
+   * started and ended too. Every other steer was not taken into this turn, and only the CLI knows whether it still
+   * holds it (`queued_turn_count` is a snapshot, never proof). It is asked once by uuid (`cancel_async_message`):
+   * - withdrawn: it can never run, so it goes back to the head of the adapter's queue as a normal turn (`dispatch`
+   *   sets it up), or ends cancelled after Stop, or failed after an account limit (never on the limited account; the
+   *   API re-runs it with the turn);
+   * - the CLI has it (false), or the answer is unknown: it is the CLI's own next turn (`own`), never sent again.
    */
-  private endSteers(
+  private async settleSteers(
     s: Session,
     ev: Extract<SessionEvent, { type: "prompt.completed" }>,
     message: SDKMessage,
-  ): void {
+  ): Promise<void> {
     if (s.steering.length === 0) return;
     const end = { isError: ev.isError === true, interrupted: ev.interrupted === true };
     const uuids = echoedUuids(message);
-    const dropped = queuedTurnCount(message) === 0;
+    const stopped = s.interruptRequested;
+    const limited = s.limitReported;
     const keep: SteerItem[] = [];
-    const resend: PromptPayload[] = [];
+    const untaken: SteerItem[] = [];
     for (const item of s.steering) {
       const id = item.prompt.promptId;
       if (item.state === "joined") {
@@ -1209,21 +1261,83 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       } else if (item.state === "own" && uuids.includes(id)) {
         this.emit(s, { type: "prompt.started", promptId: id });
         this.emit(s, steerCompleted(id, end));
-      } else if (dropped) {
-        resend.push(item.prompt);
-      } else {
-        item.state = "own";
+      } else if (item.state === "own") {
         keep.push(item);
+      } else {
+        untaken.push(item);
       }
     }
     s.steering = keep;
-    s.queue.unshift(...resend);
+    const requeue: PromptPayload[] = [];
+    for (const item of untaken) {
+      if ((await this.withdraw(s, item)) !== true) {
+        item.state = "own";
+        if (stopped) item.stop = true;
+        s.steering.push(item);
+      } else if (stopped || limited) {
+        this.emit(s, steerCompleted(item.prompt.promptId, { isError: true, interrupted: stopped }));
+      } else {
+        requeue.push(item.prompt);
+      }
+    }
+    s.queue.unshift(...requeue);
+  }
+
+  /** Review CR-02: asks the CLI once to drop `item` from its queue (memoised: every caller reads the same answer). */
+  private withdraw(s: Session, item: SteerItem): Promise<boolean | null> {
+    item.withdrawal ??= (async () => {
+      const q = s.q;
+      if (!q?.cancelAsyncMessage || !isUuid(item.prompt.promptId)) return null;
+      try {
+        return (await q.cancelAsyncMessage(item.prompt.promptId)) === true;
+      } catch (err) {
+        this.log.warn("claude-code could not withdraw a steer", {
+          sessionId: s.id,
+          error: redact(errorMessage(err)).slice(0, 200),
+        });
+        return null;
+      }
+    })();
+    return item.withdrawal;
+  }
+
+  /**
+   * Review CR-03, WR-04: withdraws the steers the CLI still queues while a turn runs. After a held settings change
+   * (`settings`) a withdrawn steer goes back to the head of the adapter's queue, so it runs as a normal turn with the
+   * change; after Stop (`stop`) it ends cancelled, and so does a kept steer still waiting for its own turn. One the CLI
+   * already took is left alone (it joins, or `prepareOwnTurn` / the stop flag handle its own turn).
+   */
+  private async withdrawSteers(s: Session, reason: "settings" | "stop"): Promise<void> {
+    const items = s.steering.filter((item) => item.state === "pending");
+    const waiting = reason === "stop" ? s.ownWait?.item : undefined;
+    if (waiting) items.push(waiting);
+    const requeue: PromptPayload[] = [];
+    for (const item of items) {
+      if ((await this.withdraw(s, item)) !== true) continue;
+      const cancelled = steerCompleted(item.prompt.promptId, { isError: true, interrupted: true });
+      if (s.ownWait?.item === item) {
+        clearTimeout(s.ownWait.timer);
+        s.ownWait = null;
+        s.mapper.currentPromptId = null;
+        this.emit(s, cancelled);
+        await this.onTurnComplete(s);
+        continue;
+      }
+      const at = s.steering.indexOf(item);
+      if (at < 0 || item.state !== "pending") continue; // the turn's end took it meanwhile (`settleSteers`)
+      s.steering.splice(at, 1);
+      if (reason === "stop") this.emit(s, cancelled);
+      else requeue.push(item.prompt);
+    }
+    s.queue.unshift(...requeue);
   }
 
   private async onTurnComplete(s: Session): Promise<void> {
     s.running = null;
     s.interruptRequested = false;
     // 07.13.1.1.4 (D-05): a steer the CLI kept runs now as its own turn; it is already in the CLI, so nothing is pushed.
+    // Review CR-03, WR-04: it is announced and set up when its turn's first message arrives (`startOwnTurn`), and ends
+    // failed if that never comes.
     const own = s.stopping ? -1 : s.steering.findIndex((item) => item.state === "own");
     if (own >= 0) {
       const [item] = s.steering.splice(own, 1);
@@ -1231,8 +1345,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         s.running = item.prompt;
         s.limitReported = false;
         s.mapper.currentPromptId = item.prompt.promptId;
-        this.emit(s, { type: "prompt.started", promptId: item.prompt.promptId });
-        this.emit(s, { type: "session.state", status: "running" });
+        const timer = setTimeout(() => this.ownTurnNeverStarted(s, item), this.ownTurnStartMs);
+        timer.unref?.();
+        s.ownWait = { item, timer };
         return;
       }
     }
@@ -1244,6 +1359,80 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.emit(s, { type: "session.state", status: "idle" });
     // A change received during the turn with no prompt behind it is applied now, not at some later prompt.
     if (s.pending && !s.stopping) await this.serially(s, () => this.applyPending(s, false));
+  }
+
+  /**
+   * Review CR-03: the turn of the kept steer began (its first SDK message). It is announced now (so the daemon's
+   * relays switch to its grants), then set up as `dispatch` sets up any turn (`prepareOwnTurn`). After Stop it is
+   * interrupted at once and ends cancelled.
+   */
+  private startOwnTurn(s: Session): void {
+    const wait = s.ownWait;
+    if (!wait) return;
+    clearTimeout(wait.timer);
+    s.ownWait = null;
+    const { item } = wait;
+    this.emit(s, { type: "prompt.started", promptId: item.prompt.promptId });
+    this.emit(s, { type: "session.state", status: "running" });
+    if (item.stop) {
+      s.interruptRequested = true;
+      s.q
+        ?.interrupt()
+        .catch((err: unknown) =>
+          this.log.warn("interrupt failed", { sessionId: s.id, error: errorMessage(err) }),
+        );
+      return;
+    }
+    void this.prepareOwnTurn(s, item).catch((err: unknown) =>
+      this.log.error("steered turn setup failed", { sessionId: s.id, error: errorMessage(err) }),
+    );
+  }
+
+  /**
+   * Review CR-03: what `dispatch` does before a turn, for a turn the CLI started by itself: our servers offered as this
+   * turn's grants say, the held change applied, and the mode set to min(configured, the steer author's cap). What
+   * needs a new process cannot happen inside a running turn (leaving Full access, another account): that turn is
+   * interrupted and reported instead, so it never runs above what `dispatch` would allow. Raising into Full access is
+   * never done here; the turn keeps the lower mode it runs.
+   */
+  private async prepareOwnTurn(s: Session, item: SteerItem): Promise<void> {
+    const refused = await this.serially(s, async () => {
+      if (s.running !== item.prompt) return false;
+      if ((s.account?.ref ?? null) !== s.launchedAccountRef) return true;
+      await this.syncServers(s);
+      await this.applyPending(s, false);
+      const configured = s.configured.permissionMode;
+      const target = minMode(configured, item.prompt.permissionMode ?? configured);
+      if (s.bypass && target !== "fullAccess") return true;
+      if (target === "fullAccess" || target === s.applied.permissionMode) return false;
+      try {
+        await s.q?.setPermissionMode(sdkPermissionMode(target));
+        s.applied.permissionMode = target;
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    if (!refused || s.running !== item.prompt) return;
+    this.emit(s, { type: "session.error", message: OWN_STEER_REFUSED_MESSAGE });
+    s.interruptRequested = true;
+    try {
+      await s.q?.interrupt();
+    } catch (err) {
+      this.log.warn("interrupt failed", { sessionId: s.id, error: errorMessage(err) });
+    }
+  }
+
+  /** Review WR-04: the CLI never started the steer it kept: it ends (failed, or cancelled after Stop), never re-sent. */
+  private ownTurnNeverStarted(s: Session, item: SteerItem): void {
+    if (s.ownWait?.item !== item) return;
+    s.ownWait = null;
+    s.mapper.currentPromptId = null;
+    this.emit(s, steerCompleted(item.prompt.promptId, { isError: true, interrupted: item.stop === true }));
+    if (!item.stop) this.emit(s, { type: "session.error", message: OWN_STEER_NOT_STARTED_MESSAGE });
+    void this.onTurnComplete(s).catch((err: unknown) =>
+      this.log.error("next turn failed", { sessionId: s.id, error: errorMessage(err) }),
+    );
   }
 
   /**
@@ -1259,7 +1448,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.browserUnsubscribe();
     s.sessionUnsubscribe();
     this.settleAllApprovals(s, "deny", "Session ended");
-    if (s.running) {
+    // Review WR-01: a kept steer whose turn never started was never taken: nothing is reported for it.
+    const unstarted = s.ownWait?.item.prompt ?? null;
+    if (s.ownWait) clearTimeout(s.ownWait.timer);
+    s.ownWait = null;
+    if (s.running && s.running !== unstarted) {
       this.emit(s, {
         type: "prompt.completed",
         promptId: s.running.promptId,
@@ -1267,10 +1460,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         isError: true,
         ...(s.interruptRequested ? { interrupted: true } : {}),
       });
-      s.running = null;
     }
-    // 07.13.1.1.4: every steer not yet ended (joined, pending or kept for its own turn) ends with the process.
+    s.running = null;
+    // 07.13.1.1.4, review WR-01: a joined steer ends with the process (failed, like its turn). One the runtime never
+    // took (pending, or kept for its own turn) ends with no event: the session's end puts it back in the API's queue,
+    // like any prompt sent but never started.
     for (const item of s.steering) {
+      if (item.state !== "joined") continue;
       this.emit(
         s,
         steerCompleted(item.prompt.promptId, { isError: true, interrupted: s.interruptRequested }),
@@ -1539,13 +1735,6 @@ function echoedUuids(message: SDKMessage): readonly string[] {
   const m = message as { user_message_uuid?: unknown; user_message_uuids?: unknown };
   if (Array.isArray(m.user_message_uuids)) return m.user_message_uuids.filter((u) => typeof u === "string");
   return typeof m.user_message_uuid === "string" ? [m.user_message_uuid] : [];
-}
-
-/** The CLI's count of sends still waiting after a result; undefined when it did not say (fatal or older). */
-function queuedTurnCount(message: SDKMessage): number | undefined {
-  if (message.type !== "result") return undefined;
-  const n = (message as { queued_turn_count?: unknown }).queued_turn_count;
-  return typeof n === "number" ? n : undefined;
 }
 
 /**
