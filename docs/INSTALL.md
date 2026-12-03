@@ -207,7 +207,9 @@ Then run `docker compose up -d --wait`.
 
 - **What it runs.** The `whisper` container is [speaches](https://github.com/speaches-ai/speaches) (MIT, an
   OpenAI-compatible speech server), CPU image `0.9.0-rc.3-cpu`, pinned by digest. The model is
-  `deepdml/faster-whisper-large-v3-turbo-ct2`, a multilingual Whisper large-v3-turbo, run with int8 weights.
+  `deepdml/faster-whisper-large-v3-turbo-ct2`, a multilingual Whisper large-v3-turbo, run with int8 weights. Its
+  weights are pinned to a verified commit and every file is checked against its sha256 before the engine starts; a
+  changed or incomplete download stops `whisper-model` with `failed …: checksum mismatch <file>`.
 - **First start.** The one-shot `whisper-model` container downloads the model from Hugging Face into the
   `whisper-models` volume: about 1.6 GB, once, and it needs internet access that one time. The image itself is about
   2.5 GB. Later starts find the model in the volume and stay offline. To install without internet, copy a Hugging Face
@@ -220,12 +222,19 @@ Then run `docker compose up -d --wait`.
   one-minute dictation takes about 10 s on four cores. It handles one request at a time, so simultaneous dictations
   wait their turn. The first dictation after a start also loads the model, which adds a few seconds.
 - **Options.** `OCW_WHISPER_MODEL` picks another model from Hugging Face. It must be a multilingual Whisper model in
-  CTranslate2 format; English-only models (`.en`, distil, Parakeet) are refused. Empty means the default above.
+  CTranslate2 format; English-only models (ids ending in `.en` or `-en`, distil, Parakeet, Moonshine) are refused.
+  Another model also needs `OCW_WHISPER_MODEL_REVISION`, the full 40-character commit sha of the version you checked
+  (the model page's commit history on Hugging Face): the download is pinned to it, never to the moving `main`. Empty
+  means the default above. `OCW_DICTATION_MAX_CONCURRENT` (default 8) caps the dictations one API instance transcribes
+  at once; each member has one in flight at a time.
+- **Upload limits.** The API measures each clip itself: Opus (WebM/Ogg) up to about 1.86 MB, AAC/MP3 up to about
+  4.86 MB, WAV up to 10 MB, and never more than 5 minutes of audio. The web app's recorder (32 kbps) stays well within
+  them.
 - **Microphone.** Browsers allow the microphone only on HTTPS or on `localhost`. Expose the workspace through the
   `proxy` profile (see above) or another HTTPS front; the desktop app asks for the microphone itself.
 
-Check it with `docker compose ps whisper` (healthy) and `docker compose logs whisper-model` (`downloaded …` or
-`cached …`). Developers can run `bash infra/whisper/smoke.sh`, which downloads the model under its own project,
+Check it with `docker compose ps whisper` (healthy) and `docker compose logs whisper-model` (`ready <model>@<commit>
+(verified)`). Developers can run `bash infra/whisper/smoke.sh`, which downloads the model under its own project,
 transcribes a test tone in Spanish, proves there is no egress and prints the sizes and memory, then removes everything
 it created.
 

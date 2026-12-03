@@ -256,20 +256,26 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   Routes: `GET` / `PUT /dictation/settings` (`provider.manage`; keys sealed as `SecretReference` or reused from
   Settings › Models, never returned or audited; audited `dictation.settings_updated { changed, keyChanged }`),
   `GET /me/dictation`, `PUT /me/dictation-preferences` (language: the organization's `es` by default, `auto` opt-in) and
-  `POST /me/dictation?durationMs=` (raw audio, webm / ogg / mp4 / mpeg / wav, magic bytes, ≤ 10 MB, ≤ 5 min, daily
-  minutes per member, per-member rate limit, one usage row at the larger of declared and engine duration, audited
+  `POST /me/dictation?durationMs=` (raw audio, webm / ogg / mp4 / mpeg / wav, magic bytes, a per-type byte cap cut
+  while streaming, the server's own measure of the clip (WAV header, else bytes at the type's ceiling bitrate) ≤ 5 min,
+  daily minutes per member, one dictation in flight per member and `OCW_DICTATION_MAX_CONCURRENT` per instance,
+  per-member rate limit, one usage row at the largest of declared, measured and engine duration, audited
   `dictation.transcribed { engine, model, seconds, result }` without text, fixed sentences). Only model-gateway builds
   the model (`resolveTranscription`, `transcribe`, `@ai-sdk/openai`'s `.transcription()` for all three engines, fixed
-  hosts, no retries, temperature 0, a spelling prompt from the organization and project names only). Audio lives only
+  hosts, no retries, temperature 0, a glossary-only spelling prompt from the organization and project names, its echo
+  and Whisper's silence phrases answered as no speech). Audio lives only
   in the request's memory: never stored, logged, in Garage or audited. Web: one `useDictation` hook with
-  `DictationButton` and `DictationBar` (click or hold Ctrl+M, Esc / Enter, "Transcribing…", inserted at the caret,
-  never sent), Settings › Dictation and Settings › Dictation language. Desktop: the microphone for audio only from the
+  `DictationButton` and `DictationBar` (click or hold Control+M, Esc / Enter, every other Enter swallowed, one composer
+  at a time, a lost microphone keeps the clip, "Transcribing…", inserted at the caret carried through edits, never
+  sent), Settings › Dictation and Settings › Dictation language. The self-hosted weights are pinned by commit and
+  sha256 (`OCW_WHISPER_MODEL_REVISION` for another model). Desktop: the microphone for audio only from the
   workspace origin, `NSMicrophoneUsageDescription`. Runtime 0.5.8 with no change of its own. Proven by contract tests,
   integration tests on real PostgreSQL against the fake engine (limits, cap, usage, audit and log capture without
   text, cross-tenant, other-member, module and bot cases), gateway unit tests, web unit tests with a mocked
   `MediaRecorder`, desktop unit tests, compose config tests, and the CI-only e2e `dictation.spec.ts` at 390 and 1440 px
   in both themes. Limits: no streaming; HTTPS or localhost only; the self-hosted engine does one request at a time;
-  one clip may cross the daily cap (ADR-0052, docs/releases/v0.5.8.md).
+  one clip may cross the daily cap; the byte bound is an estimate for compressed audio on OpenAI (ADR-0052,
+  docs/releases/v0.5.8.md). Code review fixes: `07.13.1.1.5-REVIEW.md` › Fixes.
 - **07.14 Organization connector auth:** MCP servers take five auth modes. Besides Organization headers and the two
   member modes, **Organization sign-in** (an admin with `mcp.manage` signs in once with the 07.4 OAuth client: PKCE
   S256, `resource`, `iss`, pre-registered → CIMD → DCR; only that admin completes the flow and `mcp.manage` is
