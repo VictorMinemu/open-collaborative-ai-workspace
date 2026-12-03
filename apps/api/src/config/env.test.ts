@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { platformHostsFromEnv } from "../lib/egress";
 import type { OpenBaoConfig, OpenBaoReference } from "../lib/openbao";
 import { OpenBaoError } from "../lib/openbao";
 import { createEnvFileSecretStore, MissingSecretError, type SecretStore } from "../lib/secret-store";
@@ -210,6 +211,80 @@ describe("Presidio variables (MEM-05, D-06)", () => {
     expect(() => loadEnv({ ...base, OCW_PRESIDIO_URL: "not a url" })).toThrow(/OCW_PRESIDIO_URL/);
     expect(() => loadEnv({ ...base, OCW_PRESIDIO_TIMEOUT_MS: "50" })).toThrow(/OCW_PRESIDIO_TIMEOUT_MS/);
     expect(() => loadEnv({ ...base, OCW_PRESIDIO_TIMEOUT_MS: "10001" })).toThrow(EnvError);
+  });
+});
+
+describe("dictation variables (07.13.1.1.5, D-01, D-05)", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+
+  it("defaults: no self-hosted engine, the default multilingual model, 20 dictations a minute, no test override", () => {
+    const env = loadEnv(base);
+    expect(env.OCW_WHISPER_URL).toBeNull();
+    expect(env.OCW_WHISPER_MODEL).toBe("deepdml/faster-whisper-large-v3-turbo-ct2");
+    expect(env.OCW_DICTATION_RATE_LIMIT_PER_MINUTE).toBe(20);
+    expect(env.OCW_DICTATION_API_BASE_URL).toBeNull();
+  });
+
+  it("compose's empty values mean the defaults", () => {
+    const env = loadEnv({
+      ...base,
+      OCW_WHISPER_URL: "",
+      OCW_WHISPER_MODEL: "",
+      OCW_DICTATION_RATE_LIMIT_PER_MINUTE: "",
+      OCW_DICTATION_API_BASE_URL: "",
+    });
+    expect(env.OCW_WHISPER_URL).toBeNull();
+    expect(env.OCW_WHISPER_MODEL).toBe("deepdml/faster-whisper-large-v3-turbo-ct2");
+    expect(env.OCW_DICTATION_RATE_LIMIT_PER_MINUTE).toBe(20);
+    expect(env.OCW_DICTATION_API_BASE_URL).toBeNull();
+  });
+
+  it("accepts the operator's engine URL, another multilingual model and a raised limit", () => {
+    const env = loadEnv({
+      ...base,
+      OCW_WHISPER_URL: "http://whisper:8000",
+      OCW_WHISPER_MODEL: "Systran/faster-whisper-large-v3",
+      OCW_DICTATION_RATE_LIMIT_PER_MINUTE: "600",
+    });
+    expect(env.OCW_WHISPER_URL).toBe("http://whisper:8000");
+    expect(env.OCW_WHISPER_MODEL).toBe("Systran/faster-whisper-large-v3");
+    expect(env.OCW_DICTATION_RATE_LIMIT_PER_MINUTE).toBe(600);
+  });
+
+  it("an English-only model fails the boot naming the variable", () => {
+    for (const model of ["Systran/faster-whisper-small.en", "Systran/faster-distil-whisper-large-v3"]) {
+      expect(() => loadEnv({ ...base, OCW_WHISPER_MODEL: model })).toThrow(
+        /OCW_WHISPER_MODEL: must be a multilingual Whisper model \(no \.en, distil or parakeet\)/,
+      );
+    }
+  });
+
+  it("refuses a bad URL and an out-of-range limit", () => {
+    expect(() => loadEnv({ ...base, OCW_WHISPER_URL: "not a url" })).toThrow(/OCW_WHISPER_URL/);
+    expect(() => loadEnv({ ...base, OCW_DICTATION_RATE_LIMIT_PER_MINUTE: "0" })).toThrow(EnvError);
+    expect(() => loadEnv({ ...base, OCW_DICTATION_RATE_LIMIT_PER_MINUTE: "10001" })).toThrow(EnvError);
+  });
+
+  it("OCW_DICTATION_API_BASE_URL is test-only: allowed in development, refused in production", () => {
+    const fake = "http://127.0.0.1:4291/v1";
+    expect(loadEnv({ ...base, OCW_DICTATION_API_BASE_URL: fake }).OCW_DICTATION_API_BASE_URL).toBe(fake);
+    expect(() => loadEnv({ ...base, NODE_ENV: "production", OCW_DICTATION_API_BASE_URL: fake })).toThrow(
+      /OCW_DICTATION_API_BASE_URL: is test-only and refused when NODE_ENV is production/,
+    );
+  });
+
+  it("the self-hosted engine's host is a platform host the egress guard refuses", () => {
+    expect(platformHostsFromEnv(loadEnv({ ...base, OCW_WHISPER_URL: "http://whisper:8000" }))).toContain(
+      "whisper:8000",
+    );
+    expect(platformHostsFromEnv(loadEnv(base))).not.toContain("whisper:8000");
   });
 });
 
