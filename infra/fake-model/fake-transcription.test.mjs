@@ -97,7 +97,9 @@ describe("fake transcription engine", () => {
   });
 
   it("speaks English for `en`, Spanish when no language is sent, and a generic line for any other code", async () => {
-    const en = await (await transcribe({ fields: { language: "en", response_format: "verbose_json" } })).json();
+    const en = await (
+      await transcribe({ fields: { language: "en", response_format: "verbose_json" } })
+    ).json();
     assert.equal(en.text, "Hello, this is a test dictation.");
     assert.equal(en.text, FAKE_DICTATION_TEXT.en);
     assert.equal(en.language, "english");
@@ -107,7 +109,9 @@ describe("fake transcription engine", () => {
     assert.equal(none.language, "spanish");
     assert.equal(none.segments[0].temperature, 0, "the segment temperature defaults to 0");
 
-    const fr = await (await transcribe({ fields: { language: "fr", response_format: "verbose_json" } })).json();
+    const fr = await (
+      await transcribe({ fields: { language: "fr", response_format: "verbose_json" } })
+    ).json();
     assert.equal(fr.text, "Test dictation (fr).");
     assert.equal(fr.language, "fr");
   });
