@@ -15,6 +15,7 @@ export const SteerRefusal = z.enum([
   "steer_unsupported",
   "bot_prompt",
   "author_not_allowed",
+  "account_unavailable",
 ]);
 export type SteerRefusal = z.infer<typeof SteerRefusal>;
 
@@ -30,6 +31,9 @@ export const STEER_REFUSAL_TEXT: Readonly<Record<SteerRefusal, string>> = {
     "This device can't steer a running turn yet. Update it (Settings › Devices); the prompt stays in the queue.",
   bot_prompt: "A bot's prompt waits for its own turn.",
   author_not_allowed: "Its author can't run prompts in this session now. The prompt stays in the queue.",
+  // 07.13.1.1.4 review WR-06: the arbiter would move the session to another account (or refuse) before its next turn.
+  account_unavailable:
+    "The session's account can't take a steer now. The prompt stays in the queue and runs as its own turn.",
 };
 
 const RuntimeInfoList = z.array(RuntimeInfo);

@@ -123,7 +123,7 @@ describe("the joined-steer event", () => {
 });
 
 describe("the steer route's refusals", () => {
-  it("are exactly six codes, each with its fixed sentence", () => {
+  it("are exactly seven codes, each with its fixed sentence", () => {
     expect(SteerRefusal.options).toEqual([
       "not_running",
       "prompt_not_queued",
@@ -131,6 +131,7 @@ describe("the steer route's refusals", () => {
       "steer_unsupported",
       "bot_prompt",
       "author_not_allowed",
+      "account_unavailable",
     ]);
     expect(STEER_REFUSAL_TEXT).toEqual({
       not_running: "Nothing is running to steer into. The prompt stays in the queue.",
@@ -140,6 +141,8 @@ describe("the steer route's refusals", () => {
         "This device can't steer a running turn yet. Update it (Settings › Devices); the prompt stays in the queue.",
       bot_prompt: "A bot's prompt waits for its own turn.",
       author_not_allowed: "Its author can't run prompts in this session now. The prompt stays in the queue.",
+      account_unavailable:
+        "The session's account can't take a steer now. The prompt stays in the queue and runs as its own turn.",
     });
     for (const code of SteerRefusal.options) expect(STEER_REFUSAL_TEXT[code].length).toBeGreaterThan(0);
   });
