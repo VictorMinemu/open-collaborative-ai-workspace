@@ -3,7 +3,7 @@ import { STEER_FILES_NOTE, STEER_REFUSAL_TEXT, type SteerRefusal } from "@ocw/co
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, type FakeDevice, type Frame, sleep } from "../../testing-device";
+import { eventually, FakeDevice, type Frame, sleep } from "../../testing-device";
 import {
   connectWithProject,
   createTeamProject,
@@ -395,5 +395,164 @@ describe("who may steer (D-01, T-07.13.1.1.4-02-05)", () => {
     expect((unknown.body?.error as { message?: string } | undefined)?.message).toBe("Prompt not found");
     expect(await promptRow(p2)).toMatchObject({ status: "queued", steered_into: null });
     expect(await auditOf("work_prompt.steered", p2)).toEqual([]);
+  });
+});
+
+/** Queue `body` on the running session `s` and steer it: answers the prompt id, its steer command acked unless told. */
+async function steeredPrompt(device: FakeDevice, s: string, body: string, ack = true) {
+  const id = await prompt(admin, s, body);
+  const res = await steer(admin, s, id);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  const cmd = (await device.command("prompt", s)) as Cmd;
+  expect(cmd.payload).toMatchObject({ promptId: id, delivery: "steer" });
+  if (ack) device.ack(cmd.id);
+  return { id, cmd };
+}
+
+/** The device confirms `p2` joined the turn of `p1`. */
+async function join(device: FakeDevice, s: string, p2: string, p1: string) {
+  device.event(s, { type: "prompt.steered", promptId: p2, intoPromptId: p1 });
+  await promptIs(p2, "running");
+}
+
+/** Nothing dispatched `p3` (still queued, no command for it) and the session still runs. */
+async function stillWaits(device: FakeDevice, s: string, p3: string, status = "running") {
+  await sleep(250);
+  expect((await promptRow(p3)).status).toBe("queued");
+  expect(device.pending("prompt").filter((f) => (f.payload as Json).promptId === p3)).toEqual([]);
+  expect(await sessionStatus(s)).toBe(status);
+}
+
+/** `p3` goes out as a normal next turn (no `delivery: "steer"`). */
+async function dispatchedNext(device: FakeDevice, s: string, p3: string) {
+  const cmd = (await device.command("prompt", s)) as Cmd;
+  expect(cmd.payload.promptId).toBe(p3);
+  expect(cmd.payload).not.toHaveProperty("delivery");
+  await promptIs(p3, "dispatched");
+  device.ack(cmd.id);
+}
+
+describe("the queue never stalls, whichever prompt ends last (D-06)", () => {
+  it("main first: p3 waits for the steered p2, then runs", async () => {
+    const { s, p1 } = await running(mac, macProject, "Main first");
+    const { id: p2 } = await steeredPrompt(mac, s, "Steer");
+    await join(mac, s, p2, p1);
+    const p3 = await prompt(admin, s, "Next");
+    completed(mac, s, p1);
+    await promptIs(p1, "completed");
+    await stillWaits(mac, s, p3);
+    completed(mac, s, p2);
+    await promptIs(p2, "completed");
+    await dispatchedNext(mac, s, p3);
+    expect(await sessionStatus(s)).toBe("running");
+  });
+
+  it("steered first: nothing moves until the main prompt ends", async () => {
+    const { s, p1 } = await running(mac, macProject, "Steered first");
+    const { id: p2 } = await steeredPrompt(mac, s, "Steer");
+    await join(mac, s, p2, p1);
+    const p3 = await prompt(admin, s, "Next");
+    completed(mac, s, p2);
+    await promptIs(p2, "completed");
+    await stillWaits(mac, s, p3);
+    completed(mac, s, p1);
+    await promptIs(p1, "completed");
+    await dispatchedNext(mac, s, p3);
+  });
+
+  it("own turn: a steer that could not join starts as its own turn and loses steeredInto", async () => {
+    const { s, p1 } = await running(mac, macProject, "Own turn");
+    const { id: p2 } = await steeredPrompt(mac, s, "Steer");
+    const p3 = await prompt(admin, s, "Next");
+    completed(mac, s, p1);
+    await promptIs(p1, "completed");
+    await stillWaits(mac, s, p3);
+    mac.event(s, { type: "prompt.started", promptId: p2 });
+    await promptIs(p2, "running");
+    expect((await promptRow(p2)).steered_into).toBeNull();
+    expect(await sessionStatus(s)).toBe("running");
+    completed(mac, s, p2);
+    await dispatchedNext(mac, s, p3);
+  });
+
+  it("a failed steer command fails the steer only; the turn runs on and p3 waits for it", async () => {
+    const { s, p1 } = await running(mac, macProject, "Failed steer");
+    const { id: p2, cmd } = await steeredPrompt(mac, s, "Steer", false);
+    const p3 = await prompt(admin, s, "Next");
+    mac.ack(cmd.id, false, "The runtime refused the message");
+    await promptIs(p2, "failed");
+    await stillWaits(mac, s, p3);
+    expect((await promptRow(p1)).status).toBe("running");
+    completed(mac, s, p1);
+    await dispatchedNext(mac, s, p3);
+  });
+});
+
+describe("the device cannot forge a join (D-03, T-07.13.1.1.4-02-02)", () => {
+  it("drops prompt.steered for a queued prompt, another target, another session, a finished prompt or a non-UUID", async () => {
+    const other = await running(mac, macProject, "Other session");
+    const { id: q } = await steeredPrompt(mac, other.s, "Theirs");
+    const { s, p1 } = await running(mac, macProject, "Forged");
+    const { id: p2 } = await steeredPrompt(mac, s, "Steer");
+    const p3 = await prompt(admin, s, "Queued");
+    const forged = [
+      { promptId: p3, intoPromptId: p1 },
+      { promptId: p2, intoPromptId: p3 },
+      { promptId: q, intoPromptId: other.p1 },
+      { promptId: other.p1, intoPromptId: p1 },
+      { promptId: "not-a-uuid", intoPromptId: p1 },
+      { promptId: p2, intoPromptId: "not-a-uuid" },
+    ];
+    for (const ids of forged) mac.event(s, { type: "prompt.steered", ...ids });
+    completed(mac, other.s, other.p1);
+    await promptIs(other.p1, "completed");
+    mac.event(s, { type: "prompt.steered", promptId: other.p1, intoPromptId: p1 });
+    // A marker event after the forged ones: once it is stored, every forged one before it was handled.
+    mac.event(s, { type: "session.error", message: "marker" });
+    await eventually(async () => {
+      const r = await su.query("select last_error from app.work_sessions where id = $1", [s]);
+      return r.rows[0].last_error === "marker";
+    });
+    expect(await steeredEvents(s)).toEqual([]);
+    expect(await promptRow(p2)).toMatchObject({ status: "dispatched", steered_into: p1 });
+    expect(await promptRow(p3)).toMatchObject({ status: "queued", steered_into: null });
+    expect(await promptRow(q)).toMatchObject({ status: "dispatched", steered_into: other.p1 });
+    expect((await promptRow(other.p1)).status).toBe("completed");
+  });
+});
+
+describe("requeues and approvals (D-03, D-07)", () => {
+  it("a steering prompt a daemon restart puts back in the queue reads queued with steeredInto null", async () => {
+    const paired = await pairDevice(stack, admin, "Restart box");
+    const first = await connectWithProject(
+      stack,
+      admin,
+      paired.token,
+      { localId: "lp_rs", name: "restart" },
+      { steer: 1 },
+    );
+    const { s } = await running(first.device, first.projectId, "Restarted");
+    const { id: p2 } = await steeredPrompt(first.device, s, "Steer");
+    await first.device.close();
+    // The new daemon does not have the session: the unstarted steer goes back to the queue, the running turn is lost.
+    const again = await FakeDevice.connect(stack.baseUrl, paired.token, [], { steer: 1 });
+    try {
+      await eventually(async () => (await promptRow(p2)).status === "queued");
+      expect((await promptRow(p2)).steered_into).toBeNull();
+    } finally {
+      await again.close();
+    }
+  });
+
+  it("steering never touches a pending approval", async () => {
+    const { s, p1 } = await running(mac, macProject, "Approval");
+    const approvalId = randomUUID();
+    mac.event(s, { type: "approval.requested", approvalId, tool: "Bash", summary: "Run tests", paths: [] });
+    await sessionIs(s, "waiting_approval");
+    const { id: p2 } = await steeredPrompt(mac, s, "Steer while it waits");
+    await join(mac, s, p2, p1);
+    const approval = await su.query("select status from app.work_approvals where id = $1", [approvalId]);
+    expect(approval.rows[0].status).toBe("pending");
+    expect(await sessionStatus(s)).toBe("waiting_approval");
   });
 });

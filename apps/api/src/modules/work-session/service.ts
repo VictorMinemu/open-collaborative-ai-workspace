@@ -1703,7 +1703,7 @@ export class WorkSessionService implements DeviceSessionHandler {
   private async requeueUnstarted(tx: Tx, s: SessionRow): Promise<void> {
     const requeued = await tx
       .update(workPrompts)
-      .set({ status: "queued", dispatchedAt: null })
+      .set({ status: "queued", dispatchedAt: null, steeredInto: null })
       .where(and(eq(workPrompts.workSessionId, s.id), eq(workPrompts.status, "dispatched")))
       .returning();
     if (requeued.length === 0) return;
@@ -2004,11 +2004,11 @@ export class WorkSessionService implements DeviceSessionHandler {
           await this.accountUnavailable(tx, cmd);
           const [p] = await tx
             .update(workPrompts)
-            .set({ status: "queued", dispatchedAt: null })
+            .set({ status: "queued", dispatchedAt: null, steeredInto: null })
             .where(and(eq(workPrompts.id, promptId), inArray(workPrompts.status, IN_FLIGHT)))
             .returning();
           if (p) await this.emitPrompt(tx, p);
-          if (s.status === "running") await this.setStatus(tx, s, "idle");
+          await this.afterPromptEnded(tx, s);
           await this.tryDispatch(tx, s);
           return;
         }
@@ -2023,7 +2023,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           // Daemon restarted and lost the runtime: put the prompt back at the head and re-attach.
           const [p] = await tx
             .update(workPrompts)
-            .set({ status: "queued", dispatchedAt: null })
+            .set({ status: "queued", dispatchedAt: null, steeredInto: null })
             .where(and(eq(workPrompts.id, promptId), inArray(workPrompts.status, IN_FLIGHT)))
             .returning();
           if (p) await this.emitPrompt(tx, p);
@@ -2036,12 +2036,23 @@ export class WorkSessionService implements DeviceSessionHandler {
           .where(and(eq(workPrompts.id, promptId), inArray(workPrompts.status, IN_FLIGHT)))
           .returning();
         if (p) await this.emitPrompt(tx, p);
-        if (s.status === "running") {
-          await this.setStatus(tx, s, "idle", { lastError: error });
-          await this.tryDispatch(tx, s);
-        }
+        await this.afterPromptEnded(tx, s, error);
       }
     });
+  }
+
+  /**
+   * 07.13.1.1.4 (D-06, ADR-0051): a prompt of the LOCKED session `s` just ended (completed, failed, cancelled,
+   * undelivered, or went back to the queue). A steered prompt ends after or before the turn it joined; only the last
+   * one to end moves the queue: while anything is in flight nothing changes (the turn, or a steer joined to it, still
+   * runs); otherwise a running session (or one waiting on an approval) goes idle, with `lastError` when given, and the
+   * arbiter runs. Approvals are untouched (D-07).
+   */
+  private async afterPromptEnded(tx: Tx, s: SessionRow, lastError?: string | null): Promise<void> {
+    if (await this.hasInFlight(tx, s.id)) return;
+    if (s.status !== "running" && s.status !== "waiting_approval") return;
+    await this.setStatus(tx, s, "idle", lastError !== undefined ? { lastError } : {});
+    await this.tryDispatch(tx, s);
   }
 
   /**
@@ -2073,10 +2084,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       metadata: { promptId: p.id, authorUserId: p.authorUserId, requestedMode: s.permissionMode, reason },
     });
     await this.emitPrompt(tx, p);
-    if (s.status === "running") {
-      await this.setStatus(tx, s, "idle", { lastError: message });
-      await this.tryDispatch(tx, s);
-    }
+    await this.afterPromptEnded(tx, s, message);
   }
 
   // ------------------------------------------------------------------ automatic titles (D-18 … D-20, ADR-0014)
@@ -2311,7 +2319,12 @@ export class WorkSessionService implements DeviceSessionHandler {
       }
       const [requeued] = await tx
         .update(workPrompts)
-        .set({ status: "queued", dispatchedAt: null, accountSwitches: p.accountSwitches + 1 })
+        .set({
+          status: "queued",
+          dispatchedAt: null,
+          steeredInto: null,
+          accountSwitches: p.accountSwitches + 1,
+        })
         .where(and(eq(workPrompts.id, p.id), inArray(workPrompts.status, IN_FLIGHT)))
         .returning();
       if (requeued) await this.emitPrompt(tx, requeued);
@@ -2475,10 +2488,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           )
           .returning();
         if (p) await this.emitPrompt(tx, p);
-        if (s.status === "running" || s.status === "waiting_approval") {
-          await this.setStatus(tx, s, "idle");
-          await this.tryDispatch(tx, s);
-        }
+        await this.afterPromptEnded(tx, s);
         // Refresh the Changes panel after every turn.
         await this.deps.hub.enqueue(tx, {
           deviceId: s.deviceId,
