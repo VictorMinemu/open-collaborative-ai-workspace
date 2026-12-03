@@ -13,7 +13,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT="ocw-whisper-smoke-$$"
 ENV_FILE="$(mktemp -t ocw-whisper-smoke.XXXXXX)"
 MODEL="${OCW_WHISPER_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}"
-printf 'COMPOSE_PROFILES=whisper\nOCW_WHISPER_MODEL=%s\n' "$MODEL" >"$ENV_FILE"
+printf 'COMPOSE_PROFILES=whisper\nOCW_WHISPER_MODEL=%s\nOCW_WHISPER_MODEL_REVISION=%s\n' "$MODEL" "${OCW_WHISPER_MODEL_REVISION:-}" >"$ENV_FILE"
 
 compose() {
   docker compose -p "$PROJECT" --project-directory "$HERE" --env-file "$ENV_FILE" -f "$HERE/compose.yaml" "$@"
