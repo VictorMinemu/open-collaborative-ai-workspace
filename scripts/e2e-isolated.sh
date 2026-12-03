@@ -166,6 +166,9 @@ caller_presidio="${OCW_PRESIDIO_URL-}"
 set -a; . ./.env; set +a
 for kv in ${caller_keep[@]+"${caller_keep[@]}"}; do export "${kv?}"; done
 export OCW_PRESIDIO_URL="$caller_presidio"
+# 07.13.1.1.5 (D-10): the runner never inherits a demo's self-hosted Whisper engine (the `whisper` profile), so
+# Settings › Dictation offers no Self-hosted Whisper in e2e, as in CI.
+export OCW_WHISPER_URL="" OCW_WHISPER_MODEL=""
 swap_path() { node -e 'const u=new URL(process.argv[1]); u.pathname="/"+process.argv[2]; process.stdout.write(u.toString())' "$1" "$2"; }
 E2E_DATABASE_URL="$(swap_path "$DATABASE_URL" "$E2E_DB")"
 E2E_AUTH_DATABASE_URL="$(swap_path "$AUTH_DATABASE_URL" "$E2E_DB")"
@@ -200,6 +203,9 @@ fi
 # point at the fake. The bots' own SearXNG variable stays unset: bot-capabilities.spec expects that option disabled.
 export OCW_CHATGPT_API_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1" OCW_CHATGPT_AUTH_BASE_URL="http://127.0.0.1:$FAKE_PORT/siwc"
 export OCW_AI_MOCK_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1" OCW_AI_SEARXNG_URL="http://127.0.0.1:$FAKE_PORT"
+# 07.13.1.1.5 D-10: Groq and OpenAI dictation answer from the fake (`POST /v1/audio/transcriptions`). TEST-ONLY: the
+# API refuses this variable when NODE_ENV is production.
+export OCW_DICTATION_API_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1"
 # The AI chat specs send many turns a minute as one member; production keeps 30/min/user.
 export OCW_AI_SEND_RATE_LIMIT_PER_MINUTE="${OCW_AI_SEND_RATE_LIMIT_PER_MINUTE:-600}"
 # Attachments: the harness's own Garage with fixed, loopback-only test credentials (never the demo's keys).

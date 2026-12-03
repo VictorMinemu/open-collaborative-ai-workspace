@@ -1,6 +1,6 @@
 import type { Permission } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { accountSections } from "./account-nav";
+import { ACCOUNT_SECTIONS, accountSections } from "./account-nav";
 
 const ids = (grainsOff: readonly Permission[], keep: { connections: boolean; keychain: boolean }) =>
   accountSections((p) => grainsOff.includes(p), keep).map((s) => s.id);
@@ -16,6 +16,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "digest",
       "ai-chat",
       "work-zone",
+      "dictation-language",
       "connections",
       "keychain",
     ]);
@@ -28,13 +29,22 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "notifications",
       "ai-chat",
       "work-zone",
+      "dictation-language",
     ]);
   });
 
   it("Bots off: Keychain stays while the member has keys to manage, so they can find and delete them", () => {
     expect(
       ids(["connector.connect", "vault.use", "automation.create"], { connections: false, keychain: true }),
-    ).toEqual(["profile", "security", "notifications", "ai-chat", "work-zone", "keychain"]);
+    ).toEqual([
+      "profile",
+      "security",
+      "notifications",
+      "ai-chat",
+      "work-zone",
+      "dictation-language",
+      "keychain",
+    ]);
   });
 
   it("Bots off: Connections stays while the member has something to withdraw (#196)", () => {
@@ -54,7 +64,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
         connections: false,
         keychain: true,
       }),
-    ).toEqual(["profile", "security", "notifications", "work-zone", "keychain"]);
+    ).toEqual(["profile", "security", "notifications", "work-zone", "dictation-language", "keychain"]);
   });
 
   it("Work Zone sits right after AI chat and leaves once starting sessions is decided off (07.13.1.1.3 D-05)", () => {
@@ -66,9 +76,33 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "notifications",
       "digest",
       "ai-chat",
+      "dictation-language",
       "connections",
       "keychain",
     ]);
     expect(ids(["work_session.create"], { connections: true, keychain: true })).not.toContain("work-zone");
+  });
+
+  it("Dictation language sits right after Work Zone and leaves once dictation is decided off (07.13.1.1.5 D-03)", () => {
+    const all = ids([], nothingToKeep);
+    expect(all.slice(all.indexOf("work-zone"), all.indexOf("work-zone") + 2)).toEqual([
+      "work-zone",
+      "dictation-language",
+    ]);
+    expect(ACCOUNT_SECTIONS.find((s) => s.id === "dictation-language")).toMatchObject({
+      label: "Dictation language",
+      href: "/settings/dictation-language",
+      permission: "dictation.use",
+    });
+    expect(ids(["dictation.use"], { connections: true, keychain: true })).toEqual([
+      "profile",
+      "security",
+      "notifications",
+      "digest",
+      "ai-chat",
+      "work-zone",
+      "connections",
+      "keychain",
+    ]);
   });
 });

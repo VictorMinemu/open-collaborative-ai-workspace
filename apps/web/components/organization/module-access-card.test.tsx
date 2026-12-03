@@ -1,7 +1,13 @@
 import type { ModuleAccessModuleState, ModuleAccessPerson, ModuleAccessView } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ModuleAccessPanel, ONE_TEAM_HINT, ORG_SWITCH_HINT, offConfirmation } from "./module-access-card";
+import {
+  DICTATION_ENGINE_HINT,
+  ModuleAccessPanel,
+  ONE_TEAM_HINT,
+  ORG_SWITCH_HINT,
+  offConfirmation,
+} from "./module-access-card";
 
 /**
  * The Modules panel (07.3-04, ACCESS-02, P-06, P-07): one switch per catalog module with its state, what an ancestor
@@ -334,5 +340,18 @@ describe("Dictation row (07.13.1.1.5, D-04)", () => {
     expect(row).toContain("Dictation");
     expect(row).toContain("Speak instead of typing in every message box");
     expect(tagOf(html, "module-switch-dictation")).toContain('aria-checked="true"');
+  });
+
+  it("says that dictation works only once an admin chooses an engine (D-04's second condition), on its row only", () => {
+    expect(DICTATION_ENGINE_HINT).toBe(
+      "Works only after an admin chooses an engine in Settings › Dictation.",
+    );
+    const all = ["work_zone", "ai_chats", "bots", "memory", "sandbox", "browser", "dictation"] as const;
+    const html = render(view({ modules: all.map((m) => on(m)) }));
+    expect(rowOf(html, "dictation")).toContain('data-testid="module-dictation-hint"');
+    expect(rowOf(html, "dictation")).toContain(DICTATION_ENGINE_HINT);
+    for (const m of all.filter((m) => m !== "dictation"))
+      expect(rowOf(html, m)).not.toContain("module-dictation-hint");
+    expect(rowOf(html, "dictation")).not.toContain("module-org-hint");
   });
 });
