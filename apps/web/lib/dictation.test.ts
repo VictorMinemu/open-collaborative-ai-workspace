@@ -3,8 +3,10 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import { api } from "./api";
 import {
+  ANOTHER_DICTATION_NOTE,
   autoStopNote,
   bandLevels,
+  claimDictation,
   createDictationRecorder,
   DICTATION_SHORTCUT_LABEL,
   type DictationRecorderDeps,
@@ -24,6 +26,7 @@ import {
   recordingKeyAction,
   recordingLimitMs,
   releaseAction,
+  releaseDictation,
   shortcutAction,
 } from "./dictation";
 import { dictationKeys, transcribeDictation, transcribeMutation } from "./dictation-queries";
@@ -101,6 +104,23 @@ describe("mapCaret: the caret saved at the start, carried through edits made whi
   it("a caret out of range is clamped first", () => {
     expect(mapCaret("abc", 99, "abc")).toBe(3);
     expect(mapCaret("abc", -4, "abc")).toBe(0);
+  });
+});
+
+describe("one dictation per page (review IN-07)", () => {
+  it("a second composer cannot start while the first holds the page's dictation", () => {
+    const a = Symbol("chat");
+    const b = Symbol("thread");
+    expect(claimDictation(a)).toBe(true);
+    expect(claimDictation(a)).toBe(true);
+    expect(claimDictation(b)).toBe(false);
+    // Only the holder releases it.
+    releaseDictation(b);
+    expect(claimDictation(b)).toBe(false);
+    releaseDictation(a);
+    expect(claimDictation(b)).toBe(true);
+    releaseDictation(b);
+    expect(ANOTHER_DICTATION_NOTE).toBe("Another composer is dictating. Finish it first.");
   });
 });
 

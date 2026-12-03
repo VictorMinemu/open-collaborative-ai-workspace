@@ -147,6 +147,25 @@ export function recordingKeyAction(e: {
   return e.phase === "recording" && !modified ? "done" : "swallow";
 }
 
+// ---------------------------------------------------------------- one dictation per page (review IN-07)
+
+/** The composer dictating on this page, if any: one microphone and one Enter target at a time. */
+let pageDictation: symbol | null = null;
+
+export const ANOTHER_DICTATION_NOTE = "Another composer is dictating. Finish it first.";
+
+/** Takes the page's dictation for `owner`; false while another composer holds it. */
+export function claimDictation(owner: symbol): boolean {
+  if (pageDictation !== null && pageDictation !== owner) return false;
+  pageDictation = owner;
+  return true;
+}
+
+/** Gives the page's dictation back; only its holder can. */
+export function releaseDictation(owner: symbol): void {
+  if (pageDictation === owner) pageDictation = null;
+}
+
 // ---------------------------------------------------------------- limits (D-05, D-06)
 
 /** The smaller of the clip limit (5 minutes, or the API's `maxSeconds`) and today's remaining minutes; 0 = none left. */

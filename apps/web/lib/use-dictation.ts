@@ -6,8 +6,10 @@ import { toast } from "sonner";
 import { errorMessage } from "./api";
 import { useDesktop } from "./desktop";
 import {
+  ANOTHER_DICTATION_NOTE,
   autoStopNote,
   bandLevels,
+  claimDictation,
   createDictationRecorder,
   type DictationPhase,
   type DictationRecorder,
@@ -25,6 +27,7 @@ import {
   recordingKeyAction,
   recordingLimitMs,
   releaseAction,
+  releaseDictation,
   shortcutAction,
 } from "./dictation";
 import { useMyDictation, useTranscribe } from "./dictation-queries";
@@ -132,6 +135,8 @@ export function useDictation({
   const mountedRef = useRef(true);
   /** The recording was started by holding Control+M; releasing it finishes. */
   const pttRef = useRef(false);
+  /** This composer's claim on the page's one dictation (review IN-07). */
+  const ownerRef = useRef(Symbol("dictation"));
   // The latest values, read by the window listeners and when the transcript arrives (the member may have typed).
   const valueRef = useRef(value);
   valueRef.current = value;
@@ -162,6 +167,7 @@ export function useDictation({
     pttRef.current = false;
     runRef.current++;
     recorder?.dispose();
+    releaseDictation(ownerRef.current);
     if (phaseRef.current !== "idle") setAnnouncement("Dictation cancelled");
     phaseRef.current = "idle";
     setPhase("idle");
@@ -208,6 +214,7 @@ export function useDictation({
       toast.error(message);
     } finally {
       if (run === runRef.current && mountedRef.current) {
+        releaseDictation(ownerRef.current);
         phaseRef.current = "idle";
         setPhase("idle");
         setElapsedMs(0);
@@ -217,6 +224,13 @@ export function useDictation({
 
   const start = useCallback(() => {
     if (recorderRef.current || offRef.current || phaseRef.current !== "idle") return;
+    // Review IN-07: one composer dictates at a time on a page (one microphone, one Enter target).
+    if (!claimDictation(ownerRef.current)) {
+      pttRef.current = false;
+      setAnnouncement(ANOTHER_DICTATION_NOTE);
+      toast.info(ANOTHER_DICTATION_NOTE);
+      return;
+    }
     const textarea = textareaRef.current;
     caretRef.current =
       textarea && document.activeElement === textarea ? textarea.selectionEnd : valueRef.current.length;
@@ -266,6 +280,7 @@ export function useDictation({
         if (run !== runRef.current) return;
         recorderRef.current = null;
         pttRef.current = false;
+        releaseDictation(ownerRef.current);
         phaseRef.current = "idle";
         setPhase("idle");
         const message = recorderErrorMessage(err, micContextRef.current);
@@ -348,11 +363,13 @@ export function useDictation({
   // Unmount releases the microphone and drops any transcript still on its way.
   useEffect(() => {
     mountedRef.current = true;
+    const owner = ownerRef.current;
     return () => {
       mountedRef.current = false;
       runRef.current++;
       recorderRef.current?.dispose();
       recorderRef.current = null;
+      releaseDictation(owner);
     };
   }, []);
 
