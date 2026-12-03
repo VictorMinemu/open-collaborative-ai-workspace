@@ -563,7 +563,7 @@ describe("language and spelling prompt (D-03)", () => {
 
     const res = await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" });
     expect(res.status).toBe(200);
-    const prompt = (transcriptions()[0]?.body as Record<string, string>).prompt ?? "";
+    const prompt = String((transcriptions()[0]?.body as Record<string, string> | undefined)?.prompt ?? "");
     expect(prompt).toContain("Proyecto Ñandú");
     expect(prompt.indexOf("Proyecto Ñandú")).toBeLessThan(prompt.indexOf("Relleno"));
   });
