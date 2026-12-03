@@ -24,7 +24,7 @@
 // - runtime updates never cut a turn (07.11 D-03a): `retireIdle()` closes only the CLI processes of sessions with
 //   no turn in flight; such a session is `dormant` and relaunches with `resume` on its next prompt or settings change.
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, type UUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import {
@@ -42,6 +42,7 @@ import {
 import {
   type ApprovalDecision,
   minMode,
+  PERMISSION_MODE_RANK,
   PermissionMode,
   type PromptPayload,
   type RuntimeCatalog,
@@ -164,6 +165,12 @@ interface PendingApproval {
   settle(outcome: ApprovalOutcome, comment?: string): void;
 }
 
+interface SteerItem {
+  prompt: PromptPayload;
+  into: string;
+  state: "pending" | "joined" | "own";
+}
+
 /** 07.18: the pool token account a session runs on (null = the device's own login). Memory only. */
 type SessionAccount = { ref: string; label: string; oauthToken: string };
 
@@ -202,6 +209,12 @@ interface Session {
   abort: AbortController;
   queue: PromptPayload[];
   running: PromptPayload | null;
+  /**
+   * 07.13.1.1.4 (D-05, ADR-0051): steers sent into a running turn (`into` = its prompt), in send order. `pending` =
+   * not echoed yet; `joined` = an SDK message of that turn echoed it (ends with the turn); `own` = the turn ended
+   * without it and the CLI still holds it, so it runs as its own next turn.
+   */
+  steering: SteerItem[];
   interruptRequested: boolean;
   approvals: Map<string, PendingApproval>;
   sessionAllowedTools: Set<string>;
@@ -269,7 +282,19 @@ export function childEnv(
   };
 }
 
-function toUserMessage(prompt: PromptPayload): SDKUserMessage {
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The SDK's `uuid` is a canonical UUID; the API's prompt ids always are (07.13.1.1.4). */
+function isUuid(id: string): id is UUID {
+  return UUID_RE.test(id);
+}
+
+/**
+ * The user message of a prompt. 07.13.1.1.4 (D-05, ADR-0051): `uuid` = the prompt id (UUIDs only), so the CLI's echo
+ * (`user_message_uuid(s)`) names which sends a turn consumed; a steer adds `priority: "next"` (taken at the next tool
+ * boundary). Never `"now"`: it cancels in-flight tools.
+ */
+function toUserMessage(prompt: PromptPayload, priority?: "next"): SDKUserMessage {
   const content =
     prompt.images && prompt.images.length > 0
       ? [
@@ -280,7 +305,13 @@ function toUserMessage(prompt: PromptPayload): SDKUserMessage {
           { type: "text" as const, text: prompt.text },
         ]
       : prompt.text;
-  return { type: "user", message: { role: "user", content }, parent_tool_use_id: null };
+  return {
+    type: "user",
+    message: { role: "user", content },
+    parent_tool_use_id: null,
+    ...(isUuid(prompt.promptId) ? { uuid: prompt.promptId } : {}),
+    ...(priority ? { priority } : {}),
+  };
 }
 
 export class ClaudeCodeRuntime implements AgentRuntime {
@@ -288,7 +319,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   get capabilities(): RuntimeCapabilities {
     return {
-      supportsSteer: false,
+      // 07.13.1.1.4 (D-05): a steer rides the live streaming input with priority "next".
+      supportsSteer: true,
       supportsResume: true,
       // `auto` confirmed by the 2.1.289 settings fixture (setPermissionMode("auto") → init permissionMode "auto").
       // `fullAccess` only while this device's opt-in is on (ADR-0012).
@@ -499,6 +531,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       abort,
       queue: [],
       running: null,
+      steering: [],
       interruptRequested: false,
       approvals: new Map(),
       sessionAllowedTools: new Set(),
@@ -677,6 +710,35 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       return;
     }
     await this.dispatch(s, prompt);
+  }
+
+  /**
+   * 07.13.1.1.4 (D-05, D-07, ADR-0051): the prompt rides the live streaming input with `priority: "next"`, so the CLI
+   * folds it into the running turn at its next tool boundary (or, after a text-only reply, keeps it for its own turn).
+   * The echo confirms the join (`consume`). It runs as a normal prompt instead when no turn is live (the main message
+   * not pushed yet, a retired or closing process), prompts already wait in the adapter, it carries images, it is a
+   * slash command, or its author's cap is below the running turn's mode (P-07). A pending approval is left alone.
+   */
+  async steer(sessionId: string, prompt: PromptPayload): Promise<void> {
+    const s = this.get(sessionId);
+    refuseSlashCommand(prompt.text);
+    if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
+    const running = s.running;
+    const live =
+      running !== null && !s.dormant && !s.input.isClosed && s.mapper.currentPromptId === running.promptId;
+    const configured = s.configured.permissionMode;
+    const cap = minMode(configured, prompt.permissionMode ?? configured);
+    if (
+      !live ||
+      s.queue.length > 0 ||
+      (prompt.images?.length ?? 0) > 0 ||
+      slashDisposition(prompt.text, "claude-code") !== null ||
+      PERMISSION_MODE_RANK[cap] < PERMISSION_MODE_RANK[s.applied.permissionMode]
+    ) {
+      return this.prompt(sessionId, prompt);
+    }
+    s.steering.push({ prompt, into: running.promptId, state: "pending" });
+    s.input.push(toUserMessage(prompt, "next"));
   }
 
   /**
@@ -1045,6 +1107,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         }
         // 07.18 (PD-05): limits and usage go out before this message's events (so before the turn's prompt.completed).
         this.noteAccount(s, message);
+        // 07.13.1.1.4 (D-05): an echo of a pending steer, before this message's events (so before prompt.completed).
+        this.noteSteerEcho(s, message);
         for (const ev of s.mapper.map(message)) {
           // Session state is owned by the adapter (prompt lifecycle + approvals), not the SDK.
           if (ev.type === "session.state") continue;
@@ -1053,6 +1117,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           if (ev.type === "prompt.completed") {
             if (s.interruptRequested) ev.interrupted = true;
             this.emit(s, ev);
+            this.endSteers(s, ev, message);
             void this.onTurnComplete(s).catch((err: unknown) =>
               this.log.error("next turn failed", { sessionId: s.id, error: errorMessage(err) }),
             );
@@ -1105,9 +1170,72 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     return s.bypass && s.applied.permissionMode === "fullAccess" && this.allowFullAccess();
   }
 
+  /** 07.13.1.1.4 (D-05): a running turn's message echoing a pending steer joins it (`prompt.steered`, once). */
+  private noteSteerEcho(s: Session, message: SDKMessage): void {
+    const turn = s.running?.promptId;
+    if (!turn || s.steering.length === 0) return;
+    const uuids = echoedUuids(message);
+    if (uuids.length === 0) return;
+    for (const item of s.steering) {
+      if (item.state !== "pending" || item.into !== turn || !uuids.includes(item.prompt.promptId)) continue;
+      item.state = "joined";
+      this.emit(s, { type: "prompt.steered", promptId: item.prompt.promptId, intoPromptId: turn });
+    }
+  }
+
+  /**
+   * 07.13.1.1.4 (D-03, D-05): the running turn ended (`ev`, from `result`). Its joined steers end with it (zero usage,
+   * the turn's flags); `own` steers the result echoes ran inside it (the CLI coalesced them): started and ended too.
+   * Every other steer was not taken: with `queued_turn_count === 0` the CLI dropped it, so it goes back to the head of
+   * the adapter's queue and is re-sent as a normal turn; otherwise (absent or > 0) the CLI still holds it and runs it
+   * as its own next turn (`onTurnComplete`).
+   */
+  private endSteers(
+    s: Session,
+    ev: Extract<SessionEvent, { type: "prompt.completed" }>,
+    message: SDKMessage,
+  ): void {
+    if (s.steering.length === 0) return;
+    const end = { isError: ev.isError === true, interrupted: ev.interrupted === true };
+    const uuids = echoedUuids(message);
+    const dropped = queuedTurnCount(message) === 0;
+    const keep: SteerItem[] = [];
+    const resend: PromptPayload[] = [];
+    for (const item of s.steering) {
+      const id = item.prompt.promptId;
+      if (item.state === "joined") {
+        if (item.into === ev.promptId) this.emit(s, steerCompleted(id, end));
+        else keep.push(item);
+      } else if (item.state === "own" && uuids.includes(id)) {
+        this.emit(s, { type: "prompt.started", promptId: id });
+        this.emit(s, steerCompleted(id, end));
+      } else if (dropped) {
+        resend.push(item.prompt);
+      } else {
+        item.state = "own";
+        keep.push(item);
+      }
+    }
+    s.steering = keep;
+    s.queue.unshift(...resend);
+  }
+
   private async onTurnComplete(s: Session): Promise<void> {
     s.running = null;
     s.interruptRequested = false;
+    // 07.13.1.1.4 (D-05): a steer the CLI kept runs now as its own turn; it is already in the CLI, so nothing is pushed.
+    const own = s.stopping ? -1 : s.steering.findIndex((item) => item.state === "own");
+    if (own >= 0) {
+      const [item] = s.steering.splice(own, 1);
+      if (item) {
+        s.running = item.prompt;
+        s.limitReported = false;
+        s.mapper.currentPromptId = item.prompt.promptId;
+        this.emit(s, { type: "prompt.started", promptId: item.prompt.promptId });
+        this.emit(s, { type: "session.state", status: "running" });
+        return;
+      }
+    }
     const next = s.queue.shift();
     if (next && !s.stopping) {
       await this.dispatch(s, next);
@@ -1141,6 +1269,14 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       });
       s.running = null;
     }
+    // 07.13.1.1.4: every steer not yet ended (joined, pending or kept for its own turn) ends with the process.
+    for (const item of s.steering) {
+      this.emit(
+        s,
+        steerCompleted(item.prompt.promptId, { isError: true, interrupted: s.interruptRequested }),
+      );
+    }
+    s.steering = [];
     if (error) {
       this.emit(s, { type: "session.error", message: error });
       this.emit(s, { type: "session.state", status: "failed" });
@@ -1378,9 +1514,38 @@ function tokenAccountOf(account: RuntimeAccount | null | undefined): SessionAcco
   return { ref: account.ref, label: account.label, oauthToken: account.oauthToken };
 }
 
-/** A turn in flight: running, waiting on an approval or with prompts queued in the adapter (07.11 D-03). */
+/**
+ * A turn in flight: running, waiting on an approval, with prompts queued in the adapter (07.11 D-03) or a steer not
+ * yet ended (07.13.1.1.4).
+ */
 function isBusy(s: Session): boolean {
-  return s.running !== null || s.queue.length > 0 || s.approvals.size > 0;
+  return s.running !== null || s.queue.length > 0 || s.approvals.size > 0 || s.steering.length > 0;
+}
+
+/** A steer's own `prompt.completed`: zero usage (the running turn's asker pays, D-06) and the turn's end flags. */
+function steerCompleted(promptId: string, end: { isError: boolean; interrupted: boolean }): SessionEvent {
+  return {
+    type: "prompt.completed",
+    promptId,
+    usage: { inputTokens: 0, outputTokens: 0 },
+    ...(end.isError ? { isError: true } : {}),
+    ...(end.interrupted ? { interrupted: true } : {}),
+  };
+}
+
+/** The sends an SDK message says its turn consumed (`user_message_uuids`, else `[user_message_uuid]`). */
+function echoedUuids(message: SDKMessage): readonly string[] {
+  if (message.type !== "assistant" && message.type !== "result") return [];
+  const m = message as { user_message_uuid?: unknown; user_message_uuids?: unknown };
+  if (Array.isArray(m.user_message_uuids)) return m.user_message_uuids.filter((u) => typeof u === "string");
+  return typeof m.user_message_uuid === "string" ? [m.user_message_uuid] : [];
+}
+
+/** The CLI's count of sends still waiting after a result; undefined when it did not say (fatal or older). */
+function queuedTurnCount(message: SDKMessage): number | undefined {
+  if (message.type !== "result") return undefined;
+  const n = (message as { queued_turn_count?: unknown }).queued_turn_count;
+  return typeof n === "number" ? n : undefined;
 }
 
 /**
