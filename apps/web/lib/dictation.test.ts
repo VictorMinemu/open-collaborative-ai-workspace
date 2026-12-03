@@ -13,6 +13,7 @@ import {
   formatElapsed,
   insertAtCaret,
   type MediaStreamLike,
+  MIC_LOST_NOTE,
   micBlockedMessage,
   pickRecordingMime,
   platformOf,
@@ -118,6 +119,22 @@ describe("formatElapsed", () => {
 
 interface FakeTrack {
   stop: Mock<() => void>;
+  addEventListener(type: "ended", listener: () => void): void;
+  /** The device went away (unplugged, revoked): fires `ended`. */
+  end(): void;
+}
+
+function fakeTrack(): FakeTrack {
+  const listeners: Array<() => void> = [];
+  return {
+    stop: vi.fn<() => void>(),
+    addEventListener: (_type, listener) => {
+      listeners.push(listener);
+    },
+    end: () => {
+      for (const l of listeners) l();
+    },
+  };
 }
 
 class FakeMediaRecorder {
@@ -146,24 +163,32 @@ class FakeMediaRecorder {
   emit(text: string) {
     this.ondataavailable?.({ data: new Blob([text]) });
   }
+  /** Set false for a browser that never fires `stop` (e.g. `stop()` on a recorder that is already inactive). */
+  firesStop = true;
   stop() {
+    if (this.state === "inactive") return;
     this.state = "inactive";
     queueMicrotask(() => {
       this.emit("|tail");
-      this.onstop?.();
+      if (this.firesStop) this.onstop?.();
     });
+  }
+  /** Its tracks ended: the recorder goes inactive and flushes by itself (the spec's behaviour). */
+  endByItself() {
+    this.stop();
   }
 }
 
 function harness(over: Partial<DictationRecorderDeps> = {}) {
   FakeMediaRecorder.instances = [];
-  const tracks: FakeTrack[] = [{ stop: vi.fn<() => void>() }, { stop: vi.fn<() => void>() }];
+  const tracks: FakeTrack[] = [fakeTrack(), fakeTrack()];
   const stream: MediaStreamLike = { getTracks: () => tracks };
   const getUserMedia = vi.fn(async (_c: MediaStreamConstraints) => stream);
   let clock = 1_000;
   let tick: (() => void) | null = null;
   const cleared: unknown[] = [];
   const snapshots: RecorderSnapshot[] = [];
+  const timeouts: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
   const deps: DictationRecorderDeps = {
     getUserMedia,
     MediaRecorder: FakeMediaRecorder,
@@ -175,6 +200,14 @@ function harness(over: Partial<DictationRecorderDeps> = {}) {
     clearInterval: (id) => {
       cleared.push(id);
       tick = null;
+    },
+    setTimeout: (fn, ms) => {
+      timeouts.push({ fn, ms, cleared: false });
+      return timeouts.length - 1;
+    },
+    clearTimeout: (id) => {
+      const t = timeouts[id as number];
+      if (t) t.cleared = true;
     },
     maxMs: 300_000,
     onChange: (s) => snapshots.push(s),
@@ -191,6 +224,10 @@ function harness(over: Partial<DictationRecorderDeps> = {}) {
     advance(ms: number) {
       clock += ms;
       tick?.();
+    },
+    /** Runs the timeouts still pending. */
+    runTimeouts() {
+      for (const t of timeouts.splice(0)) if (!t.cleared) t.fn();
     },
   };
 }
@@ -486,6 +523,97 @@ describe("the recorder stops by itself at maxMs", () => {
     const result = await h.recorder.stop();
     expect(result).toMatchObject({ autoStopped: true, durationMs: 30_000 });
     for (const t of h.tracks) expect(t.stop).toHaveBeenCalled();
+  });
+});
+
+describe("the microphone goes away mid-recording (review WR-04)", () => {
+  it("a track that ends tells the caller once, and Done keeps what was recorded", async () => {
+    const onInterrupted = vi.fn();
+    const h = harness({ onInterrupted });
+    await h.recorder.start();
+    h.media().emit("abc");
+    h.advance(4_000);
+    h.tracks[0]?.end();
+    h.tracks[1]?.end();
+    expect(onInterrupted).toHaveBeenCalledTimes(1);
+    const result = await h.recorder.stop();
+    expect(await result?.blob.text()).toBe("abc|tail");
+    expect(result?.durationMs).toBe(4_000);
+    for (const t of h.tracks) expect(t.stop).toHaveBeenCalled();
+    expect(h.snapshots.at(-1)?.phase).toBe("idle");
+  });
+
+  it("a recorder that stops by itself before anyone asks keeps its clip for the next stop()", async () => {
+    const onInterrupted = vi.fn();
+    const h = harness({ onInterrupted });
+    await h.recorder.start();
+    h.media().emit("abc");
+    h.advance(2_000);
+    h.media().endByItself();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onInterrupted).toHaveBeenCalledTimes(1);
+    const result = await h.recorder.stop();
+    expect(await result?.blob.text()).toBe("abc|tail");
+    // Given once.
+    expect(await h.recorder.stop()).toBeNull();
+  });
+
+  it("Done on a recorder that went inactive and never fires stop still resolves, with the chunks", async () => {
+    const h = harness();
+    await h.recorder.start();
+    h.media().emit("abc");
+    h.media().firesStop = false;
+    h.media().state = "inactive";
+    const pending = h.recorder.stop();
+    h.runTimeouts();
+    const result = await pending;
+    expect(await result?.blob.text()).toBe("abc");
+    for (const t of h.tracks) expect(t.stop).toHaveBeenCalled();
+  });
+
+  it("a recorder error tells the caller, and the clip so far is kept", async () => {
+    const onInterrupted = vi.fn();
+    const h = harness({ onInterrupted });
+    await h.recorder.start();
+    h.media().emit("abc");
+    h.media().onerror?.();
+    expect(onInterrupted).toHaveBeenCalledTimes(1);
+    const result = await h.recorder.stop();
+    expect(await result?.blob.text()).toBe("abc|tail");
+  });
+
+  it("a stop() that throws keeps the clip instead of dropping it", async () => {
+    const h = harness();
+    await h.recorder.start();
+    h.media().emit("abc");
+    h.media().stop = () => {
+      throw new Error("InvalidStateError");
+    };
+    const result = await h.recorder.stop();
+    expect(await result?.blob.text()).toBe("abc");
+  });
+
+  it("dispose() while a stop is pending settles it with nothing", async () => {
+    const h = harness();
+    await h.recorder.start();
+    h.media().firesStop = false;
+    const pending = h.recorder.stop();
+    h.recorder.dispose();
+    expect(await pending).toBeNull();
+    for (const t of h.tracks) expect(t.stop).toHaveBeenCalled();
+  });
+
+  it("the fixed line says the clip is still transcribed", () => {
+    expect(MIC_LOST_NOTE).toBe("The microphone stopped. Transcribing what was recorded.");
+  });
+
+  it("a normal Done is no interruption", async () => {
+    const onInterrupted = vi.fn();
+    const h = harness({ onInterrupted });
+    await h.recorder.start();
+    await h.recorder.stop();
+    expect(onInterrupted).not.toHaveBeenCalled();
   });
 });
 

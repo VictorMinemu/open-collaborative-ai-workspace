@@ -125,6 +125,9 @@ export function recordingLimitMs({
   return left <= 0 ? 0 : Math.min(clip, left);
 }
 
+/** Review WR-04: the one line when the microphone went away mid-recording; what was recorded is still transcribed. */
+export const MIC_LOST_NOTE = "The microphone stopped. Transcribing what was recorded.";
+
 /** Why the microphone is off for the rest of the day, else null. */
 export function dictationBlockedReason(limitMs: number): string | null {
   return limitMs <= 0 ? "You've used today's dictation minutes." : null;
@@ -226,8 +229,14 @@ export interface RecordingResult {
   autoStopped: boolean;
 }
 
+export interface MediaTrackLike {
+  stop(): void;
+  /** `ended`: the device went away (unplugged, revoked, the tab's microphone blocked). */
+  addEventListener?(type: "ended", listener: () => void): void;
+}
+
 export interface MediaStreamLike {
-  getTracks(): ReadonlyArray<{ stop(): void }>;
+  getTracks(): ReadonlyArray<MediaTrackLike>;
 }
 
 export interface MediaRecorderLike {
@@ -260,12 +269,20 @@ export interface DictationRecorderDeps {
   now(): number;
   setInterval(fn: () => void, ms: number): unknown;
   clearInterval(id: unknown): void;
+  /** For the grace after a stop whose `stop` event never comes; without it, that wait has no end. */
+  setTimeout?(fn: () => void, ms: number): unknown;
+  clearTimeout?(id: unknown): void;
   createMeter?: (stream: MediaStreamLike) => LevelMeter | null;
   /** The recording stops by itself here (5 minutes, or the member's remaining daily minutes). */
   maxMs: number;
   onChange(snapshot: RecorderSnapshot): void;
   /** Called once when the recorder stopped itself; the caller then takes the result with `stop()`. */
   onAutoStop?: () => void;
+  /**
+   * Review WR-04: called once when the microphone went away mid-recording (a track ended, the recorder errored or
+   * stopped on its own); the caller then takes what was recorded with `stop()`.
+   */
+  onInterrupted?: () => void;
 }
 
 export interface DictationRecorder {
@@ -281,6 +298,8 @@ export interface DictationRecorder {
 
 const TIMESLICE_MS = 1_000;
 const TICK_MS = 100;
+/** How long Done waits for a `stop` event that may never come before it takes the chunks it has. */
+const STOP_GRACE_MS = 1_500;
 const SILENT = [0, 0, 0, 0, 0];
 
 function errorKind(err: unknown): DictationRecorderError["kind"] {
@@ -311,8 +330,48 @@ export function createDictationRecorder(deps: DictationRecorderDeps): DictationR
   /** Bumped by cancel/dispose so a getUserMedia that resolves later is released at once. */
   let generation = 0;
   let finishing: Promise<RecordingResult | null> | null = null;
+  // Review WR-04, per recording: who waits for the result, the result when nobody asked yet, when it ended.
+  let settle: ((result: RecordingResult | null) => void) | null = null;
+  let kept: RecordingResult | null = null;
+  let endedAt: number | null = null;
+  let finalized = false;
+  let interrupted = false;
+  let grace: unknown = null;
 
   const emit = () => deps.onChange({ phase, elapsedMs, levels: [...levels] });
+
+  /** The recording's result, once: to whoever waits in `stop()`, else kept for the next `stop()`. */
+  function finalize(ok: boolean) {
+    if (finalized) return;
+    finalized = true;
+    if (grace !== null) deps.clearTimeout?.(grace);
+    grace = null;
+    // Clamped to the limit: the last tick may land a little past it, and the API refuses a clip over the limit.
+    const end = endedAt ?? deps.now();
+    const durationMs = Math.min(Math.max(0, end - startedAt), deps.maxMs > 0 ? deps.maxMs : Infinity);
+    const result: RecordingResult | null = ok
+      ? { blob: new Blob(chunks, { type: mimeType }), durationMs, mimeType, autoStopped }
+      : null;
+    if (media) {
+      media.ondataavailable = null;
+      media.onstop = null;
+      media.onerror = null;
+    }
+    reset();
+    const waiting = settle;
+    settle = null;
+    finishing = null;
+    if (waiting) waiting(result);
+    else kept = result;
+  }
+
+  /** The microphone went away by itself: tell the caller once (a Done in progress is no interruption). */
+  function interrupt() {
+    if (phase !== "recording" || interrupted || settle) return;
+    interrupted = true;
+    endedAt ??= deps.now();
+    deps.onInterrupted?.();
+  }
 
   function release() {
     if (timer !== null) deps.clearInterval(timer);
@@ -352,6 +411,11 @@ export function createDictationRecorder(deps: DictationRecorderDeps): DictationR
     const mine = ++generation;
     autoStopped = false;
     finishing = null;
+    settle = null;
+    kept = null;
+    endedAt = null;
+    finalized = false;
+    interrupted = false;
     phase = "requesting";
     emit();
     let granted: MediaStreamLike;
@@ -379,10 +443,22 @@ export function createDictationRecorder(deps: DictationRecorderDeps): DictationR
       media.ondataavailable = (e) => {
         if (e.data.size > 0) chunks.push(e.data);
       };
+      // Review WR-04: the recorder stops by itself when its tracks end, and fires `error` before stopping. Either way
+      // the chunks so far are kept and the caller is told; a stop the caller asked for is no interruption.
+      media.onstop = () => {
+        if (!settle) interrupt();
+        finalize(true);
+      };
+      media.onerror = () => interrupt();
       media.start(TIMESLICE_MS);
     } catch {
       reset();
       throw { kind: "failed" } satisfies DictationRecorderError;
+    }
+    for (const track of granted.getTracks()) {
+      track.addEventListener?.("ended", () => {
+        if (mine === generation) interrupt();
+      });
     }
     meter = deps.createMeter?.(granted) ?? null;
     startedAt = deps.now();
@@ -393,31 +469,35 @@ export function createDictationRecorder(deps: DictationRecorderDeps): DictationR
     emit();
   }
 
+  /**
+   * Stops and resolves what was recorded. Always settles (review WR-04): a recorder that already stopped by itself
+   * gives its kept clip; one that is inactive, or whose `stop()` throws, gives the chunks so far, at once or after a
+   * short grace for the `stop` event that flushes the last chunk.
+   */
   function stop(): Promise<RecordingResult | null> {
     if (finishing) return finishing;
+    if (kept) {
+      const result = kept;
+      kept = null;
+      return Promise.resolve(result);
+    }
     const recorder = media;
-    if (phase !== "recording" || !recorder) return Promise.resolve(null);
-    // Clamped to the limit: the last tick may land a little past it, and the API refuses a clip over the limit.
-    const durationMs = Math.min(Math.max(0, deps.now() - startedAt), deps.maxMs > 0 ? deps.maxMs : Infinity);
+    if (phase !== "recording" || !recorder || finalized) return Promise.resolve(null);
+    endedAt ??= deps.now();
     if (timer !== null) deps.clearInterval(timer);
     timer = null;
-    finishing = new Promise<RecordingResult | null>((resolve) => {
-      const finish = (ok: boolean) => {
-        const blob = new Blob(chunks, { type: mimeType });
-        const result: RecordingResult | null = ok ? { blob, durationMs, mimeType, autoStopped } : null;
-        reset();
-        finishing = null;
-        resolve(result);
-      };
-      recorder.onstop = () => finish(true);
-      recorder.onerror = () => finish(false);
+    const pending = new Promise<RecordingResult | null>((resolve) => {
+      settle = resolve;
       try {
-        recorder.stop();
+        if (recorder.state !== "inactive") recorder.stop();
       } catch {
-        finish(false);
+        finalize(true);
+        return;
       }
+      if (!finalized && deps.setTimeout) grace = deps.setTimeout(() => finalize(true), STOP_GRACE_MS);
     });
-    return finishing;
+    if (!finalized) finishing = pending;
+    return pending;
   }
 
   function dispose() {
@@ -432,8 +512,16 @@ export function createDictationRecorder(deps: DictationRecorderDeps): DictationR
         // Already stopped.
       }
     }
+    if (grace !== null) deps.clearTimeout?.(grace);
+    grace = null;
+    finalized = true;
+    kept = null;
     finishing = null;
+    const waiting = settle;
+    settle = null;
     if (phase !== "idle" || stream) reset();
+    // A Done still waiting gets nothing (WR-04): its promise never hangs.
+    waiting?.(null);
   }
 
   return {

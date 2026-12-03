@@ -18,6 +18,7 @@ import {
   type LevelMeter,
   type MediaRecorderCtor,
   type MediaStreamLike,
+  MIC_LOST_NOTE,
   platformOf,
   recorderErrorMessage,
   recordingKeyAction,
@@ -222,6 +223,8 @@ export function useDictation({
       now: () => performance.now(),
       setInterval: (fn, ms) => window.setInterval(fn, ms),
       clearInterval: (id) => window.clearInterval(id as number),
+      setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimeout: (id) => window.clearTimeout(id as number),
       createMeter: createAudioMeter,
       maxMs,
       onChange: (s) => {
@@ -238,6 +241,13 @@ export function useDictation({
         const note = autoStopNote(maxMs);
         toast.info(note);
         setAnnouncement(note);
+        void done();
+      },
+      // Review WR-04: the microphone went away (unplugged, revoked): stop cleanly and keep what was recorded.
+      onInterrupted: () => {
+        if (run !== runRef.current) return;
+        toast.info(MIC_LOST_NOTE);
+        setAnnouncement(MIC_LOST_NOTE);
         void done();
       },
     });
