@@ -91,18 +91,27 @@ function syntheticMicFallback(timeoutMs: number): void {
   const media = navigator.mediaDevices;
   if (!media?.getUserMedia) return;
   const real = media.getUserMedia.bind(media);
-  const synthetic = (): MediaStream => {
+  // Review IN-09: the tone is started inside the first click (a user gesture), so the autoplay policy never leaves
+  // its AudioContext suspended when it is needed from a timer later.
+  let tone: MediaStream | null = null;
+  const prepare = (): MediaStream => {
+    if (tone) return tone;
     const audio = new AudioContext();
-    const tone = audio.createOscillator();
+    const oscillator = audio.createOscillator();
     const gain = audio.createGain();
     const out = audio.createMediaStreamDestination();
-    tone.frequency.value = 440;
+    oscillator.frequency.value = 440;
     gain.gain.value = 0.3;
-    tone.connect(gain).connect(out);
-    tone.start();
+    oscillator.connect(gain).connect(out);
+    oscillator.start();
     void audio.resume();
+    tone = out.stream;
+    return tone;
+  };
+  window.addEventListener("pointerdown", () => void prepare(), { capture: true, once: true });
+  const synthetic = (): MediaStream => {
     (window as unknown as { __ocwSyntheticMic?: boolean }).__ocwSyntheticMic = true;
-    return out.stream;
+    return prepare();
   };
   media.getUserMedia = (constraints?: MediaStreamConstraints) => {
     if (!constraints?.audio) return real(constraints);
@@ -204,6 +213,11 @@ async function startRecording(page: Page, scope: Locator, mic: Locator): Promise
   const synthetic = await page.evaluate(
     () => (window as unknown as { __ocwSyntheticMic?: boolean }).__ocwSyntheticMic === true,
   );
+  // Review IN-09: on Linux (CI) Chromium's fake capture device must answer; the tone may only stand in elsewhere.
+  expect(
+    synthetic && process.platform === "linux",
+    "Chromium's fake capture device did not answer on Linux: the capture path is broken",
+  ).toBe(false);
   if (synthetic) {
     test.info().annotations.push({
       type: "microphone",
