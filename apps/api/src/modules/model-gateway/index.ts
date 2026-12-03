@@ -44,6 +44,15 @@ import {
 import { loadAiChatPolicy } from "./policy";
 import { mockLanguageModel, type OrgProviderKind, orgLanguageModel, orgModelCaps } from "./registry";
 import { registerModelRoutes } from "./routes";
+import {
+  type ResolvedTranscription,
+  runTranscription,
+  selfHostedTranscription,
+  type TranscriptionChoice,
+  TranscriptionError,
+  type TranscriptionInput,
+  type TranscriptionOutcome,
+} from "./transcription";
 
 /**
  * Model Gateway (P-04): the ONLY module that imports `@ai-sdk/*` and the only place a `LanguageModel` is built,
@@ -51,6 +60,7 @@ import { registerModelRoutes } from "./routes";
  * the metered Vercel AI Gateway). `chatgpt_plan` uses the REQUESTER's own credential only (D-01: never pooled);
  * `org_key` uses an organization provider key, resolved only through its SecretReference (D-07, P-10) and governed
  * by the same allowed-models list as bots (`allowedModels`); `mock` exists only with `OCW_MODEL_PROVIDER=mock`.
+ * 07.13.1.1.5: the dictation `TranscriptionModel` is built here too (`transcription.ts`), and only here.
  */
 
 export { credentialOf, planStatusOf } from "./chatgpt-plan/credentials";
@@ -64,6 +74,17 @@ export {
 export { loadAiChatPolicy, webPolicyReason } from "./policy";
 /** For the opt-in metered eval (06-09): the same provider instance an organization key gets, never a model string. */
 export { type OrgProviderKind, orgLanguageModel } from "./registry";
+/** 07.13.1.1.5: dictation's names (the `dictation` module never builds a model itself). */
+export {
+  DICTATION_ENGINE_TIMEOUT_MS,
+  type ResolvedTranscription,
+  type TranscriptionChoice,
+  TranscriptionError,
+  type TranscriptionErrorCode,
+  type TranscriptionInput,
+  type TranscriptionKey,
+  type TranscriptionOutcome,
+} from "./transcription";
 
 export interface ResolvedModel {
   ref: ModelRef;
@@ -99,6 +120,15 @@ export interface ModelGateway {
    * tool states are computed from (05-11).
    */
   capsOf(tx: Tx, ref: ModelRef, requesterUserId: string): Promise<ModelCaps>;
+  /**
+   * 07.13.1.1.5 (D-01, D-05): the organization's dictation model for `choice`, with its key resolved in `tx` (never
+   * returned). Throws `TranscriptionError("not_configured")` when the engine cannot be used right now.
+   */
+  resolveTranscription(tx: Tx, choice: TranscriptionChoice): Promise<ResolvedTranscription>;
+  /** One transcription, outside any transaction; throws `TranscriptionError` only. */
+  transcribe(resolved: ResolvedTranscription, input: TranscriptionInput): Promise<TranscriptionOutcome>;
+  /** Whether Settings › Models holds a key each cloud dictation engine may reuse. */
+  transcriptionModelsKeys(tx: Tx): Promise<{ groq: boolean; openai: boolean }>;
 }
 
 const PLAN_PROVIDER_LABEL = "ChatGPT plan";
@@ -334,6 +364,19 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
 
   const gateway: ModelGateway = {
     classify,
+
+    async resolveTranscription(_tx, choice) {
+      if (choice.engine === "self_hosted") return selfHostedTranscription(core.env, fetchImpl);
+      throw new TranscriptionError("not_configured");
+    },
+
+    transcribe(resolved, input) {
+      return runTranscription(resolved, input, core.log);
+    },
+
+    async transcriptionModelsKeys(_tx) {
+      return { groq: false, openai: false };
+    },
 
     labelOf(ref) {
       if (ref.backend === "mock") return MOCK_LABEL;
