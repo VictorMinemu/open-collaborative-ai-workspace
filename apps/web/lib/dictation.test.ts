@@ -503,14 +503,37 @@ describe("releaseAction: letting go finishes push-to-talk", () => {
 });
 
 describe("recordingKeyAction: Enter and Esc while dictating never reach the composer", () => {
-  const k = (key: string, phase: Parameters<typeof recordingKeyAction>[0]["phase"], shiftKey = false) =>
-    recordingKeyAction({ key, shiftKey, phase });
+  type Phase = Parameters<typeof recordingKeyAction>[0]["phase"];
+  const none = { shiftKey: false, ctrlKey: false, metaKey: false, altKey: false };
+  const k = (key: string, phase: Phase, shiftKey = false) =>
+    recordingKeyAction({ ...none, key, shiftKey, phase });
 
   it("recording: Esc cancels, Enter is Done, Shift+Enter stays a newline", () => {
     expect(k("Escape", "recording")).toBe("cancel");
     expect(k("Enter", "recording")).toBe("done");
     expect(k("Enter", "recording", true)).toBeNull();
     expect(k("a", "recording")).toBeNull();
+  });
+
+  it("review WR-07: every other Enter combination is swallowed while dictating, so no submit shortcut fires", () => {
+    const combos = [
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { ctrlKey: true, shiftKey: true },
+      { metaKey: true, shiftKey: true },
+      { altKey: true, shiftKey: true },
+    ];
+    for (const phase of ["requesting", "recording", "transcribing"] as const) {
+      for (const combo of combos) {
+        expect(recordingKeyAction({ ...none, ...combo, key: "Enter", phase }), JSON.stringify(combo)).toBe(
+          "swallow",
+        );
+      }
+    }
+    expect(
+      recordingKeyAction({ ...none, metaKey: true, shiftKey: true, key: "Enter", phase: "idle" }),
+    ).toBeNull();
   });
 
   it("while the browser asks or the text is on its way, Esc cancels and Enter is swallowed (nothing sends early)", () => {

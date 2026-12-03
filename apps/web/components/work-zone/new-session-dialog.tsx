@@ -479,12 +479,20 @@ export function NewSessionDialog({
     runtimeReady,
     controlsLoading,
   });
+  // Review WR-07: Start waits for a dictation of the first prompt to land.
   const canSubmit =
-    !!project && isStartable(project) && runtimeReady && !controlsLoading && !create.isPending;
+    !!project &&
+    isStartable(project) &&
+    runtimeReady &&
+    !controlsLoading &&
+    !create.isPending &&
+    dictation.phase === "idle";
   const tree = worktreeChoice(project, worktree);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
+    // Review WR-07: never start while the first prompt is being dictated (the speech would be lost).
+    if (dictation.phase !== "idle") return;
     if (!project) return setError("Choose a project");
     if (!canSubmit) return;
     setError(null);
@@ -514,6 +522,11 @@ export function NewSessionDialog({
   /** ⌘/Ctrl + Enter anywhere starts; in the prompt, Enter starts and Shift + Enter breaks the line (the composer's rule). */
   function onFormKeyDown(e: KeyboardEvent<HTMLFormElement>) {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    // Review WR-07: while dictating, the dictation owns Enter (its window listener runs first); nothing starts here.
+    if (dictation.phase !== "idle") {
+      if (!(e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey)) e.preventDefault();
+      return;
+    }
     const inPrompt = (e.target as HTMLElement).id === "first-prompt";
     if (!(e.metaKey || e.ctrlKey) && !(inPrompt && !e.shiftKey)) return;
     e.preventDefault();

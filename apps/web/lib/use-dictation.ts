@@ -295,10 +295,18 @@ export function useDictation({
           return;
         }
         if (e.isComposing) return;
-        const action = recordingKeyAction({ key: e.key, shiftKey: e.shiftKey, phase: current });
+        const action = recordingKeyAction({
+          key: e.key,
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          altKey: e.altKey,
+          phase: current,
+        });
         if (!action) return;
         e.preventDefault();
-        e.stopPropagation();
+        // Immediate: no later listener, on the window or below it, sees the key (a composer's or dialog's submit).
+        e.stopImmediatePropagation();
         if (action === "cancel") cancel();
         else if (action === "done") void done();
         return;
