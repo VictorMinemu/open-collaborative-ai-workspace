@@ -91,8 +91,15 @@ export function formatElapsed(ms: number): string {
 export type DictationPhase = "idle" | "requesting" | "recording" | "transcribing";
 
 /**
- * Ctrl+M (or ⌘M where the system lets it through) held in this composer's focused textarea starts push-to-talk.
- * Repeats of a held key, Alt combinations and a dictation already running do nothing.
+ * Review IN-10: push-to-talk is Control+M on every platform, never ⌘M (Minimize in every macOS app and browser, and
+ * in the desktop app's Window menu) and never with Shift (Ctrl+Shift+M is the browsers' profile / device-mode key).
+ * Control+M is bound by no browser or OS shortcut a page cannot take, and on a Mac Control is a key of its own.
+ */
+export const DICTATION_SHORTCUT_LABEL = "Control+M";
+
+/**
+ * Control+M held in this composer's focused textarea starts push-to-talk. Repeats of a held key, ⌘, Alt or Shift
+ * combinations and a dictation already running do nothing.
  */
 export function shortcutAction(e: {
   key: string;
@@ -104,15 +111,15 @@ export function shortcutAction(e: {
   focused: boolean;
   phase: DictationPhase;
 }): "start-ptt" | null {
-  if (!e.focused || e.repeat || e.altKey || e.phase !== "idle") return null;
-  if (!(e.ctrlKey || e.metaKey)) return null;
+  if (!e.focused || e.repeat || e.altKey || e.metaKey || e.shiftKey || e.phase !== "idle") return null;
+  if (!e.ctrlKey) return null;
   return e.key.toLowerCase() === "m" ? "start-ptt" : null;
 }
 
-/** Releasing M or its modifier during push-to-talk finishes the recording. */
+/** Releasing M or Control during push-to-talk finishes the recording. */
 export function releaseAction(e: { key: string; pushToTalk: boolean }): "done" | null {
   if (!e.pushToTalk) return null;
-  return e.key.toLowerCase() === "m" || e.key === "Control" || e.key === "Meta" ? "done" : null;
+  return e.key.toLowerCase() === "m" || e.key === "Control" ? "done" : null;
 }
 
 /**

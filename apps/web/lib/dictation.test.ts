@@ -6,6 +6,7 @@ import {
   autoStopNote,
   bandLevels,
   createDictationRecorder,
+  DICTATION_SHORTCUT_LABEL,
   type DictationRecorderDeps,
   type DictationRecorderError,
   dictationBlockedReason,
@@ -469,15 +470,23 @@ describe("transcribeDictation: one raw POST of the recording", () => {
 
 // ---------------------------------------------------------------- keyboard (Task 2)
 
-describe("shortcutAction: hold Ctrl+M (or Cmd+M) in a focused composer to talk", () => {
+describe("shortcutAction: hold Control+M in a focused composer to talk", () => {
   const key = { key: "m", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false };
 
-  it("starts push-to-talk with Ctrl+M or Cmd+M when idle and focused", () => {
+  it("starts push-to-talk with Control+M when idle and focused", () => {
     expect(shortcutAction({ ...key, ctrlKey: true, focused: true, phase: "idle" })).toBe("start-ptt");
-    expect(shortcutAction({ ...key, metaKey: true, focused: true, phase: "idle" })).toBe("start-ptt");
     expect(shortcutAction({ ...key, key: "M", ctrlKey: true, focused: true, phase: "idle" })).toBe(
       "start-ptt",
     );
+  });
+
+  it("review IN-10: never ⌘M (Minimize on macOS) nor a ⌘ or Shift combination", () => {
+    expect(shortcutAction({ ...key, metaKey: true, focused: true, phase: "idle" })).toBeNull();
+    expect(shortcutAction({ ...key, ctrlKey: true, metaKey: true, focused: true, phase: "idle" })).toBeNull();
+    expect(
+      shortcutAction({ ...key, ctrlKey: true, shiftKey: true, focused: true, phase: "idle" }),
+    ).toBeNull();
+    expect(DICTATION_SHORTCUT_LABEL).toBe("Control+M");
   });
 
   it("ignores a held key's repeats, an unfocused composer, a missing modifier, Alt, and a running dictation", () => {
@@ -491,13 +500,13 @@ describe("shortcutAction: hold Ctrl+M (or Cmd+M) in a focused composer to talk",
 });
 
 describe("releaseAction: letting go finishes push-to-talk", () => {
-  it("M, Control or Meta released during push-to-talk is Done", () => {
-    for (const k of ["m", "M", "Control", "Meta"])
-      expect(releaseAction({ key: k, pushToTalk: true })).toBe("done");
+  it("M or Control released during push-to-talk is Done", () => {
+    for (const k of ["m", "M", "Control"]) expect(releaseAction({ key: k, pushToTalk: true })).toBe("done");
   });
 
   it("anything else, or a click-started recording, is nothing", () => {
     expect(releaseAction({ key: "Shift", pushToTalk: true })).toBeNull();
+    expect(releaseAction({ key: "Meta", pushToTalk: true })).toBeNull();
     expect(releaseAction({ key: "m", pushToTalk: false })).toBeNull();
   });
 });

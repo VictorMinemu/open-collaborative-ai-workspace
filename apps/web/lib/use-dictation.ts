@@ -130,7 +130,7 @@ export function useDictation({
   /** Bumped by every start and cancel: a transcript that arrives for an older run is dropped. */
   const runRef = useRef(0);
   const mountedRef = useRef(true);
-  /** The recording was started by holding Ctrl+M; releasing it finishes. */
+  /** The recording was started by holding Control+M; releasing it finishes. */
   const pttRef = useRef(false);
   // The latest values, read by the window listeners and when the transcript arrives (the member may have typed).
   const valueRef = useRef(value);
@@ -179,7 +179,7 @@ export function useDictation({
     if (run !== runRef.current || !mountedRef.current) return;
     setLevels(SILENT);
     if (!result || result.blob.size === 0) {
-      // Done before the microphone opened (a quick tap of Ctrl+M): nothing was recorded.
+      // Done before the microphone opened (a quick tap of Control+M): nothing was recorded.
       cancel();
       return;
     }
@@ -283,14 +283,15 @@ export function useDictation({
     start();
   }, [done, start]);
 
-  // Keyboard: one capture-phase listener per mounted composer. Ctrl+M / ⌘M held in this textarea talks; while this
-  // composer dictates, Enter and Esc are taken here so its own handler never sends (T-04-03).
+  // Keyboard: one capture-phase listener per mounted composer. Control+M (never ⌘M, review IN-10) held in this
+  // textarea talks; while this composer dictates, Enter and Esc are taken here so its own handler never sends
+  // (T-04-03).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const current = phaseRef.current;
       const dictating = recorderRef.current !== null || current !== "idle";
       if (dictating) {
-        if (pttRef.current && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "m") {
+        if (pttRef.current && e.ctrlKey && e.key.toLowerCase() === "m") {
           e.preventDefault();
           return;
         }

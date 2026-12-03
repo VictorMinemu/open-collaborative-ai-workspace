@@ -3,7 +3,7 @@
 import { Mic } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
-import { formatElapsed } from "@/lib/dictation";
+import { DICTATION_SHORTCUT_LABEL, formatElapsed } from "@/lib/dictation";
 import type { Dictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 
@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
  * hears the state change.
  */
 
-const HINT = "Dictate · hold Ctrl+M to talk";
+const HINT = `Dictate · hold ${DICTATION_SHORTCUT_LABEL} to talk`;
 /** The title gives the time left from here on. */
 const NEAR_LIMIT_MS = 30_000;
 
