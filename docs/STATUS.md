@@ -245,6 +245,28 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   tests for the resolver and the settings form, and the CI-only e2e `work-zone-start-mode.spec.ts` at 390 and 1440 px
   in both themes. Limits: one preference per member and organization; remembering is on by default (ADR-0050,
   docs/releases/v0.5.6.md).
+- **07.13.1.1.4 Steer a running Work Zone turn (v0.5.7):** a queued prompt joins the turn in flight instead of waiting
+  for it. `POST /work-sessions/:id/prompts/:pid/steer` (under the session lock, decided with `work_session.prompt`, the
+  queue's own rule; 403 without it, 404 outside the audience or organization) refuses with 409 and one fixed sentence
+  per `SteerRefusal` (`prompt_not_queued`, `bot_prompt`, `has_files`, `not_running`, `steer_unsupported`,
+  `author_not_allowed`), leaving the prompt queued and unaudited; the per-author decision is one `authorTurn` shared
+  with `tryDispatch`. A steer moves the prompt to `dispatched` with `steeredInto` (one additive nullable column
+  `work_prompts.steered_into`), sends `prompt` with `delivery: "steer"` (no files, images or account) and is audited
+  `work_prompt.steered { promptId, intoPromptId, authorId, effectiveMode }`. Devices announce `steer` per runtime in
+  the hello (`RuntimeInfo.steer`, `steerSupported`, viewer-neutral `WorkSession.steerable`); older daemons never get a
+  steer. The device confirms with `prompt.steered` (the PRD's `execution.steered`), stored only when it names a prompt
+  the API steered into that turn; a steer that cannot join runs as the next turn; joined steers end with their turn at
+  zero usage. Codex `turn/steer` (`clientUserMessageId`, fallback on any error, the pending-request race); Claude Code
+  `priority: "next"` with `uuid` = promptId (never `"now"`), joined by `user_message_uuids`, own turn or re-send by
+  `queued_turn_count`; the fake runtime steers for the e2e. The arbiter fix (`afterPromptEnded`): only the last prompt
+  of a turn to end idles the session and moves the queue. Approvals untouched. Web: **Steer** on queued prompts and in
+  the composer (⌘/Ctrl+Shift+Enter, Queue stays the default), "Steering…", the steered message inside the running turn
+  with a "Steered" mark, "Files wait for the next turn". Runtime 0.5.7. Proven by contract tests, integration tests on
+  real PostgreSQL (route checks and codes, permission, cross-tenant, older daemon, both D-06 orders, forged joins,
+  requeues), offline adapter tests with synthetic fixtures for Claude Code 2.1.332 and Codex 0.172.0, web unit tests
+  and the CI-only e2e `work-zone-steer.spec.ts` at 390 and 1440 px in both themes. Limits: a steer ends with the turn
+  it joined (Stop, failure, a pool re-run); files and bots cannot steer; Claude Code takes it at its next tool step
+  (ADR-0051, docs/releases/v0.5.7.md).
 - **07.14 Organization connector auth:** MCP servers take five auth modes. Besides Organization headers and the two
   member modes, **Organization sign-in** (an admin with `mcp.manage` signs in once with the 07.4 OAuth client: PKCE
   S256, `resource`, `iss`, pre-registered → CIMD → DCR; only that admin completes the flow and `mcp.manage` is
