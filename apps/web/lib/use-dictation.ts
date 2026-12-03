@@ -93,7 +93,8 @@ export function useDictation({
 }: {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   value: string;
-  onValueChange: (next: string) => void;
+  /** The new text and where its caret goes (a composer that detects @mentions runs its detection there). */
+  onValueChange: (next: string, caret: number) => void;
   disabled?: boolean;
 }): Dictation {
   const canUse = useCan("dictation.use");
@@ -185,7 +186,7 @@ export function useDictation({
       const { text } = await transcribeRef.current({ blob: result.blob, durationMs: result.durationMs });
       if (run !== runRef.current || !mountedRef.current) return;
       const next = insertAtCaret(valueRef.current, caretRef.current, text);
-      onValueChangeRef.current(next.value);
+      onValueChangeRef.current(next.value, next.caret);
       requestAnimationFrame(() => {
         const textarea = textareaRef.current;
         if (!textarea) return;

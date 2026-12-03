@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { DictationBar, DictationButton } from "@/components/dictation/dictation-controls";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -31,6 +32,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
+import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 import { AttachmentTray, useAttachmentQueue } from "./attachments/attachment-tray";
 import { formatBytes } from "./attachments/files";
@@ -75,6 +77,9 @@ export function attachmentLimitsHint(config: { maxBytes: number; maxPerMessage: 
 
 const TOKEN_BEFORE_CARET = /(^|[\s([{,;:!?"'])@([a-zA-Z0-9._-]{0,40})$/;
 const MAX_SUGGESTIONS = 8;
+/** The paperclip's look (a 44 px target on phones whose extra height overlaps the padding), shared with the microphone. */
+const ICON_BUTTON =
+  "inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:opacity-50 max-md:-my-1.5 max-md:size-11";
 
 /** The Phase 4 mention ranking (handle, then name, then any word; members first, agents just after); also the AI composer's (06-11). */
 /** True when `el` is inside an open dialog (a modal, sheet or the search palette), whose keyboard must not be taken. */
@@ -331,6 +336,17 @@ export function Composer({
     setQuery(m ? { q: m[2] ?? "", start: caret - (m[2]?.length ?? 0) - 1 } : null);
   }, []);
 
+  // 07.13.1.1.5 D-06: dictated text lands at the caret like typed text (a dictated @name opens the same suggestions).
+  const dictation = useDictation({
+    textareaRef: ref,
+    value,
+    onValueChange: (next, caret) => {
+      setValue(next);
+      detect(next, caret);
+    },
+    disabled: !!disabled,
+  });
+
   const pick = (x: Suggestion) => {
     const el = ref.current;
     if (!el || !query) return;
@@ -441,6 +457,7 @@ export function Composer({
           disabled && "opacity-60",
         )}
       >
+        <DictationBar dictation={dictation} className="px-0 pt-1 pb-1.5" />
         {canAttach ? <AttachmentTray queue={queue} /> : null}
         <div className="flex items-end gap-1.5">
           <textarea
@@ -466,6 +483,7 @@ export function Composer({
             onPaste={onPaste}
             className="scrollbar-thin max-h-60 min-h-8 flex-1 resize-none overflow-x-hidden text-ellipsis bg-transparent py-1.5 text-[14.5px] leading-[1.45] outline-none placeholder:truncate placeholder:text-muted-foreground/70 disabled:cursor-not-allowed"
           />
+          <DictationButton dictation={dictation} className={ICON_BUTTON} iconClassName="size-4" />
           {canAttach ? (
             <>
               <input
