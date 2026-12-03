@@ -172,6 +172,13 @@ export function buildItems(
         break;
       case "prompt.completed": {
         if (steered.has(e.promptId)) break;
+        // 07.13.1.1.4 review WR-02: a steer that ended without joining (no `prompt.steered`) and without starting a
+        // turn of its own (no `prompt.started`) is still shown: its bubble, then its turn line (failed, cancelled …).
+        const p = prompts.get(e.promptId);
+        if (p?.steeredInto && !started.has(e.promptId)) {
+          started.add(e.promptId);
+          items.push({ kind: "prompt", key: `${key}p`, at, promptId: e.promptId, prompt: p });
+        }
         const tokens = e.usage.inputTokens + e.usage.outputTokens;
         const label = e.interrupted
           ? "Interrupted"

@@ -256,6 +256,18 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
   await expect(page.locator(`[data-turn="${fourthId}"][data-turn-running]`)).toBeVisible({ timeout: 30_000 });
   await page.getByTestId("composer").fill(fifth);
   await expect(page.getByTestId("steer-send")).toBeEnabled();
+  // Review IN-06: every toast shown from here on is recorded as it appears, so "no Queued toast" cannot pass vacuously
+  // before one could render, nor miss one that came and went.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __ocwToasts: string[] }).__ocwToasts = seen;
+    new MutationObserver(() => {
+      for (const el of document.querySelectorAll("[data-sonner-toast]")) {
+        const text = el.textContent ?? "";
+        if (!seen.includes(text)) seen.push(text);
+      }
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
   await page.getByTestId("composer").press("ControlOrMeta+Shift+Enter");
   await expect(page.getByTestId("composer")).toHaveValue("");
   const composed = page
@@ -263,7 +275,9 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
     .getByTestId("steered-prompt")
     .filter({ hasText: fifth });
   await expect(composed).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Queued" })).toHaveCount(0);
+  // The steered bubble is in the turn, so the composer's request ended: any "Queued" toast would have been recorded.
+  const toasts = await page.evaluate(() => (window as unknown as { __ocwToasts: string[] }).__ocwToasts);
+  expect(toasts.filter((t) => t.includes("Queued"))).toEqual([]);
   expect(await promptByBody(sessionId, fifth)).toMatchObject({ status: "running", steeredInto: fourthId });
   await captureReview(page, `07131114-composer-steer-${tag}`);
 

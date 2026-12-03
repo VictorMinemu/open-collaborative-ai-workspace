@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "@/lib/api";
 import {
   composerSteer,
-  isJoinedSteer,
   isSteering,
   STEER_TOOLTIP,
   silentSteerFailure,
   steerAvailability,
+  steerShortcutAction,
   steerShortcutLabel,
 } from "./steer";
 
@@ -68,31 +68,34 @@ describe("steerAvailability", () => {
   });
 });
 
-describe("isSteering / isJoinedSteer", () => {
+describe("isSteering", () => {
   it("a dispatched prompt with steeredInto is travelling into the turn", () => {
-    const p = prompt({ status: "dispatched", steeredInto: P1 });
-    expect(isSteering(p)).toBe(true);
-    expect(isJoinedSteer(p)).toBe(false);
+    expect(isSteering(prompt({ status: "dispatched", steeredInto: P1 }))).toBe(true);
   });
 
   it.each(["running", "completed", "failed", "cancelled"] as const)(
-    "a %s prompt with steeredInto joined its turn",
+    "a %s prompt is no longer steering",
     (status) => {
-      const p = prompt({ status, steeredInto: P1 });
-      expect(isJoinedSteer(p)).toBe(true);
-      expect(isSteering(p)).toBe(false);
+      expect(isSteering(prompt({ status, steeredInto: P1 }))).toBe(false);
     },
   );
 
-  it("a prompt without steeredInto (null or an older API) is neither", () => {
+  it("a prompt without steeredInto (null or an older API) is not steering", () => {
     for (const p of [
       prompt({ status: "dispatched" }),
       prompt({ status: "running", steeredInto: undefined }),
       prompt({ status: "queued", steeredInto: P1 }),
     ]) {
       expect(isSteering(p)).toBe(false);
-      expect(isJoinedSteer(p)).toBe(false);
     }
+  });
+});
+
+describe("steerShortcutAction (review IN-05)", () => {
+  it("steers when Steer is ready, explains the files note when the tray holds files, else leaves the key alone", () => {
+    expect(steerShortcutAction("ready")).toBe("steer");
+    expect(steerShortcutAction("files")).toBe("explain");
+    expect(steerShortcutAction("hidden")).toBe("none");
   });
 });
 

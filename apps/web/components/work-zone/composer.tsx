@@ -42,7 +42,13 @@ import { RUNTIMES } from "./meta";
 import { currentModelControl, ModelPicker } from "./model-picker";
 import { PermissionMenu } from "./permission-menu";
 import { ReasoningMenu } from "./reasoning-menu";
-import { composerSteer, STEER_TOOLTIP, silentSteerFailure, steerShortcutLabel } from "./steer";
+import {
+  composerSteer,
+  STEER_TOOLTIP,
+  silentSteerFailure,
+  steerShortcutAction,
+  steerShortcutLabel,
+} from "./steer";
 
 /** Thin divider between the composer chips (ref-1). */
 const ChipDivider = () => <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />;
@@ -263,16 +269,19 @@ export function Composer({
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    // D-08: ⌘/Ctrl+Shift+Enter steers while Steer is offered; plain Shift+Enter still inserts a newline.
+    // D-08: ⌘/Ctrl+Shift+Enter steers while Steer is offered; plain Shift+Enter still inserts a newline. Review IN-05:
+    // with files in the tray the key says why it did not steer instead of doing nothing.
+    const shortcut = steerShortcutAction(steerMode);
     if (
       e.key === "Enter" &&
       e.shiftKey &&
       (e.metaKey || e.ctrlKey) &&
       !e.nativeEvent.isComposing &&
-      steerMode !== "hidden"
+      shortcut !== "none"
     ) {
       e.preventDefault();
-      void steerSubmit();
+      if (shortcut === "explain") toast.info(STEER_FILES_NOTE);
+      else void steerSubmit();
       return;
     }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

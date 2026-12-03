@@ -21,6 +21,7 @@ import {
   isSteering,
   STEER_TOOLTIP,
   type SteerAvailability,
+  silentSteerFailure,
   steerAvailability,
   steerShortcutLabel,
 } from "./steer";
@@ -139,7 +140,15 @@ export function QueuePanel({
                   steer={steerAvailability({ session, prompt: p, canPrompt })}
                   steerTooltip={STEER_TOOLTIP(shortcut)}
                   steerPending={steer.isPending && steer.variables === p.id}
-                  onSteer={() => steer.mutate(p.id, { onError: (err) => toast.error(errorMessage(err)) })}
+                  onSteer={() =>
+                    steer.mutate(p.id, {
+                      // Review IN-04: the races the composer keeps silent (the turn ended, the prompt left the queue)
+                      // stay silent here too: the prompt simply runs next.
+                      onError: (err) => {
+                        if (!silentSteerFailure(err)) toast.error(errorMessage(err));
+                      },
+                    })
+                  }
                   onMove={(index) => act({ id: p.id, index })}
                   onEdit={(body) => act({ id: p.id, body })}
                   onRemove={() => act({ id: p.id, status: "cancelled" })}

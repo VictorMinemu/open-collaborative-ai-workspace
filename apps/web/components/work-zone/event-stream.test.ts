@@ -284,6 +284,36 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     expect(turns[0]?.items.some((i) => i.kind === "prompt" && i.promptId === P2)).toBe(true);
   });
 
+  it("review WR-02: a steer that ended without prompt.steered shows as its own bubble and turn line, never hidden", () => {
+    const events: SessionEvent[] = [
+      { type: "prompt.started", promptId: P1 },
+      { type: "prompt.completed", promptId: P1, usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: "prompt.completed", promptId: P2, usage: zero, isError: true },
+    ];
+    const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed", steeredInto: P1 })];
+    const items = buildItems(withPrompts(events, prompts));
+    const bubble = items.findIndex((i) => i.kind === "prompt" && i.promptId === P2);
+    const line = items.findIndex((i) => i.kind === "turn" && i.promptId === P2);
+    expect(bubble).toBeGreaterThan(-1);
+    expect(items[bubble]).not.toHaveProperty("steered");
+    expect(line).toBeGreaterThan(bubble);
+    expect(items[line]).toMatchObject({ label: "Turn failed", tone: "error" });
+    const turns = groupTurns(items, prompts);
+    expect(turns.map((t) => t.promptId)).toEqual([P1, P2]);
+  });
+
+  it("review IN-07: a steer whose turn is outside the loaded window stays loose, never in another open turn", () => {
+    const window: SessionEvent[] = [
+      { type: "prompt.started", promptId: P3 },
+      { type: "prompt.steered", promptId: P2, intoPromptId: P1 },
+    ];
+    const prompts = [prompt(P3), prompt(P2, { steeredInto: P1 })];
+    const turns = groupTurns(buildItems(withPrompts(window, prompts)), prompts);
+    const p3 = turns.find((t) => t.promptId === P3);
+    expect(p3?.items.some((i) => i.kind === "prompt" && i.promptId === P2)).toBe(false);
+    expect(turns.some((t) => t.promptId === null && t.items.some((i) => i.kind === "prompt"))).toBe(true);
+  });
+
   it("never shows a prompt that is still steering as a pending bubble", () => {
     const steering = [prompt(P1), prompt(P2, { status: "dispatched", steeredInto: P1 })];
     const items = buildItems(withPrompts([{ type: "prompt.started", promptId: P1 }], steering));

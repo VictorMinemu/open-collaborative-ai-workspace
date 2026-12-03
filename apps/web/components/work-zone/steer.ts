@@ -35,12 +35,6 @@ export function steerAvailability({
 export const isSteering = (p: Pick<WorkPrompt, "status" | "steeredInto">): boolean =>
   p.status === "dispatched" && !!p.steeredInto;
 
-const JOINED = new Set<WorkPrompt["status"]>(["running", "completed", "failed", "cancelled"]);
-
-/** Joined the turn it was steered into: it leaves the queue and lives inside that turn. */
-export const isJoinedSteer = (p: Pick<WorkPrompt, "status" | "steeredInto">): boolean =>
-  JOINED.has(p.status) && !!p.steeredInto;
-
 const isApple = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 /** The steer shortcut as the viewer's keyboard names it. */
@@ -72,6 +66,14 @@ export function composerSteer({
   if (!canPrompt || session.steerable !== true || !turnRuns(session)) return "hidden";
   if (text.trimStart().startsWith("/")) return "hidden";
   return trayCount > 0 ? "files" : "ready";
+}
+
+/**
+ * Review IN-05: what ⌘/Ctrl+Shift+Enter does in the composer. Steer when it is ready; with files in the tray the key is
+ * still taken (it never queues or inserts a newline instead) and the files note says why nothing was steered.
+ */
+export function steerShortcutAction(mode: ComposerSteer): "steer" | "explain" | "none" {
+  return mode === "ready" ? "steer" : mode === "files" ? "explain" : "none";
 }
 
 /** The turn ended (or the prompt left the queue) between queueing and steering: it simply runs next, nothing to say. */
