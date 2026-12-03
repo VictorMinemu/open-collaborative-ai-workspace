@@ -218,6 +218,77 @@ describe("whisper profile (infra/whisper)", () => {
     assert.doesNotMatch(settings, /^\s*cpus:/m, "no cpus limit (a value above the host's cores fails `up`)");
   });
 
+  describe("fetch-model.py pins the weights (review WR-06)", () => {
+    const run = (env, args = []) =>
+      spawnSync("python3", ["-I", path.join(DIR, "fetch-model.py"), ...args], {
+        cwd: tmp,
+        env: { PATH: process.env.PATH, ...env },
+        encoding: "utf8",
+      });
+    const SCRIPT = readFileSync(path.join(DIR, "fetch-model.py"), "utf8");
+
+    it("the default model is pinned to a full commit and every file it loads has a sha256", () => {
+      assert.match(SCRIPT, /^DEFAULT_REVISION = "[0-9a-f]{40}"$/m);
+      for (const name of [
+        "config.json",
+        "preprocessor_config.json",
+        "model.bin",
+        "tokenizer.json",
+        "README.md",
+      ])
+        assert.match(SCRIPT, new RegExp(`"${name.replace(".", "\\.")}": "[0-9a-f]{64}"`), name);
+      assert.doesNotMatch(
+        SCRIPT,
+        /snapshot_download\((?![^)]*revision=)/,
+        "every download names its revision",
+      );
+    });
+
+    it(
+      "another model without OCW_WHISPER_MODEL_REVISION is refused, before any download",
+      needsPython,
+      () => {
+        const res = run({ OCW_WHISPER_MODEL: "Systran/faster-whisper-large-v3" });
+        assert.equal(res.status, 2, res.stderr);
+        assert.equal(res.stdout, "");
+        assert.equal(res.stderr.trim().split("\n").length, 1, "one line on stderr");
+        assert.match(res.stderr, /OCW_WHISPER_MODEL_REVISION/);
+      },
+    );
+
+    it(
+      "a revision that is not a full commit sha is refused (never a branch such as main)",
+      needsPython,
+      () => {
+        for (const revision of ["main", "4df90f7", "v1.0"]) {
+          const res = run({ OCW_WHISPER_MODEL_REVISION: revision });
+          assert.equal(res.status, 2, `${revision}: ${res.stderr}`);
+          assert.match(res.stderr, /40-character commit sha/);
+        }
+      },
+    );
+
+    it("--verify fails on a missing or altered file, naming it", needsPython, () => {
+      const folder = mkdtempSync(path.join(tmp, "snapshot-"));
+      const missing = run({}, ["--verify", folder]);
+      assert.equal(missing.status, 1, missing.stderr);
+      assert.match(missing.stderr, /missing README\.md/);
+      for (const name of ["README.md", "config.json", "model.bin"])
+        writeFileSync(path.join(folder, name), "x");
+      const altered = run({}, ["--verify", folder]);
+      assert.equal(altered.status, 1, altered.stderr);
+      assert.match(altered.stderr, /checksum mismatch README\.md/);
+    });
+
+    it("whisper-model receives OCW_WHISPER_MODEL_REVISION, empty by default", needsDocker, () => {
+      const cfg = config(REQUIRED, ["--profile", "whisper"]);
+      assert.equal(cfg.services["whisper-model"].environment.OCW_WHISPER_MODEL_REVISION, "");
+      const sha = "0123456789abcdef0123456789abcdef01234567";
+      const pinned = config({ ...REQUIRED, OCW_WHISPER_MODEL_REVISION: sha }, ["--profile", "whisper"]);
+      assert.equal(pinned.services["whisper-model"].environment.OCW_WHISPER_MODEL_REVISION, sha);
+    });
+  });
+
   describe("fetch-model.py refuses English-only models", () => {
     for (const model of [
       "Systran/faster-whisper-large-v3.en",

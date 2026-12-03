@@ -26,6 +26,9 @@ services:
     environment:
       # Multilingual only (fetch-model.py refuses `.en`, distil and Parakeet models).
       OCW_WHISPER_MODEL: ${OCW_WHISPER_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
+      # The model's commit (40 hex characters). Empty = the default model's verified commit, sha256-checked; another
+      # model needs its own (fetch-model.py refuses it otherwise).
+      OCW_WHISPER_MODEL_REVISION: ${OCW_WHISPER_MODEL_REVISION:-}
       HF_HUB_DISABLE_TELEMETRY: "1"
     volumes:
       - type: bind
