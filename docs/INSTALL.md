@@ -106,9 +106,10 @@ The minimal stack in `compose.yaml`:
 | `web` | Next.js app | `3000` |
 | `openclaw` | The OpenClaw cell for server-side agents | none |
 
-Five optional profiles stay off until they are named in `COMPOSE_PROFILES` in `.env`: `proxy`, `observability`,
-`vault`, `pii` and `sandbox`. The `pnpm ocw enable …` commands below turn on the first three without a reinstall;
-`pii` and `sandbox` are two lines in `.env` each (see below). Telemetry is off unless an OTLP endpoint is configured.
+Six optional profiles stay off until they are named in `COMPOSE_PROFILES` in `.env`: `proxy`, `observability`,
+`vault`, `pii`, `whisper` and `sandbox`. The `pnpm ocw enable …` commands below turn on the first three without a
+reinstall; `pii`, `whisper` and `sandbox` are two lines in `.env` each (see below). Telemetry is off unless an OTLP
+endpoint is configured.
 
 ## Expose it (HTTPS through Caddy)
 
@@ -184,6 +185,49 @@ Then run `docker compose up -d --build --wait`.
 Check it with `docker compose ps presidio` (healthy) and `docker compose logs presidio`. Developers can run
 `bash infra/presidio/smoke.sh`, which builds the image and tests Spanish and English under its own project, then
 removes everything it created.
+
+## Dictation (optional `whisper` profile)
+
+Every message box has a microphone button: people speak and the text appears where they were typing, ready to edit
+before sending. An admin chooses the engine in **Settings › Dictation**:
+
+- **Groq** and **OpenAI** are paid, metered services. They are billed to the organization per minute of audio, and
+  Groq bills at least 10 s per request. They need only the provider key in Settings, nothing here.
+- **Self-hosted Whisper** is this profile. It costs nothing, and the audio never leaves the host.
+
+To turn it on, add these two lines to `.env`. If `COMPOSE_PROFILES` already exists, append `whisper` to it, for
+example `COMPOSE_PROFILES=pii,whisper`.
+
+```dotenv
+COMPOSE_PROFILES=whisper
+OCW_WHISPER_URL=http://whisper:8000
+```
+
+Then run `docker compose up -d --wait`.
+
+- **What it runs.** The `whisper` container is [speaches](https://github.com/speaches-ai/speaches) (MIT, an
+  OpenAI-compatible speech server), CPU image `0.9.0-rc.3-cpu`, pinned by digest. The model is
+  `deepdml/faster-whisper-large-v3-turbo-ct2`, a multilingual Whisper large-v3-turbo, run with int8 weights.
+- **First start.** The one-shot `whisper-model` container downloads the model from Hugging Face into the
+  `whisper-models` volume: about 1.6 GB, once, and it needs internet access that one time. The image itself is about
+  2.5 GB. Later starts find the model in the volume and stay offline. To install without internet, copy a Hugging Face
+  cache that holds the model into the volume first.
+- **Isolation.** `whisper` has no published port, a read-only root and no capabilities. It runs offline
+  (`HF_HUB_OFFLINE=1`) on an internal network shared only with the api. Only the downloader has a route out, on its
+  own network. Logs stay at `warning`, so transcripts are never logged, and the web UI is off.
+- **Resources and speed.** Estimates, not yet measured on a reference server: about 3 GB of RAM with the model loaded
+  (limit 4 GB; about 370 MB before the first dictation), and about 5.8 times faster than real time on CPU, so a
+  one-minute dictation takes about 10 s on four cores. It handles one request at a time, so simultaneous dictations
+  wait their turn. The first dictation after a start also loads the model, which adds a few seconds.
+- **Options.** `OCW_WHISPER_MODEL` picks another model from Hugging Face. It must be a multilingual Whisper model in
+  CTranslate2 format; English-only models (`.en`, distil, Parakeet) are refused. Empty means the default above.
+- **Microphone.** Browsers allow the microphone only on HTTPS or on `localhost`. Expose the workspace through the
+  `proxy` profile (see above) or another HTTPS front; the desktop app asks for the microphone itself.
+
+Check it with `docker compose ps whisper` (healthy) and `docker compose logs whisper-model` (`downloaded …` or
+`cached …`). Developers can run `bash infra/whisper/smoke.sh`, which downloads the model under its own project,
+transcribes a test tone in Spanish, proves there is no egress and prints the sizes and memory, then removes everything
+it created.
 
 ## Bot sandboxes and browser (optional `sandbox` profile)
 

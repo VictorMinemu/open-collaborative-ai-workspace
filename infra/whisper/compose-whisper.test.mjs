@@ -137,6 +137,7 @@ describe("whisper profile (infra/whisper)", () => {
       assert.equal(env.STT_MODEL_TTL, "-1");
       assert.equal(env.ENABLE_UI, "false");
       assert.equal(env.LOG_LEVEL, "warning");
+      assert.equal(env.UVICORN_LOG_LEVEL, "warning");
       assert.deepEqual(Object.keys(svc.networks), ["whisper"]);
       assert.equal(svc.depends_on["whisper-model"].condition, "service_completed_successfully");
       assert.ok(mountsCache(svc), "the model volume at the Hugging Face cache");
