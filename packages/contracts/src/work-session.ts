@@ -171,6 +171,12 @@ export const WorkSession = z.object({
    */
   browser: WorkSessionBrowserState.optional(),
   /**
+   * 07.13.1.1.4 (D-02, D-08): the session's device announced steer for the session's runtime (`RuntimeInfo.steer`), so
+   * a queued prompt may be steered while a turn runs. Viewer-neutral (no member, no host detail), so it rides every
+   * surface; absent = an older API (no Steer). Whether this viewer may steer is `work_session.prompt`, the queue's rule.
+   */
+  steerable: z.boolean().optional(),
+  /**
    * 07.13.1.1 (D-04, D-12, PD-14): how the session's device runs (`service` = a headless server, the only host where
    * Assign to me is offered). Viewer-neutral, so it may ride every surface; null = the device never reported it;
    * absent = an older API.
@@ -274,6 +280,13 @@ export const WorkPrompt = z.object({
    * pages); shown to people. Absent = false.
    */
   tainted: z.boolean().optional(),
+  /**
+   * 07.13.1.1.4 (D-01, D-03, ADR-0051): the in-flight prompt this one was steered into. Set with `dispatched` by the
+   * steer route (the queue shows "Steering…") and kept once the device confirms it joined (`prompt.steered`, then
+   * `running`); null when it runs or ran as its own turn (a steer that could not join, or a prompt put back in the
+   * queue); absent = an older API (read as null).
+   */
+  steeredInto: Id.nullable().optional(),
 });
 export type WorkPrompt = z.infer<typeof WorkPrompt>;
 

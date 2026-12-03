@@ -118,6 +118,17 @@ export const SessionEvent = z.discriminatedUnion("type", [
   }),
   ev("session.state", { status: WorkSessionStatus }),
   ev("prompt.started", { promptId: z.string().min(1).max(128) }),
+  /**
+   * 07.13.1.1.4 (D-03, ADR-0051; the PRD's `execution.steered`): the device confirms that `promptId`, sent with
+   * `delivery: "steer"`, joined the running turn of `intoPromptId`. Device-written and persisted; the API stores it only
+   * when it names a prompt the API steered into that turn. A steer that could not join runs as its own turn
+   * (`prompt.started`) and never sends it; the steered prompt then ends with the turn (`prompt.completed`, zero usage).
+   * Old webs ignore it.
+   */
+  ev("prompt.steered", {
+    promptId: z.string().min(1).max(128),
+    intoPromptId: z.string().min(1).max(128),
+  }),
   /** Ephemeral (never persisted with a seq). */
   ev("assistant.delta", { messageId: z.string().max(256), text: z.string() }),
   ev("assistant.message", { messageId: z.string().max(256), text: z.string() }),
