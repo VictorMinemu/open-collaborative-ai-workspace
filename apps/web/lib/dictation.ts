@@ -1,0 +1,295 @@
+/**
+ * 07.13.1.1.5 D-05, D-06, ADR-0052: the browser half of dictation. The audio stays in memory (the recorder's chunks)
+ * until it is posted once to the API, and is never stored: no IndexedDB, cache or local storage. Everything here is
+ * pure or takes its browser APIs as arguments, so it runs in node tests with fakes.
+ */
+
+// ---------------------------------------------------------------- pure helpers
+
+/** What `dictationSupported` reads from `window` (a structural subset, so tests pass plain objects). */
+export interface DictationEnv {
+  isSecureContext?: boolean;
+  MediaRecorder?: unknown;
+  navigator?: { mediaDevices?: { getUserMedia?: unknown } };
+}
+
+/** The browser can record: a secure context, `MediaRecorder` and `getUserMedia` (D-06). */
+export function dictationSupported(env: DictationEnv): boolean {
+  return (
+    env.isSecureContext === true &&
+    typeof env.MediaRecorder === "function" &&
+    typeof env.navigator?.mediaDevices?.getUserMedia === "function"
+  );
+}
+
+/** Recording types in order of preference; the API accepts each (codec parameters aside). */
+const RECORDING_MIMES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"] as const;
+
+/** The first type the browser records, else null (D-06: webm/opus, else webm, else mp4 for Safari). */
+export function pickRecordingMime(isTypeSupported: (type: string) => boolean): string | null {
+  for (const type of RECORDING_MIMES) {
+    try {
+      if (isTypeSupported(type)) return type;
+    } catch {
+      // A browser that throws for a type does not record it.
+    }
+  }
+  return null;
+}
+
+/**
+ * Inserts a transcript at `caret` in `value`: trimmed, with a space before it only when the text before needs one and
+ * a space after it only when the text after starts a word. The caret lands right after the inserted words. A caret out
+ * of range is clamped (the member may have edited while recording); a blank transcript changes nothing.
+ */
+export function insertAtCaret(value: string, caret: number, text: string): { value: string; caret: number } {
+  const at = Math.min(Math.max(0, Math.trunc(Number.isFinite(caret) ? caret : value.length)), value.length);
+  const words = text.trim();
+  if (!words) return { value, caret: at };
+  const before = value.slice(0, at);
+  const after = value.slice(at);
+  const lead = before.length > 0 && !/[\s([{¿¡"“'‘]$/.test(before) ? " " : "";
+  const trail = after.length > 0 && !/^[\s.,;:!?)\]}…"”'’]/.test(after) ? " " : "";
+  const head = `${before}${lead}${words}`;
+  return { value: `${head}${trail}${after}`, caret: head.length };
+}
+
+/** `m:ss` (65 000 → "1:05"). */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+// ---------------------------------------------------------------- the recorder
+
+export type RecorderPhase = "idle" | "requesting" | "recording";
+
+export interface RecorderSnapshot {
+  phase: RecorderPhase;
+  elapsedMs: number;
+  levels: number[];
+}
+
+export interface DictationRecorderError {
+  kind: "denied" | "no_device" | "unsupported" | "failed";
+}
+
+export interface RecordingResult {
+  blob: Blob;
+  durationMs: number;
+  mimeType: string;
+  /** The recorder stopped itself at `maxMs`. */
+  autoStopped: boolean;
+}
+
+export interface MediaStreamLike {
+  getTracks(): ReadonlyArray<{ stop(): void }>;
+}
+
+export interface MediaRecorderLike {
+  readonly state: string;
+  readonly mimeType: string;
+  ondataavailable: ((e: { data: Blob }) => void) | null;
+  onstop: (() => void) | null;
+  onerror: (() => void) | null;
+  start(timeslice?: number): void;
+  stop(): void;
+}
+
+export interface MediaRecorderCtor {
+  new (stream: MediaStreamLike, options: { mimeType: string; audioBitsPerSecond: number }): MediaRecorderLike;
+  isTypeSupported(type: string): boolean;
+}
+
+/** Five live input levels, 0…1 (an `AudioContext` analyser in the browser). */
+export interface LevelMeter {
+  read(): number[];
+  close(): void;
+}
+
+export interface DictationRecorderDeps {
+  getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStreamLike>;
+  MediaRecorder: MediaRecorderCtor;
+  now(): number;
+  setInterval(fn: () => void, ms: number): unknown;
+  clearInterval(id: unknown): void;
+  createMeter?: (stream: MediaStreamLike) => LevelMeter | null;
+  /** The recording stops by itself here (5 minutes, or the member's remaining daily minutes). */
+  maxMs: number;
+  onChange(snapshot: RecorderSnapshot): void;
+  /** Called once when the recorder stopped itself; the caller then takes the result with `stop()`. */
+  onAutoStop?: () => void;
+}
+
+export interface DictationRecorder {
+  /** Opens the microphone and records; rejects with a `DictationRecorderError`. */
+  start(): Promise<void>;
+  /** Stops and resolves the recording, or null when nothing was recorded (cancelled, never started). */
+  stop(): Promise<RecordingResult | null>;
+  /** Discards the recording and releases the microphone. */
+  cancel(): Promise<void>;
+  /** Same as `cancel`, synchronous (unmount). */
+  dispose(): void;
+}
+
+const BITRATE = 32_000;
+const TIMESLICE_MS = 1_000;
+const TICK_MS = 100;
+const SILENT = [0, 0, 0, 0, 0];
+
+function errorKind(err: unknown): DictationRecorderError["kind"] {
+  const name = (err as { name?: unknown } | null)?.name;
+  if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError")
+    return "denied";
+  if (name === "NotFoundError" || name === "DevicesNotFoundError" || name === "OverconstrainedError")
+    return "no_device";
+  return "failed";
+}
+
+/**
+ * One recording at a time: `idle` → `requesting` (the browser asks for the microphone) → `recording` → `idle`. Mono
+ * at 32 kbps in one-second slices; every track is stopped on stop, cancel, error, auto-stop and dispose (T-04-01).
+ */
+export function createDictationRecorder(deps: DictationRecorderDeps): DictationRecorder {
+  let phase: RecorderPhase = "idle";
+  let stream: MediaStreamLike | null = null;
+  let media: MediaRecorderLike | null = null;
+  let meter: LevelMeter | null = null;
+  let timer: unknown = null;
+  let chunks: Blob[] = [];
+  let startedAt = 0;
+  let elapsedMs = 0;
+  let levels = SILENT;
+  let mimeType = "";
+  let autoStopped = false;
+  /** Bumped by cancel/dispose so a getUserMedia that resolves later is released at once. */
+  let generation = 0;
+  let finishing: Promise<RecordingResult | null> | null = null;
+
+  const emit = () => deps.onChange({ phase, elapsedMs, levels: [...levels] });
+
+  function release() {
+    if (timer !== null) deps.clearInterval(timer);
+    timer = null;
+    meter?.close();
+    meter = null;
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    stream = null;
+  }
+
+  function reset() {
+    release();
+    media = null;
+    chunks = [];
+    elapsedMs = 0;
+    levels = SILENT;
+    phase = "idle";
+    emit();
+  }
+
+  function tick() {
+    if (phase !== "recording") return;
+    elapsedMs = Math.max(0, deps.now() - startedAt);
+    levels = meter?.read() ?? SILENT;
+    emit();
+    if (elapsedMs >= deps.maxMs && !finishing) {
+      autoStopped = true;
+      void stop();
+      deps.onAutoStop?.();
+    }
+  }
+
+  async function start(): Promise<void> {
+    if (phase !== "idle") return;
+    const type = pickRecordingMime((t) => deps.MediaRecorder.isTypeSupported(t));
+    if (!type) throw { kind: "unsupported" } satisfies DictationRecorderError;
+    const mine = ++generation;
+    autoStopped = false;
+    finishing = null;
+    phase = "requesting";
+    emit();
+    let granted: MediaStreamLike;
+    try {
+      granted = await deps.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      });
+    } catch (err) {
+      if (mine === generation) reset();
+      throw { kind: errorKind(err) } satisfies DictationRecorderError;
+    }
+    if (mine !== generation) {
+      // Cancelled while the browser asked: release what it then granted.
+      for (const track of granted.getTracks()) track.stop();
+      return;
+    }
+    stream = granted;
+    try {
+      media = new deps.MediaRecorder(granted, { mimeType: type, audioBitsPerSecond: BITRATE });
+      mimeType = media.mimeType || type;
+      media.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+      media.start(TIMESLICE_MS);
+    } catch {
+      reset();
+      throw { kind: "failed" } satisfies DictationRecorderError;
+    }
+    meter = deps.createMeter?.(granted) ?? null;
+    startedAt = deps.now();
+    elapsedMs = 0;
+    levels = SILENT;
+    phase = "recording";
+    timer = deps.setInterval(tick, TICK_MS);
+    emit();
+  }
+
+  function stop(): Promise<RecordingResult | null> {
+    if (finishing) return finishing;
+    const recorder = media;
+    if (phase !== "recording" || !recorder) return Promise.resolve(null);
+    // Clamped to the limit: the last tick may land a little past it, and the API refuses a clip over the limit.
+    const durationMs = Math.min(Math.max(0, deps.now() - startedAt), deps.maxMs > 0 ? deps.maxMs : Infinity);
+    if (timer !== null) deps.clearInterval(timer);
+    timer = null;
+    finishing = new Promise<RecordingResult | null>((resolve) => {
+      const finish = (ok: boolean) => {
+        const blob = new Blob(chunks, { type: mimeType });
+        const result: RecordingResult | null = ok ? { blob, durationMs, mimeType, autoStopped } : null;
+        reset();
+        finishing = null;
+        resolve(result);
+      };
+      recorder.onstop = () => finish(true);
+      recorder.onerror = () => finish(false);
+      try {
+        recorder.stop();
+      } catch {
+        finish(false);
+      }
+    });
+    return finishing;
+  }
+
+  function dispose() {
+    generation++;
+    if (media) {
+      media.ondataavailable = null;
+      media.onstop = null;
+      media.onerror = null;
+      try {
+        if (media.state !== "inactive") media.stop();
+      } catch {
+        // Already stopped.
+      }
+    }
+    finishing = null;
+    if (phase !== "idle" || stream) reset();
+  }
+
+  return {
+    start,
+    stop,
+    cancel: async () => dispose(),
+    dispose,
+  };
+}

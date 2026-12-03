@@ -69,7 +69,7 @@ describe("DictationButton", () => {
     );
     const tag = tagOf(html, "dictation-button");
     expect(tag).toContain("disabled");
-    expect(tag).toContain("title=\"You&#x27;ve used today&#x27;s dictation minutes.\"");
+    expect(tag).toContain('title="You&#x27;ve used today&#x27;s dictation minutes."');
   });
 
   it("near the limit the title gives the time left", () => {
@@ -84,9 +84,9 @@ describe("DictationButton", () => {
   });
 
   it("takes a custom test id (New session) and renders nothing when dictation is unavailable", () => {
-    expect(renderToStaticMarkup(<DictationButton dictation={dictation()} testId="new-session-dictate" />)).toContain(
-      'data-testid="new-session-dictate"',
-    );
+    expect(
+      renderToStaticMarkup(<DictationButton dictation={dictation()} testId="new-session-dictate" />),
+    ).toContain('data-testid="new-session-dictate"');
     expect(renderToStaticMarkup(<DictationButton dictation={dictation({ available: false })} />)).toBe("");
   });
 });
@@ -94,7 +94,9 @@ describe("DictationButton", () => {
 describe("DictationBar", () => {
   it("recording: the live dot, five level bars, the timer, Cancel and Done", () => {
     const html = renderToStaticMarkup(
-      <DictationBar dictation={dictation({ phase: "recording", elapsedMs: 7_400, levels: [0, 0.25, 1, 0.5, 0] })} />,
+      <DictationBar
+        dictation={dictation({ phase: "recording", elapsedMs: 7_400, levels: [0, 0.25, 1, 0.5, 0] })}
+      />,
     );
     expect(html).toContain('data-testid="dictation-bar"');
     expect(html.match(/data-testid="dictation-timer"[^>]*>([^<]*)</)?.[1]).toBe("0:07");
@@ -110,8 +112,8 @@ describe("DictationBar", () => {
     const html = renderToStaticMarkup(
       <DictationBar dictation={dictation({ phase: "recording", levels: [0, 0.25, 1, 0.5, 0] })} />,
     );
-    const heights = [...html.matchAll(/data-testid="dictation-level"[^>]*style="height:([0-9.]+)px"/g)].map((m) =>
-      Number(m[1]),
+    const heights = [...html.matchAll(/data-testid="dictation-level"[^>]*style="height:([0-9.]+)px"/g)].map(
+      (m) => Number(m[1]),
     );
     expect(heights).toHaveLength(5);
     expect(heights[2]).toBeGreaterThan(heights[1] as number);
@@ -131,7 +133,9 @@ describe("DictationBar", () => {
     expect(idle).not.toContain("dictation-bar");
     expect(idle).not.toContain("dictation-transcribing");
     expect(idle).toMatch(/<div[^>]*role="status"[^>]*aria-live="polite"[^>]*><\/div>/);
-    const said = renderToStaticMarkup(<DictationBar dictation={dictation({ announcement: "Dictation inserted" })} />);
+    const said = renderToStaticMarkup(
+      <DictationBar dictation={dictation({ announcement: "Dictation inserted" })} />,
+    );
     expect(said).toMatch(/role="status"[^>]*>Dictation inserted</);
   });
 

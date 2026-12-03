@@ -1,6 +1,6 @@
 import { DictationResult } from "@ocw/contracts";
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import { api } from "./api";
 import {
   createDictationRecorder,
@@ -56,7 +56,10 @@ describe("insertAtCaret", () => {
 
 describe("pickRecordingMime", () => {
   it("prefers webm/opus, then webm, then mp4, else null", () => {
-    const only = (...types: string[]) => (t: string) => types.includes(t);
+    const only =
+      (...types: string[]) =>
+      (t: string) =>
+        types.includes(t);
     expect(pickRecordingMime(only("audio/webm;codecs=opus", "audio/webm", "audio/mp4"))).toBe(
       "audio/webm;codecs=opus",
     );
@@ -104,7 +107,7 @@ describe("formatElapsed", () => {
 // ---------------------------------------------------------------- the recorder
 
 interface FakeTrack {
-  stop: ReturnType<typeof vi.fn>;
+  stop: Mock<() => void>;
 }
 
 class FakeMediaRecorder {
@@ -144,7 +147,7 @@ class FakeMediaRecorder {
 
 function harness(over: Partial<DictationRecorderDeps> = {}) {
   FakeMediaRecorder.instances = [];
-  const tracks: FakeTrack[] = [{ stop: vi.fn() }, { stop: vi.fn() }];
+  const tracks: FakeTrack[] = [{ stop: vi.fn<() => void>() }, { stop: vi.fn<() => void>() }];
   const stream: MediaStreamLike = { getTracks: () => tracks };
   const getUserMedia = vi.fn(async (_c: MediaStreamConstraints) => stream);
   let clock = 1_000;
@@ -201,7 +204,11 @@ describe("createDictationRecorder", () => {
     const h = harness({ createMeter: () => meter });
     await h.recorder.start();
     h.advance(7_200);
-    expect(h.snapshots.at(-1)).toEqual({ phase: "recording", elapsedMs: 7_200, levels: [0.1, 0.5, 1, 0.5, 0.1] });
+    expect(h.snapshots.at(-1)).toEqual({
+      phase: "recording",
+      elapsedMs: 7_200,
+      levels: [0.1, 0.5, 1, 0.5, 0.1],
+    });
     await h.recorder.cancel();
     expect(meter.close).toHaveBeenCalledTimes(1);
   });
@@ -216,7 +223,11 @@ describe("createDictationRecorder", () => {
     expect(result).not.toBeNull();
     expect(await result?.blob.text()).toBe("abcdef|tail");
     expect(result?.blob.type).toBe("audio/webm;codecs=opus");
-    expect(result).toMatchObject({ durationMs: 3_000, mimeType: "audio/webm;codecs=opus", autoStopped: false });
+    expect(result).toMatchObject({
+      durationMs: 3_000,
+      mimeType: "audio/webm;codecs=opus",
+      autoStopped: false,
+    });
     for (const t of h.tracks) expect(t.stop).toHaveBeenCalled();
     expect(h.cleared).toContain(7);
     expect(h.snapshots.at(-1)?.phase).toBe("idle");
