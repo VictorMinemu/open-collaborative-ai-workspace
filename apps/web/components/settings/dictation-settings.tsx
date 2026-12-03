@@ -84,8 +84,8 @@ export function DictationSettingsCard() {
   );
 }
 
-/** A labelled Base UI select (the trigger is a button, named through `aria-labelledby`). */
-function SelectField({
+/** A labelled Base UI select (the trigger is a button, named through `aria-labelledby`); 44 px on phones. */
+export function SelectField({
   label,
   hint,
   testId,
@@ -94,6 +94,7 @@ function SelectField({
   onChange,
   children,
   below,
+  disabled = false,
 }: {
   label: string;
   hint?: ReactNode;
@@ -103,6 +104,7 @@ function SelectField({
   onChange: (value: string) => void;
   children: ReactNode;
   below?: ReactNode;
+  disabled?: boolean;
 }) {
   const id = useId();
   return (
@@ -110,7 +112,12 @@ function SelectField({
       <span id={`${id}-label`} className="font-medium text-sm leading-none">
         {label}
       </span>
-      <Select items={items} value={value} onValueChange={(v) => v !== null && onChange(String(v))}>
+      <Select
+        items={items}
+        value={value}
+        disabled={disabled}
+        onValueChange={(v) => v !== null && onChange(String(v))}
+      >
         <SelectTrigger
           aria-labelledby={`${id}-label`}
           aria-describedby={hint ? `${id}-hint` : undefined}

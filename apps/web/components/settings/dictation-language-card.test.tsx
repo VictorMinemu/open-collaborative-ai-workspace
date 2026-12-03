@@ -76,7 +76,9 @@ describe("DictationLanguageForm", () => {
     expect(textOf(html, "dictation-language-not-configured")).toBe(
       DICTATION_ERRORS.dictation_not_configured.message,
     );
-    expect(html.match(/<button[^>]*data-testid="dictation-language"[^>]*>/)?.[0]).not.toMatch(/disabled/);
+    expect(html.match(/<button[^>]*data-testid="dictation-language"[^>]*>/)?.[0]).not.toMatch(
+      / disabled=""| aria-disabled="true"| data-disabled=""/,
+    );
     expect(html).not.toContain("dictation-used-today");
     expect(render(mine())).not.toContain("dictation-language-not-configured");
   });

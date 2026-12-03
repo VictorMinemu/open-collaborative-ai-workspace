@@ -76,6 +76,8 @@ export const ORG_SWITCH_HINT = "Runs only when Sandbox & Browser is on for the o
 export const ONE_TEAM_HINT =
   "To turn it on for one team, turn it on for the organization, then off for the teams that shouldn't have it.";
 const ORG_SWITCHED: ReadonlySet<ModuleId> = new Set<ModuleId>(["sandbox", "browser"]);
+/** 07.13.1.1.5 D-04: the module allows dictation; the organization's engine is the second condition. */
+export const DICTATION_ENGINE_HINT = "Works only after an admin chooses an engine in Settings › Dictation.";
 
 const ADMIN_ONLY = "Only an organization admin can change modules for an admin.";
 
@@ -340,6 +342,11 @@ function ModuleRow({
         {ORG_SWITCHED.has(s.module) ? (
           <p className="mt-0.5 text-muted-foreground text-xs" data-testid="module-org-hint">
             {ORG_SWITCH_HINT}
+          </p>
+        ) : null}
+        {s.module === "dictation" ? (
+          <p className="mt-0.5 text-muted-foreground text-xs" data-testid="module-dictation-hint">
+            {DICTATION_ENGINE_HINT}
           </p>
         ) : null}
         {s.state === "custom" ? (
