@@ -89,6 +89,10 @@ export class FakeDevice {
       browserPages?: Array<{ sessionId: string; signedIn: boolean }>;
       /** ADR-0045: the daemon copies prompt files into the tree (`hello.promptFiles`); sent only when given. */
       promptFiles?: 1;
+      /**
+       * 07.13.1.1.4 (D-02): the daemon steers a running turn (`steer` on each hello runtime entry); sent only when given.
+       */
+      steer?: 1;
     } = {},
   ): Promise<FakeDevice> {
     const d = await FakeDevice.open(baseUrl, await FakeDevice.exchange(baseUrl, deviceToken));
@@ -107,6 +111,7 @@ export class FakeDevice {
           installed: true,
           version: opts.claudeVersion === undefined ? "2.1.287" : opts.claudeVersion,
           loggedIn: opts.claudeLoggedIn ?? true,
+          ...(opts.steer !== undefined ? { steer: opts.steer } : {}),
         },
         opts.codexInstalled === false
           ? { id: "codex", installed: false, version: null, loggedIn: false }
@@ -115,6 +120,7 @@ export class FakeDevice {
               installed: true,
               version: opts.codexVersion === undefined ? "0.160.0" : opts.codexVersion,
               loggedIn: opts.codexLoggedIn ?? false,
+              ...(opts.steer !== undefined ? { steer: opts.steer } : {}),
             },
       ],
       ...(sessions ? { sessions } : {}),

@@ -11,6 +11,7 @@ import {
   isFullAccessReport,
   NO_GIT_WORKTREE_MESSAGE,
   onlyRelativePaths,
+  type PermissionMode,
   POOL_LIMITS,
   POOL_PROVIDER_OF_RUNTIME,
   PROMPT_FILE_FAILURE_PREFIX,
@@ -24,6 +25,7 @@ import {
   SessionTitle,
   type SessionToolsGrant,
   type SessionVisibilityKind,
+  steerSupported,
   type TeamProjectRef,
   TITLE_PROMPT_MAX_CHARS,
   TitleFailureCode,
@@ -369,6 +371,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         deviceBrowserVersion: devices.browserVersion,
         deviceBrowserOptIn: devices.browserOptIn,
         deviceHostKind: devices.hostKind,
+        deviceRuntimeInfo: devices.runtimeInfo,
         unitPath: orgUnits.path,
         access: userId === null ? sql<string[]>`'{}'::text[]` : sessionAccessSql(userId),
         poolId: accountPoolAccounts.id,
@@ -432,6 +435,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         deviceBrowserVersion,
         deviceBrowserOptIn,
         deviceHostKind,
+        deviceRuntimeInfo,
         unitPath,
         access,
         poolId,
@@ -496,6 +500,9 @@ export class WorkSessionService implements DeviceSessionHandler {
             device: { browserVersion: deviceBrowserVersion, browserOptIn: deviceBrowserOptIn },
             open: live.has(s.id),
           }),
+          // 07.13.1.1.4 (D-02, D-08): the device announced steer for the session's runtime. Viewer-neutral (a capability
+          // of the device, no host, no member), so it rides the shared `ws:` stream as is.
+          steerable: steerSupported(deviceRuntimeInfo, s.runtime),
         };
         return {
           dto,
@@ -912,6 +919,51 @@ export class WorkSessionService implements DeviceSessionHandler {
   }
 
   /**
+   * The per-author decision of one turn (P-07, D-04; 07.16 D-04, PD-07, Pitfall 10), with no write: the mode prompt `p`
+   * runs in on session `s` (LOCKED), or why it may not run. The arbiter refuses and audits on `ok: false`; the steer route
+   * (07.13.1.1.4 D-01) answers `author_not_allowed` and leaves the prompt queued. `policy` is loaded once per caller.
+   */
+  async authorTurn(
+    tx: Tx,
+    s: SessionRow,
+    p: PromptRow,
+    policy?: WorkZonePolicy,
+  ): Promise<
+    | { ok: true; mode: PermissionMode; policy: WorkZonePolicy }
+    | { ok: false; reason: "bot_not_allowed" | "access_revoked" | "mode_not_allowed"; policy: WorkZonePolicy }
+  > {
+    // P-07: re-checked on every turn: min(session mode, the author's cap = org policy ∩ device opt-in ∩ the
+    // author's device cap (floor for unlisted controllers, nothing for revoked ones) ∩ grain ∩ catalog).
+    const loaded = policy ?? (await loadWorkZonePolicy(tx));
+    // 07.16 (D-04, PD-07, Pitfall 10): a bot's prompt (written in its sponsor's name) is re-decided against the bot's
+    // live profile on every turn: no active profile for this session → refused; else its caps join the sponsor's.
+    // A prompt written after outside content counts as tainted even before the session is marked (D-08).
+    let agent: AgentControlsLayer | undefined;
+    if (p.authorAgentId) {
+      const layer = await botLayerForSession(tx, this.deps.perms, s);
+      if (!layer || layer.agentId !== p.authorAgentId) {
+        return { ok: false, reason: "bot_not_allowed", policy: loaded };
+      }
+      agent = p.tainted ? { ...layer, tainted: true } : layer;
+    }
+    const author = await loadControlsContext(tx, this.deps.perms, {
+      deviceId: s.deviceId,
+      runtime: s.runtime,
+      userId: p.authorUserId,
+      inSession: true,
+      policy: loaded,
+      ...(agent ? { agent } : {}),
+    });
+    const cap = author ? highestAvailableMode(author.ctx, s.model, s.permissionMode) : null;
+    const mode = turnMode(s.permissionMode, cap);
+    if (mode === null) {
+      const revoked = author?.revoked === true && author.cap === null;
+      return { ok: false, reason: revoked ? "access_revoked" : "mode_not_allowed", policy: loaded };
+    }
+    return { ok: true, mode, policy: loaded };
+  }
+
+  /**
    * The arbiter. Call with the session row LOCKED. Dispatches the next queued prompt only when the session is
    * idle and nothing is in flight, so prompts from many users execute strictly one at a time, in queue order.
    */
@@ -933,36 +985,13 @@ export class WorkSessionService implements DeviceSessionHandler {
         .orderBy(asc(workPrompts.position), asc(workPrompts.createdAt))
         .limit(1);
       if (!next) return null;
-      // P-07: re-checked on every turn: min(session mode, the author's cap = org policy ∩ device opt-in ∩ the
-      // author's device cap (floor for unlisted controllers, nothing for revoked ones) ∩ grain ∩ catalog).
-      policy ??= await loadWorkZonePolicy(tx);
-      // 07.16 (D-04, PD-07, Pitfall 10): a bot's prompt (written in its sponsor's name) is re-decided against the bot's
-      // live profile on every turn: no active profile for this session → refused; else its caps join the sponsor's.
-      // A prompt written after outside content counts as tainted even before the session is marked (D-08).
-      let agent: AgentControlsLayer | undefined;
-      if (next.authorAgentId) {
-        const layer = await botLayerForSession(tx, this.deps.perms, s);
-        if (!layer || layer.agentId !== next.authorAgentId) {
-          await this.refusePrompt(tx, s, next, "bot_not_allowed");
-          continue;
-        }
-        agent = next.tainted ? { ...layer, tainted: true } : layer;
-      }
-      const author = await loadControlsContext(tx, this.deps.perms, {
-        deviceId: s.deviceId,
-        runtime: s.runtime,
-        userId: next.authorUserId,
-        inSession: true,
-        policy,
-        ...(agent ? { agent } : {}),
-      });
-      const cap = author ? highestAvailableMode(author.ctx, s.model, s.permissionMode) : null;
-      const mode = turnMode(s.permissionMode, cap);
-      if (mode === null) {
-        const revoked = author?.revoked === true && author.cap === null;
-        await this.refusePrompt(tx, s, next, revoked ? "access_revoked" : "mode_not_allowed");
+      const decided = await this.authorTurn(tx, s, next, policy);
+      policy = decided.policy;
+      if (!decided.ok) {
+        await this.refusePrompt(tx, s, next, decided.reason);
         continue;
       }
+      const mode = decided.mode;
       // D-05, P-08, ADR-0045: the model can change while a prompt with attachments waits. Images it reads go inline;
       // every other file (an image it cannot read included) goes into the working tree. A device that cannot take
       // them, or a file over a limit lowered since, refuses the prompt (audited) and the arbiter moves on.
@@ -2332,6 +2361,8 @@ export class WorkSessionService implements DeviceSessionHandler {
         await tx.update(workSessions).set({ lastLocalSeq: frame.localSeq }).where(eq(workSessions.id, s.id));
         s.lastLocalSeq = frame.localSeq;
       }
+      // 07.13.1.1.4 (D-03, T-07.13.1.1.4-02-02): a join is stored only when the API made it.
+      if (ev.type === "prompt.steered" && !(await this.joinSteer(tx, s, ev))) return;
       const event = normalizeEvent(ev);
       await this.deps.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionEvent, {
         at: new Date().toISOString(),
@@ -2339,6 +2370,42 @@ export class WorkSessionService implements DeviceSessionHandler {
       });
       await this.apply(tx, device, s, event);
     });
+  }
+
+  /**
+   * 07.13.1.1.4 (D-03, ADR-0051): the device says the steered prompt `promptId` joined the running turn of
+   * `intoPromptId`. Trusted only for a prompt of this session (LOCKED) the steer route moved into exactly that prompt
+   * and still in flight: it then runs (keeping `steeredInto`) and the event goes on to the stream. Anything else is
+   * dropped before the stream, logged with the session id and the type only. Answers whether the join stands.
+   */
+  private async joinSteer(
+    tx: Tx,
+    s: SessionRow,
+    ev: Extract<SessionEvent, { type: "prompt.steered" }>,
+  ): Promise<boolean> {
+    if (UUID_RE.test(ev.promptId) && UUID_RE.test(ev.intoPromptId)) {
+      const [p] = await tx
+        .update(workPrompts)
+        .set({ status: "running" })
+        .where(
+          and(
+            eq(workPrompts.id, ev.promptId),
+            eq(workPrompts.workSessionId, s.id),
+            eq(workPrompts.steeredInto, ev.intoPromptId),
+            inArray(workPrompts.status, IN_FLIGHT),
+          ),
+        )
+        .returning();
+      if (p) {
+        await this.emitPrompt(tx, p);
+        return true;
+      }
+    }
+    this.deps.log.warn(
+      { workSessionId: s.id, type: ev.type },
+      "dropped a prompt.steered the API did not steer into that turn",
+    );
+    return false;
   }
 
   private async apply(tx: Tx, device: DeviceRef, s: SessionRow, ev: SessionEvent): Promise<void> {
@@ -2377,9 +2444,10 @@ export class WorkSessionService implements DeviceSessionHandler {
         return this.applyDeviceState(tx, s, ev.status);
       case "prompt.started": {
         if (!UUID_RE.test(ev.promptId)) return;
+        // 07.13.1.1.4 (D-03): a steered prompt that starts as its own turn (it could not join) is steered no more.
         const [p] = await tx
           .update(workPrompts)
-          .set({ status: "running" })
+          .set({ status: "running", steeredInto: null })
           .where(
             and(
               eq(workPrompts.id, ev.promptId),
@@ -2644,6 +2712,8 @@ export function toPrompt(
     authorAgent,
     // D-08: sent from a bot turn after outside content (or the first prompt of a proposal made after it).
     tainted: r.tainted,
+    // 07.13.1.1.4 (D-01, D-03): the in-flight prompt this one was steered into (null for every other prompt).
+    steeredInto: r.steeredInto,
   };
 }
 
