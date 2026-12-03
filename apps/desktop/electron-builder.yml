@@ -49,6 +49,10 @@ mac:
   hardenedRuntime: false
   gatekeeperAssess: false
   darkModeSupport: true
+  # 07.13.1.1.5 D-07: dictation. macOS shows this sentence when it first asks for the microphone. Hardened runtime is
+  # off until Phase 9, which must also add the `com.apple.security.device.audio-input` entitlement.
+  extendInfo:
+    NSMicrophoneUsageDescription: "OCW uses the microphone only while you dictate a message."
 dmg:
   title: OCW
   icon: resources/icon.icns
