@@ -528,6 +528,46 @@ describe("language and spelling prompt (D-03)", () => {
     expect(await usageOf(samId)).toHaveLength(1);
   });
 
+  it("review IN-01: the member's own units come before the rest, even past 40 project units", async () => {
+    await setLanguage(null);
+    const parent = await victor.request("POST", "/api/v1/units", {
+      kind: "department",
+      name: "Relleno",
+      parentId: null,
+    });
+    expect([200, 201], JSON.stringify(parent.body)).toContain(parent.status);
+    for (let i = 0; i < 41; i++) {
+      const filler = await victor.request("POST", "/api/v1/units", {
+        kind: "project",
+        name: `Relleno ${i}`,
+        parentId: parent.body?.id,
+      });
+      expect([200, 201], JSON.stringify(filler.body)).toContain(filler.status);
+    }
+    const team = await victor.request("POST", "/api/v1/units", {
+      kind: "team",
+      name: "Equipo Sam",
+      parentId: parent.body?.id,
+    });
+    expect([200, 201], JSON.stringify(team.body)).toContain(team.status);
+    const added = await victor.request("POST", `/api/v1/units/${team.body?.id as string}/members`, {
+      userId: samId,
+    });
+    expect([200, 201], JSON.stringify(added.body)).toContain(added.status);
+    const own = await victor.request("POST", "/api/v1/units", {
+      kind: "project",
+      name: "Proyecto Ñandú",
+      parentId: team.body?.id,
+    });
+    expect([200, 201], JSON.stringify(own.body)).toContain(own.status);
+
+    const res = await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" });
+    expect(res.status).toBe(200);
+    const prompt = (transcriptions()[0]?.body as Record<string, string>).prompt ?? "";
+    expect(prompt).toContain("Proyecto Ñandú");
+    expect(prompt.indexOf("Proyecto Ñandú")).toBeLessThan(prompt.indexOf("Relleno"));
+  });
+
   it("the member's English", async () => {
     await setLanguage("en");
     const res = await postAudio(stack.baseUrl, sam, wavBytes(), { contentType: "audio/wav" });

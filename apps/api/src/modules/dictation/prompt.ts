@@ -1,5 +1,5 @@
-import { devices, orgUnits, projects, type Tx } from "@ocw/db";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { devices, orgUnits, projects, type Tx, unitMemberships } from "@ocw/db";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 
 /**
@@ -109,8 +109,9 @@ export function isNotSpeech(text: string, prompt: string | null): boolean {
 }
 
 /**
- * The names, in order: the organization's, its project units', then the member's own live Work Zone projects' (on
- * devices they own). Read in the member's own tenant transaction; `buildDictationPrompt` sanitizes and caps them.
+ * The names, in order: the organization's, the member's own live Work Zone projects' (on devices they own), the
+ * project units of the member's own units, then the other project units. Read in the member's own tenant transaction;
+ * `buildDictationPrompt` sanitizes them and keeps the first 40.
  */
 export async function dictationTerms(
   tx: Tx,
@@ -120,13 +121,7 @@ export async function dictationTerms(
   const terms: string[] = [];
   const orgName = await core.identity.organizationName(who.organizationId);
   if (orgName) terms.push(orgName);
-  const units = await tx
-    .select({ name: orgUnits.name })
-    .from(orgUnits)
-    .where(eq(orgUnits.kind, "project"))
-    .orderBy(asc(orgUnits.createdAt))
-    .limit(MAX_TERMS);
-  terms.push(...units.map((u) => u.name));
+  // Review IN-01: the member's own names first, so an organization with many project units never crowds them out.
   const own = await tx
     .select({ name: projects.name })
     .from(projects)
@@ -135,5 +130,15 @@ export async function dictationTerms(
     .orderBy(asc(projects.name))
     .limit(MAX_TERMS);
   terms.push(...own.map((p) => p.name));
+  // Then the project units in the member's own units' subtrees (theirs, or under a team or department they are in),
+  // then the organization's other project units, oldest first.
+  const mine = sql<boolean>`${orgUnits.path} && coalesce((select array_agg(${unitMemberships.unitId}) from ${unitMemberships} where ${unitMemberships.userId} = ${who.userId}), '{}'::uuid[])`;
+  const units = await tx
+    .select({ name: orgUnits.name })
+    .from(orgUnits)
+    .where(eq(orgUnits.kind, "project"))
+    .orderBy(desc(mine), asc(orgUnits.createdAt))
+    .limit(MAX_TERMS);
+  terms.push(...units.map((u) => u.name));
   return terms;
 }
