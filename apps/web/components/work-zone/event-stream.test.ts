@@ -296,6 +296,8 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     const line = items.findIndex((i) => i.kind === "turn" && i.promptId === P2);
     expect(bubble).toBeGreaterThan(-1);
     expect(items[bubble]).not.toHaveProperty("steered");
+    // 07.13.1.1.6 (D-02): it carries why it never ran.
+    expect(items[bubble]).toMatchObject({ steerEnded: "failed" });
     expect(line).toBeGreaterThan(bubble);
     expect(items[line]).toMatchObject({ label: "Turn failed", tone: "error" });
     const turns = groupTurns(items, prompts);
@@ -333,5 +335,44 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     const turns = groupTurns(buildItems(withPrompts(own, prompts)), prompts);
     expect(turns.map((t) => t.promptId)).toEqual([P1, P3]);
     expect(turns.every((t) => t.items.every((i) => i.kind !== "prompt"))).toBe(true);
+  });
+
+  // 07.13.1.1.6 (D-02): the API stamps `fromSteer` on a steer it ran as its own turn (plan 01); read structurally.
+  it("marks the prompt of a prompt.started with fromSteer as run from a steer", () => {
+    const events = [{ type: "prompt.started", promptId: P1, fromSteer: true } as SessionEvent];
+    const [item] = buildItems(withPrompts(events, [prompt(P1)]));
+    expect(item).toMatchObject({ kind: "prompt", promptId: P1, fromSteer: true });
+    const [plain] = buildItems(withPrompts([{ type: "prompt.started", promptId: P1 }], [prompt(P1)]));
+    expect(plain).not.toHaveProperty("fromSteer");
+  });
+
+  it("07.13.1.1.6: a prompt that ended with zero usage without starting or joining is a steer that never ran", () => {
+    const events: SessionEvent[] = [
+      { type: "prompt.started", promptId: P1 },
+      { type: "prompt.completed", promptId: P1, usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: "prompt.completed", promptId: P2, usage: zero, interrupted: true },
+      { type: "prompt.completed", promptId: P3, usage: zero },
+    ];
+    // Its prompt may already read null `steeredInto` (it could not join); the stream alone decides.
+    const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "cancelled" }), prompt(P3)];
+    const items = buildItems(withPrompts(events, prompts));
+    const bubbles = items.filter((i) => i.kind === "prompt" && i.promptId !== P1);
+    expect(bubbles).toMatchObject([
+      { promptId: P2, steerEnded: "cancelled" },
+      { promptId: P3, steerEnded: "failed" },
+    ]);
+    expect(items.filter((i) => i.kind === "turn").map((i) => (i.kind === "turn" ? i.label : ""))).toEqual([
+      "Turn finished · 2 tokens",
+      "Interrupted",
+      "Turn finished",
+    ]);
+  });
+
+  it("07.13.1.1.6: a completion with usage whose start is outside the loaded window is never marked", () => {
+    const events: SessionEvent[] = [
+      { type: "prompt.completed", promptId: P1, usage: { inputTokens: 10, outputTokens: 5 } },
+    ];
+    const items = buildItems(withPrompts(events, [prompt(P1, { status: "completed", steeredInto: P2 })]));
+    expect(items.map((i) => i.kind)).toEqual(["turn"]);
   });
 });

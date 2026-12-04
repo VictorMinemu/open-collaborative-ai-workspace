@@ -39,6 +39,7 @@ import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
 import { Markdown } from "./markdown";
 import { RUNTIMES, RuntimeLogo } from "./meta";
 import { ProposedByLine } from "./proposed-by-line";
+import { ThoughtLine } from "./thought-line";
 import { groupTurns, type Turn, TurnSummary } from "./turn-summary";
 
 /** One rendered stream entry. `at` is the event time (absent for live text and prompts not started yet). */
@@ -51,8 +52,14 @@ export type Item = { key: string; at?: string } & (
       /** 07.13.1.1.4 (D-03): steered into the running turn of `intoPromptId`; shown inside it, never its own turn. */
       steered?: boolean;
       intoPromptId?: string;
+      /** 07.13.1.1.6 (D-02): a steer the runtime ran as its own turn (the API-stamped `prompt.started.fromSteer`). */
+      fromSteer?: boolean;
+      /** 07.13.1.1.6 (D-02): a steer that ended without ever starting or joining a turn, and how. */
+      steerEnded?: "failed" | "cancelled";
     }
   | { kind: "assistant"; text: string; streaming?: boolean }
+  /** 07.13.1.1.6 (D-03): one thought of the running turn; empty text = a redacted thought ("Thinking"). */
+  | { kind: "thinking"; promptId: string; text: string }
   | {
       kind: "tool";
       name: string;
@@ -94,6 +101,17 @@ export function ownerChangedSentence(
   return `${to} took over this session from ${from}`;
 }
 
+/**
+ * 07.13.1.1.6 (D-03): the thought an `assistant.thinking` event carries. Read structurally (any event with that type and
+ * string fields) so the web compiles before and after the contract gains the event (plan 01 lands in the same wave);
+ * a malformed one is ignored.
+ */
+function thinkingOf(e: { type: string }): { promptId: string; text: string } | null {
+  if (e.type !== "assistant.thinking") return null;
+  const { promptId, text } = e as { promptId?: unknown; text?: unknown };
+  return typeof promptId === "string" && typeof text === "string" ? { promptId, text } : null;
+}
+
 export function buildItems(
   state: LiveSession,
   formatTime: (iso: string) => string = hhmm,
@@ -111,6 +129,11 @@ export function buildItems(
 
   for (const { seq, at, event: e } of state.events) {
     const key = `e${seq}`;
+    const thought = thinkingOf(e);
+    if (thought) {
+      items.push({ kind: "thinking", key, at, ...thought });
+      continue;
+    }
     switch (e.type) {
       case "session.started":
         items.push({
@@ -122,7 +145,16 @@ export function buildItems(
         break;
       case "prompt.started":
         started.add(e.promptId);
-        items.push({ kind: "prompt", key, at, promptId: e.promptId, prompt: prompts.get(e.promptId) });
+        items.push({
+          kind: "prompt",
+          key,
+          at,
+          promptId: e.promptId,
+          prompt: prompts.get(e.promptId),
+          // 07.13.1.1.6 (D-02): read structurally, so this compiles before and after plan 01 adds the field. Only the
+          // API writes it (a device-sent one is dropped there).
+          ...((e as { fromSteer?: unknown }).fromSteer === true ? { fromSteer: true } : {}),
+        });
         break;
       case "prompt.steered":
         steered.add(e.promptId);
@@ -172,14 +204,22 @@ export function buildItems(
         break;
       case "prompt.completed": {
         if (steered.has(e.promptId)) break;
-        // 07.13.1.1.4 review WR-02: a steer that ended without joining (no `prompt.steered`) and without starting a
-        // turn of its own (no `prompt.started`) is still shown: its bubble, then its turn line (failed, cancelled …).
-        const p = prompts.get(e.promptId);
-        if (p?.steeredInto && !started.has(e.promptId)) {
-          started.add(e.promptId);
-          items.push({ kind: "prompt", key: `${key}p`, at, promptId: e.promptId, prompt: p });
-        }
         const tokens = e.usage.inputTokens + e.usage.outputTokens;
+        // 07.13.1.1.4 review WR-02, 07.13.1.1.6 (D-02): a prompt that ends with zero usage without ever starting
+        // (`prompt.started`) or joining (`prompt.steered`) is a steer that never ran (only steers end that way on a
+        // device; its `steeredInto` may already be null). It is still shown: its bubble with why, then its turn line.
+        // Zero usage keeps a turn whose start fell outside the loaded window from being misread.
+        if (!started.has(e.promptId) && tokens === 0) {
+          started.add(e.promptId);
+          items.push({
+            kind: "prompt",
+            key: `${key}p`,
+            at,
+            promptId: e.promptId,
+            prompt: prompts.get(e.promptId),
+            steerEnded: e.interrupted ? "cancelled" : "failed",
+          });
+        }
         const label = e.interrupted
           ? "Interrupted"
           : e.isError
@@ -576,6 +616,9 @@ function StreamItem({ item, session }: { item: Item; session: WorkSession }) {
           ) : null}
         </div>
       );
+    case "thinking":
+      // 07.13.1.1.6 (D-03): placed in the work groups by plan 04; until then a muted line where it happened.
+      return <ThoughtLine text={item.text} />;
     case "tool":
       return <ToolCard item={item} />;
     case "approval":
