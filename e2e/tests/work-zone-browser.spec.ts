@@ -250,12 +250,14 @@ test.describe("work zone browser", () => {
         .getByTestId("composer")
         .fill([line("open", { url: site.url("/") }), line("snapshot", { expect: "Fixture app" })].join("\n"));
       await page.getByTestId("send-prompt").click();
+      // The tool card is in the timeline; the work log keeps only the latest tool visible and folds the turn once it
+      // ends (07.13.1.1.6), so it is attached, not shown.
       await expect(
         page
           .getByTestId("tool-card")
           .filter({ hasText: `Opened ${site.host}` })
           .first(),
-      ).toBeVisible({
+      ).toBeAttached({
         timeout: COLD,
       });
       await expect(browserAnswer(page, /Contains .Fixture app.: yes/)).toBeVisible({ timeout: TURN });
