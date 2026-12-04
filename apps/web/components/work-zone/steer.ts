@@ -1,6 +1,9 @@
 import type { WorkPrompt, WorkSession } from "@ocw/contracts";
 import { ApiRequestError } from "@/lib/api";
-import { queuedPrompts, queuePositionLabel } from "./timeline-model";
+import { queuedPrompts, queuePositionLabel } from "./prompt-state";
+
+// Review WR-08: `isSteering` lives in the dependency-free `prompt-state.ts`; re-exported for the existing callers.
+export { isSteering } from "./prompt-state";
 
 /**
  * 07.13.1.1.4 (D-08, ADR-0051): when the web offers Steer (send a queued prompt into the turn that is running) and how
@@ -31,10 +34,6 @@ export function steerAvailability({
   if (prompt.status !== "queued" || prompt.authorAgent) return "hidden";
   return prompt.attachments.length > 0 ? "files" : "steer";
 }
-
-/** Handed to the device as a steer and not confirmed yet: the queue shows "Steering…". */
-export const isSteering = (p: Pick<WorkPrompt, "status" | "steeredInto">): boolean =>
-  p.status === "dispatched" && !!p.steeredInto;
 
 const isApple = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 

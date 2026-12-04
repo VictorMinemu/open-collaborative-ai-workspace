@@ -1,7 +1,10 @@
 import type { WorkPrompt } from "@ocw/contracts";
 import type { Item } from "./event-stream";
-import { isSteering } from "./steer";
+import { isSteering } from "./prompt-state";
 import { formatDuration, type Turn, turnDuration } from "./turn-summary";
+
+// Review WR-08: re-exported for the model's callers; they live in the dependency-free `prompt-state.ts`.
+export { queuedPrompts, queuePositionLabel } from "./prompt-state";
 
 /**
  * 07.13.1.1.6 (D-02, D-04, ADR-0053): the pure model of the Work Zone timeline, so the stream only renders it. A turn
@@ -285,21 +288,8 @@ export const STEER_MARK_TEXT: Readonly<Record<SteerMark, string>> = {
 /** D-02: why a steer may wait (Claude reads steers between tool steps; a long command delays it). */
 export const STEER_WAITING_TOOLTIP = "The agent reads it after the current step finishes";
 
-/**
- * D-01: the prompts waiting in the queue, shown at the end of the chat in the order (and numbering) of the Queue panel:
- * by position, then creation. A steer on its way is never one: it waits at the end of its turn instead.
- */
-export function queuedPrompts(prompts: readonly WorkPrompt[]): WorkPrompt[] {
-  return prompts
-    .filter((p) => p.status === "queued")
-    .sort((a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt));
-}
-
 /** D-01: the chat shows this many queued prompts, then "Show all N queued". */
 export const QUEUED_SHOWN = 3;
 
 /** D-01: "Show all 4 queued". */
 export const showAllQueuedLabel = (count: number): string => `Show all ${count} queued`;
-
-/** D-01: a queued prompt's place, numbered from 1 as in the Queue panel: "#1 in queue". */
-export const queuePositionLabel = (position: number): string => `#${position} in queue`;
