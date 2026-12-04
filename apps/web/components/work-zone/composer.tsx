@@ -222,7 +222,7 @@ export function Composer({
       setText("");
       tray.reset();
       setServerRefusals({});
-      if (willQueue) toast.success(`Queued #${queued + 1}`, { description: "Runs after the current turn" });
+      // 07.13.1.1.6 (D-01): a queued prompt shows in the chat itself, with Steer under it, so no "Queued" toast.
     } catch (err) {
       // ADR-0045: a refusal that names one file (too large, a reserved name) marks that file's chip with the reason.
       const attachmentId = refusedAttachment(err);

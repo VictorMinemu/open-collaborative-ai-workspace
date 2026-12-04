@@ -315,10 +315,8 @@ test("Work Zone files: drop or pick any file, a key refused in place, queued thu
     await expect(thumbs.nth(1)).toHaveAttribute("alt", "footer.png");
     for (const i of [0, 1]) await expectLoaded(thumbs.nth(i));
     await expect(queued.getByTestId("prompt-file")).toHaveText(["notes.pdf"]);
-    // The "Queued #1" toast sits over the panel for a few seconds (and waits while hovered: on a phone the pointer
-    // rests on the header's Queue button under it): shoot the queue once it has gone.
+    // 07.13.1.1.6 (D-01): no "Queued" toast any more (the prompt shows in the chat); the pointer still leaves the header.
     await page.mouse.move(8, page.viewportSize()!.height - 8);
-    await expect(page.getByText("Queued #1")).toBeHidden({ timeout: 15_000 });
     await bothThemes(page, `wz-images-queue-${tag}`);
     await openQueue(sam.page, mobile);
     const samThumbs = sam.page
