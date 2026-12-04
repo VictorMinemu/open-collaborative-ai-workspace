@@ -5,7 +5,16 @@ import { describe, expect, it } from "vitest";
 import type { LiveSession } from "@/lib/use-live-session";
 import { buildItems, type Item } from "./event-stream";
 import { ThoughtLine } from "./thought-line";
-import { buildTurnView, type SegmentEntry, workSummary } from "./timeline-model";
+import {
+  buildTurnView,
+  looseSteering,
+  STEER_MARK_TEXT,
+  STEER_WAITING_TOOLTIP,
+  type SegmentEntry,
+  segmentLabel,
+  workingLabel,
+  workSummary,
+} from "./timeline-model";
 import { groupTurns, type Turn } from "./turn-summary";
 
 /**
@@ -315,3 +324,153 @@ describe("ThoughtLine", () => {
     expect(renderToStaticMarkup(createElement(ThoughtLine, { text: "" }))).toBe("");
   });
 });
+
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
+
+describe("buildTurnView › steers split the turn", () => {
+  // e1 started · e2-e3 Read · e4 steer P2 joins · e5-e6 Write · e7 final message · e8 P1 ends · e9 P2 ends (zero)
+  const events: SessionEvent[] = [
+    started(),
+    toolStart("t1", "Read"),
+    toolDone("t1"),
+    steered(P2),
+    toolStart("t2", "Write"),
+    toolDone("t2"),
+    note("m1", "Done, b.ts too"),
+    completed(),
+    completed(P2, { usage: zero }),
+  ];
+  const done = [prompt(P1, { status: "completed" }), prompt(P2, { status: "completed", steeredInto: P1 })];
+
+  it("work before the join is Worked, the steer sits after it, work after it is Continued", () => {
+    const turn = turnOf(events, done);
+    const view = buildTurnView(turn, done);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked", "continued"]);
+    const [worked, continued] = view.segments;
+    expect(worked?.entries.map(shape)).toEqual(["group(Read)"]);
+    expect(continued?.entries.map(shape)).toEqual(["group(Write)"]);
+    expect(view.steers.map((s) => s.promptId)).toEqual([P2]);
+    expect(worked?.after.map((s) => s.promptId)).toEqual([P2]);
+    expect(continued?.after).toEqual([]);
+    expect(worked).toMatchObject({ startedAt: at(1), endedAt: at(4), done: true });
+    expect(continued).toMatchObject({ startedAt: at(4), endedAt: turn.endedAt, done: true });
+    expect(turn.endedAt).toBe(at(8));
+    expect(worked && segmentLabel(worked)).toBe("Worked for 3s");
+    expect(continued && segmentLabel(continued)).toBe("Continued for 4s");
+    expect(view.mark).toBeNull();
+    expect(turn.finalMessage?.text).toBe("Done, b.ts too");
+  });
+
+  it("while the turn runs, the work before the join is folded and the Continued segment is live", () => {
+    const running = [prompt(P1), prompt(P2, { status: "running", steeredInto: P1 })];
+    const view = buildTurnView(turnOf(events.slice(0, 5), running), running);
+    const [worked, continued] = view.segments;
+    expect(worked?.done).toBe(true);
+    expect(continued).toMatchObject({ label: "continued", done: false, endedAt: null });
+    const last = continued?.entries.at(-1);
+    expect(last?.kind === "group" && last.liveTool?.name).toBe("Write");
+    expect(view.live?.tool?.name).toBe("Write");
+  });
+
+  it("a done turn drops an empty Continued segment and keeps an empty Worked one", () => {
+    const late = [started(), toolStart("t1", "Read"), toolDone("t1"), steered(P2), note("m1", "ok"), completed()];
+    const view = buildTurnView(turnOf(late, done), done);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked"]);
+    expect(view.segments[0]?.after.map((s) => s.promptId)).toEqual([P2]);
+
+    const first = [started(), steered(P2), note("m1", "ok"), completed()];
+    const empty = buildTurnView(turnOf(first, done), done);
+    expect(empty.segments.map((s) => s.label)).toEqual(["worked"]);
+    expect(empty.segments[0]?.entries).toEqual([]);
+    expect(empty.steers.map((s) => s.promptId)).toEqual([P2]);
+  });
+
+  it("two steers that join back to back share one gap", () => {
+    const both = [started(), toolStart("t1", "Read"), steered(P2), steered(P3), toolStart("t2", "Write")];
+    const prompts = [prompt(P1), prompt(P2, { steeredInto: P1 }), prompt(P3, { steeredInto: P1 })];
+    const view = buildTurnView(turnOf(both, prompts), prompts);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked", "continued"]);
+    expect(view.segments[0]?.after.map((s) => s.promptId)).toEqual([P2, P3]);
+    expect(view.segments[1]?.startedAt).toBe(at(4));
+    expect(view.steers.map((s) => s.promptId)).toEqual([P2, P3]);
+  });
+
+  it("segment labels without an end read Worked / Continued", () => {
+    const view = buildTurnView(turnOf(events.slice(0, 5), [prompt(P1)]), []);
+    const [worked, continued] = view.segments;
+    expect(continued && segmentLabel(continued)).toBe("Continued");
+    expect(worked && segmentLabel({ ...worked, endedAt: null })).toBe("Worked");
+  });
+});
+
+describe("buildTurnView › steers waiting and the turn's own mark", () => {
+  const steering = (id: string, dispatchedAt: string, into = P1) =>
+    prompt(id, { status: "dispatched", steeredInto: into, dispatchedAt });
+
+  it("a steer not joined yet waits at the end of its turn, by dispatch time; a done turn keeps it until it starts", () => {
+    const events = [started(), toolStart("t1", "Bash")];
+    const prompts = [prompt(P1), steering(P3, at(9)), steering(P2, at(5)), steering("other", at(1), "elsewhere")];
+    const view = buildTurnView(turnOf(events, prompts), prompts);
+    expect(view.waiting.map((p) => p.id)).toEqual([P2, P3]);
+    expect(view.steers).toEqual([]);
+    const doneTurn = turnOf([...events, toolDone("t1"), completed()], prompts);
+    expect(buildTurnView(doneTurn, prompts).waiting.map((p) => p.id)).toEqual([P2, P3]);
+  });
+
+  it("a steer run as its own turn is marked Ran as the next turn", () => {
+    const prompts = [prompt(P1, { status: "completed" })];
+    const view = buildTurnView(turnOf([started(P1, { fromSteer: true }), completed()], prompts), prompts);
+    expect(view.mark).toBe("own_turn");
+    expect(buildTurnView(turnOf([started(), completed()], prompts), prompts).mark).toBeNull();
+  });
+
+  it.each([
+    [{ isError: true }, "failed"],
+    [{}, "failed"],
+    [{ interrupted: true }, "cancelled"],
+  ] as const)("a steer that ended (%j) without starting or joining is marked %s, with no segments", (over, mark) => {
+    const events = [started(), completed(), completed(P2, { usage: zero, ...over })];
+    const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed" })];
+    const turns = groupTurns(buildItems(live(events, prompts)), prompts);
+    const turn = turns.find((t) => t.promptId === P2);
+    if (!turn) throw new Error("no P2 turn");
+    const view = buildTurnView(turn, prompts);
+    expect(view.mark).toBe(mark);
+    expect(view.segments).toEqual([]);
+    expect(view.live).toBeNull();
+  });
+});
+
+describe("looseSteering", () => {
+  it("lists steering prompts whose turn is not loaded, by dispatch time", () => {
+    const prompts = [
+      prompt(P1, { status: "running" }),
+      prompt(P2, { status: "dispatched", steeredInto: "gone", dispatchedAt: at(5) }),
+      prompt(P3, { status: "dispatched", steeredInto: "gone", dispatchedAt: at(2) }),
+      prompt("joined", { status: "dispatched", steeredInto: P1, dispatchedAt: at(1) }),
+      prompt("done", { status: "completed", steeredInto: "gone", dispatchedAt: at(1) }),
+    ];
+    expect(looseSteering(prompts, [P1]).map((p) => p.id)).toEqual([P3, P2]);
+    expect(looseSteering(prompts, new Set([P1, "gone"]))).toEqual([]);
+  });
+});
+
+describe("steer texts", () => {
+  it("are the D-02 sentences", () => {
+    expect(STEER_MARK_TEXT).toEqual({
+      waiting: "Steer · waiting to be read",
+      received: "Steer received",
+      own_turn: "Ran as the next turn",
+      failed: "Steer failed · it was not run",
+      cancelled: "Steer cancelled · the turn was stopped",
+    });
+    expect(STEER_WAITING_TOOLTIP).toBe("The agent reads it after the current step finishes");
+  });
+
+  it("the live header counts from the turn's start", () => {
+    expect(workingLabel(at(0), T0 + 12_000)).toBe("Working for 12s");
+    expect(workingLabel(at(0), T0 + 124_000)).toBe("Working for 2m 4s");
+    expect(workingLabel(null, T0)).toBe("Working…");
+  });
+});
+
