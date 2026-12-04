@@ -173,6 +173,86 @@ describe.each([
   },
 );
 
+describe("ClaudeEventMapper — thinking (07.13.1.1.6, D-03)", () => {
+  const FILE = "claude-code-2.1.332.thinking.synthetic.sdk.jsonl";
+  const messages = loadFixture(FILE).filter((m) => typeof (m as { type?: unknown }).type === "string");
+  const thought = (text: string, promptId = "prompt-1") => ({
+    type: "assistant.thinking",
+    promptId,
+    text,
+  });
+  const frame = (content: unknown[], extra: Record<string, unknown> = {}) =>
+    sdk({
+      type: "assistant",
+      message: { id: "msg_t", type: "message", role: "assistant", content },
+      parent_tool_use_id: null,
+      uuid: "u-t",
+      ...extra,
+    });
+
+  it("the synthetic fixture replays a thought, the Read, a hidden thought and the answer in order", () => {
+    const events = run(messages);
+    expect(events.map((e) => e.type)).toEqual([
+      "session.started",
+      "session.settings",
+      "assistant.thinking",
+      "tool.started",
+      "tool.completed",
+      "assistant.thinking",
+      "assistant.message",
+      "prompt.completed",
+    ]);
+    const thoughts = events.filter((e) => e.type === "assistant.thinking");
+    expect(thoughts).toEqual([
+      thought(
+        "The README should say how this project is laid out, so I'll read it before changing anything.",
+      ),
+      thought(""),
+    ]);
+    // Neither the signature nor the redacted payload leaves the device.
+    const json = JSON.stringify(events);
+    expect(json).not.toContain("c3ludGhldGljLXNpZ25hdHVyZQ");
+    expect(json).not.toContain("c3ludGhldGljLXJlZGFjdGVkLXRoaW5raW5n");
+  });
+
+  it("an empty thinking block still says the agent is thinking", () => {
+    expect(run([frame([{ type: "thinking", thinking: "", signature: "s" }])])).toEqual([thought("")]);
+  });
+
+  it("cuts a thought over 8 KiB with the truncation marker", () => {
+    const [ev] = run([frame([{ type: "thinking", thinking: "a".repeat(10_000), signature: "s" }])]);
+    const text = (ev as { text: string }).text;
+    expect(text).toContain("[truncated");
+    expect(Buffer.byteLength(text.split("\n…")[0] ?? "", "utf8")).toBeLessThanOrEqual(8 * 1024);
+  });
+
+  it("a sub-agent's thinking and system/thinking_tokens give nothing", () => {
+    expect(
+      run([
+        frame([{ type: "thinking", thinking: "inside the sub-agent", signature: "s" }], {
+          parent_tool_use_id: "toolu_task",
+        }),
+        frame([{ type: "redacted_thinking", data: "x" }], { parent_tool_use_id: "toolu_task" }),
+        sdk({ type: "system", subtype: "thinking_tokens", tokens: 120 }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("with no current prompt the thought's promptId is unknown", () => {
+    const mapper = new ClaudeEventMapper();
+    expect(mapper.map(frame([{ type: "thinking", thinking: "hm", signature: "s" }]))).toEqual([
+      thought("hm", "unknown"),
+    ]);
+  });
+
+  it("a sanitized thought keeps repo-relative paths only", () => {
+    const [ev] = run([
+      frame([{ type: "thinking", thinking: `Open ${FIXTURE_ROOT}/src/a.ts next.`, signature: "s" }]),
+    ]);
+    expect(sanitizeEvent(ev as SessionEvent, [FIXTURE_ROOT])).toEqual(thought("Open src/a.ts next."));
+  });
+});
+
 describe("ClaudeEventMapper — hand-written cases", () => {
   it("forwards every system/init as session.settings, session.started only once (D-15)", () => {
     const init = (extra: Record<string, unknown>) =>
