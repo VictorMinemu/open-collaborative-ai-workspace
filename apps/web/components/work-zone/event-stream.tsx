@@ -92,17 +92,6 @@ export function ownerChangedSentence(
   return `${to} took over this session from ${from}`;
 }
 
-/**
- * 07.13.1.1.6 (D-03): the thought an `assistant.thinking` event carries. Read structurally (any event with that type and
- * string fields) so the web compiles before and after the contract gains the event (plan 01 lands in the same wave);
- * a malformed one is ignored.
- */
-function thinkingOf(e: { type: string }): { promptId: string; text: string } | null {
-  if (e.type !== "assistant.thinking") return null;
-  const { promptId, text } = e as { promptId?: unknown; text?: unknown };
-  return typeof promptId === "string" && typeof text === "string" ? { promptId, text } : null;
-}
-
 export function buildItems(
   state: Pick<LiveSession, "events" | "prompts" | "approvals" | "streaming">,
   formatTime: (iso: string) => string = hhmm,
@@ -120,12 +109,14 @@ export function buildItems(
 
   for (const { seq, at, event: e } of state.events) {
     const key = `e${seq}`;
-    const thought = thinkingOf(e);
-    if (thought) {
-      items.push({ kind: "thinking", key, at, ...thought });
-      continue;
-    }
     switch (e.type) {
+      case "assistant.thinking":
+        // 07.13.1.1.6 (D-03): one thought where it happened; a malformed one (a stored event from a bad device) is
+        // ignored.
+        if (typeof e.text === "string" && typeof e.promptId === "string") {
+          items.push({ kind: "thinking", key, at, promptId: e.promptId, text: e.text });
+        }
+        break;
       case "session.started":
         items.push({
           kind: "system",
@@ -142,9 +133,8 @@ export function buildItems(
           at,
           promptId: e.promptId,
           prompt: prompts.get(e.promptId),
-          // 07.13.1.1.6 (D-02): read structurally, so this compiles before and after plan 01 adds the field. Only the
-          // API writes it (a device-sent one is dropped there).
-          ...((e as { fromSteer?: unknown }).fromSteer === true ? { fromSteer: true } : {}),
+          // 07.13.1.1.6 (D-02): only the API writes it (a device-sent one is dropped there).
+          ...(e.fromSteer === true ? { fromSteer: true } : {}),
         });
         break;
       case "prompt.steered":
