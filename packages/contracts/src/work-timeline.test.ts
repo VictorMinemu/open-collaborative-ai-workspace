@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import { EventFrame } from "./device-link";
+import {
+  ASSISTANT_THINKING_MAX_CHARS,
+  EPHEMERAL_SESSION_EVENTS,
+  SERVER_ONLY_SESSION_EVENTS,
+  SessionEvent,
+} from "./session-events";
+
+/**
+ * 07.13.1.1.6 (D-02, D-03, ADR-0053): the Work Zone timeline's two contract additions. `assistant.thinking` carries one
+ * finished thought of the running turn; `prompt.started.fromSteer` marks a steer that ran as its own turn.
+ */
+
+describe("the thinking event", () => {
+  const thought = { type: "assistant.thinking", promptId: "p1", text: "Reading the README" };
+
+  it("parses with text, and with empty text (redacted or omitted thinking)", () => {
+    expect(ASSISTANT_THINKING_MAX_CHARS).toBe(16_000);
+    expect(SessionEvent.parse(thought)).toEqual(thought);
+    expect(SessionEvent.parse({ ...thought, text: "" })).toEqual({ ...thought, text: "" });
+    expect(SessionEvent.safeParse({ ...thought, text: "t".repeat(16_000) }).success).toBe(true);
+  });
+
+  it("refuses a missing, empty or overlong prompt id and an oversized thought", () => {
+    expect(SessionEvent.safeParse({ type: "assistant.thinking", text: "x" }).success).toBe(false);
+    expect(SessionEvent.safeParse({ ...thought, promptId: "" }).success).toBe(false);
+    expect(SessionEvent.safeParse({ ...thought, promptId: "p".repeat(129) }).success).toBe(false);
+    expect(SessionEvent.safeParse({ ...thought, promptId: "p".repeat(128) }).success).toBe(true);
+    expect(SessionEvent.safeParse({ ...thought, text: "t".repeat(16_001) }).success).toBe(false);
+    expect(SessionEvent.safeParse({ type: "assistant.thinking", promptId: "p1" }).success).toBe(false);
+  });
+
+  it("crosses the Device Link in an event frame", () => {
+    const frame = EventFrame.parse({
+      type: "event",
+      sessionId: "0199f0a0-0000-7000-8000-000000000001",
+      event: thought,
+      localSeq: 3,
+    });
+    expect(frame.event).toEqual(thought);
+  });
+
+  it("is device-written and persisted", () => {
+    expect(SERVER_ONLY_SESSION_EVENTS.has("assistant.thinking")).toBe(false);
+    expect(EPHEMERAL_SESSION_EVENTS.has("assistant.thinking")).toBe(false);
+  });
+});

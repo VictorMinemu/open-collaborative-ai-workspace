@@ -92,6 +92,12 @@ export type ApprovalOutcome = z.infer<typeof ApprovalOutcome>;
 const ev = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
   z.object({ type: z.literal(type), ...shape });
 
+/**
+ * 07.13.1.1.6 (D-03, ADR-0053): the bound of one thought (`assistant.thinking`). Devices cut a thought to 8 KiB first;
+ * this bound only refuses oversized frames.
+ */
+export const ASSISTANT_THINKING_MAX_CHARS = 16_000;
+
 export const SessionEvent = z.discriminatedUnion("type", [
   ev("session.started", {
     runtime: RuntimeId.optional(),
@@ -132,6 +138,16 @@ export const SessionEvent = z.discriminatedUnion("type", [
   /** Ephemeral (never persisted with a seq). */
   ev("assistant.delta", { messageId: z.string().max(256), text: z.string() }),
   ev("assistant.message", { messageId: z.string().max(256), text: z.string() }),
+  /**
+   * 07.13.1.1.6 (D-03, ADR-0053): one finished thought of the running turn (a Claude Code thinking block, a Codex
+   * reasoning summary; never raw reasoning), after `contain()`/`redact()` on the device like assistant text. Empty text
+   * = the runtime thought without showing it (redacted or omitted thinking), shown as "Thinking". Persisted like
+   * `assistant.message`; older daemons send none and older webs ignore it.
+   */
+  ev("assistant.thinking", {
+    promptId: z.string().min(1).max(128),
+    text: z.string().max(ASSISTANT_THINKING_MAX_CHARS),
+  }),
   ev("tool.started", { toolUseId: z.string().max(256), name: z.string().max(200), summary: z.string() }),
   ev("tool.completed", {
     toolUseId: z.string().max(256),
