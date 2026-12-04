@@ -226,7 +226,9 @@ export function buildTurnView(
       continue;
     }
     steers.push(item);
-    const at = item.at ?? null;
+    // Review IN-09: a join confirmed after the turn ended (a late receipt) closes its segment at the turn's end.
+    const late = turn.done && turn.endedAt && item.at && Date.parse(item.at) > Date.parse(turn.endedAt);
+    const at = late ? turn.endedAt : (item.at ?? null);
     const previous = closed.at(-1);
     if (previous && current.segment.label === "continued" && current.items.length === 0) {
       // Back to back with the steer before it: same gap, the next segment starts at this join.
@@ -253,10 +255,12 @@ export function buildTurnView(
       last.liveTool = last.tools.at(-1) ?? null;
       last.earlierSummary = last.liveTool ? workSummary(names(last.tools.slice(0, -1))) : "";
     }
+    // Review IN-09: the running segment's latest thought and tool, never folded work from before a join; a command
+    // still running from before it (Codex joins at once, mid-command) stays live until it ends.
     live = {
       startedAt: turn.startedAt,
-      thought: thoughtsOf(turn.items).at(-1) ?? null,
-      tool: toolsOf(turn.items).at(-1) ?? null,
+      thought: thoughtsOf(current.items).at(-1) ?? null,
+      tool: toolsOf(current.items).at(-1) ?? toolsOf(turn.items).findLast((t) => !t.done) ?? null,
     };
   }
   return { turn, segments, steers, waiting, live, mark };

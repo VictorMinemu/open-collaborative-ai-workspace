@@ -436,6 +436,31 @@ describe("buildTurnView › steers split the turn", () => {
     expect(worked?.after.map((s) => s.promptId)).toEqual([P2]);
   });
 
+  it("review IN-09: right after a join the live block shows the Continued segment's work, or a command still running", () => {
+    const running = [prompt(P1), prompt(P2, { status: "running", steeredInto: P1 })];
+    const joined = [started(), thought("Plan"), toolStart("t1", "Read"), toolDone("t1"), steered(P2)];
+    const view = buildTurnView(turnOf(joined, running), running);
+    expect(view.live?.tool).toBeNull();
+    expect(view.live?.thought).toBeNull();
+    // Codex joins at once, even mid-command: the command still running stays in the live block.
+    const midCommand = [started(), toolStart("t1", "Bash"), steered(P2)];
+    expect(buildTurnView(turnOf(midCommand, running), running).live?.tool?.name).toBe("Bash");
+  });
+
+  it("review IN-09: a join confirmed after the turn ended closes its segment at the turn's end", () => {
+    const late = [
+      started(),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      note("m1", "ok"),
+      completed(),
+      steered(P2),
+    ];
+    const turn = turnOf(late, done);
+    const view = buildTurnView(turn, done);
+    expect(view.segments[0]?.endedAt).toBe(turn.endedAt);
+  });
+
   it("two steers that join back to back share one gap", () => {
     const both = [started(), toolStart("t1", "Read"), steered(P2), steered(P3), toolStart("t2", "Write")];
     const prompts = [prompt(P1), prompt(P2, { steeredInto: P1 }), prompt(P3, { steeredInto: P1 })];
