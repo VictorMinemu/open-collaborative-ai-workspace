@@ -273,6 +273,29 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   390 and 1440 px in both themes. Limits: a steer ends with the turn it joined (Stop, failure; a pool re-run re-runs it
   behind the turn); a steer is run at most once; files and bots cannot steer; Claude Code takes it at its next tool step
   (ADR-0051, docs/releases/v0.5.7.md).
+- **07.13.1.1.6 Work Zone timeline (v0.5.9):** every prompt is in the chat and a turn reads in a few lines. Queued
+  prompts render at the end of the timeline as dashed bubbles with author and files (3, then "Show all N queued"),
+  each with **Steer** (or "Files wait for the next turn"), Edit, Remove and "#n in queue", through the Queue panel's
+  own mutations and permissions; ⌘/Ctrl+Shift+Enter in an empty composer steers the first; the hint reads "Will show
+  in the chat · Steer to send it now"; the Queue panel stays. A steer waits at the end of its turn as "Steer · waiting
+  to be read" (tooltip "The agent reads it after the current step finishes"), then sits at its join as "Steer
+  received" in emerald, or "Ran as the next turn" (`prompt.started.fromSteer`, written by the API only from
+  `steered_into`, no migration), or its failed/cancelled sentence. New Unified Session Event `assistant.thinking
+  { promptId, text }` (≤ `ASSISTANT_THINKING_MAX_CHARS` 16 000; cut to `THINKING_MAX_BYTES` 8 KiB and sanitized on the
+  device; one per finished thought, persisted and replayed, never in bot reads or work memory): Claude Code thinking
+  blocks (redacted → "Thinking" with no text), Codex reasoning summaries, never raw reasoning; no thinking setting
+  changed. The compact work log (`buildTurnView`, memoized, pure): tools, thoughts and resolved approvals grouped with a
+  summary in words (`workSummary`, "Read 4 files, ran 3 commands, …"), a live block "Working for {timer}" with the
+  latest thought and the latest tool, folds "Worked for X" / "Continued for X" split at each steer's join, pending
+  approvals and errors never folded, folds hidden and never unmounted. Claude Code confirms a steer when it folds it
+  in: launched with `--replay-user-messages` (`extraArgs`), a replay of the steer after a tool result (`afterStep`
+  guard) or `user_message_uuids` on any frame joins it; older CLIs confirm at the turn's end. 44 px targets, `aria-live`
+  receipts, anchored scroll. Runtime 0.5.9. Proven by contract tests, integration tests on real PostgreSQL (the
+  thought stored and replayed, other devices' frames dropped, the bot read without it, `fromSteer`), offline adapter
+  tests with synthetic fixtures (Claude Code 2.1.332 thinking, 2.1.336 steer echo, Codex 0.172.0 reasoning), web unit
+  tests for the timeline model and rows, and the CI-only e2e `work-zone-timeline.spec.ts` with review screenshots
+  `07131116-*` at 390 and 1440 px in both themes. Limits: thought text depends on each runtime's display setting;
+  Claude Code still reads a steer only between tool steps (ADR-0053, docs/releases/v0.5.9.md).
 - **07.14 Organization connector auth:** MCP servers take five auth modes. Besides Organization headers and the two
   member modes, **Organization sign-in** (an admin with `mcp.manage` signs in once with the 07.4 OAuth client: PKCE
   S256, `resource`, `iss`, pre-registered → CIMD → DCR; only that admin completes the flow and `mcp.manage` is
