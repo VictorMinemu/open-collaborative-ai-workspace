@@ -1789,11 +1789,19 @@ function steerCompleted(promptId: string, end: { isError: boolean; interrupted: 
 }
 
 /**
- * The sends an SDK message says its turn consumed (`user_message_uuids`, else `[user_message_uuid]`), on any frame
- * type (07.13.1.1.6 D-05: stream events and system frames carry them too).
+ * The frames `@anthropic-ai/claude-agent-sdk` 0.3.282's `sdk.d.ts` documents `user_message_uuid(s)` on as "the sends
+ * this turn consumed": `SDKAssistantMessage`, `SDKPartialAssistantMessage` (`stream_event`) and `SDKResultMessage`.
+ * Review WR-09: no other frame echoes (a system frame's uuid may name the send it answers, not a fold).
+ */
+const ECHO_FRAMES: ReadonlySet<unknown> = new Set(["assistant", "stream_event", "result"]);
+
+/**
+ * The sends an SDK message says its turn consumed (`user_message_uuids`, else `[user_message_uuid]`), read only on the
+ * frame types the SDK documents it on (`ECHO_FRAMES`); every other frame echoes nothing.
  */
 function echoedUuids(message: SDKMessage): readonly string[] {
-  const m = message as { user_message_uuid?: unknown; user_message_uuids?: unknown };
+  const m = message as { type?: unknown; user_message_uuid?: unknown; user_message_uuids?: unknown };
+  if (!ECHO_FRAMES.has(m.type)) return [];
   if (Array.isArray(m.user_message_uuids)) return m.user_message_uuids.filter((u) => typeof u === "string");
   return typeof m.user_message_uuid === "string" ? [m.user_message_uuid] : [];
 }

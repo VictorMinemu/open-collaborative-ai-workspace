@@ -2732,7 +2732,6 @@ describe("ClaudeCodeRuntime — steer receipt at the fold (07.13.1.1.6, D-05)", 
         user_message_uuids: [MAIN, STEER],
       },
     ],
-    ["system", { type: "system", subtype: "status", status: null, user_message_uuids: [STEER] }],
   ])("a %s frame listing the steer in user_message_uuids joins it", async (_kind, frame) => {
     const { start, runtime, events } = setup();
     const q = await start();
@@ -2743,6 +2742,24 @@ describe("ClaudeCodeRuntime — steer receipt at the fold (07.13.1.1.6, D-05)", 
     q.emit(frame);
     await settle();
     expect(lifecycle(events)).toEqual([{ type: "prompt.started", promptId: MAIN }, steered]);
+  });
+
+  // Review WR-09: only the frames sdk.d.ts (0.3.282) documents the field on (assistant, stream_event, result) echo.
+  it.each([
+    ["system/status", { type: "system", subtype: "status", status: null, user_message_uuids: [STEER] }],
+    ["system/thinking_tokens", { type: "system", subtype: "thinking_tokens", user_message_uuid: STEER }],
+    ["user", { type: "user", message: { role: "user", content: "x" }, user_message_uuids: [STEER] }],
+    ["rate_limit_event", { type: "rate_limit_event", user_message_uuid: STEER }],
+  ])("a %s frame listing the steer never joins it (review WR-09)", async (_kind, frame) => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    await settle();
+    q.emit(frame);
+    await settle();
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
   });
 
   it("a kept steer's own turn is not started by a replay of another uuid; its own replay starts it", async () => {
