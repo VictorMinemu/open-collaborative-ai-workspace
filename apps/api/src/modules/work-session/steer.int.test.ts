@@ -106,6 +106,16 @@ async function steeredEvents(sessionId: string) {
   return r.rows.map((row) => (row.payload as { event: Json }).event);
 }
 
+/** 07.13.1.1.6 (D-02): the stored `prompt.started` events of `ws:<sessionId>` for `promptId`, in seq order. */
+async function startedEvents(sessionId: string, promptId: string) {
+  const r = await su.query(
+    `select payload from app.stream_events where stream_id = $1 and type = 'work_session.event'
+        and payload->'event'->>'type' = 'prompt.started' and payload->'event'->>'promptId' = $2 order by seq`,
+    [`ws:${sessionId}`, promptId],
+  );
+  return r.rows.map((row) => (row.payload as { event: Json }).event);
+}
+
 const completed = (device: FakeDevice, sessionId: string, promptId: string, extra: Json = {}) =>
   device.event(sessionId, {
     type: "prompt.completed",
@@ -474,6 +484,9 @@ describe("the queue never stalls, whichever prompt ends last (D-06)", () => {
     await promptIs(p2, "running");
     expect((await promptRow(p2)).steered_into).toBeNull();
     expect(await sessionStatus(s)).toBe("running");
+    // 07.13.1.1.6 (D-02): the stream says so ("Ran as the next turn"); p1, a normal turn, carries no fromSteer.
+    expect(await startedEvents(s, p2)).toEqual([{ type: "prompt.started", promptId: p2, fromSteer: true }]);
+    expect(await startedEvents(s, p1)).toEqual([{ type: "prompt.started", promptId: p1 }]);
     // Review IN-08: a steer that runs as its own turn is a turn: its mode is audited as every dispatched turn's is.
     const dispatched = await auditOf("work_prompt.dispatched", p2);
     expect(dispatched).toHaveLength(1);
@@ -487,6 +500,21 @@ describe("the queue never stalls, whichever prompt ends last (D-06)", () => {
     });
     completed(mac, s, p2);
     await dispatchedNext(mac, s, p3);
+  });
+
+  it("a device's own fromSteer never reaches the stream (07.13.1.1.6 D-02)", async () => {
+    const s = await startSession(admin, mac, macProject, { title: "Forged fromSteer" });
+    const p1 = await prompt(admin, s, "Refactor the parser");
+    const cmd = (await mac.command("prompt", s)) as Cmd;
+    mac.ack(cmd.id);
+    mac.event(s, { type: "prompt.started", promptId: p1, fromSteer: true });
+    await promptIs(p1, "running");
+    const stored = await startedEvents(s, p1);
+    expect(stored).toEqual([{ type: "prompt.started", promptId: p1 }]);
+    expect(stored[0]).not.toHaveProperty("fromSteer");
+    expect(await sessionStatus(s)).toBe("running");
+    completed(mac, s, p1);
+    await promptIs(p1, "completed");
   });
 
   it("a failed steer command fails the steer only, visibly; the turn runs on and p3 waits for it", async () => {

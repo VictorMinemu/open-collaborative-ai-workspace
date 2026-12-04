@@ -18,7 +18,7 @@ import { startTestSite } from "../browser/test-site.js";
 import { enroll } from "../enroll.js";
 import { silentLogger } from "../logger.js";
 import { RuntimeError } from "../runtime.js";
-import { FakeRuntime } from "./fake-runtime.js";
+import { FAKE_THINKING_TEXT, FakeRuntime } from "./fake-runtime.js";
 
 const dirs: string[] = [];
 function tmp() {
@@ -793,5 +793,120 @@ describe("FakeRuntime steer (07.13.1.1.4, D-03, D-10)", () => {
         interrupted: true,
       },
     ]);
+  });
+});
+
+describe("FakeRuntime thinking and the step-gated steer (07.13.1.1.6, D-03, D-09)", () => {
+  /** A held fake (OCW_RUNTIME_FAKE_HOLD_FILE) with OCW_RUNTIME_FAKE_STEER_AT_STEP as given, both read at construction. */
+  async function gated(
+    sessionId: string,
+    stepGate: boolean,
+    permissionMode: "acceptEdits" | "plan" = "acceptEdits",
+  ) {
+    const hold = join(tmp(), "release");
+    const prevHold = process.env.OCW_RUNTIME_FAKE_HOLD_FILE;
+    const prevStep = process.env.OCW_RUNTIME_FAKE_STEER_AT_STEP;
+    process.env.OCW_RUNTIME_FAKE_HOLD_FILE = hold;
+    if (stepGate) process.env.OCW_RUNTIME_FAKE_STEER_AT_STEP = "1";
+    else delete process.env.OCW_RUNTIME_FAKE_STEER_AT_STEP;
+    const rt = new FakeRuntime("claude-code", 1);
+    if (prevHold === undefined) delete process.env.OCW_RUNTIME_FAKE_HOLD_FILE;
+    else process.env.OCW_RUNTIME_FAKE_HOLD_FILE = prevHold;
+    if (prevStep === undefined) delete process.env.OCW_RUNTIME_FAKE_STEER_AT_STEP;
+    else process.env.OCW_RUNTIME_FAKE_STEER_AT_STEP = prevStep;
+    const events: SessionEvent[] = [];
+    await rt.start({ sessionId, cwd: tmp(), permissionMode }, (e) => events.push(e));
+    return { rt, events, release: () => writeFileSync(hold, "") };
+  }
+  const lifecycle = (events: SessionEvent[]) => events.filter((e) => e.type.startsWith("prompt."));
+  const indexOf = (events: SessionEvent[], pred: (e: SessionEvent) => boolean) => events.findIndex(pred);
+
+  it("every turn thinks once, after its intro and before its Read (plan mode too)", async () => {
+    for (const mode of ["acceptEdits", "plan"] as const) {
+      const { rt, events, release } = await gated(`th-${mode}`, false, mode);
+      release();
+      await rt.prompt(`th-${mode}`, { promptId: "p1", text: "add notes" });
+      await until(events, (e) => e.type === "prompt.completed");
+      const thoughts = events.filter((e) => e.type === "assistant.thinking");
+      expect(thoughts, mode).toEqual([
+        { type: "assistant.thinking", promptId: "p1", text: FAKE_THINKING_TEXT },
+      ]);
+      const intro = indexOf(events, (e) => e.type === "assistant.message" && e.messageId === "p1-intro");
+      const thought = indexOf(events, (e) => e.type === "assistant.thinking");
+      const read = indexOf(events, (e) => e.type === "tool.started" && e.name === "Read");
+      expect(intro, mode).toBeGreaterThanOrEqual(0);
+      expect(thought, mode).toBeGreaterThan(intro);
+      expect(read, mode).toBeGreaterThan(thought);
+    }
+    expect(FAKE_THINKING_TEXT).toBe(
+      "The README should say how this project is laid out, so I'll read it before changing anything.",
+    );
+  });
+
+  it("without the variable a steer during a held turn joins at once (07.13.1.1.4)", async () => {
+    const { rt, events, release } = await gated("sg0", false);
+    await rt.prompt("sg0", { promptId: "p1", text: "add notes" });
+    await until(events, (e) => e.type === "tool.completed");
+    await rt.steer("sg0", { promptId: "p2", text: "Also the docs" });
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(true);
+    release();
+    await until(events, (e) => e.type === "prompt.completed" && e.promptId === "p2");
+  });
+
+  it("with OCW_RUNTIME_FAKE_STEER_AT_STEP=1 a steer waits for the held step, joins on release, before the Write", async () => {
+    const { rt, events, release } = await gated("sg1", true);
+    await rt.prompt("sg1", { promptId: "p1", text: "add notes" });
+    await until(events, (e) => e.type === "tool.completed");
+    await rt.steer("sg1", { promptId: "p2", text: "Also update the docs\nand the changelog" });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(lifecycle(events)).toEqual([{ type: "prompt.started", promptId: "p1" }]);
+    expect(rt.activeTurns()).toBe(1);
+    release();
+    await until(events, (e) => e.type === "prompt.completed" && e.promptId === "p2");
+    const steered = indexOf(events, (e) => e.type === "prompt.steered");
+    const write = indexOf(events, (e) => e.type === "tool.started" && e.name === "Write");
+    expect(events[steered]).toEqual({ type: "prompt.steered", promptId: "p2", intoPromptId: "p1" });
+    expect(write).toBeGreaterThan(steered);
+    const answer = events.find((e) => e.type === "assistant.message" && e.messageId === "p1-done");
+    const lines = answer?.type === "assistant.message" ? answer.text.trimEnd().split("\n") : [];
+    expect(lines.at(-1)).toBe("Steered: Also update the docs");
+    expect(lifecycle(events).slice(2)).toEqual([
+      expect.objectContaining({ type: "prompt.completed", promptId: "p1" }),
+      { type: "prompt.completed", promptId: "p2", usage: { inputTokens: 0, outputTokens: 0 } },
+    ]);
+    expect(rt.activeTurns()).toBe(0);
+  });
+
+  it("with the variable a steer sent while the turn is not held joins at once (plan mode never holds)", async () => {
+    const { rt, events, release } = await gated("sg2", true, "plan");
+    await rt.prompt("sg2", { promptId: "p1", text: "plan it" });
+    await rt.steer("sg2", { promptId: "p2", text: "and the tests" });
+    expect(events.find((e) => e.type === "prompt.steered")).toEqual({
+      type: "prompt.steered",
+      promptId: "p2",
+      intoPromptId: "p1",
+    });
+    release();
+    await until(events, (e) => e.type === "prompt.completed" && e.promptId === "p2");
+  });
+
+  it("with the variable an interrupt during the hold ends a waiting steer cancelled, never joined", async () => {
+    const { rt, events } = await gated("sg3", true);
+    await rt.prompt("sg3", { promptId: "p1", text: "add notes" });
+    await until(events, (e) => e.type === "tool.completed");
+    await rt.steer("sg3", { promptId: "p2", text: "and this" });
+    await rt.interrupt("sg3");
+    await until(events, (e) => e.type === "prompt.completed" && e.promptId === "p2");
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    expect(lifecycle(events).slice(1)).toEqual([
+      expect.objectContaining({ promptId: "p1", interrupted: true }),
+      {
+        type: "prompt.completed",
+        promptId: "p2",
+        usage: { inputTokens: 0, outputTokens: 0 },
+        interrupted: true,
+      },
+    ]);
+    expect(rt.activeTurns()).toBe(0);
   });
 });
