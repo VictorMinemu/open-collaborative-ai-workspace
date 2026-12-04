@@ -431,7 +431,22 @@ export class CodexEventMapper {
         return out;
       }
       default:
+        // Review WR-05: reasoning is an allow-list (only a reasoning item's summary, above). A notification this mapper
+        // does not know that names or carries reasoning is dropped, never forwarded raw.
+        if (carriesReasoning(n.method, n.params)) return [];
         return [rawEvent(n.method, n.params)];
     }
   }
+}
+
+/** Review WR-05: a method that names reasoning, or params holding a `type: "reasoning"` item at any depth (bounded). */
+function carriesReasoning(method: string, params: unknown): boolean {
+  if (/reasoning/i.test(method)) return true;
+  const seen = (v: unknown, depth: number): boolean => {
+    if (depth > 16 || v === null || typeof v !== "object") return false;
+    if (Array.isArray(v)) return v.some((x) => seen(x, depth + 1));
+    if ((v as { type?: unknown }).type === "reasoning") return true;
+    return Object.values(v).some((x) => seen(x, depth + 1));
+  };
+  return seen(params, 0);
 }

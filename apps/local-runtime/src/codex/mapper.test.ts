@@ -191,6 +191,41 @@ describe("CodexEventMapper — reasoning summaries (07.13.1.1.6, D-03)", () => {
     ).toEqual([]);
   });
 
+  // Review WR-05: an allow-list. Only `item/completed` of a reasoning item (its summary) is read; any other reasoning
+  // notification, known or not, is dropped instead of falling through to runtime.raw with its params.
+  it.each([
+    [
+      "an unknown item/reasoning/* method",
+      { method: "item/reasoning/rawContentDelta", params: { delta: "RAW" } },
+    ],
+    ["a reasoning-ish method elsewhere", { method: "turn/reasoningTrace", params: { text: "RAW" } }],
+    [
+      "an unknown notification carrying a reasoning item",
+      {
+        method: "item/updated",
+        params: { item: { type: "reasoning", id: "rs_1", summary: [], content: ["RAW"] } },
+      },
+    ],
+    [
+      "an unknown notification with a reasoning item nested deeper",
+      { method: "thread/snapshot", params: { turn: { items: [{ type: "reasoning", content: ["RAW"] }] } } },
+    ],
+  ])("%s never leaves the device (review WR-05)", (_kind, n) => {
+    expect(run([n as JsonRpcNotification])).toEqual([]);
+  });
+
+  it("an unknown notification without reasoning still goes out as runtime.raw (review WR-05)", () => {
+    expect(
+      run([{ method: "thread/snapshot", params: { turn: { items: [{ type: "agentMessage" }] } } }]),
+    ).toEqual([
+      {
+        type: "runtime.raw",
+        rawType: "thread/snapshot",
+        data: { turn: { items: [{ type: "agentMessage" }] } },
+      },
+    ]);
+  });
+
   it("a summary over 8 KiB is cut with the truncation marker, after redaction (review WR-04)", () => {
     const [ev] = run([completed(reasoning(["b".repeat(10_000)]))]);
     expect((ev as { text: string }).text).toBe("b".repeat(10_000));
