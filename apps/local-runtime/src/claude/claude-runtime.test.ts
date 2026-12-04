@@ -2744,6 +2744,30 @@ describe("ClaudeCodeRuntime — steer receipt at the fold (07.13.1.1.6, D-05)", 
     expect(lifecycle(events)).toEqual([{ type: "prompt.started", promptId: MAIN }, steered]);
   });
 
+  it("review WR-01: a kept steer the CLI ran inside another turn joins that turn, never 'ran as the next turn'", async () => {
+    const { start, runtime, events } = setup({ ownTurnStartMs: 1_000 });
+    const q = await start();
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    await runtime.steer("s1", { promptId: STEER_2, text: "steer two" });
+    q.emit(resultEcho([MAIN], 2)); // neither taken: both are the CLI's own next turn(s)
+    await settle();
+    q.emit(echo([STEER])); // STEER's own turn begins
+    await settle();
+    q.emit(resultEcho([STEER, STEER_2], 0)); // the CLI coalesced STEER_2 into STEER's turn
+    await settle();
+    expect(lifecycle(events).slice(2)).toEqual([
+      { type: "prompt.started", promptId: STEER },
+      expect.objectContaining({ type: "prompt.completed", promptId: STEER }),
+      { type: "prompt.steered", promptId: STEER_2, intoPromptId: STEER },
+      { type: "prompt.completed", promptId: STEER_2, usage: zero },
+    ]);
+    expect(events.some((e) => e.type === "prompt.started" && e.promptId === STEER_2)).toBe(false);
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
   // Review WR-09: only the frames sdk.d.ts (0.3.282) documents the field on (assistant, stream_event, result) echo.
   it.each([
     ["system/status", { type: "system", subtype: "status", status: null, user_message_uuids: [STEER] }],

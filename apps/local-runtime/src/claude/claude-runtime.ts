@@ -1307,7 +1307,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         else if (item.joinedBy === "replay" && uuids.length > 0 && !uuids.includes(id)) unlisted.push(item);
         else this.emit(s, steerCompleted(id, end));
       } else if (item.state === "own" && uuids.includes(id)) {
-        this.emit(s, { type: "prompt.started", promptId: id });
+        // Review WR-01: the CLI ran it inside this turn: it joined this turn (the API accepts the join while the steer
+        // is in flight), never a turn of its own after it.
+        this.emit(s, { type: "prompt.steered", promptId: id, intoPromptId: ev.promptId });
         this.emit(s, steerCompleted(id, end));
       } else if (item.state === "own") {
         keep.push(item);
