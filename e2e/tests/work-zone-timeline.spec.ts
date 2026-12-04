@@ -219,6 +219,8 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
     running.getByTestId("tool-card").filter({ hasText: "README.md", visible: true }).first(),
   ).toBeVisible({ timeout: 15_000 });
   expect((await detail(sessionId)).prompts.find((p) => p.id === firstId)?.status).toBe("running");
+  // Review WR-10 (D-07): the live tool row is a 44 px target on a phone.
+  await expectTouchTargets(page, running.getByTestId("live-work"));
 
   // ---- with text typed the composer says where it goes (D-01); Enter queues it and the bubble shows at once
   await page.getByTestId("composer").fill(second);
@@ -302,6 +304,9 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   });
   await expect(firstTurn.getByTestId("turn-summary").first()).toHaveText(/^Worked for/);
   await expect(firstTurn.getByTestId("turn-continued").first()).toHaveText(/^Continued for/);
+  // Review WR-10 (D-07): the fold rows are 44 px targets on a phone (each checked inside its own fold).
+  await expectTouchTargets(page, firstTurn.getByTestId("turn-summary").first().locator(".."));
+  await expectTouchTargets(page, firstTurn.getByTestId("turn-continued").first().locator(".."));
   await expect(firstTurn.getByTestId("steered-prompt").filter({ hasText: second })).toBeVisible();
   await expect
     .poll(async () => await promptByBody(sessionId, second), {

@@ -167,7 +167,7 @@ export function TurnSummary({
         data-testid={kind === "continued" ? "turn-continued" : "turn-summary"}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-fit items-center gap-1 rounded-md py-0.5 text-[13.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="flex min-h-11 w-fit items-center gap-1 rounded-md py-0.5 text-[13.5px] text-muted-foreground outline-none lg:min-h-0 transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
         {duration ? `${word} for ${duration}` : word}
         {label ? (

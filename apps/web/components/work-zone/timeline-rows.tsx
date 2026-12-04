@@ -76,7 +76,7 @@ function stripToolName(name: string, summary: string): string {
   return summary.startsWith(`${name} `) ? summary.slice(name.length + 1) : summary;
 }
 
-/** D-04: one tool as a compact 32 px row; a click opens today's ToolCard details (input summary and output). */
+/** D-04: one tool as a compact 32 px row (44 px below 1024, review WR-10); a click opens today's ToolCard details (input summary and output). */
 export function CompactToolRow({ item, defaultOpen = false }: { item: ToolItem; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   return <CompactToolRowView item={item} open={open} onToggle={() => setOpen((v) => !v)} />;
@@ -107,7 +107,7 @@ export function CompactToolRowView({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-1.5 lg:min-h-8 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
         <Icon aria-hidden className="size-3.5 shrink-0" />
         <span className="shrink-0 font-medium text-foreground/85">{item.name}</span>
@@ -215,7 +215,7 @@ export function WorkGroupView({
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className="flex w-fit max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="flex min-h-11 w-fit max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13.5px] text-muted-foreground outline-none lg:min-h-0 transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
         {busy ? (
           <Spinner className="size-3.5 shrink-0" />

@@ -230,6 +230,19 @@ describe("TurnSummary labels (D-04)", () => {
   };
   const session = {} as WorkSession;
 
+  it("review WR-10: the fold, group and tool rows are 44 px tall below 1024 px (padding, not visual size)", () => {
+    const buttonOf = (html: string) => html.match(/<button[^>]*>/)?.[0] ?? "";
+    const fold = buttonOf(renderToStaticMarkup(<TurnSummary turn={turn} session={session} />));
+    const groupRow = buttonOf(
+      renderToStaticMarkup(<WorkGroupRows group={group([tool("e1", "Read", ok())])} />),
+    );
+    const toolRow = buttonOf(renderToStaticMarkup(<CompactToolRow item={tool("e1", "Bash", ok())} />));
+    for (const button of [fold, groupRow, toolRow]) {
+      expect(button).toContain("min-h-11");
+      expect(button).toMatch(/lg:min-h-(0|8)/);
+    }
+  });
+
   it("'continued' reads 'Continued for 12s' with its own test id", () => {
     const html = renderToStaticMarkup(<TurnSummary turn={turn} session={session} label="continued" />);
     expect(tagsOf(html, "turn-continued")).toHaveLength(1);
