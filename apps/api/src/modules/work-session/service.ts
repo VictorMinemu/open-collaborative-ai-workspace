@@ -2424,7 +2424,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       }
       // 07.13.1.1.4 (D-03, T-07.13.1.1.4-02-02): a join is stored only when the API made it.
       if (ev.type === "prompt.steered" && !(await this.joinSteer(tx, s, ev))) return;
-      const event = normalizeEvent(ev);
+      const event = normalizeEvent(ev.type === "prompt.started" ? await this.startedEvent(tx, s, ev) : ev);
       await this.deps.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionEvent, {
         at: new Date().toISOString(),
         event,
@@ -2467,6 +2467,33 @@ export class WorkSessionService implements DeviceSessionHandler {
       "dropped a prompt.steered the API did not steer into that turn",
     );
     return false;
+  }
+
+  /**
+   * 07.13.1.1.6 (D-02, ADR-0053): the `prompt.started` the stream stores, rebuilt from the API's own state: `fromSteer:
+   * true` only when the prompt (of this session, LOCKED, not yet running) was steered (`steeredInto` set) and now
+   * starts as its own turn, so every viewer, now or after a reload, reads "Ran as the next turn". The device's own
+   * `fromSteer` never reaches the stream. Reads the same row the `prompt.started` case of `apply` reads; nothing else
+   * changes there (its audit and `steeredInto: null` stay).
+   */
+  private async startedEvent(
+    tx: Tx,
+    s: SessionRow,
+    ev: Extract<SessionEvent, { type: "prompt.started" }>,
+  ): Promise<Extract<SessionEvent, { type: "prompt.started" }>> {
+    const plain = { type: "prompt.started" as const, promptId: ev.promptId };
+    if (!UUID_RE.test(ev.promptId)) return plain;
+    const [p] = await tx
+      .select({ steeredInto: workPrompts.steeredInto })
+      .from(workPrompts)
+      .where(
+        and(
+          eq(workPrompts.id, ev.promptId),
+          eq(workPrompts.workSessionId, s.id),
+          inArray(workPrompts.status, ["dispatched", "queued"]),
+        ),
+      );
+    return p?.steeredInto ? { ...plain, fromSteer: true } : plain;
   }
 
   private async apply(tx: Tx, device: DeviceRef, s: SessionRow, ev: SessionEvent): Promise<void> {

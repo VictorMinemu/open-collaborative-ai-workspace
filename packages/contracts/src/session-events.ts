@@ -123,7 +123,14 @@ export const SessionEvent = z.discriminatedUnion("type", [
     serviceTier: z.string().max(64).nullable().optional(),
   }),
   ev("session.state", { status: WorkSessionStatus }),
-  ev("prompt.started", { promptId: z.string().min(1).max(128) }),
+  ev("prompt.started", {
+    promptId: z.string().min(1).max(128),
+    /**
+     * 07.13.1.1.6 (D-02, ADR-0053): written by the API only, on the stored event of a prompt that was steered
+     * (`steeredInto` set) and starts as its own turn (the web's "Ran as the next turn"); a device's value is dropped.
+     */
+    fromSteer: z.literal(true).optional(),
+  }),
   /**
    * 07.13.1.1.4 (D-03, ADR-0051; the PRD's `execution.steered`): the device confirms that `promptId`, sent with
    * `delivery: "steer"`, joined the running turn of `intoPromptId`. Device-written and persisted; the API stores it only

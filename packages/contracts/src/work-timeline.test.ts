@@ -46,3 +46,17 @@ describe("the thinking event", () => {
     expect(EPHEMERAL_SESSION_EVENTS.has("assistant.thinking")).toBe(false);
   });
 });
+
+describe("a steer that ran as its own turn (prompt.started.fromSteer)", () => {
+  const started = { type: "prompt.started", promptId: "p2" };
+
+  it("parses with and without fromSteer: true", () => {
+    expect(SessionEvent.parse(started)).toEqual(started);
+    expect(SessionEvent.parse({ ...started, fromSteer: true })).toEqual({ ...started, fromSteer: true });
+  });
+
+  it("refuses any other fromSteer value", () => {
+    expect(SessionEvent.safeParse({ ...started, fromSteer: false }).success).toBe(false);
+    expect(SessionEvent.safeParse({ ...started, fromSteer: "yes" }).success).toBe(false);
+  });
+});
