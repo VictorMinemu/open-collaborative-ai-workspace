@@ -274,4 +274,17 @@ describe("isWindowSteerShortcut (D-01)", () => {
     expect(isWindowSteerShortcut(key({ shiftKey: false }))).toBe(false);
     expect(isWindowSteerShortcut(key({ metaKey: false }))).toBe(false);
   });
+
+  it("review IN-03: never while focus is in a dialog or a modal is open over the session", () => {
+    const inside = { tagName: "BUTTON", closest: (s: string) => (s.includes("dialog") ? {} : null) };
+    const outside = { tagName: "BUTTON", closest: () => null };
+    expect(isWindowSteerShortcut(key({ target: inside }))).toBe(false);
+    expect(isWindowSteerShortcut(key({ target: outside }))).toBe(true);
+    vi.stubGlobal("document", { querySelector: (s: string) => (s.includes("aria-modal") ? {} : null) });
+    try {
+      expect(isWindowSteerShortcut(key({ target: outside }))).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

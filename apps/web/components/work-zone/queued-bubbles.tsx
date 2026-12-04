@@ -69,7 +69,19 @@ function editable(target: EventTarget | null): boolean {
   return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable === true;
 }
 
-/** D-01: ⌘/Ctrl+Shift+Enter outside an editable field, not handled already: steer the first steerable queued prompt. */
+const DIALOG = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+
+/** Review IN-03: focus sits in a dialog, or a modal is open over the session (Assign, Rename…). */
+function inDialog(target: EventTarget | null): boolean {
+  const el = target as { closest?: (selector: string) => unknown } | null;
+  if (typeof el?.closest === "function" && el.closest(DIALOG)) return true;
+  return typeof document !== "undefined" && document.querySelector('[aria-modal="true"]') !== null;
+}
+
+/**
+ * D-01: ⌘/Ctrl+Shift+Enter outside an editable field, not handled already, and never behind a dialog (review IN-03):
+ * steer the first steerable queued prompt.
+ */
 export function isWindowSteerShortcut(e: KeyboardEvent): boolean {
   return (
     e.key === "Enter" &&
@@ -77,7 +89,8 @@ export function isWindowSteerShortcut(e: KeyboardEvent): boolean {
     (e.metaKey || e.ctrlKey) &&
     !e.isComposing &&
     !e.defaultPrevented &&
-    !editable(e.target)
+    !editable(e.target) &&
+    !inDialog(e.target)
   );
 }
 
