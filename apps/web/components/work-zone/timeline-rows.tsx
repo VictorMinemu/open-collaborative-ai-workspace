@@ -191,6 +191,16 @@ export function WorkGroupView({
   onToggle: () => void;
   renderItem?: ((item: Item) => ReactNode) | undefined;
 }) {
+  // Review WR-12: thoughts without text have nothing to expand: one muted "Thinking" line, no button (live, the live
+  // block already says it).
+  if (group.textless) {
+    if (live) return null;
+    return (
+      <div data-testid="tool-group" className="grid grid-cols-[minmax(0,1fr)]">
+        <ThoughtLine text="" live />
+      </div>
+    );
+  }
   const liveTool = live ? group.liveTool : null;
   const summary = live ? group.earlierSummary : group.summary;
   // A live group with nothing before its live tool (or only thoughts, shown live) has no row of its own.

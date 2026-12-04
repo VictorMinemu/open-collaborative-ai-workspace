@@ -202,6 +202,23 @@ describe("buildTurnView › work groups", () => {
     expect(turn.finalMessage?.text).toBe("Done.");
   });
 
+  it("review WR-12: a group of thoughts without text (Codex summaries off) reads Thinking and is textless", () => {
+    const turn = turnOf(
+      [started(), thought(""), thought("  "), note("m1", "Answer"), completed()],
+      [prompt(P1)],
+    );
+    const [group] = buildTurnView(turn, []).segments[0]?.entries ?? [];
+    expect(group?.kind === "group" && group.summary).toBe("Thinking");
+    expect(group?.kind === "group" && group.textless).toBe(true);
+    const mixed = turnOf(
+      [started(), thought(""), thought("Plan"), note("m1", "A"), completed()],
+      [prompt(P1)],
+    );
+    const [both] = buildTurnView(mixed, []).segments[0]?.entries ?? [];
+    expect(both?.kind === "group" && both.summary).toBe("Thought");
+    expect(both?.kind === "group" && both.textless).toBe(false);
+  });
+
   it("a group of thoughts only reads Thought", () => {
     const turn = turnOf([started(), thought("Hmm"), note("m1", "Answer"), completed()], [prompt(P1)]);
     const view = buildTurnView(turn, []);

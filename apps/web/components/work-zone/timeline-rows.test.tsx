@@ -57,6 +57,7 @@ const group = (members: Item[], over: Partial<WorkGroup> = {}): WorkGroup => {
     summary: "Read 1 file, ran 1 command",
     liveTool: null,
     earlierSummary: "",
+    textless: false,
     ...over,
   };
 };
@@ -196,6 +197,15 @@ describe("WorkGroupRows (D-04)", () => {
     expect(text(html)).toContain("Read 1 file");
     expect(tagsOf(html, "tool-card")).toHaveLength(1);
     expect(text(from(html, "tool-card"))).toContain("e1.md");
+  });
+
+  it("review WR-12: a textless group of thoughts reads Thinking, with no expandable row", () => {
+    const g = group([thought("e1", ""), thought("e2", "")], { summary: "Thinking", textless: true });
+    const html = renderToStaticMarkup(<WorkGroupRows group={g} />);
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain("aria-expanded");
+    expect(text(html)).toBe("Thinking");
+    expect(tagsOf(html, "thought-line")).toHaveLength(1);
   });
 
   it("a live group with nothing before its live tool renders nothing", () => {

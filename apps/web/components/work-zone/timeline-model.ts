@@ -30,6 +30,11 @@ export interface WorkGroup {
   liveTool: ToolItem | null;
   /** The tools before `liveTool`, in words ("" when nothing is live or nothing came before it). */
   earlierSummary: string;
+  /**
+   * Review WR-12: only thoughts, none with text (Codex summaries are off by default; redacted thinking): it reads
+   * "Thinking" and has nothing to expand.
+   */
+  textless: boolean;
 }
 
 /** A segment's row: a lone item (a note, a pending approval, an error…) or a work group. */
@@ -149,15 +154,17 @@ function groupEntries(items: readonly Item[]): SegmentEntry[] {
     const thoughts = thoughtsOf(run);
     const [first] = run;
     if (first && tools.length + thoughts.length > 0) {
+      const textless = tools.length === 0 && thoughts.every((t) => !t.text.trim());
       out.push({
         kind: "group",
         key: `g-${first.key}`,
         members: run,
         tools,
         thoughts,
-        summary: tools.length > 0 ? workSummary(names(tools)) : "Thought",
+        summary: tools.length > 0 ? workSummary(names(tools)) : textless ? "Thinking" : "Thought",
         liveTool: null,
         earlierSummary: "",
+        textless,
       });
     } else {
       for (const item of run) out.push({ kind: "item", key: item.key, item });
