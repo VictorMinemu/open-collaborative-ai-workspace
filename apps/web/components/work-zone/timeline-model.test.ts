@@ -8,7 +8,11 @@ import { ThoughtLine } from "./thought-line";
 import {
   buildTurnView,
   looseSteering,
+  QUEUED_SHOWN,
+  queuedPrompts,
+  queuePositionLabel,
   type SegmentEntry,
+  showAllQueuedLabel,
   STEER_MARK_TEXT,
   STEER_WAITING_TOOLTIP,
   segmentLabel,
@@ -486,5 +490,26 @@ describe("steer texts", () => {
     expect(workingLabel(at(0), T0 + 12_000)).toBe("Working for 12s");
     expect(workingLabel(at(0), T0 + 124_000)).toBe("Working for 2m 4s");
     expect(workingLabel(null, T0)).toBe("Working…");
+  });
+});
+
+describe("queued prompts in the chat (D-01)", () => {
+  it("keeps only queued prompts, never steering ones, in the Queue panel's order", () => {
+    const prompts = [
+      prompt("b", { status: "queued", position: 2, createdAt: at(1) }),
+      prompt("a2", { status: "queued", position: 1, createdAt: at(3) }),
+      prompt("a1", { status: "queued", position: 1, createdAt: at(2) }),
+      prompt("steering", { status: "dispatched", steeredInto: P1, position: 0 }),
+      prompt("running", { status: "running", position: 0 }),
+      prompt("done", { status: "completed", position: 0 }),
+    ];
+    expect(queuedPrompts(prompts).map((p) => p.id)).toEqual(["a1", "a2", "b"]);
+  });
+
+  it("shows 3, then offers the rest; each says its place in the queue", () => {
+    expect(QUEUED_SHOWN).toBe(3);
+    expect(showAllQueuedLabel(4)).toBe("Show all 4 queued");
+    expect(queuePositionLabel(1)).toBe("#1 in queue");
+    expect(queuePositionLabel(2)).toBe("#2 in queue");
   });
 });
