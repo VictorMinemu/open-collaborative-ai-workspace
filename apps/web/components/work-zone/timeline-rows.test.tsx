@@ -1,0 +1,275 @@
+import type { WorkSession } from "@ocw/contracts";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Item } from "./event-stream";
+import {
+  type SteerMark as Mark,
+  STEER_MARK_TEXT,
+  STEER_WAITING_TOOLTIP,
+  type WorkGroup,
+} from "./timeline-model";
+import {
+  anchorDelta,
+  CompactToolRow,
+  CompactToolRowView,
+  LiveWorkBlock,
+  SteerMark,
+  WorkGroupRows,
+  WorkGroupView,
+} from "./timeline-rows";
+import { type Turn, TurnSummary } from "./turn-summary";
+
+/**
+ * 07.13.1.1.6 (D-02, D-04, D-07): the compact work log's rows. Static markup in node (no DOM); clicks are proven on the
+ * hookless views by calling their handlers.
+ */
+
+const NOW = Date.parse("2026-12-04T10:05:00.000Z");
+const ago = (s: number) => new Date(NOW - s * 1000).toISOString();
+
+type ToolItem = Extract<Item, { kind: "tool" }>;
+type ThinkingItem = Extract<Item, { kind: "thinking" }>;
+
+const tool = (key: string, name: string, done: ToolItem["done"] = null): ToolItem => ({
+  kind: "tool",
+  key,
+  name,
+  summary: `${name} ${key}.md`,
+  done,
+});
+const ok = (output?: string): ToolItem["done"] => ({ ok: true, summary: "ok", output });
+const thought = (key: string, text: string): ThinkingItem => ({
+  kind: "thinking",
+  key,
+  promptId: "p1",
+  text,
+});
+
+const group = (members: Item[], over: Partial<WorkGroup> = {}): WorkGroup => {
+  const tools = members.filter((m): m is ToolItem => m.kind === "tool");
+  return {
+    kind: "group",
+    key: `g-${members[0]?.key}`,
+    members,
+    tools,
+    thoughts: members.filter((m): m is ThinkingItem => m.kind === "thinking"),
+    summary: "Read 1 file, ran 1 command",
+    liveTool: null,
+    earlierSummary: "",
+    ...over,
+  };
+};
+
+const text = (html: string) =>
+  html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Every opening tag of an element with `data-testid` = `id`. */
+const tagsOf = (html: string, id: string) =>
+  html.match(new RegExp(`<[a-z]+[^>]*data-testid="${id}"[^>]*>`, "g")) ?? [];
+
+/** The markup after the first element with `data-testid` = `id`. */
+const from = (html: string, id: string) => {
+  const at = html.indexOf(`data-testid="${id}"`);
+  return at < 0 ? "" : html.slice(html.indexOf(">", at) + 1);
+};
+
+/** Walks an element tree (not rendered: components stay elements) for the first element whose props match. */
+function find(node: ReactNode, match: (props: Record<string, unknown>) => boolean): ReactElement | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = find(child, match);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (!isValidElement(node)) return null;
+  const props = node.props as Record<string, unknown>;
+  if (match(props)) return node;
+  return find(props.children as ReactNode, match);
+}
+
+/** Calls the found element's onClick (fails the test when there is none). */
+function clickOn(element: ReactElement | null) {
+  const onClick = (element?.props as { onClick?: () => void } | undefined)?.onClick;
+  if (!onClick) throw new Error("no clickable element found");
+  onClick();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("LiveWorkBlock (D-04)", () => {
+  it("reads 'Working for {timer}', the latest thought and the live tool shimmering while it runs", () => {
+    const html = renderToStaticMarkup(
+      <LiveWorkBlock
+        live={{
+          startedAt: ago(75),
+          thought: thought("e2", "Reading the README first"),
+          tool: tool("e3", "Read"),
+        }}
+      />,
+    );
+    expect(tagsOf(html, "working")).toHaveLength(1);
+    expect(text(from(html, "working"))).toMatch(/^Working for 1m 15s/);
+    expect(text(from(html, "thought-line"))).toContain("Reading the README first");
+    expect(tagsOf(html, "tool-card")).toHaveLength(1);
+    expect(text(from(html, "tool-card"))).toContain("e3.md");
+    expect(html).toContain("wz-shimmer");
+  });
+
+  it("stops shimmering once the tool is done, and reads 'Working…' without a start", () => {
+    const html = renderToStaticMarkup(
+      <LiveWorkBlock live={{ startedAt: null, thought: null, tool: tool("e3", "Read", ok()) }} />,
+    );
+    expect(text(from(html, "working"))).toMatch(/^Working…/);
+    expect(html).not.toContain("wz-shimmer");
+    expect(tagsOf(html, "thought-line")).toHaveLength(0);
+  });
+});
+
+describe("CompactToolRow (D-04)", () => {
+  it("is one compact row (icon, name, summary, status), its details closed", () => {
+    const html = renderToStaticMarkup(<CompactToolRow item={tool("e1", "Bash", ok("hello"))} />);
+    expect(tagsOf(html, "tool-card")).toHaveLength(1);
+    expect(text(html)).toContain("Bash");
+    expect(text(html)).toContain("e1.md");
+    expect(tagsOf(html, "tool-details")).toHaveLength(0);
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  it("expanded, shows today's ToolCard details with the output; a click toggles it", () => {
+    const html = renderToStaticMarkup(
+      <CompactToolRowView item={tool("e1", "Bash", ok("hello world"))} open onToggle={() => {}} />,
+    );
+    expect(text(from(html, "tool-details"))).toContain("hello world");
+    const onToggle = vi.fn();
+    const tree = CompactToolRowView({ item: tool("e1", "Bash"), open: false, onToggle });
+    const button = find(tree, (p) => "aria-expanded" in p);
+    clickOn(button);
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+});
+
+describe("WorkGroupRows (D-04)", () => {
+  const settled = group([
+    tool("e1", "Read", ok()),
+    thought("e2", "Now the command"),
+    tool("e3", "Bash", ok("x")),
+  ]);
+
+  it("a settled group is one collapsed summary row; its compact rows stay in the DOM, hidden", () => {
+    const html = renderToStaticMarkup(<WorkGroupRows group={settled} />);
+    expect(tagsOf(html, "tool-group")).toHaveLength(1);
+    const button = html.match(/<button[^>]*aria-expanded="false"[^>]*>(.*?)<\/button>/)?.[1] ?? "";
+    expect(text(button)).toBe("Read 1 file, ran 1 command");
+    expect(tagsOf(html, "tool-card")).toHaveLength(2);
+    expect(html).toMatch(/<div hidden=""[^>]*>.*data-testid="tool-card"/);
+  });
+
+  it("clicking the summary row shows its compact rows", () => {
+    const onToggle = vi.fn();
+    const tree = WorkGroupView({ group: settled, open: false, onToggle });
+    const button = find(tree, (p) => "aria-expanded" in p);
+    clickOn(button);
+    expect(onToggle).toHaveBeenCalledOnce();
+    const open = renderToStaticMarkup(<WorkGroupView group={settled} open onToggle={() => {}} />);
+    expect(open).not.toContain('hidden=""');
+    expect(open).toContain('aria-expanded="true"');
+  });
+
+  it("a live group shows only its earlier tools as one summary row (the live tool is in the live block)", () => {
+    const live = tool("e3", "Bash");
+    const g = group([tool("e1", "Read", ok()), live], { liveTool: live, earlierSummary: "Read 1 file" });
+    const html = renderToStaticMarkup(<WorkGroupRows group={g} live />);
+    expect(tagsOf(html, "tool-group")).toHaveLength(1);
+    expect(text(html)).toContain("Read 1 file");
+    expect(tagsOf(html, "tool-card")).toHaveLength(1);
+    expect(text(from(html, "tool-card"))).toContain("e1.md");
+  });
+
+  it("a live group with nothing before its live tool renders nothing", () => {
+    const live = tool("e3", "Bash");
+    const html = renderToStaticMarkup(<WorkGroupRows group={group([live], { liveTool: live })} live />);
+    expect(html).toBe("");
+  });
+});
+
+describe("TurnSummary labels (D-04)", () => {
+  const turn: Turn = {
+    promptId: "p1",
+    prompt: null,
+    startedAt: ago(12),
+    endedAt: ago(0),
+    items: [],
+    finalMessage: null,
+    done: true,
+    outcome: null,
+  };
+  const session = {} as WorkSession;
+
+  it("'continued' reads 'Continued for 12s' with its own test id", () => {
+    const html = renderToStaticMarkup(<TurnSummary turn={turn} session={session} label="continued" />);
+    expect(tagsOf(html, "turn-continued")).toHaveLength(1);
+    expect(tagsOf(html, "turn-summary")).toHaveLength(0);
+    expect(text(from(html, "turn-continued"))).toMatch(/^Continued for 12s/);
+  });
+
+  it("the default stays 'Worked for …' (turn-summary); a segment gives its own duration", () => {
+    const html = renderToStaticMarkup(<TurnSummary turn={turn} session={session} />);
+    expect(text(from(html, "turn-summary"))).toMatch(/^Worked for 12s/);
+    const seg = renderToStaticMarkup(
+      <TurnSummary turn={turn} session={session} segment={{ startedAt: ago(12), endedAt: ago(9) }} />,
+    );
+    expect(text(from(seg, "turn-summary"))).toMatch(/^Worked for 3s/);
+  });
+});
+
+describe("anchorDelta (D-07)", () => {
+  it("is the scroll correction that keeps a moved element at the same viewport offset", () => {
+    expect(anchorDelta(400, 250)).toBe(-150);
+    expect(anchorDelta(120, 480)).toBe(360);
+    expect(anchorDelta(300, 300)).toBe(0);
+  });
+
+  it("is 0 when either position is unknown", () => {
+    expect(anchorDelta(null, 200)).toBe(0);
+    expect(anchorDelta(200, null)).toBe(0);
+    expect(anchorDelta(null, null)).toBe(0);
+  });
+});
+
+describe("SteerMark (D-02, D-07)", () => {
+  const marks: Mark[] = ["waiting", "received", "own_turn", "failed", "cancelled"];
+
+  it.each(marks)("%s: its state, its sentence, announced politely", (mark) => {
+    const html = renderToStaticMarkup(<SteerMark mark={mark} />);
+    const [tag] = tagsOf(html, "steer-mark");
+    expect(tag).toContain(`data-state="${mark}"`);
+    expect(tag).toContain('role="status"');
+    expect(tag).toContain('aria-live="polite"');
+    expect(text(from(html, "steer-mark"))).toBe(STEER_MARK_TEXT[mark]);
+  });
+
+  it("waiting has a spinner and the tooltip; received a check in emerald for both themes", () => {
+    const waiting = renderToStaticMarkup(<SteerMark mark="waiting" />);
+    expect(waiting).toContain("animate-spin");
+    const tree = SteerMark({ mark: "waiting" });
+    expect(find(tree, (p) => p.content === STEER_WAITING_TOOLTIP)).not.toBeNull();
+    const received = renderToStaticMarkup(<SteerMark mark="received" />);
+    expect(received).toContain("lucide-check");
+    expect(received).toContain("text-emerald-700");
+    expect(received).toContain("dark:text-emerald-400");
+    expect(waiting).not.toContain("emerald");
+  });
+});
