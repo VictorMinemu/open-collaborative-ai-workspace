@@ -28,7 +28,7 @@ import { ADMIN } from "./env";
  * - while her first prompt runs (Auto-accept edits, so no approval interrupts), she queues a second and a third; the
  *   Queue offers **Steer** on both, its tooltip names the shortcut; the panel passes axe in both themes, names every
  *   control, never scrolls sideways and keeps the Steer controls (queue and composer) at 44 px on phones;
- * - Steer on the second: it leaves the queue and its bubble ("Steered") appears inside the running turn, and the API
+ * - Steer on the second: it leaves the queue and its bubble (Steer received mark, 07.13.1.1.6) appears inside the running turn, and the API
  *   reads it `running` with `steeredInto` = the first prompt (D-03, D-08);
  * - released, the turn's answer lists `Steered: <its first line>`, then the third prompt runs as its own turn and the
  *   session ends idle (the D-06 arbiter: the queue moves once the last prompt of the turn ends);
@@ -205,7 +205,7 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
   await captureReview(page, `07131114-queue-steer-${tag}`);
 
   // ---- Steer the second: "Steering…" while it travels (the fake joins at once), then it leaves the queue and
-  // appears inside the running turn with Stella's name and the Steered mark; the API agrees (D-03, D-08)
+  // appears inside the running turn with Stella's name and the Steer received mark (07.13.1.1.6); the API agrees (D-03, D-08)
   await secondItem.getByTestId("steer-prompt").click();
   await expect(secondItem).toHaveCount(0, { timeout: 15_000 });
   await expect(thirdItem.getByTestId("steer-prompt")).toBeVisible();
@@ -220,7 +220,7 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
   const steered = running.getByTestId("steered-prompt").filter({ hasText: second });
   await expect(steered).toBeVisible({ timeout: 15_000 });
   await expect(steered).toContainText(STELLA.name);
-  await expect(steered.getByTestId("steered-mark")).toHaveText("Steered");
+  await expect(steered.getByTestId("steer-mark")).toHaveText("Steer received");
   // Never a turn of its own, and never a pending bubble.
   await expect(page.getByTestId("prompt-bubble").filter({ hasText: second })).toHaveCount(0);
   await expectNoSidewaysScroll(page, "session with a steered prompt");

@@ -254,7 +254,7 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
     await expect(intro.first()).toBeVisible();
     const group = page.getByTestId("tool-group").first();
     await expect(group).toBeVisible();
-    await expect(group).toContainText("2 tool calls");
+    await expect(group).toContainText("Read 1 file, edited 1 file");
     await summaries.first().click();
     await expect(intro.first()).toBeHidden();
 
