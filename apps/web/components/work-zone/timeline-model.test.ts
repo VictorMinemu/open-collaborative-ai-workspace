@@ -7,6 +7,7 @@ import { buildItems, type Item } from "./event-stream";
 import { ThoughtLine } from "./thought-line";
 import {
   buildTurnView,
+  liveTurnId,
   looseSteering,
   QUEUED_SHOWN,
   queuedPrompts,
@@ -229,6 +230,29 @@ describe("buildTurnView › work groups", () => {
     expect(view.live?.startedAt).toBe(turn.startedAt);
     expect(view.live?.thought).toMatchObject({ kind: "thinking", text: "Plan" });
     expect(view.live?.tool).toMatchObject({ kind: "tool", name: "Bash", done: null });
+  });
+
+  it("review WR-03: a turn without a completion the session no longer runs has no live block and keeps its last tool", () => {
+    const events = [started(), toolStart("t1", "Read"), toolDone("t1"), toolStart("t2", "Bash")];
+    const view = buildTurnView(turnOf(events, [prompt(P1)]), [], false);
+    expect(view.live).toBeNull();
+    const group = view.segments[0]?.entries.at(-1);
+    if (group?.kind !== "group") throw new Error("expected a group");
+    expect(group.liveTool).toBeNull();
+    expect(group.earlierSummary).toBe("");
+    expect(group.summary).toBe("Read 1 file, ran 1 command");
+    expect(group.tools.map((t) => t.name)).toEqual(["Read", "Bash"]);
+  });
+
+  it("review WR-03: only the last open turn of a session that runs turns is live", () => {
+    const open = (promptId: string | null, done = false) => ({ promptId, done }) as Turn;
+    const turns = [open(P1), open(null), open(P2, true), open(P3)];
+    expect(liveTurnId(turns, { status: "running" })).toBe(P3);
+    expect(liveTurnId(turns, { status: "waiting_approval" })).toBe(P3);
+    for (const status of ["idle", "host_offline", "completed", "failed"] as const) {
+      expect(liveTurnId(turns, { status })).toBeNull();
+    }
+    expect(liveTurnId([open(P1, true)], { status: "running" })).toBeNull();
   });
 
   it("a group followed by a note is settled while the turn runs; the live block keeps the turn's last tool", () => {

@@ -1,4 +1,4 @@
-import type { WorkPrompt } from "@ocw/contracts";
+import type { WorkPrompt, WorkSession } from "@ocw/contracts";
 import type { Item } from "./event-stream";
 import { isSteering } from "./prompt-state";
 import { formatDuration, type Turn, turnDuration } from "./turn-summary";
@@ -198,7 +198,15 @@ const byDispatch = (a: WorkPrompt, b: WorkPrompt) =>
  * turn runs, the last entry of its last segment shows its latest tool live and the turn has a live block (start,
  * latest thought, latest tool). A steer that never ran has no segments, only its mark.
  */
-export function buildTurnView(turn: Turn, prompts: readonly WorkPrompt[]): TurnView {
+export function buildTurnView(
+  turn: Turn,
+  prompts: readonly WorkPrompt[],
+  /**
+   * Review WR-03: the session runs this turn now (`liveTurnId`). A turn left without its completion (a device that
+   * died without `finish()`) is not: it never ticks and keeps its last tool in its group.
+   */
+  running: boolean = !turn.done,
+): TurnView {
   const own = turn.prompt?.kind === "prompt" ? turn.prompt : null;
   const mark = own?.steerEnded ?? (own?.fromSteer ? "own_turn" : null);
   const waiting = turn.promptId
@@ -239,7 +247,7 @@ export function buildTurnView(turn: Turn, prompts: readonly WorkPrompt[]): TurnV
   const segments = closed.map(({ segment, items }) => finishSegment(segment, items));
 
   let live: LiveWork | null = null;
-  if (!turn.done) {
+  if (!turn.done && running) {
     const last = segments.at(-1)?.entries.at(-1);
     if (last?.kind === "group") {
       last.liveTool = last.tools.at(-1) ?? null;
@@ -252,6 +260,22 @@ export function buildTurnView(turn: Turn, prompts: readonly WorkPrompt[]): TurnV
     };
   }
   return { turn, segments, steers, waiting, live, mark };
+}
+
+/** A turn in flight: running, waiting on an approval, or starting (the session's status). */
+const runsTurns = (status: WorkSession["status"]) =>
+  status === "running" || status === "waiting_approval" || status === "provisioning";
+
+/**
+ * Review WR-03: the one turn that is live: the last turn not done, and only while the session runs turns. An older
+ * turn left without its completion, or any turn of an idle or offline session, is never live (no "Working for…").
+ */
+export function liveTurnId(
+  turns: ReadonlyArray<Pick<Turn, "promptId" | "done">>,
+  session: Pick<WorkSession, "status">,
+): string | null {
+  if (!runsTurns(session.status)) return null;
+  return turns.findLast((t) => t.promptId !== null && !t.done)?.promptId ?? null;
 }
 
 /** D-04: "Worked for 2m 4s" / "Continued for 12s", or "Worked" / "Continued" while it runs or without times. */

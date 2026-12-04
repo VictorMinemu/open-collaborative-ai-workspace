@@ -25,6 +25,7 @@ import { QueuedBubbles } from "./queued-bubbles";
 import { ThoughtLine } from "./thought-line";
 import {
   buildTurnView,
+  liveTurnId,
   looseSteering,
   type SteerMark as SteerMarkState,
   type TurnView,
@@ -298,10 +299,6 @@ function formatTokens(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
 
-/** A turn's work is live only while the session runs it (a turn whose completion is not loaded never ticks). */
-const runsTurns = (s: Pick<WorkSession, "status">) =>
-  s.status === "running" || s.status === "waiting_approval" || s.status === "provisioning";
-
 export function EventStream({
   state,
   session,
@@ -324,24 +321,29 @@ export function EventStream({
   // D-07: 200+ events stay smooth; grouping runs only when the stream, the prompts or the names change (the live
   // block's timer re-renders itself only).
   const { events, prompts, approvals, streaming } = state;
+  const status = session.status;
   const { items, turns, views, loose } = useMemo(() => {
     const items = buildItems({ events, prompts, approvals, streaming }, undefined, nameOf);
     const turns = groupTurns(items, prompts);
-    const views = turns.map((t) => (t.promptId === null ? null : buildTurnView(t, prompts)));
+    // Review WR-03: only the last open turn of a session that runs turns is live.
+    const live = liveTurnId(turns, { status });
+    const views = turns.map((t) =>
+      t.promptId === null ? null : buildTurnView(t, prompts, t.promptId === live),
+    );
     // Review IN-07 kept: a steer on its way into a turn that is not loaded waits loose, at the end, never elsewhere.
     const loose = looseSteering(
       prompts,
       turns.flatMap((t) => (t.promptId ? [t.promptId] : [])),
     );
     return { items, turns, views, loose };
-  }, [events, prompts, approvals, streaming, nameOf]);
+  }, [events, prompts, approvals, streaming, nameOf, status]);
   const busy = session.status === "running" || session.status === "provisioning";
   const lastIsStreaming =
     items.at(-1)?.kind === "assistant" && (items.at(-1) as { streaming?: boolean }).streaming;
   const latestDone = turns.findLastIndex((t) => t.promptId !== null && t.done);
   // D-04: a running turn shows its own "Working for {timer}"; the fallback row stays for a session working with no
   // open turn loaded (and for provisioning).
-  const runningShown = runsTurns(session) && turns.some((t) => t.promptId !== null && !t.done);
+  const runningShown = views.some((v) => v?.live);
 
   return (
     <div
@@ -411,12 +413,13 @@ function TurnBlock({
   const { turn, segments } = view;
   const renderItem = (item: Item) => <StreamItem item={item} session={session} />;
   const lastIndex = segments.length - 1;
-  const live = view.live && runsTurns(session) ? view.live : null;
+  // Review WR-03: `buildTurnView` sets `live` only on the one turn the session runs now.
+  const live = view.live;
   return (
     <section
       className="grid grid-cols-[minmax(0,1fr)] gap-4"
       data-turn={turn.promptId}
-      data-turn-running={turn.done ? undefined : ""}
+      data-turn-running={live ? "" : undefined}
     >
       {turn.prompt?.kind === "prompt" ? (
         <PromptBubble item={turn.prompt} session={session} mark={view.mark} />
@@ -428,7 +431,7 @@ function TurnBlock({
             <WorkGroupRows
               key={entry.key}
               group={entry}
-              live={!segment.done && last && j === segment.entries.length - 1}
+              live={live !== null && !segment.done && last && j === segment.entries.length - 1}
               renderItem={renderItem}
             />
           ) : (
