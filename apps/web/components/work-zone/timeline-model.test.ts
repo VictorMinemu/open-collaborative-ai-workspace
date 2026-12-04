@@ -8,9 +8,9 @@ import { ThoughtLine } from "./thought-line";
 import {
   buildTurnView,
   looseSteering,
+  type SegmentEntry,
   STEER_MARK_TEXT,
   STEER_WAITING_TOOLTIP,
-  type SegmentEntry,
   segmentLabel,
   workingLabel,
   workSummary,
@@ -373,7 +373,14 @@ describe("buildTurnView › steers split the turn", () => {
   });
 
   it("a done turn drops an empty Continued segment and keeps an empty Worked one", () => {
-    const late = [started(), toolStart("t1", "Read"), toolDone("t1"), steered(P2), note("m1", "ok"), completed()];
+    const late = [
+      started(),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      steered(P2),
+      note("m1", "ok"),
+      completed(),
+    ];
     const view = buildTurnView(turnOf(late, done), done);
     expect(view.segments.map((s) => s.label)).toEqual(["worked"]);
     expect(view.segments[0]?.after.map((s) => s.promptId)).toEqual([P2]);
@@ -409,7 +416,12 @@ describe("buildTurnView › steers waiting and the turn's own mark", () => {
 
   it("a steer not joined yet waits at the end of its turn, by dispatch time; a done turn keeps it until it starts", () => {
     const events = [started(), toolStart("t1", "Bash")];
-    const prompts = [prompt(P1), steering(P3, at(9)), steering(P2, at(5)), steering("other", at(1), "elsewhere")];
+    const prompts = [
+      prompt(P1),
+      steering(P3, at(9)),
+      steering(P2, at(5)),
+      steering("other", at(1), "elsewhere"),
+    ];
     const view = buildTurnView(turnOf(events, prompts), prompts);
     expect(view.waiting.map((p) => p.id)).toEqual([P2, P3]);
     expect(view.steers).toEqual([]);
@@ -428,17 +440,20 @@ describe("buildTurnView › steers waiting and the turn's own mark", () => {
     [{ isError: true }, "failed"],
     [{}, "failed"],
     [{ interrupted: true }, "cancelled"],
-  ] as const)("a steer that ended (%j) without starting or joining is marked %s, with no segments", (over, mark) => {
-    const events = [started(), completed(), completed(P2, { usage: zero, ...over })];
-    const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed" })];
-    const turns = groupTurns(buildItems(live(events, prompts)), prompts);
-    const turn = turns.find((t) => t.promptId === P2);
-    if (!turn) throw new Error("no P2 turn");
-    const view = buildTurnView(turn, prompts);
-    expect(view.mark).toBe(mark);
-    expect(view.segments).toEqual([]);
-    expect(view.live).toBeNull();
-  });
+  ] as const)(
+    "a steer that ended (%j) without starting or joining is marked %s, with no segments",
+    (over, mark) => {
+      const events = [started(), completed(), completed(P2, { usage: zero, ...over })];
+      const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed" })];
+      const turns = groupTurns(buildItems(live(events, prompts)), prompts);
+      const turn = turns.find((t) => t.promptId === P2);
+      if (!turn) throw new Error("no P2 turn");
+      const view = buildTurnView(turn, prompts);
+      expect(view.mark).toBe(mark);
+      expect(view.segments).toEqual([]);
+      expect(view.live).toBeNull();
+    },
+  );
 });
 
 describe("looseSteering", () => {
@@ -473,4 +488,3 @@ describe("steer texts", () => {
     expect(workingLabel(null, T0)).toBe("Working…");
   });
 });
-

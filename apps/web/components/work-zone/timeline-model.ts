@@ -1,6 +1,7 @@
 import type { WorkPrompt } from "@ocw/contracts";
 import type { Item } from "./event-stream";
-import type { Turn } from "./turn-summary";
+import { isSteering } from "./steer";
+import { formatDuration, type Turn, turnDuration } from "./turn-summary";
 
 /**
  * 07.13.1.1.6 (D-02, D-04, ADR-0053): the pure model of the Work Zone timeline, so the stream only renders it. A turn
@@ -184,15 +185,55 @@ const newSegment = (key: string, label: Segment["label"], startedAt: string | nu
   done: false,
 });
 
+const byDispatch = (a: WorkPrompt, b: WorkPrompt) =>
+  (a.dispatchedAt ?? a.createdAt).localeCompare(b.dispatchedAt ?? b.createdAt);
+
 /**
- * D-02, D-04: what a turn shows. Its items become segments of notes and work groups; while it runs, the last entry of
- * its last segment shows its latest tool live and the turn has a live block (start, latest thought, latest tool).
+ * D-02, D-04: what a turn shows. Each joined steer (`prompt.steered`, at its event position) closes the segment before
+ * it ("Worked for", done) and opens a "Continued" one; two steers with nothing between them share one gap, and a done
+ * turn drops an empty trailing "Continued". Steers not joined yet wait at the end of the turn (`waiting`). While the
+ * turn runs, the last entry of its last segment shows its latest tool live and the turn has a live block (start,
+ * latest thought, latest tool). A steer that never ran has no segments, only its mark.
  */
-export function buildTurnView(turn: Turn, _prompts: readonly WorkPrompt[]): TurnView {
-  const current = newSegment(`w-${turn.promptId ?? turn.prompt?.key ?? "loose"}`, "worked", turn.startedAt);
-  current.done = turn.done;
-  current.endedAt = turn.done ? turn.endedAt : null;
-  const segments = [finishSegment(current, turn.items)];
+export function buildTurnView(turn: Turn, prompts: readonly WorkPrompt[]): TurnView {
+  const own = turn.prompt?.kind === "prompt" ? turn.prompt : null;
+  const mark = own?.steerEnded ?? (own?.fromSteer ? "own_turn" : null);
+  const waiting = turn.promptId
+    ? prompts.filter((p) => isSteering(p) && p.steeredInto === turn.promptId).sort(byDispatch)
+    : [];
+  if (own?.steerEnded) return { turn, segments: [], steers: [], waiting, live: null, mark };
+
+  const steers: PromptItem[] = [];
+  const closed: Array<{ segment: Segment; items: Item[] }> = [];
+  let current = {
+    segment: newSegment(`w-${turn.promptId ?? turn.prompt?.key ?? "loose"}`, "worked", turn.startedAt),
+    items: [] as Item[],
+  };
+  for (const item of turn.items) {
+    if (!(item.kind === "prompt" && item.steered)) {
+      current.items.push(item);
+      continue;
+    }
+    steers.push(item);
+    const at = item.at ?? null;
+    const previous = closed.at(-1);
+    if (previous && current.segment.label === "continued" && current.items.length === 0) {
+      // Back to back with the steer before it: same gap, the next segment starts at this join.
+      previous.segment.after.push(item);
+      current.segment.startedAt = at;
+      continue;
+    }
+    current.segment.done = true;
+    current.segment.endedAt = at;
+    current.segment.after.push(item);
+    closed.push(current);
+    current = { segment: newSegment(`c-${item.key}`, "continued", at), items: [] };
+  }
+  current.segment.done = turn.done;
+  current.segment.endedAt = turn.done ? turn.endedAt : null;
+  const emptyTail = turn.done && current.segment.label === "continued" && current.items.length === 0;
+  if (!emptyTail) closed.push(current);
+  const segments = closed.map(({ segment, items }) => finishSegment(segment, items));
 
   let live: LiveWork | null = null;
   if (!turn.done) {
@@ -207,5 +248,39 @@ export function buildTurnView(turn: Turn, _prompts: readonly WorkPrompt[]): Turn
       tool: toolsOf(turn.items).at(-1) ?? null,
     };
   }
-  return { turn, segments, steers: [], waiting: [], live, mark: null };
+  return { turn, segments, steers, waiting, live, mark };
 }
+
+/** D-04: "Worked for 2m 4s" / "Continued for 12s", or "Worked" / "Continued" while it runs or without times. */
+export function segmentLabel(segment: Pick<Segment, "label" | "startedAt" | "endedAt">): string {
+  const word = segment.label === "worked" ? "Worked" : "Continued";
+  const duration = turnDuration(segment);
+  return duration ? `${word} for ${duration}` : word;
+}
+
+/** D-04: the live header, counted from the turn's start: "Working for 12s", "Working…" when the start is unknown. */
+export function workingLabel(startedAt: string | null, now: number): string {
+  if (!startedAt) return "Working…";
+  return `Working for ${formatDuration(now - new Date(startedAt).getTime())}`;
+}
+
+/**
+ * Review IN-07 kept: steers travelling into a turn that is not in the loaded events (a paginated or replayed window),
+ * by dispatch time, so they are shown loose instead of inside whichever turn is open.
+ */
+export function looseSteering(prompts: readonly WorkPrompt[], turnIds: Iterable<string>): WorkPrompt[] {
+  const loaded = new Set(turnIds);
+  return prompts.filter((p) => isSteering(p) && !loaded.has(p.steeredInto ?? "")).sort(byDispatch);
+}
+
+/** D-02: one fixed sentence per steer state, the same in every theme and for every viewer. */
+export const STEER_MARK_TEXT: Readonly<Record<SteerMark, string>> = {
+  waiting: "Steer · waiting to be read",
+  received: "Steer received",
+  own_turn: "Ran as the next turn",
+  failed: "Steer failed · it was not run",
+  cancelled: "Steer cancelled · the turn was stopped",
+};
+
+/** D-02: why a steer may wait (Claude reads steers between tool steps; a long command delays it). */
+export const STEER_WAITING_TOOLTIP = "The agent reads it after the current step finishes";

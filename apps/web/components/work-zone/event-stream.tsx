@@ -52,6 +52,10 @@ export type Item = { key: string; at?: string } & (
       /** 07.13.1.1.4 (D-03): steered into the running turn of `intoPromptId`; shown inside it, never its own turn. */
       steered?: boolean;
       intoPromptId?: string;
+      /** 07.13.1.1.6 (D-02): a steer the runtime ran as its own turn (the API-stamped `prompt.started.fromSteer`). */
+      fromSteer?: boolean;
+      /** 07.13.1.1.6 (D-02): a steer that ended without ever starting or joining a turn, and how. */
+      steerEnded?: "failed" | "cancelled";
     }
   | { kind: "assistant"; text: string; streaming?: boolean }
   /** 07.13.1.1.6 (D-03): one thought of the running turn; empty text = a redacted thought ("Thinking"). */
@@ -141,7 +145,16 @@ export function buildItems(
         break;
       case "prompt.started":
         started.add(e.promptId);
-        items.push({ kind: "prompt", key, at, promptId: e.promptId, prompt: prompts.get(e.promptId) });
+        items.push({
+          kind: "prompt",
+          key,
+          at,
+          promptId: e.promptId,
+          prompt: prompts.get(e.promptId),
+          // 07.13.1.1.6 (D-02): read structurally, so this compiles before and after plan 01 adds the field. Only the
+          // API writes it (a device-sent one is dropped there).
+          ...((e as { fromSteer?: unknown }).fromSteer === true ? { fromSteer: true } : {}),
+        });
         break;
       case "prompt.steered":
         steered.add(e.promptId);
@@ -191,14 +204,22 @@ export function buildItems(
         break;
       case "prompt.completed": {
         if (steered.has(e.promptId)) break;
-        // 07.13.1.1.4 review WR-02: a steer that ended without joining (no `prompt.steered`) and without starting a
-        // turn of its own (no `prompt.started`) is still shown: its bubble, then its turn line (failed, cancelled …).
-        const p = prompts.get(e.promptId);
-        if (p?.steeredInto && !started.has(e.promptId)) {
-          started.add(e.promptId);
-          items.push({ kind: "prompt", key: `${key}p`, at, promptId: e.promptId, prompt: p });
-        }
         const tokens = e.usage.inputTokens + e.usage.outputTokens;
+        // 07.13.1.1.4 review WR-02, 07.13.1.1.6 (D-02): a prompt that ends with zero usage without ever starting
+        // (`prompt.started`) or joining (`prompt.steered`) is a steer that never ran (only steers end that way on a
+        // device; its `steeredInto` may already be null). It is still shown: its bubble with why, then its turn line.
+        // Zero usage keeps a turn whose start fell outside the loaded window from being misread.
+        if (!started.has(e.promptId) && tokens === 0) {
+          started.add(e.promptId);
+          items.push({
+            kind: "prompt",
+            key: `${key}p`,
+            at,
+            promptId: e.promptId,
+            prompt: prompts.get(e.promptId),
+            steerEnded: e.interrupted ? "cancelled" : "failed",
+          });
+        }
         const label = e.interrupted
           ? "Interrupted"
           : e.isError
