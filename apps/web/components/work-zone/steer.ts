@@ -1,5 +1,6 @@
 import type { WorkPrompt, WorkSession } from "@ocw/contracts";
 import { ApiRequestError } from "@/lib/api";
+import { queuedPrompts, queuePositionLabel } from "./timeline-model";
 
 /**
  * 07.13.1.1.4 (D-08, ADR-0051): when the web offers Steer (send a queued prompt into the turn that is running) and how
@@ -74,6 +75,53 @@ export function composerSteer({
  */
 export function steerShortcutAction(mode: ComposerSteer): "steer" | "explain" | "none" {
   return mode === "ready" ? "steer" : mode === "files" ? "explain" : "none";
+}
+
+/**
+ * 07.13.1.1.6 (D-06): the composer's hint while its prompt will wait: it shows in the chat right away, and either Steer
+ * sends it into the running turn or it says its place in the queue.
+ */
+export function composerQueueHint(steerReady: boolean, position: number): string {
+  return `Will show in the chat · ${steerReady ? "Steer to send it now" : queuePositionLabel(position)}`;
+}
+
+/**
+ * 07.13.1.1.6 (D-01): the queued prompt ⌘/Ctrl+Shift+Enter steers from an empty composer: the first in queue order
+ * that offers Steer (a bot's prompt or one with files is skipped). null when none can.
+ */
+export function firstSteerable({
+  session,
+  prompts,
+  canPrompt,
+}: {
+  session: Pick<WorkSession, "status" | "steerable">;
+  prompts: readonly WorkPrompt[];
+  canPrompt: boolean;
+}): WorkPrompt | null {
+  return (
+    queuedPrompts(prompts).find((prompt) => steerAvailability({ session, prompt, canPrompt }) === "steer") ??
+    null
+  );
+}
+
+/**
+ * 07.13.1.1.6 (D-01, D-06): what ⌘/Ctrl+Shift+Enter does in the composer. Typed text keeps queue-and-steer; an empty
+ * composer steers the first steerable queued prompt; with files in the tray the key says why nothing was steered
+ * (review IN-05); otherwise the key is left alone.
+ */
+export function composerShortcut({
+  mode,
+  text,
+  first,
+}: {
+  mode: ComposerSteer;
+  text: string;
+  first: WorkPrompt | null;
+}): "steer-text" | "steer-first" | "explain" | "none" {
+  if (mode === "files") return "explain";
+  if (mode !== "ready") return "none";
+  if (text.trim()) return "steer-text";
+  return first ? "steer-first" : "none";
 }
 
 /** The turn ended (or the prompt left the queue) between queueing and steering: it simply runs next, nothing to say. */

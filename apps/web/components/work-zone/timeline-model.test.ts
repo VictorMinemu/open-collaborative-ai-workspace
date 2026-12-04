@@ -12,10 +12,10 @@ import {
   queuedPrompts,
   queuePositionLabel,
   type SegmentEntry,
-  showAllQueuedLabel,
   STEER_MARK_TEXT,
   STEER_WAITING_TOOLTIP,
   segmentLabel,
+  showAllQueuedLabel,
   workingLabel,
   workSummary,
 } from "./timeline-model";
