@@ -39,6 +39,7 @@ import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
 import { Markdown } from "./markdown";
 import { RUNTIMES, RuntimeLogo } from "./meta";
 import { ProposedByLine } from "./proposed-by-line";
+import { ThoughtLine } from "./thought-line";
 import { groupTurns, type Turn, TurnSummary } from "./turn-summary";
 
 /** One rendered stream entry. `at` is the event time (absent for live text and prompts not started yet). */
@@ -53,6 +54,8 @@ export type Item = { key: string; at?: string } & (
       intoPromptId?: string;
     }
   | { kind: "assistant"; text: string; streaming?: boolean }
+  /** 07.13.1.1.6 (D-03): one thought of the running turn; empty text = a redacted thought ("Thinking"). */
+  | { kind: "thinking"; promptId: string; text: string }
   | {
       kind: "tool";
       name: string;
@@ -94,6 +97,17 @@ export function ownerChangedSentence(
   return `${to} took over this session from ${from}`;
 }
 
+/**
+ * 07.13.1.1.6 (D-03): the thought an `assistant.thinking` event carries. Read structurally (any event with that type and
+ * string fields) so the web compiles before and after the contract gains the event (plan 01 lands in the same wave);
+ * a malformed one is ignored.
+ */
+function thinkingOf(e: { type: string }): { promptId: string; text: string } | null {
+  if (e.type !== "assistant.thinking") return null;
+  const { promptId, text } = e as { promptId?: unknown; text?: unknown };
+  return typeof promptId === "string" && typeof text === "string" ? { promptId, text } : null;
+}
+
 export function buildItems(
   state: LiveSession,
   formatTime: (iso: string) => string = hhmm,
@@ -111,6 +125,11 @@ export function buildItems(
 
   for (const { seq, at, event: e } of state.events) {
     const key = `e${seq}`;
+    const thought = thinkingOf(e);
+    if (thought) {
+      items.push({ kind: "thinking", key, at, ...thought });
+      continue;
+    }
     switch (e.type) {
       case "session.started":
         items.push({
@@ -576,6 +595,9 @@ function StreamItem({ item, session }: { item: Item; session: WorkSession }) {
           ) : null}
         </div>
       );
+    case "thinking":
+      // 07.13.1.1.6 (D-03): placed in the work groups by plan 04; until then a muted line where it happened.
+      return <ThoughtLine text={item.text} />;
     case "tool":
       return <ToolCard item={item} />;
     case "approval":

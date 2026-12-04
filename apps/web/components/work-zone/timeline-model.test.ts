@@ -20,7 +20,11 @@ const T0 = Date.parse("2026-12-04T10:00:00.000Z");
 const zero = { inputTokens: 0, outputTokens: 0 };
 
 /** Event `i` happens `i` seconds after T0, so durations are easy to read. */
-function live(events: SessionEvent[], prompts: WorkPrompt[] = [], approvals: WorkApproval[] = []): LiveSession {
+function live(
+  events: SessionEvent[],
+  prompts: WorkPrompt[] = [],
+  approvals: WorkApproval[] = [],
+): LiveSession {
   return {
     session: {} as LiveSession["session"],
     prompts,
@@ -65,12 +69,22 @@ const toolStart = (id: string, name: string): SessionEvent => ({
   name,
   summary: `${name} ${id}`,
 });
-const toolDone = (id: string): SessionEvent => ({ type: "tool.completed", toolUseId: id, ok: true, summary: "ok" });
+const toolDone = (id: string): SessionEvent => ({
+  type: "tool.completed",
+  toolUseId: id,
+  ok: true,
+  summary: "ok",
+});
 const note = (id: string, text: string): SessionEvent => ({ type: "assistant.message", messageId: id, text });
 const ask = (approvalId: string, tool = "Write"): SessionEvent =>
   ({ type: "approval.requested", approvalId, tool, summary: `${tool} b.ts` }) as SessionEvent;
 const completed = (promptId = P1, over: object = {}) =>
-  ({ type: "prompt.completed", promptId, usage: { inputTokens: 10, outputTokens: 5 }, ...over }) as SessionEvent;
+  ({
+    type: "prompt.completed",
+    promptId,
+    usage: { inputTokens: 10, outputTokens: 5 },
+    ...over,
+  }) as SessionEvent;
 const steered = (promptId = P2, intoPromptId = P1): SessionEvent => ({
   type: "prompt.steered",
   promptId,
@@ -92,7 +106,18 @@ const kindName = (i: Item): string =>
 
 describe("workSummary", () => {
   it("says what the work did, in words, by kind of tool", () => {
-    const names = ["Read", "Read", "Read", "Read", "Bash", "Bash", "Bash", "WebSearch", "WebSearch", "WebSearch"];
+    const names = [
+      "Read",
+      "Read",
+      "Read",
+      "Read",
+      "Bash",
+      "Bash",
+      "Bash",
+      "WebSearch",
+      "WebSearch",
+      "WebSearch",
+    ];
     expect(workSummary(names)).toBe("Read 4 files, ran 3 commands, searched the web 3 times");
   });
 
@@ -141,7 +166,12 @@ describe("buildTurnView › work groups", () => {
     const view = buildTurnView(turn, []);
     expect(view.segments).toHaveLength(1);
     const [seg] = view.segments;
-    expect(seg).toMatchObject({ label: "worked", done: true, startedAt: turn.startedAt, endedAt: turn.endedAt });
+    expect(seg).toMatchObject({
+      label: "worked",
+      done: true,
+      startedAt: turn.startedAt,
+      endedAt: turn.endedAt,
+    });
     expect(seg?.entries.map(shape)).toEqual(["assistant", "group(thinking,Read,approval:approved,Write)"]);
     const group = seg?.entries[1];
     if (group?.kind !== "group") throw new Error("expected a group");
