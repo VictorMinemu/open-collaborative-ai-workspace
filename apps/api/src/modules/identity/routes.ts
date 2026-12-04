@@ -107,8 +107,9 @@ export function registerIdentityRoutes(app: App, deps: IdentityRouteDeps) {
       handler: async (req: FastifyRequest, reply: FastifyReply) => {
         const isSignIn = route.path.endsWith("/sign-in/email");
         const isSignOut = route.path.endsWith("/sign-out");
-        // Resolve who is signing out before better-auth deletes the session.
-        const signingOut = isSignOut ? await identity.authenticate(req.headers) : null;
+        // Resolve who is signing out before better-auth deletes the session. A failed check (503) only skips the
+        // audit row, as before: signing out itself still goes to better-auth.
+        const signingOut = isSignOut ? await identity.authenticate(req.headers).catch(() => null) : null;
         const url = new URL(req.url, deps.apiUrl);
         const body = req.method === "GET" ? undefined : JSON.stringify(req.body ?? {});
         // The client IP better-auth stores on a session follows OCW_TRUST_PROXY (client-ip.ts).
