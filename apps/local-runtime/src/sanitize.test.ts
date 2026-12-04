@@ -1,6 +1,13 @@
 import type { SessionEvent } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { contain, redact, sanitizeEvent, sanitizeValue, truncateBytes } from "./sanitize.js";
+import {
+  contain,
+  redact,
+  sanitizeEvent,
+  sanitizeValue,
+  THINKING_MAX_BYTES,
+  truncateBytes,
+} from "./sanitize.js";
 
 describe("07.18 pool tokens never leave the device (D-13)", () => {
   // Joined at runtime, so no credential literal lives in the repo.
@@ -123,6 +130,25 @@ describe("sanitizeEvent()", () => {
     const out = sanitizeEvent(event, [ROOT], HOME);
     expect(out).toMatchObject({ summary: "Edit src/x.ts", paths: ["src/x.ts", "~/.ssh/config"] });
     expect(JSON.stringify(out)).not.toContain("/Users/");
+  });
+
+  it("07.13.1.1.6 (D-03): a thought leaves repo-relative, its key redacted", () => {
+    const event: SessionEvent = {
+      type: "assistant.thinking",
+      promptId: "p",
+      text: `I'll read ${ROOT}/src/a.ts with ${ANTHROPIC} first.`,
+    };
+    const out = sanitizeEvent(event, [ROOT], HOME);
+    expect(out).toEqual({
+      type: "assistant.thinking",
+      promptId: "p",
+      text: "I'll read src/a.ts with [REDACTED:anthropic-key] first.",
+    });
+    expect(JSON.stringify(out)).not.toContain("/Users/");
+  });
+
+  it("07.13.1.1.6 (D-03): a thought's bound on the device is 8 KiB", () => {
+    expect(THINKING_MAX_BYTES).toBe(8 * 1024);
   });
 
   it("does not mutate the input event", () => {

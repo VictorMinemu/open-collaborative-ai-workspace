@@ -186,6 +186,11 @@ interface SteerItem {
   prompt: PromptPayload;
   into: string;
   state: "pending" | "joined" | "own";
+  /**
+   * 07.13.1.1.6 (D-05): a top-level tool result arrived since it was sent, so a replay of it now is the CLI folding
+   * it into the turn (between tool rounds), not a write on receipt.
+   */
+  afterStep: boolean;
   /** Stop was pressed before the CLI ran it: ended cancelled, or its own turn interrupted as it starts (WR-04). */
   stop?: boolean;
   /** The one `cancel_async_message` asked for it (review CR-02): true = withdrawn, false = the CLI has it, null = unknown. */
@@ -636,6 +641,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       hooks: { PreToolUse: [{ hooks: [this.makePreToolUseHook(s)] }] },
       // No UI can answer free-form questions yet; the model must ask in its reply instead.
       disallowedTools: ["AskUserQuestion"],
+      // 07.13.1.1.6 (D-05, ADR-0053): the CLI writes a folded steer back (a replayed user frame) only with this flag,
+      // so its receipt shows at the fold, not at the turn's end. The mapper drops every replay.
+      extraArgs: { "replay-user-messages": null },
       // Project settings + CLAUDE.md only. User/local settings could carry personal allow-rules
       // (or defaultMode) that would bypass the platform approval gate.
       settingSources: ["project"],
@@ -774,7 +782,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     ) {
       return this.prompt(sessionId, prompt);
     }
-    s.steering.push({ prompt, into: running.promptId, state: "pending" });
+    s.steering.push({ prompt, into: running.promptId, state: "pending", afterStep: false });
     s.input.push(toUserMessage(prompt, "next"));
   }
 
@@ -1130,7 +1138,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       for await (const message of q) {
         if (s.retired.has(q)) break;
         // Review CR-03: the first message after a result while a kept steer waits is that steer's own turn starting.
-        if (s.ownWait) this.startOwnTurn(s);
+        // 07.13.1.1.6 (D-05): a replay of another send is not (the CLI replays every user message it takes).
+        if (s.ownWait && !replaysOther(message, s.ownWait.item.prompt.promptId)) this.startOwnTurn(s);
         if (isInit(message)) {
           s.accountSwitching = false;
           if ((s.browser || s.sessionTools) && !s.browserChecked.has(q)) {
@@ -1155,6 +1164,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         }
         // 07.18 (PD-05): limits and usage go out before this message's events (so before the turn's prompt.completed).
         this.noteAccount(s, message);
+        // 07.13.1.1.6 (D-05): a step ended; a later replay of a pending steer is its fold.
+        if (endsStep(message)) {
+          for (const item of s.steering) if (item.state === "pending") item.afterStep = true;
+        }
         // 07.13.1.1.4 (D-05): an echo of a pending steer, before this message's events (so before prompt.completed).
         this.noteSteerEcho(s, message);
         for (const ev of s.mapper.map(message)) {
@@ -1218,14 +1231,21 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     return s.bypass && s.applied.permissionMode === "fullAccess" && this.allowFullAccess();
   }
 
-  /** 07.13.1.1.4 (D-05): a running turn's message echoing a pending steer joins it (`prompt.steered`, once). */
+  /**
+   * 07.13.1.1.4 (D-05): a running turn's message echoing a pending steer joins it (`prompt.steered`, once).
+   * 07.13.1.1.6 (D-05, ADR-0053): an echo is any frame's `user_message_uuid(s)`, or the CLI's replay of the steer once a
+   * tool result arrived since it was sent (the fold happens between tool rounds; a replay before may be its receipt).
+   */
   private noteSteerEcho(s: Session, message: SDKMessage): void {
     const turn = s.running?.promptId;
     if (!turn || s.steering.length === 0) return;
     const uuids = echoedUuids(message);
-    if (uuids.length === 0) return;
+    const replayed = replayedUuid(message);
+    if (uuids.length === 0 && replayed === null) return;
     for (const item of s.steering) {
-      if (item.state !== "pending" || item.into !== turn || !uuids.includes(item.prompt.promptId)) continue;
+      if (item.state !== "pending" || item.into !== turn) continue;
+      const id = item.prompt.promptId;
+      if (!uuids.includes(id) && !(item.afterStep && replayed === id)) continue;
       item.state = "joined";
       this.emit(s, { type: "prompt.steered", promptId: item.prompt.promptId, intoPromptId: turn });
     }
@@ -1729,12 +1749,45 @@ function steerCompleted(promptId: string, end: { isError: boolean; interrupted: 
   };
 }
 
-/** The sends an SDK message says its turn consumed (`user_message_uuids`, else `[user_message_uuid]`). */
+/**
+ * The sends an SDK message says its turn consumed (`user_message_uuids`, else `[user_message_uuid]`), on any frame
+ * type (07.13.1.1.6 D-05: stream events and system frames carry them too).
+ */
 function echoedUuids(message: SDKMessage): readonly string[] {
-  if (message.type !== "assistant" && message.type !== "result") return [];
   const m = message as { user_message_uuid?: unknown; user_message_uuids?: unknown };
   if (Array.isArray(m.user_message_uuids)) return m.user_message_uuids.filter((u) => typeof u === "string");
   return typeof m.user_message_uuid === "string" ? [m.user_message_uuid] : [];
+}
+
+/**
+ * 07.13.1.1.6 (D-05): the send the CLI replays (`--replay-user-messages`): the `uuid` of a top-level `user` frame with
+ * `isReplay: true`, else null.
+ */
+function replayedUuid(message: SDKMessage): string | null {
+  const m = message as { type?: unknown; isReplay?: unknown; parent_tool_use_id?: unknown; uuid?: unknown };
+  if (m.type !== "user" || m.isReplay !== true || m.parent_tool_use_id != null) return null;
+  return typeof m.uuid === "string" ? m.uuid : null;
+}
+
+/** 07.13.1.1.6 (D-05): a replay of a send other than `promptId` (it never starts that steer's own turn). */
+function replaysOther(message: SDKMessage, promptId: string): boolean {
+  const replayed = replayedUuid(message);
+  return replayed !== null && replayed !== promptId;
+}
+
+/** 07.13.1.1.6 (D-05): a top-level, non-replay `user` frame carrying a `tool_result` block (a step ended). */
+function endsStep(message: SDKMessage): boolean {
+  const m = message as {
+    type?: unknown;
+    isReplay?: unknown;
+    parent_tool_use_id?: unknown;
+    message?: unknown;
+  };
+  if (m.type !== "user" || m.isReplay === true || m.parent_tool_use_id != null) return false;
+  const content = (m.message as { content?: unknown } | undefined)?.content;
+  return (
+    Array.isArray(content) && content.some((b) => (b as { type?: unknown } | null)?.type === "tool_result")
+  );
 }
 
 /**

@@ -20,7 +20,7 @@ import {
   WorkSessionTool,
 } from "@ocw/contracts";
 import { INVALID_REQUEST_TEXT } from "../browser/tools.js";
-import { truncateBytes } from "../sanitize.js";
+import { THINKING_MAX_BYTES, truncateBytes } from "../sanitize.js";
 import {
   canonicalSessionTool,
   RENAME_STARTED_SUMMARY,
@@ -348,8 +348,17 @@ export class ClaudeEventMapper {
           name,
           summary: summarizeToolInput(name, asRecord(block.input)),
         });
+      } else if (block.type === "thinking" || block.type === "redacted_thinking") {
+        // 07.13.1.1.6 (D-03, ADR-0053): a top-level thought, bounded; redacted or omitted thinking shows as
+        // "Thinking" with no text. The signature and redacted data never leave the device; the daemon's
+        // `sanitizeEvent` runs on the text like on every event.
+        if (isSubagent) continue;
+        const text =
+          block.type === "thinking" && typeof block.thinking === "string"
+            ? truncateBytes(block.thinking, THINKING_MAX_BYTES).text
+            : "";
+        out.push({ type: "assistant.thinking", promptId: this.currentPromptId ?? "unknown", text });
       }
-      // thinking / redacted_thinking blocks are intentionally not forwarded
     }
     if (typeof msg.error === "string" && !isSubagent) {
       out.push({ type: "session.error", message: `Claude API error: ${msg.error}` });

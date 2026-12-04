@@ -75,6 +75,12 @@ export function sanitizeEvent<E extends { type: string }>(
   return sanitizeValue(event, roots, home);
 }
 
+/**
+ * 07.13.1.1.6 (D-03): one thought's bound on the device, shared by both adapters' mappers. The contract's
+ * `ASSISTANT_THINKING_MAX_CHARS` is wider, so a cut thought (marker included) always passes it.
+ */
+export const THINKING_MAX_BYTES = 8 * 1024;
+
 /** Truncate to a UTF-8 byte budget, appending a marker with the number of dropped bytes. */
 export function truncateBytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
   const buf = Buffer.from(text, "utf8");

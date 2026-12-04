@@ -2561,3 +2561,132 @@ describe("ClaudeCodeRuntime — steer: at most once, set up like any turn, bound
     expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
   });
 });
+
+// 07.13.1.1.6 (D-05, ADR-0053): the CLI replays a folded steer under --replay-user-messages, so it joins at the fold.
+
+describe("ClaudeCodeRuntime — steer receipt at the fold (07.13.1.1.6, D-05)", () => {
+  const ECHO = "claude-code-2.1.336.steer-echo.synthetic.sdk.jsonl";
+  const replay = (uuid: string, more: Record<string, unknown> = {}) => ({
+    type: "user",
+    message: { role: "user", content: "steer text" },
+    parent_tool_use_id: null,
+    uuid,
+    session_id: "rt-1",
+    isReplay: true,
+    ...more,
+  });
+  const toolResult = (id = "t1") => ({
+    type: "user",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] },
+    parent_tool_use_id: null,
+  });
+  const steered = { type: "prompt.steered", promptId: STEER, intoPromptId: MAIN };
+
+  it("every launch, bypass or not, asks the CLI to replay user messages", async () => {
+    const locked = await setup().start();
+    expect(locked.params.options.extraArgs).toEqual({ "replay-user-messages": null });
+    const bypass = await setup({ allowFullAccess: () => true }).start("fullAccess");
+    expect(bypass.params.options.extraArgs).toEqual({ "replay-user-messages": null });
+  });
+
+  it("fixture steer-echo: prompt.steered right after the replay, once, before the next frame and the result", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    const lines = sdkFixture(ECHO);
+    await runtime.prompt("s1", { promptId: MAIN, text: "sleep five seconds" });
+    await settle();
+    for (const m of lines.slice(0, 2)) q.emit(m);
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "also print the date when done" });
+    await settle();
+    q.emit(lines[2]!); // the Bash result: the step ended, the steer is not read yet
+    await settle();
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    const before = events.length;
+    q.emit(lines[3]!); // the CLI folds the steer in and replays it
+    await settle();
+    // The replay itself maps to no event; only the join.
+    expect(events.slice(before)).toEqual([steered]);
+    for (const m of lines.slice(4)) q.emit(m);
+    await settle();
+    expect(lifecycle(events)).toEqual([
+      { type: "prompt.started", promptId: MAIN },
+      steered,
+      expect.objectContaining({ type: "prompt.completed", promptId: MAIN }),
+      { type: "prompt.completed", promptId: STEER, usage: zero },
+    ]);
+    const at = events.findIndex((e) => e.type === "prompt.steered");
+    const answer = events.findIndex((e) => e.type === "assistant.message");
+    expect(at).toBeLessThan(answer);
+    expect(events.filter((e) => e.type === "prompt.steered")).toHaveLength(1);
+  });
+  it("a replay before any tool result since the send does not join; the result's list still does (07.13.1.1.4)", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    q.emit(toolResult("t0")); // a step that ended before the steer was sent does not count
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    await settle();
+    q.emit(replay(STEER)); // possibly written on receipt, not at the fold
+    q.emit(toolResult("t1"));
+    q.emit(replay(STEER, { parent_tool_use_id: "toolu_task" })); // a sub-agent frame is not the main turn's fold
+    await settle();
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    q.emit(resultEcho([MAIN, STEER], 0));
+    await settle();
+    expect(lifecycle(events)).toEqual([
+      { type: "prompt.started", promptId: MAIN },
+      steered,
+      expect.objectContaining({ type: "prompt.completed", promptId: MAIN }),
+      { type: "prompt.completed", promptId: STEER, usage: zero },
+    ]);
+  });
+
+  it.each([
+    [
+      "stream_event",
+      {
+        type: "stream_event",
+        event: { type: "message_start", message: { id: "m2" } },
+        parent_tool_use_id: null,
+        user_message_uuid: STEER,
+        user_message_uuids: [MAIN, STEER],
+      },
+    ],
+    ["system", { type: "system", subtype: "status", status: null, user_message_uuids: [STEER] }],
+  ])("a %s frame listing the steer in user_message_uuids joins it", async (_kind, frame) => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    await settle();
+    q.emit(frame);
+    await settle();
+    expect(lifecycle(events)).toEqual([{ type: "prompt.started", promptId: MAIN }, steered]);
+  });
+
+  it("a kept steer's own turn is not started by a replay of another uuid; its own replay starts it", async () => {
+    const { start, runtime, events } = setup({ ownTurnStartMs: 1_000 });
+    const q = await start();
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(resultEcho([MAIN], 0)); // not taken into this turn; the CLI keeps it as its own next turn
+    await settle();
+    q.emit(replay(STEER_2));
+    await settle();
+    expect(events.some((e) => e.type === "prompt.started" && e.promptId === STEER)).toBe(false);
+    q.emit(replay(STEER));
+    await settle();
+    expect(lifecycle(events).at(-1)).toEqual({ type: "prompt.started", promptId: STEER });
+    q.emit(resultEcho([STEER], 0));
+    await settle();
+    expect(lifecycle(events).at(-1)).toMatchObject({ type: "prompt.completed", promptId: STEER });
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+});
