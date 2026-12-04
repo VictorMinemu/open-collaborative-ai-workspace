@@ -68,8 +68,10 @@ export type SteerMark = "waiting" | "received" | "own_turn" | "failed" | "cancel
 export interface TurnView {
   turn: Turn;
   segments: Segment[];
-  /** The steers that joined this turn, in order (each also sits in its segment's `after`). */
+  /** The steers that joined this turn, in order (each also sits in `before` or in its segment's `after`). */
   steers: PromptItem[];
+  /** Review IN-08: steers that joined before any work, shown right after the turn's prompt (no empty fold). */
+  before: PromptItem[];
   /** Steers sent into this turn that have not joined yet, by dispatch time: shown at its end, "waiting to be read". */
   waiting: WorkPrompt[];
   live: LiveWork | null;
@@ -225,9 +227,10 @@ export function buildTurnView(
   const waiting = turn.promptId
     ? prompts.filter((p) => isSteering(p) && p.steeredInto === turn.promptId).sort(byDispatch)
     : [];
-  if (own?.steerEnded) return { turn, segments: [], steers: [], waiting, live: null, mark };
+  if (own?.steerEnded) return { turn, segments: [], steers: [], before: [], waiting, live: null, mark };
 
   const steers: PromptItem[] = [];
+  const before: PromptItem[] = [];
   const closed: Array<{ segment: Segment; items: Item[] }> = [];
   let current = {
     segment: newSegment(`w-${turn.promptId ?? turn.prompt?.key ?? "loose"}`, "worked", turn.startedAt),
@@ -243,6 +246,12 @@ export function buildTurnView(
     const late = turn.done && turn.endedAt && item.at && Date.parse(item.at) > Date.parse(turn.endedAt);
     const at = late ? turn.endedAt : (item.at ?? null);
     const previous = closed.at(-1);
+    if (!previous && current.items.length === 0) {
+      // Review IN-08: nothing ran yet: no "Worked for 0s" fold; the steer sits before the work, which starts here.
+      before.push(item);
+      current.segment.startedAt = at;
+      continue;
+    }
     if (previous && current.segment.label === "continued" && current.items.length === 0) {
       // Back to back with the steer before it: same gap, the next segment starts at this join.
       previous.segment.after.push(item);
@@ -276,7 +285,7 @@ export function buildTurnView(
       tool: toolsOf(current.items).at(-1) ?? toolsOf(turn.items).findLast((t) => !t.done) ?? null,
     };
   }
-  return { turn, segments, steers, waiting, live, mark };
+  return { turn, segments, steers, before, waiting, live, mark };
 }
 
 /** A turn in flight: running, waiting on an approval, or starting (the session's status). */

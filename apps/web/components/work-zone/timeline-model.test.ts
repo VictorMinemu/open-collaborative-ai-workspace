@@ -420,6 +420,24 @@ describe("buildTurnView › steers split the turn", () => {
     expect(view.live?.tool?.name).toBe("Write");
   });
 
+  it("review IN-08: a steer that joins before any work sits before the work, never after an empty Worked for 0s", () => {
+    const early = [
+      started(),
+      steered(P2),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      note("m1", "ok"),
+      completed(),
+    ];
+    const view = buildTurnView(turnOf(early, done), done);
+    expect(view.before.map((s) => s.promptId)).toEqual([P2]);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked"]);
+    expect(view.segments[0]?.entries.map(shape)).toEqual(["group(Read)"]);
+    expect(view.segments[0]?.after).toEqual([]);
+    expect(view.segments[0]?.startedAt).toBe(at(2));
+    expect(view.steers.map((s) => s.promptId)).toEqual([P2]);
+  });
+
   it("a done turn drops an empty Continued segment and keeps an empty Worked one", () => {
     const late = [
       started(),
@@ -437,6 +455,8 @@ describe("buildTurnView › steers split the turn", () => {
     const empty = buildTurnView(turnOf(first, done), done);
     expect(empty.segments.map((s) => s.label)).toEqual(["worked"]);
     expect(empty.segments[0]?.entries).toEqual([]);
+    expect(empty.segments[0]?.after).toEqual([]);
+    expect(empty.before.map((s) => s.promptId)).toEqual([P2]);
     expect(empty.steers.map((s) => s.promptId)).toEqual([P2]);
   });
 

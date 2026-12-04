@@ -424,6 +424,9 @@ function TurnBlock({
       {turn.prompt?.kind === "prompt" ? (
         <PromptBubble item={turn.prompt} session={session} mark={view.mark} />
       ) : null}
+      {view.before.map((item) => (
+        <PromptBubble key={item.key} item={item} session={session} mark="received" />
+      ))}
       {segments.map((segment, i) => {
         const last = i === lastIndex;
         const entries = segment.entries.map((entry, j) =>
