@@ -135,6 +135,21 @@ describe("a thought goes from a device to the stream and back to every viewer (D
     expect(events.find((e) => e.event.type === "assistant.thinking")!.seq).toBe(stored[0]!.seq);
   });
 
+  it("review IN-05: keeps the device's promptId only for an in-flight prompt of this session, else 'unknown'", async () => {
+    const { s, p1 } = await running("Thought prompt id");
+    const { s: elsewhere, p1: foreign } = await running("Another session");
+    mac.event(s, { type: "assistant.thinking", promptId: p1, text: "own" });
+    mac.event(s, { type: "assistant.thinking", promptId: foreign, text: "foreign" });
+    mac.event(s, { type: "assistant.thinking", promptId: "not-a-uuid", text: "odd" });
+    await eventually(async () => (await storedEvents(s, "assistant.thinking")).length === 3);
+    expect((await storedEvents(s, "assistant.thinking")).map((r) => r.event)).toEqual([
+      { type: "assistant.thinking", promptId: p1, text: "own" },
+      { type: "assistant.thinking", promptId: "unknown", text: "foreign" },
+      { type: "assistant.thinking", promptId: "unknown", text: "odd" },
+    ]);
+    expect(await storedEvents(elsewhere, "assistant.thinking")).toEqual([]);
+  });
+
   it("stores nothing when another device sends a thought for the Mac's session", async () => {
     const { s, p1 } = await running("Not your session");
     other.event(s, { type: "assistant.thinking", promptId: p1, text: "Pretending to be the Mac" });

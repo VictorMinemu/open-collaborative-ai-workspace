@@ -2429,7 +2429,9 @@ export class WorkSessionService implements DeviceSessionHandler {
           ? await this.startedEvent(tx, s, ev)
           : ev.type === "prompt.completed"
             ? await this.completedEvent(tx, s, ev)
-            : ev,
+            : ev.type === "assistant.thinking"
+              ? await this.thoughtEvent(tx, s, ev)
+              : ev,
       );
       await this.deps.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionEvent, {
         at: new Date().toISOString(),
@@ -2526,6 +2528,31 @@ export class WorkSessionService implements DeviceSessionHandler {
         ),
       );
     return p?.steeredInto ? { ...plain, steerEnded: true } : plain;
+  }
+
+  /**
+   * 07.13.1.1.6 review IN-05 (D-03): the thought the stream stores names the device's `promptId` only when it is an
+   * in-flight prompt of this session (LOCKED); anything else (another session's prompt, a non-UUID, the mappers'
+   * "unknown") is stored as "unknown". The web places thoughts by position, never by this id.
+   */
+  private async thoughtEvent(
+    tx: Tx,
+    s: SessionRow,
+    ev: Extract<SessionEvent, { type: "assistant.thinking" }>,
+  ): Promise<Extract<SessionEvent, { type: "assistant.thinking" }>> {
+    const unknown = { ...ev, promptId: "unknown" };
+    if (!UUID_RE.test(ev.promptId)) return unknown;
+    const [p] = await tx
+      .select({ id: workPrompts.id })
+      .from(workPrompts)
+      .where(
+        and(
+          eq(workPrompts.id, ev.promptId),
+          eq(workPrompts.workSessionId, s.id),
+          inArray(workPrompts.status, IN_FLIGHT),
+        ),
+      );
+    return p ? ev : unknown;
   }
 
   private async apply(tx: Tx, device: DeviceRef, s: SessionRow, ev: SessionEvent): Promise<void> {
