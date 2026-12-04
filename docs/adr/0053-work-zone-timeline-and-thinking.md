@@ -67,16 +67,26 @@ render as plain text).
 - **One marker, five sentences** (`STEER_MARK_TEXT`, testid `steer-mark` with `data-state` = `SteerMark`):
   `waiting` "Steer · waiting to be read" (spinner; tooltip `STEER_WAITING_TOOLTIP` "The agent reads it after the
   current step finishes"), `received` "Steer received" (check, emerald, AA in both themes), `own_turn` "Ran as the
-  next turn", `failed` "Steer failed · it was not run", `cancelled` "Steer cancelled · the turn was stopped". State
-  changes are announced through `aria-live`.
+  next turn", `failed` "Steer failed · it was not run", `cancelled` "Steer cancelled · the turn was stopped". The
+  marks are not live regions themselves: one persistent, visually hidden polite region per stream (`SteerAnnouncer`,
+  testid `steer-announcer`) says "Steer received" when a steer moves from waiting to joined. The waiting mark is a tab
+  stop, so its tooltip opens from the keyboard.
+- **A steer seen joining before any work** sits right after the turn's prompt (`TurnView.before`), never after an
+  empty "Worked for 0s" fold; the turn's work then starts at the join as "Worked for".
+- **A steer the runtime coalesced into a turn joins it.** When a turn's `result` lists a steer the Claude Code adapter
+  had kept for its own turn, the adapter sends `prompt.steered` into that turn and the zero-usage completion, never
+  `prompt.started`, so it never reads "Ran as the next turn".
 - **"Ran as the next turn" comes from the API.** The stored `prompt.started` carries `fromSteer: true` exactly when
   the prompt was steered and ran as its own turn. The API alone writes it (`startedEvent` in
   `apps/api/src/modules/work-session/service.ts`, from `work_prompts.steered_into` as the prompt starts); any value a
   device sends is dropped. No migration: the column is ADR-0051's. It survives a reload and reads the same for every
   viewer.
-- **Failed or cancelled.** A prompt that ends with zero usage without ever starting or joining is a steer that never
-  ran (only steers end that way on a device; zero usage keeps a turn whose start fell outside the loaded window from
-  being misread): its bubble shows the failed or cancelled sentence (`steerEnded` on the prompt item).
+- **Failed or cancelled, from the API.** The stored `prompt.completed` carries `steerEnded: true` exactly when the
+  prompt was still a steer on its way as it ended (`dispatched` with `steeredInto` set: never joined, never started).
+  The API alone writes it (`completedEvent` in `service.ts`, read before `apply` clears `steered_into`); a device's
+  value is dropped. Only then does the bubble show the failed or cancelled sentence (`steerEnded` on the prompt item).
+  Zero usage alone never does: a turn that crashed or was stopped also ends with zero usage, and its start may be
+  outside the loaded window.
 
 ### 3. `assistant.thinking` (D-03)
 
@@ -88,13 +98,20 @@ render as plain text).
   device-ownership check and the session lock, replayed in `GET /work-sessions/:id` and on the live topic.
 - **One event per finished thought**, never a stream of deltas: a thought is short, and one event keeps the stream
   and its replay simple.
-- **Bounded twice.** The device cuts each thought to `THINKING_MAX_BYTES` = 8 KiB (`apps/local-runtime/src/sanitize.ts`,
-  `truncateBytes`, with its truncation marker); the contract refuses anything over 16 000 chars.
+- **Bounded twice, after redaction.** The daemon's `sanitizeEvent` (`apps/local-runtime/src/sanitize.ts`) first runs
+  `contain()` and `redact()` on the thought, then cuts it to `THINKING_MAX_BYTES` = 8 KiB (`truncateAtBoundary`: at the
+  last whitespace near the bound, with the truncation marker), so a credential across the cut never leaves as a bare
+  prefix. Tool output gets the same order (4 KiB after redaction; the mappers keep only a 64 KiB memory guard). The
+  contract refuses anything over 16 000 chars.
+- **The thought's `promptId` is checked.** The API stores the device's `promptId` only when it names an in-flight
+  prompt of that session, else "unknown" (`thoughtEvent`); the web places thoughts by position.
 - **Sources.** Claude Code: each top-level `thinking` block gives its text; a `redacted_thinking` block or an empty
   thinking block gives `text: ""`; sub-agent frames give none; `system/thinking_tokens` stays ignored. Codex: the
   `item/completed` of a `reasoning` item gives its `summary` parts joined by a blank line (empty when there are
-  none), **never its `content`**: raw reasoning never leaves the device, and the reasoning delta notifications stay
-  ignored. With no current prompt the `promptId` is "unknown", as for other events.
+  none), **never its `content`**: raw reasoning never leaves the device. Reasoning is an allow-list: any other
+  notification whose method names reasoning, or whose params carry a `type: "reasoning"` item at any depth, is dropped
+  instead of being forwarded as `runtime.raw`, so a newer app-server cannot leak it. With no current prompt the
+  `promptId` is "unknown", as for other events.
 - **Sanitized on the device.** The daemon's `sanitizeEvent` runs `contain()` and `redact()` on the thought's text like
   on every outbound string (principles 7 and 8): absolute host paths become repo-relative, credentials are redacted.
 - **Not for bots, not for memory.** A bot's read of a session (`apps/api/src/modules/work-session/bot-read.ts`) and the
@@ -118,11 +135,20 @@ render as plain text).
   start; testid `working`, replacing "{Runtime} is working…" when a turn is loaded), the latest thought as one muted
   line (`ThoughtLine`: brain icon, 2-line clamp) and only the latest tool as a compact row that shimmers while it
   runs; earlier tools of the live group are one summary row.
-- **Folds.** When a segment is done, its work and notes fold into "Worked for {duration}" (`turn-summary`); the final
-  answer stays visible. A steer splits the turn: work before → "Worked for X", the steer bubble (`steered-prompt`,
-  never inside a fold), work after → "Continued for X" (`turn-continued`, measured from the join to the turn's end;
-  `segmentLabel`). Folds hide with the `hidden` attribute and never unmount.
-- **Never folded away:** pending approvals, errors and account switches of a done segment are pinned outside its fold.
+- **Folds.** When a segment is done, its work folds into "Worked for {duration}" (`turn-summary`); the final answer
+  stays visible. A steer splits the turn: work before → "Worked for X", the steer bubble (`steered-prompt`, never
+  inside a fold), work after → "Continued for X" (`turn-continued`, measured from the join to the turn's end;
+  `segmentLabel`). Folds hide with the `hidden` attribute and never unmount. A steer confirmed after the answer (the
+  `result`'s receipt, or a late join) and a thought are not work: the answer is never folded away behind them, and a
+  late join closes its segment at the turn's end.
+- **Never folded away:** the agent's notes between tool runs (D-04), pending approvals, errors and account switches of
+  a done segment are pinned below its fold.
+- **Only the running turn is live.** `liveTurnId` picks the last open turn, and only while the session runs turns;
+  `buildTurnView` takes that as `running`. A turn left without `prompt.completed` (a device that died without
+  `finish()`) never ticks "Working for…" and keeps its last tool in its group. The live block shows the running
+  segment's thought and tool, plus a command still running from before a join (Codex joins mid-command).
+- **Thoughts without text.** A group of thoughts only, none with text (Codex summaries off; redacted thinking), is one
+  muted "Thinking" line with nothing to expand.
 
 ### 5. The Claude Code receipt (D-05)
 
@@ -134,11 +160,18 @@ render as plain text).
   With it, Claude Code writes a folded `queued_command` back as
   `{ type: "user", uuid: <the steer's id>, isReplay: true }` between tool rounds, right after the step's tool result.
   The mapper drops replays: they produce no event of their own.
-- **The `afterStep` guard.** It is not known whether the CLI also replays a message when it first receives it. So a
-  pending steer joins on its replay only after at least one tool result has arrived since it was sent (`SteerItem`
-  gains `afterStep`, set by a non-replay `user` frame carrying a `tool_result`); a replay before that does not join.
-- **`user_message_uuids` on any frame.** An assistant, result, `stream_event` or `system` frame listing the steer in
-  `user_message_uuids` (else `user_message_uuid`) joins it too. Either way `prompt.steered` is emitted once.
+- **Receipt, step, fold.** Every checked CLI also replays a message when it takes it from its input and holds it
+  (plan 03), and the daemon reads frames with lag, so a tool result it reads after the send may have been written
+  before the CLI took the steer. A pending steer therefore joins on a replay only through this order: its first
+  replay is the receipt (`receiptSeen`, never a join); a top-level, non-replay tool result read after that receipt
+  sets `afterStep`; its next replay is the fold and joins. A tool result read before the receipt never counts.
+- **Checked at the turn's end.** A fold-replay join that the turn's `result` leaves out of a non-empty
+  `user_message_uuids` is asked once with `cancel_async_message`: withdrawn (the CLI still held it, the model never
+  read it) ends failed and is never run; otherwise it ends with the turn. A steer is never completed while the CLI
+  will still run it.
+- **`user_message_uuids` on documented frames only.** An `assistant`, `stream_event` or `result` frame (the types
+  `sdk.d.ts` 0.3.282 documents the field on) listing the steer in `user_message_uuids` (else `user_message_uuid`)
+  joins it too; a system, user or rate-limit frame never does. Either way `prompt.steered` is emitted once.
 - **The own-turn wait.** A replay frame whose uuid is not the kept steer's prompt id never starts that steer's own
   turn (`ownWait`); its own replay, or any other first frame, does, as in ADR-0051.
 - **Versions.** The replay of a folded `queued_command` under `replayUserMessages` was confirmed in Claude Code
@@ -152,20 +185,24 @@ render as plain text).
 
 ### 6. Quality (D-07)
 
-- **Touch and keyboard.** The clickable texts (Steer, Edit, Remove, "Show all N queued") have a 44 px hit area below
-  1024 px through padding, not visual size, and are keyboard reachable with names.
-- **Announced.** Steer state changes ("Steer received") go through `aria-live`; axe is clean on the timeline in both
-  themes; no sideways scroll at 390 px.
-- **No jumps.** The scroll is anchored, so the view does not move when a queued bubble becomes a steer.
-- **Smooth with long sessions.** Grouping is memoized per turn, so 200+ events stay smooth. The "Working for" timer
-  ticks in its own small component (`useNow`), not the whole stream.
+- **Touch and keyboard.** The clickable texts (Steer, Edit, Remove, "Show all N queued") and the fold, work group and
+  compact tool rows have a 44 px hit area below 1024 px through padding, not visual size, and are keyboard reachable
+  with names.
+- **Announced.** "Steer received" is said by the stream's one persistent polite region (`SteerAnnouncer`); axe is
+  clean on the timeline in both themes; no sideways scroll at 390 px.
+- **No jumps.** The scroll is anchored when a bubble moves (queued → waiting, waiting → received while its turn folds
+  above it), for a viewer near the bottom who saw it; a viewer reading earlier turns is never moved.
+- **Smooth with long sessions.** The model is memoized on the stored events, prompts, approvals and names only;
+  streamed text is a separate tail (`streamingTail`) handed to the open turn, and turns are memoized, so a delta never
+  rebuilds the model or re-renders done turns. 200+ events stay smooth. The "Working for" timer ticks in its own small
+  component (`useNow`), not the whole stream.
 
 ## Extends, without editing
 
 | Clause (verbatim) | Where | What now applies | What stays |
 | --- | --- | --- | --- |
 | "**"Steering…"** while the prompt is `dispatched` with `steeredInto`: it keeps its place in the queue with no actions. Once joined (`running` with `steeredInto`) it leaves the queue and appears inside the running turn's timeline, attributed to its author with a **Steered** mark" | ADR-0051 § 8 | A steer leaves the queued bubbles at once and waits at the end of its turn as "Steer · waiting to be read"; once joined it is a bubble at its join position, outside any fold, marked "Steer received" (§ 2). | The Queue panel, its Steer and "Steering…"; who may steer; the races kept silent. |
-| "**Joined by the echo.** An assistant or result message of the running turn whose `user_message_uuids` (else `user_message_uuid`) lists the steer marks it joined" | ADR-0051 § 5 | Any frame's `user_message_uuids`, or the CLI's replay of the steer after a tool result, joins it (§ 5). | `priority: "next"`, never `"now"`; at most once; the cancel and 30 s rules. |
+| "**Joined by the echo.** An assistant or result message of the running turn whose `user_message_uuids` (else `user_message_uuid`) lists the steer marks it joined" | ADR-0051 § 5 | An assistant, `stream_event` or result frame's `user_message_uuids`, or the CLI's fold replay (after its receipt replay and a later tool result), joins it; a coalesced kept steer joins the turn that ran it (§ 5). | `priority: "next"`, never `"now"`; at most once; the cancel and 30 s rules. |
 
 ## Consequences
 

@@ -280,17 +280,22 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   in the chat · Steer to send it now"; the Queue panel stays. A steer waits at the end of its turn as "Steer · waiting
   to be read" (tooltip "The agent reads it after the current step finishes"), then sits at its join as "Steer
   received" in emerald, or "Ran as the next turn" (`prompt.started.fromSteer`, written by the API only from
-  `steered_into`, no migration), or its failed/cancelled sentence. New Unified Session Event `assistant.thinking
-  { promptId, text }` (≤ `ASSISTANT_THINKING_MAX_CHARS` 16 000; cut to `THINKING_MAX_BYTES` 8 KiB and sanitized on the
-  device; one per finished thought, persisted and replayed, never in bot reads or work memory): Claude Code thinking
-  blocks (redacted → "Thinking" with no text), Codex reasoning summaries, never raw reasoning; no thinking setting
-  changed. The compact work log (`buildTurnView`, memoized, pure): tools, thoughts and resolved approvals grouped with a
+  `steered_into`, no migration), or its failed/cancelled sentence (`prompt.completed.steerEnded`, written by the API
+  only for a steer that never joined or started; never inferred from zero usage). New Unified Session Event
+  `assistant.thinking { promptId, text }` (≤ `ASSISTANT_THINKING_MAX_CHARS` 16 000; sanitized on the device, then cut to
+  `THINKING_MAX_BYTES` 8 KiB at a word boundary, tool output likewise at 4 KiB; `promptId` kept only for an in-flight
+  prompt of the session; one per finished thought, persisted and replayed, never in bot reads or work memory): Claude
+  Code thinking blocks (redacted → "Thinking" with no text), Codex reasoning summaries as an allow-list (any other
+  reasoning notification dropped, never `runtime.raw`), never raw reasoning; no thinking setting changed. The compact work log (`buildTurnView`, memoized, pure): tools, thoughts and resolved approvals grouped with a
   summary in words (`workSummary`, "Read 4 files, ran 3 commands, …"), a live block "Working for {timer}" with the
-  latest thought and the latest tool, folds "Worked for X" / "Continued for X" split at each steer's join, pending
-  approvals and errors never folded, folds hidden and never unmounted. Claude Code confirms a steer when it folds it
-  in: launched with `--replay-user-messages` (`extraArgs`), a replay of the steer after a tool result (`afterStep`
-  guard) or `user_message_uuids` on any frame joins it; older CLIs confirm at the turn's end. 44 px targets, `aria-live`
-  receipts, anchored scroll. Runtime 0.5.9. Proven by contract tests, integration tests on real PostgreSQL (the
+  latest thought and the latest tool (only on the turn the session runs now), folds "Worked for X" / "Continued for X"
+  split at each steer's join, the final answer never folded behind a late receipt, notes, pending approvals and errors
+  never folded, folds hidden and never unmounted, streamed text kept beside the memoized model. Claude Code confirms a
+  steer when it folds it in: launched with `--replay-user-messages` (`extraArgs`), the steer joins on its receipt
+  replay → a later tool result → its fold replay, or on `user_message_uuids` of an assistant, `stream_event` or result
+  frame; a fold-replay join the result does not list is checked with `cancel_async_message`; a kept steer the CLI
+  coalesced joins that turn; older CLIs confirm at the turn's end. 44 px targets (fold, group and tool rows included),
+  one persistent live region for "Steer received", scroll anchored only for a viewer near the bottom. Runtime 0.5.9. Proven by contract tests, integration tests on real PostgreSQL (the
   thought stored and replayed, other devices' frames dropped, the bot read without it, `fromSteer`), offline adapter
   tests with synthetic fixtures (Claude Code 2.1.332 thinking, 2.1.336 steer echo, Codex 0.172.0 reasoning), web unit
   tests for the timeline model and rows, and the CI-only e2e `work-zone-timeline.spec.ts` with review screenshots
