@@ -114,7 +114,7 @@ export function DictationBar({ dictation, className }: { dictation: Dictation; c
               className={cn(ACTION, "text-muted-foreground hover:bg-accent hover:text-foreground")}
             >
               Cancel
-              <kbd className="hidden font-sans text-[11px] text-muted-foreground/80 md:inline">Esc</kbd>
+              <kbd className="hidden font-sans text-[11px] text-muted-foreground md:inline">Esc</kbd>
             </button>
             <button
               type="button"
