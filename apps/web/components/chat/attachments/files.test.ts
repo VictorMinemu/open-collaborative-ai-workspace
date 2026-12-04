@@ -74,6 +74,14 @@ describe("uploadErrorText", () => {
     expect(uploadErrorText(new ApiRequestError(503, "storage_unavailable", "x"))).toMatch(/unreachable/);
     expect(uploadErrorText(new ApiRequestError(0, "network_error", "x"))).toMatch(/connection/);
   });
+  it("a session that could not be checked (503) reads as retryable; an ended one (401) says to sign in", () => {
+    expect(uploadErrorText(new ApiRequestError(503, "auth_unavailable", "x"))).toBe(
+      "The server could not check your session. Try again.",
+    );
+    expect(uploadErrorText(new ApiRequestError(401, "unauthorized", "Sign in required"))).toBe(
+      "Your session has ended. Sign in again to upload this file.",
+    );
+  });
   it("falls back to the error message", () => {
     expect(uploadErrorText(new ApiRequestError(400, "something_new", "Nope"))).toBe("Nope");
     expect(uploadErrorText(new Error("Boom"))).toBe("Boom");

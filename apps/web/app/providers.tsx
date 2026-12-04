@@ -2,10 +2,11 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ConfigProvider, type RuntimeConfig } from "@/lib/config";
+import { recheckSessionOnUnauthorized } from "@/lib/queries";
 import { RealtimeProvider } from "@/lib/realtime";
 
 export function Providers({ config, children }: { config: RuntimeConfig; children: ReactNode }) {
@@ -18,6 +19,7 @@ export function Providers({ config, children }: { config: RuntimeConfig; childre
         },
       }),
   );
+  useEffect(() => recheckSessionOnUnauthorized(queryClient), [queryClient]);
 
   return (
     <ConfigProvider config={config}>

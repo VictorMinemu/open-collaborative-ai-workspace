@@ -1,4 +1,4 @@
-import { ApiRequestError } from "@/lib/api";
+import { ApiRequestError, AUTH_UNAVAILABLE_TEXT } from "@/lib/api";
 
 /**
  * Pure helpers for chat attachments (CHAT-12): sizes, names, client-side checks before presigning, readable upload
@@ -66,7 +66,11 @@ export function uploadErrorText(err: unknown, maxBytes?: number): string {
   if (err instanceof ApiRequestError) {
     if (err.isNetwork) return "Upload failed. Check your connection and try again.";
     if (err.status === 429) return "Too many uploads at once. Wait a minute and try again.";
+    // A 401 also re-checks `/me` (lib/api.ts), so an ended session opens sign-in rather than leaving the chip here.
+    if (err.status === 401) return "Your session has ended. Sign in again to upload this file.";
     switch (err.code) {
+      case "auth_unavailable":
+        return AUTH_UNAVAILABLE_TEXT;
       case "too_large":
         return maxBytes ? tooLargeText(maxBytes) : "This file is too large";
       case "type_mismatch":
