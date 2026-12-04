@@ -34,6 +34,8 @@ const PLAN_READ = [
     output: "Hello from the fixture repo.\n",
     text: "OK",
     contextWindow: 258_400,
+    // 07.13.1.1.6 (D-03): the recording's reasoning item has an empty summary: a thought with no text.
+    thoughts: ["assistant.thinking"],
   },
   {
     version: "0.172.0",
@@ -42,6 +44,8 @@ const PLAN_READ = [
     output: "Hello from the fixture repo.\n",
     text: expect.stringMatching(/^Tool exec_command said: .*Output: Hello from the fixture repo\.$/),
     contextWindow: 258_400,
+    // The fake model sends no reasoning item.
+    thoughts: [],
   },
 ] as const;
 
@@ -67,6 +71,7 @@ describe.each(PLAN_READ)(
     it("emits tool and message events in order and completes the prompt", () => {
       const types = events.map((e) => e.type).filter((t) => t !== "assistant.delta" && t !== "runtime.raw");
       expect(types).toEqual([
+        ...fx.thoughts,
         "tool.started",
         "tool.completed",
         "session.settings",
@@ -121,6 +126,101 @@ describe.each(PLAN_READ)(
     });
   },
 );
+
+// 07.13.1.1.6 (D-03, ADR-0053): a reasoning item's summary becomes one thought; its raw content never leaves.
+describe("CodexEventMapper — reasoning summaries (07.13.1.1.6, D-03)", () => {
+  const notifications = (file: string) =>
+    load(file)
+      .filter((l) => l.dir === "in" && l.msg.method && l.msg.id === undefined)
+      .map((l) => l.msg as JsonRpcNotification);
+  const run = (ns: JsonRpcNotification[]) => {
+    const mapper = new CodexEventMapper();
+    mapper.currentPromptId = "prompt-1";
+    return ns.flatMap((n) => mapper.map(n));
+  };
+  const reasoning = (summary: string[], content: string[] = []) => ({
+    type: "reasoning",
+    id: "rs_1",
+    summary,
+    content,
+  });
+  const completed = (item: unknown): JsonRpcNotification => ({
+    method: "item/completed",
+    params: { item, threadId: "t", turnId: "u", completedAtMs: 1 },
+  });
+
+  it("the synthetic fixture gives one thought: the summary parts joined, never the content", () => {
+    const events = run(notifications("codex-0.172.0.reasoning.synthetic.rpc.jsonl"));
+    expect(events.map((e) => e.type)).toEqual([
+      "assistant.thinking",
+      "assistant.message",
+      "prompt.completed",
+    ]);
+    expect(events[0]).toEqual({
+      type: "assistant.thinking",
+      promptId: "prompt-1",
+      text: "**Plan**\nRead the README.\n\nThen edit.",
+    });
+    expect(JSON.stringify(events)).not.toContain("RAW-REASONING-NEVER-LEAVES");
+  });
+
+  it("an empty summary still says the agent thought; blank parts are dropped", () => {
+    expect(run([completed(reasoning([], ["raw"]))])).toEqual([
+      { type: "assistant.thinking", promptId: "prompt-1", text: "" },
+    ]);
+    expect(run([completed(reasoning(["  ", "Only this."]))])).toEqual([
+      { type: "assistant.thinking", promptId: "prompt-1", text: "Only this." },
+    ]);
+  });
+
+  it("the reasoning item's start and the reasoning deltas give nothing", () => {
+    const delta = (method: string): JsonRpcNotification => ({
+      method,
+      params: { threadId: "t", turnId: "u", itemId: "rs_1", delta: "x", summaryIndex: 0 },
+    });
+    expect(
+      run([
+        {
+          method: "item/started",
+          params: { item: reasoning([]), threadId: "t", turnId: "u", startedAtMs: 1 },
+        },
+        delta("item/reasoning/summaryPartAdded"),
+        delta("item/reasoning/summaryTextDelta"),
+        delta("item/reasoning/textDelta"),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("a summary over 8 KiB is cut with the truncation marker", () => {
+    const [ev] = run([completed(reasoning(["b".repeat(10_000)]))]);
+    const text = (ev as { text: string }).text;
+    expect(text).toContain("[truncated");
+    expect(Buffer.byteLength(text.split("\n…")[0] ?? "", "utf8")).toBeLessThanOrEqual(8 * 1024);
+  });
+
+  it("with no current prompt the thought's promptId is unknown", () => {
+    expect(new CodexEventMapper().map(completed(reasoning(["hm"])))).toEqual([
+      { type: "assistant.thinking", promptId: "unknown", text: "hm" },
+    ]);
+  });
+
+  it.each([
+    "codex-0.160.0.plan-read.rpc.jsonl",
+    "codex-0.160.0.supervised-write.rpc.jsonl",
+    "codex-0.172.0.plan-read.rpc.jsonl",
+    "codex-0.172.0.supervised-write.rpc.jsonl",
+  ])("recorded %s: one thought per completed reasoning item, no raw content", (file) => {
+    const ns = notifications(file);
+    const items = ns
+      .filter((n) => n.method === "item/completed")
+      .map((n) => (n.params as { item: { type: string; content?: string[] } }).item)
+      .filter((i) => i.type === "reasoning");
+    const thoughts = run(ns).filter((e) => e.type === "assistant.thinking");
+    expect(thoughts).toHaveLength(items.length);
+    const raw = items.flatMap((i) => i.content ?? []).filter((c) => c.length > 0);
+    for (const c of raw) expect(JSON.stringify(thoughts)).not.toContain(c);
+  });
+});
 
 describe("CodexEventMapper — hand-written cases", () => {
   it("maps file changes, failures and interrupted turns", () => {

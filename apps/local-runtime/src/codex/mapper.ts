@@ -18,7 +18,7 @@ import {
 } from "@ocw/contracts";
 import { INVALID_REQUEST_TEXT } from "../browser/tools.js";
 import { rawEvent, TOOL_OUTPUT_MAX_BYTES } from "../claude/mapper.js";
-import { truncateBytes } from "../sanitize.js";
+import { THINKING_MAX_BYTES, truncateBytes } from "../sanitize.js";
 import {
   canonicalSessionTool,
   RENAME_STARTED_SUMMARY,
@@ -371,6 +371,18 @@ export class CodexEventMapper {
           return item.text ? [{ type: "assistant.message", messageId: item.id, text: item.text }] : [];
         }
         if (item.type === "contextCompaction") return [rawEvent("item/contextCompaction", item)];
+        if (item.type === "reasoning") {
+          // 07.13.1.1.6 (D-03, ADR-0053): the model's summary only, never `content` (raw reasoning), bounded on the
+          // device; an empty summary still says the agent thought. The reasoning deltas stay in `IGNORED`.
+          const summary = item.summary.filter((s) => s.trim()).join("\n\n");
+          return [
+            {
+              type: "assistant.thinking",
+              promptId: this.currentPromptId ?? "unknown",
+              text: truncateBytes(summary, THINKING_MAX_BYTES).text,
+            },
+          ];
+        }
         if (!toolNameForItem(item)) return [];
         const c = completion(item);
         const ev: SessionEvent = { type: "tool.completed", toolUseId: item.id, ok: c.ok, summary: c.summary };
