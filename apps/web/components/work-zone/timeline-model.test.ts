@@ -396,6 +396,22 @@ describe("buildTurnView › steers split the turn", () => {
     expect(empty.steers.map((s) => s.promptId)).toEqual([P2]);
   });
 
+  it.each([
+    ["the result's receipt (steered after the answer, before the turn ends)", [steered(P2), completed()]],
+    ["a late receipt after the turn ended (Codex race)", [completed(), steered(P2)]],
+    ["a receipt after the answer and a trailing thought", [thought(""), steered(P2), completed()]],
+  ])("review CR-01: %s never folds the final answer away", (_kind, tail) => {
+    const order = [started(), toolStart("t1", "Read"), toolDone("t1"), note("m1", "Done, b.ts too"), ...tail];
+    const turn = turnOf(order as SessionEvent[], done);
+    expect(turn.finalMessage?.text).toBe("Done, b.ts too");
+    const view = buildTurnView(turn, done);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked"]);
+    const [worked] = view.segments;
+    expect(worked?.entries.map(shape)).not.toContain("assistant");
+    expect(worked?.entries.some((e) => e.kind === "item" && e.item.kind === "assistant")).toBe(false);
+    expect(worked?.after.map((s) => s.promptId)).toEqual([P2]);
+  });
+
   it("two steers that join back to back share one gap", () => {
     const both = [started(), toolStart("t1", "Read"), steered(P2), steered(P3), toolStart("t2", "Write")];
     const prompts = [prompt(P1), prompt(P2, { steeredInto: P1 }), prompt(P3, { steeredInto: P1 })];

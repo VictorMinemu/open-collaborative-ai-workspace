@@ -91,10 +91,12 @@ export function groupTurns(items: Item[], prompts: WorkPrompt[]): Turn[] {
           tone: item.tone,
           tokens: item.tokens,
         };
-        // The final message: the turn's last assistant text, unless work happened after it.
+        // The final message: the turn's last assistant text, unless work happened after it. Review CR-01: a steer
+        // confirmed after the answer (the result's receipt) and a thought are not work: they never fold the answer away.
         for (let i = open.items.length - 1; i >= 0; i--) {
           const it = open.items[i];
-          if (it?.kind === "error") continue;
+          if (it?.kind === "error" || it?.kind === "thinking" || (it?.kind === "prompt" && it.steered))
+            continue;
           if (it?.kind === "assistant" && !it.streaming) {
             open.finalMessage = it;
             open.items.splice(i, 1);
