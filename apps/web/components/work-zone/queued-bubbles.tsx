@@ -181,7 +181,11 @@ export function QueuedBubbleView({
                 </button>
               </Tooltip>
             ) : steer === "files" ? (
-              <span data-testid="timeline-steer-files" className="px-2">
+              <span
+                data-testid="timeline-steer-files"
+                // On a phone the note takes its own line above the buttons, so Remove never wraps alone.
+                className="px-2 max-lg:order-first max-lg:basis-full max-lg:pt-1 max-lg:text-right"
+              >
                 {STEER_FILES_NOTE}
               </span>
             ) : null}
