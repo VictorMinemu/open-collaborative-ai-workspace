@@ -1,7 +1,7 @@
 import type { SessionEvent, WorkPrompt, WorkSession } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import type { LiveSession } from "@/lib/use-live-session";
-import { buildItems } from "./event-stream";
+import { buildItems, streamingTail } from "./event-stream";
 import { groupTurns } from "./turn-summary";
 
 /**
@@ -386,5 +386,20 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     const items = buildItems(withPrompts(events, prompts));
     expect(items.map((i) => i.kind)).toEqual(["turn", "turn"]);
     expect(items.some((i) => i.kind === "prompt")).toBe(false);
+  });
+});
+
+// Review WR-07 (D-07): the streamed text is a cheap tail beside the memoized model, never a reason to rebuild it.
+describe("streamingTail", () => {
+  const events = live([{ type: "assistant.message", messageId: "m1", text: "Done" }]).events;
+
+  it("is the live text of messages not finished yet, in arrival order; empty and finished ones are skipped", () => {
+    const tail = streamingTail(events, { m1: "Do", m2: "Look", m3: "" });
+    expect(tail).toEqual([{ kind: "assistant", key: "sm2", text: "Look", streaming: true }]);
+  });
+
+  it("buildItems without streaming keeps the stored items only", () => {
+    const state = { ...live([{ type: "prompt.started", promptId: "p1" }]), streaming: {} };
+    expect(buildItems(state).some((i) => i.kind === "assistant")).toBe(false);
   });
 });

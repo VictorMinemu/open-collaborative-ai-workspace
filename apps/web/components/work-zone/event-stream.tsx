@@ -7,7 +7,7 @@ import {
   type WorkSession,
 } from "@ocw/contracts";
 import { Check, CircleAlert, Copy, Hand, ShieldCheck, ShieldX, Sparkles } from "lucide-react";
-import { Fragment, type ReactNode, useCallback, useMemo, useState } from "react";
+import { Fragment, memo, type ReactNode, useCallback, useMemo, useState } from "react";
 import { MessageAttachments } from "@/components/chat/attachments/attachment-grid";
 import { Lightbox } from "@/components/chat/attachments/lightbox";
 import { UserAvatar } from "@/components/ui/avatar";
@@ -289,11 +289,39 @@ export function buildItems(
       items.push({ kind: "prompt", key: `p${p.id}`, prompt: p, pending: true });
     }
   }
-  for (const [id, text] of Object.entries(state.streaming)) {
-    if (!finals.has(id) && text) items.push({ kind: "assistant", key: `s${id}`, text, streaming: true });
-  }
+  items.push(...streamingFrom(finals, state.streaming));
   return items;
 }
+
+type StreamingItem = Extract<Item, { kind: "assistant" }>;
+
+function streamingFrom(finals: ReadonlySet<string>, streaming: LiveSession["streaming"]): StreamingItem[] {
+  const out: StreamingItem[] = [];
+  for (const [id, text] of Object.entries(streaming)) {
+    if (!finals.has(id) && text) out.push({ kind: "assistant", key: `s${id}`, text, streaming: true });
+  }
+  return out;
+}
+
+/** The ids of the messages the stream already holds finished (`assistant.message`). */
+function finishedMessages(events: LiveSession["events"]): Set<string> {
+  const ids = new Set<string>();
+  for (const { event } of events) if (event.type === "assistant.message") ids.add(event.messageId);
+  return ids;
+}
+
+/**
+ * Review WR-07 (D-07): the live text of messages not finished yet, as `buildItems` would append it. The stream keeps it
+ * beside the memoized model, so a delta (tens a second) never rebuilds the turns.
+ */
+export function streamingTail(
+  events: LiveSession["events"],
+  streaming: LiveSession["streaming"],
+): StreamingItem[] {
+  return streamingFrom(finishedMessages(events), streaming);
+}
+
+const NO_STREAMING: LiveSession["streaming"] = {};
 
 function formatTokens(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
@@ -319,11 +347,12 @@ export function EventStream({
     [members],
   );
   // D-07: 200+ events stay smooth; grouping runs only when the stream, the prompts or the names change (the live
-  // block's timer re-renders itself only).
+  // block's timer re-renders itself only). Review WR-07: streamed text is a separate tail (`streamingTail`), so a
+  // delta re-renders only the open turn, never the model.
   const { events, prompts, approvals, streaming } = state;
   const status = session.status;
   const { items, turns, views, loose } = useMemo(() => {
-    const items = buildItems({ events, prompts, approvals, streaming }, undefined, nameOf);
+    const items = buildItems({ events, prompts, approvals, streaming: NO_STREAMING }, undefined, nameOf);
     const turns = groupTurns(items, prompts);
     // Review WR-03: only the last open turn of a session that runs turns is live.
     const live = liveTurnId(turns, { status });
@@ -336,10 +365,13 @@ export function EventStream({
       turns.flatMap((t) => (t.promptId ? [t.promptId] : [])),
     );
     return { items, turns, views, loose };
-  }, [events, prompts, approvals, streaming, nameOf, status]);
+  }, [events, prompts, approvals, nameOf, status]);
+  const finished = useMemo(() => finishedMessages(events), [events]);
+  const tail = useMemo(() => streamingFrom(finished, streaming), [finished, streaming]);
+  // The streamed text joins the open turn (the last one not done), else it shows loose at the end.
+  const streamingTurn = tail.length > 0 ? turns.findLastIndex((t) => t.promptId !== null && !t.done) : -1;
   const busy = session.status === "running" || session.status === "provisioning";
-  const lastIsStreaming =
-    items.at(-1)?.kind === "assistant" && (items.at(-1) as { streaming?: boolean }).streaming;
+  const lastIsStreaming = tail.length > 0;
   const latestDone = turns.findLastIndex((t) => t.promptId !== null && t.done);
   // D-04: a running turn shows its own "Working for {timer}"; the fallback row stays for a session working with no
   // open turn loaded (and for provisioning).
@@ -350,7 +382,7 @@ export function EventStream({
       data-testid="event-stream"
       className="mx-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] gap-5 px-4 py-6 sm:px-6 sm:py-8"
     >
-      {items.length === 0 && !busy && !prompts.some((p) => p.status === "queued") ? (
+      {items.length === 0 && tail.length === 0 && !busy && !prompts.some((p) => p.status === "queued") ? (
         <div className="rounded-xl border border-dashed px-6 py-10 text-center">
           <Sparkles className="mx-auto mb-3 size-5 text-primary" />
           <p className="font-medium text-sm">Ready when you are</p>
@@ -369,9 +401,13 @@ export function EventStream({
             view={view}
             session={session}
             changesCard={i === latestDone ? changesCard : null}
+            streaming={i === streamingTurn ? tail : NO_TAIL}
           />
         );
       })}
+      {tail.length > 0 && streamingTurn < 0
+        ? tail.map((item) => <StreamItem key={item.key} item={item} session={session} />)
+        : null}
       {busy && !lastIsStreaming && !runningShown ? (
         <div className="flex items-center gap-2.5 text-muted-foreground text-sm" data-testid="working">
           <RuntimeLogo runtime={session.runtime} className="size-6 rounded-md" />
@@ -401,14 +437,23 @@ export function EventStream({
  * it; running: its notes and work groups, then the live block — and the steers that joined after it (never inside a
  * fold); steers not read yet wait at the end; then the final message, the changes card and the footer.
  */
-function TurnBlock({
+const NO_TAIL: StreamingItem[] = [];
+
+/**
+ * Review WR-07: memoized on its props; the model keeps a turn's view while only streamed text changes, so a delta
+ * re-renders the open turn (the only one handed `streaming`) and the turn with the changes card.
+ */
+const TurnBlock = memo(function TurnBlock({
   view,
   session,
   changesCard,
+  streaming,
 }: {
   view: TurnView;
   session: WorkSession;
   changesCard: ReactNode;
+  /** Review WR-07: the open turn's streamed text, after its running segment's entries. */
+  streaming: StreamingItem[];
 }) {
   const { turn, segments } = view;
   const renderItem = (item: Item) => <StreamItem item={item} session={session} />;
@@ -456,6 +501,9 @@ function TurnBlock({
             ) : (
               entries
             )}
+            {last
+              ? streaming.map((item) => <StreamItem key={item.key} item={item} session={session} />)
+              : null}
             {segment.pinned.map((item) => (
               <StreamItem key={item.key} item={item} session={session} />
             ))}
@@ -479,7 +527,7 @@ function TurnBlock({
       {turn.finalMessage ? <MessageFooter item={turn.finalMessage} /> : null}
     </section>
   );
-}
+});
 
 /** Copy + time under a turn's final message (ref-4). */
 function MessageFooter({ item }: { item: Extract<Item, { kind: "assistant" }> }) {

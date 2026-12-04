@@ -468,7 +468,9 @@ function LoadedSession({
 
   // Follow the stream while the user is at the bottom; a prompt that changes place (queued → steer) counts too.
   const promptSignature = state.prompts.map((p) => `${p.id}:${p.status}:${p.steeredInto ?? ""}`).join(",");
-  const contentSize = `${state.events.length}:${Object.values(state.streaming).join("").length}:${pending.length}:${promptSignature}`;
+  // Review WR-07: a summed length, never a join of every streamed text on each delta.
+  const streamedChars = Object.values(state.streaming).reduce((n, text) => n + text.length, 0);
+  const contentSize = `${state.events.length}:${streamedChars}:${pending.length}:${promptSignature}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the content grows
   useLayoutEffect(() => {
     const el = scroller.current;
