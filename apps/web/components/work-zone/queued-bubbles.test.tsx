@@ -199,7 +199,11 @@ describe("QueuedBubbleView (D-01, D-07)", () => {
     expect(tagsOf(html, "timeline-queued-actions")).toHaveLength(0);
     const onSave = vi.fn();
     const open = QueuedBubbleView(view({ editing: true, draft: "  New text ", onSave }));
-    call(find(open, (p) => "onSubmit" in p), "onSubmit", { preventDefault: () => {} });
+    call(
+      find(open, (p) => "onSubmit" in p),
+      "onSubmit",
+      { preventDefault: () => {} },
+    );
     expect(onSave).toHaveBeenCalledWith("New text");
   });
 
@@ -235,7 +239,7 @@ describe("queuedActions: the Queue panel's mutations and toasts", () => {
   it("a steer refused as not_running or prompt_not_queued is silent; any other refusal toasts the API's sentence", () => {
     const { steer, actions } = mutations();
     actions.steer("q1");
-    const { onError } = steer.mutate.mock.calls[0]?.[1] as { onError: (err: unknown) => void };
+    const { onError } = steer.mutate.mock.calls[0]?.[1] ?? { onError: () => {} };
     onError(new ApiRequestError(409, "not_running", "The turn ended"));
     onError(new ApiRequestError(409, "prompt_not_queued", "Not queued"));
     expect(toast.error).not.toHaveBeenCalled();

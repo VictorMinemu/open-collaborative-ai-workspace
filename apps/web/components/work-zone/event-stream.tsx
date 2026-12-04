@@ -21,8 +21,14 @@ import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
 import { Markdown } from "./markdown";
 import { RUNTIMES, RuntimeLogo } from "./meta";
 import { ProposedByLine } from "./proposed-by-line";
+import { QueuedBubbles } from "./queued-bubbles";
 import { ThoughtLine } from "./thought-line";
-import { buildTurnView, type SteerMark as SteerMarkState, type TurnView } from "./timeline-model";
+import {
+  buildTurnView,
+  looseSteering,
+  type SteerMark as SteerMarkState,
+  type TurnView,
+} from "./timeline-model";
 import { CompactToolRow, LiveWorkBlock, SteerMark, WorkGroupRows } from "./timeline-rows";
 import { groupTurns, TurnSummary } from "./turn-summary";
 
@@ -301,11 +307,14 @@ export function EventStream({
   state,
   session,
   changesCard,
+  canPrompt = false,
 }: {
   state: LiveSession;
   session: WorkSession;
   /** The "N changed files · Open diff" card, shown after the latest completed turn (ref-4). */
   changesCard?: ReactNode;
+  /** 07.13.1.1.6 (D-01): the viewer may prompt the session (`work_session.prompt`): the inline Steer needs it. */
+  canPrompt?: boolean;
 }) {
   const directory = useMembers();
   const members = directory.data?.members;
@@ -316,11 +325,16 @@ export function EventStream({
   // D-07: 200+ events stay smooth; grouping runs only when the stream, the prompts or the names change (the live
   // block's timer re-renders itself only).
   const { events, prompts, approvals, streaming } = state;
-  const { items, turns, views } = useMemo(() => {
+  const { items, turns, views, loose } = useMemo(() => {
     const items = buildItems({ events, prompts, approvals, streaming }, undefined, nameOf);
     const turns = groupTurns(items, prompts);
     const views = turns.map((t) => (t.promptId === null ? null : buildTurnView(t, prompts)));
-    return { items, turns, views };
+    // Review IN-07 kept: a steer on its way into a turn that is not loaded waits loose, at the end, never elsewhere.
+    const loose = looseSteering(
+      prompts,
+      turns.flatMap((t) => (t.promptId ? [t.promptId] : [])),
+    );
+    return { items, turns, views, loose };
   }, [events, prompts, approvals, streaming, nameOf]);
   const busy = session.status === "running" || session.status === "provisioning";
   const lastIsStreaming =
@@ -335,7 +349,7 @@ export function EventStream({
       data-testid="event-stream"
       className="mx-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] gap-5 px-4 py-6 sm:px-6 sm:py-8"
     >
-      {items.length === 0 && !busy ? (
+      {items.length === 0 && !busy && !prompts.some((p) => p.status === "queued") ? (
         <div className="rounded-xl border border-dashed px-6 py-10 text-center">
           <Sparkles className="mx-auto mb-3 size-5 text-primary" />
           <p className="font-medium text-sm">Ready when you are</p>
@@ -367,6 +381,15 @@ export function EventStream({
           </span>
         </div>
       ) : null}
+      {loose.map((p) => (
+        <PromptBubble
+          key={`w${p.id}`}
+          item={{ kind: "prompt", key: `w${p.id}`, prompt: p, promptId: p.id, steered: true }}
+          session={session}
+          mark="waiting"
+        />
+      ))}
+      <QueuedBubbles session={session} prompts={prompts} canPrompt={canPrompt} />
     </div>
   );
 }
