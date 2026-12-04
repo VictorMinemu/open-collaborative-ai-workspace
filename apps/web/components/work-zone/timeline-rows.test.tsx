@@ -1,4 +1,4 @@
-import type { WorkSession } from "@ocw/contracts";
+import type { WorkPrompt, WorkSession } from "@ocw/contracts";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,8 @@ import {
   CompactToolRow,
   CompactToolRowView,
   LiveWorkBlock,
+  receivedSteers,
+  SteerAnnouncer,
   SteerMark,
   WorkGroupRows,
   WorkGroupView,
@@ -262,13 +264,38 @@ describe("anchorDelta (D-07)", () => {
 describe("SteerMark (D-02, D-07)", () => {
   const marks: Mark[] = ["waiting", "received", "own_turn", "failed", "cancelled"];
 
-  it.each(marks)("%s: its state, its sentence, announced politely", (mark) => {
+  it.each(marks)("%s: its state and its sentence, never a live region of its own (review WR-06)", (mark) => {
     const html = renderToStaticMarkup(<SteerMark mark={mark} />);
     const [tag] = tagsOf(html, "steer-mark");
     expect(tag).toContain(`data-state="${mark}"`);
+    expect(tag).not.toContain("role=");
+    expect(tag).not.toContain("aria-live");
+    expect(text(from(html, "steer-mark"))).toBe(STEER_MARK_TEXT[mark]);
+  });
+
+  it("review WR-06: the waiting mark is keyboard reachable (its tooltip opens on focus); the others are not stops", () => {
+    expect(tagsOf(renderToStaticMarkup(<SteerMark mark="waiting" />), "steer-mark")[0]).toContain(
+      'tabindex="0"',
+    );
+    expect(tagsOf(renderToStaticMarkup(<SteerMark mark="received" />), "steer-mark")[0]).not.toContain(
+      "tabindex",
+    );
+  });
+
+  it("review WR-06: one persistent polite region announces each steer that moved from waiting to received", () => {
+    const html = renderToStaticMarkup(<SteerAnnouncer prompts={[]} />);
+    const [tag] = tagsOf(html, "steer-announcer");
     expect(tag).toContain('role="status"');
     expect(tag).toContain('aria-live="polite"');
-    expect(text(from(html, "steer-mark"))).toBe(STEER_MARK_TEXT[mark]);
+    expect(tag).toContain("sr-only");
+    const steering = { id: "a", status: "dispatched", steeredInto: "p" } as WorkPrompt;
+    const joined = { ...steering, status: "running" } as WorkPrompt;
+    const ran = { ...steering, status: "running", steeredInto: null } as WorkPrompt;
+    expect(receivedSteers(new Set(["a"]), [joined])).toEqual(["a"]);
+    expect(receivedSteers(new Set(["a"]), [{ ...joined, status: "completed" } as WorkPrompt])).toEqual(["a"]);
+    expect(receivedSteers(new Set(["a"]), [steering])).toEqual([]);
+    expect(receivedSteers(new Set(["a"]), [ran])).toEqual([]);
+    expect(receivedSteers(new Set(), [joined])).toEqual([]);
   });
 
   it("waiting has a spinner and the tooltip; received a check in emerald for both themes", () => {

@@ -30,7 +30,7 @@ import {
   type SteerMark as SteerMarkState,
   type TurnView,
 } from "./timeline-model";
-import { CompactToolRow, LiveWorkBlock, SteerMark, WorkGroupRows } from "./timeline-rows";
+import { CompactToolRow, LiveWorkBlock, SteerAnnouncer, SteerMark, WorkGroupRows } from "./timeline-rows";
 import { groupTurns, TurnSummary } from "./turn-summary";
 
 /** One rendered stream entry. `at` is the event time (absent for live text and prompts not started yet). */
@@ -427,6 +427,8 @@ export function EventStream({
         />
       ))}
       <QueuedBubbles session={session} prompts={prompts} canPrompt={canPrompt} />
+      {/* Review WR-06 (D-07): "Steer received" is announced once, from one persistent region. */}
+      <SteerAnnouncer prompts={prompts} />
     </div>
   );
 }

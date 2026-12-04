@@ -1,6 +1,6 @@
 "use client";
 
-import type { WorkSession } from "@ocw/contracts";
+import type { WorkPrompt, WorkSession } from "@ocw/contracts";
 import {
   Check,
   ChevronRight,
@@ -15,12 +15,13 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { Item } from "./event-stream";
 import { RuntimeLogo } from "./meta";
+import { isSteering } from "./prompt-state";
 import { ThoughtLine } from "./thought-line";
 import {
   type LiveWork,
@@ -274,20 +275,59 @@ function MarkIcon({ mark }: { mark: SteerMarkState }) {
 
 /**
  * D-02, D-07: where a steer stands, above its bubble: "Steer · waiting to be read" (spinner, tooltip why), then "Steer
- * received" with a check in emerald, "Ran as the next turn" or why it never ran. A polite live region announces it.
+ * received" with a check in emerald, "Ran as the next turn" or why it never ran. Review WR-06: a mark is never a live
+ * region of its own (it mounts with its text, which screen readers skip); `SteerAnnouncer` says "Steer received". The
+ * waiting mark is a tab stop, so its tooltip also opens from the keyboard.
  */
 export function SteerMark({ mark }: { mark: SteerMarkState }) {
+  const waiting = mark === "waiting";
   const line = (
     <p
       data-testid="steer-mark"
       data-state={mark}
-      role="status"
-      aria-live="polite"
-      className={cn("flex items-center gap-1 font-medium text-[11.5px]", MARK_TONE[mark])}
+      tabIndex={waiting ? 0 : undefined}
+      className={cn(
+        "flex items-center gap-1 rounded-sm font-medium text-[11.5px] outline-none",
+        waiting && "focus-visible:ring-[3px] focus-visible:ring-ring/40",
+        MARK_TONE[mark],
+      )}
     >
       <MarkIcon mark={mark} />
       {STEER_MARK_TEXT[mark]}
     </p>
   );
-  return mark === "waiting" ? <Tooltip content={STEER_WAITING_TOOLTIP}>{line}</Tooltip> : line;
+  return waiting ? <Tooltip content={STEER_WAITING_TOOLTIP}>{line}</Tooltip> : line;
+}
+
+/**
+ * Review WR-06: of the prompts that were steering (`before`), those the device confirmed: joined a turn (`running` or
+ * `completed`, `steeredInto` kept). One that ran as its own turn (`steeredInto` cleared) or still travels is not.
+ */
+export function receivedSteers(before: ReadonlySet<string>, prompts: readonly WorkPrompt[]): string[] {
+  return prompts
+    .filter(
+      (p) => before.has(p.id) && !!p.steeredInto && (p.status === "running" || p.status === "completed"),
+    )
+    .map((p) => p.id);
+}
+
+/**
+ * Review WR-06 (D-07): the stream's one persistent, visually hidden polite region. It is mounted empty and says
+ * "Steer received" each time a steer moves from waiting to received, so screen readers announce it.
+ */
+export function SteerAnnouncer({ prompts }: { prompts: readonly WorkPrompt[] }) {
+  const steering = useRef<Set<string> | null>(null);
+  const [said, setSaid] = useState(0);
+  useEffect(() => {
+    const before = steering.current;
+    steering.current = new Set(prompts.filter(isSteering).map((p) => p.id));
+    // The first render only learns what is steering; a reload never announces old steers.
+    if (before && receivedSteers(before, prompts).length > 0) setSaid((n) => n + 1);
+  }, [prompts]);
+  return (
+    <p data-testid="steer-announcer" role="status" aria-live="polite" className="sr-only">
+      {/* A trailing no-break space on every other one, so the same sentence twice is still a change to announce. */}
+      {said > 0 ? `${STEER_MARK_TEXT.received}${said % 2 === 0 ? " " : ""}` : ""}
+    </p>
+  );
 }
