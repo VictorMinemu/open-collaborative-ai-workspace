@@ -3,7 +3,12 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "./event-stream";
-import { STEER_MARK_TEXT, STEER_WAITING_TOOLTIP, type SteerMark as Mark, type WorkGroup } from "./timeline-model";
+import {
+  type SteerMark as Mark,
+  STEER_MARK_TEXT,
+  STEER_WAITING_TOOLTIP,
+  type WorkGroup,
+} from "./timeline-model";
 import {
   CompactToolRow,
   CompactToolRowView,
@@ -33,7 +38,12 @@ const tool = (key: string, name: string, done: ToolItem["done"] = null): ToolIte
   done,
 });
 const ok = (output?: string): ToolItem["done"] => ({ ok: true, summary: "ok", output });
-const thought = (key: string, text: string): ThinkingItem => ({ kind: "thinking", key, promptId: "p1", text });
+const thought = (key: string, text: string): ThinkingItem => ({
+  kind: "thinking",
+  key,
+  promptId: "p1",
+  text,
+});
 
 const group = (members: Item[], over: Partial<WorkGroup> = {}): WorkGroup => {
   const tools = members.filter((m): m is ToolItem => m.kind === "tool");
@@ -83,6 +93,13 @@ function find(node: ReactNode, match: (props: Record<string, unknown>) => boolea
   return find(props.children as ReactNode, match);
 }
 
+/** Calls the found element's onClick (fails the test when there is none). */
+function clickOn(element: ReactElement | null) {
+  const onClick = (element?.props as { onClick?: () => void } | undefined)?.onClick;
+  if (!onClick) throw new Error("no clickable element found");
+  onClick();
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
@@ -95,7 +112,11 @@ describe("LiveWorkBlock (D-04)", () => {
   it("reads 'Working for {timer}', the latest thought and the live tool shimmering while it runs", () => {
     const html = renderToStaticMarkup(
       <LiveWorkBlock
-        live={{ startedAt: ago(75), thought: thought("e2", "Reading the README first"), tool: tool("e3", "Read") }}
+        live={{
+          startedAt: ago(75),
+          thought: thought("e2", "Reading the README first"),
+          tool: tool("e3", "Read"),
+        }}
       />,
     );
     expect(tagsOf(html, "working")).toHaveLength(1);
@@ -134,13 +155,17 @@ describe("CompactToolRow (D-04)", () => {
     const onToggle = vi.fn();
     const tree = CompactToolRowView({ item: tool("e1", "Bash"), open: false, onToggle });
     const button = find(tree, (p) => "aria-expanded" in p);
-    (button?.props as { onClick: () => void }).onClick();
+    clickOn(button);
     expect(onToggle).toHaveBeenCalledOnce();
   });
 });
 
 describe("WorkGroupRows (D-04)", () => {
-  const settled = group([tool("e1", "Read", ok()), thought("e2", "Now the command"), tool("e3", "Bash", ok("x"))]);
+  const settled = group([
+    tool("e1", "Read", ok()),
+    thought("e2", "Now the command"),
+    tool("e3", "Bash", ok("x")),
+  ]);
 
   it("a settled group is one collapsed summary row; its compact rows stay in the DOM, hidden", () => {
     const html = renderToStaticMarkup(<WorkGroupRows group={settled} />);
@@ -155,7 +180,7 @@ describe("WorkGroupRows (D-04)", () => {
     const onToggle = vi.fn();
     const tree = WorkGroupView({ group: settled, open: false, onToggle });
     const button = find(tree, (p) => "aria-expanded" in p);
-    (button?.props as { onClick: () => void }).onClick();
+    clickOn(button);
     expect(onToggle).toHaveBeenCalledOnce();
     const open = renderToStaticMarkup(<WorkGroupView group={settled} open onToggle={() => {}} />);
     expect(open).not.toContain('hidden=""');
@@ -203,7 +228,7 @@ describe("TurnSummary labels (D-04)", () => {
     const html = renderToStaticMarkup(<TurnSummary turn={turn} session={session} />);
     expect(text(from(html, "turn-summary"))).toMatch(/^Worked for 12s/);
     const seg = renderToStaticMarkup(
-      <TurnSummary turn={turn} session={session} segment={{ label: "worked", startedAt: ago(12), endedAt: ago(9) }} />,
+      <TurnSummary turn={turn} session={session} segment={{ startedAt: ago(12), endedAt: ago(9) }} />,
     );
     expect(text(from(seg, "turn-summary"))).toMatch(/^Worked for 3s/);
   });
