@@ -10,6 +10,7 @@ import {
   type WorkGroup,
 } from "./timeline-model";
 import {
+  anchorDelta,
   CompactToolRow,
   CompactToolRowView,
   LiveWorkBlock,
@@ -231,6 +232,20 @@ describe("TurnSummary labels (D-04)", () => {
       <TurnSummary turn={turn} session={session} segment={{ startedAt: ago(12), endedAt: ago(9) }} />,
     );
     expect(text(from(seg, "turn-summary"))).toMatch(/^Worked for 3s/);
+  });
+});
+
+describe("anchorDelta (D-07)", () => {
+  it("is the scroll correction that keeps a moved element at the same viewport offset", () => {
+    expect(anchorDelta(400, 250)).toBe(-150);
+    expect(anchorDelta(120, 480)).toBe(360);
+    expect(anchorDelta(300, 300)).toBe(0);
+  });
+
+  it("is 0 when either position is unknown", () => {
+    expect(anchorDelta(null, 200)).toBe(0);
+    expect(anchorDelta(200, null)).toBe(0);
+    expect(anchorDelta(null, null)).toBe(0);
   });
 });
 
