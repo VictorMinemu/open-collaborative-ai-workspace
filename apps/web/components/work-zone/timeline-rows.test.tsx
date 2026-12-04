@@ -11,6 +11,7 @@ import {
 } from "./timeline-model";
 import {
   anchorDelta,
+  anchorTarget,
   CompactToolRow,
   CompactToolRowView,
   LiveWorkBlock,
@@ -271,6 +272,27 @@ describe("anchorDelta (D-07)", () => {
     expect(anchorDelta(null, 200)).toBe(0);
     expect(anchorDelta(200, null)).toBe(0);
     expect(anchorDelta(null, null)).toBe(0);
+  });
+});
+
+// Review WR-11 (D-07): only a viewer near the bottom who could see the bubble move is kept in place.
+describe("anchorTarget", () => {
+  const p = (id: string, status: WorkPrompt["status"], steeredInto: string | null = null) =>
+    ({ id, status, steeredInto }) as WorkPrompt;
+  const seen = (state: "queued" | "steering", visible = true) => ({ top: 100, state, visible });
+
+  it("a queued bubble that became a steer, and a waiting steer that was received, are anchored when seen", () => {
+    expect(anchorTarget(new Map([["a", seen("queued")]]), [p("a", "dispatched", "x")], true)).toBe("a");
+    expect(anchorTarget(new Map([["a", seen("steering")]]), [p("a", "running", "x")], true)).toBe("a");
+  });
+
+  it("never for a bubble that did not move, was off-screen, or a viewer reading far above the bottom", () => {
+    expect(anchorTarget(new Map([["a", seen("queued")]]), [p("a", "queued")], true)).toBeNull();
+    expect(anchorTarget(new Map([["a", seen("steering")]]), [p("a", "dispatched", "x")], true)).toBeNull();
+    expect(
+      anchorTarget(new Map([["a", seen("queued", false)]]), [p("a", "dispatched", "x")], true),
+    ).toBeNull();
+    expect(anchorTarget(new Map([["a", seen("queued")]]), [p("a", "dispatched", "x")], false)).toBeNull();
   });
 });
 

@@ -65,8 +65,8 @@ import { assignMenuState } from "./session-owner/assign-dialog";
 import { absentParticipants, OwnerChip, OwnerLine } from "./session-owner/owner-chip";
 import { renameAllowed } from "./session-owner/rename-dialog";
 import { projectInitials } from "./session-sidebar";
-import { firstSteerable, isSteering } from "./steer";
-import { anchorDelta } from "./timeline-rows";
+import { firstSteerable } from "./steer";
+import { anchorDelta, anchorTarget, type PromptSpot, promptSpotState } from "./timeline-rows";
 import { VisibilityChip } from "./visibility/visibility-chip";
 
 type PanelTab = "queue" | "changes" | "browser";
@@ -437,33 +437,38 @@ function LoadedSession({
   const steer = useSteerPrompt(session.id);
   const steerableFirst = firstSteerable({ session, prompts: state.prompts, canPrompt });
 
-  // D-07: a queued bubble that becomes a steer moves into its turn; a viewer reading above the bottom keeps it where it
-  // was on screen. Every render records where each queued or steering prompt sits in the content; after the move the
-  // scroll is corrected once by how far it went. Pinned viewers keep following the bottom below.
-  const promptTops = useRef(new Map<string, number>());
-  const queuedBefore = useRef(new Set<string>());
+  // D-07, review WR-11: a bubble that moves (a queued prompt becomes a steer waiting in its turn; a waiting steer is
+  // received and the turn folds above it) stays where it was on screen, but only for a viewer near the bottom who saw
+  // it; someone reading earlier turns is never moved. Every render records each queued or steering bubble's place in
+  // the content and whether it was in view; after a move the scroll is corrected once. Pinned viewers follow the
+  // bottom below.
+  const promptSpots = useRef(new Map<string, PromptSpot>());
+  const nearBottom = useRef(true);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const origin = el.getBoundingClientRect().top - el.scrollTop;
+    const view = el.getBoundingClientRect();
+    const origin = view.top - el.scrollTop;
     const contentTop = (node: Element) => node.getBoundingClientRect().top - origin;
-    if (!pinned.current) {
-      for (const p of state.prompts) {
-        if (!queuedBefore.current.has(p.id) || p.status === "queued" || !p.steeredInto) continue;
-        const moved = el.querySelector(
-          `[data-testid="steered-prompt"][data-prompt-id="${CSS.escape(p.id)}"]`,
-        );
-        const delta = anchorDelta(promptTops.current.get(p.id) ?? null, moved ? contentTop(moved) : null);
-        if (delta !== 0) el.scrollTop += delta;
-      }
+    const bubble = (id: string) => el.querySelector(`[data-prompt-id="${CSS.escape(id)}"]`);
+    const target = pinned.current
+      ? null
+      : anchorTarget(promptSpots.current, state.prompts, nearBottom.current);
+    const moved = target ? bubble(target) : null;
+    if (target && moved) {
+      const delta = anchorDelta(promptSpots.current.get(target)?.top ?? null, contentTop(moved));
+      if (delta !== 0) el.scrollTop += delta;
     }
-    promptTops.current.clear();
-    queuedBefore.current = new Set(state.prompts.filter((p) => p.status === "queued").map((p) => p.id));
+    promptSpots.current = new Map();
     for (const p of state.prompts) {
-      if (p.status !== "queued" && !isSteering(p)) continue;
-      const node = el.querySelector(`[data-prompt-id="${CSS.escape(p.id)}"]`);
-      if (node) promptTops.current.set(p.id, contentTop(node));
+      const spotState = promptSpotState(p);
+      const node = spotState ? bubble(p.id) : null;
+      if (!spotState || !node) continue;
+      const r = node.getBoundingClientRect();
+      const visible = r.bottom > view.top && r.top < view.bottom;
+      promptSpots.current.set(p.id, { top: contentTop(node), state: spotState, visible });
     }
+    nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < el.clientHeight;
   });
 
   // Follow the stream while the user is at the bottom; a prompt that changes place (queued → steer) counts too.

@@ -60,6 +60,35 @@ export function anchorDelta(beforeTop: number | null, afterTop: number | null): 
   return afterTop - beforeTop;
 }
 
+/** Where a queued or steering prompt's bubble sat on the last render, and whether the viewer could see it. */
+export interface PromptSpot {
+  top: number;
+  state: "queued" | "steering";
+  visible: boolean;
+}
+
+/** A prompt's bubble state for anchoring: in the queue, a steer on its way, or anything else. */
+export const promptSpotState = (p: Pick<WorkPrompt, "status" | "steeredInto">): PromptSpot["state"] | null =>
+  p.status === "queued" ? "queued" : isSteering(p) ? "steering" : null;
+
+/**
+ * Review WR-11 (D-07): the prompt whose bubble moved and should stay put on screen: it changed state (queued → steer
+ * waiting, waiting → received, where the turn also folds above it), the viewer saw it before the move, and the viewer
+ * is at or near the bottom. A viewer reading earlier turns is never moved. null when nothing qualifies.
+ */
+export function anchorTarget(
+  spots: ReadonlyMap<string, PromptSpot>,
+  prompts: readonly WorkPrompt[],
+  nearBottom: boolean,
+): string | null {
+  if (!nearBottom) return null;
+  for (const p of prompts) {
+    const spot = spots.get(p.id);
+    if (spot?.visible && promptSpotState(p) !== spot.state) return p.id;
+  }
+  return null;
+}
+
 const TOOL_ICONS: Array<[RegExp, typeof Wrench]> = [
   [/^(read|view|notebookread)$/i, FileText],
   [/^(write|edit|multiedit|notebookedit|apply_patch|filechange)$/i, FilePen],
