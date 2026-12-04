@@ -126,9 +126,15 @@ const isGroupMember = (i: Item) =>
 /** The account switch line's test id (event-stream's `ACCOUNT_SWITCH_LINE`, 07.18). */
 const ACCOUNT_SWITCH = "account-switch-line";
 
-/** What stays visible below a done segment's fold: errors, pending approvals, account switches (07.18). */
+/**
+ * What stays visible below a done segment's fold: errors, pending approvals, account switches (07.18) and, review IN-06
+ * (D-04: "assistant text between tool runs stays visible"), the agent's notes. Only work folds.
+ */
 const pinnedWhenDone = (i: Item) =>
-  i.kind === "error" || isPendingApproval(i) || (i.kind === "system" && i.testId === ACCOUNT_SWITCH);
+  i.kind === "error" ||
+  isPendingApproval(i) ||
+  (i.kind === "system" && i.testId === ACCOUNT_SWITCH) ||
+  (i.kind === "assistant" && !i.streaming);
 
 const toolsOf = (items: readonly Item[]) => items.filter((i): i is ToolItem => i.kind === "tool");
 const thoughtsOf = (items: readonly Item[]) => items.filter((i): i is ThinkingItem => i.kind === "thinking");

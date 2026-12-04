@@ -175,7 +175,7 @@ describe("buildTurnView › work groups", () => {
     completed(),
   ];
 
-  it("a done turn is one worked segment: its notes, then one group of thoughts, tools and resolved approvals", () => {
+  it("a done turn is one worked segment: one group of thoughts, tools and resolved approvals; its notes stay visible", () => {
     const turn = turnOf(doneEvents, [prompt(P1, { status: "completed" })], [approval("a1", "approved")]);
     const view = buildTurnView(turn, []);
     expect(view.segments).toHaveLength(1);
@@ -186,15 +186,18 @@ describe("buildTurnView › work groups", () => {
       startedAt: turn.startedAt,
       endedAt: turn.endedAt,
     });
-    expect(seg?.entries.map(shape)).toEqual(["assistant", "group(thinking,Read,approval:approved,Write)"]);
-    const group = seg?.entries[1];
+    expect(seg?.entries.map(shape)).toEqual(["group(thinking,Read,approval:approved,Write)"]);
+    // Review IN-06 (D-04): assistant text between tool runs stays visible below the fold, never inside it.
+    expect(seg?.pinned.map((i) => (i.kind === "assistant" ? i.text : i.kind))).toEqual([
+      "Looking at the code",
+    ]);
+    const group = seg?.entries[0];
     if (group?.kind !== "group") throw new Error("expected a group");
     expect(group.tools.map((t) => t.name)).toEqual(["Read", "Write"]);
     expect(group.thoughts.map((t) => t.text)).toEqual(["Plan the change"]);
     expect(group.summary).toBe("Read 1 file, edited 1 file");
     expect(group.liveTool).toBeNull();
     expect(group.key).toBe(`g-${group.members[0]?.key}`);
-    expect(seg?.pinned).toEqual([]);
     expect(view).toMatchObject({ live: null, steers: [], waiting: [], mark: null });
     expect(turn.finalMessage?.text).toBe("Done.");
   });
