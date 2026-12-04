@@ -30,13 +30,33 @@ export function isApiError(err: unknown, status?: number): err is ApiRequestErro
   return err instanceof ApiRequestError && (status === undefined || err.status === status);
 }
 
+/** The API could not check the session (503 `auth_unavailable`): the person is still signed in, a retry works. */
+export const AUTH_UNAVAILABLE_TEXT = "The server could not check your session. Try again.";
+
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiRequestError) {
     if (err.isNetwork) return "Can't reach the server. Check that the API is running.";
+    if (err.code === "auth_unavailable") return AUTH_UNAVAILABLE_TEXT;
     return err.message;
   }
   return err instanceof Error ? err.message : "Something went wrong";
 }
+
+let unauthorizedHandler: (() => void) | null = null;
+
+/**
+ * The app's one reaction to a 401 from a REST call (providers.tsx: re-check `/me`, whose 401 makes the workspace
+ * guard open sign-in). Not called for `/me` itself nor better-auth's routes, where a 401 is the answer (a wrong
+ * password). Returns the function that removes it.
+ */
+export function setUnauthorizedHandler(handler: () => void): () => void {
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) unauthorizedHandler = null;
+  };
+}
+
+const answersWith401 = (path: string) => path === "/api/v1/me" || path.startsWith("/api/auth/");
 
 interface RequestOptions<T> {
   body?: unknown;
@@ -71,6 +91,7 @@ async function request<T>(method: string, path: string, opts: RequestOptions<T> 
   }
 
   if (!res.ok) {
+    if (res.status === 401 && !answersWith401(path)) unauthorizedHandler?.();
     const parsed = ApiError.safeParse(json);
     if (parsed.success) {
       const { code, message, details } = parsed.data.error;

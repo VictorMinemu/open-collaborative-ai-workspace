@@ -13,8 +13,8 @@ import {
   SetupStatusResponse,
   type SignInRequest,
 } from "@ocw/contracts";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiRequestError, api, isApiError } from "./api";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiRequestError, api, isApiError, setUnauthorizedHandler } from "./api";
 
 export const queryKeys = {
   me: ["me"] as const,
@@ -40,6 +40,17 @@ function retryUnlessClientError(failureCount: number, err: unknown): boolean {
  */
 export function signedInMe(me: { data?: MeResponse; error: unknown }): MeResponse | null {
   return me.data && !isApiError(me.error, 401) ? me.data : null;
+}
+
+/**
+ * A 401 from any REST call (an upload, a mutation) re-fetches `/me` instead of leaving the screen stuck: if the
+ * session really ended, `/me` answers 401 and the workspace guard opens sign-in (with `next`); if it did not,
+ * nothing changes. A refetch already running is reused, so a burst of 401s costs one `/me`. Returns the release.
+ */
+export function recheckSessionOnUnauthorized(qc: QueryClient): () => void {
+  return setUnauthorizedHandler(() => {
+    void qc.invalidateQueries({ queryKey: queryKeys.me }, { cancelRefetch: false });
+  });
 }
 
 /** Pass `enabled: false` to only observe the cached value (never triggers a request). */
