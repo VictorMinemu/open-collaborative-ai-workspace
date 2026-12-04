@@ -116,6 +116,16 @@ async function startedEvents(sessionId: string, promptId: string) {
   return r.rows.map((row) => (row.payload as { event: Json }).event);
 }
 
+/** 07.13.1.1.6 review WR-02: the stored `prompt.completed` events of `ws:<sessionId>` for `promptId`, in seq order. */
+async function completedEvents(sessionId: string, promptId: string) {
+  const r = await su.query(
+    `select payload from app.stream_events where stream_id = $1 and type = 'work_session.event'
+        and payload->'event'->>'type' = 'prompt.completed' and payload->'event'->>'promptId' = $2 order by seq`,
+    [`ws:${sessionId}`, promptId],
+  );
+  return r.rows.map((row) => (row.payload as { event: Json }).event);
+}
+
 const completed = (device: FakeDevice, sessionId: string, promptId: string, extra: Json = {}) =>
   device.event(sessionId, {
     type: "prompt.completed",
@@ -515,6 +525,36 @@ describe("the queue never stalls, whichever prompt ends last (D-06)", () => {
     expect(await sessionStatus(s)).toBe("running");
     completed(mac, s, p1);
     await promptIs(p1, "completed");
+  });
+
+  it("review WR-02: only a steer that ends without joining or starting is stored with steerEnded", async () => {
+    const { s, p1 } = await running(mac, macProject, "Steer ended");
+    const { id: p2 } = await steeredPrompt(mac, s, "Never read");
+    const { id: p3 } = await steeredPrompt(mac, s, "Read");
+    await join(mac, s, p3, p1);
+    // A device's own steerEnded is dropped: p1 is a turn (zero usage, as after a crash) and p3 a joined steer.
+    completed(mac, s, p1, { isError: true, steerEnded: true });
+    await promptIs(p1, "failed");
+    completed(mac, s, p3, { steerEnded: true });
+    await promptIs(p3, "completed");
+    completed(mac, s, p2, { isError: true, interrupted: true });
+    await promptIs(p2, "cancelled");
+    expect(await completedEvents(s, p1)).toEqual([
+      { type: "prompt.completed", promptId: p1, usage: { inputTokens: 0, outputTokens: 0 }, isError: true },
+    ]);
+    expect(await completedEvents(s, p3)).toEqual([
+      { type: "prompt.completed", promptId: p3, usage: { inputTokens: 0, outputTokens: 0 } },
+    ]);
+    expect(await completedEvents(s, p2)).toEqual([
+      {
+        type: "prompt.completed",
+        promptId: p2,
+        usage: { inputTokens: 0, outputTokens: 0 },
+        isError: true,
+        interrupted: true,
+        steerEnded: true,
+      },
+    ]);
   });
 
   it("a failed steer command fails the steer only, visibly; the turn runs on and p3 waits for it", async () => {

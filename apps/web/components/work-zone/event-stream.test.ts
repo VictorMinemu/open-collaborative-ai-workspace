@@ -288,7 +288,7 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     const events: SessionEvent[] = [
       { type: "prompt.started", promptId: P1 },
       { type: "prompt.completed", promptId: P1, usage: { inputTokens: 1, outputTokens: 1 } },
-      { type: "prompt.completed", promptId: P2, usage: zero, isError: true },
+      { type: "prompt.completed", promptId: P2, usage: zero, isError: true, steerEnded: true },
     ];
     const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed", steeredInto: P1 })];
     const items = buildItems(withPrompts(events, prompts));
@@ -346,12 +346,12 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     expect(plain).not.toHaveProperty("fromSteer");
   });
 
-  it("07.13.1.1.6: a prompt that ended with zero usage without starting or joining is a steer that never ran", () => {
+  it("07.13.1.1.6: a completion the API stamped steerEnded is a steer that never ran (cancelled or failed)", () => {
     const events: SessionEvent[] = [
       { type: "prompt.started", promptId: P1 },
       { type: "prompt.completed", promptId: P1, usage: { inputTokens: 1, outputTokens: 1 } },
-      { type: "prompt.completed", promptId: P2, usage: zero, interrupted: true },
-      { type: "prompt.completed", promptId: P3, usage: zero },
+      { type: "prompt.completed", promptId: P2, usage: zero, interrupted: true, steerEnded: true },
+      { type: "prompt.completed", promptId: P3, usage: zero, steerEnded: true },
     ];
     // Its prompt may already read null `steeredInto` (it could not join); the stream alone decides.
     const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "cancelled" }), prompt(P3)];
@@ -374,5 +374,17 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     ];
     const items = buildItems(withPrompts(events, [prompt(P1, { status: "completed", steeredInto: P2 })]));
     expect(items.map((i) => i.kind)).toEqual(["turn"]);
+  });
+
+  it("review WR-02: a crashed or stopped turn whose start is outside the window is never read as a steer", () => {
+    // finish() ends the running prompt with zero usage when the process dies or Stop is pressed.
+    const events: SessionEvent[] = [
+      { type: "prompt.completed", promptId: P1, usage: zero, isError: true },
+      { type: "prompt.completed", promptId: P2, usage: zero, isError: true, interrupted: true },
+    ];
+    const prompts = [prompt(P1, { status: "failed" }), prompt(P2, { status: "cancelled" })];
+    const items = buildItems(withPrompts(events, prompts));
+    expect(items.map((i) => i.kind)).toEqual(["turn", "turn"]);
+    expect(items.some((i) => i.kind === "prompt")).toBe(false);
   });
 });

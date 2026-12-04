@@ -195,11 +195,10 @@ export function buildItems(
       case "prompt.completed": {
         if (steered.has(e.promptId)) break;
         const tokens = e.usage.inputTokens + e.usage.outputTokens;
-        // 07.13.1.1.4 review WR-02, 07.13.1.1.6 (D-02): a prompt that ends with zero usage without ever starting
-        // (`prompt.started`) or joining (`prompt.steered`) is a steer that never ran (only steers end that way on a
-        // device; its `steeredInto` may already be null). It is still shown: its bubble with why, then its turn line.
-        // Zero usage keeps a turn whose start fell outside the loaded window from being misread.
-        if (!started.has(e.promptId) && tokens === 0) {
+        // 07.13.1.1.4 review WR-02, 07.13.1.1.6 (D-02; review WR-02): a steer that never ran (never joined nor
+        // started) is still shown: its bubble with why, then its turn line. Only the API's stamp (`steerEnded`) says
+        // so; zero usage alone never does (a crashed or stopped turn whose start is outside the loaded window).
+        if (!started.has(e.promptId) && e.steerEnded === true) {
           started.add(e.promptId);
           items.push({
             kind: "prompt",

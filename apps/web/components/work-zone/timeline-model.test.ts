@@ -444,20 +444,17 @@ describe("buildTurnView › steers waiting and the turn's own mark", () => {
     [{ isError: true }, "failed"],
     [{}, "failed"],
     [{ interrupted: true }, "cancelled"],
-  ] as const)(
-    "a steer that ended (%j) without starting or joining is marked %s, with no segments",
-    (over, mark) => {
-      const events = [started(), completed(), completed(P2, { usage: zero, ...over })];
-      const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed" })];
-      const turns = groupTurns(buildItems(live(events, prompts)), prompts);
-      const turn = turns.find((t) => t.promptId === P2);
-      if (!turn) throw new Error("no P2 turn");
-      const view = buildTurnView(turn, prompts);
-      expect(view.mark).toBe(mark);
-      expect(view.segments).toEqual([]);
-      expect(view.live).toBeNull();
-    },
-  );
+  ] as const)("a steer the API stamped steerEnded (%j) is marked %s, with no segments", (over, mark) => {
+    const events = [started(), completed(), completed(P2, { usage: zero, steerEnded: true, ...over })];
+    const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed" })];
+    const turns = groupTurns(buildItems(live(events, prompts)), prompts);
+    const turn = turns.find((t) => t.promptId === P2);
+    if (!turn) throw new Error("no P2 turn");
+    const view = buildTurnView(turn, prompts);
+    expect(view.mark).toBe(mark);
+    expect(view.segments).toEqual([]);
+    expect(view.live).toBeNull();
+  });
 });
 
 describe("looseSteering", () => {

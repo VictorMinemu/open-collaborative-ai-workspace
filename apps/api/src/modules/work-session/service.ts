@@ -2424,7 +2424,13 @@ export class WorkSessionService implements DeviceSessionHandler {
       }
       // 07.13.1.1.4 (D-03, T-07.13.1.1.4-02-02): a join is stored only when the API made it.
       if (ev.type === "prompt.steered" && !(await this.joinSteer(tx, s, ev))) return;
-      const event = normalizeEvent(ev.type === "prompt.started" ? await this.startedEvent(tx, s, ev) : ev);
+      const event = normalizeEvent(
+        ev.type === "prompt.started"
+          ? await this.startedEvent(tx, s, ev)
+          : ev.type === "prompt.completed"
+            ? await this.completedEvent(tx, s, ev)
+            : ev,
+      );
       await this.deps.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionEvent, {
         at: new Date().toISOString(),
         event,
@@ -2494,6 +2500,32 @@ export class WorkSessionService implements DeviceSessionHandler {
         ),
       );
     return p?.steeredInto ? { ...plain, fromSteer: true } : plain;
+  }
+
+  /**
+   * 07.13.1.1.6 review WR-02 (D-02, ADR-0053): the `prompt.completed` the stream stores: `steerEnded: true` only when the
+   * prompt (of this session, LOCKED) is still a steer on its way (`dispatched` with `steeredInto` set: it never joined,
+   * which makes it `running`, nor started, which clears `steeredInto`), so the web never infers a failed steer from zero
+   * usage. The device's own `steerEnded` never reaches the stream. Read before `apply` clears `steeredInto`.
+   */
+  private async completedEvent(
+    tx: Tx,
+    s: SessionRow,
+    ev: Extract<SessionEvent, { type: "prompt.completed" }>,
+  ): Promise<Extract<SessionEvent, { type: "prompt.completed" }>> {
+    const { steerEnded: _device, ...plain } = ev;
+    if (!UUID_RE.test(ev.promptId)) return plain;
+    const [p] = await tx
+      .select({ steeredInto: workPrompts.steeredInto })
+      .from(workPrompts)
+      .where(
+        and(
+          eq(workPrompts.id, ev.promptId),
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.status, "dispatched"),
+        ),
+      );
+    return p?.steeredInto ? { ...plain, steerEnded: true } : plain;
   }
 
   private async apply(tx: Tx, device: DeviceRef, s: SessionRow, ev: SessionEvent): Promise<void> {

@@ -185,6 +185,12 @@ export const SessionEvent = z.discriminatedUnion("type", [
     isError: z.boolean().optional(),
     /** The turn was interrupted by a user (the prompt is marked cancelled). */
     interrupted: z.boolean().optional(),
+    /**
+     * 07.13.1.1.6 review WR-02 (D-02, ADR-0053): written by the API only, on the stored event of a prompt that ends as a
+     * steer that never ran (steered, never joined nor started: the web's "Steer failed / cancelled"); a device's value
+     * is dropped. Absent = a turn or a joined steer, whatever its usage.
+     */
+    steerEnded: z.literal(true).optional(),
   }),
   ev("session.error", { message: z.string() }),
   /**

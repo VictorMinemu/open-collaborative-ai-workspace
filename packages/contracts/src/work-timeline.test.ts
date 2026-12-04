@@ -60,3 +60,18 @@ describe("a steer that ran as its own turn (prompt.started.fromSteer)", () => {
     expect(SessionEvent.safeParse({ ...started, fromSteer: "yes" }).success).toBe(false);
   });
 });
+
+// 07.13.1.1.6 review WR-02: positive evidence that a prompt ended as a steer that never ran (never inferred from usage).
+describe("a steer that ended without running (prompt.completed.steerEnded)", () => {
+  const done = { type: "prompt.completed", promptId: "p2", usage: { inputTokens: 0, outputTokens: 0 } };
+
+  it("parses with and without steerEnded: true", () => {
+    expect(SessionEvent.parse(done)).toEqual(done);
+    expect(SessionEvent.parse({ ...done, steerEnded: true })).toEqual({ ...done, steerEnded: true });
+  });
+
+  it("refuses any other steerEnded value", () => {
+    expect(SessionEvent.safeParse({ ...done, steerEnded: false }).success).toBe(false);
+    expect(SessionEvent.safeParse({ ...done, steerEnded: "failed" }).success).toBe(false);
+  });
+});
