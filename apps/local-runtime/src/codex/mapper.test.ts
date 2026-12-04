@@ -191,9 +191,10 @@ describe("CodexEventMapper — reasoning summaries (07.13.1.1.6, D-03)", () => {
     ).toEqual([]);
   });
 
-  it("a summary over 8 KiB is cut with the truncation marker", () => {
+  it("a summary over 8 KiB is cut with the truncation marker, after redaction (review WR-04)", () => {
     const [ev] = run([completed(reasoning(["b".repeat(10_000)]))]);
-    const text = (ev as { text: string }).text;
+    expect((ev as { text: string }).text).toBe("b".repeat(10_000));
+    const text = (sanitizeEvent(ev as SessionEvent, [FIXTURE_ROOT]) as { text: string }).text;
     expect(text).toContain("[truncated");
     expect(Buffer.byteLength(text.split("\n…")[0] ?? "", "utf8")).toBeLessThanOrEqual(8 * 1024);
   });

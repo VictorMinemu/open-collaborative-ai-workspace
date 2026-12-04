@@ -20,7 +20,7 @@ import {
   WorkSessionTool,
 } from "@ocw/contracts";
 import { INVALID_REQUEST_TEXT } from "../browser/tools.js";
-import { THINKING_MAX_BYTES, truncateBytes } from "../sanitize.js";
+import { TOOL_OUTPUT_READ_MAX_BYTES, truncateBytes } from "../sanitize.js";
 import {
   canonicalSessionTool,
   RENAME_STARTED_SUMMARY,
@@ -28,7 +28,7 @@ import {
 } from "../session-tools/tools.js";
 import { summarizeToolInput } from "./tool-policy.js";
 
-export const TOOL_OUTPUT_MAX_BYTES = 4 * 1024;
+export { TOOL_OUTPUT_MAX_BYTES } from "../sanitize.js";
 export const RAW_DATA_MAX_BYTES = 4 * 1024;
 /** The `session.error` prefix for a turn that failed on an attached image (SDK `terminal_reason: "image_error"`). */
 export const IMAGE_ERROR_MESSAGE = "Claude Code could not read an attached image";
@@ -349,14 +349,11 @@ export class ClaudeEventMapper {
           summary: summarizeToolInput(name, asRecord(block.input)),
         });
       } else if (block.type === "thinking" || block.type === "redacted_thinking") {
-        // 07.13.1.1.6 (D-03, ADR-0053): a top-level thought, bounded; redacted or omitted thinking shows as
-        // "Thinking" with no text. The signature and redacted data never leave the device; the daemon's
-        // `sanitizeEvent` runs on the text like on every event.
+        // 07.13.1.1.6 (D-03, ADR-0053): a top-level thought; redacted or omitted thinking shows as "Thinking" with
+        // no text. The signature and redacted data never leave the device. Review WR-04: the daemon's
+        // `sanitizeEvent` contains, redacts and only then bounds the text (8 KiB), so it is not cut here.
         if (isSubagent) continue;
-        const text =
-          block.type === "thinking" && typeof block.thinking === "string"
-            ? truncateBytes(block.thinking, THINKING_MAX_BYTES).text
-            : "";
+        const text = block.type === "thinking" && typeof block.thinking === "string" ? block.thinking : "";
         out.push({ type: "assistant.thinking", promptId: this.currentPromptId ?? "unknown", text });
       }
     }
@@ -398,7 +395,7 @@ export class ClaudeEventMapper {
         continue;
       }
       const text = toolResultText(block.content);
-      const { text: output } = truncateBytes(text, TOOL_OUTPUT_MAX_BYTES);
+      const { text: output } = truncateBytes(text, TOOL_OUTPUT_READ_MAX_BYTES);
       const firstLine = text.split("\n", 1)[0]?.slice(0, 200) ?? "";
       const summary = ok ? `${name} completed` : `${name} failed${firstLine ? `: ${firstLine}` : ""}`;
       const ev: SessionEvent = { type: "tool.completed", toolUseId, ok, summary };

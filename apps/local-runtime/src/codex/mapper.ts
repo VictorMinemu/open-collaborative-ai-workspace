@@ -17,8 +17,8 @@ import {
   WorkSessionTool,
 } from "@ocw/contracts";
 import { INVALID_REQUEST_TEXT } from "../browser/tools.js";
-import { rawEvent, TOOL_OUTPUT_MAX_BYTES } from "../claude/mapper.js";
-import { THINKING_MAX_BYTES, truncateBytes } from "../sanitize.js";
+import { rawEvent } from "../claude/mapper.js";
+import { TOOL_OUTPUT_READ_MAX_BYTES, truncateBytes } from "../sanitize.js";
 import {
   canonicalSessionTool,
   RENAME_STARTED_SUMMARY,
@@ -267,7 +267,7 @@ function completion(item: ThreadItem): { ok: boolean; summary: string; output?: 
         summary: `$ ${clip(item.command, 200)} (${exit})`,
       };
       if (item.aggregatedOutput)
-        out.output = truncateBytes(item.aggregatedOutput, TOOL_OUTPUT_MAX_BYTES).text;
+        out.output = truncateBytes(item.aggregatedOutput, TOOL_OUTPUT_READ_MAX_BYTES).text;
       return out;
     }
     case "fileChange": {
@@ -277,7 +277,7 @@ function completion(item: ThreadItem): { ok: boolean; summary: string; output?: 
         ok,
         summary: ok ? `Edited ${item.changes.length} file(s)` : `File change ${item.status}`,
       };
-      if (diff) out.output = truncateBytes(diff, TOOL_OUTPUT_MAX_BYTES).text;
+      if (diff) out.output = truncateBytes(diff, TOOL_OUTPUT_READ_MAX_BYTES).text;
       return out;
     }
     case "mcpToolCall": {
@@ -286,7 +286,7 @@ function completion(item: ThreadItem): { ok: boolean; summary: string; output?: 
       return {
         ok,
         summary: `${item.server}.${item.tool} ${ok ? "completed" : "failed"}`,
-        output: truncateBytes(body, TOOL_OUTPUT_MAX_BYTES).text,
+        output: truncateBytes(body, TOOL_OUTPUT_READ_MAX_BYTES).text,
       };
     }
     case "dynamicToolCall": {
@@ -372,16 +372,10 @@ export class CodexEventMapper {
         }
         if (item.type === "contextCompaction") return [rawEvent("item/contextCompaction", item)];
         if (item.type === "reasoning") {
-          // 07.13.1.1.6 (D-03, ADR-0053): the model's summary only, never `content` (raw reasoning), bounded on the
-          // device; an empty summary still says the agent thought. The reasoning deltas stay in `IGNORED`.
+          // 07.13.1.1.6 (D-03, ADR-0053): the model's summary only, never `content` (raw reasoning); an empty summary
+          // still says the agent thought. Review WR-04: the daemon's `sanitizeEvent` bounds it after redaction.
           const summary = item.summary.filter((s) => s.trim()).join("\n\n");
-          return [
-            {
-              type: "assistant.thinking",
-              promptId: this.currentPromptId ?? "unknown",
-              text: truncateBytes(summary, THINKING_MAX_BYTES).text,
-            },
-          ];
+          return [{ type: "assistant.thinking", promptId: this.currentPromptId ?? "unknown", text: summary }];
         }
         if (!toolNameForItem(item)) return [];
         const c = completion(item);

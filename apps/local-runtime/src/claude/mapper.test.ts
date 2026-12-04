@@ -9,8 +9,8 @@ import type {
 import type { ImageBlockParam, ToolResultBlockParam } from "@anthropic-ai/sdk/resources/messages";
 import type { SessionEvent } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { sanitizeEvent } from "../sanitize.js";
-import { ClaudeEventMapper, TOOL_OUTPUT_MAX_BYTES } from "./mapper.js";
+import { sanitizeEvent, TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_READ_MAX_BYTES } from "../sanitize.js";
+import { ClaudeEventMapper } from "./mapper.js";
 
 const FIXTURE_DIR = join(import.meta.dirname, "__fixtures__");
 const FIXTURE_ROOT = "/tmp/ocw-fixture-repo";
@@ -219,9 +219,10 @@ describe("ClaudeEventMapper — thinking (07.13.1.1.6, D-03)", () => {
     expect(run([frame([{ type: "thinking", thinking: "", signature: "s" }])])).toEqual([thought("")]);
   });
 
-  it("cuts a thought over 8 KiB with the truncation marker", () => {
+  it("keeps a thought whole; the daemon's sanitizeEvent cuts it to 8 KiB after redaction (review WR-04)", () => {
     const [ev] = run([frame([{ type: "thinking", thinking: "a".repeat(10_000), signature: "s" }])]);
-    const text = (ev as { text: string }).text;
+    expect((ev as { text: string }).text).toBe("a".repeat(10_000));
+    const text = (sanitizeEvent(ev as SessionEvent, [FIXTURE_ROOT]) as { text: string }).text;
     expect(text).toContain("[truncated");
     expect(Buffer.byteLength(text.split("\n…")[0] ?? "", "utf8")).toBeLessThanOrEqual(8 * 1024);
   });
@@ -312,8 +313,8 @@ describe("ClaudeEventMapper — hand-written cases", () => {
     ]);
   });
 
-  it("truncates tool output to 4 KB and marks failures", () => {
-    const big = "x".repeat(10_000);
+  it("keeps tool output for the daemon, which cuts it to 4 KB after redaction (review WR-04), and marks failures", () => {
+    const big = "x".repeat(TOOL_OUTPUT_READ_MAX_BYTES + 10_000);
     const events = run([
       sdk({
         type: "assistant",
@@ -336,7 +337,12 @@ describe("ClaudeEventMapper — hand-written cases", () => {
     const done = events[1] as { ok: boolean; output: string; summary: string };
     expect(done.ok).toBe(false);
     expect(done.summary).toMatch(/^Bash failed/);
-    expect(Buffer.byteLength(done.output.split("\n…")[0] ?? "")).toBeLessThanOrEqual(TOOL_OUTPUT_MAX_BYTES);
+    // The mapper only guards memory; the outbound bound comes after contain()/redact().
+    const read = Buffer.byteLength(done.output.split("\n…")[0] ?? "");
+    expect(read).toBeGreaterThan(TOOL_OUTPUT_MAX_BYTES);
+    expect(read).toBeLessThanOrEqual(TOOL_OUTPUT_READ_MAX_BYTES);
+    const out = sanitizeEvent(events[1] as SessionEvent, [FIXTURE_ROOT]) as { output: string };
+    expect(Buffer.byteLength(out.output.split("\n…")[0] ?? "")).toBeLessThanOrEqual(TOOL_OUTPUT_MAX_BYTES);
   });
 
   it("forwards unknown SDK messages as runtime.raw and drops known noise", () => {

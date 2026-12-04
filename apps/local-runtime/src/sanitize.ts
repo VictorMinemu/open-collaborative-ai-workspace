@@ -65,21 +65,57 @@ export function sanitizeValue<T>(value: T, roots: readonly string[], home?: stri
 
 /**
  * The single choke point for runtime events leaving the device. Applies contain() and redact() to
- * every string field, including nested `runtime.raw` data.
+ * every string field, including nested `runtime.raw` data. Review WR-04: a thought's text and a tool's output are
+ * bounded here, after redaction (a rule needs the whole token), never before it.
  */
 export function sanitizeEvent<E extends { type: string }>(
   event: E,
   roots: readonly string[],
   home?: string,
 ): E {
-  return sanitizeValue(event, roots, home);
+  const out = sanitizeValue(event, roots, home);
+  const e = out as { type: string; text?: unknown; output?: unknown };
+  if (e.type === "assistant.thinking" && typeof e.text === "string") {
+    return { ...out, text: truncateAtBoundary(e.text, THINKING_MAX_BYTES).text };
+  }
+  if (e.type === "tool.completed" && typeof e.output === "string") {
+    return { ...out, output: truncateAtBoundary(e.output, TOOL_OUTPUT_MAX_BYTES).text };
+  }
+  return out;
 }
 
 /**
- * 07.13.1.1.6 (D-03): one thought's bound on the device, shared by both adapters' mappers. The contract's
- * `ASSISTANT_THINKING_MAX_CHARS` is wider, so a cut thought (marker included) always passes it.
+ * 07.13.1.1.6 (D-03): one thought's bound on the device, applied by `sanitizeEvent` after redaction (review WR-04).
+ * The contract's `ASSISTANT_THINKING_MAX_CHARS` is wider, so a cut thought (marker included) always passes it.
  */
 export const THINKING_MAX_BYTES = 8 * 1024;
+
+/** A tool's output bound on the device, applied by `sanitizeEvent` after redaction (review WR-04). */
+export const TOOL_OUTPUT_MAX_BYTES = 4 * 1024;
+
+/**
+ * What a mapper keeps of a tool's output before the daemon sanitizes it: a memory guard only, far above
+ * `TOOL_OUTPUT_MAX_BYTES`, so the final cut (after redaction) always drops the region where this one fell.
+ */
+export const TOOL_OUTPUT_READ_MAX_BYTES = 64 * 1024;
+
+/** How far back from the byte bound a cut looks for whitespace, so it does not split a word or a token. */
+const BOUNDARY_WINDOW = 256;
+
+/**
+ * Review WR-04: `truncateBytes` that cuts at the last whitespace within `BOUNDARY_WINDOW` bytes of the bound (else at
+ * the bound), so the kept text never ends inside a word. The marker counts every dropped byte.
+ */
+export function truncateAtBoundary(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  const buf = Buffer.from(text, "utf8");
+  if (buf.byteLength <= maxBytes) return { text, truncated: false };
+  let kept = buf.subarray(0, maxBytes).toString("utf8").replace(/�$/, "");
+  const space = kept.search(/\s\S*$/);
+  if (space > 0 && Buffer.byteLength(kept.slice(space), "utf8") <= BOUNDARY_WINDOW)
+    kept = kept.slice(0, space);
+  const dropped = buf.byteLength - Buffer.byteLength(kept, "utf8");
+  return { text: `${kept}\n…[truncated ${dropped} bytes]`, truncated: true };
+}
 
 /** Truncate to a UTF-8 byte budget, appending a marker with the number of dropped bytes. */
 export function truncateBytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
