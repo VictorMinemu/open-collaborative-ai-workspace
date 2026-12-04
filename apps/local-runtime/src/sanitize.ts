@@ -78,8 +78,14 @@ export function sanitizeEvent<E extends { type: string }>(
   if (e.type === "assistant.thinking" && typeof e.text === "string") {
     return { ...out, text: truncateAtBoundary(e.text, THINKING_MAX_BYTES).text };
   }
-  if (e.type === "tool.completed" && typeof e.output === "string") {
-    return { ...out, output: truncateAtBoundary(e.output, TOOL_OUTPUT_MAX_BYTES).text };
+  if (e.type === "tool.completed") {
+    const t = out as { summary?: unknown; output?: unknown };
+    const cut: Record<string, string> = {};
+    if (typeof t.summary === "string" && t.summary.length > TOOL_SUMMARY_MAX_CHARS) {
+      cut.summary = `${t.summary.slice(0, TOOL_SUMMARY_MAX_CHARS - 1)}…`;
+    }
+    if (typeof t.output === "string") cut.output = truncateAtBoundary(t.output, TOOL_OUTPUT_MAX_BYTES).text;
+    return { ...out, ...cut };
   }
   return out;
 }
@@ -92,6 +98,12 @@ export const THINKING_MAX_BYTES = 8 * 1024;
 
 /** A tool's output bound on the device, applied by `sanitizeEvent` after redaction (review WR-04). */
 export const TOOL_OUTPUT_MAX_BYTES = 4 * 1024;
+
+/**
+ * A failed tool's summary line bound, applied by `sanitizeEvent` after redaction (review WR-04): the mapper keeps a
+ * longer first line so a token that crosses this bound is redacted whole before the cut.
+ */
+export const TOOL_SUMMARY_MAX_CHARS = 240;
 
 /**
  * What a mapper keeps of a tool's output before the daemon sanitizes it: a memory guard only, far above

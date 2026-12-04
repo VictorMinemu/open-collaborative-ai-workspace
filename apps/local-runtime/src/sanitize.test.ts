@@ -7,6 +7,7 @@ import {
   sanitizeValue,
   THINKING_MAX_BYTES,
   TOOL_OUTPUT_MAX_BYTES,
+  TOOL_SUMMARY_MAX_CHARS,
   truncateBytes,
 } from "./sanitize.js";
 
@@ -177,6 +178,19 @@ describe("sanitizeEvent()", () => {
     expect(marker).toMatch(/^\[truncated \d+ bytes\]$/);
     const short: SessionEvent = { type: "assistant.thinking", promptId: "p", text: "short" };
     expect(sanitizeEvent(short, [ROOT], HOME)).toEqual(short);
+  });
+
+  it("review WR-04: a failed tool's summary is redacted before its 200-character cut", () => {
+    const event: SessionEvent = {
+      type: "tool.completed",
+      toolUseId: "t",
+      ok: false,
+      summary: `Bash failed: ${"x".repeat(170)} ${pat} and more`,
+    };
+    const out = sanitizeEvent(event, [ROOT], HOME) as Extract<SessionEvent, { type: "tool.completed" }>;
+    expect(out.summary).not.toContain("github_pat_");
+    expect(out.summary).not.toContain("11ABCDEF");
+    expect(out.summary.length).toBeLessThanOrEqual(TOOL_SUMMARY_MAX_CHARS);
   });
 
   it("review WR-04: a tool's output is redacted before its 4 KiB cut too", () => {

@@ -396,7 +396,8 @@ export class ClaudeEventMapper {
       }
       const text = toolResultText(block.content);
       const { text: output } = truncateBytes(text, TOOL_OUTPUT_READ_MAX_BYTES);
-      const firstLine = text.split("\n", 1)[0]?.slice(0, 200) ?? "";
+      // Review WR-04: a long first line is kept here and cut by sanitizeEvent after redaction, never before it.
+      const firstLine = text.split("\n", 1)[0]?.slice(0, 2000) ?? "";
       const summary = ok ? `${name} completed` : `${name} failed${firstLine ? `: ${firstLine}` : ""}`;
       const ev: SessionEvent = { type: "tool.completed", toolUseId, ok, summary };
       if (output) ev.output = output;
