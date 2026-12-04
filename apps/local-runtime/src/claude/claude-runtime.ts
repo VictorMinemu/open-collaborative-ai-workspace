@@ -187,10 +187,18 @@ interface SteerItem {
   into: string;
   state: "pending" | "joined" | "own";
   /**
-   * 07.13.1.1.6 (D-05): a top-level tool result arrived since it was sent, so a replay of it now is the CLI folding
-   * it into the turn (between tool rounds), not a write on receipt.
+   * 07.13.1.1.6 (D-05; review CR-02): the CLI replayed it once already: the replay it writes when it takes the message
+   * from its input and holds it. That replay never joins: the request after it may not carry the steer.
+   */
+  receiptSeen: boolean;
+  /**
+   * 07.13.1.1.6 (D-05; review CR-02): a top-level tool result arrived after its receipt replay (so the CLI wrote it
+   * while holding the steer, and collects its queue after that round): a replay of it now is the fold. A tool result
+   * read before the receipt (written before the CLI read the steer, read late by the daemon) never sets it.
    */
   afterStep: boolean;
+  /** How it joined: a listed uuid on a frame the SDK documents (`echo`), or the fold replay (`replay`). */
+  joinedBy?: "echo" | "replay";
   /** Stop was pressed before the CLI ran it: ended cancelled, or its own turn interrupted as it starts (WR-04). */
   stop?: boolean;
   /** The one `cancel_async_message` asked for it (review CR-02): true = withdrawn, false = the CLI has it, null = unknown. */
@@ -782,7 +790,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     ) {
       return this.prompt(sessionId, prompt);
     }
-    s.steering.push({ prompt, into: running.promptId, state: "pending", afterStep: false });
+    s.steering.push({
+      prompt,
+      into: running.promptId,
+      state: "pending",
+      receiptSeen: false,
+      afterStep: false,
+    });
     s.input.push(toUserMessage(prompt, "next"));
   }
 
@@ -1164,9 +1178,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         }
         // 07.18 (PD-05): limits and usage go out before this message's events (so before the turn's prompt.completed).
         this.noteAccount(s, message);
-        // 07.13.1.1.6 (D-05): a step ended; a later replay of a pending steer is its fold.
+        // 07.13.1.1.6 (D-05; review CR-02): a step ended after a pending steer's receipt replay; its next replay is the fold.
         if (endsStep(message)) {
-          for (const item of s.steering) if (item.state === "pending") item.afterStep = true;
+          for (const item of s.steering) {
+            if (item.state === "pending" && item.receiptSeen) item.afterStep = true;
+          }
         }
         // 07.13.1.1.4 (D-05): an echo of a pending steer, before this message's events (so before prompt.completed).
         this.noteSteerEcho(s, message);
@@ -1233,8 +1249,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   /**
    * 07.13.1.1.4 (D-05): a running turn's message echoing a pending steer joins it (`prompt.steered`, once).
-   * 07.13.1.1.6 (D-05, ADR-0053): an echo is any frame's `user_message_uuid(s)`, or the CLI's replay of the steer once a
-   * tool result arrived since it was sent (the fold happens between tool rounds; a replay before may be its receipt).
+   * 07.13.1.1.6 (D-05, ADR-0053; review CR-02): an echo is a listed `user_message_uuid(s)` on a frame the SDK documents
+   * it on (`echoedUuids`), or the fold replay: the CLI's replay of the steer after its receipt replay and a top-level
+   * tool result written after that receipt (pushed → receipt → step → fold). The receipt replay alone never joins.
    */
   private noteSteerEcho(s: Session, message: SDKMessage): void {
     const turn = s.running?.promptId;
@@ -1245,15 +1262,23 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     for (const item of s.steering) {
       if (item.state !== "pending" || item.into !== turn) continue;
       const id = item.prompt.promptId;
-      if (!uuids.includes(id) && !(item.afterStep && replayed === id)) continue;
+      const echoed = uuids.includes(id);
+      if (!echoed && replayed === id && !item.afterStep) {
+        item.receiptSeen = true;
+        continue;
+      }
+      if (!echoed && replayed !== id) continue;
       item.state = "joined";
+      item.joinedBy = echoed ? "echo" : "replay";
       this.emit(s, { type: "prompt.steered", promptId: item.prompt.promptId, intoPromptId: turn });
     }
   }
 
   /**
    * 07.13.1.1.4 (D-03, D-05; review CR-02, WR-03): the running turn ended (`ev`, from `result`). Its joined steers end
-   * with it (zero usage, the turn's flags); `own` steers the result echoes ran inside it (the CLI coalesced them):
+   * with it (zero usage, the turn's flags), except a fold-replay join the result's `user_message_uuids` leaves out (review
+   * CR-02): the CLI is asked once, and one it still held ends failed, never run; `own` steers the result echoes ran
+   * inside it (the CLI coalesced them):
    * started and ended too. Every other steer was not taken into this turn, and only the CLI knows whether it still
    * holds it (`queued_turn_count` is a snapshot, never proof). It is asked once by uuid (`cancel_async_message`):
    * - withdrawn: it can never run, so it goes back to the head of the adapter's queue as a normal turn (`dispatch`
@@ -1273,11 +1298,14 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const limited = s.limitReported;
     const keep: SteerItem[] = [];
     const untaken: SteerItem[] = [];
+    const unlisted: SteerItem[] = [];
     for (const item of s.steering) {
       const id = item.prompt.promptId;
       if (item.state === "joined") {
-        if (item.into === ev.promptId) this.emit(s, steerCompleted(id, end));
-        else keep.push(item);
+        if (item.into !== ev.promptId) keep.push(item);
+        // Review CR-02: a fold-replay join the result's list contradicts is checked with the CLI before it ends.
+        else if (item.joinedBy === "replay" && uuids.length > 0 && !uuids.includes(id)) unlisted.push(item);
+        else this.emit(s, steerCompleted(id, end));
       } else if (item.state === "own" && uuids.includes(id)) {
         this.emit(s, { type: "prompt.started", promptId: id });
         this.emit(s, steerCompleted(id, end));
@@ -1288,6 +1316,17 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       }
     }
     s.steering = keep;
+    for (const item of unlisted) {
+      // Withdrawn = the CLI still held it, so the model never read it: it ends failed and is never run (at most once;
+      // the API already moved it into this turn, so it cannot go back to the queue). Otherwise the CLI no longer holds
+      // it: the fold took it, and it ends with the turn.
+      if ((await this.withdraw(s, item)) === true) {
+        this.log.warn("claude-code withdrew a steer its fold replay had confirmed", { sessionId: s.id });
+        this.emit(s, steerCompleted(item.prompt.promptId, { isError: true, interrupted: stopped }));
+      } else {
+        this.emit(s, steerCompleted(item.prompt.promptId, end));
+      }
+    }
     const requeue: PromptPayload[] = [];
     for (const item of untaken) {
       if ((await this.withdraw(s, item)) !== true) {

@@ -2599,15 +2599,16 @@ describe("ClaudeCodeRuntime — steer receipt at the fold (07.13.1.1.6, D-05)", 
     await settle();
     await runtime.steer("s1", { promptId: STEER, text: "also print the date when done" });
     await settle();
-    q.emit(lines[2]!); // the Bash result: the step ended, the steer is not read yet
+    q.emit(lines[2]!); // the CLI replays it on receipt: held, not read yet
+    q.emit(lines[3]!); // the Bash result, written after the receipt: the step ended, the steer is not read yet
     await settle();
     expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
     const before = events.length;
-    q.emit(lines[3]!); // the CLI folds the steer in and replays it
+    q.emit(lines[4]!); // the CLI folds the steer in and replays it again
     await settle();
     // The replay itself maps to no event; only the join.
     expect(events.slice(before)).toEqual([steered]);
-    for (const m of lines.slice(4)) q.emit(m);
+    for (const m of lines.slice(5)) q.emit(m);
     await settle();
     expect(lifecycle(events)).toEqual([
       { type: "prompt.started", promptId: MAIN },
@@ -2642,6 +2643,82 @@ describe("ClaudeCodeRuntime — steer receipt at the fold (07.13.1.1.6, D-05)", 
       expect.objectContaining({ type: "prompt.completed", promptId: MAIN }),
       { type: "prompt.completed", promptId: STEER, usage: zero },
     ]);
+  });
+
+  it("review CR-02: a tool result the CLI wrote before it read the steer, then the receipt replay, never joins", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    // Still unread when the steer was pushed: written by the CLI before it took the steer from its input.
+    q.emit(toolResult("t-stale"));
+    q.emit(replay(STEER)); // the receipt replay: held, the next request may not carry it
+    await settle();
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    q.emit(resultEcho([MAIN], 0));
+    await settle();
+    // Not in the result's list: never completed as joined; the CLI is asked (it still held it) and it runs next.
+    expect(q.methodCalls("cancelAsyncMessage")).toEqual([STEER]);
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    expect(events.some((e) => e.type === "prompt.completed" && e.promptId === STEER)).toBe(false);
+  });
+
+  it("review CR-02: receipt replay, a later tool result, then the fold replay joins (pushed → receipt → step → fold)", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(replay(STEER)); // receipt
+    q.emit(replay(STEER)); // a second replay with no step in between is not a fold
+    await settle();
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    q.emit(toolResult("t1")); // written after the receipt: the CLI collects its queue after this round
+    await settle();
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    q.emit(replay(STEER)); // the fold
+    await settle();
+    expect(lifecycle(events)).toEqual([{ type: "prompt.started", promptId: MAIN }, steered]);
+  });
+
+  it("review CR-02: a replay join the result does not list is asked once; withdrawn = it never ran, so it ends failed", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(replay(STEER));
+    q.emit(toolResult("t1"));
+    q.emit(replay(STEER));
+    await settle();
+    expect(lifecycle(events).at(-1)).toEqual(steered);
+    q.emit(resultEcho([MAIN], 0)); // the CLI says the turn consumed MAIN only
+    await settle();
+    expect(q.methodCalls("cancelAsyncMessage")).toEqual([STEER]);
+    expect(lifecycle(events).at(-1)).toEqual({
+      type: "prompt.completed",
+      promptId: STEER,
+      usage: zero,
+      isError: true,
+    });
+    expect(q.prompts).toHaveLength(2); // never sent again
+  });
+
+  it("review CR-02: a replay join the result does not list, which the CLI no longer holds, ends with the turn", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(replay(STEER));
+    q.emit(toolResult("t1"));
+    q.emit(replay(STEER));
+    q.emit(resultEcho([MAIN], 0));
+    await settle();
+    expect(lifecycle(events).at(-1)).toEqual({ type: "prompt.completed", promptId: STEER, usage: zero });
+    expect(runtime.activeTurns()).toBe(0);
   });
 
   it.each([
