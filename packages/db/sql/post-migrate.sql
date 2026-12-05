@@ -18,6 +18,8 @@ REVOKE UPDATE, DELETE, TRUNCATE ON app.stream_events FROM ocw_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON app.message_versions FROM ocw_app;
 -- AI chat usage (Phase 5, D-06 / AICHAT-07): one immutable record per generation; never rewritten or erased.
 REVOKE UPDATE, DELETE, TRUNCATE ON app.ai_usage_records FROM ocw_app;
+-- Dictation usage (Phase 07.13.1.1.5, D-05): one immutable record per transcription; the daily cap cannot be dodged.
+REVOKE UPDATE, DELETE, TRUNCATE ON app.dictation_usage_records FROM ocw_app;
 
 -- Identity plane writes its audit rows and the org_members projection in the same transaction.
 GRANT SELECT, INSERT ON app.audit_events TO ocw_auth;
@@ -97,6 +99,8 @@ REVOKE TRUNCATE ON app.account_pool_accounts, app.account_pool_policies FROM ocw
 REVOKE TRUNCATE ON app.work_browsers, app.work_browser_signins FROM ocw_app;
 -- Work Zone start preferences (Phase 07.13.1.1.3, D-01): TRUNCATE ignores RLS (the owner-only policy below).
 REVOKE TRUNCATE ON app.work_zone_user_preferences FROM ocw_app;
+-- Dictation settings and languages (Phase 07.13.1.1.5, D-02, D-03): TRUNCATE ignores RLS (the owner-only policy below).
+REVOKE TRUNCATE ON app.dictation_settings, app.dictation_user_preferences FROM ocw_app;
 
 -- ADR-0010 ("the human can see and clear the notes; admins cannot" / admins "can never read its chat, memory or
 -- instructions"): every memory row of a personal scope, or of a personal bot's notebook, carries
@@ -312,6 +316,15 @@ CREATE POLICY personal_owner_only ON app.work_browser_signins AS RESTRICTIVE FOR
 -- not subject to it.
 DROP POLICY IF EXISTS personal_owner_only ON app.work_zone_user_preferences;
 CREATE POLICY personal_owner_only ON app.work_zone_user_preferences AS RESTRICTIVE FOR ALL
+  USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- Dictation language (Phase 07.13.1.1.5, D-03; ADR-0052): a member's dictation language is theirs alone, as their Work
+-- Zone start preference is. Same RESTRICTIVE shape on the row's own `user_id`: an admin, another member and a session
+-- without a user read 0 rows and cannot insert, update or delete one. FK cascades (a deleted organization) are not
+-- subject to it.
+DROP POLICY IF EXISTS personal_owner_only ON app.dictation_user_preferences;
+CREATE POLICY personal_owner_only ON app.dictation_user_preferences AS RESTRICTIVE FOR ALL
   USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
 

@@ -30,13 +30,33 @@ export function isApiError(err: unknown, status?: number): err is ApiRequestErro
   return err instanceof ApiRequestError && (status === undefined || err.status === status);
 }
 
+/** The API could not check the session (503 `auth_unavailable`): the person is still signed in, a retry works. */
+export const AUTH_UNAVAILABLE_TEXT = "The server could not check your session. Try again.";
+
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiRequestError) {
     if (err.isNetwork) return "Can't reach the server. Check that the API is running.";
+    if (err.code === "auth_unavailable") return AUTH_UNAVAILABLE_TEXT;
     return err.message;
   }
   return err instanceof Error ? err.message : "Something went wrong";
 }
+
+let unauthorizedHandler: (() => void) | null = null;
+
+/**
+ * The app's one reaction to a 401 from a REST call (providers.tsx: re-check `/me`, whose 401 makes the workspace
+ * guard open sign-in). Not called for `/me` itself nor better-auth's routes, where a 401 is the answer (a wrong
+ * password). Returns the function that removes it.
+ */
+export function setUnauthorizedHandler(handler: () => void): () => void {
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) unauthorizedHandler = null;
+  };
+}
+
+const answersWith401 = (path: string) => path === "/api/v1/me" || path.startsWith("/api/auth/");
 
 interface RequestOptions<T> {
   body?: unknown;
@@ -44,16 +64,42 @@ interface RequestOptions<T> {
   signal?: AbortSignal;
 }
 
+/** What goes on the wire: the body as sent and its content type (none for a bodiless call). */
+interface Outgoing {
+  body?: BodyInit;
+  contentType?: string;
+}
+
+interface RawRequestOptions<T> {
+  body: Blob;
+  contentType: string;
+  schema?: Schema<T>;
+  signal?: AbortSignal;
+}
+
 async function request<T>(method: string, path: string, opts: RequestOptions<T> = {}): Promise<T> {
+  const outgoing: Outgoing =
+    opts.body !== undefined ? { body: JSON.stringify(opts.body), contentType: "application/json" } : {};
+  return send(method, path, outgoing, opts.schema, opts.signal);
+}
+
+/** One call: the same errors and parsing for JSON bodies and raw ones (`api.postRaw`). */
+async function send<T>(
+  method: string,
+  path: string,
+  outgoing: Outgoing,
+  schema: Schema<T> | undefined,
+  signal: AbortSignal | undefined,
+): Promise<T> {
   const { apiUrl } = getRuntimeConfig();
   let res: Response;
   try {
     res = await fetch(`${apiUrl}${path}`, {
       method,
       credentials: "include",
-      headers: opts.body !== undefined ? { "content-type": "application/json" } : undefined,
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: opts.signal,
+      headers: outgoing.contentType !== undefined ? { "content-type": outgoing.contentType } : undefined,
+      body: outgoing.body,
+      signal,
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
@@ -71,6 +117,7 @@ async function request<T>(method: string, path: string, opts: RequestOptions<T> 
   }
 
   if (!res.ok) {
+    if (res.status === 401 && !answersWith401(path)) unauthorizedHandler?.();
     const parsed = ApiError.safeParse(json);
     if (parsed.success) {
       const { code, message, details } = parsed.data.error;
@@ -83,9 +130,9 @@ async function request<T>(method: string, path: string, opts: RequestOptions<T> 
     throw new ApiRequestError(res.status, code, message);
   }
 
-  if (!opts.schema) return json as T;
+  if (!schema) return json as T;
   try {
-    return opts.schema.parse(json);
+    return schema.parse(json);
   } catch {
     throw new ApiRequestError(res.status, "invalid_response", "The server sent an unexpected response");
   }
@@ -97,4 +144,7 @@ export const api = {
   patch: <T>(path: string, opts?: RequestOptions<T>) => request<T>("PATCH", path, opts),
   put: <T>(path: string, opts?: RequestOptions<T>) => request<T>("PUT", path, opts),
   del: <T>(path: string, opts?: RequestOptions<T>) => request<T>("DELETE", path, opts),
+  /** A raw body (an audio recording) with its own content type; the answer is parsed like every JSON call. */
+  postRaw: <T>(path: string, opts: RawRequestOptions<T>) =>
+    send<T>("POST", path, { body: opts.body, contentType: opts.contentType }, opts.schema, opts.signal),
 };

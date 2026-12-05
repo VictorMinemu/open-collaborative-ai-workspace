@@ -29,6 +29,7 @@ import {
 } from "@/components/chat/attachments/attachment-tray";
 import { type MentionCandidate, rankMention } from "@/components/chat/composer";
 import { BotBadge, PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { DictationBar, DictationButton } from "@/components/dictation/dictation-controls";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useAiChatModel } from "@/lib/ai-chat-model-store";
@@ -36,6 +37,7 @@ import { limitNoticeText } from "@/lib/ai-format";
 import { orgAnswersLeft, reachedLimit, refreshAiUsageToday, useAiUsageToday } from "@/lib/ai-usage-queries";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import type { UploadTarget } from "@/lib/upload";
+import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 import { attachmentGate, readableSummary } from "./attachment-gate";
 import { ModelPicker } from "./model-picker";
@@ -61,6 +63,10 @@ export function pickModel(
 
 /** The composer's textarea: menus around the chat hand focus back to it when they close (05-14). */
 export const AI_COMPOSER_ID = "ai-composer-input";
+
+/** The paperclip's round look, shared with the microphone; on phones its hit area grows to 44 px through the inset. */
+const ROUND_ICON_BUTTON =
+  "relative inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30 disabled:opacity-50 max-md:after:absolute max-md:after:-inset-1.5";
 export const composerElement = (): HTMLElement | null =>
   typeof document === "undefined" ? null : document.getElementById(AI_COMPOSER_ID);
 
@@ -275,6 +281,16 @@ export function AiComposer({
   }, [busy]);
 
   const noModel = !model && !modelsLoading;
+  // 07.13.1.1.5 D-06: dictated text lands at the caret like typed text (a dictated @name opens the same suggestions).
+  const dictation = useDictation({
+    textareaRef: ref,
+    value: text,
+    onValueChange: (next, caret) => {
+      setText(next);
+      detect(next, caret);
+    },
+    disabled: noModel,
+  });
   const showStop = busy && !!onStop;
   const filesConfig = useAttachmentsConfig();
   const canAttach = uploadTarget !== null && filesConfig.data?.enabled === true && !noModel;
@@ -425,6 +441,7 @@ export function AiComposer({
           <MentionSuggestions suggestions={suggestions} active={active} onHover={setActive} onPick={pick} />
         ) : null}
 
+        <DictationBar dictation={dictation} />
         {canAttach && queue.items.length > 0 ? (
           <div className="px-3 pt-3">
             <AttachmentTray queue={queue} refusalOf={refusalOf} />
@@ -460,6 +477,7 @@ export function AiComposer({
             onChange={setTools}
             finalFocus={composerElement}
           />
+          <DictationButton dictation={dictation} className={ROUND_ICON_BUTTON} />
           {canAttach ? (
             <>
               <input

@@ -106,9 +106,10 @@ The minimal stack in `compose.yaml`:
 | `web` | Next.js app | `3000` |
 | `openclaw` | The OpenClaw cell for server-side agents | none |
 
-Five optional profiles stay off until they are named in `COMPOSE_PROFILES` in `.env`: `proxy`, `observability`,
-`vault`, `pii` and `sandbox`. The `pnpm ocw enable …` commands below turn on the first three without a reinstall;
-`pii` and `sandbox` are two lines in `.env` each (see below). Telemetry is off unless an OTLP endpoint is configured.
+Six optional profiles stay off until they are named in `COMPOSE_PROFILES` in `.env`: `proxy`, `observability`,
+`vault`, `pii`, `whisper` and `sandbox`. The `pnpm ocw enable …` commands below turn on the first three without a
+reinstall; `pii`, `whisper` and `sandbox` are two lines in `.env` each (see below). Telemetry is off unless an OTLP
+endpoint is configured.
 
 ## Expose it (HTTPS through Caddy)
 
@@ -184,6 +185,58 @@ Then run `docker compose up -d --build --wait`.
 Check it with `docker compose ps presidio` (healthy) and `docker compose logs presidio`. Developers can run
 `bash infra/presidio/smoke.sh`, which builds the image and tests Spanish and English under its own project, then
 removes everything it created.
+
+## Dictation (optional `whisper` profile)
+
+Every message box has a microphone button: people speak and the text appears where they were typing, ready to edit
+before sending. An admin chooses the engine in **Settings › Dictation**:
+
+- **Groq** and **OpenAI** are paid, metered services. They are billed to the organization per minute of audio, and
+  Groq bills at least 10 s per request. They need only the provider key in Settings, nothing here.
+- **Self-hosted Whisper** is this profile. It costs nothing, and the audio never leaves the host.
+
+To turn it on, add these two lines to `.env`. If `COMPOSE_PROFILES` already exists, append `whisper` to it, for
+example `COMPOSE_PROFILES=pii,whisper`.
+
+```dotenv
+COMPOSE_PROFILES=whisper
+OCW_WHISPER_URL=http://whisper:8000
+```
+
+Then run `docker compose up -d --wait`.
+
+- **What it runs.** The `whisper` container is [speaches](https://github.com/speaches-ai/speaches) (MIT, an
+  OpenAI-compatible speech server), CPU image `0.9.0-rc.3-cpu`, pinned by digest. The model is
+  `deepdml/faster-whisper-large-v3-turbo-ct2`, a multilingual Whisper large-v3-turbo, run with int8 weights. Its
+  weights are pinned to a verified commit and every file is checked against its sha256 before the engine starts; a
+  changed or incomplete download stops `whisper-model` with `failed …: checksum mismatch <file>`.
+- **First start.** The one-shot `whisper-model` container downloads the model from Hugging Face into the
+  `whisper-models` volume: about 1.6 GB, once, and it needs internet access that one time. The image itself is about
+  2.5 GB. Later starts find the model in the volume and stay offline. To install without internet, copy a Hugging Face
+  cache that holds the model into the volume first.
+- **Isolation.** `whisper` has no published port, a read-only root and no capabilities. It runs offline
+  (`HF_HUB_OFFLINE=1`) on an internal network shared only with the api. Only the downloader has a route out, on its
+  own network. Logs stay at `warning`, so transcripts are never logged, and the web UI is off.
+- **Resources and speed.** Estimates, not yet measured on a reference server: about 3 GB of RAM with the model loaded
+  (limit 4 GB; about 370 MB before the first dictation), and about 5.8 times faster than real time on CPU, so a
+  one-minute dictation takes about 10 s on four cores. It handles one request at a time, so simultaneous dictations
+  wait their turn. The first dictation after a start also loads the model, which adds a few seconds.
+- **Options.** `OCW_WHISPER_MODEL` picks another model from Hugging Face. It must be a multilingual Whisper model in
+  CTranslate2 format; English-only models (ids ending in `.en` or `-en`, distil, Parakeet, Moonshine) are refused.
+  Another model also needs `OCW_WHISPER_MODEL_REVISION`, the full 40-character commit sha of the version you checked
+  (the model page's commit history on Hugging Face): the download is pinned to it, never to the moving `main`. Empty
+  means the default above. `OCW_DICTATION_MAX_CONCURRENT` (default 8) caps the dictations one API instance transcribes
+  at once; each member has one in flight at a time.
+- **Upload limits.** The API measures each clip itself: Opus (WebM/Ogg) up to about 1.86 MB, AAC/MP3 up to about
+  4.86 MB, WAV up to 10 MB, and never more than 5 minutes of audio. The web app's recorder (32 kbps) stays well within
+  them.
+- **Microphone.** Browsers allow the microphone only on HTTPS or on `localhost`. Expose the workspace through the
+  `proxy` profile (see above) or another HTTPS front; the desktop app asks for the microphone itself.
+
+Check it with `docker compose ps whisper` (healthy) and `docker compose logs whisper-model` (`ready <model>@<commit>
+(verified)`). Developers can run `bash infra/whisper/smoke.sh`, which downloads the model under its own project,
+transcribes a test tone in Spanish, proves there is no egress and prints the sizes and memory, then removes everything
+it created.
 
 ## Bot sandboxes and browser (optional `sandbox` profile)
 

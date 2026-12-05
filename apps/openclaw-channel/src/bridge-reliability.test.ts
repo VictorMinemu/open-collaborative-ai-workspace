@@ -203,7 +203,11 @@ describe("Task 1 (D-01, D-03): a bot in error answers why instead of reaching Op
       inReplyToMessageId: "msg-1",
       eventId: "evt-1",
     });
-    expect(api.typing.map((t) => t.typing)).toEqual([true, false]);
+    // On, then off once; a slow host may add keep-alive pings (every 50 ms here) in between.
+    const typing = api.typing.map((t) => t.typing);
+    expect(typing.at(0)).toBe(true);
+    expect(typing.at(-1)).toBe(false);
+    expect(typing.filter((on) => !on)).toHaveLength(1);
     expect(logs).toContain(`mention evt-1 for bot ${BEL.id} in error; answered with its status`);
   });
 

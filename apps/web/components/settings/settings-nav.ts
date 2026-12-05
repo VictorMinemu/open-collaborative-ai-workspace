@@ -8,6 +8,7 @@ import {
   Laptop,
   LockKeyhole,
   type LucideIcon,
+  Mic,
   Network,
   Plug,
   Server,
@@ -55,6 +56,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: "Account pool",
     href: "/settings/account-pool",
     icon: KeySquare,
+    permission: "provider.manage",
+  },
+  // 07.13.1.1.5 (D-02, ADR-0052): the organization's dictation engine, its key, language and daily minutes.
+  {
+    id: "dictation",
+    label: "Dictation",
+    href: "/settings/dictation",
+    icon: Mic,
     permission: "provider.manage",
   },
   {

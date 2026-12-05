@@ -24,11 +24,13 @@ import {
   type QueueItem,
   useAttachmentQueue,
 } from "@/components/chat/attachments/attachment-tray";
-import { Button } from "@/components/ui/button";
+import { DictationBar, DictationButton } from "@/components/dictation/dictation-controls";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ApiRequestError, errorMessage } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
+import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 import {
   useQueuePrompt,
@@ -59,6 +61,9 @@ const ChipDivider = () => <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 
  * session's working tree (`.ocw/uploads/`) before the turn, and the runtime is told where.
  */
 const ATTACH_HINT = `Attach files · up to ${WORK_PROMPT_MAX_ATTACHMENTS}`;
+/** The paperclip's look, shared with the microphone beside it (44 px on phones through the inset). */
+const PAPERCLIP_CLASSES =
+  "relative rounded-full text-muted-foreground hover:text-foreground disabled:opacity-45 max-md:after:absolute max-md:after:-inset-1";
 /** How many files the tray holds at once: what one prompt may carry. */
 const TRAY_MAX = WORK_PROMPT_MAX_ATTACHMENTS;
 
@@ -129,6 +134,15 @@ export function Composer({
   const willQueue =
     busy || session.status === "provisioning" || session.status === "host_offline" || queued > 0;
   const archived = session.status === "archived";
+  // 07.13.1.1.5 D-06: the microphone beside the paperclip; the transcript lands at the caret and is never sent. While
+  // it records or transcribes, its capture-phase listener swallows every Enter combo, so neither Enter (Queue) nor
+  // ⌘/Ctrl+Shift+Enter (Steer) reaches `onKeyDown` below (review WR-07).
+  const dictation = useDictation({
+    textareaRef: ref,
+    value: text,
+    onValueChange: setText,
+    disabled: archived || !canPrompt,
+  });
   const sending = queue.isPending || command.isPending || steer.isPending;
   // Phase 4 rule: storage not configured (or `attachment.upload` refused) hides the paperclip; the API decides again.
   const filesConfig = useAttachmentsConfig();
@@ -329,6 +343,7 @@ export function Composer({
     >
       {above}
       <div className="relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-12px_rgb(0_0_0/0.12)] transition-[border-color,box-shadow] focus-within:border-ring/50 dark:shadow-none">
+        <DictationBar dictation={dictation} />
         {canAttach && tray.items.length > 0 ? (
           <div className="px-3 pt-3">
             <AttachmentTray queue={tray} refusalOf={refusalOf} />
@@ -382,6 +397,10 @@ export function Composer({
           ) : null}
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {session.settings.pending && !phone ? pendingMarker : null}
+            <DictationButton
+              dictation={dictation}
+              className={cn(buttonVariants({ variant: "ghost", size: "icon" }), PAPERCLIP_CLASSES)}
+            />
             {attachable ? (
               <>
                 <input
@@ -406,7 +425,7 @@ export function Composer({
                       data-testid="attach"
                       aria-label={ATTACH_HINT}
                       onClick={() => fileInput.current?.click()}
-                      className="relative rounded-full text-muted-foreground hover:text-foreground disabled:opacity-45 max-md:after:absolute max-md:after:-inset-1"
+                      className={PAPERCLIP_CLASSES}
                     >
                       <Paperclip className="size-[18px]" />
                     </Button>

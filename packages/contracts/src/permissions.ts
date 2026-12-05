@@ -102,6 +102,8 @@ export const Permission = z.enum([
   // Phase 07.7 (07.7-01, ADR-0027): agent-to-agent consults. Every role holds it for the bots that work for them; agent
   // principals never hold it by default, so a consult needs an explicit allow rule (closed by default, D-04).
   "agent.message",
+  // Phase 07.13.1.1.5 (D-04, ADR-0052): dictate into any composer; never an agent grain.
+  "dictation.use",
 ]);
 export type Permission = z.infer<typeof Permission>;
 
@@ -188,6 +190,7 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
   "automation.manage": "admin",
   "record.watch": "chat",
   "agent.message": "bots",
+  "dictation.use": "chat",
 };
 
 export const ROLE_SURFACES: Record<OrgRole, PermissionSurface[]> = {
@@ -233,6 +236,8 @@ const STANDARD: readonly Permission[] = [
   "record.watch",
   // Phase 07.7 (D-02, D-04): the human side of a consult; the agent side needs an allow rule (org switch or per bot).
   "agent.message",
+  // Phase 07.13.1.1.5 (D-04): every member dictates; the Dictation module and the organization's engine gate it.
+  "dictation.use",
 ];
 const DEVELOPER: readonly Permission[] = [
   ...STANDARD,
@@ -512,6 +517,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "automation.manage": "See, pause and delete everyone's automations",
   "record.watch": "Watch an external record from a board card",
   "agent.message": "Consult another bot, or let bots consult other bots for you",
+  "dictation.use": "Dictate messages instead of typing them",
 };
 
 // ---------------------------------------------------------------- tokens (AUTH-06)
