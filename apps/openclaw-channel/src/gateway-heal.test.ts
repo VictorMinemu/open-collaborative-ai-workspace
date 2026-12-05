@@ -311,7 +311,8 @@ describe("createGatewayHeal: acknowledged triggers, replayed once after the rest
     await h.request({ agentId: AGENT, drain: drained, acked: new Promise(() => undefined) });
     await tick();
     expect(kills).toBe(0);
-    await new Promise((r) => setTimeout(r, 40));
+    // The 20 ms ack timeout fires on its own timer; on a loaded CI runner a fixed 40 ms wait was not always enough.
+    for (let i = 0; i < 100 && kills === 0; i++) await tick();
     expect(kills).toBe(1);
   });
 
