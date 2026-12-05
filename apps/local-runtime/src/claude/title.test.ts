@@ -272,7 +272,8 @@ describe("generateClaudeTitle", () => {
 
   it("an abort interrupts and closes the query and rejects; the temp dir is removed", async () => {
     const h = harness(null);
-    await new Promise((r) => setTimeout(r, 20));
+    // The query starts after a few async steps; on a loaded CI runner a fixed 20 ms was not always enough.
+    for (let i = 0; i < 200 && h.queries.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
     const q = h.queries[0]!;
     q.play([init("haiku")], false);
     h.abort.abort();
