@@ -109,6 +109,8 @@ let refreshes: number;
 const BUSY =
   "Error: plugins.install UNAVAILABLE: Another plugin or config operation is already running; retry when it completes.";
 let busyInstalls = 0;
+/** The install command fails, yet OpenClaw installed the plugin (its gateway closed the CLI's socket mid-swap). */
+let installLandsOnFailure = false;
 let cli: {
   install: CliResult;
   uninstall: CliResult;
@@ -157,7 +159,7 @@ const runCli: RunCli = async (args, opts) => {
       busyInstalls--;
       return { code: 1, stdout: "", stderr: BUSY, timedOut: false };
     }
-    if (cli.install.code === 0) oc.installed.add(cli.installsAs);
+    if (cli.install.code === 0 || installLandsOnFailure) oc.installed.add(cli.installsAs);
     return cli.install;
   }
   if (args[2] === "uninstall") {
@@ -230,6 +232,7 @@ const cache = () => JSON.parse(readFileSync(path.join(stateDir, BOOT_CACHE_FILE)
 beforeEach(() => {
   stateDir = mkdtempSync(path.join(tmpdir(), "ocw-installer-"));
   busyInstalls = 0;
+  installLandsOnFailure = false;
   calls = [];
   reports = [];
   fetched = [];
@@ -435,6 +438,31 @@ describe("plugin.install.v1", () => {
       "invalid_event",
       "invalid_event",
       "invalid_event",
+    ]);
+  });
+
+  it("the CLI loses the gateway while OpenClaw swaps plugins, but the approved plugin landed → verified and reported installed (CI p410)", async () => {
+    cli.install = { code: 1, stdout: "", stderr: "gateway closed (1006): abnormal closure", timedOut: false };
+    installLandsOnFailure = true;
+    await installer().onInstall(event(), signal());
+    expect(reports).toEqual([expect.objectContaining({ state: "installed", pluginId: "ocw-echo" })]);
+    expect(oc.installed.has("ocw-echo")).toBe(true);
+    expect(cache().installed).toEqual([
+      expect.objectContaining({ pluginId: "ocw-echo", packageName: "@ocw-test/echo-plugin" }),
+    ]);
+  });
+
+  it("a failed install that left a plugin other than the approved one → removed again, failed install_failed", async () => {
+    cli.install = { code: 1, stdout: "", stderr: "gateway closed (1006): abnormal closure", timedOut: false };
+    installLandsOnFailure = true;
+    cli.inspect = ok(INSPECT_DDG);
+    await installer().onInstall(event(), signal());
+    expect(calls.at(-1)?.args).toEqual([OPENCLAW_CLI, "plugins", "uninstall", "ocw-echo", "--force"]);
+    expect(reports).toEqual([
+      expect.objectContaining({
+        state: "failed",
+        error: expect.objectContaining({ code: "install_failed" }),
+      }),
     ]);
   });
 
