@@ -213,6 +213,9 @@ describe("tracer: a device GETs an attachment's bytes through its transfer, unde
       const r = await su.query("select status from app.device_commands where id = $1", [id]);
       return r.rows[0]?.status === "acked";
     });
+    // The device acks once it has every byte; the server marks the transfer streamed when its response finishes,
+    // which can land a moment after that ack (seen in CI): wait for it rather than reading it once.
+    await eventually(async () => (await statusOf(id)).status === "streamed");
     expect((await statusOf(id)).status).toBe("streamed");
   });
 
