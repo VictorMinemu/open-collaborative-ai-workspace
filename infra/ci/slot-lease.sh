@@ -7,6 +7,9 @@
 #
 #   sh infra/ci/slot-lease.sh acquire   # first command of the workflow's install step, before anything of the slot
 #   sh infra/ci/slot-lease.sh release   # last command of its cleanup step
+#   sh infra/ci/slot-lease.sh holds     # exit 0 only while this run holds the slot: a cleanup touches the slot's
+#                                       # workspace and objects only then, so a run that gave up waiting never wipes
+#                                       # the holder's workspace
 #
 # The lease is /home/ocw-ci/slots/<slot>.lease: "<pipeline> <workflow volume> <epoch>". A holder is alive while its
 # Woodpecker workflow volume exists (infra/ci/wp-lib.sh); a cancelled or killed run's lease is taken over at once, and
@@ -87,11 +90,19 @@ release() {
   unlock
 }
 
+holds() {
+  lock
+  lease_state
+  unlock
+  [ "$STATE" = mine ]
+}
+
 case "${1:-}" in
   acquire) acquire ;;
   release) release ;;
+  holds) holds ;;
   *)
-    echo "usage: OCW_CI_SLOT=<slot> sh infra/ci/slot-lease.sh acquire|release" >&2
+    echo "usage: OCW_CI_SLOT=<slot> sh infra/ci/slot-lease.sh acquire|release|holds" >&2
     exit 2
     ;;
 esac
