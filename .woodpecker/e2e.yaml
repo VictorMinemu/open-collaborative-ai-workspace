@@ -172,8 +172,7 @@ steps:
     volumes: [*docker_sock, *shared]
     environment: *env
     commands:
-      - sh infra/ci/slot-reset.sh
-      - rm -rf "$${W}"
-      - sh infra/ci/slot-lease.sh release
+      # Only the run that holds the slot cleans it: a run that gave up waiting must not wipe the holder's workspace.
+      - if sh infra/ci/slot-lease.sh holds; then sh infra/ci/slot-reset.sh && rm -rf "$${W}" && sh infra/ci/slot-lease.sh release; else echo "slot-lease - this run never held the slot, nothing of it is cleaned"; fi
     when:
       status: [success, failure]

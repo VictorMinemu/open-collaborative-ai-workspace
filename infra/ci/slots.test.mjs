@@ -197,7 +197,14 @@ describe("CI slots: each parallel workflow run owns its names, ports and directo
       }
       const cleanup = body.slice(body.lastIndexOf("- name: cleanup"));
       const cmds = [...cleanup.matchAll(/^\s+- (.+)$/gmu)].map((m) => m[1]);
-      assert.equal(cmds.at(-1), "sh infra/ci/slot-lease.sh release", `${r.slot}: release closes its cleanup`);
+      // The cleanup touches the slot only while this run holds it (a run that gave up waiting never wipes the
+      // holder's workspace), and release closes it.
+      assert.match(
+        cmds.at(-1) ?? "",
+        /^if sh infra\/ci\/slot-lease\.sh holds; then .+ && sh infra\/ci\/slot-lease\.sh release; else echo "[^"]+"; fi$/u,
+        `${r.slot}: the cleanup runs only for the lease holder and release closes it`,
+      );
+      assert.equal(cmds.length, 1, `${r.slot}: nothing of the slot is cleaned outside the holds guard`);
     }
   });
 
