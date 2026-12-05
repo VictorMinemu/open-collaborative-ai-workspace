@@ -246,7 +246,8 @@ describe("createGatewayHeal (D-03): flag, drain, persisted limit, report, kill",
       });
     const first = h.request({ agentId: AGENT, drain: slow });
     const second = h.request({ agentId: "1b9c4d8e-1f2a-4b3c-8d4e-5f6a7b8c9d0e", drain: slow });
-    await tick();
+    // Release only once the drain has started (a release before it is a no-op and the test hangs; seen in CI).
+    for (let i = 0; i < 200 && drains === 0; i++) await tick();
     release();
     expect(await Promise.all([first, second])).toEqual(["restarting", "restarting"]);
     expect(await h.request({ agentId: AGENT, drain: slow })).toBe("restarting");
