@@ -409,7 +409,9 @@ describe("no personal API key path and no leak (T-05-04-01, T-05-04-03)", () => 
     expect((await call(sam, "DELETE", "/api/v1/model-providers/anthropic")).status).toBe(403);
   });
 
-  it("the OpenAPI document has exactly one request body with an apiKey property, under /model-providers", async () => {
+  // 07.13.1.1.5 (ADR-0052): the organization's dictation key is the second admin-only, sealed key path (`provider.manage`,
+  // never a member's own key). Every path is named here, so any new apiKey body still fails this test.
+  it("the OpenAPI document has apiKey request bodies only under /model-providers and /dictation/settings", async () => {
     const res = await fetch(`${stack.baseUrl}/docs/openapi.json`);
     expect(res.status).toBe(200);
     const doc = (await res.json()) as { paths: Record<string, Record<string, Json>> };
@@ -431,8 +433,7 @@ describe("no personal API key path and no leak (T-05-04-01, T-05-04-03)", () => 
         }
       }
     }
-    expect(withKey).toHaveLength(1);
-    expect(withKey[0]).toMatch(/^POST \/api\/v1\/model-providers$/u);
+    expect(withKey.sort()).toEqual(["POST /api/v1/model-providers", "PUT /api/v1/dictation/settings"]);
   });
 
   it("no key appears in any API response, WS frame, audit row or log line of this file", async () => {

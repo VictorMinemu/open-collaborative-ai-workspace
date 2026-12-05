@@ -20,6 +20,7 @@ export * from "./connectors";
 export * from "./device";
 export * from "./device-link";
 export * from "./device-pairing";
+export * from "./dictation";
 export * from "./health";
 export * from "./identity";
 export * from "./keychain";

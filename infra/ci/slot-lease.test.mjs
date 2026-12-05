@@ -99,6 +99,16 @@ describe("infra/ci/slot-lease.sh", () => {
     assert.equal(old.run("acquire").status, 0);
   });
 
+  it("holds answers 0 only for this run's own lease, so a cleanup never touches a slot it did not get", () => {
+    const s = setup({ volumes: { wp_me_0_default: 1, wp_other_0_default: 5 } });
+    assert.equal(s.run("holds").status, 1, "a free slot is not held");
+    s.write(`59 wp_other_0_default ${now()}`);
+    assert.equal(s.run("holds").status, 1, "another live run's slot is not held");
+    assert.deepEqual(s.read().slice(0, 2), ["59", "wp_other_0_default"], "asking never changes the lease");
+    s.write(`60 wp_me_0_default ${now()}`);
+    assert.equal(s.run("holds").status, 0);
+  });
+
   it("release never drops another run's lease", () => {
     const s = setup({ volumes: { wp_other_0_default: 5 } });
     s.write(`59 wp_other_0_default ${now()}`);

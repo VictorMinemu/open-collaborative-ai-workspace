@@ -1,7 +1,13 @@
 import type { ModuleAccessModuleState, ModuleAccessPerson, ModuleAccessView } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ModuleAccessPanel, ONE_TEAM_HINT, ORG_SWITCH_HINT, offConfirmation } from "./module-access-card";
+import {
+  DICTATION_ENGINE_HINT,
+  ModuleAccessPanel,
+  ONE_TEAM_HINT,
+  ORG_SWITCH_HINT,
+  offConfirmation,
+} from "./module-access-card";
 
 /**
  * The Modules panel (07.3-04, ACCESS-02, P-06, P-07): one switch per catalog module with its state, what an ancestor
@@ -71,11 +77,13 @@ describe("ModuleAccessPanel", () => {
           on("memory"),
           on("sandbox"),
           on("browser"),
+          on("dictation"),
         ],
         unitBotCount: 2,
       }),
     );
-    // 07.8-30: Sandbox and Browser follow Memory (exact list updated to the new correct value).
+    // 07.8-30: Sandbox and Browser follow Memory; 07.13.1.1.5 (D-04): Dictation last (exact list updated to the new
+    // correct value).
     expect([...html.matchAll(/data-testid="module-switch-([a-z_]+)"/g)].map((m) => m[1])).toEqual([
       "work_zone",
       "ai_chats",
@@ -83,6 +91,7 @@ describe("ModuleAccessPanel", () => {
       "memory",
       "sandbox",
       "browser",
+      "dictation",
     ]);
     expect(tagOf(html, "module-switch-work_zone")).toContain('aria-checked="true"');
     expect(tagOf(html, "module-switch-work_zone")).toContain(
@@ -244,14 +253,22 @@ describe("ModuleAccessPanel", () => {
 });
 
 describe("Sandbox and Browser rows (07.8-19; D-12, P-02, U-1)", () => {
-  const all = () => [on("work_zone"), on("ai_chats"), on("bots"), on("memory"), on("sandbox"), on("browser")];
+  const all = () => [
+    on("work_zone"),
+    on("ai_chats"),
+    on("bots"),
+    on("memory"),
+    on("sandbox"),
+    on("browser"),
+    on("dictation"),
+  ];
 
   it("follow Memory with the organization switch's hint, and only they carry it", () => {
     const html = render(view({ modules: all() }));
     expect(ORG_SWITCH_HINT).toBe("Runs only when Sandbox & Browser is on for the organization.");
     for (const m of ["sandbox", "browser"])
       expect(rowOf(html, m).replace(/&amp;/g, "&")).toContain(ORG_SWITCH_HINT);
-    for (const m of ["work_zone", "ai_chats", "bots", "memory"])
+    for (const m of ["work_zone", "ai_chats", "bots", "memory", "dictation"])
       expect(rowOf(html, m)).not.toContain("module-org-hint");
     expect(html.indexOf('data-module="memory"')).toBeLessThan(html.indexOf('data-module="sandbox"'));
     expect(html.indexOf('data-module="sandbox"')).toBeLessThan(html.indexOf('data-module="browser"'));
@@ -299,5 +316,42 @@ describe("offConfirmation", () => {
     });
     expect(offConfirmation(view(), "bots", "Platform")).toBeNull();
     expect(offConfirmation(view({ unitBotCount: 3 }), "ai_chats", "Platform")).toBeNull();
+  });
+});
+
+describe("Dictation row (07.13.1.1.5, D-04)", () => {
+  it("comes last, with the microphone icon and the catalog copy, like every module", () => {
+    const html = render(
+      view({
+        modules: [
+          on("work_zone"),
+          on("ai_chats"),
+          on("bots"),
+          on("memory"),
+          on("sandbox"),
+          on("browser"),
+          on("dictation"),
+        ],
+      }),
+    );
+    expect(html.indexOf('data-module="browser"')).toBeLessThan(html.indexOf('data-module="dictation"'));
+    const row = rowOf(html, "dictation");
+    expect(row).toContain("lucide-mic");
+    expect(row).toContain("Dictation");
+    expect(row).toContain("Speak instead of typing in every message box");
+    expect(tagOf(html, "module-switch-dictation")).toContain('aria-checked="true"');
+  });
+
+  it("says that dictation works only once an admin chooses an engine (D-04's second condition), on its row only", () => {
+    expect(DICTATION_ENGINE_HINT).toBe(
+      "Works only after an admin chooses an engine in Settings › Dictation.",
+    );
+    const all = ["work_zone", "ai_chats", "bots", "memory", "sandbox", "browser", "dictation"] as const;
+    const html = render(view({ modules: all.map((m) => on(m)) }));
+    expect(rowOf(html, "dictation")).toContain('data-testid="module-dictation-hint"');
+    expect(rowOf(html, "dictation")).toContain(DICTATION_ENGINE_HINT);
+    for (const m of all.filter((m) => m !== "dictation"))
+      expect(rowOf(html, m)).not.toContain("module-dictation-hint");
+    expect(rowOf(html, "dictation")).not.toContain("module-org-hint");
   });
 });

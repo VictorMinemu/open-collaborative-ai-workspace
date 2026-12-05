@@ -94,7 +94,7 @@ export const REFUSED_NAMES: ReadonlySet<string> = new Set([
   "instance-data.ec2.internal",
 ]);
 
-/** The compose services every deployment runs next to the API (compose.yaml), plus the sandbox broker and proxy. */
+/** The compose services next to the API (compose.yaml), the sandbox broker and proxy, and the optional profiles' services. */
 export const PLATFORM_SERVICE_NAMES = [
   "postgres",
   "redis",
@@ -107,6 +107,11 @@ export const PLATFORM_SERVICE_NAMES = [
   "otel-collector",
   "sandboxd",
   "sandbox-egress",
+  // Optional profiles (`pii`, `whisper`): refused by name even when the operator left their URL unset (07.13.1.1.5
+  // review IN-02), since the service then still sits on the API's network.
+  "presidio",
+  "whisper",
+  "whisper-model",
 ] as const;
 
 /** Lowercase, no brackets, no zone id, no trailing dot. */

@@ -1,6 +1,7 @@
 import type { WorkPrompt, WorkSession } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "@/lib/api";
+import { recordingKeyAction } from "@/lib/dictation";
 import {
   composerSteer,
   isSteering,
@@ -96,6 +97,23 @@ describe("steerShortcutAction (review IN-05)", () => {
     expect(steerShortcutAction("ready")).toBe("steer");
     expect(steerShortcutAction("files")).toBe("explain");
     expect(steerShortcutAction("hidden")).toBe("none");
+  });
+
+  // 07.13.1.1.5 (review WR-07) after the 07.13.1.1.4 merge: dictation's capture-phase listener decides every key with
+  // `recordingKeyAction` before the composer's `onKeyDown`; "swallow" stops the key there, so Steer never fires.
+  it("⌘/Ctrl+Shift+Enter never steers while dictation records, asks for the microphone or transcribes", () => {
+    const none = { shiftKey: false, ctrlKey: false, metaKey: false, altKey: false };
+    for (const phase of ["requesting", "recording", "transcribing"] as const) {
+      for (const mod of [{ metaKey: true }, { ctrlKey: true }]) {
+        const key = { ...none, ...mod, shiftKey: true, key: "Enter", phase };
+        expect(recordingKeyAction(key), `${phase} ${JSON.stringify(mod)}`).toBe("swallow");
+      }
+    }
+    // Idle, the key passes through to the composer, which steers when Steer is ready.
+    expect(
+      recordingKeyAction({ ...none, metaKey: true, shiftKey: true, key: "Enter", phase: "idle" }),
+    ).toBeNull();
+    expect(steerShortcutAction("ready")).toBe("steer");
   });
 });
 

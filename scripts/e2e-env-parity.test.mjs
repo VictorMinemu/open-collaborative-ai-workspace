@@ -26,6 +26,9 @@ const ALLOWED_DIFFERENCES = {
   OCW_API_URL: "derived from the API URL above",
   OCW_TRUSTED_ORIGINS: "the runner clears the demo's .env value; CI's fresh .env carries its own origins",
   OCW_PRESIDIO_URL: "the runner never inherits the demo's Presidio; CI's fresh .env has none",
+  // 07.13.1.1.5 (D-10): Settings › Dictation offers no Self-hosted Whisper in e2e.
+  OCW_WHISPER_URL: "the runner never inherits the demo's whisper profile; CI's fresh .env has none",
+  OCW_WHISPER_MODEL: "as OCW_WHISPER_URL",
   OCW_S3_PORT:
     "CI uses its compose Garage (keys and port NN04 from `pnpm setup:env --ports NN`); the runner its own on :4292",
   OCW_S3_ENDPOINT: "as OCW_S3_PORT",

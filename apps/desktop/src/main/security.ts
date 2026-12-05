@@ -1,9 +1,18 @@
 // Electron hardening shared by every window: no webviews, no new windows, navigation pinned to
 // the configured web origin, external links only via the OS browser after the http(s) allowlist,
-// and a deny-by-default permission policy.
+// and a deny-by-default permission policy. Its one device exception is the microphone for dictation
+// (07.13.1.1.5 D-07): audio only, the web origin only, and only while macOS allows it (media-permission.ts).
 
-import { type IpcMainInvokeEvent, session, shell, type WebContents, type WebPreferences } from "electron";
+import {
+  type IpcMainInvokeEvent,
+  session,
+  shell,
+  systemPreferences,
+  type WebContents,
+  type WebPreferences,
+} from "electron";
 import { isAllowedNavigation, isSafeExternalUrl } from "../shared/urls";
+import { mediaCheckAllowed, mediaRequestDecision, microphoneAccess } from "./media-permission";
 
 export function hardenedPreferences(preload: string): WebPreferences {
   return {
@@ -67,9 +76,33 @@ export function installGlobalGuards(app: Electron.App, webOrigin: () => string |
     return !!url && !!origin && isAllowedNavigation(url, origin);
   };
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-    callback(allowedForWeb.has(permission) && isWebOrigin(details.requestingUrl ?? contents.getURL()));
+    const requestingUrl = details.requestingUrl ?? contents.getURL();
+    const media = mediaRequestDecision({
+      permission,
+      mediaTypes: "mediaTypes" in details ? details.mediaTypes : undefined,
+      requestingUrl,
+      isWebOrigin,
+    });
+    if (media === "deny") return callback(false);
+    if (media === "allow-audio") {
+      const darwin = process.platform === "darwin";
+      microphoneAccess({
+        platform: process.platform,
+        status: darwin ? systemPreferences.getMediaAccessStatus("microphone") : "granted",
+        ask: () => systemPreferences.askForMediaAccess("microphone"),
+      }).then(callback, () => callback(false));
+      return;
+    }
+    callback(allowedForWeb.has(permission) && isWebOrigin(requestingUrl));
   });
-  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => {
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+    const media = mediaCheckAllowed({
+      permission,
+      mediaType: details.mediaType,
+      requestingOrigin,
+      isWebOrigin,
+    });
+    if (media !== null) return media;
     return allowedForWeb.has(permission) && isWebOrigin(requestingOrigin);
   });
   // Device APIs (USB/HID/serial/bluetooth) are never granted.
