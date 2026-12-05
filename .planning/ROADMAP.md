@@ -1684,6 +1684,65 @@ Plans:
 - [ ] 07.13.1.1.4-04-PLAN.md — Web: Steer in the queue and the composer, "Steering…", the steered message in the running turn, CI e2e with review screenshots
 - [ ] 07.13.1.1.4-05-PLAN.md — ADR-0051, AGENTS.md Runtime adapters row, STATUS, release notes v0.5.7, Local Runtime 0.5.7
 
+### Phase 07.13.1.1.5: Voice dictation in every composer, Spanish first (INSERTED)
+
+**Goal**: Members speak instead of typing in every message box (chat, AI chat, the Work Zone composer and the New
+session first prompt) and get accurate text in their own language, Spanish by default, through an engine the
+organization's admin chooses: Groq or OpenAI (paid, billed to the organization) or a self-hosted Whisper (free,
+private). Never a ChatGPT or Claude subscription, never an English-only model, and the audio is never stored.
+
+- **One engine per organization:** Settings › Dictation (`provider.manage`): engine, model per engine, the key sealed
+  as a `SecretReference` or the one already in Settings › Models, organization language (`es`), minutes per person per
+  day (60); off until an engine is chosen; self-hosted offered only while the `whisper` service answers; audited
+  `dictation.settings_updated`.
+- **One route, decided by the API:** `dictation.use` (module `dictation`, every role, never bots);
+  `POST /me/dictation` takes raw audio (≤ 10 MB, ≤ 5 min), transcribes it in memory through model-gateway
+  (`resolveTranscription`), records one usage row and audits `dictation.transcribed` without text; the member's
+  language from Settings › Dictation language ("Detect automatically" opt-in).
+- **Web and desktop:** one microphone button and recording bar in the four composers (click, or hold Ctrl+M; Esc
+  cancels, Enter or Done inserts at the caret, never sends); the desktop app grants the microphone for audio only, to
+  the workspace origin only; an optional `whisper` compose profile runs the self-hosted engine offline.
+
+**Requirements**: WZD-01, WZD-02, WZD-03, WZD-04, WZD-05, WZD-06, WZD-07
+**Depends on:** Phase 07.13.1.1.4 (base), Phase 5 (model gateway, ADR-0018), Phase 07.3 (module access, ADR-0024)
+**ADR:** 0052
+**Success Criteria** (what must be TRUE):
+
+  1. An admin turns dictation on in Settings › Dictation with Groq, OpenAI or the self-hosted Whisper (the latter
+     offered only while the `whisper` service answers), a model of that engine, a key of its own or the one in
+     Settings › Models, the organization language and the minutes per person per day; keys are sealed and never
+     returned, logged or audited; every change is audited with the changed keys only
+  2. Only model-gateway builds the transcription model, always a provider instance with an explicit key and base URL;
+     no English-only model can be configured and no subscription credential is ever used
+  3. `POST /me/dictation` is decided with `dictation.use` (the Dictation module per organization, unit or person; never
+     a bot or a device), refuses before reading the body what it can (length, format, cap), keeps audio only in the
+     request's memory, records one usage row per processed clip, audits without text, rate-limits per member and
+     answers fixed sentences; RLS keeps settings, language and usage to their organization and the language to its
+     member, proven across tenants and between members
+  4. The four composers show the microphone only when the caller may dictate, the organization has an engine and the
+     browser can record; the text lands at the caret and is never sent; Esc, Enter, Ctrl+M, auto-stop at 5 minutes or
+     the day's remaining minutes and a blocked microphone each behave as specified; 44 px targets on phones, axe clean
+     in both themes, no sideways scroll at 390 px
+  5. Settings › Dictation language lets each member pick their language by name (the organization's by default,
+     "Detect automatically" opt-in), sent as `language` with temperature 0 and a short spelling prompt of
+     organization and project names, never chat content
+  6. Proven offline by contract tests, model-gateway unit tests with a fake model, integration tests on real
+     PostgreSQL against a fake OpenAI-compatible engine, web and desktop unit tests, compose config tests and a CI e2e
+     with Chromium's fake microphone and review screenshots `07131115-*` at 390 and 1440 px in both themes; documented
+     in ADR-0052, the AGENTS.md AI layer row, STATUS, docs/INSTALL.md and the v0.5.8 release notes; the Local Runtime
+     is 0.5.8
+
+**Plans:** 6 plans
+
+Plans:
+
+- [ ] 07.13.1.1.5-01-PLAN.md — Contracts, the `dictation.use` grain and the `dictation` module, three additive tables (organization settings, the member's language owner-only, append-only usage) under RLS
+- [ ] 07.13.1.1.5-02-PLAN.md — Fake transcription engine, the optional offline `whisper` compose profile (speaches pinned by digest) and its docs, the desktop microphone permission
+- [ ] 07.13.1.1.5-03-PLAN.md — API: model-gateway `resolveTranscription` / `transcribe`, `GET` / `PUT /dictation/settings`, `/me/dictation` state and language, the transcription route with limits, cap, usage, audit and fixed sentences
+- [ ] 07.13.1.1.5-04-PLAN.md — Web: `useDictation`, `DictationButton` and `DictationBar` in the chat, AI chat, Work Zone and New session composers
+- [ ] 07.13.1.1.5-05-PLAN.md — ADR-0052, the AGENTS.md AI layer row, STATUS, release notes v0.5.8, Local Runtime 0.5.8
+- [ ] 07.13.1.1.5-06-PLAN.md — Web: Settings › Dictation and Settings › Dictation language, the Modules hint, CI e2e with Chromium's fake microphone and review screenshots
+
 ### Phase 07.14: Organization connector auth (INSERTED)
 
 **Goal**: An admin can register any MCP server whatever its authentication, and give the organization's bots one shared

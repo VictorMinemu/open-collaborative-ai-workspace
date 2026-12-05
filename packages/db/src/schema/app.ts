@@ -2799,6 +2799,93 @@ export const aiChatPolicies = appSchema.table("ai_chat_policies", {
   updatedAt: ts("updated_at").notNull().defaultNow(),
 });
 
+// ---------------------------------------------------------------- dictation (Phase 07.13.1.1.5)
+
+/** A cloud dictation engine's key: a `SecretReference`, typed exactly like `model_providers.secret_ref`. */
+type DictationSecretRef = NonNullable<(typeof modelProviders.$inferSelect)["secretRef"]>;
+
+/**
+ * 07.13.1.1.5 (D-02, ADR-0052): the organization's dictation engine, one row per organization; an absent row (or a
+ * null `engine`) = dictation is off. Keys are kept per engine so switching engines never loses the other one's key, and
+ * only as a `SecretReference` (a sealed `app.secrets` row of kind `provider_api_key`) or `models` (the key already in
+ * Settings › Models), never plaintext; the hint is the key's last 4 characters, for display only.
+ */
+export const dictationSettings = appSchema.table(
+  "dictation_settings",
+  {
+    organizationId: orgId().primaryKey(),
+    engine: text("engine", { enum: ["groq", "openai", "self_hosted"] }),
+    model: text("model"),
+    defaultLanguage: text("default_language").notNull().default("es"),
+    dailyMinutesCap: integer("daily_minutes_cap").notNull().default(60),
+    groqKeySource: text("groq_key_source", { enum: ["own", "models"] })
+      .notNull()
+      .default("own"),
+    openaiKeySource: text("openai_key_source", { enum: ["own", "models"] })
+      .notNull()
+      .default("own"),
+    groqSecretRef: jsonb("groq_secret_ref").$type<DictationSecretRef>(),
+    openaiSecretRef: jsonb("openai_secret_ref").$type<DictationSecretRef>(),
+    groqKeyHint: text("groq_key_hint"),
+    openaiKeyHint: text("openai_key_hint"),
+    updatedBy: uuid("updated_by"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    check("dictation_settings_engine_ck", sql`${t.engine} in ('groq','openai','self_hosted')`),
+    check("dictation_settings_language_ck", sql`${t.defaultLanguage} ~ '^[a-z]{2}$'`),
+    check("dictation_settings_cap_ck", sql`${t.dailyMinutesCap} between 1 and 1440`),
+    check("dictation_settings_groq_source_ck", sql`${t.groqKeySource} in ('own','models')`),
+    check("dictation_settings_openai_source_ck", sql`${t.openaiKeySource} in ('own','models')`),
+  ],
+);
+
+/**
+ * 07.13.1.1.5 (D-03, ADR-0052): a member's own dictation language; null = the organization default, `auto` = detect
+ * automatically (opt-in only). The member's own row only (RESTRICTIVE `personal_owner_only` in post-migrate.sql).
+ */
+export const dictationUserPreferences = appSchema.table(
+  "dictation_user_preferences",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    language: text("language"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId] }),
+    check(
+      "dictation_user_preferences_language_ck",
+      sql`${t.language} ~ '^[a-z]{2}$' or ${t.language} = 'auto'`,
+    ),
+  ],
+);
+
+/**
+ * 07.13.1.1.5 (D-05, ADR-0052): one immutable record per transcription the engine processed: the length of the audio,
+ * the engine and whether it is metered; never text or audio. Ids only, like `ai_usage_records` (no foreign key but the
+ * organization). The member's daily cap is counted from it. `post-migrate.sql` revokes UPDATE, DELETE and TRUNCATE from
+ * the app role.
+ */
+export const dictationUsageRecords = appSchema.table(
+  "dictation_usage_records",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    engine: text("engine", { enum: ["groq", "openai", "self_hosted"] }).notNull(),
+    model: text("model").notNull(),
+    audioMs: integer("audio_ms").notNull(),
+    metered: boolean("metered").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("dictation_usage_records_user_time_idx").on(t.organizationId, t.userId, t.createdAt),
+    check("dictation_usage_records_engine_ck", sql`${t.engine} in ('groq','openai','self_hosted')`),
+    check("dictation_usage_records_audio_ms_ck", sql`${t.audioMs} > 0`),
+  ],
+);
+
 /**
  * A member's own model sign-in (D-01: never pooled). Tokens live sealed in app.secrets (kind
  * `user_model_credential`); this row holds identity metadata and status only.

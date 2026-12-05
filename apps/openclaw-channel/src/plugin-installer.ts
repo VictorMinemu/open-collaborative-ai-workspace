@@ -608,12 +608,24 @@ export function createPluginInstaller(deps: PluginInstallerDeps) {
         await new Promise((resolve) => setTimeout(resolve, delayMs));
         result = await run(installArgs, INSTALL_TIMEOUT_MS);
       }
+      let data: Record<string, unknown> | null;
       if (result.code !== 0 || result.timedOut) {
         const code = classifyInstallFailure(result);
-        log.warn?.(`plugin ${ev.packageName}@${ev.version}: install failed (${code})`);
-        return failed(ev, code);
+        // The install makes OpenClaw swap plugin generations, which can close the CLI's own gateway socket before
+        // it answers (CI p410): OpenClaw may still have installed it. Only exactly the approved plugin is kept.
+        const landed = code === "install_failed" ? await inspect(pluginId) : null;
+        if (!landed || !matchesApproval(ev, landed)) {
+          if (landed) await removeAgain(pluginId);
+          log.warn?.(`plugin ${ev.packageName}@${ev.version}: install failed (${code})`);
+          return failed(ev, code);
+        }
+        log.info?.(
+          `plugin ${ev.packageName}@${ev.version}: the install command failed, but OpenClaw has the approved plugin; verifying it`,
+        );
+        data = landed;
+      } else {
+        data = await inspect(pluginId);
       }
-      const data = await inspect(pluginId);
       if (!data) {
         await removeAgain(pluginId);
         return failed(ev, "inspect_failed");

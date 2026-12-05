@@ -2,6 +2,7 @@ import type { Permission } from "@ocw/contracts";
 import {
   Bell,
   KeyRound,
+  Languages,
   Link2,
   Newspaper,
   ShieldCheck,
@@ -36,6 +37,15 @@ export const ACCOUNT_SECTIONS: readonly SettingsSection[] = [
     href: "/settings/work-zone",
     icon: SquareTerminal,
     permission: "work_session.create",
+  },
+  // Phase 07.13.1.1.5 (D-03): the member's own dictation language; it leaves once dictation is decided off, the
+  // Dictation module included.
+  {
+    id: "dictation-language",
+    label: "Dictation language",
+    href: "/settings/dictation-language",
+    icon: Languages,
+    permission: "dictation.use",
   },
   // Phase 07.4 (UI-SPEC Layout › Navigation): the member's own accounts and keys, both in the Bots module (ADR-0024).
   {

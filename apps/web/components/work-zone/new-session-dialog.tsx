@@ -26,6 +26,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { DictationBar, DictationButton } from "@/components/dictation/dictation-controls";
 import { useGrain } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -48,6 +49,7 @@ import { defaultAudience, groupRepos, isStartable } from "@/lib/new-session-grou
 import { readNewSessionPrefs, saveNewSessionPrefs } from "@/lib/new-session-prefs";
 import { useMe } from "@/lib/queries";
 import { type DraftAudience, draftInput } from "@/lib/session-visibility";
+import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 import {
   useCreateWorkSession,
@@ -314,6 +316,18 @@ export function NewSessionDialog({
   const prefs = useWorkZonePreferences(open);
   const [worktree, setWorktree] = useState(false);
   const [prompt, setPrompt] = useState("");
+  // 07.13.1.1.5 D-06: the first prompt takes the voice like every composer; closing the dialog drops a recording.
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const dictation = useDictation({
+    textareaRef: promptRef,
+    value: prompt,
+    onValueChange: setPrompt,
+    disabled: !open,
+  });
+  const cancelDictation = dictation.cancel;
+  useEffect(() => {
+    if (!open) cancelDictation();
+  }, [open, cancelDictation]);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
@@ -465,12 +479,20 @@ export function NewSessionDialog({
     runtimeReady,
     controlsLoading,
   });
+  // Review WR-07: Start waits for a dictation of the first prompt to land.
   const canSubmit =
-    !!project && isStartable(project) && runtimeReady && !controlsLoading && !create.isPending;
+    !!project &&
+    isStartable(project) &&
+    runtimeReady &&
+    !controlsLoading &&
+    !create.isPending &&
+    dictation.phase === "idle";
   const tree = worktreeChoice(project, worktree);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
+    // Review WR-07: never start while the first prompt is being dictated (the speech would be lost).
+    if (dictation.phase !== "idle") return;
     if (!project) return setError("Choose a project");
     if (!canSubmit) return;
     setError(null);
@@ -500,6 +522,11 @@ export function NewSessionDialog({
   /** ⌘/Ctrl + Enter anywhere starts; in the prompt, Enter starts and Shift + Enter breaks the line (the composer's rule). */
   function onFormKeyDown(e: KeyboardEvent<HTMLFormElement>) {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    // Review WR-07: while dictating, the dictation owns Enter (its window listener runs first); nothing starts here.
+    if (dictation.phase !== "idle") {
+      if (!(e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey)) e.preventDefault();
+      return;
+    }
     const inPrompt = (e.target as HTMLElement).id === "first-prompt";
     if (!(e.metaKey || e.ctrlKey) && !(inPrompt && !e.shiftKey)) return;
     e.preventDefault();
@@ -926,10 +953,20 @@ export function NewSessionDialog({
 
                 {/* 4. What to do first */}
                 <section className="grid min-w-0 grid-cols-1 gap-2">
-                  <Label htmlFor="first-prompt" className="text-sm">
-                    First prompt <span className="font-normal text-muted-foreground">(optional)</span>
-                  </Label>
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <Label htmlFor="first-prompt" className="text-sm">
+                      First prompt <span className="font-normal text-muted-foreground">(optional)</span>
+                    </Label>
+                    <DictationButton
+                      dictation={dictation}
+                      testId="first-prompt-dictate"
+                      iconClassName="size-4"
+                      className="relative -my-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:opacity-50 max-md:after:absolute max-md:after:-inset-1.5"
+                    />
+                  </div>
+                  <DictationBar dictation={dictation} className="px-0 pt-0" />
                   <Textarea
+                    ref={promptRef}
                     id="first-prompt"
                     data-testid="first-prompt"
                     rows={3}

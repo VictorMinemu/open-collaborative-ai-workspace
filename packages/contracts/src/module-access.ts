@@ -8,7 +8,15 @@ import type { Permission } from "./permissions";
  * role, unit rules reach the unit's subtree). The web hides what the API already refuses.
  */
 
-export const ModuleId = z.enum(["work_zone", "ai_chats", "bots", "memory", "sandbox", "browser"]);
+export const ModuleId = z.enum([
+  "work_zone",
+  "ai_chats",
+  "bots",
+  "memory",
+  "sandbox",
+  "browser",
+  "dictation",
+]);
 export type ModuleId = z.infer<typeof ModuleId>;
 
 export interface ModuleDefinition {
@@ -79,6 +87,14 @@ export const MODULE_CATALOG: Record<ModuleId, ModuleDefinition> = {
     description: "Bots open web pages in a real browser that people can watch and sign in to",
     entry: "browser.use",
     patterns: ["browser.*"],
+  },
+  // Phase 07.13.1.1.5 (D-04): dictation in every composer; the organization's engine (Settings › Dictation) is a
+  // second condition the API decides.
+  dictation: {
+    label: "Dictation",
+    description: "Speak instead of typing in every message box",
+    entry: "dictation.use",
+    patterns: ["dictation.*"],
   },
 };
 

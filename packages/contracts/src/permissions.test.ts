@@ -25,12 +25,35 @@ const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 const now = 1_790_000_000;
 
 describe("permission vocabulary", () => {
-  it("has exactly the 78 agreed permissions", () => {
+  it("has exactly the 79 agreed permissions", () => {
     // 64 through 07.4; 07.5-01 appended `tool_approval.manage`; 07.8-30 appended the five sandbox and browser grains;
     // 07.9-01 appended `work_session.visibility` and `work_project.manage`; 07.11-01 appended `device.maintain`;
-    // 07.6-01 appended the three automation grains and `record.watch`; 07.7-01 appended `agent.message` (ADR-0027).
-    expect(Permission.options).toHaveLength(78);
-    expect(new Set(Permission.options).size).toBe(78);
+    // 07.6-01 appended the three automation grains and `record.watch`; 07.7-01 appended `agent.message` (ADR-0027);
+    // 07.13.1.1.5-01 appended `dictation.use` (ADR-0052).
+    expect(Permission.options).toHaveLength(79);
+    expect(new Set(Permission.options).size).toBe(79);
+  });
+
+  it("Phase 07.13.1.1.5 `dictation.use` is a delegable Chat grain every role holds and agents never do (D-04)", () => {
+    // Appended at the end, never renamed (position 78).
+    expect(Permission.options[78]).toBe("dictation.use");
+    expect(PERMISSION_SURFACE["dictation.use"]).toBe("chat");
+    const holders = OrgRole.options.filter((role) => ROLE_PERMISSIONS[role].includes("dictation.use"));
+    expect(holders).toEqual(["standard", "developer", "lead", "admin"]);
+    // Bots never dictate: not an agent grain, not a lead grant.
+    expect(AGENT_PERMISSIONS).not.toContain("dictation.use");
+    expect(AGENT_PERMISSIONS).toHaveLength(9);
+    expect(LEAD_PERMISSIONS).not.toContain("dictation.use");
+    expect(NON_DELEGABLE_PERMISSIONS).not.toContain("dictation.use");
+    expect(PermissionPattern.safeParse("dictation.use").success).toBe(true);
+    expect(PermissionPattern.safeParse("dictation.*").success).toBe(true);
+    expect(PERMISSION_DESCRIPTIONS["dictation.use"]).toBe("Dictate messages instead of typing them");
+    // ADR-0024: the Dictation switch is the one module that takes it away.
+    const modulesOf = (p: Permission) =>
+      ModuleId.options.filter((m) =>
+        MODULE_CATALOG[m].patterns.some((pattern) => permissionMatches(pattern, p)),
+      );
+    expect(modulesOf("dictation.use")).toEqual(["dictation"]);
   });
 
   it("Phase 07.7 `agent.message` is a delegable Bots grain every role holds and agents do not (D-02, D-04)", () => {

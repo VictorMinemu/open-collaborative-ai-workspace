@@ -1,5 +1,10 @@
 import { isIP } from "node:net";
-import { ATTACHMENT_DEFAULT_MAX_BYTES, TITLE_TIMEOUT_MS } from "@ocw/contracts";
+import {
+  ATTACHMENT_DEFAULT_MAX_BYTES,
+  DEFAULT_SELF_HOSTED_WHISPER_MODEL,
+  isMultilingualWhisperModel,
+  TITLE_TIMEOUT_MS,
+} from "@ocw/contracts";
 import { readEnvOrFile } from "@ocw/db";
 import { z } from "zod";
 import { createOpenBaoSecretStore, type OpenBaoConfig } from "../lib/openbao";
@@ -318,6 +323,34 @@ export const EnvSchema = z
       .transform((v) => v.trim() || "es,en")
       .transform((v) => [...new Set(v.split(",").map((x) => x.trim().toLowerCase()))])
       .pipe(z.array(z.enum(["es", "en"], "must be a comma list of es, en")).min(1)),
+    /**
+     * 07.13.1.1.5 (D-01, D-08): the self-hosted dictation engine of the `whisper` compose profile (speaches, internal
+     * network only), e.g. http://whisper:8000. Empty = off: Settings › Dictation does not offer it.
+     */
+    OCW_WHISPER_URL: optionalUrl,
+    /** The self-hosted engine's model (empty = the default); never an English-only one (D-01: Spanish first). */
+    OCW_WHISPER_MODEL: withDefault(DEFAULT_SELF_HOSTED_WHISPER_MODEL).refine(isMultilingualWhisperModel, {
+      message: "must be a multilingual Whisper model (no .en, -en, distil, parakeet or moonshine)",
+    }),
+    /** Dictations per member per minute (D-05). Keep the default in production; tests and the e2e raise it. */
+    OCW_DICTATION_RATE_LIMIT_PER_MINUTE: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.coerce.number().int().min(1).max(10_000).default(20),
+    ),
+    /**
+     * Review WR-02: dictations one API instance transcribes at once (each holds its audio, at most 10 MB, in memory);
+     * the next is refused with `dictation_busy`. One per member applies on top, across instances.
+     */
+    OCW_DICTATION_MAX_CONCURRENT: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.coerce.number().int().min(1).max(256).default(8),
+    ),
+    /**
+     * TEST-ONLY (07.13.1.1.5): the OpenAI-compatible API the Groq and OpenAI dictation engines call
+     * (`/audio/transcriptions`). Unset = https://api.groq.com/openai/v1 and https://api.openai.com/v1. Refused when
+     * NODE_ENV is production.
+     */
+    OCW_DICTATION_API_BASE_URL: optionalUrl,
     /** Overall deadline of one Presidio scan; past it the scan reports `extended_scan_unavailable` (fail-open). */
     /**
      * OpenBao address. Read by loadConfig to resolve `openbao://` references; part of Env so the egress guard
@@ -364,6 +397,7 @@ export const EnvSchema = z
         "OCW_CHATGPT_API_BASE_URL",
         "OCW_CHATGPT_AUTH_BASE_URL",
         "OCW_CLAUDE_OAUTH_TOKEN_URL",
+        "OCW_DICTATION_API_BASE_URL",
       ] as const) {
         if (v[name]) {
           ctx.addIssue({

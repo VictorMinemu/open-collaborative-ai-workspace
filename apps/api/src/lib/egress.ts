@@ -147,6 +147,8 @@ export function platformHostsFromEnv(env: Env): string[] {
     env.OCW_S3_ENDPOINT,
     env.OCW_OPENBAO_ADDR,
     env.OCW_PUBLIC_API_URL,
+    // 07.13.1.1.5: the self-hosted dictation engine is the API's own; no admin- or model-chosen URL may reach it.
+    env.OCW_WHISPER_URL,
   ]) {
     if (!url) continue;
     try {

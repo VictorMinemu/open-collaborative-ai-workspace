@@ -308,6 +308,8 @@ describe("the read model and inheritance through the API (admin)", () => {
       // 07.8-30: Sandbox and Browser (no seeded rows, P-05).
       ["sandbox", "on", null],
       ["browser", "on", null],
+      // 07.13.1.1.5 (D-04): Dictation, on by default like every module.
+      ["dictation", "on", null],
     ]);
     expect((v.people as Json[]).map((p) => [p.displayName, p.canEdit])).toEqual([
       ["Ada Admin", true],
@@ -338,6 +340,31 @@ describe("the read model and inheritance through the API (admin)", () => {
     await ok(sam.request("GET", "/api/v1/work-sessions"));
     await ok(put(victor, "work_zone", null, person(danaId), true));
     await ok(dana.request("GET", "/api/v1/work-sessions"));
+  });
+
+  it("Dictation off for the organization, a unit or a person: the resolver drops `dictation.use`, on brings it back (07.13.1.1.5, D-04)", async () => {
+    expect(await myPermissions(dana)).toContain("dictation.use");
+    for (const [scope, subject] of [
+      [null, everyone],
+      [backendId, everyone],
+      [null, person(danaId)],
+    ] as const) {
+      const v = await ok(put(victor, "dictation", scope, subject, false));
+      if (subject.kind === "everyone") expect(stateOf(v, "dictation").state).toBe("off");
+      else
+        expect(
+          stateOf((v.people as Json[]).find((p) => p.userId === danaId) as Json, "dictation").state,
+        ).toBe("off");
+      expect((await rowsAt(scope, subject)).map((r) => r.permission)).toEqual(["dictation.*"]);
+      expect(await myPermissions(dana), `${scope ?? "org"} ${subject.kind}`).not.toContain("dictation.use");
+      // Deny beats every role: the admin member is off too when the rule reaches them.
+      if (scope === null && subject.kind === "everyone") {
+        expect(await myPermissions(ada)).not.toContain("dictation.use");
+      }
+      await ok(put(victor, "dictation", scope, subject, true));
+      expect(await rowsAt(scope, subject)).toEqual([]);
+      expect(await myPermissions(dana)).toContain("dictation.use");
+    }
   });
 
   it("a department off reaches a team member and an admin member, not a sibling department; Backend shows it inherited", async () => {
@@ -378,6 +405,7 @@ describe("the read model and inheritance through the API (admin)", () => {
             { module: "memory", state: "on", inherited: null },
             { module: "sandbox", state: "on", inherited: null },
             { module: "browser", state: "on", inherited: null },
+            { module: "dictation", state: "on", inherited: null },
           ],
         },
       ]);
@@ -446,6 +474,8 @@ describe("the read model and inheritance through the API (admin)", () => {
     for (const [module, pattern] of [
       ["sandbox", "sandbox.*"],
       ["browser", "browser.*"],
+      // 07.13.1.1.5 (D-04): Dictation too.
+      ["dictation", "dictation.*"],
     ] as const) {
       expect(stateOf(await ok(view(victor, backendId)), module).state).toBe("on");
       expect(stateOf(await ok(put(victor, module, backendId, everyone, false)), module).state).toBe("off");

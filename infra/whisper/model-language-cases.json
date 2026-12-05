@@ -1,0 +1,25 @@
+{
+  "_comment": "07.13.1.1.5 review IN-03: the English-only rule's cases, read by both sides (isMultilingualWhisperModel in @ocw/contracts and is_multilingual in fetch-model.py) so they never drift.",
+  "englishOnly": [
+    "Systran/faster-whisper-large-v3.en",
+    "Systran/faster-whisper-small.en",
+    "openai/whisper-medium.en",
+    "Systran/faster-distil-whisper-large-v3",
+    "distil-whisper/distil-large-v3.5",
+    "org/whisper_distil_v3",
+    "nvidia/parakeet-tdt-0.6b-v2",
+    "UsefulSensors/moonshine-base",
+    "onnx-community/moonshine-tiny-ONNX",
+    "someone/whisper-small-en",
+    "someone/whisper_small_en",
+    "  Systran/Faster-Whisper-Small.EN  "
+  ],
+  "multilingual": [
+    "deepdml/faster-whisper-large-v3-turbo-ct2",
+    "Systran/faster-whisper-large-v3",
+    "Systran/faster-whisper-small",
+    "openai/whisper-large-v3-turbo",
+    "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "someone/whisper-large-v3-es-en-tuned"
+  ]
+}
