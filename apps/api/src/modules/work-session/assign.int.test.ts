@@ -386,22 +386,15 @@ describe("refusals (D-04, D-05, D-12): decided by the API, nothing written", () 
     ]);
     await ok(ana.request("POST", `/api/v1/work-sessions/${archived}/archive`));
     await retired.device.close();
+    // The closed link marks its session host_offline in the background (one more `ws:` event, seen in CI after the
+    // baseline): wait for it, so only the refusals below could change the counts.
+    await eventually(async () => (await statusOf(onRetired)) === "host_offline");
     await su.query("update app.devices set revoked_at = now() where id = $1", [retired.id]);
     await settled(stack, orgId);
 
     const all = [onLaptop, onLegacy, botSession, archived, piaOwn, onRetired];
     const ownersBefore = await Promise.all(all.map(ownerOf));
-    // The closed link marks its session offline in the background (one more `ws:` event, seen in CI after the
-    // baseline): the baseline is taken once the counts stop moving, so only the refusals below could change them.
-    const counts = () => Promise.all(all.map((id) => streamCount(`ws:${id}`)));
-    let streamsBefore = await counts();
-    await eventually(async () => {
-      await new Promise((r) => setTimeout(r, 250));
-      const again = await counts();
-      const steady = JSON.stringify(again) === JSON.stringify(streamsBefore);
-      streamsBefore = again;
-      return steady;
-    });
+    const streamsBefore = await Promise.all(all.map((id) => streamCount(`ws:${id}`)));
 
     expect((await fails(assign(pia, onLaptop), 409)).code).toBe("not_on_server");
     expect((await fails(assign(pia, onLegacy), 409)).code).toBe("not_on_server");
