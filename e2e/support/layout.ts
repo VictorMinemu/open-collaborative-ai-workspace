@@ -89,8 +89,11 @@ export async function expectTouchTargets(page: Page, root: string | Locator): Pr
 export async function captureReview(page: Page, name: string): Promise<void> {
   if (!process.env.OCW_E2E_SCREENSHOT_DIR) return;
   if (!writesScreenshots(test.info().file, process.env.OCW_E2E_SCREENSHOT_SPECS)) return;
-  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
   const viewport = page.viewportSize();
+  // A pointer resting on the toaster (a tap under a phone's top-center toasts) keeps it expanded, which pauses its
+  // timers: the pointer leaves it first (toasts sit top-center on a phone, bottom-right above), then they expire.
+  if (viewport) await page.mouse.move(4, viewport.height - 4);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
   // The pointer rests on an empty edge, so no hover state is captured by accident.
   if (viewport && viewport.width >= 1024) await page.mouse.move(viewport.width - 4, viewport.height - 4);
   await page.emulateMedia({ colorScheme: "light" });
