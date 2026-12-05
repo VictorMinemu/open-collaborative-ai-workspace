@@ -167,7 +167,7 @@ export function QueuePanel({
   );
 }
 
-function PromptMeta({ p }: { p: WorkPrompt }) {
+export function PromptMeta({ p }: { p: WorkPrompt }) {
   const name = p.authorName ?? "Someone";
   return (
     <span
@@ -198,7 +198,7 @@ function PromptMeta({ p }: { p: WorkPrompt }) {
  * A prompt's attachments in the queue (06.1, WZ-IMG-04; ADR-0045): images as small square previews (the API's webp
  * preview, never the original), other files as name chips, in send order, for every controller.
  */
-function PromptThumbs({ p }: { p: WorkPrompt }) {
+export function PromptThumbs({ p }: { p: WorkPrompt }) {
   const { apiUrl } = useRuntimeConfig();
   const images = p.attachments.filter((a) => a.isImage && a.previewUrl);
   // ADR-0045: every other file of the prompt, as a small chip with its name (it goes into the working tree).

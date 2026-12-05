@@ -92,6 +92,12 @@ export type ApprovalOutcome = z.infer<typeof ApprovalOutcome>;
 const ev = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
   z.object({ type: z.literal(type), ...shape });
 
+/**
+ * 07.13.1.1.6 (D-03, ADR-0053): the bound of one thought (`assistant.thinking`). Devices cut a thought to 8 KiB first;
+ * this bound only refuses oversized frames.
+ */
+export const ASSISTANT_THINKING_MAX_CHARS = 16_000;
+
 export const SessionEvent = z.discriminatedUnion("type", [
   ev("session.started", {
     runtime: RuntimeId.optional(),
@@ -117,7 +123,14 @@ export const SessionEvent = z.discriminatedUnion("type", [
     serviceTier: z.string().max(64).nullable().optional(),
   }),
   ev("session.state", { status: WorkSessionStatus }),
-  ev("prompt.started", { promptId: z.string().min(1).max(128) }),
+  ev("prompt.started", {
+    promptId: z.string().min(1).max(128),
+    /**
+     * 07.13.1.1.6 (D-02, ADR-0053): written by the API only, on the stored event of a prompt that was steered
+     * (`steeredInto` set) and starts as its own turn (the web's "Ran as the next turn"); a device's value is dropped.
+     */
+    fromSteer: z.literal(true).optional(),
+  }),
   /**
    * 07.13.1.1.4 (D-03, ADR-0051; the PRD's `execution.steered`): the device confirms that `promptId`, sent with
    * `delivery: "steer"`, joined the running turn of `intoPromptId`. Device-written and persisted; the API stores it only
@@ -132,6 +145,16 @@ export const SessionEvent = z.discriminatedUnion("type", [
   /** Ephemeral (never persisted with a seq). */
   ev("assistant.delta", { messageId: z.string().max(256), text: z.string() }),
   ev("assistant.message", { messageId: z.string().max(256), text: z.string() }),
+  /**
+   * 07.13.1.1.6 (D-03, ADR-0053): one finished thought of the running turn (a Claude Code thinking block, a Codex
+   * reasoning summary; never raw reasoning), after `contain()`/`redact()` on the device like assistant text. Empty text
+   * = the runtime thought without showing it (redacted or omitted thinking), shown as "Thinking". Persisted like
+   * `assistant.message`; older daemons send none and older webs ignore it.
+   */
+  ev("assistant.thinking", {
+    promptId: z.string().min(1).max(128),
+    text: z.string().max(ASSISTANT_THINKING_MAX_CHARS),
+  }),
   ev("tool.started", { toolUseId: z.string().max(256), name: z.string().max(200), summary: z.string() }),
   ev("tool.completed", {
     toolUseId: z.string().max(256),
@@ -162,6 +185,12 @@ export const SessionEvent = z.discriminatedUnion("type", [
     isError: z.boolean().optional(),
     /** The turn was interrupted by a user (the prompt is marked cancelled). */
     interrupted: z.boolean().optional(),
+    /**
+     * 07.13.1.1.6 review WR-02 (D-02, ADR-0053): written by the API only, on the stored event of a prompt that ends as a
+     * steer that never ran (steered, never joined nor started: the web's "Steer failed / cancelled"); a device's value
+     * is dropped. Absent = a turn or a joined steer, whatever its usage.
+     */
+    steerEnded: z.literal(true).optional(),
   }),
   ev("session.error", { message: z.string() }),
   /**

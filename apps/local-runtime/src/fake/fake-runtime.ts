@@ -36,6 +36,11 @@
 // `prompt.started`); the turn's answer gains one line `Steered: <first line of the steer>` per steer after the footer's
 // other lines, and each steer ends right after the main `prompt.completed` with zero usage and the same `isError` /
 // `interrupted`. No turn running, its answer already written, or a cap below the turn's mode (P-07) = the next turn.
+// Timeline (07.13.1.1.6, D-03): every turn emits one `assistant.thinking` (`FAKE_THINKING_TEXT`) after its intro and
+// before its Read. OCW_RUNTIME_FAKE_STEER_AT_STEP=1 (e2e only): a steer sent while a turn is held (by
+// OCW_RUNTIME_FAKE_HOLD_FILE) waits and joins (`prompt.steered`) only when the hold releases, as Claude Code reads steers
+// between tool steps; interrupted first, it ends cancelled (`prompt.completed`, zero usage, `interrupted`) without
+// joining. A steer sent while the turn is not held joins at once, as without the variable.
 
 import { execFile } from "node:child_process";
 import { access, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -114,6 +119,10 @@ interface FakeSession {
   steerOpen: boolean;
   /** 07.13.1.1.4: the prompts steered into the running turn, in order. */
   steered: PromptPayload[];
+  /** 07.13.1.1.6: the turn waits in `holdUntilReleased` (OCW_RUNTIME_FAKE_HOLD_FILE). */
+  held: boolean;
+  /** 07.13.1.1.6: steers sent while held with OCW_RUNTIME_FAKE_STEER_AT_STEP=1; they join when the hold releases. */
+  waitingSteers: PromptPayload[];
   aborted: boolean;
   approvals: Map<string, (outcome: ApprovalOutcome, comment?: string) => void>;
   allowAll: boolean;
@@ -128,6 +137,10 @@ interface FakeSession {
   /** 07.13.1.1: the session's `ocw_session` tools, when the daemon handed them. */
   sessionTools: SessionToolsHandle | null;
 }
+
+/** 07.13.1.1.6 (D-03): the fake's one thought per turn (the web's latest-thought line). */
+export const FAKE_THINKING_TEXT =
+  "The README should say how this project is laid out, so I'll read it before changing anything.";
 
 /** 07.18: how far ahead a fake limit resets. */
 const FAKE_LIMIT_RESET_MS = 15 * 60_000;
@@ -145,7 +158,11 @@ export interface FakeRuntimeOptions extends FullAccessGateOptions {
 
 /** A turn in flight: running, waiting on an approval, with prompts queued or steers not yet ended. */
 const busy = (s: FakeSession) =>
-  s.running !== null || s.queue.length > 0 || s.approvals.size > 0 || s.steered.length > 0;
+  s.running !== null ||
+  s.queue.length > 0 ||
+  s.approvals.size > 0 ||
+  s.steered.length > 0 ||
+  s.waitingSteers.length > 0;
 
 const EFFORTS = (levels: string[]) => levels.map((value) => ({ value, description: null }));
 const fakeModel = (id: string, displayName: string, extra: Partial<RuntimeModel> = {}): RuntimeModel => ({
@@ -243,6 +260,8 @@ export class FakeRuntime implements AgentRuntime {
   private readonly allowFullAccess: () => boolean;
   private readonly echoPrompt = process.env.OCW_RUNTIME_FAKE_ECHO === "1";
   private readonly holdFile = process.env.OCW_RUNTIME_FAKE_HOLD_FILE || null;
+  /** 07.13.1.1.6 (e2e only): a steer sent while the turn is held joins when the hold releases. */
+  private readonly steerAtStep = process.env.OCW_RUNTIME_FAKE_STEER_AT_STEP === "1";
   private readonly limitPrefix = process.env.OCW_RUNTIME_FAKE_LIMIT_PREFIX || null;
   /** How many retired sessions were woken by a prompt or settings change (07.11 D-03a; tests read it). */
   wakeUps = 0;
@@ -375,6 +394,8 @@ export class FakeRuntime implements AgentRuntime {
       turnMode: null,
       steerOpen: false,
       steered: [],
+      held: false,
+      waitingSteers: [],
       aborted: false,
       approvals: new Map(),
       allowAll: false,
@@ -422,6 +443,11 @@ export class FakeRuntime implements AgentRuntime {
       PERMISSION_MODE_RANK[cap] < PERMISSION_MODE_RANK[s.turnMode]
     ) {
       return this.prompt(sessionId, prompt);
+    }
+    // 07.13.1.1.6 (OCW_RUNTIME_FAKE_STEER_AT_STEP): the held step reads it when it ends, as Claude Code does.
+    if (this.steerAtStep && s.held) {
+      s.waitingSteers.push(prompt);
+      return;
     }
     s.steered.push(prompt);
     this.emit(s, { type: "prompt.steered", promptId: prompt.promptId, intoPromptId: running.promptId });
@@ -524,15 +550,20 @@ export class FakeRuntime implements AgentRuntime {
   private async holdUntilReleased(s: FakeSession) {
     const file = this.holdFile;
     if (!file) return;
-    while (!s.aborted) {
-      if (
-        await access(file).then(
-          () => true,
-          () => false,
+    s.held = true;
+    try {
+      while (!s.aborted) {
+        if (
+          await access(file).then(
+            () => true,
+            () => false,
+          )
         )
-      )
-        return;
-      await sleep(50);
+          return;
+        await sleep(50);
+      }
+    } finally {
+      s.held = false;
     }
   }
 
@@ -726,6 +757,8 @@ export class FakeRuntime implements AgentRuntime {
         throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
       }
       await this.stream(s, `${pid}-intro`, "I'll start by reading the project README to get oriented. ");
+      // 07.13.1.1.6 (D-03): one finished thought per turn, before its first tool.
+      if (!s.aborted) this.emit(s, { type: "assistant.thinking", promptId: pid, text: FAKE_THINKING_TEXT });
       await sleep(this.delayMs);
       if (!s.aborted) {
         const readId = `${pid}-read`;
@@ -742,6 +775,13 @@ export class FakeRuntime implements AgentRuntime {
       }
       const target = `notes/ocw-change-${turn}.md`;
       if (!s.aborted && mode !== "plan") await this.holdUntilReleased(s);
+      // 07.13.1.1.6: the held step ended; the steers that waited for it join now, in order (interrupted: they end below).
+      if (!s.aborted) {
+        for (const waiting of s.waitingSteers.splice(0)) {
+          s.steered.push(waiting);
+          this.emit(s, { type: "prompt.steered", promptId: waiting.promptId, intoPromptId: pid });
+        }
+      }
       if (!s.aborted && mode !== "plan") {
         const { outcome, comment } = await this.askApproval(s, mode, "Write", `Create ${target}`, [target]);
         if (s.aborted) {
@@ -795,6 +835,15 @@ export class FakeRuntime implements AgentRuntime {
         usage: { inputTokens: 0, outputTokens: 0 },
         ...(isError ? { isError: true } : {}),
         ...(interrupted ? { interrupted: true } : {}),
+      });
+    }
+    // 07.13.1.1.6: a steer still waiting for the held step never joined: it ends cancelled, zero usage.
+    for (const waiting of s.waitingSteers.splice(0)) {
+      this.emit(s, {
+        type: "prompt.completed",
+        promptId: waiting.promptId,
+        usage: { inputTokens: 0, outputTokens: 0 },
+        interrupted: true,
       });
     }
     s.running = null;

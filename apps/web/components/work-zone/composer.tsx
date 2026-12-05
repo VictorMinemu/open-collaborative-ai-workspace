@@ -43,10 +43,11 @@ import { currentModelControl, ModelPicker } from "./model-picker";
 import { PermissionMenu } from "./permission-menu";
 import { ReasoningMenu } from "./reasoning-menu";
 import {
+  composerQueueHint,
+  composerShortcut,
   composerSteer,
   STEER_TOOLTIP,
   silentSteerFailure,
-  steerShortcutAction,
   steerShortcutLabel,
 } from "./steer";
 
@@ -97,6 +98,8 @@ export function Composer({
   apiRef,
   above,
   below,
+  steerableFirst = null,
+  onSteerFirst,
 }: {
   /** Receives `addFiles` for drops on the session pane. */
   apiRef?: RefObject<ComposerApi | null>;
@@ -110,6 +113,10 @@ export function Composer({
   above?: ReactNode;
   /** Attached under the card (ref-4 footer strip). */
   below?: ReactNode;
+  /** 07.13.1.1.6 (D-01): the first queued prompt that may be steered (`firstSteerable`), for the empty-composer key. */
+  steerableFirst?: WorkPrompt | null;
+  /** 07.13.1.1.6 (D-01): steers `steerableFirst` (⌘/Ctrl+Shift+Enter in an empty composer). */
+  onSteerFirst?: () => void;
 }) {
   const queue = useQueuePrompt(session.id);
   const command = useSessionCommand(session.id);
@@ -215,7 +222,7 @@ export function Composer({
       setText("");
       tray.reset();
       setServerRefusals({});
-      if (willQueue) toast.success(`Queued #${queued + 1}`, { description: "Runs after the current turn" });
+      // 07.13.1.1.6 (D-01): a queued prompt shows in the chat itself, with Steer under it, so no "Queued" toast.
     } catch (err) {
       // ADR-0045: a refusal that names one file (too large, a reserved name) marks that file's chip with the reason.
       const attachmentId = refusedAttachment(err);
@@ -271,7 +278,8 @@ export function Composer({
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     // D-08: ⌘/Ctrl+Shift+Enter steers while Steer is offered; plain Shift+Enter still inserts a newline. Review IN-05:
     // with files in the tray the key says why it did not steer instead of doing nothing.
-    const shortcut = steerShortcutAction(steerMode);
+    // 07.13.1.1.6 (D-01): an empty composer steers the first steerable queued prompt instead.
+    const shortcut = composerShortcut({ mode: steerMode, text, first: steerableFirst });
     if (
       e.key === "Enter" &&
       e.shiftKey &&
@@ -281,6 +289,7 @@ export function Composer({
     ) {
       e.preventDefault();
       if (shortcut === "explain") toast.info(STEER_FILES_NOTE);
+      else if (shortcut === "steer-first") onSteerFirst?.();
       else void steerSubmit();
       return;
     }
@@ -297,7 +306,7 @@ export function Composer({
     : session.status === "host_offline"
       ? `${session.deviceName} is offline — prompts wait in the queue`
       : willQueue
-        ? `Will run after the current turn · #${queued + 1} in queue`
+        ? composerQueueHint(steerMode === "ready", queued + 1)
         : null;
   const showPending = session.settings.pending && phone;
 

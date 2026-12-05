@@ -250,16 +250,34 @@ test.describe("work zone browser", () => {
         .getByTestId("composer")
         .fill([line("open", { url: site.url("/") }), line("snapshot", { expect: "Fixture app" })].join("\n"));
       await page.getByTestId("send-prompt").click();
+      // The tool card is in the timeline; the work log keeps only the latest tool visible and folds the turn once it
+      // ends (07.13.1.1.6), so it is attached, not shown.
       await expect(
         page
           .getByTestId("tool-card")
           .filter({ hasText: `Opened ${site.host}` })
           .first(),
-      ).toBeVisible({
+      ).toBeAttached({
         timeout: COLD,
       });
       await expect(browserAnswer(page, /Contains .Fixture app.: yes/)).toBeVisible({ timeout: TURN });
       await idle(page);
+      // 07.13.1.1.6 review IN-02: the folded tool row is really shown once its turn's fold and work group are opened.
+      const turn = page
+        .locator(`[data-turn]`)
+        .filter({ has: page.getByTestId("tool-card") })
+        .last();
+      await turn.getByTestId("turn-summary").first().click();
+      for (const row of await turn.locator('[data-testid="tool-group"] > button').all()) {
+        if ((await row.getAttribute("aria-expanded")) === "false") await row.click();
+      }
+      await expect(
+        turn
+          .getByTestId("tool-card")
+          .filter({ hasText: `Opened ${site.host}` })
+          .first(),
+      ).toBeVisible();
+      await turn.getByTestId("turn-summary").first().click();
 
       const panel = await openBrowserTab(page, mobile);
       await expect(panel).toHaveAttribute("data-state", "live", { timeout: 20_000 });

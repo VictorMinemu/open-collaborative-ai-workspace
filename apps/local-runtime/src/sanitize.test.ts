@@ -1,6 +1,15 @@
 import type { SessionEvent } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { contain, redact, sanitizeEvent, sanitizeValue, truncateBytes } from "./sanitize.js";
+import {
+  contain,
+  redact,
+  sanitizeEvent,
+  sanitizeValue,
+  THINKING_MAX_BYTES,
+  TOOL_OUTPUT_MAX_BYTES,
+  TOOL_SUMMARY_MAX_CHARS,
+  truncateBytes,
+} from "./sanitize.js";
 
 describe("07.18 pool tokens never leave the device (D-13)", () => {
   // Joined at runtime, so no credential literal lives in the repo.
@@ -123,6 +132,81 @@ describe("sanitizeEvent()", () => {
     const out = sanitizeEvent(event, [ROOT], HOME);
     expect(out).toMatchObject({ summary: "Edit src/x.ts", paths: ["src/x.ts", "~/.ssh/config"] });
     expect(JSON.stringify(out)).not.toContain("/Users/");
+  });
+
+  it("07.13.1.1.6 (D-03): a thought leaves repo-relative, its key redacted", () => {
+    const event: SessionEvent = {
+      type: "assistant.thinking",
+      promptId: "p",
+      text: `I'll read ${ROOT}/src/a.ts with ${ANTHROPIC} first.`,
+    };
+    const out = sanitizeEvent(event, [ROOT], HOME);
+    expect(out).toEqual({
+      type: "assistant.thinking",
+      promptId: "p",
+      text: "I'll read src/a.ts with [REDACTED:anthropic-key] first.",
+    });
+    expect(JSON.stringify(out)).not.toContain("/Users/");
+  });
+
+  it("07.13.1.1.6 (D-03): a thought's bound on the device is 8 KiB", () => {
+    expect(THINKING_MAX_BYTES).toBe(8 * 1024);
+  });
+
+  // Review WR-04: redaction needs a whole token; the bound comes after it, so a cut never leaves a token's prefix.
+  const pat = ["github", "pat", "11ABCDEFGHIJ0123456789abcdefghij"].join("_");
+  const straddling = (bound: number) => `${"x".repeat(bound - 20)} ${pat} and more text after it`;
+
+  it("review WR-04: a thought is redacted before its 8 KiB cut, so a token across the cut never leaks a prefix", () => {
+    const event: SessionEvent = {
+      type: "assistant.thinking",
+      promptId: "p",
+      text: straddling(THINKING_MAX_BYTES),
+    };
+    const out = sanitizeEvent(event, [ROOT], HOME) as Extract<SessionEvent, { type: "assistant.thinking" }>;
+    expect(out.text).not.toContain("github_pat_");
+    expect(out.text).not.toContain("11ABCDEF");
+    expect(Buffer.byteLength(out.text.split("\n…")[0] ?? "", "utf8")).toBeLessThanOrEqual(THINKING_MAX_BYTES);
+  });
+
+  it("review WR-04: a long thought is cut once, on a word boundary, with the marker", () => {
+    const event: SessionEvent = { type: "assistant.thinking", promptId: "p", text: "word ".repeat(3000) };
+    const out = sanitizeEvent(event, [ROOT], HOME) as Extract<SessionEvent, { type: "assistant.thinking" }>;
+    const [kept, marker] = out.text.split("\n…");
+    expect(kept).toMatch(/word$/);
+    expect(Buffer.byteLength(kept ?? "", "utf8")).toBeLessThanOrEqual(THINKING_MAX_BYTES);
+    expect(marker).toMatch(/^\[truncated \d+ bytes\]$/);
+    const short: SessionEvent = { type: "assistant.thinking", promptId: "p", text: "short" };
+    expect(sanitizeEvent(short, [ROOT], HOME)).toEqual(short);
+  });
+
+  it("review WR-04: a failed tool's summary is redacted before its 200-character cut", () => {
+    const event: SessionEvent = {
+      type: "tool.completed",
+      toolUseId: "t",
+      ok: false,
+      summary: `Bash failed: ${"x".repeat(170)} ${pat} and more`,
+    };
+    const out = sanitizeEvent(event, [ROOT], HOME) as Extract<SessionEvent, { type: "tool.completed" }>;
+    expect(out.summary).not.toContain("github_pat_");
+    expect(out.summary).not.toContain("11ABCDEF");
+    expect(out.summary.length).toBeLessThanOrEqual(TOOL_SUMMARY_MAX_CHARS);
+  });
+
+  it("review WR-04: a tool's output is redacted before its 4 KiB cut too", () => {
+    const event: SessionEvent = {
+      type: "tool.completed",
+      toolUseId: "t",
+      ok: true,
+      summary: "Bash completed",
+      output: straddling(TOOL_OUTPUT_MAX_BYTES),
+    };
+    const out = sanitizeEvent(event, [ROOT], HOME) as Extract<SessionEvent, { type: "tool.completed" }>;
+    expect(out.output).not.toContain("github_pat_");
+    expect(out.output).not.toContain("11ABCDEF");
+    expect(Buffer.byteLength(out.output?.split("\n…")[0] ?? "", "utf8")).toBeLessThanOrEqual(
+      TOOL_OUTPUT_MAX_BYTES,
+    );
   });
 
   it("does not mutate the input event", () => {

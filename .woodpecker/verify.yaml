@@ -79,8 +79,7 @@ steps:
     environment: *env
     commands:
       # Only verify starts testcontainers (apps/api integration tests), and the slot lease keeps one verify at a time.
-      - docker ps -aq --filter label=org.testcontainers=true | xargs -r docker rm -fv
-      - rm -rf "$${W}"
-      - sh infra/ci/slot-lease.sh release
+      # Only the run that holds the slot cleans it: a run that gave up waiting must not touch the holder's containers.
+      - if sh infra/ci/slot-lease.sh holds; then docker ps -aq --filter label=org.testcontainers=true | xargs -r docker rm -fv && rm -rf "$${W}" && sh infra/ci/slot-lease.sh release; else echo "slot-lease - this run never held the slot, nothing of it is cleaned"; fi
     when:
       status: [success, failure]

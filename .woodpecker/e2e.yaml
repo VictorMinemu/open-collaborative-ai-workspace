@@ -66,9 +66,10 @@ variables:
     # none and keeps its theme and pointer). The `review-screenshots` step keeps only `07131114-*.png` from this folder.
     # 07.13.1.1.1-08 (D-11) reviewed account-pool-health; one spec per phase review, so 07.13.1.1.2-05 (D-10) replaced
     # it with work-zone-session-settle, 07.13.1.1.3-02 (D-08) with work-zone-start-mode, and 07.13.1.1.4-04 (D-10)
-    # replaces that with work-zone-steer (as .github/workflows/ci.yml).
+    # replaces that with work-zone-steer (as .github/workflows/ci.yml). 07.13.1.1.6 (D-09) adds work-zone-timeline
+    # beside it, and the step keeps its `07131116-*.png` too.
     OCW_E2E_SCREENSHOT_DIR: /home/ocw-ci/ws/e2e-${PROJECT}/review-screenshots
-    OCW_E2E_SCREENSHOT_SPECS: work-zone-steer
+    OCW_E2E_SCREENSHOT_SPECS: work-zone-steer,work-zone-timeline
 
 steps:
   - name: ci-image
@@ -134,9 +135,10 @@ steps:
       - pnpm e2e --project=${PROJECT} --global-timeout=4800000
       - cat e2e/test-results/realtime-latency.json || true
 
-  # 07.13.1.1-08 (D-09; 07.13.1.1.4 D-10): the owner's review screenshots, on success and on failure. Only files
-  # named `07131114-*.png` leave the workspace (never the folder, the report or traces: T-07.13.1.1-08-01); none is
-  # not an error. They go to the artifacts directory the failure-logs step uses.
+  # 07.13.1.1-08 (D-09; 07.13.1.1.4 D-10; 07.13.1.1.6 D-09 adds work-zone-timeline): the owner's review screenshots,
+  # on success and on failure. Only files named `07131114-*.png` or `07131116-*.png` leave the workspace (never the
+  # folder, the report or traces: T-07.13.1.1-08-01); none is not an error. They go to the artifacts directory the
+  # failure-logs step uses.
   - name: review-screenshots
     image: ocw-ci:${CI_COMMIT_SHA}
     pull: false
@@ -144,7 +146,7 @@ steps:
     environment: *env
     commands:
       - out="/home/ocw-ci/artifacts/$${CI_PIPELINE_NUMBER}-e2e-${PROJECT}/review-screenshots" && mkdir -p "$${out}"
-      - find "$${OCW_E2E_SCREENSHOT_DIR}" -maxdepth 1 -type f -name '07131114-*.png' -exec cp {} "$${out}/" \; 2>/dev/null || true
+      - find "$${OCW_E2E_SCREENSHOT_DIR}" -maxdepth 1 -type f \( -name '07131114-*.png' -o -name '07131116-*.png' \) -exec cp {} "$${out}/" \; 2>/dev/null || true
       - echo "$$(ls "$${out}" | wc -l) review screenshots kept on woodpecker-dind at $${out}"
     when:
       status: [success, failure]
@@ -170,8 +172,7 @@ steps:
     volumes: [*docker_sock, *shared]
     environment: *env
     commands:
-      - sh infra/ci/slot-reset.sh
-      - rm -rf "$${W}"
-      - sh infra/ci/slot-lease.sh release
+      # Only the run that holds the slot cleans it: a run that gave up waiting must not wipe the holder's workspace.
+      - if sh infra/ci/slot-lease.sh holds; then sh infra/ci/slot-reset.sh && rm -rf "$${W}" && sh infra/ci/slot-lease.sh release; else echo "slot-lease - this run never held the slot, nothing of it is cleaned"; fi
     when:
       status: [success, failure]

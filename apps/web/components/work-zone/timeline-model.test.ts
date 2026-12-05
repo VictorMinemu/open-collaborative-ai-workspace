@@ -1,0 +1,617 @@
+import type { SessionEvent, WorkApproval, WorkPrompt } from "@ocw/contracts";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { LiveSession } from "@/lib/use-live-session";
+import { buildItems, type Item } from "./event-stream";
+import { ThoughtLine } from "./thought-line";
+import {
+  buildTurnView,
+  liveTurnId,
+  looseSteering,
+  QUEUED_SHOWN,
+  queuedPrompts,
+  queuePositionLabel,
+  type SegmentEntry,
+  STEER_MARK_TEXT,
+  STEER_WAITING_TOOLTIP,
+  segmentLabel,
+  showAllQueuedLabel,
+  workingLabel,
+  workSummary,
+} from "./timeline-model";
+import { groupTurns, type Turn } from "./turn-summary";
+
+/**
+ * 07.13.1.1.6 (D-02, D-03, D-04): the pure model of the Work Zone timeline. A turn reduces to segments (split at each
+ * joined steer), each of notes and work groups with a summary in words; a running turn has one live block.
+ */
+
+const P1 = "00000000-0000-4000-8000-000000000001";
+const P2 = "00000000-0000-4000-8000-000000000002";
+const P3 = "00000000-0000-4000-8000-000000000003";
+const T0 = Date.parse("2026-12-04T10:00:00.000Z");
+const zero = { inputTokens: 0, outputTokens: 0 };
+
+/** Event `i` happens `i` seconds after T0, so durations are easy to read. */
+function live(
+  events: SessionEvent[],
+  prompts: WorkPrompt[] = [],
+  approvals: WorkApproval[] = [],
+): LiveSession {
+  return {
+    session: {} as LiveSession["session"],
+    prompts,
+    approvals,
+    events: events.map((event, i) => ({
+      seq: i + 1,
+      at: new Date(T0 + (i + 1) * 1000).toISOString(),
+      event,
+    })),
+    streaming: {},
+    changes: null,
+    lastSeq: events.length,
+  };
+}
+
+const prompt = (id: string, over: Partial<WorkPrompt> = {}): WorkPrompt =>
+  ({
+    id,
+    status: "running",
+    body: id,
+    position: 0,
+    createdAt: new Date(T0).toISOString(),
+    dispatchedAt: null,
+    completedAt: null,
+    attachments: [],
+    authorAgent: null,
+    steeredInto: null,
+    ...over,
+  }) as WorkPrompt;
+
+const approval = (id: string, status: WorkApproval["status"]): WorkApproval =>
+  ({ id, status, decision: status === "approved" ? "once" : null }) as unknown as WorkApproval;
+
+/** Plan 01 adds `assistant.thinking` to the contract in the same wave; read structurally until then. */
+const thought = (text: string, promptId = P1) =>
+  ({ type: "assistant.thinking", promptId, text }) as unknown as SessionEvent;
+const started = (promptId = P1, over: object = {}) =>
+  ({ type: "prompt.started", promptId, ...over }) as SessionEvent;
+const toolStart = (id: string, name: string): SessionEvent => ({
+  type: "tool.started",
+  toolUseId: id,
+  name,
+  summary: `${name} ${id}`,
+});
+const toolDone = (id: string): SessionEvent => ({
+  type: "tool.completed",
+  toolUseId: id,
+  ok: true,
+  summary: "ok",
+});
+const note = (id: string, text: string): SessionEvent => ({ type: "assistant.message", messageId: id, text });
+const ask = (approvalId: string, tool = "Write"): SessionEvent =>
+  ({ type: "approval.requested", approvalId, tool, summary: `${tool} b.ts` }) as SessionEvent;
+const completed = (promptId = P1, over: object = {}) =>
+  ({
+    type: "prompt.completed",
+    promptId,
+    usage: { inputTokens: 10, outputTokens: 5 },
+    ...over,
+  }) as SessionEvent;
+const steered = (promptId = P2, intoPromptId = P1): SessionEvent => ({
+  type: "prompt.steered",
+  promptId,
+  intoPromptId,
+});
+
+function turnOf(events: SessionEvent[], prompts: WorkPrompt[], approvals: WorkApproval[] = []): Turn {
+  const turns = groupTurns(buildItems(live(events, prompts, approvals)), prompts);
+  const turn = turns.find((t) => t.promptId === P1) ?? turns.find((t) => t.promptId !== null);
+  if (!turn) throw new Error("no turn");
+  return turn;
+}
+
+/** What an entry is, in one short word, so a segment reads as a list. */
+const shape = (e: SegmentEntry): string =>
+  e.kind === "group" ? `group(${e.members.map(kindName).join(",")})` : kindName(e.item);
+const kindName = (i: Item): string =>
+  i.kind === "tool" ? i.name : i.kind === "approval" ? `approval:${i.approval?.status ?? "?"}` : i.kind;
+
+describe("workSummary", () => {
+  it("says what the work did, in words, by kind of tool", () => {
+    const names = [
+      "Read",
+      "Read",
+      "Read",
+      "Read",
+      "Bash",
+      "Bash",
+      "Bash",
+      "WebSearch",
+      "WebSearch",
+      "WebSearch",
+    ];
+    expect(workSummary(names)).toBe("Read 4 files, ran 3 commands, searched the web 3 times");
+  });
+
+  it.each([
+    [["Read"], "Read 1 file"],
+    [["Write", "Edit"], "Edited 2 files"],
+    [["Grep"], "Searched the code once"],
+    [["Glob", "grep"], "Searched the code 2 times"],
+    [["WebFetch", "WebFetch"], "Fetched 2 pages"],
+    [["WebSearch"], "Searched the web once"],
+    [["ocw_browser_open"], "Used the browser once"],
+    [["ocw_browser_open", "ocw_browser_click"], "Used the browser 2 times"],
+    [["TodoWrite"], "Updated the plan"],
+    [["TodoWrite", "TodoWrite"], "Updated the plan 2 times"],
+    [["Task"], "Ran 1 subagent"],
+    [["Task", "Agent"], "Ran 2 subagents"],
+    [["ocw_session_rename"], "Updated the session"],
+    [["commandExecution"], "Ran 1 command"],
+    [["fileChange", "apply_patch"], "Edited 2 files"],
+    [["mcp__x__y", "Read"], "Read 1 file, used 1 other tool"],
+    [["mcp__x__y"], "Used 1 tool"],
+    [["mcp__x__y", "mcp__x__z"], "Used 2 tools"],
+    [["Readme"], "Used 1 tool"],
+    [[], ""],
+  ])("%j → %s", (names, text) => {
+    expect(workSummary(names)).toBe(text);
+  });
+});
+
+describe("buildTurnView › work groups", () => {
+  const doneEvents: SessionEvent[] = [
+    started(),
+    note("m1", "Looking at the code"),
+    thought("Plan the change"),
+    toolStart("t1", "Read"),
+    toolDone("t1"),
+    ask("a1"),
+    toolStart("t2", "Write"),
+    toolDone("t2"),
+    note("m2", "Done."),
+    completed(),
+  ];
+
+  it("a done turn is one worked segment: one group of thoughts, tools and resolved approvals; its notes stay visible", () => {
+    const turn = turnOf(doneEvents, [prompt(P1, { status: "completed" })], [approval("a1", "approved")]);
+    const view = buildTurnView(turn, []);
+    expect(view.segments).toHaveLength(1);
+    const [seg] = view.segments;
+    expect(seg).toMatchObject({
+      label: "worked",
+      done: true,
+      startedAt: turn.startedAt,
+      endedAt: turn.endedAt,
+    });
+    expect(seg?.entries.map(shape)).toEqual(["group(thinking,Read,approval:approved,Write)"]);
+    // Review IN-06 (D-04): assistant text between tool runs stays visible below the fold, never inside it.
+    expect(seg?.pinned.map((i) => (i.kind === "assistant" ? i.text : i.kind))).toEqual([
+      "Looking at the code",
+    ]);
+    const group = seg?.entries[0];
+    if (group?.kind !== "group") throw new Error("expected a group");
+    expect(group.tools.map((t) => t.name)).toEqual(["Read", "Write"]);
+    expect(group.thoughts.map((t) => t.text)).toEqual(["Plan the change"]);
+    expect(group.summary).toBe("Read 1 file, edited 1 file");
+    expect(group.liveTool).toBeNull();
+    expect(group.key).toBe(`g-${group.members[0]?.key}`);
+    expect(view).toMatchObject({ live: null, steers: [], waiting: [], mark: null });
+    expect(turn.finalMessage?.text).toBe("Done.");
+  });
+
+  it("review WR-12: a group of thoughts without text (Codex summaries off) reads Thinking and is textless", () => {
+    const turn = turnOf(
+      [started(), thought(""), thought("  "), note("m1", "Answer"), completed()],
+      [prompt(P1)],
+    );
+    const [group] = buildTurnView(turn, []).segments[0]?.entries ?? [];
+    expect(group?.kind === "group" && group.summary).toBe("Thinking");
+    expect(group?.kind === "group" && group.textless).toBe(true);
+    const mixed = turnOf(
+      [started(), thought(""), thought("Plan"), note("m1", "A"), completed()],
+      [prompt(P1)],
+    );
+    const [both] = buildTurnView(mixed, []).segments[0]?.entries ?? [];
+    expect(both?.kind === "group" && both.summary).toBe("Thought");
+    expect(both?.kind === "group" && both.textless).toBe(false);
+  });
+
+  it("a group of thoughts only reads Thought", () => {
+    const turn = turnOf([started(), thought("Hmm"), note("m1", "Answer"), completed()], [prompt(P1)]);
+    const view = buildTurnView(turn, []);
+    expect(view.segments[0]?.entries.map(shape)).toEqual(["group(thinking)"]);
+    const [group] = view.segments[0]?.entries ?? [];
+    expect(group?.kind === "group" && group.summary).toBe("Thought");
+  });
+
+  it("a running turn's last group shows its latest tool live and sums up the earlier ones; the turn has a live block", () => {
+    const events = [
+      started(),
+      note("m1", "Looking"),
+      thought("Plan"),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      toolStart("t2", "Bash"),
+    ];
+    const turn = turnOf(events, [prompt(P1)]);
+    const view = buildTurnView(turn, []);
+    const [seg] = view.segments;
+    expect(seg?.done).toBe(false);
+    expect(seg?.endedAt).toBeNull();
+    expect(seg?.entries.map(shape)).toEqual(["assistant", "group(thinking,Read,Bash)"]);
+    const group = seg?.entries.at(-1);
+    if (group?.kind !== "group") throw new Error("expected a group");
+    expect(group.liveTool?.name).toBe("Bash");
+    expect(group.earlierSummary).toBe("Read 1 file");
+    expect(group.summary).toBe("Read 1 file, ran 1 command");
+    expect(view.live?.startedAt).toBe(turn.startedAt);
+    expect(view.live?.thought).toMatchObject({ kind: "thinking", text: "Plan" });
+    expect(view.live?.tool).toMatchObject({ kind: "tool", name: "Bash", done: null });
+  });
+
+  it("review WR-03: a turn without a completion the session no longer runs has no live block and keeps its last tool", () => {
+    const events = [started(), toolStart("t1", "Read"), toolDone("t1"), toolStart("t2", "Bash")];
+    const view = buildTurnView(turnOf(events, [prompt(P1)]), [], false);
+    expect(view.live).toBeNull();
+    const group = view.segments[0]?.entries.at(-1);
+    if (group?.kind !== "group") throw new Error("expected a group");
+    expect(group.liveTool).toBeNull();
+    expect(group.earlierSummary).toBe("");
+    expect(group.summary).toBe("Read 1 file, ran 1 command");
+    expect(group.tools.map((t) => t.name)).toEqual(["Read", "Bash"]);
+  });
+
+  it("review WR-03: only the last open turn of a session that runs turns is live", () => {
+    const open = (promptId: string | null, done = false) => ({ promptId, done }) as Turn;
+    const turns = [open(P1), open(null), open(P2, true), open(P3)];
+    expect(liveTurnId(turns, { status: "running" })).toBe(P3);
+    expect(liveTurnId(turns, { status: "waiting_approval" })).toBe(P3);
+    for (const status of ["idle", "host_offline", "completed", "failed"] as const) {
+      expect(liveTurnId(turns, { status })).toBeNull();
+    }
+    expect(liveTurnId([open(P1, true)], { status: "running" })).toBeNull();
+  });
+
+  it("a group followed by a note is settled while the turn runs; the live block keeps the turn's last tool", () => {
+    const events = [
+      started(),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      toolStart("t2", "Bash"),
+      toolDone("t2"),
+      note("m1", "Now the tests"),
+    ];
+    const view = buildTurnView(turnOf(events, [prompt(P1)]), []);
+    expect(view.segments[0]?.entries.map(shape)).toEqual(["group(Read,Bash)", "assistant"]);
+    const [group] = view.segments[0]?.entries ?? [];
+    expect(group?.kind === "group" && group.liveTool).toBeNull();
+    expect(group?.kind === "group" && group.earlierSummary).toBe("");
+    expect(view.live?.tool?.name).toBe("Bash");
+    expect(view.live?.thought).toBeNull();
+  });
+
+  it("a pending approval splits the tools around it and stays its own entry; once approved it joins the group", () => {
+    const events = [started(), toolStart("t1", "Read"), toolDone("t1"), ask("a1"), toolStart("t2", "Write")];
+    const pending = buildTurnView(turnOf(events, [prompt(P1)], [approval("a1", "pending")]), []);
+    expect(pending.segments[0]?.entries.map(shape)).toEqual([
+      "group(Read)",
+      "approval:pending",
+      "group(Write)",
+    ]);
+    const approved = buildTurnView(turnOf(events, [prompt(P1)], [approval("a1", "approved")]), []);
+    expect(approved.segments[0]?.entries.map(shape)).toEqual(["group(Read,approval:approved,Write)"]);
+  });
+
+  it("a done turn pins its errors, pending approvals and account switches outside the fold", () => {
+    const events: SessionEvent[] = [
+      started(),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      { type: "session.error", message: "boom" },
+      { type: "account.switched", fromLabel: "A", toLabel: "B", reason: "unavailable", until: null },
+      ask("a1"),
+      toolStart("t2", "Write"),
+      toolDone("t2"),
+      completed(P1, { isError: true }),
+    ];
+    const turn = turnOf(events, [prompt(P1, { status: "failed" })], [approval("a1", "pending")]);
+    const [seg] = buildTurnView(turn, []).segments;
+    expect(seg?.entries.map(shape)).toEqual(["group(Read,Write)"]);
+    expect(seg?.pinned.map(kindName)).toEqual(["error", "system", "approval:pending"]);
+  });
+
+  it("while the turn runs, errors and account switches stay in place", () => {
+    const events: SessionEvent[] = [
+      started(),
+      toolStart("t1", "Read"),
+      { type: "session.error", message: "boom" },
+      { type: "account.switched", fromLabel: "A", toLabel: "B", reason: "unavailable", until: null },
+    ];
+    const [seg] = buildTurnView(turnOf(events, [prompt(P1)]), []).segments;
+    expect(seg?.entries.map(shape)).toEqual(["group(Read)", "error", "system"]);
+    expect(seg?.pinned).toEqual([]);
+  });
+});
+
+describe("buildItems › assistant.thinking", () => {
+  it("is a thinking item at its event position, empty text kept", () => {
+    const items = buildItems(
+      live([started(), thought("Reading the README"), toolStart("t1", "Read"), thought("")], [prompt(P1)]),
+    );
+    expect(items.map((i) => i.kind)).toEqual(["prompt", "thinking", "tool", "thinking"]);
+    expect(items[1]).toEqual({
+      kind: "thinking",
+      key: "e2",
+      at: new Date(T0 + 2000).toISOString(),
+      promptId: P1,
+      text: "Reading the README",
+    });
+    expect(items[3]).toMatchObject({ kind: "thinking", text: "" });
+  });
+
+  it("ignores a malformed thought", () => {
+    const bad = { type: "assistant.thinking", promptId: P1 } as unknown as SessionEvent;
+    expect(buildItems(live([bad])).length).toBe(0);
+  });
+});
+
+describe("ThoughtLine", () => {
+  it("renders the thought as plain text, clamped to 2 lines, with a brain icon hidden from screen readers", () => {
+    const html = renderToStaticMarkup(createElement(ThoughtLine, { text: "Checking <b>tests</b>" }));
+    expect(html).toContain('data-testid="thought-line"');
+    expect(html).toContain("line-clamp-2");
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain("Checking &lt;b&gt;tests&lt;/b&gt;");
+  });
+
+  it("says Thinking for an empty live thought and renders nothing for an empty settled one", () => {
+    expect(renderToStaticMarkup(createElement(ThoughtLine, { text: "", live: true }))).toContain("Thinking");
+    expect(renderToStaticMarkup(createElement(ThoughtLine, { text: "" }))).toBe("");
+  });
+});
+
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
+
+describe("buildTurnView › steers split the turn", () => {
+  // e1 started · e2-e3 Read · e4 steer P2 joins · e5-e6 Write · e7 final message · e8 P1 ends · e9 P2 ends (zero)
+  const events: SessionEvent[] = [
+    started(),
+    toolStart("t1", "Read"),
+    toolDone("t1"),
+    steered(P2),
+    toolStart("t2", "Write"),
+    toolDone("t2"),
+    note("m1", "Done, b.ts too"),
+    completed(),
+    completed(P2, { usage: zero }),
+  ];
+  const done = [prompt(P1, { status: "completed" }), prompt(P2, { status: "completed", steeredInto: P1 })];
+
+  it("work before the join is Worked, the steer sits after it, work after it is Continued", () => {
+    const turn = turnOf(events, done);
+    const view = buildTurnView(turn, done);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked", "continued"]);
+    const [worked, continued] = view.segments;
+    expect(worked?.entries.map(shape)).toEqual(["group(Read)"]);
+    expect(continued?.entries.map(shape)).toEqual(["group(Write)"]);
+    expect(view.steers.map((s) => s.promptId)).toEqual([P2]);
+    expect(worked?.after.map((s) => s.promptId)).toEqual([P2]);
+    expect(continued?.after).toEqual([]);
+    expect(worked).toMatchObject({ startedAt: at(1), endedAt: at(4), done: true });
+    expect(continued).toMatchObject({ startedAt: at(4), endedAt: turn.endedAt, done: true });
+    expect(turn.endedAt).toBe(at(8));
+    expect(worked && segmentLabel(worked)).toBe("Worked for 3s");
+    expect(continued && segmentLabel(continued)).toBe("Continued for 4s");
+    expect(view.mark).toBeNull();
+    expect(turn.finalMessage?.text).toBe("Done, b.ts too");
+  });
+
+  it("while the turn runs, the work before the join is folded and the Continued segment is live", () => {
+    const running = [prompt(P1), prompt(P2, { status: "running", steeredInto: P1 })];
+    const view = buildTurnView(turnOf(events.slice(0, 5), running), running);
+    const [worked, continued] = view.segments;
+    expect(worked?.done).toBe(true);
+    expect(continued).toMatchObject({ label: "continued", done: false, endedAt: null });
+    const last = continued?.entries.at(-1);
+    expect(last?.kind === "group" && last.liveTool?.name).toBe("Write");
+    expect(view.live?.tool?.name).toBe("Write");
+  });
+
+  it("review IN-08: a steer that joins before any work sits before the work, never after an empty Worked for 0s", () => {
+    const early = [
+      started(),
+      steered(P2),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      note("m1", "ok"),
+      completed(),
+    ];
+    const view = buildTurnView(turnOf(early, done), done);
+    expect(view.before.map((s) => s.promptId)).toEqual([P2]);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked"]);
+    expect(view.segments[0]?.entries.map(shape)).toEqual(["group(Read)"]);
+    expect(view.segments[0]?.after).toEqual([]);
+    expect(view.segments[0]?.startedAt).toBe(at(2));
+    expect(view.steers.map((s) => s.promptId)).toEqual([P2]);
+  });
+
+  it("a done turn drops an empty Continued segment and keeps an empty Worked one", () => {
+    const late = [
+      started(),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      steered(P2),
+      note("m1", "ok"),
+      completed(),
+    ];
+    const view = buildTurnView(turnOf(late, done), done);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked"]);
+    expect(view.segments[0]?.after.map((s) => s.promptId)).toEqual([P2]);
+
+    const first = [started(), steered(P2), note("m1", "ok"), completed()];
+    const empty = buildTurnView(turnOf(first, done), done);
+    expect(empty.segments.map((s) => s.label)).toEqual(["worked"]);
+    expect(empty.segments[0]?.entries).toEqual([]);
+    expect(empty.segments[0]?.after).toEqual([]);
+    expect(empty.before.map((s) => s.promptId)).toEqual([P2]);
+    expect(empty.steers.map((s) => s.promptId)).toEqual([P2]);
+  });
+
+  it.each([
+    ["the result's receipt (steered after the answer, before the turn ends)", [steered(P2), completed()]],
+    ["a late receipt after the turn ended (Codex race)", [completed(), steered(P2)]],
+    ["a receipt after the answer and a trailing thought", [thought(""), steered(P2), completed()]],
+  ])("review CR-01: %s never folds the final answer away", (_kind, tail) => {
+    const order = [started(), toolStart("t1", "Read"), toolDone("t1"), note("m1", "Done, b.ts too"), ...tail];
+    const turn = turnOf(order as SessionEvent[], done);
+    expect(turn.finalMessage?.text).toBe("Done, b.ts too");
+    const view = buildTurnView(turn, done);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked"]);
+    const [worked] = view.segments;
+    expect(worked?.entries.map(shape)).not.toContain("assistant");
+    expect(worked?.entries.some((e) => e.kind === "item" && e.item.kind === "assistant")).toBe(false);
+    expect(worked?.after.map((s) => s.promptId)).toEqual([P2]);
+  });
+
+  it("review IN-09: right after a join the live block shows the Continued segment's work, or a command still running", () => {
+    const running = [prompt(P1), prompt(P2, { status: "running", steeredInto: P1 })];
+    const joined = [started(), thought("Plan"), toolStart("t1", "Read"), toolDone("t1"), steered(P2)];
+    const view = buildTurnView(turnOf(joined, running), running);
+    expect(view.live?.tool).toBeNull();
+    expect(view.live?.thought).toBeNull();
+    // Codex joins at once, even mid-command: the command still running stays in the live block.
+    const midCommand = [started(), toolStart("t1", "Bash"), steered(P2)];
+    expect(buildTurnView(turnOf(midCommand, running), running).live?.tool?.name).toBe("Bash");
+  });
+
+  it("review IN-09: a join confirmed after the turn ended closes its segment at the turn's end", () => {
+    const late = [
+      started(),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      note("m1", "ok"),
+      completed(),
+      steered(P2),
+    ];
+    const turn = turnOf(late, done);
+    const view = buildTurnView(turn, done);
+    expect(view.segments[0]?.endedAt).toBe(turn.endedAt);
+  });
+
+  it("two steers that join back to back share one gap", () => {
+    const both = [started(), toolStart("t1", "Read"), steered(P2), steered(P3), toolStart("t2", "Write")];
+    const prompts = [prompt(P1), prompt(P2, { steeredInto: P1 }), prompt(P3, { steeredInto: P1 })];
+    const view = buildTurnView(turnOf(both, prompts), prompts);
+    expect(view.segments.map((s) => s.label)).toEqual(["worked", "continued"]);
+    expect(view.segments[0]?.after.map((s) => s.promptId)).toEqual([P2, P3]);
+    expect(view.segments[1]?.startedAt).toBe(at(4));
+    expect(view.steers.map((s) => s.promptId)).toEqual([P2, P3]);
+  });
+
+  it("segment labels without an end read Worked / Continued", () => {
+    const view = buildTurnView(turnOf(events.slice(0, 5), [prompt(P1)]), []);
+    const [worked, continued] = view.segments;
+    expect(continued && segmentLabel(continued)).toBe("Continued");
+    expect(worked && segmentLabel({ ...worked, endedAt: null })).toBe("Worked");
+  });
+});
+
+describe("buildTurnView › steers waiting and the turn's own mark", () => {
+  const steering = (id: string, dispatchedAt: string, into = P1) =>
+    prompt(id, { status: "dispatched", steeredInto: into, dispatchedAt });
+
+  it("a steer not joined yet waits at the end of its turn, by dispatch time; a done turn keeps it until it starts", () => {
+    const events = [started(), toolStart("t1", "Bash")];
+    const prompts = [
+      prompt(P1),
+      steering(P3, at(9)),
+      steering(P2, at(5)),
+      steering("other", at(1), "elsewhere"),
+    ];
+    const view = buildTurnView(turnOf(events, prompts), prompts);
+    expect(view.waiting.map((p) => p.id)).toEqual([P2, P3]);
+    expect(view.steers).toEqual([]);
+    const doneTurn = turnOf([...events, toolDone("t1"), completed()], prompts);
+    expect(buildTurnView(doneTurn, prompts).waiting.map((p) => p.id)).toEqual([P2, P3]);
+  });
+
+  it("a steer run as its own turn is marked Ran as the next turn", () => {
+    const prompts = [prompt(P1, { status: "completed" })];
+    const view = buildTurnView(turnOf([started(P1, { fromSteer: true }), completed()], prompts), prompts);
+    expect(view.mark).toBe("own_turn");
+    expect(buildTurnView(turnOf([started(), completed()], prompts), prompts).mark).toBeNull();
+  });
+
+  it.each([
+    [{ isError: true }, "failed"],
+    [{}, "failed"],
+    [{ interrupted: true }, "cancelled"],
+  ] as const)("a steer the API stamped steerEnded (%j) is marked %s, with no segments", (over, mark) => {
+    const events = [started(), completed(), completed(P2, { usage: zero, steerEnded: true, ...over })];
+    const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed" })];
+    const turns = groupTurns(buildItems(live(events, prompts)), prompts);
+    const turn = turns.find((t) => t.promptId === P2);
+    if (!turn) throw new Error("no P2 turn");
+    const view = buildTurnView(turn, prompts);
+    expect(view.mark).toBe(mark);
+    expect(view.segments).toEqual([]);
+    expect(view.live).toBeNull();
+  });
+});
+
+describe("looseSteering", () => {
+  it("lists steering prompts whose turn is not loaded, by dispatch time", () => {
+    const prompts = [
+      prompt(P1, { status: "running" }),
+      prompt(P2, { status: "dispatched", steeredInto: "gone", dispatchedAt: at(5) }),
+      prompt(P3, { status: "dispatched", steeredInto: "gone", dispatchedAt: at(2) }),
+      prompt("joined", { status: "dispatched", steeredInto: P1, dispatchedAt: at(1) }),
+      prompt("done", { status: "completed", steeredInto: "gone", dispatchedAt: at(1) }),
+    ];
+    expect(looseSteering(prompts, [P1]).map((p) => p.id)).toEqual([P3, P2]);
+    expect(looseSteering(prompts, new Set([P1, "gone"]))).toEqual([]);
+  });
+});
+
+describe("steer texts", () => {
+  it("are the D-02 sentences", () => {
+    expect(STEER_MARK_TEXT).toEqual({
+      waiting: "Steer · waiting to be read",
+      received: "Steer received",
+      own_turn: "Ran as the next turn",
+      failed: "Steer failed · it was not run",
+      cancelled: "Steer cancelled · the turn was stopped",
+    });
+    expect(STEER_WAITING_TOOLTIP).toBe("The agent reads it after the current step finishes");
+  });
+
+  it("the live header counts from the turn's start", () => {
+    expect(workingLabel(at(0), T0 + 12_000)).toBe("Working for 12s");
+    expect(workingLabel(at(0), T0 + 124_000)).toBe("Working for 2m 4s");
+    expect(workingLabel(null, T0)).toBe("Working…");
+  });
+});
+
+describe("queued prompts in the chat (D-01)", () => {
+  it("keeps only queued prompts, never steering ones, in the Queue panel's order", () => {
+    const prompts = [
+      prompt("b", { status: "queued", position: 2, createdAt: at(1) }),
+      prompt("a2", { status: "queued", position: 1, createdAt: at(3) }),
+      prompt("a1", { status: "queued", position: 1, createdAt: at(2) }),
+      prompt("steering", { status: "dispatched", steeredInto: P1, position: 0 }),
+      prompt("running", { status: "running", position: 0 }),
+      prompt("done", { status: "completed", position: 0 }),
+    ];
+    expect(queuedPrompts(prompts).map((p) => p.id)).toEqual(["a1", "a2", "b"]);
+  });
+
+  it("shows 3, then offers the rest; each says its place in the queue", () => {
+    expect(QUEUED_SHOWN).toBe(3);
+    expect(showAllQueuedLabel(4)).toBe("Show all 4 queued");
+    expect(queuePositionLabel(1)).toBe("#1 in queue");
+    expect(queuePositionLabel(2)).toBe("#2 in queue");
+  });
+});
