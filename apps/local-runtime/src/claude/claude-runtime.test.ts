@@ -2519,7 +2519,8 @@ describe("ClaudeCodeRuntime — steer: at most once, set up like any turn, bound
   });
 
   it("WR-04: Stop while a CLI-held steer waits ends it cancelled when the CLI never starts it", async () => {
-    const { start, runtime, events } = setup({ ownTurnStartMs: 20 });
+    // The Stop must land inside the own-turn wait: a 20 ms wait could lapse first on a loaded CI host (p415).
+    const { start, runtime, events } = setup({ ownTurnStartMs: 300 });
     const q = await start();
     q.cancelDefault = false;
     await runtime.prompt("s1", { promptId: MAIN, text: "main" });
@@ -2528,7 +2529,8 @@ describe("ClaudeCodeRuntime — steer: at most once, set up like any turn, bound
     q.emit(resultEcho([MAIN], 1));
     await settle();
     await runtime.interrupt("s1");
-    await pastOwnWait();
+    await new Promise((r) => setTimeout(r, 360));
+    await settle();
     expect(lifecycle(events).at(-1)).toMatchObject({ promptId: STEER, isError: true, interrupted: true });
     expect(events.some((e) => e.type === "session.error")).toBe(false);
     expect(runtime.activeTurns()).toBe(0);
