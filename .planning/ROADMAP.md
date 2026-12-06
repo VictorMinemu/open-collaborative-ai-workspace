@@ -1743,6 +1743,45 @@ Plans:
 - [ ] 07.13.1.1.5-05-PLAN.md — ADR-0052, the AGENTS.md AI layer row, STATUS, release notes v0.5.8, Local Runtime 0.5.8
 - [ ] 07.13.1.1.5-06-PLAN.md — Web: Settings › Dictation and Settings › Dictation language, the Modules hint, CI e2e with Chromium's fake microphone and review screenshots
 
+### Phase 07.13.1.1.6: Work Zone timeline: queued prompts inline with Steer, compact work log and thinking (INSERTED)
+
+**Goal**: Whatever anyone sends shows in the chat at once, and the timeline makes clear what the agent was doing when
+it was sent: queued prompts sit inline with Steer, a steer shows when it is waiting and when the agent received it, and
+the agent's work reads as a compact log with its thinking instead of a wall of tool cards.
+
+- **Chat:** queued prompts as dashed bubbles at the end with Steer / Edit / Remove / "#n in queue"; "Steer · waiting
+  to be read" → "✓ Steer received"; "Ran as the next turn"; the Queue panel stays.
+- **Work log:** "Working for {timer}" with the latest thought and tool; summaries in words; "Worked for" / "Continued
+  for" around a steer.
+- **Events and devices:** `assistant.thinking { promptId, text }` (Claude thinking, Codex reasoning summaries); Claude
+  Code confirms a steer when it folds it in (`--replay-user-messages`).
+
+**Requirements**: WZTL-01, WZTL-02, WZTL-03, WZTL-04, WZTL-05, WZTL-06
+**Depends on:** Phase 07.13.1.1.4 (steer)
+**ADR:** 0053
+**Success Criteria** (what must be TRUE):
+
+  1. A prompt sent while a turn runs appears in the chat at once, in queue order, with Steer (when possible), Edit,
+     Remove and its position; 3 shown, then "Show all N queued"; ⌘/Ctrl+Shift+Enter steers the first
+  2. Steer moves the bubble into the running turn as "Steer · waiting to be read", then "Steer received" in green when
+     the device confirms; a steer run as its own turn says so; failed or cancelled ones say why
+  3. A running turn shows "Working for", the latest thought and tool; finished work folds into "Worked for" and, after a
+     steer, "Continued for"; summaries in words; pending approvals never folded
+  4. Both runtimes send bounded, sanitized thoughts that are stored and replayed; older daemons send none
+  5. Proven by contract, device, API (real PostgreSQL) and web unit tests and a CI e2e with `07131116-*` screenshots at
+     390 and 1440 px in both themes; ADR-0053, STATUS, v0.5.9 notes; Local Runtime 0.5.9
+
+**Plans:** 6 plans
+
+Plans:
+
+- [ ] 07.13.1.1.6-01-PLAN.md — Contracts `assistant.thinking` and `prompt.started.fromSteer`, API storage/replay and stamp, fake runtime thought and step-gated steer
+- [ ] 07.13.1.1.6-02-PLAN.md — Web timeline model (pure): segments split by steers, work groups and summaries, live block, steer marks, queued helpers
+- [ ] 07.13.1.1.6-03-PLAN.md — Device: Claude thinking, D-05 fold echo via `--replay-user-messages`, Codex reasoning summaries, fixtures
+- [ ] 07.13.1.1.6-04-PLAN.md — Web rendering: compact work log, folds, steer marks, inline queued bubbles, scroll anchoring, composer hint
+- [ ] 07.13.1.1.6-05-PLAN.md — CI e2e `work-zone-timeline.spec.ts` with `07131116-*` screenshots, existing specs updated, CI wiring
+- [ ] 07.13.1.1.6-06-PLAN.md — ADR-0053, STATUS, release notes v0.5.9, Local Runtime 0.5.9
+
 ### Phase 07.14: Organization connector auth (INSERTED)
 
 **Goal**: An admin can register any MCP server whatever its authentication, and give the organization's bots one shared

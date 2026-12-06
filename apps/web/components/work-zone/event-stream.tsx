@@ -6,26 +6,8 @@ import {
   type WorkPrompt,
   type WorkSession,
 } from "@ocw/contracts";
-import {
-  Check,
-  ChevronRight,
-  CircleAlert,
-  Copy,
-  CornerDownRight,
-  FilePen,
-  FileText,
-  Globe,
-  Hand,
-  ListTodo,
-  Search,
-  ShieldCheck,
-  ShieldX,
-  Sparkles,
-  Terminal,
-  Wrench,
-  X,
-} from "lucide-react";
-import { type ReactNode, useCallback, useState } from "react";
+import { Check, CircleAlert, Copy, Hand, ShieldCheck, ShieldX, Sparkles } from "lucide-react";
+import { Fragment, memo, type ReactNode, useCallback, useMemo, useState } from "react";
 import { MessageAttachments } from "@/components/chat/attachments/attachment-grid";
 import { Lightbox } from "@/components/chat/attachments/lightbox";
 import { UserAvatar } from "@/components/ui/avatar";
@@ -39,7 +21,17 @@ import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
 import { Markdown } from "./markdown";
 import { RUNTIMES, RuntimeLogo } from "./meta";
 import { ProposedByLine } from "./proposed-by-line";
-import { groupTurns, type Turn, TurnSummary } from "./turn-summary";
+import { QueuedBubbles } from "./queued-bubbles";
+import { ThoughtLine } from "./thought-line";
+import {
+  buildTurnView,
+  liveTurnId,
+  looseSteering,
+  type SteerMark as SteerMarkState,
+  type TurnView,
+} from "./timeline-model";
+import { CompactToolRow, LiveWorkBlock, SteerAnnouncer, SteerMark, WorkGroupRows } from "./timeline-rows";
+import { groupTurns, TurnSummary } from "./turn-summary";
 
 /** One rendered stream entry. `at` is the event time (absent for live text and prompts not started yet). */
 export type Item = { key: string; at?: string } & (
@@ -51,8 +43,14 @@ export type Item = { key: string; at?: string } & (
       /** 07.13.1.1.4 (D-03): steered into the running turn of `intoPromptId`; shown inside it, never its own turn. */
       steered?: boolean;
       intoPromptId?: string;
+      /** 07.13.1.1.6 (D-02): a steer the runtime ran as its own turn (the API-stamped `prompt.started.fromSteer`). */
+      fromSteer?: boolean;
+      /** 07.13.1.1.6 (D-02): a steer that ended without ever starting or joining a turn, and how. */
+      steerEnded?: "failed" | "cancelled";
     }
   | { kind: "assistant"; text: string; streaming?: boolean }
+  /** 07.13.1.1.6 (D-03): one thought of the running turn; empty text = a redacted thought ("Thinking"). */
+  | { kind: "thinking"; promptId: string; text: string }
   | {
       kind: "tool";
       name: string;
@@ -95,7 +93,7 @@ export function ownerChangedSentence(
 }
 
 export function buildItems(
-  state: LiveSession,
+  state: Pick<LiveSession, "events" | "prompts" | "approvals" | "streaming">,
   formatTime: (iso: string) => string = hhmm,
   /** The member directory's display name for a user id; null when it does not know them. */
   nameOf?: (userId: string) => string | null,
@@ -112,6 +110,13 @@ export function buildItems(
   for (const { seq, at, event: e } of state.events) {
     const key = `e${seq}`;
     switch (e.type) {
+      case "assistant.thinking":
+        // 07.13.1.1.6 (D-03): one thought where it happened; a malformed one (a stored event from a bad device) is
+        // ignored.
+        if (typeof e.text === "string" && typeof e.promptId === "string") {
+          items.push({ kind: "thinking", key, at, promptId: e.promptId, text: e.text });
+        }
+        break;
       case "session.started":
         items.push({
           kind: "system",
@@ -122,7 +127,15 @@ export function buildItems(
         break;
       case "prompt.started":
         started.add(e.promptId);
-        items.push({ kind: "prompt", key, at, promptId: e.promptId, prompt: prompts.get(e.promptId) });
+        items.push({
+          kind: "prompt",
+          key,
+          at,
+          promptId: e.promptId,
+          prompt: prompts.get(e.promptId),
+          // 07.13.1.1.6 (D-02): only the API writes it (a device-sent one is dropped there).
+          ...(e.fromSteer === true ? { fromSteer: true } : {}),
+        });
         break;
       case "prompt.steered":
         steered.add(e.promptId);
@@ -172,14 +185,21 @@ export function buildItems(
         break;
       case "prompt.completed": {
         if (steered.has(e.promptId)) break;
-        // 07.13.1.1.4 review WR-02: a steer that ended without joining (no `prompt.steered`) and without starting a
-        // turn of its own (no `prompt.started`) is still shown: its bubble, then its turn line (failed, cancelled …).
-        const p = prompts.get(e.promptId);
-        if (p?.steeredInto && !started.has(e.promptId)) {
-          started.add(e.promptId);
-          items.push({ kind: "prompt", key: `${key}p`, at, promptId: e.promptId, prompt: p });
-        }
         const tokens = e.usage.inputTokens + e.usage.outputTokens;
+        // 07.13.1.1.4 review WR-02, 07.13.1.1.6 (D-02; review WR-02): a steer that never ran (never joined nor
+        // started) is still shown: its bubble with why, then its turn line. Only the API's stamp (`steerEnded`) says
+        // so; zero usage alone never does (a crashed or stopped turn whose start is outside the loaded window).
+        if (!started.has(e.promptId) && e.steerEnded === true) {
+          started.add(e.promptId);
+          items.push({
+            kind: "prompt",
+            key: `${key}p`,
+            at,
+            promptId: e.promptId,
+            prompt: prompts.get(e.promptId),
+            steerEnded: e.interrupted ? "cancelled" : "failed",
+          });
+        }
         const label = e.interrupted
           ? "Interrupted"
           : e.isError
@@ -259,43 +279,56 @@ export function buildItems(
       items.push({ kind: "prompt", key: `p${p.id}`, prompt: p, pending: true });
     }
   }
-  for (const [id, text] of Object.entries(state.streaming)) {
-    if (!finals.has(id) && text) items.push({ kind: "assistant", key: `s${id}`, text, streaming: true });
-  }
+  items.push(...streamingFrom(finals, state.streaming));
   return items;
 }
 
+type StreamingItem = Extract<Item, { kind: "assistant" }>;
+
+function streamingFrom(finals: ReadonlySet<string>, streaming: LiveSession["streaming"]): StreamingItem[] {
+  const out: StreamingItem[] = [];
+  for (const [id, text] of Object.entries(streaming)) {
+    if (!finals.has(id) && text) out.push({ kind: "assistant", key: `s${id}`, text, streaming: true });
+  }
+  return out;
+}
+
+/** The ids of the messages the stream already holds finished (`assistant.message`). */
+function finishedMessages(events: LiveSession["events"]): Set<string> {
+  const ids = new Set<string>();
+  for (const { event } of events) if (event.type === "assistant.message") ids.add(event.messageId);
+  return ids;
+}
+
+/**
+ * Review WR-07 (D-07): the live text of messages not finished yet, as `buildItems` would append it. The stream keeps it
+ * beside the memoized model, so a delta (tens a second) never rebuilds the turns.
+ */
+export function streamingTail(
+  events: LiveSession["events"],
+  streaming: LiveSession["streaming"],
+): StreamingItem[] {
+  return streamingFrom(finishedMessages(events), streaming);
+}
+
+const NO_STREAMING: LiveSession["streaming"] = {};
+
 function formatTokens(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
-}
-
-const TOOL_ICONS: Array<[RegExp, typeof Wrench]> = [
-  [/^(read|view|notebookread)$/i, FileText],
-  [/^(write|edit|multiedit|notebookedit|apply_patch|filechange)$/i, FilePen],
-  [/^(bash|shell|command|exec|commandexecution)/i, Terminal],
-  [/^(grep|glob|search|ls|find)/i, Search],
-  [/^(webfetch|websearch)/i, Globe],
-  [/^(todowrite|task)/i, ListTodo],
-];
-
-/** Runtimes often prefix the summary with the tool name ("Read README.md"); the card already shows it. */
-function stripToolName(name: string, summary: string): string {
-  return summary.startsWith(`${name} `) ? summary.slice(name.length + 1) : summary;
-}
-
-function toolIcon(name: string) {
-  return TOOL_ICONS.find(([re]) => re.test(name))?.[1] ?? Wrench;
 }
 
 export function EventStream({
   state,
   session,
   changesCard,
+  canPrompt = false,
 }: {
   state: LiveSession;
   session: WorkSession;
   /** The "N changed files · Open diff" card, shown after the latest completed turn (ref-4). */
   changesCard?: ReactNode;
+  /** 07.13.1.1.6 (D-01): the viewer may prompt the session (`work_session.prompt`): the inline Steer needs it. */
+  canPrompt?: boolean;
 }) {
   const directory = useMembers();
   const members = directory.data?.members;
@@ -303,19 +336,43 @@ export function EventStream({
     (userId: string) => members?.find((m) => m.userId === userId)?.displayName ?? null,
     [members],
   );
-  const items = buildItems(state, undefined, nameOf);
-  const turns = groupTurns(items, state.prompts);
+  // D-07: 200+ events stay smooth; grouping runs only when the stream, the prompts or the names change (the live
+  // block's timer re-renders itself only). Review WR-07: streamed text is a separate tail (`streamingTail`), so a
+  // delta re-renders only the open turn, never the model.
+  const { events, prompts, approvals, streaming } = state;
+  const status = session.status;
+  const { items, turns, views, loose } = useMemo(() => {
+    const items = buildItems({ events, prompts, approvals, streaming: NO_STREAMING }, undefined, nameOf);
+    const turns = groupTurns(items, prompts);
+    // Review WR-03: only the last open turn of a session that runs turns is live.
+    const live = liveTurnId(turns, { status });
+    const views = turns.map((t) =>
+      t.promptId === null ? null : buildTurnView(t, prompts, t.promptId === live),
+    );
+    // Review IN-07 kept: a steer on its way into a turn that is not loaded waits loose, at the end, never elsewhere.
+    const loose = looseSteering(
+      prompts,
+      turns.flatMap((t) => (t.promptId ? [t.promptId] : [])),
+    );
+    return { items, turns, views, loose };
+  }, [events, prompts, approvals, nameOf, status]);
+  const finished = useMemo(() => finishedMessages(events), [events]);
+  const tail = useMemo(() => streamingFrom(finished, streaming), [finished, streaming]);
+  // The streamed text joins the open turn (the last one not done), else it shows loose at the end.
+  const streamingTurn = tail.length > 0 ? turns.findLastIndex((t) => t.promptId !== null && !t.done) : -1;
   const busy = session.status === "running" || session.status === "provisioning";
-  const lastIsStreaming =
-    items.at(-1)?.kind === "assistant" && (items.at(-1) as { streaming?: boolean }).streaming;
+  const lastIsStreaming = tail.length > 0;
   const latestDone = turns.findLastIndex((t) => t.promptId !== null && t.done);
+  // D-04: a running turn shows its own "Working for {timer}"; the fallback row stays for a session working with no
+  // open turn loaded (and for provisioning).
+  const runningShown = views.some((v) => v?.live);
 
   return (
     <div
       data-testid="event-stream"
       className="mx-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] gap-5 px-4 py-6 sm:px-6 sm:py-8"
     >
-      {items.length === 0 && !busy ? (
+      {items.length === 0 && tail.length === 0 && !busy && !prompts.some((p) => p.status === "queued") ? (
         <div className="rounded-xl border border-dashed px-6 py-10 text-center">
           <Sparkles className="mx-auto mb-3 size-5 text-primary" />
           <p className="font-medium text-sm">Ready when you are</p>
@@ -324,19 +381,24 @@ export function EventStream({
           </p>
         </div>
       ) : null}
-      {turns.map((turn, i) =>
-        turn.promptId === null ? (
+      {turns.map((turn, i) => {
+        const view = views[i];
+        return turn.promptId === null || !view ? (
           turn.items.map((item) => <StreamItem key={item.key} item={item} session={session} />)
         ) : (
           <TurnBlock
             key={turn.prompt?.key ?? turn.promptId}
-            turn={turn}
+            view={view}
             session={session}
             changesCard={i === latestDone ? changesCard : null}
+            streaming={i === streamingTurn ? tail : NO_TAIL}
           />
-        ),
-      )}
-      {busy && !lastIsStreaming ? (
+        );
+      })}
+      {tail.length > 0 && streamingTurn < 0
+        ? tail.map((item) => <StreamItem key={item.key} item={item} session={session} />)
+        : null}
+      {busy && !lastIsStreaming && !runningShown ? (
         <div className="flex items-center gap-2.5 text-muted-foreground text-sm" data-testid="working">
           <RuntimeLogo runtime={session.runtime} className="size-6 rounded-md" />
           <span className="animate-pulse">
@@ -346,125 +408,118 @@ export function EventStream({
           </span>
         </div>
       ) : null}
+      {loose.map((p) => (
+        <PromptBubble
+          key={`w${p.id}`}
+          item={{ kind: "prompt", key: `w${p.id}`, prompt: p, promptId: p.id, steered: true }}
+          session={session}
+          mark="waiting"
+        />
+      ))}
+      <QueuedBubbles session={session} prompts={prompts} canPrompt={canPrompt} />
+      {/* Review WR-06 (D-07): "Steer received" is announced once, from one persistent region. */}
+      <SteerAnnouncer prompts={prompts} />
     </div>
   );
 }
 
-const isAccountSwitch = (i: Item) => i.kind === "system" && i.testId === ACCOUNT_SWITCH_LINE;
+/**
+ * A turn of ref-4, as `buildTurnView` models it (07.13.1.1.6, D-02, D-04): the prompt bubble (with its mark when it was
+ * a steer), then each segment — done: folded behind "Worked for" / "Continued for" with what must stay visible after
+ * it; running: its notes and work groups, then the live block — and the steers that joined after it (never inside a
+ * fold); steers not read yet wait at the end; then the final message, the changes card and the footer.
+ */
+const NO_TAIL: StreamingItem[] = [];
 
-/** A turn of ref-4: prompt bubble, then the work (collapsed once done), the final message and its footer. */
-function TurnBlock({
-  turn,
+/**
+ * Review WR-07: memoized on its props; the model keeps a turn's view while only streamed text changes, so a delta
+ * re-renders the open turn (the only one handed `streaming`) and the turn with the changes card.
+ */
+const TurnBlock = memo(function TurnBlock({
+  view,
   session,
   changesCard,
+  streaming,
 }: {
-  turn: Turn;
+  view: TurnView;
   session: WorkSession;
   changesCard: ReactNode;
+  /** Review WR-07: the open turn's streamed text, after its running segment's entries. */
+  streaming: StreamingItem[];
 }) {
-  const work = (
-    <TurnItems
-      items={turn.items.filter((i) => i.kind !== "error" && !(turn.done && isAccountSwitch(i)))}
-      session={session}
-      running={!turn.done}
-    />
-  );
-  // Errors, and once the turn is done its account switches (07.18), stay visible below the collapsed work.
-  const errors = turn.items.filter((i) => i.kind === "error" || (turn.done && isAccountSwitch(i)));
+  const { turn, segments } = view;
+  const renderItem = (item: Item) => <StreamItem item={item} session={session} />;
+  const lastIndex = segments.length - 1;
+  // Review WR-03: `buildTurnView` sets `live` only on the one turn the session runs now.
+  const live = view.live;
   return (
     <section
       className="grid grid-cols-[minmax(0,1fr)] gap-4"
       data-turn={turn.promptId}
-      data-turn-running={turn.done ? undefined : ""}
+      data-turn-running={live ? "" : undefined}
     >
-      {turn.prompt ? <StreamItem item={turn.prompt} session={session} /> : null}
-      {turn.done ? (
-        <TurnSummary turn={turn} session={session}>
-          {work}
-        </TurnSummary>
-      ) : (
-        work
-      )}
-      {turn.done ? errors.map((item) => <StreamItem key={item.key} item={item} session={session} />) : null}
+      {turn.prompt?.kind === "prompt" ? (
+        <PromptBubble item={turn.prompt} session={session} mark={view.mark} />
+      ) : null}
+      {view.before.map((item) => (
+        <PromptBubble key={item.key} item={item} session={session} mark="received" />
+      ))}
+      {segments.map((segment, i) => {
+        const last = i === lastIndex;
+        const entries = segment.entries.map((entry, j) =>
+          entry.kind === "group" ? (
+            <WorkGroupRows
+              key={entry.key}
+              group={entry}
+              live={live !== null && !segment.done && last && j === segment.entries.length - 1}
+              renderItem={renderItem}
+            />
+          ) : (
+            <StreamItem key={entry.key} item={entry.item} session={session} />
+          ),
+        );
+        return (
+          <Fragment key={segment.key}>
+            {segment.done ? (
+              <TurnSummary
+                turn={turn}
+                session={session}
+                label={segment.label}
+                segment={segment}
+                showOutcome={last && turn.done}
+              >
+                {entries}
+              </TurnSummary>
+            ) : (
+              entries
+            )}
+            {last
+              ? streaming.map((item) => <StreamItem key={item.key} item={item} session={session} />)
+              : null}
+            {segment.pinned.map((item) => (
+              <StreamItem key={item.key} item={item} session={session} />
+            ))}
+            {last && live ? <LiveWorkBlock live={live} runtime={session.runtime} /> : null}
+            {segment.after.map((item) => (
+              <PromptBubble key={item.key} item={item} session={session} mark="received" />
+            ))}
+          </Fragment>
+        );
+      })}
+      {view.waiting.map((p) => (
+        <PromptBubble
+          key={`w${p.id}`}
+          item={{ kind: "prompt", key: `w${p.id}`, prompt: p, promptId: p.id, steered: true }}
+          session={session}
+          mark="waiting"
+        />
+      ))}
       {turn.finalMessage ? <StreamItem item={turn.finalMessage} session={session} /> : null}
       {changesCard}
       {turn.finalMessage ? <MessageFooter item={turn.finalMessage} /> : null}
     </section>
   );
-}
-
-/** A turn's items with consecutive tool calls (and their approvals) grouped behind one row. */
-function TurnItems({ items, session, running }: { items: Item[]; session: WorkSession; running: boolean }) {
-  const out: ReactNode[] = [];
-  let run: Item[] = [];
-  const flush = () => {
-    const tools = run.filter((i) => i.kind === "tool").length;
-    if (run.length > 1 && tools > 1) {
-      out.push(
-        <ToolGroup
-          key={`g-${run[0]?.key}`}
-          items={run}
-          tools={tools}
-          defaultOpen={running}
-          session={session}
-        />,
-      );
-    } else {
-      for (const item of run) out.push(<StreamItem key={item.key} item={item} session={session} />);
-    }
-    run = [];
-  };
-  for (const item of items) {
-    if (item.kind === "tool" || item.kind === "approval") {
-      run.push(item);
-      continue;
-    }
-    flush();
-    out.push(<StreamItem key={item.key} item={item} session={session} />);
-  }
-  flush();
-  return <>{out}</>;
-}
-
-function ToolGroup({
-  items,
-  tools,
-  defaultOpen,
-  session,
-}: {
-  items: Item[];
-  tools: number;
-  defaultOpen: boolean;
-  session: WorkSession;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  const approvals = items.length - tools;
-  const pending = items.some(
-    (i) => (i.kind === "tool" && !i.done) || (i.kind === "approval" && i.approval?.status === "pending"),
-  );
-  return (
-    <div data-testid="tool-group" className="grid grid-cols-[minmax(0,1fr)] gap-2">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-fit items-center gap-2 rounded-md py-0.5 text-[13.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
-      >
-        {pending ? <Spinner className="size-3.5" /> : <Wrench aria-hidden className="size-3.5" />}
-        <span>
-          {tools} tool calls
-          {approvals > 0 ? ` · ${approvals} approval${approvals === 1 ? "" : "s"}` : ""}
-        </span>
-        <ChevronRight aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-90")} />
-      </button>
-      <div hidden={!open} className={cn("grid-cols-[minmax(0,1fr)] gap-2 pl-5", open ? "grid" : "hidden")}>
-        {items.map((item) => (
-          <StreamItem key={item.key} item={item} session={session} />
-        ))}
-      </div>
-    </div>
-  );
-}
+});
 
 /** Copy + time under a turn's final message (ref-4). */
 function MessageFooter({ item }: { item: Extract<Item, { kind: "assistant" }> }) {
@@ -495,7 +550,16 @@ function MessageFooter({ item }: { item: Extract<Item, { kind: "assistant" }> })
  * A prompt in the stream: author, time and text, with its images above the text (06.1, WZ-IMG-04) as in Phase 4
  * messages, right-aligned; a click opens the large rendition. Every controller gets the same bubble live.
  */
-function PromptBubble({ item, session }: { item: Extract<Item, { kind: "prompt" }>; session: WorkSession }) {
+function PromptBubble({
+  item,
+  session,
+  mark,
+}: {
+  item: Extract<Item, { kind: "prompt" }>;
+  session: WorkSession;
+  /** 07.13.1.1.6 (D-02): where this steer stands, on a line above the bubble. */
+  mark?: SteerMarkState | null | undefined;
+}) {
   const [open, setOpen] = useState<number | null>(null);
   const p = item.prompt;
   const name = p?.authorName ?? "Someone";
@@ -506,7 +570,10 @@ function PromptBubble({ item, session }: { item: Extract<Item, { kind: "prompt" 
     <div
       className="flex flex-col items-end gap-1.5 pl-8 sm:pl-20"
       data-testid={item.steered ? "steered-prompt" : "prompt-bubble"}
+      // D-07: the session view keeps a queued bubble that becomes a steer at the same place on screen.
+      data-prompt-id={item.promptId ?? p?.id}
     >
+      {mark ? <SteerMark mark={mark} /> : null}
       <p
         className={cn(
           "flex items-center gap-1.5 text-muted-foreground text-xs",
@@ -516,16 +583,6 @@ function PromptBubble({ item, session }: { item: Extract<Item, { kind: "prompt" 
       >
         {/* 07.16 (D-08): visible to everyone in the session. */}
         {p?.tainted ? <OutsideContentChip /> : null}
-        {/* 07.13.1.1.4 (D-08): sent into this turn while it ran, by the author named beside it. */}
-        {item.steered ? (
-          <span
-            data-testid="steered-mark"
-            className="inline-flex h-5 items-center gap-1 rounded-full bg-primary/10 px-1.5 font-medium text-[11px] text-primary"
-          >
-            <CornerDownRight aria-hidden className="size-3" />
-            Steered
-          </span>
-        ) : null}
         {item.pending ? (
           <span className="inline-flex items-center gap-1">
             <Spinner className="size-3" /> sending to {session.deviceName}
@@ -563,7 +620,8 @@ function PromptBubble({ item, session }: { item: Extract<Item, { kind: "prompt" 
 function StreamItem({ item, session }: { item: Item; session: WorkSession }) {
   switch (item.kind) {
     case "prompt":
-      return <PromptBubble item={item} session={session} />;
+      // A steer whose turn is not loaded (review IN-07) still says it was read.
+      return <PromptBubble item={item} session={session} mark={item.steered ? "received" : null} />;
     case "assistant":
       return (
         <div className="min-w-0 text-[14.5px]" data-testid="assistant-message">
@@ -576,8 +634,11 @@ function StreamItem({ item, session }: { item: Item; session: WorkSession }) {
           ) : null}
         </div>
       );
+    case "thinking":
+      // 07.13.1.1.6 (D-03): thoughts sit in work groups; a loose one is a muted line where it happened.
+      return <ThoughtLine text={item.text} />;
     case "tool":
-      return <ToolCard item={item} />;
+      return <CompactToolRow item={item} />;
     case "approval":
       return <ApprovalLine item={item} />;
     case "turn":
@@ -611,55 +672,6 @@ function StreamItem({ item, session }: { item: Item; session: WorkSession }) {
         </div>
       );
   }
-}
-
-function ToolCard({ item }: { item: Extract<Item, { kind: "tool" }> }) {
-  const [open, setOpen] = useState(false);
-  const Icon = toolIcon(item.name);
-  const output = item.done?.output;
-  const status: ReactNode = !item.done ? (
-    <Spinner className="size-3.5" />
-  ) : item.done.ok ? (
-    <Check className="size-3.5 text-success" />
-  ) : (
-    <X className="size-3.5 text-destructive" />
-  );
-  return (
-    <div className="overflow-hidden rounded-lg border bg-card" data-testid="tool-card">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-accent/40"
-      >
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-          <Icon className="size-3.5" />
-        </span>
-        <span className="shrink-0 font-medium text-[13px]">{item.name}</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-muted-foreground">
-          {stripToolName(item.name, item.summary || item.done?.summary || "")}
-        </span>
-        {status}
-        <ChevronRight
-          className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
-        />
-      </button>
-      {open ? (
-        <div className="border-t bg-muted/30 px-3 py-2">
-          <p className="mb-1.5 whitespace-pre-wrap break-words font-mono text-[12px] text-muted-foreground">
-            {item.summary}
-          </p>
-          {output ? (
-            <pre className="scrollbar-thin max-h-72 overflow-auto rounded-md bg-background p-2.5 font-mono text-[12px] leading-relaxed dark:bg-black/30">
-              {output.length > 8000 ? `${output.slice(0, 8000)}\n…` : output}
-            </pre>
-          ) : (
-            <p className="text-muted-foreground text-xs">{item.done ? "No output" : "Running…"}</p>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
 }
 
 function ApprovalLine({ item }: { item: Extract<Item, { kind: "approval" }> }) {

@@ -17,8 +17,8 @@ import {
   WorkSessionTool,
 } from "@ocw/contracts";
 import { INVALID_REQUEST_TEXT } from "../browser/tools.js";
-import { rawEvent, TOOL_OUTPUT_MAX_BYTES } from "../claude/mapper.js";
-import { truncateBytes } from "../sanitize.js";
+import { rawEvent } from "../claude/mapper.js";
+import { TOOL_OUTPUT_READ_MAX_BYTES, truncateBytes } from "../sanitize.js";
 import {
   canonicalSessionTool,
   RENAME_STARTED_SUMMARY,
@@ -267,7 +267,7 @@ function completion(item: ThreadItem): { ok: boolean; summary: string; output?: 
         summary: `$ ${clip(item.command, 200)} (${exit})`,
       };
       if (item.aggregatedOutput)
-        out.output = truncateBytes(item.aggregatedOutput, TOOL_OUTPUT_MAX_BYTES).text;
+        out.output = truncateBytes(item.aggregatedOutput, TOOL_OUTPUT_READ_MAX_BYTES).text;
       return out;
     }
     case "fileChange": {
@@ -277,7 +277,7 @@ function completion(item: ThreadItem): { ok: boolean; summary: string; output?: 
         ok,
         summary: ok ? `Edited ${item.changes.length} file(s)` : `File change ${item.status}`,
       };
-      if (diff) out.output = truncateBytes(diff, TOOL_OUTPUT_MAX_BYTES).text;
+      if (diff) out.output = truncateBytes(diff, TOOL_OUTPUT_READ_MAX_BYTES).text;
       return out;
     }
     case "mcpToolCall": {
@@ -286,7 +286,7 @@ function completion(item: ThreadItem): { ok: boolean; summary: string; output?: 
       return {
         ok,
         summary: `${item.server}.${item.tool} ${ok ? "completed" : "failed"}`,
-        output: truncateBytes(body, TOOL_OUTPUT_MAX_BYTES).text,
+        output: truncateBytes(body, TOOL_OUTPUT_READ_MAX_BYTES).text,
       };
     }
     case "dynamicToolCall": {
@@ -371,6 +371,12 @@ export class CodexEventMapper {
           return item.text ? [{ type: "assistant.message", messageId: item.id, text: item.text }] : [];
         }
         if (item.type === "contextCompaction") return [rawEvent("item/contextCompaction", item)];
+        if (item.type === "reasoning") {
+          // 07.13.1.1.6 (D-03, ADR-0053): the model's summary only, never `content` (raw reasoning); an empty summary
+          // still says the agent thought. Review WR-04: the daemon's `sanitizeEvent` bounds it after redaction.
+          const summary = item.summary.filter((s) => s.trim()).join("\n\n");
+          return [{ type: "assistant.thinking", promptId: this.currentPromptId ?? "unknown", text: summary }];
+        }
         if (!toolNameForItem(item)) return [];
         const c = completion(item);
         const ev: SessionEvent = { type: "tool.completed", toolUseId: item.id, ok: c.ok, summary: c.summary };
@@ -425,7 +431,22 @@ export class CodexEventMapper {
         return out;
       }
       default:
+        // Review WR-05: reasoning is an allow-list (only a reasoning item's summary, above). A notification this mapper
+        // does not know that names or carries reasoning is dropped, never forwarded raw.
+        if (carriesReasoning(n.method, n.params)) return [];
         return [rawEvent(n.method, n.params)];
     }
   }
+}
+
+/** Review WR-05: a method that names reasoning, or params holding a `type: "reasoning"` item at any depth (bounded). */
+function carriesReasoning(method: string, params: unknown): boolean {
+  if (/reasoning/i.test(method)) return true;
+  const seen = (v: unknown, depth: number): boolean => {
+    if (depth > 16 || v === null || typeof v !== "object") return false;
+    if (Array.isArray(v)) return v.some((x) => seen(x, depth + 1));
+    if ((v as { type?: unknown }).type === "reasoning") return true;
+    return Object.values(v).some((x) => seen(x, depth + 1));
+  };
+  return seen(params, 0);
 }

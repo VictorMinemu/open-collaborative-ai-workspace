@@ -91,10 +91,12 @@ export function groupTurns(items: Item[], prompts: WorkPrompt[]): Turn[] {
           tone: item.tone,
           tokens: item.tokens,
         };
-        // The final message: the turn's last assistant text, unless work happened after it.
+        // The final message: the turn's last assistant text, unless work happened after it. Review CR-01: a steer
+        // confirmed after the answer (the result's receipt) and a thought are not work: they never fold the answer away.
         for (let i = open.items.length - 1; i >= 0; i--) {
           const it = open.items[i];
-          if (it?.kind === "error") continue;
+          if (it?.kind === "error" || it?.kind === "thinking" || (it?.kind === "prompt" && it.steered))
+            continue;
           if (it?.kind === "assistant" && !it.streaming) {
             open.finalMessage = it;
             open.items.splice(i, 1);
@@ -135,30 +137,39 @@ export function turnDuration(turn: Pick<Turn, "startedAt" | "endedAt">): string 
 
 /**
  * "Worked for Xm Ys ›" (ref-4): a completed turn's work collapses behind it. The collapsed items stay in the DOM
- * (hidden), so live updates and existing selectors keep working.
+ * (hidden), so live updates and existing selectors keep working. 07.13.1.1.6 (D-04): a steer splits a turn, so a fold
+ * may be one segment of it ("Worked for" before the first joined steer, "Continued for" after each one); `segment`
+ * gives its times, and `showOutcome` keeps the outcome and tokens on the turn's last fold only.
  */
 export function TurnSummary({
   turn,
   session: _session,
   children,
+  label: kind = "worked",
+  segment,
+  showOutcome = true,
 }: {
   turn: Turn;
   session: WorkSession;
   children?: ReactNode;
+  label?: "worked" | "continued";
+  segment?: Pick<Turn, "startedAt" | "endedAt">;
+  showOutcome?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const duration = turnDuration(turn);
-  const label = turn.outcome?.label;
+  const duration = turnDuration(segment ?? turn);
+  const word = kind === "continued" ? "Continued" : "Worked";
+  const label = showOutcome ? turn.outcome?.label : null;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)]">
       <button
         type="button"
-        data-testid="turn-summary"
+        data-testid={kind === "continued" ? "turn-continued" : "turn-summary"}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-fit items-center gap-1 rounded-md py-0.5 text-[13.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="flex min-h-11 w-fit items-center gap-1 rounded-md py-0.5 text-[13.5px] text-muted-foreground outline-none lg:min-h-0 transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
-        {duration ? `Worked for ${duration}` : "Worked"}
+        {duration ? `${word} for ${duration}` : word}
         {label ? (
           <span
             className={cn(
@@ -174,7 +185,7 @@ export function TurnSummary({
       <div aria-hidden className="mt-2 h-px bg-border/70" />
       <div hidden={!open} className={cn("grid-cols-[minmax(0,1fr)] gap-3 pt-4", open ? "grid" : "hidden")}>
         {children}
-        {turn.outcome?.tokens ? (
+        {showOutcome && turn.outcome?.tokens ? (
           <p className="text-[11.5px] text-muted-foreground">{turn.outcome.tokens} tokens</p>
         ) : null}
       </div>

@@ -2424,7 +2424,15 @@ export class WorkSessionService implements DeviceSessionHandler {
       }
       // 07.13.1.1.4 (D-03, T-07.13.1.1.4-02-02): a join is stored only when the API made it.
       if (ev.type === "prompt.steered" && !(await this.joinSteer(tx, s, ev))) return;
-      const event = normalizeEvent(ev);
+      const event = normalizeEvent(
+        ev.type === "prompt.started"
+          ? await this.startedEvent(tx, s, ev)
+          : ev.type === "prompt.completed"
+            ? await this.completedEvent(tx, s, ev)
+            : ev.type === "assistant.thinking"
+              ? await this.thoughtEvent(tx, s, ev)
+              : ev,
+      );
       await this.deps.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionEvent, {
         at: new Date().toISOString(),
         event,
@@ -2467,6 +2475,84 @@ export class WorkSessionService implements DeviceSessionHandler {
       "dropped a prompt.steered the API did not steer into that turn",
     );
     return false;
+  }
+
+  /**
+   * 07.13.1.1.6 (D-02, ADR-0053): the `prompt.started` the stream stores, rebuilt from the API's own state: `fromSteer:
+   * true` only when the prompt (of this session, LOCKED, not yet running) was steered (`steeredInto` set) and now
+   * starts as its own turn, so every viewer, now or after a reload, reads "Ran as the next turn". The device's own
+   * `fromSteer` never reaches the stream. Reads the same row the `prompt.started` case of `apply` reads; nothing else
+   * changes there (its audit and `steeredInto: null` stay).
+   */
+  private async startedEvent(
+    tx: Tx,
+    s: SessionRow,
+    ev: Extract<SessionEvent, { type: "prompt.started" }>,
+  ): Promise<Extract<SessionEvent, { type: "prompt.started" }>> {
+    const plain = { type: "prompt.started" as const, promptId: ev.promptId };
+    if (!UUID_RE.test(ev.promptId)) return plain;
+    const [p] = await tx
+      .select({ steeredInto: workPrompts.steeredInto })
+      .from(workPrompts)
+      .where(
+        and(
+          eq(workPrompts.id, ev.promptId),
+          eq(workPrompts.workSessionId, s.id),
+          inArray(workPrompts.status, ["dispatched", "queued"]),
+        ),
+      );
+    return p?.steeredInto ? { ...plain, fromSteer: true } : plain;
+  }
+
+  /**
+   * 07.13.1.1.6 review WR-02 (D-02, ADR-0053): the `prompt.completed` the stream stores: `steerEnded: true` only when the
+   * prompt (of this session, LOCKED) is still a steer on its way (`dispatched` with `steeredInto` set: it never joined,
+   * which makes it `running`, nor started, which clears `steeredInto`), so the web never infers a failed steer from zero
+   * usage. The device's own `steerEnded` never reaches the stream. Read before `apply` clears `steeredInto`.
+   */
+  private async completedEvent(
+    tx: Tx,
+    s: SessionRow,
+    ev: Extract<SessionEvent, { type: "prompt.completed" }>,
+  ): Promise<Extract<SessionEvent, { type: "prompt.completed" }>> {
+    const { steerEnded: _device, ...plain } = ev;
+    if (!UUID_RE.test(ev.promptId)) return plain;
+    const [p] = await tx
+      .select({ steeredInto: workPrompts.steeredInto })
+      .from(workPrompts)
+      .where(
+        and(
+          eq(workPrompts.id, ev.promptId),
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.status, "dispatched"),
+        ),
+      );
+    return p?.steeredInto ? { ...plain, steerEnded: true } : plain;
+  }
+
+  /**
+   * 07.13.1.1.6 review IN-05 (D-03): the thought the stream stores names the device's `promptId` only when it is an
+   * in-flight prompt of this session (LOCKED); anything else (another session's prompt, a non-UUID, the mappers'
+   * "unknown") is stored as "unknown". The web places thoughts by position, never by this id.
+   */
+  private async thoughtEvent(
+    tx: Tx,
+    s: SessionRow,
+    ev: Extract<SessionEvent, { type: "assistant.thinking" }>,
+  ): Promise<Extract<SessionEvent, { type: "assistant.thinking" }>> {
+    const unknown = { ...ev, promptId: "unknown" };
+    if (!UUID_RE.test(ev.promptId)) return unknown;
+    const [p] = await tx
+      .select({ id: workPrompts.id })
+      .from(workPrompts)
+      .where(
+        and(
+          eq(workPrompts.id, ev.promptId),
+          eq(workPrompts.workSessionId, s.id),
+          inArray(workPrompts.status, IN_FLIGHT),
+        ),
+      );
+    return p ? ev : unknown;
   }
 
   private async apply(tx: Tx, device: DeviceRef, s: SessionRow, ev: SessionEvent): Promise<void> {

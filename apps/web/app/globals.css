@@ -180,6 +180,41 @@
 }
 
 /*
+ * 07.13.1.1.6 (D-04): the Work Zone's running tool row. A light sweeps across the text (gradient clipped to it), from
+ * the muted colour to the foreground and back; still text under prefers-reduced-motion.
+ */
+.wz-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--muted-foreground) 40%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 60%,
+    var(--muted-foreground) 100%
+  );
+  background-size: 200% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: wz-shimmer 2s linear infinite;
+}
+@keyframes wz-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wz-shimmer {
+    animation: none;
+    background-image: none;
+    color: var(--muted-foreground);
+  }
+}
+
+/*
  * Shared Markdown renderer (components/markdown/markdown.tsx): streamdown's code block restyled to the app's
  * compact look (one rounded panel, language + copy in a slim header, shiki colours on a muted surface).
  * Unlayered rules on purpose: they win over streamdown's utility classes.

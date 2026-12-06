@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "@/lib/api";
 import { recordingKeyAction } from "@/lib/dictation";
 import {
+  composerQueueHint,
+  composerShortcut,
   composerSteer,
+  firstSteerable,
   isSteering,
   STEER_TOOLTIP,
   silentSteerFailure,
@@ -152,6 +155,64 @@ describe("composerSteer", () => {
 
   it("stays offered for an empty text (the button is disabled like Send)", () => {
     expect(composerSteer({ ...base, text: "" })).toBe("ready");
+  });
+});
+
+/** 07.13.1.1.6 (D-01, D-06): every queued prompt shows in the chat; the composer says so and steers the first. */
+describe("composerQueueHint", () => {
+  it("says the prompt will show in the chat, and either Steer or its place in the queue", () => {
+    expect(composerQueueHint(true, 1)).toBe("Will show in the chat · Steer to send it now");
+    expect(composerQueueHint(false, 2)).toBe("Will show in the chat · #2 in queue");
+    expect(composerQueueHint(false, 3)).toBe("Will show in the chat · #3 in queue");
+  });
+});
+
+describe("firstSteerable", () => {
+  const queued = (id: string, position: number, over: Partial<WorkPrompt> = {}) =>
+    prompt({ id, position, createdAt: "2026-12-04T10:00:00.000Z", ...over });
+
+  it("is the first queued prompt in queue order that can steer, skipping bot prompts and prompts with files", () => {
+    const prompts = [
+      queued("c", 3),
+      queued("bot", 0, { authorAgent: { id: "b1" } as never }),
+      queued("files", 1, { attachments: [file] }),
+      queued("b", 2),
+      prompt({ id: "steering", status: "dispatched", steeredInto: P1, position: -1 }),
+    ];
+    expect(firstSteerable({ session: session(), prompts, canPrompt: true })?.id).toBe("b");
+  });
+
+  it.each([
+    ["the device does not steer", session({ steerable: false }), true],
+    ["no turn runs", session({ status: "idle" }), true],
+    ["the viewer may not prompt", session(), false],
+  ])("is null when %s", (_why, s, canPrompt) => {
+    expect(firstSteerable({ session: s, prompts: [queued("a", 0)], canPrompt })).toBeNull();
+  });
+
+  it("is null when nothing queued can steer", () => {
+    const prompts = [queued("files", 0, { attachments: [file] })];
+    expect(firstSteerable({ session: session(), prompts, canPrompt: true })).toBeNull();
+  });
+});
+
+describe("composerShortcut", () => {
+  const first = prompt();
+
+  it("steers the typed text when Steer is ready and there is text", () => {
+    expect(composerShortcut({ mode: "ready", text: "also b.ts", first })).toBe("steer-text");
+    expect(composerShortcut({ mode: "ready", text: "also b.ts", first: null })).toBe("steer-text");
+  });
+
+  it("with an empty composer, steers the first queued prompt, or leaves the key alone", () => {
+    expect(composerShortcut({ mode: "ready", text: "  ", first })).toBe("steer-first");
+    expect(composerShortcut({ mode: "ready", text: "", first: null })).toBe("none");
+  });
+
+  it("explains the files note when the tray holds files; does nothing when Steer is hidden", () => {
+    expect(composerShortcut({ mode: "files", text: "also b.ts", first })).toBe("explain");
+    expect(composerShortcut({ mode: "hidden", text: "also b.ts", first })).toBe("none");
+    expect(composerShortcut({ mode: "hidden", text: "", first })).toBe("none");
   });
 });
 

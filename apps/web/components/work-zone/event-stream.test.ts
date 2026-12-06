@@ -1,7 +1,7 @@
 import type { SessionEvent, WorkPrompt, WorkSession } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import type { LiveSession } from "@/lib/use-live-session";
-import { buildItems } from "./event-stream";
+import { buildItems, streamingTail } from "./event-stream";
 import { groupTurns } from "./turn-summary";
 
 /**
@@ -288,7 +288,7 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     const events: SessionEvent[] = [
       { type: "prompt.started", promptId: P1 },
       { type: "prompt.completed", promptId: P1, usage: { inputTokens: 1, outputTokens: 1 } },
-      { type: "prompt.completed", promptId: P2, usage: zero, isError: true },
+      { type: "prompt.completed", promptId: P2, usage: zero, isError: true, steerEnded: true },
     ];
     const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "failed", steeredInto: P1 })];
     const items = buildItems(withPrompts(events, prompts));
@@ -296,6 +296,8 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     const line = items.findIndex((i) => i.kind === "turn" && i.promptId === P2);
     expect(bubble).toBeGreaterThan(-1);
     expect(items[bubble]).not.toHaveProperty("steered");
+    // 07.13.1.1.6 (D-02): it carries why it never ran.
+    expect(items[bubble]).toMatchObject({ steerEnded: "failed" });
     expect(line).toBeGreaterThan(bubble);
     expect(items[line]).toMatchObject({ label: "Turn failed", tone: "error" });
     const turns = groupTurns(items, prompts);
@@ -333,5 +335,71 @@ describe("buildItems + groupTurns › prompt.steered", () => {
     const turns = groupTurns(buildItems(withPrompts(own, prompts)), prompts);
     expect(turns.map((t) => t.promptId)).toEqual([P1, P3]);
     expect(turns.every((t) => t.items.every((i) => i.kind !== "prompt"))).toBe(true);
+  });
+
+  // 07.13.1.1.6 (D-02): the API stamps `fromSteer` on a steer it ran as its own turn (plan 01); read structurally.
+  it("marks the prompt of a prompt.started with fromSteer as run from a steer", () => {
+    const events = [{ type: "prompt.started", promptId: P1, fromSteer: true } as SessionEvent];
+    const [item] = buildItems(withPrompts(events, [prompt(P1)]));
+    expect(item).toMatchObject({ kind: "prompt", promptId: P1, fromSteer: true });
+    const [plain] = buildItems(withPrompts([{ type: "prompt.started", promptId: P1 }], [prompt(P1)]));
+    expect(plain).not.toHaveProperty("fromSteer");
+  });
+
+  it("07.13.1.1.6: a completion the API stamped steerEnded is a steer that never ran (cancelled or failed)", () => {
+    const events: SessionEvent[] = [
+      { type: "prompt.started", promptId: P1 },
+      { type: "prompt.completed", promptId: P1, usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: "prompt.completed", promptId: P2, usage: zero, interrupted: true, steerEnded: true },
+      { type: "prompt.completed", promptId: P3, usage: zero, steerEnded: true },
+    ];
+    // Its prompt may already read null `steeredInto` (it could not join); the stream alone decides.
+    const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "cancelled" }), prompt(P3)];
+    const items = buildItems(withPrompts(events, prompts));
+    const bubbles = items.filter((i) => i.kind === "prompt" && i.promptId !== P1);
+    expect(bubbles).toMatchObject([
+      { promptId: P2, steerEnded: "cancelled" },
+      { promptId: P3, steerEnded: "failed" },
+    ]);
+    expect(items.filter((i) => i.kind === "turn").map((i) => (i.kind === "turn" ? i.label : ""))).toEqual([
+      "Turn finished · 2 tokens",
+      "Interrupted",
+      "Turn finished",
+    ]);
+  });
+
+  it("07.13.1.1.6: a completion with usage whose start is outside the loaded window is never marked", () => {
+    const events: SessionEvent[] = [
+      { type: "prompt.completed", promptId: P1, usage: { inputTokens: 10, outputTokens: 5 } },
+    ];
+    const items = buildItems(withPrompts(events, [prompt(P1, { status: "completed", steeredInto: P2 })]));
+    expect(items.map((i) => i.kind)).toEqual(["turn"]);
+  });
+
+  it("review WR-02: a crashed or stopped turn whose start is outside the window is never read as a steer", () => {
+    // finish() ends the running prompt with zero usage when the process dies or Stop is pressed.
+    const events: SessionEvent[] = [
+      { type: "prompt.completed", promptId: P1, usage: zero, isError: true },
+      { type: "prompt.completed", promptId: P2, usage: zero, isError: true, interrupted: true },
+    ];
+    const prompts = [prompt(P1, { status: "failed" }), prompt(P2, { status: "cancelled" })];
+    const items = buildItems(withPrompts(events, prompts));
+    expect(items.map((i) => i.kind)).toEqual(["turn", "turn"]);
+    expect(items.some((i) => i.kind === "prompt")).toBe(false);
+  });
+});
+
+// Review WR-07 (D-07): the streamed text is a cheap tail beside the memoized model, never a reason to rebuild it.
+describe("streamingTail", () => {
+  const events = live([{ type: "assistant.message", messageId: "m1", text: "Done" }]).events;
+
+  it("is the live text of messages not finished yet, in arrival order; empty and finished ones are skipped", () => {
+    const tail = streamingTail(events, { m1: "Do", m2: "Look", m3: "" });
+    expect(tail).toEqual([{ kind: "assistant", key: "sm2", text: "Look", streaming: true }]);
+  });
+
+  it("buildItems without streaming keeps the stored items only", () => {
+    const state = { ...live([{ type: "prompt.started", promptId: "p1" }]), streaming: {} };
+    expect(buildItems(state).some((i) => i.kind === "assistant")).toBe(false);
   });
 });

@@ -45,7 +45,7 @@ import { permalinkPath } from "@/lib/permalink";
 import { useMe, useMembers } from "@/lib/queries";
 import { type LiveSession, useLiveSession } from "@/lib/use-live-session";
 import { cn } from "@/lib/utils";
-import { useDevices, useDiff, useWorkSessions } from "@/lib/workzone-queries";
+import { useDevices, useDiff, useSteerPrompt, useWorkSessions } from "@/lib/workzone-queries";
 import { AgentBar } from "./agent-bar";
 import { ApprovalBanner } from "./approval-banner";
 import { WorkLivePanel } from "./browser/work-live-panel";
@@ -56,6 +56,7 @@ import { EventStream } from "./event-stream";
 import { FullAccessBadge } from "./full-access-badge";
 import { RUNTIMES, StatusChip, StatusDot } from "./meta";
 import { QueuePanel } from "./queue-panel";
+import { steerQueued } from "./queued-bubbles";
 import { menuEntries, sessionMenu } from "./session-actions/model";
 import { SessionMenuItems, useSessionActions } from "./session-actions/session-actions-menu";
 import { SessionFooter } from "./session-footer";
@@ -64,6 +65,8 @@ import { assignMenuState } from "./session-owner/assign-dialog";
 import { absentParticipants, OwnerChip, OwnerLine } from "./session-owner/owner-chip";
 import { renameAllowed } from "./session-owner/rename-dialog";
 import { projectInitials } from "./session-sidebar";
+import { firstSteerable } from "./steer";
+import { anchorDelta, anchorTarget, type PromptSpot, promptSpotState } from "./timeline-rows";
 import { VisibilityChip } from "./visibility/visibility-chip";
 
 type PanelTab = "queue" | "changes" | "browser";
@@ -429,8 +432,50 @@ function LoadedSession({
     device?.ownerName && device.ownerUserId !== session.createdBy ? ` or ${device.ownerName}` : ""
   } to decide.`;
 
-  // Follow the stream while the user is at the bottom.
-  const contentSize = state.events.length + Object.values(state.streaming).join("").length + pending.length;
+  // 07.13.1.1.6 (D-01): ⌘/Ctrl+Shift+Enter in an empty composer steers the first steerable queued prompt, with the
+  // inline row's silent refusals.
+  const steer = useSteerPrompt(session.id);
+  const steerableFirst = firstSteerable({ session, prompts: state.prompts, canPrompt });
+
+  // D-07, review WR-11: a bubble that moves (a queued prompt becomes a steer waiting in its turn; a waiting steer is
+  // received and the turn folds above it) stays where it was on screen, but only for a viewer near the bottom who saw
+  // it; someone reading earlier turns is never moved. Every render records each queued or steering bubble's place in
+  // the content and whether it was in view; after a move the scroll is corrected once. Pinned viewers follow the
+  // bottom below.
+  const promptSpots = useRef(new Map<string, PromptSpot>());
+  const nearBottom = useRef(true);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const view = el.getBoundingClientRect();
+    const origin = view.top - el.scrollTop;
+    const contentTop = (node: Element) => node.getBoundingClientRect().top - origin;
+    const bubble = (id: string) => el.querySelector(`[data-prompt-id="${CSS.escape(id)}"]`);
+    const target = pinned.current
+      ? null
+      : anchorTarget(promptSpots.current, state.prompts, nearBottom.current);
+    const moved = target ? bubble(target) : null;
+    if (target && moved) {
+      const delta = anchorDelta(promptSpots.current.get(target)?.top ?? null, contentTop(moved));
+      if (delta !== 0) el.scrollTop += delta;
+    }
+    promptSpots.current = new Map();
+    for (const p of state.prompts) {
+      const spotState = promptSpotState(p);
+      const node = spotState ? bubble(p.id) : null;
+      if (!spotState || !node) continue;
+      const r = node.getBoundingClientRect();
+      const visible = r.bottom > view.top && r.top < view.bottom;
+      promptSpots.current.set(p.id, { top: contentTop(node), state: spotState, visible });
+    }
+    nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < el.clientHeight;
+  });
+
+  // Follow the stream while the user is at the bottom; a prompt that changes place (queued → steer) counts too.
+  const promptSignature = state.prompts.map((p) => `${p.id}:${p.status}:${p.steeredInto ?? ""}`).join(",");
+  // Review WR-07: a summed length, never a join of every streamed text on each delta.
+  const streamedChars = Object.values(state.streaming).reduce((n, text) => n + text.length, 0);
+  const contentSize = `${state.events.length}:${streamedChars}:${pending.length}:${promptSignature}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the content grows
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -473,6 +518,7 @@ function LoadedSession({
             <EventStream
               state={state}
               session={session}
+              canPrompt={canPrompt}
               changesCard={
                 <ChangesCard
                   changes={cardChanges}
@@ -519,6 +565,10 @@ function LoadedSession({
                 canConfigure={viewerCan.includes("work_session.configure")}
                 canPrompt={canPrompt}
                 apiRef={composer}
+                steerableFirst={steerableFirst}
+                onSteerFirst={() => {
+                  if (steerableFirst) steerQueued(steer, steerableFirst.id);
+                }}
                 above={agentBar}
                 below={<SessionFooter session={session} />}
               />

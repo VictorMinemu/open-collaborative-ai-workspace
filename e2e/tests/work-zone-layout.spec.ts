@@ -241,22 +241,24 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
     await expect(summaries).toHaveCount(2);
     for (const i of [0, 1]) await expect(summaries.nth(i)).toHaveText(/^Worked for (\d+m )?\d+s/);
     await expect(page.getByTestId("prompt-bubble")).toHaveCount(2);
+    // 07.13.1.1.6 review IN-06 (D-04): the agent's notes between tool runs stay visible below the fold; only work folds.
     const intro = page.getByTestId("assistant-message").filter({ hasText: "start by reading" });
     await expect(intro).toHaveCount(2);
-    await expect(intro.first()).toBeHidden();
+    await expect(intro.first()).toBeVisible();
     await expect(page.getByTestId("assistant-message").last()).toContainText("Done");
     await expect(page.getByTestId("assistant-message").last()).toBeVisible();
     await expect(page.getByTestId("copy-message")).toHaveCount(2);
     await expect(page.getByTestId("message-time").last()).toHaveText(/^\d{2}:\d{2}$/);
     // Collapsed turns keep their tool cards in the DOM.
     await expect(page.getByTestId("tool-card")).toHaveCount(4);
-    await summaries.first().click();
-    await expect(intro.first()).toBeVisible();
     const group = page.getByTestId("tool-group").first();
-    await expect(group).toBeVisible();
-    await expect(group).toContainText("2 tool calls");
+    await expect(group).toBeHidden();
     await summaries.first().click();
-    await expect(intro.first()).toBeHidden();
+    await expect(group).toBeVisible();
+    await expect(group).toContainText("Read 1 file, edited 1 file");
+    await summaries.first().click();
+    await expect(group).toBeHidden();
+    await expect(intro.first()).toBeVisible();
 
     // ---- the changes card after the latest turn; Open diff opens the existing Changes panel
     const card = page.getByTestId("changes-card");

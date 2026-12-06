@@ -66,12 +66,13 @@ variables:
     # shared cache volume by the install step (sha256-verified); each spec daemon links it into a root of its own.
     OCW_E2E_BROWSERS_DIR: /home/ocw-ci/cache/e2e-browsers
     # 07.13.1.1-08 (D-09): review screenshots of one spec only (e2e/support/screenshots.ts; every other spec writes
-    # none and keeps its theme and pointer). The `review-screenshots` step keeps only `07131114-*.png` and
-    # `07131115-*.png` from this folder. 07.13.1.1.1-08 (D-11) reviewed account-pool-health; 07.13.1.1.2-05 (D-10)
-    # replaced it with work-zone-session-settle, 07.13.1.1.3-02 (D-08) with work-zone-start-mode, 07.13.1.1.4-04 (D-10)
-    # with work-zone-steer, and 07.13.1.1.5-06 (D-10) adds dictation beside it (as .github/workflows/ci.yml).
+    # none and keeps its theme and pointer). The `review-screenshots` step keeps only `07131114-*.png`,
+    # `07131115-*.png` and `07131116-*.png` from this folder. 07.13.1.1.1-08 (D-11) reviewed account-pool-health;
+    # 07.13.1.1.2-05 (D-10) replaced it with work-zone-session-settle, 07.13.1.1.3-02 (D-08) with work-zone-start-mode,
+    # 07.13.1.1.4-04 (D-10) with work-zone-steer, 07.13.1.1.5-06 (D-10) adds dictation and 07.13.1.1.6 (D-09)
+    # work-zone-timeline beside it (as .github/workflows/ci.yml).
     OCW_E2E_SCREENSHOT_DIR: /home/ocw-ci/ws/e2e-${PROJECT}/review-screenshots
-    OCW_E2E_SCREENSHOT_SPECS: work-zone-steer,dictation
+    OCW_E2E_SCREENSHOT_SPECS: work-zone-steer,work-zone-timeline,dictation
 
 steps:
   - name: ci-image
@@ -137,9 +138,10 @@ steps:
       - pnpm e2e --project=${PROJECT} --global-timeout=4800000
       - cat e2e/test-results/realtime-latency.json || true
 
-  # 07.13.1.1-08 (D-09; 07.13.1.1.4 D-10; 07.13.1.1.5 D-10): the owner's review screenshots, on success and on failure.
-  # Only files named `07131114-*.png` or `07131115-*.png` leave the workspace (never the folder, the report or traces:
-  # T-07.13.1.1-08-01); none is not an error. They go to the artifacts directory the failure-logs step uses.
+  # 07.13.1.1-08 (D-09; 07.13.1.1.4 D-10; 07.13.1.1.5 D-10; 07.13.1.1.6 D-09): the owner's review screenshots, on
+  # success and on failure. Only files named `07131114-*.png`, `07131115-*.png` or `07131116-*.png` leave the workspace
+  # (never the folder, the report or traces: T-07.13.1.1-08-01); none is not an error. They go to the artifacts
+  # directory the failure-logs step uses.
   - name: review-screenshots
     image: ocw-ci:${CI_COMMIT_SHA}
     pull: false
@@ -147,7 +149,7 @@ steps:
     environment: *env
     commands:
       - out="/home/ocw-ci/artifacts/$${CI_PIPELINE_NUMBER}-e2e-${PROJECT}/review-screenshots" && mkdir -p "$${out}"
-      - find "$${OCW_E2E_SCREENSHOT_DIR}" -maxdepth 1 -type f \( -name '07131114-*.png' -o -name '07131115-*.png' \) -exec cp {} "$${out}/" \; 2>/dev/null || true
+      - find "$${OCW_E2E_SCREENSHOT_DIR}" -maxdepth 1 -type f \( -name '07131114-*.png' -o -name '07131115-*.png' -o -name '07131116-*.png' \) -exec cp {} "$${out}/" \; 2>/dev/null || true
       - echo "$$(ls "$${out}" | wc -l) review screenshots kept on woodpecker-dind at $${out}"
     when:
       status: [success, failure]
