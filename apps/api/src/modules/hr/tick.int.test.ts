@@ -234,3 +234,70 @@ describe("the minute tick (D-28, PD-11)", () => {
     ]);
   });
 });
+
+describe("the schedule through everyday changes (D-28)", () => {
+  it("PATCH { timeZone: America/Mexico_City } moves next_run_at to the 24th at 09:00 Mexico City", async () => {
+    const before = new Date();
+    const res = await patch(admin, { timeZone: "America/Mexico_City" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const next = (await nextRunOf(orgId))!;
+    expect(next.toISOString()).toBe(
+      nextHrRunAt({ calcDay: 24, calcTime: "09:00", timeZone: "America/Mexico_City" }, before).toISOString(),
+    );
+    const local = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/Mexico_City",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(next);
+    expect(local).toBe("24, 09:00");
+  });
+
+  it("a settings change that does not touch the schedule keeps next_run_at", async () => {
+    const before = await nextRunOf(orgId);
+    const res = await patch(admin, { fxDeviationPercent: "7" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((await nextRunOf(orgId))!.toISOString()).toBe(before!.toISOString());
+  });
+
+  it("with the HR agent removed the tick still builds; the build audits hr.month_unposted (no_agent)", async () => {
+    const s = await settingsOf(orgId);
+    await su.query("update app.agents set deleted_at = now() where id = $1", [s.agent_id]);
+    // A calc instant of a period this organization has no month for yet (the 24th at 09:00 Mexico City, UTC-6).
+    const at = new Date("2040-05-24T15:00:00Z");
+    await su.query("update app.hr_settings set next_run_at = $2 where organization_id = $1", [
+      orgId,
+      at.toISOString(),
+    ]);
+    const tickAt = plus(at, 30_000);
+
+    expect(await tickHr(core(), tickAt)).toMatchObject({ due: 1, queued: 1, failed: 0 });
+    const p = periodOfRun(scheduleOf(s), at);
+    expect(p).toBe("2040-05");
+    expect((await monthOf(orgId, p))!.status).toBe("draft");
+    expect((await nextRunOf(orgId))!.toISOString()).toBe("2040-06-24T15:00:00.000Z");
+
+    expect(await drain()).toBe(1);
+    const built = (await monthOf(orgId, p))!;
+    expect(built.status).toBe("proposed");
+    expect(built.card_message_id).toBeNull();
+    expect(built.approval_request_id).not.toBeNull();
+    const unposted = await audits(orgId, "hr.month_unposted");
+    expect(unposted.at(-1)!.metadata).toMatchObject({ monthId: built.id, period: p, code: "no_agent" });
+  });
+
+  it("an organization that never ran setup has no next run and is never due", async () => {
+    const org = await otherOrg("Unset");
+    expect(await rows("select 1 from app.hr_settings where organization_id = $1", [org])).toEqual([]);
+    const far = "2099-01-01T00:00:00Z";
+    const due = await rows("select organization_id from app.due_hr_orgs(1000, $1)", [far]);
+    expect(due.map((r) => r.organization_id)).not.toContain(org);
+
+    // A settings row without an HR agent (setup never finished) has no next run either.
+    await su.query("insert into app.hr_settings (organization_id) values ($1)", [org]);
+    expect(await nextRunOf(org)).toBeNull();
+    const dueAgain = await rows("select organization_id from app.due_hr_orgs(1000, $1)", [far]);
+    expect(dueAgain.map((r) => r.organization_id)).not.toContain(org);
+  });
+});
