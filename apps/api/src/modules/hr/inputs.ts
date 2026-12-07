@@ -89,7 +89,9 @@ export async function assertInvoiceFileReadable(
   } else if (file.workPromptId || file.uploaderId !== p.userId) {
     throw refused();
   }
-  const readable = await createConversationAccess(core).readableIds(tx, p.userId, { kinds: INVOICE_FILE_KINDS });
+  const readable = await createConversationAccess(core).readableIds(tx, p.userId, {
+    kinds: INVOICE_FILE_KINDS,
+  });
   if (!readable.includes(file.conversationId)) throw refused();
 }
 

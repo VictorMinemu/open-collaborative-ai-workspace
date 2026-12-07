@@ -222,9 +222,14 @@ describe("GET|PATCH /hr/settings", () => {
     });
     expect(refused.status, JSON.stringify(refused.body)).toBe(400);
     expect(refused.body).toMatchObject({ error: { code: "not_a_channel" } });
-    expect(((await admin.request("GET", "/api/v1/hr/settings")).body as Json).managersConversationId).toBeNull();
+    expect(
+      ((await admin.request("GET", "/api/v1/hr/settings")).body as Json).managersConversationId,
+    ).toBeNull();
 
-    const channel = await admin.request("POST", "/api/v1/channels", { name: "hr-managers", visibility: "private" });
+    const channel = await admin.request("POST", "/api/v1/channels", {
+      name: "hr-managers",
+      visibility: "private",
+    });
     expect(channel.status, JSON.stringify(channel.body)).toBe(200);
     const stored = await admin.request("PATCH", "/api/v1/hr/settings", {
       managersConversationId: (channel.body as Json).id,

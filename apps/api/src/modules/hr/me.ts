@@ -26,7 +26,9 @@ export function termsInForce(terms: readonly HrTerms[], date: string): HrTerms |
   const corrected = new Set(terms.map((t) => t.corrects).filter((id): id is string => id !== null));
   const timeline = [...terms].sort(
     (a, b) =>
-      cmp(a.effectiveFrom, b.effectiveFrom) || Date.parse(a.createdAt) - Date.parse(b.createdAt) || cmp(a.id, b.id),
+      cmp(a.effectiveFrom, b.effectiveFrom) ||
+      Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+      cmp(a.id, b.id),
   );
   let found: HrTerms | null = null;
   for (const row of timeline) {
