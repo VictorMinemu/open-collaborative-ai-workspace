@@ -35,7 +35,8 @@ import { appendTerms, listTerms } from "./terms";
  * - Hash `[proposal.id, kind, canonicalHash(payload), person_id, tainted]`, read from the stored proposal only: a
  *   payload changed since the request never applies (`approval_action_changed`).
  * - The card: a platform `hr` card in the manager's DM with Confirm / Not now / Open in panel and the fields Person,
- *   Change, Amount, From (`describeChange`); a tainted proposal carries a warning.
+ *   Change, Amount, From and Details (`describeChange`; CR-04: routing values before → after); a tainted proposal
+ *   carries a warning.
  * - `apply`, under the decider's HR lens: the stored payload, parsed again, goes through the SAME service the panel's
  *   route calls (people, groups, routes, terms, raise rules, inputs, adjustments, manual rates); a gated raise step's
  *   amount is the engine's at apply (never the payload's, T-07.19-17-03). A service's refusal (an `HttpError`, e.g.
@@ -70,6 +71,8 @@ function fieldsOf(w: ChangeWords): AgentCardField[] {
     { label: "Change", value: w.change.slice(0, 500) },
     ...(w.amount ? [{ label: "Amount", value: w.amount.slice(0, 500) }] : []),
     ...(w.from ? [{ label: "From", value: w.from.slice(0, 500) }] : []),
+    // CR-04: the values that route money or data, before → after.
+    ...(w.details ? [{ label: "Details", value: w.details.slice(0, 500) }] : []),
   ];
 }
 

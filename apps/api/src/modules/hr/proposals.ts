@@ -10,6 +10,7 @@ import { hrGroups, hrPayRoutes, hrProposals, messages, type Tx, tenantOf } from 
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { ApprovalService } from "../approval";
+import { type Directory, loadDirectory } from "../chat";
 import { loadEngineInput } from "./load";
 import { findPerson } from "./people";
 import { dayName, periodName } from "./text";
@@ -26,7 +27,9 @@ import { dayName, periodName } from "./text";
  * The words of a change (`describeChange`) are composed here from the stored payload and the stored rows only: names
  * are the people's, groups' and routes' own, amounts are `formatMinor` of the payload's integers and dates go through
  * `dayName` / `periodName`. The card, the inbox and the tool's answer read the same words. The model's `note` is never
- * shown: the card is server-composed (T-07.19-17-02).
+ * shown: the card is server-composed (T-07.19-17-02). 07.19 review CR-04: every value that routes money or data (the
+ * linked account, the payer, the intermediary, currencies, FX, commission, default route, dates) is shown as
+ * `before → after` in `details`, members by their directory name and handle, so nothing is confirmed blind.
  */
 
 export const HR_CHANGE_KIND = "hr.change";
@@ -65,6 +68,8 @@ export interface ChangeWords {
   change: string;
   amount: string | null;
   from: string | null;
+  /** CR-04: the new values of the change, `before → after` for an edit (`Intermediary: A (@a) → B (@b)`). */
+  details: string | null;
   /** `new terms for Mara Quill: 1,300.00 USD a month from 1 Jan 2027` (no trailing period). */
   sentence: string;
 }
@@ -89,6 +94,73 @@ function changedFields(patch: Record<string, unknown>, names: Record<string, str
   return keys.map((k) => names[k] ?? k.replace(/([A-Z])/g, " $1").toLowerCase()).join(", ");
 }
 
+/** `Ana Ruiz (@ana.ruiz)`, `none` for no one, `an unknown member` for an id outside the directory. */
+function memberLabel(dir: Directory, id: string | null | undefined): string {
+  if (!id) return "none";
+  const m = dir.users.get(id.toLowerCase());
+  return m ? `${m.displayName} (@${m.handle})` : "an unknown member";
+}
+
+type Detail = { label: string; before?: string; after: string };
+
+/** `Label: before → after` (only `Label: after` for a new value, or when nothing changes), joined with ` · `. */
+function detailsText(list: readonly Detail[]): string | null {
+  const parts = list.map((d) =>
+    d.before === undefined || d.before === d.after
+      ? `${d.label}: ${d.after}`
+      : `${d.label}: ${d.before} → ${d.after}`,
+  );
+  return parts.length ? clip(parts.join(" · "), 500) : null;
+}
+
+const text = (v: string | null | undefined) => (v === null || v === undefined || v === "" ? "none" : v);
+const percent = (v: string) => `${v} %`;
+
+/** The route fields a card names, in a stable order (CR-04). */
+const ROUTE_DETAILS = [
+  ["name", "Name"],
+  ["payerUserId", "Payer"],
+  ["intermediaryUserId", "Intermediary"],
+  ["payCurrency", "Pay currency"],
+  ["fundingCurrency", "Funding currency"],
+  ["fxSource", "FX source"],
+  ["commissionPercent", "Commission"],
+  ["commissionFixedMinor", "Fixed commission"],
+  ["payByDay", "Pay by day"],
+  ["archived", "Archived"],
+] as const;
+
+type RouteValues = {
+  name: string;
+  payerUserId: string | null;
+  intermediaryUserId: string | null;
+  payCurrency: string;
+  fundingCurrency: string | null;
+  fxSource: string | null;
+  commissionPercent: string;
+  commissionFixedMinor: number;
+  payByDay: number;
+  archived: boolean;
+};
+
+function routeValue(dir: Directory, r: RouteValues, key: (typeof ROUTE_DETAILS)[number][0]): string {
+  switch (key) {
+    case "payerUserId":
+    case "intermediaryUserId":
+      return memberLabel(dir, r[key]);
+    case "commissionPercent":
+      return percent(r.commissionPercent);
+    case "commissionFixedMinor":
+      return money(r.commissionFixedMinor, r.fundingCurrency ?? r.payCurrency);
+    case "payByDay":
+      return String(r.payByDay);
+    case "archived":
+      return r.archived ? "yes" : "no";
+    default:
+      return text(r[key]);
+  }
+}
+
 async function personName(tx: Tx, personId: string | null): Promise<string | null> {
   if (!personId) return null;
   return (await findPerson(tx, personId))?.displayName ?? "Unknown person";
@@ -98,6 +170,15 @@ async function groupName(tx: Tx, id: string | null): Promise<string | null> {
   if (!id) return null;
   const [g] = await tx.select({ name: hrGroups.name }).from(hrGroups).where(eq(hrGroups.id, id)).limit(1);
   return g?.name ?? "Unknown group";
+}
+
+async function routeRow(tx: Tx, id: string) {
+  const [r] = await tx.select().from(hrPayRoutes).where(eq(hrPayRoutes.id, id)).limit(1);
+  return r ?? null;
+}
+
+async function routeLabel(tx: Tx, id: string | null): Promise<string> {
+  return id ? await routeName(tx, id) : "none";
 }
 
 async function routeName(tx: Tx, id: string): Promise<string> {
@@ -138,6 +219,124 @@ export async function dueStepFor(
 
 /** The words of a change (see the file comment), read under the caller's HR lens. */
 export async function describeChange(tx: Tx, c: HrChange): Promise<ChangeWords> {
+  return withDetails(await describeBase(tx, c), await describeDetails(tx, c));
+}
+
+/** The details joined to the words: their own card field and the end of the sentence. */
+function withDetails(w: Omit<ChangeWords, "details">, details: string | null): ChangeWords {
+  return { ...w, details, sentence: details ? `${w.sentence} (${details})` : w.sentence };
+}
+
+/**
+ * CR-04: the values of a change that route money or data, `before → after` against the stored row. Null for the
+ * changes whose words already carry every value (amounts, dates, inputs, rates).
+ */
+async function describeDetails(tx: Tx, c: HrChange): Promise<string | null> {
+  switch (c.kind) {
+    case "person.create": {
+      if (!c.person.userId) return null;
+      const dir = await loadDirectory(tx);
+      return detailsText([{ label: "Linked account", after: memberLabel(dir, c.person.userId) }]);
+    }
+    case "person.update": {
+      const row = await findPerson(tx, c.personId);
+      const dir = c.patch.userId !== undefined ? await loadDirectory(tx) : null;
+      const list: Detail[] = [];
+      if (c.patch.userId !== undefined && dir) {
+        list.push({
+          label: "Linked account",
+          before: memberLabel(dir, row?.userId),
+          after: memberLabel(dir, c.patch.userId),
+        });
+      }
+      if (c.patch.displayName !== undefined)
+        list.push({ label: "Name", before: text(row?.displayName), after: c.patch.displayName });
+      if (c.patch.status !== undefined)
+        list.push({ label: "Status", before: text(row?.status), after: c.patch.status });
+      if (c.patch.startDate !== undefined) {
+        list.push({
+          label: "Start date",
+          before: row?.startDate ? dayName(row.startDate) : "none",
+          after: c.patch.startDate ? dayName(c.patch.startDate) : "none",
+        });
+      }
+      if (c.patch.endDate !== undefined) {
+        list.push({
+          label: "End date",
+          before: row?.endDate ? dayName(row.endDate) : "none",
+          after: c.patch.endDate ? dayName(c.patch.endDate) : "none",
+        });
+      }
+      if (c.patch.notes !== undefined) list.push({ label: "Notes", after: "changed" });
+      return detailsText(list);
+    }
+    case "group.update": {
+      const [row] = await tx.select().from(hrGroups).where(eq(hrGroups.id, c.groupId)).limit(1);
+      const list: Detail[] = [];
+      if (c.patch.name !== undefined)
+        list.push({ label: "Name", before: text(row?.name), after: c.patch.name });
+      if (c.patch.defaultRouteId !== undefined) {
+        list.push({
+          label: "Default route",
+          before: await routeLabel(tx, row?.defaultRouteId ?? null),
+          after: await routeLabel(tx, c.patch.defaultRouteId),
+        });
+      }
+      if (c.patch.timePolicy !== undefined)
+        list.push({ label: "Time policy", before: text(row?.timePolicy), after: c.patch.timePolicy });
+      if (c.patch.currency !== undefined)
+        list.push({ label: "Currency", before: text(row?.currency), after: c.patch.currency });
+      if (c.patch.ladder !== undefined) {
+        list.push({ label: "Ladder", after: c.patch.ladder.map((l) => l.name).join(", ") || "none" });
+      }
+      if (c.patch.archived !== undefined)
+        list.push({ label: "Archived", after: c.patch.archived ? "yes" : "no" });
+      return detailsText(list);
+    }
+    case "route.create": {
+      const dir = await loadDirectory(tx);
+      const r: RouteValues = { ...c.route, archived: false };
+      return detailsText(
+        ROUTE_DETAILS.filter(([key]) => key !== "name" && key !== "archived").map(([key, label]) => ({
+          label,
+          after: routeValue(dir, r, key),
+        })),
+      );
+    }
+    case "route.update": {
+      const row = await routeRow(tx, c.routeId);
+      if (!row) return null;
+      const dir = await loadDirectory(tx);
+      const before: RouteValues = {
+        name: row.name,
+        payerUserId: row.payerUserId,
+        intermediaryUserId: row.intermediaryUserId,
+        payCurrency: row.payCurrency,
+        fundingCurrency: row.fundingCurrency,
+        fxSource: row.fxSource,
+        commissionPercent: row.commissionPercent ?? "0",
+        commissionFixedMinor: row.commissionFixedMinor ?? 0,
+        payByDay: row.payByDay,
+        archived: row.archivedAt !== null,
+      };
+      const after: RouteValues = { ...before };
+      for (const [key] of ROUTE_DETAILS) {
+        if (c.patch[key] !== undefined) Object.assign(after, { [key]: c.patch[key] });
+      }
+      return detailsText(
+        ROUTE_DETAILS.filter(([key]) => c.patch[key] !== undefined).map(([key, label]) => ({
+          label,
+          before: routeValue(dir, before, key),
+          after: routeValue(dir, after, key),
+        })),
+      );
+    }
+    default:
+      return null;
+  }
+}
+
+async function describeBase(tx: Tx, c: HrChange): Promise<Omit<ChangeWords, "details">> {
   const person = await personName(tx, changePersonId(c));
   const forPerson = person ? ` for ${person}` : "";
   switch (c.kind) {
