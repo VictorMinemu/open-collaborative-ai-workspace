@@ -1,0 +1,238 @@
+import type { HrHistory, HrLogEntry, HrPerson } from "@ocw/contracts";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import {
+  LogList,
+  PaymentsTable,
+  PersonHeader,
+  PersonTabsNav,
+  parsePersonTab,
+  personTabsFor,
+} from "./person-page";
+import { AddChangeForm } from "./terms-dialog";
+
+/** 07.19 (D-03, D-11): a person's page: header, URL tabs, payments and log. */
+
+const ID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const TZ = "UTC";
+
+const text = (markup: string) =>
+  markup
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const labelFor = (html: string, id: string) =>
+  text(html.match(new RegExp(`<label[^>]*for="${id}"[^>]*>([\\s\\S]*?)</label>`))?.[1] ?? "");
+
+const person: HrPerson = {
+  id: ID(100),
+  userId: null,
+  displayName: "Blair Sample",
+  status: "active",
+  startDate: "2025-06-01",
+  endDate: null,
+  groupIds: [ID(1)],
+  notes: "",
+  createdAt: "2025-06-01T09:00:00.000Z",
+};
+
+describe("PersonHeader", () => {
+  it("names the person, says No account, shows group chips and the status", () => {
+    const html = renderToStaticMarkup(
+      <PersonHeader person={person} account={null} groupNames={["LatAm", "Drivers"]} />,
+    );
+    const t = text(html);
+    expect(t).toContain("Blair Sample");
+    expect(t).toContain("No account");
+    expect(t).toContain("LatAm");
+    expect(t).toContain("Drivers");
+    expect(t).toContain("Active");
+    expect(html).toContain('href="/hr/people"');
+  });
+
+  it("names the linked member", () => {
+    const html = renderToStaticMarkup(
+      <PersonHeader person={{ ...person, userId: ID(900) }} account="Alex Example" groupNames={[]} />,
+    );
+    expect(text(html)).toContain("Workspace account: Alex Example");
+  });
+});
+
+describe("person tabs", () => {
+  it("are Profile, Terms, Payments and Log, plus Inputs for people paid by day, hour, unit or invoice", () => {
+    expect(personTabsFor(false).map((t) => t.label)).toEqual(["Profile", "Terms", "Payments", "Log"]);
+    expect(personTabsFor(true).map((t) => t.label)).toEqual([
+      "Profile",
+      "Terms",
+      "Payments",
+      "Log",
+      "Inputs",
+    ]);
+  });
+
+  it("read the tab from the URL, falling back to Profile", () => {
+    expect(parsePersonTab("terms", false)).toBe("terms");
+    expect(parsePersonTab("inputs", false)).toBe("profile");
+    expect(parsePersonTab("inputs", true)).toBe("inputs");
+    expect(parsePersonTab(undefined, true)).toBe("profile");
+    expect(parsePersonTab("nope", true)).toBe("profile");
+  });
+
+  it("are links (?tab=) with the current one marked, 44 px on phones", () => {
+    const html = renderToStaticMarkup(
+      <PersonTabsNav personId={ID(100)} current="terms" showInputs={false} />,
+    );
+    expect(html).toContain(`href="/hr/people/${ID(100)}?tab=terms"`);
+    expect(html).toContain(`href="/hr/people/${ID(100)}"`);
+    expect(html).toMatch(/aria-current="page"[^>]*>Terms/);
+    expect(html).toContain("h-11");
+    expect(html).not.toContain("tab=inputs");
+    expect(html).toMatch(/<nav[^>]*aria-label="Person sections"/);
+  });
+});
+
+const history: HrHistory = {
+  personId: ID(100),
+  periods: [
+    {
+      period: "2026-11",
+      monthId: ID(500),
+      confirmationSeq: 1,
+      lines: [],
+      payouts: [
+        {
+          payoutId: ID(600),
+          monthId: ID(500),
+          period: "2026-11",
+          routeName: "Provider USD",
+          amountMinor: 118000,
+          currency: "USD",
+          status: "paid",
+          paidAt: "2026-12-03T10:00:00.000Z",
+        },
+      ],
+    },
+    {
+      period: "2026-10",
+      monthId: ID(501),
+      confirmationSeq: 1,
+      lines: [],
+      payouts: [
+        {
+          payoutId: ID(601),
+          monthId: ID(501),
+          period: "2026-10",
+          routeName: "Provider USD",
+          amountMinor: 118000,
+          currency: "USD",
+          status: "problem",
+          paidAt: null,
+        },
+      ],
+    },
+  ],
+};
+
+describe("PaymentsTable", () => {
+  it("lists each payment with period, route, amount, status and paid on", () => {
+    const html = renderToStaticMarkup(<PaymentsTable history={history} timeZone={TZ} />);
+    const heads = [...html.matchAll(/<th scope="col"[^>]*>([\s\S]*?)<\/th>/g)].map((m) => text(m[1] ?? ""));
+    expect(heads).toEqual(["Period", "Route", "Amount", "Status", "Paid on"]);
+    const t = text(html);
+    for (const v of ["November 2026", "Provider USD", "1,180.00 USD", "Paid", "3 Dec 2026", "Problem"]) {
+      expect(t).toContain(v);
+    }
+    expect(html).toContain("sm:hidden");
+  });
+
+  it("says when nothing was paid yet", () => {
+    const html = renderToStaticMarkup(
+      <PaymentsTable history={{ personId: ID(100), periods: [] }} timeZone={TZ} />,
+    );
+    expect(text(html)).toContain("No payments yet. Confirmed months show here.");
+  });
+});
+
+const entry = (n: number, e: Partial<HrLogEntry>): HrLogEntry => ({
+  at: "2026-12-01T09:00:00.000Z",
+  kind: "terms",
+  refId: ID(n),
+  period: null,
+  byUserId: null,
+  byAgentId: null,
+  summary: `Event ${n}`,
+  ...e,
+});
+
+describe("LogList", () => {
+  it("shows events newest first with who did them", () => {
+    const html = renderToStaticMarkup(
+      <LogList
+        entries={[
+          entry(1, {
+            at: "2026-01-05T09:00:00.000Z",
+            byUserId: ID(900),
+            summary: "Terms 1,200.00 USD a month",
+          }),
+          entry(2, { at: "2026-12-01T09:00:00.000Z", byAgentId: ID(950), kind: "inputs", period: "2026-11" }),
+        ]}
+        byName={(e) => (e.byAgentId ? "HR agent" : e.byUserId ? "Morgan Manager" : "System")}
+        timeZone={TZ}
+      />,
+    );
+    const t = text(html);
+    expect(t.indexOf("Event 2")).toBeLessThan(t.indexOf("Terms 1,200.00 USD a month"));
+    expect(t).toContain("HR agent");
+    expect(t).toContain("Morgan Manager");
+    expect(t).toContain("November 2026");
+  });
+
+  it("says when the log is empty", () => {
+    const html = renderToStaticMarkup(<LogList entries={[]} byName={() => "—"} timeZone={TZ} />);
+    expect(text(html)).toContain("Nothing logged yet.");
+  });
+});
+
+describe("AddChangeForm", () => {
+  const html = renderToStaticMarkup(
+    <AddChangeForm
+      routes={[]}
+      today="2026-12-07"
+      initialCurrency="USD"
+      saving={false}
+      error="A closed month can't change"
+      onSubmit={() => {}}
+    />,
+  );
+
+  it("defaults Effective from to the first day of next month and labels every field", () => {
+    expect(html).toMatch(
+      /id="hr-terms-from"[^>]*value="2027-01-01"|value="2027-01-01"[^>]*id="hr-terms-from"/,
+    );
+    for (const [id, label] of [
+      ["hr-terms-from", "Effective from"],
+      ["hr-terms-basis", "Basis"],
+      ["hr-terms-currency", "Currency"],
+      ["hr-terms-route", "Route"],
+      ["hr-terms-reason", "Reason"],
+    ] as const) {
+      expect(labelFor(html, id)).toBe(label);
+    }
+    expect(labelFor(html, "hr-terms-amount")).toBe("Amount (USD)");
+    expect(labelFor(html, "hr-terms-vacations")).toBe("Pays vacations");
+    expect(labelFor(html, "hr-terms-holidays")).toBe("Pays holidays");
+  });
+
+  it("explains that it appends, and keeps the API's refusal inline with one Add change submit", () => {
+    expect(text(html)).toContain("Past dates record history. Future dates schedule the change.");
+    expect(html).toMatch(
+      /role="alert"[^>]*>A closed month can&#x27;t change|role="alert"[^>]*>A closed month can't change/,
+    );
+    const submits = [...html.matchAll(/<button[^>]*type="submit"[^>]*>([\s\S]*?)<\/button>/g)];
+    expect(submits).toHaveLength(1);
+    expect(text(submits[0]?.[1] ?? "")).toBe("Add change");
+  });
+});
