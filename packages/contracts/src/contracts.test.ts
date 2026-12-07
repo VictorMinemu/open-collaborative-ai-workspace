@@ -6,10 +6,10 @@ import {
   AgentCard,
   AgentCardHrLink,
   AgentCardInput,
+  AgentCardKind,
   AgentCardNotice,
   AgentCardPatch,
   AgentCardRoute,
-  AgentCardKind,
   AgentCellStatus,
   AgentChannelRuntimeReport,
   AuthCapabilities,
@@ -889,46 +889,56 @@ describe("Phase 07.19 platform HR card and the /hr route (07.19-02, D-09, D-26, 
     const waiting = { ...row("funding_receive", 4), status: "waiting", approvalId: null, actionHash: null };
     expect(AgentCardHrLink.safeParse({ ...link, rows: [waiting] }).success).toBe(true);
     for (const status of ["done", "problem", "void"]) {
-      expect(AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 5), status }] }).success, status).toBe(
-        true,
-      );
+      expect(
+        AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 5), status }] }).success,
+        status,
+      ).toBe(true);
     }
   });
 
   it("AgentCardHrLink bounds rows, labels, amounts, the period and the panel route", () => {
     expect(AgentCardHrLink.safeParse({ ...link, rows: Array(60).fill(row("payout", 1)) }).success).toBe(true);
-    expect(AgentCardHrLink.safeParse({ ...link, rows: Array(61).fill(row("payout", 1)) }).success).toBe(false);
+    expect(AgentCardHrLink.safeParse({ ...link, rows: Array(61).fill(row("payout", 1)) }).success).toBe(
+      false,
+    );
     const long = (n: number) => "x".repeat(n);
-    expect(AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), amountText: long(80) }] }).success).toBe(
-      true,
-    );
-    expect(AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), amountText: long(81) }] }).success).toBe(
-      false,
-    );
-    expect(AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), label: long(161) }] }).success).toBe(
-      false,
-    );
+    expect(
+      AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), amountText: long(80) }] }).success,
+    ).toBe(true);
+    expect(
+      AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), amountText: long(81) }] }).success,
+    ).toBe(false);
+    expect(
+      AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), label: long(161) }] }).success,
+    ).toBe(false);
     expect(AgentCardHrLink.safeParse({ ...link, routeName: long(81) }).success).toBe(false);
     for (const period of ["2027-1", "2027-13", "2027-00", "27-01", "2027-01-01"]) {
       expect(AgentCardHrLink.safeParse({ ...link, period }).success, period).toBe(false);
     }
     expect(AgentCardHrLink.safeParse({ ...link, period: "2026-12" }).success).toBe(true);
-    expect(AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), kind: "refund" }] }).success).toBe(
-      false,
-    );
-    expect(AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), status: "paid" }] }).success).toBe(
-      false,
-    );
-    expect(AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), actionHash: "abc" }] }).success).toBe(
-      false,
-    );
+    expect(
+      AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), kind: "refund" }] }).success,
+    ).toBe(false);
+    expect(
+      AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), status: "paid" }] }).success,
+    ).toBe(false);
+    expect(
+      AgentCardHrLink.safeParse({ ...link, rows: [{ ...row("payout", 1), actionHash: "abc" }] }).success,
+    ).toBe(false);
     expect(AgentCardHrLink.safeParse({ ...link, panelRoute: "https://evil.example/hr" }).success).toBe(false);
     expect(AgentCardHrLink.safeParse({ ...link, panelRoute: "/settings" }).success).toBe(true);
     expect(AgentCardHrLink.safeParse({ ...link, done: -1 }).success).toBe(false);
   });
 
   it("an agent can never post an hr card (platform only, like browser and task)", () => {
-    const input = { kind: "hr", title: "Pay run", fields: [], status: "info", actions: [], summary: "Pay run" };
+    const input = {
+      kind: "hr",
+      title: "Pay run",
+      fields: [],
+      status: "info",
+      actions: [],
+      summary: "Pay run",
+    };
     expect(AgentCardInput.safeParse(input).success).toBe(false);
     expect(AgentCardInput.safeParse({ ...input, kind: "report" }).success).toBe(true);
   });
@@ -937,7 +947,14 @@ describe("Phase 07.19 platform HR card and the /hr route (07.19-02, D-09, D-26, 
     for (const ok of ["/hr", "/hr/month?period=2027-01", "/hr/payouts", "/hr#people"]) {
       expect(isAgentCardRoute(ok), ok).toBe(true);
     }
-    for (const bad of ["/hrx", "/hr/../settings", "/hr/%2e%2e/admin", "//hr", "/hr\x", "https://x.example/hr"]) {
+    for (const bad of [
+      "/hrx",
+      "/hr/../settings",
+      "/hr/%2e%2e/admin",
+      "//hr",
+      "/hr\\x",
+      "https://x.example/hr",
+    ]) {
       expect(isAgentCardRoute(bad), bad).toBe(false);
     }
   });

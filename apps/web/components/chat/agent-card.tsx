@@ -45,6 +45,7 @@ import {
   Timer,
   TriangleAlert,
   Users,
+  Wallet,
   X,
   Zap,
 } from "lucide-react";
@@ -116,6 +117,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   browser: { label: "Sign-in", icon: LogIn },
   // Phase 07.17.1.1.2 (D-05): the platform-owned task card (body: `TaskCard`, 07.17.1.1.2-10).
   task: { label: "Task", icon: ListChecks },
+  // Phase 07.19 (D-39): the platform-owned pay-run card (its row body comes with plan 07.19-19).
+  hr: { label: "HR", icon: Wallet },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */

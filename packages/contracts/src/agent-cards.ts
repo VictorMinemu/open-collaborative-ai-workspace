@@ -48,6 +48,8 @@ export const AgentCardKind = z.enum([
   "browser",
   // Phase 07.17.1.1.2 (D-05): the platform-owned task card (goal, status, turns, elapsed, progress, Stop).
   "task",
+  // Phase 07.19 (D-39, ADR-0054): a platform card per pay-run route step (funding and payout rows); agents never post it.
+  "hr",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -191,6 +193,46 @@ export const AgentCardBrowserSignInLink = z.object({
 });
 export type AgentCardBrowserSignInLink = z.infer<typeof AgentCardBrowserSignInLink>;
 
+/** Phase 07.19 (D-39): a pay-run period, `YYYY-MM` (local to the card link so this file keeps its import list). */
+const HrCardPeriod = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+
+/** Phase 07.19: the most rows one `hr` card lists (one route step: its funding rows and its payouts). */
+export const AGENT_CARD_HR_ROWS_MAX = 60;
+
+/**
+ * Phase 07.19 (D-39, PD-23): one row of a platform `hr` card, a funding leg or a payout. `waiting` rows wait for an
+ * earlier step and have no mark request yet (`approvalId` and `actionHash` null); every other row names its
+ * `hr.funding_mark` / `hr.payout_mark` request, so a row's button posts the existing approval decision with that hash.
+ */
+export const AgentCardHrRow = z.object({
+  kind: z.enum(["funding_send", "funding_receive", "payout"]),
+  id: Id,
+  label: z.string().trim().min(1).max(160),
+  /** Server-formatted ("1,540.00 EUR"); never parsed by a client. */
+  amountText: z.string().trim().min(1).max(80),
+  status: z.enum(["waiting", "pending", "done", "problem", "void"]),
+  approvalId: Id.nullable(),
+  actionHash: ActionHash.nullable(),
+});
+export type AgentCardHrRow = z.infer<typeof AgentCardHrRow>;
+
+/**
+ * Phase 07.19 (D-39, PD-23): the pay-run step an `hr` card mirrors, composed by the server from the HR tables for every
+ * reader, never by an agent. `canMark` is filled per viewer by chat (false on realtime events); the decision route
+ * re-checks it. `panelRoute` is the card's Open in panel target (`/hr/month?period=...`).
+ */
+export const AgentCardHrLink = z.object({
+  monthId: Id,
+  period: HrCardPeriod,
+  routeName: z.string().trim().min(1).max(80),
+  rows: z.array(AgentCardHrRow).max(AGENT_CARD_HR_ROWS_MAX),
+  done: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  canMark: z.boolean(),
+  panelRoute: AgentCardRoute,
+});
+export type AgentCardHrLink = z.infer<typeof AgentCardHrLink>;
+
 export const AgentCard = z.object({
   kind: AgentCardKind,
   title: z.string().trim().min(1).max(AGENT_CARD_TITLE_MAX),
@@ -223,6 +265,8 @@ export const AgentCard = z.object({
    * every reader, never by the bot. Absent on every other card.
    */
   task: AgentCardTaskLink.nullable().optional(),
+  /** Phase 07.19 (D-39, PD-23): the pay-run step this `hr` card mirrors. Absent on every other card. */
+  hr: AgentCardHrLink.nullable().optional(),
   /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.
@@ -234,8 +278,8 @@ export type AgentCard = z.infer<typeof AgentCard>;
 
 /**
  * What an agent posts; `summary` becomes the plain-text message body (search and notifications keep working). A
- * `browser` (sign-in) card is platform-owned (Phase 07.8, UI-SPEC R1), and so is a `task` card (Phase 07.17.1.1.2,
- * D-05): never an agent's, so neither is a postable kind.
+ * `browser` (sign-in) card is platform-owned (Phase 07.8, UI-SPEC R1), and so are a `task` card (Phase 07.17.1.1.2,
+ * D-05) and an `hr` card (Phase 07.19, D-39): never an agent's, so none is a postable kind.
  */
 export const AgentCardInput = AgentCard.pick({
   kind: true,
@@ -244,7 +288,7 @@ export const AgentCardInput = AgentCard.pick({
   status: true,
   actions: true,
 }).extend({
-  kind: AgentCardKind.exclude(["browser", "task"]),
+  kind: AgentCardKind.exclude(["browser", "task", "hr"]),
   summary: z.string().trim().min(1).max(AGENT_CARD_SUMMARY_MAX),
   /** Phase 07.6 (R1, P-12): stored only with `cardPlatformOwned: true`; an agent's values are not honoured. */
   statusLabel: AgentCardStatusLabel.optional(),
