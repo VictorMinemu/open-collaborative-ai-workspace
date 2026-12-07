@@ -361,7 +361,7 @@ export function RouteForm({
           </div>
         </>
       ) : null}
-      <FormField id="hr-route-pay-by" label="Pay by day" hint="1 to 28 of the month after the period.">
+      <FormField id="hr-route-pay-by" label="Pay by day" hint="1 to 28, in the month being paid (e.g. 28 → paid by the 28th of that month).">
         <Input
           id="hr-route-pay-by"
           type="number"
