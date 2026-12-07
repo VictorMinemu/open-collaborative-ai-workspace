@@ -10,11 +10,15 @@ import {
   HrPayRoute,
   type HrPayRouteCreate,
   type HrPayRoutePatch,
+  HrPerson,
+  type HrPersonCreate,
   HrSettings,
   type HrSettingsPatch,
   type HrSetupRequest,
+  HrTerms,
+  type HrTermsCreate,
 } from "@ocw/contracts";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError } from "./api";
 
 /**
@@ -30,6 +34,10 @@ export const hrKeys = {
   groups: ["hr", "groups"] as const,
   routes: ["hr", "routes"] as const,
   managers: ["hr", "managers"] as const,
+  /** Every person-scoped key nests under this one, so one invalidation refreshes the directory and every person. */
+  people: ["hr", "people"] as const,
+  person: (id: string) => ["hr", "people", id] as const,
+  terms: (id: string) => ["hr", "people", id, "terms"] as const,
 };
 
 export function noRetryOn4xx(failureCount: number, err: unknown): boolean {
@@ -171,5 +179,60 @@ export function useRemoveHrManager() {
   return useMutation({
     mutationFn: (userId: string) => api.del(`/api/v1/hr/managers/${userId}`, { schema: HrManagers }),
     onSuccess: (managers) => qc.setQueryData(hrKeys.managers, managers),
+  });
+}
+
+const HrPersonList = HrPerson.array();
+const HrTermsList = HrTerms.array();
+
+/** `GET /hr/people` (managers): every person, with or without a workspace account (D-02). */
+export function useHrPeople(enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.people,
+    enabled,
+    queryFn: ({ signal }) => api.get("/api/v1/hr/people", { schema: HrPersonList, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+const termsQuery = (personId: string) => ({
+  queryKey: hrKeys.terms(personId),
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    api.get(`/api/v1/hr/people/${personId}/terms`, { schema: HrTermsList, signal }),
+  retry: noRetryOn4xx,
+});
+
+/** `GET /hr/people/:id/terms`: the whole append-only timeline, corrected rows included (D-03). */
+export function useHrTerms(personId: string, enabled = true) {
+  return useQuery({ ...termsQuery(personId), enabled });
+}
+
+/**
+ * Every listed person's timeline, for the directory's "Current pay" and "Route" columns (`GET /hr/people` carries no
+ * terms). Shares the person page's cache entries; the map holds `undefined` while a timeline loads.
+ */
+export function useHrPeopleTerms(personIds: readonly string[]): Map<string, HrTerms[] | undefined> {
+  return useQueries({
+    queries: personIds.map((id) => termsQuery(id)),
+    combine: (results) => new Map(personIds.map((id, i) => [id, results[i]?.data])),
+  });
+}
+
+/** `POST /hr/people` (managers). */
+export function useCreatePerson() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: HrPersonCreate) => api.post("/api/v1/hr/people", { body, schema: HrPerson }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.people }),
+  });
+}
+
+/** `POST /hr/people/:id/terms` (managers): appends a row; nothing is edited in place (D-03, T-07.19-16-03). */
+export function useAddTerms() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ personId, body }: { personId: string; body: HrTermsCreate }) =>
+      api.post(`/api/v1/hr/people/${personId}/terms`, { body, schema: HrTerms }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.people }),
   });
 }
