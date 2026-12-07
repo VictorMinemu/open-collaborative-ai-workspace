@@ -549,6 +549,11 @@ function LinkedDecisionButtons({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const approving = asking === "approved";
+  // The approval names its own buttons (an HR month: Confirm month / Not now); memory proposals keep Approve / Deny.
+  const approveAction = card.actions.find((a) => a.kind === "approve");
+  const approveLabel = approveAction?.kind === "approve" ? approveAction.label : "Approve";
+  const denyLabel = approveAction?.kind === "approve" ? (approveAction.denyLabel ?? "Deny") : "Deny";
+  const hr = card.kind === "hr";
   const ask = (outcome: "approved" | "denied") => {
     setNote("");
     setAsking(outcome);
@@ -583,7 +588,7 @@ function LinkedDecisionButtons({
         onClick={() => ask("approved")}
       >
         <Check />
-        Approve
+        {approveLabel}
       </Button>
       <Button
         size="sm"
@@ -593,7 +598,7 @@ function LinkedDecisionButtons({
         onClick={() => ask("denied")}
       >
         <X />
-        Deny
+        {denyLabel}
       </Button>
       <Dialog open={asking !== null} onOpenChange={(o) => !busy && !o && setAsking(null)}>
         <DialogContent
@@ -602,11 +607,21 @@ function LinkedDecisionButtons({
           initialFocus={cancelRef}
         >
           <DialogHeader>
-            <DialogTitle>{approving ? "Approve and apply?" : "Deny this proposal?"}</DialogTitle>
+            <DialogTitle>
+              {hr
+                ? `${approving ? approveLabel : denyLabel}?`
+                : approving
+                  ? "Approve and apply?"
+                  : "Deny this proposal?"}
+            </DialogTitle>
             <DialogDescription>
-              {approving
-                ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
-                : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
+              {hr
+                ? approving
+                  ? `“${card.title}” is applied once and recorded in the HR log.`
+                  : `Nothing changes. Everyone in this conversation sees that you chose “${denyLabel}”.`
+                : approving
+                  ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
+                  : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
@@ -651,7 +666,7 @@ function LinkedDecisionButtons({
               onClick={() => void confirm()}
             >
               {busy ? <Spinner /> : approving ? <Check /> : <X />}
-              {approving ? "Approve and apply" : "Deny"}
+              {hr ? (approving ? approveLabel : denyLabel) : approving ? "Approve and apply" : "Deny"}
             </Button>
           </DialogFooter>
         </DialogContent>
