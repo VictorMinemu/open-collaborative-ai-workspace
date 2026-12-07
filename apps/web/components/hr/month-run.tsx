@@ -33,14 +33,17 @@ import {
   useBuildHrMonth,
   useHrAccess,
   useHrMonth,
+  useHrMonthProgress,
   useHrMonths,
   useHrRoutes,
   useHrSettings,
+  useReopenHrMonth,
 } from "@/lib/hr-queries";
 import { cn } from "@/lib/utils";
 import { ConfirmMonthDialog } from "./confirm-month-dialog";
 import { HrSection, NATIVE_SELECT, TOUCH } from "./hr-section";
 import { ManualRateDialog } from "./manual-rate-dialog";
+import { MonthProgressView, ReopenMonthDialog } from "./month-progress";
 import { MonthStepper } from "./month-stepper";
 import { MonthPeopleTable, MonthRouteTable } from "./month-table";
 import { ManagersOnly } from "./people-directory";
@@ -343,6 +346,12 @@ export function MonthRunView(p: MonthRunProps) {
         </div>
       ) : null}
       {!open ? p.progress : null}
+      {!open ? (
+        <div className="mt-2 flex items-center gap-2">
+          <h2 className="font-semibold text-[15px] tracking-tight">What was confirmed</h2>
+          <Badge variant="outline">Read only</Badge>
+        </div>
+      ) : null}
       {view.routes.map((route) => (
         <MonthRouteTable
           key={route.routeId}
@@ -516,6 +525,10 @@ export function MonthRun({ period: requested }: { period?: string }) {
   const [confirming, setConfirming] = useState(false);
   const [rateRouteId, setRateRouteId] = useState<string | null>(null);
   const rateRoute = rateRouteId ? (routes.data?.find((r) => r.id === rateRouteId) ?? null) : null;
+  const settled = view !== undefined && primaryActionOf(view) === "none";
+  const progress = useHrMonthProgress(period ?? "", manager && period !== null && settled);
+  const reopen = useReopenHrMonth();
+  const [reopenOpen, setReopenOpen] = useState(false);
 
   if (access.isPending) return <MonthSkeleton />;
   if (!manager)
@@ -569,6 +582,46 @@ export function MonthRun({ period: requested }: { period?: string }) {
         onConfirm={() => setConfirming(true)}
         onBuild={startBuild}
         onEnterRate={setRateRouteId}
+        progress={
+          progress.data ? (
+            <MonthProgressView
+              progress={progress.data}
+              timeZone={timeZone}
+              reopening={reopen.isPending}
+              onReopen={() => setReopenOpen(true)}
+              onEnterRate={setRateRouteId}
+            />
+          ) : progress.isError ? (
+            <div className="rounded-2xl border bg-card">
+              <ServerUnreachable
+                title="Couldn't load the payments"
+                onRetry={() => void progress.refetch()}
+                retrying={progress.isFetching}
+              />
+            </div>
+          ) : (
+            <Skeleton className="h-40 rounded-2xl" />
+          )
+        }
+      />
+      <ReopenMonthDialog
+        open={reopenOpen}
+        period={view.period}
+        pending={reopen.isPending}
+        error={reopen.error}
+        onOpenChange={(o) => {
+          if (!o) reopen.reset();
+          setReopenOpen(o);
+        }}
+        onConfirm={() =>
+          reopen.mutate(view.id, {
+            onSuccess: () => {
+              setReopenOpen(false);
+              toast.success(`${periodLabel(view.period)} reopened. The pay run is being rebuilt.`);
+              setWaiting({ period: view.period, buildSeq: view.buildSeq, until: Date.now() + BUILD_WAIT_MS });
+            },
+          })
+        }
       />
       {totals ? (
         <ConfirmMonthDialog open={confirming} onOpenChange={setConfirming} view={view} totals={totals} />
