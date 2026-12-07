@@ -22,6 +22,7 @@ import type { ApprovalService } from "../approval";
 import { agentFactsOf, ensureAgentDm, ensureGroup, loadDirectory } from "../chat";
 import { agentResource, type PermissionService } from "../organization";
 import { listHrManagers, liveHrAgentId } from "./access";
+import { liveRoutes, monthQuotes } from "./fx-store";
 import { loadEngineInput } from "./load";
 import { HR_MONTH_CONFIRM_KIND, headcountOf } from "./month-kind";
 import { readHrSettingsRow } from "./settings";
@@ -119,10 +120,17 @@ export async function runBuild(
     const settings = await readHrSettingsRow(tx);
     if (!settings) return;
 
+    // D-07, PD-03: the month's FX rates, stored and frozen (a rebuild reuses them) before the engine runs.
+    const fx = await monthQuotes(core, tx, {
+      monthId: month.id,
+      routes: await liveRoutes(tx),
+      settings: { timeZone: settings.timeZone },
+    });
+
     let input: HrEngineInput;
     let output: HrEngineOutput;
     try {
-      input = await loadEngineInput(tx, { period: month.period });
+      input = await loadEngineInput(tx, { period: month.period, quotes: fx.quotes });
       output = computeMonth(input);
     } catch (err) {
       // An invalid snapshot or an absurd amount is a failed build, never a month (07.19-04 notes).
