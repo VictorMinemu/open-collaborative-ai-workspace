@@ -8,7 +8,7 @@ import {
   HrEngineOutput,
   type HrFxSource,
 } from "@ocw/contracts";
-import { hrFundings, hrFxRates, hrMonths, hrPayouts, hrPayRoutes, withSavepoint } from "@ocw/db";
+import { hrFundings, hrFxRates, hrMonths, hrPayouts, hrPayRoutes, hrQuestions, withSavepoint } from "@ocw/db";
 import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
@@ -47,7 +47,8 @@ export type HrNotifyStep = "funding_send" | "intermediary" | "payouts_direct";
 
 export interface HrNotifyData {
   organizationId: string;
-  monthId: string;
+  /** Null only for a manager's question (`step: "question"`). */
+  monthId: string | null;
   routeId: string | null;
   step: HrNotifyStep | "question";
   questionId: string | null;
@@ -135,13 +136,88 @@ export function directText(p: {
   );
 }
 
-/** The `hr.notify` job (see the file comment). Plan 17 adds the `question` step. */
+/** The fixed prefix of a manager's question as the person reads it (D-30: always attributed). */
+export function questionText(askedBy: string, question: string): string {
+  return `Question from HR (asked by ${askedBy}): ${question}`;
+}
+
+/**
+ * The `question` step (07.19-17, D-30, PD-19): a manager's question (`hr_questions`, kind `free`, still open and not
+ * posted) goes to the person's 1:1 DM with the HR agent, prefixed with who asked. Posted as the HR agent with no turn;
+ * the idempotency key `hr:question:<id>` makes a retried job the same message. A refused post (no agent, the person
+ * may not use it) is audited `hr.notify_unposted` and the question stays open for the panel.
+ */
+async function postQuestion(deps: NotifyDeps, data: HrNotifyData & { questionId: string }): Promise<void> {
+  await deps.core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
+    const [q] = await tx.select().from(hrQuestions).where(eq(hrQuestions.id, data.questionId)).limit(1);
+    if (q?.kind !== "free" || q.status !== "open" || q.messageId !== null || !q.targetUserId) return;
+    const target = q.targetUserId;
+    const settings = await readHrSettingsRow(tx);
+    const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+    const unposted = (code: string) =>
+      deps.core.audit.record(tx, {
+        action: "hr.notify_unposted",
+        resourceType: "hr_question",
+        resourceId: q.id,
+        result: "error",
+        metadata: { questionId: q.id, step: "question", code: code.slice(0, 64) },
+      });
+    if (!agentId) return unposted("no_agent");
+    const dir = await loadDirectory(tx);
+    const askedBy =
+      (q.askedByUserId ? dir.users.get(q.askedByUserId)?.displayName : undefined) ?? "an HR manager";
+    const posted = await withSavepoint(
+      tx,
+      async (sp) => {
+        try {
+          const dm = await ensureAgentDm(
+            sp,
+            { audit: deps.core.audit, realtime: deps.core.realtime, perms: deps.perms },
+            { agentId, userId: target },
+          );
+          const msg = await deps.core.chatAgent.postAgentMessageIn(sp, {
+            agentId,
+            conversationId: dm.conversationId,
+            threadRootId: null,
+            body: questionText(askedBy, q.text),
+            idempotencyKey: `hr:question:${q.id}`,
+            onBehalfOfUserId: target,
+          });
+          return { ok: true as const, conversationId: dm.conversationId, messageId: msg.messageId };
+        } catch (err) {
+          if (err instanceof HttpError) return { ok: false as const, code: err.code };
+          throw err;
+        }
+      },
+      (r) => r.ok,
+    );
+    if (!posted.ok) return unposted(posted.code);
+    await tx
+      .update(hrQuestions)
+      .set({ conversationId: posted.conversationId, messageId: posted.messageId })
+      .where(and(eq(hrQuestions.id, q.id), isNull(hrQuestions.messageId)));
+    await deps.core.audit.record(tx, {
+      action: "hr.notified",
+      resourceType: "hr_question",
+      resourceId: q.id,
+      agentId,
+      metadata: { questionId: q.id, step: "question", messageId: posted.messageId },
+    });
+  });
+}
+
+/** The `hr.notify` job (see the file comment); the `question` step is a manager's question (07.19-17). */
 export async function runNotify(deps: NotifyDeps, data: HrNotifyData): Promise<void> {
-  if (data.step === "question" || data.routeId === null) return;
+  if (data.step === "question") {
+    if (data.questionId !== null) await postQuestion(deps, { ...data, questionId: data.questionId });
+    return;
+  }
+  if (data.routeId === null || data.monthId === null) return;
   const step = data.step;
   const routeId = data.routeId;
+  const monthId = data.monthId;
   await deps.core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
-    const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.id, data.monthId)).limit(1);
+    const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.id, monthId)).limit(1);
     const [route] = await tx.select().from(hrPayRoutes).where(eq(hrPayRoutes.id, routeId)).limit(1);
     if (!month || !route || !["confirmed", "paying"].includes(month.status)) return;
     const [funding] = await tx

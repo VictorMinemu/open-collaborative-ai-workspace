@@ -71,7 +71,8 @@ export const JOB_QUEUES = {
   "hr.notify": z
     .object({
       organizationId: Id,
-      monthId: Id,
+      // 07.19-17: a manager's question (`step: "question"`) belongs to no month.
+      monthId: Id.nullable(),
       routeId: Id.nullable(),
       step: z.enum(["funding_send", "intermediary", "payouts_direct", "question"]),
       questionId: Id.nullable(),

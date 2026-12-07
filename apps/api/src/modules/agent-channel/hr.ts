@@ -43,9 +43,6 @@ const bearer = [{ cellToken: [] as string[] }];
 const UNKNOWN_TURN = "No delivered turn of this bot has that id";
 const UNKNOWN: unique symbol = Symbol("unknown_turn");
 
-/** The tools `serve` answers: the reads (07.19-15) and `ocw_hr_propose` (07.19-17); `ocw_hr_ask` has its own route. */
-type ServedToolName = Exclude<HrToolName, "ocw_hr_ask">;
-
 const refused = (code: HrToolRefusal): HrToolAnswer => ({
   ok: false,
   code,
@@ -104,6 +101,22 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
     return (row?.n ?? 0) >= HR_TOOL_LIMITS.callsPerTurn;
   }
 
+  /** PD-19: the turn's allowed `ocw_hr_ask` calls (read after `atBound` locked the turn row). */
+  async function allowedAsks(tx: Tx, turn: AgentTurnRow): Promise<number> {
+    const [row] = await tx
+      .select({ n: count() })
+      .from(agentToolCalls)
+      .where(
+        and(
+          eq(agentToolCalls.organizationId, turn.organizationId),
+          eq(agentToolCalls.eventId, turn.eventId),
+          eq(agentToolCalls.tool, "ocw_hr_ask"),
+          eq(agentToolCalls.decision, "allowed"),
+        ),
+      );
+    return row?.n ?? 0;
+  }
+
   /** The two transactions of every HR call (above); an unknown or no longer live turn answers 404 `unknown_turn`. */
   async function onTurn(
     cell: CellPrincipal,
@@ -137,10 +150,19 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
     return out;
   }
 
-  /** One route per tool: the checks above, then `call` (the service) as the turn's human. */
-  function serve<K extends ServedToolName>(
+  /**
+   * One route per tool: the checks above, then `call` (the service) as the turn's human, then the claim. A call that
+   * claimed itself (`ocw_hr_ask`'s side-effecting claim) answers `{ claimed }` and is not claimed again.
+   */
+  function serve<K extends HrToolName>(
     tool: K,
-    call: (tx: Tx, asker: HrAsker, body: HrToolBody<K>, turn: AgentTurnRow) => Promise<HrToolAnswer>,
+    call: (
+      tx: Tx,
+      asker: HrAsker,
+      body: HrToolBody<K>,
+      turn: AgentTurnRow,
+      cell: CellPrincipal,
+    ) => Promise<HrToolAnswer | { claimed: HrToolAnswer }>,
   ): void {
     scope.post(
       `/hr/${verbOf(tool)}`,
@@ -166,7 +188,8 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
             userId: turn.userId,
             dm: await isOneHumanDm(tx, turn.conversationId, turn.userId),
           };
-          const answer = await call(tx, asker, body, turn);
+          const answer = await call(tx, asker, body, turn, cell);
+          if ("claimed" in answer) return answer.claimed;
           await claim(tx, { cell, turn, tool, reason: answer.ok ? null : answer.code });
           return answer;
         });
@@ -195,4 +218,36 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
       attachmentReadable: async (attachmentId) => (await attachmentForTurn(tx, turn, attachmentId)) !== null,
     }),
   );
+
+  // 07.19-17 (D-30, PD-19, Pitfall 13): a question the platform posts to a person, so side-effecting: refused on a
+  // tainted turn (explicitly, then atomically by the claim), at most `askPerTurn` allowed asks per turn (its own bound
+  // under the turn's row lock), and the claim is the capped one, checked against the cap of 8 but not counted (the
+  // HR bound counts it). Only a refusal decided before the claim is recorded by `serve`.
+  serve("ocw_hr_ask", async (tx, asker, body, turn, cell) => {
+    const tool = "ocw_hr_ask" as const;
+    const out = await hr.ask(tx, asker, body, {
+      agentId: turn.agentId,
+      eventId: turn.eventId,
+      tainted: turn.tainted || turn.sessionOutputRead,
+      asksSoFar: () => allowedAsks(tx, turn),
+      claim: async () => {
+        const claimed = await claimToolCall(tx, core, {
+          cell,
+          turn,
+          tool,
+          flags: HR_TOOL_FLAGS[tool],
+          web: false,
+          sourceKind: "builtin",
+          sourceId: null,
+          target: null,
+          reason: null,
+          countCall: false,
+          metadata: { eventId: turn.eventId },
+        });
+        if (claimed.allowed) return null;
+        return claimed.reason === "tainted" ? "tainted" : "limit_reached";
+      },
+    });
+    return out.claimed ? { claimed: out.answer } : out.answer;
+  });
 }

@@ -5,6 +5,7 @@ import {
   FxQuote,
   HR_TOOL_LIMITS,
   HR_TOOL_SENTENCES,
+  type HrAskBody,
   type HrCalcBody,
   HrChange,
   type HrConvertBody,
@@ -50,6 +51,7 @@ import {
   dueStepFor,
   type ProposingTurn,
 } from "./proposals";
+import { askPerson, isActiveMember } from "./questions";
 import { readHrSettings, readHrSettingsRow } from "./settings";
 import { listTerms } from "./terms";
 import {
@@ -127,6 +129,29 @@ export interface HrAgentService {
    * turn does not read, a raise step that is not waiting), `not_found` (the person it names).
    */
   propose(tx: Tx, asker: HrAsker, body: HrProposeBody, ctx: HrProposeContext): Promise<HrToolAnswer>;
+  /**
+   * 07.19-17 (D-30, PD-19): a manager's question to a person, posted by the platform in that person's DM with the HR
+   * agent. `manager_only`, `personal_dm_only`, `tainted`, `limit_reached` (`askPerTurn`), `not_found`, `no_account`.
+   * `claimed` says whether `ctx.claim` recorded the call (the route records every other refusal itself).
+   */
+  ask(
+    tx: Tx,
+    asker: HrAsker,
+    body: HrAskBody,
+    ctx: HrAskContext,
+  ): Promise<{ answer: HrToolAnswer; claimed: boolean }>;
+}
+
+/** What the route adds to a question: the turn's taint, its asks so far and the side-effecting claim. */
+export interface HrAskContext {
+  agentId: string;
+  eventId: string;
+  /** The turn read outside content (or a session's output): a side-effecting call is refused. */
+  tainted: boolean;
+  /** Allowed `ocw_hr_ask` calls of this turn so far (the turn row is locked by the route). */
+  asksSoFar(): Promise<number>;
+  /** The side-effecting claim (taint re-checked atomically); its refusal code, or null when allowed. */
+  claim(): Promise<HrToolRefusal | null>;
 }
 
 /** How many confirmed months `ocw_hr_history` lists when the model does not say. */
@@ -497,6 +522,33 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
         });
         const text = `Proposed: ${words.sentence}. A manager confirms it on the card.`;
         return { ok: true, text: text.slice(0, HR_TOOL_LIMITS.textMaxChars), personal: true, approvalId };
+      });
+    },
+
+    async ask(tx, asker, body, ctx) {
+      const refuse = (code: HrToolRefusal) => ({ answer: no(code), claimed: false });
+      if (!(await decideManager(tx, asker.userId))) return refuse("manager_only");
+      if (!asker.dm) return refuse("personal_dm_only");
+      if (ctx.tainted) return refuse("tainted");
+      if ((await ctx.asksSoFar()) >= HR_TOOL_LIMITS.askPerTurn) return refuse("limit_reached");
+      return withHrLens(tx, perms, asker.userId, async () => {
+        const person = await findPerson(tx, body.personId);
+        if (!person) return refuse("not_found");
+        if (!person.userId || !(await isActiveMember(tx, person.userId))) return refuse("no_account");
+        const refusal = await ctx.claim();
+        if (refusal) return { answer: no(refusal), claimed: true };
+        await askPerson(core, tx, {
+          personId: person.id,
+          targetUserId: person.userId,
+          askedByUserId: asker.userId,
+          agentId: ctx.agentId,
+          eventId: ctx.eventId,
+          text: body.question,
+        });
+        const text =
+          `I sent your question to ${person.displayName} in their private chat with me, marked as asked by you. ` +
+          "Their answer will come in that chat.";
+        return { answer: ok(text.slice(0, HR_TOOL_LIMITS.textMaxChars), true), claimed: true };
       });
     },
 
