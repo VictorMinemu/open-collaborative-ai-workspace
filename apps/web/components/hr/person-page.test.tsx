@@ -6,6 +6,7 @@ import {
   PaymentsTable,
   PersonHeader,
   PersonTabsNav,
+  ProfileDetails,
   parsePersonTab,
   personTabsFor,
 } from "./person-page";
@@ -234,5 +235,17 @@ describe("AddChangeForm", () => {
     const submits = [...html.matchAll(/<button[^>]*type="submit"[^>]*>([\s\S]*?)<\/button>/g)];
     expect(submits).toHaveLength(1);
     expect(text(submits[0]?.[1] ?? "")).toBe("Add change");
+  });
+});
+
+describe("ProfileDetails", () => {
+  it("names the pay in force today, or a dash without terms", () => {
+    const withPay = renderToStaticMarkup(
+      <ProfileDetails person={person} account={null} groupNames={[]} currentPay="1,180.00 USD a month" />,
+    );
+    expect(withPay).toContain("Current pay");
+    expect(withPay).toContain("1,180.00 USD a month");
+    const without = renderToStaticMarkup(<ProfileDetails person={person} account={null} groupNames={[]} />);
+    expect(without).toContain("Current pay");
   });
 });
