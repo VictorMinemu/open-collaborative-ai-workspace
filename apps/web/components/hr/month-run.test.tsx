@@ -1,6 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { confirmDecision, confirmMonthSentence } from "./confirm-month-dialog";
+import {
+  CHANGED_LINE,
+  confirmDecision,
+  confirmFailedLine,
+  confirmMonthSentence,
+} from "./confirm-month-dialog";
 import { ManualRateForm, manualRateBody } from "./manual-rate-dialog";
 import {
   anaRow,
@@ -129,6 +134,21 @@ describe("confirm month dialog", () => {
       actionHash: HASH,
       outcome: "approved",
     });
+  });
+
+  it("says why a Confirm the server refused to apply, and nothing for a confirmed month (07.19 CR-01, WR-07)", () => {
+    expect(confirmFailedLine({ status: "applied", resultCode: null })).toBeNull();
+    expect(confirmFailedLine({ status: "failed", resultCode: "month_stale" })).toBe(
+      "The pay run's data changed since it was built. It is being rebuilt now; check it again, then confirm.",
+    );
+    expect(confirmFailedLine({ status: "failed", resultCode: "month_rebuilt" })).toBe(CHANGED_LINE);
+    expect(confirmFailedLine({ status: "failed", resultCode: "unrouted_lines" })).toBe(
+      "Some people have pay but no route. Give them a route, then build again.",
+    );
+    expect(confirmFailedLine({ status: "failed", resultCode: "currency_mismatch" })).toContain("currency");
+    expect(confirmFailedLine({ status: "failed", resultCode: null })).toBe(
+      "The pay run couldn't be confirmed. Build it again, then confirm.",
+    );
   });
 });
 
