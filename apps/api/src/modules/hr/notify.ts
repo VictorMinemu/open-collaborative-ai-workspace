@@ -104,10 +104,14 @@ export function fundingSendText(p: {
     (f.commissionMinor ?? 0) > 0
       ? `, plus ${money(f.commissionMinor ?? 0, cur)} commission (${p.commission.percent} %${fixed})`
       : "";
+  // CR-02: a route funded in its own pay currency sends the pay total itself (no conversion, no rate).
+  const parts =
+    p.rate === null && cur === p.payTotal.currency
+      ? `${money(p.payTotal.minor, p.payTotal.currency)} pay total`
+      : `${money(f.counterValueMinor ?? 0, cur)} counter-value of ${money(p.payTotal.minor, p.payTotal.currency)}${rate}`;
   return (
     `Please send ${money(f.totalMinor ?? 0, cur)} to ${p.intermediary} for the ${periodLabel(p.period)} pay run: ` +
-    `${money(f.counterValueMinor ?? 0, cur)} counter-value of ${money(p.payTotal.minor, p.payTotal.currency)}` +
-    `${rate}${fee}. Mark it sent below.`
+    `${parts}${fee}. Mark it sent below.`
   );
 }
 

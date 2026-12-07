@@ -148,7 +148,7 @@ export async function openPayouts(
     )
     .returning({ id: hrPayouts.id, operatorUserId: hrPayouts.operatorUserId });
 
-  // D-05: one aggregate funding per via-intermediary route with pay in another currency.
+  // D-05: one aggregate funding per via-intermediary route (in its own pay currency too, without FX: CR-02).
   let fundings = 0;
   const funded = new Set<string>();
   for (const totalsOfRoute of output.routes) {

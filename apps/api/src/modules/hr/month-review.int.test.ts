@@ -1,0 +1,176 @@
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { TestClient } from "../../testing";
+import { setupAdmin } from "../../testing-dictation";
+import {
+  addMember,
+  addPerson,
+  addRoute,
+  addTerms,
+  controlFakeFx,
+  type HrStack,
+  setupHr,
+  startHrStack,
+} from "../../testing-hr";
+
+/**
+ * 07.19 code review fixes (CR-01 … CR-03, WR-03 … WR-07, WR-11, WR-12, IN-02; ADR-0054): the month's money, its
+ * confirm, its reopen and its notices. Every scenario has its own period and its own people (each person starts and
+ * ends inside that period), so the scenarios never see each other's facts. Real PostgreSQL + pg-boss; FX from the fake
+ * source; every name and amount is fictional.
+ */
+
+// biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
+type Json = Record<string, any>;
+
+let stack: HrStack;
+let su: pg.Client;
+let admin: TestClient;
+let adminId: string;
+let orgId: string;
+let agentId: string;
+let payerId: string;
+let relayId: string;
+
+const post = (as: TestClient, path: string, body: Json) => as.request("POST", `/api/v1${path}`, body);
+const rows = async (q: string, params: unknown[] = []) => (await su.query(q, params)).rows as Json[];
+const one = async (q: string, params: unknown[] = []) => (await rows(q, params))[0]!;
+const monthOf = (period: string) =>
+  one("select * from app.hr_months where organization_id = $1 and period = $2", [orgId, period]);
+const request = (id: string) => one("select * from app.approval_requests where id = $1", [id]);
+const fundingOf = (monthId: string) =>
+  one("select * from app.hr_fundings where month_id = $1 and status <> 'void'", [monthId]);
+const payoutsOf = (monthId: string) =>
+  rows("select * from app.hr_payouts where month_id = $1 and status <> 'void' order by payee_label", [
+    monthId,
+  ]);
+const drainBuild = () => stack.built.core.jobs.drain("hr.month_build");
+const drainNotify = () => stack.built.core.jobs.drain("hr.notify");
+const decide = (as: TestClient, approvalId: string, outcome: "approved" | "denied" = "approved") =>
+  request(approvalId).then((r) =>
+    post(as, `/approvals/${approvalId}/decision`, { outcome, actionHash: r.action_hash }),
+  );
+
+/** Build now → the job; returns the proposed month row. */
+async function build(period: string): Promise<Json> {
+  const res = await post(admin, "/hr/months/build", { period });
+  expect(res.status, JSON.stringify(res.body)).toBe(202);
+  expect(await drainBuild()).toBe(1);
+  const m = await monthOf(period);
+  expect(m.status).toBe("proposed");
+  return m;
+}
+
+/** Decides the month's pending confirm as the admin; returns the decision's body. */
+async function confirm(period: string): Promise<Json> {
+  const m = await monthOf(period);
+  const res = await decide(admin, m.approval_request_id);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body as Json;
+}
+
+/** A person who works exactly `period` (starts on its first day, ends on its last) with monthly terms. */
+async function personIn(
+  period: string,
+  displayName: string,
+  terms: { amountMinor: number; currency?: string; routeId: string | null },
+): Promise<string> {
+  const [y, m] = period.split("-").map(Number) as [number, number];
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const id = (
+    await addPerson(admin, { displayName, startDate: `${period}-01`, endDate: `${period}-${last}` })
+  ).id as string;
+  await addTerms(admin, id, {
+    effectiveFrom: `${period}-01`,
+    amountMinor: terms.amountMinor,
+    currency: terms.currency ?? "EUR",
+    routeId: terms.routeId,
+  });
+  return id;
+}
+
+/** The DM of a member with the HR agent. */
+const agentDmOf = async (userId: string) =>
+  (
+    await one(
+      `select c.id from app.conversations c
+         join app.conversation_members a on a.conversation_id = c.id and a.member_kind = 'agent' and a.member_id = $1
+         join app.conversation_members u on u.conversation_id = c.id and u.member_kind = 'user' and u.member_id = $2
+        where c.kind = 'dm'`,
+      [agentId, userId],
+    )
+  )?.id as string;
+
+beforeAll(async () => {
+  stack = await startHrStack();
+  su = new pg.Client({ connectionString: stack.db.superuserUrl });
+  await su.connect();
+  ({
+    client: admin,
+    organizationId: orgId,
+    userId: adminId,
+  } = await setupAdmin(stack, {
+    name: "Ada Fernhill",
+    email: "ada.fernhill@example.test",
+    orgName: "Fictional Works",
+  }));
+  ({ userId: payerId } = await addMember(stack, admin, "Avery Payer"));
+  ({ userId: relayId } = await addMember(stack, admin, "Iris Relay"));
+  agentId = (await setupHr(admin)).agentId as string;
+  await controlFakeFx(stack, { reset: true, rateDate: Date.parse("2026-12-24T08:00:00Z") });
+}, 240_000);
+
+afterAll(async () => {
+  await su?.end();
+  await stack?.stop();
+});
+
+describe("CR-02: a via-intermediary route funded in its own pay currency", () => {
+  it("opens the funding (pay total + commission, no FX), its send request, and tells the payer", async () => {
+    const route = (
+      await addRoute(admin, {
+        name: "Same-currency relay",
+        kind: "via_intermediary",
+        payCurrency: "EUR",
+        fundingCurrency: "EUR",
+        commissionPercent: "1",
+        commissionFixedMinor: 500,
+        payerUserId: payerId,
+        intermediaryUserId: relayId,
+      })
+    ).id as string;
+    await personIn("2027-01", "Elsa Brook", { amountMinor: 200_000, routeId: route });
+    await build("2027-01");
+    expect((await confirm("2027-01")).status).toBe("applied");
+    const month = await monthOf("2027-01");
+    const funding = await fundingOf(month.id);
+    expect(funding).toMatchObject({
+      route_id: route,
+      currency: "EUR",
+      counter_value_minor: "200000",
+      commission_minor: "2500",
+      total_minor: "202500",
+      fx_rate_id: null,
+      status: "pending",
+      payer_user_id: payerId,
+      intermediary_user_id: relayId,
+    });
+    expect(funding.send_request_id).toBeTruthy();
+    // The commission is a confirmed ledger line of the month; no counter-value (FX) line.
+    const routeLines = await rows(
+      "select kind, amount_minor, currency from app.hr_ledger where month_id = $1 and person_id is null",
+      [month.id],
+    );
+    expect(routeLines).toEqual([{ kind: "commission", amount_minor: "2500", currency: "EUR" }]);
+
+    expect(await drainNotify()).toBeGreaterThanOrEqual(1);
+    const msg = await one("select body, conversation_id from app.messages where id = $1", [
+      (await fundingOf(month.id)).send_card_message_id,
+    ]);
+    expect(msg.conversation_id).toBe(await agentDmOf(payerId));
+    expect(msg.body).toBe(
+      "Please send 2,025.00 EUR to Iris Relay for the January 2027 pay run: 2,000.00 EUR pay total, " +
+        "plus 25.00 EUR commission (1 % + 5.00 EUR). Mark it sent below.",
+    );
+  });
+});
