@@ -106,12 +106,20 @@ describe("MyHrView", () => {
   });
 
   it("shows the refusal under the button when the DM cannot open", () => {
-    const html = render(me, { kind: "ready", busy: false, error: "You can't use this bot.", onAsk: () => {} });
+    const html = render(me, {
+      kind: "ready",
+      busy: false,
+      error: "You can't use this bot.",
+      onAsk: () => {},
+    });
     expect(html).toMatch(/role="alert"[^>]*>You can&#x27;t use this bot\./);
   });
 
   it("says why in a plain sentence when there is no HR agent to ask", () => {
-    const html = render(me, { kind: "unavailable", reason: "HR isn't set up yet, so there is no HR agent to ask." });
+    const html = render(me, {
+      kind: "unavailable",
+      reason: "HR isn't set up yet, so there is no HR agent to ask.",
+    });
     expect(html).not.toContain('data-testid="hr-ask-agent"');
     expect(text(html)).toContain("HR isn't set up yet, so there is no HR agent to ask.");
   });

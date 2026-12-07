@@ -7,6 +7,7 @@ import {
   NotebookText,
   Settings,
   SquareTerminal,
+  Wallet,
 } from "lucide-react";
 
 /**
@@ -59,6 +60,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
     permission: "bot.read",
     badge: "pendingActionApprovals",
   },
+  // Phase 07.19 (D-01, D-31): everyone with hr.read (every role by default; the HR module off denies it).
+  { id: "hr", label: "HR", href: "/hr", icon: Wallet, permission: "hr.read" },
   { id: "settings", label: "Settings", href: "/settings", icon: Settings, secondary: true },
 ];
 
