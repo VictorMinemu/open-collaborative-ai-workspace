@@ -22,7 +22,8 @@ import { HR_FUNDING_MARK_KIND, HR_PAYOUT_MARK_KIND } from "./mark-kinds";
  *
  * Runs inside the confirm's `apply`, under the HR lens. A person line in another currency than its route's pay currency
  * (the month's snapshot) refuses the confirmation (`currency_mismatch`, CR-03), like a negative total does: nothing is
- * paid in a currency the route does not pay (and was never funded for), and nothing negative is ever sent. A zero
+ * paid in a currency the route does not pay (and was never funded for), and nothing negative is ever sent. A person
+ * line without a route refuses it too (`unrouted_lines`, WR-07): nobody is confirmed and left unpaid. A zero
  * total opens no payout. A row without an operator (a route without a payer) gets no request: the panel shows it.
  */
 export type OpenPayoutsResult = { ok: true; count: number; fundings: number } | { ok: false; code: string };
@@ -81,7 +82,9 @@ export async function openPayouts(
     { personId: string; routeId: string; currency: string; amountMinor: number }
   >();
   for (const line of output.lines) {
-    if (line.personId === null || line.routeId === null) continue;
+    if (line.personId === null) continue;
+    // WR-07: a person's line without a route would be confirmed and never paid.
+    if (line.routeId === null) return { ok: false, code: "unrouted_lines" };
     // CR-03: a route funds and pays only its own pay currency; a line in another one is never paid out.
     if (payCurrency.get(line.routeId) !== line.currency) return { ok: false, code: "currency_mismatch" };
     const key = `${line.personId}:${line.routeId}`;

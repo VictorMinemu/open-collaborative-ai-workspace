@@ -440,13 +440,16 @@ export function monthConfirmKind(deps: {
           seq,
         );
         if (!payouts.ok) return payouts;
+        // WR-07: with no payout to make, nothing will ever mark the month paid: it closes now.
+        const nothingToPay = payouts.count === 0;
         await tx
           .update(hrMonths)
           .set({
-            status: "confirmed",
+            status: nothingToPay ? "closed" : "confirmed",
             confirmationSeq: seq,
             confirmedAt: sql`now()`,
             confirmedBy: ctx.deciderUserId,
+            ...(nothingToPay ? { closedAt: sql`now()` } : {}),
             updatedAt: sql`now()`,
           })
           .where(eq(hrMonths.id, month.id));
