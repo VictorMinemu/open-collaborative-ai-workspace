@@ -1,10 +1,12 @@
-import { HrBuildAccepted, HrBuildRequest } from "@ocw/contracts";
+import { HrBuildAccepted, HrBuildRequest, HrMonthSummary, HrMonthView, Period } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
+import { z } from "zod";
 import { type App, type Core, tenant } from "../../core";
 import { orgResource, type PermissionService } from "../organization";
 import { requireHrManager, userOf, withHrLens } from "./access";
 import { requestBuild } from "./build";
+import { listMonths, monthView } from "./month-view";
 
 /**
  * Phase 07.19 (D-09, D-27, PD-11, PD-17; ADR-0054): the month routes. Managers only: `hr.read` first (the module's deny
@@ -31,5 +33,20 @@ export function registerHrMonthRoutes(app: App, core: Core, perms: PermissionSer
       reply.code(202);
       return out;
     },
+  );
+
+  // The months (D-09, D-31): newest first, then one month as the panel shows it (the stored output, never recomputed).
+  app.get(
+    "/hr/months",
+    { ...user, schema: { tags, response: { 200: z.array(HrMonthSummary) } } },
+    async (req) => asManager(req, (tx) => listMonths(tx)),
+  );
+  app.get(
+    "/hr/months/:period",
+    {
+      ...user,
+      schema: { tags, params: z.strictObject({ period: Period }), response: { 200: HrMonthView } },
+    },
+    async (req) => asManager(req, (tx) => monthView(tx, req.params.period)),
   );
 }

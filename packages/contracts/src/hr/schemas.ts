@@ -791,6 +791,20 @@ export const HrMonthView = z.strictObject({
 });
 export type HrMonthView = z.infer<typeof HrMonthView>;
 
+/** One row of `GET /hr/months` (newest first): status and pay totals per currency, no person (PD-17). */
+export const HrMonthSummary = z.strictObject({
+  id: Id,
+  period: Period,
+  status: HrMonthStatus,
+  buildSeq: z.number().int().nonnegative(),
+  confirmationSeq: z.number().int().nonnegative(),
+  builtAt: IsoDateTime.nullable(),
+  confirmedAt: IsoDateTime.nullable(),
+  headcount: z.number().int().nonnegative(),
+  totals: Totals,
+});
+export type HrMonthSummary = z.infer<typeof HrMonthSummary>;
+
 export const HrFundingProgress = z.strictObject({
   id: Id,
   status: HrFundingStatus,
