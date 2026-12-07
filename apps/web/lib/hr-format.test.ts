@@ -1,13 +1,22 @@
+import { HrAnomalyCode } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import {
+  anomalyText,
   basisLabel,
+  DELTA_HIGHLIGHT_PERCENT,
   dateLabel,
+  deltaItems,
+  deltaMinor,
   instantDateLabel,
+  lineSourceLabel,
+  monthStatusLabel,
+  payByLabel,
   payoutStatusLabel,
   periodLabel,
   routeKindLabel,
   termsAmountLine,
   timePolicyLabel,
+  totalsLine,
 } from "./hr-format";
 
 /** 07.19 (D-11, D-21): the HR panel's words. Amounts only through contracts' `formatMinor`; nothing computed here. */
@@ -53,5 +62,102 @@ describe("hr-format", () => {
     expect(payoutStatusLabel("paid")).toBe("Paid");
     expect(payoutStatusLabel("problem")).toBe("Problem");
     expect(payoutStatusLabel("void")).toBe("Cancelled");
+  });
+});
+
+/** 07.19-18 (D-07, D-11, D-21): the Month tab's words, the display-only difference and the attention items. */
+describe("hr-format · month", () => {
+  const ANA = "00000000-0000-4000-8000-000000000011";
+  const PROVIDER = "00000000-0000-4000-8000-000000000001";
+  const ctx = {
+    personName: (id: string) => (id === ANA ? "Ana Ruiz" : "Unknown person"),
+    routeName: (id: string) => (id === PROVIDER ? "Provider" : "a route"),
+    dueSteps: [],
+    fxDeviationPercent: "5",
+  };
+
+  it("names the month's statuses as the stepper does", () => {
+    expect(monthStatusLabel("draft")).toBe("Draft");
+    expect(monthStatusLabel("proposed")).toBe("In review");
+    expect(monthStatusLabel("confirmed")).toBe("Confirmed");
+    expect(monthStatusLabel("paying")).toBe("Confirmed");
+    expect(monthStatusLabel("closed")).toBe("Paid");
+    expect(payByLabel("2026-12", 28)).toBe("28 Dec");
+    expect(totalsLine({ USD: 826450, EUR: 154000 })).toBe("8,264.50 USD · 1,540.00 EUR");
+    expect(totalsLine({})).toBe("Nothing to pay");
+    expect(lineSourceLabel("terms")).toBe("From terms");
+    expect(lineSourceLabel("input")).toBe("From inputs");
+  });
+
+  it("subtracts last month per currency with integers only", () => {
+    expect(deltaMinor({ USD: 124000 }, { USD: 100000 })).toEqual({ USD: 18000 });
+    expect(deltaMinor({ USD: 100000 }, { USD: 124000 })).toEqual({ USD: -18000 });
+    expect(deltaMinor({ EUR: 5000 }, { USD: 3000 })).toEqual({ EUR: 5000, USD: -3000 });
+    expect(deltaMinor({ USD: 1 }, null)).toBeNull();
+  });
+
+  it("highlights a change over 10 % of last month (|Δ| × 100 > previous × 10)", () => {
+    expect(DELTA_HIGHLIGHT_PERCENT).toBe(10);
+    expect(deltaItems({ USD: 124000 }, { USD: 100000 })).toEqual([
+      { currency: "USD", text: "+180.00 USD", highlight: true },
+    ]);
+    expect(deltaItems({ USD: 103000 }, { USD: 100000 })).toEqual([
+      { currency: "USD", text: "+30.00 USD", highlight: false },
+    ]);
+    expect(deltaItems({ USD: 110000 }, { USD: 100000 })?.[0]?.highlight).toBe(false);
+    expect(deltaItems({ USD: 89999 }, { USD: 100000 })).toEqual([
+      { currency: "USD", text: "-100.01 USD", highlight: true },
+    ]);
+    expect(deltaItems({ USD: 100000 }, { USD: 100000 })).toEqual([
+      { currency: "USD", text: "No change", highlight: false },
+    ]);
+    expect(deltaItems({ EUR: 100 }, { USD: 100 })?.map((d) => d.highlight)).toEqual([true, true]);
+    expect(deltaItems({ USD: 1 }, null)).toBeNull();
+  });
+
+  it("puts every attention item in words with a way to fix it", () => {
+    expect(anomalyText({ code: "no_terms", personId: ANA, routeId: null }, ctx)).toEqual({
+      text: "No pay terms: Ana Ruiz",
+      fix: { kind: "person", href: `/hr/people/${ANA}?tab=terms`, label: "Add terms" },
+    });
+    expect(anomalyText({ code: "fx_missing", personId: null, routeId: PROVIDER }, ctx)).toEqual({
+      text: "Exchange rate missing for Provider — the payer was asked",
+      fix: { kind: "rate", routeId: PROVIDER, label: "Enter rate" },
+    });
+    expect(anomalyText({ code: "fx_deviation", personId: null, routeId: PROVIDER }, ctx).text).toBe(
+      "Rate jumped more than 5 % on Provider",
+    );
+    expect(anomalyText({ code: "invoice_missing", personId: ANA, routeId: PROVIDER }, ctx)).toEqual({
+      text: "Invoice missing: Ana Ruiz",
+      fix: { kind: "person", href: `/hr/people/${ANA}?tab=inputs`, label: "Enter invoice" },
+    });
+    expect(anomalyText({ code: "route_no_payer", personId: null, routeId: PROVIDER }, ctx)).toEqual({
+      text: "No payer on Provider",
+      fix: { kind: "settings", href: "/hr/settings", label: "Set a payer" },
+    });
+    const step = {
+      personId: ANA,
+      ruleId: "00000000-0000-4000-8000-000000000099",
+      effectiveOn: "2026-12-15",
+      levelName: "Expert",
+      amountMinor: 130000,
+      currency: "USD" as const,
+      requiresApproval: true,
+      applied: false,
+    };
+    expect(
+      anomalyText({ code: "raise_due", personId: ANA, routeId: null }, { ...ctx, dueSteps: [step] }).text,
+    ).toBe("Raise to approve: Ana Ruiz (Expert from 15 Dec)");
+    expect(
+      anomalyText(
+        { code: "raise_due", personId: ANA, routeId: null },
+        { ...ctx, dueSteps: [{ ...step, levelName: null }] },
+      ).text,
+    ).toBe("Raise to approve: Ana Ruiz (1,300.00 USD from 15 Dec)");
+    for (const code of HrAnomalyCode.options) {
+      const out = anomalyText({ code, personId: ANA, routeId: PROVIDER }, ctx);
+      expect(out.text.length).toBeGreaterThan(5);
+      expect(out.fix.label.length).toBeGreaterThan(2);
+    }
   });
 });
