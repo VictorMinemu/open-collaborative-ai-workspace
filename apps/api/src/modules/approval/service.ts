@@ -562,6 +562,9 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
         await lockDecisionStreams(tx, kind, decided, input.deciderUserId);
         final = await applyApproved(tx, kind, decided, recomputed, input.deciderUserId);
       }
+      if (kind.settled && (final.status === "denied" || final.status === "failed")) {
+        await kind.settled(tx, final, { deciderUserId: input.deciderUserId });
+      }
       // Stream lock order (`announce`): the card's conversation, then the `user:` streams, then the bot's card action.
       const announced = () => announce(tx, kind, final, [input.deciderUserId]);
       const dir = await loadDirectory(tx);

@@ -49,7 +49,8 @@ export async function listTerms(tx: Tx, personId: string): Promise<HrTerms[]> {
 
 /**
  * Appends one terms row for a person the caller already found (under the HR lens). The route must be live; a
- * correction must name a row of the same person. Insert only.
+ * correction must name a row of the same person. Insert only. 07.19-17 (PD-04): `raiseStep` makes the row the approval
+ * of a gated raise step (`from_raise_rule_id`, `raise_step_on`); its amount is the engine's, computed by the caller.
  */
 export async function appendTerms(
   core: Pick<Core, "audit">,
@@ -57,6 +58,7 @@ export async function appendTerms(
   personId: string,
   body: HrTermsCreate,
   actor: { userId: string | null; agentId?: string | null },
+  raiseStep?: { ruleId: string; on: string },
 ): Promise<HrTerms> {
   if (body.routeId) await requireLiveRoute(tx, body.routeId);
   if (body.corrects) {
@@ -83,6 +85,8 @@ export async function appendTerms(
       timePolicy: body.timePolicy,
       reason: body.reason === "" ? null : body.reason,
       corrects: body.corrects,
+      fromRaiseRuleId: raiseStep?.ruleId ?? null,
+      raiseStepOn: raiseStep?.on ?? null,
       createdBy: actor.userId,
       createdByAgentId: actor.agentId ?? null,
     })
@@ -92,7 +96,13 @@ export async function appendTerms(
     action: "hr.terms_added",
     resourceType: "hr_person",
     resourceId: personId,
-    metadata: { personId, termsId: row.id, basis: row.basis, corrects: row.corrects },
+    metadata: {
+      personId,
+      termsId: row.id,
+      basis: row.basis,
+      corrects: row.corrects,
+      ...(raiseStep ? { raiseRuleId: raiseStep.ruleId } : {}),
+    },
   });
   return toTerms(row);
 }

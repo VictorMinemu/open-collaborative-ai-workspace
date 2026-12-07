@@ -3,8 +3,10 @@ import {
   computeMonth,
   convertMinor,
   FxQuote,
+  HR_TOOL_LIMITS,
   HR_TOOL_SENTENCES,
   type HrCalcBody,
+  HrChange,
   type HrConvertBody,
   type HrCurrency,
   HrEngineInput,
@@ -16,6 +18,7 @@ import {
   type HrMonthlyInputs,
   type HrPeopleBody,
   type HrPersonBody,
+  type HrProposeBody,
   type HrSimulateBody,
   type HrTerms,
   type HrToolAnswer,
@@ -38,7 +41,15 @@ import { loadEngineInput } from "./load";
 import { hrMe, personPayments, termsInForce } from "./me";
 import { summarizeMonth } from "./month-kind";
 import { monthView } from "./month-view";
+import { hrApprovals } from "./payouts";
 import { findPerson, getPerson, hrToday, listPeople } from "./people";
+import {
+  changePersonId,
+  createHrProposal,
+  describeChange,
+  dueStepFor,
+  type ProposingTurn,
+} from "./proposals";
 import { readHrSettings, readHrSettingsRow } from "./settings";
 import { listTerms } from "./terms";
 import {
@@ -75,6 +86,15 @@ import {
  * `POST /hr/fx/refresh` stores it).
  */
 
+/** What the route adds to a proposal: the stored turn, its taint, and the one-row file rule of the turn (D-06). */
+export interface HrProposeContext {
+  turn: ProposingTurn;
+  /** The turn read outside content (an attachment, the web, a session's output): the proposal is marked. */
+  tainted: boolean;
+  /** `attachmentForTurn`: the file is one this turn reads (its conversation, asker-readable, live, not later). */
+  attachmentReadable(attachmentId: string): Promise<boolean>;
+}
+
 /** Who asks, as the route decided it: the turn's human and whether the turn is their 1:1 DM with the agent. */
 export interface HrAsker {
   userId: string;
@@ -101,6 +121,12 @@ export interface HrAgentService {
   simulate(tx: Tx, asker: HrAsker, body: HrSimulateBody): Promise<HrToolAnswer>;
   convert(tx: Tx, asker: HrAsker, body: HrConvertBody): Promise<HrToolAnswer>;
   fxRate(tx: Tx, asker: HrAsker, body: HrFxRateBody): Promise<HrToolAnswer>;
+  /**
+   * 07.19-17 (D-26, D-39, PD-18): one `hr.change` proposal for a manager in their 1:1 DM, stored and carded; nothing
+   * changes until a manager confirms it. `manager_only`, `personal_dm_only`, `invalid` (not an `HrChange`, a file the
+   * turn does not read, a raise step that is not waiting), `not_found` (the person it names).
+   */
+  propose(tx: Tx, asker: HrAsker, body: HrProposeBody, ctx: HrProposeContext): Promise<HrToolAnswer>;
 }
 
 /** How many confirmed months `ocw_hr_history` lists when the model does not say. */
@@ -447,6 +473,31 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
         }),
         false,
       );
+    },
+
+    async propose(tx, asker, body, ctx) {
+      if (!(await decideManager(tx, asker.userId))) return no("manager_only");
+      if (!asker.dm) return no("personal_dm_only");
+      const parsed = HrChange.safeParse(body.change);
+      if (!parsed.success) return no("invalid");
+      const change = parsed.data;
+      // ADR-0037: an invoice may cite only a file this turn reads (never another conversation's).
+      if (change.kind === "invoice.set" && change.attachmentId) {
+        if (!(await ctx.attachmentReadable(change.attachmentId))) return no("invalid");
+      }
+      return withHrLens(tx, perms, asker.userId, async () => {
+        const personId = changePersonId(change);
+        if (personId && !(await findPerson(tx, personId))) return no("not_found");
+        if (change.kind === "raise_step.approve" && !(await dueStepFor(tx, change))) return no("invalid");
+        const words = await describeChange(tx, change);
+        const { approvalId } = await createHrProposal(core, tx, hrApprovals(core), {
+          turn: ctx.turn,
+          change,
+          tainted: ctx.tainted,
+        });
+        const text = `Proposed: ${words.sentence}. A manager confirms it on the card.`;
+        return { ok: true, text: text.slice(0, HR_TOOL_LIMITS.textMaxChars), personal: true, approvalId };
+      });
     },
 
     async fxRate(tx, asker, body) {
