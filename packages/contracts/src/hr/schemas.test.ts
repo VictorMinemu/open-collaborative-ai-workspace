@@ -306,6 +306,10 @@ describe("other requests", () => {
     );
     expect(HrManualRateCreate.safeParse({ ...rate, quote: "EUR" }).success).toBe(false);
     expect(HrManualRateCreate.safeParse({ ...rate, rate: "0" }).success).toBe(false);
+    // 07.19-11: a rate for one route's month names both, or neither.
+    expect(HrManualRateCreate.safeParse({ ...rate, routeId: ID.a, period: "2026-12" }).success).toBe(true);
+    expect(HrManualRateCreate.safeParse({ ...rate, routeId: ID.a }).success).toBe(false);
+    expect(HrManualRateCreate.safeParse({ ...rate, period: "2026-12" }).success).toBe(false);
     expect(HrSetupRequest.safeParse({ preset: "A" }).success).toBe(true);
     expect(HrSetupRequest.safeParse({ preset: "B" }).success).toBe(false);
     expect(HrBuildRequest.safeParse({}).success).toBe(true);

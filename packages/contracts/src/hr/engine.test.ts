@@ -769,6 +769,50 @@ describe("computeMonth: FX counter-value and commission", () => {
     expect(out.routes[0]?.fundingStatus).toBe("rate_missing");
     expect(out.anomalies).toEqual([{ code: "fx_missing", personId: null, routeId: VIA }]);
   });
+
+  it("reports the build's route issues (a rejected rate, nobody to ask) as the route's anomalies", () => {
+    const input = month(
+      "2026-12",
+      [person(P, { terms: [terms(P, { amountMinor: 826450, routeId: VIA })] })],
+      {
+        routeIssues: [
+          { routeId: VIA, code: "route_no_payer" },
+          { routeId: VIA, code: "fx_deviation" },
+          // A route without pay this month reports nothing.
+          { routeId: RE, code: "fx_deviation" },
+        ],
+      },
+    );
+    const out = computeMonth(input);
+    expect(out.routes[0]?.fundingStatus).toBe("rate_missing");
+    expect(out.anomalies).toEqual([
+      { code: "fx_missing", personId: null, routeId: VIA },
+      { code: "route_no_payer", personId: null, routeId: VIA },
+      { code: "fx_deviation", personId: null, routeId: VIA },
+    ]);
+    // Same facts in another order, same output.
+    expect(computeMonth({ ...input, routeIssues: [...(input.routeIssues ?? [])].reverse() })).toEqual(out);
+  });
+
+  it("refuses a route issue for a route outside the snapshot, or twice the same", () => {
+    const base = month("2026-12", []);
+    expect(
+      HrEngineInput.safeParse({ ...base, routeIssues: [{ routeId: uuid(999), code: "fx_deviation" }] })
+        .success,
+    ).toBe(false);
+    expect(
+      HrEngineInput.safeParse({
+        ...base,
+        routeIssues: [
+          { routeId: VIA, code: "fx_deviation" },
+          { routeId: VIA, code: "fx_deviation" },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      HrEngineInput.safeParse({ ...base, routeIssues: [{ routeId: VIA, code: "no_terms" }] }).success,
+    ).toBe(false);
+  });
 });
 
 describe("computeMonth: totals per currency", () => {
