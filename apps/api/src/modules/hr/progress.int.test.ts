@@ -169,6 +169,8 @@ describe("progress, my payouts and reopen", () => {
       monthId: first.id,
       period: PERIOD,
       role: "payer",
+      // 07.19-19: the other side of the funding, so My payouts reads "Send … to Iris Relay".
+      counterpartLabel: "Iris Relay",
       funding: { id: funding.id, status: "pending", totalMinor: 036_362 },
       payouts: [],
       approvals: [
@@ -182,6 +184,7 @@ describe("progress, my payouts and reopen", () => {
     });
     expect(steps.get("Spain direct")).toMatchObject({
       role: "payer",
+      counterpartLabel: null,
       funding: null,
       payouts: [expect.objectContaining({ id: s1!.id, status: "pending" })],
       approvals: [expect.objectContaining({ kind: "payout", id: s1!.id, approvalId: s1!.request_id })],
@@ -192,6 +195,7 @@ describe("progress, my payouts and reopen", () => {
     expect(relayMine.steps[0]).toMatchObject({
       routeName: "Provider",
       role: "intermediary",
+      counterpartLabel: "Avery Payer",
       funding: { id: funding.id, status: "pending" },
       payouts: [expect.objectContaining({ id: l1!.id, payeeLabel: "Lena Ortiz" })],
       // The receipt is not theirs to mark before the payer sent it.
