@@ -690,10 +690,11 @@ describe("HR row policies as ocw_app (07.19 D-24, D-40, PD-08, PD-14)", () => {
       // Operators delete nothing (a reopen voids rows, under the lens or user-less).
       expect((await q("delete from app.hr_payouts")).rowCount).toBe(0);
       expect((await q("delete from app.hr_fundings")).rowCount).toBe(0);
-      // An operator cannot hand a payout to someone else …
+      // An operator cannot hand a payout to someone else (the immutable-column trigger refuses it before the
+      // policy's WITH CHECK would, WR-08) …
       await expect(
         q("update app.hr_payouts set operator_user_id = $1 where id = $2", [O, A_.payoutX]),
-      ).rejects.toThrow(/row-level security/);
+      ).rejects.toThrow(/row-level security|operators only mark/);
     });
     // … nor create a payout or a funding, even naming themselves (only Confirm, under the lens or a job, does).
     for (const [stmt, params] of [
@@ -710,6 +711,68 @@ describe("HR row policies as ocw_app (07.19 D-24, D-40, PD-08, PD-14)", () => {
         asApp(ORG_A, I, (q) => q(stmt, [...params])),
         stmt,
       ).rejects.toThrow(/row-level security/);
+    }
+  });
+
+  it("an operator marks the status of their payout or funding but changes no money or routing column (WR-08)", async () => {
+    const payoutWrites: Array<[string, unknown[]]> = [
+      ["update app.hr_payouts set amount_minor = 1 where id = $1", [A_.payoutM]],
+      ["update app.hr_payouts set currency = 'EUR' where id = $1", [A_.payoutM]],
+      ["update app.hr_payouts set person_id = $2 where id = $1", [A_.payoutM, A_.px]],
+      ["update app.hr_payouts set confirmation_seq = 2 where id = $1", [A_.payoutM]],
+      ["update app.hr_payouts set payee_label = 'Someone' where id = $1", [A_.payoutM]],
+      ["update app.hr_payouts set operator_user_id = null where id = $1", [A_.payoutM]],
+    ];
+    for (const [stmt, params] of payoutWrites) {
+      await expect(
+        asApp(ORG_A, I, (q) => q(stmt, params)),
+        stmt,
+      ).rejects.toThrow(/operators only mark/);
+    }
+    const fundingWrites: Array<[string, unknown[]]> = [
+      ["update app.hr_fundings set total_minor = 1 where id = $1", [A_.funding]],
+      ["update app.hr_fundings set counter_value_minor = 1 where id = $1", [A_.funding]],
+      ["update app.hr_fundings set commission_minor = 0 where id = $1", [A_.funding]],
+      ["update app.hr_fundings set currency = 'USD' where id = $1", [A_.funding]],
+      ["update app.hr_fundings set intermediary_user_id = $2 where id = $1", [A_.funding, O]],
+      ["update app.hr_fundings set payer_user_id = $2 where id = $1", [A_.funding, I]],
+      ["update app.hr_fundings set fx_rate_id = null where id = $1", [A_.funding]],
+    ];
+    for (const who of [O, I]) {
+      for (const [stmt, params] of fundingWrites) {
+        await expect(
+          asApp(ORG_A, who, (q) => q(stmt, params)),
+          `${who === O ? "payer" : "intermediary"}: ${stmt}`,
+        ).rejects.toThrow(/operators only mark/);
+      }
+    }
+    // The marks themselves still pass (status, who and when, the note and the request).
+    await asApp(ORG_A, I, async (q) => {
+      const r = await q(
+        "update app.hr_payouts set status = 'problem', problem_note = 'Wrong amount', updated_at = now() where id = $1",
+        [A_.payoutM],
+      );
+      expect(r.rowCount).toBe(1);
+      const f = await q(
+        "update app.hr_fundings set status = 'received', received_at = now(), received_by = $2, received_minor = total_minor where id = $1",
+        [A_.funding, I],
+      );
+      expect(f.rowCount).toBe(1);
+    });
+    // A manager (the lens) and a user-less transaction (Confirm, a reopen) may still correct them.
+    for (const [user, opts] of [
+      [G, { lens: true }],
+      [null, {}],
+    ] as const) {
+      await asApp(
+        ORG_A,
+        user,
+        async (q) => {
+          expect((await q("update app.hr_payouts set amount_minor = 1 where id = $1", [A_.payoutM])).rowCount).toBe(1);
+          expect((await q("update app.hr_fundings set total_minor = 1 where id = $1", [A_.funding])).rowCount).toBe(1);
+        },
+        opts,
+      );
     }
   });
 
