@@ -307,3 +307,46 @@ describe("code review WR-01: a member's own calc applies their group's raise rul
     }
   });
 });
+
+describe("code review WR-02: the HR module turned off for a person holds on the agent's tools too", () => {
+  const hrFor = (enabled: boolean) =>
+    s.admin.request("PUT", "/api/v1/module-access", {
+      module: "hr",
+      scopeUnitId: null,
+      subject: { kind: "user", userId: s.maraId },
+      enabled,
+    });
+
+  it("no HR tool is offered, and a turn from before the switch is refused, while HR is off for the asker", async () => {
+    const earlier = await maraTurn();
+    const off = await hrFor(false);
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    try {
+      // The REST surface refuses her (the module deny is part of `hr.read`) …
+      expect((await s.mara.request("GET", "/api/v1/hr/me")).status).toBe(403);
+      // … so the agent offers her no HR tool …
+      const now = await maraTurn();
+      expect((now.turn.tools as string[]).filter((t) => t.startsWith("ocw_hr_"))).toEqual([]);
+      // … and every HR route refuses a turn that still carries them.
+      for (const [verb, body] of [
+        ["me", {}],
+        ["history", {}],
+        ["calc", { personId: s.people.mara, period: DECEMBER }],
+        ["convert", { amount: "1.00", from: "USD", to: "EUR" }],
+      ] as const) {
+        const res = await hrCall(verb, earlier, body);
+        expect(res.body, verb).toEqual({
+          ok: false,
+          code: "not_in_turn",
+          sentence: HR_TOOL_SENTENCES.not_in_turn,
+        });
+      }
+      // A manager is unaffected.
+      expect((await hrCall("me", await adaTurn())).body).toMatchObject({ ok: true });
+    } finally {
+      const on = await hrFor(true);
+      expect(on.status, JSON.stringify(on.body)).toBe(200);
+    }
+    expect((await hrCall("me", await maraTurn())).body).toMatchObject({ ok: true });
+  });
+});

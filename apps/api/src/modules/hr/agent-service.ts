@@ -115,6 +115,11 @@ export interface HrAgentService {
   isHrAgent(tx: Tx, agentId: string): Promise<boolean>;
   /** The human's own `hr.manage` (never agent ∩ human: the HR agent acts for managers). */
   decideManager(tx: Tx, userId: string): Promise<boolean>;
+  /**
+   * Code review WR-02: the human's own `hr.read`, which carries the `hr` module deny (ADR-0024). Every REST route asserts
+   * it first; the offer and every agent route decide it too, so a person whose HR is off reads nothing through the agent.
+   */
+  decideReader(tx: Tx, userId: string): Promise<boolean>;
   me(tx: Tx, asker: HrAsker, body: HrMeBody): Promise<HrToolAnswer>;
   people(tx: Tx, asker: HrAsker, body: HrPeopleBody): Promise<HrToolAnswer>;
   person(tx: Tx, asker: HrAsker, body: HrPersonBody): Promise<HrToolAnswer>;
@@ -167,6 +172,7 @@ type PersonRow = NonNullable<Awaited<ReturnType<typeof findPerson>>>;
 
 export function createHrAgentService(core: Core, perms: PermissionService): HrAgentService {
   const decideManager = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.manage");
+  const decideReader = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.read");
 
   /** Runs `fn` as the asker: under the HR lens for a manager (re-decided inside `withHrLens`), else plainly. */
   const asAsker = <T>(tx: Tx, asker: HrAsker, manager: boolean, fn: () => Promise<T>): Promise<T> =>
@@ -265,10 +271,13 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
 
   return {
     decideManager,
+    decideReader,
 
     async offerFor(tx, p) {
       const settings = await readHrSettingsRow(tx);
       if (!settings?.agentId || settings.agentId !== p.agentId) return null;
+      // WR-02: no HR tool for someone the REST surface refuses (HR off for them, the module deny included).
+      if (!(await decideReader(tx, p.askerUserId))) return null;
       return { manager: await decideManager(tx, p.askerUserId) };
     },
 
