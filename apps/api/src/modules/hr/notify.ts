@@ -82,9 +82,6 @@ export function payoutList(
     .join(", ");
 }
 
-const sum = (payouts: ReadonlyArray<Pick<PayoutRow, "amountMinor">>) =>
-  payouts.reduce((total, p) => total + p.amountMinor, 0);
-
 /** What the payer of a via route reads (D-08): the aggregate, then the counter-value at the frozen rate and the fee. */
 export function fundingSendText(p: {
   period: string;
@@ -243,13 +240,21 @@ export async function runNotify(deps: NotifyDeps, data: HrNotifyData): Promise<v
     const run = periodLabel(month.period);
     const routeName = clip(route.name, 60);
 
-    let post: {
+    const posts: Array<{
       operator: string;
       title: string;
       body: string;
       fields: AgentCardField[];
       cardRows: { funding: "send" | "receive" | null; payoutIds: string[] };
-    } | null = null;
+    }> = [];
+    const unposted = (code: string) =>
+      deps.core.audit.record(tx, {
+        action: "hr.notify_unposted",
+        resourceType: "hr_month",
+        resourceId: month.id,
+        result: "error",
+        metadata: { monthId: month.id, routeId, step, code: code.slice(0, 64) },
+      });
 
     if (step === "funding_send") {
       if (!funding || funding.totalMinor === null || funding.sentAt !== null || funding.sendCardMessageId)
@@ -257,20 +262,21 @@ export async function runNotify(deps: NotifyDeps, data: HrNotifyData): Promise<v
       if (!funding.payerUserId) return;
       const output = HrEngineOutput.parse(month.output);
       const pay = output.routes.find((r) => r.routeId === routeId)?.pay ?? {};
-      const payTotal = {
-        minor: pay[route.payCurrency as HrCurrency] ?? sum(payouts),
-        currency: route.payCurrency,
-      };
       const snapshotRoute = (month.snapshot as HrEngineInput | null)?.routes.find(
         (r) => r.routeId === routeId,
       );
+      // WR-06: the pay currency the month was built and confirmed with; never a sum across currencies.
+      const payCurrency = (snapshotRoute?.payCurrency ?? route.payCurrency) as HrCurrency;
+      const payMinor = pay[payCurrency];
+      if (payMinor === undefined) return unposted("currency_unknown");
+      const payTotal = { minor: payMinor, currency: payCurrency };
       const [rate] = funding.fxRateId
         ? await tx.select().from(hrFxRates).where(eq(hrFxRates.id, funding.fxRateId)).limit(1)
         : [];
       const settings = await readHrSettingsRow(tx);
       const label = rate ? quoteLabel(rate.source, new Date(rate.rateAt), settings?.timeZone ?? "UTC") : null;
       const intermediary = nameOf(funding.intermediaryUserId, "the intermediary");
-      post = {
+      posts.push({
         operator: funding.payerUserId,
         title: `Funding to send · ${routeName} · ${run}`,
         body: fundingSendText({
@@ -299,12 +305,12 @@ export async function runNotify(deps: NotifyDeps, data: HrNotifyData): Promise<v
           },
         ],
         cardRows: { funding: "send", payoutIds: [] },
-      };
+      });
     } else if (step === "intermediary") {
       if (!funding || funding.sentAt === null || funding.receiveCardMessageId) return;
       if (!funding.intermediaryUserId) return;
       const payer = nameOf(funding.payerUserId, "The payer");
-      post = {
+      posts.push({
         operator: funding.intermediaryUserId,
         title: `Funding and payouts · ${routeName} · ${run}`,
         body: intermediaryText({ period: month.period, payer, funding, payouts }),
@@ -316,100 +322,105 @@ export async function runNotify(deps: NotifyDeps, data: HrNotifyData): Promise<v
           },
         ],
         cardRows: { funding: "receive", payoutIds: payouts.map((p) => p.id) },
-      };
+      });
     } else {
-      const open = payouts.filter((p) => p.cardMessageId === null && p.operatorUserId === route.payerUserId);
-      if (open.length === 0 || !route.payerUserId) return;
-      post = {
-        operator: route.payerUserId,
-        title: `Payouts · ${routeName} · ${run}`,
-        body: directText({ period: month.period, payByDay: route.payByDay, payouts: open }),
-        fields: [
-          {
-            label: "Payouts",
-            value: `${open.length} ${open.length === 1 ? "person" : "people"}: ${totalsOf(open)}`,
-          },
-        ],
-        cardRows: { funding: null, payoutIds: open.map((p) => p.id) },
-      };
+      // WR-06: each confirmed payout's own operator (snapshotted at Confirm), never the route's payer as it is now.
+      const open = payouts.filter((p) => p.cardMessageId === null && p.operatorUserId !== null);
+      const operators = [...new Set(open.map((p) => p.operatorUserId as string))].sort();
+      for (const operator of operators) {
+        const theirs = open.filter((p) => p.operatorUserId === operator);
+        posts.push({
+          operator,
+          title: `Payouts · ${routeName} · ${run}`,
+          body: directText({ period: month.period, payByDay: route.payByDay, payouts: theirs }),
+          fields: [
+            {
+              label: "Payouts",
+              value: `${theirs.length} ${theirs.length === 1 ? "person" : "people"}: ${totalsOf(theirs)}`,
+            },
+          ],
+          cardRows: { funding: null, payoutIds: theirs.map((p) => p.id) },
+        });
+      }
     }
+    if (posts.length === 0) return;
 
     const settings = await readHrSettingsRow(tx);
     const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
-    const unposted = (code: string) =>
-      deps.core.audit.record(tx, {
-        action: "hr.notify_unposted",
+    if (!agentId) return unposted("no_agent");
+    const postStep = async (target: (typeof posts)[number]): Promise<void> => {
+      const card: PlatformCardInput = {
+        kind: "hr",
+        title: clip(target.title, AGENT_CARD_TITLE_MAX),
+        summary: clip(target.body, AGENT_CARD_SUMMARY_MAX),
+        fields: target.fields,
+        status: "pending",
+        actions: [{ kind: "open", label: "Open in panel", target: `/hr/payouts?period=${month.period}` }],
+      };
+      const posted = await withSavepoint(
+        tx,
+        async (sp) => {
+          try {
+            const dm = await ensureAgentDm(
+              sp,
+              { audit: deps.core.audit, realtime: deps.core.realtime, perms: deps.perms },
+              { agentId, userId: target.operator },
+            );
+            const msg = await deps.core.chatAgent.postAgentMessageIn(sp, {
+              agentId,
+              conversationId: dm.conversationId,
+              threadRootId: null,
+              body: clip(target.body, AGENT_CARD_SUMMARY_MAX),
+              // A direct route's step is per operator (WR-06); a funding step has one.
+              idempotencyKey:
+                `hr:${month.id}:${routeId}:${step}:${month.confirmationSeq}` +
+                (step === "payouts_direct" ? `:${target.operator}` : ""),
+              onBehalfOfUserId: target.operator,
+              card,
+              cardPlatformOwned: true,
+            });
+            return { ok: true as const, messageId: msg.messageId };
+          } catch (err) {
+            if (err instanceof HttpError) return { ok: false as const, code: err.code };
+            throw err;
+          }
+        },
+        (r) => r.ok,
+      );
+      if (!posted.ok) {
+        await unposted(posted.code);
+        return;
+      }
+
+      // The rows name their card, then the card is re-announced with its `hr` link (the post's frame had none yet).
+      if (target.cardRows.funding === "send" && funding) {
+        await tx
+          .update(hrFundings)
+          .set({ sendCardMessageId: posted.messageId })
+          .where(and(eq(hrFundings.id, funding.id), isNull(hrFundings.sendCardMessageId)));
+      }
+      if (target.cardRows.funding === "receive" && funding) {
+        await tx
+          .update(hrFundings)
+          .set({ receiveCardMessageId: posted.messageId })
+          .where(and(eq(hrFundings.id, funding.id), isNull(hrFundings.receiveCardMessageId)));
+      }
+      if (target.cardRows.payoutIds.length > 0) {
+        await tx
+          .update(hrPayouts)
+          .set({ cardMessageId: posted.messageId })
+          .where(and(inArray(hrPayouts.id, target.cardRows.payoutIds), isNull(hrPayouts.cardMessageId)));
+      }
+      await announceCardMessage(tx, deps.core, posted.messageId);
+      await deps.core.audit.record(tx, {
+        action: "hr.notified",
         resourceType: "hr_month",
         resourceId: month.id,
-        result: "error",
-        metadata: { monthId: month.id, routeId, step, code: code.slice(0, 64) },
+        agentId,
+        metadata: { monthId: month.id, routeId, step, messageId: posted.messageId },
       });
-    if (!agentId) return unposted("no_agent");
-    const target = post;
-    const card: PlatformCardInput = {
-      kind: "hr",
-      title: clip(target.title, AGENT_CARD_TITLE_MAX),
-      summary: clip(target.body, AGENT_CARD_SUMMARY_MAX),
-      fields: target.fields,
-      status: "pending",
-      actions: [{ kind: "open", label: "Open in panel", target: `/hr/payouts?period=${month.period}` }],
     };
-    const posted = await withSavepoint(
-      tx,
-      async (sp) => {
-        try {
-          const dm = await ensureAgentDm(
-            sp,
-            { audit: deps.core.audit, realtime: deps.core.realtime, perms: deps.perms },
-            { agentId, userId: target.operator },
-          );
-          const msg = await deps.core.chatAgent.postAgentMessageIn(sp, {
-            agentId,
-            conversationId: dm.conversationId,
-            threadRootId: null,
-            body: clip(target.body, AGENT_CARD_SUMMARY_MAX),
-            idempotencyKey: `hr:${month.id}:${routeId}:${step}:${month.confirmationSeq}`,
-            onBehalfOfUserId: target.operator,
-            card,
-            cardPlatformOwned: true,
-          });
-          return { ok: true as const, messageId: msg.messageId };
-        } catch (err) {
-          if (err instanceof HttpError) return { ok: false as const, code: err.code };
-          throw err;
-        }
-      },
-      (r) => r.ok,
-    );
-    if (!posted.ok) return unposted(posted.code);
-
-    // The rows name their card, then the card is re-announced with its `hr` link (the post's frame had none yet).
-    if (target.cardRows.funding === "send" && funding) {
-      await tx
-        .update(hrFundings)
-        .set({ sendCardMessageId: posted.messageId })
-        .where(and(eq(hrFundings.id, funding.id), isNull(hrFundings.sendCardMessageId)));
-    }
-    if (target.cardRows.funding === "receive" && funding) {
-      await tx
-        .update(hrFundings)
-        .set({ receiveCardMessageId: posted.messageId })
-        .where(and(eq(hrFundings.id, funding.id), isNull(hrFundings.receiveCardMessageId)));
-    }
-    if (target.cardRows.payoutIds.length > 0) {
-      await tx
-        .update(hrPayouts)
-        .set({ cardMessageId: posted.messageId })
-        .where(and(inArray(hrPayouts.id, target.cardRows.payoutIds), isNull(hrPayouts.cardMessageId)));
-    }
-    await announceCardMessage(tx, deps.core, posted.messageId);
-    await deps.core.audit.record(tx, {
-      action: "hr.notified",
-      resourceType: "hr_month",
-      resourceId: month.id,
-      agentId,
-      metadata: { monthId: month.id, routeId, step, messageId: posted.messageId },
-    });
+    for (const target of posts) await postStep(target);
   });
 }
 
