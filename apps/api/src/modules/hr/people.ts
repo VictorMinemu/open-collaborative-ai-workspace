@@ -4,6 +4,7 @@ import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import { assertActiveMember } from "./access";
+import { rebuildProposedMonths } from "./stale";
 
 /**
  * Phase 07.19 (D-02, D-24, D-40; ADR-0054): the people HR pays, with or without a workspace account. Reads run as
@@ -91,7 +92,7 @@ export async function assertLiveGroups(tx: Tx, groupIds: readonly string[]): Pro
  * `person_exists`); groups must be live. No start date = today in the organization's HR time zone.
  */
 export async function createPerson(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   body: HrPersonCreate,
   createdBy: string,
@@ -137,6 +138,7 @@ export async function createPerson(
     resourceId: row.id,
     metadata: { personId: row.id, linked: row.userId !== null },
   });
+  await rebuildProposedMonths(core, tx, null);
   return toPerson(row, groupIds);
 }
 
@@ -156,7 +158,7 @@ const isUniqueViolation = (err: unknown): boolean =>
  * row. Writes and audits only the fields that changed (`hr.person_updated { personId, changed }`, field names only).
  */
 export async function patchPerson(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   id: string,
   body: HrPersonPatch,
@@ -225,6 +227,7 @@ export async function patchPerson(
     resourceId: row.id,
     metadata: { personId: row.id, changed: changed.sort() },
   });
+  await rebuildProposedMonths(core, tx, null);
   return toPerson(updated, (await groupIdsOf(tx, [row.id])).get(row.id) ?? []);
 }
 
@@ -234,7 +237,7 @@ export async function patchPerson(
  * only when the set changed.
  */
 export async function setPersonGroups(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   id: string,
   groupIds: readonly string[],
@@ -264,5 +267,6 @@ export async function setPersonGroups(
     resourceId: row.id,
     metadata: { personId: row.id, changed: ["groupIds"] },
   });
+  await rebuildProposedMonths(core, tx, null);
   return toPerson(row, (await groupIdsOf(tx, [row.id])).get(row.id) ?? []);
 }

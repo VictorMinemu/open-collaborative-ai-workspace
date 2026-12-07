@@ -201,3 +201,79 @@ describe("CR-03: a line in another currency than its route pays", () => {
     expect(await payoutsOf(month.id)).toEqual([]);
   });
 });
+
+describe("CR-01: facts edited while a month is proposed", () => {
+  let route: string;
+  let person: string;
+  let built: Json;
+
+  /** The month's queued, not yet runnable rebuilds. */
+  const delayedBuilds = (monthId: string) =>
+    rows(
+      `select id from pgboss.job
+        where name = 'hr.month_build' and data->>'monthId' = $1 and state = 'created' and start_after > now()`,
+      [monthId],
+    );
+
+  it("an edit queues ONE delayed rebuild of the proposed month, however many edits follow", async () => {
+    route = (await addRoute(admin, { name: "Office direct", payerUserId: payerId })).id as string;
+    person = await personIn("2027-03", "Hana Lowe", { amountMinor: 300_000, routeId: route });
+    built = await build("2027-03");
+    const bonus = await post(admin, `/hr/people/${person}/adjustments`, {
+      period: "2027-03",
+      kind: "bonus",
+      amountMinor: 25_000,
+      currency: "EUR",
+      reason: "Launch bonus",
+    });
+    expect(bonus.status, JSON.stringify(bonus.body)).toBe(200);
+    expect(await delayedBuilds(built.id)).toHaveLength(1);
+    const deduction = await post(admin, `/hr/people/${person}/adjustments`, {
+      period: "2027-03",
+      kind: "deduction",
+      amountMinor: -5_000,
+      currency: "EUR",
+      reason: "Advance",
+    });
+    expect(deduction.status, JSON.stringify(deduction.body)).toBe(200);
+    expect(await delayedBuilds(built.id)).toHaveLength(1);
+    const started = await rows(
+      `select metadata from app.audit_events
+        where organization_id = $1 and action = 'hr.month_build_started' and resource_id = $2
+          and metadata->>'trigger' = 'facts_changed'`,
+      [orgId, built.id],
+    );
+    expect(started).toHaveLength(1);
+  });
+
+  it("a Confirm of the stale build is refused (month_stale) and rebuilds the month at once", async () => {
+    const decided = await confirm("2027-03");
+    expect(decided.status).toBe("failed");
+    expect(await request(built.approval_request_id)).toMatchObject({
+      status: "failed",
+      result_code: "month_stale",
+    });
+    expect(await payoutsOf(built.id)).toEqual([]);
+    expect(await drainBuild()).toBe(1);
+    const rebuilt = await monthOf("2027-03");
+    expect(rebuilt).toMatchObject({ status: "proposed", build_seq: built.build_seq + 1 });
+    expect(rebuilt.approval_request_id).not.toBe(built.approval_request_id);
+  });
+
+  it("the rebuilt month's Confirm pays the agreed adjustments", async () => {
+    expect((await confirm("2027-03")).status).toBe("applied");
+    const lines = await rows(
+      `select kind, amount_minor from app.hr_ledger
+        where month_id = $1 and person_id = $2 and stage = 'confirmed' order by kind`,
+      [built.id, person],
+    );
+    expect(lines).toEqual([
+      { kind: "base", amount_minor: "300000" },
+      { kind: "bonus", amount_minor: "25000" },
+      { kind: "deduction", amount_minor: "-5000" },
+    ]);
+    expect((await payoutsOf(built.id)).map((p) => [p.amount_minor, p.operator_user_id])).toEqual([
+      ["320000", payerId],
+    ]);
+  });
+});

@@ -12,6 +12,7 @@ import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { attachmentRowsByIds } from "../artifact";
 import { assertMonthOpen } from "./adjustments";
+import { rebuildProposedMonths } from "./stale";
 
 /**
  * Phase 07.19 (D-06, D-22, PD-06; ADR-0054): one person's manual inputs for one month (worked days, hours, units,
@@ -72,7 +73,7 @@ function assertWithinPeriod(period: string, body: HrInputsPut): void {
  * Audited `hr.inputs_set { personId, period }`.
  */
 export async function putInputs(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   personId: string,
   period: string,
@@ -115,5 +116,6 @@ export async function putInputs(
     resourceId: personId,
     metadata: { personId, period },
   });
+  await rebuildProposedMonths(core, tx, period);
   return toInputs(row);
 }

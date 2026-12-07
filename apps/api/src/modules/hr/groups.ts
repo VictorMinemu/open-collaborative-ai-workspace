@@ -4,6 +4,7 @@ import { asc, eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import { requireLiveRoute } from "./pay-routes";
+import { rebuildProposedMonths } from "./stale";
 
 /**
  * Phase 07.19 (D-04, D-24; ADR-0054): groups drive behaviour (default route, time policy, currency, ladder). They are
@@ -67,7 +68,7 @@ export async function createGroup(core: Pick<Core, "audit">, tx: Tx, body: HrGro
  * route must be live. Writes and audits only the fields that changed (`hr.group_updated { groupId, changed }`).
  */
 export async function patchGroup(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   id: string,
   body: HrGroupPatch,
@@ -109,5 +110,6 @@ export async function patchGroup(
     resourceId: row.id,
     metadata: { groupId: row.id, changed: changed.sort() },
   });
+  await rebuildProposedMonths(core, tx, null);
   return toGroup(updated);
 }
