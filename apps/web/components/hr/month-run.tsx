@@ -2,22 +2,27 @@
 
 import {
   formatMinor,
+  type HrMonthPersonRow,
   type HrMonthSummary,
   type HrMonthView,
   type HrPayRoute,
   type Totals,
 } from "@ocw/contracts";
-import { CalendarClock, RefreshCw } from "lucide-react";
+import { AlertTriangle, CalendarClock, RefreshCw } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, isApiError } from "@/lib/api";
 import {
+  anomalyText,
   currentPeriodIn,
+  deltaItems,
   payByLabel,
   peopleCount,
   periodLabel,
@@ -35,6 +40,7 @@ import {
 import { cn } from "@/lib/utils";
 import { ConfirmMonthDialog } from "./confirm-month-dialog";
 import { HrSection, NATIVE_SELECT, TOUCH } from "./hr-section";
+import { ManualRateDialog } from "./manual-rate-dialog";
 import { MonthStepper } from "./month-stepper";
 import { MonthPeopleTable, MonthRouteTable } from "./month-table";
 import { ManagersOnly } from "./people-directory";
@@ -70,8 +76,112 @@ export interface MonthRunProps {
   onEnterRate: (routeId: string) => void;
   /** Shown above the tables once the month is confirmed (funding and payouts progress). */
   progress?: ReactNode;
-  /** Attention items (shown before the tables while the month is open). */
-  attention?: ReactNode;
+}
+
+/** The "vs last month" cell: "New", "No change" or the signed difference per currency, over 10 % highlighted. */
+export function DeltaCell({ row }: { row: HrMonthPersonRow }) {
+  const items = deltaItems(row.totals, row.previous);
+  if (items === null) return <span className="text-muted-foreground text-[13px]">New</span>;
+  return (
+    <span className="inline-grid justify-items-end gap-0.5">
+      {items.map((d) => (
+        <span
+          key={d.currency}
+          className={cn(
+            "inline-flex items-center gap-1.5 text-[13px] tabular-nums",
+            d.highlight ? "font-medium text-amber-800 dark:text-amber-300" : "text-muted-foreground",
+          )}
+        >
+          {d.text}
+          {d.highlight ? <Badge variant="warning">Changed</Badge> : null}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+const DELTA_COLUMN = { header: "vs last month", cell: (row: HrMonthPersonRow) => <DeltaCell row={row} /> };
+
+/** Every attention item in words with its one fix: a link (person, settings) or "Enter rate" (D-07). */
+function AttentionList({
+  view,
+  routes,
+  fxDeviationPercent,
+  onEnterRate,
+}: {
+  view: HrMonthView;
+  routes: readonly HrPayRoute[];
+  fxDeviationPercent: string;
+  onEnterRate: (routeId: string) => void;
+}) {
+  const names = new Map<string, string>();
+  for (const r of view.routes) for (const p of r.people) names.set(p.personId, p.displayName);
+  for (const p of view.unrouted) names.set(p.personId, p.displayName);
+  for (const p of view.withoutTerms) names.set(p.personId, p.displayName);
+  const routeNames = new Map(routes.map((r) => [r.id, r.name]));
+  for (const r of view.routes) routeNames.set(r.routeId, r.name);
+  const ctx = {
+    personName: (id: string) => names.get(id) ?? "Unknown person",
+    routeName: (id: string) => routeNames.get(id) ?? "a route",
+    dueSteps: view.dueSteps,
+    fxDeviationPercent,
+  };
+  const seen = new Set<string>();
+  const items = view.anomalies
+    .map((a) => ({ a, out: anomalyText(a, ctx) }))
+    .filter(({ out }) => {
+      if (seen.has(out.text)) return false;
+      seen.add(out.text);
+      return true;
+    });
+  if (items.length === 0) return null;
+  return (
+    <HrSection
+      title={items.length === 1 ? "1 thing needs attention" : `${items.length} things need attention`}
+      description="Fix these before you confirm, then build again. The HR agent asks people for what is missing."
+      testId="hr-month-attention"
+      className="border-amber-300/70 dark:border-amber-400/30"
+      bodyClassName="p-0 sm:p-0"
+    >
+      <ul className="divide-y">
+        {items.map(({ a, out }, i) => (
+          <li
+            // biome-ignore lint/suspicious/noArrayIndexKey: anomalies carry no id; texts are deduplicated above
+            key={i}
+            className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+          >
+            <p className="flex min-w-0 items-start gap-2 text-sm">
+              <AlertTriangle
+                aria-hidden
+                className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+              />
+              <span>{out.text}</span>
+            </p>
+            {out.fix.kind === "rate" ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={cn(TOUCH, "max-sm:w-full")}
+                onClick={() => a.routeId && onEnterRate(a.routeId)}
+              >
+                {out.fix.label}
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                className={cn(TOUCH, "max-sm:w-full")}
+                render={<Link href={out.fix.href} />}
+              >
+                {out.fix.label}
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </HrSection>
+  );
 }
 
 /** The pay run's period picker: every built month plus the given one, newest first. */
@@ -216,7 +326,14 @@ export function MonthRunView(p: MonthRunProps) {
         <MonthStepper status={view.status} />
       </div>
       <KpiStrip view={view} totals={p.totals} />
-      {open ? p.attention : null}
+      {open ? (
+        <AttentionList
+          view={view}
+          routes={p.routes}
+          fxDeviationPercent={p.fxDeviationPercent}
+          onEnterRate={p.onEnterRate}
+        />
+      ) : null}
       {open && primary === "confirm" && !p.building ? (
         <div className="-mt-1 flex justify-end">
           <Button type="button" variant="ghost" size="sm" className={TOUCH} onClick={p.onBuild}>
@@ -227,7 +344,25 @@ export function MonthRunView(p: MonthRunProps) {
       ) : null}
       {!open ? p.progress : null}
       {view.routes.map((route) => (
-        <MonthRouteTable key={route.routeId} route={route} period={view.period} />
+        <MonthRouteTable
+          key={route.routeId}
+          route={route}
+          period={view.period}
+          extra={DELTA_COLUMN}
+          fundingAction={
+            open && route.fundingStatus === "rate_missing" ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={TOUCH}
+                onClick={() => p.onEnterRate(route.routeId)}
+              >
+                Enter rate
+              </Button>
+            ) : undefined
+          }
+        />
       ))}
       {view.unrouted.length ? (
         <HrSection
@@ -236,7 +371,12 @@ export function MonthRunView(p: MonthRunProps) {
           testId="hr-month-unrouted"
           bodyClassName="p-0 sm:p-0"
         >
-          <MonthPeopleTable caption="People without a route" routeKey="unrouted" people={view.unrouted} />
+          <MonthPeopleTable
+            caption="People without a route"
+            routeKey="unrouted"
+            people={view.unrouted}
+            extra={DELTA_COLUMN}
+          />
         </HrSection>
       ) : null}
       {view.routes.length === 0 && view.unrouted.length === 0 ? (
@@ -362,13 +502,20 @@ export function MonthRun({ period: requested }: { period?: string }) {
         : summary.buildSeq > view.buildSeq
           ? "view"
           : "none";
+  // Once per disagreement (a list that never catches up must not loop).
+  const syncKey = `${lag}:${view?.id}:${view?.buildSeq}:${summary?.buildSeq}`;
+  const synced = useRef("");
   useEffect(() => {
+    if (lag === "none" || synced.current === syncKey) return;
+    synced.current = syncKey;
     if (lag === "list") void refetchMonths();
-    if (lag === "view") void refetchMonth();
-  }, [lag, refetchMonths, refetchMonth]);
+    else void refetchMonth();
+  }, [lag, syncKey, refetchMonths, refetchMonth]);
 
   const build = useBuildHrMonth();
   const [confirming, setConfirming] = useState(false);
+  const [rateRouteId, setRateRouteId] = useState<string | null>(null);
+  const rateRoute = rateRouteId ? (routes.data?.find((r) => r.id === rateRouteId) ?? null) : null;
 
   if (access.isPending) return <MonthSkeleton />;
   if (!manager)
@@ -421,11 +568,26 @@ export function MonthRun({ period: requested }: { period?: string }) {
         onPeriod={onPeriod}
         onConfirm={() => setConfirming(true)}
         onBuild={startBuild}
-        onEnterRate={() => {}}
+        onEnterRate={setRateRouteId}
       />
       {totals ? (
         <ConfirmMonthDialog open={confirming} onOpenChange={setConfirming} view={view} totals={totals} />
       ) : null}
+      <ManualRateDialog
+        route={rateRoute}
+        period={view.period}
+        onOpenChange={(o) => {
+          if (!o) setRateRouteId(null);
+        }}
+        onSaved={(result) => {
+          if (result.rebuildQueued) {
+            toast.success("Rate saved. The pay run is being rebuilt with it.");
+            setWaiting({ period: view.period, buildSeq: view.buildSeq, until: Date.now() + BUILD_WAIT_MS });
+          } else {
+            toast.success("Rate saved.");
+          }
+        }}
+      />
     </>
   );
 }

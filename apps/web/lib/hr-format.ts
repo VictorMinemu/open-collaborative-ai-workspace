@@ -1,6 +1,8 @@
 import {
   formatMinor,
+  type HrAnomaly,
   type HrCurrency,
+  type HrDueStep,
   type HrFxSource,
   type HrLineSource,
   type HrMonthStatus,
@@ -226,4 +228,132 @@ export function currentPeriodIn(timeZone: string | undefined, now: Date): string
   const year = parts.find((p) => p.type === "year")?.value ?? "1970";
   const month = parts.find((p) => p.type === "month")?.value ?? "01";
   return `${year}-${month}`;
+}
+
+// ── vs last month (display only, D-11, T-07.19-18-02) ───────────────────────────────────────────────────────────
+
+/** A difference is highlighted when it moves more than this share of last month's amount. Display only. */
+export const DELTA_HIGHLIGHT_PERCENT = 10;
+
+const entriesOf = (t: Totals) =>
+  (Object.entries(t) as [HrCurrency, number | undefined][]).filter(
+    (e): e is [HrCurrency, number] => e[1] !== undefined,
+  );
+
+/**
+ * This month minus last month, per currency, in integer minor units (the one number the panel computes, for display
+ * only; never sent anywhere). A currency present in one month only counts as zero in the other. Null without a
+ * previous month.
+ */
+export function deltaMinor(totals: Totals, previous: Totals | null): Totals | null {
+  if (previous === null) return null;
+  const out: Totals = {};
+  for (const [currency, minor] of entriesOf(totals)) out[currency] = minor - (previous[currency] ?? 0);
+  for (const [currency, minor] of entriesOf(previous)) if (!(currency in out)) out[currency] = -minor;
+  return out;
+}
+
+/** `|Δ| × 100 > previous × 10`, in exact integers (a currency new this month is always highlighted). */
+function highlighted(delta: number, previous: number): boolean {
+  const magnitude = BigInt(delta < 0 ? -delta : delta);
+  const base = BigInt(previous < 0 ? -previous : previous);
+  return magnitude * 100n > base * BigInt(DELTA_HIGHLIGHT_PERCENT);
+}
+
+export interface DeltaItem {
+  currency: HrCurrency;
+  /** "+180.00 USD", "-100.01 USD" or "No change". */
+  text: string;
+  highlight: boolean;
+}
+
+/** The "vs last month" cell in words: one item per currency; null when the person was not paid last month ("New"). */
+export function deltaItems(totals: Totals, previous: Totals | null): DeltaItem[] | null {
+  const delta = deltaMinor(totals, previous);
+  if (delta === null || previous === null) return null;
+  return entriesOf(delta).map(([currency, minor]) => ({
+    currency,
+    text: minor === 0 ? "No change" : `${minor > 0 ? "+" : ""}${formatMinor(minor, currency)}`,
+    highlight: minor !== 0 && highlighted(minor, previous[currency] ?? 0),
+  }));
+}
+
+// ── Attention items (D-07) ──────────────────────────────────────────────────────────────────────────────────────
+
+export type AttentionFix =
+  | { kind: "person"; href: string; label: string }
+  | { kind: "rate"; routeId: string; label: string }
+  | { kind: "settings"; href: string; label: string };
+
+export interface AttentionContext {
+  personName: (personId: string) => string;
+  routeName: (routeId: string) => string;
+  /** The month's due raise steps; a `raise_due` item names its person's first step still waiting for approval. */
+  dueSteps: readonly HrDueStep[];
+  /** The organization's FX deviation limit (PD-22), "5" by default. */
+  fxDeviationPercent: string;
+}
+
+const personFix = (personId: string | null, tab: "terms" | "inputs", label: string): AttentionFix =>
+  personId === null
+    ? { kind: "settings", href: "/hr/people", label: "Open People" }
+    : { kind: "person", href: `/hr/people/${personId}?tab=${tab}`, label };
+
+const SETTINGS = (label: string): AttentionFix => ({ kind: "settings", href: "/hr/settings", label });
+
+/** One attention item in words, with the one link or button that fixes it (D-07). */
+export function anomalyText(a: HrAnomaly, ctx: AttentionContext): { text: string; fix: AttentionFix } {
+  const who = a.personId === null ? "someone" : ctx.personName(a.personId);
+  const route = a.routeId === null ? "a route" : ctx.routeName(a.routeId);
+  const rate = (label: string): AttentionFix =>
+    a.routeId === null ? SETTINGS("Open settings") : { kind: "rate", routeId: a.routeId, label };
+  switch (a.code) {
+    case "no_terms":
+      return { text: `No pay terms: ${who}`, fix: personFix(a.personId, "terms", "Add terms") };
+    case "no_route":
+      return { text: `No pay route: ${who}`, fix: personFix(a.personId, "terms", "Set a route") };
+    case "route_no_payer":
+      return { text: `No payer on ${route}`, fix: SETTINGS("Set a payer") };
+    case "route_no_intermediary":
+      return { text: `No intermediary on ${route}`, fix: SETTINGS("Set an intermediary") };
+    case "fx_missing":
+      return { text: `Exchange rate missing for ${route} — the payer was asked`, fix: rate("Enter rate") };
+    case "fx_deviation":
+      return {
+        text: `Rate jumped more than ${ctx.fxDeviationPercent} % on ${route}`,
+        fix: rate("Enter rate"),
+      };
+    case "input_missing":
+      return {
+        text: `Days, hours or units missing: ${who}`,
+        fix: personFix(a.personId, "inputs", "Enter inputs"),
+      };
+    case "invoice_missing":
+      return { text: `Invoice missing: ${who}`, fix: personFix(a.personId, "inputs", "Enter invoice") };
+    case "currency_mismatch":
+      return {
+        text: `Pay currency doesn't match ${route}: ${who}`,
+        fix: personFix(a.personId, "terms", "Check terms"),
+      };
+    case "raise_currency_mismatch":
+      return {
+        text: `Raise rule in another currency: ${who}`,
+        fix: personFix(a.personId, "terms", "Check raise rules"),
+      };
+    case "hours_span_rate_change":
+      return {
+        text: `Hours span a pay change: ${who}`,
+        fix: personFix(a.personId, "inputs", "Split the hours"),
+      };
+    case "raise_due": {
+      const step = ctx.dueSteps.find((s) => s.personId === a.personId && !s.applied);
+      const detail = step
+        ? ` (${step.levelName ?? formatMinor(step.amountMinor, step.currency)} from ${dayMonthLabel(step.effectiveOn)})`
+        : "";
+      return {
+        text: `Raise to approve: ${who}${detail}`,
+        fix: personFix(a.personId, "terms", "Review raise"),
+      };
+    }
+  }
 }
