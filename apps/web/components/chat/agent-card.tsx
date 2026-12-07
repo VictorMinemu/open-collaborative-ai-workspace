@@ -481,6 +481,17 @@ function failedReason(code: string | null | undefined, bot: string): string {
       return `${bot.charAt(0).toUpperCase()}${bot.slice(1)} was deleted. Nothing was changed.`;
     case "bot_disabled":
       return `${bot.charAt(0).toUpperCase()}${bot.slice(1)} is turned off. Nothing was changed.`;
+    // HR (07.19): the month or change was refused when applied; nothing was confirmed.
+    case "month_stale":
+      return "The pay run's data changed since it was built. It is being rebuilt; confirm the new card.";
+    case "unrouted_lines":
+      return "Some people have pay but no route. Give them a route, then build again.";
+    case "currency_mismatch":
+      return "A line is in another currency than its route pays. Fix it, then build again.";
+    case "negative_payout":
+      return "A payout would be negative. Check the adjustments, then build again.";
+    case "month_closed":
+      return "That month is already confirmed. The change goes to next month instead.";
     default:
       return "Couldn't apply this change.";
   }
