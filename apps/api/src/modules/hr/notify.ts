@@ -29,7 +29,7 @@ import { readHrSettingsRow } from "./settings";
  * the operator marks (`hr-cards.ts`).
  *
  * - `funding_send` → the payer of a via-intermediary route: the aggregate to send the intermediary, then its parts
- *   (counter-value of the pay total at the frozen rate, the commission). Only the funding: the payouts are the
+ *   (the pay total's counter-value at the frozen rate, the commission). Only the funding: the payouts are the
  *   intermediary's.
  * - `intermediary` → once the payer marked it sent: what arrived, then each person's amount. The funding receipt and
  *   the payouts are separate rows.

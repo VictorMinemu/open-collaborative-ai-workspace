@@ -49,7 +49,7 @@ import { hrApprovals } from "./payouts";
  * - `GET /hr/payouts/mine` (any member, as themselves): the route steps where they pay or relay, with the marks they
  *   may decide now (the same `POST /approvals/:id/decision` as the cards).
  * - `POST /hr/months/:id/reopen` (managers, D-38): only a `confirmed` month whose fundings are all pending or waiting
- *   for a rate and whose payouts are all pending (else 409 `month_has_payments`). Its fundings and payouts turn void,
+ *   for a rate and whose payouts are all pending (else a 409: money moved). Its fundings and payouts turn void,
  *   their pending marks close as gone (`month_reopened`), the month goes back to `draft` and its rebuild is queued
  *   (`requestBuild`: the job proposes it again with a fresh card; the next Confirm is the next confirmation). The step
  *   cards in the operators' DMs are re-announced after commit by the platform (a manager does not read those DMs).
