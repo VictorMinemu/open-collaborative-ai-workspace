@@ -1,6 +1,7 @@
 import {
   AgentCardApprovalLink,
   AgentCardInput,
+  AgentCardKind,
   type ApprovalDetail,
   ApprovalHeadline,
   type ApprovalList,
@@ -59,7 +60,12 @@ export interface RequestApprovalInput {
   card?: {
     agentId: string;
     conversationId: string;
-    inReplyToMessageId: string;
+    /**
+     * The human message the card answers, passed to chat only when set (its author is then held to the
+     * confused-deputy read check). 07.19 (D-34): a platform post nobody asked for in the conversation (the HR month
+     * card a job posts to the managers) replies to nothing, so the card is the one message.
+     */
+    inReplyToMessageId?: string;
     threadRootMessageId: string | null;
   };
 }
@@ -171,6 +177,14 @@ const CARD_STATUS = {
 const MAX_WARNINGS = 3;
 
 /** The kind-composed fields of a card's approval link (`ApprovalKind.link`), validated against the contract. */
+/**
+ * A mirror card: an agent's postable kinds, or a platform-only kind a request may be mirrored as (07.19: `hr`, the HR
+ * month card), which no agent can post (`AgentCardInput` excludes it).
+ */
+const MirrorCard = AgentCardInput.extend({
+  kind: AgentCardKind.extract(["approval", "work_zone", "automation", "hr"]),
+});
+
 const LinkExtras = AgentCardApprovalLink.pick({
   display: true,
   useBy: true,
@@ -405,7 +419,7 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
     const composed = await kind.card(tx, row);
     const warnings = (composed.warnings ?? []).slice(0, MAX_WARNINGS).map((w) => w.slice(0, 200));
     const labels = composed.labels ?? {};
-    const card = AgentCardInput.parse({
+    const card = MirrorCard.parse({
       ...composed.card,
       kind: composed.cardKind ?? "approval",
       status: "pending",
@@ -424,7 +438,7 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
       threadRootId: target.threadRootMessageId,
       body: card.summary,
       idempotencyKey: `approval:${row.id}`,
-      inReplyToMessageId: target.inReplyToMessageId,
+      ...(target.inReplyToMessageId ? { inReplyToMessageId: target.inReplyToMessageId } : {}),
       ...(row.requestedForUserId ? { onBehalfOfUserId: row.requestedForUserId } : {}),
       card,
       cardPlatformOwned: true,
