@@ -504,3 +504,23 @@ describe("code review CR-04: the card shows every value that redirects money or 
     await deny(created.approvalId);
   });
 });
+
+describe("code review IN-02: a proposal whose approval expired is closed, not pending forever", () => {
+  it("the next proposal closes the expired ones as gone", async () => {
+    const stale = await propose({ kind: "route.update", routeId: s.routes.spain, patch: { payByDay: 26 } });
+    await s.su.query(
+      "update app.approval_requests set expires_at = now() - interval '1 second' where id = $1",
+      [stale.approvalId],
+    );
+    const fresh = await propose({ kind: "route.update", routeId: s.routes.spain, patch: { payByDay: 24 } });
+    const status = async (approvalId: string) =>
+      (
+        await rows("select status, decided_at from app.hr_proposals where approval_request_id = $1", [
+          approvalId,
+        ])
+      )[0]!;
+    expect(await status(stale.approvalId)).toMatchObject({ status: "gone" });
+    expect((await status(stale.approvalId)).decided_at).not.toBeNull();
+    expect(await status(fresh.approvalId)).toMatchObject({ status: "pending", decided_at: null });
+  });
+});

@@ -6,8 +6,8 @@ import {
   type HrDueStep,
   HrEngineInput,
 } from "@ocw/contracts";
-import { hrGroups, hrPayRoutes, hrProposals, messages, type Tx, tenantOf } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { approvalRequests, hrGroups, hrPayRoutes, hrProposals, messages, type Tx, tenantOf } from "@ocw/db";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import { type Directory, loadDirectory } from "../chat";
@@ -512,6 +512,29 @@ async function describeBase(tx: Tx, c: HrChange): Promise<Omit<ChangeWords, "det
 }
 
 /**
+ * 07.19 review IN-02: proposals still `pending` whose approval can no longer be decided (it expired, or it was closed
+ * without a decision) turn `gone`. A decision closes its own proposal (`change-kind.ts` `settled`); nothing decides an
+ * expired request, so the organization's next proposal sweeps them. Returns how many were closed.
+ */
+export async function closeStaleProposals(tx: Tx): Promise<number> {
+  const stale = tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .where(
+      and(
+        eq(approvalRequests.kind, HR_CHANGE_KIND),
+        or(sql`${approvalRequests.status} <> 'pending'`, sql`${approvalRequests.expiresAt} <= now()`),
+      ),
+    );
+  const closed = await tx
+    .update(hrProposals)
+    .set({ status: "gone", decidedAt: sql`now()` })
+    .where(and(eq(hrProposals.status, "pending"), inArray(hrProposals.approvalRequestId, stale)))
+    .returning({ id: hrProposals.id });
+  return closed.length;
+}
+
+/**
  * Stores the proposal and requests its approval with the card (see the file comment). The caller holds the HR lens
  * for the turn's human, parsed the change and checked what it names; audited `hr.change_proposed` (ids, the kind and
  * the taint only).
@@ -524,6 +547,7 @@ export async function createHrProposal(
 ): Promise<{ proposalId: string; approvalId: string }> {
   const { turn, change } = p;
   const personId = changePersonId(change);
+  await closeStaleProposals(tx);
   const [row] = await tx
     .insert(hrProposals)
     .values({
