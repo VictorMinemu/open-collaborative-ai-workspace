@@ -6,6 +6,7 @@ import {
   isUnderFolder,
   LEAD_PERMISSIONS,
   NON_DELEGABLE_PERMISSIONS,
+  ORG_SCOPE_ONLY_ALLOWS,
   type OrgRole,
   PERMISSION_SURFACE,
   Permission,
@@ -272,6 +273,7 @@ function denyOf(rule: RuleFact, depth: number): ApplicableDeny {
 }
 
 const DELEGABLE = new Set(Permission.options.filter((perm) => !NON_DELEGABLE_PERMISSIONS.includes(perm)));
+const ORG_SCOPE_ONLY: ReadonlySet<Permission> = new Set(ORG_SCOPE_ONLY_ALLOWS);
 
 /**
  * The PRD intersection Org ∩ Department ∩ Team ∩ Project ∩ User ∩ Agent ∩ Tool ∩ Device:
@@ -307,7 +309,12 @@ export function resolveEffectivePermissions(
     if (rule.effect === "deny") {
       denies.push(denyOf(rule, depth));
     } else {
-      for (const perm of DELEGABLE) if (permissionMatches(rule.permission, perm)) grants.add(perm);
+      for (const perm of DELEGABLE) {
+        if (!permissionMatches(rule.permission, perm)) continue;
+        // 07.19 WR-09: an organization-wide grain (the HR lens) is never granted by a unit-scoped allow.
+        if (rule.scopeUnitId !== null && ORG_SCOPE_ONLY.has(perm)) continue;
+        grants.add(perm);
+      }
     }
   }
   // Deterministic explanation: upper layers first, then rule id (input order never matters).

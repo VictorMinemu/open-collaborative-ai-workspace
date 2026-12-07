@@ -375,6 +375,14 @@ export const NON_DELEGABLE_PERMISSIONS: readonly Permission[] = Permission.optio
     RELATION_ONLY_NON_DELEGABLE.includes(p),
 );
 
+/**
+ * 07.19 code review WR-09: grains an allow rule confers only at organization scope. They are decided on the
+ * organization itself and open data of the whole organization (`hr.manage` is the HR lens: every person's pay), so a
+ * unit-scoped allow (which applies to the unit's members) would hand that to a unit. The resolver ignores such an allow
+ * (a wildcard's included) and the rules writer refuses one; a unit-scoped deny still applies, as every deny does.
+ */
+export const ORG_SCOPE_ONLY_ALLOWS: readonly Permission[] = ["hr.manage"];
+
 export const ROLE_RANK: Record<OrgRole, number> = { standard: 0, developer: 1, lead: 2, admin: 3 };
 
 /** Role ceiling for invitations: an inviter never grants a role above their own; only admins grant lead/admin. */
