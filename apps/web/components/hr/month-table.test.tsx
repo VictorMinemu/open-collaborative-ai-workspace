@@ -25,7 +25,9 @@ describe("MonthRouteTable", () => {
 
   it("gives every person a visible Show breakdown button, collapsed by default", () => {
     const html = render();
-    const buttons = html.match(/<button[^>]*aria-expanded="false"[^>]*>[\s\S]*?Show breakdown[\s\S]*?<\/button>/g);
+    const buttons = html.match(
+      /<button[^>]*aria-expanded="false"[^>]*>[\s\S]*?Show breakdown[\s\S]*?<\/button>/g,
+    );
     // A table row and a stacked phone row per person.
     expect(buttons?.length).toBe(4);
     expect(html).toMatch(/aria-controls="[^"]+"/);
@@ -89,6 +91,8 @@ describe("MonthRouteTable", () => {
   it("stacks the rows on phones with 44 px buttons", () => {
     const html = render();
     expect(html).toMatch(/<ul[^>]*class="[^"]*sm:hidden/);
-    expect(html).toMatch(/<button[^>]*class="[^"]*h-11[^"]*"[^>]*aria-expanded/);
+    const toggles = html.match(/<button[^>]*aria-expanded[^>]*>/g) ?? [];
+    expect(toggles.length).toBe(4);
+    for (const t of toggles) expect(t).toMatch(/class="[^"]*\bh-11\b/);
   });
 });
