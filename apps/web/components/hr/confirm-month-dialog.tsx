@@ -43,6 +43,29 @@ export function confirmDecision(approval: { id: string; actionHash: string }) {
 
 export const CHANGED_LINE = "The pay run changed since you opened it. Check it again, then confirm.";
 
+/**
+ * Why a Confirm the server refused to apply (the decision answers 200 with `status: "failed"` and the kind's code, 07.19
+ * review CR-01, CR-03, WR-07), in words with the next step; null when the month was confirmed.
+ */
+export function confirmFailedLine(result: { status: string; resultCode: string | null }): string | null {
+  if (result.status !== "failed") return null;
+  switch (result.resultCode) {
+    case "month_stale":
+      return "The pay run's data changed since it was built. It is being rebuilt now; check it again, then confirm.";
+    case "month_rebuilt":
+    case "month_not_proposed":
+      return CHANGED_LINE;
+    case "unrouted_lines":
+      return "Some people have pay but no route. Give them a route, then build again.";
+    case "currency_mismatch":
+      return "A line is in another currency than its route pays. Fix it, then build again.";
+    case "negative_payout":
+      return "A payout would be negative. Check the adjustments, then build again.";
+    default:
+      return "The pay run couldn't be confirmed. Build it again, then confirm.";
+  }
+}
+
 export function ConfirmMonthDialog({
   open,
   onOpenChange,
@@ -64,7 +87,13 @@ export function ConfirmMonthDialog({
     if (!approval) return;
     setError(null);
     decide.mutate(confirmDecision(approval), {
-      onSuccess: () => {
+      onSuccess: (result) => {
+        // A refused apply is not a confirmation: the dialog stays open and says why.
+        const failed = confirmFailedLine(result);
+        if (failed) {
+          setError(failed);
+          return;
+        }
         toast.success(`${periodLabel(view.period)} confirmed. Payers are being told what to send.`);
         onOpenChange(false);
       },
