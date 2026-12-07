@@ -1142,3 +1142,221 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.due_chatgpt_plan_credentials(integer, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.due_chatgpt_plan_credentials(integer, timestamptz) TO ocw_app;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 07.19 HR (ADR-0054; D-24, D-28, D-40, PD-07 … PD-09, PD-13, PD-14). Layered ON TOP of the tenant loop above, never
+-- instead of it: every policy here is RESTRICTIVE, so it ANDs with `tenant_isolation` and never widens anything. The
+-- database's second line of defence under the resolver, keyed on three predicates:
+-- - user-less: `app.user_id` is empty (jobs, the cell's first transaction, Device Link): passes, as `audience_backstop`
+--   does; those paths stay under tenant isolation only (PD-10: proactive HR posts run user-less).
+-- - the HR lens: `app.hr_lens = 'manage'`. Only `withHrLens` (apps/api/src/modules/hr/access.ts) sets it, after the
+--   resolver allowed `hr.manage` for the transaction's user in the same transaction (PD-08). The database only trusts it.
+-- - me: `app.user_id` as a uuid; a person's own rows are the ones whose `hr_people.user_id` is theirs (D-24).
+-- FK cascades and checks are not subject to RLS. The EXISTS subqueries read `app.hr_people` under its own policy, which
+-- references no other table, so the policies never recurse.
+
+-- Append-only history (D-24, spec principle 4): terms, raise rules, ledger lines and FX rates are only ever added; a
+-- correction is a new row. TRUNCATE ignores RLS, so the app role truncates no HR table. DELETE stays granted on the
+-- others for the API's own writes (a person's groups, a void row is an UPDATE).
+REVOKE UPDATE, DELETE, TRUNCATE ON app.hr_terms, app.hr_raise_rules, app.hr_ledger, app.hr_fx_rates FROM ocw_app;
+REVOKE TRUNCATE ON app.hr_settings, app.hr_groups, app.hr_pay_routes, app.hr_people, app.hr_person_groups,
+  app.hr_monthly_inputs, app.hr_months, app.hr_fundings, app.hr_payouts, app.hr_questions, app.hr_proposals FROM ocw_app;
+
+-- Writes (D-24, D-40, PD-08): every HR row is written only through the lens or by a user-less transaction (jobs,
+-- Confirm's and a reopen's own writes), except an operator's mark on a funding or a payout below. Reads and writes are
+-- separate policies on purpose: a FOR ALL policy's USING would also let a person DELETE their own rows (WITH CHECK never
+-- applies to DELETE).
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['hr_settings', 'hr_groups', 'hr_pay_routes', 'hr_people', 'hr_person_groups', 'hr_terms',
+                           'hr_raise_rules', 'hr_monthly_inputs', 'hr_months', 'hr_ledger', 'hr_fx_rates',
+                           'hr_fundings', 'hr_payouts', 'hr_questions', 'hr_proposals'] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS hr_manage_insert ON app.%I', t);
+    EXECUTE format('DROP POLICY IF EXISTS hr_manage_update ON app.%I', t);
+    EXECUTE format('DROP POLICY IF EXISTS hr_manage_delete ON app.%I', t);
+    EXECUTE format(
+      'CREATE POLICY hr_manage_insert ON app.%I AS RESTRICTIVE FOR INSERT '
+      'WITH CHECK (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+    EXECUTE format(
+      'CREATE POLICY hr_manage_delete ON app.%I AS RESTRICTIVE FOR DELETE '
+      'USING (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+    IF t NOT IN ('hr_fundings', 'hr_payouts') THEN
+      EXECUTE format(
+        'CREATE POLICY hr_manage_update ON app.%I AS RESTRICTIVE FOR UPDATE '
+        'USING (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+        'OR current_setting(''app.hr_lens'', true) = ''manage'') '
+        'WITH CHECK (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+        'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+    END IF;
+  END LOOP;
+END
+$$;
+
+-- Reads. Configuration every member reads (D-24: the panel and the agent show routes, groups and rates to anyone with
+-- `hr.read`): `hr_settings`, `hr_groups`, `hr_pay_routes` and `hr_fx_rates` have no read policy beyond the tenant's.
+
+-- A person (D-02, D-24): a member reads only the row whose `user_id` is theirs.
+DROP POLICY IF EXISTS hr_read ON app.hr_people;
+CREATE POLICY hr_read ON app.hr_people AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- Rows about one person (D-24): their groups, terms, raise rules, monthly inputs and ledger lines are readable by that
+-- person's user. A row without a person (a group's raise rule, a route's counter-value or commission line) is the
+-- managers' only.
+DROP POLICY IF EXISTS hr_read ON app.hr_person_groups;
+CREATE POLICY hr_read ON app.hr_person_groups AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_person_groups.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+DROP POLICY IF EXISTS hr_read ON app.hr_terms;
+CREATE POLICY hr_read ON app.hr_terms AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_terms.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+DROP POLICY IF EXISTS hr_read ON app.hr_raise_rules;
+CREATE POLICY hr_read ON app.hr_raise_rules AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_raise_rules.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+DROP POLICY IF EXISTS hr_read ON app.hr_monthly_inputs;
+CREATE POLICY hr_read ON app.hr_monthly_inputs AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_monthly_inputs.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+DROP POLICY IF EXISTS hr_read ON app.hr_ledger;
+CREATE POLICY hr_read ON app.hr_ledger AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_ledger.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+
+-- Questions (D-13, D-34): the person asked reads theirs.
+DROP POLICY IF EXISTS hr_read ON app.hr_questions;
+CREATE POLICY hr_read ON app.hr_questions AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR target_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- Months and the agent's proposals (D-27, D-39): managers only. A person sees their own pay through ledger lines and
+-- payouts; an operator's mark never writes a month (`app.hr_month_progress` below derives paying/closed, PD-09).
+DROP POLICY IF EXISTS hr_read ON app.hr_months;
+CREATE POLICY hr_read ON app.hr_months AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage');
+DROP POLICY IF EXISTS hr_read ON app.hr_proposals;
+CREATE POLICY hr_read ON app.hr_proposals AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage');
+
+-- Fundings (D-05, D-39, PD-14): the route's payer and intermediary, snapshotted on the row at Confirm, read and mark it
+-- (send / receive / problem). Creating and deleting one stays Confirm's and a reopen's (the write policies above).
+DROP POLICY IF EXISTS hr_read ON app.hr_fundings;
+CREATE POLICY hr_read ON app.hr_fundings AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR payer_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+         OR intermediary_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS hr_operator_mark ON app.hr_fundings;
+CREATE POLICY hr_operator_mark ON app.hr_fundings AS RESTRICTIVE FOR UPDATE
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR payer_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+         OR intermediary_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR payer_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+         OR intermediary_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- Payouts (D-39, PD-14, Pitfall 12): the operator (`operator_user_id`: the intermediary on a via route, the payer on a
+-- direct one) reads and marks the payouts they operate and cannot hand one to someone else; the paid person reads
+-- their own and marks nothing. Creating and deleting one stays Confirm's and a reopen's (the write policies above).
+DROP POLICY IF EXISTS hr_read ON app.hr_payouts;
+CREATE POLICY hr_read ON app.hr_payouts AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_payouts.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+DROP POLICY IF EXISTS hr_operator_mark ON app.hr_payouts;
+CREATE POLICY hr_operator_mark ON app.hr_payouts AS RESTRICTIVE FOR UPDATE
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- The pre-tenant read of the `hr.tick` minute job (D-28): organizations whose next HR run has come. Same shape as
+-- `due_automations`: SECURITY DEFINER as ocw_migrator, fixed search_path, limit clamped to 1..1000, across
+-- organizations by design, organization ids only; the tick re-reads each row inside that organization's own
+-- withTenant() transaction, where RLS applies again, and computes the next run from the scheduled instant.
+CREATE OR REPLACE FUNCTION app.due_hr_orgs(p_limit integer, p_now timestamptz)
+RETURNS TABLE (organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT s.organization_id FROM app.hr_settings s
+  WHERE s.next_run_at IS NOT NULL AND s.next_run_at <= p_now
+  ORDER BY s.next_run_at, s.organization_id
+  LIMIT least(greatest(p_limit, 1), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.due_hr_orgs(integer, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_hr_orgs(integer, timestamptz) TO ocw_app;
+
+-- A month's progress after a mark (D-27, PD-09): an operator's mark never needs write access to `hr_months`. Only the
+-- caller's tenant (`app.organization_id`; any other month, or no tenant, returns null and changes nothing). From
+-- `confirmed` or `paying`: every live (non-void) payout paid, at least one → `closed` (+ `closed_at`); else any payout
+-- or funding marked beyond pending (paid, sent, received, problem) moves `confirmed` → `paying`. Never goes back.
+-- Returns the month's status. SECURITY DEFINER as ocw_migrator (BYPASSRLS), fixed search_path, schema-qualified tables;
+-- it derives the status only from payout and funding rows of that month.
+CREATE OR REPLACE FUNCTION app.hr_month_progress(p_month uuid) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+  v_status text;
+  v_live integer;
+  v_unpaid integer;
+BEGIN
+  IF v_org IS NULL OR p_month IS NULL THEN
+    RETURN NULL;
+  END IF;
+  SELECT m.status INTO v_status FROM app.hr_months m
+   WHERE m.id = p_month AND m.organization_id = v_org
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  IF v_status NOT IN ('confirmed', 'paying') THEN
+    RETURN v_status;
+  END IF;
+  SELECT count(*)::int, (count(*) FILTER (WHERE p.status <> 'paid'))::int INTO v_live, v_unpaid
+    FROM app.hr_payouts p
+   WHERE p.organization_id = v_org AND p.month_id = p_month AND p.status <> 'void';
+  IF v_live > 0 AND v_unpaid = 0 THEN
+    UPDATE app.hr_months SET status = 'closed', closed_at = now(), updated_at = now()
+     WHERE id = p_month AND organization_id = v_org;
+    RETURN 'closed';
+  END IF;
+  IF v_status = 'confirmed' AND (
+       EXISTS (SELECT 1 FROM app.hr_payouts p
+                WHERE p.organization_id = v_org AND p.month_id = p_month AND p.status IN ('paid', 'problem'))
+       OR EXISTS (SELECT 1 FROM app.hr_fundings f
+                   WHERE f.organization_id = v_org AND f.month_id = p_month
+                     AND f.status IN ('sent', 'received', 'problem'))) THEN
+    UPDATE app.hr_months SET status = 'paying', updated_at = now()
+     WHERE id = p_month AND organization_id = v_org;
+    RETURN 'paying';
+  END IF;
+  RETURN v_status;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.hr_month_progress(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.hr_month_progress(uuid) TO ocw_app;
