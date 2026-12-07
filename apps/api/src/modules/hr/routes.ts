@@ -40,7 +40,7 @@ import { decideHr, hrAccess, requireHrManager, userOf, withHrLens } from "./acce
 import { addAdjustment } from "./adjustments";
 import { createGroup, listGroups, patchGroup } from "./groups";
 import { personHistory, personLog } from "./history";
-import { putInputs, readInputs } from "./inputs";
+import { assertInvoiceFileReadable, putInputs, readInputs } from "./inputs";
 import { addManager, listManagers, removeManager } from "./managers";
 import { hrMe } from "./me";
 import { createPayRoute, listPayRoutes, patchPayRoute } from "./pay-routes";
@@ -263,6 +263,12 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
     async (req) =>
       asManager(req, async (tx) => {
         const person = await requirePerson(tx, req.params.id);
+        await assertInvoiceFileReadable(core, tx, {
+          userId: userOf(req),
+          personId: person.id,
+          period: req.params.period,
+          attachmentId: req.body.invoice?.attachmentId ?? null,
+        });
         return putInputs(core, tx, person.id, req.params.period, req.body, userOf(req));
       }),
   );
