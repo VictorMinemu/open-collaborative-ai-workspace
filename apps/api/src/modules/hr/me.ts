@@ -14,14 +14,22 @@ import { listTerms } from "./terms";
 /** How many payouts My HR lists (the contract's bound). */
 export const MY_PAYMENTS_MAX = 24;
 
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 /**
  * The terms row in force on `date` (the engine's rule): corrected rows drop out, the rest sort by effective date then
- * entry order, and the last one that started on or before `date` wins. Null when none has started yet.
+ * entry order, and the last one that started on or before `date` wins. Null when none has started yet. Code review
+ * IN-01: the rows are sorted here (effective date, then entry instant, then id: the engine's `termsOrder`), so any
+ * input order gives the same answer (the engine input lists them by id).
  */
 export function termsInForce(terms: readonly HrTerms[], date: string): HrTerms | null {
   const corrected = new Set(terms.map((t) => t.corrects).filter((id): id is string => id !== null));
+  const timeline = [...terms].sort(
+    (a, b) =>
+      cmp(a.effectiveFrom, b.effectiveFrom) || Date.parse(a.createdAt) - Date.parse(b.createdAt) || cmp(a.id, b.id),
+  );
   let found: HrTerms | null = null;
-  for (const row of terms) {
+  for (const row of timeline) {
     if (corrected.has(row.id)) continue;
     if (row.effectiveFrom <= date) found = row;
   }
