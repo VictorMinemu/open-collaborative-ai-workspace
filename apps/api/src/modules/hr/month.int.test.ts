@@ -282,4 +282,106 @@ describe("Build now → one Confirm card → a frozen month", () => {
   });
 });
 
-void get;
+describe("the panel reads the same numbers the card shows (D-09, D-31)", () => {
+  const NEXT = "2027-01";
+  let nextId: string;
+
+  it("GET /hr/months/:period answers the stored month with names, lines, totals and last month's totals", async () => {
+    const res = await post(admin, "/hr/months/build", { period: NEXT });
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    nextId = (res.body as Json).monthId;
+    expect(await drain()).toBe(1);
+
+    const view = await get(admin, `/hr/months/${NEXT}`);
+    expect(view.status, JSON.stringify(view.body)).toBe(200);
+    const v = view.body as Json;
+    const m = await monthRow(nextId);
+    expect(v).toMatchObject({
+      id: nextId,
+      period: NEXT,
+      status: "proposed",
+      buildSeq: 1,
+      confirmationSeq: 0,
+      headcount: 1,
+      unrouted: [],
+      withoutTerms: [],
+      snapshotHash: m.snapshot_hash,
+      approval: { id: m.approval_request_id, status: "pending" },
+    });
+    expect(v.routes).toHaveLength(1);
+    const route = v.routes[0];
+    expect(route).toMatchObject({ routeId, name: ROUTE_NAME, kind: "direct", payByDay: 28, headcount: 1 });
+    expect(route.pay).toEqual({ EUR: 150_000 });
+    expect(route.people).toEqual([
+      {
+        personId,
+        displayName: PERSON_NAME,
+        lines: [
+          {
+            personId,
+            routeId,
+            kind: "base",
+            amountMinor: 150_000,
+            currency: "EUR",
+            breakdown: "1,500.00 EUR monthly",
+            source: "terms",
+          },
+        ],
+        totals: { EUR: 150_000 },
+        // The last confirmed month (2026-12) paid the same.
+        previous: { EUR: 150_000 },
+      },
+    ]);
+
+    // The card's route field is the same total (one source: the stored output).
+    const [card] = await rows("select fields from app.message_cards where message_id = $1", [
+      m.card_message_id,
+    ]);
+    expect(card!.fields).toEqual(expect.arrayContaining([{ label: ROUTE_NAME, value: "1,500.00 EUR" }]));
+    const [approval] = await rows("select action_hash from app.approval_requests where id = $1", [
+      m.approval_request_id,
+    ]);
+    expect(v.approval.actionHash).toBe(approval!.action_hash);
+  });
+
+  it("GET /hr/months lists months newest first with status and totals; members get 403", async () => {
+    const res = await get(admin, "/hr/months");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const list = res.body as unknown as Json[];
+    expect(list.map((m) => [m.period, m.status])).toEqual([
+      [NEXT, "proposed"],
+      [PERIOD, "confirmed"],
+    ]);
+    expect(list[0]).toMatchObject({ id: nextId, headcount: 1, totals: { EUR: 150_000 }, buildSeq: 1 });
+    expect(list[1]).toMatchObject({ id: monthId, confirmationSeq: 1, totals: { EUR: 150_000 } });
+    expect(JSON.stringify(list)).not.toContain(PERSON_NAME);
+
+    const asMember = await get(member, "/hr/months");
+    expect(asMember.status).toBe(403);
+    expect(asMember.body).toMatchObject({ error: { code: "manager_only" } });
+    expect((await get(member, `/hr/months/${NEXT}`)).status).toBe(403);
+  });
+
+  it("deciding the view's approval through /approvals/:id/decision confirms exactly like the card", async () => {
+    const v = (await get(admin, `/hr/months/${NEXT}`)).body as Json;
+    const res = await post(admin, `/approvals/${v.approval.id}/decision`, {
+      outcome: "approved",
+      actionHash: v.approval.actionHash,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const after = (await get(admin, `/hr/months/${NEXT}`)).body as Json;
+    expect(after).toMatchObject({ status: "confirmed", confirmationSeq: 1, approval: { status: "applied" } });
+    expect(after.confirmedAt).not.toBeNull();
+    expect(await rows("select id from app.hr_payouts where month_id = $1", [nextId])).toHaveLength(1);
+    expect(
+      await rows("select id from app.hr_ledger where month_id = $1 and stage = 'confirmed'", [nextId]),
+    ).toHaveLength(1);
+    expect(await audits("hr.month_confirmed")).toHaveLength(2);
+  });
+
+  it("a period never built is 404 month_not_found", async () => {
+    const res = await get(admin, "/hr/months/2030-05");
+    expect(res.status).toBe(404);
+    expect(res.body).toMatchObject({ error: { code: "month_not_found" } });
+  });
+});
