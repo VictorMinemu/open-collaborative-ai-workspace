@@ -89,9 +89,9 @@ describe("withoutBotDms", () => {
 
 describe("moduleNames (Settings › Modules copy, 07.2 WINDOWS 155)", () => {
   it("names every module of the catalog, Memory included, in catalog order", () => {
-    // 07.8-30: Sandbox and Browser joined the catalog; 07.13.1.1.5 (D-04): Dictation (exact string updated to the
-    // new correct value).
-    expect(moduleNames()).toBe("Work Zone, AI chats, Bots, Memory, Sandbox, Browser and Dictation");
+    // 07.8-30: Sandbox and Browser joined the catalog; 07.13.1.1.5 (D-04): Dictation; 07.19-02 (D-25): HR (exact
+    // string updated to the new correct value).
+    expect(moduleNames()).toBe("Work Zone, AI chats, Bots, Memory, Sandbox, Browser, Dictation and HR");
     for (const id of ModuleId.options) expect(moduleNames()).toContain(MODULE_CATALOG[id].label);
   });
 });
