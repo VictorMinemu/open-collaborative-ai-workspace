@@ -1913,6 +1913,95 @@ Plans:
 
 - [ ] 07.15-11-PLAN.md — Wave 5: Phase gate: full gate, smoke, `gate:compose` (unpdf and the worker in the image), ADR-0037, README limitation removed, DEMO owner check, STATUS, AGENTS, CODEOWNERS, signed VALIDATION
 
+### Phase 07.19: HR core and the month: people, groups, payment routes, effective-dated terms and raise rules, a deterministic pay engine, Airwallex FX, one-card month confirmation, fundings and payouts, the HR agent and its panel (INSERTED)
+
+**Goal**: An HR agent (Opus) runs the monthly pay cycle of the organization: it knows each person's terms (with or
+without a workspace account), computes the month only through deterministic tools, posts one message with a single
+Confirm, tells each payer and intermediary exactly what to send (FX from Airwallex, commission apart) and records every
+payout; HR managers see and confirm the same in a panel built on the patterns of the leading HR products.
+
+- **Data:** people, groups, payment routes (direct, via intermediary, invoice), effective-dated terms, raise rules,
+  append-only ledger with stages, months with frozen snapshots, FX rates, fundings, payouts; RLS: managers all, people
+  their own, route operators their route's payouts.
+- **Engine:** pure, integer minor units, monthly / daily / hourly / per unit / invoice, mid-month proration, raise
+  steps (approval-gated), FX conversion and commission as separate lines, breakdown per line.
+- **Agent and panel:** `ocw_hr_*` tools for the HR persona only; one-card month confirm on the calc day; funding and
+  payout cards; `/hr` Month, People, Settings, My payouts, My HR; preset A.
+
+**Requirements**: HRC-01, HRC-02, HRC-03, HRC-04, HRC-05, HRC-06, HRC-07, HRC-08, HRC-09, HRC-10
+**Depends on:** Phase 07.15 (attachments), Phase 07.17 (schedules)
+**ADR:** 0054
+**Spec:** `docs/superpowers/specs/2026-12-07-hr-area-design.md`
+**Success Criteria** (what must be TRUE):
+
+  1. A manager (grain `hr.manage`, delegable) creates people (with or without accounts), groups, routes and terms in the
+     panel or by talking to the HR agent; every agent change is a proposal card decided by one audited call
+  2. The engine returns the same month bit-for-bit from the stored snapshot; monthly, daily, hourly, per unit and invoice
+     pay, mid-month changes and raise steps are proven by unit tests with the breakdown text
+  3. On the calc day the agent posts one message with totals per route, attention items and a single Confirm; Confirm
+     freezes the month and opens fundings and payouts; the panel shows the same table per route
+  4. A via-intermediary route converts with the stored Airwallex rate (manual fallback), adds the commission apart,
+     tells the payer what to send, tells the intermediary each person's amount and records each payout individually
+  5. A person sees only their own HR data (API, RLS, agent audience); route operators only their route's payouts;
+     cross-tenant access fails; proven by real-PostgreSQL tests, a CI e2e with `0719-*` screenshots at 390 and 1440 px in
+     both themes, ADR-0054 and STATUS
+
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.19 to break down)
+
+### Phase 07.20: HR time and absences: clock-in with breaks above the user name, a corrections log, unclosed days followed up by the HR agent, vacations and holidays feeding the engine, self-service answers (INSERTED)
+
+**Goal**: Everyone clocks in from the sidebar; the HR agent follows up unclosed days and anomalies (in a DM, and for
+presence only in the workers channel), every correction is a logged row, absences and holiday calendars feed the
+month, and each person asks the agent about their own pay, hours and vacations.
+
+**Requirements**: HRT-01, HRT-02, HRT-03, HRT-04, HRT-05, HRT-06, HRT-07
+**Depends on:** Phase 07.19
+**Success Criteria** (what must be TRUE):
+
+  1. The clock control (Clock in, Pause with type, Resume, Clock out, today's time) sits above the user name on desktop
+     and in the mobile menu; state survives reloads and devices
+  2. Every change to time data is an append-only correction row (before, after, reason, who, via) visible to the person
+     and managers; the original entry stays
+  3. An unclosed day is asked about in a DM the next morning; after 24 h without answer the agent asks for presence in
+     the workers channel (no personal data) and tells managers
+  4. Monitor groups get anomaly notices only; deduct groups get missed days deducted; approved absences and holidays
+     are paid per terms; balances per policy
+  5. Proven by real-PostgreSQL and unit tests and a CI e2e with `0720-*` screenshots; STATUS updated
+
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.20 to break down)
+
+### Phase 07.21: HR onboarding and agenda: a hire becomes an invitation and a profile the HR agent collects, the monthly agenda (calc, pay-by, chase), recipients confirm receipt, Excel import and export (INSERTED)
+
+**Goal**: A manager tells the agent about a hire and the rest runs by itself: invitation, profile collected in a DM,
+managers told what is complete; the month's agenda chases the responsible people on time, recipients confirm what they
+received, and history goes in and out as Excel.
+
+**Requirements**: HRO-01, HRO-02, HRO-03, HRO-04, HRO-05
+**Depends on:** Phase 07.20
+**Success Criteria** (what must be TRUE):
+
+  1. "X joins on 1 Feb in group G" becomes a confirmed person, an invitation link and, on sign-up, a DM that collects the
+     configured profile fields with a summary the person confirms; managers are notified
+  2. The chase day reminds only the payer or intermediary of unmarked payouts; recipients get Yes / There is a problem
+  3. A manager imports history (people, terms, past months) from Excel through a preview the agent explains, and exports
+     any month to Excel
+  4. Due raise steps become proposals before the calc day
+  5. Proven by real-PostgreSQL tests and a CI e2e with `0721-*` screenshots; STATUS and release notes updated
+
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.21 to break down)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
