@@ -30,7 +30,7 @@ import { isOneHumanDm } from "./memory-files";
  *   `auditUnknownTurn`). Nothing HR is read there (Pitfall 7: a user-less read passes the person policies).
  * - tx1, AS the turn's human: the live turn → the per-turn bound (`HR_TOOL_LIMITS.callsPerTurn` HR calls, refusals
  *   counted, under the turn's row lock: `limit_reached`) → the organization's HR agent (`not_hr_agent`) → the tool on
- *   the turn (`not_in_turn`) → the audience (`isOneHumanDm`) → the service, which decides the human's `hr.manage`, sets
+ *   the turn and the human's `hr.read` now, module deny included (`not_in_turn`, code review WR-02) → the audience (`isOneHumanDm`) → the service, which decides the human's `hr.manage`, sets
  *   the HR lens only for a manager and applies the subject rule → the claim (`HR_TOOL_FLAGS`, outside the cap of 8,
  *   never counted) → the answer.
  *
@@ -183,6 +183,9 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
           // The offer is not a trust boundary: only the organization's live HR agent, re-read now (T-07.19-15-02).
           if (!(await hr.isHrAgent(tx, turn.agentId))) return no("not_hr_agent");
           if (!turn.tools.includes(tool)) return no("not_in_turn");
+          // Code review WR-02: the human's `hr.read` now (the `hr` module deny included), as every REST route asserts
+          // it; a turn offered before HR was turned off for them carries the tools, which are no longer available.
+          if (!(await hr.decideReader(tx, turn.userId))) return no("not_in_turn");
           // D-36: personal data only in a 1:1 DM whose one human is the asker (a thread or a group never is).
           const asker: HrAsker = {
             userId: turn.userId,
