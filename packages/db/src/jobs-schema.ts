@@ -41,6 +41,10 @@ export const JOB_QUEUE_NAMES = [
   "account_pool.daily",
   "chatgpt_plan.keepalive_tick",
   "chatgpt_plan.keepalive",
+  // 07.19 (D-28, PD-10, ADR-0054): the minute tick, one month build, one proactive HR post (ids only).
+  "hr.tick",
+  "hr.month_build",
+  "hr.notify",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

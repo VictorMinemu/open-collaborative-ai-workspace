@@ -48,8 +48,8 @@ describe("automation.item queue", () => {
  * RLS).
  */
 describe("bot task queues", () => {
-  it("are in both catalogs (07.13.1.1.1 appended the keep-alive queues after them)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-7, -5)).toEqual(["bot_task.continue", "bot_task.tick"]);
+  it("are in both catalogs (07.13.1.1.1 appended the keep-alive queues and 07.19 the HR queues after them)", () => {
+    expect(JOB_QUEUE_NAMES.slice(-10, -8)).toEqual(["bot_task.continue", "bot_task.tick"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(["bot_task.continue", "bot_task.tick"]));
   });
 
@@ -82,8 +82,8 @@ describe("keep-alive queues", () => {
     "chatgpt_plan.keepalive",
   ];
 
-  it("are the catalog's newest queues, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.slice(-5)).toEqual(KEEPALIVE);
+  it("are in both catalogs (07.19 appended the HR queues after them)", () => {
+    expect(JOB_QUEUE_NAMES.slice(-8, -3)).toEqual(KEEPALIVE);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(KEEPALIVE));
   });
 
@@ -114,5 +114,56 @@ describe("keep-alive queues", () => {
     expect(schema.safeParse(noCredential).success).toBe(false);
     expect(schema.safeParse({ ...ids, email: "ana@example.com" }).success).toBe(false);
     expect(schema.safeParse({ ...ids, credentialId: "not-an-id" }).success).toBe(false);
+  });
+});
+
+/**
+ * Phase 07.19 (D-28, PD-10, PD-11; ADR-0054): the HR minute tick, the month build and the proactive HR post are the
+ * catalog's newest queues, ids and closed enums only (job tables live outside RLS: never a name, an amount or a rate).
+ */
+describe("HR queues", () => {
+  it("are the catalog's newest queues, in both catalogs", () => {
+    expect(JOB_QUEUE_NAMES.slice(-3)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
+    expect(Object.keys(JOB_QUEUES)).toEqual(
+      expect.arrayContaining(["hr.tick", "hr.month_build", "hr.notify"]),
+    );
+  });
+
+  it("hr.tick carries nothing", () => {
+    expect(JOB_QUEUES["hr.tick"].parse({})).toEqual({});
+    expect(JOB_QUEUES["hr.tick"].safeParse({ organizationId: randomUUID() }).success).toBe(false);
+  });
+
+  it("hr.month_build carries the organization and month ids only", () => {
+    const schema = JOB_QUEUES["hr.month_build"];
+    const ids = { organizationId: randomUUID(), monthId: randomUUID() };
+    expect(schema.parse(ids)).toEqual(ids);
+    expect(schema.safeParse({ ...ids, period: "2026-11" }).success).toBe(false);
+    expect(schema.safeParse({ organizationId: ids.organizationId }).success).toBe(false);
+    expect(schema.safeParse({ ...ids, monthId: "not-an-id" }).success).toBe(false);
+  });
+
+  it("hr.notify carries ids and one of four steps", () => {
+    const schema = JOB_QUEUES["hr.notify"];
+    const data = {
+      organizationId: randomUUID(),
+      monthId: randomUUID(),
+      routeId: randomUUID(),
+      step: "funding_send",
+      questionId: null,
+    } as const;
+    expect(schema.parse(data)).toEqual(data);
+    for (const step of ["intermediary", "payouts_direct", "question"] as const) {
+      expect(schema.safeParse({ ...data, step }).success, step).toBe(true);
+    }
+    expect(
+      schema.parse({ ...data, routeId: null, step: "question", questionId: data.monthId }),
+    ).toMatchObject({
+      routeId: null,
+    });
+    expect(schema.safeParse({ ...data, step: "payouts" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, amountMinor: 100000 }).success).toBe(false);
+    const { questionId: _, ...noQuestion } = data;
+    expect(schema.safeParse(noQuestion).success).toBe(false);
   });
 });
