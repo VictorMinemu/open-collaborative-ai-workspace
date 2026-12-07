@@ -2902,6 +2902,8 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
     expect([...m.MEMORY_PROPOSAL_OPS]).toEqual(memory.MemoryProposalOp.options);
     expect([...m.MEMORY_TOOL_REFUSALS]).toEqual(channel.MemoryToolRefusal.options);
     expect([...m.AGENT_CARD_ROUTE_PREFIXES]).toContain("/memory");
+    // Phase 07.19 (D-09): the HR panel is an Open target in both copies.
+    expect([...m.AGENT_CARD_ROUTE_PREFIXES]).toContain("/hr");
     expect([...m.AGENT_CARD_ROUTE_PREFIXES]).toEqual([...cards.AGENT_CARD_ROUTE_PREFIXES]);
     const { MEMORY_FILE_TOOLS } = await import("./memory-files-tool.js");
     expect([...MEMORY_FILE_TOOLS]).toEqual([
@@ -4614,7 +4616,7 @@ describe("07.17.1.1.2 tasks", () => {
     expect(m.AgentMentionEvent.parse({ ...mention, turn: withTask }).turn).toEqual(withTask);
   });
 
-  it("the task card kind is the contracts' and platform-owned: the card input refuses it, like browser", async () => {
+  it("the task and hr card kinds are the contracts' and platform-owned: the card input refuses them, like browser", async () => {
     const cards = (await import(contracts("agent-cards.ts"))) as {
       AgentCardKind: { options: string[] };
       AgentCardInput: Schema;
@@ -4624,6 +4626,9 @@ describe("07.17.1.1.2 tasks", () => {
     expect(m.AGENT_CARD_KINDS).toContain("task");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("task");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("browser");
+    // Phase 07.19 (D-39): the HR pay-run card is platform-owned too.
+    expect(m.AGENT_CARD_KINDS).toContain("hr");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("hr");
     const input = {
       kind: "report",
       title: "Weekly report",
@@ -4635,6 +4640,7 @@ describe("07.17.1.1.2 tasks", () => {
     expectSameVerdicts(m.AgentCardInput, cards.AgentCardInput, [
       input,
       { ...input, kind: "task" },
+      { ...input, kind: "hr" },
       { ...input, kind: "browser" },
       { ...input, kind: "generic" },
     ]);
