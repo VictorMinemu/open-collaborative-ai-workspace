@@ -1,11 +1,24 @@
-import { HrMarkProblem, HrMarkProblemResult, IdParams } from "@ocw/contracts";
-import { approvalRequests, hrFundings, hrPayouts, type Tx } from "@ocw/db";
-import { eq, sql } from "drizzle-orm";
+import {
+  type HrFundingProgress,
+  HrMarkProblem,
+  HrMarkProblemResult,
+  type HrMarkRef,
+  HrMonthProgress,
+  HrMonthReopened,
+  HrMyPayouts,
+  type HrPayoutProgress,
+  IdParams,
+  Period,
+} from "@ocw/contracts";
+import { approvalRequests, hrFundings, hrMonths, hrPayouts, hrPayRoutes, type Tx } from "@ocw/db";
+import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
+import { z } from "zod";
 import { type App, type Core, tenant } from "../../core";
-import { conflict, forbidden, notFound } from "../../lib/errors";
+import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { orgResource, type PermissionService } from "../organization";
-import { userOf } from "./access";
+import { requireHrManager, userOf, withHrLens } from "./access";
+import { requestBuild } from "./build";
 import {
   cardTopics,
   type FundingRow,
@@ -13,6 +26,9 @@ import {
   fundingOperator,
   fundingRequestId,
   fundingStage,
+  liveRowsOfMonth,
+  operatorPeriods,
+  type PayoutRow,
   payoutOpen,
   touchStepCards,
 } from "./hr-cards";
@@ -27,6 +43,17 @@ import { hrApprovals } from "./payouts";
  *   stays on the request, audited as its length: the kinds are private), the row turns `problem` with the note for
  *   the managers, a fresh request opens so the operator can still mark it, the step card updates in place and
  *   `hr.payout_problem` / `hr.funding_problem` is audited with ids only.
+ * - `GET /hr/months/:period/progress` (managers, under the HR lens): per route, the funding (payer → intermediary)
+ *   apart from the payouts (→ each person), `done`/`total` over the payouts. Only the live (current confirmation's)
+ *   rows.
+ * - `GET /hr/payouts/mine` (any member, as themselves): the route steps where they pay or relay, with the marks they
+ *   may decide now (the same `POST /approvals/:id/decision` as the cards).
+ * - `POST /hr/months/:id/reopen` (managers, D-38): only a `confirmed` month whose fundings are all pending or waiting
+ *   for a rate and whose payouts are all pending (else 409 `month_has_payments`). Its fundings and payouts turn void,
+ *   their pending marks close as gone (`month_reopened`), the month goes back to `draft` and its rebuild is queued
+ *   (`requestBuild`: the job proposes it again with a fresh card; the next Confirm is the next confirmation). The step
+ *   cards in the operators' DMs are re-announced after commit by the platform (a manager does not read those DMs).
+ *   Audited `hr.month_reopened` with ids and counts.
  */
 export function registerHrProgressRoutes(app: App, core: Core, perms: PermissionService): void {
   const tags = ["hr"];
@@ -192,4 +219,286 @@ export function registerHrProgressRoutes(app: App, core: Core, perms: Permission
         };
       }),
   );
+
+  // -------------------------------------------------------------- progress, my payouts, reopen
+
+  const asManager = <T>(req: FastifyRequest, fn: (tx: Tx) => Promise<T>): Promise<T> =>
+    withHr(req, async (tx) => {
+      await requireHrManager(perms, req, tx);
+      return withHrLens(tx, perms, userOf(req), () => fn(tx));
+    });
+
+  app.get(
+    "/hr/months/:period/progress",
+    {
+      ...user,
+      schema: { tags, params: z.strictObject({ period: Period }), response: { 200: HrMonthProgress } },
+    },
+    async (req) => asManager(req, (tx) => monthProgressView(tx, req.params.period)),
+  );
+
+  app.get("/hr/payouts/mine", { ...user, schema: { tags, response: { 200: HrMyPayouts } } }, async (req) =>
+    withHr(req, (tx) => myPayouts(tx, userOf(req))),
+  );
+
+  app.post(
+    "/hr/months/:id/reopen",
+    { ...user, schema: { tags, params: IdParams, response: { 200: HrMonthReopened } } },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx, afterCommit) => {
+        await perms.assertCan(req, tx, "hr.read", orgResource());
+        await requireHrManager(perms, req, tx);
+        const out = await withHrLens(tx, perms, userOf(req), () => reopenMonth(tx, req.params.id));
+        // The step cards live in the operators' DMs: re-announced by the platform once the reopen is committed.
+        const organizationId = tenant(req).organizationId;
+        afterCommit(async () => {
+          try {
+            await core.db.withTenant({ organizationId, userId: null }, (sys) =>
+              touchStepCards(sys, core, out.cards),
+            );
+          } catch (err) {
+            core.log.warn(
+              { err: (err as Error).name, monthId: out.view.monthId },
+              "hr reopen card refresh failed",
+            );
+          }
+        });
+        return out.view;
+      }),
+  );
+
+  async function reopenMonth(
+    tx: Tx,
+    monthId: string,
+  ): Promise<{ view: HrMonthReopened; cards: Array<string | null> }> {
+    const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.id, monthId)).for("update");
+    if (!month) throw notFound("Month not found", "month_not_found");
+    if (month.status === "draft" || month.status === "proposed") {
+      throw conflict("This month is not confirmed", "month_not_confirmed");
+    }
+    const { fundings, payouts } = await liveRowsOfMonth(tx, month.id);
+    const moved =
+      month.status !== "confirmed" ||
+      fundings.some((f) => f.status !== "pending" && f.status !== "awaiting_rate") ||
+      payouts.some((p) => p.status !== "pending");
+    if (moved) {
+      throw new HttpError(
+        409,
+        "month_has_payments",
+        "Money already moved for this month; it can no longer be reopened",
+      );
+    }
+    const requests = [
+      ...fundings.flatMap((f) => [f.sendRequestId, f.receiveRequestId]),
+      ...payouts.map((p) => p.requestId),
+    ].filter((id): id is string => id !== null);
+    const operators = [
+      ...fundings.flatMap((f) => [f.payerUserId, f.intermediaryUserId]),
+      ...payouts.map((p) => p.operatorUserId),
+    ].filter((id): id is string => id !== null);
+    await core.realtime.lockStreams(
+      tx,
+      [...new Set(operators)].sort().map((id) => `user:${id}`),
+    );
+    await tx
+      .update(hrFundings)
+      .set({ status: "void", updatedAt: sql`now()` })
+      .where(and(eq(hrFundings.monthId, month.id), ne(hrFundings.status, "void")));
+    await tx
+      .update(hrPayouts)
+      .set({ status: "void", updatedAt: sql`now()` })
+      .where(and(eq(hrPayouts.monthId, month.id), ne(hrPayouts.status, "void")));
+    await hrApprovals(core).closeGone(tx, { ids: requests });
+    await tx
+      .update(hrMonths)
+      .set({ status: "draft", updatedAt: sql`now()` })
+      .where(eq(hrMonths.id, month.id));
+    await core.audit.record(tx, {
+      action: "hr.month_reopened",
+      resourceType: "hr_month",
+      resourceId: month.id,
+      metadata: {
+        monthId: month.id,
+        period: month.period,
+        confirmationSeq: month.confirmationSeq,
+        fundings: fundings.length,
+        payouts: payouts.length,
+        closedApprovals: requests.length,
+      },
+    });
+    await requestBuild(core, tx, month.period, "manual");
+    return {
+      view: {
+        monthId: month.id,
+        period: month.period,
+        status: "draft",
+        voided: { fundings: fundings.length, payouts: payouts.length },
+      },
+      cards: [
+        ...fundings.flatMap((f) => [f.sendCardMessageId, f.receiveCardMessageId]),
+        ...payouts.map((p) => p.cardMessageId),
+      ],
+    };
+  }
+}
+
+const iso = (v: string | Date | null): string | null => (v === null ? null : new Date(v).toISOString());
+
+function fundingProgress(f: FundingRow): HrFundingProgress {
+  return {
+    id: f.id,
+    status: f.status,
+    currency: f.currency as HrFundingProgress["currency"],
+    counterValueMinor: f.counterValueMinor,
+    commissionMinor: f.commissionMinor,
+    totalMinor: f.totalMinor,
+    sentAt: iso(f.sentAt),
+    receivedAt: iso(f.receivedAt),
+    problemNote: f.problemNote,
+  };
+}
+
+function payoutProgress(p: PayoutRow): HrPayoutProgress {
+  return {
+    id: p.id,
+    payeeLabel: p.payeeLabel,
+    amountMinor: p.amountMinor,
+    currency: p.currency as HrPayoutProgress["currency"],
+    status: p.status,
+    paidAt: iso(p.paidAt),
+    problemNote: p.problemNote,
+  };
+}
+
+const byLabel = (a: PayoutRow, b: PayoutRow) =>
+  a.payeeLabel < b.payeeLabel ? -1 : a.payeeLabel > b.payeeLabel ? 1 : a.id < b.id ? -1 : 1;
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+type RouteFacts = { name: string; kind: "direct" | "via_intermediary" | "invoice" };
+
+async function routesById(tx: Tx, ids: readonly string[]): Promise<Map<string, RouteFacts>> {
+  if (ids.length === 0) return new Map();
+  const rows = await tx
+    .select({ id: hrPayRoutes.id, name: hrPayRoutes.name, kind: hrPayRoutes.kind })
+    .from(hrPayRoutes)
+    .where(inArray(hrPayRoutes.id, [...ids]));
+  return new Map(rows.map((r) => [r.id, { name: r.name, kind: r.kind }]));
+}
+
+/** `GET /hr/months/:period/progress` (under the HR lens): see the file comment. */
+async function monthProgressView(tx: Tx, period: string): Promise<HrMonthProgress> {
+  const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.period, period)).limit(1);
+  if (!month) throw notFound("Month not found", "month_not_found");
+  const { fundings, payouts } = await liveRowsOfMonth(tx, month.id);
+  const ids = [...new Set([...fundings.map((f) => f.routeId), ...payouts.map((p) => p.routeId)])];
+  const routes = await routesById(tx, ids);
+  const nameOf = (id: string) => routes.get(id)?.name ?? "Route";
+  const list = ids
+    .sort((a, b) => cmp(nameOf(a), nameOf(b)) || cmp(a, b))
+    .slice(0, 100)
+    .map((id) => {
+      const funding = fundings.find((f) => f.routeId === id);
+      const operated = payouts.filter((p) => p.routeId === id).sort(byLabel);
+      return {
+        routeId: id,
+        name: nameOf(id).slice(0, 80),
+        kind: routes.get(id)?.kind ?? ("direct" as const),
+        funding: funding ? fundingProgress(funding) : null,
+        payouts: operated.slice(0, 1000).map(payoutProgress),
+        done: operated.filter((p) => p.status === "paid").length,
+        total: operated.length,
+      };
+    });
+  return { monthId: month.id, period: month.period, status: month.status, routes: list };
+}
+
+/** `GET /hr/payouts/mine` (as the caller, RLS): see the file comment. */
+async function myPayouts(tx: Tx, userId: string): Promise<HrMyPayouts> {
+  const fundings = await tx
+    .select()
+    .from(hrFundings)
+    .where(
+      and(
+        ne(hrFundings.status, "void"),
+        or(eq(hrFundings.payerUserId, userId), eq(hrFundings.intermediaryUserId, userId)),
+      ),
+    );
+  const payouts = await tx
+    .select()
+    .from(hrPayouts)
+    .where(and(ne(hrPayouts.status, "void"), eq(hrPayouts.operatorUserId, userId)));
+  const keys = new Map<string, { monthId: string; routeId: string }>();
+  for (const r of [...fundings, ...payouts]) {
+    keys.set(`${r.monthId}:${r.routeId}`, { monthId: r.monthId, routeId: r.routeId });
+  }
+  if (keys.size === 0) return { steps: [] };
+  const periods = await operatorPeriods(
+    tx,
+    [...keys.values()].map((k) => k.monthId),
+  );
+  const routes = await routesById(tx, [...new Set([...keys.values()].map((k) => k.routeId))]);
+  const requestIds = [...fundings.map((f) => fundingRequestId(f)), ...payouts.map((p) => p.requestId)].filter(
+    (id): id is string => id !== null,
+  );
+  const pending = new Map<string, string>(
+    requestIds.length
+      ? (
+          await tx
+            .select({ id: approvalRequests.id, actionHash: approvalRequests.actionHash })
+            .from(approvalRequests)
+            .where(
+              and(
+                inArray(approvalRequests.id, requestIds),
+                eq(approvalRequests.status, "pending"),
+                sql`${approvalRequests.expiresAt} > now()`,
+              ),
+            )
+        ).map((r) => [r.id, r.actionHash])
+      : [],
+  );
+  const steps: HrMyPayouts["steps"] = [];
+  for (const { monthId, routeId } of keys.values()) {
+    const period = periods.get(monthId);
+    const route = routes.get(routeId);
+    if (!period || !route) continue;
+    const funding = fundings.find((f) => f.monthId === monthId && f.routeId === routeId) ?? null;
+    const operated = payouts.filter((p) => p.monthId === monthId && p.routeId === routeId).sort(byLabel);
+    const approvals: HrMarkRef[] = [];
+    if (
+      funding &&
+      funding.totalMinor !== null &&
+      fundingOperator(funding) === userId &&
+      fundingOpen(funding)
+    ) {
+      const id = fundingRequestId(funding);
+      const hash = id ? pending.get(id) : undefined;
+      if (id && hash) {
+        approvals.push({
+          kind: fundingStage(funding) === "send" ? "funding_send" : "funding_receive",
+          id: funding.id,
+          approvalId: id,
+          actionHash: hash,
+        });
+      }
+    }
+    for (const p of operated) {
+      const hash = p.requestId && payoutOpen(p) ? pending.get(p.requestId) : undefined;
+      if (p.requestId && hash)
+        approvals.push({ kind: "payout", id: p.id, approvalId: p.requestId, actionHash: hash });
+    }
+    const relays = funding ? funding.intermediaryUserId === userId : route.kind === "via_intermediary";
+    steps.push({
+      monthId,
+      period,
+      routeId,
+      routeName: route.name.slice(0, 80),
+      role: relays ? "intermediary" : "payer",
+      funding: funding ? fundingProgress(funding) : null,
+      payouts: operated.slice(0, 1000).map(payoutProgress),
+      approvals: approvals.slice(0, 1001),
+    });
+  }
+  steps.sort((a, b) => cmp(b.period, a.period) || cmp(a.routeName, b.routeName));
+  return { steps: steps.slice(0, 200) };
 }
