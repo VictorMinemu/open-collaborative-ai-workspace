@@ -80,7 +80,9 @@ describe("HrTabs", () => {
   });
 
   it("marks a nested page's tab as current", () => {
-    const html = renderToStaticMarkup(<HrTabs access={{ ...none, manager: true }} pathname="/hr/people/abc" />);
+    const html = renderToStaticMarkup(
+      <HrTabs access={{ ...none, manager: true }} pathname="/hr/people/abc" />,
+    );
     const current = links(html).filter((a) => a.includes('aria-current="page"'));
     expect(current.map(text)).toEqual(["People"]);
   });
