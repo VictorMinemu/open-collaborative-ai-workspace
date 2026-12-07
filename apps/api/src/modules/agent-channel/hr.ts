@@ -13,6 +13,7 @@ import { and, count, eq, inArray } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import type { HrAgentService, HrAsker } from "../hr";
+import { attachmentForTurn } from "./attachment-access";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./claim";
 import { isOneHumanDm } from "./memory-files";
@@ -21,7 +22,8 @@ import { isOneHumanDm } from "./memory-files";
  * Phase 07.19 (D-21, D-29, D-30, D-36; PD-08, PD-17, PD-19; Pitfalls 7-8; ADR-0054): the HR agent's read and compute
  * tools on the Agent Channel API, `POST /agent-channel/v1/hr/<verb>` (verb = the tool's name without `ocw_hr_`). The
  * bodies name the turn and the bot plus the tool's own arguments (strict, `@ocw/contracts`); everything else comes from
- * the stored turn. `ocw_hr_propose` and `ocw_hr_ask` are 07.19-17's.
+ * the stored turn. 07.19-17 adds `ocw_hr_propose` (a proposal a manager confirms) and `ocw_hr_ask` (a platform post
+ * to a person, side-effecting: refused on a tainted turn and bounded per turn).
  *
  * Order of each call (the 07.16 two-transaction pattern of `task-routes.ts`):
  * - tx0, user-less: the delivered turn of THIS bot in the cell's organization, else 404 `unknown_turn` (audited by
@@ -41,8 +43,8 @@ const bearer = [{ cellToken: [] as string[] }];
 const UNKNOWN_TURN = "No delivered turn of this bot has that id";
 const UNKNOWN: unique symbol = Symbol("unknown_turn");
 
-/** The tools served here (07.19-15); the other two are 07.19-17's. */
-type ReadToolName = Exclude<HrToolName, "ocw_hr_propose" | "ocw_hr_ask">;
+/** The tools `serve` answers: the reads (07.19-15) and `ocw_hr_propose` (07.19-17); `ocw_hr_ask` has its own route. */
+type ServedToolName = Exclude<HrToolName, "ocw_hr_ask">;
 
 const refused = (code: HrToolRefusal): HrToolAnswer => ({
   ok: false,
@@ -136,9 +138,9 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
   }
 
   /** One route per tool: the checks above, then `call` (the service) as the turn's human. */
-  function serve<K extends ReadToolName>(
+  function serve<K extends ServedToolName>(
     tool: K,
-    call: (tx: Tx, asker: HrAsker, body: HrToolBody<K>) => Promise<HrToolAnswer>,
+    call: (tx: Tx, asker: HrAsker, body: HrToolBody<K>, turn: AgentTurnRow) => Promise<HrToolAnswer>,
   ): void {
     scope.post(
       `/hr/${verbOf(tool)}`,
@@ -164,7 +166,7 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
             userId: turn.userId,
             dm: await isOneHumanDm(tx, turn.conversationId, turn.userId),
           };
-          const answer = await call(tx, asker, body);
+          const answer = await call(tx, asker, body, turn);
           await claim(tx, { cell, turn, tool, reason: answer.ok ? null : answer.code });
           return answer;
         });
@@ -181,4 +183,16 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
   serve("ocw_hr_simulate", (tx, asker, body) => hr.simulate(tx, asker, body));
   serve("ocw_hr_convert", (tx, asker, body) => hr.convert(tx, asker, body));
   serve("ocw_hr_fx_rate", (tx, asker, body) => hr.fxRate(tx, asker, body));
+
+  // 07.19-17 (D-06, D-26, D-39, PD-18): a proposal a manager confirms on its card. Not side-effecting (nothing changes
+  // until a person decides), so its claim is the uncapped one above, counted in the HR bound. The file an invoice
+  // cites must be one this turn reads (the one-row rule of `attachment-access.ts`), and a turn that read outside
+  // content marks the proposal (the card warns).
+  serve("ocw_hr_propose", (tx, asker, body, turn) =>
+    hr.propose(tx, asker, body, {
+      turn,
+      tainted: turn.tainted || turn.sessionOutputRead,
+      attachmentReadable: async (attachmentId) => (await attachmentForTurn(tx, turn, attachmentId)) !== null,
+    }),
+  );
 }
