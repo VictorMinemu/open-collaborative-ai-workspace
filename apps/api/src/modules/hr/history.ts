@@ -9,15 +9,16 @@ import {
   type HrMyPayment,
 } from "@ocw/contracts";
 import { hrLedger, hrMonthlyInputs, hrMonths, hrPayouts, hrRaiseRules, type Tx } from "@ocw/db";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { personPayments } from "./me";
 import { type RaiseRuleRow, toRaiseRule } from "./rules";
 import { listTerms } from "./terms";
 
 /**
  * Phase 07.19 (D-03, D-27, PD-07; ADR-0054, spec §13): a person's pay history and change log, read from the HR tables
- * themselves (never the audit log). History is what was confirmed and paid: the latest confirmation's lines of each
- * month (a reopen confirms again; the earlier lines stay in the append-only ledger) and the live payouts. It runs as the
+ * themselves (never the audit log). History is what was confirmed and paid: the lines of each month's confirmation in
+ * force (`app.hr_confirmed_months`; a reopened month shows nothing until it is confirmed again, and the earlier lines
+ * stay in the append-only ledger, 07.19 review WR-11) and the live payouts. It runs as the
  * caller (the person's own rows through RLS, or a manager under the HR lens). The log is the managers' (the routes run
  * it under the lens): terms, raise rules, inputs, adjustments and payouts, newest first.
  */
@@ -27,6 +28,23 @@ const LINES_PER_PERIOD_MAX = 50;
 const PAYOUTS_PER_PERIOD_MAX = 20;
 const LOG_MAX = 200;
 
+/**
+ * The confirmation in force of each month (`app.hr_confirmed_months`): months reopened since (back to `draft` or
+ * `proposed`) are absent.
+ */
+async function confirmationsInForce(tx: Tx, monthIds: readonly string[]): Promise<Map<string, number>> {
+  if (monthIds.length === 0) return new Map();
+  const res = await tx.execute(
+    sql`select id, confirmation_seq from app.hr_confirmed_months(${`{${[...new Set(monthIds)].join(",")}}`}::uuid[])`,
+  );
+  return new Map(
+    (res.rows as Array<{ id: string; confirmation_seq: number }>).map((r) => [
+      r.id,
+      Number(r.confirmation_seq),
+    ]),
+  );
+}
+
 /** `GET /hr/people/:id/history`: confirmed months, newest first, for a person the caller already found. */
 export async function personHistory(tx: Tx, personId: string): Promise<HrHistory> {
   const lines = await tx
@@ -34,11 +52,11 @@ export async function personHistory(tx: Tx, personId: string): Promise<HrHistory
     .from(hrLedger)
     .where(and(eq(hrLedger.personId, personId), eq(hrLedger.stage, "confirmed")))
     .orderBy(asc(hrLedger.createdAt), asc(hrLedger.id));
-  const latest = new Map<string, number>();
-  for (const l of lines) {
-    if (l.monthId === null || l.confirmationSeq === null) continue;
-    latest.set(l.monthId, Math.max(latest.get(l.monthId) ?? 0, l.confirmationSeq));
-  }
+  // WR-11: only the confirmation each month is in now, never a voided one of a reopened month.
+  const latest = await confirmationsInForce(
+    tx,
+    lines.map((l) => l.monthId).filter((id): id is string => id !== null),
+  );
   const byMonth = new Map<string, HrHistoryPeriod>();
   for (const l of lines) {
     if (l.monthId === null || l.confirmationSeq !== latest.get(l.monthId)) continue;
