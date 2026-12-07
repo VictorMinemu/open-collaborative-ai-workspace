@@ -308,6 +308,67 @@ describe("code review WR-01: a member's own calc applies their group's raise rul
   });
 });
 
+describe("code review WR-10: the HR agent is locked away from every outside channel", () => {
+  /** What an HR agent's turn may carry: its HR tools, a card in its own conversation, the turn's own files. */
+  const HR_AGENT_TOOLS = new Set<string>([...HR_TOOL_NAMES, "ocw_agent_card", "ocw_attachment_read"]);
+  const caps = (agentId: string, body: Json) =>
+    s.admin.request("PATCH", `/api/v1/agents/${agentId}/capabilities`, body);
+
+  it("refuses to switch on internet, memory, sandbox, browser or long tasks, or to grant tools, on the HR agent", async () => {
+    for (const body of [
+      { internet: true },
+      { memory: true },
+      { sandbox: true },
+      { browser: true },
+      { longTasks: true },
+      { tools: [{ sourceKind: "mcp", sourceId: crypto.randomUUID(), tool: "fetch_page" }] },
+    ]) {
+      const res = await caps(s.agentId, body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(res.body, JSON.stringify(body)).toMatchObject({ error: { code: "hr_agent_locked" } });
+    }
+    const [row] = await rows("select capabilities from app.agents where id = $1", [s.agentId]);
+    expect(row!.capabilities).toMatchObject({
+      internet: false,
+      memory: false,
+      sandbox: false,
+      browser: false,
+    });
+    // What keeps it safe stays editable; another bot is not locked.
+    expect((await caps(s.agentId, { dailyLimit: 250 })).status).toBe(200);
+    expect((await caps(scoutId, { memory: true })).status).toBe(200);
+  });
+
+  it("a turn of an HR agent switched on behind the API's back still carries no outside tool", async () => {
+    await s.su.query(
+      `update app.agents set capabilities = coalesce(capabilities, '{}'::jsonb)
+         || '{"internet": true, "memory": true, "longTasks": true}'::jsonb where id = any($1::uuid[])`,
+      [[s.agentId, scoutId]],
+    );
+    try {
+      // The same switches give another bot tools beyond that set (the check below is not vacuous) …
+      const scout = await s.turnOf(s.mara, await s.dmWith(s.mara, scoutId), scoutId);
+      expect((scout.turn.tools as string[]).filter((t) => !HR_AGENT_TOOLS.has(t)).length).toBeGreaterThan(0);
+      // … while the HR agent's turn keeps only its own, says why, and its stored turn (what every gate checks) agrees.
+      const event = await maraTurn();
+      const tools = event.turn.tools as string[];
+      expect(tools.filter((t) => !HR_AGENT_TOOLS.has(t))).toEqual([]);
+      expect(tools).toEqual(expect.arrayContaining([...HR_TOOL_NAMES]));
+      expect(event.turn.memory ?? []).toEqual([]);
+      expect(event.turn.task).toBeUndefined();
+      expect((event.turn.withheld as Json[]).map((w) => w.reason)).toContain("hr_agent");
+      const [stored] = await rows("select tools from app.agent_turns where event_id = $1", [event.eventId]);
+      expect((stored!.tools as string[]).filter((t) => !HR_AGENT_TOOLS.has(t))).toEqual([]);
+    } finally {
+      await s.su.query(
+        `update app.agents set capabilities = capabilities
+           || '{"internet": false, "memory": false, "longTasks": false}'::jsonb where id = any($1::uuid[])`,
+        [[s.agentId, scoutId]],
+      );
+    }
+  });
+});
+
 describe("code review WR-02: the HR module turned off for a person holds on the agent's tools too", () => {
   const hrFor = (enabled: boolean) =>
     s.admin.request("PUT", "/api/v1/module-access", {

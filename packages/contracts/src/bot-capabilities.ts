@@ -419,6 +419,10 @@ export const TurnWithheldReason = z.enum([
   // carries `TURN_TOOLS_MAX` tools, so a task tool was not offered (`ocw_task_start`), or a granted tool gave its place to
   // the task's continue and finish on a turn of a running task.
   "turn_full",
+  // 07.19 code review WR-10 (additive): the organization's HR agent never carries a tool that reaches outside the
+  // platform or keeps what it read (web, keys, connectors, MCP and plugin tools, sandbox, browser, Work Zone, memory,
+  // consults, automations, long tasks): its turns read people's pay.
+  "hr_agent",
 ]);
 export type TurnWithheldReason = z.infer<typeof TurnWithheldReason>;
 
