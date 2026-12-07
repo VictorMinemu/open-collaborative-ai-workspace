@@ -191,9 +191,9 @@ export OCW_E2E_BASE_URL="$OCW_PUBLIC_WEB_URL" OCW_E2E_API_URL="$OCW_PUBLIC_API_U
 export OCW_E2E_FAKE_URL="http://127.0.0.1:$FAKE_PORT" OCW_CLAWHUB_URL="${OCW_E2E_CLAWHUB_URL:-http://127.0.0.1:$FAKE_PORT}"
 export OCW_E2E_FAKE_MCP_TOKEN="e2e-mcp-token"
 # Per-member connectors (07.4-13): the API reaches the fake OAuth MCP server by the name an admin registers
-# (http://fake-mcp:4291/mcp-oauth/mcp) through its egress guard. TEST-ONLY: the API refuses this variable when
-# NODE_ENV is production, and only this script exports it.
-export OCW_EGRESS_TEST_HOSTS="fake-mcp=127.0.0.1"
+# (http://fake-mcp:4291/mcp-oauth/mcp) through its egress guard; 07.19 (D-07): the fake FX sources the same way
+# (fake-fx). TEST-ONLY: the API refuses this variable when NODE_ENV is production, and only this script exports it.
+export OCW_EGRESS_TEST_HOSTS="fake-mcp=127.0.0.1,fake-fx=127.0.0.1"
 # Mail automations (07.6-04): with OCW_E2E_MAIL=1 an admin registers the mailbox at greenmail:<IMAP port>.
 if [ "$mail" -eq 1 ]; then
   export OCW_EGRESS_TEST_HOSTS="$OCW_EGRESS_TEST_HOSTS,greenmail=127.0.0.1"
@@ -206,6 +206,10 @@ export OCW_AI_MOCK_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1" OCW_AI_SEARXNG_URL=
 # 07.13.1.1.5 D-10: Groq and OpenAI dictation answer from the fake (`POST /v1/audio/transcriptions`). TEST-ONLY: the
 # API refuses this variable when NODE_ENV is production.
 export OCW_DICTATION_API_BASE_URL="http://127.0.0.1:$FAKE_PORT/v1"
+# 07.19 D-07: the HR FX sources (Airwallex live rate, ECB daily file) answer from the fake's /fx/, reached as fake-fx
+# through the API's egress guard. TEST-ONLY: the API refuses these variables when NODE_ENV is production.
+export OCW_HR_FX_AIRWALLEX_URL="http://fake-fx:$FAKE_PORT/fx/airwallex/liveRate"
+export OCW_HR_FX_ECB_URL="http://fake-fx:$FAKE_PORT/fx/ecb/eurofxref-daily.xml"
 # The AI chat specs send many turns a minute as one member; production keeps 30/min/user.
 export OCW_AI_SEND_RATE_LIMIT_PER_MINUTE="${OCW_AI_SEND_RATE_LIMIT_PER_MINUTE:-600}"
 # Attachments: the harness's own Garage with fixed, loopback-only test credentials (never the demo's keys).
