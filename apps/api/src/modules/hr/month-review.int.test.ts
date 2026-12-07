@@ -371,3 +371,28 @@ describe("WR-03: reopen takes its locks in the order a mark does (request, strea
     }
   });
 });
+
+describe("WR-07: nobody is confirmed unpaid, and a month with nothing to pay is not left open", () => {
+  it("refuses the Confirm while a person's lines have no route (unrouted_lines)", async () => {
+    await personIn("2027-07", "Sol Varga", { amountMinor: 90_000, routeId: null });
+    const built = await build("2027-07");
+    expect((await confirm("2027-07")).status).toBe("failed");
+    expect(await request(built.approval_request_id)).toMatchObject({
+      status: "failed",
+      result_code: "unrouted_lines",
+    });
+    const month = await monthOf("2027-07");
+    expect(month.status).toBe("proposed");
+    expect(
+      await rows("select 1 from app.hr_ledger where month_id = $1 and stage = 'confirmed'", [month.id]),
+    ).toEqual([]);
+  });
+
+  it("a confirmed month with no payout to make is closed at once", async () => {
+    await build("2027-08");
+    expect((await confirm("2027-08")).status).toBe("applied");
+    const month = await monthOf("2027-08");
+    expect(month.status).toBe("closed");
+    expect(month.closed_at).not.toBeNull();
+  });
+});
