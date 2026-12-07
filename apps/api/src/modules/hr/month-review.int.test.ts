@@ -29,7 +29,9 @@ let admin: TestClient;
 let adminId: string;
 let orgId: string;
 let agentId: string;
+let payer: TestClient;
 let payerId: string;
+let relay: TestClient;
 let relayId: string;
 
 const post = (as: TestClient, path: string, body: Json) => as.request("POST", `/api/v1${path}`, body);
@@ -114,8 +116,8 @@ beforeAll(async () => {
     email: "ada.fernhill@example.test",
     orgName: "Fictional Works",
   }));
-  ({ userId: payerId } = await addMember(stack, admin, "Avery Payer"));
-  ({ userId: relayId } = await addMember(stack, admin, "Iris Relay"));
+  ({ client: payer, userId: payerId } = await addMember(stack, admin, "Avery Payer"));
+  ({ client: relay, userId: relayId } = await addMember(stack, admin, "Iris Relay"));
   agentId = (await setupHr(admin)).agentId as string;
   await controlFakeFx(stack, { reset: true, rateDate: Date.parse("2026-12-24T08:00:00Z") });
 }, 240_000);
@@ -275,5 +277,46 @@ describe("CR-01: facts edited while a month is proposed", () => {
     expect((await payoutsOf(built.id)).map((p) => [p.amount_minor, p.operator_user_id])).toEqual([
       ["320000", payerId],
     ]);
+  });
+});
+
+describe("WR-04: a reported problem is not money moved", () => {
+  it("a payout's problem keeps the month confirmed, and the month can still be reopened", async () => {
+    const route = (await addRoute(admin, { name: "Problem direct", payerUserId: payerId })).id as string;
+    await personIn("2027-04", "Omar Vale", { amountMinor: 120_000, routeId: route });
+    await build("2027-04");
+    expect((await confirm("2027-04")).status).toBe("applied");
+    const month = await monthOf("2027-04");
+    const [payout] = await payoutsOf(month.id);
+    const problem = await post(payer, `/hr/payouts/${payout!.id}/problem`, {
+      note: "The amount looks wrong",
+    });
+    expect(problem.status, JSON.stringify(problem.body)).toBe(200);
+    expect((await monthOf("2027-04")).status).toBe("confirmed");
+    const reopened = await post(admin, `/hr/months/${month.id}/reopen`, {});
+    expect(reopened.status, JSON.stringify(reopened.body)).toBe(200);
+    expect((await monthOf("2027-04")).status).toBe("draft");
+    expect(await payoutsOf(month.id)).toEqual([]);
+    // The reopen queued the month's rebuild: it proposes it again.
+    expect(await drainBuild()).toBe(1);
+    expect((await monthOf("2027-04")).status).toBe("proposed");
+  });
+
+  it("a month left paying by an earlier problem report reopens while nothing was paid or sent", async () => {
+    const route = (await addRoute(admin, { name: "Old problem direct", payerUserId: payerId })).id as string;
+    await personIn("2027-05", "Pia Lund", { amountMinor: 110_000, routeId: route });
+    await build("2027-05");
+    expect((await confirm("2027-05")).status).toBe("applied");
+    const month = await monthOf("2027-05");
+    const [payout] = await payoutsOf(month.id);
+    expect((await post(payer, `/hr/payouts/${payout!.id}/problem`, { note: "Wrong account" })).status).toBe(
+      200,
+    );
+    // As the progress function left such months before the fix.
+    await su.query("update app.hr_months set status = 'paying' where id = $1", [month.id]);
+    const reopened = await post(admin, `/hr/months/${month.id}/reopen`, {});
+    expect(reopened.status, JSON.stringify(reopened.body)).toBe(200);
+    expect((await monthOf("2027-05")).status).toBe("draft");
+    expect(await drainBuild()).toBe(1);
   });
 });
