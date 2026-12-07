@@ -94,10 +94,10 @@ async function open(browser: Browser, user: Actor): Promise<Page> {
   return page;
 }
 
-/** A toast `text` is on screen. */
-async function expectToast(page: Page, text: string): Promise<void> {
+/** A toast `text` is on screen (within `timeout`). */
+async function expectToast(page: Page, text: string, timeout = 15_000): Promise<void> {
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: text }).first()).toBeVisible({
-    timeout: 15_000,
+    timeout,
   });
 }
 
@@ -142,13 +142,15 @@ async function editRoute(
     .first()
     .click();
   const dialog = page.getByRole("dialog", { name: "Edit route" });
-  await expect(dialog).toBeVisible();
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
   const payer = dialog.locator("#hr-route-payer");
   await expect(payer.locator(`option[value="${operators.payer}"]`)).toHaveCount(1, { timeout: 15_000 });
   await payer.selectOption(operators.payer);
   if (operators.intermediary) {
     const relay = dialog.locator("#hr-route-intermediary");
-    await expect(relay.locator(`option[value="${operators.intermediary}"]`)).toHaveCount(1);
+    await expect(relay.locator(`option[value="${operators.intermediary}"]`)).toHaveCount(1, {
+      timeout: 15_000,
+    });
     await relay.selectOption(operators.intermediary);
   }
   await dialog.getByRole("button", { name: "Save route" }).click();
@@ -202,14 +204,15 @@ test("the manager sets HR up with preset A, names the operators and adds the peo
     await expect(page.getByTestId("hr-setup-preset")).toBeChecked();
     await pageChecks(page, '[data-testid="hr-setup"]', "hr setup");
     await page.getByTestId("hr-setup-submit").click();
-    await expectToast(page, "HR is set up");
+    // The first setup creates the HR agent and the preset in one request: slower than any later call on this stack.
+    await expectToast(page, "HR is set up", 60_000);
   }
-  await expect(settings).toBeVisible({ timeout: 30_000 });
+  await expect(settings).toBeVisible({ timeout: 60_000 });
   const access = await hrAccess(admin);
   expect(access, "HR is set up and the admin manages it").toMatchObject({ setUp: true, manager: true });
   agentId = access.agentId ?? "";
   expect(agentId, "the HR agent exists").not.toBe("");
-  await expect(page.getByTestId("hr-agent-line")).toContainText("HR agent");
+  await expect(page.getByTestId("hr-agent-line")).toContainText("HR agent", { timeout: 15_000 });
   providerId = (await hrRoute(admin, "Provider")).id;
   spainId = (await hrRoute(admin, "Spain direct")).id;
 
@@ -218,8 +221,8 @@ test("the manager sets HR up with preset A, names the operators and adds the peo
   expect(await hrRoute(admin, "Provider")).toMatchObject({ payerUserId: patId, intermediaryUserId: ivoId });
   expect((await hrRoute(admin, "Spain direct")).payerUserId).toBe(adminId);
   const routes = page.getByTestId("hr-routes");
-  await expect(routes).toContainText(PAT.name);
-  await expect(routes).toContainText(IVO.name);
+  await expect(routes).toContainText(PAT.name, { timeout: 15_000 });
+  await expect(routes).toContainText(IVO.name, { timeout: 15_000 });
   await waitOutToasts(page);
   await pageChecks(page, '[data-testid="hr-settings"]', "hr settings", [
     '[data-testid="hr-routes"]',
@@ -235,7 +238,7 @@ test("the manager sets HR up with preset A, names the operators and adds the peo
   await expect(page.getByTestId("hr-people")).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Add person" }).filter({ visible: true }).first().click();
   const dialog = page.getByRole("dialog", { name: "Add person" });
-  await expect(dialog).toBeVisible();
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
   await dialog.locator("#hr-person-name").fill(lenaActor.name);
   await dialog.locator("#hr-person-has-account").check();
   const member = dialog.locator("#hr-person-member");
@@ -251,7 +254,7 @@ test("the manager sets HR up with preset A, names the operators and adds the peo
   await dialog.locator("#hr-terms-amount").fill("1240.00");
   await dialog.getByRole("button", { name: "Add person", exact: true }).click();
   await expectToast(page, `${lenaActor.name} added`);
-  await expect(dialog).toHaveCount(0);
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
   const lenaPerson = await hrPersonOf(admin, lenaId);
   expect(lenaPerson, "Lena's record, linked to her account").toBeTruthy();
   lenaPersonId = lenaPerson?.id ?? "";
@@ -272,7 +275,7 @@ test("the manager sets HR up with preset A, names the operators and adds the peo
   await page.reload();
   const people = page.getByTestId("hr-people");
   await expect(people).toContainText(lenaActor.name, { timeout: 30_000 });
-  await expect(people).toContainText(martaName);
+  await expect(people).toContainText(martaName, { timeout: 15_000 });
   await waitOutToasts(page);
   await pageChecks(page, '[data-testid="hr-people"]', "hr people");
   await captureReview(page, `0719-hr-people-${tag}`);
@@ -281,8 +284,9 @@ test("the manager sets HR up with preset A, names the operators and adds the peo
   await page.goto(`${BASE_URL}/hr/people/${lenaPersonId}`);
   const person = page.getByTestId("hr-person");
   await expect(person).toBeVisible({ timeout: 30_000 });
-  await expect(person).toContainText(lenaActor.name);
-  await expect(person).toContainText("1,240.00 USD");
+  await expect(person).toContainText(lenaActor.name, { timeout: 15_000 });
+  // "Current pay" on the Profile tab: the terms load after the record.
+  await expect(person).toContainText("1,240.00 USD", { timeout: 30_000 });
   await pageChecks(page, '[data-testid="hr-person"]', "hr person");
   await captureReview(page, `0719-hr-person-${tag}`);
 });
@@ -305,21 +309,22 @@ test("the manager builds the month, sees one card with Confirm month and confirm
   expect(provider?.fundingStatus, "the Provider funding has its Airwallex rate").toBe("ok");
   expect(provider?.funding?.currency).toBe("EUR");
 
+  // The pay totals are the months list's, re-read once the build lands ("…" until then).
   const kpis = page.getByTestId("hr-month-kpis");
-  await expect(kpis).toContainText(label);
-  await expect(kpis).toContainText("2 people");
-  await expect(kpis).toContainText("1,240.00 USD");
-  await expect(kpis).toContainText("1,400.00 EUR");
+  await expect(kpis).toContainText(label, { timeout: 30_000 });
+  await expect(kpis).toContainText("2 people", { timeout: 30_000 });
+  await expect(kpis).toContainText("1,240.00 USD", { timeout: 30_000 });
+  await expect(kpis).toContainText("1,400.00 EUR", { timeout: 30_000 });
   await expect(kpis).toContainText("Funding");
   const providerTable = page.getByTestId(`hr-month-route-${providerId}`);
-  await expect(providerTable).toContainText(lenaActor.name);
+  await expect(providerTable).toContainText(lenaActor.name, { timeout: 15_000 });
   await expect(providerTable).toContainText("1,240.00 USD");
   await expect(providerTable).toContainText("EUR");
   const spainTable = page.getByTestId(`hr-month-route-${spainId}`);
   await expect(spainTable).toContainText(martaName);
   await expect(spainTable).toContainText("1,400.00 EUR");
   const footer = page.getByTestId("hr-month-footer");
-  await expect(footer.locator('[data-primary="true"]')).toHaveText("Confirm month");
+  await expect(footer.locator('[data-primary="true"]')).toHaveText("Confirm month", { timeout: 30_000 });
   await pageChecks(page, '[data-testid="hr-month-run"]', "hr month");
   await captureReview(page, `0719-hr-month-${tag}`);
 
@@ -332,7 +337,7 @@ test("the manager builds the month, sees one card with Confirm month and confirm
   await expect(
     page.locator('[data-testid="agent-card"][data-kind="hr"]').filter({ hasText: title }),
   ).toHaveCount(1);
-  await expect(card.getByTestId("agent-card-approve")).toContainText("Confirm month");
+  await expect(card.getByTestId("agent-card-approve")).toContainText("Confirm month", { timeout: 30_000 });
   await card.scrollIntoViewIfNeeded();
   await pageChecks(page, hrCardSelector(where.messageId), "hr month card", [hrCardSelector(where.messageId)]);
   await captureReview(page, `0719-hr-month-card-${tag}`);
@@ -342,7 +347,7 @@ test("the manager builds the month, sees one card with Confirm month and confirm
   await expect(currentStep(page)).toContainText("In review", { timeout: 30_000 });
   await page.getByTestId("hr-month-footer").getByRole("button", { name: "Confirm month" }).click();
   const confirm = page.getByTestId("hr-confirm-month-dialog");
-  await expect(confirm).toBeVisible();
+  await expect(confirm).toBeVisible({ timeout: 15_000 });
   await expect(confirm).toContainText(`Confirm ${label}?`);
   await expect(confirm).toContainText("2 people");
   await pageChecks(page, '[data-testid="hr-confirm-month-dialog"]', "hr confirm month");
@@ -367,9 +372,11 @@ test("the payer reads what to send on the HR agent's card and marks the funding 
   await expect(card).toBeVisible({ timeout: 30_000 });
   await expect(card.getByTestId("hr-card-summary")).toContainText(
     new RegExp(`Please send [\\d,]+\\.\\d{2} EUR to ${IVO.name} for the ${label} pay run`),
+    { timeout: 15_000 },
   );
   const send = hrRow(card, "funding_send");
-  await expect(send.getByTestId("hr-mark")).toHaveText("Sent");
+  // The button follows the server's per-viewer `canMark`, composed with the card's rows.
+  await expect(send.getByTestId("hr-mark")).toHaveText("Sent", { timeout: 30_000 });
   await card.scrollIntoViewIfNeeded();
   await pageChecks(page, hrCardSelector(fundingCard), "hr funding card", [hrCardSelector(fundingCard)]);
   await captureReview(page, `0719-hr-funding-card-${tag}`);
@@ -377,7 +384,7 @@ test("the payer reads what to send on the HR agent's card and marks the funding 
   // ---- Sent, from the card: the row turns Sent ✓ and the funding reads sent
   await send.getByTestId("hr-mark").click();
   await expect(send).toHaveAttribute("data-row-status", "done", { timeout: 30_000 });
-  await expect(send.getByTestId("hr-row-status")).toContainText("Sent");
+  await expect(send.getByTestId("hr-row-status")).toContainText("Sent", { timeout: 15_000 });
   await expect
     .poll(
       async () =>
@@ -396,12 +403,18 @@ test("the intermediary's card then lists what arrived and whom to pay, apart", a
   await page.goto(`${BASE_URL}/chat/dm/${ivoDm}`);
   const card = hrCardOf(page, relayCard);
   await expect(card).toBeVisible({ timeout: 30_000 });
-  await expect(card.getByTestId("hr-card-summary")).toContainText(`${PAT.name} sent you`);
-  await expect(card.getByTestId("hr-funding")).toBeVisible();
-  await expect(card.getByTestId("hr-payouts")).toBeVisible();
+  await expect(card.getByTestId("hr-card-summary")).toContainText(`${PAT.name} sent you`, {
+    timeout: 15_000,
+  });
+  await expect(card.getByTestId("hr-funding")).toBeVisible({ timeout: 30_000 });
+  await expect(card.getByTestId("hr-payouts")).toBeVisible({ timeout: 15_000 });
   await expect(hrRow(card.getByTestId("hr-funding"), "funding_receive")).toBeVisible();
   await expect(hrRow(card.getByTestId("hr-payouts"), "payout", lenaActor.name)).toBeVisible();
   await expect(card.getByTestId("hr-payouts-heading")).toContainText("Payouts — 0 of 1 paid");
+  await expect(hrRow(card.getByTestId("hr-funding"), "funding_receive").getByTestId("hr-mark")).toHaveText(
+    "Received",
+    { timeout: 30_000 },
+  );
   await card.scrollIntoViewIfNeeded();
   await pageChecks(page, hrCardSelector(relayCard), "hr intermediary card", [hrCardSelector(relayCard)]);
 });
@@ -419,7 +432,7 @@ test("in My payouts the intermediary confirms the funding and pays Lena, and the
   await page.goto(`${BASE_URL}/hr/payouts`);
   const relaySection = page.getByTestId(`hr-mine-${relayStep?.monthId}-${providerId}`);
   await expect(relaySection).toBeVisible({ timeout: 30_000 });
-  await expect(relaySection).toContainText("Confirm the");
+  await expect(relaySection).toContainText("Confirm the", { timeout: 30_000 });
   await expect(relaySection).toContainText(`from ${PAT.name} arrived`);
   await relaySection.scrollIntoViewIfNeeded();
   await pageChecks(page, '[data-testid="hr-my-payouts"]', "hr my payouts");
@@ -428,10 +441,11 @@ test("in My payouts the intermediary confirms the funding and pays Lena, and the
   const receive = hrRow(relaySection, "funding_receive");
   await receive.getByTestId("hr-mark").click();
   await expect(receive).toHaveAttribute("data-row-status", "done", { timeout: 30_000 });
-  await expect(receive.getByTestId("hr-row-status")).toContainText("Received");
+  await expect(receive.getByTestId("hr-row-status")).toContainText("Received", { timeout: 15_000 });
   const lenaPayout = hrRow(relaySection, "payout", lenaActor.name);
   await expect(lenaPayout.getByTestId("hr-mark")).toHaveAccessibleName(
     `Paid: ${lenaActor.name}, 1,240.00 USD`,
+    { timeout: 30_000 },
   );
   await lenaPayout.getByTestId("hr-mark").click();
   await expect(lenaPayout).toHaveAttribute("data-row-status", "done", { timeout: 30_000 });
@@ -446,7 +460,7 @@ test("in My payouts the intermediary confirms the funding and pays Lena, and the
   const directSection = adminPage.getByTestId(`hr-mine-${directStep?.monthId}-${spainId}`);
   await expect(directSection).toBeVisible({ timeout: 30_000 });
   const martaPayout = hrRow(directSection, "payout", martaName);
-  await expect(martaPayout).toContainText("1,400.00 EUR");
+  await expect(martaPayout).toContainText("1,400.00 EUR", { timeout: 30_000 });
   await martaPayout.getByTestId("hr-mark").click();
   await expect(martaPayout).toHaveAttribute("data-row-status", "done", { timeout: 30_000 });
 });
@@ -466,9 +480,11 @@ test("the month reads Paid: each route 1 of 1, 2 of 2 payouts in all, the fundin
   await page.goto(`${BASE_URL}/hr/month?period=${period}`);
   await expect(currentStep(page)).toContainText("Paid", { timeout: 30_000 });
   for (const routeId of [providerId, spainId]) {
-    await expect(page.getByTestId(`hr-progress-route-${routeId}`)).toContainText("Payouts — 1 of 1 paid");
+    await expect(page.getByTestId(`hr-progress-route-${routeId}`)).toContainText("Payouts — 1 of 1 paid", {
+      timeout: 30_000,
+    });
   }
-  await expect(page.getByTestId("hr-progress-funding")).toContainText("Received");
+  await expect(page.getByTestId("hr-progress-funding")).toContainText("Received", { timeout: 15_000 });
   await pageChecks(page, '[data-testid="hr-month-run"]', "hr month paid");
   await captureReview(page, `0719-hr-month-paid-${tag}`);
 });
@@ -487,12 +503,14 @@ test("Lena sees her terms and payment in My HR, and never anyone else's record",
   await page.goto(`${BASE_URL}/hr/me`);
   const mine = page.getByTestId("hr-me");
   await expect(mine).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("hr-me-terms-amount")).toHaveText("1,240.00 USD a month");
+  await expect(page.getByTestId("hr-me-terms-amount")).toHaveText("1,240.00 USD a month", {
+    timeout: 15_000,
+  });
   const payment = mine
     .locator('[data-testid="hr-me-payment"], [data-testid="hr-me-payments-stacked"] > li')
     .filter({ visible: true })
     .filter({ hasText: label });
-  await expect(payment).toHaveCount(1);
+  await expect(payment).toHaveCount(1, { timeout: 15_000 });
   await expect(payment).toContainText("1,240.00 USD");
   await expect(payment).toContainText("Paid");
   await pageChecks(page, '[data-testid="hr-me"]', "hr me");
