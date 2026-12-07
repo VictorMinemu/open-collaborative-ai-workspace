@@ -33,7 +33,6 @@ let groupId: string;
 let p: Json;
 let q: Json;
 let closedMonthId: string;
-let proposedMonthId: string;
 
 const get = (as: TestClient, path: string) => as.request("GET", `/api/v1${path}`);
 const send = (as: TestClient, method: "POST" | "PUT", path: string, body: Json) =>
@@ -91,7 +90,8 @@ beforeAll(async () => {
   p = await addPerson(admin, { displayName: "Milo Brand", userId: memberId, startDate: "2024-01-01" });
   q = await addPerson(admin, { displayName: "Quillon Vasquez", startDate: "2024-01-01" });
   closedMonthId = await insertMonth(orgId, "2026-11", "confirmed");
-  proposedMonthId = await insertMonth(orgId, "2026-10", "proposed");
+  // October was built and proposed but not confirmed: it still takes inputs and adjustments.
+  await insertMonth(orgId, "2026-10", "proposed");
 }, 180_000);
 
 afterAll(async () => {
