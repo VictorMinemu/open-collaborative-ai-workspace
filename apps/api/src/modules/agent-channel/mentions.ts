@@ -35,6 +35,7 @@ import {
   turnPolicy,
 } from "../bot-capabilities";
 import { REPLY_MODE_PER_MINUTE } from "../chat";
+import type { HrAgentService } from "../hr";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
 import { workZoneOfferFor } from "../work-session";
@@ -63,7 +64,7 @@ const toIso = (v: string) => new Date(v).toISOString();
  */
 export function registerMentionHandler(
   core: Core,
-  opts: { modelLabel?: (ref: ModelRef) => string; memory?: MemoryService } = {},
+  opts: { modelLabel?: (ref: ModelRef) => string; memory?: MemoryService; hr?: HrAgentService | null } = {},
 ) {
   const perms = createPermissionService(core);
   core.chatAgent.onAgentMention(async (tx, mention, after) => {
@@ -73,6 +74,7 @@ export function registerMentionHandler(
       after,
       modelLabel: opts.modelLabel,
       memory: opts.memory,
+      hr: opts.hr ?? null,
     });
     const { organizationId } = tenantOf(tx);
     for (const ev of events) {
@@ -99,6 +101,11 @@ export async function buildMentionEvents(
      * instead of posting the generic limit notice; the task's caller stops the task with its own message.
      */
     onLimitReached?: ((agentId: string) => void) | undefined;
+    /**
+     * Phase 07.19 (D-30, research Pattern 2): the HR agent's offer. Asked only on a person's turn (a mention or reply
+     * mode); absent = no turn carries the HR tools (every caller but the chat mention handler).
+     */
+    hr?: HrAgentService | null | undefined;
   },
 ): Promise<StoredMention[]> {
   // MVP 0: only human-authored mentions reach the cell (no agent ↔ agent loops).
@@ -358,6 +365,13 @@ export async function buildMentionEvents(
           ? (mention.task?.taskId ?? null)
           : null,
     });
+    // Phase 07.19 (D-30): the HR tools only on a person's turn (a mention or reply mode) of the organization's HR agent;
+    // never an automation run, a consult hop, a wake or a task continuation (HR needs a person asking).
+    const personTurn = mention.trigger === undefined || mention.trigger === "mention" || replyMode;
+    const hr =
+      personTurn && deps.hr
+        ? await deps.hr.offerFor(tx, { agentId: a.id, askerUserId: mention.author.id })
+        : null;
     const decision = await turnPolicy(
       tx,
       deps.core,
@@ -387,6 +401,7 @@ export async function buildMentionEvents(
         // Phase 07.17 (D-02, PD-07): only a run delivery carries the fan-out offer; every other trigger ignores it.
         conversationOpen: mention.trigger === "automation" ? (mention.conversationOpen ?? null) : null,
         task,
+        hr,
       },
       {
         audience,
