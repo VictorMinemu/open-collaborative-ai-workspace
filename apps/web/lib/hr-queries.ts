@@ -10,6 +10,8 @@ import {
   type HrInputsPut,
   HrLog,
   HrManagers,
+  type HrManualRateCreate,
+  HrManualRateResult,
   HrMe,
   HrMonthlyInputs,
   HrMonthSummary,
@@ -331,6 +333,19 @@ export function useBuildHrMonth() {
   return useMutation({
     mutationFn: (period: string) =>
       api.post("/api/v1/hr/months/build", { body: { period }, schema: HrBuildAccepted }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.months }),
+  });
+}
+
+/**
+ * `POST /hr/fx/manual` (managers, D-07): a route's rate for a month with its https evidence; the API rebuilds the month
+ * while it is open (`rebuildQueued`) or funds a confirmed month left waiting for its rate.
+ */
+export function useManualRate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: HrManualRateCreate) =>
+      api.post("/api/v1/hr/fx/manual", { body, schema: HrManualRateResult }),
     onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.months }),
   });
 }
