@@ -1026,10 +1026,13 @@ describe("HR calls (07.19 D-30, PD-18): one attempt each to /hr/<verb>, the mirr
 
   it("a text over 4000 characters is cut at 4000 (never a split surrogate pair); an answer the mirror refuses is rejected", async () => {
     const long = `${"a".repeat(3999)}\u{1F600}tail`;
-    const cut = await client([{ status: 200, body: { ok: true, text: long, personal: false } }]).c.hr("month", {
-      eventId: EVENT,
-      agentId: AGENT,
-    });
+    const cut = await client([{ status: 200, body: { ok: true, text: long, personal: false } }]).c.hr(
+      "month",
+      {
+        eventId: EVENT,
+        agentId: AGENT,
+      },
+    );
     expect(cut).toEqual({ ok: true, text: "a".repeat(3999), personal: false });
     const exact = "b".repeat(4500);
     const bounded = await client([{ status: 200, body: { ok: true, text: exact, personal: false } }]).c.hr(
