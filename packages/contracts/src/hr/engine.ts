@@ -681,7 +681,8 @@ interface QuantityLine {
 /**
  * D-05, D-08, PD-03: pay totals per route and currency; a route funded in another currency converts its pay total once
  * with the latest frozen quote for the pair, then the commission is its own line (percent of the counter-value plus
- * the fixed part). Route lines follow every person line, in route id order.
+ * the fixed part). A via-intermediary route funded in its own pay currency is still funded (CR-02): the pay total plus
+ * the commission, without FX. Route lines follow every person line, in route id order.
  */
 function routeTotals(
   out: MonthBuilder,
@@ -706,7 +707,11 @@ function routeTotals(
     let fundingStatus: HrRouteFundingStatus = "none";
     const from = route.payCurrency;
     const to = route.fundingCurrency;
-    if (to !== null && to !== from) {
+    if (route.kind === "via_intermediary" && to === from) {
+      // CR-02: a via route funded in its own pay currency still sends the aggregate and its commission, without FX.
+      funding = fundRoute(out, route, routePay[from] ?? 0, from, null);
+      fundingStatus = "ok";
+    } else if (to !== null && to !== from) {
       const quote = quotes.find(
         (q) => (q.base === from && q.quote === to) || (q.base === to && q.quote === from),
       );
@@ -735,18 +740,27 @@ function routeTotals(
   return totals;
 }
 
+/**
+ * The funding of a via route. With a quote, the pay total is converted once (a `counter_value` line, source `fx`);
+ * without one (the funding currency is the pay currency, CR-02) the counter-value is the pay total itself and no FX
+ * line is written. The commission line follows either way.
+ */
 function fundRoute(
   out: MonthBuilder,
   route: HrEngineRoute,
   payTotal: number,
   to: HrCurrency,
-  quote: FxQuote,
+  quote: FxQuote | null,
 ): HrRouteFunding {
   const from = route.payCurrency;
-  const converted = convertMinor(payTotal, from, to, quote);
-  const counter = converted.amountMinor;
-  const sign = converted.operation === "multiply" ? "×" : "÷";
-  const counterText = `${formatMinor(payTotal, from)} ${sign} ${quote.rate} (${fxPairLabel(quote)}, ${quote.label}) = ${formatMinor(counter, to)}`;
+  let counter = payTotal;
+  let counterText = `Pay total ${formatMinor(payTotal, from)}, no conversion`;
+  if (quote) {
+    const converted = convertMinor(payTotal, from, to, quote);
+    counter = converted.amountMinor;
+    const sign = converted.operation === "multiply" ? "×" : "÷";
+    counterText = `${formatMinor(payTotal, from)} ${sign} ${quote.rate} (${fxPairLabel(quote)}, ${quote.label}) = ${formatMinor(counter, to)}`;
+  }
   const line = (kind: HrLineKind, amountMinor: number, breakdown: string, source: HrLineSource) =>
     out.lines.push({
       personId: null,
@@ -757,7 +771,7 @@ function fundRoute(
       breakdown,
       source,
     });
-  line("counter_value", counter, counterText, "fx");
+  if (quote) line("counter_value", counter, counterText, "fx");
   const breakdown = [counterText];
   const percent = parseRational(route.commissionPercent);
   const fixed = route.commissionFixedMinor;
@@ -774,7 +788,7 @@ function fundRoute(
     counterValueMinor: counter,
     commissionMinor: commission,
     totalMinor: safeSum(counter, commission),
-    quoteId: quote.id,
+    quoteId: quote?.id ?? null,
     breakdown,
   };
 }

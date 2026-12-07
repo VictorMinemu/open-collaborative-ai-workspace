@@ -762,6 +762,55 @@ describe("computeMonth: FX counter-value and commission", () => {
     expect(out.routes[0]?.funding?.quoteId).toBe(QUOTE);
   });
 
+  it("funds a via route paid in its own funding currency: the pay total plus the commission, no FX (CR-02)", () => {
+    const out = viaMonth([], { fundingCurrency: "USD", fxSource: null, commissionFixedMinor: 200 });
+    const commission = "0.5 % × 8,264.50 USD + 2.00 USD = 10.26 USD";
+    // No counter-value (FX) line: only the commission follows the person's line.
+    expect(out.lines.slice(1)).toEqual([
+      {
+        personId: null,
+        routeId: VIA,
+        kind: "commission",
+        amountMinor: 4179,
+        currency: "USD",
+        breakdown: commission,
+        source: "commission",
+      },
+    ]);
+    expect(out.routes).toEqual([
+      {
+        routeId: VIA,
+        kind: "via_intermediary",
+        headcount: 1,
+        pay: { USD: 826450 },
+        funding: {
+          currency: "USD",
+          counterValueMinor: 826450,
+          commissionMinor: 4179,
+          totalMinor: 266660,
+          quoteId: null,
+          breakdown: ["Pay total 8,264.50 USD, no conversion", commission],
+        },
+        fundingStatus: "ok",
+      },
+    ]);
+    expect(out.anomalies).toEqual([]);
+  });
+
+  it("funds a same-currency via route without a commission as the pay total alone (CR-02)", () => {
+    const out = viaMonth([], { fundingCurrency: "USD", fxSource: null, commissionPercent: "0" });
+    expect(out.lines.map((l) => l.kind)).toEqual(["base"]);
+    expect(out.routes[0]?.funding).toEqual({
+      currency: "USD",
+      counterValueMinor: 826450,
+      commissionMinor: 0,
+      totalMinor: 826450,
+      quoteId: null,
+      breakdown: ["Pay total 8,264.50 USD, no conversion"],
+    });
+    expect(out.routes[0]?.fundingStatus).toBe("ok");
+  });
+
   it("leaves the funding open with fx_missing when no quote exists", () => {
     const out = viaMonth([]);
     expect(out.lines.map((l) => l.kind)).toEqual(["base"]);
