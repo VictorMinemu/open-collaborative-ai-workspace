@@ -1,14 +1,17 @@
 import {
   type AgentCardField,
   type ApprovalHeadline,
+  FxQuote,
   formatMinor,
   type HrAnomalyCode,
   type HrCurrency,
   HrEngineOutput,
+  type HrRouteFunding,
   type Totals,
 } from "@ocw/contracts";
 import { hrLedger, hrMonths, hrPayRoutes, type Tx, tenantOf } from "@ocw/db";
 import { eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { Core } from "../../core";
 import { conflict } from "../../lib/errors";
 import { type ApplyResult, type ApprovalKind, type ApprovalRow, actionHash } from "../approval";
@@ -138,6 +141,23 @@ export function headcountOf(output: HrEngineOutput): number {
   return new Set(output.lines.map((l) => l.personId).filter((id): id is string => id !== null)).size;
 }
 
+/** The FX quotes frozen in the month's snapshot, by id (07.19-11). */
+function frozenQuotes(month: MonthRow): Map<string, FxQuote> {
+  const raw = (month.snapshot as { quotes?: unknown } | null)?.quotes;
+  const parsed = z.array(FxQuote).safeParse(raw ?? []);
+  const out = new Map<string, FxQuote>();
+  for (const q of parsed.success ? parsed.data : []) if (q.id) out.set(q.id, q);
+  return out;
+}
+
+/** D-08: ` · fund 2,482.56 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)`: the funding total and the frozen rate. */
+function fundingText(funding: HrRouteFunding | null, quotes: Map<string, FxQuote>): string {
+  if (!funding) return "";
+  const quote = funding.quoteId ? quotes.get(funding.quoteId) : undefined;
+  const rate = quote ? ` (${quote.rate}, ${quote.label})` : "";
+  return ` · fund ${formatMinor(funding.totalMinor, funding.currency)}${rate}`;
+}
+
 interface MonthSummary {
   title: string;
   fields: AgentCardField[];
@@ -171,10 +191,13 @@ export async function summarizeMonth(tx: Tx, month: MonthRow): Promise<MonthSumm
   fields.push({ label: "People", value: String(people) });
   const budget = 12 - fields.length - (attention ? 1 : 0);
   const shown = output.routes.length > budget ? output.routes.slice(0, budget - 1) : output.routes;
+  const quotes = frozenQuotes(month);
   for (const r of shown) {
     const pay = totalsText(r.pay) || "Nothing to pay";
-    const funding = r.funding ? ` · funding ${formatMinor(r.funding.totalMinor, r.funding.currency)}` : "";
-    fields.push({ label: clip(routes.get(r.routeId)?.name ?? "Route", 60), value: clip(pay + funding, 500) });
+    fields.push({
+      label: clip(routes.get(r.routeId)?.name ?? "Route", 60),
+      value: clip(pay + fundingText(r.funding, quotes), 500),
+    });
   }
   if (shown.length < output.routes.length) {
     fields.push({ label: "Other routes", value: `${output.routes.length - shown.length} more` });

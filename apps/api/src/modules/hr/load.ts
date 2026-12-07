@@ -1,4 +1,5 @@
 import {
+  type FxQuote,
   HR_ENGINE_VERSION,
   type HrAdjustment,
   type HrCurrency,
@@ -32,9 +33,13 @@ import { toTerms } from "./terms";
  *   left during the period is still paid for the days worked).
  * - Terms: every row effective on or before the period's last day (the engine reads the timeline).
  * - Raise rules: the person's own and their groups', with disabled and superseded rows resolved away (PD-04).
- * - Inputs and `agreed` adjustments of the period only; non-archived routes; no FX quotes yet (plan 11 freezes them).
+ * - Inputs and `agreed` adjustments of the period only; non-archived routes.
+ * - `quotes`: the month's frozen FX quotes (`monthQuotes`, 07.19-11), passed in by the build; none by default.
  */
-export async function loadEngineInput(tx: Tx, p: { period: string }): Promise<HrEngineInput> {
+export async function loadEngineInput(
+  tx: Tx,
+  p: { period: string; quotes?: readonly FxQuote[] },
+): Promise<HrEngineInput> {
   const { first, last } = periodBounds(p.period);
   const people = await tx
     .select({ id: hrPeople.id, startDate: hrPeople.startDate, endDate: hrPeople.endDate })
@@ -163,7 +168,7 @@ export async function loadEngineInput(tx: Tx, p: { period: string }): Promise<Hr
         commissionFixedMinor: r.commissionFixedMinor ?? 0,
       }),
     ),
-    quotes: [],
+    quotes: [...(p.quotes ?? [])],
   });
 }
 

@@ -49,7 +49,9 @@ const fxRows = (monthId: string | null = null) =>
 /** The fields of the month's current card. */
 const cardFields = async (monthId: string): Promise<Array<{ label: string; value: string }>> => {
   const m = await monthRow(monthId);
-  const [card] = await rows("select fields from app.message_cards where message_id = $1", [m.card_message_id]);
+  const [card] = await rows("select fields from app.message_cards where message_id = $1", [
+    m.card_message_id,
+  ]);
   return card!.fields;
 };
 const field = async (monthId: string, label: string) =>
@@ -132,7 +134,11 @@ describe("a via-intermediary month fetches, stores and freezes its rate", () => 
       [orgId],
     );
     expect(audits).toHaveLength(1);
-    expect(audits[0]!.metadata).toMatchObject({ monthId: decemberId, routeId: providerId, source: "airwallex" });
+    expect(audits[0]!.metadata).toMatchObject({
+      monthId: decemberId,
+      routeId: providerId,
+      source: "airwallex",
+    });
     expect(JSON.stringify(audits[0]!.metadata)).not.toContain("1.087015");
   });
 
