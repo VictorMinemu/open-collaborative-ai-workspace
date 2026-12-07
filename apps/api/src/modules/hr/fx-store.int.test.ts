@@ -182,3 +182,233 @@ describe("a via-intermediary month fetches, stores and freezes its rate", () => 
     expect((await get(payer, `/hr/months/${DECEMBER}`)).status).toBe(403);
   });
 });
+
+const ASK_TAIL =
+  "Reply with the rate you see and where you saw it, or an HR manager can enter it in the HR panel.";
+
+/** The FX questions of one month, oldest first. */
+const questionsFor = (monthId: string) =>
+  rows(
+    `select kind, target_user_id, asked_by_agent_id, route_id, month_id, status, closed_at, conversation_id,
+            message_id, text
+       from app.hr_questions where month_id = $1 order by created_at, id`,
+    [monthId],
+  );
+const agentMessages = (conversationId: string) =>
+  rows("select id, author_kind, body from app.messages where conversation_id = $1 order by seq", [
+    conversationId,
+  ]);
+
+describe("no rate is ever guessed: a failing source asks the route's payer once", () => {
+  const JANUARY = "2027-01";
+  let januaryId: string;
+
+  it("a failing source leaves the funding open, lists it under attention and asks the payer in their DM", async () => {
+    await controlFakeFx(stack, { fail: "both", status: 503 });
+    januaryId = await build(JANUARY);
+    const m = await monthRow(januaryId);
+    const route = (m.output.routes as Json[]).find((r) => r.routeId === providerId)!;
+    expect(route.fundingStatus).toBe("rate_missing");
+    expect(route.funding).toBeNull();
+    expect(m.output.anomalies).toContainEqual({ code: "fx_missing", personId: null, routeId: providerId });
+    expect(await fxRows(januaryId)).toHaveLength(0);
+    expect(await field(januaryId, "Needs attention")).toContain("FX missing: Provider — payer asked");
+
+    const questions = await questionsFor(januaryId);
+    expect(questions).toHaveLength(1);
+    const q = questions[0]!;
+    expect(q).toMatchObject({
+      kind: "fx_rate",
+      target_user_id: payerId,
+      route_id: providerId,
+      month_id: januaryId,
+      status: "open",
+    });
+    const sentence = `I could not get the USD → EUR rate from Airwallex for the January 2027 pay run. ${ASK_TAIL}`;
+    expect(q.text).toBe(sentence);
+    const [conv] = await rows("select kind from app.conversations where id = $1", [q.conversation_id]);
+    expect(conv!.kind).toBe("dm");
+    const members = await rows(
+      "select member_kind, member_id from app.conversation_members where conversation_id = $1 order by member_kind",
+      [q.conversation_id],
+    );
+    expect(members.map((r) => [r.member_kind, r.member_id])).toEqual([
+      ["agent", q.asked_by_agent_id],
+      ["user", payerId],
+    ]);
+    const msgs = await agentMessages(q.conversation_id);
+    expect(msgs).toEqual([{ id: q.message_id, author_kind: "agent", body: sentence }]);
+    const asked = await rows(
+      "select metadata from app.audit_events where organization_id = $1 and action = 'hr.fx_rate_asked'",
+      [orgId],
+    );
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.metadata).toMatchObject({ monthId: januaryId, routeId: providerId });
+  });
+
+  it("a rebuild does not ask again while the question is open", async () => {
+    expect(await build(JANUARY)).toBe(januaryId);
+    expect((await monthRow(januaryId)).build_seq).toBe(2);
+    const questions = await questionsFor(januaryId);
+    expect(questions).toHaveLength(1);
+    expect(await agentMessages(questions[0]!.conversation_id)).toHaveLength(1);
+    expect(await field(januaryId, "Needs attention")).toContain("FX missing: Provider — payer asked");
+  });
+
+  it("only an HR manager enters a manual rate, and only with an https evidence link", async () => {
+    const body = {
+      base: "EUR",
+      quote: "USD",
+      rate: "1.09",
+      rateAt: "2027-01-24T08:00:00Z",
+      evidenceUrl: "http://example.test/rates/eurusd",
+      routeId: providerId,
+      period: JANUARY,
+    };
+    expect((await post(admin, "/hr/fx/manual", body)).status).toBe(400);
+    const asMember = await post(payer, "/hr/fx/manual", {
+      ...body,
+      evidenceUrl: "https://example.test/rates",
+    });
+    expect(asMember.status).toBe(403);
+    expect((await fxRows(januaryId)).filter((r) => r.source === "manual")).toHaveLength(0);
+  });
+
+  it("a manager's manual rate answers the question, queues a rebuild and funds the route with it", async () => {
+    const res = await post(admin, "/hr/fx/manual", {
+      base: "EUR",
+      quote: "USD",
+      rate: "1.09",
+      rateAt: "2027-01-24T08:00:00Z",
+      evidenceUrl: "https://example.test/rates/eurusd",
+      routeId: providerId,
+      period: JANUARY,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      rate: {
+        base: "EUR",
+        quote: "USD",
+        rate: "1.09",
+        source: "manual",
+        routeId: providerId,
+        monthId: januaryId,
+      },
+      rebuildQueued: true,
+    });
+    const [manual] = (await fxRows(januaryId)).filter((r) => r.source === "manual");
+    expect(manual).toMatchObject({ evidence_url: "https://example.test/rates/eurusd", route_id: providerId });
+    expect(manual!.entered_by).not.toBeNull();
+    const [q] = await questionsFor(januaryId);
+    expect(q!.status).toBe("answered");
+    expect(q!.closed_at).not.toBeNull();
+
+    expect(await drain()).toBe(1);
+    const m = await monthRow(januaryId);
+    expect(m.build_seq).toBe(3);
+    const route = (m.output.routes as Json[]).find((r) => r.routeId === providerId)!;
+    expect(route.fundingStatus).toBe("ok");
+    expect(route.funding.totalMinor).toBe(733_754);
+    expect(await field(januaryId, "Provider")).toBe(
+      "7,958.12 USD · fund 7,337.54 EUR (1.09, Manual, 24 Jan 2027 09:00)",
+    );
+    expect(await field(januaryId, "Needs attention")).toBeUndefined();
+    const audit = await rows(
+      "select metadata from app.audit_events where organization_id = $1 and action = 'hr.fx_rate_manual'",
+      [orgId],
+    );
+    expect(audit).toHaveLength(1);
+    expect(JSON.stringify(audit[0]!.metadata)).not.toContain("1.09");
+  });
+
+  it("a rate jumping past the deviation limit is stored without a month, never converts, and asks the payer", async () => {
+    const FEBRUARY = "2027-02";
+    await controlFakeFx(stack, {
+      reset: true,
+      rateDate: Date.parse("2027-02-24T08:00:00Z"),
+      airwallexRate: 1.25,
+    });
+    const februaryId = await build(FEBRUARY);
+    const [jump] = await rows(
+      "select rate, month_id, route_id from app.hr_fx_rates where rate = '1.25' and organization_id = $1",
+      [orgId],
+    );
+    expect(jump).toMatchObject({ rate: "1.25", month_id: null, route_id: providerId });
+    const m = await monthRow(februaryId);
+    expect(m.snapshot.quotes).toEqual([]);
+    const route = (m.output.routes as Json[]).find((r) => r.routeId === providerId)!;
+    expect(route.fundingStatus).toBe("rate_missing");
+    expect(m.output.anomalies).toContainEqual({ code: "fx_deviation", personId: null, routeId: providerId });
+    expect((m.output.lines as Json[]).filter((l) => l.kind === "counter_value")).toHaveLength(0);
+    const [q] = await questionsFor(februaryId);
+    expect(q!.text).toBe(
+      `The USD → EUR rate from Airwallex for the February 2027 pay run moved more than 5 % from the last one, so I did not use it. ${ASK_TAIL}`,
+    );
+    expect(await field(februaryId, "Needs attention")).toContain("FX missing: Provider — payer asked");
+  });
+
+  it("a route without a payer is an attention item, never a question", async () => {
+    const MARCH = "2027-03";
+    const other = await post(admin, "/hr/pay-routes", {
+      name: "Provider B",
+      kind: "via_intermediary",
+      intermediaryUserId,
+      payCurrency: "USD",
+      fundingCurrency: "EUR",
+      fxSource: "airwallex",
+      commissionPercent: "0.5",
+      payByDay: 28,
+    });
+    expect(other.status, JSON.stringify(other.body)).toBe(200);
+    const otherId = (other.body as Json).id as string;
+    const person = await addPerson(admin, { displayName: "Noor Quill", startDate: "2027-03-01" });
+    await addTerms(admin, person.id as string, {
+      effectiveFrom: "2027-03-01",
+      amountMinor: 300_000,
+      currency: "USD",
+      routeId: otherId,
+    });
+    await controlFakeFx(stack, { fail: "both", status: 503 });
+    const marchId = await build(MARCH);
+    const m = await monthRow(marchId);
+    expect(m.output.anomalies).toContainEqual({ code: "route_no_payer", personId: null, routeId: otherId });
+    const questions = await questionsFor(marchId);
+    expect(questions.map((q) => q.route_id)).toEqual([providerId]);
+    const attention = await field(marchId, "Needs attention");
+    expect(attention).toContain("FX missing: Provider — payer asked");
+    expect(attention).toContain("FX missing: Provider B — no payer to ask");
+  });
+});
+
+describe("FX rates through the API", () => {
+  it("any member reads the latest rate of a pair; an unknown pair is 404", async () => {
+    const res = await get(payer, "/hr/fx/latest?base=EUR&quote=USD");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    // The latest rate a month used or a person entered: the manual 1.09 (the jump to 1.25 was never used).
+    expect(res.body).toMatchObject({ base: "EUR", quote: "USD", rate: "1.09", source: "manual" });
+    expect((await get(payer, "/hr/fx/latest?base=EUR&quote=JPY")).status).toBe(404);
+  });
+
+  it("a manager refreshes a route's rate from its source; a failing source answers fx_unavailable", async () => {
+    await controlFakeFx(stack, { reset: true, rateDate: RATE_DATE, airwallexRate: 1.0912 });
+    expect((await post(payer, "/hr/fx/refresh", { routeId: providerId })).status).toBe(403);
+    const res = await post(admin, "/hr/fx/refresh", { routeId: providerId });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      rate: {
+        base: "EUR",
+        quote: "USD",
+        rate: "1.0912",
+        source: "airwallex",
+        routeId: providerId,
+        monthId: null,
+      },
+      deviation: false,
+    });
+    await controlFakeFx(stack, { fail: "both", status: 503 });
+    const failed = await post(admin, "/hr/fx/refresh", { routeId: providerId });
+    expect(failed.status).toBe(502);
+    expect((failed.body as Json).error.code).toBe("fx_unavailable");
+    await controlFakeFx(stack, { reset: true, rateDate: RATE_DATE });
+  });
+});
