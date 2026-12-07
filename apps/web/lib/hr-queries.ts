@@ -14,6 +14,8 @@ import {
   HrManualRateResult,
   HrMe,
   HrMonthlyInputs,
+  HrMonthProgress,
+  HrMonthReopened,
   HrMonthSummary,
   HrMonthView,
   HrPayRoute,
@@ -334,6 +336,31 @@ export function useBuildHrMonth() {
     mutationFn: (period: string) =>
       api.post("/api/v1/hr/months/build", { body: { period }, schema: HrBuildAccepted }),
     onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.months }),
+  });
+}
+
+/** `GET /hr/months/:period/progress` (managers): per route, the funding apart from the payouts, with x of n paid. */
+export function useHrMonthProgress(period: string, enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.monthProgress(period),
+    enabled,
+    queryFn: ({ signal }) =>
+      api.get(`/api/v1/hr/months/${period}/progress`, { schema: HrMonthProgress, signal }),
+    retry: noRetryOn4xx,
+    refetchInterval: 30_000,
+  });
+}
+
+/**
+ * `POST /hr/months/:id/reopen` (managers, D-38): only before any money moved (409 `month_has_payments` after). The month
+ * goes back to draft and its rebuild is queued.
+ */
+export function useReopenHrMonth() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (monthId: string) =>
+      api.post(`/api/v1/hr/months/${monthId}/reopen`, { schema: HrMonthReopened }),
+    onSettled: () => qc.invalidateQueries({ queryKey: hrKeys.months }),
   });
 }
 
