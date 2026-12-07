@@ -1,5 +1,5 @@
-import { hrQuestions, type Tx, tenantOf, withSavepoint } from "@ocw/db";
-import { and, eq } from "drizzle-orm";
+import { hrQuestions, orgMembers, type Tx, tenantOf, withSavepoint } from "@ocw/db";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { ensureAgentDm } from "../chat";
@@ -139,4 +139,68 @@ export async function askPayerForRate(
     metadata: { questionId: asked.questionId, monthId: p.monthId, routeId: p.route.id, code: p.code },
   });
   return "asked";
+}
+
+// ---------------------------------------------------------------- a manager's question (07.19-17)
+
+/** Whether `userId` is an active member of this organization (someone the HR agent can message). */
+export async function isActiveMember(tx: Tx, userId: string): Promise<boolean> {
+  const [m] = await tx
+    .select({ userId: orgMembers.userId })
+    .from(orgMembers)
+    .where(and(eq(orgMembers.userId, userId), isNull(orgMembers.deactivatedAt)))
+    .limit(1);
+  return m !== undefined;
+}
+
+/**
+ * Phase 07.19-17 (D-30, D-35, PD-10, PD-19): a manager's question to a person through `ocw_hr_ask`, recorded as an
+ * `hr_questions` row (kind `free`, the person, their account, the manager who asked and the HR agent) and handed to the
+ * `hr.notify` job, which posts it in the person's DM with the HR agent as an attributed platform post ("Question from
+ * HR (asked by <manager>): …"). The caller holds the HR lens for the manager and already claimed the side-effecting
+ * call (a tainted turn never gets here). Audited `hr.question_asked` with ids only (never the text).
+ */
+export async function askPerson(
+  core: Pick<Core, "audit" | "jobs">,
+  tx: Tx,
+  p: {
+    personId: string;
+    targetUserId: string;
+    askedByUserId: string;
+    agentId: string;
+    eventId: string;
+    text: string;
+  },
+): Promise<string> {
+  const { organizationId } = tenantOf(tx);
+  const [question] = await tx
+    .insert(hrQuestions)
+    .values({
+      organizationId,
+      kind: "free",
+      personId: p.personId,
+      targetUserId: p.targetUserId,
+      askedByUserId: p.askedByUserId,
+      askedByAgentId: p.agentId,
+      text: p.text,
+    })
+    .returning({ id: hrQuestions.id });
+  if (!question) throw new Error("hr question insert returned no row");
+  await core.jobs.sendInTx(tx, "hr.notify", {
+    organizationId,
+    monthId: null,
+    routeId: null,
+    step: "question",
+    questionId: question.id,
+  });
+  await core.audit.record(tx, {
+    action: "hr.question_asked",
+    resourceType: "hr_question",
+    resourceId: question.id,
+    actorKind: "agent",
+    actorId: p.agentId,
+    agentId: p.agentId,
+    metadata: { questionId: question.id, personId: p.personId, eventId: p.eventId },
+  });
+  return question.id;
 }
