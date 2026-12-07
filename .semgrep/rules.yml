@@ -290,6 +290,48 @@ rules:
         - "*.test.ts"
         - "*.test.tsx"
 
+  - id: ocw.hr-amounts-in-audit
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      HR audit events carry ids, kinds, counts and codes only (ADR-0054, 07.19 spec principle 7): never an amount, a
+      rate, a person's name, a note, a reason, a breakdown or a question. Use personId, routeId, termsId, monthId,
+      basis, kind, changed and similar keys; the values live in the HR tables under their row policies.
+    patterns:
+      - pattern-either:
+          - pattern: '{..., action: "$ACTION", ..., metadata: {..., $KEY: $VALUE, ...}, ...}'
+          - pattern: '{..., metadata: {..., $KEY: $VALUE, ...}, ..., action: "$ACTION", ...}'
+      - metavariable-regex:
+          metavariable: $ACTION
+          regex: ^hr\.
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: ^(amountMinor|amount|rate|displayName|name|legalName|notes|breakdown|reason|question)$
+    paths:
+      include:
+        - /apps/api/src/modules/hr/
+        - /apps/api/src/modules/agent-channel/hr*.ts
+      exclude:
+        - "*.test.ts"
+
+  - id: ocw.hr-lens-outside-access
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      The HR lens widens the HR row policies to the whole tenant, so only `withHrLens` in
+      apps/api/src/modules/hr/access.ts sets it, after the resolver allowed `hr.manage` in the same transaction
+      (07.19 PD-08, ADR-0054). Call `withHrLens` instead of naming the setting; in prose, say "the HR lens". Database
+      tests that exercise the policies directly are exempt.
+    pattern-regex: app\.hr_lens
+    paths:
+      include:
+        - /apps/
+        - /packages/
+      exclude:
+        - /apps/api/src/modules/hr/access.ts
+        - "*.test.ts"
+        - "*.test.tsx"
+
   - id: ocw.desktop-updater-class
     languages: [typescript]
     severity: ERROR
