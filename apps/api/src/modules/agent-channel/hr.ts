@@ -190,6 +190,7 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
           const asker: HrAsker = {
             userId: turn.userId,
             dm: await isOneHumanDm(tx, turn.conversationId, turn.userId),
+            conversationId: turn.conversationId,
           };
           const answer = await call(tx, asker, body, turn, cell);
           if ("claimed" in answer) return answer.claimed;

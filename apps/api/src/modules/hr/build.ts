@@ -267,6 +267,11 @@ async function proposeMonth(
     tx,
     async (sp) => {
       try {
+        // WR-05: the card's summary is composed for the readers of the conversation it goes to.
+        await sp
+          .update(hrMonths)
+          .set({ conversationId: target.conversationId })
+          .where(eq(hrMonths.id, m.monthId));
         const req = await approvals.request(sp, {
           ...base,
           card: { agentId, conversationId: target.conversationId, threadRootMessageId: null },
