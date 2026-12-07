@@ -1,7 +1,7 @@
 "use client";
 
-import { HrAccess, HrMe } from "@ocw/contracts";
-import { useQuery } from "@tanstack/react-query";
+import { HrAccess, HrMe, HrSettings, type HrSettingsPatch, type HrSetupRequest } from "@ocw/contracts";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError } from "./api";
 
 /**
@@ -41,5 +41,40 @@ export function useHrMe() {
     queryKey: hrKeys.me,
     queryFn: ({ signal }) => api.get("/api/v1/hr/me", { schema: HrMe, signal }),
     retry: noRetryOn4xx,
+  });
+}
+
+/** `GET /hr/settings` (managers): the HR agent, the pay run calendar and the next run. */
+export function useHrSettings(enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.settings,
+    enabled,
+    queryFn: ({ signal }) => api.get("/api/v1/hr/settings", { schema: HrSettings, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+/** `POST /hr/setup` (managers): creates the HR agent (and preset A when asked); access, settings and bots change. */
+export function useSetupHr() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: HrSetupRequest) => api.post("/api/v1/hr/setup", { body, schema: HrSettings }),
+    onSuccess: (settings) => {
+      qc.setQueryData(hrKeys.settings, settings);
+      void qc.invalidateQueries({ queryKey: hrKeys.all });
+      void qc.invalidateQueries({ queryKey: ["agents"] });
+    },
+  });
+}
+
+/** `PATCH /hr/settings` (managers): only the fields that changed; the API answers the new next run. */
+export function usePatchHrSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: HrSettingsPatch) => api.patch("/api/v1/hr/settings", { body, schema: HrSettings }),
+    onSuccess: (settings) => {
+      qc.setQueryData(hrKeys.settings, settings);
+      void qc.invalidateQueries({ queryKey: hrKeys.access });
+    },
   });
 }
