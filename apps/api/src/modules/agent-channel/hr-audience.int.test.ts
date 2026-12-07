@@ -175,9 +175,22 @@ describe("outside a 1:1 DM (D-36): a channel or a group DM, even of managers onl
       const text = res.body!.text as string;
       expect(text).toContain("Pay run December 2026: waiting for confirmation.");
       expect(text).toContain("People: 3");
-      expect(text).toContain("Provider: 2,130.00 USD");
       for (const name of PEOPLE_NAMES) expect(text).not.toContain(name);
     }
+  });
+
+  it("code review WR-05: no summary lets one person's pay be derived outside a manager's 1:1 DM", async () => {
+    // Managers only (Ada and Noor): a route of two shows its total, a route of one only its count.
+    const group = (await hrCall("month", await managersGroup(), { period: DECEMBER })).body!.text as string;
+    expect(group).toContain("Provider: 2,130.00 USD");
+    expect(group).toContain("Spain direct: 1 person");
+    expect(group).not.toContain("1,400.00 EUR");
+    // A channel Mara reads (a payee of the Provider route): counts only, or she could subtract her own pay.
+    const channel = (await hrCall("month", await adaChannel(), { period: DECEMBER })).body!.text as string;
+    expect(channel).toContain("Provider: 2 people");
+    expect(channel).toContain("Spain direct: 1 person");
+    expect(channel).not.toContain("2,130.00 USD");
+    expect(channel).not.toContain("1,400.00 EUR");
   });
 
   it("ocw_hr_people: a manager gets counts by group only, and a name query does not narrow them", async () => {

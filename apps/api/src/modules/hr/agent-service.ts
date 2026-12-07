@@ -40,7 +40,7 @@ import { listGroups } from "./groups";
 import { personHistory } from "./history";
 import { loadEngineInput } from "./load";
 import { hrMe, personPayments, termsInForce } from "./me";
-import { summarizeMonth } from "./month-kind";
+import { summarizeMonth, summaryAudience } from "./month-kind";
 import { monthView } from "./month-view";
 import { hrApprovals } from "./payouts";
 import { findPerson, getPerson, hrToday, listPeople } from "./people";
@@ -103,6 +103,8 @@ export interface HrAsker {
   userId: string;
   /** `isOneHumanDm(turn.conversationId, turn.userId)`. */
   dm: boolean;
+  /** The turn's conversation: who else reads a non-personal answer there (code review WR-05). */
+  conversationId?: string;
 }
 
 export interface HrAgentService {
@@ -341,7 +343,10 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
           const [row] = await tx.select().from(hrMonths).where(eq(hrMonths.period, period)).limit(1);
           if (!row || row.output === null) return ok(noMonthText(period), false);
           if (!asker.dm) {
-            const summary = await summarizeMonth(tx, row);
+            // WR-05: what the conversation's readers may see (never a lone person's pay, never a total a payee could
+            // subtract their own pay from).
+            const audience = await summaryAudience(tx, perms, asker.conversationId ?? null);
+            const summary = await summarizeMonth(tx, row, audience === "one_manager" ? "managers" : audience);
             return ok(monthSummaryText({ period, status: row.status, fields: summary.fields }), false);
           }
           return ok(monthManagerText(await monthView(tx, period)), true);

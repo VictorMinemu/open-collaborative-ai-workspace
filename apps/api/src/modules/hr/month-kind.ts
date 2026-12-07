@@ -10,7 +10,16 @@ import {
   type HrRouteFunding,
   type Totals,
 } from "@ocw/contracts";
-import { hrLedger, hrMonths, hrPayRoutes, hrQuestions, type Tx, tenantOf } from "@ocw/db";
+import {
+  conversationMembers,
+  conversations,
+  hrLedger,
+  hrMonths,
+  hrPayRoutes,
+  hrQuestions,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
@@ -42,7 +51,10 @@ import { rebuildStaleMonth } from "./stale";
  *   person's reads go through the HR lens, set only after the resolver allowed them `hr.manage` (a non-manager reads
  *   nothing).
  * - The card and the inbox view are non-personal (PD-17): period, pay-by, headcount, totals per route and attention
- *   counts; never a person's name or amount. Per-person lines live only in the panel.
+ *   counts; never a person's name or amount. Per-person lines live only in the panel. A total never lets one person's
+ *   pay be derived (07.19 review WR-05, `summaryAudience`): a route of one shows its total only to one manager (their
+ *   1:1 DM, their own inbox); where readers are all managers a route of one shows its count; where anyone else reads,
+ *   every route shows its count only.
  * - `apply` re-locks the month, requires `proposed`, the same hash and the same stored facts (07.19 review CR-01: a
  *   fact edited since the build answers `month_stale`, and `settled` queues the rebuild), writes the `confirmed` ledger
  *   lines of the next confirmation and one payout per person and route, and audits `hr.month_confirmed` with ids and
@@ -222,6 +234,45 @@ async function fxAttention(
   });
 }
 
+/**
+ * WR-05: who reads a month summary. `one_manager`: one person who holds `hr.manage` (their 1:1 DM, their own inbox);
+ * `managers`: every human reader holds it; `anyone`: someone else may read it (a public channel, a member who is not
+ * a manager, or a conversation this transaction cannot read).
+ */
+export type SummaryAudience = "one_manager" | "managers" | "anyone";
+
+export async function summaryAudience(
+  tx: Tx,
+  perms: PermissionService,
+  conversationId: string | null,
+): Promise<SummaryAudience> {
+  if (!conversationId) return "anyone";
+  const [conv] = await tx
+    .select({ kind: conversations.kind, visibility: conversations.visibility })
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+  if (!conv || conv.visibility === "public") return "anyone";
+  const humans = await tx
+    .select({ id: conversationMembers.memberId })
+    .from(conversationMembers)
+    .where(
+      and(eq(conversationMembers.conversationId, conversationId), eq(conversationMembers.memberKind, "user")),
+    );
+  if (humans.length === 0) return "anyone";
+  for (const h of humans) {
+    if (!(await decideHr(tx, perms, h.id, "hr.manage"))) return "anyone";
+  }
+  return conv.kind === "dm" && humans.length === 1 ? "one_manager" : "managers";
+}
+
+/** A route's field value for `audience` (WR-05). */
+function routeValue(r: HrEngineOutput["routes"][number], audience: SummaryAudience, amounts: string): string {
+  const count = `${r.headcount} ${r.headcount === 1 ? "person" : "people"}`;
+  if (audience === "anyone" || (audience === "managers" && r.headcount < 2)) return count;
+  return amounts;
+}
+
 interface MonthSummary {
   title: string;
   fields: AgentCardField[];
@@ -233,9 +284,14 @@ const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, ma
 
 /**
  * The non-personal summary of a built month (PD-17), shared by the card and the inbox view: Period, Pay by, People,
- * one field per route (its pay totals, and the funding when one is computed), Needs attention. At most 12 fields.
+ * one field per route (its pay totals, and the funding when one is computed, as `audience` may read them: WR-05),
+ * Needs attention. At most 12 fields.
  */
-export async function summarizeMonth(tx: Tx, month: MonthRow): Promise<MonthSummary> {
+export async function summarizeMonth(
+  tx: Tx,
+  month: MonthRow,
+  audience: SummaryAudience,
+): Promise<MonthSummary> {
   const title = `Pay run · ${periodLabel(month.period)}`;
   const output = HrEngineOutput.parse(month.output);
   const routeIds = output.routes.map((r) => r.routeId);
@@ -262,7 +318,7 @@ export async function summarizeMonth(tx: Tx, month: MonthRow): Promise<MonthSumm
     const pay = totalsText(r.pay) || "Nothing to pay";
     fields.push({
       label: clip(routes.get(r.routeId)?.name ?? "Route", 60),
-      value: clip(pay + fundingText(r.funding, quotes), 500),
+      value: clip(routeValue(r, audience, pay + fundingText(r.funding, quotes)), 500),
     });
   }
   if (shown.length < output.routes.length) {
@@ -289,11 +345,17 @@ export function monthConfirmKind(deps: {
 }): ApprovalKind {
   const { core, perms } = deps;
 
-  /** The month's summary, read entirely as the month's reader (the HR lens for a manager, PD-08). */
-  async function summaryOf(tx: Tx, monthId: string): Promise<MonthSummary | null> {
+  /**
+   * The month's summary, read entirely as the month's reader (the HR lens for a manager, PD-08). `where`: the card's
+   * conversation (WR-05: its readers decide what it shows), or `inbox` for a manager's own view.
+   */
+  async function summaryOf(tx: Tx, monthId: string, where: "card" | "inbox"): Promise<MonthSummary | null> {
     const read = await readAsHr(tx, perms, async () => {
       const month = await loadMonth(tx, monthId);
-      return month?.output ? summarizeMonth(tx, month) : null;
+      if (!month?.output) return null;
+      const audience =
+        where === "inbox" ? "one_manager" : await summaryAudience(tx, perms, month.conversationId);
+      return summarizeMonth(tx, month, audience);
     });
     return read.ok ? read.value : null;
   }
@@ -362,13 +424,13 @@ export function monthConfirmKind(deps: {
     },
 
     async view(tx, row) {
-      const s = await summaryOf(tx, row.resourceId);
+      const s = await summaryOf(tx, row.resourceId, "inbox");
       if (!s) return { type: "fields", title: GONE_TITLE, fields: [] };
       return { type: "fields", title: s.title, fields: s.fields };
     },
 
     async headline(tx, row): Promise<ApprovalHeadline> {
-      const s = await summaryOf(tx, row.resourceId);
+      const s = await summaryOf(tx, row.resourceId, "inbox");
       if (!s) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
       return {
         title: s.title,
@@ -380,7 +442,7 @@ export function monthConfirmKind(deps: {
 
     async card(tx, row) {
       const month = await storedMonth(tx, row);
-      const s = await summaryOf(tx, row.resourceId);
+      const s = await summaryOf(tx, row.resourceId, "card");
       if (!s) throw conflict(GONE_TITLE, "month_gone");
       return {
         cardKind: "hr",
