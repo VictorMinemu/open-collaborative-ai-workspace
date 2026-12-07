@@ -2,14 +2,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
-import {
-  addMember,
-  addPerson,
-  addRoute,
-  addTerms,
-  type HrStack,
-  startHrStack,
-} from "../../testing-hr";
+import { addMember, addPerson, addRoute, addTerms, type HrStack, startHrStack } from "../../testing-hr";
 
 /**
  * 07.19-06 (D-02, D-03, D-24, D-25, D-40, PD-08; ADR-0054): who reads and writes HR people, pay routes and terms, on
@@ -83,8 +76,16 @@ describe("HR access before anything exists", () => {
       canManageManagers: true,
     });
     const m = await get(member, "/hr/access");
-    expect(m.body).toMatchObject({ manager: false, operator: false, hasRecord: false, canManageManagers: false });
-    expect((await get(delegate, "/hr/access")).body).toMatchObject({ manager: true, canManageManagers: false });
+    expect(m.body).toMatchObject({
+      manager: false,
+      operator: false,
+      hasRecord: false,
+      canManageManagers: false,
+    });
+    expect((await get(delegate, "/hr/access")).body).toMatchObject({
+      manager: true,
+      canManageManagers: false,
+    });
   });
 });
 
@@ -107,7 +108,13 @@ describe("a manager creates a route, people and terms", () => {
     expect(p2.userId).toBe(memberId);
 
     const t1 = await addTerms(admin, p1.id, { amountMinor: SECRET_AMOUNT, routeId, reason: "Initial offer" });
-    expect(t1).toMatchObject({ personId: p1.id, basis: "monthly", amountMinor: SECRET_AMOUNT, routeId, corrects: null });
+    expect(t1).toMatchObject({
+      personId: p1.id,
+      basis: "monthly",
+      amountMinor: SECRET_AMOUNT,
+      routeId,
+      corrects: null,
+    });
     const t2 = await addTerms(admin, p2.id, { amountMinor: 200_000 });
     // A correction is a new row that names the one it corrects (D-03); nothing is updated.
     const t2b = await addTerms(admin, p2.id, { amountMinor: 210_000, corrects: t2.id });
@@ -127,20 +134,63 @@ describe("a manager creates a route, people and terms", () => {
     expect((await post(admin, "/hr/people", { displayName: "Ghost", userId: ghost })).body).toMatchObject({
       error: { code: "member_not_found" },
     });
-    expect((await post(admin, "/hr/pay-routes", { name: "X", kind: "direct", payCurrency: "EUR", payByDay: 28, payerUserId: ghost })).body).toMatchObject({
+    expect(
+      (
+        await post(admin, "/hr/pay-routes", {
+          name: "X",
+          kind: "direct",
+          payCurrency: "EUR",
+          payByDay: 28,
+          payerUserId: ghost,
+        })
+      ).body,
+    ).toMatchObject({
       error: { code: "member_not_found" },
     });
     // Terms name an existing route and a correction names a row of the same person.
     expect(
-      (await post(admin, `/hr/people/${p1.id}/terms`, { effectiveFrom: "2031-02-01", basis: "monthly", amountMinor: 1, currency: "EUR", routeId: ghost })).body,
+      (
+        await post(admin, `/hr/people/${p1.id}/terms`, {
+          effectiveFrom: "2031-02-01",
+          basis: "monthly",
+          amountMinor: 1,
+          currency: "EUR",
+          routeId: ghost,
+        })
+      ).body,
     ).toMatchObject({ error: { code: "route_not_found" } });
-    const [otherTerms] = (await get(admin, `/hr/people/${p2.id}/terms`)).body as Json[];
+    const [otherTerms] = (await get(admin, `/hr/people/${p2.id}/terms`)).body as unknown as Json[];
     expect(
-      (await post(admin, `/hr/people/${p1.id}/terms`, { effectiveFrom: "2031-02-01", basis: "monthly", amountMinor: 1, currency: "EUR", corrects: otherTerms!.id })).body,
+      (
+        await post(admin, `/hr/people/${p1.id}/terms`, {
+          effectiveFrom: "2031-02-01",
+          basis: "monthly",
+          amountMinor: 1,
+          currency: "EUR",
+          corrects: otherTerms!.id,
+        })
+      ).body,
     ).toMatchObject({ error: { code: "terms_not_found" } });
-    expect((await post(admin, `/hr/people/${ghost}/terms`, { effectiveFrom: "2031-02-01", basis: "monthly", amountMinor: 1, currency: "EUR" })).status).toBe(404);
+    expect(
+      (
+        await post(admin, `/hr/people/${ghost}/terms`, {
+          effectiveFrom: "2031-02-01",
+          basis: "monthly",
+          amountMinor: 1,
+          currency: "EUR",
+        })
+      ).status,
+    ).toBe(404);
     // Contract refinements: invoice terms carry no amount; a monthly one needs one.
-    expect((await post(admin, `/hr/people/${p1.id}/terms`, { effectiveFrom: "2031-02-01", basis: "monthly", currency: "EUR" })).status).toBe(400);
+    expect(
+      (
+        await post(admin, `/hr/people/${p1.id}/terms`, {
+          effectiveFrom: "2031-02-01",
+          basis: "monthly",
+          currency: "EUR",
+        })
+      ).status,
+    ).toBe(400);
   });
 
   it("a terms row is never updated, even by the database role the API uses", async () => {
@@ -161,29 +211,55 @@ describe("a member reads only their own person", () => {
     expect(mine.body).toMatchObject({ id: p2.id, userId: memberId });
     const terms = await get(member, `/hr/people/${p2.id}/terms`);
     expect(terms.status).toBe(200);
-    expect((terms.body as Json[]).length).toBe(2);
+    expect((terms.body as unknown as Json[]).length).toBe(2);
     expect((await get(member, `/hr/people/${p1.id}`)).status).toBe(404);
     expect((await get(member, `/hr/people/${p1.id}/terms`)).status).toBe(404);
     const write = await post(member, "/hr/people", { displayName: "Nope" });
     expect(write.status).toBe(403);
     expect(write.body).toMatchObject({ error: { code: "manager_only" } });
-    expect((await post(member, `/hr/people/${p2.id}/terms`, { effectiveFrom: "2031-02-01", basis: "monthly", amountMinor: 1, currency: "EUR" })).status).toBe(403);
-    expect((await post(member, "/hr/pay-routes", { name: "Mine", kind: "direct", payCurrency: "EUR", payByDay: 28 })).status).toBe(403);
+    expect(
+      (
+        await post(member, `/hr/people/${p2.id}/terms`, {
+          effectiveFrom: "2031-02-01",
+          basis: "monthly",
+          amountMinor: 1,
+          currency: "EUR",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await post(member, "/hr/pay-routes", {
+          name: "Mine",
+          kind: "direct",
+          payCurrency: "EUR",
+          payByDay: 28,
+        })
+      ).status,
+    ).toBe(403);
     // Routes are configuration every member reads (D-24).
     const routes = await get(member, "/hr/pay-routes");
     expect(routes.status).toBe(200);
-    expect((routes.body as Json[]).map((r) => r.id)).toEqual([routeId]);
+    expect((routes.body as unknown as Json[]).map((r) => r.id)).toEqual([routeId]);
   });
 
   it("GET /hr/access: M has a record, the payer operates a route", async () => {
-    expect((await get(member, "/hr/access")).body).toMatchObject({ manager: false, hasRecord: true, operator: false });
-    expect((await get(payer, "/hr/access")).body).toMatchObject({ manager: false, hasRecord: false, operator: true });
+    expect((await get(member, "/hr/access")).body).toMatchObject({
+      manager: false,
+      hasRecord: true,
+      operator: false,
+    });
+    expect((await get(payer, "/hr/access")).body).toMatchObject({
+      manager: false,
+      hasRecord: false,
+      operator: true,
+    });
   });
 
   it("a member delegated hr.manage by a user allow rule sees everyone (D-25)", async () => {
     const list = await get(delegate, "/hr/people");
     expect(list.status).toBe(200);
-    expect((list.body as Json[]).map((p) => p.id).sort()).toEqual([p1.id, p2.id].sort());
+    expect((list.body as unknown as Json[]).map((p) => p.id).sort()).toEqual([p1.id, p2.id].sort());
     expect((await get(delegate, `/hr/people/${p1.id}/terms`)).status).toBe(200);
   });
 });
@@ -196,7 +272,16 @@ describe("tenant isolation", () => {
     expect((await get(other, `/hr/people/${p1.id}`)).status).toBe(404);
     expect((await get(other, `/hr/people/${p1.id}/terms`)).status).toBe(404);
     expect((await get(other, "/hr/pay-routes")).body).toEqual([]);
-    expect((await post(other, `/hr/people/${p1.id}/terms`, { effectiveFrom: "2031-02-01", basis: "monthly", amountMinor: 1, currency: "EUR" })).status).toBe(404);
+    expect(
+      (
+        await post(other, `/hr/people/${p1.id}/terms`, {
+          effectiveFrom: "2031-02-01",
+          basis: "monthly",
+          amountMinor: 1,
+          currency: "EUR",
+        })
+      ).status,
+    ).toBe(404);
   });
 });
 

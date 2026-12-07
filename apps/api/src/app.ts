@@ -51,6 +51,7 @@ import { createConnectorsModule } from "./modules/connectors";
 import { createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
+import { createHrModule } from "./modules/hr";
 import { createAuth, createIdentityModule, IdentityService } from "./modules/identity";
 import { createKeychainModule } from "./modules/keychain";
 import { createMcpModule } from "./modules/mcp";
@@ -384,6 +385,9 @@ export async function buildApp(
     modelGateway,
     memory,
   });
+  // Phase 07.19 (ADR-0054): HR people, pay routes, terms and the HR agent; built before the Agent Channel, which later
+  // serves the HR agent's tools (07.19-15), and its approval kinds register on `approvals` (07.19-08, -14, -17).
+  const hr = createHrModule(core, { approvals: approvals.service });
   const modules: ApiModule[] = [
     createIdentityModule({
       identity,
@@ -402,6 +406,7 @@ export async function buildApp(
     createSearchModule(core, { modelLabel: (ref) => modelGateway.labelOf(ref) }), // Phase 4: full-text search (CHAT-11, D-04); AI chats of their owner (05-10)
     createModelGatewayModule(core, modelGateway), // Phase 5: AI chat models and ChatGPT plan status
     createDictationModule(core, { gateway: modelGateway }), // 07.13.1.1.5: dictation settings, language, transcription
+    hr.module, // Phase 07.19: HR (built above)
     createAiChatModule(core, { gateway: modelGateway, storage: artifactModule.storage }), // Phase 5: direct AI chat (AICHAT-02/03/07/08)
     // B2; 07.2: a bot deletion closes its pending approvals; 07.8-11: and purges its sandbox; 07.8-28: its sessions
     createAgentModule(core, { approvals: approvals.service, sandbox: sandbox.service, browser }),

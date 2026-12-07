@@ -20,7 +20,8 @@ export function startHrStack(env: Record<string, string> = {}): Promise<HrStack>
 
 async function expectStatus(res: Promise<Res>, status: number, what: string): Promise<Json> {
   const r = await res;
-  if (r.status !== status) throw new Error(`${what}: expected ${status}, got ${r.status}: ${JSON.stringify(r.body)}`);
+  if (r.status !== status)
+    throw new Error(`${what}: expected ${status}, got ${r.status}: ${JSON.stringify(r.body)}`);
   return r.body ?? {};
 }
 
