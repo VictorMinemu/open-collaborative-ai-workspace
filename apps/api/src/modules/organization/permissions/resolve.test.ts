@@ -722,9 +722,21 @@ describe("unit leads and explicit rules", () => {
   it("07.19 WR-09: hr.manage comes only from an organization-wide allow; a unit-scoped one (any subject) grants nothing", () => {
     const member = user("standard", { memberUnitPaths: [[D, T]] });
     for (const r of [
-      rule({ permission: "hr.manage", effect: "allow", scopeUnitId: T, subjectKind: "user", subjectId: "u-1" }),
+      rule({
+        permission: "hr.manage",
+        effect: "allow",
+        scopeUnitId: T,
+        subjectKind: "user",
+        subjectId: "u-1",
+      }),
       rule({ permission: "hr.manage", effect: "allow", scopeUnitId: D }),
-      rule({ permission: "hr.*", effect: "allow", scopeUnitId: D, subjectKind: "role", subjectId: "standard" }),
+      rule({
+        permission: "hr.*",
+        effect: "allow",
+        scopeUnitId: D,
+        subjectKind: "role",
+        subjectId: "standard",
+      }),
     ]) {
       expect(allowed(member, orgResource(), "hr.manage", [r]), JSON.stringify(r)).toBe(false);
     }

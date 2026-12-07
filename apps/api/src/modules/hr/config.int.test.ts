@@ -54,11 +54,10 @@ async function insertAttachment(org: string, uploader: string): Promise<string> 
     [conversationId, org, uploader],
   );
   // The uploader owns the chat (as `POST /ai-chats` leaves it), so the file is theirs to cite.
-  await su.query("insert into app.ai_chats (conversation_id, organization_id, owner_user_id) values ($1, $2, $3)", [
-    conversationId,
-    org,
-    uploader,
-  ]);
+  await su.query(
+    "insert into app.ai_chats (conversation_id, organization_id, owner_user_id) values ($1, $2, $3)",
+    [conversationId, org, uploader],
+  );
   const res = await su.query(
     `insert into app.attachments (organization_id, conversation_id, uploader_id, filename, declared_type, size_bytes,
        status)

@@ -768,8 +768,12 @@ describe("HR row policies as ocw_app (07.19 D-24, D-40, PD-08, PD-14)", () => {
         ORG_A,
         user,
         async (q) => {
-          expect((await q("update app.hr_payouts set amount_minor = 1 where id = $1", [A_.payoutM])).rowCount).toBe(1);
-          expect((await q("update app.hr_fundings set total_minor = 1 where id = $1", [A_.funding])).rowCount).toBe(1);
+          expect(
+            (await q("update app.hr_payouts set amount_minor = 1 where id = $1", [A_.payoutM])).rowCount,
+          ).toBe(1);
+          expect(
+            (await q("update app.hr_fundings set total_minor = 1 where id = $1", [A_.funding])).rowCount,
+          ).toBe(1);
         },
         opts,
       );
