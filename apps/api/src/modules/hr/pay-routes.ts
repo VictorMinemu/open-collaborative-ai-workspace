@@ -4,6 +4,7 @@ import { asc, eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import { assertActiveMember } from "./access";
+import { rebuildProposedMonths } from "./stale";
 
 /**
  * Phase 07.19 (D-05, D-07, D-08, D-24; ADR-0054): pay routes. Configuration every member with `hr.read` reads (the
@@ -110,7 +111,7 @@ const ROUTE_FIELDS = [
  * only the fields that changed (`hr.route_updated { routeId, changed }`, field names only). 404 when not visible.
  */
 export async function patchPayRoute(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   id: string,
   body: HrPayRoutePatch,
@@ -156,5 +157,6 @@ export async function patchPayRoute(
     resourceId: row.id,
     metadata: { routeId: row.id, changed: changed.sort() },
   });
+  await rebuildProposedMonths(core, tx, null);
   return toPayRoute(updated);
 }

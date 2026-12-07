@@ -107,6 +107,13 @@ export const HrEngineRoute = z.strictObject({
   fxSource: HrFxSource.nullable(),
   commissionPercent: PercentString,
   commissionFixedMinor: AmountMinor.nonnegative(),
+  /**
+   * Who moves the route's money (07.19 review CR-01): part of the snapshot, so a payer or intermediary changed after the
+   * build stales its confirm, and Confirm snapshots the operators the managers saw. The engine never reads them.
+   * Absent in snapshots built before they were added.
+   */
+  payerUserId: Id.nullable().optional(),
+  intermediaryUserId: Id.nullable().optional(),
 });
 export type HrEngineRoute = z.infer<typeof HrEngineRoute>;
 

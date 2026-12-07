@@ -3,6 +3,7 @@ import { hrLedger, hrMonths, type Tx, tenantOf } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
+import { rebuildProposedMonths } from "./stale";
 
 /**
  * Phase 07.19 (D-06, D-08, D-27, PD-07; ADR-0054): adjustments are `agreed` ledger lines waiting for their month (extras
@@ -55,7 +56,7 @@ export function toAdjustment(r: LedgerRow): HrAdjustment {
  * The breakdown is the engine's text for the line. Audited `hr.adjustment_added` with ids, period and kind only.
  */
 export async function addAdjustment(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   personId: string,
   body: HrAdjustmentCreate,
@@ -106,5 +107,6 @@ export async function addAdjustment(
       correctsMonthId: row.correctsMonthId,
     },
   });
+  await rebuildProposedMonths(core, tx, row.period);
   return toAdjustment(row);
 }

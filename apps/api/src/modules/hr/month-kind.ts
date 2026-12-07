@@ -14,6 +14,7 @@ import { hrLedger, hrMonths, hrPayRoutes, hrQuestions, type Tx, tenantOf } from 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
+import { canonicalHash } from "../../lib/canonical-json";
 import { conflict } from "../../lib/errors";
 import {
   type ApplyResult,
@@ -24,7 +25,9 @@ import {
 } from "../approval";
 import type { PermissionService } from "../organization";
 import { decideHr, listHrManagers, withHrLens } from "./access";
+import { loadEngineInput } from "./load";
 import { openPayouts } from "./payouts";
+import { rebuildStaleMonth } from "./stale";
 
 /**
  * Phase 07.19 (D-09, D-26, D-27, D-36, PD-12, PD-17, Pitfall 5; ADR-0054): `hr.month_confirm`, the one Confirm of a
@@ -40,8 +43,10 @@ import { openPayouts } from "./payouts";
  *   nothing).
  * - The card and the inbox view are non-personal (PD-17): period, pay-by, headcount, totals per route and attention
  *   counts; never a person's name or amount. Per-person lines live only in the panel.
- * - `apply` re-locks the month, requires `proposed` and the same hash, writes the `confirmed` ledger lines of the next
- *   confirmation and one payout per person and route, and audits `hr.month_confirmed` with ids and counts only.
+ * - `apply` re-locks the month, requires `proposed`, the same hash and the same stored facts (07.19 review CR-01: a
+ *   fact edited since the build answers `month_stale`, and `settled` queues the rebuild), writes the `confirmed` ledger
+ *   lines of the next confirmation and one payout per person and route, and audits `hr.month_confirmed` with ids and
+ *   counts only.
  */
 
 export const HR_MONTH_CONFIRM_KIND = "hr.month_confirm";
@@ -336,10 +341,22 @@ export function monthConfirmKind(deps: {
         const ids = month?.output ? HrEngineOutput.parse(month.output).routes.map((r) => r.routeId) : [];
         if (ids.length === 0) return [];
         const ops = await tx
-          .select({ payer: hrPayRoutes.payerUserId, relay: hrPayRoutes.intermediaryUserId })
+          .select({
+            id: hrPayRoutes.id,
+            payer: hrPayRoutes.payerUserId,
+            relay: hrPayRoutes.intermediaryUserId,
+          })
           .from(hrPayRoutes)
           .where(inArray(hrPayRoutes.id, ids));
-        return [...new Set(ops.flatMap((o) => [o.payer, o.relay]).filter((id): id is string => !!id))];
+        // The operators Confirm snapshots (CR-01) and, for older snapshots, the routes' own.
+        const snapped = new Map(
+          ((month?.snapshot as HrEngineInput | null)?.routes ?? []).map((r) => [r.routeId, r]),
+        );
+        const people = ops.flatMap((o) => {
+          const s = snapped.get(o.id);
+          return [o.payer, o.relay, s?.payerUserId ?? null, s?.intermediaryUserId ?? null];
+        });
+        return [...new Set(people.filter((id): id is string => !!id))];
       });
       return read.ok ? read.value.map((id) => `user:${id}`) : [];
     },
@@ -385,6 +402,14 @@ export function monthConfirmKind(deps: {
         if (month?.status !== "proposed") return { ok: false, code: "month_not_proposed" };
         if (monthHash(month) !== row.actionHash) return { ok: false, code: "month_rebuilt" };
         const snapshot = HrEngineInput.parse(month.snapshot);
+        // CR-01: the stored facts are part of what is confirmed. Recomputed under the month lock with the month's own
+        // frozen rates: a fact changed since the build refuses the Confirm (`settled` queues the rebuild).
+        const fresh = await loadEngineInput(tx, {
+          period: month.period,
+          quotes: snapshot.quotes,
+          routeIssues: snapshot.routeIssues,
+        });
+        if (canonicalHash(fresh) !== month.snapshotHash) return { ok: false, code: "month_stale" };
         const output = HrEngineOutput.parse(month.output);
         const seq = month.confirmationSeq + 1;
         if (output.lines.length > 0) {
@@ -441,6 +466,12 @@ export function monthConfirmKind(deps: {
         });
         return { ok: true };
       });
+    },
+
+    // CR-01: a Confirm refused because the facts changed rebuilds the month at once, so a fresh card replaces it.
+    async settled(tx, row, ctx) {
+      if (row.status !== "failed" || row.resultCode !== "month_stale") return;
+      await withHrLens(tx, perms, ctx.deciderUserId, () => rebuildStaleMonth(core, tx, row.resourceId));
     },
   };
 }

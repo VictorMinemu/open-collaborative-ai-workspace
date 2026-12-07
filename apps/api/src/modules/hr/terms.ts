@@ -4,6 +4,7 @@ import { and, asc, eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { requireLiveRoute } from "./pay-routes";
+import { rebuildProposedMonths } from "./stale";
 
 /**
  * Phase 07.19 (D-03, D-20, D-24, D-40; ADR-0054): a person's effective-dated terms, append-only. A change or a
@@ -53,7 +54,7 @@ export async function listTerms(tx: Tx, personId: string): Promise<HrTerms[]> {
  * of a gated raise step (`from_raise_rule_id`, `raise_step_on`); its amount is the engine's, computed by the caller.
  */
 export async function appendTerms(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   personId: string,
   body: HrTermsCreate,
@@ -104,5 +105,6 @@ export async function appendTerms(
       ...(raiseStep ? { raiseRuleId: raiseStep.ruleId } : {}),
     },
   });
+  await rebuildProposedMonths(core, tx, null);
   return toTerms(row);
 }

@@ -4,6 +4,7 @@ import { and, asc, eq, inArray, isNotNull, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import { findPerson } from "./people";
+import { rebuildProposedMonths } from "./stale";
 
 /**
  * Phase 07.19 (PD-04, D-22, D-24; ADR-0054): raise rules on a person xor a group, append-only. Nothing here updates or
@@ -91,7 +92,7 @@ async function assertNotSuperseded(tx: Tx, id: string): Promise<void> {
  * an effective rule of the same target. Audited `hr.raise_rule_added` with ids and the kind.
  */
 export async function addRaiseRule(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   body: HrRaiseRuleCreate,
   createdBy: string,
@@ -150,6 +151,7 @@ export async function addRaiseRule(
       supersedes: row.supersedes,
     },
   });
+  await rebuildProposedMonths(core, tx, null);
   return toRaiseRule(row);
 }
 
@@ -158,7 +160,7 @@ export async function addRaiseRule(
  * lens). Audited `hr.raise_rule_disabled`.
  */
 export async function disableRaiseRule(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   id: string,
   createdBy: string,
@@ -192,5 +194,6 @@ export async function disableRaiseRule(
     resourceId: old.id,
     metadata: { ruleId: row.id, supersedes: old.id, personId: old.personId, groupId: old.groupId },
   });
+  await rebuildProposedMonths(core, tx, null);
   return toRaiseRule(row);
 }

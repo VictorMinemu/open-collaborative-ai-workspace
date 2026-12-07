@@ -34,7 +34,7 @@ import { toTerms } from "./terms";
  *   left during the period is still paid for the days worked).
  * - Terms: every row effective on or before the period's last day (the engine reads the timeline).
  * - Raise rules: the person's own and their groups', with disabled and superseded rows resolved away (PD-04).
- * - Inputs and `agreed` adjustments of the period only; non-archived routes.
+ * - Inputs and `agreed` adjustments of the period only; non-archived routes with their payer and intermediary.
  * - `quotes` and `routeIssues`: the month's frozen FX quotes and the routes left without one and why (`monthQuotes`,
  *   07.19-11), passed in by the build; none by default.
  */
@@ -168,6 +168,8 @@ export async function loadEngineInput(
         fxSource: r.fxSource ?? null,
         commissionPercent: r.commissionPercent ?? "0",
         commissionFixedMinor: r.commissionFixedMinor ?? 0,
+        payerUserId: r.payerUserId ?? null,
+        intermediaryUserId: r.intermediaryUserId ?? null,
       }),
     ),
     quotes: [...(p.quotes ?? [])],

@@ -9,8 +9,8 @@ import { HR_FUNDING_MARK_KIND, HR_PAYOUT_MARK_KIND } from "./mark-kinds";
  * Phase 07.19 (D-05, D-27, D-39, PD-14 … PD-16, Pitfall 12; ADR-0054): the money a confirmation opens.
  *
  * - One payout per person and route with the person's total on that route. `payee_label` (the person's display name)
- *   and `operator_user_id` (who marks it paid: the intermediary on a via-intermediary route, the payer otherwise) are
- *   snapshotted now, so an operator never needs to read `hr_people`.
+ *   and `operator_user_id` (who marks it paid: the intermediary on a via-intermediary route, the payer otherwise, as
+ *   the month's snapshot names them) are snapshotted now, so an operator never needs to read `hr_people`.
  * - One funding per via-intermediary route: the aggregate the payer sends the intermediary (counter-value + commission
  *   at the month's frozen rate, `fx_rate_id` = that `hr_fx_rates` row), or `awaiting_rate` with no amounts while the
  *   month has no rate (a manager's manual rate funds it later, `fundAwaitingRoute`). Payer and intermediary are
@@ -106,6 +106,21 @@ export async function openPayouts(
   if (rows.length === 0) return { ok: true, count: 0, fundings: 0 };
 
   const routeIds = [...new Set(rows.map((r) => r.routeId))];
+  // CR-01: who moves the money is the month's snapshot (what the managers confirmed), never the route as it is now;
+  // the live row only fills in a snapshot built before the operators were part of it.
+  const snapped = new Map(snapshot.routes.map((r) => [r.routeId, r]));
+  const fromSnapshot = <
+    T extends { id: string; payerUserId: string | null; intermediaryUserId: string | null },
+  >(
+    r: T,
+  ): T => {
+    const s = snapped.get(r.id);
+    return {
+      ...r,
+      payerUserId: s?.payerUserId !== undefined ? s.payerUserId : r.payerUserId,
+      intermediaryUserId: s?.intermediaryUserId !== undefined ? s.intermediaryUserId : r.intermediaryUserId,
+    };
+  };
   const routes = new Map(
     (
       await tx
@@ -119,7 +134,7 @@ export async function openPayouts(
         })
         .from(hrPayRoutes)
         .where(inArray(hrPayRoutes.id, routeIds))
-    ).map((r) => [r.id, r]),
+    ).map((r) => [r.id, fromSnapshot(r)]),
   );
   const names = new Map(
     (
