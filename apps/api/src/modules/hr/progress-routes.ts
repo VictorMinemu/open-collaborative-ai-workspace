@@ -16,6 +16,7 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, type Core, tenant } from "../../core";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
+import { loadDirectory } from "../chat";
 import { orgResource, type PermissionService } from "../organization";
 import { requireHrManager, userOf, withHrLens } from "./access";
 import { requestBuild } from "./build";
@@ -438,6 +439,9 @@ async function myPayouts(tx: Tx, userId: string): Promise<HrMyPayouts> {
     [...keys.values()].map((k) => k.monthId),
   );
   const routes = await routesById(tx, [...new Set([...keys.values()].map((k) => k.routeId))]);
+  // The other side of each funding by its member name (the card says the same, 07.19-14), read once.
+  const dir = fundings.length > 0 ? await loadDirectory(tx) : null;
+  const nameOf = (id: string | null) => (id ? (dir?.users.get(id)?.displayName ?? null) : null);
   const requestIds = [...fundings.map((f) => fundingRequestId(f)), ...payouts.map((p) => p.requestId)].filter(
     (id): id is string => id !== null,
   );
@@ -488,12 +492,14 @@ async function myPayouts(tx: Tx, userId: string): Promise<HrMyPayouts> {
         approvals.push({ kind: "payout", id: p.id, approvalId: p.requestId, actionHash: hash });
     }
     const relays = funding ? funding.intermediaryUserId === userId : route.kind === "via_intermediary";
+    const counterpart = funding ? nameOf(relays ? funding.payerUserId : funding.intermediaryUserId) : null;
     steps.push({
       monthId,
       period,
       routeId,
       routeName: route.name.slice(0, 80),
       role: relays ? "intermediary" : "payer",
+      counterpartLabel: counterpart ? counterpart.slice(0, 160) : null,
       funding: funding ? fundingProgress(funding) : null,
       payouts: operated.slice(0, 1000).map(payoutProgress),
       approvals: approvals.slice(0, 1001),

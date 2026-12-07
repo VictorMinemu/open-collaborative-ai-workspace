@@ -154,7 +154,10 @@ describe("My payouts", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ kind: "funding_send", status: "done", approvalId: null });
     expect(rows[0]?.statusText).toBe("Sent ✓ 26 Dec");
-    const waiting = myStepRows(step({ role: "intermediary", counterpartLabel: "Avery Payer", funding: funding() }), TZ);
+    const waiting = myStepRows(
+      step({ role: "intermediary", counterpartLabel: "Avery Payer", funding: funding() }),
+      TZ,
+    );
     expect(waiting[0]).toMatchObject({ kind: "funding_receive", status: "waiting" });
     const problem = myStepRows(
       step({ payouts: [payout(5, { status: "problem", problemNote: "Bank refused it" })] }),
@@ -189,7 +192,12 @@ describe("My payouts", () => {
   it("phones: rows stack, buttons full width at 44 px, nothing scrolls sideways", () => {
     const p = payout(10);
     const html = render({
-      steps: [step({ payouts: [p], approvals: [{ kind: "payout", id: p.id, approvalId: ID(15), actionHash: HASH("e") }] })],
+      steps: [
+        step({
+          payouts: [p],
+          approvals: [{ kind: "payout", id: p.id, approvalId: ID(15), actionHash: HASH("e") }],
+        }),
+      ],
     });
     const row = rowOf(html, p.id);
     expect(row).toContain("flex-col");
