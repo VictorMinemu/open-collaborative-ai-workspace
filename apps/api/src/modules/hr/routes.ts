@@ -1,9 +1,16 @@
 import {
   HrAccess,
+  HrAdjustment,
+  HrAdjustmentCreate,
   HrGroup,
   HrGroupCreate,
   HrGroupPatch,
+  HrHistory,
+  HrInputsParams,
+  HrInputsPut,
+  HrLog,
   HrMe,
+  HrMonthlyInputs,
   HrPayRoute,
   HrPayRouteCreate,
   HrPayRoutePatch,
@@ -11,6 +18,9 @@ import {
   HrPersonCreate,
   HrPersonGroupsPut,
   HrPersonPatch,
+  HrRaiseRule,
+  HrRaiseRuleCreate,
+  HrRaiseRuleQuery,
   HrSettings,
   HrSettingsPatch,
   HrSetupRequest,
@@ -25,10 +35,22 @@ import { type App, authOf, type Core, tenant } from "../../core";
 import { notFound } from "../../lib/errors";
 import { orgResource, type PermissionService } from "../organization";
 import { decideHr, hrAccess, requireHrManager, userOf, withHrLens } from "./access";
+import { addAdjustment } from "./adjustments";
 import { createGroup, listGroups, patchGroup } from "./groups";
+import { personHistory, personLog } from "./history";
+import { putInputs, readInputs } from "./inputs";
 import { hrMe } from "./me";
 import { createPayRoute, listPayRoutes, patchPayRoute } from "./pay-routes";
-import { createPerson, findPerson, getPerson, listPeople, patchPerson, setPersonGroups } from "./people";
+import {
+  createPerson,
+  findPerson,
+  getPerson,
+  listPeople,
+  patchPerson,
+  requirePerson,
+  setPersonGroups,
+} from "./people";
+import { addRaiseRule, disableRaiseRule, listEffectiveRules } from "./rules";
 import { readHrSettings, writeHrSettings } from "./settings";
 import { setupHr } from "./setup";
 import { appendTerms, listTerms } from "./terms";
@@ -181,5 +203,79 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
         if (!(await findPerson(tx, req.params.id))) throw notFound("Person not found", "person_not_found");
         return appendTerms(core, tx, req.params.id, req.body, { userId: userOf(req) });
       }),
+  );
+
+  // Raise rules (PD-04): append-only. A person's effective rules are read by managers and the person; a group's (or
+  // every rule) by managers only.
+  app.get(
+    "/hr/raise-rules",
+    { ...user, schema: { tags, querystring: HrRaiseRuleQuery, response: { 200: z.array(HrRaiseRule) } } },
+    async (req) => {
+      const { personId, groupId } = req.query;
+      if (personId) return asReader(req, personId, (tx) => listEffectiveRules(tx, { personId }));
+      return asManager(req, (tx) => listEffectiveRules(tx, groupId ? { groupId } : {}));
+    },
+  );
+  app.post(
+    "/hr/raise-rules",
+    { ...user, schema: { tags, body: HrRaiseRuleCreate, response: { 200: HrRaiseRule } } },
+    async (req) => asManager(req, (tx) => addRaiseRule(core, tx, req.body, userOf(req))),
+  );
+  app.post(
+    "/hr/raise-rules/:id/disable",
+    { ...user, schema: { tags, params: IdParams, response: { 200: HrRaiseRule } } },
+    async (req) => asManager(req, (tx) => disableRaiseRule(core, tx, req.params.id, userOf(req))),
+  );
+
+  // Monthly inputs (D-22, D-06): one row per person and open month; the person reads their own.
+  app.get(
+    "/hr/people/:id/inputs/:period",
+    { ...user, schema: { tags, params: HrInputsParams, response: { 200: HrMonthlyInputs } } },
+    async (req) =>
+      asReader(req, req.params.id, async (tx) => {
+        const person = await requirePerson(tx, req.params.id);
+        return readInputs(tx, person.id, req.params.period);
+      }),
+  );
+  app.put(
+    "/hr/people/:id/inputs/:period",
+    {
+      ...user,
+      schema: { tags, params: HrInputsParams, body: HrInputsPut, response: { 200: HrMonthlyInputs } },
+    },
+    async (req) =>
+      asManager(req, async (tx) => {
+        const person = await requirePerson(tx, req.params.id);
+        return putInputs(core, tx, person.id, req.params.period, req.body, userOf(req));
+      }),
+  );
+
+  // Adjustments (D-08, D-27): agreed ledger lines for an open month; a closed month is corrected in a later one.
+  app.post(
+    "/hr/people/:id/adjustments",
+    {
+      ...user,
+      schema: { tags, params: IdParams, body: HrAdjustmentCreate, response: { 200: HrAdjustment } },
+    },
+    async (req) =>
+      asManager(req, async (tx) => {
+        const person = await requirePerson(tx, req.params.id);
+        return addAdjustment(core, tx, person.id, req.body, { userId: userOf(req) });
+      }),
+  );
+
+  // History (manager or the person) and log (managers), both from the HR tables (spec §13).
+  app.get(
+    "/hr/people/:id/history",
+    { ...user, schema: { tags, params: IdParams, response: { 200: HrHistory } } },
+    async (req) =>
+      asReader(req, req.params.id, async (tx) =>
+        personHistory(tx, (await requirePerson(tx, req.params.id)).id),
+      ),
+  );
+  app.get(
+    "/hr/people/:id/log",
+    { ...user, schema: { tags, params: IdParams, response: { 200: HrLog } } },
+    async (req) => asManager(req, async (tx) => personLog(tx, (await requirePerson(tx, req.params.id)).id)),
   );
 }

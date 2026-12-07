@@ -6,7 +6,11 @@ import {
   HrChange,
   HrGroupCreate,
   HrGroupPatch,
+  HrHistory,
+  HrInputsParams,
   HrInputsPut,
+  HrLog,
+  HrLogEntry,
   HrManualRateCreate,
   HrMonthProgress,
   HrMonthView,
@@ -16,6 +20,7 @@ import {
   HrPersonGroupsPut,
   HrPersonPatch,
   HrRaiseRuleCreate,
+  HrRaiseRuleQuery,
   HrSettings,
   HrSettingsPatch,
   HrSetupRequest,
@@ -558,6 +563,67 @@ describe("person groups (07.19-07)", () => {
     expect(HrPersonGroupsPut.safeParse({ groupIds: [ID.a, ID.a] }).success).toBe(false);
     expect(HrPersonGroupsPut.safeParse({ groupIds: [ID.a], extra: 1 }).success).toBe(false);
     expect(HrPersonGroupsPut.safeParse({}).success).toBe(false);
+  });
+});
+
+describe("raise rule queries, inputs params, history and log (07.19-07)", () => {
+  it("HrRaiseRuleQuery filters by a person or a group, never both", () => {
+    expect(HrRaiseRuleQuery.parse({ personId: ID.a })).toEqual({ personId: ID.a });
+    expect(HrRaiseRuleQuery.parse({})).toEqual({});
+    expect(HrRaiseRuleQuery.safeParse({ personId: ID.a, groupId: ID.b }).success).toBe(false);
+  });
+
+  it("HrInputsParams takes an id and a period", () => {
+    expect(HrInputsParams.safeParse({ id: ID.a, period: "2031-01" }).success).toBe(true);
+    expect(HrInputsParams.safeParse({ id: ID.a, period: "2031-13" }).success).toBe(false);
+  });
+
+  it("HrHistory and HrLog round-trip", () => {
+    const history = {
+      personId: ID.a,
+      periods: [
+        {
+          period: "2031-01",
+          monthId: ID.b,
+          confirmationSeq: 1,
+          lines: [
+            {
+              personId: ID.a,
+              routeId: ID.c,
+              kind: "base",
+              amountMinor: 100000,
+              currency: "EUR",
+              breakdown: "Monthly",
+              source: "terms",
+            },
+          ],
+          payouts: [
+            {
+              payoutId: ID.d,
+              monthId: ID.b,
+              period: "2031-01",
+              routeName: "Direct EUR",
+              amountMinor: 100000,
+              currency: "EUR",
+              status: "paid",
+              paidAt: AT,
+            },
+          ],
+        },
+      ],
+    };
+    expect(HrHistory.parse(history)).toEqual(history);
+    const entry = {
+      at: AT,
+      kind: "adjustment",
+      refId: ID.e,
+      period: "2031-02",
+      byUserId: ID.a,
+      byAgentId: null,
+      summary: "Bonus 100.00 EUR",
+    };
+    expect(HrLog.parse([entry])).toEqual([entry]);
+    expect(HrLogEntry.safeParse({ ...entry, kind: "audit" }).success).toBe(false);
   });
 });
 
