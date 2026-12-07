@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  addDays,
-  addMonthsClamped,
-  daysInMonth,
-  monthsBetween,
-  periodDays,
-  periodOf,
-} from "./dates";
+import { addDays, addMonthsClamped, daysInMonth, monthsBetween, periodDays, periodOf } from "./dates";
 
 describe("HR dates", () => {
   it("knows the days of each month, leap years included", () => {
