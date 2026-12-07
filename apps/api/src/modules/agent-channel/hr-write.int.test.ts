@@ -242,3 +242,90 @@ describe("ocw_hr_propose: the agent proposes, a manager confirms (D-26, D-39)", 
     expect(res.body).toEqual(refused("not_found"));
   });
 });
+
+describe("ocw_hr_ask: a manager's question to a person, as the platform (D-30, PD-19)", () => {
+  const QUESTION = "Did you agree an extra this month?";
+
+  it("a manager's untainted DM turn records one question and the platform posts it in the person's DM", async () => {
+    const event = await adaTurn();
+    const res = await hrCall("ask", event, { personId: s.people.mara, question: QUESTION });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ ok: true });
+    const questions = await rows(
+      `select id, kind, person_id, target_user_id, asked_by_user_id, asked_by_agent_id, text, status
+         from app.hr_questions where kind = 'free'`,
+    );
+    expect(questions).toHaveLength(1);
+    const q = questions[0]!;
+    expect(q).toMatchObject({
+      kind: "free",
+      person_id: s.people.mara,
+      target_user_id: s.maraId,
+      asked_by_user_id: s.adminId,
+      asked_by_agent_id: s.agentId,
+      text: QUESTION,
+      status: "open",
+    });
+
+    expect(await s.stack.built.core.jobs.drain("hr.notify")).toBe(1);
+    const maraDm = await s.dmWith(s.mara, s.agentId);
+    const posts = await rows(
+      "select id, body, author_kind, author_id from app.messages where conversation_id = $1 and body like 'Question from HR%'",
+      [maraDm],
+    );
+    expect(posts).toEqual([
+      {
+        id: expect.any(String),
+        body: `Question from HR (asked by Ada Fernhill): ${QUESTION}`,
+        author_kind: "agent",
+        author_id: s.agentId,
+      },
+    ]);
+    const [after] = await rows("select conversation_id, message_id from app.hr_questions where id = $1", [
+      q.id,
+    ]);
+    expect(after).toEqual({ conversation_id: maraDm, message_id: posts[0]!.id });
+
+    const [audit] = await rows(
+      "select metadata from app.audit_events where action = 'hr.question_asked' and resource_id = $1",
+      [q.id],
+    );
+    expect(audit!.metadata).toMatchObject({
+      questionId: q.id,
+      personId: s.people.mara,
+      eventId: event.eventId,
+    });
+    expect(JSON.stringify(audit!.metadata)).not.toContain("extra");
+  });
+
+  it("a person without an account is no_account", async () => {
+    const res = await hrCall("ask", await adaTurn(), { personId: s.people.kai, question: QUESTION });
+    expect(res.body).toEqual(refused("no_account"));
+  });
+
+  it("a tainted turn is refused (tainted) and records nothing", async () => {
+    const event = await adaTurn();
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [event.eventId]);
+    const before = await rows("select id from app.hr_questions");
+    const res = await hrCall("ask", event, { personId: s.people.mara, question: QUESTION });
+    expect(res.body).toEqual(refused("tainted"));
+    expect(await rows("select id from app.hr_questions")).toHaveLength(before.length);
+  });
+
+  it("at most two asks per turn: the third is limit_reached", async () => {
+    const event = await adaTurn();
+    const one = await hrCall("ask", event, { personId: s.people.mara, question: "First question?" });
+    const two = await hrCall("ask", event, { personId: s.people.xavi, question: "Second question?" });
+    const three = await hrCall("ask", event, { personId: s.people.mara, question: "Third question?" });
+    expect([one.body!.ok, two.body!.ok]).toEqual([true, true]);
+    expect(three.body).toEqual(refused("limit_reached"));
+    expect(await rows("select id from app.hr_questions where text = 'Third question?'")).toEqual([]);
+  });
+
+  it("a member's turn is manager_only; a manager outside a 1:1 DM is personal_dm_only", async () => {
+    const member = await hrCall("ask", await maraTurn(), { personId: s.people.xavi, question: QUESTION });
+    expect(member.body).toEqual(refused("manager_only"));
+    const channel = await hrCall("ask", await adaChannel(), { personId: s.people.mara, question: QUESTION });
+    expect(channel.body).toEqual(refused("personal_dm_only"));
+  });
+});
