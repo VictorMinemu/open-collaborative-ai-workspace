@@ -53,6 +53,12 @@ async function insertAttachment(org: string, uploader: string): Promise<string> 
     "insert into app.conversations (id, organization_id, kind, name, created_by) values ($1, $2, 'ai_chat', 'Invoices', $3)",
     [conversationId, org, uploader],
   );
+  // The uploader owns the chat (as `POST /ai-chats` leaves it), so the file is theirs to cite.
+  await su.query("insert into app.ai_chats (conversation_id, organization_id, owner_user_id) values ($1, $2, $3)", [
+    conversationId,
+    org,
+    uploader,
+  ]);
   const res = await su.query(
     `insert into app.attachments (organization_id, conversation_id, uploader_id, filename, declared_type, size_bytes,
        status)
@@ -278,6 +284,23 @@ describe("monthly inputs", () => {
     expect(ok.body).toMatchObject({
       invoice: { amountMinor: SECRET_AMOUNT, currency: "EUR", attachmentId: mine, note: "December" },
     });
+  });
+
+  it("code review IN-04: an invoice names only a file the manager can read", async () => {
+    // Milo's own upload in his own AI chat: a file of this organization the manager cannot open.
+    const hisOwn = await insertAttachment(orgId, memberId);
+    const refused = await send(admin, "PUT", `/hr/people/${q.id}/inputs/2026-12`, {
+      invoice: { amountMinor: SECRET_AMOUNT, currency: "EUR", attachmentId: hisOwn },
+    });
+    expect(refused.status, JSON.stringify(refused.body)).toBe(400);
+    expect(refused.body).toMatchObject({ error: { code: "attachment_not_found" } });
+    const [row] = (
+      await su.query(
+        "select invoice_attachment_id from app.hr_monthly_inputs where person_id = $1 and period = '2026-12'",
+        [q.id],
+      )
+    ).rows;
+    expect(row?.invoice_attachment_id).not.toBe(hisOwn);
   });
 
   it("members read their own inputs and write none", async () => {
