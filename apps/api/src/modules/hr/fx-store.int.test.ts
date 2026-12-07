@@ -352,7 +352,7 @@ describe("no rate is ever guessed: a failing source asks the route's payer once"
     const other = await post(admin, "/hr/pay-routes", {
       name: "Provider B",
       kind: "via_intermediary",
-      intermediaryUserId,
+      intermediaryUserId: intermediaryId,
       payCurrency: "USD",
       fundingCurrency: "EUR",
       fxSource: "airwallex",

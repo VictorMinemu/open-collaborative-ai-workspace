@@ -558,7 +558,11 @@ export type HrAdjustmentCreate = z.infer<typeof HrAdjustmentCreate>;
 
 // ── FX manual rate and build ───────────────────────────────────────────────────────────────────────────────────────
 
-/** A manager's manual rate (D-07): 1 base = rate quote, with an https evidence link. An agent's is a proposal (PD-26). */
+/**
+ * A manager's manual rate (D-07): 1 base = rate quote, with an https evidence link. An agent's is a proposal (PD-26).
+ * With `routeId` and `period` (both or neither, 07.19-11) it is that route's rate for that month: it supersedes the
+ * fetched one, answers the payer's open question and rebuilds the month while it is open.
+ */
 export const HrManualRateCreate = z
   .strictObject({
     base: HrCurrency,
@@ -566,10 +570,50 @@ export const HrManualRateCreate = z
     rate: DecimalString,
     rateAt: IsoDateTime,
     evidenceUrl: z.url({ protocol: /^https$/ }).max(500),
+    routeId: Id.optional(),
+    period: Period.optional(),
   })
   .refine((r) => r.base !== r.quote, { message: "base and quote must differ", path: ["quote"] })
-  .refine((r) => parseRational(r.rate).num > 0n, { message: "rate must be positive", path: ["rate"] });
+  .refine((r) => parseRational(r.rate).num > 0n, { message: "rate must be positive", path: ["rate"] })
+  .refine((r) => (r.routeId === undefined) === (r.period === undefined), {
+    message: "a route's rate names its month (routeId and period together)",
+    path: ["period"],
+  });
 export type HrManualRateCreate = z.infer<typeof HrManualRateCreate>;
+
+/** A stored FX rate (D-12): what a source answered or a manager entered; never its raw payload. */
+export const HrFxRate = z.strictObject({
+  id: Id,
+  base: HrCurrency,
+  quote: HrCurrency,
+  rate: DecimalString,
+  source: HrFxSource,
+  rateAt: IsoDateTime,
+  fetchedAt: IsoDateTime,
+  evidenceUrl: z.string().max(500).nullable(),
+  enteredBy: Id.nullable(),
+  routeId: Id.nullable(),
+  monthId: Id.nullable(),
+});
+export type HrFxRate = z.infer<typeof HrFxRate>;
+
+/** `GET /hr/fx/latest?base&quote`: the latest rate of the pair a month used or a person entered. */
+export const HrFxLatestQuery = z
+  .strictObject({ base: HrCurrency, quote: HrCurrency })
+  .refine((q) => q.base !== q.quote, { message: "base and quote must differ", path: ["quote"] });
+export type HrFxLatestQuery = z.infer<typeof HrFxLatestQuery>;
+
+/** `POST /hr/fx/manual` → the stored rate and whether its month was queued for a rebuild. */
+export const HrManualRateResult = z.strictObject({ rate: HrFxRate, rebuildQueued: z.boolean() });
+export type HrManualRateResult = z.infer<typeof HrManualRateResult>;
+
+/** `POST /hr/fx/refresh`: read the route's source now (stored, never frozen into a month). */
+export const HrFxRefreshRequest = z.strictObject({ routeId: Id });
+export type HrFxRefreshRequest = z.infer<typeof HrFxRefreshRequest>;
+
+/** The fresh rate and whether it jumped past the deviation limit from the last rate in use. */
+export const HrFxRefreshResult = z.strictObject({ rate: HrFxRate, deviation: z.boolean() });
+export type HrFxRefreshResult = z.infer<typeof HrFxRefreshResult>;
 
 /** `POST /hr/months/build` (PD-11): the period defaults to the current one in the organization's time zone. */
 export const HrBuildRequest = z.strictObject({ period: Period.optional() });

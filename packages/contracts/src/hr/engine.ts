@@ -110,6 +110,17 @@ export const HrEngineRoute = z.strictObject({
 });
 export type HrEngineRoute = z.infer<typeof HrEngineRoute>;
 
+/**
+ * A route fact the build found outside the engine (07.19-11, D-07, PD-22): the source's rate was refused for jumping
+ * past the deviation limit (`fx_deviation`), or the rate is missing and the route has nobody to ask
+ * (`route_no_payer`). Part of the snapshot, so the month's anomalies recompute bit for bit.
+ */
+export const HrRouteIssue = z.strictObject({
+  routeId: Id,
+  code: z.enum(["route_no_payer", "fx_deviation"]),
+});
+export type HrRouteIssue = z.infer<typeof HrRouteIssue>;
+
 /** The whole snapshot of a month build (D-27): validated strictly, bounded (T-07.19-04-04). */
 export const HrEngineInput = z
   .strictObject({
@@ -119,6 +130,8 @@ export const HrEngineInput = z
     groups: z.array(HrEngineGroup).max(500),
     routes: z.array(HrEngineRoute).max(200),
     quotes: z.array(FxQuote).max(50),
+    /** Absent when the build found none (older snapshots never carry it). */
+    routeIssues: z.array(HrRouteIssue).max(400).optional(),
   })
   .superRefine((input, ctx) => {
     const issue = (message: string, path: (string | number)[]) =>
@@ -126,6 +139,13 @@ export const HrEngineInput = z
     if (!uniqueBy(input.people, (p) => p.personId)) issue("person ids must be unique", ["people"]);
     if (!uniqueBy(input.groups, (g) => g.groupId)) issue("group ids must be unique", ["groups"]);
     if (!uniqueBy(input.routes, (r) => r.routeId)) issue("route ids must be unique", ["routes"]);
+    const routeIds = new Set(input.routes.map((r) => r.routeId));
+    const routeIssues = input.routeIssues ?? [];
+    if (!uniqueBy(routeIssues, (r) => `${r.routeId}:${r.code}`))
+      issue("route issues must be unique", ["routeIssues"]);
+    routeIssues.forEach((r, i) => {
+      if (!routeIds.has(r.routeId)) issue("route issue for a route outside the snapshot", ["routeIssues", i]);
+    });
     input.people.forEach((p, i) => {
       if (p.inputs && p.inputs.period !== input.period)
         issue("inputs of another period", ["people", i, "inputs"]);
@@ -667,6 +687,7 @@ function routeTotals(
   out: MonthBuilder,
   routes: readonly HrEngineRoute[],
   quotes: readonly FxQuote[],
+  issues: readonly HrRouteIssue[],
 ): HrRouteTotals[] {
   const pay = new Map<string, Totals>();
   const people = new Map<string, Set<string>>();
@@ -696,6 +717,11 @@ function routeTotals(
         funding = fundRoute(out, route, routePay[from] ?? 0, to, quote);
         fundingStatus = "ok";
       }
+    }
+    // The build's own findings for this route, in the contract's code order (a route without pay reports none).
+    for (const code of HrRouteIssue.shape.code.options) {
+      if (issues.some((i) => i.routeId === route.routeId && i.code === code))
+        out.anomaly(code, null, route.routeId);
     }
     totals.push({
       routeId: route.routeId,
@@ -766,7 +792,12 @@ export function computeMonth(raw: HrEngineInput): HrEngineOutput {
   for (const p of [...input.people].sort((a, b) => cmp(a.personId, b.personId))) {
     new PersonMonth(out, p, env).compute();
   }
-  const routeTotalsOut = routeTotals(out, routes, [...input.quotes].sort(quoteOrder));
+  const routeTotalsOut = routeTotals(
+    out,
+    routes,
+    [...input.quotes].sort(quoteOrder),
+    input.routeIssues ?? [],
+  );
   return {
     period: input.period,
     lines: out.lines,

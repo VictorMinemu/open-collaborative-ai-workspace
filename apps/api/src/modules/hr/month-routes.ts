@@ -1,12 +1,26 @@
-import { HrBuildAccepted, HrBuildRequest, HrMonthSummary, HrMonthView, Period } from "@ocw/contracts";
+import {
+  HrBuildAccepted,
+  HrBuildRequest,
+  HrFxLatestQuery,
+  HrFxRate,
+  HrFxRefreshRequest,
+  HrFxRefreshResult,
+  HrManualRateCreate,
+  HrManualRateResult,
+  HrMonthSummary,
+  HrMonthView,
+  Period,
+} from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, type Core, tenant } from "../../core";
 import { orgResource, type PermissionService } from "../organization";
 import { requireHrManager, userOf, withHrLens } from "./access";
-import { requestBuild } from "./build";
+import { queueMonthRebuild, requestBuild } from "./build";
+import { latestRate, recordManualRate, refreshRate } from "./fx-store";
 import { listMonths, monthView } from "./month-view";
+import { readHrSettingsRow } from "./settings";
 
 /**
  * Phase 07.19 (D-09, D-27, PD-11, PD-17; ADR-0054): the month routes. Managers only: `hr.read` first (the module's deny
@@ -48,5 +62,41 @@ export function registerHrMonthRoutes(app: App, core: Core, perms: PermissionSer
       schema: { tags, params: z.strictObject({ period: Period }), response: { 200: HrMonthView } },
     },
     async (req) => asManager(req, (tx) => monthView(tx, req.params.period)),
+  );
+
+  // FX (07.19-11; D-07, D-12, PD-03): every member with hr.read reads the rate in use of a pair; managers enter a
+  // manual rate (https evidence; a route's month is rebuilt) or read a route's source now. Nothing is ever guessed.
+  app.get(
+    "/hr/fx/latest",
+    { ...user, schema: { tags, querystring: HrFxLatestQuery, response: { 200: HrFxRate } } },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        await perms.assertCan(req, tx, "hr.read", orgResource());
+        return latestRate(tx, req.query);
+      }),
+  );
+  app.post(
+    "/hr/fx/manual",
+    { ...user, schema: { tags, body: HrManualRateCreate, response: { 200: HrManualRateResult } } },
+    async (req) =>
+      asManager(req, (tx) =>
+        recordManualRate(core, tx, {
+          userId: userOf(req),
+          body: req.body,
+          rebuild: (period) => queueMonthRebuild(core, tx, period),
+        }),
+      ),
+  );
+  app.post(
+    "/hr/fx/refresh",
+    { ...user, schema: { tags, body: HrFxRefreshRequest, response: { 200: HrFxRefreshResult } } },
+    async (req) =>
+      asManager(req, async (tx) => {
+        const settings = await readHrSettingsRow(tx);
+        return refreshRate(core, tx, {
+          routeId: req.body.routeId,
+          deviationPercent: settings?.fxDeviationPercent ?? "5",
+        });
+      }),
   );
 }

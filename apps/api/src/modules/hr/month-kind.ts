@@ -9,8 +9,8 @@ import {
   type HrRouteFunding,
   type Totals,
 } from "@ocw/contracts";
-import { hrLedger, hrMonths, hrPayRoutes, type Tx, tenantOf } from "@ocw/db";
-import { eq, inArray, sql } from "drizzle-orm";
+import { hrLedger, hrMonths, hrPayRoutes, hrQuestions, type Tx, tenantOf } from "@ocw/db";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { conflict } from "../../lib/errors";
@@ -108,7 +108,7 @@ export function totalsText(totals: Totals): string {
 }
 
 const ATTENTION: Record<HrAnomalyCode, [string, string]> = {
-  no_terms: ["person without terms", "people without terms"],
+  no_terms: ["without terms", "without terms"],
   no_route: ["person without a route", "people without a route"],
   route_no_payer: ["route without a payer", "routes without a payer"],
   route_no_intermediary: ["route without an intermediary", "routes without an intermediary"],
@@ -119,13 +119,21 @@ const ATTENTION: Record<HrAnomalyCode, [string, string]> = {
   currency_mismatch: ["currency mismatch", "currency mismatches"],
   raise_currency_mismatch: ["raise in another currency", "raises in another currency"],
   hours_span_rate_change: ["hours across a rate change", "hours across a rate change"],
-  raise_due: ["raise due", "raises due"],
+  raise_due: ["raise to approve", "raises to approve"],
 };
 
-/** Counts per anomaly code in the code order of the contract: `1 person without terms · 2 raises due`. */
-export function attentionText(output: HrEngineOutput): string | null {
+/**
+ * Counts per anomaly code in the code order of the contract: `1 without terms · 2 raises to approve`. `except` leaves
+ * out codes the caller words itself (the card's per-route FX items).
+ */
+export function attentionText(
+  output: HrEngineOutput,
+  except: ReadonlySet<HrAnomalyCode> = new Set(),
+): string | null {
   const counts = new Map<HrAnomalyCode, number>();
-  for (const a of output.anomalies) counts.set(a.code, (counts.get(a.code) ?? 0) + 1);
+  for (const a of output.anomalies) {
+    if (!except.has(a.code)) counts.set(a.code, (counts.get(a.code) ?? 0) + 1);
+  }
   const parts = (Object.keys(ATTENTION) as HrAnomalyCode[])
     .filter((code) => counts.has(code))
     .map((code) => {
@@ -158,6 +166,45 @@ function fundingText(funding: HrRouteFunding | null, quotes: Map<string, FxQuote
   return ` · fund ${formatMinor(funding.totalMinor, funding.currency)}${rate}`;
 }
 
+/** The anomaly codes the card words per route (`FX missing: Provider — payer asked`). */
+const FX_WORDED: ReadonlySet<HrAnomalyCode> = new Set(["fx_missing", "route_no_payer"]);
+
+/**
+ * 07.19-11 (D-07, PD-22): one item per route left without a rate and what happens next: the payer was asked (an open
+ * `fx_rate` question), there is nobody to ask, or the question could not be posted. Read as the month's reader (the
+ * job, or a manager under the lens: the caller wraps it in `readAsHr`).
+ */
+async function fxAttention(
+  tx: Tx,
+  month: MonthRow,
+  output: HrEngineOutput,
+  routes: Map<string, { name: string }>,
+): Promise<string[]> {
+  const missing = output.routes.filter((r) => r.fundingStatus === "rate_missing").map((r) => r.routeId);
+  if (missing.length === 0) return [];
+  const open = await tx
+    .select({ routeId: hrQuestions.routeId })
+    .from(hrQuestions)
+    .where(
+      and(
+        eq(hrQuestions.kind, "fx_rate"),
+        eq(hrQuestions.monthId, month.id),
+        eq(hrQuestions.status, "open"),
+        inArray(hrQuestions.routeId, missing),
+      ),
+    );
+  const asked = new Set(open.map((q) => q.routeId));
+  const noPayer = new Set(output.anomalies.filter((a) => a.code === "route_no_payer").map((a) => a.routeId));
+  return missing.map((routeId) => {
+    const next = asked.has(routeId)
+      ? "payer asked"
+      : noPayer.has(routeId)
+        ? "no payer to ask"
+        : "payer not reached";
+    return `FX missing: ${clip(routes.get(routeId)?.name ?? "Route", 60)} — ${next}`;
+  });
+}
+
 interface MonthSummary {
   title: string;
   fields: AgentCardField[];
@@ -183,7 +230,9 @@ export async function summarizeMonth(tx: Tx, month: MonthRow): Promise<MonthSumm
     : [];
   const routes = new Map(routeRows.map((r) => [r.id, r]));
   const people = headcountOf(output);
-  const attention = attentionText(output);
+  const fx = await fxAttention(tx, month, output, routes);
+  const rest = attentionText(output, FX_WORDED);
+  const attention = [...fx, ...(rest ? [rest] : [])].join(" · ") || null;
 
   const fields: AgentCardField[] = [{ label: "Period", value: periodLabel(month.period) }];
   const payBy = routeRows.length ? Math.min(...routeRows.map((r) => r.payByDay)) : null;
@@ -220,6 +269,15 @@ export function monthConfirmKind(deps: {
   perms: PermissionService;
 }): ApprovalKind {
   const { core, perms } = deps;
+
+  /** The month's summary, read entirely as the month's reader (the HR lens for a manager, PD-08). */
+  async function summaryOf(tx: Tx, monthId: string): Promise<MonthSummary | null> {
+    const read = await readAsHr(tx, perms, async () => {
+      const month = await loadMonth(tx, monthId);
+      return month?.output ? summarizeMonth(tx, month) : null;
+    });
+    return read.ok ? read.value : null;
+  }
 
   async function storedMonth(tx: Tx, row: ApprovalRow): Promise<MonthRow> {
     const month = await readMonth(tx, perms, row.resourceId);
@@ -258,16 +316,14 @@ export function monthConfirmKind(deps: {
     },
 
     async view(tx, row) {
-      const month = await readMonth(tx, perms, row.resourceId);
-      if (!month?.output) return { type: "fields", title: GONE_TITLE, fields: [] };
-      const s = await summarizeMonth(tx, month);
+      const s = await summaryOf(tx, row.resourceId);
+      if (!s) return { type: "fields", title: GONE_TITLE, fields: [] };
       return { type: "fields", title: s.title, fields: s.fields };
     },
 
     async headline(tx, row): Promise<ApprovalHeadline> {
-      const month = await readMonth(tx, perms, row.resourceId);
-      if (!month?.output) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
-      const s = await summarizeMonth(tx, month);
+      const s = await summaryOf(tx, row.resourceId);
+      if (!s) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
       return {
         title: s.title,
         context: "HR",
@@ -278,7 +334,8 @@ export function monthConfirmKind(deps: {
 
     async card(tx, row) {
       const month = await storedMonth(tx, row);
-      const s = await summarizeMonth(tx, month);
+      const s = await summaryOf(tx, row.resourceId);
+      if (!s) throw conflict(GONE_TITLE, "month_gone");
       return {
         cardKind: "hr",
         card: {
