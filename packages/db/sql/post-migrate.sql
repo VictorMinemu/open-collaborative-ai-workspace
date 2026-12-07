@@ -1369,8 +1369,10 @@ GRANT EXECUTE ON FUNCTION app.due_hr_orgs(integer, timestamptz) TO ocw_app;
 
 -- A month's progress after a mark (D-27, PD-09): an operator's mark never needs write access to `hr_months`. Only the
 -- caller's tenant (`app.organization_id`; any other month, or no tenant, returns null and changes nothing). From
--- `confirmed` or `paying`: every live (non-void) payout paid, at least one → `closed` (+ `closed_at`); else any payout
--- or funding marked beyond pending (paid, sent, received, problem) moves `confirmed` → `paying`. Never goes back.
+-- `confirmed` or `paying`: every live (non-void) payout paid, at least one → `closed` (+ `closed_at`); else money moved
+-- (a payout paid, a funding sent or received, or a funding whose problem came after it was sent) moves `confirmed` →
+-- `paying`. A reported problem alone is not money moved (07.19 review WR-04): the month stays reopenable. Never goes
+-- back.
 -- Returns the month's status. SECURITY DEFINER as ocw_migrator (BYPASSRLS), fixed search_path, schema-qualified tables;
 -- it derives the status only from payout and funding rows of that month.
 CREATE OR REPLACE FUNCTION app.hr_month_progress(p_month uuid) RETURNS text
@@ -1403,10 +1405,11 @@ BEGIN
   END IF;
   IF v_status = 'confirmed' AND (
        EXISTS (SELECT 1 FROM app.hr_payouts p
-                WHERE p.organization_id = v_org AND p.month_id = p_month AND p.status IN ('paid', 'problem'))
+                WHERE p.organization_id = v_org AND p.month_id = p_month
+                  AND (p.status = 'paid' OR p.paid_at IS NOT NULL))
        OR EXISTS (SELECT 1 FROM app.hr_fundings f
-                   WHERE f.organization_id = v_org AND f.month_id = p_month
-                     AND f.status IN ('sent', 'received', 'problem'))) THEN
+                   WHERE f.organization_id = v_org AND f.month_id = p_month AND f.status <> 'void'
+                     AND (f.status IN ('sent', 'received') OR f.sent_at IS NOT NULL))) THEN
     UPDATE app.hr_months SET status = 'paying', updated_at = now()
      WHERE id = p_month AND organization_id = v_org;
     RETURN 'paying';

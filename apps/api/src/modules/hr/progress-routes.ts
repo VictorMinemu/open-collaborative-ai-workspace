@@ -49,8 +49,9 @@ import { hrApprovals } from "./payouts";
  *   rows.
  * - `GET /hr/payouts/mine` (any member, as themselves): the route steps where they pay or relay, with the marks they
  *   may decide now (the same `POST /approvals/:id/decision` as the cards).
- * - `POST /hr/months/:id/reopen` (managers, D-38): only a `confirmed` month whose fundings are all pending or waiting
- *   for a rate and whose payouts are all pending (else a 409: money moved). Its fundings and payouts turn void,
+ * - `POST /hr/months/:id/reopen` (managers, D-38): only a `confirmed` (or `paying`) month where no money moved: no
+ *   payout paid, no funding sent or received (else a 409). A reported problem is not money moved (07.19 review WR-04):
+ *   "the amount is wrong" is exactly what a reopen fixes. Its fundings and payouts turn void,
  *   their pending marks close as gone (`month_reopened`), the month goes back to `draft` and its rebuild is queued
  *   (`requestBuild`: the job proposes it again with a fresh card; the next Confirm is the next confirmation). The step
  *   cards in the operators' DMs are re-announced after commit by the platform (a manager does not read those DMs).
@@ -278,10 +279,11 @@ export function registerHrProgressRoutes(app: App, core: Core, perms: Permission
       throw conflict("This month is not confirmed", "month_not_confirmed");
     }
     const { fundings, payouts } = await liveRowsOfMonth(tx, month.id);
+    // WR-04: a reported problem is not money moved; a paid payout or a sent (or received) funding is.
     const moved =
-      month.status !== "confirmed" ||
-      fundings.some((f) => f.status !== "pending" && f.status !== "awaiting_rate") ||
-      payouts.some((p) => p.status !== "pending");
+      (month.status !== "confirmed" && month.status !== "paying") ||
+      fundings.some((f) => f.sentAt !== null || f.status === "sent" || f.status === "received") ||
+      payouts.some((p) => p.paidAt !== null || p.status === "paid");
     if (moved) {
       throw new HttpError(
         409,
