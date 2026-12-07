@@ -549,6 +549,17 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
+        "ocw_hr_me",
+        "ocw_hr_people",
+        "ocw_hr_person",
+        "ocw_hr_month",
+        "ocw_hr_history",
+        "ocw_hr_calc",
+        "ocw_hr_simulate",
+        "ocw_hr_convert",
+        "ocw_hr_fx_rate",
+        "ocw_hr_propose",
+        "ocw_hr_ask",
       ],
     });
     expect(plan.upsertAgents["ocw-w"]?.tools).toMatchObject({ alsoAllow: ["web_search"] });

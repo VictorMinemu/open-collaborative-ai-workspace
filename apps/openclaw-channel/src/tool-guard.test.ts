@@ -8,6 +8,9 @@ import {
   BOT_WORK_SESSION_SENTENCES,
   CONFINED_TOOL_FLAGS,
   CONFINED_TOOL_NAMES,
+  HR_TOOL_FLAGS,
+  HR_TOOL_NAMES,
+  HR_TOOL_SENTENCES,
   SANDBOX_LIMITS,
   type TurnContext,
 } from "./agent-channel-protocol.js";
@@ -2130,6 +2133,122 @@ describe("the task tools (07.17.1.1.2 D-08, D-13, PD-08, E17): self-validated, o
     const g = createToolGuard({ client: () => fakeClient().client });
     begin(g, taskTurn({ tools: ["web_search"] }));
     for (const name of [START, CONTINUE, FINISH]) {
+      expect((await g.beforeToolCall(call(name, {}), ctx()))?.blockReason).toBe(
+        `Tool ${name} is not allowed on this turn.`,
+      );
+    }
+  });
+});
+
+describe("the HR tools (07.19 D-30, PD-19): self-validated, static flags a turn only makes stricter, outside the local cap", () => {
+  const ME = "ocw_hr_me";
+  const CALC = "ocw_hr_calc";
+  const ASK = "ocw_hr_ask";
+  const PERSON = "0199a6f0-0000-7000-8000-0000000000b1";
+  const hrTurn = (over: Partial<TurnContext> = {}) =>
+    turn({
+      tools: ["web_search", "ocw_memory_save", ...HR_TOOL_NAMES],
+      toolFlags: { web_search: WEB, ocw_memory_save: MEMORY, ...HR_TOOL_FLAGS },
+      ...over,
+    });
+  const begin = (g: ReturnType<typeof createToolGuard>, t: TurnContext = hrTurn(), tainted = false) =>
+    g.beginTurn(SESSION, { eventId: "evt-1", agentId: "a1", turn: t, tainted });
+  const active = (g: ReturnType<typeof createToolGuard>) => {
+    const t = g.activeTurn(SESSION);
+    if (!t) throw new Error("no turn");
+    return t;
+  };
+
+  it("never asks /tool-calls and is never counted: nine HR calls run on a turn that used its 8 calls", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g, hrTurn({ maxWebCalls: 8 }));
+    for (let i = 0; i < 8; i++) {
+      expect(await g.beforeToolCall(call("web_search", { query: `q${i}` }), ctx())).toBeUndefined();
+    }
+    expect((await g.beforeToolCall(call("web_search", { query: "q9" }), ctx()))?.blockReason).toMatch(
+      /limit of 8 tool calls/u,
+    );
+    const before = fake.requests.length;
+    for (let i = 0; i < 9; i++) {
+      expect(await g.beforeToolCall(call(i % 2 ? ME : CALC, { personId: PERSON }), ctx())).toBeUndefined();
+    }
+    expect(fake.requests).toHaveLength(before);
+    expect(active(g).calls).toBe(8);
+  });
+
+  it("a fresh turn: nine HR calls leave the local count at zero, so the turn's other tools keep their 8", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    for (let i = 0; i < 9; i++) expect(await g.beforeToolCall(call(ME), ctx())).toBeUndefined();
+    expect(active(g).calls).toBe(0);
+    expect(await g.beforeToolCall(call("web_search", { query: "q" }), ctx())).toBeUndefined();
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it("reads run after outside content; ocw_hr_ask (side-effecting) is blocked locally with the mirror's tainted sentence", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    expect(await g.beforeToolCall(call("web_search", { query: "x" }), ctx())).toBeUndefined();
+    expect(active(g).tainted).toBe(true);
+    expect(await g.beforeToolCall(call(CALC, { personId: PERSON }), ctx())).toBeUndefined();
+    expect(await g.beforeToolCall(call(ASK, { personId: PERSON, question: "Days?" }), ctx())).toEqual({
+      block: true,
+      blockReason: HR_TOOL_SENTENCES.tainted,
+    });
+    begin(g, hrTurn(), true);
+    expect((await g.beforeToolCall(call(ASK, { personId: PERSON, question: "Days?" }), ctx()))?.block).toBe(
+      true,
+    );
+    begin(g);
+    expect(await g.beforeToolCall(call(ASK, { personId: PERSON, question: "Days?" }), ctx())).toBeUndefined();
+  });
+
+  it("takes its static flags: a turn saying read-only or approvable for ask changes nothing; a turn adding side effects or untrusted output only makes it stricter", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    // A turn cannot loosen ask (side-effecting) nor make it approvable: still blocked after outside content.
+    begin(
+      g,
+      hrTurn({
+        toolFlags: {
+          ...HR_TOOL_FLAGS,
+          [ASK]: { untrustedOutput: false, sideEffecting: false, approval: "always" as const },
+        },
+      }),
+      true,
+    );
+    expect((await g.beforeToolCall(call(ASK, { personId: PERSON, question: "Days?" }), ctx()))?.block).toBe(
+      true,
+    );
+    expect(fake.requests).toHaveLength(0);
+    // A turn may make a read side-effecting: then it is blocked after outside content too.
+    begin(
+      g,
+      hrTurn({ toolFlags: { ...HR_TOOL_FLAGS, [ME]: { untrustedOutput: false, sideEffecting: true } } }),
+      true,
+    );
+    expect((await g.beforeToolCall(call(ME), ctx()))?.block).toBe(true);
+    // A turn may say a read's output is untrusted: the call taints the turn.
+    begin(
+      g,
+      hrTurn({ toolFlags: { ...HR_TOOL_FLAGS, [CALC]: { untrustedOutput: true, sideEffecting: false } } }),
+    );
+    expect(await g.beforeToolCall(call(CALC, { personId: PERSON }), ctx())).toBeUndefined();
+    expect(active(g).tainted).toBe(true);
+    // Without a turn flag the static ones apply: a read never taints.
+    begin(g, hrTurn({ toolFlags: {} }));
+    expect(await g.beforeToolCall(call(CALC, { personId: PERSON }), ctx())).toBeUndefined();
+    expect(active(g).tainted).toBe(false);
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("a turn that does not offer them blocks them (the existing not-offered path)", async () => {
+    const g = createToolGuard({ client: () => fakeClient().client });
+    begin(g, hrTurn({ tools: ["web_search"] }));
+    for (const name of HR_TOOL_NAMES) {
       expect((await g.beforeToolCall(call(name, {}), ctx()))?.blockReason).toBe(
         `Tool ${name} is not allowed on this turn.`,
       );
