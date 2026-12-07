@@ -174,3 +174,30 @@ describe("CR-02: a via-intermediary route funded in its own pay currency", () =>
     );
   });
 });
+
+describe("CR-03: a line in another currency than its route pays", () => {
+  it("refuses the Confirm (currency_mismatch): nothing is paid that the route was never funded for", async () => {
+    const route = (
+      await addRoute(admin, {
+        name: "Dollar relay",
+        kind: "via_intermediary",
+        payCurrency: "USD",
+        fundingCurrency: "EUR",
+        fxSource: "airwallex",
+        payerUserId: payerId,
+        intermediaryUserId: relayId,
+      })
+    ).id as string;
+    await personIn("2027-02", "Gus Hallam", { amountMinor: 150_000, currency: "EUR", routeId: route });
+    const built = await build("2027-02");
+    const decided = await confirm("2027-02");
+    expect(decided.status).toBe("failed");
+    expect(await request(built.approval_request_id)).toMatchObject({
+      status: "failed",
+      result_code: "currency_mismatch",
+    });
+    const month = await monthOf("2027-02");
+    expect(month.status).toBe("proposed");
+    expect(await payoutsOf(month.id)).toEqual([]);
+  });
+});

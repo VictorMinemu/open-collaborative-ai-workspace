@@ -20,9 +20,9 @@ import { HR_FUNDING_MARK_KIND, HR_PAYOUT_MARK_KIND } from "./mark-kinds";
  *   funded via route (`funding_send`), the payer of a direct route (`payouts_direct`). The intermediary is told only
  *   once the payer marked the funding sent (`mark-kinds.ts`).
  *
- * Runs inside the confirm's `apply`, under the HR lens. A (person, route) pair holds one live payout
- * (`hr_payouts_one_live_idx`), so a person whose lines on one route are in two currencies refuses the confirmation, like
- * a negative total does: nothing is paid in a currency the route does not pay, and nothing negative is ever sent. A zero
+ * Runs inside the confirm's `apply`, under the HR lens. A person line in another currency than its route's pay currency
+ * (the month's snapshot) refuses the confirmation (`currency_mismatch`, CR-03), like a negative total does: nothing is
+ * paid in a currency the route does not pay (and was never funded for), and nothing negative is ever sent. A zero
  * total opens no payout. A row without an operator (a route without a payer) gets no request: the panel shows it.
  */
 export type OpenPayoutsResult = { ok: true; count: number; fundings: number } | { ok: false; code: string };
@@ -71,15 +71,19 @@ export async function openPayouts(
   deps: MoneyDeps,
   tx: Tx,
   month: { id: string; organizationId: string },
+  snapshot: Pick<HrEngineInput, "routes">,
   output: HrEngineOutput,
   confirmationSeq: number,
 ): Promise<OpenPayoutsResult> {
+  const payCurrency = new Map(snapshot.routes.map((r) => [r.routeId, r.payCurrency as string]));
   const totals = new Map<
     string,
     { personId: string; routeId: string; currency: string; amountMinor: number }
   >();
   for (const line of output.lines) {
     if (line.personId === null || line.routeId === null) continue;
+    // CR-03: a route funds and pays only its own pay currency; a line in another one is never paid out.
+    if (payCurrency.get(line.routeId) !== line.currency) return { ok: false, code: "currency_mismatch" };
     const key = `${line.personId}:${line.routeId}`;
     const current = totals.get(key);
     if (!current) {
