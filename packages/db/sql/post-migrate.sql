@@ -1305,6 +1305,53 @@ CREATE POLICY hr_operator_mark ON app.hr_payouts AS RESTRICTIVE FOR UPDATE
          OR current_setting('app.hr_lens', true) = 'manage'
          OR operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
 
+-- Code review WR-08: the operator policies above choose which rows an operator updates, not which columns. These
+-- BEFORE UPDATE triggers keep the money and routing columns of a payout or a funding as Confirm (or a manager) wrote
+-- them: a user's transaction without the HR lens (an operator's mark or problem) changes only the status, who and
+-- when, the note and the approval request. User-less transactions (Confirm, a reopen, the notify job) and the lens
+-- pass. A referential action (ON DELETE SET NULL of a deleted user's id) runs nested in its RI trigger
+-- (`pg_trigger_depth() > 1`) and passes too. SECURITY INVOKER: reads settings only, never a table.
+CREATE OR REPLACE FUNCTION app.hr_payout_immutable() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF pg_trigger_depth() = 1
+     AND nullif(current_setting('app.user_id', true), '') IS NOT NULL
+     AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage'
+     AND (NEW.organization_id, NEW.month_id, NEW.route_id, NEW.person_id, NEW.confirmation_seq, NEW.payee_label,
+          NEW.operator_user_id, NEW.amount_minor, NEW.currency, NEW.created_at)
+         IS DISTINCT FROM
+         (OLD.organization_id, OLD.month_id, OLD.route_id, OLD.person_id, OLD.confirmation_seq, OLD.payee_label,
+          OLD.operator_user_id, OLD.amount_minor, OLD.currency, OLD.created_at) THEN
+    RAISE EXCEPTION 'hr: operators only mark status' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+CREATE OR REPLACE FUNCTION app.hr_funding_immutable() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF pg_trigger_depth() = 1
+     AND nullif(current_setting('app.user_id', true), '') IS NOT NULL
+     AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage'
+     AND (NEW.organization_id, NEW.month_id, NEW.route_id, NEW.confirmation_seq, NEW.payer_user_id,
+          NEW.intermediary_user_id, NEW.currency, NEW.counter_value_minor, NEW.commission_minor, NEW.total_minor,
+          NEW.fx_rate_id, NEW.created_at)
+         IS DISTINCT FROM
+         (OLD.organization_id, OLD.month_id, OLD.route_id, OLD.confirmation_seq, OLD.payer_user_id,
+          OLD.intermediary_user_id, OLD.currency, OLD.counter_value_minor, OLD.commission_minor, OLD.total_minor,
+          OLD.fx_rate_id, OLD.created_at) THEN
+    RAISE EXCEPTION 'hr: operators only mark status' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.hr_payout_immutable() FROM PUBLIC;
+REVOKE ALL ON FUNCTION app.hr_funding_immutable() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER hr_immutable BEFORE UPDATE ON app.hr_payouts
+  FOR EACH ROW EXECUTE FUNCTION app.hr_payout_immutable();
+CREATE OR REPLACE TRIGGER hr_immutable BEFORE UPDATE ON app.hr_fundings
+  FOR EACH ROW EXECUTE FUNCTION app.hr_funding_immutable();
+
 -- The pre-tenant read of the `hr.tick` minute job (D-28): organizations whose next HR run has come. Same shape as
 -- `due_automations`: SECURITY DEFINER as ocw_migrator, fixed search_path, limit clamped to 1..1000, across
 -- organizations by design, organization ids only; the tick re-reads each row inside that organization's own
