@@ -501,3 +501,338 @@ describe("HR storage (07.19 D-24, D-26, D-39, PD-07)", () => {
     }
   });
 });
+
+/** Org A's row count of `tbl` as the migrator (no RLS): what the HR lens and a user-less transaction must see. */
+async function seeded(tbl: string): Promise<number> {
+  return (await db.query(`select count(*)::int as n from app.${tbl} where organization_id = $1`, [ORG_A]))
+    .rows[0].n;
+}
+const count = async (q: Q, tbl: string) => (await q(`select count(*)::int as n from app.${tbl}`)).rows[0].n;
+const ids = async (q: Q, sqlText: string) => (await q(sqlText)).rows.map((r) => r.id).sort();
+
+describe("HR row policies as ocw_app (07.19 D-24, D-40, PD-08, PD-14)", () => {
+  it("a member reads only their own person, terms, groups, rules, inputs, lines, questions and payouts", async () => {
+    await asApp(ORG_A, M, async (q) => {
+      expect(await ids(q, "select id from app.hr_people")).toEqual([A_.pm]);
+      expect((await q("select distinct person_id from app.hr_terms")).rows).toEqual([{ person_id: A_.pm }]);
+      expect((await q("select person_id, group_id from app.hr_person_groups")).rows).toEqual([
+        { person_id: A_.pm, group_id: A_.group },
+      ]);
+      // The person's own rule only; a group rule is the managers' (lens only).
+      expect((await q("select person_id, group_id from app.hr_raise_rules")).rows).toEqual([
+        { person_id: A_.pm, group_id: null },
+      ]);
+      expect((await q("select person_id from app.hr_monthly_inputs")).rows).toEqual([{ person_id: A_.pm }]);
+      // A route's line without a person (commission) is the managers' too.
+      expect((await q("select person_id, amount_minor from app.hr_ledger")).rows).toEqual([
+        { person_id: A_.pm, amount_minor: "100000" },
+      ]);
+      expect((await q("select target_user_id from app.hr_questions")).rows).toEqual([{ target_user_id: M }]);
+      expect(await ids(q, "select id from app.hr_payouts")).toEqual([A_.payoutM]);
+      // The payee reads their payout but never marks it.
+      expect((await q("update app.hr_payouts set status = 'paid'")).rowCount).toBe(0);
+      expect(await count(q, "hr_fundings")).toBe(0);
+      expect(await count(q, "hr_months")).toBe(0);
+      expect(await count(q, "hr_proposals")).toBe(0);
+      // The configuration every member reads (D-24): settings, groups, routes and rates.
+      for (const tbl of ["hr_settings", "hr_groups", "hr_pay_routes", "hr_fx_rates"]) {
+        expect(await count(q, tbl), tbl).toBe(await seeded(tbl));
+      }
+    });
+  });
+
+  it("another member reads only theirs, never the first member's", async () => {
+    await asApp(ORG_A, X, async (q) => {
+      expect(await ids(q, "select id from app.hr_people")).toEqual([A_.px]);
+      expect(await ids(q, "select id from app.hr_payouts")).toEqual([A_.payoutX]);
+      expect(
+        (await q("select count(*)::int as n from app.hr_terms where person_id = $1", [A_.pm])).rows[0].n,
+      ).toBe(0);
+    });
+  });
+
+  it("with the HR lens a member reads every HR row of the tenant", async () => {
+    await asApp(
+      ORG_A,
+      M,
+      async (q) => {
+        for (const tbl of HR_TABLES) expect(await count(q, tbl), tbl).toBe(await seeded(tbl));
+      },
+      { lens: true },
+    );
+  });
+
+  it("without the lens a member writes no person, terms, month, line, proposal or configuration; with it they do", async () => {
+    const writes: Array<[string, unknown[]]> = [
+      [
+        "insert into app.hr_people (organization_id, display_name, start_date) values ($1, 'Person A6', '2026-01-01')",
+        [ORG_A],
+      ],
+      [
+        "insert into app.hr_terms (organization_id, person_id, effective_from, basis, amount_minor, currency) values ($1, $2, '2026-12-01', 'monthly', 999999, 'USD')",
+        [ORG_A, A_.pm],
+      ],
+      ["insert into app.hr_months (organization_id, period) values ($1, '2026-12')", [ORG_A]],
+      [
+        "insert into app.hr_ledger (organization_id, period, person_id, kind, stage, amount_minor, currency, breakdown, source) values ($1, '2026-12', $2, 'bonus', 'agreed', 50000, 'USD', 'Adjustment for 2026-11: bonus', 'adjustment')",
+        [ORG_A, A_.pm],
+      ],
+      [
+        `insert into app.hr_proposals (organization_id, kind, payload, requested_by_agent_id) values ($1, 'terms.add', '{}', $2)`,
+        [ORG_A, A_.agent],
+      ],
+      ["insert into app.hr_groups (organization_id, name) values ($1, 'Group G2')", [ORG_A]],
+      [
+        "insert into app.hr_fx_rates (organization_id, base, quote, rate, source, rate_at) values ($1, 'EUR', 'USD', '2', 'manual', now())",
+        [ORG_A],
+      ],
+      [
+        "insert into app.hr_questions (organization_id, kind, target_user_id, text) values ($1, 'free', $2, 'Hello?')",
+        [ORG_A, M],
+      ],
+    ];
+    for (const [stmt, params] of writes) {
+      await expect(
+        asApp(ORG_A, M, (q) => q(stmt, params)),
+        stmt,
+      ).rejects.toThrow(/row-level security/);
+      const ok = await asApp(ORG_A, M, (q) => q(stmt, params), { lens: true });
+      expect(ok.rowCount, stmt).toBe(1);
+    }
+    // A member changes or deletes none of their own rows (they read them), and no configuration, without the lens.
+    for (const stmt of [
+      "update app.hr_people set display_name = 'Person A1b'",
+      "delete from app.hr_people",
+      "update app.hr_monthly_inputs set missed_days = '1'",
+      "delete from app.hr_monthly_inputs",
+      "update app.hr_questions set status = 'closed'",
+      "delete from app.hr_questions",
+      "delete from app.hr_person_groups",
+      "update app.hr_settings set calc_day = 1",
+      "update app.hr_pay_routes set intermediary_user_id = null",
+      "delete from app.hr_groups",
+    ]) {
+      const r = await asApp(ORG_A, M, (q) => q(stmt));
+      expect(r.rowCount, stmt).toBe(0);
+    }
+    const managed = await asApp(ORG_A, M, (q) => q("update app.hr_settings set calc_day = 1"), {
+      lens: true,
+    });
+    expect(managed.rowCount).toBe(1);
+  });
+
+  it("the payer reads the route's funding only; the intermediary reads it and the payouts they operate and marks them", async () => {
+    await asApp(ORG_A, O, async (q) => {
+      expect(await ids(q, "select id from app.hr_fundings")).toEqual([A_.funding]);
+      expect(await count(q, "hr_payouts")).toBe(0);
+      expect(await count(q, "hr_people")).toBe(0);
+      expect(await count(q, "hr_months")).toBe(0);
+      expect(await count(q, "hr_proposals")).toBe(0);
+      expect((await q("update app.hr_payouts set status = 'paid'")).rowCount).toBe(0);
+      expect(
+        (await q("update app.hr_fundings set status = 'sent', sent_at = now(), sent_by = $1", [O])).rowCount,
+      ).toBe(1);
+    });
+    await asApp(ORG_A, I, async (q) => {
+      expect(await ids(q, "select id from app.hr_fundings")).toEqual([A_.funding]);
+      expect(await ids(q, "select id from app.hr_payouts")).toEqual([A_.payoutM, A_.payoutX].sort());
+      // The operator sees the payee label, never the person row (Pitfall 12).
+      expect(await count(q, "hr_people")).toBe(0);
+      expect(await count(q, "hr_terms")).toBe(0);
+      expect(await count(q, "hr_months")).toBe(0);
+      expect(await count(q, "hr_proposals")).toBe(0);
+      const paid = await q(
+        "update app.hr_payouts set status = 'paid', paid_at = now(), paid_by = $1 where id = $2",
+        [I, A_.payoutM],
+      );
+      expect(paid.rowCount).toBe(1);
+      // Operators delete nothing (a reopen voids rows, under the lens or user-less).
+      expect((await q("delete from app.hr_payouts")).rowCount).toBe(0);
+      expect((await q("delete from app.hr_fundings")).rowCount).toBe(0);
+      // An operator cannot hand a payout to someone else …
+      await expect(
+        q("update app.hr_payouts set operator_user_id = $1 where id = $2", [O, A_.payoutX]),
+      ).rejects.toThrow(/row-level security/);
+    });
+    // … nor create a payout or a funding, even naming themselves (only Confirm, under the lens or a job, does).
+    for (const [stmt, params] of [
+      [
+        "insert into app.hr_payouts (organization_id, month_id, route_id, person_id, confirmation_seq, payee_label, operator_user_id, amount_minor, currency) values ($1, $2, $3, $4, 1, 'Person A3', $5, 1, 'USD')",
+        [ORG_A, A_.month, A_.route, A_.pn, I],
+      ],
+      [
+        "insert into app.hr_fundings (organization_id, month_id, route_id, confirmation_seq, intermediary_user_id, currency) values ($1, $2, $3, 2, $4, 'EUR')",
+        [ORG_A, A_.month, A_.route, I],
+      ],
+    ] as const) {
+      await expect(
+        asApp(ORG_A, I, (q) => q(stmt, [...params])),
+        stmt,
+      ).rejects.toThrow(/row-level security/);
+    }
+  });
+
+  it("a user-less transaction reads and writes everything of its tenant and nothing of another", async () => {
+    await asApp(ORG_A, null, async (q) => {
+      for (const tbl of HR_TABLES) expect(await count(q, tbl), tbl).toBe(await seeded(tbl));
+      const r = await q(
+        "insert into app.hr_months (organization_id, period) values ($1, '2026-12') returning id",
+        [ORG_A],
+      );
+      expect(r.rowCount).toBe(1);
+    });
+    for (const lens of [false, true]) {
+      await asApp(
+        ORG_B,
+        lens ? G : null,
+        async (q) => {
+          for (const tbl of HR_TABLES) {
+            const n = (
+              await q(`select count(*)::int as n from app.${tbl} where organization_id = $1`, [ORG_A])
+            ).rows[0].n;
+            expect(n, `${tbl} lens=${lens}`).toBe(0);
+          }
+        },
+        { lens },
+      );
+    }
+  });
+
+  it("terms, raise rules, ledger lines and FX rates are append-only; no HR table can be truncated", async () => {
+    for (const tbl of ["hr_terms", "hr_raise_rules", "hr_ledger", "hr_fx_rates"]) {
+      for (const stmt of [
+        `update app.${tbl} set organization_id = organization_id`,
+        `delete from app.${tbl}`,
+      ]) {
+        for (const lens of [false, true]) {
+          await expect(
+            asApp(ORG_A, lens ? G : null, (q) => q(stmt), { lens }),
+            `${stmt} lens=${lens}`,
+          ).rejects.toThrow(/permission denied/);
+        }
+      }
+    }
+    for (const tbl of HR_TABLES) {
+      await expect(
+        asApp(ORG_A, null, (q) => q(`truncate app.${tbl}`)),
+        tbl,
+      ).rejects.toThrow(/permission denied/);
+    }
+    // Inserting stays allowed (a correction is a new row).
+    const corrected = await asApp(ORG_A, null, (q) =>
+      q(
+        "insert into app.hr_terms (organization_id, person_id, effective_from, basis, amount_minor, currency, reason) values ($1, $2, '2026-12-01', 'monthly', 105000, 'USD', 'Annual review')",
+        [ORG_A, A_.pm],
+      ),
+    );
+    expect(corrected.rowCount).toBe(1);
+  });
+
+  it("every HR policy is RESTRICTIVE and ANDs with the tenant policy", async () => {
+    const res = await db.query(
+      `select tablename, policyname, permissive from pg_policies
+        where schemaname = 'app' and tablename like 'hr\\_%' and policyname <> 'tenant_isolation' order by 1, 2`,
+    );
+    expect(new Set(res.rows.map((r) => r.tablename))).toEqual(new Set(HR_TABLES));
+    for (const r of res.rows) expect(r.permissive, `${r.tablename}.${r.policyname}`).toBe("RESTRICTIVE");
+  });
+});
+
+describe("HR functions (07.19 D-28, PD-09)", () => {
+  it("app.due_hr_orgs lists organizations whose next run has come, ids only", async () => {
+    const due = await asApp(ORG_B, null, (q) =>
+      q("select * from app.due_hr_orgs(10, now())").then((r) => r.rows),
+    );
+    expect(due).toEqual([{ organization_id: ORG_A }]);
+    const early = await asApp(ORG_B, null, (q) =>
+      q("select * from app.due_hr_orgs(10, now() - interval '1 hour')").then((r) => r.rows),
+    );
+    expect(early).toEqual([]);
+  });
+
+  it("app.hr_month_progress moves a confirmed month to paying on the first mark and to closed when every live payout is paid", async () => {
+    await asApp(ORG_A, I, async (q) => {
+      const progress = async () =>
+        (await q("select app.hr_month_progress($1) as s", [A_.month])).rows[0].s as string | null;
+      expect(await progress()).toBe("confirmed");
+      await q("update app.hr_fundings set status = 'received', received_at = now(), received_by = $1", [I]);
+      expect(await progress()).toBe("paying");
+      await q("update app.hr_payouts set status = 'paid', paid_at = now(), paid_by = $1 where id = $2", [
+        I,
+        A_.payoutM,
+      ]);
+      expect(await progress()).toBe("paying");
+      await q("update app.hr_payouts set status = 'paid', paid_at = now(), paid_by = $1 where id = $2", [
+        I,
+        A_.payoutX,
+      ]);
+      expect(await progress()).toBe("closed");
+      await q("select set_config('app.hr_lens', 'manage', true)");
+      const month = await q(
+        "select status, closed_at is not null as closed from app.hr_months where id = $1",
+        [A_.month],
+      );
+      expect(month.rows).toEqual([{ status: "closed", closed: true }]);
+    });
+    // A void payout does not hold the month open; a payout alone (no funding) also starts paying.
+    await asApp(ORG_A, I, async (q) => {
+      await q("update app.hr_payouts set status = 'paid', paid_at = now() where id = $1", [A_.payoutM]);
+      expect((await q("select app.hr_month_progress($1) as s", [A_.month])).rows[0].s).toBe("paying");
+    });
+    await asApp(ORG_A, null, async (q) => {
+      await q("update app.hr_payouts set status = 'void' where id = $1", [A_.payoutX]);
+      await q("update app.hr_payouts set status = 'paid', paid_at = now() where id = $1", [A_.payoutM]);
+      expect((await q("select app.hr_month_progress($1) as s", [A_.month])).rows[0].s).toBe("closed");
+    });
+  });
+
+  it("app.hr_month_progress never touches another tenant's month, nor a month not yet confirmed", async () => {
+    await db.query("update app.hr_payouts set status = 'paid', paid_at = now() where id = $1", [B_.payout]);
+    try {
+      const fromA = await asApp(ORG_A, null, (q) =>
+        q("select app.hr_month_progress($1) as s", [B_.month]).then((r) => r.rows[0].s),
+      );
+      expect(fromA).toBeNull();
+      expect(
+        (await db.query("select status from app.hr_months where id = $1", [B_.month])).rows[0].status,
+      ).toBe("confirmed");
+      const fromB = await asApp(ORG_B, null, (q) =>
+        q("select app.hr_month_progress($1) as s", [B_.month]).then((r) => r.rows[0].s),
+      );
+      expect(fromB).toBe("closed");
+      // A draft month stays a draft.
+      const draft = await asApp(ORG_A, null, async (q) => {
+        const m = await q(
+          "insert into app.hr_months (organization_id, period) values ($1, '2027-01') returning id",
+          [ORG_A],
+        );
+        return (await q("select app.hr_month_progress($1) as s", [m.rows[0].id])).rows[0].s;
+      });
+      expect(draft).toBe("draft");
+    } finally {
+      await db.query("update app.hr_payouts set status = 'pending', paid_at = null where id = $1", [
+        B_.payout,
+      ]);
+    }
+  });
+
+  it("both functions are SECURITY DEFINER as the migrator with a fixed search_path, executable by the app role only", async () => {
+    const fns = await db.query(
+      `select p.proname, p.prosecdef, pg_get_userbyid(p.proowner) as owner, p.proconfig,
+              has_function_privilege('ocw_app', p.oid, 'EXECUTE') as app,
+              has_function_privilege('ocw_auth', p.oid, 'EXECUTE') as auth
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'app' and p.proname in ('due_hr_orgs', 'hr_month_progress') order by 1`,
+    );
+    expect(fns.rows).toEqual(
+      ["due_hr_orgs", "hr_month_progress"].map((proname) => ({
+        proname,
+        prosecdef: true,
+        owner: "ocw_migrator",
+        proconfig: ["search_path=pg_catalog, pg_temp"],
+        app: true,
+        auth: false,
+      })),
+    );
+  });
+});
