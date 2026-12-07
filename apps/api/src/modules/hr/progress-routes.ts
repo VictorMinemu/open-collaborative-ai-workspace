@@ -55,7 +55,9 @@ import { hrApprovals } from "./payouts";
  *   their pending marks close as gone (`month_reopened`), the month goes back to `draft` and its rebuild is queued
  *   (`requestBuild`: the job proposes it again with a fresh card; the next Confirm is the next confirmation). The step
  *   cards in the operators' DMs are re-announced after commit by the platform (a manager does not read those DMs).
- *   Audited `hr.month_reopened` with ids and counts.
+ *   Audited `hr.month_reopened` with ids and counts. Locks (07.19 review WR-03): the marks' order (requests, streams,
+ *   fundings and payouts, the month last), then everything is re-checked; a row that changed meanwhile is 409
+ *   `month_changed` (try again), never a lock cycle.
  */
 export function registerHrProgressRoutes(app: App, core: Core, perms: PermissionService): void {
   const tags = ["hr"];
@@ -269,16 +271,64 @@ export function registerHrProgressRoutes(app: App, core: Core, perms: Permission
       }),
   );
 
+  /** The month's live rows, their mark requests and their operators (`reopenMonth`). */
+  async function liveOfMonth(tx: Tx, monthId: string) {
+    const { fundings, payouts } = await liveRowsOfMonth(tx, monthId);
+    const requests = [
+      ...fundings.flatMap((f) => [f.sendRequestId, f.receiveRequestId]),
+      ...payouts.map((p) => p.requestId),
+    ].filter((id): id is string => id !== null);
+    const operators = [
+      ...fundings.flatMap((f) => [f.payerUserId, f.intermediaryUserId]),
+      ...payouts.map((p) => p.operatorUserId),
+    ].filter((id): id is string => id !== null);
+    return { fundings, payouts, requests: [...new Set(requests)].sort(), operators };
+  }
+
   async function reopenMonth(
     tx: Tx,
     monthId: string,
   ): Promise<{ view: HrMonthReopened; cards: Array<string | null> }> {
+    const notConfirmed = (status: string) => status === "draft" || status === "proposed";
+    const [peek] = await tx.select().from(hrMonths).where(eq(hrMonths.id, monthId)).limit(1);
+    if (!peek) throw notFound("Month not found", "month_not_found");
+    if (notConfirmed(peek.status)) throw conflict("This month is not confirmed", "month_not_confirmed");
+    // WR-03: the locks in the order a mark takes them (Pitfall 5: request → streams → payout/funding → month), never the
+    // month first, so a reopen racing an operator's click waits instead of deadlocking.
+    const seen = await liveOfMonth(tx, peek.id);
+    if (seen.requests.length > 0) {
+      await tx
+        .select({ id: approvalRequests.id })
+        .from(approvalRequests)
+        .where(inArray(approvalRequests.id, seen.requests))
+        .orderBy(approvalRequests.id)
+        .for("update");
+    }
+    await core.realtime.lockStreams(
+      tx,
+      [...new Set(seen.operators)].sort().map((id) => `user:${id}`),
+    );
+    await tx
+      .select({ id: hrFundings.id })
+      .from(hrFundings)
+      .where(and(eq(hrFundings.monthId, peek.id), ne(hrFundings.status, "void")))
+      .orderBy(hrFundings.id)
+      .for("update");
+    await tx
+      .select({ id: hrPayouts.id })
+      .from(hrPayouts)
+      .where(and(eq(hrPayouts.monthId, peek.id), ne(hrPayouts.status, "void")))
+      .orderBy(hrPayouts.id)
+      .for("update");
     const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.id, monthId)).for("update");
     if (!month) throw notFound("Month not found", "month_not_found");
-    if (month.status === "draft" || month.status === "proposed") {
-      throw conflict("This month is not confirmed", "month_not_confirmed");
+    if (notConfirmed(month.status)) throw conflict("This month is not confirmed", "month_not_confirmed");
+    // Re-read under the locks: a mark or a problem that committed meanwhile is seen now.
+    const { fundings, payouts, requests, operators } = await liveOfMonth(tx, month.id);
+    const locked = new Set(seen.requests);
+    if (requests.some((id) => !locked.has(id)) || operators.some((id) => !seen.operators.includes(id))) {
+      throw conflict("This month changed while it was being reopened; try again", "month_changed");
     }
-    const { fundings, payouts } = await liveRowsOfMonth(tx, month.id);
     // WR-04: a reported problem is not money moved; a paid payout or a sent (or received) funding is.
     const moved =
       (month.status !== "confirmed" && month.status !== "paying") ||
@@ -291,18 +341,6 @@ export function registerHrProgressRoutes(app: App, core: Core, perms: Permission
         "Money already moved for this month; it can no longer be reopened",
       );
     }
-    const requests = [
-      ...fundings.flatMap((f) => [f.sendRequestId, f.receiveRequestId]),
-      ...payouts.map((p) => p.requestId),
-    ].filter((id): id is string => id !== null);
-    const operators = [
-      ...fundings.flatMap((f) => [f.payerUserId, f.intermediaryUserId]),
-      ...payouts.map((p) => p.operatorUserId),
-    ].filter((id): id is string => id !== null);
-    await core.realtime.lockStreams(
-      tx,
-      [...new Set(operators)].sort().map((id) => `user:${id}`),
-    );
     await tx
       .update(hrFundings)
       .set({ status: "void", updatedAt: sql`now()` })
