@@ -396,3 +396,26 @@ describe("WR-07: nobody is confirmed unpaid, and a month with nothing to pay is 
     expect(month.closed_at).not.toBeNull();
   });
 });
+
+describe("WR-06: the notices follow the confirmed rows, not the route as it is now", () => {
+  it("a payer changed after Confirm: the confirmed payouts' operator is still told", async () => {
+    const route = (await addRoute(admin, { name: "Moved payer direct", payerUserId: payerId })).id as string;
+    await personIn("2027-09", "Tess Arno", { amountMinor: 140_000, routeId: route });
+    await build("2027-09");
+    expect((await confirm("2027-09")).status).toBe("applied");
+    const month = await monthOf("2027-09");
+    const patched = await admin.request("PATCH", `/api/v1/hr/pay-routes/${route}`, { payerUserId: relayId });
+    expect(patched.status, JSON.stringify(patched.body)).toBe(200);
+    await drainNotify();
+    const [payout] = await payoutsOf(month.id);
+    expect(payout!.operator_user_id).toBe(payerId);
+    expect(payout!.card_message_id).toBeTruthy();
+    const msg = await one("select body, conversation_id from app.messages where id = $1", [
+      payout!.card_message_id,
+    ]);
+    expect(msg.conversation_id).toBe(await agentDmOf(payerId));
+    expect(msg.body).toBe(
+      "Please pay the September 2027 pay run by the 28th: Tess Arno 1,400.00 EUR. Mark each one paid below.",
+    );
+  });
+});
