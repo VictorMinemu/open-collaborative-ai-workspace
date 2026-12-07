@@ -2,6 +2,7 @@ import type { HrMonthlyInputs, HrMonthSummary } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "@/lib/api";
+import { inputsKindOf } from "@/lib/hr-people";
 import {
   defaultInputsPeriod,
   draftOfInputs,
@@ -50,6 +51,17 @@ const inputs = (i: Partial<HrMonthlyInputs>): HrMonthlyInputs => ({
   missedDays: null,
   invoice: null,
   ...i,
+});
+
+describe("inputsKindOf", () => {
+  it("shows Inputs for people paid by day, hour, unit or invoice, and for invoice routes without terms", () => {
+    expect(inputsKindOf("daily", null)).toBe("daily");
+    expect(inputsKindOf("per_unit", "direct")).toBe("per_unit");
+    expect(inputsKindOf("invoice", null)).toBe("invoice");
+    expect(inputsKindOf("monthly", "invoice")).toBeNull();
+    expect(inputsKindOf(null, "invoice")).toBe("invoice");
+    expect(inputsKindOf(null, "direct")).toBeNull();
+  });
 });
 
 describe("periods", () => {
