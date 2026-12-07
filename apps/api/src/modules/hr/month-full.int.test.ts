@@ -96,7 +96,7 @@ beforeAll(async () => {
     })
   ).id;
 
-  const person = async (key: string, displayName: string, groupId: string) => {
+  const person = async (key: string, displayName: string, groupId: string | undefined) => {
     ids[key] = (await addPerson(admin, { displayName, startDate: "2026-01-01", groupIds: [groupId] }))
       .id as string;
   };
