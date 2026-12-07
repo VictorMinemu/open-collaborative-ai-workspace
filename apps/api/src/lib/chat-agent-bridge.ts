@@ -1,6 +1,7 @@
 import type {
   AgentCardApprovalLink,
   AgentCardBrowserSignInLink,
+  AgentCardHrLink,
   AgentCardInput,
   AgentCardKind,
   AgentCardTaskLink,
@@ -233,6 +234,18 @@ export interface TaskCards {
   canStop(tx: Tx, messageIds: readonly string[], viewerId: string): Promise<Set<string>>;
 }
 
+/**
+ * Phase 07.19 (07.19-14; D-05, D-39, PD-23): registered by the HR module, so chat shows an `hr` card's pay-run step
+ * (its funding and payout rows, each with its mark request) without importing HR. No registration = no `hr` link and
+ * never `canMark` (fail closed). The rows are read as the reader (RLS: a route's payer and intermediary, or the job).
+ */
+export interface HrCards {
+  /** The step each `hr` card among `messageIds` mirrors, `canMark: false` (no viewer field: realtime may carry it). */
+  linkOf(tx: Tx, messageIds: readonly string[]): Promise<Map<string, AgentCardHrLink>>;
+  /** The cards among `messageIds` with a row `viewerId` may mark now (its operator, a pending request). */
+  canMark(tx: Tx, messageIds: readonly string[], viewerId: string): Promise<Set<string>>;
+}
+
 /** The approval a platform-owned card mirrors, as chat shows it (no viewer fields): the 07.2 link. */
 interface LinkedCardBase {
   id: string;
@@ -337,6 +350,9 @@ export interface ChatAgentBridge {
   registerTaskCards(provider: TaskCards): void;
   /** Agent-channel's task cards, or null (no task link is shown, nobody is offered Stop). */
   taskCards(): TaskCards | null;
+  registerHrCards(provider: HrCards): void;
+  /** The HR module's pay-run step cards, or null (no `hr` link is shown, nobody may mark a row from a card). */
+  hrCards(): HrCards | null;
 }
 
 export function createChatAgentBridge(): ChatAgentBridge {
@@ -347,6 +363,7 @@ export function createChatAgentBridge(): ChatAgentBridge {
   let linked: LinkedCards | null = null;
   let signIns: SignInCards | null = null;
   let tasks: TaskCards | null = null;
+  let hrSteps: HrCards | null = null;
   let context: ThreadContextProvider | undefined;
   let typing: AgentTyping | undefined;
   return {
@@ -401,5 +418,9 @@ export function createChatAgentBridge(): ChatAgentBridge {
       tasks = provider;
     },
     taskCards: () => tasks,
+    registerHrCards(provider) {
+      hrSteps = provider;
+    },
+    hrCards: () => hrSteps,
   };
 }

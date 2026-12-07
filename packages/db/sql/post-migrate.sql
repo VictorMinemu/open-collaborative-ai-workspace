@@ -1360,3 +1360,27 @@ END
 $fn$;
 REVOKE ALL ON FUNCTION app.hr_month_progress(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.hr_month_progress(uuid) TO ocw_app;
+
+-- The period of the months whose money a route operator moves (D-05, D-39; 07.19-14): a payer or an intermediary
+-- reads `hr_months` through no policy (months are the managers', PD-08), but the step cards and `GET /hr/payouts/mine`
+-- name the pay run ("December 2026"). Returns (id, period) only, for months of the caller's tenant where the caller
+-- operates a payout or pays or relays a funding (a user-less job: every asked month of the tenant). Never the
+-- snapshot, the output or the status. SECURITY DEFINER as ocw_migrator, fixed search_path, schema-qualified tables.
+CREATE OR REPLACE FUNCTION app.hr_operator_month_periods(p_months uuid[])
+RETURNS TABLE (id uuid, period text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT m.id, m.period FROM app.hr_months m
+   WHERE m.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+     AND m.id = ANY (p_months)
+     AND (nullif(current_setting('app.user_id', true), '') IS NULL
+          OR EXISTS (SELECT 1 FROM app.hr_payouts p
+                      WHERE p.organization_id = m.organization_id AND p.month_id = m.id
+                        AND p.operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+          OR EXISTS (SELECT 1 FROM app.hr_fundings f
+                      WHERE f.organization_id = m.organization_id AND f.month_id = m.id
+                        AND (f.payer_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+                             OR f.intermediary_user_id = nullif(current_setting('app.user_id', true), '')::uuid)))
+   LIMIT 1000
+$fn$;
+REVOKE ALL ON FUNCTION app.hr_operator_month_periods(uuid[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.hr_operator_month_periods(uuid[]) TO ocw_app;

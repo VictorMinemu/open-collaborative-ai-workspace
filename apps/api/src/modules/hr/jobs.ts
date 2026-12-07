@@ -2,12 +2,14 @@ import type { Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import type { PermissionService } from "../organization";
 import { runBuild } from "./build";
+import { runNotify } from "./notify";
 import { tickHr } from "./tick";
 
 /**
  * Phase 07.19 (D-28, PD-10, PD-11; ADR-0054): the HR job workers. 08: `hr.month_build` (Build now and the tick both
  * queue it; the job is the only builder). 12: `hr.tick`, the one-minute UTC tick (evaluated once across replicas) that
- * turns each due organization into one build (`tick.ts`). Payloads are ids only; the handler re-reads inside the
+ * turns each due organization into one build (`tick.ts`). 14: `hr.notify`, the platform's posts to a route's operator
+ * (`notify.ts`; plan 17 adds its `question` step). Payloads are ids only; the handler re-reads inside the
  * tenant. Workers run only with `OCW_JOBS_WORKER=on`; tests drive `tickHr` and `core.jobs.drain("hr.month_build")`.
  */
 export function registerHrJobs(
@@ -15,6 +17,7 @@ export function registerHrJobs(
   deps: { approvals: ApprovalService; perms: PermissionService },
 ): void {
   core.jobs.work("hr.month_build", (data) => runBuild({ core, ...deps }, data));
+  core.jobs.work("hr.notify", (data) => runNotify({ core, perms: deps.perms }, data));
   core.jobs.schedule("hr.tick", "* * * * *");
   core.jobs.work("hr.tick", async () => {
     const out = await tickHr(core);
