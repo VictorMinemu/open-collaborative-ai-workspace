@@ -99,11 +99,15 @@ export async function writeHrSettings(
   }
   if (patch.managersConversationId) {
     const [conv] = await tx
-      .select({ id: conversations.id })
+      .select({ id: conversations.id, kind: conversations.kind })
       .from(conversations)
       .where(eq(conversations.id, patch.managersConversationId))
       .limit(1);
     if (!conv) throw new HttpError(400, "conversation_not_found", "That conversation does not exist");
+    // Code review IN-03: the build posts the month card only into a channel; anything else would be stored and ignored.
+    if (conv.kind !== "channel") {
+      throw new HttpError(400, "not_a_channel", "Choose a channel for the HR managers' posts");
+    }
   }
   const changed = FIELDS.filter((k) => patch[k] !== undefined && patch[k] !== row[k]);
   if (changed.length === 0) return toSettingsView(tx, row);
