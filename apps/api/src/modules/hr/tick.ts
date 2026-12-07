@@ -6,7 +6,7 @@ import { nextHrRunAt, periodOfRun } from "./schedule";
 /**
  * Phase 07.19 (D-08, D-28, PD-11, HRC-06; ADR-0054): the HR minute tick, after `automation/runner.ts`.
  *
- * `hr.tick` (every minute, once across replicas) reads the due organizations' ids through `app.due_hr_orgs` (SECURITY
+ * `hr.tick` (every minute, once across replicas) reads the due organizations' ids through `due_hr_orgs` (SECURITY
  * DEFINER, ids only) and handles each in its own user-less tenant transaction: the period comes from the scheduled
  * instant in the organization's zone; the month is created when absent; `next_run_at` advances from the scheduled
  * instant (a late tick jumps past now once, never a catch-up burst); and ONE ids-only `hr.month_build` is queued in the
@@ -22,7 +22,7 @@ import { nextHrRunAt, periodOfRun } from "./schedule";
 const TICK_BATCH = 500;
 
 export interface HrTickResult {
-  /** Organizations `app.due_hr_orgs` listed. */
+  /** Organizations `due_hr_orgs` listed. */
   due: number;
   /** Builds queued. */
   queued: number;
@@ -100,7 +100,7 @@ export async function tickHrOrg(
 }
 
 /**
- * One minute of the HR schedule: every due organization (ids only, `app.due_hr_orgs`). Safe on several replicas and
+ * One minute of the HR schedule: every due organization (ids only, `due_hr_orgs`). Safe on several replicas and
  * twice in the same minute: the row locks and the re-check leave one build per scheduled instant.
  */
 export async function tickHr(
