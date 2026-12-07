@@ -26,7 +26,6 @@ type Json = Record<string, any>;
 let stack: HrStack;
 let su: pg.Client;
 let admin: TestClient;
-let adminId: string;
 let orgId: string;
 let agentId: string;
 let payer: TestClient;
@@ -107,11 +106,7 @@ beforeAll(async () => {
   stack = await startHrStack();
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
-  ({
-    client: admin,
-    organizationId: orgId,
-    userId: adminId,
-  } = await setupAdmin(stack, {
+  ({ client: admin, organizationId: orgId } = await setupAdmin(stack, {
     name: "Ada Fernhill",
     email: "ada.fernhill@example.test",
     orgName: "Fictional Works",
