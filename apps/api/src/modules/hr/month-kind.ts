@@ -144,9 +144,14 @@ export function attentionText(
   return parts.length ? parts.join(" · ") : null;
 }
 
-/** The people with at least one line (a person paid on two routes counts once). */
+/**
+ * The people in the month: everyone with at least one line plus everyone left without terms (still in the pay run,
+ * listed under attention). A person paid on two routes counts once.
+ */
 export function headcountOf(output: HrEngineOutput): number {
-  return new Set(output.lines.map((l) => l.personId).filter((id): id is string => id !== null)).size;
+  const people = new Set(output.lines.map((l) => l.personId).filter((id): id is string => id !== null));
+  for (const id of output.withoutTerms) people.add(id);
+  return people.size;
 }
 
 /** The FX quotes frozen in the month's snapshot, by id (07.19-11). */
