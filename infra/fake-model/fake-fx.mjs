@@ -8,9 +8,10 @@
 //        (`<Cube time='2026-12-07'>`, `<Cube currency='USD' rate='1.0865'/>`, also JPY and GBP)
 //   POST /fx/__control  JSON { reset?: true, airwallexRate?: number, rateDate?: number, ecbRates?: {CCY: "rate"},
 //                              ecbDay?: "YYYY-MM-DD", fail?: "airwallex" | "ecb" | "both" | null, status?: number,
-//                              redirect?: string | null, body?: string | null }
+//                              redirect?: string | null, body?: string | null, delayMs?: number }
 //        `fail` makes that source misbehave: a 302 to `redirect` when set, else a 200 with `body` when set, else
-//        `status` (default 503). Answers the state.
+//        `status` (default 503). `delayMs` (0-30000) holds every source answer that long (a slow source). Answers the
+//        state.
 //   GET  /fx/__control                                   the state, plus the last requests (source and query)
 //
 // Every other `/fx/...` path is a 404. The handler answers false for anything outside `/fx/`.
@@ -36,6 +37,7 @@ function defaults() {
     status: 503,
     redirect: null,
     body: null,
+    delayMs: 0,
   };
 }
 
@@ -116,6 +118,11 @@ function applyControl(state, patch) {
       return "status must be 100-599";
     state.status = patch.status;
   }
+  if ("delayMs" in patch) {
+    if (!Number.isInteger(patch.delayMs) || patch.delayMs < 0 || patch.delayMs > 30_000)
+      return "delayMs must be 0-30000";
+    state.delayMs = patch.delayMs;
+  }
   for (const key of ["redirect", "body"]) {
     if (key in patch) {
       if (patch[key] !== null && typeof patch[key] !== "string") return `${key} must be a string or null`;
@@ -172,8 +179,10 @@ export function createFakeFx() {
       if (error) return sendJson(res, 400, { error: `fake-fx: ${error}` });
       return sendJson(res, 200, view());
     }
+    const slow = () => (state.delayMs > 0 ? new Promise((r) => setTimeout(r, state.delayMs)) : null);
     if (req.method === "GET" && url.pathname === "/fx/airwallex/liveRate") {
       remember("airwallex", url);
+      await slow();
       if (misbehave(state, "airwallex", res)) return;
       const sellCcy = url.searchParams.get("sellCcy") ?? "";
       const buyCcy = url.searchParams.get("buyCcy") ?? "";
@@ -190,6 +199,7 @@ export function createFakeFx() {
     }
     if (req.method === "GET" && url.pathname === "/fx/ecb/eurofxref-daily.xml") {
       remember("ecb", url);
+      await slow();
       if (misbehave(state, "ecb", res)) return;
       return send(res, 200, "text/xml", ecbXml(state.ecbDay, state.ecbRates));
     }

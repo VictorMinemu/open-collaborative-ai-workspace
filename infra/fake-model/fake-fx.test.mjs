@@ -112,6 +112,16 @@ describe("fake FX sources (mounted in the fake model server)", () => {
   it("answers 404 for an unknown /fx/ path", async () => {
     assert.equal((await fetch(`${base}/fx/other`)).status, 404);
   });
+
+  it("delayMs holds a source answer (a slow source), and is bounded", async () => {
+    assert.equal((await control({ delayMs: 30_001 })).status, 400);
+    assert.equal((await control({ delayMs: 300 })).status, 200);
+    const started = Date.now();
+    const res = await fetch(`${base}/fx/airwallex/liveRate?sellCcy=USD&buyCcy=EUR`);
+    assert.equal(res.status, 200);
+    assert.ok(Date.now() - started >= 280);
+    assert.equal((await (await control({ reset: true })).json()).delayMs, 0);
+  });
 });
 
 describe("createFakeFx in-process", () => {
