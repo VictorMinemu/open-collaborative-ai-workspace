@@ -16,13 +16,15 @@ const Q = uuid(2);
 const S = uuid(3);
 const R = uuid(101);
 const INV = uuid(102);
-const VIA = uuid(103);
 const G = uuid(201);
 const G_INV = uuid(202);
 const CREATED = "2026-01-01T00:00:00Z";
 
 let seq = 1000;
-const nextId = () => uuid((seq += 1));
+function nextId(): string {
+  seq += 1;
+  return uuid(seq);
+}
 
 function terms(personId: string, over: Partial<HrTerms> = {}): HrTerms {
   return {
@@ -122,7 +124,14 @@ describe("computeMonth: a monthly person on a direct route", () => {
       },
     ]);
     expect(out.routes).toEqual([
-      { routeId: R, kind: "direct", headcount: 1, pay: { USD: 124000 }, funding: null, fundingStatus: "none" },
+      {
+        routeId: R,
+        kind: "direct",
+        headcount: 1,
+        pay: { USD: 124000 },
+        funding: null,
+        fundingStatus: "none",
+      },
     ]);
     expect(out.anomalies).toEqual([]);
     expect(out.withoutTerms).toEqual([]);
@@ -180,7 +189,14 @@ describe("computeMonth: nothing is invented for people without terms", () => {
     expect(out.withoutTerms).toEqual([]);
     expect(out.anomalies).toEqual([]);
     expect(out.routes).toEqual([
-      { routeId: INV, kind: "invoice", headcount: 1, pay: { EUR: 120000 }, funding: null, fundingStatus: "none" },
+      {
+        routeId: INV,
+        kind: "invoice",
+        headcount: 1,
+        pay: { EUR: 120000 },
+        funding: null,
+        fundingStatus: "none",
+      },
     ]);
   });
 
@@ -193,7 +209,9 @@ describe("computeMonth: nothing is invented for people without terms", () => {
 
   it("skips a person not employed in the period", () => {
     const out = computeMonth(
-      month("2026-12", [person(P, { startDate: "2027-01-01", terms: [terms(P, { effectiveFrom: "2027-01-01" })] })]),
+      month("2026-12", [
+        person(P, { startDate: "2027-01-01", terms: [terms(P, { effectiveFrom: "2027-01-01" })] }),
+      ]),
     );
     expect(out.lines).toEqual([]);
     expect(out.anomalies).toEqual([]);
