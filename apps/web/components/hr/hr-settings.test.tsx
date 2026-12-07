@@ -38,9 +38,7 @@ describe("SetupHrCard", () => {
     const t = text(html);
     expect(t).toContain("Set up HR");
     expect(t).toContain("Creates the HR agent and the HR settings.");
-    expect(t).toContain(
-      "Use preset A (LatAm via provider in USD, Spain direct in EUR, pay run on the 24th)",
-    );
+    expect(t).toContain("Use preset A (LatAm via provider in USD, Spain direct in EUR, pay run on the 24th)");
     expect(html).toMatch(/<input[^>]*type="checkbox"[^>]*checked=""/);
   });
 
