@@ -2,6 +2,7 @@ import {
   computeMonth,
   type HrEngineInput,
   type HrEngineOutput,
+  type HrRouteIssue,
   MAX_GROUP_PARTICIPANTS,
 } from "@ocw/contracts";
 import {
@@ -25,6 +26,7 @@ import { listHrManagers, liveHrAgentId } from "./access";
 import { liveRoutes, monthQuotes } from "./fx-store";
 import { loadEngineInput } from "./load";
 import { HR_MONTH_CONFIRM_KIND, headcountOf } from "./month-kind";
+import { askPayerForRate } from "./questions";
 import { readHrSettingsRow } from "./settings";
 
 /**
@@ -65,6 +67,7 @@ export async function requestBuild(
   core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   period: string | undefined,
+  trigger: "manual" | "fx_manual" = "manual",
 ): Promise<{ monthId: string; period: string }> {
   const settings = await readHrSettingsRow(tx);
   if (!settings) throw new HttpError(409, "not_set_up", "Set HR up first");
@@ -83,9 +86,28 @@ export async function requestBuild(
     action: "hr.month_build_started",
     resourceType: "hr_month",
     resourceId: month.id,
-    metadata: { monthId: month.id, period: p, trigger: "manual" },
+    metadata: { monthId: month.id, period: p, trigger },
   });
   return { monthId: month.id, period: p };
+}
+
+/**
+ * A manual FX rate's month (07.19-11, PD-03; the caller holds the HR lens): created when absent and queued for a
+ * rebuild while it is open; a month past `proposed` keeps its build (`queued: false`).
+ */
+export async function queueMonthRebuild(
+  core: Pick<Core, "audit" | "jobs">,
+  tx: Tx,
+  period: string,
+): Promise<{ monthId: string; queued: boolean }> {
+  try {
+    return { monthId: (await requestBuild(core, tx, period, "fx_manual")).monthId, queued: true };
+  } catch (err) {
+    if (!(err instanceof HttpError && err.code === "month_closed")) throw err;
+    const [month] = await tx.select({ id: hrMonths.id }).from(hrMonths).where(eq(hrMonths.period, period));
+    if (!month) throw err;
+    return { monthId: month.id, queued: false };
+  }
 }
 
 export interface BuildDeps {
@@ -120,17 +142,26 @@ export async function runBuild(
     const settings = await readHrSettingsRow(tx);
     if (!settings) return;
 
-    // D-07, PD-03: the month's FX rates, stored and frozen (a rebuild reuses them) before the engine runs.
+    // D-07, PD-03: the month's FX rates, stored and frozen (a rebuild reuses them) before the engine runs. A route
+    // left without one carries the reason into the snapshot (a refused jump, nobody to ask), so it recomputes.
+    const routes = await liveRoutes(tx);
+    const routeById = new Map(routes.map((r) => [r.id, r]));
     const fx = await monthQuotes(core, tx, {
       monthId: month.id,
-      routes: await liveRoutes(tx),
-      settings: { timeZone: settings.timeZone },
+      routes,
+      settings: { timeZone: settings.timeZone, fxDeviationPercent: settings.fxDeviationPercent },
     });
+    const routeIssues: HrRouteIssue[] = [];
+    for (const f of fx.failures) {
+      if (!routeById.get(f.routeId)?.payerUserId)
+        routeIssues.push({ routeId: f.routeId, code: "route_no_payer" });
+      if (f.code === "fx_deviation") routeIssues.push({ routeId: f.routeId, code: "fx_deviation" });
+    }
 
     let input: HrEngineInput;
     let output: HrEngineOutput;
     try {
-      input = await loadEngineInput(tx, { period: month.period, quotes: fx.quotes });
+      input = await loadEngineInput(tx, { period: month.period, quotes: fx.quotes, routeIssues });
       output = computeMonth(input);
     } catch (err) {
       // An invalid snapshot or an absurd amount is a failed build, never a month (07.19-04 notes).
@@ -181,6 +212,21 @@ export async function runBuild(
         anomalies: output.anomalies.length,
       },
     });
+    // PD-22: the payer of each route the month could not fund is asked once (never a guessed rate).
+    const agentId = await liveHrAgentId(tx, settings.agentId);
+    for (const f of fx.failures) {
+      const route = routeById.get(f.routeId);
+      const totals = output.routes.find((r) => r.routeId === f.routeId);
+      if (!route || totals?.fundingStatus !== "rate_missing") continue;
+      await askPayerForRate({ core, perms: deps.perms }, tx, {
+        monthId: month.id,
+        period: month.period,
+        route,
+        code: f.code,
+        agentId,
+        deviationPercent: settings.fxDeviationPercent,
+      });
+    }
     await proposeMonth(deps, tx, { monthId: month.id, period: month.period, agentId: settings.agentId });
   });
 }

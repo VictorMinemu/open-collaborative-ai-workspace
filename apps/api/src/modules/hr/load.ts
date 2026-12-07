@@ -7,6 +7,7 @@ import {
   type HrEngineRoute,
   type HrMonthlyInputs,
   type HrRaiseRule,
+  type HrRouteIssue,
   periodBounds,
 } from "@ocw/contracts";
 import {
@@ -34,11 +35,12 @@ import { toTerms } from "./terms";
  * - Terms: every row effective on or before the period's last day (the engine reads the timeline).
  * - Raise rules: the person's own and their groups', with disabled and superseded rows resolved away (PD-04).
  * - Inputs and `agreed` adjustments of the period only; non-archived routes.
- * - `quotes`: the month's frozen FX quotes (`monthQuotes`, 07.19-11), passed in by the build; none by default.
+ * - `quotes` and `routeIssues`: the month's frozen FX quotes and the routes left without one and why (`monthQuotes`,
+ *   07.19-11), passed in by the build; none by default.
  */
 export async function loadEngineInput(
   tx: Tx,
-  p: { period: string; quotes?: readonly FxQuote[] },
+  p: { period: string; quotes?: readonly FxQuote[]; routeIssues?: readonly HrRouteIssue[] },
 ): Promise<HrEngineInput> {
   const { first, last } = periodBounds(p.period);
   const people = await tx
@@ -169,6 +171,8 @@ export async function loadEngineInput(
       }),
     ),
     quotes: [...(p.quotes ?? [])],
+    // Only when the build found any, so a month without FX trouble keeps the plain snapshot shape.
+    ...(p.routeIssues?.length ? { routeIssues: [...p.routeIssues] } : {}),
   });
 }
 
