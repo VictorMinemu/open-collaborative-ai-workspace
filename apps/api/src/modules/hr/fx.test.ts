@@ -162,11 +162,13 @@ describe("fetchFxQuote", () => {
 
   it("is refused by the guard for a private or metadata address: fx_unavailable", async () => {
     const metadata = { airwallex: "https://169.254.169.254/fx", ecb: "https://10.0.0.5/ecb.xml" };
-    expect(await fetchFxQuote(egress, metadata, { source: "airwallex", pay: "USD", funding: "EUR" })).toEqual({
-      ok: false,
-      code: "fx_unavailable",
-      detail: "private_address",
-    });
+    expect(await fetchFxQuote(egress, metadata, { source: "airwallex", pay: "USD", funding: "EUR" })).toEqual(
+      {
+        ok: false,
+        code: "fx_unavailable",
+        detail: "private_address",
+      },
+    );
     expect(await fetchFxQuote(egress, metadata, { source: "ecb", pay: "USD", funding: "EUR" })).toEqual({
       ok: false,
       code: "fx_unavailable",
