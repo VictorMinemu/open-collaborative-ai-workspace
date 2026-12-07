@@ -14,6 +14,15 @@ function capable(card: Pick<AgentCard, "decision">, viewerCan: ViewerCan | undef
   return card.decision ? viewerCan.filter((c) => c !== "decide") : viewerCan;
 }
 
+/**
+ * 07.19-19 (D-39, PD-23): an `hr` step card's `canMark` is a viewer field too (filled per viewer by REST, false on
+ * realtime events), so a live update without viewer fields keeps the cached one. The server re-decides every mark.
+ */
+function hrWithViewer(next: AgentCard, prev: AgentCard | undefined): Pick<AgentCard, "hr"> {
+  if (!next.hr || !prev?.hr) return {};
+  return { hr: { ...next.hr, canMark: prev.hr.canMark } };
+}
+
 /** `next` (from an update) over `prev` (cached): the update's content, the cached viewer fields when it has none. */
 export function mergeCard(prev: AgentCard | undefined, next: AgentCard): AgentCard {
   const own = next.viewerCan !== undefined;
@@ -22,6 +31,7 @@ export function mergeCard(prev: AgentCard | undefined, next: AgentCard): AgentCa
   const { viewerCan: _v, following: _f, ...content } = next;
   return {
     ...content,
+    ...(own ? {} : hrWithViewer(next, prev)),
     ...(following !== undefined ? { following } : {}),
     ...(viewerCan !== undefined ? { viewerCan } : {}),
   };
@@ -44,6 +54,8 @@ export function shownCard(fromList: AgentCard, fromViewer: AgentCard | undefined
       : fromList;
   return mergeCard(fromViewer, {
     ...newer,
+    // A live list copy (no viewer fields) carries no viewer `canMark`: the viewer's read keeps it (07.19-19).
+    ...(newer.viewerCan === undefined ? hrWithViewer(newer, fromViewer) : {}),
     following: fromViewer.following ?? fromList.following ?? false,
     viewerCan: fromViewer.viewerCan ?? fromList.viewerCan ?? [],
   });

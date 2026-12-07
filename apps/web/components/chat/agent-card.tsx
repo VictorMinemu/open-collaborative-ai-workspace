@@ -93,6 +93,7 @@ import { decideCard, followCard, refreshCard, useAgentCard } from "@/lib/card-qu
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
+import { HrCard } from "./hr-card";
 import { TaskCard } from "./task-card";
 import { WorkSessionCard, WorkSessionCardHeading, workSessionStatusWord } from "./work-session-card";
 
@@ -117,7 +118,7 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   browser: { label: "Sign-in", icon: LogIn },
   // Phase 07.17.1.1.2 (D-05): the platform-owned task card (body: `TaskCard`, 07.17.1.1.2-10).
   task: { label: "Task", icon: ListChecks },
-  // Phase 07.19 (D-39): the platform-owned pay-run card (its row body comes with plan 07.19-19).
+  // Phase 07.19 (D-39): the platform-owned pay-run card (body: `HrCard`, 07.19-19).
   hr: { label: "HR", icon: Wallet },
 };
 
@@ -1997,6 +1998,9 @@ export function AgentCardView({
   // 07.17.1.1.2-10 (D-05, PD-20): a platform task card with its server-composed task renders as `TaskCard` inside this
   // shell, its pill from the task itself; a task card without `card.task` (an older API) stays a generic card (PD-21).
   const task = platform && card.kind === "task" && !link && !signIn && !live ? (card.task ?? null) : null;
+  // 07.19-19 (D-39, PD-23): a platform `hr` step card with its server-composed rows renders as `HrCard`; the month card
+  // (an approval link, no rows) keeps its approval footer, and an `hr` card without `card.hr` stays generic.
+  const hr = platform && card.kind === "hr" && !link && !signIn && !live && !task ? (card.hr ?? null) : null;
   const pillStatus = task ? taskCardStatus(task.status) : card.status;
   const statusLabel = platform
     ? live
@@ -2024,7 +2028,7 @@ export function AgentCardView({
         className={
           signIn
             ? "grid gap-2.5 px-3.5 pt-3"
-            : linkedKind || live || task
+            : linkedKind || live || task || hr
               ? "grid gap-2.5 px-3.5 pt-3 pb-3"
               : "grid gap-2.5 px-3.5 pt-3 pb-3.5"
         }
@@ -2087,7 +2091,7 @@ export function AgentCardView({
             </span>
           </p>
         ) : null}
-        {card.fields.length > 0 && !linkedKind && !signIn && !live && !task ? (
+        {card.fields.length > 0 && !linkedKind && !signIn && !live && !task && !hr ? (
           <dl
             data-testid="agent-card-fields"
             className="grid grid-cols-1 gap-x-4 gap-y-2 @[26rem]:grid-cols-2"
@@ -2140,6 +2144,8 @@ export function AgentCardView({
         <WorkSessionCard messageId={messageId} card={card} />
       ) : task ? (
         <TaskCard messageId={messageId} card={card} task={task} />
+      ) : hr ? (
+        <HrCard messageId={messageId} card={card} hr={hr} summary={summary} />
       ) : hasActions || card.decision ? (
         <div
           data-testid="agent-card-actions"

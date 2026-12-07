@@ -1,4 +1,10 @@
-import type { AgentCard, AgentCardHrLink, AgentCardHrRow, ApprovalSummary, HrMarkProblemResult } from "@ocw/contracts";
+import type {
+  AgentCard,
+  AgentCardHrLink,
+  AgentCardHrRow,
+  ApprovalSummary,
+  HrMarkProblemResult,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -177,7 +183,9 @@ describe("the hr step card (tracer, D-05, D-39, PD-23)", () => {
   it("the server's sentence stays visible above the rows, once for screen readers", () => {
     const html = render(hrCard());
     expect(textOf(html, "hr-card-summary")).toBe(SUMMARY);
-    expect(html).toMatch(/data-testid="hr-card-summary"[^>]*aria-hidden="true"|aria-hidden="true"[^>]*data-testid="hr-card-summary"/);
+    expect(html).toMatch(
+      /data-testid="hr-card-summary"[^>]*aria-hidden="true"|aria-hidden="true"[^>]*data-testid="hr-card-summary"/,
+    );
     // The shell's screen reader description is still the summary.
     expect(html).toContain('class="sr-only"');
   });
@@ -193,7 +201,11 @@ describe("the hr step card (tracer, D-05, D-39, PD-23)", () => {
         {},
         {
           canMark: false,
-          rows: [fundingReceive, paidPayout, { ...openPayout, status: "void", approvalId: null, actionHash: null }],
+          rows: [
+            fundingReceive,
+            paidPayout,
+            { ...openPayout, status: "void", approvalId: null, actionHash: null },
+          ],
         },
       ),
     );
@@ -219,7 +231,12 @@ describe("the hr step card (tracer, D-05, D-39, PD-23)", () => {
   });
 
   it("a problem row says so and still offers its marks (a fresh request is open)", () => {
-    const problem: AgentCardHrRow = { ...openPayout, status: "problem", approvalId: ID(23), actionHash: HASH("c") };
+    const problem: AgentCardHrRow = {
+      ...openPayout,
+      status: "problem",
+      approvalId: ID(23),
+      actionHash: HASH("c"),
+    };
     const html = render(hrCard({}, { rows: [problem] }));
     const row = rowOf(html, problem.id);
     expect(row).toContain("Problem reported");
@@ -369,7 +386,10 @@ describe("marks and problems post the one decision path", () => {
     await mutation.execute(openPayout).catch(() => {});
     expect(said).toEqual([["error", "This payment changed meanwhile. It now shows as it is."]]);
 
-    vi.stubGlobal("fetch", vi.fn(async () => json(200, summary({ status: "failed", resultCode: "gone" }))));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json(200, summary({ status: "failed", resultCode: "gone" }))),
+    );
     const said2: Array<[string, string]> = [];
     const m2 = qc
       .getMutationCache()
