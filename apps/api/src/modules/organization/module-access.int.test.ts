@@ -310,6 +310,8 @@ describe("the read model and inheritance through the API (admin)", () => {
       ["browser", "on", null],
       // 07.13.1.1.5 (D-04): Dictation, on by default like every module.
       ["dictation", "on", null],
+      // 07.19 (D-25): HR, on by default like every module.
+      ["hr", "on", null],
     ]);
     expect((v.people as Json[]).map((p) => [p.displayName, p.canEdit])).toEqual([
       ["Ada Admin", true],
@@ -406,6 +408,7 @@ describe("the read model and inheritance through the API (admin)", () => {
             { module: "sandbox", state: "on", inherited: null },
             { module: "browser", state: "on", inherited: null },
             { module: "dictation", state: "on", inherited: null },
+            { module: "hr", state: "on", inherited: null },
           ],
         },
       ]);
@@ -476,6 +479,8 @@ describe("the read model and inheritance through the API (admin)", () => {
       ["browser", "browser.*"],
       // 07.13.1.1.5 (D-04): Dictation too.
       ["dictation", "dictation.*"],
+      // 07.19 (D-25): HR too.
+      ["hr", "hr.*"],
     ] as const) {
       expect(stateOf(await ok(view(victor, backendId)), module).state).toBe("on");
       expect(stateOf(await ok(put(victor, module, backendId, everyone, false)), module).state).toBe("off");

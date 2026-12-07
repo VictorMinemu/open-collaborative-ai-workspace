@@ -10,6 +10,7 @@ import {
   NotebookText,
   Sparkles,
   SquareTerminal,
+  Wallet,
 } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useRef } from "react";
@@ -59,6 +60,12 @@ const OFF_COPY: Record<ModuleId, { icon: LucideIcon; verb: "is" | "are"; extra: 
   browser: { icon: MonitorPlay, verb: "is", extra: " Saved sign-ins stay in Settings › Keychain." },
   // Phase 07.13.1.1.5 (D-04): nothing is kept, so nothing to reassure about.
   dictation: { icon: Mic, verb: "is", extra: "" },
+  // Phase 07.19 (D-25): the description already says who to ask; HR records are kept while the module is off.
+  hr: {
+    icon: Wallet,
+    verb: "is",
+    extra: " Your pay record is kept and comes back when it is turned on again.",
+  },
 };
 
 /** The in-place explanation shown instead of a denied module's page (never a redirect). */

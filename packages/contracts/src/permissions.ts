@@ -104,6 +104,10 @@ export const Permission = z.enum([
   "agent.message",
   // Phase 07.13.1.1.5 (D-04, ADR-0052): dictate into any composer; never an agent grain.
   "dictation.use",
+  // Phase 07.19 (07.19-02, D-01, D-25, ADR-0054): every member sees their own HR record; `hr.manage` is the HR panel,
+  // an admin default that an allow rule may delegate. Neither is a lead or an agent grain.
+  "hr.read",
+  "hr.manage",
 ]);
 export type Permission = z.infer<typeof Permission>;
 
@@ -191,6 +195,8 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
   "record.watch": "chat",
   "agent.message": "bots",
   "dictation.use": "chat",
+  "hr.read": "account",
+  "hr.manage": "team",
 };
 
 export const ROLE_SURFACES: Record<OrgRole, PermissionSurface[]> = {
@@ -238,6 +244,8 @@ const STANDARD: readonly Permission[] = [
   "agent.message",
   // Phase 07.13.1.1.5 (D-04): every member dictates; the Dictation module and the organization's engine gate it.
   "dictation.use",
+  // Phase 07.19 (D-25): every member reads their own HR record; the HR module can take it away.
+  "hr.read",
 ];
 const DEVELOPER: readonly Permission[] = [
   ...STANDARD,
@@ -289,6 +297,8 @@ const ADMIN: readonly Permission[] = [
   "work_session.visibility",
   "work_project.manage",
   "automation.manage",
+  // Phase 07.19 (D-25): the HR panel; an allow rule hands it to a non-admin (team surface, delegable).
+  "hr.manage",
 ];
 
 /**
@@ -518,6 +528,8 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "record.watch": "Watch an external record from a board card",
   "agent.message": "Consult another bot, or let bots consult other bots for you",
   "dictation.use": "Dictate messages instead of typing them",
+  "hr.read": "See your own HR record and payments",
+  "hr.manage": "Manage people, pay terms and the monthly pay run",
 };
 
 // ---------------------------------------------------------------- tokens (AUTH-06)

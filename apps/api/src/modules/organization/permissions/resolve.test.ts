@@ -156,6 +156,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
     "dictation.use": true,
+    // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
+    "hr.read": true,
+    "hr.manage": false,
   },
   developer: {
     "org.read": true,
@@ -238,6 +241,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
     "dictation.use": true,
+    // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
+    "hr.read": true,
+    "hr.manage": false,
   },
   lead: {
     "org.read": true,
@@ -320,6 +326,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
     "dictation.use": true,
+    // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
+    "hr.read": true,
+    "hr.manage": false,
   },
   admin: {
     "org.read": true,
@@ -402,6 +411,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
     "dictation.use": true,
+    // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
+    "hr.read": true,
+    "hr.manage": true,
   },
 };
 
