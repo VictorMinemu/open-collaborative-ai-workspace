@@ -1946,11 +1946,56 @@ payout; HR managers see and confirm the same in a panel built on the patterns of
      cross-tenant access fails; proven by real-PostgreSQL tests, a CI e2e with `0719-*` screenshots at 390 and 1440 px in
      both themes, ADR-0054 and STATUS
 
-**Plans:** 0 plans
+**Plans:** 21 plans
 
 Plans:
+**Wave 1**
 
-- [ ] TBD (run /gsd-plan-phase 07.19 to break down)
+- [ ] 07.19-01-PLAN.md — Wave 1: Contracts: money primitives (integer minor units, exact rounding, FX conversion), the HR vocabulary and preset A (configuration only); the phase hub (plan map, shared files, cross-plan names, PD-01…PD-27, source audit)
+- [ ] 07.19-02-PLAN.md — Wave 1: Grains `hr.read`/`hr.manage`, module `hr`, the platform `hr` card kind with funding/payout rows, the `/hr` card route; plugin mirror and web maps
+- [ ] 07.19-03-PLAN.md — Wave 1: The one migration: 15 `app.hr_*` tables, RESTRICTIVE own/operator/lens policies, append-only revokes, `due_hr_orgs`, `hr_month_progress`, queues, RLS fixtures
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
+- [ ] 07.19-04-PLAN.md — Wave 2: The pure pay engine (monthly/daily/hourly/per unit/invoice, proration, raise steps, adjustments, FX counter-value and commission) with hand-checked tables and properties
+- [ ] 07.19-05-PLAN.md — Wave 2: The eleven `ocw_hr_*` tool contracts (names, flags, bodies, answers, refusals) and the plugin protocol mirror
+- [ ] 07.19-06-PLAN.md — Wave 2: HR module foundation: setup with the HR agent (Opus when allowed) and preset A, access and the manager lens, settings, pay routes, people, append-only terms
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
+- [ ] 07.19-07-PLAN.md — Wave 3: Config API: groups, route/person edits, raise rules, monthly inputs, adjustments, history/log, My HR, HR managers via permission rules
+- [ ] 07.19-08-PLAN.md — Wave 3: Phase API tracer: Build now → job → engine → snapshot + hash → ONE Confirm card to the managers → confirmed ledger and payouts; month view; rebuild and race safety
+- [ ] 07.19-09-PLAN.md — Wave 3: FX sources: Airwallex and ECB parsers, egress-guarded fetch, test-only URLs, the fake FX server
+- [ ] 07.19-10-PLAN.md — Wave 3: OpenClaw plugin: the HR tools relaying server text, guard, turn-scoping, manifest, pinned lists, smoke, e2e fake cell
+
+**Wave 4** *(blocked on Wave 3 completion)*
+
+- [ ] 07.19-11-PLAN.md — Wave 4: FX in the month: stored and frozen rates, deviation check, the payer asked on failure, manual rates, funding on the card; full preset-A month
+- [ ] 07.19-12-PLAN.md — Wave 4: Schedule: next calc instant in the org timezone, the `hr.tick` that builds the month once
+- [ ] 07.19-13-PLAN.md — Wave 4: Web: HR nav and tabs by access, My HR, Settings (setup, calendar, groups, routes, HR managers)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+
+- [ ] 07.19-14-PLAN.md — Wave 5: Fundings and payouts: marks by payer/intermediary, server-composed instructions on `hr` cards, problems, progress, close, reopen
+- [ ] 07.19-15-PLAN.md — Wave 5: Agent API reads: offer only to the HR agent, the audience rule, me/people/person/month/history/calc/simulate/convert/fx_rate
+- [ ] 07.19-16-PLAN.md — Wave 5: Web: People directory, person page with the effective-dated terms timeline, month inputs
+
+**Wave 6** *(blocked on Wave 5 completion)*
+
+- [ ] 07.19-17-PLAN.md — Wave 6: Agent API writes: `ocw_hr_propose` (`hr.change` proposals confirmed by a manager) and `ocw_hr_ask`
+- [ ] 07.19-18-PLAN.md — Wave 6: Web: Month pay run (stepper, KPI strip, tables per route, breakdowns, Confirm dialog, attention, manual rate, progress, reopen)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+
+- [ ] 07.19-19-PLAN.md — Wave 7: Web: the `hr` card in chat with per-row marks, and My payouts
+
+**Wave 8** *(blocked on Wave 7 completion)*
+
+- [ ] 07.19-20-PLAN.md — Wave 8: CI e2e `hr-month.spec.ts` (`0719-*` at 390/1440, light and dark, axe) and CI/Woodpecker/isolated wiring
+
+**Wave 9** *(blocked on Wave 8 completion)*
+
+- [ ] 07.19-21-PLAN.md — Wave 9: ADR-0054, AGENTS.md row, STATUS, CODEOWNERS, VALIDATION, phase gate (`pnpm verify`, CI e2e, compose gate)
 
 ### Phase 07.20: HR time and absences: clock-in with breaks above the user name, a corrections log, unclosed days followed up by the HR agent, vacations and holidays feeding the engine, self-service answers (INSERTED)
 
