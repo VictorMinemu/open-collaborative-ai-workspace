@@ -48,11 +48,13 @@ const post = (as: TestClient, path: string, body: Json) => as.request("POST", `/
 const rows = async (q: string, params: unknown[] = []) => (await su.query(q, params)).rows as Json[];
 const one = async (q: string, params: unknown[] = []) => (await rows(q, params))[0]!;
 const drainNotify = () => stack.built.core.jobs.drain("hr.notify");
-const audits = (action: string) =>
-  rows(
-    "select metadata from app.audit_events where organization_id = $1 and action = $2 order by occurred_at, id",
-    [orgId, action],
-  );
+const audits = async (action: string) =>
+  (
+    await rows(
+      "select metadata from app.audit_events where organization_id = $1 and action = $2 order by occurred_at, id",
+      [orgId, action],
+    )
+  ).map((r) => r.metadata as Json);
 const monthOf = (period: string) =>
   one("select * from app.hr_months where organization_id = $1 and period = $2", [orgId, period]);
 const payoutsOf = (monthId: string) =>

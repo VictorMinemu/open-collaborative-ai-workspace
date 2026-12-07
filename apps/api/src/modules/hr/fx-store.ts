@@ -12,6 +12,8 @@ import type { Core } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import { fetchFxQuote, fxSourceUrls } from "./fx";
+import { fundAwaitingRoute, hrApprovals } from "./payouts";
+import { readHrSettingsRow } from "./settings";
 
 /**
  * Phase 07.19 (D-07, D-08, D-12, PD-03, PD-22; ADR-0054): the rates a month uses, stored and frozen.
@@ -277,7 +279,7 @@ async function fxRoute(tx: Tx, routeId: string): Promise<PayRouteRow> {
  * the month is open (a confirmed month keeps its frozen rate: 07.19-14's funding reads the stored rows).
  */
 export async function recordManualRate(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   p: {
     userId: string;
@@ -344,6 +346,15 @@ export async function recordManualRate(
       rebuildQueued,
     },
   });
+  // 07.19-14 (PD-16): a confirmed month's route left `awaiting_rate` is funded with this rate now (its payer is told).
+  if (body.routeId !== undefined && monthId !== null && !rebuildQueued) {
+    const settings = await readHrSettingsRow(tx);
+    await fundAwaitingRoute({ core, approvals: hrApprovals(core) }, tx, {
+      monthId,
+      routeId: body.routeId,
+      quote: toQuote(row, settings?.timeZone ?? "UTC"),
+    });
+  }
   return { rate: toFxRate(row), rebuildQueued };
 }
 

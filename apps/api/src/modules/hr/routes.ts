@@ -52,6 +52,7 @@ import {
   requirePerson,
   setPersonGroups,
 } from "./people";
+import { registerHrProgressRoutes } from "./progress-routes";
 import { addRaiseRule, disableRaiseRule, listEffectiveRules } from "./rules";
 import { readHrSettings, writeHrSettings } from "./settings";
 import { setupHr } from "./setup";
@@ -298,4 +299,7 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
     { ...user, schema: { tags, params: IdParams, response: { 200: HrLog } } },
     async (req) => asManager(req, async (tx) => personLog(tx, (await requirePerson(tx, req.params.id)).id)),
   );
+
+  // 07.19-14 (D-05, D-38, D-39): the money after Confirm: problems, progress, the operator's list and reopen.
+  registerHrProgressRoutes(app, core, perms);
 }
