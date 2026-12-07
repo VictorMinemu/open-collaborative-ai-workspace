@@ -27,7 +27,7 @@ import {
   orgUnits,
   type Tx,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, like, ne, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type ApiModule, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
@@ -41,8 +41,9 @@ import {
   type ResourceFacts,
   unitResource,
 } from "../organization";
+import { createTeamAgent } from "./create";
 import { createPersonalBot, personalModels } from "./personal";
-import { keyHint, nextFreeUsername, slugifyUsername } from "./providers";
+import { keyHint } from "./providers";
 import {
   type AgentUnit,
   agentAudience,
@@ -61,6 +62,7 @@ import {
 import { POOL_OF_SUBSCRIPTION, revokeSubscriptionInCell } from "./subscription";
 import { registerTemplateRoutes } from "./templates-routes";
 
+export { createTeamAgent, type TeamAgentInput } from "./create";
 export { createPersonalBot, DEFAULT_MAX_PERSONAL_BOTS, type PersonalBotInput } from "./personal";
 export {
   agentDirectory,
@@ -73,6 +75,7 @@ export {
   cellProviders,
   cellSubscriptions,
   findAgent,
+  isModelAllowed,
   listAgents,
   loadAgentUnit,
   notifyCell,
@@ -480,65 +483,22 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
               if (body.ownerUserId) await requireActiveOwner(tx, body.ownerUserId);
               // Default owner: none for an organization persona, the creator for a unit persona.
               const ownerUserId = body.ownerUserId ?? (unit ? auth.userId : null);
-              if (!(await isModelAllowed(core, tx, body.modelProvider, body.modelId))) {
-                throw badRequest("This model is not in the organization's allowed list", "model_not_allowed");
-              }
-              let username = body.username;
-              if (username) {
-                const [taken] = await tx
-                  .select({ id: agents.id })
-                  .from(agents)
-                  .where(and(eq(agents.username, username), isNull(agents.deletedAt)));
-                if (taken) throw conflict(`@${username} is already taken`, "username_taken");
-              } else {
-                const base = slugifyUsername(body.name);
-                const rows = await tx
-                  .select({ username: agents.username })
-                  .from(agents)
-                  .where(
-                    and(
-                      isNull(agents.deletedAt),
-                      or(eq(agents.username, base), like(agents.username, `${base}-%`)),
-                    ),
-                  );
-                username = nextFreeUsername(base, new Set(rows.map((r) => r.username)));
-              }
-              const [row] = await tx
-                .insert(agents)
-                .values({
-                  organizationId: auth.organizationId,
+              const { dto } = await createTeamAgent(
+                core,
+                tx,
+                {
                   name: body.name,
-                  username,
+                  username: body.username,
                   avatarUrl: body.avatarUrl ?? null,
-                  description: body.description || null,
+                  description: body.description,
                   instructions: body.instructions,
                   modelProvider: body.modelProvider,
                   modelId: body.modelId,
-                  status: "provisioning",
-                  createdBy: auth.userId,
+                  unit,
                   ownerUserId,
-                  unitId: unit?.id ?? null,
-                })
-                .returning();
-              if (!row) throw new Error("agent insert failed");
-              const dto = toAgentDto(row, unit);
-              await core.audit.record(tx, {
-                action: "agent.created",
-                resourceType: "agent",
-                resourceId: row.id,
-                agentId: row.id,
-                sessionId: auth.sessionId,
-                // Ids only (T-06-07-05).
-                metadata: {
-                  username,
-                  model: `${body.modelProvider}/${body.modelId}`,
-                  runtime: "openclaw",
-                  unitId: row.unitId,
-                  ownerUserId: row.ownerUserId,
                 },
-              });
-              await publishAgent(core, tx, EventTypes.agentCreated, dto);
-              await notifyCell(core, tx, "agent.created", row.id);
+                { userId: auth.userId, sessionId: auth.sessionId },
+              );
               return withViewerCan(req, tx, dto, unit?.path ?? []);
             });
           } catch (err) {

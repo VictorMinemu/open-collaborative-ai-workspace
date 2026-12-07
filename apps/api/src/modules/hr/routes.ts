@@ -4,6 +4,9 @@ import {
   HrPayRouteCreate,
   HrPerson,
   HrPersonCreate,
+  HrSettings,
+  HrSettingsPatch,
+  HrSetupRequest,
   HrTerms,
   HrTermsCreate,
   IdParams,
@@ -11,12 +14,14 @@ import {
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
-import { type App, type Core, tenant } from "../../core";
+import { type App, authOf, type Core, tenant } from "../../core";
 import { notFound } from "../../lib/errors";
 import { orgResource, type PermissionService } from "../organization";
 import { decideHr, hrAccess, requireHrManager, userOf, withHrLens } from "./access";
 import { createPayRoute, listPayRoutes } from "./pay-routes";
 import { createPerson, findPerson, getPerson, listPeople } from "./people";
+import { readHrSettings, writeHrSettings } from "./settings";
+import { setupHr } from "./setup";
 import { appendTerms, listTerms } from "./terms";
 
 /**
@@ -62,6 +67,27 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
 
   app.get("/hr/access", { ...user, schema: { tags, response: { 200: HrAccess } } }, async (req) =>
     withHr(req, (tx) => hrAccess(tx, perms, userOf(req))),
+  );
+
+  // Setup (D-10, D-29, D-32): the HR agent on the best allowed model and, when asked, preset A. Managers only.
+  app.post(
+    "/hr/setup",
+    { ...user, schema: { tags, body: HrSetupRequest, response: { 200: HrSettings } } },
+    async (req) =>
+      asManager(req, (tx) => {
+        const auth = authOf(req);
+        return setupHr(core, tx, { userId: auth.userId, sessionId: auth.sessionId }, req.body);
+      }),
+  );
+
+  // Settings (D-24, D-28): managers read and change them.
+  app.get("/hr/settings", { ...user, schema: { tags, response: { 200: HrSettings } } }, async (req) =>
+    asManager(req, (tx) => readHrSettings(tx)),
+  );
+  app.patch(
+    "/hr/settings",
+    { ...user, schema: { tags, body: HrSettingsPatch, response: { 200: HrSettings } } },
+    async (req) => asManager(req, (tx) => writeHrSettings(core, tx, req.body)),
   );
 
   // Pay routes (D-05, D-24): configuration every member with hr.read reads; managers create.
