@@ -5,6 +5,7 @@ import {
   formatMinor,
   type HrAnomalyCode,
   type HrCurrency,
+  HrEngineInput,
   HrEngineOutput,
   type HrRouteFunding,
   type Totals,
@@ -383,6 +384,7 @@ export function monthConfirmKind(deps: {
         const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.id, row.resourceId)).for("update");
         if (month?.status !== "proposed") return { ok: false, code: "month_not_proposed" };
         if (monthHash(month) !== row.actionHash) return { ok: false, code: "month_rebuilt" };
+        const snapshot = HrEngineInput.parse(month.snapshot);
         const output = HrEngineOutput.parse(month.output);
         const seq = month.confirmationSeq + 1;
         if (output.lines.length > 0) {
@@ -408,6 +410,7 @@ export function monthConfirmKind(deps: {
           { core, approvals: deps.approvals() },
           tx,
           { id: month.id, organizationId: month.organizationId },
+          snapshot,
           output,
           seq,
         );
