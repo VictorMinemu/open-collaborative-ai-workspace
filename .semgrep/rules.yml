@@ -124,6 +124,8 @@ rules:
         - /apps/api/src/modules/keychain/
         - /apps/api/src/modules/agent-channel/connectors.ts
         - /apps/api/src/modules/agent-channel/http-requests.ts
+        # 07.19 (D-07): FX sources through lib/egress.ts
+        - /apps/api/src/modules/hr/
         - /apps/sandboxd/src/egress/
       exclude:
         - "*.test.ts"
