@@ -3291,3 +3291,234 @@ const CONFINED_SET: ReadonlySet<string> = new Set(CONFINED_TOOL_NAMES);
 export function isConfinedTool(name: string): name is ConfinedToolName {
   return CONFINED_SET.has(name);
 }
+
+// ---------------------------------------------------------------- HR agent tools (07.19, mirror of contracts
+// `hr-agent-channel.ts` and the HR names and flags of bot-capabilities.ts; parity: plugin-contract.test.ts
+// "07.19 hr mirror parity").
+/**
+ * Contracts `hr-agent-channel.ts` (07.19, ADR-0054). The eleven `ocw_hr_*` tools post one strict body to
+ * `POST /hr/<verb>` and relay the API's server-rendered `text` verbatim, or its fixed sentence; the agent never
+ * computes an amount. Unlike the lenient ids above, these bodies and answers are exactly the contracts' (uuids
+ * included), so the plugin refuses locally what the API would refuse. `ocw_hr_propose.change` is a bounded opaque
+ * object here (PD-18): the API parses it as `HrChange`.
+ */
+
+/** Contracts `HR_TOOL_NAMES` (`BUILTIN_TOOLS.hrMe` … `hrAsk`, D-30 order): turn-scoped, never in `GET /cell`. */
+export const HR_TOOL_NAMES = [
+  "ocw_hr_me",
+  "ocw_hr_people",
+  "ocw_hr_person",
+  "ocw_hr_month",
+  "ocw_hr_history",
+  "ocw_hr_calc",
+  "ocw_hr_simulate",
+  "ocw_hr_convert",
+  "ocw_hr_fx_rate",
+  "ocw_hr_propose",
+  "ocw_hr_ask",
+] as const;
+export type HrToolName = (typeof HR_TOOL_NAMES)[number];
+
+/** Contracts `HR_TOOL_FLAGS` (PD-19): only `ocw_hr_ask` (it messages a person) is side-effecting. */
+export const HR_TOOL_FLAGS: Readonly<Record<HrToolName, TurnToolFlags>> = {
+  ocw_hr_me: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_people: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_person: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_month: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_history: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_calc: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_simulate: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_convert: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_fx_rate: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_propose: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_ask: { untrustedOutput: false, sideEffecting: true },
+};
+
+/** Contracts `HR_TOOL_LIMITS` (same values). */
+export const HR_TOOL_LIMITS = {
+  callsPerTurn: 16,
+  askPerTurn: 2,
+  questionMaxChars: 500,
+  noteMaxChars: 500,
+  textMaxChars: 4000,
+  changeMaxBytes: 8192,
+} as const;
+
+const HR_QUERY_MAX_CHARS = 80;
+const HR_HISTORY_MONTHS_MAX = 12;
+
+/** Contracts `Id` (a uuid), `Period`, `IsoDate`, `HrCurrency`, `DecimalString`, `QuantityString`, `HrPersonStatus`, `HrTermsBasis`. */
+const HrUuid = z.uuid();
+const HrPeriod = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "must be a period like 2031-01");
+const HrIsoDate = z.iso.date();
+const HrCurrency = z.enum([
+  "EUR",
+  "USD",
+  "GBP",
+  "CHF",
+  "MXN",
+  "COP",
+  "ARS",
+  "BRL",
+  "PEN",
+  "UYU",
+  "CLP",
+  "JPY",
+]);
+const HrDecimal = z.string().regex(/^\d{1,9}(\.\d{1,12})?$/, "must be a decimal number like 1.087015");
+const HrQuantity = z.string().regex(/^\d{1,6}(\.\d{1,2})?$/, "must be a quantity like 22 or 7.5");
+const HrPersonStatus = z.enum(["onboarding", "active", "left"]);
+const HrTermsBasis = z.enum(["monthly", "daily", "hourly", "per_unit", "invoice"]);
+
+const hrTurn = { eventId: HrUuid, agentId: HrUuid } as const;
+
+export const HrMeBody = z.strictObject({ ...hrTurn });
+export const HrPeopleBody = z.strictObject({
+  ...hrTurn,
+  query: z.string().trim().max(HR_QUERY_MAX_CHARS).optional(),
+  groupId: HrUuid.optional(),
+  status: HrPersonStatus.optional(),
+});
+export const HrPersonBody = z.strictObject({ ...hrTurn, personId: HrUuid });
+export const HrMonthBody = z.strictObject({ ...hrTurn, period: HrPeriod.optional() });
+export const HrHistoryBody = z.strictObject({
+  ...hrTurn,
+  personId: HrUuid.optional(),
+  months: z.number().int().min(1).max(HR_HISTORY_MONTHS_MAX).optional(),
+});
+export const HrCalcBody = z.strictObject({ ...hrTurn, personId: HrUuid, period: HrPeriod.optional() });
+export const HrSimulateBody = z.strictObject({
+  ...hrTurn,
+  personId: HrUuid,
+  period: HrPeriod.optional(),
+  terms: z
+    .strictObject({
+      basis: HrTermsBasis,
+      amount: HrDecimal,
+      currency: HrCurrency,
+      effectiveFrom: HrIsoDate.optional(),
+    })
+    .optional(),
+  inputs: z
+    .strictObject({
+      days: HrQuantity.optional(),
+      hours: HrQuantity.optional(),
+      units: HrQuantity.optional(),
+      missedDays: HrQuantity.optional(),
+    })
+    .optional(),
+});
+export const HrConvertBody = z.strictObject({
+  ...hrTurn,
+  amount: HrDecimal,
+  from: HrCurrency,
+  to: HrCurrency,
+  period: HrPeriod.optional(),
+});
+export const HrFxRateBody = z.strictObject({
+  ...hrTurn,
+  from: HrCurrency,
+  to: HrCurrency,
+  refresh: z.boolean().optional(),
+});
+
+/** UTF-8 size of a JSON value, or `Infinity` when it cannot be serialised (contracts `jsonBytes`). */
+function hrJsonBytes(value: unknown): number {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).length;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+/** PD-18: an opaque object with a non-empty string `kind`, at most `changeMaxBytes` of JSON. */
+export const HrProposeChange = z
+  .record(z.string(), z.unknown())
+  .refine((change) => typeof change.kind === "string" && change.kind.length > 0, {
+    message: "a change names its kind",
+  })
+  .refine((change) => hrJsonBytes(change) <= HR_TOOL_LIMITS.changeMaxBytes, {
+    message: `at most ${HR_TOOL_LIMITS.changeMaxBytes} bytes`,
+  });
+export const HrProposeBody = z.strictObject({
+  ...hrTurn,
+  change: HrProposeChange,
+  note: z.string().trim().max(HR_TOOL_LIMITS.noteMaxChars).optional(),
+});
+export const HrAskBody = z.strictObject({
+  ...hrTurn,
+  personId: HrUuid,
+  question: z.string().trim().min(1).max(HR_TOOL_LIMITS.questionMaxChars),
+});
+
+/** Contracts `HrToolBody`: the body schema of each tool, in `HR_TOOL_NAMES` order. */
+export const HrToolBody = {
+  ocw_hr_me: HrMeBody,
+  ocw_hr_people: HrPeopleBody,
+  ocw_hr_person: HrPersonBody,
+  ocw_hr_month: HrMonthBody,
+  ocw_hr_history: HrHistoryBody,
+  ocw_hr_calc: HrCalcBody,
+  ocw_hr_simulate: HrSimulateBody,
+  ocw_hr_convert: HrConvertBody,
+  ocw_hr_fx_rate: HrFxRateBody,
+  ocw_hr_propose: HrProposeBody,
+  ocw_hr_ask: HrAskBody,
+} as const satisfies { readonly [K in HrToolName]: z.ZodType };
+export type HrToolBody<K extends HrToolName = HrToolName> = z.infer<(typeof HrToolBody)[K]>;
+
+/** Contracts `HrToolRefusal`, in their order. */
+export const HrToolRefusal = z.enum([
+  "unknown_turn",
+  "not_in_turn",
+  "not_hr_agent",
+  "not_set_up",
+  "not_found",
+  "manager_only",
+  "personal_dm_only",
+  "no_terms",
+  "fx_unavailable",
+  "tainted",
+  "limit_reached",
+  "invalid",
+  "no_account",
+  "month_closed",
+]);
+export type HrToolRefusal = z.infer<typeof HrToolRefusal>;
+
+/** Contracts `HR_PERSONAL_DM_SENTENCE` (D-36). */
+export const HR_PERSONAL_DM_SENTENCE = "Personal HR data is only shared in a private chat with the HR agent.";
+
+/** Contracts `HR_TOOL_SENTENCES`: the tools use them for the refusals they decide locally. */
+export const HR_TOOL_SENTENCES: Readonly<Record<HrToolRefusal, string>> = {
+  unknown_turn: "This turn is no longer active. Answer the person without HR tools.",
+  not_in_turn: "HR tools are not available on this turn.",
+  not_hr_agent: "Only the organization's HR agent can use HR tools.",
+  not_set_up: "HR is not set up in this organization yet. An HR manager can set it up in the HR panel.",
+  not_found: "I could not find that, or it is not visible to the person asking.",
+  manager_only: "Only an HR manager can see that.",
+  personal_dm_only: HR_PERSONAL_DM_SENTENCE,
+  no_terms: "There are no pay terms for that person and month, so there is nothing to calculate.",
+  fx_unavailable: "I could not get that exchange rate. Ask the payer for it, or enter it in the HR panel.",
+  tainted: "I can't send messages after reading outside content in this turn.",
+  limit_reached: "That is the limit of HR tool calls for this turn. Answer with what you have.",
+  invalid: "That request is not valid. Check the arguments and try again.",
+  no_account: "That person has no account in this workspace, so I cannot message them.",
+  month_closed: "That month is closed and cannot change. Propose an adjustment in a later month instead.",
+};
+
+/** Contracts `HrToolAnswer`: server-rendered text (relayed verbatim) or a refusal with its sentence. */
+export const HrToolAnswer = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    text: z.string().min(1).max(HR_TOOL_LIMITS.textMaxChars),
+    personal: z.boolean(),
+    approvalId: HrUuid.optional(),
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: HrToolRefusal,
+    sentence: z.string().min(1).max(300),
+  }),
+]);
+export type HrToolAnswer = z.infer<typeof HrToolAnswer>;
