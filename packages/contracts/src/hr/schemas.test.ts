@@ -13,6 +13,7 @@ import {
   HrPayRouteCreate,
   HrPayRoutePatch,
   HrPersonCreate,
+  HrPersonGroupsPut,
   HrPersonPatch,
   HrRaiseRuleCreate,
   HrSettings,
@@ -547,6 +548,16 @@ describe("views", () => {
       ],
     };
     expect(HrMonthProgress.parse(progress)).toEqual(progress);
+  });
+});
+
+describe("person groups (07.19-07)", () => {
+  it("HrPersonGroupsPut takes a unique, bounded id list (empty clears the groups)", () => {
+    expect(HrPersonGroupsPut.parse({ groupIds: [] })).toEqual({ groupIds: [] });
+    expect(HrPersonGroupsPut.parse({ groupIds: [ID.a, ID.b] }).groupIds).toEqual([ID.a, ID.b]);
+    expect(HrPersonGroupsPut.safeParse({ groupIds: [ID.a, ID.a] }).success).toBe(false);
+    expect(HrPersonGroupsPut.safeParse({ groupIds: [ID.a], extra: 1 }).success).toBe(false);
+    expect(HrPersonGroupsPut.safeParse({}).success).toBe(false);
   });
 });
 

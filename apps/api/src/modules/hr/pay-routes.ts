@@ -1,8 +1,8 @@
-import type { HrCurrency, HrPayRoute, HrPayRouteCreate } from "@ocw/contracts";
+import { type HrCurrency, type HrPayRoute, HrPayRouteCreate, type HrPayRoutePatch } from "@ocw/contracts";
 import { hrPayRoutes, type Tx, tenantOf } from "@ocw/db";
 import { asc, eq } from "drizzle-orm";
 import type { Core } from "../../core";
-import { HttpError } from "../../lib/errors";
+import { HttpError, notFound } from "../../lib/errors";
 import { assertActiveMember } from "./access";
 
 /**
@@ -89,4 +89,72 @@ export async function requireLiveRoute(tx: Tx, id: string): Promise<PayRouteRow>
   if (!row) throw new HttpError(400, "route_not_found", "That pay route does not exist");
   if (row.archivedAt !== null) throw new HttpError(400, "route_archived", "That pay route is archived");
   return row;
+}
+
+const ROUTE_FIELDS = [
+  "name",
+  "payerUserId",
+  "intermediaryUserId",
+  "payCurrency",
+  "fundingCurrency",
+  "fxSource",
+  "commissionPercent",
+  "commissionFixedMinor",
+  "payByDay",
+] as const;
+
+/**
+ * Applies a patch to a route (the caller holds the HR lens). The kind never changes; the stored route merged with the
+ * patch is re-checked with the create contract (a funding currency other than the pay currency needs an FX source, …)
+ * and a new payer or intermediary must be an active member. `archived` sets or clears `archivedAt`. Writes and audits
+ * only the fields that changed (`hr.route_updated { routeId, changed }`, field names only). 404 when not visible.
+ */
+export async function patchPayRoute(
+  core: Pick<Core, "audit">,
+  tx: Tx,
+  id: string,
+  body: HrPayRoutePatch,
+): Promise<HrPayRoute> {
+  const row = await findPayRoute(tx, id);
+  if (!row) throw notFound("Pay route not found", "route_not_found");
+  const current = toPayRoute(row);
+  const { archived, ...fields } = body;
+  const pick = <K extends (typeof ROUTE_FIELDS)[number]>(key: K): HrPayRoute[K] =>
+    fields[key] !== undefined ? (fields[key] as HrPayRoute[K]) : current[key];
+  const merged = HrPayRouteCreate.safeParse({
+    kind: current.kind,
+    ...Object.fromEntries(ROUTE_FIELDS.map((key) => [key, pick(key)])),
+  });
+  if (!merged.success) {
+    throw new HttpError(
+      400,
+      "invalid_route",
+      merged.error.issues[0]?.message ?? "That route is not coherent",
+    );
+  }
+  const next = merged.data;
+  const set: Partial<typeof hrPayRoutes.$inferInsert> = {};
+  const changed: string[] = [];
+  for (const key of ROUTE_FIELDS) {
+    if (next[key] !== current[key]) {
+      Object.assign(set, { [key]: next[key] });
+      changed.push(key);
+    }
+  }
+  if (set.payerUserId) await assertActiveMember(tx, set.payerUserId);
+  if (set.intermediaryUserId) await assertActiveMember(tx, set.intermediaryUserId);
+  if (archived !== undefined && archived !== (row.archivedAt !== null)) {
+    set.archivedAt = archived ? new Date().toISOString() : null;
+    changed.push("archived");
+  }
+  if (changed.length === 0) return current;
+  const [updated] = await tx.update(hrPayRoutes).set(set).where(eq(hrPayRoutes.id, row.id)).returning();
+  if (!updated) throw notFound("Pay route not found", "route_not_found");
+  await core.audit.record(tx, {
+    action: "hr.route_updated",
+    resourceType: "hr_pay_route",
+    resourceId: row.id,
+    metadata: { routeId: row.id, changed: changed.sort() },
+  });
+  return toPayRoute(updated);
 }

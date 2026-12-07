@@ -342,6 +342,17 @@ export const HrPersonPatch = z
   .refine(datesInOrder, DATES_IN_ORDER);
 export type HrPersonPatch = z.infer<typeof HrPersonPatch>;
 
+/** `PUT /hr/people/:id/groups` (D-04): the person's whole set of groups; it replaces the previous set. */
+export const HrPersonGroupsPut = z.strictObject({
+  groupIds: z
+    .array(Id)
+    .max(20)
+    .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length, {
+      message: "group ids must be unique",
+    }),
+});
+export type HrPersonGroupsPut = z.infer<typeof HrPersonGroupsPut>;
+
 // ── Terms (D-03: optional; append-only, effective-dated) ──────────────────────────────────────────────────────────
 
 /** One effective-dated row of a person's terms. `amountMinor` is null for the invoice basis (D-06). */
