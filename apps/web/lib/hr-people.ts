@@ -2,6 +2,7 @@ import {
   addMonthsClamped,
   type HrGroup,
   type HrPerson,
+  type HrRouteKind,
   type HrTerms,
   type HrTermsBasis,
 } from "@ocw/contracts";
@@ -83,7 +84,14 @@ export function basisName(basis: HrTermsBasis): string {
   return BASIS_NAME[basis];
 }
 
-/** People paid by day, hour, unit or invoice have month inputs (D-06, D-22). */
-export function needsInputs(basis: HrTermsBasis | null): boolean {
-  return basis !== null && basis !== "monthly";
+/**
+ * Which month inputs a person needs (D-06, D-22, PD-05): their terms' basis when paid by day, hour, unit or invoice,
+ * "invoice" for someone without terms on an invoice route, none for monthly pay.
+ */
+export function inputsKindOf(
+  basis: HrTermsBasis | null,
+  routeKind: HrRouteKind | null,
+): Exclude<HrTermsBasis, "monthly"> | null {
+  if (basis !== null) return basis === "monthly" ? null : basis;
+  return routeKind === "invoice" ? "invoice" : null;
 }

@@ -6,9 +6,12 @@ import {
   type HrGroupCreate,
   type HrGroupPatch,
   HrHistory,
+  type HrInputsPut,
   HrLog,
   HrManagers,
   HrMe,
+  HrMonthlyInputs,
+  HrMonthSummary,
   HrPayRoute,
   type HrPayRouteCreate,
   type HrPayRoutePatch,
@@ -44,6 +47,8 @@ export const hrKeys = {
   history: (id: string) => ["hr", "people", id, "history"] as const,
   log: (id: string) => ["hr", "people", id, "log"] as const,
   raiseRules: (id: string) => ["hr", "people", id, "raise-rules"] as const,
+  inputs: (id: string, period: string) => ["hr", "people", id, "inputs", period] as const,
+  months: ["hr", "months"] as const,
 };
 
 export function noRetryOn4xx(failureCount: number, err: unknown): boolean {
@@ -285,5 +290,41 @@ export function useAddTerms() {
     mutationFn: ({ personId, body }: { personId: string; body: HrTermsCreate }) =>
       api.post(`/api/v1/hr/people/${personId}/terms`, { body, schema: HrTerms }),
     onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.people }),
+  });
+}
+
+const HrMonthList = HrMonthSummary.array();
+
+/** `GET /hr/months` (managers): every built month, newest first, with its status (no person, PD-17). */
+export function useHrMonths(enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.months,
+    enabled,
+    queryFn: ({ signal }) => api.get("/api/v1/hr/months", { schema: HrMonthList, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+/** `GET /hr/people/:id/inputs/:period`: the month's manual inputs (an empty set when none were entered). */
+export function useHrInputs(personId: string, period: string, enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.inputs(personId, period),
+    enabled,
+    queryFn: ({ signal }) =>
+      api.get(`/api/v1/hr/people/${personId}/inputs/${period}`, { schema: HrMonthlyInputs, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+/** `PUT /hr/people/:id/inputs/:period` (managers): replaces the month's inputs; 409 `month_closed` once confirmed. */
+export function usePutHrInputs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ personId, period, body }: { personId: string; period: string; body: HrInputsPut }) =>
+      api.put(`/api/v1/hr/people/${personId}/inputs/${period}`, { body, schema: HrMonthlyInputs }),
+    onSuccess: (saved) => {
+      qc.setQueryData(hrKeys.inputs(saved.personId, saved.period), saved);
+      void qc.invalidateQueries({ queryKey: hrKeys.log(saved.personId) });
+    },
   });
 }

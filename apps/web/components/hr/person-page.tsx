@@ -19,7 +19,15 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isApiError } from "@/lib/api";
 import { dateLabel, instantDateLabel, payoutStatusLabel, periodLabel } from "@/lib/hr-format";
-import { correctedIds, currentTermsOf, personStatusLabel, termsOrder, todayIso } from "@/lib/hr-people";
+import {
+  correctedIds,
+  currentTermsOf,
+  inputsKindOf,
+  personStatusLabel,
+  routeIdOf,
+  termsOrder,
+  todayIso,
+} from "@/lib/hr-people";
 import {
   useHrAccess,
   useHrGroups,
@@ -33,6 +41,7 @@ import {
 import { useMembers } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { HR_TABLE, HrEmptyLine, HrSection, TOUCH } from "./hr-section";
+import { InputsPanel } from "./inputs-form";
 import { ManagersOnly } from "./people-directory";
 import { TermsDialog, type TermsDraft } from "./terms-dialog";
 import { RaiseRulesList, TermsTimeline, timelineRows } from "./terms-timeline";
@@ -351,7 +360,14 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
   const routes = useHrRoutes(manager);
   const members = useMembers();
   const [adding, setAdding] = useState(false);
-  const showInputs = false;
+  const today = todayIso();
+  const start = startingPoint(terms.data ?? [], today);
+  const routeId = routeIdOf(start, person.data?.groupIds ?? [], groups.data ?? []);
+  const routeKind = routes.data?.find((r) => r.id === routeId)?.kind ?? null;
+  const inputsKind = inputsKindOf(start?.basis ?? null, routeKind);
+  // While the timeline loads, a `?tab=inputs` link keeps its tab (a skeleton shows until the kind is known).
+  const loadingKind = terms.isPending || groups.isPending || routes.isPending;
+  const showInputs = inputsKind !== null || (loadingKind && rawTab === "inputs");
   const tab = parsePersonTab(rawTab, showInputs);
   const history = useHrHistory(personId, manager && tab === "payments");
   const log = useHrLog(personId, manager && tab === "log");
@@ -383,7 +399,6 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
   }
 
   const p = person.data;
-  const today = todayIso();
   const names = new Map((members.data?.members ?? []).map((m) => [m.userId, m.displayName]));
   const account = p.userId ? (names.get(p.userId) ?? null) : null;
   const groupName = new Map((groups.data ?? []).map((g) => [g.id, g.name]));
@@ -397,7 +412,6 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
       : userId
         ? (names.get(userId) ?? "A former member")
         : "—";
-  const start = startingPoint(terms.data ?? [], today);
 
   return (
     <div className="grid gap-4" data-testid="hr-person">
@@ -460,6 +474,18 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
             />
           )}
         </HrSection>
+      ) : null}
+      {tab === "inputs" ? (
+        inputsKind ? (
+          <InputsPanel
+            personId={personId}
+            kind={inputsKind}
+            currency={start?.currency ?? "EUR"}
+            today={today}
+          />
+        ) : (
+          <Skeleton className="h-64 rounded-2xl" />
+        )
       ) : null}
       <TermsDialog
         open={adding}
