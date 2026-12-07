@@ -575,6 +575,10 @@ export type HrManualRateCreate = z.infer<typeof HrManualRateCreate>;
 export const HrBuildRequest = z.strictObject({ period: Period.optional() });
 export type HrBuildRequest = z.infer<typeof HrBuildRequest>;
 
+/** `202` of `POST /hr/months/build`: the month the `hr.month_build` job will (re)build. */
+export const HrBuildAccepted = z.strictObject({ monthId: Id, period: Period });
+export type HrBuildAccepted = z.infer<typeof HrBuildAccepted>;
+
 // ── HrChange: the one proposal shape (D-26 `hr.change`, PD-18, PD-26) ─────────────────────────────────────────────
 
 const change = <K extends string, S extends z.ZodRawShape>(kind: K, shape: S) =>
@@ -697,6 +701,57 @@ export const HrMe = z.strictObject({
   payments: z.array(HrMyPayment).max(24),
 });
 export type HrMe = z.infer<typeof HrMe>;
+
+/** `GET /hr/raise-rules`: a person's or a group's effective rules (neither = every effective rule, managers only). */
+export const HrRaiseRuleQuery = z
+  .strictObject({ personId: Id.optional(), groupId: Id.optional() })
+  .refine((q) => q.personId === undefined || q.groupId === undefined, {
+    message: "filter by a person or a group, not both",
+  });
+export type HrRaiseRuleQuery = z.infer<typeof HrRaiseRuleQuery>;
+
+/** `GET|PUT /hr/people/:id/inputs/:period`. */
+export const HrInputsParams = z.strictObject({ id: Id, period: Period });
+export type HrInputsParams = z.infer<typeof HrInputsParams>;
+
+/** One confirmed month of a person (the latest confirmation's lines) and the payouts made from it. */
+export const HrHistoryPeriod = z.strictObject({
+  period: Period,
+  monthId: Id,
+  confirmationSeq: z.number().int().positive(),
+  lines: z.array(HrLine).max(50),
+  payouts: z.array(HrMyPayment).max(20),
+});
+export type HrHistoryPeriod = z.infer<typeof HrHistoryPeriod>;
+
+/** `GET /hr/people/:id/history` (manager or the person): confirmed months, newest first. */
+export const HrHistory = z.strictObject({
+  personId: Id,
+  periods: z.array(HrHistoryPeriod).max(60),
+});
+export type HrHistory = z.infer<typeof HrHistory>;
+
+export const HrLogKind = z.enum(["terms", "raise_rule", "inputs", "adjustment", "payout"]);
+export type HrLogKind = z.infer<typeof HrLogKind>;
+
+/**
+ * One event of a person's HR log (managers only), read from the HR tables themselves (never the audit log): `refId` is
+ * the row, `summary` a short line rendered from its numbers.
+ */
+export const HrLogEntry = z.strictObject({
+  at: IsoDateTime,
+  kind: HrLogKind,
+  refId: Id,
+  period: Period.nullable(),
+  byUserId: Id.nullable(),
+  byAgentId: Id.nullable(),
+  summary: z.string().max(300),
+});
+export type HrLogEntry = z.infer<typeof HrLogEntry>;
+
+/** `GET /hr/people/:id/log`: newest first. */
+export const HrLog = z.array(HrLogEntry).max(200);
+export type HrLog = z.infer<typeof HrLog>;
 
 /** One person's row in the month: lines, totals per currency and last month's totals (for the Δ). */
 export const HrMonthPersonRow = z.strictObject({

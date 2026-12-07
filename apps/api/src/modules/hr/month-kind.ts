@@ -1,0 +1,333 @@
+import {
+  type AgentCardField,
+  type ApprovalHeadline,
+  formatMinor,
+  type HrAnomalyCode,
+  type HrCurrency,
+  HrEngineOutput,
+  type Totals,
+} from "@ocw/contracts";
+import { hrLedger, hrMonths, hrPayRoutes, type Tx, tenantOf } from "@ocw/db";
+import { eq, inArray, sql } from "drizzle-orm";
+import type { Core } from "../../core";
+import { conflict } from "../../lib/errors";
+import { type ApplyResult, type ApprovalKind, type ApprovalRow, actionHash } from "../approval";
+import type { PermissionService } from "../organization";
+import { decideHr, listHrManagers, withHrLens } from "./access";
+import { openPayouts } from "./payouts";
+
+/**
+ * Phase 07.19 (D-09, D-26, D-27, D-36, PD-12, PD-17, Pitfall 5; ADR-0054): `hr.month_confirm`, the one Confirm of a
+ * built month. `server_apply`, 30 days. The job that built the month requests it and mirrors it as ONE platform `hr`
+ * card (Confirm month / Not now / Open in panel) in the managers' conversation; the panel decides the same request
+ * through `POST /approvals/:id/decision`, so card and panel share one audited path.
+ *
+ * - Hash tuple `[month.id, period, snapshot_hash, build_seq]`: a rebuild bumps `build_seq` (and the hash of new
+ *   facts), so a stale card answers `approval_action_changed` and the job closes it as gone (`month_rebuilt`).
+ * - Deciders: whoever holds `hr.manage` now (the resolver, live at every read and decision).
+ * - Every hook reads the month the same way (`readMonth`): a user-less transaction (the job) reads it directly; a
+ *   person's reads go through the HR lens, set only after the resolver allowed them `hr.manage` (a non-manager reads
+ *   nothing).
+ * - The card and the inbox view are non-personal (PD-17): period, pay-by, headcount, totals per route and attention
+ *   counts; never a person's name or amount. Per-person lines live only in the panel.
+ * - `apply` re-locks the month, requires `proposed` and the same hash, writes the `confirmed` ledger lines of the next
+ *   confirmation and one payout per person and route, and audits `hr.month_confirmed` with ids and counts only.
+ */
+
+export const HR_MONTH_CONFIRM_KIND = "hr.month_confirm";
+const RESOURCE_TYPE = "hr_month";
+const TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const GONE_TITLE = "This pay run is no longer available";
+
+export type MonthRow = typeof hrMonths.$inferSelect;
+
+/** The months' readers: the job (user-less) directly; a person only through the HR lens, as a manager. */
+export async function readAsHr<T>(
+  tx: Tx,
+  perms: PermissionService,
+  fn: () => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false }> {
+  const userId = tenantOf(tx).userId ?? null;
+  if (!userId) return { ok: true, value: await fn() };
+  if (!(await decideHr(tx, perms, userId, "hr.manage"))) return { ok: false };
+  return { ok: true, value: await withHrLens(tx, perms, userId, fn) };
+}
+
+async function loadMonth(tx: Tx, id: string): Promise<MonthRow | null> {
+  const [row] = await tx.select().from(hrMonths).where(eq(hrMonths.id, id)).limit(1);
+  return row ?? null;
+}
+
+/** The month a request names, as this transaction may read it: `undefined` = not allowed to read, null = gone. */
+async function readMonth(tx: Tx, perms: PermissionService, id: string): Promise<MonthRow | null | undefined> {
+  const read = await readAsHr(tx, perms, () => loadMonth(tx, id));
+  return read.ok ? read.value : undefined;
+}
+
+/** PD-12: the stored action of a month confirm. */
+export function monthAtoms(m: Pick<MonthRow, "id" | "period" | "snapshotHash" | "buildSeq">) {
+  return [m.id, m.period, m.snapshotHash, m.buildSeq] as const;
+}
+
+export function monthHash(m: Pick<MonthRow, "id" | "period" | "snapshotHash" | "buildSeq">): string {
+  return actionHash(HR_MONTH_CONFIRM_KIND, monthAtoms(m));
+}
+
+// ---------------------------------------------------------------- wording
+
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+/** `2026-12` → `December 2026`. */
+export function periodLabel(period: string): string {
+  const [y, m] = period.split("-");
+  return `${MONTHS[Number(m) - 1] ?? m} ${y}`;
+}
+
+/** Totals per currency, ascending by currency: `1,500.00 EUR + 1,180.00 USD`. */
+export function totalsText(totals: Totals): string {
+  return (Object.entries(totals) as Array<[HrCurrency, number]>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([currency, minor]) => formatMinor(minor, currency))
+    .join(" + ");
+}
+
+const ATTENTION: Record<HrAnomalyCode, [string, string]> = {
+  no_terms: ["person without terms", "people without terms"],
+  no_route: ["person without a route", "people without a route"],
+  route_no_payer: ["route without a payer", "routes without a payer"],
+  route_no_intermediary: ["route without an intermediary", "routes without an intermediary"],
+  fx_missing: ["rate missing", "rates missing"],
+  fx_deviation: ["rate off its last value", "rates off their last value"],
+  input_missing: ["input missing", "inputs missing"],
+  invoice_missing: ["invoice missing", "invoices missing"],
+  currency_mismatch: ["currency mismatch", "currency mismatches"],
+  raise_currency_mismatch: ["raise in another currency", "raises in another currency"],
+  hours_span_rate_change: ["hours across a rate change", "hours across a rate change"],
+  raise_due: ["raise due", "raises due"],
+};
+
+/** Counts per anomaly code in the code order of the contract: `1 person without terms · 2 raises due`. */
+export function attentionText(output: HrEngineOutput): string | null {
+  const counts = new Map<HrAnomalyCode, number>();
+  for (const a of output.anomalies) counts.set(a.code, (counts.get(a.code) ?? 0) + 1);
+  const parts = (Object.keys(ATTENTION) as HrAnomalyCode[])
+    .filter((code) => counts.has(code))
+    .map((code) => {
+      const n = counts.get(code) ?? 0;
+      const [one, many] = ATTENTION[code];
+      return `${n} ${n === 1 ? one : many}`;
+    });
+  return parts.length ? parts.join(" · ") : null;
+}
+
+/** The people with at least one line (a person paid on two routes counts once). */
+export function headcountOf(output: HrEngineOutput): number {
+  return new Set(output.lines.map((l) => l.personId).filter((id): id is string => id !== null)).size;
+}
+
+interface MonthSummary {
+  title: string;
+  fields: AgentCardField[];
+  summary: string;
+  attention: boolean;
+}
+
+const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
+
+/**
+ * The non-personal summary of a built month (PD-17), shared by the card and the inbox view: Period, Pay by, People,
+ * one field per route (its pay totals, and the funding when one is computed), Needs attention. At most 12 fields.
+ */
+export async function summarizeMonth(tx: Tx, month: MonthRow): Promise<MonthSummary> {
+  const title = `Pay run · ${periodLabel(month.period)}`;
+  const output = HrEngineOutput.parse(month.output);
+  const routeIds = output.routes.map((r) => r.routeId);
+  const routeRows = routeIds.length
+    ? await tx
+        .select({ id: hrPayRoutes.id, name: hrPayRoutes.name, payByDay: hrPayRoutes.payByDay })
+        .from(hrPayRoutes)
+        .where(inArray(hrPayRoutes.id, routeIds))
+    : [];
+  const routes = new Map(routeRows.map((r) => [r.id, r]));
+  const people = headcountOf(output);
+  const attention = attentionText(output);
+
+  const fields: AgentCardField[] = [{ label: "Period", value: periodLabel(month.period) }];
+  const payBy = routeRows.length ? Math.min(...routeRows.map((r) => r.payByDay)) : null;
+  if (payBy !== null) fields.push({ label: "Pay by", value: `${payBy} ${periodLabel(month.period)}` });
+  fields.push({ label: "People", value: String(people) });
+  const budget = 12 - fields.length - (attention ? 1 : 0);
+  const shown = output.routes.length > budget ? output.routes.slice(0, budget - 1) : output.routes;
+  for (const r of shown) {
+    const pay = totalsText(r.pay) || "Nothing to pay";
+    const funding = r.funding ? ` · funding ${formatMinor(r.funding.totalMinor, r.funding.currency)}` : "";
+    fields.push({ label: clip(routes.get(r.routeId)?.name ?? "Route", 60), value: clip(pay + funding, 500) });
+  }
+  if (shown.length < output.routes.length) {
+    fields.push({ label: "Other routes", value: `${output.routes.length - shown.length} more` });
+  }
+  if (attention) fields.push({ label: "Needs attention", value: clip(attention, 500) });
+
+  const routeCount = output.routes.length;
+  const summary =
+    `The pay run for ${periodLabel(month.period)} is ready: ${people} ${people === 1 ? "person" : "people"} on ` +
+    `${routeCount} ${routeCount === 1 ? "route" : "routes"}` +
+    (attention ? `; needs attention: ${attention}` : "") +
+    ". Confirm it here or open it in the panel.";
+  return { title, fields, summary: clip(summary, 2_000), attention: attention !== null };
+}
+
+// ---------------------------------------------------------------- the kind
+
+export function monthConfirmKind(deps: {
+  core: Pick<Core, "audit">;
+  perms: PermissionService;
+}): ApprovalKind {
+  const { core, perms } = deps;
+
+  async function storedMonth(tx: Tx, row: ApprovalRow): Promise<MonthRow> {
+    const month = await readMonth(tx, perms, row.resourceId);
+    if (!month) throw conflict(GONE_TITLE, "month_gone");
+    return month;
+  }
+
+  return {
+    kind: HR_MONTH_CONFIRM_KIND,
+    mode: "server_apply",
+    resourceType: RESOURCE_TYPE,
+    ttlMs: TTL_MS,
+
+    async hashInput(tx, row) {
+      return monthAtoms(await storedMonth(tx, row));
+    },
+
+    async canDecide(tx, deciderUserId) {
+      return decideHr(tx, perms, deciderUserId, "hr.manage");
+    },
+
+    async audience(tx) {
+      return listHrManagers(tx, perms);
+    },
+
+    async gone(tx, row) {
+      const month = await readMonth(tx, perms, row.resourceId);
+      if (month === undefined) return null;
+      if (month === null) return "month_gone";
+      if (monthHash(month) !== row.actionHash) return "month_rebuilt";
+      return month.status === "proposed" ? null : "month_not_proposed";
+    },
+
+    async isPrivate() {
+      return true;
+    },
+
+    async view(tx, row) {
+      const month = await readMonth(tx, perms, row.resourceId);
+      if (!month?.output) return { type: "fields", title: GONE_TITLE, fields: [] };
+      const s = await summarizeMonth(tx, month);
+      return { type: "fields", title: s.title, fields: s.fields };
+    },
+
+    async headline(tx, row): Promise<ApprovalHeadline> {
+      const month = await readMonth(tx, perms, row.resourceId);
+      if (!month?.output) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
+      const s = await summarizeMonth(tx, month);
+      return {
+        title: s.title,
+        context: "HR",
+        requester: "HR",
+        tags: s.attention ? [{ label: "Needs attention", tone: "warning" }] : [],
+      };
+    },
+
+    async card(tx, row) {
+      const month = await storedMonth(tx, row);
+      const s = await summarizeMonth(tx, month);
+      return {
+        cardKind: "hr",
+        card: {
+          kind: "approval",
+          title: s.title,
+          fields: s.fields,
+          status: "pending",
+          actions: [{ kind: "open", label: "Open in panel", target: `/hr/month?period=${month.period}` }],
+          summary: s.summary,
+        },
+        labels: { approve: "Confirm month", deny: "Not now", open: "Open in panel" },
+      };
+    },
+
+    async apply(tx, row, ctx): Promise<ApplyResult> {
+      return withHrLens(tx, perms, ctx.deciderUserId, async () => {
+        const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.id, row.resourceId)).for("update");
+        if (month?.status !== "proposed") return { ok: false, code: "month_not_proposed" };
+        if (monthHash(month) !== row.actionHash) return { ok: false, code: "month_rebuilt" };
+        const output = HrEngineOutput.parse(month.output);
+        const seq = month.confirmationSeq + 1;
+        if (output.lines.length > 0) {
+          await tx.insert(hrLedger).values(
+            output.lines.map((l) => ({
+              organizationId: month.organizationId,
+              monthId: month.id,
+              period: month.period,
+              personId: l.personId,
+              routeId: l.routeId,
+              kind: l.kind,
+              stage: "confirmed" as const,
+              amountMinor: l.amountMinor,
+              currency: l.currency,
+              breakdown: l.breakdown,
+              source: l.source,
+              confirmationSeq: seq,
+              createdBy: ctx.deciderUserId,
+            })),
+          );
+        }
+        const payouts = await openPayouts(
+          tx,
+          { id: month.id, organizationId: month.organizationId },
+          output,
+          seq,
+        );
+        if (!payouts.ok) return payouts;
+        await tx
+          .update(hrMonths)
+          .set({
+            status: "confirmed",
+            confirmationSeq: seq,
+            confirmedAt: sql`now()`,
+            confirmedBy: ctx.deciderUserId,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(hrMonths.id, month.id));
+        await core.audit.record(tx, {
+          action: "hr.month_confirmed",
+          resourceType: RESOURCE_TYPE,
+          resourceId: month.id,
+          metadata: {
+            monthId: month.id,
+            period: month.period,
+            approvalId: row.id,
+            confirmationSeq: seq,
+            lines: output.lines.length,
+            payouts: payouts.count,
+          },
+        });
+        return { ok: true };
+      });
+    },
+  };
+}
