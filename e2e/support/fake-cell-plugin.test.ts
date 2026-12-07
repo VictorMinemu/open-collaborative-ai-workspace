@@ -1816,6 +1816,66 @@ describe("FakeCellPlugin long tasks (07.17.1.1.2-13, D-02, D-14, PD-17)", () => 
   });
 });
 
+// ---------------------------------------------------------------- 07.19-10: the HR agent's tools (D-30, PD-18)
+
+describe("FakeCellPlugin HR tools (07.19-10, D-30, PD-18)", () => {
+  const PERSON = "0199a6f0-0000-7000-8000-0000000000b1";
+  const hrMention = (tools: string[], eventId: string) =>
+    ({
+      ...mention,
+      eventId,
+      turn: { tools: ["ocw_agent_card", ...tools] },
+    }) as unknown as MentionPayload;
+
+  it("a read tool posts exactly the plugin's body to /hr/<verb> (never /tool-calls) and relays the API's text verbatim", async () => {
+    const text = "Ana, November 2026: 21 days × 60.00 EUR = 1,260.00 EUR.\nSource: the month's inputs.";
+    answers["/agent-channel/v1/hr/calc"] = [200, { ok: true, text, personal: true }];
+    const m = hrMention(["ocw_hr_calc"], "00000000-0000-4000-8000-0000000001e1");
+    const from = seen.length;
+    const lines = await plugin.simulateToolCalls(
+      m,
+      parseCallDirectives(`[[call ocw_hr_calc {"personId":"${PERSON}","period":"2026-11","userId":"x"}]]`),
+    );
+    expect(lines).toEqual([`Tool ocw_hr_calc: ${text}`]);
+    expect(seen.slice(from)).toEqual([
+      {
+        path: "/agent-channel/v1/hr/calc",
+        body: { eventId: m.eventId, agentId: m.agent.id, personId: PERSON, period: "2026-11" },
+      },
+    ]);
+    expect(plugin.hrRequests.at(-1)).toMatchObject({ tool: "ocw_hr_calc", route: "/hr/calc", status: 200 });
+  });
+
+  it("ocw_hr_propose passes change through unchanged with its trimmed note; a refusal reads `refused (<code>)`; a tool not offered is never sent", async () => {
+    answers["/agent-channel/v1/hr/propose"] = [
+      200,
+      { ok: false, code: "manager_only", sentence: "Only an HR manager can see that." },
+    ];
+    const m = hrMention(["ocw_hr_propose"], "00000000-0000-4000-8000-0000000001e2");
+    const change = { kind: "terms.add", personId: PERSON, amountMinor: 130000, extra: { nested: null } };
+    let from = seen.length;
+    expect(
+      await plugin.simulateToolCalls(m, [
+        { tool: "ocw_hr_propose", args: { change, note: " Agreed in the review ", eventId: "spoofed" } },
+      ]),
+    ).toEqual(["Tool ocw_hr_propose: refused (manager_only)"]);
+    expect(seen.slice(from)).toEqual([
+      {
+        path: "/agent-channel/v1/hr/propose",
+        body: { eventId: m.eventId, agentId: m.agent.id, change, note: "Agreed in the review" },
+      },
+    ]);
+
+    from = seen.length;
+    expect(
+      await plugin.simulateToolCalls(hrMention([], "00000000-0000-4000-8000-0000000001e3"), [
+        { tool: "ocw_hr_me", args: {} },
+      ]),
+    ).toEqual(["Tool ocw_hr_me: not offered"]);
+    expect(since(from)).toEqual([]);
+  });
+});
+
 // ---------------------------------------------------------------- 07.18-16: account pool profiles (PD-12, E14, E15)
 
 describe("FakeCellPlugin account pool profiles (07.18-16, PD-12, E14, E15)", () => {
