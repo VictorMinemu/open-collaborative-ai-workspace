@@ -1,6 +1,17 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
+/** 44 px on phones, the desktop density from `sm`. */
+export const TOUCH = "h-11 sm:h-9";
+
+/** A native select styled like `ui/input` (labelled by `<label for>`; the OS picker on phones). */
+export const NATIVE_SELECT = cn(
+  "flex w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm shadow-xs outline-none transition-[color,box-shadow,border-color] dark:bg-input/25",
+  "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50",
+  "aria-invalid:border-destructive",
+  TOUCH,
+);
+
 /**
  * 07.19 (D-11): the HR panel's building blocks, shared by every tab so My HR, Settings, People and Month read alike.
  * A section is one card with a visible heading, an optional one-line description and at most one action on the right

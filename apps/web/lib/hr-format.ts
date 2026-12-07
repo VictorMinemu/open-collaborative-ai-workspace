@@ -1,7 +1,9 @@
 import {
   formatMinor,
   type HrCurrency,
+  type HrFxSource,
   type HrPayoutStatus,
+  type HrPayRoute,
   type HrRouteKind,
   type HrTermsBasis,
   type HrTimePolicy,
@@ -117,4 +119,25 @@ const PAYOUT_STATUS: Record<HrPayoutStatus, string> = {
 
 export function payoutStatusLabel(status: HrPayoutStatus): string {
   return PAYOUT_STATUS[status];
+}
+
+const FX_SOURCE: Record<HrFxSource, { short: string; long: string }> = {
+  airwallex: { short: "Airwallex", long: "Airwallex live rate" },
+  ecb: { short: "ECB", long: "ECB reference rate" },
+  manual: { short: "Manual", long: "Manual rate, entered each month" },
+};
+
+/** "Airwallex" in tables; "Airwallex live rate" in forms. */
+export function fxSourceLabel(source: HrFxSource, long = false): string {
+  return long ? FX_SOURCE[source].long : FX_SOURCE[source].short;
+}
+
+/** A route's commission as stored: "0.5 %", "0.5 % + 2.00 EUR", or "—" when the route has no funding step. */
+export function commissionLabel(
+  route: Pick<HrPayRoute, "fundingCurrency" | "commissionPercent" | "commissionFixedMinor">,
+): string {
+  if (route.fundingCurrency === null) return "—";
+  const fixed = route.commissionFixedMinor;
+  const percent = `${route.commissionPercent} %`;
+  return fixed > 0 ? `${percent} + ${formatMinor(fixed, route.fundingCurrency)}` : percent;
 }
