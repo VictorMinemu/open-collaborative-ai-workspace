@@ -18,7 +18,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isApiError } from "@/lib/api";
-import { dateLabel, instantDateLabel, payoutStatusLabel, periodLabel } from "@/lib/hr-format";
+import {
+  dateLabel,
+  instantDateLabel,
+  payoutStatusLabel,
+  periodLabel,
+  termsAmountLine,
+} from "@/lib/hr-format";
 import {
   correctedIds,
   currentTermsOf,
@@ -168,10 +174,13 @@ export function ProfileDetails({
   person,
   account,
   groupNames,
+  currentPay = null,
 }: {
   person: HrPerson;
   account: string | null;
   groupNames: readonly string[];
+  /** The terms in force today in words ("1,240.00 USD a month"), or null while unknown or without terms. */
+  currentPay?: string | null;
 }) {
   return (
     <HrSection title="Profile" testId="hr-person-profile">
@@ -181,6 +190,7 @@ export function ProfileDetails({
           {person.userId === null ? "No account" : (account ?? "A former member")}
         </Detail>
         <Detail term="Status">{personStatusLabel(person.status)}</Detail>
+        <Detail term="Current pay">{currentPay ?? "—"}</Detail>
         <Detail term="Start date">{person.startDate ? dateLabel(person.startDate) : "—"}</Detail>
         <Detail term="End date">{person.endDate ? dateLabel(person.endDate) : "—"}</Detail>
         <Detail term="Groups">{groupNames.join(", ") || "—"}</Detail>
@@ -413,11 +423,16 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
         ? (names.get(userId) ?? "A former member")
         : "—";
 
+  const inForce = terms.data ? currentTermsOf(terms.data, today) : null;
+  const currentPay = inForce ? (inForce.basis === "invoice" ? "By invoice" : termsAmountLine(inForce)) : null;
+
   return (
     <div className="grid gap-4" data-testid="hr-person">
       <PersonHeader person={p} account={account} groupNames={groupNames} />
       <PersonTabsNav personId={personId} current={tab} showInputs={showInputs} />
-      {tab === "profile" ? <ProfileDetails person={p} account={account} groupNames={groupNames} /> : null}
+      {tab === "profile" ? (
+        <ProfileDetails person={p} account={account} groupNames={groupNames} currentPay={currentPay} />
+      ) : null}
       {tab === "terms" ? (
         <HrSection
           title="Terms"
