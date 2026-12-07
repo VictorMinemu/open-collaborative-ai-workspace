@@ -1,5 +1,6 @@
+import type { FakeFxControl, FakeFxState } from "../../../infra/fake-model/fake-fx.mjs";
 import type { TestClient, TestStack } from "./testing";
-import { type AiStack, startAiStack } from "./testing-ai";
+import { type AiStack, startAiStack, startFakeModel } from "./testing-ai";
 import { invite } from "./testing-workzone";
 
 /**
@@ -13,9 +14,60 @@ export type HrStack = AiStack;
 type Json = Record<string, unknown>;
 type Res = { status: number; body: Json | null };
 
-/** `startAiStack` (the mock model, the in-process fake) with `env` overrides. */
-export function startHrStack(env: Record<string, string> = {}): Promise<HrStack> {
-  return startAiStack({ env });
+/**
+ * The FX env of an HR stack (07.19-09, D-07): both sources point at the fake FX mounted in the in-process fake model
+ * (`/fx/...` on `fakePort`), reached through the egress guard as the test host `fake-fx` (merged with any caller
+ * value). The caller's own `OCW_HR_FX_*` win; the host name is fixed.
+ */
+export function hrFxTestEnv(fakePort: string, env: Record<string, string> = {}): Record<string, string> {
+  const hosts = (env.OCW_EGRESS_TEST_HOSTS ?? "")
+    .split(",")
+    .map((h) => h.trim())
+    .filter((h) => h && !h.startsWith("fake-fx="));
+  hosts.push("fake-fx=127.0.0.1");
+  return {
+    OCW_HR_FX_AIRWALLEX_URL: `http://fake-fx:${fakePort}/fx/airwallex/liveRate`,
+    OCW_HR_FX_ECB_URL: `http://fake-fx:${fakePort}/fx/ecb/eurofxref-daily.xml`,
+    ...env,
+    OCW_EGRESS_TEST_HOSTS: hosts.join(","),
+  };
+}
+
+/**
+ * `startAiStack` (the mock model, the in-process fake) with `env` overrides and the FX sources on the same fake
+ * (`hrFxTestEnv`): no HR test ever reaches Airwallex or the ECB.
+ */
+export async function startHrStack(env: Record<string, string> = {}): Promise<HrStack> {
+  const fake = await startFakeModel();
+  let stack: AiStack;
+  try {
+    stack = await startAiStack({ fake, env: hrFxTestEnv(new URL(fake.baseUrl).port, env) });
+  } catch (err) {
+    await fake.stop().catch(() => {});
+    throw err;
+  }
+  const started = stack;
+  return {
+    ...started,
+    async stop() {
+      try {
+        await started.stop();
+      } finally {
+        await fake.stop();
+      }
+    },
+  };
+}
+
+/** Drives the stack's fake FX (`POST /fx/__control`): set the rates, fail a source, or `{ reset: true }`. */
+export async function controlFakeFx(stack: HrStack, patch: FakeFxControl): Promise<FakeFxState> {
+  const res = await fetch(`${stack.fake.baseUrl}/fx/__control`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (res.status !== 200) throw new Error(`fake FX control failed: ${res.status} ${await res.text()}`);
+  return (await res.json()) as FakeFxState;
 }
 
 async function expectStatus(res: Promise<Res>, status: number, what: string): Promise<Json> {

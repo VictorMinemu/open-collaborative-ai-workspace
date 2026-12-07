@@ -746,7 +746,10 @@ describe("HR FX source URLs (07.19-09, D-07)", () => {
   };
 
   it("unset or empty: null, and the module reads the real public sources", () => {
-    for (const env of [loadEnv(base), loadEnv({ ...base, OCW_HR_FX_AIRWALLEX_URL: "", OCW_HR_FX_ECB_URL: "" })]) {
+    for (const env of [
+      loadEnv(base),
+      loadEnv({ ...base, OCW_HR_FX_AIRWALLEX_URL: "", OCW_HR_FX_ECB_URL: "" }),
+    ]) {
       expect(env.OCW_HR_FX_AIRWALLEX_URL).toBeNull();
       expect(env.OCW_HR_FX_ECB_URL).toBeNull();
       expect(fxSourceUrls(env)).toEqual(FX_SOURCE_URLS);
@@ -755,7 +758,10 @@ describe("HR FX source URLs (07.19-09, D-07)", () => {
 
   it("test overrides parse as URLs and replace the sources", () => {
     const env = loadEnv({ ...base, ...fake });
-    expect(fxSourceUrls(env)).toEqual({ airwallex: fake.OCW_HR_FX_AIRWALLEX_URL, ecb: fake.OCW_HR_FX_ECB_URL });
+    expect(fxSourceUrls(env)).toEqual({
+      airwallex: fake.OCW_HR_FX_AIRWALLEX_URL,
+      ecb: fake.OCW_HR_FX_ECB_URL,
+    });
     expect(() => loadEnv({ ...base, OCW_HR_FX_ECB_URL: "not a url" })).toThrow(/OCW_HR_FX_ECB_URL/);
   });
 

@@ -351,6 +351,13 @@ export const EnvSchema = z
      * NODE_ENV is production.
      */
     OCW_DICTATION_API_BASE_URL: optionalUrl,
+    /**
+     * TEST-ONLY (07.19-09, D-07): the HR FX sources, Airwallex's live rate and the ECB daily XML (the fake FX at
+     * `http://fake-fx:<port>/fx/...` in tests and the e2e). Unset = the real public URLs (`FX_SOURCE_URLS`). Refused
+     * when NODE_ENV is production: a rate never comes from anywhere else.
+     */
+    OCW_HR_FX_AIRWALLEX_URL: optionalUrl,
+    OCW_HR_FX_ECB_URL: optionalUrl,
     /** Overall deadline of one Presidio scan; past it the scan reports `extended_scan_unavailable` (fail-open). */
     /**
      * OpenBao address. Read by loadConfig to resolve `openbao://` references; part of Env so the egress guard
@@ -398,6 +405,8 @@ export const EnvSchema = z
         "OCW_CHATGPT_AUTH_BASE_URL",
         "OCW_CLAUDE_OAUTH_TOKEN_URL",
         "OCW_DICTATION_API_BASE_URL",
+        "OCW_HR_FX_AIRWALLEX_URL",
+        "OCW_HR_FX_ECB_URL",
       ] as const) {
         if (v[name]) {
           ctx.addIssue({

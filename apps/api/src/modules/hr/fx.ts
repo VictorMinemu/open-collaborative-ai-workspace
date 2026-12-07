@@ -1,4 +1,5 @@
 import {
+  FX_SOURCE_URLS,
   type FxParseCode,
   type FxParseResult,
   type HrCurrency,
@@ -7,6 +8,7 @@ import {
   parseAirwallexLiveRate,
   parseEcbDaily,
 } from "@ocw/contracts";
+import type { Env } from "../../config/env";
 import { type Egress, EgressRefusedError, readCapped } from "../../lib/egress";
 
 /**
@@ -29,6 +31,14 @@ export const FX_FETCH_TIMEOUT_MS = 10_000;
 export interface FxSourceUrls {
   airwallex: string;
   ecb: string;
+}
+
+/** The real public URLs unless the test-only overrides are set (refused in production by `loadEnv`). */
+export function fxSourceUrls(env: Pick<Env, "OCW_HR_FX_AIRWALLEX_URL" | "OCW_HR_FX_ECB_URL">): FxSourceUrls {
+  return {
+    airwallex: env.OCW_HR_FX_AIRWALLEX_URL ?? FX_SOURCE_URLS.airwallex,
+    ecb: env.OCW_HR_FX_ECB_URL ?? FX_SOURCE_URLS.ecb,
+  };
 }
 
 export interface FxQuoteRequest {

@@ -65,7 +65,10 @@ describe("fake FX sources (mounted in the fake model server)", () => {
   it("__control changes the rates and reports the state and the last requests", async () => {
     const set = await control({ airwallexRate: 1.1, ecbRates: { USD: "1.1001" }, ecbDay: "2026-12-04" });
     assert.equal(set.status, 200);
-    assert.equal((await (await fetch(`${base}/fx/airwallex/liveRate?sellCcy=USD&buyCcy=EUR`)).json()).rate, 1.1);
+    assert.equal(
+      (await (await fetch(`${base}/fx/airwallex/liveRate?sellCcy=USD&buyCcy=EUR`)).json()).rate,
+      1.1,
+    );
     const xml = await (await fetch(`${base}/fx/ecb/eurofxref-daily.xml`)).text();
     assert.match(xml, /<Cube time='2026-12-04'>/);
     assert.match(xml, /<Cube currency='USD' rate='1\.1001'\/>/);
