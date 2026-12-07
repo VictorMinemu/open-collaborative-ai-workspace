@@ -419,3 +419,56 @@ describe("WR-06: the notices follow the confirmed rows, not the route as it is n
     );
   });
 });
+
+describe("WR-11: a reopened month's voided confirmation is no longer anyone's confirmed pay", () => {
+  it("history drops the month while it is reopened and shows the next confirmation once confirmed again", async () => {
+    const route = (await addRoute(admin, { name: "History direct", payerUserId: payerId })).id as string;
+    // Iris's own record, so she reads her history as a member (no HR lens).
+    const person = (
+      await addPerson(admin, {
+        displayName: "Iris Relay",
+        userId: relayId,
+        startDate: "2027-10-01",
+        endDate: "2027-10-31",
+      })
+    ).id as string;
+    await addTerms(admin, person, { effectiveFrom: "2027-10-01", amountMinor: 160_000, routeId: route });
+    await build("2027-10");
+    expect((await confirm("2027-10")).status).toBe("applied");
+    const month = await monthOf("2027-10");
+    const historyAs = async (as: TestClient) => {
+      const res = await as.request("GET", `/api/v1/hr/people/${person}/history`);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return ((res.body as Json).periods as Json[]).filter((p) => p.monthId === month.id);
+    };
+    expect((await historyAs(relay)).map((p) => p.confirmationSeq)).toEqual([1]);
+
+    expect((await post(admin, `/hr/months/${month.id}/reopen`, {})).status).toBe(200);
+    expect(await historyAs(relay)).toEqual([]);
+    expect(await historyAs(admin)).toEqual([]);
+
+    expect(await drainBuild()).toBe(1);
+    expect((await confirm("2027-10")).status).toBe("applied");
+    expect((await historyAs(relay)).map((p) => p.confirmationSeq)).toEqual([2]);
+  });
+
+  it("app.hr_confirmed_months is SECURITY DEFINER as the migrator, fixed search_path, for the app role only", async () => {
+    expect(
+      await rows(
+        `select p.prosecdef, pg_get_userbyid(p.proowner) as owner, p.proconfig,
+                has_function_privilege('ocw_app', p.oid, 'EXECUTE') as app,
+                has_function_privilege('ocw_auth', p.oid, 'EXECUTE') as auth
+           from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+          where n.nspname = 'app' and p.proname = 'hr_confirmed_months'`,
+      ),
+    ).toEqual([
+      {
+        prosecdef: true,
+        owner: "ocw_migrator",
+        proconfig: ["search_path=pg_catalog, pg_temp"],
+        app: true,
+        auth: false,
+      },
+    ]);
+  });
+});

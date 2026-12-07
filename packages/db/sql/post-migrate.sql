@@ -1443,3 +1443,28 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.hr_operator_month_periods(uuid[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.hr_operator_month_periods(uuid[]) TO ocw_app;
+
+-- The confirmation in force of each month (07.19 review WR-11): a person reads their own confirmed ledger lines but
+-- not `hr_months` (the managers', PD-08), so history cannot tell a reopened month (back to draft, its payouts void)
+-- from a confirmed one. Returns (id, confirmation_seq) only, for months of the caller's tenant in `confirmed`,
+-- `paying` or `closed`: every asked month for a user-less job or under the HR lens, else only months holding a
+-- confirmed line of the caller's own HR record. Never the snapshot, the output or an amount. SECURITY DEFINER as
+-- ocw_migrator, fixed search_path, schema-qualified tables.
+CREATE OR REPLACE FUNCTION app.hr_confirmed_months(p_months uuid[])
+RETURNS TABLE (id uuid, confirmation_seq integer)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT m.id, m.confirmation_seq FROM app.hr_months m
+   WHERE m.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+     AND m.id = ANY (p_months)
+     AND m.status IN ('confirmed', 'paying', 'closed')
+     AND (nullif(current_setting('app.user_id', true), '') IS NULL
+          OR current_setting('app.hr_lens', true) = 'manage'
+          OR EXISTS (SELECT 1 FROM app.hr_ledger l
+                       JOIN app.hr_people p ON p.id = l.person_id AND p.organization_id = l.organization_id
+                      WHERE l.organization_id = m.organization_id AND l.month_id = m.id
+                        AND l.stage = 'confirmed'
+                        AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid))
+   LIMIT 1000
+$fn$;
+REVOKE ALL ON FUNCTION app.hr_confirmed_months(uuid[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.hr_confirmed_months(uuid[]) TO ocw_app;
