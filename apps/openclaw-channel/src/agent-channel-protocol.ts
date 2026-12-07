@@ -2147,10 +2147,10 @@ export const AGENT_POSTABLE_CARD_KINDS = [
   "generic",
 ] as const;
 /**
- * Every kind (contracts parity); `browser` (Phase 07.8 sign-in card) and `task` (Phase 07.17.1.1.2 task card) are
- * platform-owned, never posted by an agent.
+ * Every kind (contracts parity); `browser` (Phase 07.8 sign-in card), `task` (Phase 07.17.1.1.2 task card) and `hr`
+ * (Phase 07.19 pay-run card) are platform-owned, never posted by an agent.
  */
-export const AGENT_CARD_KINDS = [...AGENT_POSTABLE_CARD_KINDS, "browser", "task"] as const;
+export const AGENT_CARD_KINDS = [...AGENT_POSTABLE_CARD_KINDS, "browser", "task", "hr"] as const;
 export const AGENT_CARD_STATUSES = [
   "info",
   "pending",
@@ -2170,6 +2170,8 @@ export const AGENT_CARD_ROUTE_PREFIXES = [
   "/memory",
   // Phase 07.5: the approvals inbox and review (`/approvals/<id>`).
   "/approvals",
+  // Phase 07.19: the HR panel (`/hr/month`, `/hr/payouts`).
+  "/hr",
 ] as const;
 
 /** A C0/C1 control character or DEL. */
