@@ -9,6 +9,7 @@ import {
   HrInputsParams,
   HrInputsPut,
   HrLog,
+  HrManagers,
   HrMe,
   HrMonthlyInputs,
   HrPayRoute,
@@ -39,6 +40,7 @@ import { addAdjustment } from "./adjustments";
 import { createGroup, listGroups, patchGroup } from "./groups";
 import { personHistory, personLog } from "./history";
 import { putInputs, readInputs } from "./inputs";
+import { addManager, listManagers, removeManager } from "./managers";
 import { hrMe } from "./me";
 import { createPayRoute, listPayRoutes, patchPayRoute } from "./pay-routes";
 import {
@@ -98,6 +100,24 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
 
   app.get("/hr/access", { ...user, schema: { tags, response: { 200: HrAccess } } }, async (req) =>
     withHr(req, (tx) => hrAccess(tx, perms, userOf(req))),
+  );
+
+  // HR managers (D-25, D-37): HR managers read the list; only rule.manage holders (admins) add or remove someone.
+  app.get("/hr/managers", { ...user, schema: { tags, response: { 200: HrManagers } } }, async (req) =>
+    withHr(req, async (tx) => {
+      await requireHrManager(perms, req, tx);
+      return listManagers(tx, perms);
+    }),
+  );
+  app.put(
+    "/hr/managers/:id",
+    { ...user, schema: { tags, params: IdParams, response: { 200: HrManagers } } },
+    async (req) => withHr(req, (tx) => addManager(core, perms, req, tx, req.params.id)),
+  );
+  app.delete(
+    "/hr/managers/:id",
+    { ...user, schema: { tags, params: IdParams, response: { 200: HrManagers } } },
+    async (req) => withHr(req, (tx) => removeManager(core, perms, req, tx, req.params.id)),
   );
 
   // My HR (D-01): the caller's own record, always read as themselves (never under the lens).

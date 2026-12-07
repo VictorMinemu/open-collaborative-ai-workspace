@@ -11,6 +11,8 @@ import {
   HrInputsPut,
   HrLog,
   HrLogEntry,
+  HrManager,
+  HrManagers,
   HrManualRateCreate,
   HrMonthProgress,
   HrMonthView,
@@ -624,6 +626,17 @@ describe("raise rule queries, inputs params, history and log (07.19-07)", () => 
     };
     expect(HrLog.parse([entry])).toEqual([entry]);
     expect(HrLogEntry.safeParse({ ...entry, kind: "audit" }).success).toBe(false);
+  });
+});
+
+describe("HR managers (07.19-07)", () => {
+  it("HrManagers lists admins by role and members added by a rule", () => {
+    const list = [
+      { userId: ID.a, displayName: "Ada Fernhill", via: "role", removable: false },
+      { userId: ID.b, displayName: "Milo Brand", via: "rule", removable: true },
+    ];
+    expect(HrManagers.parse(list)).toEqual(list);
+    expect(HrManager.safeParse({ ...list[0], via: "delegate" }).success).toBe(false);
   });
 });
 
