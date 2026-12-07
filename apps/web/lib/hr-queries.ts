@@ -1,6 +1,19 @@
 "use client";
 
-import { HrAccess, HrMe, HrSettings, type HrSettingsPatch, type HrSetupRequest } from "@ocw/contracts";
+import {
+  HrAccess,
+  HrGroup,
+  type HrGroupCreate,
+  type HrGroupPatch,
+  HrManagers,
+  HrMe,
+  HrPayRoute,
+  type HrPayRouteCreate,
+  type HrPayRoutePatch,
+  HrSettings,
+  type HrSettingsPatch,
+  type HrSetupRequest,
+} from "@ocw/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError } from "./api";
 
@@ -76,5 +89,87 @@ export function usePatchHrSettings() {
       qc.setQueryData(hrKeys.settings, settings);
       void qc.invalidateQueries({ queryKey: hrKeys.access });
     },
+  });
+}
+
+const HrGroupList = HrGroup.array();
+const HrPayRouteList = HrPayRoute.array();
+
+/** `GET /hr/groups`: every group, archived ones included (marked). */
+export function useHrGroups(enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.groups,
+    enabled,
+    queryFn: ({ signal }) => api.get("/api/v1/hr/groups", { schema: HrGroupList, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+/** `GET /hr/pay-routes`: every pay route, archived ones included (marked). */
+export function useHrRoutes(enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.routes,
+    enabled,
+    queryFn: ({ signal }) => api.get("/api/v1/hr/pay-routes", { schema: HrPayRouteList, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+/** `GET /hr/managers` (HR managers): admins by role and members an admin added. */
+export function useHrManagers(enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.managers,
+    enabled,
+    queryFn: ({ signal }) => api.get("/api/v1/hr/managers", { schema: HrManagers, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+export type SaveGroupInput = { id: null; body: HrGroupCreate } | { id: string; body: HrGroupPatch };
+
+/** `POST /hr/groups` or `PATCH /hr/groups/:id` (managers). */
+export function useSaveHrGroup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SaveGroupInput) =>
+      input.id === null
+        ? api.post("/api/v1/hr/groups", { body: input.body, schema: HrGroup })
+        : api.patch(`/api/v1/hr/groups/${input.id}`, { body: input.body, schema: HrGroup }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.groups }),
+  });
+}
+
+export type SaveRouteInput = { id: null; body: HrPayRouteCreate } | { id: string; body: HrPayRoutePatch };
+
+/** `POST /hr/pay-routes` or `PATCH /hr/pay-routes/:id` (managers); who operates a route may change with it. */
+export function useSaveHrRoute() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SaveRouteInput) =>
+      input.id === null
+        ? api.post("/api/v1/hr/pay-routes", { body: input.body, schema: HrPayRoute })
+        : api.patch(`/api/v1/hr/pay-routes/${input.id}`, { body: input.body, schema: HrPayRoute }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: hrKeys.routes });
+      void qc.invalidateQueries({ queryKey: hrKeys.access });
+    },
+  });
+}
+
+/** `PUT /hr/managers/:id` (admins, `rule.manage`): the API answers the new list. */
+export function useAddHrManager() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) => api.put(`/api/v1/hr/managers/${userId}`, { schema: HrManagers }),
+    onSuccess: (managers) => qc.setQueryData(hrKeys.managers, managers),
+  });
+}
+
+/** `DELETE /hr/managers/:id` (admins, `rule.manage`): only members an admin added; the API answers the new list. */
+export function useRemoveHrManager() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) => api.del(`/api/v1/hr/managers/${userId}`, { schema: HrManagers }),
+    onSuccess: (managers) => qc.setQueryData(hrKeys.managers, managers),
   });
 }

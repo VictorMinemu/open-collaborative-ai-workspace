@@ -305,7 +305,9 @@ describe("RouteForm", () => {
 
   it("shows the API's 400 message inline", () => {
     const html = render(undefined, "a funding currency other than the pay currency needs an FX source");
-    expect(html).toMatch(/role="alert"[^>]*>a funding currency other than the pay currency needs an FX source/);
+    expect(html).toMatch(
+      /role="alert"[^>]*>a funding currency other than the pay currency needs an FX source/,
+    );
   });
 
   it("showsFunding: via intermediary, or a direct route funded in another currency; never by invoice", () => {
@@ -381,7 +383,9 @@ describe("GroupForm", () => {
   it("stops adding levels at 10", () => {
     const ten = Array.from({ length: 10 }, (_, i) => ({ name: `L${i}`, requiresApproval: false }));
     const html = render({ ...spain, ladder: ten });
-    const add = [...html.matchAll(/<button[^>]*>[\s\S]*?<\/button>/g)].find((m) => text(m[0]) === "Add level");
+    const add = [...html.matchAll(/<button[^>]*>[\s\S]*?<\/button>/g)].find(
+      (m) => text(m[0]) === "Add level",
+    );
     expect(add?.[0]).toContain('disabled=""');
   });
 
