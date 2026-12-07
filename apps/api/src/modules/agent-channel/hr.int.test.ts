@@ -277,3 +277,33 @@ describe("the per-turn bound and the gate (PD-19)", () => {
     expect(res.body).toMatchObject({ allowed: false, reason: "not_in_turn" });
   });
 });
+
+describe("code review WR-01: a member's own calc applies their group's raise rules, as the month does", () => {
+  it("Mara's calc of her own December equals a manager's calc of it once LatAm has a raise rule", async () => {
+    const before = await hrCall("calc", await maraTurn(), { personId: s.people.mara, period: DECEMBER });
+    expect(before.body).toMatchObject({ ok: true });
+    const rule = await s.admin.request("POST", "/api/v1/hr/raise-rules", {
+      groupId: s.groups.latam,
+      kind: "after_months",
+      months: 6,
+      amountMinor: 130_000,
+      currency: "USD",
+    });
+    expect(rule.status, JSON.stringify(rule.body)).toBe(200);
+    try {
+      const managers = await hrCall("calc", await adaTurn(), { personId: s.people.mara, period: DECEMBER });
+      const own = await hrCall("calc", await maraTurn(), { personId: s.people.mara, period: DECEMBER });
+      expect(managers.body).toMatchObject({ ok: true });
+      // The group rule changes the amount, and the person sees exactly what a manager (and the month) sees.
+      expect(managers.body!.text).not.toBe(before.body!.text);
+      expect(own.body!.text).toBe(managers.body!.text);
+    } finally {
+      const off = await s.admin.request(
+        "POST",
+        `/api/v1/hr/raise-rules/${(rule.body as Json).id}/disable`,
+        {},
+      );
+      expect(off.status, JSON.stringify(off.body)).toBe(200);
+    }
+  });
+});

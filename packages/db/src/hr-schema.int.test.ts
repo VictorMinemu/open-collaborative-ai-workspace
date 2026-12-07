@@ -518,9 +518,13 @@ describe("HR row policies as ocw_app (07.19 D-24, D-40, PD-08, PD-14)", () => {
       expect((await q("select person_id, group_id from app.hr_person_groups")).rows).toEqual([
         { person_id: A_.pm, group_id: A_.group },
       ]);
-      // The person's own rule only; a group rule is the managers' (lens only).
-      expect((await q("select person_id, group_id from app.hr_raise_rules")).rows).toEqual([
+      // The person's own rule and the rules of the groups they belong to (code review WR-01: the engine applies
+      // both, so a member's own calc reads both); another group's rule stays the managers' (lens only).
+      expect(
+        (await q("select person_id, group_id from app.hr_raise_rules order by person_id nulls last")).rows,
+      ).toEqual([
         { person_id: A_.pm, group_id: null },
+        { person_id: null, group_id: A_.group },
       ]);
       expect((await q("select person_id from app.hr_monthly_inputs")).rows).toEqual([{ person_id: A_.pm }]);
       // A route's line without a person (commission) is the managers' too.
@@ -539,6 +543,43 @@ describe("HR row policies as ocw_app (07.19 D-24, D-40, PD-08, PD-14)", () => {
         expect(await count(q, tbl), tbl).toBe(await seeded(tbl));
       }
     });
+  });
+
+  it("a group's raise rule is read only by the members of that group (WR-01)", async () => {
+    const other = randomUUID();
+    await db.query("begin");
+    try {
+      await db.query("insert into app.hr_groups (id, organization_id, name) values ($1, $2, 'Group G9')", [
+        other,
+        ORG_A,
+      ]);
+      await db.query(
+        "insert into app.hr_raise_rules (organization_id, group_id, kind, months, delta_minor, currency) values ($1, $2, 'every_months', 3, 100, 'USD')",
+        [ORG_A, other],
+      );
+      await db.query("commit");
+    } catch (err) {
+      await db.query("rollback");
+      throw err;
+    }
+    try {
+      for (const user of [M, X]) {
+        await asApp(ORG_A, user, async (q) => {
+          expect(
+            (await q("select group_id from app.hr_raise_rules where group_id is not null")).rows,
+            user,
+          ).toEqual([{ group_id: A_.group }]);
+        });
+      }
+      // Someone with no person (an operator) reads no rule at all.
+      await asApp(ORG_A, I, async (q) => {
+        expect(await count(q, "hr_raise_rules")).toBe(0);
+      });
+    } finally {
+      // Append-only for the app role; the migrator removes the fixture so the other tests' counts hold.
+      await db.query("delete from app.hr_raise_rules where group_id = $1", [other]);
+      await db.query("delete from app.hr_groups where id = $1", [other]);
+    }
   });
 
   it("another member reads only theirs, never the first member's", async () => {

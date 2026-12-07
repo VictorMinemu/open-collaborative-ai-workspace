@@ -1207,8 +1207,8 @@ CREATE POLICY hr_read ON app.hr_people AS RESTRICTIVE FOR SELECT
          OR user_id = nullif(current_setting('app.user_id', true), '')::uuid);
 
 -- Rows about one person (D-24): their groups, terms, raise rules, monthly inputs and ledger lines are readable by that
--- person's user. A row without a person (a group's raise rule, a route's counter-value or commission line) is the
--- managers' only.
+-- person's user. A row without a person (a route's counter-value or commission line) is the managers' only; a group's
+-- raise rule is read by that group's members too (below).
 DROP POLICY IF EXISTS hr_read ON app.hr_person_groups;
 CREATE POLICY hr_read ON app.hr_person_groups AS RESTRICTIVE FOR SELECT
   USING (nullif(current_setting('app.user_id', true), '') IS NULL
@@ -1221,12 +1221,21 @@ CREATE POLICY hr_read ON app.hr_terms AS RESTRICTIVE FOR SELECT
          OR current_setting('app.hr_lens', true) = 'manage'
          OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_terms.person_id
                     AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+-- Raise rules (code review WR-01): a person also reads the rules of the groups they belong to, because the engine applies
+-- them to their pay; without them a member's own calc and simulation would differ from the month. Another group's rule
+-- stays the managers'. Reads `hr_person_groups` and `hr_people` under their own policies, which never reference
+-- `hr_raise_rules`, so this never recurses.
 DROP POLICY IF EXISTS hr_read ON app.hr_raise_rules;
 CREATE POLICY hr_read ON app.hr_raise_rules AS RESTRICTIVE FOR SELECT
   USING (nullif(current_setting('app.user_id', true), '') IS NULL
          OR current_setting('app.hr_lens', true) = 'manage'
          OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_raise_rules.person_id
-                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+         OR (hr_raise_rules.person_id IS NULL
+             AND EXISTS (SELECT 1 FROM app.hr_person_groups pg
+                         JOIN app.hr_people p ON p.id = pg.person_id
+                         WHERE pg.group_id = hr_raise_rules.group_id
+                           AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid)));
 DROP POLICY IF EXISTS hr_read ON app.hr_monthly_inputs;
 CREATE POLICY hr_read ON app.hr_monthly_inputs AS RESTRICTIVE FOR SELECT
   USING (nullif(current_setting('app.user_id', true), '') IS NULL
