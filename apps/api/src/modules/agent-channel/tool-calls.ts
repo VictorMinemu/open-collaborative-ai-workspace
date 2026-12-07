@@ -3,6 +3,7 @@ import {
   AgentChannelToolCallRequest,
   AgentChannelToolCallResult,
   BUILTIN_TOOLS,
+  HR_TOOL_NAMES,
   Id,
   MAX_TOOL_CALLS_PER_TURN,
   MAX_WEB_CALLS_PER_TURN,
@@ -59,6 +60,12 @@ const ROUTE_COUNTED: ReadonlySet<string> = new Set([
   BUILTIN_TOOLS.memoryPropose,
 ]);
 const BUILTIN_NAMES: ReadonlySet<string> = new Set(Object.values(BUILTIN_TOOLS));
+/**
+ * 07.19 (D-30, PD-19, T-07.19-15-06): the HR tools are decided only by their own routes (`hr.ts`: the HR agent, the
+ * asker, the audience, their own bound). Named here they are refused `not_in_turn` before anything else, even on the HR
+ * agent's turn that carries them, so this gate can never become a second path to them.
+ */
+const HR_NAMES: ReadonlySet<string> = new Set(HR_TOOL_NAMES);
 /** Unknown flags are treated as the most dangerous combination. */
 const UNKNOWN_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: true };
 
@@ -266,7 +273,7 @@ export function registerToolCallRoutes(
         let flags = readFlags(turn.toolFlags, body.tool) ?? UNKNOWN_FLAGS;
         let currentApproval: TurnToolFlags["approval"];
 
-        if (!turn.tools.includes(body.tool)) {
+        if (HR_NAMES.has(body.tool) || !turn.tools.includes(body.tool)) {
           reason = "not_in_turn";
         } else {
           // Re-decided now, for the human the turn was delivered to: a policy, toggle or rule change bites
