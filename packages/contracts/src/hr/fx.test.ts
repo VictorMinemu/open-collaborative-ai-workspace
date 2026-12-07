@@ -111,7 +111,10 @@ describe("parseEcbDaily", () => {
   });
 
   it("finds any listed currency", () => {
-    expect(parseEcbDaily(ECB_SINGLE, "GBP")).toMatchObject({ ok: true, quote: { quote: "GBP", rate: "0.83125" } });
+    expect(parseEcbDaily(ECB_SINGLE, "GBP")).toMatchObject({
+      ok: true,
+      quote: { quote: "GBP", rate: "0.83125" },
+    });
   });
 
   it("refuses a currency the file does not list", () => {
@@ -132,7 +135,10 @@ describe("parseEcbDaily", () => {
       ok: false,
       code: "date_invalid",
     });
-    const twoDays = ECB_SINGLE.replace("<Cube time='2026-12-07'>", "<Cube time='2026-12-07'><Cube time='2026-12-04'>");
+    const twoDays = ECB_SINGLE.replace(
+      "<Cube time='2026-12-07'>",
+      "<Cube time='2026-12-07'><Cube time='2026-12-04'>",
+    );
     expect(parseEcbDaily(twoDays, "USD")).toEqual({ ok: false, code: "invalid_shape" });
   });
 
