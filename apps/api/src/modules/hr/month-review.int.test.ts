@@ -472,3 +472,54 @@ describe("WR-11: a reopened month's voided confirmation is no longer anyone's co
     ]);
   });
 });
+
+describe("WR-12: the build never holds the month while it waits for an FX source", () => {
+  it("a slow source: the month stays free during the fetch, and the build still freezes the rate it fetched", async () => {
+    const route = (
+      await addRoute(admin, {
+        name: "Slow source relay",
+        kind: "via_intermediary",
+        payCurrency: "USD",
+        fundingCurrency: "EUR",
+        fxSource: "airwallex",
+        payerUserId: payerId,
+        intermediaryUserId: relayId,
+      })
+    ).id as string;
+    await personIn("2027-11", "Uma Pell", { amountMinor: 100_000, currency: "USD", routeId: route });
+    const asked = async () =>
+      (await controlFakeFx(stack, {})).requests.filter((r) => r.source === "airwallex").length;
+    const before = await asked();
+    await controlFakeFx(stack, { delayMs: 2_000 });
+    try {
+      const res = await post(admin, "/hr/months/build", { period: "2027-11" });
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      const monthId = (res.body as Json).monthId as string;
+      const building = drainBuild();
+      const deadline = Date.now() + 10_000;
+      while ((await asked()) === before) {
+        if (Date.now() > deadline) throw new Error("the build never asked the source");
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      // The source is answering slowly right now: a Confirm, an input or the tick can still take the month.
+      await su.query("begin");
+      const monthLocked = await su
+        .query("select id from app.hr_months where id = $1 for update nowait", [monthId])
+        .then(
+          () => false,
+          () => true,
+        );
+      await su.query("rollback");
+      expect(monthLocked).toBe(false);
+      expect(await building).toBe(1);
+      const month = await monthOf("2027-11");
+      expect(month.status).toBe("proposed");
+      const [quote] = (month.snapshot as Json).quotes as Json[];
+      expect(quote).toMatchObject({ source: "airwallex", base: "EUR", quote: "USD" });
+      const [funding] = (month.output as Json).routes as Json[];
+      expect(funding).toMatchObject({ routeId: route, fundingStatus: "ok" });
+    } finally {
+      await controlFakeFx(stack, { delayMs: 0 });
+    }
+  });
+});

@@ -180,7 +180,11 @@ export function deviates(
   return abs * p.den * 100n > p.num * a.den * b.num;
 }
 
-/** The month's frozen quotes (see the file comment). Runs in the build job's user-less transaction. */
+/**
+ * The month's frozen quotes (see the file comment). Runs in the build job's user-less transaction. 07.19 review WR-12:
+ * `fetched` set = the stored rates only, no network: a route still without one fails with the code the earlier
+ * fetching pass gave it (`fx_unavailable` when that pass did not see the route).
+ */
 export async function monthQuotes(
   core: Pick<Core, "env" | "audit">,
   tx: Tx,
@@ -188,6 +192,7 @@ export async function monthQuotes(
     monthId: string;
     routes: readonly PayRouteRow[];
     settings: { timeZone: string; fxDeviationPercent: string };
+    fetched?: MonthQuotes["failures"];
   },
 ): Promise<MonthQuotes> {
   const byId = new Map<string, FxQuote>();
@@ -201,6 +206,13 @@ export async function monthQuotes(
       (await storedFor(tx, { routeId: route.id, monthId: p.monthId, manual: false }));
     if (frozen) {
       byId.set(frozen.id, toQuote(frozen, p.settings.timeZone));
+      continue;
+    }
+    if (p.fetched) {
+      failures.push({
+        routeId: route.id,
+        code: p.fetched.find((f) => f.routeId === route.id)?.code ?? "fx_unavailable",
+      });
       continue;
     }
     const fetched = await fetchAndStore(core, tx, route, {

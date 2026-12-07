@@ -21,6 +21,8 @@ export interface FakeFxControl {
   status?: number;
   redirect?: string | null;
   body?: string | null;
+  /** Holds every source answer this long (0-30000 ms): a slow source. */
+  delayMs?: number;
 }
 
 export interface FakeFxState {
@@ -32,6 +34,7 @@ export interface FakeFxState {
   status: number;
   redirect: string | null;
   body: string | null;
+  delayMs: number;
   /** The last requests (at most 50): which source and its query string. */
   requests: Array<{ source: "airwallex" | "ecb"; query: string }>;
 }

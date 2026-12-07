@@ -35,7 +35,9 @@ import { readHrSettingsRow } from "./settings";
  * - `requestBuild` (a manager's Build now, under the HR lens) creates the period's month when absent and queues ONE
  *   `hr.month_build` job in the same transaction; a month already confirmed (or further) is never rebuilt (409
  *   `month_closed`). The tick (plan 12) queues the same job: the job is the only builder (PD-11).
- * - `runBuild` (the job, user-less, PD-10) locks the month, loads the stored facts, runs the pure engine, stores the
+ * - `runBuild` (the job, user-less, PD-10) first fetches and stores the month's FX rates in a transaction of its own
+ *   (07.19 review WR-12: never a network wait under the month lock), then locks the month, loads the stored facts and
+ *   rates, runs the pure engine, stores the
  *   canonical input snapshot, its sha256 and the output, sets the month `proposed`, closes the previous build's
  *   pending confirm as gone (`month_rebuilt`, PD-12) and requests `hr.month_confirm` mirrored as ONE platform `hr`
  *   card in the managers' conversation, in reply to nothing (D-34). No HR agent, no manager who can open the
@@ -122,6 +124,24 @@ export async function runBuild(
   data: { organizationId: string; monthId: string },
 ): Promise<void> {
   const { core } = deps;
+  // 07.19 review WR-12: the network first, in its own short transaction and without the month or its confirm locked:
+  // each route's source is read and its rate stored (frozen for the month). A slow source never blocks a Confirm,
+  // an input, the tick or a reopen. The build below then uses the stored rates only.
+  const fetched = await core.db.withTenant(
+    { organizationId: data.organizationId, userId: null },
+    async (tx) => {
+      const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.id, data.monthId)).limit(1);
+      if (!month || !(MONTH_STATUSES_OPEN as readonly string[]).includes(month.status)) return null;
+      const settings = await readHrSettingsRow(tx);
+      if (!settings) return null;
+      return monthQuotes(core, tx, {
+        monthId: month.id,
+        routes: await liveRoutes(tx),
+        settings: { timeZone: settings.timeZone, fxDeviationPercent: settings.fxDeviationPercent },
+      });
+    },
+  );
+  if (!fetched) return;
   await core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
     // Lock order (Pitfall 5): a confirm locks its request, then (in `apply`) the month. The job takes the same order:
     // the current pending request first, then the month, so a confirm racing a rebuild waits instead of deadlocking.
@@ -142,14 +162,16 @@ export async function runBuild(
     const settings = await readHrSettingsRow(tx);
     if (!settings) return;
 
-    // D-07, PD-03: the month's FX rates, stored and frozen (a rebuild reuses them) before the engine runs. A route
-    // left without one carries the reason into the snapshot (a refused jump, nobody to ask), so it recomputes.
+    // D-07, PD-03: the month's FX rates, stored and frozen (a rebuild reuses them) before the engine runs: read from
+    // the store only (WR-12; the pass above fetched them). A route left without one carries the reason into the
+    // snapshot (a refused jump, nobody to ask), so it recomputes.
     const routes = await liveRoutes(tx);
     const routeById = new Map(routes.map((r) => [r.id, r]));
     const fx = await monthQuotes(core, tx, {
       monthId: month.id,
       routes,
       settings: { timeZone: settings.timeZone, fxDeviationPercent: settings.fxDeviationPercent },
+      fetched: fetched.failures,
     });
     const routeIssues: HrRouteIssue[] = [];
     for (const f of fx.failures) {
