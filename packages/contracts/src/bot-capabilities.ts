@@ -722,6 +722,24 @@ export const BUILTIN_TOOLS = {
   taskStart: "ocw_task_start",
   taskContinue: "ocw_task_continue",
   taskFinish: "ocw_task_finish",
+  /**
+   * 07.19 (D-30, D-36, ADR-0054): the HR agent's tools, offered by `turnPolicy` only when the turn's agent is the
+   * organization's HR agent (`hr_settings.agent_id`). Each `POST /agent-channel/v1/hr/<verb>` re-decides the turn, the
+   * agent and the audience (personal data only in a 1:1 DM with its owner or a manager) and answers server-rendered
+   * text the plugin relays; the agent never computes an amount itself. Turn-scoped (never in `GET /cell`),
+   * self-validated in the cell, never approvable (not in `APPROVABLE_BUILTINS`) and never on `/tool-calls`.
+   */
+  hrMe: "ocw_hr_me",
+  hrPeople: "ocw_hr_people",
+  hrPerson: "ocw_hr_person",
+  hrMonth: "ocw_hr_month",
+  hrHistory: "ocw_hr_history",
+  hrCalc: "ocw_hr_calc",
+  hrSimulate: "ocw_hr_simulate",
+  hrConvert: "ocw_hr_convert",
+  hrFxRate: "ocw_hr_fx_rate",
+  hrPropose: "ocw_hr_propose",
+  hrAsk: "ocw_hr_ask",
 } as const;
 
 /** 07.17.1.1.2 (D-02): the three task tools, in this order (start, continue, finish). */
@@ -741,6 +759,42 @@ export const TASK_TOOL_FLAGS: Readonly<Record<TaskToolName, TurnToolFlags>> = {
   ocw_task_start: { untrustedOutput: false, sideEffecting: false },
   ocw_task_continue: { untrustedOutput: false, sideEffecting: false },
   ocw_task_finish: { untrustedOutput: false, sideEffecting: false },
+};
+
+/** 07.19 (D-30): the eleven HR agent tools, in this order. Offered all-or-none, only to the organization's HR agent. */
+export const HR_TOOL_NAMES = [
+  BUILTIN_TOOLS.hrMe,
+  BUILTIN_TOOLS.hrPeople,
+  BUILTIN_TOOLS.hrPerson,
+  BUILTIN_TOOLS.hrMonth,
+  BUILTIN_TOOLS.hrHistory,
+  BUILTIN_TOOLS.hrCalc,
+  BUILTIN_TOOLS.hrSimulate,
+  BUILTIN_TOOLS.hrConvert,
+  BUILTIN_TOOLS.hrFxRate,
+  BUILTIN_TOOLS.hrPropose,
+  BUILTIN_TOOLS.hrAsk,
+] as const;
+export type HrToolName = (typeof HR_TOOL_NAMES)[number];
+
+/**
+ * 07.19 (PD-19): reads, computations and `ocw_hr_propose` (a manager decides the proposal, like `ocw_memory_propose`)
+ * are neither side-effecting nor untrusted output: the answers are the platform's own server-rendered text.
+ * `ocw_hr_ask` messages a person, so it is side-effecting (capped per turn and refused on a tainted turn). Not counted
+ * in `MAX_TOOL_CALLS_PER_TURN`; the API bounds HR calls itself (`HR_TOOL_LIMITS.callsPerTurn`).
+ */
+export const HR_TOOL_FLAGS: Readonly<Record<HrToolName, TurnToolFlags>> = {
+  ocw_hr_me: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_people: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_person: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_month: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_history: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_calc: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_simulate: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_convert: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_fx_rate: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_propose: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_ask: { untrustedOutput: false, sideEffecting: true },
 };
 
 /**
