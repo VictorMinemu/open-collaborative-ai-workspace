@@ -177,6 +177,11 @@
 /apps/api/src/modules/account-pool/                         @VictorMinemu
 # Phase 07.13 (D-04): the browser engine the bots' browser and the Work Zone browser share, with its one redaction.
 /packages/browser-engine/                                   @VictorMinemu
+# Phase 07.19 (ADR-0054): the HR area: the module with the HR lens (only `hr/access.ts` sets it), the agent's HR routes
+# with the personal-data audience rule, and the money, engine and FX contracts.
+/apps/api/src/modules/hr/                                   @VictorMinemu
+/apps/api/src/modules/agent-channel/hr.ts                   @VictorMinemu
+/packages/contracts/src/hr/                                 @VictorMinemu
 
 # The guardrails themselves and the decisions they enforce.
 /.semgrep/                                         @VictorMinemu
