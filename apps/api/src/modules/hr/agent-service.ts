@@ -84,8 +84,9 @@ import {
  * gets `not_found` (RLS shows them only their own person; the check below repeats it).
  *
  * Every figure comes from the engine or a stored rate, already written as a sentence (`text.ts`); the model never gets
- * raw amounts to combine. Nothing here writes, except `fxRate { refresh }` (a manager's fresh fetch, stored as
- * `POST /hr/fx/refresh` stores it).
+ * raw amounts to combine. Nothing here writes HR data, except `fxRate { refresh }` (a manager's fresh fetch, stored as
+ * `POST /hr/fx/refresh` stores it). 07.19-17: `propose` stores a proposal a manager confirms (the change itself is
+ * written only by `hr.change`'s apply) and `ask` records a question the platform posts.
  */
 
 /** What the route adds to a proposal: the stored turn, its taint, and the one-row file rule of the turn (D-06). */

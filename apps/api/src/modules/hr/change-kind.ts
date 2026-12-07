@@ -233,7 +233,8 @@ export function changeKind(deps: {
   }
 
   return {
-    kind: HR_CHANGE_KIND,
+    // The id the request in `proposals.ts` names (one constant, checked here against the registered id).
+    kind: HR_CHANGE_KIND satisfies "hr.change",
     mode: "server_apply",
     resourceType: RESOURCE_TYPE,
     ttlMs: TTL_MS,
