@@ -5,6 +5,8 @@ import {
   HrGroup,
   type HrGroupCreate,
   type HrGroupPatch,
+  HrHistory,
+  HrLog,
   HrManagers,
   HrMe,
   HrPayRoute,
@@ -12,6 +14,7 @@ import {
   type HrPayRoutePatch,
   HrPerson,
   type HrPersonCreate,
+  HrRaiseRule,
   HrSettings,
   type HrSettingsPatch,
   type HrSetupRequest,
@@ -38,6 +41,9 @@ export const hrKeys = {
   people: ["hr", "people"] as const,
   person: (id: string) => ["hr", "people", id] as const,
   terms: (id: string) => ["hr", "people", id, "terms"] as const,
+  history: (id: string) => ["hr", "people", id, "history"] as const,
+  log: (id: string) => ["hr", "people", id, "log"] as const,
+  raiseRules: (id: string) => ["hr", "people", id, "raise-rules"] as const,
 };
 
 export function noRetryOn4xx(failureCount: number, err: unknown): boolean {
@@ -215,6 +221,51 @@ export function useHrPeopleTerms(personIds: readonly string[]): Map<string, HrTe
   return useQueries({
     queries: personIds.map((id) => termsQuery(id)),
     combine: (results) => new Map(personIds.map((id, i) => [id, results[i]?.data])),
+  });
+}
+
+/** `GET /hr/people/:id` (a manager, or the person's own member). */
+export function useHrPerson(personId: string) {
+  return useQuery({
+    queryKey: hrKeys.person(personId),
+    queryFn: ({ signal }) => api.get(`/api/v1/hr/people/${personId}`, { schema: HrPerson, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+/** `GET /hr/people/:id/history`: confirmed months with their payouts, newest first. */
+export function useHrHistory(personId: string, enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.history(personId),
+    enabled,
+    queryFn: ({ signal }) => api.get(`/api/v1/hr/people/${personId}/history`, { schema: HrHistory, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+/** `GET /hr/people/:id/log` (managers): the person's HR events, newest first. */
+export function useHrLog(personId: string, enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.log(personId),
+    enabled,
+    queryFn: ({ signal }) => api.get(`/api/v1/hr/people/${personId}/log`, { schema: HrLog, signal }),
+    retry: noRetryOn4xx,
+  });
+}
+
+const HrRaiseRuleList = HrRaiseRule.array();
+
+/** `GET /hr/raise-rules?personId=`: the person's effective rules, their groups' included (PD-04). */
+export function useHrRaiseRules(personId: string, enabled = true) {
+  return useQuery({
+    queryKey: hrKeys.raiseRules(personId),
+    enabled,
+    queryFn: ({ signal }) =>
+      api.get(`/api/v1/hr/raise-rules?personId=${encodeURIComponent(personId)}`, {
+        schema: HrRaiseRuleList,
+        signal,
+      }),
+    retry: noRetryOn4xx,
   });
 }
 

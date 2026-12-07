@@ -8,11 +8,20 @@ import {
   type HrTermsCreate,
   parseAmountMinor,
 } from "@ocw/contracts";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { basisName } from "@/lib/hr-people";
+import { Spinner } from "@/components/ui/spinner";
+import { errorMessage } from "@/lib/api";
+import { basisName, firstOfNextMonth } from "@/lib/hr-people";
+import { useAddTerms } from "@/lib/hr-queries";
 import { NATIVE_SELECT, TOUCH } from "./hr-section";
+
+export const APPEND_ONLY_LINE =
+  "Past dates record history. Future dates schedule the change. Nothing is overwritten.";
 
 const BASES: readonly HrTermsBasis[] = ["monthly", "daily", "hourly", "per_unit", "invoice"];
 const CURRENCIES = Object.keys(HR_CURRENCIES) as HrCurrency[];
@@ -251,5 +260,132 @@ export function TermsFields({
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Add change (07.19 D-03, HRC-03, T-07.19-16-03): one new terms row, appended. Effective from defaults to the first day
+ * of next month; a past date records history and a future one schedules the change. Nothing is edited in place.
+ */
+export function AddChangeForm({
+  routes,
+  today,
+  initialCurrency,
+  initial,
+  saving,
+  error,
+  onSubmit,
+  onCancel,
+}: {
+  routes: readonly HrPayRoute[];
+  today: string;
+  initialCurrency: HrCurrency;
+  /** The current row's basis, route and benefits, so a raise only needs the new amount. */
+  initial?: Partial<TermsDraft>;
+  saving: boolean;
+  error: string | null;
+  onSubmit: (body: HrTermsCreate) => void;
+  onCancel?: () => void;
+}) {
+  const [draft, setDraft] = useState<TermsDraft>(() =>
+    emptyTermsDraft({ currency: initialCurrency, ...initial, effectiveFrom: firstOfNextMonth(today) }),
+  );
+  const [localError, setLocalError] = useState<string | null>(null);
+  const shown = localError ?? error;
+  return (
+    <form
+      className="grid gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const built = termsBody(draft);
+        if (built.ok) onSubmit(built.body);
+        else setLocalError(built.error);
+      }}
+    >
+      <p className="rounded-lg bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground">{APPEND_ONLY_LINE}</p>
+      <TermsFields
+        draft={draft}
+        routes={routes}
+        full
+        onChange={(p) => {
+          setLocalError(null);
+          setDraft((d) => ({ ...d, ...p }));
+        }}
+      />
+      {shown ? (
+        <p role="alert" className="text-[13px] text-destructive">
+          {shown}
+        </p>
+      ) : null}
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        {onCancel ? (
+          <Button type="button" variant="outline" className={TOUCH} onClick={onCancel}>
+            Cancel
+          </Button>
+        ) : null}
+        <Button type="submit" className={TOUCH} disabled={saving}>
+          {saving ? <Spinner /> : null}
+          Add change
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** Add change in a dialog: `POST /hr/people/:id/terms` through `useAddTerms`; the API's refusal stays inline. */
+export function TermsDialog({
+  open,
+  onOpenChange,
+  personId,
+  personName,
+  routes,
+  today,
+  initialCurrency,
+  initial,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  personId: string;
+  personName: string;
+  routes: readonly HrPayRoute[];
+  today: string;
+  initialCurrency: HrCurrency;
+  initial?: Partial<TermsDraft>;
+}) {
+  const add = useAddTerms();
+  const close = () => {
+    add.reset();
+    onOpenChange(false);
+  };
+  return (
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Add change</DialogTitle>
+          <DialogDescription>New pay terms for {personName}, added to the history.</DialogDescription>
+        </DialogHeader>
+        <AddChangeForm
+          key={open ? "open" : "closed"}
+          routes={routes}
+          today={today}
+          initialCurrency={initialCurrency}
+          initial={initial}
+          saving={add.isPending}
+          error={add.isError ? errorMessage(add.error) : null}
+          onCancel={close}
+          onSubmit={(body) =>
+            add.mutate(
+              { personId, body },
+              {
+                onSuccess: (row) => {
+                  toast.success(row.effectiveFrom > today ? "Change scheduled" : "Change added");
+                  close();
+                },
+              },
+            )
+          }
+        />
+      </DialogContent>
+    </Dialog>
   );
 }
