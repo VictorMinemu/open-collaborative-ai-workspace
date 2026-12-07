@@ -753,6 +753,22 @@ export type HrLogEntry = z.infer<typeof HrLogEntry>;
 export const HrLog = z.array(HrLogEntry).max(200);
 export type HrLog = z.infer<typeof HrLog>;
 
+/**
+ * One HR manager (D-25, D-37): an admin by role (`via: "role"`, never removable here) or a member an admin added with a
+ * user allow rule for `hr.manage` (`via: "rule"`, removable).
+ */
+export const HrManager = z.strictObject({
+  userId: Id,
+  displayName: z.string().max(200),
+  via: z.enum(["role", "rule"]),
+  removable: z.boolean(),
+});
+export type HrManager = z.infer<typeof HrManager>;
+
+/** `GET|PUT|DELETE /hr/managers…`: every HR manager, by name. */
+export const HrManagers = z.array(HrManager).max(400);
+export type HrManagers = z.infer<typeof HrManagers>;
+
 /** One person's row in the month: lines, totals per currency and last month's totals (for the Δ). */
 export const HrMonthPersonRow = z.strictObject({
   personId: Id,

@@ -69,6 +69,8 @@ export {
   recordAuthzDenial,
   type UsersDecider,
 } from "./permissions/service";
+/** Phase 07.19 (D-25, D-37): the rule writers the HR managers card reuses (rows, audit, one realtime event per request). */
+export { deleteRuleRow, insertRuleRow, rulesChanged } from "./rules";
 export { createUnit, orgTopic, requireUnit, type UnitRow, uuidArray } from "./units";
 
 /** `member.updated` fields that change what a member may read (the rest are profile fields). */
