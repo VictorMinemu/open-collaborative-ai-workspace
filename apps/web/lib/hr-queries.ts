@@ -2,6 +2,7 @@
 
 import {
   HrAccess,
+  HrBuildAccepted,
   HrGroup,
   type HrGroupCreate,
   type HrGroupPatch,
@@ -12,6 +13,7 @@ import {
   HrMe,
   HrMonthlyInputs,
   HrMonthSummary,
+  HrMonthView,
   HrPayRoute,
   type HrPayRouteCreate,
   type HrPayRoutePatch,
@@ -49,6 +51,9 @@ export const hrKeys = {
   raiseRules: (id: string) => ["hr", "people", id, "raise-rules"] as const,
   inputs: (id: string, period: string) => ["hr", "people", id, "inputs", period] as const,
   months: ["hr", "months"] as const,
+  /** One month's view and its progress nest under `months`, so one invalidation refreshes the whole Month tab. */
+  month: (period: string) => ["hr", "months", period] as const,
+  monthProgress: (period: string) => ["hr", "months", period, "progress"] as const,
 };
 
 export function noRetryOn4xx(failureCount: number, err: unknown): boolean {
@@ -302,6 +307,31 @@ export function useHrMonths(enabled = true) {
     enabled,
     queryFn: ({ signal }) => api.get("/api/v1/hr/months", { schema: HrMonthList, signal }),
     retry: noRetryOn4xx,
+  });
+}
+
+/**
+ * `GET /hr/months/:period` (managers): the stored month as the card shows it (404 `month_not_found` until built).
+ * The build is a job (the API answers 202 before it ends), so the month is re-read every 3 s while the caller waits for
+ * one (`poll`) and while the month is a draft (a build is queued for it).
+ */
+export function useHrMonth(period: string, { enabled = true, poll = false } = {}) {
+  return useQuery({
+    queryKey: hrKeys.month(period),
+    enabled,
+    queryFn: ({ signal }) => api.get(`/api/v1/hr/months/${period}`, { schema: HrMonthView, signal }),
+    retry: noRetryOn4xx,
+    refetchInterval: (q) => (poll || q.state.data?.status === "draft" ? 3000 : false),
+  });
+}
+
+/** `POST /hr/months/build` (managers, PD-11): queues the one builder for the period; the month refreshes after. */
+export function useBuildHrMonth() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (period: string) =>
+      api.post("/api/v1/hr/months/build", { body: { period }, schema: HrBuildAccepted }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.months }),
   });
 }
 

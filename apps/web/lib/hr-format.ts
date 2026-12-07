@@ -2,11 +2,14 @@ import {
   formatMinor,
   type HrCurrency,
   type HrFxSource,
+  type HrLineSource,
+  type HrMonthStatus,
   type HrPayoutStatus,
   type HrPayRoute,
   type HrRouteKind,
   type HrTermsBasis,
   type HrTimePolicy,
+  type Totals,
 } from "@ocw/contracts";
 
 /**
@@ -140,4 +143,87 @@ export function commissionLabel(
   const fixed = route.commissionFixedMinor;
   const percent = `${route.commissionPercent} %`;
   return fixed > 0 ? `${percent} + ${formatMinor(fixed, route.fundingCurrency)}` : percent;
+}
+
+// ── Month tab (07.19-18) ───────────────────────────────────────────────────────────────────────────────────────────
+
+const MONTH_STATUS: Record<HrMonthStatus, string> = {
+  draft: "Draft",
+  proposed: "In review",
+  confirmed: "Confirmed",
+  paying: "Confirmed",
+  closed: "Paid",
+};
+
+/** The stepper's words: draft "Draft", proposed "In review", confirmed and paying "Confirmed", closed "Paid". */
+export function monthStatusLabel(status: HrMonthStatus): string {
+  return MONTH_STATUS[status];
+}
+
+/** `"2026-12-28"` → "28 Dec" (the year is the period's, already on screen). */
+export function dayMonthLabel(date: string): string {
+  const [, month, day] = date.split("-");
+  const name = MONTHS[Number(month) - 1];
+  return name && day ? `${Number(day)} ${name.slice(0, 3)}` : date;
+}
+
+/** The day an instant falls on in `timeZone`, as "26 Dec". */
+export function instantDayMonthLabel(iso: string, timeZone?: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(iso));
+  return dayMonthLabel(parts);
+}
+
+/** A route's pay-by day in the period's month: `("2026-12", 28)` → "28 Dec". */
+export function payByLabel(period: string, day: number): string {
+  return dayMonthLabel(`${period}-${String(day).padStart(2, "0")}`);
+}
+
+/** The API's totals per currency, each formatted, in the order given. */
+export function totalsParts(totals: Totals): string[] {
+  return (Object.entries(totals) as [HrCurrency, number | undefined][])
+    .filter((e): e is [HrCurrency, number] => e[1] !== undefined)
+    .map(([currency, minor]) => formatMinor(minor, currency));
+}
+
+/** "8,264.50 USD · 1,540.00 EUR" (never summed across currencies); "Nothing to pay" when empty. */
+export function totalsLine(totals: Totals, separator = " · "): string {
+  const parts = totalsParts(totals);
+  return parts.length ? parts.join(separator) : "Nothing to pay";
+}
+
+/** "1 person", "3 people". */
+export function peopleCount(n: number): string {
+  return n === 1 ? "1 person" : `${n} people`;
+}
+
+const LINE_SOURCE: Record<HrLineSource, string> = {
+  terms: "From terms",
+  input: "From inputs",
+  invoice: "Invoice",
+  adjustment: "Adjustment",
+  raise: "Raise",
+  fx: "Exchange rate",
+  commission: "Commission",
+};
+
+/** Where an engine line comes from, in words. */
+export function lineSourceLabel(source: HrLineSource): string {
+  return LINE_SOURCE[source];
+}
+
+/** The period (`YYYY-MM`) `now` falls in, in `timeZone` (the organization's), as the API's Build now picks it. */
+export function currentPeriodIn(timeZone: string | undefined, now: Date): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(now);
+  const year = parts.find((p) => p.type === "year")?.value ?? "1970";
+  const month = parts.find((p) => p.type === "month")?.value ?? "01";
+  return `${year}-${month}`;
 }
