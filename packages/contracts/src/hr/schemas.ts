@@ -381,6 +381,16 @@ export const HrTerms = z.strictObject({
 });
 export type HrTerms = z.infer<typeof HrTerms>;
 
+/**
+ * One row of `GET /hr/people` (managers, 07.19-18): the person with the terms in force today and the next scheduled
+ * row (both by the engine's rule, corrected rows left out), so the directory needs no request per person.
+ */
+export const HrPersonListItem = HrPerson.extend({
+  currentTerms: HrTerms.nullable(),
+  nextTerms: HrTerms.nullable(),
+});
+export type HrPersonListItem = z.infer<typeof HrPersonListItem>;
+
 export const HrTermsCreate = z
   .strictObject({
     effectiveFrom: IsoDate,

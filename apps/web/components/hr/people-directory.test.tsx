@@ -1,4 +1,4 @@
-import type { HrGroup, HrPayRoute, HrPerson, HrTerms } from "@ocw/contracts";
+import type { HrGroup, HrPayRoute, HrPersonListItem, HrTerms } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { currentTermsOf, routeIdOf } from "@/lib/hr-people";
@@ -46,7 +46,7 @@ const route = (n: number, name: string, kind: HrPayRoute["kind"]): HrPayRoute =>
   archivedAt: null,
 });
 
-const person = (n: number, p: Partial<HrPerson>): HrPerson => ({
+const person = (n: number, p: Partial<HrPersonListItem>): HrPersonListItem => ({
   id: ID(n),
   userId: null,
   displayName: `Person ${n}`,
@@ -56,6 +56,8 @@ const person = (n: number, p: Partial<HrPerson>): HrPerson => ({
   groupIds: [],
   notes: "",
   createdAt: "2025-06-01T09:00:00.000Z",
+  currentTerms: null,
+  nextTerms: null,
   ...p,
 });
 
@@ -86,34 +88,31 @@ const spain = group(2, "Spain", null);
 const viaProvider = route(11, "Provider USD", "via_intermediary");
 const invoices = route(12, "Invoices", "invoice");
 
-const alex = person(100, { userId: ID(900), displayName: "Alex Example", groupIds: [latam.id] });
-const blair = person(101, { displayName: "Blair Sample", groupIds: [spain.id] });
+// The list answers each person's terms in force and the next row (GET /hr/people, one request, 07.19-18).
+const alex = person(100, {
+  userId: ID(900),
+  displayName: "Alex Example",
+  groupIds: [latam.id],
+  currentTerms: terms(200, { personId: ID(100), amountMinor: 118000 }),
+});
+const blair = person(101, {
+  displayName: "Blair Sample",
+  groupIds: [spain.id],
+  currentTerms: terms(201, {
+    personId: ID(101),
+    basis: "invoice",
+    amountMinor: null,
+    currency: "EUR",
+    routeId: invoices.id,
+  }),
+});
 const casey = person(102, { displayName: "Casey Test", status: "left", endDate: "2026-06-30" });
-
-const termsByPerson = new Map<string, HrTerms[] | undefined>([
-  [alex.id, [terms(200, { personId: alex.id, amountMinor: 118000 })]],
-  [
-    blair.id,
-    [
-      terms(201, {
-        personId: blair.id,
-        basis: "invoice",
-        amountMinor: null,
-        currency: "EUR",
-        routeId: invoices.id,
-      }),
-    ],
-  ],
-  [casey.id, []],
-]);
 
 const rows = directoryRows({
   people: [alex, blair, casey],
-  termsByPerson,
   groups: [latam, spain],
   routes: [viaProvider, invoices],
   memberName: (id) => (id === ID(900) ? "Alex Example (member)" : null),
-  today: TODAY,
 });
 
 describe("currentTermsOf and routeIdOf", () => {
@@ -152,17 +151,20 @@ describe("directoryRows", () => {
     ]);
   });
 
-  it("names a member who left the workspace and says when the terms are still loading", () => {
+  it("names a member who left the workspace and says when the first terms start", () => {
     const [row] = directoryRows({
-      people: [person(103, { userId: ID(901) })],
-      termsByPerson: new Map(),
+      people: [
+        person(103, {
+          userId: ID(901),
+          nextTerms: terms(202, { personId: ID(103), effectiveFrom: "2027-03-01" }),
+        }),
+      ],
       groups: [],
       routes: [],
       memberName: () => null,
-      today: TODAY,
     });
     expect(row?.account).toBe("A former member");
-    expect(row?.pay).toBe("…");
+    expect(row?.pay).toBe("Starts 1 Mar 2027");
   });
 });
 

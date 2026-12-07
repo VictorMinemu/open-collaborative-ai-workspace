@@ -1,9 +1,9 @@
 "use client";
 
-import type { HrGroup, HrPayRoute, HrPerson, HrPersonStatus, HrTerms } from "@ocw/contracts";
+import type { HrGroup, HrPayRoute, HrPersonListItem, HrPersonStatus, HrTerms } from "@ocw/contracts";
 import { ChevronRight, Lock, Plus, Search } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Badge } from "@/components/ui/badge";
@@ -12,8 +12,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { dateLabel, termsAmountLine } from "@/lib/hr-format";
-import { correctedIds, currentTermsOf, personStatusLabel, routeIdOf, todayIso } from "@/lib/hr-people";
-import { useHrAccess, useHrGroups, useHrPeople, useHrPeopleTerms, useHrRoutes } from "@/lib/hr-queries";
+import { personStatusLabel, routeIdOf } from "@/lib/hr-people";
+import { useHrAccess, useHrGroups, useHrPeople, useHrRoutes } from "@/lib/hr-queries";
 import { useMembers } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { HR_TABLE, HrEmptyLine, HrSection, TOUCH } from "./hr-section";
@@ -37,31 +37,25 @@ export interface DirectoryRow {
   route: string;
 }
 
-function payLine(terms: HrTerms[] | undefined, today: string): string {
-  if (terms === undefined) return "…";
-  const current = currentTermsOf(terms, today);
+function payLine(current: HrTerms | null, next: HrTerms | null): string {
   if (current) return current.basis === "invoice" ? "By invoice" : termsAmountLine(current);
-  const corrected = correctedIds(terms);
-  const next = terms
-    .filter((t) => !corrected.has(t.id))
-    .sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? -1 : 1))[0];
   return next ? `Starts ${dateLabel(next.effectiveFrom)}` : "No terms yet";
 }
 
-/** The directory in words: account, groups, status, current pay and route of each person (display only, D-03). */
+/**
+ * The directory in words: account, groups, status, current pay and route of each person (display only, D-03). The
+ * terms in force and the next row come with the list (`GET /hr/people`, decided by the server), one request in all.
+ */
 export function directoryRows(input: {
-  people: readonly HrPerson[];
-  termsByPerson: ReadonlyMap<string, HrTerms[] | undefined>;
+  people: readonly HrPersonListItem[];
   groups: readonly HrGroup[];
   routes: readonly HrPayRoute[];
   memberName: (userId: string) => string | null;
-  today: string;
 }): DirectoryRow[] {
   const groupName = new Map(input.groups.map((g) => [g.id, g.name]));
   const routeName = new Map(input.routes.map((r) => [r.id, r.name]));
   return input.people.map((p) => {
-    const terms = input.termsByPerson.get(p.id);
-    const current = terms ? currentTermsOf(terms, input.today) : null;
+    const current = p.currentTerms;
     const routeId = routeIdOf(current, p.groupIds, input.groups);
     return {
       id: p.id,
@@ -71,7 +65,7 @@ export function directoryRows(input: {
       groups: p.groupIds.map((id) => groupName.get(id)).filter((n): n is string => n !== undefined),
       statusKey: p.status,
       status: personStatusLabel(p.status),
-      pay: payLine(terms, input.today),
+      pay: payLine(current, p.nextTerms),
       route: routeId ? (routeName.get(routeId) ?? "—") : "—",
     };
   });
@@ -327,8 +321,6 @@ export function PeopleDirectory() {
   const routes = useHrRoutes(manager);
   const members = useMembers();
   const [adding, setAdding] = useState(false);
-  const ids = useMemo(() => (people.data ?? []).map((p) => p.id), [people.data]);
-  const termsByPerson = useHrPeopleTerms(ids);
 
   if (access.isPending || (manager && people.isPending)) return <PeopleSkeleton />;
   if (!manager)
@@ -354,11 +346,9 @@ export function PeopleDirectory() {
     .sort((a, b) => a.displayName.localeCompare(b.displayName));
   const rows = directoryRows({
     people: [...people.data].sort((a, b) => a.displayName.localeCompare(b.displayName)),
-    termsByPerson,
     groups: groups.data ?? [],
     routes: routes.data ?? [],
     memberName: (id) => names.get(id) ?? (members.data ? null : "…"),
-    today: todayIso(),
   });
 
   return (
