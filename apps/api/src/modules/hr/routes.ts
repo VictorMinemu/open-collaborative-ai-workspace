@@ -18,6 +18,7 @@ import {
   HrPerson,
   HrPersonCreate,
   HrPersonGroupsPut,
+  HrPersonListItem,
   HrPersonPatch,
   HrRaiseRule,
   HrRaiseRuleCreate,
@@ -43,15 +44,8 @@ import { putInputs, readInputs } from "./inputs";
 import { addManager, listManagers, removeManager } from "./managers";
 import { hrMe } from "./me";
 import { createPayRoute, listPayRoutes, patchPayRoute } from "./pay-routes";
-import {
-  createPerson,
-  findPerson,
-  getPerson,
-  listPeople,
-  patchPerson,
-  requirePerson,
-  setPersonGroups,
-} from "./people";
+import { createPerson, findPerson, getPerson, patchPerson, requirePerson, setPersonGroups } from "./people";
+import { listPeopleWithTerms } from "./people-list";
 import { registerHrProgressRoutes } from "./progress-routes";
 import { addRaiseRule, disableRaiseRule, listEffectiveRules } from "./rules";
 import { readHrSettings, writeHrSettings } from "./settings";
@@ -181,8 +175,10 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
   );
 
   // People (D-02, D-24): managers list and create; a member reads the person linked to them.
-  app.get("/hr/people", { ...user, schema: { tags, response: { 200: z.array(HrPerson) } } }, async (req) =>
-    asManager(req, (tx) => listPeople(tx)),
+  app.get(
+    "/hr/people",
+    { ...user, schema: { tags, response: { 200: z.array(HrPersonListItem) } } },
+    async (req) => asManager(req, (tx) => listPeopleWithTerms(tx)),
   );
   app.post(
     "/hr/people",

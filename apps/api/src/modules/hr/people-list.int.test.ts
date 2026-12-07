@@ -70,7 +70,7 @@ describe("GET /hr/people carries the terms in force and the next row", () => {
   it("answers each person's current and next terms in the one list", async () => {
     const res = await list(admin);
     expect(res.status).toBe(200);
-    const byName = new Map((res.body as Json[]).map((p) => [p.displayName as string, p]));
+    const byName = new Map((res.body as unknown as Json[]).map((p) => [p.displayName as string, p]));
 
     const cora = byName.get("Cora Lind");
     expect(cora?.currentTerms).toMatchObject({ amountMinor: 100_000, effectiveFrom: "2020-01-01", routeId });
@@ -93,7 +93,7 @@ describe("GET /hr/people carries the terms in force and the next row", () => {
     expect((await list(member)).status).toBe(403);
     const theirs = await list(other);
     expect(theirs.status).toBe(200);
-    const names = (theirs.body as Json[]).map((p) => p.displayName);
+    const names = (theirs.body as unknown as Json[]).map((p) => p.displayName);
     for (const n of ["Cora Lind", "Sol Varga", "Nell Ortiz", "Finn Quayle"]) expect(names).not.toContain(n);
     expect(JSON.stringify(theirs.body)).not.toContain("100000");
   });

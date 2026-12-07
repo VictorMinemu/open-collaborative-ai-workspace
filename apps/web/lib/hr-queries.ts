@@ -23,6 +23,7 @@ import {
   type HrPayRoutePatch,
   HrPerson,
   type HrPersonCreate,
+  HrPersonListItem,
   HrRaiseRule,
   HrSettings,
   type HrSettingsPatch,
@@ -30,7 +31,7 @@ import {
   HrTerms,
   type HrTermsCreate,
 } from "@ocw/contracts";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError } from "./api";
 
 /**
@@ -202,10 +203,13 @@ export function useRemoveHrManager() {
   });
 }
 
-const HrPersonList = HrPerson.array();
+const HrPersonList = HrPersonListItem.array();
 const HrTermsList = HrTerms.array();
 
-/** `GET /hr/people` (managers): every person, with or without a workspace account (D-02). */
+/**
+ * `GET /hr/people` (managers): every person, with or without a workspace account (D-02), with the terms in force today
+ * and the next scheduled row, decided by the server (one request for the whole directory, 07.19-18).
+ */
 export function useHrPeople(enabled = true) {
   return useQuery({
     queryKey: hrKeys.people,
@@ -225,17 +229,6 @@ const termsQuery = (personId: string) => ({
 /** `GET /hr/people/:id/terms`: the whole append-only timeline, corrected rows included (D-03). */
 export function useHrTerms(personId: string, enabled = true) {
   return useQuery({ ...termsQuery(personId), enabled });
-}
-
-/**
- * Every listed person's timeline, for the directory's "Current pay" and "Route" columns (`GET /hr/people` carries no
- * terms). Shares the person page's cache entries; the map holds `undefined` while a timeline loads.
- */
-export function useHrPeopleTerms(personIds: readonly string[]): Map<string, HrTerms[] | undefined> {
-  return useQueries({
-    queries: personIds.map((id) => termsQuery(id)),
-    combine: (results) => new Map(personIds.map((id, i) => [id, results[i]?.data])),
-  });
 }
 
 /** `GET /hr/people/:id` (a manager, or the person's own member). */
