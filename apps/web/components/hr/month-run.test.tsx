@@ -1,7 +1,21 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { confirmDecision, confirmMonthSentence } from "./confirm-month-dialog";
-import { HASH, ID, proposedSummary, proposedView, text } from "./month-fixtures";
+import { ManualRateForm, manualRateBody } from "./manual-rate-dialog";
+import {
+  anaRow,
+  benRow,
+  DANI,
+  HASH,
+  ID,
+  PROVIDER,
+  proposedSummary,
+  proposedView,
+  providerRoute,
+  routeRow,
+  spainRoute,
+  text,
+} from "./month-fixtures";
 import { MonthEmptyView, type MonthRunProps, MonthRunView, primaryActionOf } from "./month-run";
 import { MonthStepper } from "./month-stepper";
 
@@ -114,6 +128,109 @@ describe("confirm month dialog", () => {
       id: ID(60),
       actionHash: HASH,
       outcome: "approved",
+    });
+  });
+});
+
+describe("attention items and last month's difference", () => {
+  const withIssues = {
+    ...proposedView,
+    anomalies: [
+      { code: "fx_missing" as const, personId: null, routeId: PROVIDER },
+      { code: "no_terms" as const, personId: DANI, routeId: null },
+    ],
+    withoutTerms: [{ personId: DANI, displayName: "Dani Mora" }],
+  };
+
+  it("lists each attention item in words with a link or button to fix it", () => {
+    const html = render({ view: withIssues });
+    const box = html.match(/data-testid="hr-month-attention"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const t = text(box);
+    expect(t).toContain("2 things need attention");
+    expect(t).toContain("Exchange rate missing for Provider — the payer was asked");
+    expect(t).toContain("No pay terms: Dani Mora");
+    expect(box).toMatch(/<button[^>]*>[\s\S]*?Enter rate/);
+    expect(box).toContain(`href="/hr/people/${DANI}?tab=terms"`);
+  });
+
+  it("shows no attention box when nothing needs attention, or once the month is confirmed", () => {
+    expect(render()).not.toContain("hr-month-attention");
+    expect(render({ view: { ...withIssues, status: "confirmed" } })).not.toContain("hr-month-attention");
+  });
+
+  it("shows vs last month per person: New, a plain difference, and a highlighted change over 10 %", () => {
+    const jumped = {
+      ...proposedView,
+      routes: [{ ...providerRoute, people: [{ ...anaRow, previous: { USD: 350000 } }, benRow] }, spainRoute],
+    };
+    const html = render({ view: jumped });
+    expect(html).toContain("vs last month");
+    const t = text(html);
+    expect(t).toContain("+700.00 USD");
+    expect(t).toContain("Changed");
+    expect(t).toContain("New");
+    expect(t).toContain("+40.00 EUR");
+    // Carla's +2.7 % is not highlighted: one "Changed" per layout (table and phone rows) for Ana only.
+    expect(html.match(/>Changed</g)?.length).toBe(2);
+  });
+});
+
+describe("ManualRateForm", () => {
+  const route = routeRow(PROVIDER, "Provider");
+  const form = (error: string | null = null) =>
+    renderToStaticMarkup(
+      <ManualRateForm
+        route={route}
+        period="2026-12"
+        saving={false}
+        error={error}
+        onSubmit={noop}
+        onCancel={noop}
+      />,
+    );
+
+  it("fixes From and To to the route and labels every field", () => {
+    const html = form();
+    const t = text(html);
+    expect(t).toContain("From USD");
+    expect(t).toContain("To EUR");
+    for (const id of ["hr-rate-value", "hr-rate-at", "hr-rate-evidence"]) {
+      expect(html).toMatch(new RegExp(`<label[^>]*for="${id}"`));
+    }
+    expect(t).toContain("Evidence link");
+    expect(t).toContain("Rate date and time");
+  });
+
+  it("builds the route's rate for the month, with an https evidence link required", () => {
+    const ok = manualRateBody(
+      { rate: "0.9199", at: "2026-12-26T09:00", evidence: "https://example.com/rate" },
+      route,
+      "2026-12",
+    );
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.body).toMatchObject({
+        base: "USD",
+        quote: "EUR",
+        rate: "0.9199",
+        evidenceUrl: "https://example.com/rate",
+        routeId: PROVIDER,
+        period: "2026-12",
+      });
+      expect(ok.body.rateAt).toMatch(/^2026-12-2\dT\d\d:\d\d:00\.000Z$/);
+    }
+    const at = "2026-12-26T09:00";
+    expect(manualRateBody({ rate: "0.92", at, evidence: "http://x.test" }, route, "2026-12")).toEqual({
+      ok: false,
+      error: "The evidence link must start with https://",
+    });
+    expect(manualRateBody({ rate: "", at, evidence: "https://x.test" }, route, "2026-12")).toEqual({
+      ok: false,
+      error: "Enter the rate, for example 0.9199",
+    });
+    expect(manualRateBody({ rate: "0.92", at: "", evidence: "https://x.test" }, route, "2026-12")).toEqual({
+      ok: false,
+      error: "Enter the rate's date and time",
     });
   });
 });
