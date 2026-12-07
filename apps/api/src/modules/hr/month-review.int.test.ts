@@ -320,3 +320,54 @@ describe("WR-04: a reported problem is not money moved", () => {
     expect(await drainBuild()).toBe(1);
   });
 });
+
+describe("WR-03: reopen takes its locks in the order a mark does (request, streams, rows, month)", () => {
+  it("waits for a mark holding the payout's request before it locks the month", async () => {
+    const route = (await addRoute(admin, { name: "Lock-order direct", payerUserId: payerId })).id as string;
+    await personIn("2027-06", "Rhea Stone", { amountMinor: 130_000, routeId: route });
+    await build("2027-06");
+    expect((await confirm("2027-06")).status).toBe("applied");
+    const month = await monthOf("2027-06");
+    const [payout] = await payoutsOf(month.id);
+    const holder = new pg.Client({ connectionString: stack.db.superuserUrl });
+    const probe = new pg.Client({ connectionString: stack.db.superuserUrl });
+    await holder.connect();
+    await probe.connect();
+    try {
+      // A mark in flight: it holds the payout's request row (the approval service locks it first).
+      await holder.query("begin");
+      await holder.query("select id from app.approval_requests where id = $1 for update", [
+        payout!.request_id,
+      ]);
+      const reopening = post(admin, `/hr/months/${month.id}/reopen`, {});
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const waiting = await su.query(
+          "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and pid <> $1",
+          [(await holder.query("select pg_backend_pid() as pid")).rows[0].pid],
+        );
+        if (waiting.rows[0].n > 0) break;
+        if (Date.now() > deadline) throw new Error("the reopen never waited for the mark");
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      // While it waits, the month is free: the mark can still take it (no lock cycle, no 40P01).
+      await probe.query("begin");
+      const monthLocked = await probe
+        .query("select id from app.hr_months where id = $1 for update nowait", [month.id])
+        .then(
+          () => false,
+          () => true,
+        );
+      await probe.query("rollback");
+      await holder.query("rollback");
+      const res = await reopening;
+      expect(monthLocked).toBe(false);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect((await monthOf("2027-06")).status).toBe("draft");
+      expect(await drainBuild()).toBe(1);
+    } finally {
+      await holder.end();
+      await probe.end();
+    }
+  });
+});
