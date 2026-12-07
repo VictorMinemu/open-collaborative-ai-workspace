@@ -455,3 +455,52 @@ describe("the apply is bound to the stored change and an open month (D-07, PD-26
     ).toEqual([]);
   });
 });
+
+describe("code review CR-04: the card shows every value that redirects money or data", () => {
+  /** The `Details` field of a proposal's card. */
+  const detailsOf = async (approvalId: string): Promise<string> => {
+    const [card] = await rows(
+      "select c.fields from app.approval_requests a join app.message_cards c on c.message_id = a.card_message_id where a.id = $1",
+      [approvalId],
+    );
+    const field = (card!.fields as Json[]).find((f) => f.label === "Details");
+    expect(field, JSON.stringify(card!.fields)).toBeDefined();
+    return field!.value as string;
+  };
+  const deny = async (approvalId: string) => {
+    const [a] = await rows("select action_hash from app.approval_requests where id = $1", [approvalId]);
+    const res = await s.admin.request("POST", `/api/v1/approvals/${approvalId}/decision`, {
+      outcome: "denied",
+      actionHash: a!.action_hash,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+  };
+
+  it("route.update names the intermediary and the commission, before → after", async () => {
+    const { approvalId } = await propose({
+      kind: "route.update",
+      routeId: s.routes.provider,
+      patch: { intermediaryUserId: s.xaviId, commissionPercent: "3" },
+    });
+    const details = await detailsOf(approvalId);
+    expect(details).toContain("Intermediary: Iris Relay (@iris.relay) → Xavi Stone (@xavi.stone)");
+    expect(details).toContain("Commission: 0.5 % → 3 %");
+    await deny(approvalId);
+  });
+
+  it("person.update and person.create name the linked account", async () => {
+    const relink = await propose({
+      kind: "person.update",
+      personId: s.people.kai,
+      patch: { userId: s.xaviId },
+    });
+    expect(await detailsOf(relink.approvalId)).toBe("Linked account: none → Xavi Stone (@xavi.stone)");
+    await deny(relink.approvalId);
+    const created = await propose({
+      kind: "person.create",
+      person: { displayName: "Lia Moss", userId: s.maraId, startDate: "2027-03-01" },
+    });
+    expect(await detailsOf(created.approvalId)).toBe("Linked account: Mara Quill (@mara.quill)");
+    await deny(created.approvalId);
+  });
+});
