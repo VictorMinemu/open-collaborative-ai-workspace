@@ -125,6 +125,17 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_task_start",
       "ocw_task_continue",
       "ocw_task_finish",
+      "ocw_hr_me",
+      "ocw_hr_people",
+      "ocw_hr_person",
+      "ocw_hr_month",
+      "ocw_hr_history",
+      "ocw_hr_calc",
+      "ocw_hr_simulate",
+      "ocw_hr_convert",
+      "ocw_hr_fx_rate",
+      "ocw_hr_propose",
+      "ocw_hr_ask",
     ];
     expect(tools("full")).toEqual(owned);
     for (const name of owned) expect(manifest.contracts?.tools, name).toContain(name);

@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { ZodError, z } from "zod";
+import { ZodError, type z } from "zod";
 import {
   HR_TOOL_FLAGS,
   HR_TOOL_LIMITS,
@@ -181,7 +181,11 @@ describe("ocw_hr_*: the eleven definitions", () => {
   it("the schemas carry the mirror's bounds and enums", () => {
     const { tool } = setup();
     expect(tool("ocw_hr_people").parameters.properties.query?.maxLength).toBe(80);
-    expect(tool("ocw_hr_people").parameters.properties.status?.enum).toEqual(["onboarding", "active", "left"]);
+    expect(tool("ocw_hr_people").parameters.properties.status?.enum).toEqual([
+      "onboarding",
+      "active",
+      "left",
+    ]);
     expect(tool("ocw_hr_history").parameters.properties.months).toMatchObject({
       type: "integer",
       minimum: 1,
