@@ -4,6 +4,7 @@ import {
   AgentChannelHttpError,
   ATTACHMENT_READ_TIMEOUT_MS,
   createAgentChannelClient,
+  HR_REQUEST_TIMEOUT_MS,
   isRetryableStatus,
   TASK_REQUEST_TIMEOUT_MS,
   WORK_SESSION_FILE_REQUEST_TIMEOUT_MS,
@@ -949,6 +950,103 @@ describe("task calls (07.17.1.1.2 D-02, PD-04): one attempt each, the ids and th
     await expect(
       client([{ status: 200, body: { ok: true, next: "soon" } }]).c.taskContinue(CONTINUE),
     ).rejects.toBeDefined();
+  });
+});
+
+describe("HR calls (07.19 D-30, PD-18): one attempt each to /hr/<verb>, the mirror's answer, the text bounded", () => {
+  const EVENT = "0199a6f0-0000-7000-8000-000000000011";
+  const AGENT = "0199a6f0-0000-7000-8000-000000000012";
+  const PERSON = "0199a6f0-0000-7000-8000-000000000013";
+  const client = (responses: Array<{ status: number; body?: unknown }>) => {
+    const scripted = scriptedFetch(responses);
+    return {
+      calls: scripted.calls,
+      c: createAgentChannelClient({
+        apiUrl: "http://api",
+        token: () => "cell-token",
+        fetch: scripted.fetchImpl,
+        backoff: { baseMs: 1, maxMs: 2 },
+      }),
+    };
+  };
+
+  it("posts the body once to /agent-channel/v1/hr/<verb> with the bearer token and HR_REQUEST_TIMEOUT_MS, and parses the answer", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const me = { ok: true, text: "You are in Ops.", personal: true };
+      const rate = { ok: true, text: "1 USD = 0.92 EUR (ECB, 2026-11-30).", personal: false };
+      const { c, calls } = client([
+        { status: 200, body: me },
+        { status: 200, body: rate },
+      ]);
+      await expect(c.hr("me", { eventId: EVENT, agentId: AGENT })).resolves.toEqual(me);
+      await expect(
+        c.hr("fx_rate", { eventId: EVENT, agentId: AGENT, from: "USD", to: "EUR" }),
+      ).resolves.toEqual(rate);
+      expect(calls.map((x) => x.url)).toEqual([
+        "http://api/agent-channel/v1/hr/me",
+        "http://api/agent-channel/v1/hr/fx_rate",
+      ]);
+      expect(calls.map((x) => x.init.method)).toEqual(["POST", "POST"]);
+      expect(JSON.parse(String(calls[1]?.init.body))).toEqual({
+        eventId: EVENT,
+        agentId: AGENT,
+        from: "USD",
+        to: "EUR",
+      });
+      expect((calls[0]?.init.headers as Record<string, string> | undefined)?.authorization).toBe(
+        "Bearer cell-token",
+      );
+      expect(timeout).toHaveBeenCalledWith(HR_REQUEST_TIMEOUT_MS);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("a 200 refusal and a 4xx {ok:false, code, sentence} body are the refusal; a 5xx is never retried; an ended turn throws", async () => {
+    const refusal = { ok: false, code: "not_found", sentence: "I could not find that." };
+    const body = { eventId: EVENT, agentId: AGENT, personId: PERSON };
+    await expect(client([{ status: 200, body: refusal }]).c.hr("person", body)).resolves.toEqual(refusal);
+    const coded = client([{ status: 403, body: { ok: false, code: "not_hr_agent", sentence: "Only HR." } }]);
+    await expect(coded.c.hr("calc", body)).resolves.toEqual({
+      ok: false,
+      code: "not_hr_agent",
+      sentence: "Only HR.",
+    });
+    const down = client([{ status: 503 }, { status: 200, body: refusal }]);
+    await expect(down.c.hr("person", body)).rejects.toBeInstanceOf(AgentChannelHttpError);
+    expect(down.calls).toHaveLength(1);
+    const gone = client([{ status: 404, body: { error: { code: "unknown_turn", message: "no" } } }]);
+    const err = (await gone.c.hr("me", { eventId: EVENT, agentId: AGENT }).catch((e: unknown) => e)) as
+      | AgentChannelHttpError
+      | undefined;
+    expect(err?.status).toBe(404);
+    expect(err?.code).toBe("unknown_turn");
+  });
+
+  it("a text over 4000 characters is cut at 4000 (never a split surrogate pair); an answer the mirror refuses is rejected", async () => {
+    const long = `${"a".repeat(3999)}\u{1F600}tail`;
+    const cut = await client([{ status: 200, body: { ok: true, text: long, personal: false } }]).c.hr("month", {
+      eventId: EVENT,
+      agentId: AGENT,
+    });
+    expect(cut).toEqual({ ok: true, text: "a".repeat(3999), personal: false });
+    const exact = "b".repeat(4500);
+    const bounded = await client([{ status: 200, body: { ok: true, text: exact, personal: false } }]).c.hr(
+      "month",
+      { eventId: EVENT, agentId: AGENT },
+    );
+    expect(bounded).toEqual({ ok: true, text: "b".repeat(4000), personal: false });
+    for (const bad of [
+      { ok: true, text: "", personal: false },
+      { ok: true, text: "x" },
+      { ok: false, code: "made_up", sentence: "x" },
+      { ok: true, text: "x", personal: false, extra: 1 },
+    ]) {
+      await expect(
+        client([{ status: 200, body: bad }]).c.hr("me", { eventId: EVENT, agentId: AGENT }),
+      ).rejects.toBeDefined();
+    }
   });
 });
 
