@@ -152,6 +152,50 @@ describe("HR managers", () => {
     expect(await hrRules(managerId)).toHaveLength(0);
   });
 
+  it("code review WR-09: only an organization-wide allow makes an HR manager; a unit-scoped one grants nothing", async () => {
+    const unit = await admin.request("POST", "/api/v1/units", {
+      kind: "department",
+      name: "Payroll Unit",
+      parentId: null,
+    });
+    expect(unit.status, JSON.stringify(unit.body)).toBe(200);
+    const unitId = (unit.body as Json).id as string;
+    const joined = await admin.request("POST", `/api/v1/units/${unitId}/members`, { userId: noraId });
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+
+    // The rules writer refuses a unit-scoped allow of the grain (it would open every person's pay to the unit).
+    for (const subject of [
+      { subjectKind: "user", subjectId: noraId },
+      { subjectKind: "everyone", subjectId: null },
+    ]) {
+      const refused = await admin.request("POST", "/api/v1/permission-rules", {
+        scopeUnitId: unitId,
+        ...subject,
+        permission: "hr.manage",
+        effect: "allow",
+      });
+      expect(refused.status, JSON.stringify(refused.body)).toBe(400);
+    }
+
+    // One written before (or around) the writer: the resolver ignores it, and the managers card agrees.
+    const ids = (
+      await su.query(
+        `insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect)
+         values ($1, $2, 'user', $3, 'hr.manage', 'allow'), ($1, $2, 'everyone', null, 'hr.*', 'allow') returning id`,
+        [orgId, unitId, noraId],
+      )
+    ).rows.map((r: Json) => r.id as string);
+    try {
+      expect((await get(nora, "/hr/access")).body).toMatchObject({ manager: false });
+      expect((await get(nora, "/hr/people")).status).toBe(403);
+      expect(((await get(admin, "/hr/managers")).body as unknown as Json[]).map((m) => m.userId)).toEqual([
+        adminId,
+      ]);
+    } finally {
+      await su.query("delete from app.permission_rules where id = any($1::uuid[])", [ids]);
+    }
+  });
+
   it("audits rule rows through the organization writers and the change with ids only", async () => {
     const created = await auditRows("permission_rule.created");
     const deleted = await auditRows("permission_rule.deleted");

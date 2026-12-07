@@ -4,6 +4,7 @@ import { Id, IsoDateTime, OrgRole } from "./common";
 import { MemoryFolder } from "./memory";
 import {
   NON_DELEGABLE_PERMISSIONS,
+  ORG_SCOPE_ONLY_ALLOWS,
   Permission,
   PermissionPattern,
   permissionMatches,
@@ -190,6 +191,14 @@ export const CreatePermissionRuleRequest = z
         code: "custom",
         path: ["permission"],
         message: "this permission cannot be granted by an allow rule",
+      });
+    }
+    // 07.19 WR-09: an organization-wide grain is never allowed for a unit (the resolver would ignore it anyway).
+    if (r.effect === "allow" && r.scopeUnitId !== null && ORG_SCOPE_ONLY_ALLOWS.some((p) => p === r.permission)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["scopeUnitId"],
+        message: "this permission can only be granted for the whole organization",
       });
     }
     if (r.tool !== null && !TOOL_PERMISSIONS.some((p) => permissionMatches(r.permission, p))) {

@@ -43,13 +43,17 @@ async function managerRules(tx: Tx, userId?: string) {
     );
 }
 
-/** Every HR manager by name: the resolver's (admins and delegates) plus active members holding an allow rule. */
+/**
+ * Every HR manager by name: exactly the members the resolver allows `hr.manage` (code review WR-09: the card never lists
+ * anyone the lens would refuse, nor misses anyone it lets in), each marked `rule` (removable here) when an
+ * organization-scope user allow rule names them, else `role`.
+ */
 export async function listManagers(tx: Tx, perms: PermissionService): Promise<HrManager[]> {
   const allowed = await listHrManagers(tx, perms);
   const ruled = new Set(
     (await managerRules(tx)).map((r) => r.subjectId?.toLowerCase()).filter((id): id is string => !!id),
   );
-  const ids = [...new Set([...allowed.map((id) => id.toLowerCase()), ...ruled])];
+  const ids = [...new Set(allowed.map((id) => id.toLowerCase()))];
   if (ids.length === 0) return [];
   const members = await tx
     .select({ userId: orgMembers.userId, displayName: orgMembers.displayName })
