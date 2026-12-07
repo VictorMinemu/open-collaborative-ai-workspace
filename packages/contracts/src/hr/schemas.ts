@@ -1,0 +1,798 @@
+import { z } from "zod";
+import { ActionHash, ApprovalRequestStatus } from "../approvals";
+import { AutomationTimeZone } from "../automations";
+import { Id, IsoDateTime } from "../common";
+import {
+  AmountMinor,
+  DecimalString,
+  HrCurrency,
+  HrFxSource,
+  PercentString,
+  parseRational,
+  QuantityString,
+  Totals,
+} from "./money";
+
+/**
+ * Phase 07.19 (D-02 … D-08, D-20, D-22, D-24, D-26, D-27, D-39, D-40; ADR-0054): the HR vocabulary every tier shares
+ * (engine, database, API, agent tools, web). Every request is a strict object: unknown keys are refused, strings are
+ * trimmed and bounded, amounts are safe integers in minor units, rates/quantities/percents are decimal strings. Dates
+ * are `YYYY-MM-DD` strings in the organization's calendar, instants are ISO date-times. No BigInt ever crosses JSON.
+ */
+
+// ── Enums ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export const HrPersonStatus = z.enum(["onboarding", "active", "left"]);
+export type HrPersonStatus = z.infer<typeof HrPersonStatus>;
+
+/** D-05: `direct` (the payer pays each person), `via_intermediary` (one aggregate funding), `invoice` (no calculation). */
+export const HrRouteKind = z.enum(["direct", "via_intermediary", "invoice"]);
+export type HrRouteKind = z.infer<typeof HrRouteKind>;
+
+export const HrTermsBasis = z.enum(["monthly", "daily", "hourly", "per_unit", "invoice"]);
+export type HrTermsBasis = z.infer<typeof HrTermsBasis>;
+
+/** D-04: `monitor` never changes pay (anomalies only); `deduct` turns missed days into a deduction. */
+export const HrTimePolicy = z.enum(["monitor", "deduct"]);
+export type HrTimePolicy = z.infer<typeof HrTimePolicy>;
+
+/** PD-04: `after_months` and `on_date` set an absolute amount; `every_months` adds a delta. */
+export const HrRaiseKind = z.enum(["after_months", "every_months", "on_date"]);
+export type HrRaiseKind = z.infer<typeof HrRaiseKind>;
+
+/** D-27: `draft → proposed → confirmed → paying → closed`. */
+export const HrMonthStatus = z.enum(["draft", "proposed", "confirmed", "paying", "closed"]);
+export type HrMonthStatus = z.infer<typeof HrMonthStatus>;
+
+export const HrLineKind = z.enum([
+  "base",
+  "adjustment",
+  "bonus",
+  "deduction",
+  "invoice",
+  "counter_value",
+  "commission",
+]);
+export type HrLineKind = z.infer<typeof HrLineKind>;
+
+/** Where an engine line comes from. */
+export const HrLineSource = z.enum(["terms", "input", "invoice", "adjustment", "raise", "fx", "commission"]);
+export type HrLineSource = z.infer<typeof HrLineSource>;
+
+/** PD-07: the ledger holds `agreed` (adjustments) and `confirmed` lines; funded/paid/received are columns elsewhere. */
+export const HrLedgerStage = z.enum(["agreed", "confirmed"]);
+export type HrLedgerStage = z.infer<typeof HrLedgerStage>;
+
+export const HrAbsenceKind = z.enum(["vacation", "holiday", "sick", "personal", "unpaid"]);
+export type HrAbsenceKind = z.infer<typeof HrAbsenceKind>;
+
+export const HrAnomalyCode = z.enum([
+  "no_terms",
+  "no_route",
+  "route_no_payer",
+  "route_no_intermediary",
+  "fx_missing",
+  "fx_deviation",
+  "input_missing",
+  "invoice_missing",
+  "currency_mismatch",
+  "raise_currency_mismatch",
+  "hours_span_rate_change",
+  "raise_due",
+]);
+export type HrAnomalyCode = z.infer<typeof HrAnomalyCode>;
+
+/** PD-16: a funding without a frozen rate at Confirm waits for one (`awaiting_rate`). */
+export const HrFundingStatus = z.enum(["awaiting_rate", "pending", "sent", "received", "problem", "void"]);
+export type HrFundingStatus = z.infer<typeof HrFundingStatus>;
+
+export const HrPayoutStatus = z.enum(["pending", "paid", "problem", "void"]);
+export type HrPayoutStatus = z.infer<typeof HrPayoutStatus>;
+
+export const HrAdjustmentKind = z.enum(["adjustment", "bonus", "deduction"]);
+export type HrAdjustmentKind = z.infer<typeof HrAdjustmentKind>;
+
+// ── Scalars ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A pay period `YYYY-MM`. */
+export const Period = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "must be a period like 2031-01");
+export type Period = z.infer<typeof Period>;
+
+/** A calendar day `YYYY-MM-DD` (a real date: no month 13, no 30 February). */
+export const IsoDate = z.iso.date();
+export type IsoDate = z.infer<typeof IsoDate>;
+
+/** A wall-clock time `HH:MM` (24 h). */
+export const TimeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "must be a time like 09:00");
+export type TimeOfDay = z.infer<typeof TimeOfDay>;
+
+const Name = (max: number) => z.string().trim().min(1).max(max);
+const Text = (max: number) => z.string().trim().max(max);
+const NonNegativeMinor = AmountMinor.nonnegative();
+const PositiveMinor = AmountMinor.positive();
+const DayOfPayMonth = z.number().int().min(1).max(28);
+const DayOfMonth = z.number().int().min(1).max(31);
+
+function nonEmpty(value: object): boolean {
+  return Object.keys(value).length > 0;
+}
+
+const NON_EMPTY = { message: "change at least one field" };
+
+function datesInOrder(value: { startDate?: string | null; endDate?: string | null }): boolean {
+  return !value.startDate || !value.endDate || value.endDate >= value.startDate;
+}
+
+const DATES_IN_ORDER = { message: "endDate must not precede startDate", path: ["endDate"] };
+
+// ── Settings ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const settingsFields = {
+  timeZone: AutomationTimeZone,
+  calcDay: DayOfPayMonth,
+  calcTime: TimeOfDay,
+  chaseDay: DayOfMonth,
+  chaseTime: TimeOfDay,
+  /** PD-22: how far a fresh rate may move from the last stored one before the payer is asked (default "5"). */
+  fxDeviationPercent: PercentString,
+  managersConversationId: Id.nullable(),
+};
+
+/** One row per organization (D-24, D-28). `agentId` is null only if the HR agent was removed after setup. */
+export const HrSettings = z.strictObject({
+  agentId: Id.nullable(),
+  ...settingsFields,
+  preset: z.literal("A").nullable(),
+  nextRunAt: IsoDateTime.nullable(),
+});
+export type HrSettings = z.infer<typeof HrSettings>;
+
+export const HrSettingsPatch = z.strictObject(settingsFields).partial().refine(nonEmpty, NON_EMPTY);
+export type HrSettingsPatch = z.infer<typeof HrSettingsPatch>;
+
+/** `POST /hr/setup` (D-29): creates the HR agent and applies preset A when asked. */
+export const HrSetupRequest = z.strictObject({ preset: z.literal("A").optional() });
+export type HrSetupRequest = z.infer<typeof HrSetupRequest>;
+
+// ── Groups ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A ladder level (D-32): a name; the top step of preset A requires approval. */
+export const HrLadderLevel = z.strictObject({ name: Name(40), requiresApproval: z.boolean() });
+export type HrLadderLevel = z.infer<typeof HrLadderLevel>;
+
+const HrLadder = z
+  .array(HrLadderLevel)
+  .max(10)
+  .refine((levels) => new Set(levels.map((l) => l.name.toLowerCase())).size === levels.length, {
+    message: "ladder level names must be unique",
+  });
+
+/** D-04: groups drive behaviour (default route, time policy, currency, ladder). */
+export const HrGroup = z.strictObject({
+  id: Id,
+  name: Name(80),
+  defaultRouteId: Id.nullable(),
+  timePolicy: HrTimePolicy,
+  currency: HrCurrency,
+  ladder: HrLadder,
+  archivedAt: IsoDateTime.nullable(),
+});
+export type HrGroup = z.infer<typeof HrGroup>;
+
+export const HrGroupCreate = z.strictObject({
+  name: Name(80),
+  defaultRouteId: Id.nullable().default(null),
+  timePolicy: HrTimePolicy,
+  currency: HrCurrency,
+  ladder: HrLadder.default([]),
+});
+export type HrGroupCreate = z.infer<typeof HrGroupCreate>;
+
+export const HrGroupPatch = z
+  .strictObject({
+    name: Name(80),
+    defaultRouteId: Id.nullable(),
+    timePolicy: HrTimePolicy,
+    currency: HrCurrency,
+    ladder: HrLadder,
+    archived: z.boolean(),
+  })
+  .partial()
+  .refine(nonEmpty, NON_EMPTY);
+export type HrGroupPatch = z.infer<typeof HrGroupPatch>;
+
+// ── Pay routes ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A pay route (D-05, D-07). Commission (D-08) is a percent of the counter-value plus an optional fixed part. */
+export const HrPayRoute = z.strictObject({
+  id: Id,
+  name: Name(80),
+  kind: HrRouteKind,
+  payerUserId: Id.nullable(),
+  intermediaryUserId: Id.nullable(),
+  payCurrency: HrCurrency,
+  fundingCurrency: HrCurrency.nullable(),
+  fxSource: HrFxSource.nullable(),
+  commissionPercent: PercentString,
+  commissionFixedMinor: NonNegativeMinor,
+  payByDay: DayOfPayMonth,
+  archivedAt: IsoDateTime.nullable(),
+});
+export type HrPayRoute = z.infer<typeof HrPayRoute>;
+
+type PayRouteShape = {
+  kind: HrRouteKind;
+  intermediaryUserId: string | null;
+  payCurrency: HrCurrency;
+  fundingCurrency: HrCurrency | null;
+  fxSource: HrFxSource | null;
+};
+
+/**
+ * Route coherence: a via-intermediary route has a funding currency; a funding currency other than the pay currency
+ * needs an FX source; an invoice route has no FX; only a via-intermediary route names an intermediary. The API applies
+ * the same check to a patched route merged with its stored row (parse the merge with `HrPayRouteCreate`).
+ */
+function checkPayRoute(route: PayRouteShape, ctx: z.RefinementCtx): void {
+  if (route.kind === "via_intermediary" && route.fundingCurrency === null) {
+    ctx.addIssue({
+      code: "custom",
+      message: "a via-intermediary route needs a funding currency",
+      path: ["fundingCurrency"],
+    });
+  }
+  if (
+    route.fundingCurrency !== null &&
+    route.fundingCurrency !== route.payCurrency &&
+    route.fxSource === null
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      message: "a funding currency other than the pay currency needs an FX source",
+      path: ["fxSource"],
+    });
+  }
+  if (route.kind === "invoice" && (route.fxSource !== null || route.fundingCurrency !== null)) {
+    ctx.addIssue({ code: "custom", message: "an invoice route has no FX", path: ["fxSource"] });
+  }
+  if (route.kind !== "via_intermediary" && route.intermediaryUserId !== null) {
+    ctx.addIssue({
+      code: "custom",
+      message: "only a via-intermediary route has an intermediary",
+      path: ["intermediaryUserId"],
+    });
+  }
+}
+
+export const HrPayRouteCreate = z
+  .strictObject({
+    name: Name(80),
+    kind: HrRouteKind,
+    payerUserId: Id.nullable().default(null),
+    intermediaryUserId: Id.nullable().default(null),
+    payCurrency: HrCurrency,
+    fundingCurrency: HrCurrency.nullable().default(null),
+    fxSource: HrFxSource.nullable().default(null),
+    commissionPercent: PercentString.default("0"),
+    commissionFixedMinor: NonNegativeMinor.default(0),
+    payByDay: DayOfPayMonth,
+  })
+  .superRefine(checkPayRoute);
+export type HrPayRouteCreate = z.infer<typeof HrPayRouteCreate>;
+
+/** The kind never changes after creation (create a new route instead); `archived` hides the route from new months. */
+export const HrPayRoutePatch = z
+  .strictObject({
+    name: Name(80),
+    payerUserId: Id.nullable(),
+    intermediaryUserId: Id.nullable(),
+    payCurrency: HrCurrency,
+    fundingCurrency: HrCurrency.nullable(),
+    fxSource: HrFxSource.nullable(),
+    commissionPercent: PercentString,
+    commissionFixedMinor: NonNegativeMinor,
+    payByDay: DayOfPayMonth,
+    archived: z.boolean(),
+  })
+  .partial()
+  .refine(nonEmpty, NON_EMPTY);
+export type HrPayRoutePatch = z.infer<typeof HrPayRoutePatch>;
+
+// ── People ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A person the company pays, with or without a workspace account (D-02: `userId` is nullable). */
+export const HrPerson = z.strictObject({
+  id: Id,
+  userId: Id.nullable(),
+  displayName: Name(120),
+  status: HrPersonStatus,
+  startDate: IsoDate.nullable(),
+  endDate: IsoDate.nullable(),
+  groupIds: z.array(Id).max(20),
+  notes: Text(2000),
+  createdAt: IsoDateTime,
+});
+export type HrPerson = z.infer<typeof HrPerson>;
+
+export const HrPersonCreate = z
+  .strictObject({
+    userId: Id.nullable().default(null),
+    displayName: Name(120),
+    status: HrPersonStatus.default("active"),
+    startDate: IsoDate.nullable().default(null),
+    endDate: IsoDate.nullable().default(null),
+    groupIds: z.array(Id).max(20).default([]),
+    notes: Text(2000).default(""),
+  })
+  .refine(datesInOrder, DATES_IN_ORDER);
+export type HrPersonCreate = z.infer<typeof HrPersonCreate>;
+
+/** Groups are set with `PUT /hr/people/:id/groups`, not here. */
+export const HrPersonPatch = z
+  .strictObject({
+    userId: Id.nullable(),
+    displayName: Name(120),
+    status: HrPersonStatus,
+    startDate: IsoDate.nullable(),
+    endDate: IsoDate.nullable(),
+    notes: Text(2000),
+  })
+  .partial()
+  .refine(nonEmpty, NON_EMPTY)
+  .refine(datesInOrder, DATES_IN_ORDER);
+export type HrPersonPatch = z.infer<typeof HrPersonPatch>;
+
+// ── Terms (D-03: optional; append-only, effective-dated) ──────────────────────────────────────────────────────────
+
+/** One effective-dated row of a person's terms. `amountMinor` is null for the invoice basis (D-06). */
+export const HrTerms = z.strictObject({
+  id: Id,
+  personId: Id,
+  effectiveFrom: IsoDate,
+  basis: HrTermsBasis,
+  amountMinor: NonNegativeMinor.nullable(),
+  currency: HrCurrency,
+  perKmMinor: NonNegativeMinor.nullable(),
+  routeId: Id.nullable(),
+  paidVacations: z.boolean(),
+  paidHolidays: z.boolean(),
+  /** Overrides the group's time policy when set. */
+  timePolicy: HrTimePolicy.nullable(),
+  reason: Text(300),
+  /** The row this one corrects (append-only correction). */
+  corrects: Id.nullable(),
+  /** PD-04: set when the row was appended by approving a gated raise step. */
+  fromRaiseRuleId: Id.nullable(),
+  raiseStepOn: IsoDate.nullable(),
+  createdBy: Id.nullable(),
+  createdByAgentId: Id.nullable(),
+  createdAt: IsoDateTime,
+});
+export type HrTerms = z.infer<typeof HrTerms>;
+
+export const HrTermsCreate = z
+  .strictObject({
+    effectiveFrom: IsoDate,
+    basis: HrTermsBasis,
+    amountMinor: NonNegativeMinor.nullable().default(null),
+    currency: HrCurrency,
+    perKmMinor: NonNegativeMinor.nullable().default(null),
+    routeId: Id.nullable().default(null),
+    paidVacations: z.boolean().default(false),
+    paidHolidays: z.boolean().default(false),
+    timePolicy: HrTimePolicy.nullable().default(null),
+    reason: Text(300).default(""),
+    corrects: Id.nullable().default(null),
+  })
+  .superRefine((terms, ctx) => {
+    if (terms.basis === "invoice" && terms.amountMinor !== null) {
+      ctx.addIssue({ code: "custom", message: "invoice terms carry no amount", path: ["amountMinor"] });
+    }
+    if (terms.basis !== "invoice" && terms.amountMinor === null) {
+      ctx.addIssue({ code: "custom", message: `${terms.basis} terms need an amount`, path: ["amountMinor"] });
+    }
+    if (terms.basis !== "per_unit" && terms.perKmMinor !== null) {
+      ctx.addIssue({
+        code: "custom",
+        message: "a per-km rate belongs to per-unit terms",
+        path: ["perKmMinor"],
+      });
+    }
+  });
+export type HrTermsCreate = z.infer<typeof HrTermsCreate>;
+
+// ── Raise rules (PD-04) ────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A raise rule on a person xor a group. Gated steps (`requiresApproval`) are never applied by the engine. */
+export const HrRaiseRule = z.strictObject({
+  id: Id,
+  personId: Id.nullable(),
+  groupId: Id.nullable(),
+  kind: HrRaiseKind,
+  months: z.number().int().min(1).max(600).nullable(),
+  onDate: IsoDate.nullable(),
+  amountMinor: NonNegativeMinor.nullable(),
+  deltaMinor: PositiveMinor.nullable(),
+  currency: HrCurrency,
+  levelName: Name(40).nullable(),
+  requiresApproval: z.boolean(),
+  supersedes: Id.nullable(),
+  disabled: z.boolean(),
+  createdAt: IsoDateTime,
+});
+export type HrRaiseRule = z.infer<typeof HrRaiseRule>;
+
+const RAISE_FIELDS: Record<HrRaiseKind, { need: string[]; forbid: string[] }> = {
+  after_months: { need: ["months", "amountMinor"], forbid: ["onDate", "deltaMinor"] },
+  every_months: { need: ["months", "deltaMinor"], forbid: ["onDate", "amountMinor"] },
+  on_date: { need: ["onDate", "amountMinor"], forbid: ["months", "deltaMinor"] },
+};
+
+export const HrRaiseRuleCreate = z
+  .strictObject({
+    personId: Id.nullable().default(null),
+    groupId: Id.nullable().default(null),
+    kind: HrRaiseKind,
+    months: z.number().int().min(1).max(600).nullable().default(null),
+    onDate: IsoDate.nullable().default(null),
+    amountMinor: NonNegativeMinor.nullable().default(null),
+    deltaMinor: PositiveMinor.nullable().default(null),
+    currency: HrCurrency,
+    levelName: Name(40).nullable().default(null),
+    requiresApproval: z.boolean().default(false),
+    supersedes: Id.nullable().default(null),
+  })
+  .superRefine((rule, ctx) => {
+    if ((rule.personId === null) === (rule.groupId === null)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "a raise rule belongs to exactly one person or group",
+        path: ["personId"],
+      });
+    }
+    const fields = rule as Record<string, unknown>;
+    const { need, forbid } = RAISE_FIELDS[rule.kind];
+    for (const key of need) {
+      if (fields[key] === null)
+        ctx.addIssue({ code: "custom", message: `${rule.kind} needs ${key}`, path: [key] });
+    }
+    for (const key of forbid) {
+      if (fields[key] !== null)
+        ctx.addIssue({ code: "custom", message: `${rule.kind} takes no ${key}`, path: [key] });
+    }
+  });
+export type HrRaiseRuleCreate = z.infer<typeof HrRaiseRuleCreate>;
+
+// ── Monthly inputs (D-22, PD-06) ───────────────────────────────────────────────────────────────────────────────────
+
+/** A quantity over a date range, so the rate in force on those days applies. `km` only for per-unit terms. */
+export const HrQuantityEntry = z
+  .strictObject({ from: IsoDate, to: IsoDate, quantity: QuantityString, km: QuantityString.optional() })
+  .refine((entry) => entry.to >= entry.from, { message: "to must not precede from", path: ["to"] });
+export type HrQuantityEntry = z.infer<typeof HrQuantityEntry>;
+
+export const HrAbsence = z.strictObject({ date: IsoDate, kind: HrAbsenceKind });
+export type HrAbsence = z.infer<typeof HrAbsence>;
+
+/** D-06: an invoice external's month line is the invoice amount, entered by a manager or proposed by the agent. */
+export const HrInvoiceInput = z.strictObject({
+  amountMinor: PositiveMinor,
+  currency: HrCurrency,
+  attachmentId: Id.nullable().default(null),
+  note: Text(300).default(""),
+});
+export type HrInvoiceInput = z.infer<typeof HrInvoiceInput>;
+
+/** `PUT /hr/people/:id/inputs/:period`: the person and period come from the path; the API checks dates fall in it. */
+export const HrInputsPut = z.strictObject({
+  days: z.array(HrQuantityEntry).max(31).default([]),
+  hours: z.array(HrQuantityEntry).max(62).default([]),
+  units: z.array(HrQuantityEntry).max(62).default([]),
+  absences: z
+    .array(HrAbsence)
+    .max(31)
+    .refine((list) => new Set(list.map((a) => a.date)).size === list.length, {
+      message: "one absence per day",
+    })
+    .default([]),
+  /** `deduct` on a monthly basis turns missed days into a deduction line (PD-06). */
+  missedDays: QuantityString.nullable().default(null),
+  invoice: HrInvoiceInput.nullable().default(null),
+});
+export type HrInputsPut = z.infer<typeof HrInputsPut>;
+
+export const HrMonthlyInputs = HrInputsPut.extend({ personId: Id, period: Period });
+export type HrMonthlyInputs = z.infer<typeof HrMonthlyInputs>;
+
+// ── Adjustments (D-08: extras are compensated the next month; D-27: closed months never change) ──────────────────
+
+/** Signed as it affects pay: a bonus is positive, a deduction negative, an adjustment any non-zero amount. */
+export const HrAdjustment = z.strictObject({
+  id: Id,
+  personId: Id,
+  period: Period,
+  kind: HrAdjustmentKind,
+  amountMinor: AmountMinor,
+  currency: HrCurrency,
+  reason: Name(120),
+  correctsMonthId: Id.nullable(),
+});
+export type HrAdjustment = z.infer<typeof HrAdjustment>;
+
+export const HrAdjustmentCreate = z
+  .strictObject({
+    period: Period,
+    kind: HrAdjustmentKind,
+    amountMinor: AmountMinor,
+    currency: HrCurrency,
+    reason: Name(120),
+    correctsMonthId: Id.nullable().default(null),
+  })
+  .superRefine((adj, ctx) => {
+    const ok =
+      adj.kind === "bonus"
+        ? adj.amountMinor > 0
+        : adj.kind === "deduction"
+          ? adj.amountMinor < 0
+          : adj.amountMinor !== 0;
+    if (!ok) {
+      ctx.addIssue({
+        code: "custom",
+        message: "a bonus is positive, a deduction negative, an adjustment not zero",
+        path: ["amountMinor"],
+      });
+    }
+  });
+export type HrAdjustmentCreate = z.infer<typeof HrAdjustmentCreate>;
+
+// ── FX manual rate and build ───────────────────────────────────────────────────────────────────────────────────────
+
+/** A manager's manual rate (D-07): 1 base = rate quote, with an https evidence link. An agent's is a proposal (PD-26). */
+export const HrManualRateCreate = z
+  .strictObject({
+    base: HrCurrency,
+    quote: HrCurrency,
+    rate: DecimalString,
+    rateAt: IsoDateTime,
+    evidenceUrl: z.url({ protocol: /^https$/ }).max(500),
+  })
+  .refine((r) => r.base !== r.quote, { message: "base and quote must differ", path: ["quote"] })
+  .refine((r) => parseRational(r.rate).num > 0n, { message: "rate must be positive", path: ["rate"] });
+export type HrManualRateCreate = z.infer<typeof HrManualRateCreate>;
+
+/** `POST /hr/months/build` (PD-11): the period defaults to the current one in the organization's time zone. */
+export const HrBuildRequest = z.strictObject({ period: Period.optional() });
+export type HrBuildRequest = z.infer<typeof HrBuildRequest>;
+
+// ── HrChange: the one proposal shape (D-26 `hr.change`, PD-18, PD-26) ─────────────────────────────────────────────
+
+const change = <K extends string, S extends z.ZodRawShape>(kind: K, shape: S) =>
+  z.strictObject({ kind: z.literal(kind), ...shape });
+
+/** A change the agent proposes and a manager confirms; each kind carries the matching request schema. */
+export const HrChange = z.discriminatedUnion("kind", [
+  change("person.create", { person: HrPersonCreate }),
+  change("person.update", { personId: Id, patch: HrPersonPatch }),
+  change("group.create", { group: HrGroupCreate }),
+  change("group.update", { groupId: Id, patch: HrGroupPatch }),
+  change("route.create", { route: HrPayRouteCreate }),
+  change("route.update", { routeId: Id, patch: HrPayRoutePatch }),
+  change("terms.add", { personId: Id, terms: HrTermsCreate }),
+  change("raise_rule.add", { rule: HrRaiseRuleCreate }),
+  change("raise_step.approve", { personId: Id, ruleId: Id, effectiveOn: IsoDate }),
+  change("inputs.set", { personId: Id, period: Period, inputs: HrInputsPut }),
+  change("invoice.set", {
+    personId: Id,
+    period: Period,
+    amountMinor: PositiveMinor,
+    currency: HrCurrency,
+    attachmentId: Id.nullable(),
+  }),
+  change("adjustment.add", { personId: Id, adjustment: HrAdjustmentCreate }),
+  change("fx_rate.manual", { rate: HrManualRateCreate }),
+]);
+export type HrChange = z.infer<typeof HrChange>;
+export type HrChangeKind = HrChange["kind"];
+
+// ── Engine shapes (D-22) ───────────────────────────────────────────────────────────────────────────────────────────
+
+/** One computed line; `breakdown` is rendered from the same numbers (hub "Engine" strings). */
+export const HrLine = z.strictObject({
+  personId: Id.nullable(),
+  routeId: Id.nullable(),
+  kind: HrLineKind,
+  amountMinor: AmountMinor,
+  currency: HrCurrency,
+  breakdown: z.string().max(500),
+  source: HrLineSource,
+});
+export type HrLine = z.infer<typeof HrLine>;
+
+export const HrAnomaly = z.strictObject({
+  code: HrAnomalyCode,
+  personId: Id.nullable(),
+  routeId: Id.nullable(),
+});
+export type HrAnomaly = z.infer<typeof HrAnomaly>;
+
+/** A raise step falling due; `applied` is false for gated steps waiting for approval (PD-04). */
+export const HrDueStep = z.strictObject({
+  personId: Id,
+  ruleId: Id,
+  effectiveOn: IsoDate,
+  levelName: Name(40).nullable(),
+  amountMinor: AmountMinor,
+  currency: HrCurrency,
+  requiresApproval: z.boolean(),
+  applied: z.boolean(),
+});
+export type HrDueStep = z.infer<typeof HrDueStep>;
+
+/** The aggregate funding of a route (D-05, D-08): counter-value plus commission, in the funding currency. */
+export const HrRouteFunding = z.strictObject({
+  currency: HrCurrency,
+  counterValueMinor: AmountMinor,
+  commissionMinor: AmountMinor,
+  totalMinor: AmountMinor,
+  quoteId: Id.nullable(),
+  breakdown: z.array(z.string().max(500)).max(4),
+});
+export type HrRouteFunding = z.infer<typeof HrRouteFunding>;
+
+export const HrRouteFundingStatus = z.enum(["none", "ok", "rate_missing"]);
+export type HrRouteFundingStatus = z.infer<typeof HrRouteFundingStatus>;
+
+/** Totals per route, per currency (never summed across currencies). */
+export const HrRouteTotals = z.strictObject({
+  routeId: Id,
+  kind: HrRouteKind,
+  headcount: z.number().int().nonnegative(),
+  pay: Totals,
+  funding: HrRouteFunding.nullable(),
+  fundingStatus: HrRouteFundingStatus,
+});
+export type HrRouteTotals = z.infer<typeof HrRouteTotals>;
+
+// ── Views ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** `GET /hr/access`: what the caller may see in the HR area. */
+export const HrAccess = z.strictObject({
+  setUp: z.boolean(),
+  manager: z.boolean(),
+  operator: z.boolean(),
+  hasRecord: z.boolean(),
+  agentId: Id.nullable(),
+  canManageManagers: z.boolean(),
+});
+export type HrAccess = z.infer<typeof HrAccess>;
+
+/** One of the caller's own payouts (My HR). */
+export const HrMyPayment = z.strictObject({
+  payoutId: Id,
+  monthId: Id,
+  period: Period,
+  routeName: Name(80),
+  amountMinor: AmountMinor,
+  currency: HrCurrency,
+  status: HrPayoutStatus,
+  paidAt: IsoDateTime.nullable(),
+});
+export type HrMyPayment = z.infer<typeof HrMyPayment>;
+
+/** `GET /hr/me`: the caller's own record, current terms and last payments. */
+export const HrMe = z.strictObject({
+  person: HrPerson.nullable(),
+  currentTerms: HrTerms.nullable(),
+  payments: z.array(HrMyPayment).max(24),
+});
+export type HrMe = z.infer<typeof HrMe>;
+
+/** One person's row in the month: lines, totals per currency and last month's totals (for the Δ). */
+export const HrMonthPersonRow = z.strictObject({
+  personId: Id,
+  displayName: Name(120),
+  lines: z.array(HrLine).max(50),
+  totals: Totals,
+  previous: Totals.nullable(),
+});
+export type HrMonthPersonRow = z.infer<typeof HrMonthPersonRow>;
+
+export const HrMonthRoute = HrRouteTotals.extend({
+  name: Name(80),
+  payByDay: DayOfPayMonth,
+  people: z.array(HrMonthPersonRow).max(1000),
+});
+export type HrMonthRoute = z.infer<typeof HrMonthRoute>;
+
+/** The month as the panel shows it (per-person lines; never posted outside the panel or a 1:1 DM, PD-17). */
+export const HrMonthView = z.strictObject({
+  id: Id,
+  period: Period,
+  status: HrMonthStatus,
+  buildSeq: z.number().int().nonnegative(),
+  confirmationSeq: z.number().int().nonnegative(),
+  builtAt: IsoDateTime.nullable(),
+  confirmedAt: IsoDateTime.nullable(),
+  closedAt: IsoDateTime.nullable(),
+  headcount: z.number().int().nonnegative(),
+  routes: z.array(HrMonthRoute).max(100),
+  unrouted: z.array(HrMonthPersonRow).max(1000),
+  anomalies: z.array(HrAnomaly).max(2000),
+  dueSteps: z.array(HrDueStep).max(1000),
+  withoutTerms: z.array(z.strictObject({ personId: Id, displayName: Name(120) })).max(1000),
+  approval: z.strictObject({ id: Id, actionHash: ActionHash, status: ApprovalRequestStatus }).nullable(),
+  snapshotHash: ActionHash.nullable(),
+});
+export type HrMonthView = z.infer<typeof HrMonthView>;
+
+export const HrFundingProgress = z.strictObject({
+  id: Id,
+  status: HrFundingStatus,
+  currency: HrCurrency,
+  counterValueMinor: AmountMinor,
+  commissionMinor: AmountMinor,
+  totalMinor: AmountMinor,
+  sentAt: IsoDateTime.nullable(),
+  receivedAt: IsoDateTime.nullable(),
+});
+export type HrFundingProgress = z.infer<typeof HrFundingProgress>;
+
+export const HrPayoutProgress = z.strictObject({
+  id: Id,
+  payeeLabel: Name(160),
+  amountMinor: AmountMinor,
+  currency: HrCurrency,
+  status: HrPayoutStatus,
+  paidAt: IsoDateTime.nullable(),
+});
+export type HrPayoutProgress = z.infer<typeof HrPayoutProgress>;
+
+const progressCounts = { done: z.number().int().nonnegative(), total: z.number().int().nonnegative() };
+
+/** Funding and payouts per route (D-05: the funding and the payouts are always shown apart). */
+export const HrMonthProgress = z.strictObject({
+  monthId: Id,
+  period: Period,
+  status: HrMonthStatus,
+  routes: z
+    .array(
+      z.strictObject({
+        routeId: Id,
+        name: Name(80),
+        kind: HrRouteKind,
+        funding: HrFundingProgress.nullable(),
+        payouts: z.array(HrPayoutProgress).max(1000),
+        ...progressCounts,
+      }),
+    )
+    .max(100),
+});
+export type HrMonthProgress = z.infer<typeof HrMonthProgress>;
+
+/** A pending mark the viewer may decide (D-39, PD-14): decided through `POST /api/v1/approvals/:id/decision`. */
+export const HrMarkRef = z.strictObject({
+  kind: z.enum(["funding_send", "funding_receive", "payout"]),
+  id: Id,
+  approvalId: Id,
+  actionHash: ActionHash,
+});
+export type HrMarkRef = z.infer<typeof HrMarkRef>;
+
+/** `GET /hr/payouts/mine`: the route steps where the caller is the payer or the intermediary. */
+export const HrMyPayouts = z.strictObject({
+  steps: z
+    .array(
+      z.strictObject({
+        monthId: Id,
+        period: Period,
+        routeId: Id,
+        routeName: Name(80),
+        role: z.enum(["payer", "intermediary"]),
+        funding: HrFundingProgress.nullable(),
+        payouts: z.array(HrPayoutProgress).max(1000),
+        approvals: z.array(HrMarkRef).max(1001),
+      }),
+    )
+    .max(200),
+});
+export type HrMyPayouts = z.infer<typeof HrMyPayouts>;
