@@ -3,6 +3,7 @@ import {
   type AgentCardAction,
   type AgentCardBrowserSignInLink,
   AgentCardDecisionRequest,
+  type AgentCardHrLink,
   type AgentCardInput,
   AgentCardParams,
   type AgentCardPatch,
@@ -61,7 +62,7 @@ let decider: Pick<PermissionService, "decide"> | null = null;
  * The bridge whose `linkedCards()` knows which platform-owned cards mirror an approval (07.2-06). Set with `decider`;
  * unset or without a provider = no card is linked (no `approval`, never `decide`: fail closed).
  */
-let bridge: Pick<ChatAgentBridge, "linkedCards" | "signInCards" | "taskCards"> | null = null;
+let bridge: Pick<ChatAgentBridge, "linkedCards" | "signInCards" | "taskCards" | "hrCards"> | null = null;
 
 /** The approval links of the platform-owned cards among `rows` (one query through the provider). */
 async function linksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, LinkedCardInfo>> {
@@ -97,6 +98,22 @@ async function tasksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, AgentCardTa
 /** A task card's link, when there is one (absent on every other card, so their snapshots keep their shape). */
 const taskLink = (link: AgentCardTaskLink | undefined): Pick<AgentCard, "task"> =>
   link ? { task: link } : {};
+
+/**
+ * The pay-run step links of the platform-owned `hr` cards among `rows` (07.19-14, D-39, PD-23; one read through the HR
+ * module's provider, as the reader). No provider = no link (fail closed: nobody may mark a row from a card). The
+ * month-confirm `hr` card mirrors an approval instead and has no step, so the provider returns nothing for it.
+ */
+async function hrStepsOf(tx: Tx, rows: CardRow[]): Promise<Map<string, AgentCardHrLink>> {
+  const ids = rows.filter((r) => r.platformOwned && r.kind === "hr").map((r) => r.messageId);
+  const provider = bridge?.hrCards();
+  if (ids.length === 0 || !provider) return new Map();
+  return provider.linkOf(tx, ids);
+}
+
+/** An `hr` step card's link, with the viewer's `canMark` (false on realtime events and for every other reader). */
+const hrLink = (link: AgentCardHrLink | undefined, canMark = false): Pick<AgentCard, "hr"> =>
+  link ? { hr: { ...link, canMark } } : {};
 
 /** The requester of a waiting sign-in may open the live view to sign in (UI-SPEC Surface 2, `viewerCan.sign_in`). */
 const maySignIn = (link: AgentCardBrowserSignInLink | undefined, viewerId: string | null): boolean =>
@@ -164,6 +181,7 @@ export async function cardOf(tx: Tx, messageId: string): Promise<AgentCard | nul
     ...approvalLink(link),
     ...signInLink((await signInsOf(tx, [row])).get(row.messageId)),
     ...taskLink((await tasksOf(tx, [row])).get(row.messageId)),
+    ...hrLink((await hrStepsOf(tx, [row])).get(row.messageId)),
   };
 }
 
@@ -231,6 +249,7 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
   const links = await linksOf(tx, rows);
   const signIns = await signInsOf(tx, rows);
   const tasks = await tasksOf(tx, rows);
+  const hrSteps = await hrStepsOf(tx, rows);
   const linked = bridge?.linkedCards();
   const linkedDeciders =
     viewerId && linked && links.size > 0
@@ -246,6 +265,12 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
           active.map(([id]) => id),
           viewerId,
         )
+      : new Set<string>();
+  // 07.19-14 (D-39): a step card's rows are marked by their operator only (the decision route decides again).
+  const hrCards = bridge?.hrCards();
+  const markers =
+    viewerId && hrCards && hrSteps.size > 0
+      ? await hrCards.canMark(tx, [...hrSteps.keys()], viewerId)
       : new Set<string>();
   const cards = new Map<string, AgentCard>();
   for (const row of rows) {
@@ -267,6 +292,7 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
       ...approvalLink(link),
       ...signInLink(signIn),
       ...taskLink(task),
+      ...hrLink(hrSteps.get(row.messageId), row.platformOwned && markers.has(row.messageId)),
       following: following.has(row.messageId),
       viewerCan,
     });
@@ -287,9 +313,12 @@ export async function insertCard(
     platformOwned?: boolean;
   },
 ): Promise<AgentCard> {
-  // A sign-in card (07.8-21, UI-SPEC R1) and a task card (07.17.1.1.2 D-05) are the platform's alone: never stored as
-  // an agent's own card.
-  if ((a.input.kind === "browser" || a.input.kind === "task") && a.platformOwned !== true) {
+  // A sign-in card (07.8-21, UI-SPEC R1), a task card (07.17.1.1.2 D-05) and an HR card (07.19 D-39) are the
+  // platform's alone: never stored as an agent's own card.
+  if (
+    (a.input.kind === "browser" || a.input.kind === "task" || a.input.kind === "hr") &&
+    a.platformOwned !== true
+  ) {
     throw new Error(`a ${a.input.kind} card is platform-owned`);
   }
   const [row] = await tx

@@ -865,15 +865,20 @@ export const HrMonthSummary = z.strictObject({
 });
 export type HrMonthSummary = z.infer<typeof HrMonthSummary>;
 
+/**
+ * A route's funding (D-05): payer → intermediary, one aggregate amount in the funding currency. The amounts are null
+ * while it waits for a rate (`awaiting_rate`, 07.19-14). `problemNote` is the operator's last "There is a problem" note.
+ */
 export const HrFundingProgress = z.strictObject({
   id: Id,
   status: HrFundingStatus,
   currency: HrCurrency,
-  counterValueMinor: AmountMinor,
-  commissionMinor: AmountMinor,
-  totalMinor: AmountMinor,
+  counterValueMinor: AmountMinor.nullable(),
+  commissionMinor: AmountMinor.nullable(),
+  totalMinor: AmountMinor.nullable(),
   sentAt: IsoDateTime.nullable(),
   receivedAt: IsoDateTime.nullable(),
+  problemNote: z.string().max(500).nullable().optional(),
 });
 export type HrFundingProgress = z.infer<typeof HrFundingProgress>;
 
@@ -884,6 +889,7 @@ export const HrPayoutProgress = z.strictObject({
   currency: HrCurrency,
   status: HrPayoutStatus,
   paidAt: IsoDateTime.nullable(),
+  problemNote: z.string().max(500).nullable().optional(),
 });
 export type HrPayoutProgress = z.infer<typeof HrPayoutProgress>;
 
@@ -936,3 +942,28 @@ export const HrMyPayouts = z.strictObject({
     .max(200),
 });
 export type HrMyPayouts = z.infer<typeof HrMyPayouts>;
+
+/** `POST /hr/payouts/:id/problem` and `/hr/fundings/:id/problem` (D-05, 07.19-14): what went wrong, for the managers. */
+export const HrMarkProblem = z.strictObject({ note: z.string().trim().min(1).max(500) });
+export type HrMarkProblem = z.infer<typeof HrMarkProblem>;
+
+/** `200` of a problem report: the row is `problem` and a fresh mark request is pending for its operator. */
+export const HrMarkProblemResult = z.strictObject({
+  id: Id,
+  status: z.literal("problem"),
+  approvalId: Id,
+  actionHash: ActionHash,
+});
+export type HrMarkProblemResult = z.infer<typeof HrMarkProblemResult>;
+
+/** `200` of `POST /hr/months/:id/reopen` (D-38): the month is back to draft and its rebuild is queued. */
+export const HrMonthReopened = z.strictObject({
+  monthId: Id,
+  period: Period,
+  status: z.literal("draft"),
+  voided: z.strictObject({
+    fundings: z.number().int().nonnegative(),
+    payouts: z.number().int().nonnegative(),
+  }),
+});
+export type HrMonthReopened = z.infer<typeof HrMonthReopened>;

@@ -324,8 +324,13 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
    */
   async function lockDecisionStreams(tx: Tx, kind: ApprovalKind, row: ApprovalRow, deciderUserId: string) {
     const users = new Set((await announcedTo(tx, kind, row, [deciderUserId])).map((id) => `user:${id}`));
-    for (const topic of (await kind.applyTopics?.(tx, row)) ?? [])
+    // 07.19-14: a kind whose `apply` updates a card of its own (the HR step cards, which mirror no request) names that
+    // card's conversation too; conversations are locked before every `user:` stream, ascending.
+    const convs = new Set<string>();
+    for (const topic of (await kind.applyTopics?.(tx, row)) ?? []) {
       if (topic.startsWith("user:")) users.add(topic);
+      else if (topic.startsWith("conv:")) convs.add(topic);
+    }
     const conv = row.cardMessageId
       ? (
           await tx
@@ -335,7 +340,8 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
             .limit(1)
         )[0]?.conversationId
       : undefined;
-    await core.realtime.lockStreams(tx, [...(conv ? [convTopic(conv)] : []), ...[...users].sort()]);
+    if (conv) convs.add(convTopic(conv));
+    await core.realtime.lockStreams(tx, [...[...convs].sort(), ...[...users].sort()]);
   }
 
   /** Who `announce` tells, in ascending id order (the stream lock order). */

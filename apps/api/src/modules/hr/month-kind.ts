@@ -14,7 +14,13 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { conflict } from "../../lib/errors";
-import { type ApplyResult, type ApprovalKind, type ApprovalRow, actionHash } from "../approval";
+import {
+  type ApplyResult,
+  type ApprovalKind,
+  type ApprovalRow,
+  type ApprovalService,
+  actionHash,
+} from "../approval";
 import type { PermissionService } from "../organization";
 import { decideHr, listHrManagers, withHrLens } from "./access";
 import { openPayouts } from "./payouts";
@@ -270,8 +276,10 @@ export async function summarizeMonth(tx: Tx, month: MonthRow): Promise<MonthSumm
 // ---------------------------------------------------------------- the kind
 
 export function monthConfirmKind(deps: {
-  core: Pick<Core, "audit">;
+  core: Pick<Core, "audit" | "jobs">;
   perms: PermissionService;
+  /** 07.19-14: the mark requests Confirm opens (the service the kinds are registered on). */
+  approvals: () => ApprovalService;
 }): ApprovalKind {
   const { core, perms } = deps;
 
@@ -318,6 +326,21 @@ export function monthConfirmKind(deps: {
 
     async isPrivate() {
       return true;
+    },
+
+    // 07.19-14: Confirm opens a mark request for every route operator (announced on their `user:` streams).
+    async applyTopics(tx, row) {
+      const read = await readAsHr(tx, perms, async () => {
+        const month = await loadMonth(tx, row.resourceId);
+        const ids = month?.output ? HrEngineOutput.parse(month.output).routes.map((r) => r.routeId) : [];
+        if (ids.length === 0) return [];
+        const ops = await tx
+          .select({ payer: hrPayRoutes.payerUserId, relay: hrPayRoutes.intermediaryUserId })
+          .from(hrPayRoutes)
+          .where(inArray(hrPayRoutes.id, ids));
+        return [...new Set(ops.flatMap((o) => [o.payer, o.relay]).filter((id): id is string => !!id))];
+      });
+      return read.ok ? read.value.map((id) => `user:${id}`) : [];
     },
 
     async view(tx, row) {
@@ -382,6 +405,7 @@ export function monthConfirmKind(deps: {
           );
         }
         const payouts = await openPayouts(
+          { core, approvals: deps.approvals() },
           tx,
           { id: month.id, organizationId: month.organizationId },
           output,
@@ -409,6 +433,7 @@ export function monthConfirmKind(deps: {
             confirmationSeq: seq,
             lines: output.lines.length,
             payouts: payouts.count,
+            fundings: payouts.fundings,
           },
         });
         return { ok: true };
