@@ -3225,7 +3225,8 @@ export const messageCards = appSchema.table(
       .references(() => agents.id),
     /**
      * Phase 07.8 (UI-SPEC R1): `browser` is the platform-owned sign-in card (never an agent's own post). Phase
-     * 07.17.1.1.2 (D-05): `task` is the platform-owned live card of a long bot task, likewise.
+     * 07.17.1.1.2 (D-05): `task` is the platform-owned live card of a long bot task, likewise. Phase 07.19 (D-26,
+     * D-39): `hr` is the platform-owned card of one HR route step (its rows are payouts and fundings), likewise.
      */
     kind: text("kind", {
       enum: [
@@ -3239,6 +3240,7 @@ export const messageCards = appSchema.table(
         "generic",
         "browser",
         "task",
+        "hr",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -3286,7 +3288,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr')`,
     ),
     check(
       "message_cards_status_check",
@@ -5704,5 +5706,773 @@ export const workBrowsers = appSchema.table(
       sql`(${t.uploadId} is null) = (${t.uploadUserId} is null) and (${t.uploadId} is null) = (${t.uploadOrigin} is null)
         and (${t.uploadId} is null) = (${t.uploadExpiresAt} is null)`,
     ),
+  ],
+);
+
+// ---------------------------------------------------------------- HR (Phase 07.19)
+
+/** A user column of the HR tables: the person's account may be deleted; the HR row stays, unattributed. */
+const hrUser = (name: string) => uuid(name).references(() => user.id, { onDelete: "set null" });
+/** An ISO 4217 code (the contracts' `HrCurrency` table decides which ones are usable). */
+const hrCurrencyCheck = (name: string, column: AnyPgColumn) =>
+  check(name, sql`${column} is null or ${column} ~ '^[A-Z]{3}$'`);
+/** `PercentString` of the contracts (`hr/money.ts`): up to 3 integer and 4 decimal digits, never an exponent. */
+const hrPercentCheck = (name: string, column: AnyPgColumn) =>
+  check(name, sql`${column} is null or ${column} ~ ${sql.raw(String.raw`'^\d{1,3}(\.\d{1,4})?$'`)}`);
+/** `Period` of the contracts: `YYYY-MM`. */
+const hrPeriodCheck = (name: string, column: AnyPgColumn) =>
+  check(name, sql`${column} ~ ${sql.raw(String.raw`'^\d{4}-(0[1-9]|1[0-2])$'`)}`);
+/** `TimeOfDay` of the contracts: `HH:MM`, 24-hour clock. */
+const hrTimeCheck = (name: string, column: AnyPgColumn) =>
+  check(name, sql`${column} ~ ${sql.raw(String.raw`'^([01]\d|2[0-3]):[0-5]\d$'`)}`);
+/** A bounded text: null, or 1 … `max` characters. */
+const hrTextCheck = (name: string, column: AnyPgColumn, max: number) =>
+  check(name, sql`${column} is null or char_length(${column}) between 1 and ${sql.raw(String(max))}`);
+
+/**
+ * Phase 07.19 (D-24, D-28, D-29; ADR-0054): the organization's HR settings, one row per organization: the HR agent, the
+ * timezone and the monthly calculation and chase instants, the FX deviation threshold (PD-22), the preset applied at
+ * setup and `next_run_at` (read across organizations only by `app.due_hr_orgs`). Readable by every member; written
+ * only through the HR lens or a user-less transaction (RESTRICTIVE policies in post-migrate.sql).
+ */
+export const hrSettings = appSchema.table(
+  "hr_settings",
+  {
+    id: id(),
+    organizationId: orgId(),
+    agentId: uuid("agent_id"),
+    timeZone: text("time_zone").notNull().default("UTC"),
+    calcDay: smallint("calc_day").notNull().default(24),
+    calcTime: text("calc_time").notNull().default("09:00"),
+    chaseDay: smallint("chase_day").notNull().default(29),
+    chaseTime: text("chase_time").notNull().default("09:00"),
+    fxDeviationPercent: text("fx_deviation_percent").notNull().default("5"),
+    preset: text("preset"),
+    nextRunAt: ts("next_run_at"),
+    managersConversationId: uuid("managers_conversation_id"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("hr_settings_org_uq").on(t.organizationId),
+    // Narrowed to `SET NULL ("agent_id")` and `SET NULL ("managers_conversation_id")` in the migration (no drizzle
+    // builder for the column list), so a deleted bot or conversation never nulls `organization_id`.
+    foreignKey({
+      name: "hr_settings_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: "hr_settings_managers_conversation_fk",
+      columns: [t.organizationId, t.managersConversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("set null"),
+    /** The minute tick's scan (`app.due_hr_orgs`). */
+    index("hr_settings_next_run_idx").on(t.nextRunAt).where(sql`next_run_at is not null`),
+    check("hr_settings_time_zone_ck", sql`char_length(${t.timeZone}) between 1 and 64`),
+    check("hr_settings_calc_day_ck", sql`${t.calcDay} between 1 and 28`),
+    hrTimeCheck("hr_settings_calc_time_ck", t.calcTime),
+    check("hr_settings_chase_day_ck", sql`${t.chaseDay} between 1 and 31`),
+    hrTimeCheck("hr_settings_chase_time_ck", t.chaseTime),
+    check(
+      "hr_settings_fx_deviation_percent_ck",
+      sql`${t.fxDeviationPercent} ~ ${sql.raw(String.raw`'^\d{1,3}(\.\d{1,4})?$'`)}`,
+    ),
+    check("hr_settings_preset_ck", sql`${t.preset} is null or ${t.preset} in ('A')`),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-05, D-24, PD-03, PD-14, PD-16; ADR-0054): how a group of people is paid: directly by a payer, through
+ * an intermediary the payer funds (in `funding_currency`, at an FX rate from `fx_source`, plus commission) or by
+ * invoice. The payer and the intermediary are workspace members (their marks and notifications), snapshotted onto each
+ * funding and payout at Confirm. Archived, never deleted.
+ */
+export const hrPayRoutes = appSchema.table(
+  "hr_pay_routes",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    kind: text("kind", { enum: ["direct", "via_intermediary", "invoice"] }).notNull(),
+    payerUserId: hrUser("payer_user_id"),
+    intermediaryUserId: hrUser("intermediary_user_id"),
+    payCurrency: text("pay_currency").notNull(),
+    fundingCurrency: text("funding_currency"),
+    fxSource: text("fx_source", { enum: ["airwallex", "ecb", "manual"] }),
+    commissionPercent: text("commission_percent"),
+    commissionFixedMinor: bigint("commission_fixed_minor", { mode: "number" }),
+    payByDay: smallint("pay_by_day").notNull().default(28),
+    archivedAt: ts("archived_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_pay_routes_org_id_uq").on(t.organizationId, t.id),
+    hrTextCheck("hr_pay_routes_name_ck", t.name, 80),
+    check("hr_pay_routes_kind_ck", sql`${t.kind} in ('direct','via_intermediary','invoice')`),
+    check("hr_pay_routes_pay_currency_ck", sql`${t.payCurrency} ~ '^[A-Z]{3}$'`),
+    hrCurrencyCheck("hr_pay_routes_funding_currency_ck", t.fundingCurrency),
+    check(
+      "hr_pay_routes_fx_source_ck",
+      sql`${t.fxSource} is null or (${t.fxSource} in ('airwallex','ecb','manual') and ${t.fundingCurrency} is not null)`,
+    ),
+    hrPercentCheck("hr_pay_routes_commission_percent_ck", t.commissionPercent),
+    check(
+      "hr_pay_routes_commission_fixed_minor_ck",
+      sql`${t.commissionFixedMinor} is null or ${t.commissionFixedMinor} >= 0`,
+    ),
+    check("hr_pay_routes_pay_by_day_ck", sql`${t.payByDay} between 1 and 28`),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-24; ADR-0054): a group of people sharing a default pay route, a time policy, a currency and a raise
+ * ladder (`HrLadderLevel[]`, at most 10). Archived, never deleted (people and rules reference it).
+ */
+export const hrGroups = appSchema.table(
+  "hr_groups",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    defaultRouteId: uuid("default_route_id"),
+    timePolicy: text("time_policy", { enum: ["monitor", "deduct"] })
+      .notNull()
+      .default("monitor"),
+    currency: text("currency"),
+    ladder: jsonb("ladder").notNull().default([]),
+    archivedAt: ts("archived_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_groups_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "hr_groups_default_route_fk",
+      columns: [t.organizationId, t.defaultRouteId],
+      foreignColumns: [hrPayRoutes.organizationId, hrPayRoutes.id],
+    }),
+    hrTextCheck("hr_groups_name_ck", t.name, 80),
+    check("hr_groups_time_policy_ck", sql`${t.timePolicy} in ('monitor','deduct')`),
+    hrCurrencyCheck("hr_groups_currency_ck", t.currency),
+    check(
+      "hr_groups_ladder_ck",
+      sql`jsonb_typeof(${t.ladder}) = 'array' and jsonb_array_length(${t.ladder}) <= 10`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-02, D-24; ADR-0054): a person HR pays, with or without a workspace account (`user_id` null = no
+ * account, D-02). At most one person per account in an organization. Never deleted: `status = 'left'` and `end_date`.
+ * A member reads only the row whose `user_id` is theirs; managers read all through the HR lens (post-migrate.sql).
+ */
+export const hrPeople = appSchema.table(
+  "hr_people",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: hrUser("user_id"),
+    displayName: text("display_name").notNull(),
+    status: text("status", { enum: ["onboarding", "active", "left"] })
+      .notNull()
+      .default("active"),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }),
+    notes: text("notes"),
+    createdBy: hrUser("created_by"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("hr_people_org_id_uq").on(t.organizationId, t.id),
+    uniqueIndex("hr_people_user_idx").on(t.organizationId, t.userId).where(sql`user_id is not null`),
+    hrTextCheck("hr_people_display_name_ck", t.displayName, 120),
+    check("hr_people_status_ck", sql`${t.status} in ('onboarding','active','left')`),
+    check("hr_people_end_date_ck", sql`${t.endDate} is null or ${t.endDate} >= ${t.startDate}`),
+    hrTextCheck("hr_people_notes_ck", t.notes, 2000),
+  ],
+);
+
+/** Phase 07.19 (D-24): a person's groups. */
+export const hrPersonGroups = appSchema.table(
+  "hr_person_groups",
+  {
+    organizationId: orgId(),
+    personId: uuid("person_id").notNull(),
+    groupId: uuid("group_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.personId, t.groupId] }),
+    foreignKey({
+      name: "hr_person_groups_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    foreignKey({
+      name: "hr_person_groups_group_fk",
+      columns: [t.organizationId, t.groupId],
+      foreignColumns: [hrGroups.organizationId, hrGroups.id],
+    }),
+    index("hr_person_groups_group_idx").on(t.organizationId, t.groupId),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-03, D-20, D-24, PD-04; ADR-0054): a person's terms from `effective_from` on, append-only (UPDATE,
+ * DELETE and TRUNCATE revoked from the app role): a change is a new row (`corrects` a wrong one), so the timeline the
+ * engine reads is history. `amount_minor` is null exactly for invoice terms. An approved raise step appends a row
+ * (`from_raise_rule_id`, `raise_step_on`). Amounts are integer minor units (D-40).
+ */
+export const hrTerms = appSchema.table(
+  "hr_terms",
+  {
+    id: id(),
+    organizationId: orgId(),
+    personId: uuid("person_id").notNull(),
+    effectiveFrom: date("effective_from", { mode: "string" }).notNull(),
+    basis: text("basis", { enum: ["monthly", "daily", "hourly", "per_unit", "invoice"] }).notNull(),
+    amountMinor: bigint("amount_minor", { mode: "number" }),
+    currency: text("currency").notNull(),
+    perKmMinor: bigint("per_km_minor", { mode: "number" }),
+    routeId: uuid("route_id"),
+    paidVacations: boolean("paid_vacations").notNull().default(false),
+    paidHolidays: boolean("paid_holidays").notNull().default(false),
+    timePolicy: text("time_policy", { enum: ["monitor", "deduct"] }),
+    reason: text("reason"),
+    corrects: uuid("corrects"),
+    fromRaiseRuleId: uuid("from_raise_rule_id"),
+    raiseStepOn: date("raise_step_on", { mode: "string" }),
+    createdBy: hrUser("created_by"),
+    createdByAgentId: uuid("created_by_agent_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_terms_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    foreignKey({
+      name: "hr_terms_route_fk",
+      columns: [t.organizationId, t.routeId],
+      foreignColumns: [hrPayRoutes.organizationId, hrPayRoutes.id],
+    }),
+    index("hr_terms_person_idx").on(t.organizationId, t.personId, t.effectiveFrom),
+    check("hr_terms_basis_ck", sql`${t.basis} in ('monthly','daily','hourly','per_unit','invoice')`),
+    check(
+      "hr_terms_amount_minor_ck",
+      sql`(${t.amountMinor} is null) = (${t.basis} = 'invoice') and (${t.amountMinor} is null or ${t.amountMinor} >= 0)`,
+    ),
+    check("hr_terms_currency_ck", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    check("hr_terms_per_km_minor_ck", sql`${t.perKmMinor} is null or ${t.perKmMinor} >= 0`),
+    check("hr_terms_time_policy_ck", sql`${t.timePolicy} is null or ${t.timePolicy} in ('monitor','deduct')`),
+    hrTextCheck("hr_terms_reason_ck", t.reason, 300),
+    check("hr_terms_raise_step_ck", sql`(${t.fromRaiseRuleId} is null) = (${t.raiseStepOn} is null)`),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-20, D-24, PD-04; ADR-0054): a raise rule of one person or one group (exactly one), append-only: a
+ * change is a new row that `supersedes` the old one (`disabled` = the rule stops). `after_months` and `on_date` set an
+ * absolute amount, `every_months` adds `delta_minor`; `requires_approval` steps are never applied by the engine.
+ */
+export const hrRaiseRules = appSchema.table(
+  "hr_raise_rules",
+  {
+    id: id(),
+    organizationId: orgId(),
+    personId: uuid("person_id"),
+    groupId: uuid("group_id"),
+    kind: text("kind", { enum: ["after_months", "every_months", "on_date"] }).notNull(),
+    months: smallint("months"),
+    onDate: date("on_date", { mode: "string" }),
+    amountMinor: bigint("amount_minor", { mode: "number" }),
+    deltaMinor: bigint("delta_minor", { mode: "number" }),
+    currency: text("currency").notNull(),
+    levelName: text("level_name"),
+    requiresApproval: boolean("requires_approval").notNull().default(false),
+    supersedes: uuid("supersedes"),
+    disabled: boolean("disabled").notNull().default(false),
+    createdBy: hrUser("created_by"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_raise_rules_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    foreignKey({
+      name: "hr_raise_rules_group_fk",
+      columns: [t.organizationId, t.groupId],
+      foreignColumns: [hrGroups.organizationId, hrGroups.id],
+    }),
+    index("hr_raise_rules_person_idx").on(t.organizationId, t.personId).where(sql`person_id is not null`),
+    index("hr_raise_rules_group_idx").on(t.organizationId, t.groupId).where(sql`group_id is not null`),
+    check("hr_raise_rules_target_ck", sql`(${t.personId} is null) <> (${t.groupId} is null)`),
+    check("hr_raise_rules_kind_ck", sql`${t.kind} in ('after_months','every_months','on_date')`),
+    check("hr_raise_rules_months_ck", sql`${t.months} is null or ${t.months} between 1 and 600`),
+    // The fields each kind needs, unless the row only disables the rule it supersedes.
+    check(
+      "hr_raise_rules_shape_ck",
+      sql`${t.disabled} or (${t.kind} = 'after_months' and ${t.months} is not null and ${t.amountMinor} is not null)
+        or (${t.kind} = 'every_months' and ${t.months} is not null and ${t.deltaMinor} is not null)
+        or (${t.kind} = 'on_date' and ${t.onDate} is not null and ${t.amountMinor} is not null)`,
+    ),
+    check("hr_raise_rules_amount_minor_ck", sql`${t.amountMinor} is null or ${t.amountMinor} >= 0`),
+    check("hr_raise_rules_currency_ck", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    hrTextCheck("hr_raise_rules_level_name_ck", t.levelName, 40),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-22, PD-06; ADR-0054): one person's manual inputs for one month: quantity entries with a date range
+ * (`HrQuantityEntry[]`), absences, missed days and the invoice amount. One row per (person, period); 07.20 replaces the
+ * time inputs with clock data through the same shape.
+ */
+export const hrMonthlyInputs = appSchema.table(
+  "hr_monthly_inputs",
+  {
+    id: id(),
+    organizationId: orgId(),
+    personId: uuid("person_id").notNull(),
+    period: text("period").notNull(),
+    days: jsonb("days").notNull().default([]),
+    hours: jsonb("hours").notNull().default([]),
+    units: jsonb("units").notNull().default([]),
+    absences: jsonb("absences").notNull().default([]),
+    missedDays: text("missed_days"),
+    invoiceMinor: bigint("invoice_minor", { mode: "number" }),
+    invoiceCurrency: text("invoice_currency"),
+    invoiceAttachmentId: uuid("invoice_attachment_id"),
+    invoiceNote: text("invoice_note"),
+    updatedBy: hrUser("updated_by"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_monthly_inputs_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    unique("hr_monthly_inputs_period_uq").on(t.personId, t.period),
+    index("hr_monthly_inputs_org_period_idx").on(t.organizationId, t.period),
+    hrPeriodCheck("hr_monthly_inputs_period_ck", t.period),
+    check(
+      "hr_monthly_inputs_entries_ck",
+      sql`jsonb_typeof(${t.days}) = 'array' and jsonb_typeof(${t.hours}) = 'array'
+        and jsonb_typeof(${t.units}) = 'array' and jsonb_typeof(${t.absences}) = 'array'`,
+    ),
+    check(
+      "hr_monthly_inputs_missed_days_ck",
+      sql`${t.missedDays} is null or ${t.missedDays} ~ ${sql.raw(String.raw`'^\d{1,6}(\.\d{1,2})?$'`)}`,
+    ),
+    check(
+      "hr_monthly_inputs_invoice_ck",
+      sql`(${t.invoiceMinor} is null) = (${t.invoiceCurrency} is null) and (${t.invoiceMinor} is null or ${t.invoiceMinor} >= 0)`,
+    ),
+    hrCurrencyCheck("hr_monthly_inputs_invoice_currency_ck", t.invoiceCurrency),
+    hrTextCheck("hr_monthly_inputs_invoice_note_ck", t.invoiceNote, 300),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-27, PD-09, PD-11 … PD-13; ADR-0054): one organization's pay month, `draft → proposed → confirmed →
+ * paying → closed`. `snapshot` is the engine input JSON (`snapshot_hash` its sha256), `output` the engine output;
+ * `build_seq` counts builds and `confirmation_seq` confirmations (a reopen confirms again). `paying` / `closed` are
+ * derived from the payouts by `app.hr_month_progress` (post-migrate.sql). Managers only (the HR lens).
+ */
+export const hrMonths = appSchema.table(
+  "hr_months",
+  {
+    id: id(),
+    organizationId: orgId(),
+    period: text("period").notNull(),
+    status: text("status", { enum: ["draft", "proposed", "confirmed", "paying", "closed"] })
+      .notNull()
+      .default("draft"),
+    buildSeq: integer("build_seq").notNull().default(0),
+    snapshot: jsonb("snapshot"),
+    snapshotHash: text("snapshot_hash"),
+    output: jsonb("output"),
+    builtAt: ts("built_at"),
+    proposedAt: ts("proposed_at"),
+    confirmedAt: ts("confirmed_at"),
+    confirmedBy: hrUser("confirmed_by"),
+    closedAt: ts("closed_at"),
+    confirmationSeq: integer("confirmation_seq").notNull().default(0),
+    approvalRequestId: uuid("approval_request_id"),
+    cardMessageId: uuid("card_message_id"),
+    conversationId: uuid("conversation_id"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("hr_months_org_id_uq").on(t.organizationId, t.id),
+    unique("hr_months_period_uq").on(t.organizationId, t.period),
+    hrPeriodCheck("hr_months_period_ck", t.period),
+    check("hr_months_status_ck", sql`${t.status} in ('draft','proposed','confirmed','paying','closed')`),
+    check("hr_months_build_seq_ck", sql`${t.buildSeq} >= 0`),
+    check("hr_months_confirmation_seq_ck", sql`${t.confirmationSeq} >= 0`),
+    check(
+      "hr_months_snapshot_hash_ck",
+      sql`${t.snapshotHash} is null or ${t.snapshotHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-21, D-27, PD-07; ADR-0054): the pay ledger, append-only (UPDATE, DELETE and TRUNCATE revoked from the
+ * app role). `agreed` lines are adjustments waiting for a month; `confirmed` lines are a month's computed lines written
+ * at Confirm (`confirmation_seq` = that confirmation). A line without a person is a route's (counter-value,
+ * commission). Funded, paid and received live on `hr_fundings` / `hr_payouts`. Breakdowns are the engine's exact text.
+ */
+export const hrLedger = appSchema.table(
+  "hr_ledger",
+  {
+    id: id(),
+    organizationId: orgId(),
+    monthId: uuid("month_id"),
+    period: text("period").notNull(),
+    personId: uuid("person_id"),
+    routeId: uuid("route_id"),
+    kind: text("kind", {
+      enum: ["base", "adjustment", "bonus", "deduction", "invoice", "counter_value", "commission"],
+    }).notNull(),
+    stage: text("stage", { enum: ["agreed", "confirmed"] }).notNull(),
+    amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
+    currency: text("currency").notNull(),
+    breakdown: text("breakdown").notNull(),
+    source: text("source", {
+      enum: ["terms", "input", "invoice", "adjustment", "raise", "fx", "commission"],
+    }).notNull(),
+    confirmationSeq: integer("confirmation_seq"),
+    correctsMonthId: uuid("corrects_month_id"),
+    reason: text("reason"),
+    createdBy: hrUser("created_by"),
+    createdByAgentId: uuid("created_by_agent_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_ledger_month_fk",
+      columns: [t.organizationId, t.monthId],
+      foreignColumns: [hrMonths.organizationId, hrMonths.id],
+    }),
+    foreignKey({
+      name: "hr_ledger_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    foreignKey({
+      name: "hr_ledger_route_fk",
+      columns: [t.organizationId, t.routeId],
+      foreignColumns: [hrPayRoutes.organizationId, hrPayRoutes.id],
+    }),
+    foreignKey({
+      name: "hr_ledger_corrects_month_fk",
+      columns: [t.organizationId, t.correctsMonthId],
+      foreignColumns: [hrMonths.organizationId, hrMonths.id],
+    }),
+    index("hr_ledger_month_idx").on(t.organizationId, t.monthId, t.confirmationSeq),
+    index("hr_ledger_person_idx").on(t.organizationId, t.personId, t.period),
+    hrPeriodCheck("hr_ledger_period_ck", t.period),
+    check(
+      "hr_ledger_kind_ck",
+      sql`${t.kind} in ('base','adjustment','bonus','deduction','invoice','counter_value','commission')`,
+    ),
+    check("hr_ledger_stage_ck", sql`${t.stage} in ('agreed','confirmed')`),
+    // A confirmed line belongs to one confirmation of one month.
+    check(
+      "hr_ledger_confirmed_ck",
+      sql`${t.stage} <> 'confirmed' or (${t.monthId} is not null and ${t.confirmationSeq} is not null)`,
+    ),
+    check("hr_ledger_currency_ck", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    check("hr_ledger_breakdown_ck", sql`char_length(${t.breakdown}) between 1 and 500`),
+    check(
+      "hr_ledger_source_ck",
+      sql`${t.source} in ('terms','input','invoice','adjustment','raise','fx','commission')`,
+    ),
+    hrTextCheck("hr_ledger_reason_ck", t.reason, 120),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-12, D-24, PD-03, PD-25; ADR-0054): every FX rate HR used or was given, append-only: as the source gave
+ * it (1 `base` = `rate` `quote`, a decimal string, never a float), when it applies (`rate_at`), the raw source reply
+ * (`payload`, bounded) or a manager's evidence link for a manual rate. Readable by every member; written only through
+ * the HR lens or a user-less transaction.
+ */
+export const hrFxRates = appSchema.table(
+  "hr_fx_rates",
+  {
+    id: id(),
+    organizationId: orgId(),
+    base: text("base").notNull(),
+    quote: text("quote").notNull(),
+    rate: text("rate").notNull(),
+    source: text("source", { enum: ["airwallex", "ecb", "manual"] }).notNull(),
+    rateAt: ts("rate_at").notNull(),
+    fetchedAt: ts("fetched_at").notNull().defaultNow(),
+    payload: text("payload"),
+    evidenceUrl: text("evidence_url"),
+    enteredBy: hrUser("entered_by"),
+    routeId: uuid("route_id"),
+    monthId: uuid("month_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_fx_rates_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "hr_fx_rates_route_fk",
+      columns: [t.organizationId, t.routeId],
+      foreignColumns: [hrPayRoutes.organizationId, hrPayRoutes.id],
+    }),
+    foreignKey({
+      name: "hr_fx_rates_month_fk",
+      columns: [t.organizationId, t.monthId],
+      foreignColumns: [hrMonths.organizationId, hrMonths.id],
+    }),
+    index("hr_fx_rates_pair_idx").on(t.organizationId, t.base, t.quote, t.rateAt),
+    check(
+      "hr_fx_rates_pair_ck",
+      sql`${t.base} ~ '^[A-Z]{3}$' and ${t.quote} ~ '^[A-Z]{3}$' and ${t.base} <> ${t.quote}`,
+    ),
+    // A CASE, so a malformed rate is a check violation, never a cast error.
+    check(
+      "hr_fx_rates_rate_ck",
+      sql`case when ${t.rate} ~ ${sql.raw(String.raw`'^\d{1,9}(\.\d{1,12})?$'`)} then ${t.rate}::numeric > 0 else false end`,
+    ),
+    check("hr_fx_rates_source_ck", sql`${t.source} in ('airwallex','ecb','manual')`),
+    check("hr_fx_rates_payload_ck", sql`${t.payload} is null or char_length(${t.payload}) <= 65536`),
+    check(
+      "hr_fx_rates_evidence_url_ck",
+      sql`${t.evidenceUrl} is null or (char_length(${t.evidenceUrl}) <= 500 and ${t.evidenceUrl} ~ '^https://')`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-05, D-39, PD-13 … PD-16; ADR-0054): what a via-intermediary route's payer sends its intermediary for
+ * one confirmation of a month: counter-value + commission in `currency` at the frozen rate (`awaiting_rate` while none
+ * exists), then `sent` (payer's mark) and `received` (intermediary's mark), or `problem`. Payer and intermediary are
+ * snapshotted here at Confirm; they read and mark their route's fundings. At most one live (non-void) funding per
+ * (month, route); a reopen voids it.
+ */
+export const hrFundings = appSchema.table(
+  "hr_fundings",
+  {
+    id: id(),
+    organizationId: orgId(),
+    monthId: uuid("month_id").notNull(),
+    routeId: uuid("route_id").notNull(),
+    confirmationSeq: integer("confirmation_seq").notNull(),
+    payerUserId: hrUser("payer_user_id"),
+    intermediaryUserId: hrUser("intermediary_user_id"),
+    currency: text("currency").notNull(),
+    counterValueMinor: bigint("counter_value_minor", { mode: "number" }),
+    commissionMinor: bigint("commission_minor", { mode: "number" }),
+    totalMinor: bigint("total_minor", { mode: "number" }),
+    fxRateId: uuid("fx_rate_id"),
+    status: text("status", {
+      enum: ["awaiting_rate", "pending", "sent", "received", "problem", "void"],
+    })
+      .notNull()
+      .default("pending"),
+    sentAt: ts("sent_at"),
+    sentBy: hrUser("sent_by"),
+    receivedAt: ts("received_at"),
+    receivedBy: hrUser("received_by"),
+    receivedMinor: bigint("received_minor", { mode: "number" }),
+    problemNote: text("problem_note"),
+    sendRequestId: uuid("send_request_id"),
+    receiveRequestId: uuid("receive_request_id"),
+    sendCardMessageId: uuid("send_card_message_id"),
+    receiveCardMessageId: uuid("receive_card_message_id"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_fundings_month_fk",
+      columns: [t.organizationId, t.monthId],
+      foreignColumns: [hrMonths.organizationId, hrMonths.id],
+    }),
+    foreignKey({
+      name: "hr_fundings_route_fk",
+      columns: [t.organizationId, t.routeId],
+      foreignColumns: [hrPayRoutes.organizationId, hrPayRoutes.id],
+    }),
+    foreignKey({
+      name: "hr_fundings_fx_rate_fk",
+      columns: [t.organizationId, t.fxRateId],
+      foreignColumns: [hrFxRates.organizationId, hrFxRates.id],
+    }),
+    uniqueIndex("hr_fundings_one_live_idx").on(t.monthId, t.routeId).where(sql`status <> 'void'`),
+    index("hr_fundings_payer_idx").on(t.organizationId, t.payerUserId),
+    index("hr_fundings_intermediary_idx").on(t.organizationId, t.intermediaryUserId),
+    check("hr_fundings_confirmation_seq_ck", sql`${t.confirmationSeq} >= 1`),
+    check("hr_fundings_currency_ck", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    check(
+      "hr_fundings_status_ck",
+      sql`${t.status} in ('awaiting_rate','pending','sent','received','problem','void')`,
+    ),
+    check(
+      "hr_fundings_amounts_ck",
+      sql`(${t.counterValueMinor} is null or ${t.counterValueMinor} >= 0)
+        and (${t.commissionMinor} is null or ${t.commissionMinor} >= 0)
+        and (${t.totalMinor} is null or ${t.totalMinor} >= 0)
+        and (${t.receivedMinor} is null or ${t.receivedMinor} >= 0)`,
+    ),
+    hrTextCheck("hr_fundings_problem_note_ck", t.problemNote, 500),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-05, D-39, PD-13 … PD-15; ADR-0054, Pitfall 12): one person's payment on one route for one confirmation
+ * of a month. `payee_label` is the name the operator sees (snapshot); `operator_user_id` marks it paid (the
+ * intermediary on a via route, the payer on a direct one, PD-14). The person reads their own payouts, the operator the
+ * ones they operate. At most one live (non-void) payout per (month, person, route); a reopen voids it.
+ */
+export const hrPayouts = appSchema.table(
+  "hr_payouts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    monthId: uuid("month_id").notNull(),
+    routeId: uuid("route_id").notNull(),
+    personId: uuid("person_id").notNull(),
+    confirmationSeq: integer("confirmation_seq").notNull(),
+    payeeLabel: text("payee_label").notNull(),
+    operatorUserId: hrUser("operator_user_id"),
+    amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
+    currency: text("currency").notNull(),
+    status: text("status", { enum: ["pending", "paid", "problem", "void"] })
+      .notNull()
+      .default("pending"),
+    paidAt: ts("paid_at"),
+    paidBy: hrUser("paid_by"),
+    problemNote: text("problem_note"),
+    requestId: uuid("request_id"),
+    cardMessageId: uuid("card_message_id"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_payouts_month_fk",
+      columns: [t.organizationId, t.monthId],
+      foreignColumns: [hrMonths.organizationId, hrMonths.id],
+    }),
+    foreignKey({
+      name: "hr_payouts_route_fk",
+      columns: [t.organizationId, t.routeId],
+      foreignColumns: [hrPayRoutes.organizationId, hrPayRoutes.id],
+    }),
+    foreignKey({
+      name: "hr_payouts_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    uniqueIndex("hr_payouts_one_live_idx").on(t.monthId, t.personId, t.routeId).where(sql`status <> 'void'`),
+    index("hr_payouts_operator_idx").on(t.organizationId, t.operatorUserId),
+    index("hr_payouts_person_idx").on(t.organizationId, t.personId),
+    check("hr_payouts_confirmation_seq_ck", sql`${t.confirmationSeq} >= 1`),
+    hrTextCheck("hr_payouts_payee_label_ck", t.payeeLabel, 120),
+    check("hr_payouts_amount_minor_ck", sql`${t.amountMinor} >= 0`),
+    check("hr_payouts_currency_ck", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    check("hr_payouts_status_ck", sql`${t.status} in ('pending','paid','problem','void')`),
+    hrTextCheck("hr_payouts_problem_note_ck", t.problemNote, 500),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-13, D-34; ADR-0054): a question HR asked someone (the payer for an FX rate, a person or a manager for a
+ * missing input, a free question), where it was posted and whether it is answered. The person asked reads it.
+ */
+export const hrQuestions = appSchema.table(
+  "hr_questions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    kind: text("kind", { enum: ["fx_rate", "missing_info", "free"] }).notNull(),
+    personId: uuid("person_id"),
+    targetUserId: hrUser("target_user_id"),
+    askedByUserId: hrUser("asked_by_user_id"),
+    askedByAgentId: uuid("asked_by_agent_id"),
+    routeId: uuid("route_id"),
+    monthId: uuid("month_id"),
+    text: text("text").notNull(),
+    status: text("status", { enum: ["open", "answered", "closed"] })
+      .notNull()
+      .default("open"),
+    conversationId: uuid("conversation_id"),
+    messageId: uuid("message_id"),
+    createdAt: createdAt(),
+    closedAt: ts("closed_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_questions_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    foreignKey({
+      name: "hr_questions_route_fk",
+      columns: [t.organizationId, t.routeId],
+      foreignColumns: [hrPayRoutes.organizationId, hrPayRoutes.id],
+    }),
+    foreignKey({
+      name: "hr_questions_month_fk",
+      columns: [t.organizationId, t.monthId],
+      foreignColumns: [hrMonths.organizationId, hrMonths.id],
+    }),
+    index("hr_questions_target_idx").on(t.organizationId, t.targetUserId).where(sql`status = 'open'`),
+    check("hr_questions_kind_ck", sql`${t.kind} in ('fx_rate','missing_info','free')`),
+    check("hr_questions_text_ck", sql`char_length(${t.text}) between 1 and 500`),
+    check("hr_questions_status_ck", sql`${t.status} in ('open','answered','closed')`),
+  ],
+);
+
+/**
+ * Phase 07.19 (D-06, D-07, D-26, D-39, PD-26; ADR-0054): a change the HR agent proposed (`hr.change`: an `HrChange`
+ * kind and its request payload), for whom, whether the turn was tainted, and its outcome once a manager decided the
+ * approval request. Managers only (the HR lens).
+ */
+export const hrProposals = appSchema.table(
+  "hr_proposals",
+  {
+    id: id(),
+    organizationId: orgId(),
+    kind: text("kind").notNull(),
+    payload: jsonb("payload").notNull(),
+    personId: uuid("person_id"),
+    requestedByAgentId: uuid("requested_by_agent_id").notNull(),
+    requestedForUserId: hrUser("requested_for_user_id"),
+    eventId: uuid("event_id"),
+    tainted: boolean("tainted").notNull().default(false),
+    status: text("status", { enum: ["pending", "applied", "denied", "failed", "gone"] })
+      .notNull()
+      .default("pending"),
+    approvalRequestId: uuid("approval_request_id"),
+    createdAt: createdAt(),
+    decidedAt: ts("decided_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_proposals_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    index("hr_proposals_status_idx").on(t.organizationId, t.status),
+    check("hr_proposals_kind_ck", sql`${t.kind} ~ ${sql.raw(String.raw`'^[a-z_]{1,20}\.[a-z_]{1,20}$'`)}`),
+    // `HR_TOOL_LIMITS.changeMaxBytes` is 8192; twice that leaves room for the request's own normalisation.
+    check(
+      "hr_proposals_payload_ck",
+      sql`jsonb_typeof(${t.payload}) = 'object' and octet_length(${t.payload}::text) <= 16384`,
+    ),
+    check("hr_proposals_status_ck", sql`${t.status} in ('pending','applied','denied','failed','gone')`),
   ],
 );
