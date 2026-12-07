@@ -1,15 +1,20 @@
 import { z } from "zod";
 import { Id } from "../common";
-import { periodDays } from "./dates";
+import { addDays, addMonthsClamped, monthsBetween, periodBounds, periodDays } from "./dates";
 import {
   AmountMinor,
   addToTotals,
+  convertMinor,
   FxQuote,
   formatMinor,
+  formatMinorPlain,
+  fxPairLabel,
   HrCurrency,
   HrFxSource,
   mulDivRound,
   PercentString,
+  parseRational,
+  roundRational,
   type Totals,
 } from "./money";
 import {
@@ -21,7 +26,10 @@ import {
   type HrLineKind,
   type HrLineSource,
   HrMonthlyInputs,
+  type HrQuantityEntry,
   HrRaiseRule,
+  type HrRouteFunding,
+  type HrRouteFundingStatus,
   HrRouteKind,
   HrRouteTotals,
   HrTerms,
@@ -140,6 +148,8 @@ export type HrEngineOutput = z.infer<typeof HrEngineOutput>;
 
 // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
+const CENTI = 100n;
+
 function cmp(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -153,7 +163,45 @@ function termsOrder(a: HrTerms, b: HrTerms): number {
   );
 }
 
-/** The value of one employed day: the base row in force and what it pays. */
+function entryOrder(a: HrQuantityEntry, b: HrQuantityEntry): number {
+  return cmp(a.from, b.from) || cmp(a.to, b.to) || cmp(a.quantity, b.quantity) || cmp(a.km ?? "", b.km ?? "");
+}
+
+/** Latest quote first; ties broken by every other field so the pick never depends on input order. */
+function quoteOrder(a: FxQuote, b: FxQuote): number {
+  return (
+    Date.parse(b.rateAt) - Date.parse(a.rateAt) ||
+    cmp(a.id ?? "", b.id ?? "") ||
+    cmp(a.base, b.base) ||
+    cmp(a.quote, b.quote) ||
+    cmp(a.rate, b.rate) ||
+    cmp(a.source, b.source) ||
+    cmp(a.label, b.label)
+  );
+}
+
+/** A quantity string as exact hundredths (`"37.50"` → 3750). */
+function centi(quantity: string): bigint {
+  const { num, den } = parseRational(quantity);
+  return (num * CENTI) / den;
+}
+
+/** Hundredths printed trimmed: 3750 → `"37.5"`, 2200 → `"22"`. */
+function quantityText(value: bigint, singular: string, plural: string): string {
+  const whole = value / CENTI;
+  const frac = value % CENTI;
+  const text =
+    frac === 0n ? whole.toString() : `${whole}.${frac.toString().padStart(2, "0").replace(/0$/, "")}`;
+  return `${text} ${value === CENTI ? singular : plural}`;
+}
+
+function safeSum(a: number, b: number): number {
+  const sum = a + b;
+  if (!Number.isSafeInteger(sum)) throw new RangeError("amount_overflow");
+  return sum;
+}
+
+/** The value of one employed day: the base row in force and what it pays after non-gated raise steps. */
 interface DayValue {
   date: string;
   row: HrTerms;
@@ -166,6 +214,58 @@ interface DayValue {
 
 function sameValue(a: DayValue, b: DayValue): boolean {
   return a.basis === b.basis && a.amount === b.amount && a.currency === b.currency && a.routeId === b.routeId;
+}
+
+/** A dated raise step of one rule (PD-04): `after_months` / `on_date` set an amount, `every_months` adds a delta. */
+interface RaiseEvent {
+  date: string;
+  rule: HrRaiseRule;
+}
+
+function isAdd(rule: HrRaiseRule): boolean {
+  return rule.kind === "every_months";
+}
+
+function eventOrder(a: RaiseEvent, b: RaiseEvent): number {
+  return cmp(a.date, b.date) || Number(isAdd(a.rule)) - Number(isAdd(b.rule)) || cmp(a.rule.id, b.rule.id);
+}
+
+/**
+ * Every step of the active rules up to `last`. Month steps count from the anchor (never from the previous step) so
+ * clamping never drifts; steps before the earliest terms row can never apply and are not generated.
+ */
+function raiseEvents(
+  rules: readonly HrRaiseRule[],
+  anchor: string | null,
+  earliest: string | null,
+  last: string,
+): RaiseEvent[] {
+  const superseded = new Set(rules.map((r) => r.supersedes).filter((id): id is string => id !== null));
+  const events: RaiseEvent[] = [];
+  for (const rule of rules) {
+    if (rule.disabled || superseded.has(rule.id)) continue;
+    if (rule.kind === "on_date") {
+      if (rule.onDate !== null && rule.onDate <= last) events.push({ date: rule.onDate, rule });
+      continue;
+    }
+    if (anchor === null || rule.months === null) continue;
+    if (rule.kind === "after_months") {
+      const date = addMonthsClamped(anchor, rule.months);
+      if (date <= last) events.push({ date, rule });
+      continue;
+    }
+    const skip = earliest === null ? 0 : Math.floor(monthsBetween(anchor, earliest) / rule.months);
+    for (let k = Math.max(1, skip); ; k += 1) {
+      const date = addMonthsClamped(anchor, k * rule.months);
+      if (date > last) break;
+      events.push({ date, rule });
+    }
+  }
+  return events.sort(eventOrder);
+}
+
+function applyStep(rule: HrRaiseRule, amount: number): number {
+  return isAdd(rule) ? safeSum(amount, rule.deltaMinor ?? 0) : (rule.amountMinor ?? amount);
 }
 
 class MonthBuilder {
@@ -184,7 +284,7 @@ class MonthBuilder {
     this.anomalies.push({ code, personId, routeId });
   }
 
-  /** A line about a person: checks the route exists and pays in the line's currency. */
+  /** A line about a person: flags a missing route or a currency other than the route's pay currency. */
   personLine(
     personId: string,
     routeId: string | null,
@@ -201,116 +301,373 @@ class MonthBuilder {
   }
 }
 
-interface PersonEnv {
-  period: string;
+interface MonthEnv {
   days: readonly string[];
+  first: string;
+  last: string;
   groups: ReadonlyMap<string, HrEngineGroup>;
   routes: ReadonlyMap<string, HrEngineRoute>;
 }
 
-function computePerson(out: MonthBuilder, p: HrEnginePerson, env: PersonEnv): void {
-  const corrected = new Set(p.terms.map((t) => t.corrects).filter((id): id is string => id !== null));
-  const rows = p.terms.filter((t) => !corrected.has(t.id)).sort(termsOrder);
-  const groups = [...p.groupIds]
-    .sort(cmp)
-    .map((id) => env.groups.get(id))
-    .filter((g): g is HrEngineGroup => g !== undefined);
-  const defaultRouteId = groups.find((g) => g.defaultRouteId !== null)?.defaultRouteId ?? null;
-  const resolveRoute = (routeId: string | null): string | null => {
-    const id = routeId ?? defaultRouteId;
-    return id !== null && env.routes.has(id) ? id : null;
-  };
-  const baseOn = (date: string): HrTerms | undefined => {
+const ADJUSTMENT_LABEL = { adjustment: "Adjustment", bonus: "Bonus", deduction: "Deduction" } as const;
+
+/** One person's month. Order of lines: monthly segments, quantity lines, missed days, invoice, adjustments. */
+class PersonMonth {
+  private readonly rows: HrTerms[];
+  private readonly groups: HrEngineGroup[];
+  private readonly events: RaiseEvent[];
+  private readonly timeline: DayValue[] = [];
+
+  constructor(
+    private readonly out: MonthBuilder,
+    private readonly p: HrEnginePerson,
+    private readonly env: MonthEnv,
+  ) {
+    const corrected = new Set(p.terms.map((t) => t.corrects).filter((id): id is string => id !== null));
+    this.rows = p.terms.filter((t) => !corrected.has(t.id)).sort(termsOrder);
+    this.groups = [...p.groupIds]
+      .sort(cmp)
+      .map((id) => env.groups.get(id))
+      .filter((g): g is HrEngineGroup => g !== undefined);
+    const rules = [...p.rules].sort((a, b) => cmp(a.id, b.id));
+    const earliest = this.rows[0]?.effectiveFrom ?? null;
+    this.events = raiseEvents(rules, p.startDate ?? earliest, earliest, env.last);
+  }
+
+  private resolveRoute(routeId: string | null): string | null {
+    const id = routeId ?? this.groups.find((g) => g.defaultRouteId !== null)?.defaultRouteId ?? null;
+    return id !== null && this.env.routes.has(id) ? id : null;
+  }
+
+  private baseOn(date: string): HrTerms | undefined {
     let found: HrTerms | undefined;
-    for (const row of rows) {
+    for (const row of this.rows) {
       if (row.effectiveFrom <= date) found = row;
       else break;
     }
     return found;
-  };
+  }
 
-  const employed = env.days.filter(
-    (d) => (p.startDate === null || d >= p.startDate) && (p.endDate === null || d <= p.endDate),
-  );
-  const timeline: DayValue[] = [];
-  for (const date of employed) {
-    const row = baseOn(date);
-    if (!row) continue;
-    timeline.push({
+  /** The base row in force on `date` plus every non-gated step dated after the row and on or before `date`. */
+  private valueOn(date: string): DayValue | null {
+    const row = this.baseOn(date);
+    if (!row) return null;
+    let amount = row.amountMinor;
+    let raised = false;
+    if (amount !== null && row.basis !== "invoice") {
+      for (const event of this.events) {
+        if (event.date > date) break;
+        if (event.date <= row.effectiveFrom || event.rule.requiresApproval) continue;
+        if (event.rule.currency !== row.currency) {
+          this.out.anomaly("raise_currency_mismatch", this.p.personId, null);
+          continue;
+        }
+        amount = applyStep(event.rule, amount);
+        raised = true;
+      }
+    }
+    return {
       date,
       row,
       basis: row.basis,
-      amount: row.amountMinor,
+      amount,
       currency: row.currency,
-      routeId: resolveRoute(row.routeId),
-      raised: false,
-    });
+      routeId: this.resolveRoute(row.routeId),
+      raised,
+    };
   }
 
-  if (employed.length > 0 && timeline.length === 0) {
-    const routeId = resolveRoute(null);
-    if (routeId !== null && env.routes.get(routeId)?.kind === "invoice") {
-      invoiceLine(out, p, routeId);
-    } else {
-      out.withoutTerms.push(p.personId);
-      out.anomaly("no_terms", p.personId, routeId);
+  compute(): void {
+    const { p, env, out } = this;
+    const employed = env.days.filter(
+      (d) => (p.startDate === null || d >= p.startDate) && (p.endDate === null || d <= p.endDate),
+    );
+    for (const date of employed) {
+      const value = this.valueOn(date);
+      if (value) this.timeline.push(value);
     }
-    return;
+    if (employed.length > 0 && this.timeline.length === 0) {
+      const routeId = this.resolveRoute(null);
+      if (routeId !== null && env.routes.get(routeId)?.kind === "invoice") this.invoiceLine(routeId);
+      else {
+        out.withoutTerms.push(p.personId);
+        out.anomaly("no_terms", p.personId, routeId);
+      }
+    } else {
+      this.monthlyLines();
+      for (const spec of QUANTITY_BASES) this.quantityLine(spec);
+      this.missedDaysLine();
+      const invoiceDay = this.timeline.find((v) => v.basis === "invoice");
+      if (invoiceDay) this.invoiceLine(invoiceDay.routeId);
+      this.raiseSteps();
+    }
+    const lastValue = this.timeline.at(-1);
+    const routeId = lastValue ? lastValue.routeId : this.resolveRoute(this.baseOn(env.last)?.routeId ?? null);
+    for (const a of [...p.adjustments].sort((x, y) => cmp(x.id, y.id))) {
+      const breakdown = `${ADJUSTMENT_LABEL[a.kind]} for ${a.period}: ${a.reason}`;
+      out.personLine(p.personId, routeId, a.kind, a.amountMinor, a.currency, breakdown, "adjustment");
+    }
   }
 
-  monthlyLines(out, p.personId, timeline, env.days.length);
-  const invoiceDay = timeline.find((v) => v.basis === "invoice");
-  if (invoiceDay) invoiceLine(out, p, invoiceDay.routeId);
-}
+  /** D-23: consecutive days with the same (basis, amount, currency, route) form a segment, prorated by calendar days. */
+  private monthlyLines(): void {
+    const { timeline } = this;
+    const monthDays = this.env.days.length;
+    let i = 0;
+    while (i < timeline.length) {
+      const first = timeline[i] as DayValue;
+      let j = i + 1;
+      while (j < timeline.length && sameValue(timeline[j] as DayValue, first)) j += 1;
+      if (first.basis === "monthly" && first.amount !== null) {
+        const segDays = j - i;
+        const amount = mulDivRound(first.amount, BigInt(segDays), BigInt(monthDays));
+        const rate = formatMinor(first.amount, first.currency);
+        const breakdown =
+          segDays === monthDays ? `${rate} monthly` : `${segDays}/${monthDays} days × ${rate}`;
+        const source = first.raised ? "raise" : "terms";
+        this.out.personLine(
+          this.p.personId,
+          first.routeId,
+          "base",
+          amount,
+          first.currency,
+          breakdown,
+          source,
+        );
+      }
+      i = j;
+    }
+  }
 
-function monthlyLines(
-  out: MonthBuilder,
-  personId: string,
-  timeline: readonly DayValue[],
-  monthDays: number,
-): void {
-  let i = 0;
-  while (i < timeline.length) {
-    const first = timeline[i] as DayValue;
-    let j = i + 1;
-    while (j < timeline.length && sameValue(timeline[j] as DayValue, first)) j += 1;
-    if (first.basis === "monthly" && first.amount !== null) {
-      const segDays = j - i;
-      const amount = mulDivRound(first.amount, BigInt(segDays), BigInt(monthDays));
-      const rate = formatMinor(first.amount, first.currency);
-      const breakdown = segDays === monthDays ? `${rate} monthly` : `${segDays}/${monthDays} days × ${rate}`;
+  /** The covered value shared by every day of an entry, or null when a day is uncovered or the terms change. */
+  private entryValue(entry: HrQuantityEntry, covered: ReadonlyMap<string, DayValue>): DayValue | null {
+    if (entry.from < this.env.first || entry.to > this.env.last) return null;
+    const value = covered.get(entry.from);
+    if (!value) return null;
+    for (let d = entry.from; d < entry.to; ) {
+      d = addDays(d, 1);
+      const next = covered.get(d);
+      if (!next || !sameValue(next, value)) return null;
+    }
+    return value;
+  }
+
+  /**
+   * PD-06: one line per person, basis and currency/route. Each entry is valued at the rate in force on its days
+   * (refused when the rate changes inside it); daily terms add paid absence days; products are summed exactly and
+   * rounded once.
+   */
+  private quantityLine(spec: QuantitySpec): void {
+    const { p, out } = this;
+    const covered = new Map(this.timeline.filter((v) => v.basis === spec.basis).map((v) => [v.date, v]));
+    const firstCovered = covered.values().next().value;
+    if (!firstCovered) return;
+    const lines = new Map<string, QuantityLine>();
+    const add = (
+      value: DayValue,
+      part: Omit<QuantityPart, "qty" | "firstDate">,
+      qty: bigint,
+      date: string,
+    ) => {
+      const key = `${value.currency}|${value.routeId ?? ""}`;
+      const line = lines.get(key) ?? { currency: value.currency, routeId: value.routeId, parts: new Map() };
+      lines.set(key, line);
+      const partKey = `${part.order}|${part.rate}`;
+      const existing = line.parts.get(partKey);
+      if (existing) existing.qty += qty;
+      else line.parts.set(partKey, { ...part, qty, firstDate: date });
+    };
+    let refused = false;
+    const entries = [...((p.inputs && spec.entries(p.inputs)) ?? [])].sort(entryOrder);
+    for (const entry of entries) {
+      const value = this.entryValue(entry, covered);
+      if (!value) {
+        refused = true;
+        out.anomaly("hours_span_rate_change", p.personId, (covered.get(entry.from) ?? firstCovered).routeId);
+        continue;
+      }
+      const rate = value.amount ?? 0;
+      add(
+        value,
+        { order: 0, singular: spec.singular, plural: spec.plural, rate },
+        centi(entry.quantity),
+        entry.from,
+      );
+      if (entry.km !== undefined && value.row.perKmMinor !== null) {
+        const perKm = value.row.perKmMinor;
+        add(value, { order: 1, singular: "km", plural: "km", rate: perKm }, centi(entry.km), entry.from);
+      }
+    }
+    if (spec.basis === "daily" && p.inputs) {
+      for (const absence of [...p.inputs.absences].sort((a, b) => cmp(a.date, b.date))) {
+        const value = covered.get(absence.date);
+        if (!value) continue;
+        const rate = value.amount ?? 0;
+        if (absence.kind === "vacation" && value.row.paidVacations) {
+          add(
+            value,
+            { order: 2, singular: "paid vacation day", plural: "paid vacation days", rate },
+            CENTI,
+            absence.date,
+          );
+        } else if (absence.kind === "holiday" && value.row.paidHolidays) {
+          add(
+            value,
+            { order: 3, singular: "paid holiday day", plural: "paid holiday days", rate },
+            CENTI,
+            absence.date,
+          );
+        }
+      }
+    }
+    if (refused) return;
+    if (lines.size === 0) {
+      out.anomaly("input_missing", p.personId, firstCovered.routeId);
+      return;
+    }
+    for (const line of lines.values()) {
+      const parts = [...line.parts.values()].sort(
+        (a, b) => a.order - b.order || cmp(a.firstDate, b.firstDate) || a.rate - b.rate,
+      );
+      let sum = 0n;
+      for (const part of parts) sum += part.qty * BigInt(part.rate);
+      const text = parts
+        .map(
+          (part) =>
+            `${quantityText(part.qty, part.singular, part.plural)} × ${formatMinorPlain(part.rate, line.currency)}`,
+        )
+        .join(" + ");
+      const amount = roundRational(sum, CENTI);
       out.personLine(
-        personId,
-        first.routeId,
+        p.personId,
+        line.routeId,
         "base",
         amount,
-        first.currency,
-        breakdown,
-        first.raised ? "raise" : "terms",
+        line.currency,
+        `${text} ${line.currency}`,
+        "input",
       );
     }
-    i = j;
+  }
+
+  /** PD-06: `deduct` on monthly terms turns missed days into a deduction at the monthly amount in force last. */
+  private missedDaysLine(): void {
+    const missedDays = this.p.inputs?.missedDays ?? null;
+    const last = this.timeline.filter((v) => v.basis === "monthly").at(-1);
+    if (missedDays === null || !last || last.amount === null) return;
+    const policy = last.row.timePolicy ?? this.groups[0]?.timePolicy ?? "monitor";
+    const missed = centi(missedDays);
+    if (policy !== "deduct" || missed === 0n) return;
+    const monthDays = this.env.days.length;
+    const amount = 0 - mulDivRound(last.amount, missed, CENTI * BigInt(monthDays));
+    const breakdown = `${quantityText(missed, "missed day", "missed days")} × ${formatMinor(last.amount, last.currency)} / ${monthDays} days`;
+    this.out.personLine(
+      this.p.personId,
+      last.routeId,
+      "deduction",
+      amount,
+      last.currency,
+      breakdown,
+      "input",
+    );
+  }
+
+  /** D-06: an invoice external's line is the entered invoice amount; nothing is invented without one. */
+  private invoiceLine(routeId: string | null): void {
+    const invoice = this.p.inputs?.invoice ?? null;
+    if (invoice === null) {
+      this.out.anomaly("invoice_missing", this.p.personId, routeId);
+      return;
+    }
+    const breakdown = `Invoice ${formatMinor(invoice.amountMinor, invoice.currency)}`;
+    this.out.personLine(
+      this.p.personId,
+      routeId,
+      "invoice",
+      invoice.amountMinor,
+      invoice.currency,
+      breakdown,
+      "invoice",
+    );
+  }
+
+  /**
+   * PD-04: steps falling on covered days of the period are reported; a gated step is never applied and waits (with a
+   * `raise_due` anomaly) until an approval terms row exists for (rule, date) or a newer terms row replaces its base.
+   */
+  private raiseSteps(): void {
+    const { p, out, env } = this;
+    const lastValue = this.timeline.at(-1);
+    if (!lastValue) return;
+    const coveredDates = new Set(this.timeline.map((v) => v.date));
+    for (const { date, rule } of this.events) {
+      const row = this.baseOn(date);
+      if (!row || row.basis === "invoice" || row.amountMinor === null) continue;
+      const step = { personId: p.personId, ruleId: rule.id, effectiveOn: date, levelName: rule.levelName };
+      const flags = { currency: rule.currency, requiresApproval: rule.requiresApproval };
+      if (!rule.requiresApproval) {
+        if (!coveredDates.has(date) || date <= row.effectiveFrom || rule.currency !== row.currency) continue;
+        const amountMinor = this.valueOn(date)?.amount ?? 0;
+        out.dueSteps.push({ ...step, amountMinor, ...flags, applied: true });
+        continue;
+      }
+      const approval = this.rows.find((r) => r.fromRaiseRuleId === rule.id && r.raiseStepOn === date);
+      if (approval) {
+        if (date >= env.first && date <= env.last) {
+          out.dueSteps.push({ ...step, amountMinor: approval.amountMinor ?? 0, ...flags, applied: true });
+        }
+        continue;
+      }
+      if (date > lastValue.date || date <= lastValue.row.effectiveFrom) continue;
+      if (rule.currency !== row.currency) {
+        out.anomaly("raise_currency_mismatch", p.personId, null);
+        continue;
+      }
+      const before = this.valueOn(date)?.amount ?? row.amountMinor;
+      out.dueSteps.push({ ...step, amountMinor: applyStep(rule, before), ...flags, applied: false });
+      out.anomaly("raise_due", p.personId, null);
+    }
   }
 }
 
-function invoiceLine(out: MonthBuilder, p: HrEnginePerson, routeId: string | null): void {
-  const invoice = p.inputs?.invoice ?? null;
-  if (invoice === null) {
-    out.anomaly("invoice_missing", p.personId, routeId);
-    return;
-  }
-  out.personLine(
-    p.personId,
-    routeId,
-    "invoice",
-    invoice.amountMinor,
-    invoice.currency,
-    `Invoice ${formatMinor(invoice.amountMinor, invoice.currency)}`,
-    "invoice",
-  );
+interface QuantitySpec {
+  basis: "daily" | "hourly" | "per_unit";
+  entries: (inputs: HrMonthlyInputs) => readonly HrQuantityEntry[];
+  singular: string;
+  plural: string;
 }
 
-function routeTotals(out: MonthBuilder, routes: readonly HrEngineRoute[]): HrRouteTotals[] {
+const QUANTITY_BASES: readonly QuantitySpec[] = [
+  { basis: "daily", entries: (i) => i.days, singular: "day", plural: "days" },
+  { basis: "hourly", entries: (i) => i.hours, singular: "h", plural: "h" },
+  { basis: "per_unit", entries: (i) => i.units, singular: "unit", plural: "units" },
+];
+
+interface QuantityPart {
+  order: number;
+  singular: string;
+  plural: string;
+  rate: number;
+  qty: bigint;
+  firstDate: string;
+}
+
+interface QuantityLine {
+  currency: HrCurrency;
+  routeId: string | null;
+  parts: Map<string, QuantityPart>;
+}
+
+/**
+ * D-05, D-08, PD-03: pay totals per route and currency; a route funded in another currency converts its pay total once
+ * with the latest frozen quote for the pair, then the commission is its own line (percent of the counter-value plus
+ * the fixed part). Route lines follow every person line, in route id order.
+ */
+function routeTotals(
+  out: MonthBuilder,
+  routes: readonly HrEngineRoute[],
+  quotes: readonly FxQuote[],
+): HrRouteTotals[] {
   const pay = new Map<string, Totals>();
   const people = new Map<string, Set<string>>();
   for (const line of out.lines) {
@@ -324,16 +681,76 @@ function routeTotals(out: MonthBuilder, routes: readonly HrEngineRoute[]): HrRou
   for (const route of routes) {
     const routePay = pay.get(route.routeId);
     if (!routePay) continue;
+    let funding: HrRouteFunding | null = null;
+    let fundingStatus: HrRouteFundingStatus = "none";
+    const from = route.payCurrency;
+    const to = route.fundingCurrency;
+    if (to !== null && to !== from) {
+      const quote = quotes.find(
+        (q) => (q.base === from && q.quote === to) || (q.base === to && q.quote === from),
+      );
+      if (!quote) {
+        fundingStatus = "rate_missing";
+        out.anomaly("fx_missing", null, route.routeId);
+      } else {
+        funding = fundRoute(out, route, routePay[from] ?? 0, to, quote);
+        fundingStatus = "ok";
+      }
+    }
     totals.push({
       routeId: route.routeId,
       kind: route.kind,
       headcount: people.get(route.routeId)?.size ?? 0,
       pay: routePay,
-      funding: null,
-      fundingStatus: "none",
+      funding,
+      fundingStatus,
     });
   }
   return totals;
+}
+
+function fundRoute(
+  out: MonthBuilder,
+  route: HrEngineRoute,
+  payTotal: number,
+  to: HrCurrency,
+  quote: FxQuote,
+): HrRouteFunding {
+  const from = route.payCurrency;
+  const converted = convertMinor(payTotal, from, to, quote);
+  const counter = converted.amountMinor;
+  const sign = converted.operation === "multiply" ? "×" : "÷";
+  const counterText = `${formatMinor(payTotal, from)} ${sign} ${quote.rate} (${fxPairLabel(quote)}, ${quote.label}) = ${formatMinor(counter, to)}`;
+  const line = (kind: HrLineKind, amountMinor: number, breakdown: string, source: HrLineSource) =>
+    out.lines.push({
+      personId: null,
+      routeId: route.routeId,
+      kind,
+      amountMinor,
+      currency: to,
+      breakdown,
+      source,
+    });
+  line("counter_value", counter, counterText, "fx");
+  const breakdown = [counterText];
+  const percent = parseRational(route.commissionPercent);
+  const fixed = route.commissionFixedMinor;
+  let commission = 0;
+  if (percent.num > 0n || fixed > 0) {
+    commission = safeSum(mulDivRound(counter, percent.num, percent.den * CENTI), fixed);
+    const fixedText = fixed > 0 ? ` + ${formatMinor(fixed, to)}` : "";
+    const text = `${route.commissionPercent} % × ${formatMinor(counter, to)}${fixedText} = ${formatMinor(commission, to)}`;
+    line("commission", commission, text, "commission");
+    breakdown.push(text);
+  }
+  return {
+    currency: to,
+    counterValueMinor: counter,
+    commissionMinor: commission,
+    totalMinor: safeSum(counter, commission),
+    quoteId: quote.id,
+    breakdown,
+  };
 }
 
 /** Computes one month from its snapshot. Pure: the same input (in any array order) gives the same output. */
@@ -343,17 +760,19 @@ export function computeMonth(raw: HrEngineInput): HrEngineOutput {
   const routeMap = new Map(routes.map((r) => [r.routeId, r]));
   const groupMap = new Map(input.groups.map((g) => [g.groupId, g]));
   const days = periodDays(input.period);
+  const { first, last } = periodBounds(input.period);
+  const env: MonthEnv = { days, first, last, groups: groupMap, routes: routeMap };
   const out = new MonthBuilder(routeMap);
-  const people = [...input.people].sort((a, b) => cmp(a.personId, b.personId));
-  for (const p of people) {
-    computePerson(out, p, { period: input.period, days, groups: groupMap, routes: routeMap });
+  for (const p of [...input.people].sort((a, b) => cmp(a.personId, b.personId))) {
+    new PersonMonth(out, p, env).compute();
   }
+  const routeTotalsOut = routeTotals(out, routes, [...input.quotes].sort(quoteOrder));
   return {
     period: input.period,
     lines: out.lines,
     anomalies: out.anomalies,
     dueSteps: out.dueSteps,
     withoutTerms: out.withoutTerms,
-    routes: routeTotals(out, routes),
+    routes: routeTotalsOut,
   };
 }
