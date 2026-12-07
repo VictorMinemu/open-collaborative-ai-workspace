@@ -1,8 +1,8 @@
-import type { HrPerson, HrPersonCreate } from "@ocw/contracts";
+import type { HrPerson, HrPersonCreate, HrPersonPatch } from "@ocw/contracts";
 import { hrGroups, hrPeople, hrPersonGroups, hrSettings, type Tx, tenantOf } from "@ocw/db";
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import type { Core } from "../../core";
-import { HttpError } from "../../lib/errors";
+import { HttpError, notFound } from "../../lib/errors";
 import { assertActiveMember } from "./access";
 
 /**
@@ -63,7 +63,7 @@ export async function getPerson(tx: Tx, id: string): Promise<HrPerson | null> {
 }
 
 /** Today in the organization's HR time zone (UTC before setup), as `YYYY-MM-DD`. */
-async function today(tx: Tx): Promise<string> {
+export async function hrToday(tx: Tx): Promise<string> {
   const [s] = await tx.select({ timeZone: hrSettings.timeZone }).from(hrSettings).limit(1);
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: s?.timeZone ?? "UTC",
@@ -106,7 +106,7 @@ export async function createPerson(
     if (taken) throw new HttpError(409, "person_exists", "That member already has an HR record");
   }
   await assertLiveGroups(tx, body.groupIds);
-  const startDate = body.startDate ?? (await today(tx));
+  const startDate = body.startDate ?? (await hrToday(tx));
   if (body.endDate && body.endDate < startDate) {
     throw new HttpError(400, "bad_request", "endDate must not precede startDate");
   }
@@ -138,4 +138,131 @@ export async function createPerson(
     metadata: { personId: row.id, linked: row.userId !== null },
   });
   return toPerson(row, groupIds);
+}
+
+/** The person the transaction may read, else 404 `person_not_found` (absent, other tenant or not theirs). */
+export async function requirePerson(tx: Tx, id: string): Promise<PersonRow> {
+  const row = await findPerson(tx, id);
+  if (!row) throw notFound("Person not found", "person_not_found");
+  return row;
+}
+
+const isUniqueViolation = (err: unknown): boolean =>
+  typeof err === "object" && err !== null && (err as { code?: unknown }).code === "23505";
+
+/**
+ * Applies a patch to a person (the caller holds the HR lens). A linked account must be an active member that no other
+ * person links (409 `user_already_linked`); the start date stays set and the dates stay in order against the stored
+ * row. Writes and audits only the fields that changed (`hr.person_updated { personId, changed }`, field names only).
+ */
+export async function patchPerson(
+  core: Pick<Core, "audit">,
+  tx: Tx,
+  id: string,
+  body: HrPersonPatch,
+): Promise<HrPerson> {
+  const row = await requirePerson(tx, id);
+  const set: Partial<typeof hrPeople.$inferInsert> = {};
+  const changed: string[] = [];
+  const alreadyLinked = () =>
+    new HttpError(409, "user_already_linked", "That member is already linked to another person");
+  if (body.userId !== undefined && body.userId?.toLowerCase() !== row.userId?.toLowerCase()) {
+    if (body.userId) {
+      await assertActiveMember(tx, body.userId);
+      const [taken] = await tx
+        .select({ id: hrPeople.id })
+        .from(hrPeople)
+        .where(and(eq(hrPeople.userId, body.userId), ne(hrPeople.id, row.id)))
+        .limit(1);
+      if (taken) throw alreadyLinked();
+    }
+    set.userId = body.userId;
+    changed.push("userId");
+  }
+  if (body.displayName !== undefined && body.displayName !== row.displayName) {
+    set.displayName = body.displayName;
+    changed.push("displayName");
+  }
+  if (body.status !== undefined && body.status !== row.status) {
+    set.status = body.status;
+    changed.push("status");
+  }
+  if (body.startDate !== undefined) {
+    if (body.startDate === null) throw new HttpError(400, "bad_request", "A person needs a start date");
+    if (body.startDate !== row.startDate) {
+      set.startDate = body.startDate;
+      changed.push("startDate");
+    }
+  }
+  if (body.endDate !== undefined && body.endDate !== row.endDate) {
+    set.endDate = body.endDate;
+    changed.push("endDate");
+  }
+  if (body.notes !== undefined && body.notes !== (row.notes ?? "")) {
+    set.notes = body.notes === "" ? null : body.notes;
+    changed.push("notes");
+  }
+  const start = set.startDate ?? row.startDate;
+  const end = set.endDate !== undefined ? set.endDate : row.endDate;
+  if (end && end < start) throw new HttpError(400, "bad_request", "endDate must not precede startDate");
+  if (changed.length === 0) return toPerson(row, (await groupIdsOf(tx, [row.id])).get(row.id) ?? []);
+  let updated: PersonRow | undefined;
+  try {
+    [updated] = await tx
+      .update(hrPeople)
+      .set({ ...set, updatedAt: new Date().toISOString() })
+      .where(eq(hrPeople.id, row.id))
+      .returning();
+  } catch (err) {
+    // Two managers linking the same member at once: the unique index decides, the loser gets the same 409.
+    if (isUniqueViolation(err)) throw alreadyLinked();
+    throw err;
+  }
+  if (!updated) throw notFound("Person not found", "person_not_found");
+  await core.audit.record(tx, {
+    action: "hr.person_updated",
+    resourceType: "hr_person",
+    resourceId: row.id,
+    metadata: { personId: row.id, changed: changed.sort() },
+  });
+  return toPerson(updated, (await groupIdsOf(tx, [row.id])).get(row.id) ?? []);
+}
+
+/**
+ * Replaces a person's groups (the caller holds the HR lens). Newly added groups must be live; a group the person is
+ * already in stays even if it was archived since. Audited as `hr.person_updated { personId, changed: ["groupIds"] }`
+ * only when the set changed.
+ */
+export async function setPersonGroups(
+  core: Pick<Core, "audit">,
+  tx: Tx,
+  id: string,
+  groupIds: readonly string[],
+): Promise<HrPerson> {
+  const row = await requirePerson(tx, id);
+  const current = (await groupIdsOf(tx, [row.id])).get(row.id) ?? [];
+  const wanted = [...new Set(groupIds.map((g) => g.toLowerCase()))];
+  const added = wanted.filter((g) => !current.includes(g));
+  const removed = current.filter((g) => !wanted.includes(g));
+  if (added.length === 0 && removed.length === 0) return toPerson(row, current);
+  await assertLiveGroups(tx, added);
+  if (removed.length > 0) {
+    await tx
+      .delete(hrPersonGroups)
+      .where(and(eq(hrPersonGroups.personId, row.id), inArray(hrPersonGroups.groupId, removed)));
+  }
+  if (added.length > 0) {
+    const { organizationId } = tenantOf(tx);
+    await tx
+      .insert(hrPersonGroups)
+      .values(added.map((groupId) => ({ organizationId, personId: row.id, groupId })))
+      .onConflictDoNothing();
+  }
+  await core.audit.record(tx, {
+    action: "hr.person_updated",
+    resourceType: "hr_person",
+    resourceId: row.id,
+    metadata: { personId: row.id, changed: ["groupIds"] },
+  });
+  return toPerson(row, (await groupIdsOf(tx, [row.id])).get(row.id) ?? []);
 }

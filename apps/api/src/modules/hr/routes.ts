@@ -1,9 +1,16 @@
 import {
   HrAccess,
+  HrGroup,
+  HrGroupCreate,
+  HrGroupPatch,
+  HrMe,
   HrPayRoute,
   HrPayRouteCreate,
+  HrPayRoutePatch,
   HrPerson,
   HrPersonCreate,
+  HrPersonGroupsPut,
+  HrPersonPatch,
   HrSettings,
   HrSettingsPatch,
   HrSetupRequest,
@@ -18,8 +25,10 @@ import { type App, authOf, type Core, tenant } from "../../core";
 import { notFound } from "../../lib/errors";
 import { orgResource, type PermissionService } from "../organization";
 import { decideHr, hrAccess, requireHrManager, userOf, withHrLens } from "./access";
-import { createPayRoute, listPayRoutes } from "./pay-routes";
-import { createPerson, findPerson, getPerson, listPeople } from "./people";
+import { createGroup, listGroups, patchGroup } from "./groups";
+import { hrMe } from "./me";
+import { createPayRoute, listPayRoutes, patchPayRoute } from "./pay-routes";
+import { createPerson, findPerson, getPerson, listPeople, patchPerson, setPersonGroups } from "./people";
 import { readHrSettings, writeHrSettings } from "./settings";
 import { setupHr } from "./setup";
 import { appendTerms, listTerms } from "./terms";
@@ -69,6 +78,11 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
     withHr(req, (tx) => hrAccess(tx, perms, userOf(req))),
   );
 
+  // My HR (D-01): the caller's own record, always read as themselves (never under the lens).
+  app.get("/hr/me", { ...user, schema: { tags, response: { 200: HrMe } } }, async (req) =>
+    withHr(req, (tx) => hrMe(tx, userOf(req))),
+  );
+
   // Setup (D-10, D-29, D-32): the HR agent on the best allowed model and, when asked, preset A. Managers only.
   app.post(
     "/hr/setup",
@@ -101,6 +115,27 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
     { ...user, schema: { tags, body: HrPayRouteCreate, response: { 200: HrPayRoute } } },
     async (req) => asManager(req, (tx) => createPayRoute(core, tx, req.body)),
   );
+  app.patch(
+    "/hr/pay-routes/:id",
+    { ...user, schema: { tags, params: IdParams, body: HrPayRoutePatch, response: { 200: HrPayRoute } } },
+    async (req) => asManager(req, (tx) => patchPayRoute(core, tx, req.params.id, req.body)),
+  );
+
+  // Groups (D-04, D-24): configuration every member with hr.read reads; managers create and edit (archive, never
+  // delete).
+  app.get("/hr/groups", { ...user, schema: { tags, response: { 200: z.array(HrGroup) } } }, async (req) =>
+    withHr(req, (tx) => listGroups(tx)),
+  );
+  app.post(
+    "/hr/groups",
+    { ...user, schema: { tags, body: HrGroupCreate, response: { 200: HrGroup } } },
+    async (req) => asManager(req, (tx) => createGroup(core, tx, req.body)),
+  );
+  app.patch(
+    "/hr/groups/:id",
+    { ...user, schema: { tags, params: IdParams, body: HrGroupPatch, response: { 200: HrGroup } } },
+    async (req) => asManager(req, (tx) => patchGroup(core, tx, req.params.id, req.body)),
+  );
 
   // People (D-02, D-24): managers list and create; a member reads the person linked to them.
   app.get("/hr/people", { ...user, schema: { tags, response: { 200: z.array(HrPerson) } } }, async (req) =>
@@ -120,6 +155,16 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
         if (!person) throw notFound("Person not found", "person_not_found");
         return person;
       }),
+  );
+  app.patch(
+    "/hr/people/:id",
+    { ...user, schema: { tags, params: IdParams, body: HrPersonPatch, response: { 200: HrPerson } } },
+    async (req) => asManager(req, (tx) => patchPerson(core, tx, req.params.id, req.body)),
+  );
+  app.put(
+    "/hr/people/:id/groups",
+    { ...user, schema: { tags, params: IdParams, body: HrPersonGroupsPut, response: { 200: HrPerson } } },
+    async (req) => asManager(req, (tx) => setPersonGroups(core, tx, req.params.id, req.body.groupIds)),
   );
 
   // Terms (D-03): append-only; the person's member reads their own timeline.
