@@ -311,6 +311,9 @@ function withheldReason(w: TurnWithheld, askerName: string, conversation: Withhe
     // place to a running task's continue and finish).
     case "turn_full":
       return "this turn already carries the most tools one turn can have";
+    // 07.19 code review WR-10: the organization's HR agent reads people's pay, so it never uses outside tools.
+    case "hr_agent":
+      return "the HR agent never uses outside tools, because it reads people's pay";
     default:
       return "not available in this conversation";
   }
