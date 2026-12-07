@@ -4898,6 +4898,184 @@ describe("07.17.1.1.2 tasks", () => {
   });
 });
 
+describe("07.19 hr mirror parity", () => {
+  // Mirror parity (07.19-05: plugin ↔ packages/contracts hr-agent-channel.ts and the HR names and flags of
+  // bot-capabilities.ts; D-30, PD-18). Non-literal specifiers: the contracts package lives outside this package (and is
+  // not type-checked from here).
+  const contracts = (file: string) =>
+    new URL(`../../../packages/contracts/src/${file}`, import.meta.url).href;
+  type Schema = { safeParse: (v: unknown) => { success: boolean; data?: unknown } };
+  const load = async () => ({
+    hr: (await import(contracts("hr-agent-channel.ts"))) as Record<string, unknown>,
+    caps: (await import(contracts("bot-capabilities.ts"))) as Record<string, unknown>,
+    m: await import("./agent-channel-protocol.js"),
+  });
+
+  /** Same verdict (and, when accepted, the same canonical output) from the mirror and the contract. */
+  function expectSameVerdicts(mirror: Schema, contract: Schema, samples: unknown[]) {
+    for (const v of samples) {
+      const a = mirror.safeParse(v);
+      const b = contract.safeParse(v);
+      expect(a.success, JSON.stringify(v)?.slice(0, 160)).toBe(b.success);
+      if (a.success && b.success) expect(a.data).toEqual(b.data);
+    }
+  }
+
+  const U = (n: number) => `0199b1c2-d3e4-7f5a-8b9c-${String(n).padStart(12, "0")}`;
+  const base = { eventId: U(1), agentId: U(3) };
+  const PERSON = U(30);
+
+  /** Valid bodies per tool; the invalid ones are derived from them below. */
+  const valid: Record<string, Record<string, unknown>[]> = {
+    ocw_hr_me: [base],
+    ocw_hr_people: [base, { ...base, query: "  ana  ", groupId: U(31), status: "onboarding" }],
+    ocw_hr_person: [{ ...base, personId: PERSON }],
+    ocw_hr_month: [base, { ...base, period: "2031-01" }],
+    ocw_hr_history: [base, { ...base, personId: PERSON, months: 1 }, { ...base, months: 12 }],
+    ocw_hr_calc: [{ ...base, personId: PERSON, period: "2031-02" }],
+    ocw_hr_simulate: [
+      { ...base, personId: PERSON },
+      {
+        ...base,
+        personId: PERSON,
+        period: "2031-02",
+        terms: { basis: "hourly", amount: "5.00", currency: "USD", effectiveFrom: "2031-02-01" },
+        inputs: { days: "20", hours: "54.5", units: "12", missedDays: "0" },
+      },
+    ],
+    ocw_hr_convert: [{ ...base, amount: "7958.12", from: "USD", to: "EUR", period: "2031-01" }],
+    ocw_hr_fx_rate: [{ ...base, from: "EUR", to: "CLP", refresh: false }],
+    ocw_hr_propose: [
+      { ...base, change: { kind: "terms.add", personId: PERSON, amountMinor: 130000 } },
+      { ...base, change: { kind: "inputs.set", inputs: { days: [] } }, note: " From the invoice " },
+    ],
+    ocw_hr_ask: [{ ...base, personId: PERSON, question: "How many days did you work in January?" }],
+  };
+
+  function invalidFor(tool: string): unknown[] {
+    const first = valid[tool]?.[0] ?? base;
+    const { eventId: _e, ...noEvent } = first;
+    const { agentId: _a, ...noAgent } = first;
+    const own: Record<string, unknown[]> = {
+      ocw_hr_people: [
+        { ...base, query: "q".repeat(81) },
+        { ...base, status: "fired" },
+        { ...base, groupId: "g1" },
+      ],
+      ocw_hr_person: [{ ...base }, { ...base, personId: "ana" }],
+      ocw_hr_month: [
+        { ...base, period: "2031-13" },
+        { ...base, period: "2031-1" },
+      ],
+      ocw_hr_history: [
+        { ...base, months: 13 },
+        { ...base, months: 0 },
+        { ...base, months: 2.5 },
+      ],
+      ocw_hr_calc: [{ ...base, period: "2031-01" }],
+      ocw_hr_simulate: [
+        { ...base, personId: PERSON, terms: { basis: "weekly", amount: "1", currency: "USD" } },
+        { ...base, personId: PERSON, terms: { basis: "monthly", amount: "-1", currency: "USD" } },
+        {
+          ...base,
+          personId: PERSON,
+          terms: { basis: "monthly", amount: "1", currency: "USD", effectiveFrom: "2031-02-30" },
+        },
+        { ...base, personId: PERSON, inputs: { days: "1.555" } },
+        { ...base, personId: PERSON, inputs: { overtime: "2" } },
+      ],
+      ocw_hr_convert: [
+        { ...base, amount: "1,180.00", from: "USD", to: "EUR" },
+        { ...base, amount: "10", from: "USD", to: "XXX" },
+      ],
+      ocw_hr_fx_rate: [
+        { ...base, from: "EUR" },
+        { ...base, from: "EUR", to: "USD", refresh: "yes" },
+      ],
+      ocw_hr_propose: [
+        { ...base, change: { personId: PERSON } },
+        { ...base, change: { kind: 3 } },
+        { ...base, change: { kind: "" } },
+        { ...base, change: [] },
+        { ...base, change: { kind: "inputs.set", pad: "p".repeat(9 * 1024) } },
+        { ...base, change: { kind: "x", pad: "€".repeat(3000) } },
+        { ...base, change: { kind: "x" }, note: "n".repeat(501) },
+      ],
+      ocw_hr_ask: [
+        { ...base, personId: PERSON, question: "q".repeat(501) },
+        { ...base, personId: PERSON, question: "   " },
+        { ...base, question: "Hi?" },
+      ],
+    };
+    return [noEvent, noAgent, { ...first, extra: true }, { ...first, userId: PERSON }, ...(own[tool] ?? [])];
+  }
+
+  it("the tool names, their flags, the limits and the refusal sentences are the contracts'", async () => {
+    const { hr, caps, m } = await load();
+    const b = caps as {
+      BUILTIN_TOOLS: Record<string, string>;
+      HR_TOOL_NAMES: readonly string[];
+      HR_TOOL_FLAGS: Record<string, unknown>;
+    };
+    const h = hr as {
+      HR_TOOL_LIMITS: Record<string, number>;
+      HR_TOOL_SENTENCES: Record<string, string>;
+      HR_PERSONAL_DM_SENTENCE: string;
+      HrToolRefusal: { options: string[] };
+      HrToolBody: Record<string, unknown>;
+    };
+    expect([...m.HR_TOOL_NAMES]).toEqual([...b.HR_TOOL_NAMES]);
+    expect(m.HR_TOOL_NAMES).toHaveLength(11);
+    for (const name of m.HR_TOOL_NAMES) expect(Object.values(b.BUILTIN_TOOLS)).toContain(name);
+    expect({ ...m.HR_TOOL_FLAGS }).toEqual({ ...b.HR_TOOL_FLAGS });
+    expect({ ...m.HR_TOOL_LIMITS }).toEqual({ ...h.HR_TOOL_LIMITS });
+    expect([...m.HrToolRefusal.options]).toEqual([...h.HrToolRefusal.options]);
+    expect({ ...m.HR_TOOL_SENTENCES }).toEqual({ ...h.HR_TOOL_SENTENCES });
+    expect(m.HR_PERSONAL_DM_SENTENCE).toBe(h.HR_PERSONAL_DM_SENTENCE);
+    expect(Object.keys(m.HrToolBody)).toEqual(Object.keys(h.HrToolBody));
+  });
+
+  it("every tool's body: the mirror accepts and refuses what the contract does", async () => {
+    const { hr, m } = await load();
+    const contractBodies = hr.HrToolBody as Record<string, Schema>;
+    for (const tool of m.HR_TOOL_NAMES) {
+      const samples = [...(valid[tool] ?? []), ...invalidFor(tool)];
+      // The samples really cover both verdicts.
+      expect(
+        samples.some((s) => contractBodies[tool]?.safeParse(s).success),
+        tool,
+      ).toBe(true);
+      expect(
+        samples.some((s) => !contractBodies[tool]?.safeParse(s).success),
+        tool,
+      ).toBe(true);
+      expectSameVerdicts(m.HrToolBody[tool] as Schema, contractBodies[tool] as Schema, samples);
+    }
+  });
+
+  it("the answer: server text, a refusal with its sentence, or neither", async () => {
+    const { hr, m } = await load();
+    const ok = { ok: true, text: "1,180.00 USD monthly", personal: true };
+    expectSameVerdicts(m.HrToolAnswer, hr.HrToolAnswer as Schema, [
+      ok,
+      { ...ok, personal: false },
+      { ...ok, approvalId: U(40) },
+      { ...ok, text: "x".repeat(4000) },
+      { ok: false, code: "personal_dm_only", sentence: m.HR_PERSONAL_DM_SENTENCE },
+      { ok: false, code: "fx_unavailable", sentence: m.HR_TOOL_SENTENCES.fx_unavailable },
+      { ...ok, text: "x".repeat(4001) },
+      { ...ok, text: "" },
+      { ok: true, text: "x" },
+      { ...ok, approvalId: "a1" },
+      { ...ok, extra: 1 },
+      { ok: false, code: "nope", sentence: "x" },
+      { ok: false, code: "invalid", sentence: "s".repeat(301) },
+      { ok: false, code: "invalid" },
+      { text: "x", personal: false },
+    ]);
+  });
+});
+
 describe("account pool mirror parity (07.18-01: plugin ↔ packages/contracts agent-channel.ts; PD-12, PD-13)", () => {
   // Non-literal specifiers: the contracts package lives outside this package (and is not type-checked from here).
   const contracts = (file: string) =>
