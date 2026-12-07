@@ -4,11 +4,13 @@ import { eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { liveHrAgentId } from "./access";
+import { nextHrRunAt } from "./schedule";
 
 /**
  * Phase 07.19 (D-24, D-28; ADR-0054): the organization's HR settings, one row per organization (RLS keeps it to the
  * tenant; every member may read it, only the HR lens or a user-less job writes it). No row = HR is not set up.
- * Plan 12 adds the next run time to every write.
+ * Every write that touches the schedule (calc day, calc time or time zone) stores `next_run_at`, the next calc instant
+ * in the organization's zone (07.19-12, D-28); setup stores it too (`storeNextRun`). The minute tick reads it.
  */
 
 export type HrSettingsRow = typeof hrSettings.$inferSelect;
@@ -53,6 +55,22 @@ export async function readHrSettings(tx: Tx): Promise<HrSettings> {
   return toSettingsView(tx, await readHrSettingsRow(tx));
 }
 
+/** The fields the calc instant depends on: changing any of them recomputes `next_run_at` from now. */
+const SCHEDULE_FIELDS = ["timeZone", "calcDay", "calcTime"] as const;
+
+/**
+ * Stores the next calc instant after `now` for the organization's current settings (setup: a new row, a preset, or a
+ * row that has none yet). The tick advances it from there.
+ */
+export async function storeNextRun(tx: Tx, settingsId: string, now: Date = new Date()): Promise<void> {
+  const [row] = await tx.select().from(hrSettings).where(eq(hrSettings.id, settingsId)).limit(1);
+  if (!row) throw new Error("hr settings row not found");
+  await tx
+    .update(hrSettings)
+    .set({ nextRunAt: nextHrRunAt(row, now).toISOString(), updatedAt: sql`now()` })
+    .where(eq(hrSettings.id, row.id));
+}
+
 const FIELDS = [
   "timeZone",
   "calcDay",
@@ -65,13 +83,14 @@ const FIELDS = [
 
 /**
  * Applies a manager's patch (the caller holds the HR lens). 409 `not_set_up` before setup; 400 for an unknown time zone
- * or a managers conversation the caller cannot see. Audited `hr.settings_updated { changed }` (field names only) when
- * something changed.
+ * or a managers conversation the caller cannot see. A change to the calc day, calc time or time zone recomputes
+ * `next_run_at` from `now`. Audited `hr.settings_updated { changed }` (field names only) when something changed.
  */
 export async function writeHrSettings(
   core: Pick<Core, "audit">,
   tx: Tx,
   patch: HrSettingsPatch,
+  now: Date = new Date(),
 ): Promise<HrSettings> {
   const row = await readHrSettingsRow(tx);
   if (!row) throw new HttpError(409, "not_set_up", "Set HR up first");
@@ -90,6 +109,14 @@ export async function writeHrSettings(
   if (changed.length === 0) return toSettingsView(tx, row);
   const values: Partial<HrSettingsRow> = {};
   for (const k of changed) Object.assign(values, { [k]: patch[k] });
+  if (changed.some((k) => (SCHEDULE_FIELDS as readonly string[]).includes(k))) {
+    const schedule = {
+      timeZone: values.timeZone ?? row.timeZone,
+      calcDay: values.calcDay ?? row.calcDay,
+      calcTime: values.calcTime ?? row.calcTime,
+    };
+    values.nextRunAt = nextHrRunAt(schedule, now).toISOString();
+  }
   const [updated] = await tx
     .update(hrSettings)
     .set({ ...values, updatedAt: sql`now()` })

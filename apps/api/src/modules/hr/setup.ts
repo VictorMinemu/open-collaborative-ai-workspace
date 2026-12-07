@@ -12,14 +12,15 @@ import {
   HR_PERSONA_INSTRUCTIONS,
   HR_PERSONA_NAME,
 } from "./persona";
-import { readHrSettingsRow, toSettingsView } from "./settings";
+import { readHrSettingsRow, storeNextRun, toSettingsView } from "./settings";
 
 /**
  * Phase 07.19 (D-04, D-10, D-29, D-32, PD-24; ADR-0054): `POST /hr/setup`. In one transaction, under the HR lens the
  * route already holds: the settings row when absent; the HR agent when absent or removed (Opus 5.5 when the
  * organization allows it, else its default bot model, else 409 `no_model` and nothing is written); preset A as
  * configuration only (settings values, two routes without payer or intermediary, two groups with their ladder) when
- * asked and the organization has neither groups nor routes. Repeating it changes nothing.
+ * asked and the organization has neither groups nor routes; and the next calc instant (`next_run_at`, 07.19-12) when
+ * the row has none yet or the preset changed the schedule. Repeating it changes nothing.
  */
 
 const HR_MODEL = { provider: "anthropic", modelId: "claude-opus-5-5" } as const;
@@ -124,6 +125,8 @@ export async function setupHr(
     await applyPresetA(tx, row.id);
     presetApplied = true;
   }
+  // D-28: the schedule starts at setup (the preset may have moved the calc day, time or zone).
+  if (presetApplied || row.nextRunAt === null) await storeNextRun(tx, row.id);
   if (agentCreated || presetApplied) {
     await core.audit.record(tx, {
       action: "hr.setup",
