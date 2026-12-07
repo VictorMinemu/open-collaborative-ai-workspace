@@ -1,6 +1,11 @@
 "use client";
 
 import {
+  type AgentCardHrRow,
+  type ApprovalDecisionRequest,
+  ApprovalRequestUpdatedEvent,
+  ApprovalSummary,
+  EventTypes,
   HrAccess,
   HrBuildAccepted,
   HrGroup,
@@ -12,12 +17,15 @@ import {
   HrManagers,
   type HrManualRateCreate,
   HrManualRateResult,
+  type HrMarkProblem,
+  HrMarkProblemResult,
   HrMe,
   HrMonthlyInputs,
   HrMonthProgress,
   HrMonthReopened,
   HrMonthSummary,
   HrMonthView,
+  HrMyPayouts,
   HrPayRoute,
   type HrPayRouteCreate,
   type HrPayRoutePatch,
@@ -30,9 +38,21 @@ import {
   type HrSetupRequest,
   HrTerms,
   type HrTermsCreate,
+  topic,
 } from "@ocw/contracts";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, isApiError } from "./api";
+import {
+  type QueryClient,
+  type UseMutationOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { toast } from "sonner";
+import { api, errorMessage, isApiError } from "./api";
+import { approvalKeys } from "./approval-queries";
+import { refreshCard } from "./card-queries";
+import { useMe } from "./queries";
+import { useTopic } from "./realtime";
 
 /**
  * 07.19 (D-31, ADR-0054): every HR hook; the API decides everything. Tabs, buttons and cards only mirror what
@@ -59,6 +79,8 @@ export const hrKeys = {
   /** One month's view and its progress nest under `months`, so one invalidation refreshes the whole Month tab. */
   month: (period: string) => ["hr", "months", period] as const,
   monthProgress: (period: string) => ["hr", "months", period, "progress"] as const,
+  /** The route steps the viewer pays or relays (`GET /hr/payouts/mine`). */
+  myPayouts: ["hr", "payouts", "mine"] as const,
 };
 
 export function noRetryOn4xx(failureCount: number, err: unknown): boolean {
@@ -391,5 +413,133 @@ export function usePutHrInputs() {
       qc.setQueryData(hrKeys.inputs(saved.personId, saved.period), saved);
       void qc.invalidateQueries({ queryKey: hrKeys.log(saved.personId) });
     },
+  });
+}
+
+// ---------------------------------------------------------------- marks (07.19-19; D-05, D-26, D-39, PD-23)
+
+/**
+ * A row the operator marks: a funding leg or a payout with its open `hr.funding_mark` / `hr.payout_mark` request. The
+ * card's rows and My payouts both name one; the server re-decides who may mark it (`canDecide`) and recomputes the hash.
+ */
+export type HrMarkTarget = Pick<AgentCardHrRow, "kind" | "id" | "label" | "approvalId" | "actionHash">;
+
+type Tone = "success" | "error";
+type Notify = (tone: Tone, text: string) => void;
+
+function toastNotify(tone: Tone, text: string): void {
+  if (tone === "success") toast.success(text);
+  else toast.error(text);
+}
+
+/** The word a mark sets: the payer sends the funding, the intermediary receives it, each payout is paid. */
+export function hrMarkWord(kind: HrMarkTarget["kind"]): "sent" | "received" | "paid" {
+  return kind === "funding_send" ? "sent" : kind === "funding_receive" ? "received" : "paid";
+}
+
+export const HR_MARK_CHANGED_LINE = "This payment changed meanwhile. It now shows as it is.";
+export const HR_MARK_FAILED_LINE = "This payment couldn't be marked. It now shows as it is.";
+
+/** A decision the server took but did not apply (the row moved on): said like a changed row. */
+class HrMarkFailed extends Error {}
+
+/** What a mark's failure says: a changed row (409) or a refused apply in words, else the server's own message. */
+export function hrMarkErrorText(err: unknown): string {
+  if (isApiError(err, 409)) return HR_MARK_CHANGED_LINE;
+  if (err instanceof HrMarkFailed) return HR_MARK_FAILED_LINE;
+  return errorMessage(err);
+}
+
+/** After a mark or a problem: the operator's list, the managers' month and progress, the approvals and the card. */
+function refreshAfterMark(qc: QueryClient, messageId: string | undefined): void {
+  void qc.invalidateQueries({ queryKey: hrKeys.myPayouts });
+  void qc.invalidateQueries({ queryKey: hrKeys.months });
+  void qc.invalidateQueries({ queryKey: approvalKeys.all });
+  if (messageId) void refreshCard(qc, messageId);
+}
+
+/**
+ * Paid / Sent / Received: the existing approval decision (`POST /approvals/:id/decision`) with the row's own hash
+ * (T-07.19-19-02: a stale row is refused with 409). No optimistic update: the card and the list change when the server
+ * says so; the toast lives in the mutation's options so it survives the button unmounting on the live update.
+ */
+export function hrMarkMutation(
+  qc: QueryClient,
+  { messageId, notify = toastNotify }: { messageId?: string | undefined; notify?: Notify } = {},
+): UseMutationOptions<ApprovalSummary, unknown, HrMarkTarget> {
+  return {
+    mutationKey: ["hr", "mark"],
+    mutationFn: async (row) => {
+      if (!row.approvalId || !row.actionHash) throw new HrMarkFailed("no open request");
+      const body: ApprovalDecisionRequest = { outcome: "approved", actionHash: row.actionHash };
+      const out = await api.post(`/api/v1/approvals/${encodeURIComponent(row.approvalId)}/decision`, {
+        body,
+        schema: ApprovalSummary,
+      });
+      if (out.status === "failed" || out.status === "denied")
+        throw new HrMarkFailed(out.resultCode ?? out.status);
+      return out;
+    },
+    onSuccess: (_out, row) => notify("success", `${row.label} marked ${hrMarkWord(row.kind)}.`),
+    onError: (err) => notify("error", hrMarkErrorText(err)),
+    onSettled: () => refreshAfterMark(qc, messageId),
+  };
+}
+
+export function useMarkHrRow(messageId?: string) {
+  const qc = useQueryClient();
+  return useMutation(hrMarkMutation(qc, { messageId }));
+}
+
+/** The HR problem route of a row: the payout's, or the funding's for either funding leg. */
+export function hrProblemPath(row: Pick<HrMarkTarget, "kind" | "id">): string {
+  const id = encodeURIComponent(row.id);
+  return row.kind === "payout" ? `/api/v1/hr/payouts/${id}/problem` : `/api/v1/hr/fundings/${id}/problem`;
+}
+
+/**
+ * "There is a problem": the note goes to the managers (the open request is denied with it and a fresh one opens for
+ * the same operator, 07.19-14), so the row can still be marked once it is sorted.
+ */
+export function hrProblemMutation(
+  qc: QueryClient,
+  { messageId, notify = toastNotify }: { messageId?: string | undefined; notify?: Notify } = {},
+): UseMutationOptions<HrMarkProblemResult, unknown, { row: HrMarkTarget; note: string }> {
+  return {
+    mutationKey: ["hr", "problem"],
+    mutationFn: ({ row, note }) => {
+      const body: HrMarkProblem = { note: note.trim() };
+      return api.post(hrProblemPath(row), { body, schema: HrMarkProblemResult });
+    },
+    onSuccess: () => notify("success", "Problem reported. The HR managers can see your note."),
+    onSettled: () => refreshAfterMark(qc, messageId),
+  };
+}
+
+export function useReportHrProblem(messageId?: string) {
+  const qc = useQueryClient();
+  return useMutation(hrProblemMutation(qc, { messageId }));
+}
+
+/**
+ * `GET /hr/payouts/mine`: the route steps where the viewer pays or relays, newest month first, with the marks they may
+ * decide now. Live: an `approval_request.updated` on the viewer's own stream (a mark opened, decided or gone) refreshes
+ * it, and so does every mark made here or on a card.
+ */
+export function useHrMyPayouts(enabled = true) {
+  const qc = useQueryClient();
+  const me = useMe({ enabled: false });
+  const userId = me.data?.user.id ?? null;
+  useTopic(enabled && userId ? topic("user", userId) : null, (frame) => {
+    if (frame.op !== "ev" || frame.type !== EventTypes.approvalRequestUpdated) return;
+    if (!ApprovalRequestUpdatedEvent.safeParse(frame.data).success) return;
+    void qc.invalidateQueries({ queryKey: hrKeys.myPayouts });
+  });
+  return useQuery({
+    queryKey: hrKeys.myPayouts,
+    enabled,
+    queryFn: ({ signal }) => api.get("/api/v1/hr/payouts/mine", { schema: HrMyPayouts, signal }),
+    retry: noRetryOn4xx,
+    refetchInterval: 60_000,
   });
 }
