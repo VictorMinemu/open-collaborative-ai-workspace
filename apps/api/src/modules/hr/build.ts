@@ -4,7 +4,15 @@ import {
   type HrEngineOutput,
   MAX_GROUP_PARTICIPANTS,
 } from "@ocw/contracts";
-import { conversations, hrMonths, hrSettings, type Tx, tenantOf, withSavepoint } from "@ocw/db";
+import {
+  approvalRequests,
+  conversations,
+  hrMonths,
+  hrSettings,
+  type Tx,
+  tenantOf,
+  withSavepoint,
+} from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { ZodError } from "zod";
 import type { Core } from "../../core";
@@ -92,6 +100,20 @@ export async function runBuild(
 ): Promise<void> {
   const { core } = deps;
   await core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
+    // Lock order (Pitfall 5): a confirm locks its request, then (in `apply`) the month. The job takes the same order:
+    // the current pending request first, then the month, so a confirm racing a rebuild waits instead of deadlocking.
+    const [peek] = await tx
+      .select({ approvalRequestId: hrMonths.approvalRequestId })
+      .from(hrMonths)
+      .where(eq(hrMonths.id, data.monthId))
+      .limit(1);
+    if (peek?.approvalRequestId) {
+      await tx
+        .select({ id: approvalRequests.id })
+        .from(approvalRequests)
+        .where(eq(approvalRequests.id, peek.approvalRequestId))
+        .for("update");
+    }
     const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.id, data.monthId)).for("update");
     if (!month || !(MONTH_STATUSES_OPEN as readonly string[]).includes(month.status)) return;
     const settings = await readHrSettingsRow(tx);
