@@ -1,6 +1,7 @@
 // Onboarding page logic (bundled local renderer, talks to main only via window.ocwOnboarding).
 
 import type { OnboardingStatus, RuntimeInfo } from "../../shared/ipc";
+import { onboardingRuntimeState } from "../../shared/runtime-state";
 import { updatePanel } from "../../shared/update-panel";
 
 interface Defaults {
@@ -84,11 +85,9 @@ function guessApi(web: string): string {
   }
 }
 
-function runtimeState(r: RuntimeInfo | undefined): { tone: string; text: string } {
-  if (!r) return { tone: "off", text: "Checking…" };
-  if (!r.installed) return { tone: "off", text: "Not installed" };
-  if (!r.loggedIn) return { tone: "warn", text: "Installed · sign in required" };
-  return { tone: "ok", text: r.version ? `Ready · v${r.version}` : "Ready" };
+/** 07.18.1 (D-12, D-13): the server's answer (through the daemon) decides, else the device's own login. */
+function runtimeState(r: RuntimeInfo | undefined, s: OnboardingStatus): { tone: string; text: string } {
+  return onboardingRuntimeState(r, r ? s.accountSources?.[r.id] : undefined);
 }
 
 /** An update button's call is running: the button stays disabled until it returns. */
@@ -170,7 +169,7 @@ function renderStatus(s: OnboardingStatus): void {
   const reported = s.runtimes.length > 0;
   for (const id of ["claude-code", "codex"]) {
     const r = s.runtimes.find((x) => x.id === id);
-    const st = reported ? runtimeState(r) : { tone: "off", text: "Checking…" };
+    const st = reported ? runtimeState(r, s) : { tone: "off", text: "Checking…" };
     set(id, st.tone, st.text);
   }
 }
