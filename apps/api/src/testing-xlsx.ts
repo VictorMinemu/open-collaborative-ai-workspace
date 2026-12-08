@@ -78,7 +78,9 @@ export async function workbookBytes(spec: XlsxSpec): Promise<Uint8Array> {
   for (const sheet of spec.sheets) {
     const ws = wb.addWorksheet(sheet.name);
     sheet.rows.forEach((row, r) => {
-      row.forEach((value, c) => apply(ws.getCell(r + 1, c + 1), value));
+      row.forEach((value, c) => {
+        apply(ws.getCell(r + 1, c + 1), value);
+      });
     });
     for (const range of sheet.merges ?? []) ws.mergeCells(range);
   }
@@ -130,7 +132,17 @@ function assembleZip(entries: readonly Packed[]): Uint8Array {
     ];
     const local = Buffer.concat([u32(0x04034b50), ...common, e.name]);
     central.push(
-      Buffer.concat([u32(0x02014b50), u16(20), ...common, u16(0), u16(0), u16(0), u32(0), u32(offset), e.name]),
+      Buffer.concat([
+        u32(0x02014b50),
+        u16(20),
+        ...common,
+        u16(0),
+        u16(0),
+        u16(0),
+        u32(0),
+        u32(offset),
+        e.name,
+      ]),
     );
     parts.push(local, Buffer.from(e.compressed));
     offset += local.length + e.compressed.length;
@@ -154,7 +166,13 @@ export function zipBytes(entries: readonly ZipEntry[]): Uint8Array {
   return assembleZip(
     entries.map((e) => {
       const data = typeof e.data === "string" ? Buffer.from(e.data, "utf8") : Buffer.from(e.data);
-      return { name: Buffer.from(e.name, "utf8"), method: 0, crc: crc32(data), compressed: data, declaredSize: data.length };
+      return {
+        name: Buffer.from(e.name, "utf8"),
+        method: 0,
+        crc: crc32(data),
+        compressed: data,
+        declaredSize: data.length,
+      };
     }),
   );
 }
@@ -191,7 +209,13 @@ export async function zipBombBytes(
   await done;
   const plain = (name: string, text: string): Packed => {
     const data = Buffer.from(text, "utf8");
-    return { name: Buffer.from(name), method: 0, crc: crc32(data), compressed: data, declaredSize: data.length };
+    return {
+      name: Buffer.from(name),
+      method: 0,
+      crc: crc32(data),
+      compressed: data,
+      declaredSize: data.length,
+    };
   };
   return assembleZip([
     plain("[Content_Types].xml", CONTENT_TYPES),
@@ -208,5 +232,13 @@ export async function zipBombBytes(
 
 /** The first bytes of a password-protected workbook: an OLE/CFB container (EncryptedPackage), not a zip. */
 export const ENCRYPTED_WORKBOOK: Uint8Array = new Uint8Array([
-  0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ...Array.from({ length: 504 }, (_, i) => (i * 37) & 0xff),
+  0xd0,
+  0xcf,
+  0x11,
+  0xe0,
+  0xa1,
+  0xb1,
+  0x1a,
+  0xe1,
+  ...Array.from({ length: 504 }, (_, i) => (i * 37) & 0xff),
 ]);
