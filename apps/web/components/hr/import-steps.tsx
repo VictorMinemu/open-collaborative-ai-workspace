@@ -192,10 +192,19 @@ export function Notice({
 }
 
 /** A table that scrolls inside its own bordered box (never the page sideways), with a hint on phones. */
-function ScrollBox({ children }: { children: ReactNode }) {
+function ScrollBox({ children, label = "Table" }: { children: ReactNode; label?: string }) {
   return (
     <div className="grid min-w-0 gap-1">
-      <div className="min-w-0 overflow-x-auto rounded-lg border">{children}</div>
+      {/* Focusable so a keyboard can scroll it (axe scrollable-region-focusable), named so the stop is announced. */}
+      <div
+        role="region"
+        aria-label={label}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be reachable by keyboard (axe)
+        tabIndex={0}
+        className="min-w-0 overflow-x-auto rounded-lg border outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+      >
+        {children}
+      </div>
       <p className="text-muted-foreground text-xs sm:hidden">{SCROLL_HINT}</p>
     </div>
   );
@@ -606,7 +615,7 @@ function SheetSelect({
 
 function SamplesTable({ sheet }: { sheet: HrImportSheetSummary }) {
   return (
-    <ScrollBox>
+    <ScrollBox label={`First rows of ${sheet.name}`}>
       <table className="w-max min-w-full text-[13px]">
         <caption className="border-b bg-muted/30 px-3 py-2 text-left font-medium">
           {`${sheet.name} · ${plural(sheet.rowCount, "row", "rows")}`}
@@ -1308,7 +1317,7 @@ export type ApplyOutcome =
 
 function PeriodTable({ period, names }: { period: HrImportPeriod; names: ReadonlyMap<string, string> }) {
   return (
-    <ScrollBox>
+    <ScrollBox label={`${periodLabel(period.period)} lines`}>
       <table className="w-max min-w-full text-[13px]" data-testid="hr-import-period">
         <caption className="border-b bg-muted/30 px-3 py-2 text-left font-medium">
           {`${periodLabel(period.period)} · ${plural(period.lines.length, "line", "lines")}`}
