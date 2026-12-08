@@ -16,10 +16,13 @@ import {
   emptyDraft,
   MapColumnsView,
   type MappingDraft,
+  mappingToDraft,
   PreviewView,
   ResolveNamesView,
   rowErrorText,
+  SCROLL_HINT,
   StepHeader,
+  TemplatesView,
   TOO_LARGE_LINE,
   UploadStepView,
 } from "./import-steps";
@@ -505,5 +508,138 @@ describe("Confirm", () => {
     );
     expect(text(html)).toContain("Something changed since this preview. Make a new preview.");
     expect(buttonTag(html, "Make a new preview")).not.toBe("");
+  });
+});
+
+const template = {
+  id: ID(20),
+  name: "Old payroll",
+  mapping: {
+    people: { sheet: "People", name: "Name", group: { fixed: ID(30) } },
+    monthly: { sheet: "Monthly", person: "Employee", period: "Month", concept: "Concept", amount: "Amount" },
+    concepts: { Salary: "base" as const },
+    decimalSeparator: "," as const,
+    defaultCurrency: "EUR" as const,
+  },
+};
+
+function templatesView(over: Partial<Parameters<typeof TemplatesView>[0]> = {}) {
+  return renderToStaticMarkup(
+    <TemplatesView
+      templates={[template]}
+      suggested={null}
+      selectedId={null}
+      name=""
+      canSave={false}
+      saving={false}
+      error={null}
+      savedLine={null}
+      confirmDeleteId={null}
+      onSelect={noop}
+      onApply={noop}
+      onDismiss={noop}
+      onName={noop}
+      onSave={noop}
+      onAskDelete={noop}
+      onCancelDelete={noop}
+      onDelete={noop}
+      {...over}
+    />,
+  );
+}
+
+describe("templates", () => {
+  it("offers the suggested mapping by name, applied only on a tap", () => {
+    const html = templatesView({ suggested: template });
+    expect(text(html)).toContain("Use the saved mapping “Old payroll”?");
+    expect(buttonTag(html, "Apply")).not.toBe("");
+    expect(buttonTag(html, "Not now")).not.toBe("");
+  });
+
+  it("use one from a list, save the current choices under a name", () => {
+    const html = templatesView({ canSave: false });
+    expect(selectOptions(html, "hr-import-template")).toEqual(["Choose a template", "Old payroll"]);
+    expect(labelFor(html, "hr-import-template-name")).toBe("Template name");
+    expect(text(html)).toContain("Save these choices as a template");
+    expect(buttonTag(html, "Save template")).toContain('disabled=""');
+    expect(buttonTag(templatesView({ canSave: true, name: "Q1" }), "Save template")).not.toContain(
+      'disabled=""',
+    );
+  });
+
+  it("deleting a template asks first", () => {
+    expect(buttonTag(templatesView(), "Delete Old payroll")).not.toBe("");
+    const asking = templatesView({ confirmDeleteId: ID(20) });
+    expect(text(asking)).toContain("Delete “Old payroll”?");
+    expect(buttonTag(asking, "Delete")).not.toBe("");
+    expect(buttonTag(asking, "Keep")).not.toBe("");
+  });
+
+  it("a template fills the selects and comes back unchanged, fixed values included", () => {
+    const draft = mappingToDraft(template.mapping);
+    expect(draft.people.fields.group).toEqual({ fixed: ID(30) });
+    expect(draft.decimalSeparator).toBe(",");
+    expect(draftToMapping(draft)).toEqual(template.mapping);
+    const html = renderToStaticMarkup(
+      <MapColumnsView
+        sheets={parsed.sheets}
+        draft={draft}
+        check={null}
+        onChange={noop}
+        onCheck={noop}
+        onNext={noop}
+        onBack={noop}
+      />,
+    );
+    expect(html).toMatch(/<option value="c:Employee" selected="">Employee<\/option>/);
+    expect(selectOptions(html, "hr-import-people-group")).toContain("Same for everyone (from the template)");
+  });
+
+  it("a template column this file lacks stays visible, never silently dropped", () => {
+    const draft: MappingDraft = {
+      ...emptyDraft(),
+      monthly: {
+        sheet: "Monthly",
+        fields: { person: "Worker", period: "Month", concept: "Concept", amount: "Amount" },
+      },
+    };
+    const html = renderToStaticMarkup(
+      <MapColumnsView
+        sheets={parsed.sheets}
+        draft={draft}
+        check={null}
+        onChange={noop}
+        onCheck={noop}
+        onNext={noop}
+        onBack={noop}
+      />,
+    );
+    expect(selectOptions(html, "hr-import-monthly-person")).toContain("Worker (not in this file)");
+  });
+});
+
+describe("phones (390 px)", () => {
+  const html = renderToStaticMarkup(
+    <MapColumnsView
+      sheets={parsed.sheets}
+      draft={mapped}
+      check={check()}
+      onChange={noop}
+      onCheck={noop}
+      onNext={noop}
+      onBack={noop}
+    />,
+  );
+
+  it("every select and button is 44 px tall on phones", () => {
+    for (const tag of html.match(/<select[^>]*>/g) ?? []) expect(tag).toContain("h-11");
+    for (const label of ["Back", "Next", "Check columns"]) expect(buttonTag(html, label)).toContain("h-11");
+  });
+
+  it("the primary button is full width on phones; tables scroll inside a bordered box with a hint", () => {
+    expect(html).toContain("max-sm:[&amp;&gt;*]:w-full");
+    expect(html).toMatch(/class="[^"]*overflow-x-auto[^"]*border/);
+    expect(text(html)).toContain(SCROLL_HINT);
+    expect(html).toMatch(/<section[^>]*class="[^"]*min-w-0/);
   });
 });
