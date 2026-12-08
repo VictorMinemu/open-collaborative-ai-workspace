@@ -7002,6 +7002,10 @@ export const hrPersonProfile = appSchema.table(
       foreignColumns: [t.organizationId, t.id],
     }),
     index("hr_person_profile_person_idx").on(t.organizationId, t.personId, t.createdAt),
+    // A proposal is confirmed at most once, even by concurrent inserts the guard's EXISTS cannot see (review IN-02).
+    uniqueIndex("hr_person_profile_confirms_uq")
+      .on(t.organizationId, t.confirms)
+      .where(sql`confirms is not null`),
     // `HR_PROFILE_LIMITS.valuesBytes` of the contracts.
     check(
       "hr_person_profile_values_ck",

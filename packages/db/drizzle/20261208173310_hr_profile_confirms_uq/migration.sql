@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "hr_person_profile_confirms_uq" ON "app"."hr_person_profile" ("organization_id","confirms") WHERE confirms is not null;
