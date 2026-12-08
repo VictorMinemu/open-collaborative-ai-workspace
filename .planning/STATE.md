@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Completed 07.18.1-07-PLAN.md
-last_updated: "2026-12-08T16:41:48.256Z"
+stopped_at: Completed 07.18.1-08-PLAN.md
+last_updated: "2026-12-08T17:03:27.789Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 07.18.1 execution started
-state_head: aa8f55fdf2689f696a3a1e5802ec9ec85c672fe8
+state_head: 947cd35914e9a6f9eba45e8d87e8dfd96a302808
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 517
+  completed_plans: 518
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 ## Current Position
 
 Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 8 of 17
+Plan: 9 of 17
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
@@ -68,6 +68,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 07.18.1 P05 | 10 min | 2 tasks | 11 files |
 | Phase 07.18.1 P06 | 22min | 3 tasks | 11 files |
 | Phase 07.18.1 P07 | 20min | 3 tasks | 10 files |
+| Phase 07.18.1 P08 | 20min | 3 tasks | 17 files |
 
 ## Accumulated Context
 
@@ -98,6 +99,8 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-06: Claude relaunches for a proxy credential only when the launched one has < 4 h left and a newer one is held; another proxy accountId never relaunches
 - [Phase 07.18.1]: 07.18.1-06: proxied sessions send no session.account_limited/account.usage; fast mode always off through the proxy
 - [Phase 07.18.1]: 07.18.1-07: proxy devices get { kind: proxy } with a 12 h model-proxy JWT minted per sent frame (session, device, org, runtime); account_unavailable recovery stays token-only so a proxy mint failure never loops
+- [Phase 07.18.1]: 07.18.1-08: a dead server_chatgpt grant wipes its sealed secret in place ({}); shape check keeps secret_id on live rows
+- [Phase 07.18.1]: 07.18.1-08: one SIWC refresher (refreshPlanTokenSerialized + PlanCredentialStore) serves member and pool ChatGPT credentials
 
 ### Pending Todos
 
@@ -149,6 +152,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T16:41:47.139Z
-Stopped at: Completed 07.18.1-07-PLAN.md
+Last session: 2026-12-08T17:03:26.682Z
+Stopped at: Completed 07.18.1-08-PLAN.md
 Resume file: None
