@@ -11,6 +11,7 @@ import {
   type SessionAudienceInput,
   type SessionSettingsPatch,
   slashDisposition,
+  UPDATE_FOR_POOL_TEXT,
   type WorkSession,
 } from "@ocw/contracts";
 import {
@@ -26,7 +27,7 @@ import {
 import { eq, max, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
-import { noAccountSentence } from "../account-pool";
+import { noAccountSentence, previewAccountSources } from "../account-pool";
 import { linkWorkPromptAttachments } from "../artifact";
 import { type DeviceHub, deviceFacts, loadDeviceAccess } from "../device";
 import { AuthzDeniedError, orgResource, type PermissionService } from "../organization";
@@ -373,7 +374,18 @@ export async function createWorkSession(
   // PD-16: no usable account → the device's own login when fallback is on and it is signed in; otherwise refused. A
   // provider with no live account at all keeps today's answer for a device that is not signed in.
   const none = picked && "none" in picked ? picked : null;
-  if (none && (!none.policy.fallbackToDeviceLogin || (!runtime.loggedIn && !none.poolEmpty))) {
+  const refusedNoAccount =
+    none !== null && (!none.policy.fallbackToDeviceLogin || (!runtime.loggedIn && !none.poolEmpty));
+  // 07.18.1 (D-13): a start about to be refused where only an app update would let the pool serve says so, with the
+  // same rule `GET /devices` shows (never a second one). It changes only the sentence of a refusal, never whether a
+  // start that would run today runs.
+  if (!poolAccount && (refusedNoAccount || !runtime.loggedIn) && svc.pool) {
+    const preview = await previewAccountSources(tx, { deviceId: d.id, now: new Date() });
+    if (preview?.[runtimeId].source === "update_needed") {
+      return { ok: false, code: "runtime_unavailable", message: UPDATE_FOR_POOL_TEXT };
+    }
+  }
+  if (none && refusedNoAccount) {
     return { ok: false, code: "no_account", message: noAccountSentence(none.earliestReset) };
   }
   if (!poolAccount && !runtime.loggedIn) {

@@ -11,6 +11,7 @@ import {
   invite,
   pairDevice,
 } from "../../testing-workzone";
+import { poolTokenAad } from "../account-pool/tokens";
 
 /**
  * Phase 07.5-08 (D-03, D-04, P-08, APPROVE-03, APPROVE-04): a bot proposes a Work Zone session as a `work_zone` card;
@@ -346,6 +347,27 @@ describe("tracer: a bot proposes, the person who asked starts it (APPROVE-03)", 
 
 const CLAUDE_READY = { id: "claude-code", installed: true, version: "2.1.287", loggedIn: true };
 
+const CODEX_SIGNED_OUT = { id: "codex", installed: true, version: "0.160.0", loggedIn: false };
+
+/** A server-held ChatGPT account (07.18.1 D-08), sealed with the pool AAD through the API's own secret service. */
+async function seedServerChatgpt(label: string): Promise<string> {
+  const id = randomUUID();
+  const secretId = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+    stack.built.core.secrets.putSealed(tx, {
+      name: `account_pool:${id}`,
+      kind: "pool_token",
+      provider: "openai",
+      value: JSON.stringify({ accessToken: `chatgpt-${randomUUID()}`, refreshToken: randomUUID() }),
+      aad: poolTokenAad(orgId, id),
+    }),
+  );
+  await su.query(
+    "insert into app.account_pool_accounts (id, organization_id, provider, kind, label, secret_id) values ($1, $2, 'chatgpt', 'server_chatgpt', $3, $4)",
+    [id, orgId, label, secretId],
+  );
+  return id;
+}
+
 /** A device seeded directly (no connection), with one project on it. */
 async function seedDevice(o: {
   owner: string;
@@ -584,6 +606,42 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
       expect((await detail(sam, p.approvalId)).view).toMatchObject({ startBlocked: null });
     } finally {
       await ok(victor.request("DELETE", `/api/v1/account-pool/accounts/${account.id}`));
+      await expirePending();
+    }
+  });
+
+  it("07.18.1 (D-13): a 07.18 device that needs the update for Codex is unavailable; signed in, it stays available", async () => {
+    const t = await seedDevice({
+      owner: samId,
+      name: "Codex Pool Mac",
+      runtimeInfo: [CLAUDE_READY, CODEX_SIGNED_OUT],
+      project: "codex-pool-repo",
+    });
+    // A 07.18 daemon: pool support, no model proxy; only a server-held ChatGPT account is ready.
+    await su.query("update app.devices set account_pool_version = 1 where id = $1", [t.deviceId]);
+    const g = await seedServerChatgpt("Server ChatGPT");
+    try {
+      await refused(await freshTurn(), { ...t, runtime: "codex" }, "runtime_unavailable");
+      const runtimesOf = async () => {
+        const eventId = await freshTurn();
+        const list = await cell("/work-zone/projects", { eventId, agentId: samBotId });
+        return (list.body.projects as Json[]).find((p) => p.projectId === t.projectId)?.runtimes;
+      };
+      expect(await runtimesOf()).toEqual([
+        { id: "claude-code", label: "Claude Code", available: true },
+        { id: "codex", label: "Codex", available: false },
+      ]);
+      // Its own Codex login signed in and fallback on: today's answer, available.
+      await su.query("update app.devices set runtime_info = $2 where id = $1", [
+        t.deviceId,
+        JSON.stringify([CLAUDE_READY, { ...CODEX_SIGNED_OUT, loggedIn: true }]),
+      ]);
+      expect(await runtimesOf()).toEqual([
+        { id: "claude-code", label: "Claude Code", available: true },
+        { id: "codex", label: "Codex", available: true },
+      ]);
+    } finally {
+      await su.query("update app.account_pool_accounts set removed_at = now() where id = $1", [g]);
       await expirePending();
     }
   });

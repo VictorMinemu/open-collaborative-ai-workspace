@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { UPDATE_FOR_POOL_TEXT } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
@@ -439,5 +440,62 @@ describe("account.sources: a proxy device knows what serves it (D-12, discretion
       for (const row of stored.rows) expect(row.text).not.toContain(token);
       for (const line of logs) expect(line).not.toContain(token);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------- Task 3: starts
+
+/** Sam starts a session of `runtime` on `dev` over HTTP; the raw answer. */
+const startOn = (dev: Dev, runtime: "claude-code" | "codex") =>
+  sam.request("POST", "/api/v1/work-sessions", { projectId: dev.projectId, runtime });
+
+/** The start was refused because only an update would let the pool serve (D-13). */
+async function expectUpdateRefusal(dev: Dev, runtime: "claude-code" | "codex") {
+  const r = await startOn(dev, runtime);
+  expect(r.status, JSON.stringify(r.body)).toBe(409);
+  expect(r.body!.error).toMatchObject({ code: "runtime_unavailable", message: UPDATE_FOR_POOL_TEXT });
+}
+
+describe("starts say the same thing as the device list (D-13)", () => {
+  it("a 07.18 app: Codex needs the update; Claude still starts on the token (07.18 path)", async () => {
+    const { a } = await seedOwnerCase();
+    await expectUpdateRefusal(d2, "codex");
+    const claude = await ok(startOn(d2, "claude-code"));
+    expect(claude.poolAccount).toMatchObject({ id: a, provider: "claude" });
+    expect((await d2.device.command("session.start", claude.id as string)).payload.account).toMatchObject({
+      kind: "token",
+      accountId: a,
+    });
+  });
+
+  it("a pre-07.18 app not signed in needs the update; signed in, it starts on its own login", async () => {
+    await seedOwnerCase();
+    await expectUpdateRefusal(d3, "claude-code");
+    await expectUpdateRefusal(d3, "codex");
+    for (const runtime of ["claude-code", "codex"] as const) {
+      const s = await ok(startOn(d4, runtime));
+      expect(s.poolAccount ?? null).toBeNull();
+    }
+  });
+
+  it("regression (D-02): a 07.18 app with Codex signed in starts on its own login while fallback is on", async () => {
+    await seedOwnerCase();
+    const s = await ok(startOn(d2s, "codex"));
+    expect(s.poolAccount ?? null).toBeNull();
+    await setPolicy("chatgpt", { fallbackToDeviceLogin: false });
+    await expectUpdateRefusal(d2s, "codex");
+  });
+
+  it("a proxy app runs both runtimes on the pool", async () => {
+    const { a, g } = await seedOwnerCase();
+    expect((await ok(startOn(d1, "claude-code"))).poolAccount).toMatchObject({ id: a });
+    expect((await ok(startOn(d1, "codex"))).poolAccount).toMatchObject({ id: g });
+  });
+
+  it("regression: without anything the pool could serve, a signed-out start keeps today's sentence", async () => {
+    const r = await startOn(d3, "codex");
+    expect(r.status).toBe(409);
+    expect(r.body!.error).toMatchObject({ code: "runtime_unavailable" });
+    expect((r.body!.error as Json).message).not.toBe(UPDATE_FOR_POOL_TEXT);
   });
 });
