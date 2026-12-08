@@ -65,6 +65,8 @@ export interface HrNotifyData {
   step: HrNotifyStep | "question" | "import_preview";
   questionId: string | null;
   importId?: string;
+  /** 07.21 review WR-02: the preview an `import_preview` job explains (a superseded one posts nothing). */
+  previewHash?: string;
 }
 
 export interface NotifyDeps {
