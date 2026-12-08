@@ -117,6 +117,35 @@ describe("HR import properties", () => {
     );
   });
 
+  it("reordering the rows changes nothing but the row numbers of errors", () => {
+    /** Fisher-Yates with a small LCG: a deterministic permutation per seed. */
+    function shuffled<T>(list: readonly T[], seed: number): T[] {
+      const out = [...list];
+      let s = seed >>> 0;
+      for (let i = out.length - 1; i > 0; i--) {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        const j = s % (i + 1);
+        [out[i], out[j]] = [out[j] as T, out[i] as T];
+      }
+      return out;
+    }
+    const withoutRows = (wb: HrImportWorkbook) => {
+      const { errors, ...rest } = previewOf(wb);
+      return { ...rest, errors: errors.map((e) => `${e.sheet}:${e.code}`).sort() };
+    };
+    fc.assert(
+      fc.property(workbook, fc.integer(), (wb, seed) => {
+        const permuted = { sheets: wb.sheets.map((s) => ({ ...s, rows: shuffled(s.rows, seed) })) };
+        const a = withoutRows(wb);
+        const b = withoutRows(permuted);
+        // The kept errors are the first 200 by row; compare only when none were dropped.
+        fc.pre(a.counts.errors <= 200);
+        expect(b).toEqual(a);
+      }),
+      { numRuns: 300 },
+    );
+  });
+
   it("the canonical form is the same when the builder runs again", () => {
     fc.assert(
       fc.property(workbook, (wb) => {
