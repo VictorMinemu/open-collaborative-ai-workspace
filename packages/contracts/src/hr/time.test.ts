@@ -18,6 +18,8 @@ import {
   HrTimeDayView,
   type HrTimeEventFact,
   HrTimeRules,
+  HrTimeWeek,
+  HrTimeWeekQuery,
   isScheduledDay,
   needsManagerApproval,
   nextClockStatus,
@@ -455,5 +457,104 @@ describe("HR time · corrections and views (D-21, PD-08 … PD-10)", () => {
     expect(HrMyTime.parse(mine)).toEqual(mine);
     const sixDays = { ...mine, week: { ...mine.week, days: days.slice(0, 6) } };
     expect(HrMyTime.safeParse(sixDays).success).toBe(false);
+  });
+});
+
+describe("HR time · the team week (D-33, 07.20-16)", () => {
+  const cell = (date: string, over: Record<string, unknown> = {}) => ({
+    date,
+    state: "worked",
+    workedMinutes: 480,
+    expectedMinutes: 480,
+    anomalies: [],
+    leave: null,
+    holiday: null,
+    corrected: false,
+    review: false,
+    ...over,
+  });
+
+  it("takes a Monday start, a group, a person and only anomalies or missing clock-outs", () => {
+    expect(HrTimeWeekQuery.parse({ start: "2026-11-30", only: "missing" })).toEqual({
+      start: "2026-11-30",
+      only: "missing",
+    });
+    expect(HrTimeWeekQuery.parse({})).toEqual({});
+    expect(HrTimeWeekQuery.safeParse({ start: "2026-12-02" }).success).toBe(false);
+    expect(HrTimeWeekQuery.safeParse({ start: "2026-02-30" }).success).toBe(false);
+    expect(HrTimeWeekQuery.safeParse({ only: "late" }).success).toBe(false);
+    expect(HrTimeWeekQuery.safeParse({ workedMinutes: "60" }).success).toBe(false);
+  });
+
+  it("a week is seven server-derived cells per person with the totals; seven days exactly", () => {
+    const dates = [
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+    ];
+    const week = {
+      start: "2026-11-30",
+      today: "2026-12-07",
+      days: dates,
+      rows: [
+        {
+          personId: id(70),
+          displayName: "Ana Ruiz",
+          usesClock: true,
+          cells: [
+            cell(dates[0] as string, { workedMinutes: 485, corrected: true }),
+            cell(dates[1] as string, {
+              state: "missing_out",
+              workedMinutes: 252,
+              anomalies: ["unclosed_day"],
+            }),
+            cell(dates[2] as string, {
+              state: "leave",
+              workedMinutes: null,
+              expectedMinutes: 0,
+              leave: { typeKey: "vacation", label: "Vacation", half: false, status: "approved" },
+            }),
+            cell(dates[3] as string, {
+              state: "holiday",
+              workedMinutes: null,
+              expectedMinutes: 0,
+              holiday: "Founders Day",
+            }),
+            cell(dates[4] as string, {
+              state: "no_entry",
+              workedMinutes: null,
+              anomalies: ["no_entry"],
+              review: true,
+            }),
+            cell(dates[5] as string, { state: "off", workedMinutes: null, expectedMinutes: 0 }),
+            cell(dates[6] as string, { state: "off", workedMinutes: null, expectedMinutes: 0 }),
+          ],
+          totalMinutes: 737,
+          expectedMinutes: 1440,
+          deviation: "hours_under",
+        },
+      ],
+    };
+    expect(HrTimeWeek.parse(week)).toEqual(week);
+    const row = week.rows[0];
+    const six = { ...week, rows: [{ ...row, cells: row?.cells.slice(0, 6) }] };
+    expect(HrTimeWeek.safeParse(six).success).toBe(false);
+    const badState = { ...week, rows: [{ ...row, cells: row?.cells.map((c) => ({ ...c, state: "late" })) }] };
+    expect(HrTimeWeek.safeParse(badState).success).toBe(false);
+    const badLeave = {
+      ...week,
+      rows: [
+        {
+          ...row,
+          cells: row?.cells.map((c) => (c.leave ? { ...c, leave: { ...c.leave, status: "rejected" } } : c)),
+        },
+      ],
+    };
+    expect(HrTimeWeek.safeParse(badLeave).success).toBe(false);
+    expect(HrTimeWeek.safeParse({ ...week, days: dates.slice(0, 6) }).success).toBe(false);
   });
 });
