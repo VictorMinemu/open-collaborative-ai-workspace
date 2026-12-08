@@ -1945,9 +1945,29 @@ export class WorkSessionService implements DeviceSessionHandler {
    */
   private async prepareAccount(tx: Tx, cmd: DeviceCommandRow): Promise<CommandPlan["account"]> {
     if (!this.deps.pool || (cmd.kind !== "session.start" && cmd.kind !== "prompt")) return undefined;
+    const storedProxy = proxyAccountOf(cmd.payload);
+    const storedToken = storedProxy ? null : tokenAccountOf(cmd.payload);
+    if (!storedProxy && !storedToken) return undefined;
+    // 07.18.1 review WR-02 (D-02): the form is decided now, when the command is sent, from what the device announces
+    // now, never from the form stored when it was queued. A command queued for a 07.18 daemon that self-updated and
+    // came back announcing the proxy is sent in the proxy form, so the setup-token never leaves the server for a
+    // proxy device; one queued in the proxy form for a device that went back to an older daemon gets the 07.18 form.
+    const [d] = await tx
+      .select({ modelProxy: devices.modelProxyVersion })
+      .from(devices)
+      .where(eq(devices.id, cmd.deviceId));
+    const modelProxy = d !== undefined && d.modelProxy !== null;
     // 07.18.1 (D-02, D-04): a proxy account carries no account credential; the credential the device gets binds the
-    // session, this device, the organization and the runtime, read here and minted after the commit.
-    const proxy = proxyAccountOf(cmd.payload);
+    // session, this device, the organization and the runtime, read here and minted after the commit. A stored `token`
+    // form only ever names a Claude token account (PD-02), whose proxy form is the Claude one.
+    const proxy: StoredProxyAccount | null = !modelProxy
+      ? null
+      : (storedProxy ?? {
+          kind: "proxy",
+          accountId: storedToken!.accountId,
+          label: storedToken!.label,
+          provider: "claude",
+        });
     if (proxy) {
       const [s] = cmd.workSessionId
         ? await tx
@@ -1966,9 +1986,14 @@ export class WorkSessionService implements DeviceSessionHandler {
           : null;
       return { kind: "proxy", stored: proxy, claims };
     }
-    const stored = tokenAccountOf(cmd.payload);
-    if (!stored) return undefined;
-    const row = await this.deps.pool.get(tx, stored.accountId);
+    // A device without the proxy: the 07.18 token form only (a `server_chatgpt` account has none: unavailable).
+    const accountId = (storedToken ?? storedProxy)!.accountId;
+    const row = await this.deps.pool.get(tx, accountId);
+    const stored: StoredTokenAccount = storedToken ?? {
+      kind: "token",
+      accountId,
+      label: row?.label ?? storedProxy!.label,
+    };
     const token = row && row.kind === "token" ? await this.deps.pool.open(tx, row) : null;
     return { kind: "token", stored, token };
   }

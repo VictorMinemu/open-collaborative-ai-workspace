@@ -521,6 +521,53 @@ describe("after the first byte, throttles, dead credentials and the switch cap (
     expect(await auditOf("account_pool.limited", id)).toEqual([]);
   });
 
+  it("review WR-02: a start queued for a 07.18 daemon that comes back announcing the proxy is sent in the proxy form, never with the setup-token", async () => {
+    const a = await addToken("A", TA);
+    const paired = await pairDevice(stack, sam, "Updating Mac");
+    const before = await FakeDevice.connect(stack.baseUrl, paired.token, undefined, { accountPool: 1 });
+    let after: FakeDevice | null = null;
+    try {
+      before.send({
+        type: "projects.sync",
+        projects: [{ localId: "lp_upd", name: "upd-repo", gitRemote: null, defaultBranch: "main" }],
+      });
+      await before.next((f) => f.type === "projects.ack");
+      const all = (await ok(sam.request("GET", "/api/v1/projects"))).projects as Json[];
+      const updProject = all.find((p) => p.name === "upd-repo")!.id as string;
+      const created = await ok(
+        sam.request("POST", "/api/v1/work-sessions", { projectId: updProject, runtime: "claude-code" }),
+      );
+      const id = created.id as string;
+      // Sent to the 07.18 daemon in the token form; never acked: the daemon self-updates and restarts.
+      const first = await before.command("session.start", id);
+      expect((first.payload.account as Json).kind).toBe("token");
+      await before.close();
+
+      after = await FakeDevice.connect(stack.baseUrl, paired.token, undefined, {
+        accountPool: 1,
+        modelProxy: 1,
+        claudeLoggedIn: false,
+        codexLoggedIn: false,
+      });
+      const again = await after.command("session.start", id);
+      const account = again.payload.account as Json;
+      expect(account).toMatchObject({ kind: "proxy", accountId: a, label: "A", provider: "claude" });
+      expect(typeof account.token).toBe("string");
+      expect(account).not.toHaveProperty("oauthToken");
+      expect(JSON.stringify(again)).not.toContain(TA);
+      expect(await stack.built.core.identity.verifyModelProxyToken(account.token as string)).toMatchObject({
+        use: "session",
+        sub: id,
+        dev: paired.deviceId,
+        rt: "claude-code",
+      });
+      after.ack(again.id);
+    } finally {
+      await before.close().catch(() => {});
+      await after?.close().catch(() => {});
+    }
+  });
+
   it("the same frame still cools the account of a 07.18 token session on a device without the proxy", async () => {
     const a = await addToken("A", TA);
     await addToken("B", TB);
