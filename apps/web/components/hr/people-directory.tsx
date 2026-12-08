@@ -1,6 +1,14 @@
 "use client";
 
-import type { HrGroup, HrPayRoute, HrPersonListItem, HrPersonStatus, HrTerms } from "@ocw/contracts";
+import type {
+  HrGroup,
+  HrInviteIssue,
+  HrOnboardingSummary,
+  HrPayRoute,
+  HrPersonListItem,
+  HrPersonStatus,
+  HrTerms,
+} from "@ocw/contracts";
 import { ChevronRight, Lock, Plus, Search } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
@@ -35,6 +43,52 @@ export interface DirectoryRow {
   /** "1,180.00 USD a month", "By invoice", "No terms yet", "Starts 1 Mar 2027", "…" while loading. */
   pay: string;
   route: string;
+  /** 07.21-12: the onboarding in words ("Invited", "Linked · 2 missing", …); null when the list carries none. */
+  onboarding?: string | null;
+  /** 07.21-12: an open invitation or an unfinished profile of someone still here (the Needs onboarding chip). */
+  needsOnboarding?: boolean;
+}
+
+/** Why no invitation exists, short, for the directory (the person's page says it in full). */
+const ISSUE_SHORT: Record<HrInviteIssue, string> = {
+  not_allowed: "needs someone who can invite",
+  already_member: "already a member",
+  account_exists: "has an account",
+  failed: "could not be created",
+};
+
+/**
+ * 07.21-12 (D-28, PD-06): a person's onboarding in words, from the server's summary (the browser never decides
+ * completeness): "No account", "Invited", "Invite expired", "Linked · profile complete", "Linked · 2 missing",
+ * "Not invited: <reason>". Null when the list carries no summary (an older server).
+ */
+export function onboardingLabel(o: HrOnboardingSummary | undefined): string | null {
+  if (!o) return null;
+  if (o.linked) {
+    if (o.profile === "complete") return "Linked · profile complete";
+    if (o.profile === "no_fields") return "Linked";
+    const missing = o.missingCount ?? 0;
+    return missing > 0 ? `Linked · ${missing} missing` : "Linked · profile not started";
+  }
+  switch (o.invitation) {
+    case "pending":
+      return "Invited";
+    case "expired":
+      return "Invite expired";
+    case "accepted":
+      return "Accepted · not linked";
+    case "unavailable":
+      return o.issue ? `Not invited: ${ISSUE_SHORT[o.issue]}` : "Not invited";
+    default:
+      return "No account";
+  }
+}
+
+/** Someone still here with an open invitation, a refused one, or a linked account whose profile is unfinished. */
+function needsOnboarding(o: HrOnboardingSummary | undefined, status: HrPersonStatus): boolean {
+  if (!o || status === "left") return false;
+  if (o.linked) return o.profile === "not_started" || o.profile === "incomplete";
+  return o.invitation !== "none";
 }
 
 function payLine(current: HrTerms | null, next: HrTerms | null): string {
@@ -67,6 +121,8 @@ export function directoryRows(input: {
       status: personStatusLabel(p.status),
       pay: payLine(current, p.nextTerms),
       route: routeId ? (routeName.get(routeId) ?? "—") : "—",
+      onboarding: onboardingLabel(p.onboarding),
+      needsOnboarding: needsOnboarding(p.onboarding, p.status),
     };
   });
 }
@@ -75,6 +131,8 @@ export interface PeopleFilter {
   query: string;
   groupId: string | null;
   status: HrPersonStatus | null;
+  /** 07.21-12: only people who still need onboarding. */
+  needsOnboarding?: boolean;
 }
 
 const NO_FILTER: PeopleFilter = { query: "", groupId: null, status: null };
@@ -86,7 +144,8 @@ export function filterPeople(rows: readonly DirectoryRow[], f: PeopleFilter): Di
     (r) =>
       (q === "" || r.name.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)) &&
       (f.groupId === null || r.groupIds.includes(f.groupId)) &&
-      (f.status === null || r.statusKey === f.status),
+      (f.status === null || r.statusKey === f.status) &&
+      (!f.needsOnboarding || r.needsOnboarding === true),
   );
 }
 
@@ -146,6 +205,10 @@ export function PeopleDirectoryView({
   const shown = filterPeople(rows, filter);
   const set = (p: Partial<PeopleFilter>) => setFilter((f) => ({ ...f, ...p }));
   const live = groups.filter((g) => g.archivedAt === null);
+  const withOnboarding = rows.some((r) => r.onboarding != null);
+  const heads = withOnboarding
+    ? ["Name", "Account", "Group", "Status", "Onboarding", "Current pay", "Route"]
+    : ["Name", "Account", "Group", "Status", "Current pay", "Route"];
 
   if (rows.length === 0) {
     return (
@@ -205,6 +268,14 @@ export function PeopleDirectoryView({
               {personStatusLabel(s)}
             </Chip>
           ))}
+          {withOnboarding ? (
+            <Chip
+              pressed={filter.needsOnboarding === true}
+              onClick={() => set({ needsOnboarding: !filter.needsOnboarding })}
+            >
+              Needs onboarding
+            </Chip>
+          ) : null}
         </div>
       </div>
       {shown.length === 0 ? (
@@ -216,7 +287,7 @@ export function PeopleDirectoryView({
               <caption className="sr-only">People</caption>
               <thead className={HR_TABLE.head}>
                 <tr>
-                  {["Name", "Account", "Group", "Status", "Current pay", "Route"].map((h) => (
+                  {heads.map((h) => (
                     <th key={h} scope="col" className={HR_TABLE.th}>
                       {h}
                     </th>
@@ -245,6 +316,11 @@ export function PeopleDirectoryView({
                     <td className={HR_TABLE.td}>
                       <StatusBadge row={r} />
                     </td>
+                    {withOnboarding ? (
+                      <td className={HR_TABLE.td} data-testid="hr-person-onboarding">
+                        {r.onboarding ?? "—"}
+                      </td>
+                    ) : null}
                     <td className={cn(HR_TABLE.td, "tabular-nums")}>{r.pay}</td>
                     <td className={HR_TABLE.td}>{r.route}</td>
                   </tr>
@@ -272,6 +348,9 @@ export function PeopleDirectoryView({
                       {r.pay}
                       {r.route === "—" ? "" : <span className="text-muted-foreground"> · {r.route}</span>}
                     </span>
+                    {r.onboarding ? (
+                      <span className="text-muted-foreground text-xs">Onboarding: {r.onboarding}</span>
+                    ) : null}
                   </span>
                   <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 </Link>

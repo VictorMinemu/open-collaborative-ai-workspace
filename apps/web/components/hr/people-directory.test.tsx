@@ -2,7 +2,13 @@ import type { HrGroup, HrPayRoute, HrPersonListItem, HrTerms } from "@ocw/contra
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { currentTermsOf, routeIdOf } from "@/lib/hr-people";
-import { directoryRows, EMPTY_PEOPLE_LINE, filterPeople, PeopleDirectoryView } from "./people-directory";
+import {
+  directoryRows,
+  EMPTY_PEOPLE_LINE,
+  filterPeople,
+  onboardingLabel,
+  PeopleDirectoryView,
+} from "./people-directory";
 import { type PersonDraft, PersonForm, personRequest } from "./person-dialog";
 
 /** 07.19 (D-02, D-03, D-11): People › a manager finds and adds people, with or without a workspace account. */
@@ -368,5 +374,97 @@ describe("PersonForm", () => {
     );
     expect(plain).not.toContain('id="hr-person-member"');
     expect(plain).not.toContain('id="hr-terms-basis"');
+  });
+});
+
+describe("onboarding at a glance (07.21-12, D-28, PD-06)", () => {
+  const ob = (o: Partial<NonNullable<HrPersonListItem["onboarding"]>>): HrPersonListItem["onboarding"] => ({
+    invitation: "none",
+    linked: false,
+    profile: "not_started",
+    issue: null,
+    missingCount: 0,
+    ...o,
+  });
+
+  it("says each person's onboarding in words", () => {
+    expect(onboardingLabel(ob({}))).toBe("No account");
+    expect(onboardingLabel(ob({ invitation: "pending" }))).toBe("Invited");
+    expect(onboardingLabel(ob({ invitation: "expired" }))).toBe("Invite expired");
+    expect(onboardingLabel(ob({ invitation: "accepted", linked: true, profile: "complete" }))).toBe(
+      "Linked · profile complete",
+    );
+    expect(
+      onboardingLabel(ob({ invitation: "accepted", linked: true, profile: "incomplete", missingCount: 2 })),
+    ).toBe("Linked · 2 missing");
+    expect(onboardingLabel(ob({ linked: true, profile: "no_fields" }))).toBe("Linked");
+    expect(onboardingLabel(ob({ invitation: "unavailable", issue: "not_allowed" }))).toBe(
+      "Not invited: needs someone who can invite",
+    );
+    expect(onboardingLabel(ob({ invitation: "unavailable", issue: "already_member" }))).toBe(
+      "Not invited: already a member",
+    );
+    expect(onboardingLabel(undefined)).toBeNull();
+  });
+
+  const dana = person(103, { displayName: "Dana Invited", onboarding: ob({ invitation: "pending" }) });
+  const eli = person(104, {
+    displayName: "Eli Linked",
+    userId: ID(901),
+    onboarding: ob({ invitation: "accepted", linked: true, profile: "complete" }),
+  });
+  const fay = person(105, {
+    displayName: "Fay Missing",
+    userId: ID(902),
+    onboarding: ob({ invitation: "accepted", linked: true, profile: "incomplete", missingCount: 2 }),
+  });
+  const gus = person(106, { displayName: "Gus External", onboarding: ob({}) });
+  const hal = person(107, {
+    displayName: "Hal Gone",
+    status: "left",
+    onboarding: ob({ invitation: "expired" }),
+  });
+  const withOnboarding = directoryRows({
+    people: [dana, eli, fay, gus, hal],
+    groups: [],
+    routes: [],
+    memberName: () => "A member",
+  });
+
+  it("Needs onboarding keeps open invitations and unfinished profiles (externals and leavers out)", () => {
+    expect(
+      filterPeople(withOnboarding, { query: "", groupId: null, status: null, needsOnboarding: true }).map(
+        (r) => r.name,
+      ),
+    ).toEqual(["Dana Invited", "Fay Missing"]);
+  });
+
+  it("adds an Onboarding column and a Needs onboarding chip; phones read it in the stacked row", () => {
+    const html = renderToStaticMarkup(
+      <PeopleDirectoryView rows={withOnboarding} groups={[]} onAdd={() => {}} />,
+    );
+    const heads = [...html.matchAll(/<th scope="col"[^>]*>([\s\S]*?)<\/th>/g)].map((m) => text(m[1] ?? ""));
+    expect(heads).toEqual(["Name", "Account", "Group", "Status", "Onboarding", "Current pay", "Route"]);
+    const t = text(html);
+    for (const v of ["Invited", "Linked · profile complete", "Linked · 2 missing", "No account"]) {
+      expect(t).toContain(v);
+    }
+    expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*>Needs onboarding/);
+    const stacked = html.slice(html.indexOf('data-testid="hr-people-stacked"'));
+    expect(text(stacked)).toContain("Linked · 2 missing");
+    const filtered = renderToStaticMarkup(
+      <PeopleDirectoryView
+        rows={withOnboarding}
+        groups={[]}
+        onAdd={() => {}}
+        initialFilter={{ query: "", groupId: null, status: null, needsOnboarding: true }}
+      />,
+    );
+    expect(filtered.match(/data-testid="hr-person-row"/g)).toHaveLength(2);
+    expect(filtered).toMatch(/aria-pressed="true"[^>]*>Needs onboarding/);
+  });
+
+  it("without onboarding in the list (an older server) the rows carry none and the six columns stay", () => {
+    expect(rows.every((r) => r.onboarding === null)).toBe(true);
   });
 });

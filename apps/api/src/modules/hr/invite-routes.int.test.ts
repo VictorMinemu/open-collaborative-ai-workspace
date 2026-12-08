@@ -298,3 +298,69 @@ describe("Invite, Resend and Email it, only for people who may invite (D-43, PD-
     }
   });
 });
+
+describe("the directory shows onboarding at a glance, for managers only (D-28, PD-06, PD-14)", () => {
+  it("GET /hr/people carries each person's onboarding from the HR columns and the latest confirmed profile", async () => {
+    // Pat's invitation ran out (the HR columns decide in lists).
+    const lee = await anotherAdmin("Lee Admin");
+    const pat = (await addPerson(s.admin, { displayName: "Pat Expired", startDate: "2027-02-01" }))
+      .id as string;
+    expect((await invite(lee, pat, { email: "pat.expired@example.test" })).status).toBe(200);
+    await s.su.query("update app.hr_people set invite_expires_at = now() - interval '1 day' where id = $1", [
+      pat,
+    ]);
+
+    const list = await s.admin.request("GET", "/api/v1/hr/people");
+    expect(list.status).toBe(200);
+    const byName = new Map((list.body as unknown as Json[]).map((p) => [p.displayName as string, p]));
+    for (const p of byName.values()) expect(p.onboarding).toBeDefined();
+    expect(byName.get("Lina Sol")!.onboarding).toMatchObject({
+      invitation: "accepted",
+      linked: true,
+      profile: "not_started",
+    });
+    expect(byName.get("Lina Sol")!.onboarding.missingCount).toBeGreaterThan(0);
+    expect(byName.get("Rowan Pike")!.onboarding).toMatchObject({
+      invitation: "pending",
+      linked: false,
+      issue: null,
+    });
+    expect(byName.get("Pat Expired")!.onboarding).toMatchObject({ invitation: "expired", linked: false });
+    expect(byName.get("Iris Twin")!.onboarding).toMatchObject({
+      invitation: "unavailable",
+      issue: "already_member",
+    });
+    expect(byName.get("Kit Moss")!.onboarding).toMatchObject({ invitation: "none", linked: false });
+    // Mara, linked by hand in 07.19's fixture: no invitation, linked.
+    expect(byName.get("Mara Quill")!.onboarding).toMatchObject({ invitation: "none", linked: true });
+
+    // A manager's panel edit fills the profile (`via manager`); the list reads the latest confirmed version.
+    const lina = byName.get("Lina Sol")!.id as string;
+    const view = await s.admin.request("GET", `/api/v1/hr/people/${lina}/profile`);
+    const values: Record<string, string> = {};
+    for (const f of (view.body!.fields as Json[]).filter((x) => x.required)) {
+      values[f.key as string] =
+        f.kind === "date"
+          ? "1990-04-02"
+          : f.kind === "country"
+            ? "ES"
+            : f.kind === "phone"
+              ? "+34600000000"
+              : "Filled";
+    }
+    const saved = await s.admin.request("PUT", `/api/v1/hr/people/${lina}/profile`, { values });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(saved.body!.state).toBe("complete");
+    expect((saved.body!.versions as Json[])[0]).toMatchObject({ via: "manager" });
+    const again = await s.admin.request("GET", "/api/v1/hr/people");
+    const linaRow = (again.body as unknown as Json[]).find((p) => p.id === lina)!;
+    expect(linaRow.onboarding).toMatchObject({ profile: "complete", missingCount: 0 });
+  });
+
+  it("a member's own GET /hr/me carries no onboarding, and the list stays managers-only", async () => {
+    const me = await s.xavi.request("GET", "/api/v1/hr/me");
+    expect(me.status).toBe(200);
+    expect(JSON.stringify(me.body)).not.toContain("onboarding");
+    expect((await s.xavi.request("GET", "/api/v1/hr/people")).status).toBe(403);
+  });
+});

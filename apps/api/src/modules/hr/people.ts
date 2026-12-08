@@ -1,16 +1,20 @@
-import type {
-  HrInvitationState,
-  HrInviteIssue,
-  HrPerson,
-  HrPersonCreate,
-  HrPersonPatch,
-  Invitation,
+import {
+  type HrInvitationState,
+  type HrInviteIssue,
+  type HrOnboardingSummary,
+  type HrPerson,
+  type HrPersonCreate,
+  type HrPersonPatch,
+  type Invitation,
+  missingRequired,
+  profileState,
 } from "@ocw/contracts";
-import { hrGroups, hrPeople, hrPersonGroups, hrSettings, type Tx, tenantOf } from "@ocw/db";
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { hrGroups, hrPeople, hrPersonGroups, hrPersonProfile, hrSettings, type Tx, tenantOf } from "@ocw/db";
+import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import { assertActiveMember } from "./access";
+import { profileFieldsOf, readHrSettingsRow } from "./settings";
 import { rebuildProposedMonths } from "./stale";
 
 /**
@@ -68,6 +72,62 @@ export function invitationStateOf(
   if (live.status === "accepted") return { state: "accepted", issue: null };
   if (live.status !== "pending") return unsent;
   return { state: Date.parse(live.expiresAt) > now ? "pending" : "expired", issue: null };
+}
+
+/**
+ * 07.21-12 (D-28, PD-06, PD-14): each person's onboarding for the managers' directory, in two batched reads (the
+ * invitation columns of `hr_people`; the latest confirmed profile version per person) plus the configured fields,
+ * never one query per person. The invitation comes from the HR columns (`invitationStateOf` without `live`); the
+ * profile's state and how many required fields are empty (never which values). Only the managers' list calls this:
+ * agent tools and a member's own record never carry it (T-07.21-12-05).
+ */
+export async function onboardingSummaries(
+  tx: Tx,
+  personIds: readonly string[],
+): Promise<Map<string, HrOnboardingSummary>> {
+  const out = new Map<string, HrOnboardingSummary>();
+  if (personIds.length === 0) return out;
+  const ids = [...personIds];
+  const people = await tx
+    .select({
+      id: hrPeople.id,
+      userId: hrPeople.userId,
+      invitationId: hrPeople.invitationId,
+      inviteExpiresAt: hrPeople.inviteExpiresAt,
+      inviteIssue: hrPeople.inviteIssue,
+    })
+    .from(hrPeople)
+    .where(inArray(hrPeople.id, ids));
+  const latest = await tx
+    .selectDistinctOn([hrPersonProfile.personId], {
+      personId: hrPersonProfile.personId,
+      values: hrPersonProfile.values,
+    })
+    .from(hrPersonProfile)
+    .where(and(inArray(hrPersonProfile.personId, ids), eq(hrPersonProfile.state, "confirmed")))
+    .orderBy(hrPersonProfile.personId, desc(hrPersonProfile.createdAt), desc(hrPersonProfile.id));
+  const valuesBy = new Map(latest.map((r) => [r.personId, stringValues(r.values)]));
+  const fields = profileFieldsOf(await readHrSettingsRow(tx));
+  for (const p of people) {
+    const values = valuesBy.get(p.id) ?? {};
+    const { state, issue } = invitationStateOf(p);
+    out.set(p.id, {
+      invitation: state,
+      linked: p.userId !== null,
+      profile: profileState(fields, values),
+      issue,
+      missingCount: missingRequired(fields, values).length,
+    });
+  }
+  return out;
+}
+
+/** A stored profile version's values (jsonb), strings only. */
+function stringValues(raw: unknown): Record<string, string> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (typeof v === "string") out[k] = v;
+  return out;
 }
 
 async function groupIdsOf(tx: Tx, personIds: readonly string[]): Promise<Map<string, string[]>> {
