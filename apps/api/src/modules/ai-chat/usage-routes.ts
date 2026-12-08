@@ -10,7 +10,7 @@ import {
   modelLabel,
 } from "@ocw/contracts";
 import { aiUsageRecords, orgMembers, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, ne, type SQL, sql } from "drizzle-orm";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { loadAiChatPolicy } from "../model-gateway";
 import { createPermissionService, orgResource } from "../organization";
@@ -138,7 +138,9 @@ function byWeight(a: AiUsageReportRow, b: AiUsageReportRow): number {
  * last `days` UTC days, today included. "Answers" (`generations`, `estimatedGenerations`) count chat records only;
  * title records add tokens and cost and, by model, have their own row ("<model> · titles"), as digests and Work Zone
  * session summaries do (Phase 07.6, P-16: "<model> · digests", "<model> · session summaries"). `userId` restricts the
- * report to one member's own records (the `/me` report).
+ * report to one member's own records (the `/me` report). Work Zone pool usage (`work_zone`, 07.18.1 D-10) is recorded
+ * per upstream generation but is not part of the AI chat report (usage-based billing is out of scope), so it is left
+ * out and the report's totals, kinds and backends stay the AI chat ones.
  */
 export async function usageReport(
   tx: Tx,
@@ -151,6 +153,7 @@ export async function usageReport(
   const where: SQL[] = [
     eq(r.organizationId, tenantOf(tx).organizationId),
     gte(r.createdAt, `${from}T00:00:00.000Z`),
+    ne(r.kind, "work_zone"),
   ];
   if (i.userId) where.push(eq(r.requesterUserId, i.userId));
   const measures = {
@@ -196,7 +199,14 @@ export async function usageReport(
     }));
   } else {
     const agg = await tx
-      .select({ backend: r.backend, provider: r.provider, modelId: r.modelId, kind: r.kind, ...measures })
+      // `work_zone` is filtered out above, so the column is narrowed to the AI chat kinds (KIND_SUFFIX stays exhaustive).
+      .select({
+        backend: r.backend,
+        provider: r.provider,
+        modelId: r.modelId,
+        kind: sql<AiUsageKind>`${r.kind}`,
+        ...measures,
+      })
       .from(r)
       .where(and(...where))
       .groupBy(r.backend, r.provider, r.modelId, r.kind);
