@@ -57,6 +57,9 @@ export function changePersonId(c: HrChange): string | null {
       return c.personId;
     case "raise_rule.add":
       return c.rule.personId;
+    // 07.21-03 (PD-02): a hire names no stored person yet; its apply creates one.
+    case "person.hire":
+      return null;
     default:
       return null;
   }
@@ -348,6 +351,16 @@ async function describeBase(tx: Tx, c: HrChange): Promise<Omit<ChangeWords, "det
         amount: null,
         from,
         sentence: `add ${c.person.displayName} to HR${from ? ` from ${from}` : ""}`,
+      };
+    }
+    case "person.hire": {
+      const from = dayName(c.person.startDate);
+      return {
+        person: c.person.displayName,
+        change: "New hire",
+        amount: null,
+        from,
+        sentence: `add ${c.person.displayName} to HR from ${from}`,
       };
     }
     case "person.update": {

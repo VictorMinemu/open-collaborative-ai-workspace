@@ -17,6 +17,7 @@ import type { FastifyReply } from "fastify";
 import type { App, AuthContext } from "../../core";
 import { authOf, tenant } from "../../core";
 import { conflict, gone, notFound } from "../../lib/errors";
+import type { Jobs } from "../../lib/jobs";
 import type { AuditService } from "../audit";
 import { createPermissionService, invitationResource } from "../organization";
 import type { RealtimeService } from "../realtime";
@@ -330,6 +331,7 @@ export function registerInvitationRoutes(
   deps: {
     identity: IdentityService;
     invitations: InvitationService;
+    jobs: Pick<Jobs, "sendInTx">;
     db: TenantDb;
     audit: AuditService;
     realtime: RealtimeService;
@@ -438,13 +440,21 @@ export function registerInvitationRoutes(
         headersForAuth(req),
       );
       // Durable org-wide event so member lists update live (EventTypes.memberJoined).
-      await deps.db.withTenant({ organizationId: me.organization.id, userId: me.user.id }, (tx) =>
-        deps.realtime.appendEvent(tx, `org:${me.organization.id}`, "member.joined", {
+      await deps.db.withTenant({ organizationId: me.organization.id, userId: me.user.id }, async (tx) => {
+        await deps.realtime.appendEvent(tx, `org:${me.organization.id}`, "member.joined", {
           userId: me.user.id,
           displayName: me.user.name,
           role: me.organization.role,
-        }),
-      );
+        });
+        // 07.21-03 (D-20, PD-04): in the same transaction, so the job exists only if the join committed. HR's handler
+        // links the person whose stored invitation id is this one (never by email or name); identity reads no HR
+        // table, and an invitation no HR person holds is a no-op there.
+        await deps.jobs.sendInTx(tx, "hr.onboarding_start", {
+          organizationId: me.organization.id,
+          invitationId: req.params.id,
+          userId: me.user.id,
+        });
+      });
       setCookies(reply, cookies);
       return me;
     },

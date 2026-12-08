@@ -584,9 +584,9 @@ export const HrHire = z.strictObject({
 export type HrHire = z.infer<typeof HrHire>;
 
 /**
- * The `person.hire` change (plan 03 adds it to `HrChange` together with its apply): the person, the optional first
- * terms and, with `invite` and an email, an invitation sent after a manager confirms. Without an email, or with
- * `invite: false` (externals), nothing is ever sent.
+ * The `person.hire` change (a member of `HrChange`, which also refuses `invite` without an email): the person, the
+ * optional first terms and, with `invite` and an email, an invitation sent after a manager confirms. Without an email,
+ * or with `invite: false` (externals), nothing is ever sent.
  */
 export const HrHireChange = z.strictObject({
   person: HrHire,
@@ -838,6 +838,12 @@ export const HrChange = z.discriminatedUnion("kind", [
   }),
   change("adjustment.add", { personId: Id, adjustment: HrAdjustmentCreate }),
   change("fx_rate.manual", { rate: HrManualRateCreate }),
+  // 07.21-03 (D-01, D-06, D-45, PD-02): a hire. `invite` (true by default) needs an email; an external without an
+  // account is `invite: false` and is never sent anything.
+  change("person.hire", HrHireChange.shape).refine((c) => !c.invite || c.email !== null, {
+    message: "invite_needs_email",
+    path: ["email"],
+  }),
 ]);
 export type HrChange = z.infer<typeof HrChange>;
 export type HrChangeKind = HrChange["kind"];
