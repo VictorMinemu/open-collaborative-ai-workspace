@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
 import { invite, pairDevice } from "../../testing-workzone";
+import { poolTokenAad } from "../account-pool/tokens";
 
 /**
  * Phase 07.18.1-07 (D-02, D-04, D-05, D-08, D-09, D-11; ADR-0055) on a real PostgreSQL + Redis and the full API: a
@@ -33,6 +35,9 @@ interface Dev {
   projectId: string;
 }
 let proxy: Dev; // accountPool + modelProxy, neither CLI signed in (a fresh Mac on 07.18.1)
+let proxySigned: Dev; // accountPool + modelProxy, Claude signed in on the device (the fallback)
+let poolOnly: Dev; // accountPool only (a 07.18 daemon), Claude signed in, Codex not
+let old: Dev; // neither capability (a pre-07.18 daemon)
 
 async function ok(res: Promise<{ status: number; body: Json | null }>, status = 200): Promise<Json> {
   const r = await res;
@@ -108,10 +113,17 @@ beforeAll(async () => {
     claudeLoggedIn: false,
     codexLoggedIn: false,
   });
+  proxySigned = await connectDevice("Signed Mac", "signed-repo", {
+    accountPool: 1,
+    modelProxy: 1,
+    claudeLoggedIn: true,
+  });
+  poolOnly = await connectDevice("Pool Mac", "pool-repo", { accountPool: 1, codexLoggedIn: false });
+  old = await connectDevice("Old Mac", "old-repo", {});
 }, 180_000);
 
 afterAll(async () => {
-  for (const d of [proxy]) await d?.device.close().catch(() => {});
+  for (const d of [proxy, proxySigned, poolOnly, old]) await d?.device.close().catch(() => {});
   await su?.end();
   await stack?.stop();
 });
@@ -191,6 +203,252 @@ describe("tracer: a not-signed-in proxy device starts Claude on the pool (D-02, 
     proxy.device.ack(frame.id);
     proxy.device.event(id, { type: "session.state", status: "idle" });
     await eventually(async () => (await sessionOf(id)).status === "idle");
+  });
+});
+
+const setPolicy = (provider: "claude" | "chatgpt", body: Json) =>
+  ok(victor.request("PUT", `/api/v1/account-pool/${provider}/policy`, body));
+
+const prompt = async (id: string, body = "Fix the rounding error") =>
+  (await ok(sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body }))).id as string;
+
+const promptStatus = async (id: string) =>
+  (await su.query("select status from app.work_prompts where id = $1", [id])).rows[0]?.status as string;
+
+const disable = (id: string) =>
+  ok(victor.request("PATCH", `/api/v1/account-pool/accounts/${id}`, { enabled: false }));
+
+const switchedEvents = async (id: string) =>
+  (
+    await su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'work_session.event' and payload->'event'->>'type' = 'account.switched' order by seq",
+      [`ws:${id}`],
+    )
+  ).rows.map((r) => r.payload.event as Json);
+
+const auditOf = async (action: string, sessionId: string) =>
+  (
+    await su.query(
+      "select metadata from app.audit_events where action = $1 and session_id = $2 order by occurred_at, id",
+      [action, sessionId],
+    )
+  ).rows as Array<{ metadata: Json }>;
+
+/** Start on `dev`, take its `session.start` frame, and bring the session to idle as the daemon does. */
+async function startIdle(dev: Dev, body: Json = {}) {
+  const session = await ok(startOn(dev, body));
+  const id = session.id as string;
+  const frame = await dev.device.command("session.start", id);
+  dev.device.ack(frame.id);
+  dev.device.event(id, {
+    type: "session.started",
+    runtime: (body.runtime as string | undefined) ?? "claude-code",
+    runtimeSessionId: `rt-${id}`,
+    model: "claude-opus-5-5",
+    permissionMode: "default",
+  });
+  dev.device.event(id, { type: "session.state", status: "idle" });
+  await eventually(async () => (await sessionOf(id)).status === "idle");
+  return { id, session, frame };
+}
+
+/** Answer the prompt's turn as the daemon does, so the session is idle again. */
+async function finishTurn(dev: Dev, id: string, frame: { id: string; payload: Json }) {
+  dev.device.ack(frame.id);
+  dev.device.event(id, { type: "prompt.started", promptId: frame.payload.promptId });
+  dev.device.event(id, {
+    type: "prompt.completed",
+    promptId: frame.payload.promptId,
+    usage: { inputTokens: 1, outputTokens: 1 },
+  });
+  await eventually(async () => (await promptStatus(frame.payload.promptId as string)) === "completed");
+}
+
+const orgId = async () =>
+  (await su.query("select organization_id from app.devices where id = $1", [proxy.deviceId])).rows[0]
+    .organization_id as string;
+
+/**
+ * A server-held ChatGPT account (07.18.1 D-08) seeded for the organization: its secret sealed with the pool AAD through
+ * the API's own secret service, the row as plan 05's migration shapes it. The sign-in flow that adds one is plan 09's.
+ */
+async function seedServerChatgpt(label: string): Promise<string> {
+  const organizationId = await orgId();
+  const id = randomUUID();
+  const secretId = await stack.built.core.db.withTenant({ organizationId, userId: null }, (tx) =>
+    stack.built.core.secrets.putSealed(tx, {
+      name: `account_pool:${id}`,
+      kind: "pool_token",
+      provider: "openai",
+      value: JSON.stringify({ accessToken: `chatgpt-${randomUUID()}`, refreshToken: randomUUID() }),
+      aad: poolTokenAad(organizationId, id),
+    }),
+  );
+  await su.query(
+    "insert into app.account_pool_accounts (id, organization_id, provider, kind, label, secret_id) values ($1, $2, 'chatgpt', 'server_chatgpt', $3, $4)",
+    [id, organizationId, label, secretId],
+  );
+  return id;
+}
+
+describe("every command of a proxied session carries a fresh credential (D-04)", () => {
+  it("two prompts: two different credentials in the frames, none in the stored commands", async () => {
+    const a = await addToken("A", TA);
+    const { id, frame: start } = await startIdle(proxy);
+    const startClaims = await proxyClaims(start.payload.account as Json);
+    const jtis = [startClaims.jti];
+    for (const body of ["First turn", "Second turn"]) {
+      await prompt(id, body);
+      const frame = await proxy.device.command("prompt", id);
+      const account = frame.payload.account as Json;
+      expect(account).toMatchObject({ kind: "proxy", accountId: a, label: "A", provider: "claude" });
+      expect(JSON.stringify(frame)).not.toContain(TA);
+      const claims = await proxyClaims(account);
+      expect(claims).toMatchObject({ use: "session", sub: id, dev: proxy.deviceId, rt: "claude-code" });
+      jtis.push(claims.jti);
+      await finishTurn(proxy, id, frame);
+    }
+    expect(new Set(jtis).size).toBe(3);
+    const stored = await storedCommands(id, "prompt");
+    expect(stored).toHaveLength(2);
+    for (const row of stored) {
+      expect(row.payload.account).toEqual({ kind: "proxy", accountId: a, label: "A", provider: "claude" });
+      expect(row.text).not.toContain("token");
+    }
+  });
+});
+
+describe("switches and fallback keep working for proxied sessions (D-09, D-11)", () => {
+  it("a disabled account: the next prompt names B in proxy form, with the switch line and its audit", async () => {
+    const a = await addToken("A", TA);
+    const b = await addToken("B", TB);
+    const { id } = await startIdle(proxy);
+    await disable(a);
+    await prompt(id);
+    const frame = await proxy.device.command("prompt", id);
+    expect(frame.payload.account).toMatchObject({
+      kind: "proxy",
+      accountId: b,
+      label: "B",
+      provider: "claude",
+    });
+    expect(JSON.stringify(frame)).not.toContain(TB);
+    await proxyClaims(frame.payload.account as Json);
+    expect(await switchedEvents(id)).toEqual([
+      { type: "account.switched", fromLabel: "A", toLabel: "B", reason: "unavailable", until: null },
+    ]);
+    const [audit, ...more] = await auditOf("account_pool.switched", id);
+    expect(more).toHaveLength(0);
+    expect(audit!.metadata).toMatchObject({
+      fromAccountId: a,
+      toAccountId: b,
+      fromLabel: "A",
+      toLabel: "B",
+      reason: "unavailable",
+    });
+    expect((await sessionOf(id)).poolAccount).toEqual({ id: b, label: "B", provider: "claude" });
+    await finishTurn(proxy, id, frame);
+  });
+
+  it("no usable account, fallback on and Claude signed in on the device: the device's own login", async () => {
+    const a = await addToken("A", TA);
+    const { id } = await startIdle(proxySigned);
+    await disable(a);
+    await prompt(id);
+    const frame = await proxySigned.device.command("prompt", id);
+    expect(frame.payload.account).toBeNull();
+    expect(await switchedEvents(id)).toEqual([
+      { type: "account.switched", fromLabel: "A", toLabel: null, reason: "unavailable", until: null },
+    ]);
+    expect((await sessionOf(id)).poolAccount).toBeNull();
+    await finishTurn(proxySigned, id, frame);
+  });
+
+  it("no usable account and fallback off: the prompt is refused with the no_account sentence", async () => {
+    const a = await addToken("A", TA);
+    const { id } = await startIdle(proxySigned);
+    await disable(a);
+    await setPolicy("claude", { fallbackToDeviceLogin: false });
+    const p = await prompt(id);
+    await eventually(async () => (await promptStatus(p)) === "failed");
+    expect((await sessionOf(id)).lastError).toBe(
+      "No account in the pool is ready. Add one in Settings › Account pool.",
+    );
+    const [refused] = await auditOf("work_prompt.refused", id);
+    expect(refused!.metadata.reason).toBe("no_account");
+    expect(proxySigned.device.pending("prompt").filter((f) => f.sessionId === id)).toHaveLength(0);
+  });
+});
+
+describe("Codex on a server-held ChatGPT account (D-08)", () => {
+  it("a not-signed-in proxy device starts Codex on it with a codex credential", async () => {
+    const c = await seedServerChatgpt("Team ChatGPT");
+    const session = await ok(startOn(proxy, { runtime: "codex" }));
+    const id = session.id as string;
+    const frame = await proxy.device.command("session.start", id);
+    const account = frame.payload.account as Json;
+    expect(account).toEqual({
+      kind: "proxy",
+      accountId: c,
+      label: "Team ChatGPT",
+      provider: "chatgpt",
+      token: expect.any(String),
+      expiresAt: expect.any(String),
+    });
+    const claims = await proxyClaims(account);
+    expect(claims).toMatchObject({ use: "session", sub: id, dev: proxy.deviceId, rt: "codex" });
+    const [stored] = await storedCommands(id, "session.start");
+    expect(stored!.payload.account).toEqual({
+      kind: "proxy",
+      accountId: c,
+      label: "Team ChatGPT",
+      provider: "chatgpt",
+    });
+    expect(session.poolAccount).toEqual({ id: c, label: "Team ChatGPT", provider: "chatgpt" });
+    proxy.device.ack(frame.id);
+  });
+
+  it("the session keeps its server-held account on every turn (sticky, no switch)", async () => {
+    const c = await seedServerChatgpt("Team ChatGPT");
+    const { id } = await startIdle(proxy, { runtime: "codex" });
+    await prompt(id);
+    const frame = await proxy.device.command("prompt", id);
+    expect(frame.payload.account).toMatchObject({ kind: "proxy", accountId: c, provider: "chatgpt" });
+    expect((await proxyClaims(frame.payload.account as Json)).rt).toBe("codex");
+    expect(await switchedEvents(id)).toEqual([]);
+    await finishTurn(proxy, id, frame);
+  });
+});
+
+describe("regression: devices without modelProxy keep the 07.18 frames (D-02)", () => {
+  it("an accountPool-only device is never given a server_chatgpt account: Codex not signed in is refused", async () => {
+    await seedServerChatgpt("Team ChatGPT");
+    const r = await startOn(poolOnly, { runtime: "codex" });
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect((r.body?.error as Json | undefined)?.code).toBe("no_account");
+    expect(poolOnly.device.pending("session.start")).toHaveLength(0);
+  });
+
+  it("an accountPool-only device gets the setup-token exactly as in 07.18", async () => {
+    await seedServerChatgpt("Team ChatGPT");
+    const a = await addToken("A", TA);
+    const session = await ok(startOn(poolOnly));
+    const id = session.id as string;
+    const frame = await poolOnly.device.command("session.start", id);
+    expect(frame.payload.account).toEqual({ kind: "token", accountId: a, label: "A", oauthToken: TA });
+    const [stored] = await storedCommands(id, "session.start");
+    expect(stored!.payload.account).toEqual({ kind: "token", accountId: a, label: "A" });
+    poolOnly.device.ack(frame.id);
+  });
+
+  it("a device with neither capability: no account key in the start payload", async () => {
+    await addToken("A", TA);
+    const session = await ok(startOn(old));
+    const id = session.id as string;
+    const frame = await old.device.command("session.start", id);
+    expect("account" in frame.payload).toBe(false);
+    expect(session.poolAccount).toBeNull();
+    old.device.ack(frame.id);
   });
 });
 
