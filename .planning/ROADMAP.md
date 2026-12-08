@@ -450,7 +450,7 @@ every device surface says "Org account pool", or "Update OCW on this device to u
 **Requirements**: PROXY-01, PROXY-02, PROXY-03, PROXY-04, PROXY-05, PROXY-06, PROXY-07, PROXY-08, DAEMON, TERMS
 (phase-local, defined in 07.18.1-VALIDATION.md)
 **Depends on:** Phase 07.18
-**Plans:** 11/17 plans executed
+**Plans:** 12/17 plans executed
 
 Plans:
 **Wave 1**
@@ -475,7 +475,7 @@ Plans:
 
 - [x] 07.18.1-10-PLAN.md — API model-proxy module: Claude routes, per-request re-check, header rewrite, streaming forward
 - [x] 07.18.1-11-PLAN.md — API device truth: GET /devices accountSources, account.sources frames, update_needed starts
-- [ ] 07.18.1-15-PLAN.md — web: ChatGPT "For the Work Zone" sign-in, Connect again, the D-14 terms sentence
+- [x] 07.18.1-15-PLAN.md — web: ChatGPT "For the Work Zone" sign-in, Connect again, the D-14 terms sentence
 
 **Wave 5** *(blocked on Wave 4 completion)*
 

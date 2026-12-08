@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Completed 07.18.1-11-PLAN.md
-last_updated: "2026-12-08T18:01:34.045Z"
+stopped_at: Completed 07.18.1-15-PLAN.md
+last_updated: "2026-12-08T18:10:04.557Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 07.18.1 execution started
-state_head: 7fd45c24a89c873e4db108809555256b77eb9f8a
+state_head: 89c3dc14691bf6038c0951df8b3771cdd28bc836
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 521
+  completed_plans: 522
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 ## Current Position
 
 Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 12 of 17
+Plan: 13 of 17
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
@@ -72,6 +72,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 07.18.1 P09 | 7min | 3 tasks | 6 files |
 | Phase 07.18.1 P10 | 26min | 3 tasks | 15 files |
 | Phase 07.18.1 P11 | 35min | 3 tasks | 11 files |
+| Phase 07.18.1 P15 | 12min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -108,6 +109,7 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-09: catalogWithoutFastMode lives in local-runtime runtime.ts, shared by the Claude and Codex adapters
 - [Phase 07.18.1]: 07.18.1-10: model proxy 404 catch-all is a per-prefix not-found handler (no public wildcard routes); auth + account + credential in one short tenant tx committed before streaming; per-credential rate limit keyed by the bearer hash
 - [Phase 07.18.1]: 07.18.1-11: update_needed only where the device cannot run any other way; start consults the preview only on the refusal path, so it rewords a refusal and never removes a Start
+- [Phase 07.18.1]: 07.18.1-15: For the Work Zone is the first and default option in Add ChatGPT account; the existing Reconnect button serves server_chatgpt (one word across the pool)
 
 ### Pending Todos
 
@@ -159,6 +161,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T18:01:32.946Z
-Stopped at: Completed 07.18.1-11-PLAN.md
+Last session: 2026-12-08T18:10:03.570Z
+Stopped at: Completed 07.18.1-15-PLAN.md
 Resume file: None
