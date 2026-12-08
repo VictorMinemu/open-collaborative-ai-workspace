@@ -1,0 +1,392 @@
+import { randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
+import { type AiStack, startAiStack } from "../../testing-ai";
+import { chatgptServerSignInKey } from "./index";
+
+/**
+ * 07.18.1-08 (D-03, D-08, ADR-0055): the organization's server-held ChatGPT accounts. An admin signs a ChatGPT account
+ * in once through the server's Sign in with ChatGPT flow (the same OAuth client as a member's own sign-in, ADR-0017);
+ * the token bundle is sealed for the organization (`<org>:account_pool:<accountId>`) and listed as a `server_chatgpt`
+ * pool account. Real PostgreSQL + Redis and the in-process fake SIWC server; no real OpenAI endpoint is ever reached,
+ * and no token, code, verifier or state reaches a response, an audit row, a stream event or a log line.
+ */
+
+// biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
+type Json = Record<string, any>;
+type Res = { status: number; body: Json | null };
+
+let stack: AiStack;
+let su: pg.Client;
+let victor: TestClient; // admin of org A
+let ada: TestClient; // another admin of org A
+let sam: TestClient; // member of org A
+let eve: TestClient; // admin of org B
+let orgA = "";
+let orgB = "";
+let victorId = "";
+
+const START = "/api/v1/account-pool/chatgpt/server-sign-ins";
+const COMPLETE = "/api/v1/account-pool/chatgpt/server-sign-ins/complete";
+
+/** Every secret-shaped value the test saw: none may be persisted, published or logged. */
+const seen = { codes: [] as string[], verifiers: [] as string[], states: [] as string[], tokens: [] as string[] };
+
+async function ok(res: Promise<Res>, status = 200): Promise<Json> {
+  const r = await res;
+  if (r.status !== status) throw new Error(`expected ${status}, got ${r.status}: ${JSON.stringify(r.body)}`);
+  return r.body as Json;
+}
+async function fails(res: Promise<Res>, status: number, code?: string): Promise<Json> {
+  const r = await res;
+  expect(r.status, JSON.stringify(r.body)).toBe(status);
+  if (code) expect((r.body?.error as Json | undefined)?.code, JSON.stringify(r.body)).toBe(code);
+  return r.body as Json;
+}
+
+async function joinAs(email: string, name: string, role = "standard") {
+  const inv = await ok(victor.request("POST", "/api/v1/invitations", { email, role }));
+  const c = new TestClient(stack.baseUrl);
+  const acc = await ok(
+    c.request("POST", `/api/v1/invitations/${inv.id}/accept`, { name, password: "another-long-password" }),
+  );
+  return [c, acc.user.id as string] as const;
+}
+
+const siwc = () => `${stack.fake.baseUrl}/siwc`;
+async function scenario(s: Json): Promise<void> {
+  const res = await fetch(`${siwc()}/__scenario`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(s),
+  });
+  expect(res.status).toBe(200);
+}
+const stats = async (): Promise<Json> => (await fetch(`${siwc()}/__stats`)).json() as Promise<Json>;
+
+/** The flow's server-side record (verifier, state and nonce live only there). */
+async function flowOf(flowId: string): Promise<Json | null> {
+  const raw = await stack.built.core.bus.pub.get(chatgptServerSignInKey(flowId));
+  return raw ? (JSON.parse(raw) as Json) : null;
+}
+
+/** POST start, then follow the authorize URL like a browser (without following the loopback redirect). */
+async function begin(as: TestClient = victor, body: Json = {}) {
+  const started = await ok(as.request("POST", START, body));
+  const flow = await flowOf(started.flowId);
+  if (flow) {
+    seen.verifiers.push(flow.verifier);
+    seen.states.push(flow.state);
+  }
+  const res = await fetch(started.authorizeUrl, { redirect: "manual" });
+  const location = res.headers.get("location") ?? "";
+  const code = location ? new URL(location).searchParams.get("code") : null;
+  if (code) seen.codes.push(code);
+  return { started, flow, location };
+}
+
+const complete = (as: TestClient, body: Json) => as.request("POST", COMPLETE, body);
+
+/** Signs a new server_chatgpt account in end to end as `as`; returns the PoolAccount. */
+async function signIn(as: TestClient, label: string): Promise<Json> {
+  const { started, location } = await begin(as);
+  return ok(complete(as, { flowId: started.flowId, redirectUrl: location, label }));
+}
+
+const rowOf = async (id: string) =>
+  (await su.query("select * from app.account_pool_accounts where id = $1", [id])).rows[0] as Json | undefined;
+
+/** The account's sealed bundle opened with `aad` (test-only, never printed); null when it does not open. */
+async function openWith(org: string, secretId: string, aad: string): Promise<Json | null> {
+  const { core } = stack.built;
+  try {
+    return await core.db.withTenant({ organizationId: org, userId: null }, async (tx) =>
+      JSON.parse(await core.secrets.revealSealed(tx, secretId, aad)),
+    );
+  } catch {
+    return null;
+  }
+}
+const poolAad = (org: string, id: string) => `${org}:account_pool:${id}`;
+async function bundleOf(id: string, org = orgA): Promise<Json | null> {
+  const row = await rowOf(id);
+  if (!row?.secret_id) return null;
+  const b = await openWith(org, row.secret_id, poolAad(org, id));
+  if (b) seen.tokens.push(b.accessToken, b.refreshToken);
+  return b;
+}
+
+const auditRows = async (actions: string[], org = orgA) =>
+  (
+    await su.query(
+      "select action, resource_id, user_id, metadata from app.audit_events where organization_id = $1 and action = any($2) order by occurred_at, id",
+      [org, actions],
+    )
+  ).rows as Json[];
+
+/** Everything persisted, published or logged that a token, code, verifier or state could leak into. */
+async function leakSurface(): Promise<string> {
+  const audit = (await su.query("select metadata from app.audit_events")).rows;
+  const stream = (await su.query("select payload from app.stream_events")).rows;
+  const accounts = (await su.query("select * from app.account_pool_accounts")).rows;
+  const jobs = (await su.query("select data from pgboss.job")).rows;
+  return JSON.stringify([audit, stream, accounts, jobs]) + stack.logs.join("\n");
+}
+
+beforeAll(async () => {
+  stack = await startAiStack();
+  su = new pg.Client({ connectionString: stack.db.superuserUrl });
+  await su.connect();
+  victor = new TestClient(stack.baseUrl);
+  const setup = await ok(
+    victor.request("POST", "/api/v1/setup", {
+      token: TEST_SETUP_TOKEN,
+      name: "Víctor Ruiz",
+      email: "victor@example.test",
+      password: "correct-horse-battery",
+      orgName: "Autofy Labs",
+    }),
+  );
+  orgA = setup.organization.id;
+  victorId = setup.user.id;
+  [sam] = await joinAs("sam@example.test", "Sam Lee");
+  [ada] = await joinAs("ada@example.test", "Ada King", "admin");
+  let eveId: string;
+  [eve, eveId] = await joinAs("eve@example.test", "Eve Black");
+  orgB = randomUUID();
+  await su.query("insert into auth.organization (id, name, slug) values ($1, 'Evil', $2)", [
+    orgB,
+    `evil-${orgB}`,
+  ]);
+  await su.query("delete from auth.member where user_id = $1", [eveId]);
+  await su.query("delete from app.org_members where user_id = $1", [eveId]);
+  await su.query("insert into auth.member (organization_id, user_id, role) values ($1, $2, 'owner')", [
+    orgB,
+    eveId,
+  ]);
+  await su.query(
+    "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'Eve', 'admin')",
+    [orgB, eveId],
+  );
+  await su.query("update auth.session set active_organization_id = $1 where user_id = $2", [orgB, eveId]);
+}, 240_000);
+
+afterAll(async () => {
+  await su?.end();
+  await stack?.stop();
+});
+
+describe("an admin connects a ChatGPT account for the Work Zone through the server (D-03, D-08)", () => {
+  let accountId = "";
+
+  it("start answers OpenAI's authorize URL with no-store; the verifier, state and nonce stay in Redis, bound to the admin", async () => {
+    const before = Date.now();
+    const res = await fetch(`${stack.baseUrl}${START}`, {
+      method: "POST",
+      headers: { origin: "http://localhost:3999", cookie: victor.cookieHeader, "content-type": "application/json" },
+      body: "{}",
+    });
+    const text = await res.text();
+    expect(res.status, text).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const started = JSON.parse(text) as Json;
+    expect(Object.keys(started).sort()).toEqual(["authorizeUrl", "expiresAt", "flowId"]);
+    expect(started.authorizeUrl.startsWith(`${siwc()}/api/accounts/authorize?`)).toBe(true);
+    const q = new URL(started.authorizeUrl).searchParams;
+    expect(q.get("client_id")).toBe("dynamic_agent_client");
+    expect(q.get("redirect_uri")).toBe("http://127.0.0.1:1455/auth/callback");
+    expect(q.get("scope")).toContain("chatgpt.tokens.use.direct");
+    expect(q.get("ext_agent_host_id")).toMatch(/^urn:uuid:/);
+    expect(Date.parse(started.expiresAt) - before).toBeGreaterThan(9 * 60_000);
+    expect(Date.parse(started.expiresAt) - before).toBeLessThanOrEqual(10 * 60_000 + 1_000);
+    const flow = await flowOf(started.flowId);
+    expect(flow).toMatchObject({ organizationId: orgA, userId: victorId, accountId: null, redirectPort: 1455 });
+    expect(started.authorizeUrl).not.toContain(flow?.verifier);
+    const ttl = await stack.built.core.bus.pub.ttl(chatgptServerSignInKey(started.flowId));
+    expect(ttl).toBeGreaterThan(590);
+    expect(ttl).toBeLessThanOrEqual(600);
+  });
+
+  it("complete seals the bundle for the organization and answers a ready server_chatgpt PoolAccount, never a token", async () => {
+    const { started, location } = await begin(victor);
+    const account = await ok(complete(victor, { flowId: started.flowId, redirectUrl: location, label: "Team Plus" }));
+    accountId = account.id;
+    expect(account).toMatchObject({
+      kind: "server_chatgpt",
+      provider: "chatgpt",
+      label: "Team Plus",
+      status: "ready",
+      device: null,
+      planType: "plus",
+      origin: "admin",
+      enabled: true,
+    });
+    expect(account.lastRefreshAt).not.toBeNull();
+    expect(Date.parse(account.expiresAt)).toBeGreaterThan(Date.now() + 50 * 60_000);
+    expect(JSON.stringify(account)).not.toMatch(/fake-(plan|refresh|code)-/);
+    expect(await flowOf(started.flowId)).toBeNull();
+
+    const view = await ok(victor.request("GET", "/api/v1/account-pool"));
+    expect(view.chatgpt.accounts.map((a: Json) => a.id)).toContain(accountId);
+    expect(view.claude.accounts.map((a: Json) => a.id)).not.toContain(accountId);
+  });
+
+  it("the row's secret opens with the pool AAD only, holds the issued client id, and the row carries expiry, refresh and plan", async () => {
+    const row = await rowOf(accountId);
+    expect(row).toMatchObject({ kind: "server_chatgpt", provider: "chatgpt", credential_state: "ok" });
+    expect(row?.credential_expires_at).not.toBeNull();
+    expect(row?.last_refresh_at).not.toBeNull();
+    expect(row?.plan_type).toBe("plus");
+    const bundle = await bundleOf(accountId);
+    expect(bundle?.accessToken).toMatch(/^fake-plan-/);
+    expect(bundle?.refreshToken).toMatch(/^fake-refresh-/);
+    expect(bundle?.clientId).toMatch(/^oaiapp_fake_/);
+    // Neither a member's AAD nor another account's opens it.
+    expect(await openWith(orgA, row?.secret_id, `${orgA}:${victorId}:chatgpt_plan`)).toBeNull();
+    expect(await openWith(orgA, row?.secret_id, poolAad(orgA, randomUUID()))).toBeNull();
+    const secret = (await su.query("select kind from app.secrets where id = $1", [row?.secret_id])).rows[0];
+    expect(secret?.kind).toBe("pool_token");
+  });
+
+  it("audits sign_in_started and signed_in with ids, kind and label only", async () => {
+    const rows = await auditRows(["account_pool.sign_in_started", "account_pool.signed_in"]);
+    const chatgpt = rows.filter((r) => r.metadata?.provider === "chatgpt");
+    expect(chatgpt.map((r) => r.action)).toEqual(
+      expect.arrayContaining(["account_pool.sign_in_started", "account_pool.signed_in"]),
+    );
+    const signedIn = chatgpt.find((r) => r.action === "account_pool.signed_in" && r.resource_id === accountId);
+    expect(signedIn?.metadata).toEqual({
+      provider: "chatgpt",
+      kind: "server_chatgpt",
+      label: "Team Plus",
+      replaced: false,
+    });
+    expect(signedIn?.user_id).toBe(victorId);
+  });
+
+  it("a member without provider.manage is refused on both routes (403)", async () => {
+    await fails(sam.request("POST", START, {}), 403);
+    await fails(sam.request("POST", COMPLETE, { flowId: randomUUID(), redirectUrl: "x", label: "Nope" }), 403);
+  });
+
+  it("another admin's or another organization's flow reads as expired and stays usable by its admin", async () => {
+    const { started, location } = await begin(victor);
+    const body = { flowId: started.flowId, redirectUrl: location, label: "Second" };
+    await fails(complete(ada, body), 400, "sign_in_expired");
+    await fails(complete(eve, body), 400, "sign_in_expired");
+    expect(await flowOf(started.flowId)).not.toBeNull();
+    const account = await ok(complete(victor, body));
+    expect(account.kind).toBe("server_chatgpt");
+    await ok(victor.request("DELETE", `/api/v1/account-pool/accounts/${account.id}`));
+  });
+
+  it("a pasted address with another sign-in's state is refused (state_mismatch) and the flow is used up", async () => {
+    const { started, location } = await begin(victor);
+    const tampered = new URL(location);
+    tampered.searchParams.set("state", "not-this-flows-state");
+    await fails(
+      complete(victor, { flowId: started.flowId, redirectUrl: tampered.toString(), label: "X" }),
+      400,
+      "state_mismatch",
+    );
+    expect(await flowOf(started.flowId)).toBeNull();
+  });
+
+  it("an address that is not the loopback redirect keeps the flow (invalid_redirect)", async () => {
+    const { started, location } = await begin(victor);
+    await fails(
+      complete(victor, { flowId: started.flowId, redirectUrl: "https://chatgpt.com/", label: "X" }),
+      400,
+      "invalid_redirect",
+    );
+    expect(await flowOf(started.flowId)).not.toBeNull();
+    // A cancelled consent, on the same flow: the flow is used up.
+    const cancelled = new URL(location);
+    cancelled.searchParams.delete("code");
+    cancelled.searchParams.set("error", "access_denied");
+    await fails(
+      complete(victor, { flowId: started.flowId, redirectUrl: cancelled.toString(), label: "X" }),
+      400,
+      "signin_cancelled",
+    );
+    expect(await flowOf(started.flowId)).toBeNull();
+  });
+
+  it("a new account without a label is refused (label_required) and the flow stays", async () => {
+    const { started, location } = await begin(victor);
+    await fails(complete(victor, { flowId: started.flowId, redirectUrl: location }), 400, "label_required");
+    expect(await flowOf(started.flowId)).not.toBeNull();
+  });
+
+  it("an account without plan usage is refused (plan_usage_disabled): nothing stored, the grant revoked at OpenAI", async () => {
+    const accountsBefore = (await su.query("select count(*)::int as n from app.account_pool_accounts")).rows[0].n;
+    const revokedBefore = (await stats()).revokedRefreshTokens;
+    await scenario({ no_plan_scope: true });
+    try {
+      const { started, location } = await begin(victor);
+      await fails(
+        complete(victor, { flowId: started.flowId, redirectUrl: location, label: "No plan" }),
+        409,
+        "plan_usage_disabled",
+      );
+    } finally {
+      await scenario({});
+    }
+    expect((await su.query("select count(*)::int as n from app.account_pool_accounts")).rows[0].n).toBe(
+      accountsBefore,
+    );
+    expect((await stats()).revokedRefreshTokens).toBe(revokedBefore + 1);
+  });
+
+  it("Connect again on an account that needs a sign-in reuses its client, replaces the secret and clears needs_sign_in", async () => {
+    const before = await rowOf(accountId);
+    const oldBundle = await bundleOf(accountId);
+    await su.query(
+      "update app.account_pool_accounts set credential_state = 'needs_sign_in', needs_sign_in_reason = 'refresh_failed' where id = $1",
+      [accountId],
+    );
+    const { started, location } = await begin(victor, { accountId });
+    expect(new URL(started.authorizeUrl).searchParams.get("client_id")).toBe(oldBundle?.clientId);
+    const account = await ok(complete(victor, { flowId: started.flowId, redirectUrl: location }));
+    expect(account).toMatchObject({ id: accountId, status: "ready", label: "Team Plus", needsSignInReason: null });
+    const after = await rowOf(accountId);
+    expect(after?.credential_state).toBe("ok");
+    expect(after?.needs_sign_in_reason).toBeNull();
+    const bundle = await bundleOf(accountId);
+    expect(bundle?.refreshToken).not.toBe(oldBundle?.refreshToken);
+    expect(bundle?.clientId).toBe(oldBundle?.clientId);
+    if (after?.secret_id !== before?.secret_id) {
+      expect((await su.query("select 1 from app.secrets where id = $1", [before?.secret_id])).rowCount).toBe(0);
+    }
+    const replaced = (await auditRows(["account_pool.signed_in"])).filter((r) => r.resource_id === accountId);
+    expect(replaced.at(-1)?.metadata).toMatchObject({ kind: "server_chatgpt", replaced: true });
+  });
+
+  it("Connect again refuses an account of another kind (wrong_kind) and an unknown id (account_not_found)", async () => {
+    const claude = await ok(
+      victor.request("POST", "/api/v1/account-pool/claude/accounts", {
+        label: "Claude Max",
+        token: ["sk", "ant", "oat01", "Q".repeat(48)].join("-"),
+      }),
+    );
+    await fails(victor.request("POST", START, { accountId: claude.id }), 409, "wrong_kind");
+    await fails(victor.request("POST", START, { accountId: randomUUID() }), 404, "account_not_found");
+    await ok(victor.request("DELETE", `/api/v1/account-pool/accounts/${claude.id}`));
+  });
+
+  it("org B's admin never sees org A's account", async () => {
+    const view = await ok(eve.request("GET", "/api/v1/account-pool"));
+    expect(view.chatgpt.accounts.map((a: Json) => a.id)).not.toContain(accountId);
+    await fails(eve.request("POST", START, { accountId }), 404, "account_not_found");
+  });
+});
+
+describe("no secret anywhere", () => {
+  it("no token, code, verifier or state is persisted, published, queued or logged", async () => {
+    const surface = await leakSurface();
+    const values = [...seen.codes, ...seen.verifiers, ...seen.states, ...seen.tokens].filter(Boolean);
+    expect(values.length).toBeGreaterThan(5);
+    for (const v of values) expect(surface.includes(v), "a secret value leaked").toBe(false);
+  });
+});
