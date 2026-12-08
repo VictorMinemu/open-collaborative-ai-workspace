@@ -8,6 +8,7 @@ import { createHrCards } from "./hr-cards";
 import { fundingMarkKind, payoutMarkKind } from "./mark-kinds";
 import { monthConfirmKind } from "./month-kind";
 import { bindHrApprovals } from "./payouts";
+import { profileConfirmKind } from "./profile-kind";
 
 /**
  * Phase 07.19 (D-26, D-39; ADR-0054): the HR approval kinds, registered once on the approval service from the module
@@ -31,5 +32,7 @@ export function registerHrDecisions(
   approvals.register(absenceDecideKind({ core, perms: deps.perms, approvals: () => approvals }));
   // 07.20-09: `hr.absence_request` (the HR agent's time-off request, confirmed by the person).
   approvals.register(absenceRequestKind({ core, perms: deps.perms }));
+  // 07.21-05: `hr.profile_confirm` (the HR agent's profile summary, confirmed by the one who asked).
+  approvals.register(profileConfirmKind({ core, perms: deps.perms }));
   core.chatAgent.registerHrCards(createHrCards());
 }

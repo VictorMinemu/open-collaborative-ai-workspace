@@ -1,9 +1,11 @@
 import { HR_PROFILE_PRESET_A } from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, type HrStack, setupHr, startHrStack } from "../../testing-hr";
+import { currentProfile, listProfileVersions, proposeProfile, readProfileView } from "./profile";
 
 /**
  * 07.21-05 (HRO-01, HRO-02, HRO-05; D-02, D-21, D-22, D-41, PD-07, PD-08, PD-11, PD-17; ADR-0056): profiles on real
@@ -23,6 +25,8 @@ let lina: { client: TestClient; userId: string; personId: string };
 let xavi: { client: TestClient; userId: string; personId: string };
 let norecord: TestClient;
 let outsider: TestClient;
+let adminId: string;
+let agentId: string;
 
 const rows = async (q: string, params: unknown[] = []) => (await su.query(q, params)).rows as Json[];
 const get = (as: TestClient, path: string) => as.request("GET", `/api/v1${path}`);
@@ -68,6 +72,12 @@ beforeAll(async () => {
   const out = await addMember(stack, admin, "Bea Other");
   outsider = out.client;
   await moveToNewOrganization(su, out.userId, "admin");
+  const [owner] = await rows(
+    "select user_id from app.org_members where organization_id = $1 and role = 'admin' limit 1",
+    [orgId],
+  );
+  adminId = owner!.user_id;
+  agentId = ((await get(admin, "/hr/settings")).body as Json).agentId;
 }, 180_000);
 
 afterAll(async () => {
@@ -244,5 +254,269 @@ describe("no fields configured", () => {
   });
 });
 
-// Keep the tenant-B client referenced until Task 2 uses it.
-void (() => outsider);
+const asUser = <T>(userId: string | null, fn: (tx: Tx) => Promise<T>): Promise<T> =>
+  stack.built.core.db.withTenant({ organizationId: orgId, userId }, fn);
+const requestsFor = (versionIds: readonly string[]) =>
+  rows(
+    "select id, status, result_code, requested_for_user_id, requested_by_agent_id, card_message_id, action_hash from app.approval_requests where kind = 'hr.profile_confirm' and resource_id = any($1::uuid[]) order by created_at, id",
+    [versionIds],
+  );
+async function decide(as: TestClient, approvalId: string, outcome: "approved" | "denied", note?: string) {
+  const [a] = await rows("select action_hash from app.approval_requests where id = $1", [approvalId]);
+  return as.request("POST", `/api/v1/approvals/${approvalId}/decision`, {
+    outcome,
+    actionHash: a!.action_hash,
+    ...(note ? { note } : {}),
+  });
+}
+const cardOf = async (messageId: string) =>
+  (
+    await rows(
+      `select m.conversation_id, c.title, c.fields, c.actions
+         from app.messages m left join app.message_cards c on c.message_id = m.id where m.id = $1`,
+      [messageId],
+    )
+  )[0]!;
+async function agentDmOf(userId: string): Promise<string | null> {
+  const [row] = await rows(
+    `select c.id from app.conversations c
+       join app.conversation_members u on u.conversation_id = c.id and u.member_kind = 'user' and u.member_id = $1
+       join app.conversation_members a on a.conversation_id = c.id and a.member_kind = 'agent' and a.member_id = $2
+      where c.kind = 'dm'`,
+    [userId, agentId],
+  );
+  return (row?.id as string | undefined) ?? null;
+}
+const lastAudit = async (action: string) =>
+  (
+    await rows(
+      "select metadata from app.audit_events where action = $1 and organization_id = $2 order by occurred_at desc, id desc limit 1",
+      [action, orgId],
+    )
+  )[0]!;
+
+describe("managers edit anyone's profile; nobody else reads it (D-22, PD-08)", () => {
+  it("Ada's edit is a confirmed version via manager that Lina sees as hers, by Ada", async () => {
+    const res = await put(admin, `/hr/people/${lina.personId}/profile`, {
+      values: { address: "Calle Falsa 1" },
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      personId: lina.personId,
+      canEdit: true,
+      values: { address: "Calle Falsa 1" },
+    });
+    const [last] = (await versionsOf(lina.personId)).slice(-1);
+    expect(last).toMatchObject({ via: "manager", state: "confirmed", created_by: adminId, confirms: null });
+    const mine = (await get(lina.client, "/hr/me/profile")).body as Json;
+    expect(mine.values.address).toBe("Calle Falsa 1");
+    expect(mine.updatedVia).toBe("manager");
+    expect(mine.versions[0]).toMatchObject({
+      via: "manager",
+      by: { userId: adminId, label: "Ada Fernhill" },
+    });
+    expect((await lastAudit("hr.profile_saved")).metadata).toEqual({
+      personId: lina.personId,
+      via: "manager",
+      state: "complete",
+    });
+  });
+
+  it("a manager's invalid edit answers 400 and stores nothing", async () => {
+    const before = (await versionsOf(lina.personId)).length;
+    const res = await put(admin, `/hr/people/${lina.personId}/profile`, { values: { country: "Spain" } });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({
+      error: { details: { errors: [{ key: "country", code: "country_invalid" }] } },
+    });
+    expect(await versionsOf(lina.personId)).toHaveLength(before);
+  });
+
+  it("member Xavi gets 403 on Lina's profile and reads only his own", async () => {
+    const read = await get(xavi.client, `/hr/people/${lina.personId}/profile`);
+    expect(read.status).toBe(403);
+    expect(read.body).toMatchObject({ error: { code: "manager_only" } });
+    const write = await put(xavi.client, `/hr/people/${lina.personId}/profile`, {
+      values: { phone: "+34 600 000 009" },
+    });
+    expect(write.status).toBe(403);
+    const own = await get(xavi.client, "/hr/me/profile");
+    expect(own.status).toBe(200);
+    expect((own.body as Json).personId).toBe(xavi.personId);
+    expect(JSON.stringify(own.body)).not.toContain("Calle Falsa");
+  });
+
+  it("the service run as Xavi (no lens) reads no version of Lina's (RLS backstop)", async () => {
+    const seen = await asUser(xavi.userId, async (tx) => ({
+      current: await currentProfile(tx, lina.personId),
+      versions: await listProfileVersions(tx, lina.personId),
+      view: await readProfileView(tx, {
+        personId: lina.personId,
+        viewerUserId: xavi.userId,
+        isManager: false,
+      }).then(
+        () => "read",
+        (err: { statusCode?: number }) => err.statusCode,
+      ),
+    }));
+    expect(seen).toEqual({ current: {}, versions: [], view: 404 });
+  });
+
+  it("another organization's manager gets 404", async () => {
+    expect((await get(outsider, `/hr/people/${lina.personId}/profile`)).status).toBe(404);
+    const write = await put(outsider, `/hr/people/${lina.personId}/profile`, {
+      values: { phone: "+34 600 000 002" },
+    });
+    expect(write.status).toBe(404);
+  });
+});
+
+describe("an agent's proposal waits for the asker's Confirm (D-22, PD-07, PD-16)", () => {
+  let first: { versionId: string; approvalId: string; cardMessageId: string | null };
+  const propose = (askerUserId: string, values: Record<string, string>, personId = lina.personId) =>
+    asUser(askerUserId, (tx) =>
+      proposeProfile(tx, stack.built.core, { personId, values, askerUserId, agentId, eventId: null }),
+    );
+
+  it("Lina's proposal is one proposed version and one hr.profile_confirm card in her DM with the HR agent", async () => {
+    const before = (await get(lina.client, "/hr/me/profile")).body as Json;
+    first = await propose(lina.userId, {
+      phone: "+34 611 111 111",
+      emergency_contact: "Rafa Sol, +34 600 000 001",
+    });
+    const [version] = await rows("select * from app.hr_person_profile where id = $1", [first.versionId]);
+    expect(version).toMatchObject({
+      person_id: lina.personId,
+      state: "proposed",
+      via: "agent",
+      created_by: lina.userId,
+      created_by_agent_id: agentId,
+      confirms: null,
+    });
+    expect(version!.values.phone).toBe("+34 611 111 111");
+    const [req] = await requestsFor([first.versionId]);
+    expect(req).toMatchObject({
+      id: first.approvalId,
+      status: "pending",
+      requested_for_user_id: lina.userId,
+      requested_by_agent_id: agentId,
+    });
+    const card = await cardOf(first.cardMessageId!);
+    expect(card.conversation_id).toBe(await agentDmOf(lina.userId));
+    expect(card.title).toBe("Is this right?");
+    expect(card.fields).toEqual(
+      expect.arrayContaining([
+        { label: "Phone", value: "+34 611 111 111" },
+        { label: "Emergency contact (name and phone)", value: "Rafa Sol, +34 600 000 001" },
+        { label: "Full legal name", value: "Lina Sol" },
+      ]),
+    );
+    expect((card.actions as Json[])[0]).toMatchObject({ label: "Confirm", denyLabel: "Something's wrong" });
+    // Nothing changed yet: the current values are the latest confirmed version's; the proposal waits.
+    const view = (await get(lina.client, "/hr/me/profile")).body as Json;
+    expect(view.values).toEqual(before.values);
+    expect(view.pending).toMatchObject({ approvalId: first.approvalId, actionHash: req!.action_hash });
+    expect(view.pending.values.phone).toBe("+34 611 111 111");
+    expect((await lastAudit("hr.profile_proposed")).metadata).toEqual({
+      personId: lina.personId,
+      versionId: first.versionId,
+    });
+  });
+
+  it("Ada (a manager) cannot decide Lina's proposal", async () => {
+    // The request is hidden from everyone but its decider: 404, like a missing one (07.20's absence requests).
+    expect((await decide(admin, first.approvalId, "approved")).status).toBe(404);
+    expect((await requestsFor([first.versionId]))[0]!.status).toBe("pending");
+  });
+
+  it("Lina's Confirm writes a confirmed version via agent naming the proposal; the note is audited as its length", async () => {
+    const res = await decide(lina.client, first.approvalId, "approved", "All correct, thanks");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const [confirmed] = await rows("select * from app.hr_person_profile where confirms = $1", [
+      first.versionId,
+    ]);
+    expect(confirmed).toMatchObject({
+      person_id: lina.personId,
+      state: "confirmed",
+      via: "agent",
+      created_by: lina.userId,
+      created_by_agent_id: agentId,
+      approval_request_id: first.approvalId,
+    });
+    const view = (await get(lina.client, "/hr/me/profile")).body as Json;
+    expect(view.values.phone).toBe("+34 611 111 111");
+    expect(view.updatedVia).toBe("agent");
+    expect(view.pending).toBeNull();
+    const [decided] = await rows(
+      "select metadata from app.audit_events where action = 'approval.decided' and resource_id = $1",
+      [first.approvalId],
+    );
+    expect(decided!.metadata.noteChars).toBe("All correct, thanks".length);
+    expect(JSON.stringify(decided!.metadata)).not.toContain("All correct");
+    expect((await lastAudit("hr.profile_saved")).metadata).toEqual({
+      personId: lina.personId,
+      via: "agent",
+      state: "complete",
+    });
+  });
+
+  it("Something's wrong stores nothing beyond the proposal", async () => {
+    const before = (await versionsOf(lina.personId)).length;
+    const p = await propose(lina.userId, { phone: "+34 622 222 222" });
+    expect((await decide(lina.client, p.approvalId, "denied")).status).toBe(200);
+    const after = await versionsOf(lina.personId);
+    expect(after).toHaveLength(before + 1);
+    expect(after.at(-1)).toMatchObject({ id: p.versionId, state: "proposed" });
+    expect(((await get(lina.client, "/hr/me/profile")).body as Json).values.phone).toBe("+34 611 111 111");
+  });
+
+  it("a newer proposal closes the older pending one as gone (profile_superseded)", async () => {
+    const older = await propose(lina.userId, { phone: "+34 633 333 333" });
+    const newer = await propose(lina.userId, { phone: "+34 644 444 444" });
+    expect((await requestsFor([older.versionId]))[0]).toMatchObject({
+      status: "failed",
+      result_code: "profile_superseded",
+    });
+    expect((await requestsFor([newer.versionId]))[0]!.status).toBe("pending");
+    expect(((await get(lina.client, "/hr/me/profile")).body as Json).pending.approvalId).toBe(
+      newer.approvalId,
+    );
+  });
+
+  it("a proposal by Ada about Lina is decided only by Ada and lands via agent, created by Ada", async () => {
+    const linaPending = ((await get(lina.client, "/hr/me/profile")).body as Json).pending
+      .approvalId as string;
+    const p = await propose(adminId, { address: "Avenida Imaginaria 3" });
+    expect((await requestsFor([p.versionId]))[0]).toMatchObject({
+      status: "pending",
+      requested_for_user_id: adminId,
+    });
+    expect((await cardOf(p.cardMessageId!)).conversation_id).toBe(await agentDmOf(adminId));
+    // Lina's own pending proposal is not Ada's to supersede.
+    const [linaReq] = await rows("select status from app.approval_requests where id = $1", [linaPending]);
+    expect(linaReq!.status).toBe("pending");
+    expect((await decide(lina.client, p.approvalId, "approved")).status).toBe(404);
+    const res = await decide(admin, p.approvalId, "approved");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const [confirmed] = await rows("select * from app.hr_person_profile where confirms = $1", [p.versionId]);
+    expect(confirmed).toMatchObject({ via: "agent", state: "confirmed", created_by: adminId });
+    const view = (await get(lina.client, "/hr/me/profile")).body as Json;
+    expect(view.values.address).toBe("Avenida Imaginaria 3");
+    expect(view.versions[0]).toMatchObject({ via: "agent", by: { userId: adminId, label: "Ada Fernhill" } });
+  });
+
+  it("a member cannot propose about someone else, and invalid values propose nothing", async () => {
+    const refused = await propose(xavi.userId, { phone: "+34 655 555 555" }).then(
+      () => "proposed",
+      (err: { statusCode?: number; code?: string }) => `${err.statusCode} ${err.code}`,
+    );
+    expect(refused).toBe("403 manager_only");
+    const before = (await versionsOf(lina.personId)).length;
+    const invalid = await propose(lina.userId, { phone: "12ab" }).then(
+      () => "proposed",
+      (err: { statusCode?: number; code?: string }) => `${err.statusCode} ${err.code}`,
+    );
+    expect(invalid).toBe("400 profile_invalid");
+    expect(await versionsOf(lina.personId)).toHaveLength(before);
+  });
+});
