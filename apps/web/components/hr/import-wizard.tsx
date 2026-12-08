@@ -14,31 +14,48 @@ import Link from "next/link";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useModule } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Spinner } from "@/components/ui/spinner";
 import { isApiError } from "@/lib/api";
 import { createDm } from "@/lib/chat-queries";
 import {
+  ALREADY_IMPORTED_LINE,
+  type ApplyVars,
   fileToBase64,
   importErrorText,
+  OWN_RECORD_LINE,
+  PREVIEW_CHANGED_LINE,
+  useApplyImport,
   useCreateDirectImport,
   useCreateImport,
+  useDiscardImport,
   usePreviewImport,
 } from "@/lib/hr-import-queries";
 import { useHrAccess } from "@/lib/hr-queries";
 import type { ModuleStatus } from "@/lib/modules";
 import { type UploadHandle, uploadAttachment } from "@/lib/upload";
-import { cn } from "@/lib/utils";
 import { TOUCH } from "./hr-section";
 import {
   type ApplyOutcome,
   type CheckState,
   checkImportFile,
   columnsKey,
+  confirmQuestion,
   draftToMapping,
   emptyDraft,
   type ImportStepIndex,
   MapColumnsView,
   type MappingDraft,
+  Notice,
   PreviewView,
+  ResolveNamesView,
   UploadStepView,
 } from "./import-steps";
 import { ManagersOnly, PeopleSkeleton } from "./people-directory";
@@ -51,7 +68,11 @@ import { ManagersOnly, PeopleSkeleton } from "./people-directory";
  * matches a name nor adds an amount.
  */
 
+export { ALREADY_IMPORTED_LINE, OWN_RECORD_LINE, PREVIEW_CHANGED_LINE };
+
 export const DIRECT_LINE = "The HR agent's chat isn't available, so the file is read directly and not kept.";
+export const DISCARD_QUESTION = "Discard this import?";
+export const DISCARDED_LINE = "Import discarded. Nothing was imported.";
 
 /** Managers only: the People page's link to the wizard. */
 export function ImportFromExcelLinkView({ manager, children }: { manager: boolean; children: ReactNode }) {
@@ -101,10 +122,35 @@ export function previewBody(
   };
 }
 
+/** Only the choices for names the API listed (by its key): a stale choice is never sent, nothing is guessed. */
+export function resolutionsFor(
+  names: readonly Pick<HrImportUnresolved, "key">[],
+  choices: Readonly<Record<string, HrImportResolution>>,
+): Record<string, HrImportResolution> {
+  const out: [string, HrImportResolution][] = [];
+  for (const { key } of names) {
+    const choice = Object.hasOwn(choices, key) ? choices[key] : undefined;
+    if (choice) out.push([key, choice]);
+  }
+  return Object.fromEntries(out);
+}
+
+/** Confirm applies exactly the preview shown: its import and its hash. */
+export function applyVars(result: Pick<HrImportPreviewResult, "importId" | "previewHash">): ApplyVars {
+  return { importId: result.importId, previewHash: result.previewHash };
+}
+
+/** A refused Confirm in words; only a changed preview offers a new one (the rest needs another person or file). */
+export function applyOutcome(err: unknown): ApplyOutcome {
+  if (isApiError(err) && err.code === "preview_changed") {
+    return { kind: "refused", line: PREVIEW_CHANGED_LINE, canRepreview: true };
+  }
+  return { kind: "refused", line: importErrorText(err), canRepreview: false };
+}
+
 interface CheckResult {
   key: string;
   concepts: HrImportPreviewResult["preview"]["concepts"];
-  names: readonly HrImportUnresolved[];
   errors: readonly HrImportError[];
 }
 
@@ -119,6 +165,8 @@ export function ImportWizard() {
   const createImport = useCreateImport();
   const createDirect = useCreateDirectImport();
   const preview = usePreviewImport();
+  const apply = useApplyImport();
+  const discard = useDiscardImport();
 
   const [step, setStep] = useState<ImportStepIndex>(0);
   const [file, setFile] = useState<File | null>(null);
@@ -127,14 +175,19 @@ export function ImportWizard() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [parsed, setParsed] = useState<HrImportParsed | null>(null);
-  // D-42: the direct path's bytes, in memory only (never local storage or IndexedDB).
+  // D-42: the direct path's bytes, in memory only (never local storage or IndexedDB); gone when the page is left.
   const [fileBase64, setFileBase64] = useState<string | null>(null);
   const [draft, setDraft] = useState<MappingDraft>(emptyDraft);
   const [check, setCheck] = useState<CheckResult | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
+  const [names, setNames] = useState<readonly HrImportUnresolved[]>([]);
+  const [choices, setChoices] = useState<Record<string, HrImportResolution>>({});
   const [result, setResult] = useState<HrImportPreviewResult | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<ApplyOutcome | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const [discardError, setDiscardError] = useState<string | null>(null);
   const uploadRef = useRef<UploadHandle | null>(null);
 
   useEffect(() => () => uploadRef.current?.abort(), []);
@@ -142,7 +195,19 @@ export function ImportWizard() {
   if (access.isPending) return <PeopleSkeleton />;
   if (!manager) return <ManagersOnly what="Only HR managers import history into HR." />;
 
-  const resolutions: Record<string, HrImportResolution> = {};
+  const reset = () => {
+    setStep(0);
+    setParsed(null);
+    setFileBase64(null);
+    setDraft(emptyDraft());
+    setCheck(null);
+    setCheckError(null);
+    setNames([]);
+    setChoices({});
+    setResult(null);
+    setPreviewError(null);
+    setOutcome(null);
+  };
 
   const upload = async () => {
     if (!file || checkImportFile(file) !== null) return;
@@ -150,6 +215,11 @@ export function ImportWizard() {
     setUploadError(null);
     setNotice(null);
     setProgress(null);
+    // A new file replaces an unfinished import: the old one is discarded (best effort; the API deletes its file).
+    if (parsed) {
+      if (outcome?.kind !== "applied") discard.mutate(parsed.importId);
+      reset();
+    }
     try {
       const route = uploadRoute({ bots, agentId });
       let dmId: string | null = null;
@@ -174,12 +244,9 @@ export function ImportWizard() {
         bytes = await fileToBase64(file);
         next = await createDirect.mutateAsync(bytes);
       }
+      reset();
       setParsed(next);
       setFileBase64(bytes);
-      setDraft(emptyDraft());
-      setCheck(null);
-      setResult(null);
-      setOutcome(null);
       setStep(1);
     } catch (err) {
       if (!isAbort(err)) setUploadError(importErrorText(err));
@@ -190,6 +257,7 @@ export function ImportWizard() {
     }
   };
 
+  /** Check columns: a preview without choices, read for its concepts, its names and its file-level problems. */
   const runCheck = () => {
     const body = previewBody(draft, {}, fileBase64);
     if (!parsed || !body) return;
@@ -198,37 +266,92 @@ export function ImportWizard() {
     preview.mutate(
       { importId: parsed.importId, body },
       {
-        onSuccess: (r) =>
+        onSuccess: (r) => {
           setCheck({
             key,
             concepts: r.preview.concepts,
-            names: r.preview.people.unresolved,
             errors: r.preview.errors.filter((e) => e.row === null),
-          }),
+          });
+          setNames(r.preview.people.unresolved);
+        },
         onError: (err) => setCheckError(importErrorText(err)),
       },
     );
   };
 
   const runPreview = () => {
-    const body = previewBody(draft, resolutions, fileBase64);
+    const body = previewBody(draft, resolutionsFor(names, choices), fileBase64);
     if (!parsed || !body) return;
     setPreviewError(null);
     preview.mutate(
       { importId: parsed.importId, body },
       {
         onSuccess: (r) => {
+          // A chosen person who left HR meanwhile is unresolved again: their choice is dropped, the name asked again.
+          const again = r.preview.people.unresolved;
+          if (again.length > 0) {
+            const keys = new Set(again.map((n) => n.key));
+            setNames((prev) => [...prev.filter((n) => !keys.has(n.key)), ...again]);
+            setChoices((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !keys.has(k))));
+          }
           setResult(r);
           setOutcome(null);
           setStep(3);
         },
-        onError: (err) => setPreviewError(importErrorText(err)),
+        onError: (err) => {
+          const line = importErrorText(err);
+          if (step === 3) setOutcome({ kind: "refused", line, canRepreview: false });
+          else setPreviewError(line);
+        },
       },
     );
   };
 
+  const confirm = () => {
+    if (!result) return;
+    apply.mutate(applyVars(result), {
+      onSuccess: (applied) => {
+        const months = result.preview.periods.filter((p) => p.status === "import");
+        setOutcome({ kind: "applied", applied, period: months.at(-1)?.period ?? null });
+        setConfirming(false);
+      },
+      onError: (err) => {
+        setOutcome(applyOutcome(err));
+        setConfirming(false);
+      },
+    });
+  };
+
+  const doDiscard = () => {
+    if (!parsed) return;
+    setDiscardError(null);
+    discard.mutate(parsed.importId, {
+      onSuccess: () => {
+        reset();
+        setFile(null);
+        setDiscarding(false);
+        setNotice(DISCARDED_LINE);
+      },
+      onError: (err) => setDiscardError(importErrorText(err)),
+    });
+  };
+
+  const discardButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      className={`${TOUCH} text-destructive hover:text-destructive`}
+      onClick={() => {
+        setDiscardError(null);
+        setDiscarding(true);
+      }}
+    >
+      Discard import
+    </Button>
+  );
+
   const checkState: CheckState | null =
-    check || preview.isPending || checkError
+    check || checkError || (preview.isPending && step === 1)
       ? {
           busy: preview.isPending && step === 1,
           fresh: check !== null && check.key === columnsKey(draft),
@@ -237,6 +360,67 @@ export function ImportWizard() {
           error: checkError,
         }
       : null;
+
+  let body: ReactNode = null;
+  if (step === 0 || !parsed) {
+    body = (
+      <UploadStepView
+        file={file}
+        busy={uploading}
+        progress={progress}
+        error={uploadError}
+        notice={notice}
+        onFile={(f) => {
+          setFile(f);
+          setUploadError(null);
+        }}
+        onUpload={() => void upload()}
+      />
+    );
+  } else if (step === 1) {
+    body = (
+      <MapColumnsView
+        sheets={parsed.sheets}
+        draft={draft}
+        check={checkState}
+        onChange={setDraft}
+        onCheck={runCheck}
+        onNext={() => {
+          setChoices((prev) => resolutionsFor(names, prev));
+          setPreviewError(null);
+          setStep(2);
+        }}
+        onBack={() => setStep(0)}
+        discard={discardButton}
+      />
+    );
+  } else if (step === 2) {
+    body = (
+      <ResolveNamesView
+        names={names}
+        choices={choices}
+        busy={preview.isPending}
+        error={previewError}
+        onChoose={(key, choice) => setChoices((prev) => ({ ...prev, [key]: choice }))}
+        onNext={runPreview}
+        onBack={() => setStep(1)}
+        discard={discardButton}
+      />
+    );
+  } else if (result) {
+    body = (
+      <PreviewView
+        result={result}
+        applying={apply.isPending}
+        outcome={outcome}
+        onConfirm={() => setConfirming(true)}
+        onBack={() => setStep(2)}
+        onRepreview={runPreview}
+        repreviewing={preview.isPending}
+        discard={discardButton}
+      />
+    );
+  }
 
   return (
     <div className="grid min-w-0 gap-3">
@@ -248,48 +432,67 @@ export function ImportWizard() {
         People
       </Link>
       <h1 className="font-semibold text-lg tracking-tight">Import from Excel</h1>
-      {step === 0 || !parsed ? (
-        <UploadStepView
-          file={file}
-          busy={uploading}
-          progress={progress}
-          error={uploadError}
-          notice={notice}
-          onFile={(f) => {
-            setFile(f);
-            setUploadError(null);
-          }}
-          onUpload={() => void upload()}
-        />
-      ) : step === 1 || step === 2 ? (
-        <>
-          {notice ? <p className="sr-only">{notice}</p> : null}
-          <MapColumnsView
-            sheets={parsed.sheets}
-            draft={draft}
-            check={checkState}
-            onChange={setDraft}
-            onCheck={runCheck}
-            onNext={runPreview}
-            onBack={() => setStep(0)}
-          />
-          {previewError ? (
-            <p role="alert" className={cn("text-[13px] text-destructive")}>
-              {previewError}
+      {step > 0 && notice === DIRECT_LINE ? <Notice tone="info">{DIRECT_LINE}</Notice> : null}
+      {body}
+
+      <Dialog open={confirming} onOpenChange={(o) => !apply.isPending && setConfirming(o)}>
+        <DialogContent data-testid="hr-import-confirm-dialog">
+          <DialogHeader>
+            <DialogTitle>Import this file?</DialogTitle>
+            <DialogDescription>{result ? confirmQuestion(result.preview) : ""}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              className={TOUCH}
+              onClick={() => setConfirming(false)}
+              disabled={apply.isPending}
+            >
+              Cancel
+            </Button>
+            <Button type="button" className={TOUCH} onClick={confirm} disabled={apply.isPending}>
+              {apply.isPending ? <Spinner /> : null}
+              Import
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={discarding} onOpenChange={(o) => !discard.isPending && setDiscarding(o)}>
+        <DialogContent data-testid="hr-import-discard-dialog">
+          <DialogHeader>
+            <DialogTitle>{DISCARD_QUESTION}</DialogTitle>
+            <DialogDescription>The uploaded file is deleted and nothing is imported.</DialogDescription>
+          </DialogHeader>
+          {discardError ? (
+            <p role="alert" className="text-[13px] text-destructive">
+              {discardError}
             </p>
           ) : null}
-        </>
-      ) : result ? (
-        <PreviewView
-          result={result}
-          applying={false}
-          outcome={outcome}
-          onConfirm={() => {}}
-          onBack={() => setStep(1)}
-          onRepreview={runPreview}
-          repreviewing={preview.isPending}
-        />
-      ) : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              className={TOUCH}
+              onClick={() => setDiscarding(false)}
+              disabled={discard.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              className={TOUCH}
+              onClick={doDiscard}
+              disabled={discard.isPending}
+            >
+              {discard.isPending ? <Spinner /> : null}
+              Discard
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

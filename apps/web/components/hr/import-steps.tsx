@@ -14,8 +14,10 @@ import {
   type HrImportPeriod,
   type HrImportPreview,
   type HrImportPreviewResult,
+  type HrImportResolution,
   type HrImportSheetSummary,
   type HrImportSkipReason,
+  type HrImportUnresolved,
 } from "@ocw/contracts";
 import { CircleAlert, CircleCheck, Info } from "lucide-react";
 import Link from "next/link";
@@ -23,7 +25,7 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
-import { periodLabel, totalsParts } from "@/lib/hr-format";
+import { dateLabel, periodLabel, totalsParts } from "@/lib/hr-format";
 import { FILE_TOO_LARGE_LINE } from "@/lib/hr-import-queries";
 import { cn } from "@/lib/utils";
 import { NATIVE_SELECT, TOUCH } from "./hr-section";
@@ -892,6 +894,126 @@ export function MapColumnsView({
           <p className="text-[13px] text-muted-foreground">No concepts to choose.</p>
         ) : null}
       </div>
+    </StepCard>
+  );
+}
+
+// ── People ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** "Choose who 1 name is" / "Choose who 3 names are". */
+export function chooseHint(n: number): string {
+  return n === 1 ? "Choose who 1 name is" : `Choose who ${n} names are`;
+}
+
+/** "Lina Sol · started 3 Mar 2025", "Lina Sol · left". */
+function candidateLabel(c: HrImportUnresolved["candidates"][number]): string {
+  const parts = [c.displayName];
+  if (c.status === "left") parts.push("left");
+  else if (c.startDate) parts.push(`started ${dateLabel(c.startDate)}`);
+  return parts.join(" · ");
+}
+
+const RADIO =
+  "size-5 shrink-0 accent-primary outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 sm:size-4";
+const RADIO_ROW =
+  "flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1 text-sm hover:bg-muted/40 has-[:checked]:bg-primary/5 sm:min-h-9";
+
+function sameChoice(a: HrImportResolution | undefined, b: HrImportResolution): boolean {
+  if (a === undefined || a.action !== b.action) return false;
+  return a.action === "create" || (b.action === "existing" && a.personId === b.personId);
+}
+
+/**
+ * People (PD-12): every name the API listed, with "Create a new person" and each person already in HR with that name.
+ * Nothing is pre-selected: a suggestion is only a label next to its candidate. Choices are keyed by the API's name key.
+ */
+export function ResolveNamesView({
+  names,
+  choices,
+  busy,
+  error,
+  onChoose,
+  onNext,
+  onBack,
+  discard,
+}: {
+  names: readonly HrImportUnresolved[];
+  choices: Readonly<Record<string, HrImportResolution>>;
+  busy: boolean;
+  error: string | null;
+  onChoose: (key: string, choice: HrImportResolution) => void;
+  onNext: () => void;
+  onBack: () => void;
+  discard?: ReactNode;
+}) {
+  const chosen = (key: string) => (Object.hasOwn(choices, key) ? choices[key] : undefined);
+  const missing = names.filter((n) => chosen(n.key) === undefined).length;
+  const hint = missing > 0 ? chooseHint(missing) : null;
+  return (
+    <StepCard
+      step={2}
+      testId="hr-import-people"
+      back={<BackButton onClick={onBack} disabled={busy} />}
+      extra={discard}
+      hint={hint}
+      primary={
+        <PrimaryButton onClick={onNext} disabled={missing > 0 || busy} busy={busy} hinted={hint !== null}>
+          Next
+        </PrimaryButton>
+      }
+    >
+      <p className="text-sm">
+        Say who each name in the file is: a new person, or someone already in HR. HR never decides this for
+        you.
+      </p>
+      {names.length === 0 ? <p className="text-muted-foreground text-sm">No names to choose.</p> : null}
+      <ul className="grid gap-3">
+        {names.map((n, i) => {
+          const current = chosen(n.key);
+          const group = `hr-import-name-${i}`;
+          const create: HrImportResolution = { action: "create" };
+          return (
+            <li key={n.key}>
+              <fieldset className="grid min-w-0 gap-1 rounded-lg border p-3">
+                <legend className="px-1 font-medium text-sm">{n.displayName}</legend>
+                <label htmlFor={`${group}-create`} className={RADIO_ROW}>
+                  <input
+                    id={`${group}-create`}
+                    type="radio"
+                    name={group}
+                    className={RADIO}
+                    checked={sameChoice(current, create)}
+                    onChange={() => onChoose(n.key, create)}
+                  />
+                  Create a new person
+                </label>
+                {n.candidates.map((c, j) => {
+                  const choice: HrImportResolution = { action: "existing", personId: c.personId };
+                  return (
+                    <label key={c.personId} htmlFor={`${group}-${j}`} className={RADIO_ROW}>
+                      <input
+                        id={`${group}-${j}`}
+                        type="radio"
+                        name={group}
+                        className={RADIO}
+                        checked={sameChoice(current, choice)}
+                        onChange={() => onChoose(n.key, choice)}
+                      />
+                      <span className="min-w-0 break-words">{candidateLabel(c)}</span>
+                      {n.suggestion === c.personId ? (
+                        <span className="rounded-full border px-2 py-0.5 text-muted-foreground text-xs">
+                          {`Looks like ${c.displayName} in HR`}
+                        </span>
+                      ) : null}
+                    </label>
+                  );
+                })}
+              </fieldset>
+            </li>
+          );
+        })}
+      </ul>
+      {error ? <Notice tone="error">{error}</Notice> : null}
     </StepCard>
   );
 }
