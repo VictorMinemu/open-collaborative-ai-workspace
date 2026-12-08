@@ -49,6 +49,7 @@ import { useMembers } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { HR_TABLE, HrEmptyLine, HrSection, TOUCH } from "./hr-section";
 import { InputsPanel } from "./inputs-form";
+import { InvitePanel } from "./invite-panel";
 import { ManagersOnly } from "./people-directory";
 import { PersonEditDialog } from "./person-edit-dialog";
 import { TermsDialog, type TermsDraft, weeklyHoursText } from "./terms-dialog";
@@ -224,6 +225,28 @@ export function ProfileDetails({
         <Detail term="Notes">{person.notes || "—"}</Detail>
       </dl>
     </HrSection>
+  );
+}
+
+/**
+ * The Profile tab (managers): 07.21's Onboarding box first (invitation, account, profile progress), then the 07.19
+ * record fields unchanged, then the person's personal details when given (07.21-12, D-22, D-28).
+ */
+export function ProfileTabLayout({
+  onboarding,
+  details,
+  personal,
+}: {
+  onboarding: ReactNode;
+  details: ReactNode;
+  personal?: ReactNode;
+}) {
+  return (
+    <div className="grid gap-4" data-testid="hr-person-profile-tab">
+      {onboarding}
+      {details}
+      {personal ?? null}
+    </div>
   );
 }
 
@@ -462,12 +485,17 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
       <PersonHeader person={p} account={account} groupNames={groupNames} onEdit={() => setEditing(true)} />
       <PersonTabsNav personId={personId} current={tab} showInputs={showInputs} />
       {tab === "profile" ? (
-        <ProfileDetails
-          person={p}
-          account={account}
-          groupNames={groupNames}
-          currentPay={currentPay}
-          orgTimeZone={settings.data?.timeZone}
+        <ProfileTabLayout
+          onboarding={<InvitePanel personId={personId} timeZone={settings.data?.timeZone} />}
+          details={
+            <ProfileDetails
+              person={p}
+              account={account}
+              groupNames={groupNames}
+              currentPay={currentPay}
+              orgTimeZone={settings.data?.timeZone}
+            />
+          }
         />
       ) : null}
       {tab === "terms" ? (

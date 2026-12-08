@@ -1,4 +1,11 @@
-import type { HrPerson, HrPersonCreate, HrPersonPatch } from "@ocw/contracts";
+import type {
+  HrInvitationState,
+  HrInviteIssue,
+  HrPerson,
+  HrPersonCreate,
+  HrPersonPatch,
+  Invitation,
+} from "@ocw/contracts";
 import { hrGroups, hrPeople, hrPersonGroups, hrSettings, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -29,6 +36,38 @@ export function toPerson(r: PersonRow, groupIds: readonly string[]): HrPerson {
     // 07.20 (D-22, PD-28): the person's own zone; null = the organization's HR zone.
     timeZone: r.timeZone,
   };
+}
+
+/** What the invitation state needs of a person: its account and the invitation columns (07.21-02). */
+export type InvitationColumns = Pick<
+  PersonRow,
+  "userId" | "invitationId" | "inviteExpiresAt" | "inviteIssue"
+>;
+
+/**
+ * 07.21-12 (D-45, PD-06): where a person's invitation stands, apart from `status`. A linked person reads `accepted` when
+ * an invitation linked them (`none` when a manager linked a member by hand). Otherwise: with `live` (identity's
+ * invitation, one person's page) its status decides, pending until its expiry; without it (`undefined`, lists) the HR
+ * columns do: pending until `invite_expires_at`, expired after. A gone or revoked invitation (`live === null`) reads as
+ * never sent. An issue (`invite_issue`) reads `unavailable` when no invitation stands.
+ */
+export function invitationStateOf(
+  p: InvitationColumns,
+  live?: Pick<Invitation, "status" | "expiresAt"> | null,
+  now: number = Date.now(),
+): { state: HrInvitationState; issue: HrInviteIssue | null } {
+  if (p.userId !== null) return { state: p.invitationId ? "accepted" : "none", issue: null };
+  const issue = (p.inviteIssue as HrInviteIssue | null) ?? null;
+  const unsent = { state: issue ? ("unavailable" as const) : ("none" as const), issue };
+  if (!p.invitationId) return unsent;
+  if (live === undefined) {
+    const expires = p.inviteExpiresAt ? Date.parse(p.inviteExpiresAt) : 0;
+    return { state: expires > now ? "pending" : "expired", issue: null };
+  }
+  if (live === null) return unsent;
+  if (live.status === "accepted") return { state: "accepted", issue: null };
+  if (live.status !== "pending") return unsent;
+  return { state: Date.parse(live.expiresAt) > now ? "pending" : "expired", issue: null };
 }
 
 async function groupIdsOf(tx: Tx, personIds: readonly string[]): Promise<Map<string, string[]>> {

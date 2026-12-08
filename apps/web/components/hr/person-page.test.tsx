@@ -1,12 +1,14 @@
 import type { HrHistory, HrLogEntry, HrPerson } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { InvitePanelView } from "./invite-panel";
 import {
   LogList,
   PaymentsTable,
   PersonHeader,
   PersonTabsNav,
   ProfileDetails,
+  ProfileTabLayout,
   parsePersonTab,
   personTabsFor,
 } from "./person-page";
@@ -269,5 +271,49 @@ describe("ProfileDetails", () => {
       <ProfileDetails person={person} account={null} groupNames={[]} orgTimeZone="Europe/Madrid" />,
     );
     expect(text(org)).toContain("Time zone Same as the organization (Europe/Madrid)");
+  });
+});
+
+describe("the Profile tab (07.21-12, D-28)", () => {
+  it("shows the Onboarding box above the 07.19 record fields, which stay as they were", () => {
+    const html = renderToStaticMarkup(
+      <ProfileTabLayout
+        onboarding={
+          <InvitePanelView
+            view={{
+              personId: person.id,
+              invitation: { state: "none", issue: null, invitedAt: null, expiresAt: null, link: null },
+              linked: false,
+              profile: { state: "not_started", missing: ["Full legal name"] },
+              canInvite: true,
+              mailerAvailable: false,
+            }}
+            onInvite={() => {}}
+            onResend={() => {}}
+            onEmail={() => {}}
+            busy={null}
+            error={null}
+          />
+        }
+        details={<ProfileDetails person={person} account={null} groupNames={["LatAm"]} />}
+      />,
+    );
+    const onboarding = html.indexOf('data-testid="hr-onboarding"');
+    const details = html.indexOf('data-testid="hr-person-profile"');
+    expect(onboarding).toBeGreaterThan(-1);
+    expect(details).toBeGreaterThan(onboarding);
+    const t = text(html);
+    expect(t).toContain("Not invited");
+    for (const term of [
+      "Name",
+      "Workspace account",
+      "Status",
+      "Current pay",
+      "Start date",
+      "Groups",
+      "Notes",
+    ]) {
+      expect(t).toContain(term);
+    }
   });
 });

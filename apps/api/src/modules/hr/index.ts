@@ -8,6 +8,7 @@ import { registerHrAbsenceRoutes } from "./absence-routes";
 import { createHrAgentService, type HrAgentService } from "./agent-service";
 import { registerHrDecisions } from "./decisions";
 import { registerHrImportRoutes } from "./imports";
+import { registerHrInviteRoutes } from "./invite-routes";
 import { registerHrJobs } from "./jobs";
 import { registerHrMonthRoutes } from "./month-routes";
 import { registerHrReceiptRoutes } from "./receipts";
@@ -81,6 +82,8 @@ export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
         registerHrReceiptRoutes(app, core, perms, { approvals: deps.approvals, storage: deps.storage });
         // 07.21-14 (D-05, D-25, D-42, PD-12): history in from Excel through a preview the HR agent explains.
         registerHrImportRoutes(app, core, perms, { storage: deps.storage });
+        // 07.21-12 (D-20, D-43, PD-03, PD-05): invitations and onboarding progress from HR › People.
+        registerHrInviteRoutes(app, core, perms, { invitations: deps.invitations });
       },
     },
   };
