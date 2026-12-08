@@ -8,7 +8,7 @@ import { localDateOf, localTimeToInstant } from "./time-zone";
 
 /**
  * 07.20-06 Task 3 (HRT-02; D-23, D-33, PD-16, PD-25, PD-27; ADR-0055): My time and the day read for managers. Every
- * total is derived on the server from the stored events; the routes take no duration. The week of 30 Nov 2026 is
+ * total is derived on the server from the stored events; the routes take no duration. The week of 16 Nov 2026 (older than the unclosed look-back) is
  * seeded at fixed local times by the superuser. Every name is fictional.
  */
 
@@ -17,7 +17,7 @@ type Json = Record<string, any>;
 
 const BOGOTA = "America/Bogota";
 const MADRID = "Europe/Madrid";
-const WEEK = "2026-11-30";
+const WEEK = "2026-11-16";
 
 let stack: HrStack;
 let su: pg.Client;
@@ -76,16 +76,16 @@ beforeAll(async () => {
   ben = await addMember(stack, admin, "Ben Hollow");
   today = localDateOf(new Date(), BOGOTA);
 
-  // Mon 30 Nov: 09:00-17:00; Tue 1 Dec: 09:00-18:00 with a 1 h meal; Wed 2 Dec: an open clock_in; Sat 5 Dec: 2 h.
-  monIn = await seed(ana.personId, "clock_in", "2026-11-30", "09:00");
-  await seed(ana.personId, "clock_out", "2026-11-30", "17:00");
-  await seed(ana.personId, "clock_in", "2026-12-01", "09:00");
-  await seed(ana.personId, "break_start", "2026-12-01", "13:00");
-  await seed(ana.personId, "break_end", "2026-12-01", "14:00");
-  await seed(ana.personId, "clock_out", "2026-12-01", "18:00");
-  await seed(ana.personId, "clock_in", "2026-12-02", "09:00");
-  await seed(ana.personId, "clock_in", "2026-12-05", "10:00");
-  await seed(ana.personId, "clock_out", "2026-12-05", "12:00");
+  // Mon 16 Nov: 09:00-17:00; Tue 17 Nov: 09:00-18:00 with a 1 h meal; Wed 18 Nov: an open clock_in; Sat 21 Nov: 2 h.
+  monIn = await seed(ana.personId, "clock_in", "2026-11-16", "09:00");
+  await seed(ana.personId, "clock_out", "2026-11-16", "17:00");
+  await seed(ana.personId, "clock_in", "2026-11-17", "09:00");
+  await seed(ana.personId, "break_start", "2026-11-17", "13:00");
+  await seed(ana.personId, "break_end", "2026-11-17", "14:00");
+  await seed(ana.personId, "clock_out", "2026-11-17", "18:00");
+  await seed(ana.personId, "clock_in", "2026-11-18", "09:00");
+  await seed(ana.personId, "clock_in", "2026-11-21", "10:00");
+  await seed(ana.personId, "clock_out", "2026-11-21", "12:00");
 }, 180_000);
 
 afterAll(async () => {
@@ -95,7 +95,7 @@ afterAll(async () => {
 
 describe("GET /hr/time/mine (D-33, PD-16)", () => {
   it("answers the week by day with expected minutes from the schedule, the totals, today and the entries", async () => {
-    const res = await mine(ana.client, `?weekOf=2026-12-02`);
+    const res = await mine(ana.client, `?weekOf=2026-11-18`);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const body = res.body as Json;
     expect(body).toMatchObject({ personId: ana.personId, timeZone: BOGOTA, today: { date: today } });
@@ -103,13 +103,13 @@ describe("GET /hr/time/mine (D-33, PD-16)", () => {
     expect(
       body.week.days.map((d: Json) => [d.date, d.workedMinutes, d.scheduled, d.expectedMinutes]),
     ).toEqual([
-      ["2026-11-30", 480, true, 480],
-      ["2026-12-01", 480, true, 480],
-      ["2026-12-02", 0, true, 480],
-      ["2026-12-03", 0, true, 480],
-      ["2026-12-04", 0, true, 480],
-      ["2026-12-05", 120, false, 0],
-      ["2026-12-06", 0, false, 0],
+      ["2026-11-16", 480, true, 480],
+      ["2026-11-17", 480, true, 480],
+      ["2026-11-18", 0, true, 480],
+      ["2026-11-19", 0, true, 480],
+      ["2026-11-20", 0, true, 480],
+      ["2026-11-21", 120, false, 0],
+      ["2026-11-22", 0, false, 0],
     ]);
     expect(body.week.days[0]).toMatchObject({ closed: true, open: false });
     expect(body.week.days[2]).toMatchObject({ closed: false, open: true });
@@ -144,7 +144,7 @@ describe("GET /hr/time/mine (D-33, PD-16)", () => {
 
   it("a voided entry is marked in recent and a pending correction is listed", async () => {
     const fix = await ana.client.request("POST", "/api/v1/hr/time/corrections", {
-      date: "2026-11-30",
+      date: "2026-11-16",
       add: [{ kind: "clock_in", time: "08:30" }],
       voidIds: [monIn],
       reason: "Started earlier",
@@ -172,7 +172,7 @@ describe("GET /hr/time/mine (D-33, PD-16)", () => {
   });
 
   it("takes no duration from the client and answers 404 no_record without an HR record", async () => {
-    expect((await mine(ana.client, "?weekOf=2026-11-30&workedMinutes=999")).status).toBe(400);
+    expect((await mine(ana.client, "?weekOf=2026-11-16&workedMinutes=999")).status).toBe(400);
     const res = await mine(ben.client);
     expect(res.status).toBe(404);
     expect(res.body).toMatchObject({ error: { code: "no_record" } });
@@ -181,7 +181,7 @@ describe("GET /hr/time/mine (D-33, PD-16)", () => {
 
 describe("GET /hr/time/day for managers (PD-27, T-07.20-06-05)", () => {
   it("a manager reads Ana's day through the lens; a member who is not a manager gets 404", async () => {
-    const res = await admin.request("GET", `/api/v1/hr/time/day?personId=${ana.personId}&date=2026-12-01`);
+    const res = await admin.request("GET", `/api/v1/hr/time/day?personId=${ana.personId}&date=2026-11-17`);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body).toMatchObject({
       personId: ana.personId,
@@ -190,7 +190,7 @@ describe("GET /hr/time/day for managers (PD-27, T-07.20-06-05)", () => {
     });
     const ben404 = await ben.client.request(
       "GET",
-      `/api/v1/hr/time/day?personId=${ana.personId}&date=2026-12-01`,
+      `/api/v1/hr/time/day?personId=${ana.personId}&date=2026-11-17`,
     );
     expect(ben404.status).toBe(404);
   });

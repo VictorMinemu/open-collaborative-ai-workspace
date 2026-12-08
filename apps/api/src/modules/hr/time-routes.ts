@@ -2,6 +2,8 @@ import {
   HrClockRequest,
   HrClockView,
   HrCorrectionCreate,
+  HrMyTime,
+  HrMyTimeQuery,
   HrTimeCorrection,
   HrTimeDayQuery,
   HrTimeDayView,
@@ -24,7 +26,7 @@ import {
   type TimePerson,
   toCorrection,
 } from "./corrections";
-import { dayView } from "./time-day";
+import { dayView, myTime } from "./time-day";
 
 /** PD-07: taps a member may make in a minute. */
 export const HR_CLOCK_TAPS_PER_MINUTE = 30;
@@ -109,6 +111,18 @@ export function registerHrTimeRoutes(
         asTimeReader(tx, req, req.query.personId, (person) =>
           dayView(tx, person, req.query.date, { canCorrect: true }),
         ),
+      );
+    },
+  );
+
+  // D-33: My time, the caller's own only (a manager reads someone's day through /hr/time/day).
+  app.get(
+    "/hr/time/mine",
+    { ...user, schema: { tags, querystring: HrMyTimeQuery, response: { 200: HrMyTime } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return withHr(req, (tx) =>
+        asTimeReader(tx, req, undefined, (person) => myTime(tx, person, req.query.weekOf)),
       );
     },
   );
