@@ -1,14 +1,23 @@
-import type { HrImportParsed, HrImportPreview, HrImportPreviewResult } from "@ocw/contracts";
+import type {
+  HrImportParsed,
+  HrImportPreview,
+  HrImportPreviewResult,
+  HrImportUnresolved,
+} from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
+  appliedLine,
   type CheckState,
   checkImportFile,
+  chooseHint,
+  confirmQuestion,
   draftToMapping,
   emptyDraft,
   MapColumnsView,
   type MappingDraft,
   PreviewView,
+  ResolveNamesView,
   rowErrorText,
   StepHeader,
   TOO_LARGE_LINE,
@@ -393,5 +402,108 @@ describe("PreviewView", () => {
 
   it("one primary Confirm button", () => {
     expect(buttonTag(html, "Confirm import")).not.toBe("");
+  });
+});
+
+const names: HrImportUnresolved[] = [
+  {
+    key: "lina sol",
+    displayName: "Lina Sol",
+    candidates: [
+      { personId: ID(5), displayName: "Lina Sol", status: "active", startDate: "2025-03-03" },
+      { personId: ID(6), displayName: "Lina Sol", status: "left", startDate: null },
+    ],
+    suggestion: ID(5),
+  },
+  { key: "new hire", displayName: "New Hire", candidates: [], suggestion: null },
+];
+
+const radios = (html: string) => [...html.matchAll(/<input[^>]*type="radio"[^>]*>/g)].map((m) => m[0]);
+
+describe("ResolveNamesView", () => {
+  const view = (choices: Parameters<typeof ResolveNamesView>[0]["choices"]) =>
+    renderToStaticMarkup(
+      <ResolveNamesView
+        names={names}
+        choices={choices}
+        busy={false}
+        error={null}
+        onChoose={noop}
+        onNext={noop}
+        onBack={noop}
+      />,
+    );
+
+  it("lists every name with Create a new person and each candidate; the suggestion is a label, never a choice", () => {
+    const html = view({});
+    expect(labelFor(html, "hr-import-name-0-create")).toBe("Create a new person");
+    expect(labelFor(html, "hr-import-name-0-0")).toContain("Lina Sol · started 3 Mar 2025");
+    expect(labelFor(html, "hr-import-name-0-1")).toContain("Lina Sol · left");
+    expect(labelFor(html, "hr-import-name-1-create")).toBe("Create a new person");
+    expect(text(html)).toContain("Looks like Lina Sol in HR");
+    expect(radios(html)).toHaveLength(4);
+    for (const r of radios(html)) expect(r).not.toContain("checked");
+  });
+
+  it("Next stays disabled while a name has no choice, and says how many", () => {
+    const none = view({});
+    expect(buttonTag(none, "Next")).toContain('disabled=""');
+    expect(text(none)).toContain("Choose who 2 names are");
+    const one = view({ "lina sol": { action: "existing", personId: ID(5) } });
+    expect(text(one)).toContain("Choose who 1 name is");
+    expect(chooseHint(1)).toBe("Choose who 1 name is");
+    const both = view({
+      "lina sol": { action: "existing", personId: ID(5) },
+      "new hire": { action: "create" },
+    });
+    expect(buttonTag(both, "Next")).not.toContain('disabled=""');
+    expect(radios(both).filter((r) => r.includes("checked"))).toHaveLength(2);
+    expect(radios(both).find((r) => r.includes('id="hr-import-name-0-0"'))).toContain("checked");
+  });
+});
+
+describe("Confirm", () => {
+  it("names people, months and lines", () => {
+    expect(confirmQuestion(preview)).toBe(
+      "Import 1 new person, 1 terms row and 1 past month (Apr 2019) with 2 lines? Imported months are closed and can't be rebuilt.",
+    );
+  });
+
+  it("success says what was written and links to People and the month", () => {
+    const applied = { importId: ID(1), people: 1, periods: 1, lines: 2 };
+    expect(appliedLine(applied)).toBe("Imported. 1 person, 1 month, 2 lines.");
+    const html = renderToStaticMarkup(
+      <PreviewView
+        result={result}
+        applying={false}
+        outcome={{ kind: "applied", applied, period: "2019-04" }}
+        onConfirm={noop}
+        onBack={noop}
+        onRepreview={noop}
+      />,
+    );
+    expect(text(html)).toContain("Imported. 1 person, 1 month, 2 lines.");
+    expect(html).toContain('href="/hr/people"');
+    expect(html).toContain('href="/hr/month?period=2019-04"');
+    expect(buttonTag(html, "Confirm import")).toBe("");
+  });
+
+  it("a refusal shows its sentence, with a new preview when the data changed", () => {
+    const html = renderToStaticMarkup(
+      <PreviewView
+        result={result}
+        applying={false}
+        outcome={{
+          kind: "refused",
+          line: "Something changed since this preview. Make a new preview.",
+          canRepreview: true,
+        }}
+        onConfirm={noop}
+        onBack={noop}
+        onRepreview={noop}
+      />,
+    );
+    expect(text(html)).toContain("Something changed since this preview. Make a new preview.");
+    expect(buttonTag(html, "Make a new preview")).not.toBe("");
   });
 });
