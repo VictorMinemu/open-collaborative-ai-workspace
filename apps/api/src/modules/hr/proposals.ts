@@ -75,6 +75,8 @@ export interface ChangeWords {
   details: string | null;
   /** `new terms for Mara Quill: 1,300.00 USD a month from 1 Jan 2027` (no trailing period). */
   sentence: string;
+  /** 07.21-03: the card's own title when the kind has one (`Add Lina Sol (starts 1 Feb 2027)`); else `HR change · …`. */
+  title?: string;
 }
 
 const money = (minor: number, currency: string) => formatMinor(minor, currency as HrCurrency);
@@ -220,6 +222,20 @@ export async function dueStepFor(
   );
 }
 
+/** `1,300.00 USD a month from 1 Feb 2027`, or `paid by invoice in USD from 1 Feb 2027`. */
+function termsLine(t: {
+  basis: keyof typeof BASIS_UNIT | "invoice";
+  amountMinor: number | null;
+  currency: string;
+  effectiveFrom: string;
+}) {
+  const what =
+    t.basis === "invoice" || t.amountMinor === null
+      ? `paid by invoice in ${t.currency}`
+      : `${money(t.amountMinor, t.currency)} ${BASIS_UNIT[t.basis]}`;
+  return `${what} from ${dayName(t.effectiveFrom)}`;
+}
+
 /** The words of a change (see the file comment), read under the caller's HR lens. */
 export async function describeChange(tx: Tx, c: HrChange): Promise<ChangeWords> {
   return withDetails(await describeBase(tx, c), await describeDetails(tx, c));
@@ -236,6 +252,19 @@ function withDetails(w: Omit<ChangeWords, "details">, details: string | null): C
  */
 async function describeDetails(tx: Tx, c: HrChange): Promise<string | null> {
   switch (c.kind) {
+    case "person.hire": {
+      // 07.21-03 (D-20, PD-02): who is invited where. The email is shown to the managers who decide the card (the
+      // proposal is theirs only); it never enters audit or the person's row.
+      const groups: string[] = [];
+      for (const id of c.person.groupIds) groups.push((await groupName(tx, id)) ?? "Unknown group");
+      const invite = c.invite && c.email !== null;
+      return detailsText([
+        { label: "Groups", after: groups.length ? groups.join(", ") : "none" },
+        { label: "Email", after: text(c.email) },
+        { label: "Invitation", after: invite ? "yes" : "no — no account (external)" },
+        ...(c.terms ? [{ label: "Terms", after: termsLine(c.terms) }] : []),
+      ]);
+    }
     case "person.create": {
       if (!c.person.userId) return null;
       const dir = await loadDirectory(tx);
@@ -361,6 +390,7 @@ async function describeBase(tx: Tx, c: HrChange): Promise<Omit<ChangeWords, "det
         amount: null,
         from,
         sentence: `add ${c.person.displayName} to HR from ${from}`,
+        title: `Add ${c.person.displayName} (starts ${from})`,
       };
     }
     case "person.update": {

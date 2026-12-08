@@ -313,3 +313,170 @@ describe("who may invite, which addresses are refused, reruns and stale invitati
     expect(await personNamed("Sol Ibarra")).toMatchObject({ invite_issue: null });
   });
 });
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const day = (iso: string) => {
+  const [y, m, d] = iso.split("-");
+  return `${Number(d)} ${MONTHS[Number(m) - 1]} ${y}`;
+};
+
+/** The HR agent's plain messages (not cards) in `conversationId`, oldest first. */
+const agentPosts = async (conversationId: string) =>
+  (
+    await rows(
+      `select m.body from app.messages m
+        where m.conversation_id = $1 and m.author_kind = 'agent' and m.author_id = $2
+          and not exists (select 1 from app.message_cards c where c.message_id = m.id)
+        order by m.seq`,
+      [conversationId, s.agentId],
+    )
+  ).map((r) => r.body as string);
+
+/** The card of a pending proposal: its title and fields. */
+const cardOf = async (approvalId: string) =>
+  (
+    await rows(
+      "select c.title, c.fields from app.approval_requests a join app.message_cards c on c.message_id = a.card_message_id where a.id = $1",
+      [approvalId],
+    )
+  )[0];
+
+const detailsOf = (card: Json | undefined) =>
+  ((card?.fields as Json[]) ?? []).find((f) => f.label === "Details")?.value as string | undefined;
+
+/** A standard member who manages HR (and may not invite). */
+async function standardManager(name: string) {
+  const m = await addMember(s.stack, s.admin, name);
+  const made = await s.admin.request("PUT", `/api/v1/hr/managers/${m.userId}`, {});
+  expect(made.status, JSON.stringify(made.body)).toBe(200);
+  return m;
+}
+
+describe("the hire card and the deciding manager's notice (D-20, PD-05, PD-09)", () => {
+  it("the card names the person, the start date, the groups, the email, the invitation and the first terms", async () => {
+    const { approvalId } = await hire(s, {
+      decide: false,
+      change: {
+        kind: "person.hire",
+        person: { displayName: "Uma Grey", startDate: "2027-02-01", groupIds: [s.groups.latam] },
+        email: "uma.grey@example.test",
+        terms: { effectiveFrom: "2027-02-01", basis: "monthly", amountMinor: 130_000, currency: "USD" },
+      },
+    });
+    const card = await cardOf(approvalId);
+    expect(card!.title).toBe("Add Uma Grey (starts 1 Feb 2027)");
+    const details = detailsOf(card)!;
+    for (const part of [
+      "Groups: LatAm",
+      "Email: uma.grey@example.test",
+      "Invitation: yes",
+      "Terms: 1,300.00 USD a month from 1 Feb 2027",
+    ]) {
+      expect(details).toContain(part);
+    }
+
+    const { approvalId: external } = await hire(s, {
+      decide: false,
+      change: {
+        kind: "person.hire",
+        person: { displayName: "Vik Lowe", startDate: "2027-02-01", groupIds: [] },
+        invite: false,
+      },
+    });
+    const externalCard = await cardOf(external);
+    expect(externalCard!.title).toBe("Add Vik Lowe (starts 1 Feb 2027)");
+    expect(detailsOf(externalCard)).toContain("Invitation: no — no account (external)");
+  });
+
+  it("after the invite step, ONE message in the manager's DM points to the person's page, never the link or the email", async () => {
+    const adaDm = await s.dmWith(s.admin, s.agentId);
+    const before = (await agentPosts(adaDm)).length;
+    const personId = await hired("Xena Pratt", "xena.pratt@example.test");
+    expect(await core().jobs.drain("hr.onboarding_notify")).toBe(1);
+    const [p] = await rows(
+      `select to_char((p.invite_expires_at at time zone coalesce(s.time_zone, 'UTC'))::date, 'YYYY-MM-DD') as expires
+         from app.hr_people p left join app.hr_settings s on s.organization_id = p.organization_id where p.id = $1`,
+      [personId],
+    );
+    const posts = (await agentPosts(adaDm)).slice(before);
+    expect(posts).toHaveLength(1);
+    const body = posts[0]!;
+    expect(body).toContain(`Xena Pratt is invited. The invitation expires on ${day(p!.expires as string)}.`);
+    expect(body).toContain("Copy the link or email it from");
+    expect(body).toContain(`[HR › People › Xena Pratt](/hr/people/${personId})`);
+    expect(body).not.toContain("/invite/");
+    expect(body).not.toContain("@example.test");
+
+    // A rerun posts nothing new.
+    await inviteAgain(personId, "Xena Pratt");
+    expect(await core().jobs.drain("hr.onboarding_notify")).toBe(1);
+    expect((await agentPosts(adaDm)).slice(before)).toHaveLength(1);
+  });
+
+  it("not_allowed and already_member tell the deciding manager in a fixed sentence (the name only)", async () => {
+    const wren = await standardManager("Wren Hale");
+    await hired("Zoe Quint", "zoe.quint@example.test", {}, wren.client);
+    expect(await core().jobs.drain("hr.onboarding_notify")).toBe(1);
+    const wrenDm = await s.dmWith(wren.client, s.agentId);
+    expect(await agentPosts(wrenDm)).toContain(
+      "You can't send workspace invitations. Zoe Quint was added without one; someone who can invite will see Invite on their page.",
+    );
+
+    await addMember(s.stack, s.admin, "Yara Bell");
+    const adaDm = await s.dmWith(s.admin, s.agentId);
+    const before = (await agentPosts(adaDm)).length;
+    await hired("Yara Bell", "yara.bell@example.test");
+    expect(await core().jobs.drain("hr.onboarding_notify")).toBe(1);
+    expect((await agentPosts(adaDm)).slice(before)).toEqual([
+      "Yara Bell already has an account here. Link it from their page.",
+    ]);
+  });
+
+  it("with the Bots module off for the manager the post is refused and audited; the job succeeds", async () => {
+    const ines = await standardManager("Ines Paz");
+    const { approvalId } = await hire(s, {
+      by: ines.client,
+      decide: false,
+      change: {
+        ...LINA_HIRE,
+        person: { ...LINA_HIRE.person, displayName: "Abe Rune" },
+        email: "abe.rune@example.test",
+      },
+    });
+    const off = await s.admin.request("PUT", "/api/v1/module-access", {
+      module: "bots",
+      scopeUnitId: null,
+      subject: { kind: "user", userId: ines.userId },
+      enabled: false,
+    });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    try {
+      const [a] = await rows("select action_hash from app.approval_requests where id = $1", [approvalId]);
+      const decided = await ines.client.request("POST", `/api/v1/approvals/${approvalId}/decision`, {
+        outcome: "approved",
+        actionHash: a!.action_hash,
+      });
+      expect(decided.status, JSON.stringify(decided.body)).toBe(200);
+      const personId = (await personNamed("Abe Rune"))!.id as string;
+      expect(await core().jobs.drain("hr.onboarding_notify")).toBe(1);
+      const [job] = await queued("hr.onboarding_notify", "personId", personId);
+      expect(job!.state).toBe("completed");
+      expect(await personNamed("Abe Rune")).toMatchObject({ invite_issue: "not_allowed" });
+      const unposted = (await audits("hr.onboarding_unposted")).filter(
+        (u) => u.metadata.personId === personId,
+      );
+      expect(unposted).toHaveLength(1);
+      expect(unposted[0]!.metadata).toMatchObject({ personId, step: "invite" });
+      // The Bots module deny is part of `bot.read`, which the DM needs.
+      expect(unposted[0]!.metadata.code).toBe("bot_not_readable");
+    } finally {
+      const on = await s.admin.request("PUT", "/api/v1/module-access", {
+        module: "bots",
+        scopeUnitId: null,
+        subject: { kind: "user", userId: ines.userId },
+        enabled: true,
+      });
+      expect(on.status, JSON.stringify(on.body)).toBe(200);
+    }
+  });
+});

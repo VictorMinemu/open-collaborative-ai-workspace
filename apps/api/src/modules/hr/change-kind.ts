@@ -64,7 +64,8 @@ async function loadProposal(tx: Tx, id: string, lock = false): Promise<ProposalR
 export const proposalAtoms = (p: ProposalRow) =>
   [p.id, p.kind, canonicalHash(p.payload), p.personId ?? "", p.tainted] as const;
 
-const titleOf = (w: ChangeWords) => (w.person ? `HR change · ${w.person}` : "HR change").slice(0, 200);
+const titleOf = (w: ChangeWords) =>
+  (w.title ?? (w.person ? `HR change · ${w.person}` : "HR change")).slice(0, 200);
 
 function fieldsOf(w: ChangeWords): AgentCardField[] {
   return [
