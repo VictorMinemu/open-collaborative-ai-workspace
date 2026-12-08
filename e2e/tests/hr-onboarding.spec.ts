@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   type APIRequestContext,
   type Browser,
@@ -83,6 +84,7 @@ test.describe.configure({ mode: "serial" });
 const HIRE_PAY_MINOR = 120_000;
 /** The external person's monthly pay on "Chase <tag>" (fictional). */
 const CHASE_PAY_MINOR = 100_000;
+const FIXTURE = join(import.meta.dirname, "..", "support", "fixtures", "hr-history.xlsx");
 
 let admin: APIRequestContext;
 let hireApi: APIRequestContext;
@@ -530,4 +532,133 @@ test("on the chase day only the payer is reminded, in their DM, of what is still
     (await hireApi.get(`/api/v1/hr/months/${period}/export.xlsx`)).status(),
     "an export is managers only",
   ).toBe(403);
+});
+
+test("history comes in from Excel through a preview the HR agent explains", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const year = mobile ? 2018 : 2019;
+  const page = await open(browser, ADMIN);
+
+  // ---- People › Import from Excel → upload the fictional workbook
+  await page.goto(`${BASE_URL}/hr/people`);
+  const importLink = page.locator('a[href="/hr/people/import"]').filter({ visible: true }).first();
+  await expect(importLink).toBeVisible({ timeout: 30_000 });
+  await importLink.click();
+  const upload = page.getByTestId("hr-import-upload");
+  await expect(upload).toBeVisible({ timeout: 30_000 });
+  await page.locator("#hr-import-file").setInputFiles(FIXTURE);
+  await expect(upload.getByRole("button", { name: "Upload" })).toBeEnabled({ timeout: 15_000 });
+  await pageChecks(page, '[data-testid="hr-import-upload"]', "import upload");
+  await captureReview(page, `0721-import-upload-${tag}`);
+  await upload.getByRole("button", { name: "Upload" }).click();
+
+  // ---- Match columns: this project's two sheets, their columns, EUR by default, then Check columns and the concepts
+  const map = page.getByTestId("hr-import-map");
+  await expect(map).toBeVisible({ timeout: 60_000 });
+  await map.locator("#hr-import-people-sheet").selectOption({ label: `People ${tag}` });
+  const people: Array<[string, string]> = [
+    ["name", "Name"],
+    ["startDate", "Start"],
+    ["endDate", "End"],
+    ["group", "Group"],
+    ["basis", "Basis"],
+    ["amount", "Monthly"],
+    ["currency", "Currency"],
+  ];
+  for (const [field, header] of people) {
+    await map.locator(`#hr-import-people-${field}`).selectOption({ label: header });
+  }
+  await map.locator("#hr-import-monthly-sheet").selectOption({ label: `Monthly ${tag}` });
+  const monthly: Array<[string, string]> = [
+    ["person", "Who"],
+    ["period", "Month"],
+    ["concept", "Concept"],
+    ["amount", "Amount"],
+  ];
+  for (const [field, header] of monthly) {
+    await map.locator(`#hr-import-monthly-${field}`).selectOption({ label: header });
+  }
+  await map.locator("#hr-import-currency").selectOption("EUR");
+  await map.getByRole("button", { name: "Check columns" }).click();
+  const concepts = map.getByTestId("hr-import-concepts");
+  await expect(concepts).toBeVisible({ timeout: 60_000 });
+  const kinds: Record<string, string> = { Salary: "Base pay", Bonus: "Bonus" };
+  const conceptCount = await concepts.locator("select").count();
+  expect(conceptCount, "the workbook's two concepts").toBe(2);
+  for (let i = 0; i < conceptCount; i++) {
+    const label = (await map.locator(`label[for="hr-import-concept-${i}"]`).innerText()).trim();
+    const concept = Object.keys(kinds).find((k) => label.startsWith(k));
+    expect(concept, `a known concept: ${label}`).toBeTruthy();
+    await map.locator(`#hr-import-concept-${i}`).selectOption({ label: kinds[concept as string] as string });
+  }
+  const next = map.getByRole("button", { name: "Next", exact: true });
+  await expect(next).toBeEnabled({ timeout: 15_000 });
+  await concepts.scrollIntoViewIfNeeded();
+  await pageChecks(page, '[data-testid="hr-import-map"]', "import map");
+  await captureReview(page, `0721-import-map-${tag}`);
+  await next.click();
+
+  // ---- People: every name is a new person, chosen explicitly
+  const names = page.getByTestId("hr-import-people");
+  await expect(names).toBeVisible({ timeout: 30_000 });
+  const fieldsets = names.locator("fieldset");
+  await expect(fieldsets).toHaveCount(2, { timeout: 30_000 });
+  await expect(names).toContainText(`Ana Pons ${tag}`);
+  await expect(names).toContainText(`Bruno Gil ${tag}`);
+  for (let i = 0; i < 2; i++) await names.locator(`#hr-import-name-${i}-create`).check();
+  const toPreview = names.getByRole("button", { name: "Next", exact: true });
+  await expect(toPreview).toBeEnabled({ timeout: 15_000 });
+  await pageChecks(page, '[data-testid="hr-import-people"]', "import people");
+  await captureReview(page, `0721-import-people-${tag}`);
+  await toPreview.click();
+
+  // ---- Preview: "The HR agent says", two new people, two past months
+  const preview = page.getByTestId("hr-import-preview");
+  await expect(preview).toBeVisible({ timeout: 60_000 });
+  await expect(preview).toContainText("The HR agent says");
+  const explanation = (await preview.locator("blockquote").innerText()).trim();
+  expect(explanation.length, "the HR agent's explanation").toBeGreaterThan(0);
+  await expect(preview.getByTestId("hr-import-period")).toHaveCount(2, { timeout: 15_000 });
+  await expect(preview.getByTestId("hr-import-counts")).toContainText("New people");
+  await pageChecks(page, '[data-testid="hr-import-preview"]', "import preview");
+  await captureReview(page, `0721-import-preview-${tag}`);
+
+  // ---- Confirm import → Import → "Imported."
+  await preview.getByRole("button", { name: "Confirm import" }).click();
+  const dialog = page.getByTestId("hr-import-confirm-dialog");
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
+  await expect(dialog).toContainText("2 new people");
+  await dialog.getByRole("button", { name: "Import", exact: true }).click();
+  const applied = preview.getByTestId("hr-import-applied");
+  await expect(applied).toContainText("Imported. 2 people, 2 months", { timeout: 60_000 });
+  await applied.scrollIntoViewIfNeeded();
+  await pageChecks(page, '[data-testid="hr-import-preview"]', "import done");
+  await captureReview(page, `0721-import-done-${tag}`);
+
+  // ---- The imported month: closed and imported (never rebuilt), on the Month page with every step done
+  const month = `${year}-04`;
+  const view = (await (await admin.get(`/api/v1/hr/months/${month}`)).json()) as {
+    status: string;
+    imported?: boolean;
+  };
+  expect(view, "the imported month").toMatchObject({ status: "closed", imported: true });
+  await page.goto(`${BASE_URL}/hr/month?period=${month}`);
+  await expect(page.getByTestId("hr-month-stepper").locator('[aria-current="step"]')).toContainText("Paid", {
+    timeout: 30_000,
+  });
+  await expect(page.getByTestId("hr-month-export")).toBeVisible({ timeout: 30_000 });
+  await pageChecks(page, '[data-testid="hr-month-run"]', "imported month");
+  await captureReview(page, `0721-import-month-${tag}`);
+
+  // ---- ADMIN's DM with the HR agent holds the explanation (the upload went there)
+  const firstLine = explanation.split("\n")[0]?.slice(0, 60) ?? "";
+  await expect
+    .poll(
+      async () =>
+        (await messagesIn(admin, adminDmId)).some(
+          (m) => m.authorKind === "agent" && m.body.replace(/\\/g, "").includes(firstLine),
+        ),
+      { timeout: 60_000, intervals: [1_000, 2_000], message: "the HR agent's explanation is in ADMIN's DM" },
+    )
+    .toBe(true);
 });
