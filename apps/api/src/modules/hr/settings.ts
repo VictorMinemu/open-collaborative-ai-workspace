@@ -1,4 +1,11 @@
-import { HR_TIME_DEFAULTS, type HrSettings, type HrSettingsPatch, isKnownTimeZone } from "@ocw/contracts";
+import {
+  HR_RAISE_LEAD_DAYS_DEFAULT,
+  HR_TIME_DEFAULTS,
+  HrProfileFields,
+  type HrSettings,
+  type HrSettingsPatch,
+  isKnownTimeZone,
+} from "@ocw/contracts";
 import { conversations, hrSettings, type Tx } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -16,6 +23,8 @@ import { requireWorkersChannel, setWorkersChannel } from "./workers-channel";
  * 07.20 (D-24, D-27, D-30, PD-22, PD-28, PD-30, PD-31): the view also answers the time settings (the column defaults
  * when never set) and a patch writes them; the default calendar must be a live calendar of the tenant, the workers
  * channel a live public channel (the HR agent joins it), and `clockFrom` is only ever set by a manager here.
+ * 07.21 (D-21, D-41, PD-07, PD-11): the view answers `profileFields` (what HR collects about each person; a stored list
+ * that no longer parses reads as none) and `raiseLeadDays`; a patch writes them, audited as field names only.
  */
 
 export type HrSettingsRow = typeof hrSettings.$inferSelect;
@@ -37,7 +46,16 @@ const DEFAULTS: HrSettings = {
   calendarId: null,
   workersConversationId: null,
   clockFrom: null,
+  raiseLeadDays: HR_RAISE_LEAD_DAYS_DEFAULT,
+  profileFields: [],
 };
+
+/** The organization's profile fields as stored (the column's check bounds them; anything unparseable reads as none). */
+export function profileFieldsOf(row: Pick<HrSettingsRow, "profileFields"> | null): HrProfileFields {
+  if (!row) return [];
+  const parsed = HrProfileFields.safeParse(row.profileFields);
+  return parsed.success ? parsed.data : [];
+}
 
 export async function readHrSettingsRow(tx: Tx): Promise<HrSettingsRow | null> {
   const [row] = await tx.select().from(hrSettings).limit(1);
@@ -66,6 +84,8 @@ export async function toSettingsView(tx: Tx, row: HrSettingsRow | null): Promise
     calendarId: row.calendarId,
     workersConversationId: row.workersConversationId,
     clockFrom: row.clockFrom,
+    raiseLeadDays: row.raiseLeadDays ?? HR_RAISE_LEAD_DAYS_DEFAULT,
+    profileFields: profileFieldsOf(row),
   };
 }
 
@@ -107,11 +127,22 @@ const FIELDS = [
   "calendarId",
   "workersConversationId",
   "clockFrom",
+  "raiseLeadDays",
+  "profileFields",
 ] as const;
 
-/** Whether a patched value differs from the stored one (break types are a JSON array, compared by value). */
+/** JSON with object keys sorted (jsonb returns keys in its own order, so stored and patched objects compare by value). */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v !== null && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : v,
+  );
+}
+
+/** Whether a patched value differs from the stored one (break types and profile fields compare by value). */
 function differs(next: unknown, stored: unknown): boolean {
-  if (Array.isArray(next)) return JSON.stringify(next) !== JSON.stringify(stored);
+  if (Array.isArray(next)) return canonical(next) !== canonical(stored);
   return next !== stored;
 }
 
