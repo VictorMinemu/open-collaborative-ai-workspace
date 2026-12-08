@@ -443,9 +443,10 @@ describe("missing vacation allowances are asked for, never guessed (D-41, PD-13)
     const byRef = async () => new Map((await policyQuestions(p.org)).map((x) => [x.ref, x.status]));
     expect((await byRef()).get(`vacation:${p.latamId}`)).toBe("answered");
     expect((await byRef()).get(`vacation:${p.spainId}`)).toBe("open");
+    const jobsBefore = (await policyJobs(p.org)).length;
     await tick(at("2026-04-03", "09:00"));
     expect(await policyQuestions(p.org)).toHaveLength(2);
-    expect(await policyJobs(p.org)).toHaveLength(2);
+    expect(await policyJobs(p.org)).toHaveLength(jobsBefore);
   });
 
   it("a question whose group is covered meanwhile by another path is answered by the next daily pass", async () => {
