@@ -389,6 +389,28 @@ describe("a problem asks the operator and tells the managers; the panel answers 
     expect(await problemQuestions()).toHaveLength(1);
   });
 
+  it("the recipient's note reaches the managers and the operator only (07.21-15)", async () => {
+    const [route] = (await progressOf("2032-02")).routes as Json[];
+    const byId = new Map((route!.payouts as Json[]).map((x) => [x.id, x]));
+    expect(byId.get(p.id)).toMatchObject({
+      receiptStatus: "problem",
+      receiptNote: "See the image",
+      hasReceiptImage: true,
+    });
+    const omarFeb = await payoutOf(feb.id, ids.omar!);
+    expect(byId.get(omarFeb.id)).toMatchObject({ receiptNote: null });
+    // Ada pays the route: her own list (the operator's) carries the note too.
+    const mine = await admin.request("GET", "/api/v1/hr/payouts/mine");
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    const operated = ((mine.body as Json).steps as Json[]).flatMap((s) => s.payouts as Json[]);
+    expect(operated.find((x) => x.id === p.id)).toMatchObject({ receiptNote: "See the image" });
+    // Anyone else: no step to read, Month progress refused, and the recipient's own My HR has no note field.
+    const other = await xavi.request("GET", "/api/v1/hr/payouts/mine");
+    expect((other.body as Json).steps).toEqual([]);
+    expect((await xavi.request("GET", "/api/v1/hr/months/2032-02/progress")).status).toBe(403);
+    expect(await myPayment(lina, p.id)).not.toHaveProperty("receiptNote");
+  });
+
   it("the image reaches the recipient, the operator and a manager only, never cached", async () => {
     for (const who of [lina, admin, noor]) {
       const res = await image(who, p.id);
