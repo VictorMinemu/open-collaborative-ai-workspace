@@ -22,6 +22,7 @@ import { HttpError } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
 import { type Directory, loadDirectory } from "../chat";
 import type { PermissionService } from "../organization";
+import { sameId } from "./access";
 import { RAISE_WAITING_TEXT } from "./agenda-text";
 import { managersConversation } from "./build";
 import { loadEngineInput } from "./load";
@@ -219,7 +220,8 @@ export async function dueStepFor(
   p: { personId: string; ruleId: string; effectiveOn: string },
 ): Promise<HrDueStep | null> {
   const input = await loadEngineInput(tx, { period: p.effectiveOn.slice(0, 7) });
-  const own = input.people.find((x) => x.personId === p.personId);
+  // Code review WR-05: ids compare case-insensitively (the HR agent may type a UUID in upper case).
+  const own = input.people.find((x) => sameId(x.personId, p.personId));
   if (!own) return null;
   const out = computeMonth(
     HrEngineInput.parse({ ...input, people: [own], quotes: [], routeIssues: undefined }),
@@ -227,8 +229,8 @@ export async function dueStepFor(
   return (
     out.dueSteps.find(
       (s) =>
-        s.personId === p.personId &&
-        s.ruleId === p.ruleId &&
+        sameId(s.personId, p.personId) &&
+        sameId(s.ruleId, p.ruleId) &&
         s.effectiveOn === p.effectiveOn &&
         s.requiresApproval &&
         !s.applied,

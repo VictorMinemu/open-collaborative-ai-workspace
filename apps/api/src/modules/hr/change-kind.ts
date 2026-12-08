@@ -6,7 +6,7 @@ import { canonicalHash } from "../../lib/canonical-json";
 import { conflict, HttpError } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
 import type { PermissionService } from "../organization";
-import { decideHr, listHrManagers, withHrLens } from "./access";
+import { decideHr, listHrManagers, sameId, withHrLens } from "./access";
 import { addAdjustment } from "./adjustments";
 import { queueMonthRebuild } from "./build";
 import { recordManualRate } from "./fx-store";
@@ -344,7 +344,10 @@ export function changeKind(deps: {
         if (!p) return { ok: false, code: "proposal_gone" };
         if (p.status !== "pending") return { ok: false, code: "proposal_closed" };
         const parsed = HrChange.safeParse(p.payload);
-        if (!parsed.success || parsed.data.kind !== p.kind || changePersonId(parsed.data) !== p.personId) {
+        if (!parsed.success || parsed.data.kind !== p.kind) return { ok: false, code: "invalid" };
+        // Code review WR-05: the payload keeps the case the HR agent typed; the `uuid` column reads lower case.
+        const named = changePersonId(parsed.data);
+        if (named === null ? p.personId !== null : !sameId(named, p.personId)) {
           return { ok: false, code: "invalid" };
         }
         const change = parsed.data;

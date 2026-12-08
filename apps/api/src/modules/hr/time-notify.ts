@@ -801,7 +801,9 @@ const raiseDue: StepHandler = async (deps, tx, data) => {
         eq(hrProposals.kind, "raise_step.approve"),
         eq(hrProposals.status, "pending"),
         eq(hrProposals.personId, step.personId),
-        sql`${hrProposals.payload} ->> 'ruleId' = ${step.ruleId}`,
+        // Code review WR-05: the HR agent's proposal may type the rule's UUID in upper case (the `uuid` column above
+        // compares either way; the payload's text does not).
+        sql`lower(${hrProposals.payload} ->> 'ruleId') = lower(${step.ruleId})`,
         sql`${hrProposals.payload} ->> 'effectiveOn' = ${step.effectiveOn}`,
       ),
     )
