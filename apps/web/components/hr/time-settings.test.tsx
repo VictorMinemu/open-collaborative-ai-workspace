@@ -62,7 +62,8 @@ const text = (markup: string) =>
 const labelFor = (html: string, id: string) =>
   text(html.match(new RegExp(`<label[^>]*for="${id}"[^>]*>([\\s\\S]*?)</label>`))?.[1] ?? "");
 
-const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1] ?? ""));
+const buttons = (html: string) =>
+  [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1] ?? ""));
 const buttonTags = (html: string) => [...html.matchAll(/<button[^>]*>/g)].map((m) => m[0]);
 
 const noop = async () => settings;
@@ -74,7 +75,9 @@ describe("TimeCardView", () => {
 
   it("labels the morning check time and shows 09:00", () => {
     expect(labelFor(html, "hr-time-check")).toBe("Ask about unclosed days at");
-    expect(html).toMatch(/<input[^>]*id="hr-time-check"[^>]*type="time"|<input[^>]*type="time"[^>]*id="hr-time-check"/);
+    expect(html).toMatch(
+      /<input[^>]*id="hr-time-check"[^>]*type="time"|<input[^>]*type="time"[^>]*id="hr-time-check"/,
+    );
     expect(html).toMatch(/id="hr-time-check"[^>]*value="09:00"|value="09:00"[^>]*id="hr-time-check"/);
   });
 
@@ -82,7 +85,9 @@ describe("TimeCardView", () => {
     const t = text(html);
     expect(t).toContain("Break types");
     expect(t).toContain("The break-type choice appears only with two or more");
-    expect(html).toMatch(/aria-label="Break type 1"[^>]*value="Break"|value="Break"[^>]*aria-label="Break type 1"/);
+    expect(html).toMatch(
+      /aria-label="Break type 1"[^>]*value="Break"|value="Break"[^>]*aria-label="Break type 1"/,
+    );
     expect(html.match(/aria-label="Break type \d"/g)).toHaveLength(3);
     expect(buttons(html)).toContain("Add break type");
     expect(buttons(html)).toContain("Remove break type 1");
@@ -293,7 +298,13 @@ describe("ClockFromView", () => {
 
   it("once set, the date and the line, no button", () => {
     const html = renderToStaticMarkup(
-      <ClockFromView clockFrom="2027-01-04" today="2027-02-01" saving={false} error={null} onStart={() => {}} />,
+      <ClockFromView
+        clockFrom="2027-01-04"
+        today="2027-02-01"
+        saving={false}
+        error={null}
+        onStart={() => {}}
+      />,
     );
     const t = text(html);
     expect(t).toContain("Mon 4 Jan 2027");
