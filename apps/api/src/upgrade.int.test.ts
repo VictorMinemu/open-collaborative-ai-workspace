@@ -158,6 +158,11 @@ const HEAD_ONLY = [
   "20261203225848_dictation",
   "20261207174939_hr_core",
   "20261208001641_hr_time",
+  "20261208133033_hr_person_clock_start",
+  "20261208134027_hr_unclosed_question_open",
+  "20261208134305_hr_time_event_zone",
+  "20261208134507_hr_month_tail_reconciled",
+  "20261208135050_hr_time_ticked_at",
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -985,7 +990,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the HR migration, opens every HR table empty under its policies, keeps the settings and accepts an hr card (Phase 07.19, D-24, D-26, D-28)", async () => {
       // 07.20's hr_time follows it (next case).
-      expect(HEAD_ONLY.at(-2)).toBe("20261207174939_hr_core");
+      expect(HEAD_ONLY.indexOf("20261208001641_hr_time")).toBe(
+        HEAD_ONLY.indexOf("20261207174939_hr_core") + 1,
+      );
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1032,8 +1039,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
-      expect(localMigrations().at(-1)?.name).toBe("20261208001641_hr_time");
-      expect(HEAD_ONLY.at(-1)).toBe("20261208001641_hr_time");
+      // 07.20's code-review migrations follow it.
+      expect(localMigrations().at(-1)?.name).toBe("20261208135050_hr_time_ticked_at");
+      expect(HEAD_ONLY.at(-6)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
