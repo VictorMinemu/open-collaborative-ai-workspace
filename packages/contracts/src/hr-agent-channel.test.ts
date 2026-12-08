@@ -14,6 +14,7 @@ import {
   HrMonthBody,
   HrPeopleBody,
   HrPersonBody,
+  HrProfileBody,
   HrProposeBody,
   HrSimulateBody,
   HrTimeBody,
@@ -71,6 +72,12 @@ const VALID: Record<(typeof HR_TOOL_NAMES)[number], unknown[]> = {
     { ...base, period: "2031-03" },
   ],
   ocw_hr_absences: [base, { ...base, year: 2027 }, { ...base, personId: PERSON, year: 2031 }],
+  ocw_hr_profile: [
+    base,
+    { ...base, personId: PERSON },
+    { ...base, propose: { legal_name: "Lina Sol" } },
+    { ...base, personId: PERSON, propose: { legal_name: "Lina Sol", country: "ES" } },
+  ],
 };
 
 describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-18, PD-19)", () => {
@@ -89,6 +96,7 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
     expect(HrToolBody.ocw_hr_ask).toBe(HrAskBody);
     expect(HrToolBody.ocw_hr_time).toBe(HrTimeBody);
     expect(HrToolBody.ocw_hr_absences).toBe(HrAbsencesBody);
+    expect(HrToolBody.ocw_hr_profile).toBe(HrProfileBody);
   });
 
   it("pins the limits", () => {
@@ -173,6 +181,24 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
     expect(HrAbsencesBody.safeParse({ ...base, year: "2027" }).success).toBe(false);
     expect(HrAbsencesBody.safeParse({ ...base, personId: "ana" }).success).toBe(false);
     expect(HrAbsencesBody.safeParse({ ...base, typeKey: "vacation" }).success).toBe(false);
+  });
+
+  it("07.21 (D-22, D-27): profile reads (own or a named person) or proposes bounded values by field key", () => {
+    const twenty = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`field_${i}`, "x"]));
+    expect(HrProfileBody.safeParse({ ...base, propose: twenty }).success).toBe(true);
+    const twentyOne = { ...twenty, field_20: "x" };
+    expect(HrProfileBody.safeParse({ ...base, propose: twentyOne }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, propose: { "Legal Name": "Lina Sol" } }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, propose: { legal_name: "x".repeat(1000) } }).success).toBe(
+      true,
+    );
+    expect(HrProfileBody.safeParse({ ...base, propose: { legal_name: "x".repeat(1001) } }).success).toBe(
+      false,
+    );
+    expect(HrProfileBody.safeParse({ ...base, propose: { legal_name: 7 } }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, propose: "Lina Sol" }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, personId: "lina" }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, values: { legal_name: "Lina Sol" } }).success).toBe(false);
   });
 
   it("propose carries a bounded opaque change with a string kind (PD-18)", () => {

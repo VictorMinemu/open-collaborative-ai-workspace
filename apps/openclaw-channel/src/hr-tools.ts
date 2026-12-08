@@ -6,6 +6,8 @@ import type {
 import type { z } from "zod";
 import { ZodError } from "zod";
 import {
+  HR_PROFILE_KEY_PATTERN,
+  HR_PROFILE_PROPOSE_LIMITS,
   HR_TOOL_LIMITS,
   HR_TOOL_NAMES,
   HR_TOOL_SENTENCES,
@@ -19,7 +21,7 @@ import { type AgentChannelClient, AgentChannelHttpError, type HrToolVerb } from 
 import type { ActiveTurn, ToolGuard } from "./tool-guard.js";
 
 /**
- * `ocw_hr_*` (07.19 D-29, D-30, PD-18, PD-19, HRC-08; 07.20 D-32): the HR agent's thirteen tools. Like the task tools
+ * `ocw_hr_*` (07.19 D-29, D-30, PD-18, PD-19, HRC-08; 07.20 D-32; 07.21 D-27): the HR agent's fourteen tools. Like the task tools
  * (task-tools.ts) they are thin, credential-free callers of the Agent Channel API that never decide:
  *   - each resolves the active OCW turn from the trusted tool context and refuses locally without one, or when the turn
  *     does not offer the tool (`not_in_turn`, the API's own refusal too),
@@ -175,6 +177,15 @@ const currency = (description: string) => ({ type: "string", enum: CURRENCIES, d
 const PERSON_ID = uuid("The person's id, from an ocw_hr_people or ocw_hr_person answer.");
 const PERIOD = period("The month as YYYY-MM; leave it out for the current month.");
 const OTHER_PERSON = uuid("Another person's id (HR managers only); leave it out for the asking person.");
+/** 07.21 (D-27): `ocw_hr_profile.propose`, the mirror's `HrProfileValues` bounds (key pattern, count, length). */
+const PROFILE_VALUES = {
+  type: "object",
+  maxProperties: HR_PROFILE_PROPOSE_LIMITS.values,
+  propertyNames: { pattern: HR_PROFILE_KEY_PATTERN.source },
+  additionalProperties: { type: "string", maxLength: HR_PROFILE_PROPOSE_LIMITS.valueMaxChars },
+  description:
+    "The values to propose, by field key (like legal_name), exactly as the person gave them; leave it out to read.",
+};
 /** The `ocw_hr_absences.year` bounds of the mirror body (`HrAbsencesBody`). */
 function boundsOf(name: HrToolName, key: string): { minimum?: number; maximum?: number } {
   let s = fieldOf(name, key) as unknown as
@@ -386,6 +397,15 @@ const SPECS: readonly Spec[] = [
     },
     required: [],
   },
+  {
+    name: "ocw_hr_profile",
+    label: "HR profile",
+    description:
+      "Read or propose a person's HR profile (legal name, ID, address …). With no personId: your own. Managers " +
+      "may name a person. Propose sends a summary card the person confirms. Personal: only in a private chat.",
+    properties: { personId: OTHER_PERSON, propose: PROFILE_VALUES },
+    required: [],
+  },
 ];
 
 /** What the log shows of a result: its code or flags, never the text. */
@@ -441,7 +461,7 @@ export function registerHrTools(api: OpenClawPluginApi, deps: Deps): void {
   }
 }
 
-/** The thirteen definitions are exactly the mirror's names, in order (checked once at load). */
+/** The fourteen definitions are exactly the mirror's names, in order (checked once at load). */
 if (SPECS.map((s) => s.name).join(",") !== HR_TOOL_NAMES.join(",")) {
   throw new Error("hr-tools: the HR tool definitions drifted from HR_TOOL_NAMES");
 }

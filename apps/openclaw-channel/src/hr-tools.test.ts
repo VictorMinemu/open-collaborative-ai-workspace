@@ -1,5 +1,5 @@
 /**
- * `ocw_hr_*` (07.19 D-30, PD-18, PD-19, HRC-08; 07.20 D-32): thirteen thin callers of `POST /agent-channel/v1/hr/<verb>` that relay
+ * `ocw_hr_*` (07.19 D-30, PD-18, PD-19, HRC-08; 07.20 D-32; 07.21 D-27): fourteen thin callers of `POST /agent-channel/v1/hr/<verb>` that relay
  * the API's server-rendered text verbatim (bounded) or its sentence, and never compute an amount. A recording client
  * stands in for the API (the routes are plans 15 and 17).
  */
@@ -150,6 +150,26 @@ describe("ocw_hr_* tracer (07.19 D-30): a turn's call reaches /hr/<verb> and the
     expect(r.details).toEqual({ ok: true, personal: true });
   });
 
+  it("07.21 (D-27): ocw_hr_profile posts the strict body to the profile route and relays the API's text verbatim", async () => {
+    const card = "Proposed. Lina confirms the profile on the card in her private chat.";
+    const { calls, begin, tool } = setup(async () => ({
+      ok: true,
+      text: card,
+      personal: true,
+      approvalId: "0199a6f0-0000-7000-8000-0000000000d2",
+    }));
+    begin();
+    const propose = { legal_name: "Lina Sol", address: "1 Example Street" };
+    const r = await tool("ocw_hr_profile").execute("tc-1", { personId: null, propose });
+    expect(calls).toEqual([{ verb: "profile", body: { eventId: EVENT, agentId: BOT, propose } }]);
+    expect(text(r)).toBe(card);
+    expect(r.details).toEqual({
+      ok: true,
+      personal: true,
+      approvalId: "0199a6f0-0000-7000-8000-0000000000d2",
+    });
+  });
+
   it("a text over textMaxChars is cut at 4000 characters", async () => {
     const long = "a".repeat(4500);
     const { begin, tool } = setup(async () => ({ ok: true, text: long, personal: false }));
@@ -160,9 +180,10 @@ describe("ocw_hr_* tracer (07.19 D-30): a turn's call reaches /hr/<verb> and the
   });
 });
 
-describe("ocw_hr_*: the thirteen definitions", () => {
-  it("registers the thirteen names in HR_TOOL_NAMES order, each with a closed schema matching the mirror body", () => {
+describe("ocw_hr_*: the fourteen definitions", () => {
+  it("registers the fourteen names in HR_TOOL_NAMES order, each with a closed schema matching the mirror body", () => {
     const { registered, tool } = setup();
+    expect(registered).toHaveLength(14);
     expect(registered.map((r) => r.opts.name)).toEqual([...HR_TOOL_NAMES]);
     for (const name of HR_TOOL_NAMES) {
       const t = tool(name);
@@ -197,6 +218,25 @@ describe("ocw_hr_*: the thirteen definitions", () => {
       type: "integer",
       minimum: 2000,
       maximum: 2100,
+    });
+  });
+
+  it("07.21 (D-22, D-27): the profile description and its closed propose schema", () => {
+    const { tool } = setup();
+    expect(tool("ocw_hr_profile").description).toBe(
+      "Read or propose a person's HR profile (legal name, ID, address …). With no personId: your own. Managers " +
+        "may name a person. Propose sends a summary card the person confirms. Personal: only in a private chat.",
+    );
+    expect(tool("ocw_hr_profile").parameters.required).toBeUndefined();
+    expect(tool("ocw_hr_profile").parameters.properties.personId).toMatchObject({
+      type: "string",
+      format: "uuid",
+    });
+    expect(tool("ocw_hr_profile").parameters.properties.propose).toMatchObject({
+      type: "object",
+      maxProperties: 20,
+      propertyNames: { pattern: "^[a-z][a-z0-9_]{1,31}$" },
+      additionalProperties: { type: "string", maxLength: 1000 },
     });
   });
 
@@ -253,6 +293,7 @@ describe("ocw_hr_*: the thirteen definitions", () => {
       "ask",
       "time",
       "absences",
+      "profile",
     ]);
   });
 });
@@ -282,6 +323,9 @@ describe("ocw_hr_*: bodies", () => {
       ["ocw_hr_time", { weekOf: "2026-11-02", personId: PERSON }],
       ["ocw_hr_absences", { year: 2027 }],
       ["ocw_hr_absences", { personId: PERSON }],
+      ["ocw_hr_profile", {}],
+      ["ocw_hr_profile", { personId: PERSON }],
+      ["ocw_hr_profile", { propose: { legal_name: "Lina Sol" } }],
     ];
     for (const [name, params] of cases) await tool(name).execute("tc", params);
     expect(calls).toEqual(
@@ -356,6 +400,13 @@ describe("ocw_hr_*: bodies", () => {
       ["ocw_hr_time", { personId: "Ana" }],
       ["ocw_hr_absences", { year: 1999 }],
       ["ocw_hr_absences", { typeKey: "vacation" }],
+      ["ocw_hr_profile", { propose: { "Legal Name": "Lina Sol" } }],
+      ["ocw_hr_profile", { propose: { legal_name: "x".repeat(1001) } }],
+      [
+        "ocw_hr_profile",
+        { propose: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`f_${i}`, "x"])) },
+      ],
+      ["ocw_hr_profile", { values: { legal_name: "Lina Sol" } }],
     ];
     for (const [name, params] of cases) {
       const r = await tool(name).execute("tc", params);
@@ -445,7 +496,7 @@ describe("ocw_hr_*: what the plugin decides itself", () => {
 });
 
 describe("register-full wires the HR family next to the task tools", () => {
-  it("registerFull registers the thirteen HR tools", () => {
+  it("registerFull registers the fourteen HR tools", () => {
     const names: string[] = [];
     registerFull(
       {

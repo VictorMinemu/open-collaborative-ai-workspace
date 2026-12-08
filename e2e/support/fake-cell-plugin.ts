@@ -48,8 +48,8 @@ import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
  * card, in the task's thread; a turn whose continue answered `quiet: true` posts no reply; with `autoDone` every turn
  * offered a task tool and every task turn reports `/turns/:eventId/done`.
  *
- * HR tools (07.19-10, D-30, PD-18): `[[call ocw_hr_calc {"personId":"…"}]]` (and the other ten `ocw_hr_*`) posts exactly
- * the plugin's body (`eventId`, `agentId` and the tool's own fields; `change` unchanged) to `POST
+ * HR tools (07.19-10, D-30, PD-18): `[[call ocw_hr_calc {"personId":"…"}]]` (and the other thirteen `ocw_hr_*`) posts
+ * exactly the plugin's body (`eventId`, `agentId` and the tool's own fields; `change` and `propose` unchanged) to `POST
  * /agent-channel/v1/hr/<verb>` and relays the API's `text` verbatim; a refusal reads `refused (<code>)`.
  */
 
@@ -291,6 +291,8 @@ const HR_TOOL_KEYS: Record<HrToolName, readonly string[]> = {
   ocw_hr_ask: ["personId", "question"],
   ocw_hr_time: ["personId", "date", "weekOf", "period"],
   ocw_hr_absences: ["personId", "year"],
+  // 07.21 (D-27): `propose` travels unchanged (the API checks it against the organization's fields).
+  ocw_hr_profile: ["personId", "propose"],
 };
 /** The fields the plugin's mirror trims (`z.string().trim()`); every other value travels as the model gave it. */
 const HR_TRIMMED_KEYS: ReadonlySet<string> = new Set(["query", "note", "question"]);

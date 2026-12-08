@@ -1901,6 +1901,32 @@ describe("FakeCellPlugin HR tools (07.19-10, D-30, PD-18)", () => {
   });
 });
 
+describe("FakeCellPlugin ocw_hr_profile (07.21, D-27)", () => {
+  const PERSON = "0199a6f0-0000-7000-8000-0000000000b2";
+  it("posts only personId and propose (unchanged) to /hr/profile and relays the API's text", async () => {
+    const card = "Proposed. The person confirms the profile on the card.";
+    answers["/agent-channel/v1/hr/profile"] = [200, { ok: true, text: card, personal: true }];
+    const m = {
+      ...mention,
+      eventId: "00000000-0000-4000-8000-0000000001e5",
+      turn: { tools: ["ocw_agent_card", "ocw_hr_profile"] },
+    } as unknown as MentionPayload;
+    const propose = { legal_name: " Lina Sol ", country: "ES" };
+    const from = seen.length;
+    expect(
+      await plugin.simulateToolCalls(m, [
+        { tool: "ocw_hr_profile", args: { personId: PERSON, propose, values: { x: "y" } } },
+      ]),
+    ).toEqual([`Tool ocw_hr_profile: ${card}`]);
+    expect(seen.slice(from)).toEqual([
+      {
+        path: "/agent-channel/v1/hr/profile",
+        body: { eventId: m.eventId, agentId: m.agent.id, personId: PERSON, propose },
+      },
+    ]);
+  });
+});
+
 // ---------------------------------------------------------------- 07.18-16: account pool profiles (PD-12, E14, E15)
 
 describe("FakeCellPlugin account pool profiles (07.18-16, PD-12, E14, E15)", () => {
