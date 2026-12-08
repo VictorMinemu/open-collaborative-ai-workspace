@@ -1,7 +1,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { MyHrNavView } from "./my-hr-nav";
-import { MyTimeView, type MyTimeViewProps } from "./my-time";
+import {
+  EMPTY_WEEK_LINE,
+  MyTimeNoRecordView,
+  MyTimeView,
+  type MyTimeViewProps,
+  NO_TIME_RECORD_LINE,
+} from "./my-time";
 import { myTime } from "./time-fixtures";
 
 /** 07.20-11 (D-33, PD-25): My time renders only `GET /hr/time/mine`; the browser adds no minutes up. */
@@ -101,5 +107,69 @@ describe("MyTimeView", () => {
     expect(tag("Previous week")).not.toMatch(/ disabled=""/);
     const earlier = render({ data: { ...myTime, week: { ...myTime.week, start: "2026-11-23" } } });
     expect(/<button[^>]*aria-label="Next week"[^>]*>/.exec(earlier)?.[0]).not.toMatch(/ disabled=""/);
+  });
+
+  it("phones: the week scrolls inside its own box with a sticky day column, never the page", () => {
+    const m = render();
+    expect(m).toMatch(/<div class="[^"]*overflow-x-auto[^"]*"><table/);
+    expect(m.match(/<th scope="row" class="[^"]*sticky left-0[^"]*"/g)?.length).toBe(7);
+    expect(m).toMatch(/<th scope="col" class="[^"]*sticky left-0/);
+  });
+
+  it("phones: every button and link is at least 44 px tall", () => {
+    const m = render();
+    const targets = m.match(/<(button|a)\b[^>]*>/g) ?? [];
+    expect(targets.length).toBeGreaterThan(10);
+    for (const tag of targets) expect(tag).toMatch(/\b(min-h-11|h-11|size-11)\b/);
+  });
+
+  it("status tags are words beside their colour; icons are hidden next to their text", () => {
+    const m = render();
+    expect(m).toMatch(/data-testid="hr-time-tag-missing_out"[^>]*>Missing out</);
+    expect(m).toMatch(/data-testid="hr-time-tag-open"[^>]*>Open</);
+    expect(m).toMatch(/data-testid="hr-time-tag-corrected"[^>]*>Corrected</);
+    for (const svg of m.match(/<svg[^>]*>/g) ?? []) expect(svg).toContain('aria-hidden="true"');
+    for (const tag of m.match(/<button[^>]*>(?:\s*<svg[^>]*>[\s\S]*?<\/svg>\s*)<\/button>/g) ?? []) {
+      expect(tag).toMatch(/aria-label="[^"]+"/);
+    }
+  });
+
+  it("an empty week says how to start, and still lists the days", () => {
+    const empty = {
+      ...myTime,
+      today: {
+        ...myTime.today,
+        state: "empty" as const,
+        firstIn: null,
+        workedMinutes: 0,
+        breakMinutes: 0,
+        events: [],
+      },
+      week: {
+        ...myTime.week,
+        days: myTime.week.days.map((d) => ({ ...d, workedMinutes: 0, open: false, closed: false })),
+        workedMinutes: 0,
+      },
+      unclosed: [],
+      recent: [],
+      pending: [],
+    };
+    const t = text(render({ data: empty }));
+    expect(t).toContain(EMPTY_WEEK_LINE);
+    expect(EMPTY_WEEK_LINE).toBe("No clock entries this week yet. Use Clock in above your name.");
+    expect(t).toContain("Not clocked in yet");
+    expect(t).toContain("No entries yet.");
+    expect(t).toContain("No fixes waiting.");
+    expect(t).not.toContain("days to fix");
+  });
+});
+
+describe("MyTimeNoRecordView", () => {
+  it("says there is no HR record yet and offers no Fix", () => {
+    const m = renderToStaticMarkup(<MyTimeNoRecordView />);
+    expect(text(m)).toContain(NO_TIME_RECORD_LINE);
+    expect(NO_TIME_RECORD_LINE).toBe("You don't have an HR record yet. Ask an HR manager.");
+    expect(m).not.toContain("Fix");
+    expect(m).not.toContain("<button");
   });
 });
