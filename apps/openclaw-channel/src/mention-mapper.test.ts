@@ -2610,9 +2610,10 @@ describe("HR guidance (07.19 D-29, D-30, spec §2): one line when the turn carri
     "ocw_hr_ask",
     "ocw_hr_time",
     "ocw_hr_absences",
+    "ocw_hr_profile",
   ];
   const LINE =
-    "HR: every amount, date or HR fact you state must come from an ocw_hr_* answer; quote its text and breakdown, never compute. Personal HR data stays in a private chat with its owner or an HR manager. For hours and time off use ocw_hr_time and ocw_hr_absences; never add up hours or days yourself. To fix a clock entry or ask for time off, confirm the date with the person and pass local times as HH:MM with that date to ocw_hr_propose; the person confirms on a card.";
+    "HR: every amount, date or HR fact you state must come from an ocw_hr_* answer; quote its text and breakdown, never compute. Personal HR data stays in a private chat with its owner or an HR manager. For hours and time off use ocw_hr_time and ocw_hr_absences; never add up hours or days yourself. To fix a clock entry or ask for time off, confirm the date with the person and pass local times as HH:MM with that date to ocw_hr_propose; the person confirms on a card. For a new hire, propose person.hire with the start date, groups, terms if given and the email; set invite to false for externals without an account. To collect someone's profile, ask one field at a time in their private chat, never invent or complete values, then call ocw_hr_profile with propose; the person confirms the card. Never repeat ID numbers or addresses outside that chat.";
   const turnWith = (tools: string[]) => ({
     tools: ["ocw_agent_card", ...tools],
     toolFlags: {},
@@ -2624,10 +2625,10 @@ describe("HR guidance (07.19 D-29, D-30, spec §2): one line when the turn carri
   const prompt = (tools: string[], bot: CellAgent = HR_BOT) =>
     mapMention(mention({ turn: turnWith(tools) } as never), bot).personaPrompt;
 
-  it("HR_GUIDANCE is the line verbatim: one line, bounded (07.20 D-07, D-32 add the time and absence rules)", () => {
+  it("HR_GUIDANCE is the line verbatim: one line, bounded (07.20 D-07, D-32 add the time and absence rules; 07.21 D-01, D-06, D-07, D-22 the hire and profile rules)", () => {
     expect(HR_GUIDANCE).toBe(LINE);
     expect(HR_GUIDANCE).not.toMatch(/\n/u);
-    expect(HR_GUIDANCE.length).toBeLessThanOrEqual(600);
+    expect(HR_GUIDANCE.length).toBeLessThanOrEqual(900);
   });
 
   it("a turn with any ocw_hr_* tool gets exactly one line; a turn without them gets none", () => {
