@@ -1,7 +1,9 @@
 import type { HrMe, HrMyPayment, HrPerson, HrTerms } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { type MyHrAsk, MyHrView, NO_RECORD_LINE } from "./my-hr";
+import { ApiRequestError } from "@/lib/api";
+import { receiptImageUrl, receiptPath, receivedAnswer } from "@/lib/hr-receipt-queries";
+import { type MyHrAsk, type MyHrReceipts, MyHrView, NO_RECORD_LINE, receiptErrorText } from "./my-hr";
 
 /** 07.19 (D-01, Pitfall 9): My HR renders only `GET /hr/me`; amounts only through `formatMinor`. */
 
@@ -63,8 +65,8 @@ const me: HrMe = {
 
 const ready: MyHrAsk = { kind: "ready", busy: false, error: null, onAsk: () => {} };
 
-const render = (data: HrMe, ask: MyHrAsk = ready) =>
-  renderToStaticMarkup(<MyHrView me={data} ask={ask} timeZone="UTC" />);
+const render = (data: HrMe, ask: MyHrAsk = ready, receipts?: MyHrReceipts) =>
+  renderToStaticMarkup(<MyHrView me={data} ask={ask} receipts={receipts} timeZone="UTC" />);
 
 const text = (markup: string) =>
   markup
@@ -135,5 +137,110 @@ describe("MyHrView", () => {
     const html = render({ ...me, payments: [] });
     expect(html).not.toContain("<table");
     expect(text(html)).toContain("No payments yet.");
+  });
+});
+
+/** 07.21-15 (D-04, D-24, D-28, PD-14): the recipient answers a paid payment from My HR; the API decides `canAnswer`. */
+describe("MyHrView receipts", () => {
+  const jan = (p: Partial<HrMyPayment>) =>
+    payment({
+      payoutId: ID(20),
+      monthId: ID(21),
+      period: "2032-01",
+      paidAt: "2032-01-27T10:00:00.000Z",
+      ...p,
+    });
+  const withPayments = (...payments: HrMyPayment[]): HrMe => ({ ...me, payments });
+  const buttons = (html: string) =>
+    [...html.matchAll(/<button([^>]*)>([\s\S]*?)<\/button>/g)].map((m) => ({
+      attrs: m[1] ?? "",
+      label: text(m[2] ?? ""),
+    }));
+
+  it('a paid payment waiting for the answer asks "Did you receive it?" with Yes and There is a problem', () => {
+    const html = render(withPayments(jan({ receiptStatus: null, receivedAt: null, canAnswer: true })));
+    const t = text(html);
+    expect(t).toContain("Did you receive it?");
+    const answer = buttons(html).filter((b) => b.label === "Yes" || b.label === "There is a problem");
+    // Once in the table, once in the stacked list for phones.
+    expect(answer.map((b) => b.label)).toEqual(["Yes", "There is a problem", "Yes", "There is a problem"]);
+    for (const b of answer) {
+      expect(b.attrs).toContain("h-11");
+      const describedById = /aria-describedby="([^"]+)"/.exec(b.attrs)?.[1];
+      expect(describedById).toBeTruthy();
+      const target = new RegExp(`id="${describedById}"[^>]*>([^<]*)<`).exec(html)?.[1] ?? "";
+      expect(target).toContain("January 2032");
+      expect(target).toContain("1,180.00 USD");
+    }
+    expect([...html.matchAll(/<th scope="col"[^>]*>([^<]*)</g)].map((m) => m[1])).toEqual([
+      "Period",
+      "Amount",
+      "Status",
+      "Paid on",
+      "Receipt",
+    ]);
+  });
+
+  it("an answered payment says when it was received, or that a problem was reported with a way back", () => {
+    const received = text(
+      render(
+        withPayments(
+          jan({ receiptStatus: "received", receivedAt: "2032-01-28T09:00:00.000Z", canAnswer: false }),
+        ),
+      ),
+    );
+    expect(received).toContain("Received on 28 Jan 2032");
+    expect(received).not.toContain("Did you receive it?");
+
+    const problemHtml = render(
+      withPayments(jan({ receiptStatus: "problem", receivedAt: null, canAnswer: true })),
+    );
+    expect(text(problemHtml)).toContain("Problem reported");
+    expect(buttons(problemHtml).map((b) => b.label)).toContain("It arrived after all");
+    expect(buttons(problemHtml).map((b) => b.label)).not.toContain("Yes");
+  });
+
+  it("a pending payment, or one the API says can't be answered, shows nothing to answer", () => {
+    const html = render(
+      withPayments(
+        jan({ status: "pending", paidAt: null, receiptStatus: null, receivedAt: null, canAnswer: false }),
+        jan({ payoutId: ID(22), receiptStatus: null, receivedAt: null, canAnswer: false }),
+      ),
+    );
+    expect(text(html)).not.toContain("Did you receive it?");
+    expect(buttons(html).map((b) => b.label)).not.toContain("Yes");
+  });
+
+  it("a 07.20-shaped payment (no receipt keys) renders exactly as before", () => {
+    expect(render(me)).toBe(
+      render(me, ready, { busyId: null, error: null, onYes: () => {}, onProblem: () => {} }),
+    );
+    expect(render(me)).not.toContain("Receipt");
+  });
+
+  it("shows the answer's refusal next to that payment", () => {
+    const html = render(
+      withPayments(jan({ receiptStatus: null, receivedAt: null, canAnswer: true })),
+      ready,
+      {
+        busyId: null,
+        error: { payoutId: ID(20), text: "This payment was already confirmed." },
+        onYes: () => {},
+        onProblem: () => {},
+      },
+    );
+    expect(html).toMatch(/role="alert"[^>]*>This payment was already confirmed\./);
+  });
+
+  it("Yes answers POST /hr/payouts/:id/receipt { outcome: received }; the photo is read through the HR route", () => {
+    expect(receiptPath(ID(20))).toBe(`/api/v1/hr/payouts/${ID(20)}/receipt`);
+    expect(receivedAnswer).toEqual({ outcome: "received" });
+    expect(receiptImageUrl(ID(20))).toMatch(new RegExp(`/api/v1/hr/payouts/${ID(20)}/receipt-image$`));
+    expect(receiptErrorText(new ApiRequestError(409, "already_received", "x"))).toBe(
+      "This payment was already confirmed.",
+    );
+    expect(receiptErrorText(new ApiRequestError(409, "not_paid", "x"))).toBe(
+      "This payment isn't marked paid yet.",
+    );
   });
 });
