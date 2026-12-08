@@ -160,7 +160,7 @@ describe("a person fixes a missing clock-out from the panel (D-04, D-21, PD-08, 
       [false, "clock_out", "correction", false],
     ]);
     expect(view.corrections).toHaveLength(1);
-    const [history] = view.corrections as Json[];
+    const history = (view.corrections as Json[])[0] as Json;
     expect(history.reason).toBe("Forgot to clock out");
     expect(correctionLines(history as never)).toEqual(["Out: none → 18:00"]);
     expect(requestedByText(history.requestedBy.label, history.via)).toBe("Ana Ruiz, from the panel");

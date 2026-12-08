@@ -1,14 +1,29 @@
-import { HrClockRequest, HrClockView } from "@ocw/contracts";
+import {
+  HrClockRequest,
+  HrClockView,
+  HrCorrectionCreate,
+  HrTimeCorrection,
+  HrTimeDayQuery,
+  HrTimeDayView,
+} from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { type App, type Core, tenant } from "../../core";
-import { HttpError } from "../../lib/errors";
+import { HttpError, notFound } from "../../lib/errors";
 import { orgResource, type PermissionService } from "../organization";
-import { userOf } from "./access";
+import { decideHr, managerOnly, userOf, withHrLens } from "./access";
 import { clockView, databaseNow, ownClockPerson, recordClock } from "./clock";
+import { correctOwnDay, loadTimePerson, ownTimePerson, type TimePerson, toCorrection } from "./corrections";
+import { dayView } from "./time-day";
 
 /** PD-07: taps a member may make in a minute. */
 export const HR_CLOCK_TAPS_PER_MINUTE = 30;
+
+/** PD-07: corrections a member may submit in a minute. */
+export const HR_CORRECTIONS_PER_MINUTE = 20;
+
+const noRecord = () => notFound("You have no HR record in this workspace", "no_record");
+const personNotFound = () => notFound("Person not found", "person_not_found");
 
 /**
  * Phase 07.20 (D-01, D-34; PD-05 … PD-07; ADR-0055): the clock routes. Both are a signed-in member's and first assert
@@ -37,6 +52,76 @@ export function registerHrTimeRoutes(app: App, core: Core, perms: PermissionServ
     timeWindow: "1 minute",
     keyGenerator: (req: FastifyRequest) => `hr-clock:${req.auth?.userId ?? req.ip}`,
   });
+
+  /**
+   * PD-27, T-07.20-06-05: one person's time as the caller may read it. The caller's own record (no `personId`, or their
+   * own) reads as themselves; anyone else only for a holder of `hr.manage`, under the HR lens; otherwise 404, exactly
+   * like a missing person.
+   */
+  const asTimeReader = async <T>(
+    tx: Tx,
+    req: FastifyRequest,
+    personId: string | undefined,
+    fn: (person: TimePerson) => Promise<T>,
+  ): Promise<T> => {
+    const userId = userOf(req);
+    const own = await ownTimePerson(tx, userId);
+    if (personId === undefined || own?.id === personId) {
+      if (!own) throw noRecord();
+      return fn(own);
+    }
+    if (!(await decideHr(tx, perms, userId, "hr.manage"))) throw personNotFound();
+    return withHrLens(tx, perms, userId, async () => {
+      const person = await loadTimePerson(tx, personId);
+      if (!person) throw personNotFound();
+      return fn(person);
+    });
+  };
+
+  // PD-07: corrections and absences, 20 a minute per user.
+  const correctLimit = app.rateLimit({
+    max: HR_CORRECTIONS_PER_MINUTE,
+    timeWindow: "1 minute",
+    keyGenerator: (req: FastifyRequest) => `hr-correct:${req.auth?.userId ?? req.ip}`,
+  });
+
+  app.get(
+    "/hr/time/day",
+    { ...user, schema: { tags, querystring: HrTimeDayQuery, response: { 200: HrTimeDayView } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return withHr(req, (tx) =>
+        asTimeReader(tx, req, req.query.personId, (person) =>
+          dayView(tx, person, req.query.date, { canCorrect: true }),
+        ),
+      );
+    },
+  );
+
+  // D-21, PD-09: a correction of the caller's own day (the submit is their confirmation); another person's day is a
+  // manager's (applied at once, the person told).
+  app.post(
+    "/hr/time/corrections",
+    {
+      ...user,
+      preHandler: correctLimit,
+      schema: { tags, body: HrCorrectionCreate, response: { 200: HrTimeCorrection } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return withHr(req, async (tx) => {
+        const userId = userOf(req);
+        const own = await ownTimePerson(tx, userId);
+        const { personId, ...body } = req.body;
+        if (personId === undefined || own?.id === personId) {
+          if (!own) throw noRecord();
+          const row = await correctOwnDay(core, tx, own, userId, body);
+          return toCorrection(tx, row, own.zone);
+        }
+        throw managerOnly();
+      });
+    },
+  );
 
   app.get("/hr/clock", { ...user, schema: { tags, response: { 200: HrClockView } } }, async (req, reply) => {
     reply.header("cache-control", "no-store");

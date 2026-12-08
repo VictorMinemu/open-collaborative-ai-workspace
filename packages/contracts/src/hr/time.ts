@@ -521,6 +521,14 @@ export const HrTimeDayView = z.strictObject({
 });
 export type HrTimeDayView = z.infer<typeof HrTimeDayView>;
 
+/** `GET /hr/time/day` query: `personId` omitted = the caller's own record (another person: managers only). */
+export const HrTimeDayQuery = z.strictObject({ personId: Id.optional(), date: IsoDate });
+export type HrTimeDayQuery = z.infer<typeof HrTimeDayQuery>;
+
+/** `GET /hr/time/mine` query: any day of the week to show (default: this week in the person's zone). */
+export const HrMyTimeQuery = z.strictObject({ weekOf: IsoDate.optional() });
+export type HrMyTimeQuery = z.infer<typeof HrMyTimeQuery>;
+
 /** One day of My time's week (all server-derived; the browser adds nothing up). */
 export const HrMyTimeDay = z.strictObject({
   date: IsoDate,
