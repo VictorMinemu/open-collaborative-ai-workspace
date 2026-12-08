@@ -37,6 +37,8 @@ const base = (p: Partial<ReceiptProblemDialogViewProps> = {}): ReceiptProblemDia
 });
 const render = (p: Partial<ReceiptProblemDialogViewProps> = {}) =>
   renderToStaticMarkup(<ReceiptProblemDialogView {...base(p)} />);
+/** The `disabled` attribute (not the `disabled:` utility classes). */
+const isDisabled = (tag: string) => /\sdisabled(=""|\s|>)/.test(tag);
 const sendButton = (html: string) => /<button[^>]*type="submit"[^>]*>/.exec(html)?.[0] ?? "";
 
 describe("ReceiptProblemDialogView", () => {
@@ -51,7 +53,9 @@ describe("ReceiptProblemDialogView", () => {
     expect(t).toContain("1,180.00 USD");
     const textarea = /<textarea[^>]*>/.exec(html)?.[0] ?? "";
     const noteId = /id="([^"]+)"/.exec(textarea)?.[1];
-    expect(html).toMatch(new RegExp(`<label[^>]*for="${noteId}"[^>]*>What happened\\? \\(optional\\)</label>`));
+    expect(html).toMatch(
+      new RegExp(`<label[^>]*for="${noteId}"[^>]*>What happened\\? \\(optional\\)</label>`),
+    );
     expect(textarea).toContain(`maxLength="${RECEIPT_NOTE_MAX}"`);
     expect(RECEIPT_NOTE_MAX).toBe(500);
     expect(t).toContain("17 of 500 characters");
@@ -66,7 +70,7 @@ describe("ReceiptProblemDialogView", () => {
     );
     expect(t).toContain("Cancel");
     expect(sendButton(html)).toContain("h-11");
-    expect(sendButton(html)).not.toContain("disabled");
+    expect(isDisabled(sendButton(html))).toBe(false);
     expect(t).toContain("Send");
   });
 
@@ -81,7 +85,7 @@ describe("ReceiptProblemDialogView", () => {
 
   it("an upload in progress disables Send and shows its progress", () => {
     const html = render({ photo: { name: "transfer.png", progress: 0.4, attachmentId: null } });
-    expect(sendButton(html)).toContain("disabled");
+    expect(isDisabled(sendButton(html))).toBe(true);
     expect(html).toMatch(/role="progressbar"[^>]*aria-valuenow="40"/);
     expect(text(html)).toContain("transfer.png");
     expect(text(html)).toContain("Uploading 40%");
@@ -89,7 +93,7 @@ describe("ReceiptProblemDialogView", () => {
 
   it("an uploaded photo can be removed and Send is enabled again", () => {
     const html = render({ photo: { name: "transfer.png", progress: 1, attachmentId: "a" } });
-    expect(sendButton(html)).not.toContain("disabled");
+    expect(isDisabled(sendButton(html))).toBe(false);
     expect(text(html)).toContain("Remove photo");
   });
 
@@ -103,7 +107,10 @@ describe("ReceiptProblemDialogView", () => {
 describe("problemAnswer", () => {
   it("sends only what was given: a trimmed note and the uploaded photo's id", () => {
     expect(problemAnswer("", null)).toEqual({ outcome: "problem" });
-    expect(problemAnswer("  Only part arrived  ", null)).toEqual({ outcome: "problem", note: "Only part arrived" });
+    expect(problemAnswer("  Only part arrived  ", null)).toEqual({
+      outcome: "problem",
+      note: "Only part arrived",
+    });
     expect(problemAnswer("   ", "att")).toEqual({ outcome: "problem", attachmentId: "att" });
   });
 });

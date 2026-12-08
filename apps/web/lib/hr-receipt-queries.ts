@@ -2,7 +2,7 @@
 
 import { HrMyPayment, type HrReceiptAnswer } from "@ocw/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "./api";
+import { api, errorMessage, isApiError } from "./api";
 import { approvalKeys } from "./approval-queries";
 import { getRuntimeConfig } from "./config";
 import { hrKeys } from "./hr-queries";
@@ -24,6 +24,16 @@ export const receivedAnswer = { outcome: "received" } as const satisfies HrRecei
 /** Where the receipt photo is read (served inline by the API, which decides access; never a storage URL). */
 export function receiptImageUrl(payoutId: string): string {
   return `${getRuntimeConfig().apiUrl}/api/v1/hr/payouts/${encodeURIComponent(payoutId)}/receipt-image`;
+}
+
+export const ALREADY_RECEIVED_LINE = "This payment was already confirmed.";
+export const NOT_PAID_LINE = "This payment isn't marked paid yet.";
+
+/** A refused receipt answer in words (the API answers `{ error: { code } }`). */
+export function receiptErrorText(err: unknown): string {
+  if (isApiError(err, 409) && err.code === "already_received") return ALREADY_RECEIVED_LINE;
+  if (isApiError(err, 409) && err.code === "not_paid") return NOT_PAID_LINE;
+  return errorMessage(err);
 }
 
 export interface ReceiptAnswerVars {
