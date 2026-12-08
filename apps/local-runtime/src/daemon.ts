@@ -478,6 +478,13 @@ function withoutUserCode(message: string, userCode: string | null): string {
 export const ACCOUNT_SLOT_NOT_FOUND_MESSAGE = "account slot not found on this device";
 
 /**
+ * 07.18.1 (D-02): a `proxy` account reaching a daemon build that does not announce `hello.modelProxy`. The API never
+ * sends one to such a device; if one arrives anyway, the start or prompt is refused before an adapter sees it.
+ */
+export const ACCOUNT_KIND_UNSUPPORTED_MESSAGE =
+  "This device's app cannot run sessions through the account pool server yet. Update OCW on this device.";
+
+/**
  * 07.18 (D-02, PD-03, PD-10): the wire account of a start or prompt → what the adapter gets. Absent or null = the
  * device's own login. A token is passed on in memory only; the daemon keeps just the ref. A slot account resolves to
  * that slot's `CODEX_HOME` through the store (device-local, never sent back); an unknown slot is refused.
@@ -498,6 +505,7 @@ async function runtimeAccountOf(
       codexHome: slots.homeOf(slot.slotId),
     };
   }
+  if (wire.kind === "proxy") throw new Error(ACCOUNT_KIND_UNSUPPORTED_MESSAGE);
   return { kind: "token", ref: wire.accountId, label: wire.label, oauthToken: wire.oauthToken };
 }
 

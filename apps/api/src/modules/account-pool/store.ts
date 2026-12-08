@@ -7,7 +7,6 @@ import {
   POOL_KEEPALIVE,
   POOL_LIMITS,
   type PoolAccount,
-  type PoolAccountKind,
   type PoolAccountOrigin,
   type PoolAccountStatus,
   type PoolPolicy,
@@ -197,7 +196,11 @@ export interface NewPoolAccount {
   /** Set when the id must exist before the row (a token sealed to it). */
   id?: string;
   provider: PoolProvider;
-  kind: PoolAccountKind;
+  /**
+   * The kinds the `kind` column stores today. 07.18.1: `server_chatgpt` is in the contract already; the column takes it
+   * with the phase's one migration (plan 05), and this type widens with the column.
+   */
+  kind: (typeof accountPoolAccounts.$inferInsert)["kind"];
   label: string;
   origin?: PoolAccountOrigin;
   /** Rows from an admin start enabled; a slot no admin started arrives disabled (PD-11). */
