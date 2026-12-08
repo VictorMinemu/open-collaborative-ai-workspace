@@ -1,6 +1,12 @@
 "use client";
 
-import type { HrGroup, HrPayRoute, HrSettings, HrSettingsPatch } from "@ocw/contracts";
+import {
+  HR_RAISE_LEAD_DAYS_DEFAULT,
+  type HrGroup,
+  type HrPayRoute,
+  type HrSettings,
+  type HrSettingsPatch,
+} from "@ocw/contracts";
 import { Bot, Lock, Pencil, Plus } from "lucide-react";
 import Link from "next/link";
 import { useId, useMemo, useState } from "react";
@@ -37,6 +43,7 @@ import { CalendarsCard } from "./calendars-card";
 import { GroupDialog } from "./group-dialog";
 import { HrManagersCard } from "./hr-managers-card";
 import { HR_TABLE, HrEmptyLine, HrSection, NATIVE_SELECT, TOUCH } from "./hr-section";
+import { ProfileFieldsCard } from "./profile-fields-card";
 import { RouteDialog } from "./route-dialog";
 import { TimeSettings } from "./time-settings";
 
@@ -142,6 +149,8 @@ export function HrSettingsPanel() {
       <TimeSettings />
       <CalendarsCard />
       <AbsencePoliciesCard />
+      {/* 07.21-11 (D-21): what HR collects about each person. */}
+      <ProfileFieldsCard />
     </div>
   );
 }
@@ -551,13 +560,21 @@ export interface CalendarDraft {
   calcTime: string;
   timeZone: string;
   chaseDay: string;
+  chaseTime: string;
+  /** 07.21 (D-41, HRO-05): days before the calc day the agent proposes due raises. */
+  raiseLeadDays: string;
 }
+
+/** A 07.20 row without `raiseLeadDays` means the API's default. */
+const leadDaysOf = (s: HrSettings) => s.raiseLeadDays ?? HR_RAISE_LEAD_DAYS_DEFAULT;
 
 const draftOf = (s: HrSettings): CalendarDraft => ({
   calcDay: String(s.calcDay),
   calcTime: s.calcTime,
   timeZone: s.timeZone,
   chaseDay: String(s.chaseDay),
+  chaseTime: s.chaseTime,
+  raiseLeadDays: String(leadDaysOf(s)),
 });
 
 /**
@@ -568,10 +585,13 @@ export function calendarPatch(settings: HrSettings, draft: CalendarDraft): HrSet
   const out: Partial<Record<keyof CalendarDraft, string | number>> = {};
   const calcDay = Number(draft.calcDay.trim() || 0);
   const chaseDay = Number(draft.chaseDay.trim() || 0);
+  const raiseLeadDays = Number(draft.raiseLeadDays.trim() || 0);
   if (calcDay !== settings.calcDay) out.calcDay = calcDay;
   if (draft.calcTime !== settings.calcTime) out.calcTime = draft.calcTime;
   if (draft.timeZone !== settings.timeZone) out.timeZone = draft.timeZone;
   if (chaseDay !== settings.chaseDay) out.chaseDay = chaseDay;
+  if (draft.chaseTime !== settings.chaseTime) out.chaseTime = draft.chaseTime;
+  if (raiseLeadDays !== leadDaysOf(settings)) out.raiseLeadDays = raiseLeadDays;
   return Object.keys(out).length > 0 ? (out as HrSettingsPatch) : null;
 }
 
@@ -580,7 +600,10 @@ function zoneOptions(current: string): string[] {
   return zones.includes(current) ? zones : [current, ...zones];
 }
 
-/** The pay run calendar (D-28): labelled fields, the next run read only, one Save. */
+/**
+ * The Agenda (07.19 D-28, 07.21 D-28, D-41): when the month is built, when unmarked payments are chased and how early
+ * raises are proposed; labelled fields, the next run read only, one Save.
+ */
 export function PayCalendarForm({
   settings,
   saving,
@@ -616,7 +639,10 @@ export function PayCalendarForm({
   }
 
   const calcHint = "1 to 28. The HR agent builds the month that day.";
-  const chaseHint = "When the agent asks for missing hours or invoices.";
+  const chaseHint =
+    "The agent reminds payers and intermediaries of anything not marked. Day 29–31 means the last day in short months.";
+  const raiseHint =
+    "0 to 27. Raise steps that need approval become proposals this many days before the calc day.";
   return (
     <form
       onSubmit={(e) => {
@@ -625,8 +651,8 @@ export function PayCalendarForm({
       }}
     >
       <HrSection
-        title="Pay run calendar"
-        description="When the month is built and when missing data is chased."
+        title="Agenda"
+        description="When the month is built, when unmarked payments are chased and when raises are proposed."
         testId="hr-calendar"
       >
         <div className="grid gap-5">
@@ -644,7 +670,7 @@ export function PayCalendarForm({
                 className={TOUCH}
               />
             </FormField>
-            <FormField id="hr-calc-time" label="Time">
+            <FormField id="hr-calc-time" label="Calculation time">
               <Input
                 id="hr-calc-time"
                 type="time"
@@ -677,6 +703,32 @@ export function PayCalendarForm({
                 value={draft.chaseDay}
                 onChange={(e) => set({ chaseDay: e.target.value })}
                 aria-describedby={describedBy("hr-chase-day", undefined, chaseHint)}
+                className={TOUCH}
+              />
+            </FormField>
+            <FormField id="hr-chase-time" label="Chase time">
+              <Input
+                id="hr-chase-time"
+                type="time"
+                value={draft.chaseTime}
+                onChange={(e) => set({ chaseTime: e.target.value })}
+                className={TOUCH}
+              />
+            </FormField>
+            <FormField
+              id="hr-raise-lead-days"
+              label="Propose raises (days before the calc day)"
+              hint={raiseHint}
+            >
+              <Input
+                id="hr-raise-lead-days"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={27}
+                value={draft.raiseLeadDays}
+                onChange={(e) => set({ raiseLeadDays: e.target.value })}
+                aria-describedby={describedBy("hr-raise-lead-days", undefined, raiseHint)}
                 className={TOUCH}
               />
             </FormField>
