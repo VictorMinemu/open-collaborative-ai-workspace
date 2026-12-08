@@ -32,12 +32,15 @@ const labelFor = (html: string, id: string) =>
   text(html.match(new RegExp(`<label[^>]*for="${id}"[^>]*>([\\s\\S]*?)</label>`))?.[1] ?? "");
 
 const selectOptions = (html: string, id: string) =>
-  [...(html.match(new RegExp(`<select[^>]*id="${id}"[^>]*>([\\s\\S]*?)</select>`))?.[1] ?? "").matchAll(
-    /<option[^>]*>([\s\S]*?)<\/option>/g,
-  )].map((m) => text(m[1] ?? ""));
+  [
+    ...(html.match(new RegExp(`<select[^>]*id="${id}"[^>]*>([\\s\\S]*?)</select>`))?.[1] ?? "").matchAll(
+      /<option[^>]*>([\s\S]*?)<\/option>/g,
+    ),
+  ].map((m) => text(m[1] ?? ""));
 
 const buttonTag = (html: string, label: string) =>
-  [...html.matchAll(/<button[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]).find((b) => text(b) === label) ?? "";
+  [...html.matchAll(/<button[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]).find((b) => text(b) === label) ??
+  "";
 
 const parsed: HrImportParsed = {
   importId: ID(1),
@@ -167,7 +170,15 @@ describe("StepHeader", () => {
 describe("UploadStepView", () => {
   it("has a labelled .xlsx file input, the 5 MB limit and one Upload button", () => {
     const html = renderToStaticMarkup(
-      <UploadStepView file={null} busy={false} progress={null} error={null} notice={null} onFile={noop} onUpload={noop} />,
+      <UploadStepView
+        file={null}
+        busy={false}
+        progress={null}
+        error={null}
+        notice={null}
+        onFile={noop}
+        onUpload={noop}
+      />,
     );
     expect(html).toMatch(/<input[^>]*type="file"[^>]*accept="\.xlsx[^"]*"/);
     expect(labelFor(html, "hr-import-file")).toBe("Excel workbook");
@@ -191,7 +202,7 @@ describe("UploadStepView", () => {
       />,
     );
     expect(text(html)).toContain("This file is larger than 5 MB.");
-    expect(buttonTag(html, "Upload")).toContain("disabled");
+    expect(buttonTag(html, "Upload")).toContain('disabled=""');
   });
 
   it("shows progress while uploading", () => {
@@ -277,7 +288,8 @@ describe("MapColumnsView", () => {
 
   it("shows up to 5 sample rows per sheet inside a horizontally scrolling box", () => {
     const html = mapView(mapped, null);
-    const monthly = html.match(/<table[^>]*>[\s\S]*?<caption[^>]*>[^<]*Monthly[\s\S]*?<\/table>/)?.[0] ?? "";
+    const tables = [...html.matchAll(/<table[\s\S]*?<\/table>/g)].map((m) => m[0]);
+    const monthly = tables.find((t) => /<caption[^>]*>[^<]*Monthly/.test(t)) ?? "";
     expect(monthly.match(/<tr/g)?.length).toBe(6); // header + 5 samples
     expect(html).toContain("overflow-x-auto");
     expect(text(html)).toContain("9 rows");
@@ -296,27 +308,36 @@ describe("MapColumnsView", () => {
       "Invoice",
       "Skip",
     ]);
-    expect(buttonTag(html, "Next")).toContain("disabled");
+    expect(buttonTag(html, "Next")).toContain('disabled=""');
   });
 
   it("Next is enabled once a role maps its required fields and every concept has a kind", () => {
     const done = { ...mapped, concepts: { Bonus: "bonus", Salary: "base" } } satisfies MappingDraft;
-    expect(buttonTag(mapView(done, check()), "Next")).not.toContain("disabled");
+    expect(buttonTag(mapView(done, check()), "Next")).not.toContain('disabled=""');
     // Columns changed since the check: check again first.
     const stale = mapView(done, check({ fresh: false }));
-    expect(buttonTag(stale, "Next")).toContain("disabled");
+    expect(buttonTag(stale, "Next")).toContain('disabled=""');
     expect(text(stale)).toContain("Check columns again");
     // A chosen role without its required fields.
-    const half = { ...done, monthly: { ...done.monthly, fields: { person: "Employee" } } } satisfies MappingDraft;
+    const half = {
+      ...done,
+      monthly: { ...done.monthly, fields: { person: "Employee" } },
+    } satisfies MappingDraft;
     expect(draftToMapping(half)).toBeNull();
-    expect(buttonTag(mapView(half, check()), "Next")).toContain("disabled");
+    expect(buttonTag(mapView(half, check()), "Next")).toContain('disabled=""');
   });
 
   it("the draft becomes the API mapping; nothing more than the manager chose", () => {
     const done = { ...mapped, concepts: { Bonus: "bonus", Salary: "base" } } satisfies MappingDraft;
     expect(draftToMapping(done)).toEqual({
       people: { sheet: "People", name: "Name", startDate: "Start", amount: "Salary" },
-      monthly: { sheet: "Monthly", person: "Employee", period: "Month", concept: "Concept", amount: "Amount" },
+      monthly: {
+        sheet: "Monthly",
+        person: "Employee",
+        period: "Month",
+        concept: "Concept",
+        amount: "Amount",
+      },
       concepts: { Bonus: "bonus", Salary: "base" },
       decimalSeparator: ".",
       defaultCurrency: "USD",
@@ -332,7 +353,14 @@ describe("MapColumnsView", () => {
 
 describe("PreviewView", () => {
   const html = renderToStaticMarkup(
-    <PreviewView result={result} applying={false} outcome={null} onConfirm={noop} onBack={noop} onRepreview={noop} />,
+    <PreviewView
+      result={result}
+      applying={false}
+      outcome={null}
+      onConfirm={noop}
+      onBack={noop}
+      onRepreview={noop}
+    />,
   );
 
   it("quotes the HR agent's explanation", () => {
@@ -355,7 +383,9 @@ describe("PreviewView", () => {
 
   it("skipped months with their reason, row errors with sheet and row", () => {
     expect(text(html)).toContain("May 2019: already in HR, so it stays as it is.");
-    expect(text(html)).toContain("Sheet 2, row 14: The amount isn't a number with the chosen decimal separator.");
+    expect(text(html)).toContain(
+      "Sheet 2, row 14: The amount isn't a number with the chosen decimal separator.",
+    );
     expect(rowErrorText({ sheet: null, row: null, code: "too_many_people" })).toBe(
       "The file has more than 500 people.",
     );
