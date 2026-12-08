@@ -23,7 +23,13 @@ describe("parseWorkbook", () => {
     expect(await parseWorkbook(bytes)).toEqual({
       ok: true,
       workbook: {
-        sheets: [{ name: "People", headers: ["Name", "Start", "Monthly"], rows: [["Lina Sol", "2025-03-01", "1180.5"]] }],
+        sheets: [
+          {
+            name: "People",
+            headers: ["Name", "Start", "Monthly"],
+            rows: [["Lina Sol", "2025-03-01", "1180.5"]],
+          },
+        ],
       },
     });
     expect(hrParsesInFlight()).toBe(0);
