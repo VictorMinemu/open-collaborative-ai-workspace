@@ -41,6 +41,8 @@ import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:pa
 import {
   AccountLoginPayload,
   AccountLogoutPayload,
+  type AccountPoolPreview,
+  type AccountSourcesFrame,
   ApprovalResolvePayload,
   type BrowserServerFrame,
   type CommandFrame,
@@ -58,6 +60,7 @@ import {
   DiffRequestPayload,
   type DiffResultFrame,
   MODEL_PROXY_PROVIDER_OF_RUNTIME,
+  type ModelProxyCredential,
   minMode,
   modelProxyBaseUrl,
   OCW_RUNTIME_TARGET,
@@ -165,7 +168,7 @@ import {
 } from "./maintenance/self-update-boot.js";
 import { SelfUpdate, type SelfUpdateOptions } from "./maintenance/self-update-job.js";
 import { isSupervised, runningBuild } from "./maintenance/supervision.js";
-import type { AccountSignal, AgentRuntime, RuntimeAccount } from "./runtime.js";
+import type { AccountSignal, AgentRuntime, ProxyCredential, RuntimeAccount } from "./runtime.js";
 import { sanitizeEvent, sanitizeString, sanitizeValue } from "./sanitize.js";
 import {
   openSessionFileForRead,
@@ -635,6 +638,13 @@ export class Daemon {
   /** 07.17.1.1 (D-13): sessions whose turn runs now (`trackTurn`); a file write into them is refused `busy`. */
   private readonly turnsRunning = new Set<string>();
   private detectCache: { at: number; value: RuntimeInfo[] } | null = null;
+  /**
+   * 07.18.1 (D-12, D-13): the server's last `account.sources` answer (what serves each runtime here), kept across a
+   * disconnect (latest wins); null until one arrived. `status()` reports it, never the catalog credential.
+   */
+  private accountSources: AccountPoolPreview | null = null;
+  /** 07.18.1 (D-12): the pool's device-scoped catalog credential from that frame. Memory only, never logged or sent. */
+  private catalogCredential: ModelProxyCredential | null = null;
   private started = false;
   /** The current device JWT (never logged). */
   private accessToken: { token: string; expiresAtMs: number } | null = null;
@@ -1033,9 +1043,56 @@ export class Daemon {
       );
       return;
     }
+    // 07.18.1 (D-12): what serves each runtime here, and the pool's catalog credential; ephemeral, latest wins.
+    if (frame.type === "account.sources") {
+      this.onAccountSources(frame);
+      return;
+    }
     if (frame.type !== "runtime.config") return;
     this.maintenance?.setOrgPolicy(frame.policy, frame.manifest);
     void this.selfUpdate?.onConfig();
+  }
+
+  /**
+   * 07.18.1 (D-12, D-13, discretion item): keeps the sources for `status()` (the desktop onboarding and the doctor read
+   * them there) and hands the catalog credential to each adapter the pool serves (null to the others), with the base
+   * URL built from the daemon's own server URL. When the pool starts serving a runtime (or its catalog credential
+   * arrives), the catalogs are collected again and the server hears them, so a pool-only device offers models before
+   * its first session. The frame itself was validated by the link (`AccountSourcesFrame`).
+   */
+  private onAccountSources(frame: AccountSourcesFrame): void {
+    const before = this.accountSources;
+    const hadCatalog = this.catalogCredential !== null;
+    this.accountSources = frame.runtimes;
+    this.catalogCredential = frame.catalog;
+    let collectAgain = false;
+    for (const runtime of this.runtimes.values()) {
+      const pool = frame.runtimes[runtime.id].source === "pool";
+      if (pool && (before?.[runtime.id].source !== "pool" || (!hadCatalog && frame.catalog !== null))) {
+        collectAgain = true;
+      }
+      if (!runtime.setCatalogCredential) continue;
+      let cred: ProxyCredential | null = null;
+      if (pool && frame.catalog) {
+        try {
+          const provider = MODEL_PROXY_PROVIDER_OF_RUNTIME[runtime.id];
+          cred = { ...frame.catalog, baseUrl: modelProxyBaseUrl(this.config.serverUrl, provider) };
+        } catch {
+          cred = null; // a server URL the proxy cannot be reached at: no catalog through it
+        }
+      }
+      runtime.setCatalogCredential(cred);
+    }
+    if (!collectAgain || !this.isConnected) return;
+    void this.capabilitiesFrame()
+      .then((caps) => {
+        if (this.isConnected) this.send(caps);
+      })
+      .catch((err: unknown) =>
+        this.log.warn("capabilities after account.sources not sent", {
+          error: sanitizeString(errorMessage(err), [this.home]),
+        }),
+      );
   }
 
   /**
@@ -1095,6 +1152,8 @@ export class Daemon {
       ...(this.maintenance ? { runtimeUpdates: this.runtimeUpdatesStatus(this.maintenance) } : {}),
       // 07.13.1 (D-07): the app's restart hold, for its "Waiting for N sessions…" line (states and counts only).
       appUpdate: this.appHold.status(),
+      // 07.18.1 (D-12): what serves each runtime here, as the server said (previews only, never a credential).
+      ...(this.accountSources ? { accountSources: this.accountSources } : {}),
       sessions: [...this.sessions.values()].map((s) => ({
         sessionId: s.sessionId,
         projectLocalId: s.project.localId,
@@ -1216,8 +1275,18 @@ export class Daemon {
     return out;
   }
 
-  /** 07.18 (D-02), 07.18-19 R1.8: a runtime whose own login is signed out can still describe what a pool account offers. */
+  /**
+   * 07.18 (D-02), 07.18-19 R1.8: a runtime whose own login is signed out can still describe what a pool account offers.
+   * 07.18.1 (D-12): so can one the pool serves here while the daemon holds the pool's catalog credential.
+   */
   private async catalogWithoutOwnLogin(r: AgentRuntime): Promise<boolean> {
+    if (
+      r.setCatalogCredential &&
+      this.catalogCredential !== null &&
+      this.accountSources?.[r.id].source === "pool"
+    ) {
+      return true;
+    }
     if (r.id === "codex") return (await firstSignedInSlotHome(this.codexSlots)) !== null;
     return r.catalogReadyWithoutLogin?.() === true;
   }
@@ -2201,7 +2270,7 @@ export class Daemon {
       this.endSession(cmd.sessionId);
       throw err;
     }
-    if (account?.kind === "token") {
+    if (account?.kind === "token" || account?.kind === "proxy") {
       void this.announcePoolCatalog(runtime).catch((err: unknown) =>
         this.log.warn("pool catalog not announced", {
           error: sanitizeString(errorMessage(err), [this.home]),

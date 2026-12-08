@@ -205,7 +205,14 @@ class FakeRuntime implements AgentRuntime {
   loggedIn = true;
   poolReady = false;
   catalogReadyWithoutLogin(): boolean {
-    return this.poolReady;
+    return this.poolReady || this.catalogCredential !== null;
+  }
+  /** 07.18.1: every catalog credential the daemon handed over (null = withdrawn); the latest one is held. */
+  readonly catalogCredentials: Array<{ token: string; expiresAt: string; baseUrl: string } | null> = [];
+  catalogCredential: { token: string; expiresAt: string; baseUrl: string } | null = null;
+  setCatalogCredential(cred: { token: string; expiresAt: string; baseUrl: string } | null): void {
+    this.catalogCredentials.push(cred);
+    this.catalogCredential = cred;
   }
   detect(): Promise<RuntimeInfo> {
     return Promise.resolve({ id: "claude-code", installed: true, version: "9.9.9", loggedIn: this.loggedIn });
@@ -4038,6 +4045,89 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
     expect(runtime.calls.slice(-2)).toEqual(["useAccount:device", "prompt:p4"]);
     expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
     expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN_2);
+  });
+
+  const sources = (claude: unknown, codex: unknown = { source: "device_login" }) => ({
+    "claude-code": claude,
+    codex,
+  });
+  const POOL = { source: "pool", strategy: "failover", ready: 2 };
+  /** Polls `fn` until it answers something other than undefined (the daemon handles server frames asynchronously). */
+  async function eventually<T>(fn: () => Promise<T | undefined> | T | undefined, ms = 3000): Promise<T> {
+    const end = Date.now() + ms;
+    for (;;) {
+      const v = await fn();
+      if (v !== undefined) return v;
+      if (Date.now() > end) throw new Error("timed out");
+      await sleep(10);
+    }
+  }
+
+  it("keeps account.sources in memory for status (latest wins, kept across a disconnect), never the credential", async () => {
+    await daemon.start();
+    await server.frame("hello");
+    expect(await daemon.status()).not.toHaveProperty("accountSources");
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    await eventually(async () => ((await daemon.status()).accountSources ? true : undefined));
+    expect((await daemon.status()).accountSources).toEqual(sources(POOL));
+    expect(JSON.stringify(await daemon.status())).not.toContain(PROXY_TOKEN);
+
+    server.push({
+      type: "account.sources",
+      runtimes: sources({ source: "update_needed" }, POOL),
+      catalog: null,
+    } as ServerToDeviceFrame);
+    await eventually(async () =>
+      ((await daemon.status()).accountSources as { codex?: { source: string } } | undefined)?.codex
+        ?.source === "pool"
+        ? true
+        : undefined,
+    );
+    expect((await daemon.status()).accountSources).toEqual(sources({ source: "update_needed" }, POOL));
+    server.last.ws.terminate();
+    await eventually(() => (daemon.isConnected ? undefined : true));
+    expect((await daemon.status()).accountSources).toEqual(sources({ source: "update_needed" }, POOL));
+  });
+
+  it("a signed-out Claude served by the pool reports a catalog through the catalog credential", async () => {
+    runtime.loggedIn = false;
+    await daemon.start();
+    expect((await server.frame("capabilities")).catalogs).toEqual([]);
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    const caps = await server.frame("capabilities", (f) => f.catalogs.length > 0);
+    expect(caps.catalogs.map((c) => c.runtime)).toEqual(["claude-code"]);
+    expect(runtime.catalogCredentials).toEqual([
+      { token: PROXY_TOKEN, expiresAt: EXPIRES, baseUrl: anthropicBase() },
+    ]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
+  });
+
+  it("without a catalog credential (or once the pool stops serving it) the adapter holds none", async () => {
+    runtime.loggedIn = false;
+    await daemon.start();
+    await server.frame("capabilities");
+    server.push({ type: "account.sources", runtimes: sources(POOL), catalog: null } as ServerToDeviceFrame);
+    await eventually(() => (runtime.catalogCredentials.length > 0 ? true : undefined));
+    expect(runtime.catalogCredentials).toEqual([null]);
+    server.push({
+      type: "account.sources",
+      runtimes: sources({ source: "device_login" }),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    await eventually(() => (runtime.catalogCredentials.length > 1 ? true : undefined));
+    expect(runtime.catalogCredentials).toEqual([null, null]);
+    await sleep(30);
+    expect(
+      server.allFrames.filter((f) => f.type === "capabilities").every((f) => f.catalogs.length === 0),
+    ).toBe(true);
   });
 
   it("no limit frame for a proxied session: the proxy owns limits and usage (Pitfall 4)", async () => {

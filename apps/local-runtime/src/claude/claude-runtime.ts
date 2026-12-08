@@ -70,6 +70,7 @@ import {
   type AgentRuntime,
   type EventSink,
   type FullAccessGateOptions,
+  type ProxyCredential,
   type RuntimeAccount,
   type RuntimeCapabilities,
   RuntimeError,
@@ -90,7 +91,7 @@ import {
   poolFlagEnv,
   projectOverridesAuth,
 } from "./pool-env.js";
-import { proxyChildEnv, proxyFlagEnv } from "./proxy-env.js";
+import { CLAUDE_PROXY_MODEL_DISCOVERY_VARS, proxyChildEnv, proxyFlagEnv } from "./proxy-env.js";
 import { generateClaudeTitle } from "./title.js";
 import { extractPaths, secretDenyReason, secretDenyRules, summarizeToolInput } from "./tool-policy.js";
 
@@ -399,6 +400,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private readonly ownTurnStartMs: number;
   private catalogCache: { at: number; value: RuntimeCatalog } | null = null;
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
+  /** 07.18.1 (D-12): the pool's device-scoped catalog credential (model list only). Memory only, never logged. */
+  private catalogCredential: ProxyCredential | null = null;
 
   constructor(private readonly opts: ClaudeCodeRuntimeOptions = {}) {
     this.queryFn = opts.queryFn ?? ((params) => sdkQuery(params));
@@ -435,19 +438,21 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       const info = await this.detect();
       if (!info.installed) return null;
       // 07.18-19 R1.8: a device without its own login describes what a live pool session's account offers.
-      const pool = info.loggedIn ? null : this.readyPoolAccount();
-      if (!info.loggedIn && !pool) return null;
+      // 07.18.1 (D-12): or, first, what the pool offers through the proxy with its catalog credential.
+      const viaCatalog = info.loggedIn ? null : this.usableCatalogCredential();
+      const pool = info.loggedIn || viaCatalog ? null : this.readyPoolAccount();
+      if (!info.loggedIn && !pool && !viaCatalog) return null;
       const cwd = this.opts.catalogCwd ?? ocwHome();
       await mkdir(cwd, { recursive: true });
       const collected = await collectClaudeCatalog(this.queryFn, {
         claudePath: this.claudePath,
-        ...this.credentialEnv(pool),
+        ...(viaCatalog ? catalogCredentialEnv(viaCatalog) : this.credentialEnv(pool)),
         cwd,
         runtimeVersion: info.version,
         permissionModes: [...this.capabilities.supportsPermissionModes],
       });
       // 07.18.1 (D-06): through the proxy, fast mode is never offered (it would spend the account's usage credits).
-      const value = pool?.kind === "proxy" ? withoutFastMode(collected) : collected;
+      const value = viaCatalog || pool?.kind === "proxy" ? withoutFastMode(collected) : collected;
       this.catalogCache = { at: Date.now(), value };
       for (const s of this.sessions.values()) this.syncImageInput(s);
       return value;
@@ -477,9 +482,27 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     });
   }
 
-  /** 07.18-19 R1.8: a pool token is in memory (a live session runs on one), so a signed-out device has a catalog. */
+  /**
+   * 07.18-19 R1.8: a pool token is in memory (a live session runs on one), so a signed-out device has a catalog.
+   * 07.18.1 (D-12): or the pool's catalog credential is (and has not expired).
+   */
   catalogReadyWithoutLogin(): boolean {
-    return this.readyPoolAccount() !== null;
+    return this.readyPoolAccount() !== null || this.usableCatalogCredential() !== null;
+  }
+
+  /**
+   * 07.18.1 (D-12, discretion item): the daemon hands over the pool's catalog credential while the pool serves Claude
+   * Code on this device (null withdraws it). A change between having one and not drops the cached catalog, so the next
+   * collection describes the right account.
+   */
+  setCatalogCredential(cred: ProxyCredential | null): void {
+    if ((cred === null) !== (this.catalogCredential === null)) this.catalogCache = null;
+    this.catalogCredential = cred;
+  }
+
+  private usableCatalogCredential(): ProxyCredential | null {
+    const c = this.catalogCredential;
+    return c && Date.parse(c.expiresAt) > Date.now() ? c : null;
   }
 
   /** The account of the most recently started live pool session, or null. Never copied, logged or kept elsewhere. */
@@ -1841,6 +1864,20 @@ function sessionAccountOf(account: RuntimeAccount | null | undefined): SessionAc
     };
   }
   throw new RuntimeError("claude-code runs only on token and proxy accounts", "runtime_unavailable");
+}
+
+/**
+ * 07.18.1 (D-12): a catalog probe on the pool's catalog credential: a proxied child env plus model discovery
+ * (`GET <base>/v1/models` through the proxy), and the proxy's flag pins.
+ */
+function catalogCredentialEnv(cred: ProxyCredential): {
+  env: Record<string, string | undefined>;
+  flagEnv: Record<string, string>;
+} {
+  return {
+    env: { ...proxyChildEnv(childEnv(process.env, false), cred.token), ...CLAUDE_PROXY_MODEL_DISCOVERY_VARS },
+    flagEnv: proxyFlagEnv(process.env, cred.baseUrl),
+  };
 }
 
 /** 07.18.1 (D-06): fast mode is not offered through the model proxy (it would spend usage credits). */

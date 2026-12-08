@@ -1403,6 +1403,70 @@ describe("ClaudeCodeRuntime — a device without its own Claude login (07.18-19 
   });
 });
 
+describe("ClaudeCodeRuntime — the pool's catalog credential on a signed-out device (07.18.1 D-12, discretion item)", () => {
+  const signedOut = () =>
+    Promise.resolve({ id: "claude-code" as const, installed: true, version: "2.1.289", loggedIn: false });
+  const flagEnv = (q: FakeQuery | undefined) =>
+    (q?.params.options.settings as { env?: Record<string, string> } | undefined)?.env;
+  const catalogCredential = (token = PROXY_TOKEN_1, expiresAt = inHours(12)) => ({
+    token,
+    expiresAt,
+    baseUrl: PROXY_BASE,
+  });
+  const saved = { ...process.env };
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  it("collects the catalog through the proxy with model discovery, no fast mode, before any session", async () => {
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = "the-parent-one";
+    const { runtime, queries } = setup({
+      detect: signedOut,
+      prepare: (q) => {
+        prepareProbe(q);
+        q.models = q.models.map((m) => ({ ...m, supportsFastMode: true }));
+      },
+    });
+    expect(runtime.catalogReadyWithoutLogin()).toBe(false);
+    runtime.setCatalogCredential(catalogCredential());
+    expect(runtime.catalogReadyWithoutLogin()).toBe(true);
+    const catalog = await runtime.catalog();
+    expect(catalog?.models.length).toBeGreaterThan(0);
+    for (const m of catalog?.models ?? []) expect(m.fastMode.supported, m.id).toBe(false);
+    const probe = queries.at(-1);
+    expect(probe?.params.options.env).toMatchObject({
+      ANTHROPIC_AUTH_TOKEN: PROXY_TOKEN_1,
+      CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1",
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
+    });
+    expect(probe?.params.options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(flagEnv(probe)?.ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
+    expect(JSON.stringify(probe?.params.options.settings)).not.toContain(PROXY_TOKEN_1);
+    expect(probe?.prompts).toEqual([]);
+  });
+
+  it("withdrawn or expired, the credential gives no catalog", async () => {
+    const { runtime, queries } = setup({ detect: signedOut, prepare: prepareProbe });
+    runtime.setCatalogCredential(catalogCredential(PROXY_TOKEN_1, new Date(Date.now() - 1000).toISOString()));
+    expect(runtime.catalogReadyWithoutLogin()).toBe(false);
+    await expect(runtime.catalog()).resolves.toBeNull();
+    runtime.setCatalogCredential(catalogCredential());
+    runtime.setCatalogCredential(null);
+    expect(runtime.catalogReadyWithoutLogin()).toBe(false);
+    await expect(runtime.catalog()).resolves.toBeNull();
+    expect(queries).toHaveLength(0);
+  });
+
+  it("a signed-in device keeps its own login for the catalog", async () => {
+    const { runtime, queries } = setup({ prepare: prepareProbe });
+    runtime.setCatalogCredential(catalogCredential());
+    await runtime.catalog();
+    const probe = queries.at(-1);
+    expect(probe?.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(flagEnv(probe)).toBeUndefined();
+  });
+});
+
 describe("ClaudeCodeRuntime — effort, fast mode, context window, modes (D-09 … D-12)", () => {
   it("effort and fast mode go through applyFlagSettings with only the changed scalar keys", async () => {
     const { start, runtime, events } = setup();
