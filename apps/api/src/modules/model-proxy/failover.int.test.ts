@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
@@ -446,6 +446,103 @@ describe("after the first byte, throttles, dead credentials and the switch cap (
     await eventually(async () => (await sessionRow(id)).pool_account_id === h, 5_000);
     expect((await accountRow(g)).limit_reason).toBe("usage_limit");
     expect(await switchedEvents(id)).toMatchObject([{ fromLabel: "G", toLabel: "H", reason: "limit" }]);
+  });
+
+  /** A Codex sign-in slot of `deviceId` placed right after `after` in the admin's order (before any later account). */
+  async function seedSlotAfter(after: string, deviceId: string): Promise<string> {
+    const slot = randomUUID();
+    const { priority } = await accountRow(after);
+    await su.query(
+      "insert into app.account_pool_accounts (id, organization_id, provider, kind, label, device_id, slot_id, priority) values ($1, $2, 'chatgpt', 'device_slot', 'Slot', $3, $4, $5)",
+      [slot, orgA, deviceId, randomUUID(), priority],
+    );
+    return slot;
+  }
+
+  it("review WR-04: a switch made by the proxy skips the device's own sign-in slot and lands on the next server-held account", async () => {
+    const g = await signIn("G");
+    const h = await signIn("H");
+    const { id, jwt, accountId } = await startProxied("codex");
+    expect(accountId).toBe(g);
+    const deviceId = (await su.query("select device_id from app.work_sessions where id = $1", [id])).rows[0]
+      .device_id as string;
+    await seedSlotAfter(g, deviceId);
+    const [tg, th] = [await accessTokenOf(g), await accessTokenOf(h)];
+    await stack.upstream.setBehaviour("openai", tg, "limit_429", 1);
+    const before = stack.fake.requests("responses").length;
+
+    const res = await responses(jwt);
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(
+      stack.fake
+        .requests("responses")
+        .slice(before)
+        .map((r) => r.headers.authorization),
+    ).toEqual([`Bearer ${tg}`, `Bearer ${th}`]);
+    expect((await sessionRow(id)).pool_account_id).toBe(h);
+    expect(await switchedEvents(id)).toMatchObject([{ fromLabel: "G", toLabel: "H", reason: "limit" }]);
+  });
+
+  it("review WR-04: with only the device's slot left, the session stays on its account and the proxy answers the no-account sentence", async () => {
+    const g = await signIn("G");
+    const { id, jwt } = await startProxied("codex");
+    const deviceId = (await su.query("select device_id from app.work_sessions where id = $1", [id])).rows[0]
+      .device_id as string;
+    await seedSlotAfter(g, deviceId);
+    await stack.upstream.setBehaviour("openai", await accessTokenOf(g), "limit_429", 1);
+
+    const res = await responses(jwt);
+    expect(res.status).toBe(429);
+    await res.text();
+    expect((await accountRow(g)).limit_reason).toBe("usage_limit");
+    expect((await sessionRow(id)).pool_account_id).toBe(g);
+    // G cools: the next request finds nothing the proxy can serve and says so, without moving the session.
+    const next = await responses(jwt);
+    expect(next.status).toBe(429);
+    expect(((await next.json()) as Json).error.message).toMatch(/^No account in the pool is ready\./);
+    expect((await sessionRow(id)).pool_account_id).toBe(g);
+    expect(await switchedEvents(id)).toEqual([]);
+    expect(await auditOf("account_pool.switched", id)).toEqual([]);
+  });
+
+  it("review WR-04: the proxy never moves a session to the device's own login (fallback on, Claude signed in there)", async () => {
+    const a = await addToken("A", TA);
+    const paired = await pairDevice(stack, sam, "Signed Proxy Mac");
+    const signed = await FakeDevice.connect(stack.baseUrl, paired.token, undefined, {
+      accountPool: 1,
+      modelProxy: 1,
+      claudeLoggedIn: true,
+      codexLoggedIn: false,
+    });
+    try {
+      signed.send({
+        type: "projects.sync",
+        projects: [{ localId: "lp_signed", name: "signed-repo", gitRemote: null, defaultBranch: "main" }],
+      });
+      await signed.next((f) => f.type === "projects.ack");
+      const all = (await ok(sam.request("GET", "/api/v1/projects"))).projects as Json[];
+      const signedProject = all.find((p) => p.name === "signed-repo")!.id as string;
+      const { id, jwt, accountId } = await startProxied("claude-code", {
+        device: signed,
+        projectId: signedProject,
+      });
+      expect(accountId).toBe(a);
+      await stack.upstream.setBehaviour("anthropic", TA, "limit_429", 1);
+
+      const res = await messages(jwt);
+      expect(res.status).toBe(429);
+      await res.text();
+      expect((await accountRow(a)).limit_reason).toBe("five_hour");
+      expect((await sessionRow(id)).pool_account_id).toBe(a);
+      const next = await messages(jwt);
+      expect(next.status).toBe(429);
+      expect(((await next.json()) as Json).error.message).toMatch(/^No account in the pool is ready\./);
+      expect((await sessionRow(id)).pool_account_id).toBe(a);
+      expect(await switchedEvents(id)).toEqual([]);
+    } finally {
+      await signed.close().catch(() => {});
+    }
   });
 
   it("a transient throttle passes through with its retry-after and cools nothing (Pitfall 7)", async () => {

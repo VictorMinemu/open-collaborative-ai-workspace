@@ -1132,8 +1132,14 @@ export class WorkSessionService implements DeviceSessionHandler {
    * signed in, else refused. A session on the device's own login stays there (a limit moves it: plan 10). `account`
    * is what the command names: undefined for a device without pool support (no key at all), null for the device's
    * own login. 07.13.1.1.4 review WR-06: the steer route calls it too (and refuses on a switch or a refusal).
+   *
+   * 07.18.1 review WR-04: `proxyOnly` (the model proxy's own switches, `createModelProxySessionPort`) keeps only an
+   * account the proxy can serve and switches only to one (a Claude token, a server-held ChatGPT account): never to a
+   * device's own sign-in slot, never to the device's own login. When none is left it refuses with the no-account
+   * sentence and the session keeps its account (the next dispatch decides any fallback the 07.18 way).
    */
-  async ensureAccount(tx: Tx, s: SessionRow): Promise<AccountCheck> {
+  async ensureAccount(tx: Tx, s: SessionRow, opts: { proxyOnly?: boolean } = {}): Promise<AccountCheck> {
+    const proxyOnly = opts.proxyOnly === true;
     const pool = this.deps.pool;
     if (!pool) return { ok: true, account: undefined };
     const device = await this.deviceAccountState(tx, s);
@@ -1149,8 +1155,9 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (
       current &&
       stored &&
+      (!proxyOnly || stored.kind === "proxy") &&
       current.provider === provider &&
-      usableFor(current, { deviceId: s.deviceId, consumer: "work_zone", scope, modelProxy, now })
+      usableFor(current, { deviceId: s.deviceId, consumer: "work_zone", scope, modelProxy, proxyOnly, now })
     ) {
       return { ok: true, account: stored };
     }
@@ -1167,17 +1174,18 @@ export class WorkSessionService implements DeviceSessionHandler {
       deviceId: s.deviceId,
       consumer: "work_zone",
       modelProxy,
+      proxyOnly,
       now,
       exclude: [s.poolAccountId],
     });
     if ("row" in picked) {
       const next = storedSessionAccount(picked.row, { modelProxy });
-      if (next) {
+      if (next && (!proxyOnly || next.kind === "proxy")) {
         await this.switchAccount(tx, s, { ...change, to: picked.row, until: limited ? until : null });
         return { ok: true, account: next };
       }
     }
-    if (picked.policy.fallbackToDeviceLogin && device.loggedIn) {
+    if (!proxyOnly && picked.policy.fallbackToDeviceLogin && device.loggedIn) {
       await this.switchAccount(tx, s, { ...change, to: null, until: limited ? until : null });
       return { ok: true, account: null };
     }

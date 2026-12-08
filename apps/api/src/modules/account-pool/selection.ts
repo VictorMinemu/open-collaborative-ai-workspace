@@ -26,6 +26,11 @@ export interface UsableContext {
    * the model proxy; absent = false (an older daemon keeps the 07.18 accounts only).
    */
   modelProxy?: boolean;
+  /**
+   * 07.18.1 review WR-04: only accounts the model proxy itself can serve (a Claude `token`, a `server_chatgpt`); a
+   * switch made through the proxy never lands on a device's own sign-in slot. Absent = false.
+   */
+  proxyOnly?: boolean;
   now: Date;
 }
 
@@ -40,6 +45,7 @@ const cooldownOf = (row: Pick<PoolAccountRow, "cooldownUntil">) =>
  */
 export function servesConsumer(row: PoolAccountRow, ctx: Omit<UsableContext, "now">): boolean {
   if (row.removedAt !== null || !row.enabled || row.credentialState !== "ok") return false;
+  if (ctx.proxyOnly === true && row.kind !== "token" && row.kind !== "server_chatgpt") return false;
   switch (row.kind) {
     case "token":
       return row.provider === "claude" && (ctx.scope === "all" || ctx.scope === ctx.consumer);
@@ -63,6 +69,8 @@ export interface SelectAccountInput {
   consumer: PoolConsumer;
   /** 07.18.1 (D-08): the device announced the model proxy (see `UsableContext.modelProxy`); absent = false. */
   modelProxy?: boolean;
+  /** 07.18.1 review WR-04: only accounts the model proxy can serve (see `UsableContext.proxyOnly`); absent = false. */
+  proxyOnly?: boolean;
   now: Date;
   /** Accounts that may not be chosen (the one being replaced). */
   exclude?: readonly string[];
@@ -127,6 +135,7 @@ export async function selectAccount(tx: Tx, input: SelectAccountInput): Promise<
     consumer: input.consumer,
     scope: policy.scope,
     modelProxy: input.modelProxy === true,
+    proxyOnly: input.proxyOnly === true,
     now: input.now,
   };
   const exclude = new Set(input.exclude ?? []);

@@ -67,10 +67,11 @@ export interface ProxyLimitedInput {
  * - `resolve` reads (no lock, no write) so parallel requests of one session stay concurrent; null = the credential no
  *   longer names a live pool session of its device and runtime (refused with the provider's auth error).
  * - `ensure` runs only when the sticky account cannot serve: it locks the session and calls the work-session service's
- *   own `ensureAccount` (one rule with the dispatch path), so a switch writes the row, the `account.switched` line on
- *   `ws:<id>` and the `account_pool.switched` audit row exactly as a turn's dispatch would. A switch to the device's own
- *   login (fallback, D-11) is committed and answered as "none": that CLI is configured for the proxy until the next
- *   prompt frame relaunches it on its login.
+ *   own `ensureAccount` (one rule with the dispatch path) restricted to accounts the proxy can serve (review WR-04), so
+ *   a switch writes the row, the `account.switched` line on `ws:<id>` and the `account_pool.switched` audit row exactly
+ *   as a turn's dispatch would. The proxy never switches to a device's own sign-in slot or its own login: with nothing
+ *   the proxy can serve left it answers "none" and the session keeps its account (the next dispatch applies the 07.18
+ *   fallback, D-11).
  *
  * Plan 16 added `limited` (the proxy's limit and dead-credential reports); keep each member's contract as documented here.
  */
@@ -129,9 +130,13 @@ export function createModelProxySessionPort(
   pool: AccountPoolPort,
   ports: PoolHealthPorts,
 ): ModelProxySessionPort {
-  /** The one account rule on a LOCKED session: the account it runs on now, or why none can serve it. */
+  /**
+   * The one account rule on a LOCKED session, restricted to what the proxy can serve (review WR-04): the account it
+   * runs on now, or why none can serve it. Never switches to a device's own slot or login: when nothing the proxy can
+   * serve is left, the session keeps its account and the answer is the no-account sentence.
+   */
   const ensureOn = async (tx: Tx, s: SessionRow): Promise<ProxyEnsureResult> => {
-    const check = await svc.ensureAccount(tx, s);
+    const check = await svc.ensureAccount(tx, s, { proxyOnly: true });
     if (!check.ok) return { none: true, message: check.message };
     if (check.account === null) return { none: true, message: MOVED_TO_DEVICE_LOGIN };
     if (check.account === undefined || check.account.kind !== "proxy") {
