@@ -1,4 +1,4 @@
-import type { AgentCardField, ApprovalHeadline } from "@ocw/contracts";
+import { type AgentCardField, type ApprovalHeadline, formatHalves } from "@ocw/contracts";
 import { type Tx, tenantOf, withSavepoint } from "@ocw/db";
 import type { Core } from "../../core";
 import { conflict, HttpError } from "../../lib/errors";
@@ -15,14 +15,24 @@ import {
 } from "./absence-policies";
 import {
   applyAbsenceDecision,
+  confirmProposal,
+  declineProposal,
   HR_ABSENCE_DECIDE_KIND,
+  HR_ABSENCE_REQUEST_KIND,
   loadAbsence,
   rangeOf,
   teamOverlapOf,
 } from "./absences";
 import { decideHr, listHrManagers, withHrLens } from "./access";
+import { TAINTED_WARNING } from "./change-kind";
 import { loadTimePerson, type TimePerson } from "./corrections";
-import { ABSENCE_REVIEW_SUMMARY, balanceChangeText, rangeLabel, workingDaysText } from "./time-text";
+import {
+  ABSENCE_CONFIRM_SUMMARY,
+  ABSENCE_REVIEW_SUMMARY,
+  balanceChangeText,
+  rangeLabel,
+  workingDaysText,
+} from "./time-text";
 
 export { HR_ABSENCE_DECIDE_KIND, HR_ABSENCE_REQUEST_KIND } from "./absences";
 
@@ -89,7 +99,11 @@ export async function readAbsence(tx: Tx, perms: PermissionService, id: string):
 }
 
 /** The fields both time-off cards share: Type · Dates · Working days · Balance (before → after). */
-export async function absenceFields(tx: Tx, row: AbsenceRow): Promise<AgentCardField[]> {
+export async function absenceFields(
+  tx: Tx,
+  row: AbsenceRow,
+  style: "change" | "after" = "change",
+): Promise<AgentCardField[]> {
   const range = rangeOf(row);
   const days = await personDaysOf(tx, row.personId);
   const halves = days ? await halvesOf(tx, days, range) : 0;
@@ -107,8 +121,9 @@ export async function absenceFields(tx: Tx, row: AbsenceRow): Promise<AgentCardF
   if (days) {
     const year = await balanceYearFor(tx, row.personId, row.typeKey, row.fromDate);
     const asOf = await hrToday(tx);
+    const label = style === "change" ? "Balance" : "Balance after";
     const before = await balanceOf(tx, days, row.typeKey, year, asOf, { exclude: row.id });
-    if (before && !before.set) fields.push({ label: "Balance", value: "Not set" });
+    if (before && !before.set) fields.push({ label, value: "Not set" });
     else if (before?.set) {
       const after = await balanceOf(tx, days, row.typeKey, year, asOf, {
         exclude: row.id,
@@ -116,8 +131,11 @@ export async function absenceFields(tx: Tx, row: AbsenceRow): Promise<AgentCardF
       });
       if (after?.set) {
         fields.push({
-          label: "Balance",
-          value: balanceChangeText(before.remainingHalves, after.remainingHalves),
+          label,
+          value:
+            style === "change"
+              ? balanceChangeText(before.remainingHalves, after.remainingHalves)
+              : formatHalves(after.remainingHalves),
         });
       }
     }
@@ -233,6 +251,7 @@ export function absenceDecideKind(deps: {
           ],
           summary: ABSENCE_REVIEW_SUMMARY,
         },
+        ...(w.read.row.tainted ? { warnings: [TAINTED_WARNING] } : {}),
         labels: { approve: "Approve", deny: "Reject", open: "Open in panel" },
       };
     },
@@ -260,6 +279,124 @@ export function absenceDecideKind(deps: {
           requestId: req.id,
         }),
       );
+    },
+  };
+}
+
+/** The stored action of a proposal the person confirms (taint included: a tainted proposal reads differently). */
+export function absenceRequestAtoms(row: AbsenceRow) {
+  return [...absenceDecideAtoms(row), row.tainted] as const;
+}
+
+const REQUEST_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+/**
+ * `hr.absence_request` (D-07, PD-11, CR-04) — the HR agent's request for a person, confirmed by that person on a card.
+ * `server_apply`, 14 days, private.
+ * - Decided only by the person (`requestedForUserId` = their account); nobody else, managers included.
+ * - Hash `[id, personId, typeKey, from, to, halfStart, halfEnd, tainted]`, read from the stored row only.
+ * - The card: Type · Dates · Working days · Balance after · Note · Requested "via the HR agent", and the taint warning
+ *   when the proposal followed outside content; "Confirm" / "Not now".
+ * - `apply` (as the person) makes it `requested` and sends it to the managers (`confirmProposal`: re-checked for
+ *   overlaps); `settled` cancels it on "Not now" or a refusal; `gone` once it is no longer proposed.
+ */
+export function absenceRequestKind(deps: {
+  core: Pick<Core, "audit" | "jobs">;
+  perms: PermissionService;
+}): ApprovalKind {
+  const { core, perms } = deps;
+
+  async function stored(tx: Tx, req: ApprovalRow): Promise<Read> {
+    const r = await readAbsence(tx, perms, req.resourceId);
+    if (!r) throw conflict(GONE_TITLE, "absence_gone");
+    return r;
+  }
+
+  async function wordsOf(tx: Tx, req: ApprovalRow) {
+    const r = await readAbsence(tx, perms, req.resourceId);
+    if (!r) return null;
+    const fields: AgentCardField[] = [
+      ...(await absenceFields(tx, r.row, "after")),
+      ...(r.row.note ? [{ label: "Note", value: clip(r.row.note, 500) }] : []),
+      { label: "Requested", value: "via the HR agent" },
+    ];
+    return { read: r, title: clip(`Time off request · ${r.person.displayName}`, 200), fields };
+  }
+
+  return {
+    kind: HR_ABSENCE_REQUEST_KIND satisfies "hr.absence_request",
+    mode: "server_apply",
+    resourceType: DECIDE_RESOURCE,
+    ttlMs: REQUEST_TTL_MS,
+
+    async hashInput(tx, req) {
+      return absenceRequestAtoms((await stored(tx, req)).row);
+    },
+
+    async canDecide(tx, deciderUserId, req) {
+      const r = await readAbsence(tx, perms, req.resourceId);
+      return r !== null && r.person.userId !== null && deciderUserId === r.person.userId;
+    },
+
+    async audience() {
+      return [];
+    },
+
+    async gone(tx, req) {
+      const r = await readAbsence(tx, perms, req.resourceId);
+      if (!r) return "absence_gone";
+      return r.row.status === "proposed" ? null : "absence_closed";
+    },
+
+    async isPrivate() {
+      return true;
+    },
+
+    async view(tx, req) {
+      const w = await wordsOf(tx, req);
+      if (!w) return { type: "fields", title: GONE_TITLE, fields: [] };
+      return { type: "fields", title: w.title, fields: w.fields };
+    },
+
+    async headline(tx, req): Promise<ApprovalHeadline> {
+      const w = await wordsOf(tx, req);
+      if (!w) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
+      return {
+        title: w.title,
+        context: "HR",
+        requester: "HR",
+        tags: w.read.row.tainted ? [{ label: "Outside content", tone: "warning" }] : [],
+      };
+    },
+
+    async card(tx, req) {
+      const w = await wordsOf(tx, req);
+      if (!w) throw conflict(GONE_TITLE, "absence_gone");
+      return {
+        cardKind: "hr",
+        card: {
+          kind: "approval",
+          title: w.title,
+          fields: w.fields,
+          status: "pending",
+          actions: [{ kind: "open", label: "Open in panel", target: "/hr/me/time-off" }],
+          summary: ABSENCE_CONFIRM_SUMMARY,
+        },
+        ...(w.read.row.tainted ? { warnings: [TAINTED_WARNING] } : {}),
+        labels: { approve: "Confirm", deny: "Not now", open: "Open in panel" },
+      };
+    },
+
+    async apply(tx, req): Promise<ApplyResult> {
+      const r = await readAbsence(tx, perms, req.resourceId);
+      if (!r) return { ok: false, code: "absence_gone" };
+      if (r.row.status !== "proposed") return { ok: false, code: "absence_closed" };
+      // The person's own confirmation, as themselves (their row policies and the database guard decide).
+      return attempt(tx, (sp) => confirmProposal(core, sp, r.row.id));
+    },
+
+    async settled(tx, req, ctx) {
+      await declineProposal(core, tx, req.resourceId, ctx.deciderUserId);
     },
   };
 }

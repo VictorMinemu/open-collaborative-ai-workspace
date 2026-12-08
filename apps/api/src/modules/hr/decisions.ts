@@ -1,7 +1,7 @@
 import type { Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import type { PermissionService } from "../organization";
-import { absenceDecideKind } from "./absence-kind";
+import { absenceDecideKind, absenceRequestKind } from "./absence-kind";
 import { changeKind } from "./change-kind";
 import { timeCorrectKind } from "./correction-kind";
 import { createHrCards } from "./hr-cards";
@@ -29,5 +29,7 @@ export function registerHrDecisions(
   approvals.register(timeCorrectKind({ core, perms: deps.perms }));
   // 07.20-09: `hr.absence_decide` (a manager's decision on a time-off request).
   approvals.register(absenceDecideKind({ core, perms: deps.perms, approvals: () => approvals }));
+  // 07.20-09: `hr.absence_request` (the HR agent's time-off request, confirmed by the person).
+  approvals.register(absenceRequestKind({ core, perms: deps.perms }));
   core.chatAgent.registerHrCards(createHrCards());
 }

@@ -1,20 +1,27 @@
-import type {
-  HrAbsence,
-  HrAbsenceCreate,
-  HrAbsenceOverlap,
-  HrAbsenceTeamOverlap,
-  HrAbsenceVia,
-  HrMyAbsences,
+import {
+  HR_ABSENCE_LIST_MAX,
+  type HrAbsence,
+  type HrAbsenceCreate,
+  type HrAbsenceListItem,
+  type HrAbsenceListQuery,
+  type HrAbsenceOverlap,
+  type HrAbsencePreview,
+  type HrAbsenceTeamOverlap,
+  type HrAbsenceVia,
+  type HrBalance,
+  type HrMyAbsences,
 } from "@ocw/contracts";
 import { approvalRequests, hrAbsences, hrPeople, hrPersonGroups, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
-import { type Directory, loadDirectory } from "../chat";
+import { type Directory, ensureAgentDm, loadDirectory } from "../chat";
+import { createPermissionService, type PermissionService } from "../organization";
 import {
   type AbsenceRow,
   absenceTypes,
+  balanceOf,
   balancesFor,
   balanceYearFor,
   type DayRange,
@@ -24,7 +31,9 @@ import {
   type PersonDays,
   personDaysOf,
 } from "./absence-policies";
-import type { TimePerson } from "./corrections";
+import { decideHr, liveHrAgentId, managerOnly, withHrLens } from "./access";
+import { loadTimePerson, ownTimePerson, type TimePerson } from "./corrections";
+import { readHrSettingsRow } from "./settings";
 
 export type { AbsenceRow } from "./absence-policies";
 
@@ -402,4 +411,389 @@ export async function myAbsences(
     balances: days ? await balancesFor(tx, days, y, today) : [],
     absences,
   };
+}
+
+const rangeOfBody = (body: DayRange): DayRange => ({
+  from: body.from,
+  to: body.to,
+  halfStart: body.halfStart,
+  halfEnd: body.halfEnd,
+});
+
+/**
+ * `POST /hr/absences/preview` (D-29, PD-15): what a request would take: its working halves, the type's balance now and
+ * with the request counted as requested (null when the type keeps no balance), and the person's own overlaps. Writes
+ * nothing.
+ */
+export async function previewAbsence(
+  tx: Tx,
+  person: TimePerson,
+  body: DayRange & { typeKey: string },
+): Promise<HrAbsencePreview> {
+  if (!(await liveAbsenceType(tx, body.typeKey))) throw unknownType();
+  const range = rangeOfBody(body);
+  const overlaps = await overlapsOf(tx, person.id, range);
+  const days = await personDaysOf(tx, person.id);
+  if (!days) return { workingHalves: 0, balance: null, after: null, overlaps };
+  const year = await balanceYearFor(tx, person.id, body.typeKey, body.from);
+  const asOf = await hrToday(tx);
+  const balance = await balanceOf(tx, days, body.typeKey, year, asOf);
+  const after = balance
+    ? await balanceOf(tx, days, body.typeKey, year, asOf, { extra: { ...range, status: "requested" } })
+    : null;
+  return { workingHalves: await halvesOf(tx, days, range), balance, after, overlaps };
+}
+
+/** PD-24: an absence left (ids only). */
+async function auditCancelled(core: Pick<Core, "audit">, tx: Tx, row: AbsenceRow): Promise<void> {
+  await core.audit.record(tx, {
+    action: "hr.absence_cancelled",
+    resourceType: "hr_absence",
+    resourceId: row.id,
+    metadata: { absenceId: row.id, personId: row.personId },
+  });
+}
+
+/** PD-11: the person withdraws their own proposed or requested absence (as themselves). */
+async function cancelOwn(
+  core: Pick<Core, "audit">,
+  approvals: Pick<ApprovalService, "closeGone">,
+  tx: Tx,
+  userId: string,
+  row: AbsenceRow,
+): Promise<AbsenceRow> {
+  await lockPersonAbsences(tx, row.personId);
+  const [cancelled] = await tx
+    .update(hrAbsences)
+    .set({ status: "cancelled", decidedByUserId: userId, decidedAt: sql`now()` })
+    .where(and(eq(hrAbsences.id, row.id), inArray(hrAbsences.status, ["proposed", "requested"])))
+    .returning();
+  if (!cancelled) throw absenceClosed();
+  const open = await pendingAbsenceRequests(tx, row.id);
+  if (open.length > 0) await approvals.closeGone(tx, { ids: open });
+  await auditCancelled(core, tx, cancelled);
+  return cancelled;
+}
+
+/**
+ * PD-11, PD-20: a manager cancels an approved absence (the caller holds the HR lens): cancelled by them, the range
+ * queued for the month and the person told (`absence_decided`). A pending one is rejected, not cancelled (409).
+ */
+async function cancelAsManager(
+  core: Pick<Core, "audit" | "jobs">,
+  approvals: Pick<ApprovalService, "closeGone">,
+  tx: Tx,
+  managerUserId: string,
+  absenceId: string,
+): Promise<AbsenceRow> {
+  const first = await loadAbsence(tx, absenceId);
+  if (!first) throw absenceNotFound();
+  await lockPersonAbsences(tx, first.personId);
+  const row = await loadAbsence(tx, absenceId);
+  if (row?.status === "proposed" || row?.status === "requested") {
+    throw conflict("Reject a pending request instead of cancelling it", "absence_pending");
+  }
+  const [cancelled] = await tx
+    .update(hrAbsences)
+    .set({ status: "cancelled", decidedByUserId: managerUserId, decidedAt: sql`now()` })
+    .where(and(eq(hrAbsences.id, absenceId), eq(hrAbsences.status, "approved")))
+    .returning();
+  if (!cancelled) throw absenceClosed();
+  const open = await pendingAbsenceRequests(tx, absenceId);
+  if (open.length > 0) await approvals.closeGone(tx, { ids: open });
+  await queueAbsenceChanged(core, tx, cancelled);
+  await queueAbsenceNotify(core, tx, "absence_decided", absenceId);
+  await auditCancelled(core, tx, cancelled);
+  return cancelled;
+}
+
+/**
+ * `POST /hr/absences/:id/cancel` (PD-11): the person cancels their own proposed or requested absence; an approved one
+ * only a manager cancels (403 `manager_only` for the person). Someone else's absence is 404 unless the caller holds
+ * `hr.manage`; a decided one is 409 `absence_closed`.
+ */
+export async function cancelAbsence(
+  core: Pick<Core, "audit" | "jobs">,
+  approvals: Pick<ApprovalService, "closeGone">,
+  perms: PermissionService,
+  tx: Tx,
+  userId: string,
+  absenceId: string,
+): Promise<AbsenceRow> {
+  const own = await ownTimePerson(tx, userId);
+  const seen = await loadAbsence(tx, absenceId);
+  const mine = seen !== null && own !== null && seen.personId === own.id ? seen : null;
+  if (mine && (mine.status === "proposed" || mine.status === "requested")) {
+    return cancelOwn(core, approvals, tx, userId, mine);
+  }
+  if (!(await decideHr(tx, perms, userId, "hr.manage"))) {
+    if (mine?.status === "approved") throw managerOnly();
+    if (mine) throw absenceClosed();
+    throw absenceNotFound();
+  }
+  return withHrLens(tx, perms, userId, () => cancelAsManager(core, approvals, tx, userId, absenceId));
+}
+
+/**
+ * D-28, PD-11: a manager records an absence for someone (the caller holds the HR lens): approved at once, via manager,
+ * requested and decided by them; the range queued for the month and the person told (`absence_decided`).
+ */
+export async function recordAbsence(
+  core: Pick<Core, "audit" | "jobs">,
+  tx: Tx,
+  managerUserId: string,
+  person: TimePerson,
+  body: NewAbsence,
+): Promise<AbsenceRow> {
+  await lockPersonAbsences(tx, person.id);
+  await checkNew(tx, person, body);
+  const row = await insertAbsence(tx, person, body, {
+    status: "approved",
+    via: "manager",
+    tainted: false,
+    requestedByUserId: managerUserId,
+    requestedByAgentId: null,
+    decidedByUserId: managerUserId,
+  });
+  await auditRequested(core, tx, row);
+  await core.audit.record(tx, {
+    action: "hr.absence_decided",
+    resourceType: "hr_absence",
+    resourceId: row.id,
+    metadata: { absenceId: row.id, outcome: "approved" },
+  });
+  await queueAbsenceChanged(core, tx, row);
+  if (person.userId && person.userId !== managerUserId) {
+    await queueAbsenceNotify(core, tx, "absence_decided", row.id);
+  }
+  return row;
+}
+
+/** Where a card goes: the turn's own conversation, else the decider's 1:1 DM with the HR agent; null = no card. */
+type CardTarget = { conversationId?: string; inReplyToMessageId?: string } | null;
+
+async function cardFor(
+  core: Core,
+  tx: Tx,
+  agentId: string | null,
+  deciderUserId: string,
+  target: CardTarget,
+): Promise<
+  | { agentId: string; conversationId: string; threadRootMessageId: null; inReplyToMessageId?: string }
+  | undefined
+> {
+  if (target === null || !agentId) return undefined;
+  const conversationId =
+    target.conversationId ??
+    (
+      await ensureAgentDm(
+        tx,
+        { audit: core.audit, realtime: core.realtime, perms: createPermissionService(core) },
+        { agentId, userId: deciderUserId },
+      )
+    ).conversationId;
+  return {
+    agentId,
+    conversationId,
+    threadRootMessageId: null,
+    ...(target.inReplyToMessageId ? { inReplyToMessageId: target.inReplyToMessageId } : {}),
+  };
+}
+
+/** What the HR agent (14) proposes for a person. */
+export interface AbsenceProposalInput {
+  personId: string;
+  body: NewAbsence;
+  requestedByAgentId: string | null;
+  /** The person (their own proposal). */
+  requestedByUserId: string | null;
+  tainted: boolean;
+  /** The agent turn's event, when an agent asked. */
+  eventId?: string | null;
+  card: CardTarget;
+}
+
+/**
+ * D-07, PD-11, CR-04: the HR agent's request for a person: checked like a panel request (type, working days, overlap,
+ * under the person's lock), stored `proposed` (via agent, tainted when the turn read outside content) and put in front
+ * of the person as an `hr.absence_request` card (`requestedForUserId` = their account). Their Confirm makes it
+ * `requested` and sends it to the managers; "Not now" cancels it. 409 `no_account` without a workspace account.
+ */
+export async function proposeAbsence(
+  core: Core,
+  approvals: Pick<ApprovalService, "request">,
+  tx: Tx,
+  input: AbsenceProposalInput,
+): Promise<{ absenceId: string; approvalId: string; cardMessageId: string | null }> {
+  const person = await loadTimePerson(tx, input.personId);
+  if (!person) throw notFound("Person not found", "person_not_found");
+  if (!person.userId) {
+    throw new HttpError(409, "no_account", "Only a person with a workspace account confirms this");
+  }
+  await lockPersonAbsences(tx, person.id);
+  await checkNew(tx, person, input.body);
+  const row = await insertAbsence(tx, person, input.body, {
+    status: "proposed",
+    via: "agent",
+    tainted: input.tainted,
+    requestedByUserId: input.requestedByUserId,
+    requestedByAgentId: input.requestedByAgentId,
+  });
+  await core.audit.record(tx, {
+    action: "hr.absence_proposed",
+    resourceType: "hr_absence",
+    resourceId: row.id,
+    ...(input.requestedByAgentId ? { agentId: input.requestedByAgentId } : {}),
+    metadata: { absenceId: row.id, personId: row.personId, typeKey: row.typeKey },
+  });
+  const settings = await readHrSettingsRow(tx);
+  const agentId = input.requestedByAgentId ?? (await liveHrAgentId(tx, settings?.agentId ?? null));
+  const card = await cardFor(core, tx, agentId, person.userId, input.card);
+  const req = await approvals.request(tx, {
+    kind: HR_ABSENCE_REQUEST_KIND,
+    resourceId: row.id,
+    requestedByAgentId: input.requestedByAgentId,
+    requestedForUserId: person.userId,
+    eventId: input.eventId ?? null,
+    ...(card ? { card } : {}),
+  });
+  await tx.update(hrAbsences).set({ approvalRequestId: req.id }).where(eq(hrAbsences.id, row.id));
+  return { absenceId: row.id, approvalId: req.id, cardMessageId: req.cardMessageId };
+}
+
+/**
+ * The person's Confirm on an `hr.absence_request` card (as themselves): under their lock, still proposed (409
+ * `absence_closed`) and still free of overlaps (409 `absence_overlap`), it becomes `requested`, is audited
+ * `hr.absence_requested` and `absence_review` is queued.
+ */
+export async function confirmProposal(
+  core: Pick<Core, "audit" | "jobs">,
+  tx: Tx,
+  absenceId: string,
+): Promise<void> {
+  const first = await loadAbsence(tx, absenceId);
+  if (!first) throw absenceNotFound();
+  await lockPersonAbsences(tx, first.personId);
+  if (
+    (await overlapsOf(tx, first.personId, { from: first.fromDate, to: first.toDate }, first.id)).length > 0
+  ) {
+    throw overlap();
+  }
+  const [requested] = await tx
+    .update(hrAbsences)
+    .set({ status: "requested" })
+    .where(and(eq(hrAbsences.id, absenceId), eq(hrAbsences.status, "proposed")))
+    .returning();
+  if (!requested) throw absenceClosed();
+  await auditRequested(core, tx, requested);
+  await queueAbsenceNotify(core, tx, "absence_review", absenceId);
+}
+
+/** The person's "Not now" on a proposal (as themselves): cancelled, decided by them. */
+export async function declineProposal(
+  core: Pick<Core, "audit">,
+  tx: Tx,
+  absenceId: string,
+  userId: string,
+): Promise<void> {
+  const first = await loadAbsence(tx, absenceId);
+  if (first?.status !== "proposed") return;
+  await lockPersonAbsences(tx, first.personId);
+  const [cancelled] = await tx
+    .update(hrAbsences)
+    .set({ status: "cancelled", decidedByUserId: userId, decidedAt: sql`now()` })
+    .where(and(eq(hrAbsences.id, absenceId), eq(hrAbsences.status, "proposed")))
+    .returning();
+  if (cancelled) await auditCancelled(core, tx, cancelled);
+}
+
+/**
+ * D-28, PD-11: the HR agent's `absence.decide` for a manager (14): a second `hr.absence_decide` request made for that
+ * manager, its card in their DM with the HR agent (or the turn's conversation). Deciding either request closes the
+ * other. 409 `not_pending` unless the absence is requested; 403 `manager_only` unless the manager holds `hr.manage`;
+ * 403 `own_absence` for the manager's own time off.
+ */
+export async function openAbsenceDecision(
+  core: Core,
+  approvals: Pick<ApprovalService, "request">,
+  tx: Tx,
+  input: {
+    absenceId: string;
+    managerUserId: string;
+    requestedByAgentId: string | null;
+    eventId?: string | null;
+    card: CardTarget;
+  },
+): Promise<{ approvalId: string; cardMessageId: string | null }> {
+  const row = await loadAbsence(tx, input.absenceId);
+  if (!row) throw absenceNotFound();
+  if (row.status !== "requested")
+    throw conflict("This time-off request is not waiting for a decision", "not_pending");
+  const person = await loadTimePerson(tx, row.personId);
+  if (!person) throw notFound("Person not found", "person_not_found");
+  if (person.userId === input.managerUserId) {
+    throw new HttpError(403, "own_absence", "Another HR manager decides your own time off");
+  }
+  if (!(await decideHr(tx, createPermissionService(core), input.managerUserId, "hr.manage")))
+    throw managerOnly();
+  const settings = await readHrSettingsRow(tx);
+  const agentId = input.requestedByAgentId ?? (await liveHrAgentId(tx, settings?.agentId ?? null));
+  const card = await cardFor(core, tx, agentId, input.managerUserId, input.card);
+  const req = await approvals.request(tx, {
+    kind: HR_ABSENCE_DECIDE_KIND,
+    resourceId: row.id,
+    requestedByAgentId: input.requestedByAgentId,
+    requestedForUserId: input.managerUserId,
+    eventId: input.eventId ?? null,
+    ...(card ? { card } : {}),
+  });
+  return { approvalId: req.id, cardMessageId: req.cardMessageId };
+}
+
+/**
+ * `GET /hr/absences` (managers; the caller holds the HR lens): requests by status, person and the days they touch,
+ * oldest first (at most 200), each with whose it is, the balance it leaves once approved and who else is away then.
+ */
+export async function listAbsences(tx: Tx, q: HrAbsenceListQuery): Promise<HrAbsenceListItem[]> {
+  const rows = await tx
+    .select({ row: hrAbsences, displayName: hrPeople.displayName })
+    .from(hrAbsences)
+    .innerJoin(
+      hrPeople,
+      and(eq(hrPeople.organizationId, hrAbsences.organizationId), eq(hrPeople.id, hrAbsences.personId)),
+    )
+    .where(
+      and(
+        q.status ? eq(hrAbsences.status, q.status) : undefined,
+        q.personId ? eq(hrAbsences.personId, q.personId) : undefined,
+        q.to ? lte(hrAbsences.fromDate, q.to) : undefined,
+        q.from ? gte(hrAbsences.toDate, q.from) : undefined,
+      ),
+    )
+    .orderBy(asc(hrAbsences.fromDate), asc(hrAbsences.createdAt), asc(hrAbsences.id))
+    .limit(HR_ABSENCE_LIST_MAX);
+  const directory = await loadDirectory(tx);
+  const daysOf = new Map<string, PersonDays | null>();
+  const asOf = await hrToday(tx);
+  const out: HrAbsenceListItem[] = [];
+  for (const { row, displayName } of rows) {
+    if (!daysOf.has(row.personId)) daysOf.set(row.personId, await personDaysOf(tx, row.personId));
+    const days = daysOf.get(row.personId) ?? null;
+    const live = row.status === "proposed" || row.status === "requested" || row.status === "approved";
+    let balanceAfter: HrBalance | null = null;
+    if (live && days) {
+      const year = await balanceYearFor(tx, row.personId, row.typeKey, row.fromDate);
+      balanceAfter = await balanceOf(tx, days, row.typeKey, year, asOf, {
+        exclude: row.id,
+        extra: { ...rangeOf(row), status: "approved" },
+      });
+    }
+    out.push({
+      ...(await toAbsence(tx, row, { directory, days })),
+      displayName: displayName.slice(0, 120),
+      balanceAfter,
+      teamOverlap: live ? await teamOverlapOf(tx, row.personId, { from: row.fromDate, to: row.toDate }) : [],
+    });
+  }
+  return out;
 }
