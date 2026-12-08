@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { effectiveChaseDate } from "./agenda";
-import { chaseRowText, chaseText } from "./agenda-text";
+import { chaseRowText, chaseText, receiptReminderText } from "./agenda-text";
 
 /**
  * 07.21-10 (D-03, D-40, D-41, PD-11): the month's agenda in words. The chase date of a period is the route's chase day
@@ -129,5 +129,13 @@ describe("chaseText (D-03, D-41)", () => {
         period: "2031-12",
       }),
     ).toBe("Provider — pay Lina Sol 1,240.00 USD (December 2031).");
+  });
+});
+
+describe("receiptReminderText (D-44)", () => {
+  it("asks the recipient once more about their paid payout, pointing at the card and My HR", () => {
+    expect(receiptReminderText({ amountMinor: 124000, currency: "USD", period: "2032-01" })).toBe(
+      "Did you receive 1,240.00 USD for January 2032? Answer on the card above or in My HR › Pay.",
+    );
   });
 });

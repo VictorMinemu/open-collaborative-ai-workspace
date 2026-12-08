@@ -18,8 +18,8 @@ import type { PermissionService } from "../organization";
 import type { OnlineSet } from "../realtime";
 import { HR_ABSENCE_DECIDE_KIND, loadAbsence } from "./absences";
 import { liveHrAgentId } from "./access";
-import { loadRun, unmarkedRows } from "./agenda";
-import { chaseText } from "./agenda-text";
+import { loadRun, receiptsDue, unmarkedRows } from "./agenda";
+import { chaseText, receiptReminderText } from "./agenda-text";
 import { managersConversation } from "./build";
 import { databaseNow } from "./clock";
 import {
@@ -91,7 +91,8 @@ import { ensureWorkersMember, requireWorkersChannel } from "./workers-channel";
  *
  * Phase 07.21 (D-03, D-41, D-44, PD-11): the month's agenda steps, each bound to its `hr_agenda_runs` row (`runId`)
  * and produced only by `agenda.ts`. `chase`: the responsible person's own unmarked rows in their 1:1 DM, never the team
- * (key `hr:chase:<runId>`). A refused agenda post is audited `hr.agenda_unposted { step, runId, code }`.
+ * (key `hr:chase:<runId>`). `receipt_reminder` (D-44): the recipient's own DM, once per unanswered paid payout (key
+ * `hr:receipt_reminder:<runId>`). A refused agenda post is audited `hr.agenda_unposted { step, runId, code }`.
  */
 
 export type TimeNotifyData = JobData<"hr.time_notify">;
@@ -754,6 +755,30 @@ const chase: StepHandler = async (deps, tx, data) => {
   );
 };
 
+/**
+ * D-44: a recipient who has not answered about a paid payout is reminded once, in their own 1:1 DM with the HR agent
+ * (key `hr:receipt_reminder:<runId>`). Re-read now: answered meanwhile (received or problem), voided or relinked →
+ * nothing. A sentence only: the receipt card itself is 07.21-09's.
+ */
+const receiptReminder: StepHandler = async (deps, tx, data) => {
+  const run = await loadRun(tx, data.runId, "receipt_reminder");
+  if (!run?.payoutId || !run.userId || !run.period) return;
+  const [due] = await receiptsDue(tx, { period: run.period, payoutId: run.payoutId });
+  if (!due || due.userId.toLowerCase() !== run.userId.toLowerCase()) return;
+  await tellPerson(
+    deps,
+    tx,
+    data,
+    {
+      resource: { type: "hr_agenda_run", id: run.id },
+      userId: due.userId,
+      body: receiptReminderText({ amountMinor: due.amountMinor, currency: due.currency, period: due.period }),
+      idempotencyKey: `hr:receipt_reminder:${run.id}`,
+    },
+    agendaUnposted,
+  );
+};
+
 /** PD-21: the handler of each step; a step without one is ignored (its producer ships with it). */
 const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   correction_review: correctionReview,
@@ -766,6 +791,7 @@ const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   anomaly_digest: anomalyDigest,
   absence_policy: absencePolicy,
   chase,
+  receipt_reminder: receiptReminder,
 };
 
 /** The `hr.time_notify` job (see the file comment): ids only in, everything re-read inside the tenant. */
