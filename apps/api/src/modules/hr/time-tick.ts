@@ -5,6 +5,7 @@ import type { Core } from "../../core";
 import type { OnlineSet } from "../realtime";
 import { policyQuestionRef } from "./absence-policies";
 import { liveHrAgentId } from "./access";
+import { agendaPass } from "./agenda";
 import { loadClockDays } from "./clock";
 import { queueMonthTails } from "./reconcile";
 import { dailyDigest, unsetVacationPolicies } from "./time-digest";
@@ -36,6 +37,10 @@ import { localDateOf, localNow, localTimeOf, personZone } from "./time-zone";
  *    `hr_settings.time_digest_on`, ONE `anomaly_digest` job when yesterday (and, on Mondays, last week) has something
  *    to tell the managers (`time-digest.ts`), and ONE `absence_policy` question per group whose vacation allowance is
  *    not set (D-41: asked, never guessed).
+ * 4. Phase 07.21 (D-03, D-23, D-40, D-41, D-44, PD-11): the month's agenda (`agenda.ts`, `agendaPass`), after the
+ *    passes above in the same transaction: the chase to the responsible people only, the receipt reminders to the
+ *    recipients only and the due raise steps proposed to the managers, each once. Without an HR agent it posts nothing
+ *    and says so once per period; the tails above still settle.
  */
 
 /** How many organizations one tick handles (the rest, least recently ticked first, go next quarter hour; ME-05). */
@@ -66,6 +71,8 @@ export interface HrTimeTickResult {
   policyQuestions: number;
   /** Confirmed months whose days after the cutoff were sent to reconciliation (review CR-01). */
   tails: number;
+  /** 07.21: agenda runs created (chases, receipt reminders, raise proposals). */
+  agenda: number;
   /** Organizations whose tick threw (logged, retried next quarter hour). */
   failed: number;
 }
@@ -248,7 +255,14 @@ export async function tickHrTimeOrg(
   deps: HrTimeTickDeps,
   organizationId: string,
   now: Date,
-): Promise<{ asked: number; escalated: number; digests: number; policyQuestions: number; tails: number }> {
+): Promise<{
+  asked: number;
+  escalated: number;
+  digests: number;
+  policyQuestions: number;
+  tails: number;
+  agenda: number;
+}> {
   // Read once per organization and only when someone may be missing; unreadable = "maybe around".
   let online: Promise<Set<string> | null> | null = null;
   const onlineIds = () => {
@@ -258,13 +272,17 @@ export async function tickHrTimeOrg(
   return core.db.withTenant({ organizationId, userId: null }, async (tx) => {
     // The settings row lock serializes two ticks of one organization (several replicas, a late tick).
     const [settings] = await tx.select().from(hrSettings).limit(1).for("update");
-    const none = { asked: 0, escalated: 0, digests: 0, policyQuestions: 0, tails: 0 };
+    const none = { asked: 0, escalated: 0, digests: 0, policyQuestions: 0, tails: 0, agenda: 0 };
     if (!settings) return none;
     // Review ME-05: this organization moves to the back of `due_hr_time_orgs`.
     await markTicked(tx, settings.id);
     // Review CR-01: pay never waits for the HR agent; the tails of confirmed months settle with or without it.
     const tails = await queueMonthTails(core, tx, settings.timeZone, now);
-    if (!settings.agentId) return { ...none, tails };
+    if (!settings.agentId) {
+      // 07.21 (PD-11): the agenda still notices what it would post, and says once per period that it could not.
+      const agenda = await agendaPass(core, tx, { settings, agentId: null, now });
+      return { ...none, tails, agenda: agenda.runs };
+    }
     const agentId = await liveHrAgentId(tx, settings.agentId);
     const rows = await tx
       .select({
@@ -295,7 +313,9 @@ export async function tickHrTimeOrg(
     const daily = agentId
       ? await dailyPass(core, tx, { settings, agentId, now })
       : { digests: 0, policyQuestions: 0 };
-    return { asked, escalated, ...daily, tails };
+    // 07.21 (D-40): after the 07.20 passes, in the same transaction and under the same settings row lock.
+    const agenda = await agendaPass(core, tx, { settings, agentId, now });
+    return { asked, escalated, ...daily, tails, agenda: agenda.runs };
   });
 }
 
@@ -404,6 +424,7 @@ export async function tickHrTime(
     digests: 0,
     policyQuestions: 0,
     tails: 0,
+    agenda: 0,
     failed: 0,
   };
   for (const row of due.rows) {
@@ -414,6 +435,7 @@ export async function tickHrTime(
       out.digests += r.digests;
       out.policyQuestions += r.policyQuestions;
       out.tails += r.tails;
+      out.agenda += r.agenda;
     } catch (err) {
       out.failed++;
       core.log.warn(
