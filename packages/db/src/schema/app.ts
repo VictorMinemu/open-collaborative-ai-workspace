@@ -5767,6 +5767,13 @@ export const hrSettings = appSchema.table(
      * the least recently ticked first, so no organization waits behind the first batch forever.
      */
     timeTickedAt: ts("time_ticked_at"),
+    /**
+     * Phase 07.21 (D-02, D-21, PD-07; ADR-0056): the profile fields the organization collects (`HrProfileFields` of the
+     * contracts, at most 20; never a bank field). Preset A gets the seven preset A fields from the migration.
+     */
+    profileFields: jsonb("profile_fields").notNull().default([]),
+    /** Phase 07.21 (D-23, PD-11): how many days before the calculation day due raise steps become proposals. */
+    raiseLeadDays: smallint("raise_lead_days").notNull().default(3),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
@@ -5819,6 +5826,14 @@ export const hrSettings = appSchema.table(
     check("hr_settings_weekly_deviation_percent_ck", sql`${t.weeklyDeviationPercent} between 1 and 100`),
     check("hr_settings_long_day_minutes_ck", sql`${t.longDayMinutes} between 60 and 1440`),
     check("hr_settings_long_break_minutes_ck", sql`${t.longBreakMinutes} between 15 and 1440`),
+    // Phase 07.21 (PD-07): an array of at most 20 field objects, bounded; the contracts validate each field.
+    check(
+      "hr_settings_profile_fields_ck",
+      sql`jsonb_typeof(${t.profileFields}) = 'array' and jsonb_array_length(${t.profileFields}) <= 20
+        and octet_length(${t.profileFields}::text) <= 16384
+        and not jsonb_path_exists(${t.profileFields}, '$[*] ? (@.type() != "object")')`,
+    ),
+    check("hr_settings_raise_lead_days_ck", sql`${t.raiseLeadDays} between 0 and 27`),
   ],
 );
 
@@ -5843,6 +5858,11 @@ export const hrPayRoutes = appSchema.table(
     commissionPercent: text("commission_percent"),
     commissionFixedMinor: bigint("commission_fixed_minor", { mode: "number" }),
     payByDay: smallint("pay_by_day").notNull().default(28),
+    /**
+     * Phase 07.21 (D-41, PD-11; ADR-0056): the route's own chase day, overriding the organization's (clamped to the
+     * month's last day by the agenda); null = the organization's.
+     */
+    chaseDay: smallint("chase_day"),
     archivedAt: ts("archived_at"),
     createdAt: createdAt(),
   },
@@ -5862,6 +5882,7 @@ export const hrPayRoutes = appSchema.table(
       sql`${t.commissionFixedMinor} is null or ${t.commissionFixedMinor} >= 0`,
     ),
     check("hr_pay_routes_pay_by_day_ck", sql`${t.payByDay} between 1 and 28`),
+    check("hr_pay_routes_chase_day_ck", sql`${t.chaseDay} is null or ${t.chaseDay} between 1 and 31`),
   ],
 );
 
@@ -5942,6 +5963,17 @@ export const hrPeople = appSchema.table(
      * organization's `clock_from`. Null = never linked.
      */
     clockStart: date("clock_start", { mode: "string" }),
+    /**
+     * Phase 07.21 (D-20, D-43, D-45, PD-03, PD-04; ADR-0056): the identity invitation sent for this person (no foreign
+     * key: the auth plane's row) and when; `invite_issue` records why none could be sent. The person is linked on
+     * sign-up only by this id, never by e-mail or name. The e-mail itself is never stored here.
+     */
+    invitationId: uuid("invitation_id"),
+    invitedAt: ts("invited_at"),
+    inviteExpiresAt: ts("invite_expires_at"),
+    inviteIssue: text("invite_issue", {
+      enum: ["not_allowed", "already_member", "account_exists", "failed"],
+    }),
     createdBy: hrUser("created_by"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
@@ -5954,6 +5986,13 @@ export const hrPeople = appSchema.table(
     check("hr_people_end_date_ck", sql`${t.endDate} is null or ${t.endDate} >= ${t.startDate}`),
     hrTextCheck("hr_people_notes_ck", t.notes, 2000),
     hrTextCheck("hr_people_time_zone_ck", t.timeZone, 64),
+    uniqueIndex("hr_people_invitation_uq")
+      .on(t.organizationId, t.invitationId)
+      .where(sql`invitation_id is not null`),
+    check(
+      "hr_people_invite_issue_ck",
+      sql`${t.inviteIssue} is null or ${t.inviteIssue} in ('not_allowed','already_member','account_exists','failed')`,
+    ),
   ],
 );
 
@@ -6181,6 +6220,12 @@ export const hrMonths = appSchema.table(
      * the month was over (`time-tick.ts`, `queueMonthTails`); null until then, and for a month with nothing to settle.
      */
     tailReconciledAt: ts("tail_reconciled_at"),
+    /**
+     * Phase 07.21 (D-25, PD-12; ADR-0056): a month taken over from an imported history: `closed`, no snapshot, its
+     * lines `source = 'import'`; reopen and Build now refuse it.
+     */
+    importedAt: ts("imported_at"),
+    importId: uuid("import_id"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
@@ -6194,6 +6239,15 @@ export const hrMonths = appSchema.table(
     check(
       "hr_months_snapshot_hash_ck",
       sql`${t.snapshotHash} is null or ${t.snapshotHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    foreignKey({
+      name: "hr_months_import_fk",
+      columns: [t.organizationId, t.importId],
+      foreignColumns: [hrImports.organizationId, hrImports.id],
+    }),
+    check(
+      "hr_months_imported_ck",
+      sql`${t.importedAt} is null or (${t.status} = 'closed' and ${t.snapshot} is null)`,
     ),
   ],
 );
@@ -6221,7 +6275,7 @@ export const hrLedger = appSchema.table(
     currency: text("currency").notNull(),
     breakdown: text("breakdown").notNull(),
     source: text("source", {
-      enum: ["terms", "input", "invoice", "adjustment", "raise", "fx", "commission", "time"],
+      enum: ["terms", "input", "invoice", "adjustment", "raise", "fx", "commission", "time", "import"],
     }).notNull(),
     confirmationSeq: integer("confirmation_seq"),
     correctsMonthId: uuid("corrects_month_id"),
@@ -6268,7 +6322,7 @@ export const hrLedger = appSchema.table(
     check("hr_ledger_breakdown_ck", sql`char_length(${t.breakdown}) between 1 and 500`),
     check(
       "hr_ledger_source_ck",
-      sql`${t.source} in ('terms','input','invoice','adjustment','raise','fx','commission','time')`,
+      sql`${t.source} in ('terms','input','invoice','adjustment','raise','fx','commission','time','import')`,
     ),
     hrTextCheck("hr_ledger_reason_ck", t.reason, 120),
   ],
@@ -6432,6 +6486,16 @@ export const hrPayouts = appSchema.table(
     problemNote: text("problem_note"),
     requestId: uuid("request_id"),
     cardMessageId: uuid("card_message_id"),
+    /**
+     * Phase 07.21 (D-04, D-24, PD-10; ADR-0056): the recipient's answer once the payout is paid: `received` (final) or
+     * `problem` (an optional note and image; may later become received), and the approval request that asked. Written
+     * only by the payout's person, only on a paid payout (post-migrate.sql); never by the operator.
+     */
+    receiptStatus: text("receipt_status", { enum: ["received", "problem"] }),
+    receivedAt: ts("received_at"),
+    receivedNote: text("received_note"),
+    receiptAttachmentId: uuid("receipt_attachment_id"),
+    receiptRequestId: uuid("receipt_request_id"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
@@ -6460,6 +6524,16 @@ export const hrPayouts = appSchema.table(
     check("hr_payouts_currency_ck", sql`${t.currency} ~ '^[A-Z]{3}$'`),
     check("hr_payouts_status_ck", sql`${t.status} in ('pending','paid','problem','void')`),
     hrTextCheck("hr_payouts_problem_note_ck", t.problemNote, 500),
+    check(
+      "hr_payouts_receipt_status_ck",
+      sql`${t.receiptStatus} is null or ${t.receiptStatus} in ('received','problem')`,
+    ),
+    hrTextCheck("hr_payouts_received_note_ck", t.receivedNote, 500),
+    // No receipt detail without an answer (the asking request may exist before it).
+    check(
+      "hr_payouts_receipt_ck",
+      sql`${t.receiptStatus} is not null or (${t.receivedAt} is null and ${t.receivedNote} is null and ${t.receiptAttachmentId} is null)`,
+    ),
   ],
 );
 
@@ -6473,7 +6547,7 @@ export const hrQuestions = appSchema.table(
     id: id(),
     organizationId: orgId(),
     kind: text("kind", {
-      enum: ["fx_rate", "missing_info", "free", "unclosed_day", "absence_policy"],
+      enum: ["fx_rate", "missing_info", "free", "unclosed_day", "absence_policy", "receipt_problem"],
     }).notNull(),
     personId: uuid("person_id"),
     targetUserId: hrUser("target_user_id"),
@@ -6513,7 +6587,7 @@ export const hrQuestions = appSchema.table(
     index("hr_questions_target_idx").on(t.organizationId, t.targetUserId).where(sql`status = 'open'`),
     check(
       "hr_questions_kind_ck",
-      sql`${t.kind} in ('fx_rate','missing_info','free','unclosed_day','absence_policy')`,
+      sql`${t.kind} in ('fx_rate','missing_info','free','unclosed_day','absence_policy','receipt_problem')`,
     ),
     hrTextCheck("hr_questions_ref_ck", t.ref, 120),
     /**
@@ -6526,6 +6600,10 @@ export const hrQuestions = appSchema.table(
     uniqueIndex("hr_questions_absence_policy_uq")
       .on(t.organizationId, t.ref)
       .where(sql`kind = 'absence_policy' and status = 'open'`),
+    /** Phase 07.21 (D-24, PD-10): one open receipt problem per payout (`ref` = the payout id). */
+    uniqueIndex("hr_questions_receipt_problem_uq")
+      .on(t.organizationId, t.ref)
+      .where(sql`kind = 'receipt_problem' and status = 'open'`),
     check("hr_questions_text_ck", sql`char_length(${t.text}) between 1 and 500`),
     check("hr_questions_status_ck", sql`${t.status} in ('open','answered','closed')`),
   ],
@@ -6884,5 +6962,182 @@ export const hrHolidays = appSchema.table(
     }),
     uniqueIndex("hr_holidays_live_uq").on(t.calendarId, t.date).where(sql`removed_at is null`),
     check("hr_holidays_name_ck", sql`char_length(${t.name}) between 1 and 80`),
+  ],
+);
+
+// ---------------------------------------------------------------- HR onboarding and agenda (Phase 07.21)
+
+/**
+ * Phase 07.21 (D-21, D-22, PD-07, PD-08; ADR-0056): one version of a person's profile values (`HrProfileValues` of the
+ * contracts, bounded), append-only (UPDATE, DELETE and TRUNCATE revoked from the app role). The current profile is the
+ * latest `confirmed` version. The person's panel save is confirmed at once (`via panel`); an agent proposal is a
+ * `proposed` version, confirmed by a new `confirmed` row naming it (`confirms`); a manager's edit (`via manager`) and an
+ * import (`via import`) are confirmed at once. The person reads and adds their own; managers all (post-migrate.sql).
+ */
+export const hrPersonProfile = appSchema.table(
+  "hr_person_profile",
+  {
+    id: id(),
+    organizationId: orgId(),
+    personId: uuid("person_id").notNull(),
+    values: jsonb("values").notNull(),
+    state: text("state", { enum: ["proposed", "confirmed"] }).notNull(),
+    confirms: uuid("confirms"),
+    via: text("via", { enum: ["panel", "agent", "manager", "import"] }).notNull(),
+    createdBy: hrUser("created_by"),
+    createdByAgentId: uuid("created_by_agent_id"),
+    approvalRequestId: uuid("approval_request_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_person_profile_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "hr_person_profile_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    foreignKey({
+      name: "hr_person_profile_confirms_fk",
+      columns: [t.organizationId, t.confirms],
+      foreignColumns: [t.organizationId, t.id],
+    }),
+    index("hr_person_profile_person_idx").on(t.organizationId, t.personId, t.createdAt),
+    // `HR_PROFILE_LIMITS.valuesBytes` of the contracts.
+    check(
+      "hr_person_profile_values_ck",
+      sql`jsonb_typeof(${t.values}) = 'object' and octet_length(${t.values}::text) <= 8192`,
+    ),
+    check("hr_person_profile_state_ck", sql`${t.state} in ('proposed','confirmed')`),
+    check("hr_person_profile_via_ck", sql`${t.via} in ('panel','agent','manager','import')`),
+    // Only an agent's confirmation names the proposal it confirms.
+    check(
+      "hr_person_profile_confirms_ck",
+      sql`${t.confirms} is null or (${t.state} = 'confirmed' and ${t.via} = 'agent')`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.21 (D-05, D-25, D-42, PD-12; ADR-0056): one Excel history import: the uploaded file (`attachment`, or a
+ * `direct` body held in memory only) by its sha256, the mapping and name resolutions chosen, the stored preview (≤ 1 MiB)
+ * and its hash that binds apply. Parsed cells are never stored. An applied file is unique per organization. Managers
+ * only (the HR lens or a user-less transaction); DELETE and TRUNCATE revoked.
+ */
+export const hrImports = appSchema.table(
+  "hr_imports",
+  {
+    id: id(),
+    organizationId: orgId(),
+    createdBy: hrUser("created_by"),
+    source: text("source", { enum: ["attachment", "direct"] }).notNull(),
+    attachmentId: uuid("attachment_id").references(() => attachments.id, { onDelete: "set null" }),
+    fileSha256: text("file_sha256").notNull(),
+    status: text("status", { enum: ["parsed", "previewed", "applied", "discarded"] })
+      .notNull()
+      .default("parsed"),
+    mapping: jsonb("mapping"),
+    resolutions: jsonb("resolutions"),
+    preview: jsonb("preview"),
+    previewHash: text("preview_hash"),
+    counts: jsonb("counts"),
+    appliedAt: ts("applied_at"),
+    discardedAt: ts("discarded_at"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("hr_imports_org_id_uq").on(t.organizationId, t.id),
+    uniqueIndex("hr_imports_applied_uq").on(t.organizationId, t.fileSha256).where(sql`status = 'applied'`),
+    index("hr_imports_status_idx").on(t.organizationId, t.status),
+    check("hr_imports_source_ck", sql`${t.source} in ('attachment','direct')`),
+    check("hr_imports_file_sha256_ck", sql`${t.fileSha256} ~ '^[0-9a-f]{64}$'`),
+    check("hr_imports_status_ck", sql`${t.status} in ('parsed','previewed','applied','discarded')`),
+    check(
+      "hr_imports_mapping_ck",
+      sql`${t.mapping} is null or (jsonb_typeof(${t.mapping}) = 'object' and octet_length(${t.mapping}::text) <= 32768)`,
+    ),
+    check(
+      "hr_imports_resolutions_ck",
+      sql`${t.resolutions} is null or (jsonb_typeof(${t.resolutions}) = 'object' and octet_length(${t.resolutions}::text) <= 262144)`,
+    ),
+    // `HR_IMPORT_LIMITS.previewBytes` of the contracts.
+    check(
+      "hr_imports_preview_ck",
+      sql`${t.preview} is null or (jsonb_typeof(${t.preview}) = 'object' and octet_length(${t.preview}::text) <= 1048576)`,
+    ),
+    check("hr_imports_preview_hash_ck", sql`${t.previewHash} is null or ${t.previewHash} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "hr_imports_counts_ck",
+      sql`${t.counts} is null or (jsonb_typeof(${t.counts}) = 'object' and octet_length(${t.counts}::text) <= 4096)`,
+    ),
+    check("hr_imports_applied_ck", sql`(${t.status} = 'applied') = (${t.appliedAt} is not null)`),
+    check("hr_imports_discarded_ck", sql`(${t.status} = 'discarded') = (${t.discardedAt} is not null)`),
+  ],
+);
+
+/**
+ * Phase 07.21 (D-25, PD-12; ADR-0056): a saved import mapping (columns by header text, concept kinds), one name per
+ * organization. Managers only (the HR lens or a user-less transaction); TRUNCATE revoked.
+ */
+export const hrImportTemplates = appSchema.table(
+  "hr_import_templates",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    mapping: jsonb("mapping").notNull(),
+    createdBy: hrUser("created_by"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("hr_import_templates_name_uq").on(t.organizationId, t.name),
+    check("hr_import_templates_name_ck", sql`char_length(${t.name}) between 1 and 60`),
+    check(
+      "hr_import_templates_mapping_ck",
+      sql`jsonb_typeof(${t.mapping}) = 'object' and octet_length(${t.mapping}::text) <= 32768`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.21 (D-03, D-23, D-40, D-41, D-44, PD-11; ADR-0056): what the month's agenda already did, once per `ref`
+ * (a chase per period, route and user; a receipt reminder per payout; a raise proposal per person, rule and effective
+ * date; the no-agent notice per period). Append-only (UPDATE, DELETE and TRUNCATE revoked); managers and jobs only.
+ */
+export const hrAgendaRuns = appSchema.table(
+  "hr_agenda_runs",
+  {
+    id: id(),
+    organizationId: orgId(),
+    kind: text("kind", { enum: ["chase", "receipt_reminder", "raise_due", "no_agent"] }).notNull(),
+    ref: text("ref").notNull(),
+    period: text("period"),
+    userId: hrUser("user_id"),
+    personId: uuid("person_id"),
+    routeId: uuid("route_id"),
+    payoutId: uuid("payout_id"),
+    ruleId: uuid("rule_id"),
+    effectiveOn: date("effective_on", { mode: "string" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_agenda_runs_ref_uq").on(t.organizationId, t.ref),
+    foreignKey({
+      name: "hr_agenda_runs_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    foreignKey({
+      name: "hr_agenda_runs_route_fk",
+      columns: [t.organizationId, t.routeId],
+      foreignColumns: [hrPayRoutes.organizationId, hrPayRoutes.id],
+    }),
+    check("hr_agenda_runs_kind_ck", sql`${t.kind} in ('chase','receipt_reminder','raise_due','no_agent')`),
+    check("hr_agenda_runs_ref_ck", sql`char_length(${t.ref}) between 1 and 160`),
+    check(
+      "hr_agenda_runs_period_ck",
+      sql`${t.period} is null or ${t.period} ~ ${sql.raw(String.raw`'^\d{4}-(0[1-9]|1[0-2])$'`)}`,
+    ),
   ],
 );
