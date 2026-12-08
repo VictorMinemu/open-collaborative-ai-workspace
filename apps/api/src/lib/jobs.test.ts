@@ -49,7 +49,7 @@ describe("automation.item queue", () => {
  */
 describe("bot task queues", () => {
   it("are in both catalogs (the keep-alive, HR and HR time queues follow them)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-16, -14)).toEqual(["bot_task.continue", "bot_task.tick"]);
+    expect(JOB_QUEUE_NAMES.slice(-18, -16)).toEqual(["bot_task.continue", "bot_task.tick"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(["bot_task.continue", "bot_task.tick"]));
   });
 
@@ -83,7 +83,7 @@ describe("keep-alive queues", () => {
   ];
 
   it("are in both catalogs (07.19 appended the HR queues after them, 07.20 the HR time queues after those)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-14, -9)).toEqual(KEEPALIVE);
+    expect(JOB_QUEUE_NAMES.slice(-16, -11)).toEqual(KEEPALIVE);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(KEEPALIVE));
   });
 
@@ -123,7 +123,7 @@ describe("keep-alive queues", () => {
  */
 describe("HR queues", () => {
   it("are in both catalogs, followed by the 07.20 HR time queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-9, -6)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
+    expect(JOB_QUEUE_NAMES.slice(-11, -8)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(
       expect.arrayContaining(["hr.tick", "hr.month_build", "hr.notify"]),
     );
@@ -177,7 +177,7 @@ describe("HR time queues", () => {
   const TIME = ["hr.time_tick", "hr.time_notify", "hr.time_changed"];
 
   it("are in both catalogs, followed by the 07.21 onboarding queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-6, -3)).toEqual(TIME);
+    expect(JOB_QUEUE_NAMES.slice(-8, -5)).toEqual(TIME);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(TIME));
   });
 
@@ -246,7 +246,7 @@ describe("HR onboarding queues", () => {
   const ONBOARDING = ["hr.onboarding_start", "hr.onboarding_notify", "hr.receipt_notify"];
 
   it("are the catalog's newest queues, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.slice(-3)).toEqual(ONBOARDING);
+    expect(JOB_QUEUE_NAMES.slice(-5, -2)).toEqual(ONBOARDING);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(ONBOARDING));
   });
 
@@ -335,5 +335,31 @@ describe("HR onboarding queues", () => {
     const { importId: _, ...noImport } = data;
     expect(schema.safeParse(noImport).success).toBe(false);
     expect(schema.safeParse({ ...data, filename: "history.xlsx" }).success).toBe(false);
+  });
+});
+
+/** Phase 07.18.1 (D-03, ADR-0048): the server's own ChatGPT pool keep-alive, ids only, appended after the HR queues. */
+describe("server-held ChatGPT keep-alive queues", () => {
+  it("are the last two of both catalogs", () => {
+    expect(JOB_QUEUE_NAMES.slice(-2)).toEqual([
+      "account_pool.server_chatgpt_keepalive_tick",
+      "account_pool.server_chatgpt_keepalive",
+    ]);
+    expect(Object.keys(JOB_QUEUES)).toEqual(
+      expect.arrayContaining([
+        "account_pool.server_chatgpt_keepalive_tick",
+        "account_pool.server_chatgpt_keepalive",
+      ]),
+    );
+  });
+
+  it("the tick carries nothing; a job carries the organization and account ids only", () => {
+    expect(JOB_QUEUES["account_pool.server_chatgpt_keepalive_tick"].parse({})).toEqual({});
+    const schema = JOB_QUEUES["account_pool.server_chatgpt_keepalive"];
+    const ids = { organizationId: randomUUID(), accountId: randomUUID() };
+    expect(schema.parse(ids)).toEqual(ids);
+    expect(schema.safeParse({ ...ids, label: "Team Plus" }).success).toBe(false);
+    expect(schema.safeParse({ organizationId: ids.organizationId }).success).toBe(false);
+    expect(schema.safeParse({ ...ids, accountId: "not-an-id" }).success).toBe(false);
   });
 });

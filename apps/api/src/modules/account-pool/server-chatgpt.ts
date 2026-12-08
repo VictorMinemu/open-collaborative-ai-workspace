@@ -1,4 +1,4 @@
-import { accountPoolAccounts } from "@ocw/db";
+import { accountPoolAccounts, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
 import {
@@ -9,6 +9,7 @@ import {
   refreshPlanTokenSerialized,
   TokenBundle,
 } from "../model-gateway";
+import { recordTransientFailure } from "./health";
 import { markNeedsSignIn } from "./limits";
 import type { PoolAccountRow } from "./store";
 import { openPoolChatgptBundle, poolTokenAad, sealPoolChatgptBundle, wipePoolChatgptBundle } from "./tokens";
@@ -178,5 +179,89 @@ function parseJson(raw: string): unknown {
     return JSON.parse(raw);
   } catch {
     return null;
+  }
+}
+
+// ---------------------------------------------------------------- the server's keep-alive (ADR-0048)
+
+/** What one keep-alive did (logged by account id and outcome only). */
+export type ServerChatgptKeepAliveOutcome =
+  /** The refresh token was used and rotated. */
+  | "refreshed"
+  /** Not due any more under its lock (refreshed meanwhile): nothing to do. */
+  | "fresh"
+  /** The grant is dead: `needs_sign_in` (`refresh_failed`), tokens wiped, audited, admins alerted. */
+  | "needs_sign_in"
+  /** A passing failure: `refresh_failures` + 1, left for the next tick. */
+  | "transient"
+  /** Not this tenant's, removed, disabled, of another kind or already needing a sign-in: nothing done. */
+  | "skipped";
+
+/**
+ * Keeps one server-held ChatGPT account alive (07.18.1, D-03; ADR-0048: through its holder, never a model call): re-read
+ * in its tenant (RLS: a payload naming another organization's account finds nothing), then the shared serialized
+ * refresh, forced only while the row is still the one read here (`last_refresh_at`) and still due under its lock. A
+ * dead grant takes the account out of rotation (`poolCredentialStore.markDead`); a transient error counts
+ * `refresh_failures` and leaves it for the next tick. Never throws, never logs or returns a token.
+ */
+export async function keepAliveServerChatgpt(
+  core: Core,
+  target: PoolAccountTarget,
+): Promise<ServerChatgptKeepAliveOutcome> {
+  const { organizationId, accountId } = target;
+  const tenant = { organizationId, userId: null };
+  const readRow = (tx: Tx, lock: boolean) => {
+    const q = tx
+      .select()
+      .from(accountPoolAccounts)
+      .where(
+        and(
+          eq(accountPoolAccounts.id, accountId),
+          eq(accountPoolAccounts.organizationId, organizationId),
+          eq(accountPoolAccounts.kind, "server_chatgpt"),
+          isNull(accountPoolAccounts.removedAt),
+        ),
+      );
+    return lock ? q.for("update") : q;
+  };
+  try {
+    const [row] = await core.db.withTenant(tenant, (tx) => readRow(tx, false));
+    if (!row?.enabled || !usableRow(row)) return "skipped";
+    const res = await refreshPlanTokenSerialized(
+      core,
+      poolCredentialStore,
+      { organizationId, userId: null, credentialId: accountId },
+      { since: poolCredentialStore.updatedAtOf(row) },
+    );
+    return res.refreshed ? "refreshed" : "fresh";
+  } catch (err) {
+    if (err instanceof ModelUnavailableError) {
+      if (err.reason !== "needs_reconnect") return "skipped";
+      core.log.warn(
+        { accountId, code: "needs_sign_in" },
+        "chatgpt pool keep-alive: the account needs a sign-in",
+      );
+      return "needs_sign_in";
+    }
+    const code = err instanceof PlanTokenUnavailableError ? err.code : "error";
+    core.log.warn({ accountId, code }, "chatgpt pool keep-alive refresh failed; retried next tick");
+    try {
+      await core.db.withTenant(tenant, async (tx) => {
+        const [row] = await readRow(tx, true);
+        if (row && row.credentialState === "ok") {
+          await recordTransientFailure(tx, { audit: core.audit, realtime: core.realtime }, row, {
+            reportedExpiresAt: null,
+            now: new Date(),
+            source: "server",
+          });
+        }
+      });
+    } catch (countErr) {
+      core.log.warn(
+        { accountId, err: { name: (countErr as Error)?.name } },
+        "chatgpt pool keep-alive could not count a failure",
+      );
+    }
+    return "transient";
   }
 }

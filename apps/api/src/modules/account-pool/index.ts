@@ -48,6 +48,10 @@ export {
   type OrgKeepAliveResult,
   registerAccountPoolJobs,
   runOrgKeepAlive,
+  SERVER_CHATGPT_KEEPALIVE_CRON,
+  type ServerChatgptKeepAliveTickResult,
+  serverChatgptKeepAliveKey,
+  serverChatgptKeepAliveTick,
 } from "./keepalive";
 export {
   earliestPoolReset,
@@ -77,11 +81,13 @@ export {
   usableFor,
 } from "./selection";
 export {
+  keepAliveServerChatgpt,
   type PoolAccountTarget,
   PoolCredentialUnavailableError,
   type PoolCredentialUnavailableReason,
   poolCredentialStore,
   poolRefreshLockKey,
+  type ServerChatgptKeepAliveOutcome,
   serverChatgptAccessToken,
 } from "./server-chatgpt";
 export { applySlotsSync, type SlotsSyncOptions, type SlotsSyncResult } from "./slots";

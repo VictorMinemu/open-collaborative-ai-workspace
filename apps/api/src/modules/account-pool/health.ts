@@ -24,7 +24,14 @@ export interface PoolHealthPorts {
 }
 
 /** Who reported the change (audited as `source`). */
-export type CredentialHealthSource = "admin" | "device" | "work_zone" | "openclaw_cell" | "expiry";
+export type CredentialHealthSource =
+  | "admin"
+  | "device"
+  | "work_zone"
+  | "openclaw_cell"
+  | "expiry"
+  /** 07.18.1 (D-03): the server's own refresh of a server-held ChatGPT account (`server-chatgpt.ts`). */
+  | "server";
 
 export interface CredentialHealthUpdate {
   state: "ok" | "needs_sign_in";
