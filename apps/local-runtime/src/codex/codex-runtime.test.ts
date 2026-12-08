@@ -26,7 +26,7 @@ import type { TurnStartParams } from "./generated/v2/TurnStartParams.js";
 import type { TurnSteerParams } from "./generated/v2/TurnSteerParams.js";
 import type { UserInput } from "./generated/v2/UserInput.js";
 import { JsonRpcPeer } from "./jsonrpc.js";
-import { codexProxyArgs, codexProxyEnv } from "./proxy-args.js";
+import { CODEX_PROXY_PROVIDER_ID, codexProxyArgs, codexProxyEnv } from "./proxy-args.js";
 
 type Msg = {
   id?: number | string;
@@ -3196,6 +3196,28 @@ describe("CodexRuntime — proxy credential renewal and account transitions betw
     expect(servers[2]?.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN_2));
     expect(servers[2]?.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
     expect(methods(servers[2])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    await runtime.stopAll();
+  });
+
+  it("review clients WR-01: a proxied thread/start and thread/resume name the proxy provider; own login names none", async () => {
+    // Codex 0.172 resolves the provider as a managed requirement > the request's `modelProvider` > the merged config
+    // (core/src/config/mod.rs): the request override is the strongest pin a client has, beside the `-c` layer.
+    delete process.env.CODEX_HOME;
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount());
+    const param = (s: FakeAppServer | undefined, method: string) =>
+      s?.received.find((m) => m.method === method)?.params as Record<string, unknown> | undefined;
+    expect(param(servers[0], "thread/start")?.modelProvider).toBe(CODEX_PROXY_PROVIDER_ID);
+    await runtime.useAccount("s1", null);
+    await runtime.prompt("s1", { promptId: "p1", text: "on my login" });
+    await wait();
+    expect(param(servers[1], "thread/resume")).not.toHaveProperty("modelProvider");
+    servers[1]?.completeTurn();
+    await wait();
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2 }));
+    await runtime.prompt("s1", { promptId: "p2", text: "on the pool" });
+    await wait();
+    expect(param(servers[2], "thread/resume")?.modelProvider).toBe(CODEX_PROXY_PROVIDER_ID);
     await runtime.stopAll();
   });
 

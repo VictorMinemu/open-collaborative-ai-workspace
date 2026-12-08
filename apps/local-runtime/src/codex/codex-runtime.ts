@@ -113,7 +113,7 @@ import {
   summarizeItem,
 } from "./mapper.js";
 import { type CodexPolicyMode, codexModePolicy, isUnrestrictedCodexPolicy } from "./mode-policy.js";
-import { codexProxyArgs, codexProxyEnv } from "./proxy-args.js";
+import { CODEX_PROXY_PROVIDER_ID, codexProxyArgs, codexProxyEnv } from "./proxy-args.js";
 import { generateCodexTitle } from "./title.js";
 
 export const CODEX_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
@@ -481,12 +481,23 @@ function isBusy(s: Session): boolean {
   return s.running !== null || s.queue.length > 0 || s.approvals.size > 0 || s.steering.size > 0;
 }
 
-/** The `thread/start` / `thread/resume` parameters of a session (one builder for both, 07.11 D-03a). */
+/**
+ * The `thread/start` / `thread/resume` parameters of a session (one builder for both, 07.11 D-03a).
+ *
+ * Review clients WR-01: a proxied thread also names the proxy provider in the request. Codex 0.172 resolves the
+ * provider as an admin's managed requirement > the request's `modelProvider` > the merged config, whose top layer is
+ * the `-c` overrides (codex-rs `core/src/config/mod.rs`, `config/src/loader/mod.rs` @ rust-v0.172.0). A config profile
+ * cannot take the session elsewhere: a legacy `profile` / `[profiles.x]` in `config.toml` fails the thread's start, a
+ * profile file needs `--profile` (never passed, and not an app-server option), and a project's `.codex/config.toml`
+ * may not set `model_provider`, `model_providers`, `profile` or `profiles` (`PROJECT_LOCAL_CONFIG_DENYLIST`). Probed
+ * on codex-cli 0.174.0 through `config/read` and `thread/start`.
+ */
 function codexThreadParams(
   cwd: string,
   policy: ReturnType<typeof codexModePolicy>,
   model: string | undefined,
   fastMode: boolean | undefined,
+  proxied: boolean,
 ): ThreadStartParams {
   return {
     cwd,
@@ -495,6 +506,7 @@ function codexThreadParams(
     sandbox: policy.sandbox,
     ...(model ? { model } : {}),
     ...(fastMode !== undefined ? { serviceTier: fastMode ? "priority" : "default" } : {}),
+    ...(proxied ? { modelProvider: CODEX_PROXY_PROVIDER_ID } : {}),
   };
 }
 
@@ -743,7 +755,13 @@ export class CodexRuntime implements AgentRuntime {
 
     try {
       await this.initialize(session.peer);
-      const threadParams = codexThreadParams(options.cwd, policy, options.model, fastModeFor(session));
+      const threadParams = codexThreadParams(
+        options.cwd,
+        policy,
+        options.model,
+        fastModeFor(session),
+        account?.kind === "proxy",
+      );
       const resp = options.resumeRuntimeSessionId
         ? await session.peer.request<ThreadStartResponse>(
             "thread/resume",
@@ -1265,6 +1283,7 @@ export class CodexRuntime implements AgentRuntime {
       codexModePolicy(mode, s.cwd),
       c.model ?? undefined,
       fastModeFor(s),
+      s.account?.kind === "proxy",
     );
     try {
       await this.initialize(peer);
