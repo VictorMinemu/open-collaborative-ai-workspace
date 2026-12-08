@@ -5,6 +5,7 @@ import {
   AddClaudeTokenRequest,
   ClaudeSignInStart,
   CompleteClaudeSignInRequest,
+  CompleteServerChatgptSignInRequest,
   DeviceSignIn,
   Id,
   IdParams,
@@ -14,8 +15,10 @@ import {
   PoolPolicy,
   PoolProvider,
   ReorderPoolRequest,
+  ServerChatgptSignInStart,
   StartClaudeSignInRequest,
   StartDeviceSignInRequest,
+  StartServerChatgptSignInRequest,
   UpdatePoolAccountRequest,
   UpdatePoolPolicyRequest,
 } from "@ocw/contracts";
@@ -29,6 +32,7 @@ import { badRequest, notFound } from "../../lib/errors";
 import { type DeviceHub, deviceFacts, loadDeviceAccess } from "../device";
 import { createPermissionService } from "../organization";
 import { listPoolAlerts } from "./alerts";
+import { createChatgptServerSignIns } from "./chatgpt-server-sign-in";
 import { createClaudeSignIns } from "./claude-sign-in";
 import { createDeviceSignIns } from "./device-sign-ins";
 import { previewAccountSources } from "./preview";
@@ -110,6 +114,7 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
   };
   const signIns = createDeviceSignIns(core, deps.hub);
   const claudeSignIns = createClaudeSignIns(core);
+  const chatgptServerSignIns = createChatgptServerSignIns(core);
 
   /** A device of the caller's organization (RLS: another organization's is not found). */
   const requireDevice = async (req: FastifyRequest, deviceId: string) => {
@@ -196,6 +201,35 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
     async (req, reply) => {
       reply.header("cache-control", "no-store");
       return claudeSignIns.complete(tenant(req), ports, req.body);
+    },
+  );
+
+  // 07.18.1 (D-03, D-08): "Connect a ChatGPT account for the Work Zone", the server's own Sign in with ChatGPT
+  // (chatgpt-server-sign-in.ts). Start answers OpenAI's page only; complete takes the pasted loopback address and answers
+  // the `server_chatgpt` account, never a token. The address travels in the body only (Fastify never logs bodies).
+  app.post(
+    "/account-pool/chatgpt/server-sign-ins",
+    {
+      ...admin,
+      logLevel: "info",
+      schema: { tags, body: StartServerChatgptSignInRequest, response: { 200: ServerChatgptSignInStart } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return chatgptServerSignIns.start(tenant(req), req.body);
+    },
+  );
+
+  app.post(
+    "/account-pool/chatgpt/server-sign-ins/complete",
+    {
+      ...admin,
+      logLevel: "info",
+      schema: { tags, body: CompleteServerChatgptSignInRequest, response: { 200: PoolAccount } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return chatgptServerSignIns.complete(tenant(req), ports, req.body);
     },
   );
 

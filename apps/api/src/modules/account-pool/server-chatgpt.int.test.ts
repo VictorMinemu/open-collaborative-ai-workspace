@@ -31,7 +31,12 @@ const START = "/api/v1/account-pool/chatgpt/server-sign-ins";
 const COMPLETE = "/api/v1/account-pool/chatgpt/server-sign-ins/complete";
 
 /** Every secret-shaped value the test saw: none may be persisted, published or logged. */
-const seen = { codes: [] as string[], verifiers: [] as string[], states: [] as string[], tokens: [] as string[] };
+const seen = {
+  codes: [] as string[],
+  verifiers: [] as string[],
+  states: [] as string[],
+  tokens: [] as string[],
+};
 
 async function ok(res: Promise<Res>, status = 200): Promise<Json> {
   const r = await res;
@@ -184,7 +189,11 @@ describe("an admin connects a ChatGPT account for the Work Zone through the serv
     const before = Date.now();
     const res = await fetch(`${stack.baseUrl}${START}`, {
       method: "POST",
-      headers: { origin: "http://localhost:3999", cookie: victor.cookieHeader, "content-type": "application/json" },
+      headers: {
+        origin: "http://localhost:3999",
+        cookie: victor.cookieHeader,
+        "content-type": "application/json",
+      },
       body: "{}",
     });
     const text = await res.text();
@@ -201,7 +210,12 @@ describe("an admin connects a ChatGPT account for the Work Zone through the serv
     expect(Date.parse(started.expiresAt) - before).toBeGreaterThan(9 * 60_000);
     expect(Date.parse(started.expiresAt) - before).toBeLessThanOrEqual(10 * 60_000 + 1_000);
     const flow = await flowOf(started.flowId);
-    expect(flow).toMatchObject({ organizationId: orgA, userId: victorId, accountId: null, redirectPort: 1455 });
+    expect(flow).toMatchObject({
+      organizationId: orgA,
+      userId: victorId,
+      accountId: null,
+      redirectPort: 1455,
+    });
     expect(started.authorizeUrl).not.toContain(flow?.verifier);
     const ttl = await stack.built.core.bus.pub.ttl(chatgptServerSignInKey(started.flowId));
     expect(ttl).toBeGreaterThan(590);
@@ -210,7 +224,9 @@ describe("an admin connects a ChatGPT account for the Work Zone through the serv
 
   it("complete seals the bundle for the organization and answers a ready server_chatgpt PoolAccount, never a token", async () => {
     const { started, location } = await begin(victor);
-    const account = await ok(complete(victor, { flowId: started.flowId, redirectUrl: location, label: "Team Plus" }));
+    const account = await ok(
+      complete(victor, { flowId: started.flowId, redirectUrl: location, label: "Team Plus" }),
+    );
     accountId = account.id;
     expect(account).toMatchObject({
       kind: "server_chatgpt",
@@ -255,7 +271,9 @@ describe("an admin connects a ChatGPT account for the Work Zone through the serv
     expect(chatgpt.map((r) => r.action)).toEqual(
       expect.arrayContaining(["account_pool.sign_in_started", "account_pool.signed_in"]),
     );
-    const signedIn = chatgpt.find((r) => r.action === "account_pool.signed_in" && r.resource_id === accountId);
+    const signedIn = chatgpt.find(
+      (r) => r.action === "account_pool.signed_in" && r.resource_id === accountId,
+    );
     expect(signedIn?.metadata).toEqual({
       provider: "chatgpt",
       kind: "server_chatgpt",
@@ -267,7 +285,10 @@ describe("an admin connects a ChatGPT account for the Work Zone through the serv
 
   it("a member without provider.manage is refused on both routes (403)", async () => {
     await fails(sam.request("POST", START, {}), 403);
-    await fails(sam.request("POST", COMPLETE, { flowId: randomUUID(), redirectUrl: "x", label: "Nope" }), 403);
+    await fails(
+      sam.request("POST", COMPLETE, { flowId: randomUUID(), redirectUrl: "x", label: "Nope" }),
+      403,
+    );
   });
 
   it("another admin's or another organization's flow reads as expired and stays usable by its admin", async () => {
@@ -320,7 +341,8 @@ describe("an admin connects a ChatGPT account for the Work Zone through the serv
   });
 
   it("an account without plan usage is refused (plan_usage_disabled): nothing stored, the grant revoked at OpenAI", async () => {
-    const accountsBefore = (await su.query("select count(*)::int as n from app.account_pool_accounts")).rows[0].n;
+    const accountsBefore = (await su.query("select count(*)::int as n from app.account_pool_accounts"))
+      .rows[0].n;
     const revokedBefore = (await stats()).revokedRefreshTokens;
     await scenario({ no_plan_scope: true });
     try {
@@ -349,7 +371,12 @@ describe("an admin connects a ChatGPT account for the Work Zone through the serv
     const { started, location } = await begin(victor, { accountId });
     expect(new URL(started.authorizeUrl).searchParams.get("client_id")).toBe(oldBundle?.clientId);
     const account = await ok(complete(victor, { flowId: started.flowId, redirectUrl: location }));
-    expect(account).toMatchObject({ id: accountId, status: "ready", label: "Team Plus", needsSignInReason: null });
+    expect(account).toMatchObject({
+      id: accountId,
+      status: "ready",
+      label: "Team Plus",
+      needsSignInReason: null,
+    });
     const after = await rowOf(accountId);
     expect(after?.credential_state).toBe("ok");
     expect(after?.needs_sign_in_reason).toBeNull();
@@ -357,7 +384,9 @@ describe("an admin connects a ChatGPT account for the Work Zone through the serv
     expect(bundle?.refreshToken).not.toBe(oldBundle?.refreshToken);
     expect(bundle?.clientId).toBe(oldBundle?.clientId);
     if (after?.secret_id !== before?.secret_id) {
-      expect((await su.query("select 1 from app.secrets where id = $1", [before?.secret_id])).rowCount).toBe(0);
+      expect((await su.query("select 1 from app.secrets where id = $1", [before?.secret_id])).rowCount).toBe(
+        0,
+      );
     }
     const replaced = (await auditRows(["account_pool.signed_in"])).filter((r) => r.resource_id === accountId);
     expect(replaced.at(-1)?.metadata).toMatchObject({ kind: "server_chatgpt", replaced: true });

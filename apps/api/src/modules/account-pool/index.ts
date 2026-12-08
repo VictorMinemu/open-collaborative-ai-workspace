@@ -4,6 +4,11 @@ import { type AccountPoolDeps, registerAccountPoolRoutes } from "./routes";
 
 export { announcePoolAlert, listPoolAlerts, poolAlertRecipients } from "./alerts";
 export {
+  type ChatgptServerSignIns,
+  chatgptServerSignInKey,
+  createChatgptServerSignIns,
+} from "./chatgpt-server-sign-in";
+export {
   CLAUDE_OAUTH,
   type ClaudeSignIns,
   claudeAuthorizeUrl,
@@ -96,7 +101,14 @@ export {
   updatePoolAccount,
   updatePoolPolicy,
 } from "./store";
-export { openPoolToken, poolTokenAad, replacePoolToken, sealPoolToken } from "./tokens";
+export {
+  openPoolChatgptBundle,
+  openPoolToken,
+  poolTokenAad,
+  replacePoolToken,
+  sealPoolChatgptBundle,
+  sealPoolToken,
+} from "./tokens";
 
 /**
  * account-pool module (Phase 07.18, D-01, D-02, D-10, D-13; ADR-0044): the organization's pool of Claude and ChatGPT
@@ -121,6 +133,12 @@ export { openPoolToken, poolTokenAad, replacePoolToken, sealPoolToken } from "./
  * account", `claude-sign-in.ts`) run the `claude setup-token` flow: the PKCE verifier in Redis (10 min, GETDEL, bound
  * to the admin and the organization), the exchange through the egress guard, the token sealed by `addClaudeToken` or
  * `updatePoolAccount`. R3.2: a device sign-in also runs on a laptop the admin may use (`device.use`).
+ *
+ * 07.18.1 (D-03, D-08, ADR-0055): POST `/account-pool/chatgpt/server-sign-ins` and
+ * `/account-pool/chatgpt/server-sign-ins/complete` ("Connect a ChatGPT account for the Work Zone",
+ * `chatgpt-server-sign-in.ts`) run the server's own Sign in with ChatGPT (the members' client, ADR-0017) for a
+ * `server_chatgpt` account: the flow in Redis (10 min, GETDEL, bound to the admin and the organization), plan usage
+ * required, the token bundle sealed as a `pool_token` with the pool AAD. The server is its only holder and refresher.
  */
 export function createAccountPoolModule(core: Core, deps: AccountPoolDeps = {}): ApiModule {
   return {

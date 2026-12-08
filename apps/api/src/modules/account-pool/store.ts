@@ -207,8 +207,10 @@ export interface NewPoolAccount {
   slotId?: string | null;
   cellProfileId?: string | null;
   planType?: string | null;
-  /** When the credential expires (a Claude setup-token: now + its lifetime). */
+  /** When the credential expires (a Claude setup-token: now + its lifetime; `server_chatgpt`: the access token's). */
   credentialExpiresAt?: Date | null;
+  /** `server_chatgpt` (07.18.1): when the server obtained the sealed tokens (its sign-in counts as a refresh). */
+  lastRefreshAt?: Date | null;
 }
 
 /**
@@ -250,6 +252,7 @@ export async function insertPoolAccount(
       origin,
       planType: input.planType ?? null,
       credentialExpiresAt: input.credentialExpiresAt?.toISOString() ?? null,
+      lastRefreshAt: input.lastRefreshAt?.toISOString() ?? null,
       createdBy: tenantOf(tx).userId ?? null,
     })
     .returning();
