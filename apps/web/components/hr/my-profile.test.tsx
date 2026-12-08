@@ -85,7 +85,9 @@ describe("ProfileFormView", () => {
     expect(m).toMatch(/<input[^>]*id="hr-profile-legal_name"[^>]*value="Lina Sol"/);
     expect(m).toMatch(/<textarea[^>]*id="hr-profile-address"/);
     expect(m).toMatch(/<textarea[^>]*id="hr-profile-emergency_contact"/);
-    expect(m).toMatch(/<input[^>]*type="date"[^>]*id="hr-profile-birth_date"|id="hr-profile-birth_date"[^>]*type="date"/);
+    expect(m).toMatch(
+      /<input[^>]*type="date"[^>]*id="hr-profile-birth_date"|id="hr-profile-birth_date"[^>]*type="date"/,
+    );
     expect(m).toMatch(/<input[^>]*type="tel"[^>]*id="hr-profile-phone"|id="hr-profile-phone"[^>]*type="tel"/);
     expect(m).toMatch(/<select[^>]*id="hr-profile-country"/);
     expect(m.match(/<(?:input|select|textarea)[^>]*id="hr-profile-/g)).toHaveLength(7);
@@ -96,7 +98,7 @@ describe("ProfileFormView", () => {
     const m = render();
     expect(m).toContain('<option value="ES">Spain</option>');
     expect(m).toContain('<option value="MX">Mexico</option>');
-    expect(m).toContain('<option value="">Choose a country</option>');
+    expect(m).toMatch(/<option value="" selected="">Choose a country<\/option>/);
   });
 
   it("shows the API's state: what is missing", () => {
@@ -118,13 +120,17 @@ describe("ProfileFormView", () => {
 
   it("shows an API field error on its field in a plain sentence", () => {
     const m = render({ errors: [{ key: "phone", code: "phone_invalid" }] });
-    expect(m).toMatch(/<input[^>]*aria-invalid="true"[^>]*id="hr-profile-phone"|id="hr-profile-phone"[^>]*aria-invalid="true"/);
+    expect(m).toMatch(
+      /<input[^>]*aria-invalid="true"[^>]*id="hr-profile-phone"|id="hr-profile-phone"[^>]*aria-invalid="true"/,
+    );
     expect(m).toMatch(/role="alert"[^>]*>Use digits, spaces and an optional \+ \(6 to 24 characters\)\./);
     expect(m.match(/aria-invalid="true"/g)).toHaveLength(1);
   });
 
   it("says plainly when nothing is configured, with no form", () => {
-    const m = render({ view: { ...view, fields: [], values: {}, state: "no_fields", missing: [], canEdit: false } });
+    const m = render({
+      view: { ...view, fields: [], values: {}, state: "no_fields", missing: [], canEdit: false },
+    });
     expect(text(m)).toContain(NO_FIELDS_LINE);
     expect(NO_FIELDS_LINE).toBe("Your organization has not set up profile fields yet.");
     expect(m).not.toContain("<form");
