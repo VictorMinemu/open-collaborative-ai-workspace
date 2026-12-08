@@ -943,6 +943,35 @@ describe("ClaudeCodeRuntime — proxy credential renewal and fallback between tu
     expect(flagEnv(back)?.ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
   });
 
+  it("review clients IN-06: the session's fast mode is off on the proxy and back on its own login afterwards", async () => {
+    const ctx = setup({ prepare: prepareProbe });
+    const first = await ctx.start("default", { fastMode: true });
+    first.emit(init("default"));
+    await ctx.runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    expect(first.methodCalls("applyFlagSettings")).toContainEqual(
+      expect.objectContaining({ fastMode: true }),
+    );
+    first.emit(result());
+    await settle();
+
+    await ctx.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_1, inHours(12)));
+    await ctx.runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    const proxied = ctx.queries[1] as FakeQuery;
+    expect(proxied.methodCalls("applyFlagSettings")).not.toContainEqual(
+      expect.objectContaining({ fastMode: true }),
+    );
+    proxied.emit(result());
+    await settle();
+
+    await ctx.runtime.useAccount("s1", null);
+    await ctx.runtime.prompt("s1", { promptId: "p3", text: "three" });
+    await settle();
+    const own = ctx.queries[2] as FakeQuery;
+    expect(own.methodCalls("applyFlagSettings")).toContainEqual(expect.objectContaining({ fastMode: true }));
+  });
+
   it("moves from the device's own login to the proxy before the next turn", async () => {
     const { runtime, queries } = await afterOneTurn(null);
     await runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_1, inHours(12)));

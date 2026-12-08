@@ -803,8 +803,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.done = this.consume(s, q);
     const flags: { effortLevel?: SdkEffortLevel | null; fastMode?: boolean } = {};
     if (s.applied.effort !== null) flags.effortLevel = s.applied.effort as SdkEffortLevel;
-    // 07.18.1 (D-06): a process launched through the proxy never gets fast mode back (usage credits).
-    if (s.account?.kind === "proxy") s.configured.fastMode = s.applied.fastMode = false;
+    // 07.18.1 (D-06): a process launched through the proxy never gets fast mode back (usage credits). Review clients
+    // IN-06: the session's own choice stays in `configured`, so a later launch on another login applies it again.
+    s.applied.fastMode = s.account?.kind === "proxy" ? false : s.configured.fastMode;
     if (s.applied.fastMode) flags.fastMode = true;
     if (Object.keys(flags).length > 0) await q.applyFlagSettings(flags);
   }
@@ -1117,8 +1118,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     const flags: { effortLevel?: SdkEffortLevel | null; fastMode?: boolean } = {};
     if (patch.effort !== undefined) flags.effortLevel = patch.effort as SdkEffortLevel | null;
-    // 07.18.1 (D-06): a session through the proxy keeps fast mode off whatever is asked (usage credits).
-    const fastMode = patch.fastMode === true && s.account?.kind === "proxy" ? false : patch.fastMode;
+    // 07.18.1 (D-06): a session through the proxy keeps fast mode off whatever is asked (usage credits). Review clients
+    // WR-04, IN-06: the key is dropped from what is applied (as Codex drops it) and the choice is kept for a later
+    // launch on another login; the rest of the patch applies.
+    const proxied = s.account?.kind === "proxy";
+    if (proxied && patch.fastMode !== undefined) s.configured.fastMode = patch.fastMode;
+    const fastMode = proxied ? undefined : patch.fastMode;
     if (fastMode !== undefined) flags.fastMode = fastMode;
     if (Object.keys(flags).length > 0) {
       await q.applyFlagSettings(flags);
