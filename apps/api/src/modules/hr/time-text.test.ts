@@ -5,6 +5,7 @@ import {
   ABSENCE_REVIEW_SUMMARY,
   ABSENCE_WAITING_TEXT,
   absenceDecidedText,
+  absencePolicyText,
   balanceChangeText,
   CORRECTION_CONFIRM_SUMMARY,
   CORRECTION_REVIEW_SUMMARY,
@@ -311,5 +312,18 @@ describe("the managers' morning digest (D-03, D-24, PD-21)", () => {
   it("where someone who is not a manager reads: counts only", () => {
     expect(digestCountText(3)).toBe("3 time notices yesterday. See HR → Time.");
     expect(digestCountText(1)).toBe("1 time notice yesterday. See HR → Time.");
+  });
+});
+
+describe("the missing allowance question (D-41, PD-13)", () => {
+  it("names the group (configuration, not personal data) and where to set it; never a number", () => {
+    expect(absencePolicyText("LatAm")).toBe(
+      "The vacation allowance for the LatAm group is not set. Please set it in HR → Settings → Time off.",
+    );
+    expect(absencePolicyText("Spain\nteam")).toBe(
+      "The vacation allowance for the Spain team group is not set. Please set it in HR → Settings → Time off.",
+    );
+    expect(absencePolicyText("LatAm")).not.toMatch(/\d/);
+    expect(absencePolicyText("G".repeat(200)).length).toBeLessThanOrEqual(500);
   });
 });

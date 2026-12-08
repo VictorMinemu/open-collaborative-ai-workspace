@@ -2,10 +2,10 @@ import { hrSettings } from "@ocw/db";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
-import { setupAdmin } from "../../testing-dictation";
+import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, addTerms, type HrStack, setupHr, startHrStack } from "../../testing-hr";
 import { dailyDigest } from "./time-digest";
-import { digestCountText, weekDeviationText } from "./time-text";
+import { absencePolicyText, digestCountText, weekDeviationText } from "./time-text";
 import { tickHrTime } from "./time-tick";
 import { localTimeToInstant } from "./time-zone";
 
@@ -315,6 +315,144 @@ describe("the managers' morning digest (D-03, D-24, PD-21, PD-27)", () => {
       [cleo.personId, "no_entry"],
       [dara.personId, "no_entry"],
       [eve.personId, "no_entry"],
+    ]);
+  });
+});
+
+/** Another organization with HR set up by its own admin (preset A: LatAm and Spain, vacation slots with no allowance). */
+async function hrOrg(label: string): Promise<{
+  org: string;
+  client: TestClient;
+  userId: string;
+  agentId: string;
+  latamId: string;
+  spainId: string;
+}> {
+  const { client, userId } = await addMember(stack, admin, `${label} Admin`);
+  const org = await moveToNewOrganization(su, userId, "admin");
+  await setupHr(client, "A");
+  const [s] = await rows("select agent_id from app.hr_settings where organization_id = $1", [org]);
+  const groups = (await client.request("GET", "/api/v1/hr/groups")).body as unknown as Json[];
+  return {
+    org,
+    client,
+    userId,
+    agentId: s!.agent_id as string,
+    latamId: groups.find((g) => g.name === "LatAm")!.id,
+    spainId: groups.find((g) => g.name === "Spain")!.id,
+  };
+}
+
+const policyQuestions = (org: string) =>
+  rows(
+    "select id, ref, status, text, person_id, target_user_id, asked_by_agent_id, conversation_id, message_id from app.hr_questions where organization_id = $1 and kind = 'absence_policy' order by ref, created_at",
+    [org],
+  );
+const policyJobs = (org: string) =>
+  rows(
+    "select data from pgboss.job where name = 'hr.time_notify' and data->>'step' = 'absence_policy' and data->>'organizationId' = $1",
+    [org],
+  );
+const POLICY = /vacation allowance/;
+const removePolicyRow = (org: string, groupId: string) =>
+  su.query("delete from app.hr_absence_policies where organization_id = $1 and group_id = $2", [
+    org,
+    groupId,
+  ]);
+
+describe("missing vacation allowances are asked for, never guessed (D-41, PD-13)", () => {
+  let p: Awaited<ReturnType<typeof hrOrg>>;
+  let q: Awaited<ReturnType<typeof hrOrg>>;
+
+  beforeAll(async () => {
+    p = await hrOrg("Pia");
+    q = await hrOrg("Quin");
+    for (const o of [p, q]) {
+      await addPerson(o.client, { displayName: "Lu Andes", startDate: "2025-01-01", groupIds: [o.latamId] });
+      await addPerson(o.client, { displayName: "Sol Ebro", startDate: "2025-01-01", groupIds: [o.spainId] });
+    }
+    // Quin: the organization's allowance set, LatAm's own row removed (it falls back), Spain's own row left empty.
+    const put = await q.client.request("PUT", "/api/v1/hr/absence-policies", {
+      typeKey: "vacation",
+      groupId: null,
+      daysPerYearHalves: 44,
+    });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    await removePolicyRow(q.org, q.latamId);
+  }, 240_000);
+
+  it("no allowance anywhere: one question per group with active people, posted to the managers", async () => {
+    await tick(at("2026-04-01", "09:00"));
+    const qs = await policyQuestions(p.org);
+    expect(qs.map((x) => [x.ref, x.status])).toEqual(
+      [
+        [`vacation:${p.latamId}`, "open"],
+        [`vacation:${p.spainId}`, "open"],
+      ].sort((a, b) => (a[0]! < b[0]! ? -1 : 1)),
+    );
+    for (const x of qs) {
+      expect(x).toMatchObject({ person_id: null, target_user_id: null, asked_by_agent_id: p.agentId });
+    }
+    expect(await policyJobs(p.org)).toHaveLength(2);
+    await drainNotify();
+    const dm = (await agentDmOf(p.userId, p.agentId))!;
+    expect(dm).toBeTruthy();
+    const posts = (await agentPostsIn(dm, p.agentId)).filter((b) => POLICY.test(b));
+    expect(posts.sort()).toEqual([absencePolicyText("LatAm"), absencePolicyText("Spain")].sort());
+    expect(absencePolicyText("LatAm")).toBe(
+      "The vacation allowance for the LatAm group is not set. Please set it in HR → Settings → Time off.",
+    );
+    for (const x of await policyQuestions(p.org)) {
+      expect(x.conversation_id).toBe(dm);
+      expect(x.message_id).toBeTruthy();
+    }
+  });
+
+  it("an organization allowance covers a group without its own row; a group row with none is still asked", async () => {
+    expect((await policyQuestions(q.org)).map((x) => [x.ref, x.status])).toEqual([
+      [`vacation:${q.spainId}`, "open"],
+    ]);
+  });
+
+  it("the next day adds nothing while they stay open, and a re-sent job posts nothing", async () => {
+    await tick(at("2026-04-02", "09:00"));
+    expect(await policyQuestions(p.org)).toHaveLength(2);
+    expect(await policyJobs(p.org)).toHaveLength(2);
+    const [first] = await policyQuestions(p.org);
+    await core().db.withTenant({ organizationId: p.org, userId: null }, (tx) =>
+      core().jobs.sendInTx(tx, "hr.time_notify", {
+        organizationId: p.org,
+        step: "absence_policy",
+        questionId: first!.id,
+        correctionId: null,
+        absenceId: null,
+      }),
+    );
+    await drainNotify();
+    const dm = (await agentDmOf(p.userId, p.agentId))!;
+    expect((await agentPostsIn(dm, p.agentId)).filter((b) => POLICY.test(b))).toHaveLength(2);
+  });
+
+  it("a manager sets LatAm's allowance: that question is answered, Spain's stays open and nothing is asked again", async () => {
+    const put = await p.client.request("PUT", "/api/v1/hr/absence-policies", {
+      typeKey: "vacation",
+      groupId: p.latamId,
+      daysPerYearHalves: 30,
+    });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    const byRef = async () => new Map((await policyQuestions(p.org)).map((x) => [x.ref, x.status]));
+    expect((await byRef()).get(`vacation:${p.latamId}`)).toBe("answered");
+    expect((await byRef()).get(`vacation:${p.spainId}`)).toBe("open");
+    await tick(at("2026-04-03", "09:00"));
+    expect(await policyQuestions(p.org)).toHaveLength(2);
+    expect(await policyJobs(p.org)).toHaveLength(2);
+  });
+
+  it("a question whose group is covered meanwhile by another path is answered by the next daily pass", async () => {
+    await removePolicyRow(q.org, q.spainId);
+    await tick(at("2026-04-04", "09:00"));
+    expect((await policyQuestions(q.org)).map((x) => [x.ref, x.status])).toEqual([
+      [`vacation:${q.spainId}`, "answered"],
     ]);
   });
 });
