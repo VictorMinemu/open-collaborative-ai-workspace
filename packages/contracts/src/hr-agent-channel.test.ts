@@ -4,6 +4,7 @@ import {
   HR_TOOL_LIMITS,
   HR_TOOL_NAMES,
   HR_TOOL_SENTENCES,
+  HrAbsencesBody,
   HrAskBody,
   HrCalcBody,
   HrConvertBody,
@@ -15,6 +16,7 @@ import {
   HrPersonBody,
   HrProposeBody,
   HrSimulateBody,
+  HrTimeBody,
   HrToolAnswer,
   HrToolBody,
   HrToolRefusal,
@@ -61,6 +63,13 @@ const VALID: Record<(typeof HR_TOOL_NAMES)[number], unknown[]> = {
     { ...base, change: { kind: "inputs.set", nested: { days: [] } }, note: "From the invoice" },
   ],
   ocw_hr_ask: [{ ...base, personId: PERSON, question: "How many days did you work in January?" }],
+  ocw_hr_time: [
+    base,
+    { ...base, date: "2031-03-04" },
+    { ...base, weekOf: "2031-03-04", personId: PERSON },
+    { ...base, period: "2031-03" },
+  ],
+  ocw_hr_absences: [base, { ...base, year: 2027 }, { ...base, personId: PERSON, year: 2031 }],
 };
 
 describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-18, PD-19)", () => {
@@ -77,6 +86,8 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
     expect(HrToolBody.ocw_hr_fx_rate).toBe(HrFxRateBody);
     expect(HrToolBody.ocw_hr_propose).toBe(HrProposeBody);
     expect(HrToolBody.ocw_hr_ask).toBe(HrAskBody);
+    expect(HrToolBody.ocw_hr_time).toBe(HrTimeBody);
+    expect(HrToolBody.ocw_hr_absences).toBe(HrAbsencesBody);
   });
 
   it("pins the limits", () => {
@@ -144,6 +155,23 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
     expect(HrAskBody.safeParse({ ...base, personId: PERSON, question: "" }).success).toBe(false);
     expect(HrAskBody.safeParse({ ...base, personId: PERSON, question: "q".repeat(500) }).success).toBe(true);
     expect(HrAskBody.safeParse({ ...base, personId: PERSON, question: "q".repeat(501) }).success).toBe(false);
+  });
+
+  it("07.20 (D-32): time takes at most one of date, weekOf and period; absences a bounded year", () => {
+    expect(HrTimeBody.safeParse({ ...base, date: "2031-03-04", period: "2031-03" }).success).toBe(false);
+    expect(HrTimeBody.safeParse({ ...base, date: "2031-03-04", weekOf: "2031-03-04" }).success).toBe(false);
+    expect(HrTimeBody.safeParse({ ...base, weekOf: "2031-03-04", period: "2031-03" }).success).toBe(false);
+    expect(HrTimeBody.safeParse({ ...base, date: "2031-02-30" }).success).toBe(false);
+    expect(HrTimeBody.safeParse({ ...base, weekOf: "2031-W10" }).success).toBe(false);
+    expect(HrTimeBody.safeParse({ ...base, period: "2031-13" }).success).toBe(false);
+    expect(HrTimeBody.safeParse({ ...base, personId: "ana" }).success).toBe(false);
+    expect(HrTimeBody.safeParse({ ...base, month: "2031-03" }).success).toBe(false);
+    expect(HrAbsencesBody.safeParse({ ...base, year: 1999 }).success).toBe(false);
+    expect(HrAbsencesBody.safeParse({ ...base, year: 2101 }).success).toBe(false);
+    expect(HrAbsencesBody.safeParse({ ...base, year: 2027.5 }).success).toBe(false);
+    expect(HrAbsencesBody.safeParse({ ...base, year: "2027" }).success).toBe(false);
+    expect(HrAbsencesBody.safeParse({ ...base, personId: "ana" }).success).toBe(false);
+    expect(HrAbsencesBody.safeParse({ ...base, typeKey: "vacation" }).success).toBe(false);
   });
 
   it("propose carries a bounded opaque change with a string kind (PD-18)", () => {
