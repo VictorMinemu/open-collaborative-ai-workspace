@@ -1,9 +1,19 @@
 import { HR_PRESET_A, type HrSettings, type HrSetupRequest, type ModelProviderKind } from "@ocw/contracts";
-import { hrGroups, hrPayRoutes, hrSettings, type Tx, tenantOf } from "@ocw/db";
-import { eq, sql } from "drizzle-orm";
+import {
+  hrAbsencePolicies,
+  hrCalendars,
+  hrGroups,
+  hrPayRoutes,
+  hrSettings,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
+import { asc, eq, isNull, sql } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { botModels, createTeamAgent, isModelAllowed } from "../agent";
+import type { PermissionService } from "../organization";
 import { liveHrAgentId } from "./access";
 import { hasPayRoutes } from "./pay-routes";
 import {
@@ -13,6 +23,7 @@ import {
   HR_PERSONA_NAME,
 } from "./persona";
 import { readHrSettingsRow, storeNextRun, toSettingsView } from "./settings";
+import { createWorkersChannel, mayCreateChannels } from "./workers-channel";
 
 /**
  * Phase 07.19 (D-04, D-10, D-29, D-32, PD-24; ADR-0054): `POST /hr/setup`. In one transaction, under the HR lens the
@@ -21,6 +32,12 @@ import { readHrSettingsRow, storeNextRun, toSettingsView } from "./settings";
  * configuration only (settings values, two routes without payer or intermediary, two groups with their ladder) when
  * asked and the organization has neither groups nor routes; and the next calc instant (`next_run_at`, 07.19-12) when
  * the row has none yet or the preset changed the schedule. Repeating it changes nothing.
+ *
+ * 07.20 (D-30, D-41, PD-13, PD-17, PD-30): when the settings say preset A and the organization has no calendar yet
+ * (a first preset A setup, or one set up in 07.19), the preset's time structure is added once
+ * (`applyPresetATime`): one empty calendar per preset group, the vacation policy slots with no allowance, the break
+ * types and the morning check time and, when the resolver allows the caller `channel.create`, the workers channel.
+ * Never a holiday date or an allowance number; never `clock_from` (PD-31).
  */
 
 const HR_MODEL = { provider: "anthropic", modelId: "claude-opus-5-5" } as const;
@@ -80,11 +97,89 @@ async function applyPresetA(tx: Tx, settingsId: string): Promise<void> {
     .where(eq(hrSettings.id, settingsId));
 }
 
+async function hasCalendars(tx: Tx): Promise<boolean> {
+  const [row] = await tx.select({ id: hrCalendars.id }).from(hrCalendars).limit(1);
+  return row !== undefined;
+}
+
+/** The name preset A gives the workers channel it creates. */
+const PRESET_WORKERS_CHANNEL = "workers";
+
+/**
+ * Preset A's time structure (configuration only, D-41): an empty calendar per preset group found by name (set as the
+ * group's calendar), the organization's and each such group's vacation policy with no allowance (Not set), the break
+ * types, the morning check time and, when the caller may create channels and none is set, the workers channel. A name
+ * already taken by another channel leaves the workers channel for a manager to choose in Settings.
+ */
+async function applyPresetATime(
+  core: Core,
+  tx: Tx,
+  ctx: { perms: PermissionService; req: FastifyRequest; userId: string },
+  settingsId: string,
+): Promise<void> {
+  const { organizationId } = tenantOf(tx);
+  const groups = await tx
+    .select({ id: hrGroups.id, name: hrGroups.name })
+    .from(hrGroups)
+    .where(isNull(hrGroups.archivedAt))
+    .orderBy(asc(hrGroups.id));
+  const policyGroups: string[] = [];
+  for (const calendar of HR_PRESET_A.time.calendars) {
+    const group = groups.find((g) => g.name === calendar.group);
+    if (!group) continue;
+    const [row] = await tx
+      .insert(hrCalendars)
+      .values({ organizationId, name: calendar.name })
+      .returning({ id: hrCalendars.id });
+    if (!row) throw new Error("preset calendar insert failed");
+    await tx.update(hrGroups).set({ calendarId: row.id }).where(eq(hrGroups.id, group.id));
+    policyGroups.push(group.id);
+  }
+  const { typeKey, accrual, yearStartMonth } = HR_PRESET_A.time.vacationPolicy;
+  await tx
+    .insert(hrAbsencePolicies)
+    .values(
+      [null, ...policyGroups].map((groupId) => ({
+        organizationId,
+        typeKey,
+        groupId,
+        daysPerYearHalves: null,
+        accrual,
+        carryOverCapHalves: null,
+        yearStartMonth,
+        updatedBy: ctx.userId,
+      })),
+    )
+    .onConflictDoNothing();
+  await tx
+    .update(hrSettings)
+    .set({
+      timeCheckTime: HR_PRESET_A.time.timeCheckTime,
+      breakTypes: [...HR_PRESET_A.time.breakTypes],
+      updatedAt: sql`now()`,
+    })
+    .where(eq(hrSettings.id, settingsId));
+  const [settings] = await tx
+    .select({ workers: hrSettings.workersConversationId })
+    .from(hrSettings)
+    .where(eq(hrSettings.id, settingsId))
+    .limit(1);
+  if (settings?.workers || !(await mayCreateChannels(ctx.perms, ctx.req, tx))) return;
+  try {
+    await createWorkersChannel(core, ctx.perms, tx, ctx.req, PRESET_WORKERS_CHANNEL);
+  } catch (err) {
+    // The insert skipped the taken name without a database error, so the transaction carries on.
+    if (err instanceof HttpError && err.code === "channel_exists") return;
+    throw err;
+  }
+}
+
 export async function setupHr(
   core: Core,
   tx: Tx,
   actor: { userId: string; sessionId: string | null },
   request: HrSetupRequest,
+  ctx: { perms: PermissionService; req: FastifyRequest },
 ): Promise<HrSettings> {
   let row = await readHrSettingsRow(tx);
   let agentId = await liveHrAgentId(tx, row?.agentId ?? null);
@@ -125,15 +220,28 @@ export async function setupHr(
     await applyPresetA(tx, row.id);
     presetApplied = true;
   }
+  // 07.20 (D-30): the time structure, once, for preset A organizations (new or set up in 07.19).
+  let timeApplied = false;
+  if ((presetApplied || row.preset === "A") && !(await hasCalendars(tx))) {
+    await applyPresetATime(core, tx, { ...ctx, userId: actor.userId }, row.id);
+    timeApplied = true;
+  }
   // D-28: the schedule starts at setup (the preset may have moved the calc day, time or zone).
   if (presetApplied || row.nextRunAt === null) await storeNextRun(tx, row.id);
-  if (agentCreated || presetApplied) {
+  if (agentCreated || presetApplied || timeApplied) {
     await core.audit.record(tx, {
       action: "hr.setup",
       resourceType: "hr_settings",
       resourceId: row.id,
       agentId,
-      metadata: { agentId, agentCreated, preset: request.preset ?? null, presetApplied },
+      // `timeApplied` only when it happened, so a setup without preset A audits exactly as in 07.19.
+      metadata: {
+        agentId,
+        agentCreated,
+        preset: request.preset ?? null,
+        presetApplied,
+        ...(timeApplied ? { timeApplied } : {}),
+      },
     });
   }
   return toSettingsView(tx, await readHrSettingsRow(tx));
