@@ -9,15 +9,17 @@ import {
   IsoDate,
   weekStart,
 } from "@ocw/contracts";
-import { AlertTriangle, ChevronLeft, ChevronRight } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Clock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { isApiError } from "@/lib/api";
 import {
   clockKindLabel,
   correctionLines,
@@ -85,6 +87,20 @@ export function DayTagBadge({ tag }: { tag: DayTag }) {
 }
 
 const minutesOrDash = (m: number) => (m > 0 ? formatMinutes(m) : "—");
+
+export const EMPTY_WEEK_LINE = "No clock entries this week yet. Use Clock in above your name.";
+export const NO_TIME_RECORD_LINE = "You don't have an HR record yet. Ask an HR manager.";
+
+const hasEntries = (d: HrMyTimeDay) => d.workedMinutes > 0 || d.open || d.closed;
+
+/** `GET /hr/time/mine` answered `no_record`: one plain sentence, nothing to fix. */
+export function MyTimeNoRecordView() {
+  return (
+    <div className="rounded-2xl border bg-card shadow-xs" data-testid="hr-my-time-no-record">
+      <EmptyState icon={Clock} title="No time to show" description={NO_TIME_RECORD_LINE} className="py-12" />
+    </div>
+  );
+}
 
 export function MyTimeView({ data, onFix, onOpenDay, onWeek, onCancel, cancelling }: MyTimeViewProps) {
   const { today, week, unclosed } = data;
@@ -198,6 +214,14 @@ export function MyTimeView({ data, onFix, onOpenDay, onWeek, onCancel, cancellin
           </div>
         }
       >
+        {week.days.some(hasEntries) ? null : (
+          <p
+            className="border-b px-4 py-3 text-muted-foreground text-sm sm:px-5"
+            data-testid="hr-time-week-empty"
+          >
+            {EMPTY_WEEK_LINE}
+          </p>
+        )}
         <WeekTable
           days={week.days}
           tagsOf={(d) => dayTags(d, ctx)}
@@ -408,6 +432,9 @@ export function MyTime({ fix }: { fix?: string }) {
   }
 
   if (mine.isPending) return <MyTimeSkeleton />;
+  if (mine.isError && isApiError(mine.error, 404) && mine.error.code === "no_record") {
+    return <MyTimeNoRecordView />;
+  }
   if (mine.isError) {
     return (
       <ServerUnreachable
