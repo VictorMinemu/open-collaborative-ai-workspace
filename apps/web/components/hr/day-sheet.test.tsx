@@ -74,7 +74,9 @@ describe("DaySheetView", () => {
     expect(t).toContain("Out: none → 18:00");
     expect(t).toContain("Ana Ruiz · 1 Dec 09:15 · from the panel");
     expect(m).toMatch(/<blockquote[^>]*>[\s\S]*?Forgot to clock out/);
-    expect(t.indexOf("Left at six")).toBeLessThan(t.indexOf("Forgot to clock out"));
+    const list = text(m.slice(m.indexOf('data-testid="hr-day-history"')));
+    expect(list.indexOf("Left at six")).toBeGreaterThanOrEqual(0);
+    expect(list.indexOf("Left at six")).toBeLessThan(list.indexOf("Forgot to clock out"));
   });
 
   it("renders a reason as plain text, never as markup", () => {
@@ -114,7 +116,10 @@ describe("DecisionButtonsView", () => {
   it("waits for the approval to load, then offers both decisions", () => {
     const loading = renderToStaticMarkup(<DecisionButtonsView state={{ kind: "loading" }} />);
     for (const tag of loading.match(/<button[^>]*>/g) ?? []) expect(tag).toMatch(/disabled=""/);
-    expect(buttonLabels(renderToStaticMarkup(<DecisionButtonsView state={ready} />))).toEqual(["Approve", "Reject"]);
+    expect(buttonLabels(renderToStaticMarkup(<DecisionButtonsView state={ready} />))).toEqual([
+      "Approve",
+      "Reject",
+    ]);
   });
 
   it("says when someone else decides, and shows a refusal in words", () => {
