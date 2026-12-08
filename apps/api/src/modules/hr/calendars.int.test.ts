@@ -165,6 +165,43 @@ describe("calendars and holidays (D-30, PD-17)", () => {
       404,
     );
   });
+
+  it("a concurrent add of the same date is 409 holiday_exists, and a paste counts it as skipped (07.20 LO-05)", async () => {
+    // A second connection holds the same date uncommitted: the API's check cannot see it and its insert waits.
+    const other = new pg.Client({ connectionString: stack.db.superuserUrl });
+    await other.connect();
+    try {
+      const hold = async (date: string) => {
+        await other.query("begin");
+        await other.query(
+          "insert into app.hr_holidays (organization_id, calendar_id, date, name) values ($1, $2, $3, 'Held')",
+          [orgId, madridId, date],
+        );
+      };
+      await hold("2031-11-11");
+      const add = admin.request("POST", `/api/v1/hr/calendars/${madridId}/holidays`, {
+        date: "2031-11-11",
+        name: "Armistice",
+      });
+      await new Promise((r) => setTimeout(r, 300));
+      await other.query("commit");
+      const res = await add;
+      expect(res.status, JSON.stringify(res.body)).toBe(409);
+      expect(res.body).toMatchObject({ error: { code: "holiday_exists" } });
+
+      await hold("2031-11-12");
+      const paste = admin.request("POST", `/api/v1/hr/calendars/${madridId}/holidays/paste`, {
+        text: "2031-11-12 Held\n2031-11-13 Fresh",
+      });
+      await new Promise((r) => setTimeout(r, 300));
+      await other.query("commit");
+      const pasted = await paste;
+      expect(pasted.status, JSON.stringify(pasted.body)).toBe(200);
+      expect(pasted.body).toEqual({ added: 1, skipped: 1, errors: [] });
+    } finally {
+      await other.end();
+    }
+  });
 });
 
 describe("every holiday change reaches the people on that calendar (PD-17, PD-20)", () => {
