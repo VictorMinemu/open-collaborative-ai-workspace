@@ -566,13 +566,13 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 
 ### HR Time and Absences (HRT) — added 2026-12-07 by the owner
 
-- [ ] **HRT-01**: Clock control above the user name in the sidebar (and in the mobile menu sheet): Clock in, Pause with break type (only when 2+ types), Resume, Clock out, live time and `In · Breaks · Out` line; server-authoritative state across devices
-- [ ] **HRT-02**: Time entries plus an append-only corrections log (before, after, reason, who, via panel/agent); the person confirms their own corrections; managers correct anyone's, always visible to the person
-- [ ] **HRT-03**: Unclosed day: the next morning the agent asks the person in a DM; no answer in 24 h → presence-only question in the workers channel and a notice to managers
-- [ ] **HRT-04**: Time policies: `monitor` (anomalies only: over/under expected hours, unclosed days, empty days) and `deduct` (missed working days deducted) feeding the engine
-- [ ] **HRT-05**: Absences (vacation, sick, personal, unpaid) requested by the person (agent or panel) and approved by a manager; balances per policy; holiday calendars per group; paid per terms in the engine
-- [ ] **HRT-06**: Panel: team week grid (Jibble pattern) with missing-out / anomaly / leave cells, day sheet with Punches / History, team absence calendar, My time and My time off
-- [ ] **HRT-07**: Proof: real-PostgreSQL and unit tests, CI e2e with `0720-*` screenshots, STATUS
+- [x] **HRT-01**: Clock control above the user name in the sidebar (and in the mobile menu sheet): Clock in, Pause with break type (only when 2+ types), Resume, Clock out, live time and `In · Breaks · Out` line; server-authoritative state across devices
+- [x] **HRT-02**: Time entries plus an append-only corrections log (before, after, reason, who, via panel/agent); the person confirms their own corrections; managers correct anyone's, always visible to the person
+- [x] **HRT-03**: Unclosed day: the next morning the agent asks the person in a DM; no answer in 24 h → presence-only question in the workers channel and a notice to managers
+- [x] **HRT-04**: Time policies: `monitor` (anomalies only: over/under expected hours, unclosed days, empty days) and `deduct` (missed working days deducted) feeding the engine
+- [x] **HRT-05**: Absences (vacation, sick, personal, unpaid) requested by the person (agent or panel) and approved by a manager; balances per policy; holiday calendars per group; paid per terms in the engine
+- [x] **HRT-06**: Panel: team week grid (Jibble pattern) with missing-out / anomaly / leave cells, day sheet with Punches / History, team absence calendar, My time and My time off
+- [x] **HRT-07**: Proof: real-PostgreSQL and unit tests, CI e2e with `0720-*` screenshots, STATUS
 
 ### HR Onboarding and Agenda (HRO) — added 2026-12-07 by the owner
 
@@ -981,13 +981,13 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | HRC-08 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
 | HRC-09 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
 | HRC-10 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
-| HRT-01 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
-| HRT-02 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
-| HRT-03 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
-| HRT-04 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
-| HRT-05 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
-| HRT-06 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
-| HRT-07 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
+| HRT-01 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
+| HRT-02 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
+| HRT-03 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
+| HRT-04 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
+| HRT-05 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
+| HRT-06 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
+| HRT-07 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
 | HRO-01 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
 | HRO-02 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
 | HRO-03 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
