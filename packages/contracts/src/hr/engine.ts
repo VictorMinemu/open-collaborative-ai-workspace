@@ -714,31 +714,39 @@ class PersonMonth {
     base.emit(this.out, this.p.personId, "base", 1);
   }
 
-  /** PD-19: monthly terms on `deduct` deduct derived missed days with the 07.19 formula, listing their dates. */
-  private derivedMissedLine(last: DayValue & { amount: number }): void {
-    if (this.policyOf(last.row) !== "deduct") return;
-    let missed = 0n;
-    const dates: string[] = [];
+  /**
+   * PD-19, review HI-02: monthly terms deduct derived missed days, deciding the time policy per day (the terms row in
+   * force that day, like the daily path and `app.hr_needs_manager`): a day under a `monitor` row is never deducted, a
+   * day under a `deduct` row always is, whatever the last row says. One line per (amount, currency, route) segment,
+   * each day valued at its own segment's monthly amount, listing its dates.
+   */
+  private derivedMissedLine(): void {
+    const segments = new Map<string, { value: DayValue & { amount: number }; qty: bigint; dates: string[] }>();
     for (const value of this.timeline) {
-      if (value.basis !== "monthly") continue;
+      if (value.basis !== "monthly" || value.amount === null) continue;
+      if (this.policyOf(value.row) !== "deduct") continue;
       const halves = this.expectedHalves(value.date, this.cover(value));
       if (halves === 0 || this.classify(value.date, halves) !== "missed") continue;
-      missed += BigInt(halves) * HALF;
-      dates.push(value.date);
+      const key = `${value.amount}|${value.currency}|${value.routeId ?? ""}`;
+      const segment = segments.get(key) ?? { value: { ...value, amount: value.amount }, qty: 0n, dates: [] };
+      segment.qty += BigInt(halves) * HALF;
+      segment.dates.push(value.date);
+      segments.set(key, segment);
     }
-    if (missed === 0n) return;
     const monthDays = this.env.days.length;
-    const amount = 0 - mulDivRound(last.amount, missed, CENTI * BigInt(monthDays));
-    const breakdown = `${quantityText(missed, "missed day", "missed days")} × ${formatMinor(last.amount, last.currency)} / ${monthDays} days (${datesText(dates)})`;
-    this.out.personLine(
-      this.p.personId,
-      last.routeId,
-      "deduction",
-      amount,
-      last.currency,
-      clip(breakdown),
-      "time",
-    );
+    for (const { value, qty, dates } of segments.values()) {
+      const amount = 0 - mulDivRound(value.amount, qty, CENTI * BigInt(monthDays));
+      const breakdown = `${quantityText(qty, "missed day", "missed days")} × ${formatMinor(value.amount, value.currency)} / ${monthDays} days (${datesText(dates)})`;
+      this.out.personLine(
+        this.p.personId,
+        value.routeId,
+        "deduction",
+        amount,
+        value.currency,
+        clip(breakdown),
+        "time",
+      );
+    }
   }
 
   /**
@@ -1065,7 +1073,7 @@ class PersonMonth {
     if (!last || last.amount === null) return;
     if (missedDays === null) {
       // 07.20 (D-25, PD-19): without manual missed days, clock facts derive them.
-      if (this.clock !== null) this.derivedMissedLine({ ...last, amount: last.amount });
+      if (this.clock !== null) this.derivedMissedLine();
       return;
     }
     const policy = last.row.timePolicy ?? this.groups[0]?.timePolicy ?? "monitor";

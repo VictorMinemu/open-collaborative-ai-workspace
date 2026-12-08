@@ -468,6 +468,61 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(monitor).map((l) => l.amountMinor)).toEqual([124000]);
   });
 
+  it("decides the time policy per day: only days whose own terms row is deduct are deducted (review HI-02)", () => {
+    const days = workedUpToCutoff(["2027-03-10", "2027-03-17"]);
+    const rows = (before: "monitor" | "deduct", after: "monitor" | "deduct") => [
+      monthly({ id: uuid(1001), timePolicy: before }),
+      monthly({ id: uuid(1002), effectiveFrom: "2027-03-15", timePolicy: after }),
+    ];
+    const toDeduct = computeMonth(month([person({ terms: rows("monitor", "deduct"), time: { days } })]));
+    expect(lineView(toDeduct).filter((l) => l.kind === "deduction")).toEqual([
+      {
+        kind: "deduction",
+        amountMinor: -3806,
+        breakdown: "1 missed day × 1,240.00 USD / 31 days (17 Mar)",
+        source: "time",
+      },
+    ]);
+    const toMonitor = computeMonth(month([person({ terms: rows("deduct", "monitor"), time: { days } })]));
+    expect(lineView(toMonitor).filter((l) => l.kind === "deduction")).toEqual([
+      {
+        kind: "deduction",
+        amountMinor: -3806,
+        breakdown: "1 missed day × 1,240.00 USD / 31 days (10 Mar)",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("prices derived missed days at the monthly amount of their own segment (review HI-02)", () => {
+    const days = workedUpToCutoff(["2027-03-10", "2027-03-17"]);
+    const out = computeMonth(
+      month([
+        person({
+          terms: [
+            monthly({ id: uuid(1001) }),
+            monthly({ id: uuid(1002), effectiveFrom: "2027-03-15", amountMinor: 155000 }),
+          ],
+          time: { days },
+        }),
+      ]),
+    );
+    expect(lineView(out).filter((l) => l.kind === "deduction")).toEqual([
+      {
+        kind: "deduction",
+        amountMinor: -3806,
+        breakdown: "1 missed day × 1,240.00 USD / 31 days (10 Mar)",
+        source: "time",
+      },
+      {
+        kind: "deduction",
+        amountMinor: -5000,
+        breakdown: "1 missed day × 1,550.00 USD / 31 days (17 Mar)",
+        source: "time",
+      },
+    ]);
+  });
+
   it("reduces monthly pay by approved unpaid days over the month's working days when the policy says so (D-44)", () => {
     const unpaid = (reducesMonthly: boolean) =>
       computeMonth(
