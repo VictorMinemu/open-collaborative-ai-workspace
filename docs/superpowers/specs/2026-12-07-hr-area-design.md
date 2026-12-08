@@ -101,10 +101,10 @@ Calendar: compute on day 24 (configurable "calc day"), pay by 28 ("pay-by day"),
    cannot answer itself go out as `hr_questions` first ("Has X agreed a different amount this month?").
 2. **Confirm month.** One audited call freezes the snapshot, writes `confirmed` ledger lines and opens the fundings
    and payouts. The panel shows the same numbers in a table per route with each line's breakdown and source.
-3. **Funding (via intermediary).** The agent tells the route's payer: "Send 7,602.93 EUR to the provider:
-   2,783.01 EUR counter-value of 8,264.50 USD at the Airwallex rate of 24 Jan 09:00 + 38.01 EUR commission". The payer
+3. **Funding (via intermediary).** The agent tells the route's payer: "Send 7,640.94 EUR to the provider:
+   7,602.93 EUR counter-value of 8,264.50 USD at the Airwallex rate of 24 Jan 09:00 + 38.01 EUR commission". The payer
    marks it sent (card button or panel).
-4. **Intermediary.** The agent tells the intermediary: "The payer sent you 7,602.93 EUR for January. Please send: A
+4. **Intermediary.** The agent tells the intermediary: "The payer sent you 7,640.94 EUR for January. Please send: A
    1,240.00 USD, B 910.00 USD, …". The intermediary confirms what they received and marks each payout individually
    (card with one row per person, or the panel's "My payouts" page). Direct routes skip step 3; the payer marks each
    payout.

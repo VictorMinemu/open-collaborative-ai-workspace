@@ -550,7 +550,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
     terms (monthly, daily, hourly, per unit, invoice), raise rules and ladders (gated steps need a manager), monthly
     inputs entered by managers (07.20 replaces them with clock data), adjustments, and a ledger that never changes.
   - **Engine:** integer minor units, BigInt only inside the rate math, one half-away-from-zero rounding per line,
-    breakdowns rendered from the same numbers ("22 days × 70.00 EUR", "8,264.50 USD ÷ 1.087015 (EUR/USD, …) = 2,470.39
+    breakdowns rendered from the same numbers ("22 days × 70.00 EUR", "8,264.50 USD ÷ 1.087015 (EUR/USD, …) = 7,602.93
     EUR"), never summed across currencies; table and fast-check property tests.
   - **FX:** per route Airwallex's public live rate or the ECB daily XML through `lib/egress.ts` only, or a manual rate
     with an https evidence link (agent-entered = a proposal); frozen per route and month; a jump past the deviation
