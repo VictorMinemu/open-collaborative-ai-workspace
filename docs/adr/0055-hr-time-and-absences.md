@@ -229,6 +229,19 @@ next to them. No accepted ADR is edited.
   `hr.absence_requested`, `hr.absence_decided { absenceId, outcome }`, `hr.absence_cancelled`, `hr.policy_set`,
   `hr.calendar_changed`, `hr.workers_channel_set`, `hr.time_unposted { code }`, `hr.time_reconcile_failed`); never a
   time, date, reason, note or name (Semgrep `ocw.hr-amounts-in-audit`).
+- **Decided in the code review (`07.20-REVIEW.md`, fixed before acceptance):**
+  - *Every day is eventually settled.* The time tick sweeps confirmed months whose cutoff is before month end once the
+    month is over (one recalculation per person, marked so it runs once); nothing after a cutoff is silently free.
+  - *A person's clock starts* at the later of the organization's `clock_from` and their own `clock_start` (the day
+    their account was first linked, set only by a database trigger; earlier if a manager recorded days before).
+  - *Absences, holidays and unpaid leave count without `clock_from`*: only clock-derived effects wait for it.
+  - *One price per day.* A missed day and an unpaid day cost the same: amount ÷ the month's scheduled working days
+    minus the person's calendar holidays; the time policy and amount are decided per day from the terms in force.
+  - *Corrections stay honest:* only the requester (or the person, for a job proposal) withdraws a pending correction,
+    enforced in the API and the database guard; a correction never overlaps the neighbouring day's sessions nor puts
+    more than 48 h in a day; each event keeps the time zone it was recorded in, so a zone change never reinterprets
+    past days; someone who has left cannot file new corrections or requests.
+  - *Fair ticking:* the least recently ticked organizations go first.
 
 ## Consequences
 
