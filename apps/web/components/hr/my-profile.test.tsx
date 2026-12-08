@@ -6,9 +6,11 @@ import {
   COUNTRY_CODES,
   NO_FIELDS_LINE,
   NO_PROFILE_RECORD_LINE,
+  PENDING_LINE,
   ProfileFormView,
   type ProfileFormViewProps,
   ProfileNoRecordView,
+  pendingDecision,
 } from "./my-profile";
 
 /**
@@ -145,5 +147,101 @@ describe("ProfileFormView", () => {
 
   it("without an HR record: one plain sentence", () => {
     expect(text(renderToStaticMarkup(<ProfileNoRecordView />))).toContain(NO_PROFILE_RECORD_LINE);
+  });
+});
+
+describe("the HR agent's waiting summary (Task 2)", () => {
+  const HASH = "a".repeat(64);
+  const pending = {
+    approvalId: ID(30),
+    actionHash: HASH,
+    values: { legal_name: "Lina Sol", phone: "+34 600 000 000" },
+    createdAt: "2026-12-08T09:00:00.000Z",
+  };
+  const withPending = render({ view: { ...view, pending } });
+
+  it("sits above the form with the label: value pairs and two answers", () => {
+    const t = text(withPending);
+    expect(PENDING_LINE).toBe("The HR agent prepared this summary from your chat. Is it right?");
+    expect(t).toContain(PENDING_LINE);
+    expect(t).toContain("Full legal name: Lina Sol");
+    expect(t).toContain("Phone: +34 600 000 000");
+    expect(withPending.indexOf("hr-profile-pending")).toBeLessThan(withPending.indexOf("<form"));
+    const buttons = [...withPending.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((x) =>
+      text(x[1] ?? ""),
+    );
+    expect(buttons).toEqual(["Confirm", "Something's wrong", "Save"]);
+  });
+
+  it("decides the pending request with its own approval id and hash", () => {
+    expect(pendingDecision(pending, "approved")).toEqual({
+      id: ID(30),
+      outcome: "approved",
+      actionHash: HASH,
+    });
+    expect(pendingDecision(pending, "denied")).toEqual({ id: ID(30), outcome: "denied", actionHash: HASH });
+  });
+
+  it("disables both answers while one is in flight", () => {
+    const busy = render({ view: { ...view, pending }, deciding: true });
+    const box = busy.slice(busy.indexOf("hr-profile-pending"), busy.indexOf("<form"));
+    expect(box.match(/<button[^>]*disabled=""/g)).toHaveLength(2);
+  });
+
+  it("shows no box without a pending summary", () => {
+    expect(render()).not.toContain("hr-profile-pending");
+  });
+});
+
+describe("the history in words (Task 2)", () => {
+  const at = "2026-12-08T10:12:00.000Z";
+  const versions: HrProfileView["versions"] = [
+    {
+      id: ID(41),
+      via: "agent",
+      state: "confirmed",
+      by: { userId: ID(2), agentId: ID(9), label: "Lina Sol" },
+      createdAt: at,
+    },
+    {
+      id: ID(42),
+      via: "manager",
+      state: "confirmed",
+      by: { userId: ID(3), agentId: null, label: "Ada Ruiz" },
+      createdAt: at,
+    },
+    {
+      id: ID(43),
+      via: "panel",
+      state: "confirmed",
+      by: { userId: ID(2), agentId: null, label: "Lina Sol" },
+      createdAt: at,
+    },
+    {
+      id: ID(44),
+      via: "import",
+      state: "confirmed",
+      by: { userId: null, agentId: null, label: "Excel import" },
+      createdAt: at,
+    },
+  ];
+  const own = render({ view: { ...view, values: { phone: "+34 600 000 000" }, versions } });
+
+  it("says who and how for the person", () => {
+    const t = text(own);
+    expect(t).toContain("HR agent summary you confirmed · 8 Dec 2026 10:12");
+    expect(t).toContain("Ada Ruiz · edited by an HR manager · 8 Dec 2026 10:12");
+    expect(t).toContain("Lina Sol · from the panel · 8 Dec 2026 10:12");
+    expect(t).toContain("Excel import · imported · 8 Dec 2026 10:12");
+  });
+
+  it("names the person who confirmed for a manager", () => {
+    const t = text(render({ view: { ...view, versions }, mode: "manager" }));
+    expect(t).toContain("Lina Sol · confirmed from the HR agent's summary · 8 Dec 2026 10:12");
+  });
+
+  it("never shows a value", () => {
+    const history = own.slice(own.indexOf('data-testid="hr-profile-history"'));
+    expect(history).not.toContain("600 000 000");
   });
 });
