@@ -52,7 +52,12 @@ import { createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
 import { createHrModule } from "./modules/hr";
-import { createAuth, createIdentityModule, IdentityService } from "./modules/identity";
+import {
+  createAuth,
+  createIdentityModule,
+  createInvitationService,
+  IdentityService,
+} from "./modules/identity";
 import { createKeychainModule } from "./modules/keychain";
 import { createMcpModule } from "./modules/mcp";
 import { createMemoryModule, createMemoryService, type MemoryService } from "./modules/memory";
@@ -388,10 +393,14 @@ export async function buildApp(
   // Phase 07.19 (ADR-0054): HR people, pay routes, terms and the HR agent; built before the Agent Channel, which later
   // serves the HR agent's tools (07.19-15), and its approval kinds register on `approvals` (07.19-08, -14, -17).
   // 07.20-12 (D-05): the time tick reads the online set before asking the team whether someone is around.
-  const hr = createHrModule(core, { approvals: approvals.service, online });
+  // 07.21-03 (D-20, PD-03): ONE invitation service, shared by identity's routes and HR's invite step.
+  const invitations = createInvitationService(identity);
+  const hr = createHrModule(core, { approvals: approvals.service, online, invitations });
   const modules: ApiModule[] = [
     createIdentityModule({
       identity,
+      invitations,
+      jobs,
       db,
       audit,
       realtime,

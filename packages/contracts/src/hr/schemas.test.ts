@@ -406,10 +406,16 @@ describe("HrChange", () => {
       kind: "fx_rate.manual",
       rate: { base: "EUR", quote: "USD", rate: "1.08", rateAt: AT, evidenceUrl: "https://example.test/r" },
     },
+    // 07.21-03 (PD-02).
+    "person.hire": {
+      kind: "person.hire",
+      person: { displayName: "Person B", startDate: "2031-02-01" },
+      email: "person.b@example.test",
+    },
   };
 
-  it("lists exactly the 13 kinds", () => {
-    expect(Object.keys(cases)).toHaveLength(13);
+  it("lists exactly the 14 kinds", () => {
+    expect(Object.keys(cases)).toHaveLength(14);
     expect(HrChange.options.map((o) => o.shape.kind.value).sort()).toEqual(Object.keys(cases).sort());
   });
 
@@ -867,8 +873,43 @@ describe("07.21 hire, onboarding, receipts and agenda (D-20, D-24, D-41, D-45, P
     expect(HrHire.parse({ displayName: "Ana Ruiz", startDate: "2027-02-01" }).groupIds).toEqual([]);
   });
 
-  it("the hire is not yet a member of HrChange (plan 03 adds it with its apply)", () => {
-    expect(HrChange.safeParse({ kind: "person.hire", person: hire }).success).toBe(false);
+  it("07.21-03 (PD-02): person.hire is a member of HrChange; inviting needs an email", () => {
+    const lina = { displayName: "Lina Sol", startDate: "2027-02-01", groupIds: [] };
+    const parsed = HrChange.parse({ kind: "person.hire", person: lina, email: "lina.sol@example.test" });
+    expect(parsed).toEqual({
+      kind: "person.hire",
+      person: lina,
+      email: "lina.sol@example.test",
+      invite: true,
+      terms: null,
+    });
+    // An external without an account: no email, no invitation.
+    expect(HrChange.parse({ kind: "person.hire", person: lina, invite: false })).toMatchObject({
+      email: null,
+      invite: false,
+    });
+    // `invite` (true by default) without an email is refused with its code.
+    for (const body of [
+      { kind: "person.hire", person: lina },
+      { kind: "person.hire", person: lina, email: null, invite: true },
+    ]) {
+      const refused = HrChange.safeParse(body);
+      expect(refused.success).toBe(false);
+      expect(refused.error?.issues.map((i) => i.message)).toContain("invite_needs_email");
+    }
+    // The standalone shape keeps its defaults (the union adds the rule).
+    expect(HrHireChange.safeParse({ person: lina }).success).toBe(true);
+    // Never a role, a status or a linked account from the model.
+    expect(
+      HrChange.safeParse({ kind: "person.hire", person: lina, invite: false, role: "admin" }).success,
+    ).toBe(false);
+    expect(
+      HrChange.safeParse({
+        kind: "person.hire",
+        person: { ...lina, userId: "00000000-0000-4000-8000-000000000001" },
+        invite: false,
+      }).success,
+    ).toBe(false);
   });
 
   it("onboarding vocabulary: five invitation states, four issues, view and summary round-trip", () => {

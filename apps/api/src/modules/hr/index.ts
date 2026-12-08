@@ -1,5 +1,6 @@
 import type { ApiModule, App, Core } from "../../core";
 import type { ApprovalService } from "../approval";
+import type { InvitationService } from "../identity";
 import { createPermissionService } from "../organization";
 import type { OnlineSet } from "../realtime";
 import { registerHrAbsenceRoutes } from "./absence-routes";
@@ -29,6 +30,11 @@ export interface HrModuleDeps {
    * someone's presence only when they are not online.
    */
   online: Pick<OnlineSet, "onlineUserIds">;
+  /**
+   * 07.21-03 (D-20, PD-03): identity's invitation service (the app builds ONE and shares it). The `hr.onboarding_notify`
+   * invite step creates a confirmed hire's invitation through it, as the deciding manager, outside any HR transaction.
+   */
+  invitations: Pick<InvitationService, "createInvitation" | "findPending" | "getInvitation">;
 }
 
 export interface HrModule {
@@ -46,7 +52,12 @@ export interface HrModule {
 export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
   const perms = createPermissionService(core);
   registerHrDecisions(core, deps.approvals, { perms });
-  registerHrJobs(core, { approvals: deps.approvals, perms, online: deps.online });
+  registerHrJobs(core, {
+    approvals: deps.approvals,
+    perms,
+    online: deps.online,
+    invitations: deps.invitations,
+  });
   return {
     agent: createHrAgentService(core, perms),
     module: {

@@ -1,5 +1,5 @@
 import type { FakeFxControl, FakeFxState } from "../../../infra/fake-model/fake-fx.mjs";
-import type { TestClient, TestStack } from "./testing";
+import { TestClient, type TestStack } from "./testing";
 import { type AiStack, startAiStack, startFakeModel } from "./testing-ai";
 import { invite } from "./testing-workzone";
 
@@ -143,4 +143,70 @@ export function addTerms(client: TestClient, personId: string, body: Json = {}):
     200,
     "POST /hr/people/:id/terms",
   );
+}
+
+/** What `hire` needs of an HR agent stack (`startHrAgentStack`): the cell, a turn, the DM and the superuser. */
+export interface HireStack {
+  admin: TestClient;
+  agentId: string;
+  su: { query(q: string, params?: unknown[]): Promise<{ rows: Json[] }> };
+  cell(path: string, body: unknown): Promise<Res>;
+  turnOf(who: TestClient, conversationId: string, agentId: string, body?: string): Promise<Json>;
+  dmWith(who: TestClient, agentId: string): Promise<string>;
+}
+
+/** The fictional hire of 07.21: Lina Sol, from 1 Feb 2027, with an email (so an invitation by default). */
+export const LINA_HIRE = {
+  kind: "person.hire",
+  person: { displayName: "Lina Sol", startDate: "2027-02-01", groupIds: [] as string[] },
+  email: "lina.sol@example.test",
+};
+
+/**
+ * 07.21-03 (D-01, PD-02): a manager (`by`, the admin by default) tells the HR agent about a hire in their DM: the cell
+ * proposes `change` (Lina Sol by default) through `POST /agent-channel/v1/hr/propose`; unless `decide: false`, the same
+ * manager confirms the card through `POST /api/v1/approvals/:id/decision`. Returns the approval and the decision.
+ */
+export async function hire(
+  s: HireStack,
+  over: { by?: TestClient; change?: Json; decide?: boolean } = {},
+): Promise<{ approvalId: string; decision: Res | null }> {
+  const by = over.by ?? s.admin;
+  const dm = await s.dmWith(by, s.agentId);
+  const turn = await s.turnOf(by, dm, s.agentId);
+  const proposed = await s.cell("/hr/propose", {
+    eventId: turn.eventId,
+    agentId: (turn.agent as { id: string }).id,
+    change: over.change ?? LINA_HIRE,
+  });
+  if (proposed.status !== 200 || proposed.body?.ok !== true) {
+    throw new Error(`propose: ${proposed.status} ${JSON.stringify(proposed.body)}`);
+  }
+  const approvalId = proposed.body.approvalId as string;
+  if (over.decide === false) return { approvalId, decision: null };
+  const [a] = (await s.su.query("select action_hash from app.approval_requests where id = $1", [approvalId]))
+    .rows;
+  const decision = await by.request("POST", `/api/v1/approvals/${approvalId}/decision`, {
+    outcome: "approved",
+    actionHash: a?.action_hash,
+  });
+  return { approvalId, decision };
+}
+
+/**
+ * 07.21-03 (D-20, PD-04): an anonymous visitor signs up through `POST /api/v1/invitations/:id/accept` with `name` and a
+ * fictional password. Returns the response and, on 200, the signed-in client and the new account's id.
+ */
+export async function acceptInvite(
+  stack: TestStack,
+  invitationId: string,
+  name: string,
+): Promise<{ res: Res; client: TestClient; userId: string | null }> {
+  const client = new TestClient(stack.baseUrl);
+  const res = await client.request("POST", `/api/v1/invitations/${invitationId}/accept`, {
+    name,
+    password: "a-fictional-long-password",
+  });
+  const user = res.status === 200 ? (res.body?.user as { id: string } | undefined) : undefined;
+  return { res, client, userId: user?.id ?? null };
 }

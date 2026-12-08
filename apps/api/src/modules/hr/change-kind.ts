@@ -14,6 +14,7 @@ import { createGroup, patchGroup } from "./groups";
 import { putInputs, readInputs } from "./inputs";
 import { termsInForce } from "./me";
 import { readAsHr } from "./month-kind";
+import { applyHire } from "./onboarding";
 import { createPayRoute, patchPayRoute } from "./pay-routes";
 import { createPerson, patchPerson, requirePerson } from "./people";
 import {
@@ -94,10 +95,20 @@ async function applyChange(
   tx: Tx,
   change: HrChange,
   actor: { userId: string; agentId: string },
+  proposalId: string,
 ): Promise<void> {
   switch (change.kind) {
     case "person.create":
       await createPerson(core, tx, change.person, actor.userId);
+      return;
+    case "person.hire":
+      // 07.21-03 (PD-02): an active person, its first terms and, with an email, the invite step (`onboarding.ts`).
+      await applyHire(tx, core, {
+        change,
+        deciderUserId: actor.userId,
+        agentId: actor.agentId,
+        proposalId,
+      });
       return;
     case "person.update":
       await patchPerson(core, tx, change.personId, change.patch);
@@ -317,10 +328,13 @@ export function changeKind(deps: {
           tx,
           async (sp): Promise<ApplyResult> => {
             try {
-              await applyChange(core, sp, change, {
-                userId: ctx.deciderUserId,
-                agentId: p.requestedByAgentId,
-              });
+              await applyChange(
+                core,
+                sp,
+                change,
+                { userId: ctx.deciderUserId, agentId: p.requestedByAgentId },
+                p.id,
+              );
               return { ok: true };
             } catch (err) {
               if (err instanceof HttpError) return { ok: false, code: err.code };
