@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Phase 07.17 complete, ready to plan Phase 1
-last_updated: "2026-12-08T15:14:14.863Z"
-last_activity: 2026-11-11
-last_activity_desc: Phase 07.17 complete, transitioned to Phase 1
-state_head: aaf3a1a53caff8b1b7801cb5f70c7c17fe9114d1
+stopped_at: Completed 07.18.1-01-PLAN.md
+last_updated: "2026-12-08T15:22:46.051Z"
+last_activity: 2026-12-08
+last_activity_desc: Phase 07.18.1 execution started
+state_head: e06d221fa3aa90671133806e23189a74315f38f1
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 510
+  completed_plans: 511
 ---
 
 # Project State
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Phase 07.17 — Automation fan-out and team mentions
+**Current focus:** Phase 07.18.1 — model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 
 ## Current Position
 
-Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — READY TO EXECUTE
-Plan: Not started
-Status: Executing (wave 1 done: plans 01–03)
-Last activity: 2026-11-11 — Phase 07.17.1 wave 1 done; main (PR #71: quick tasks 261111-gyk, 261111-hs9) merged in
+Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
+Plan: 2 of 17
+Status: Ready to execute
+Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -57,6 +57,11 @@ Progress: [░░░░░░░░░░] 0%
 - Trend: —
 
 *Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 07.18.1 P01 | 8min | 3 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -73,6 +78,9 @@ Recent decisions affecting current work:
 - [ADR-0005]: Local Runtime daemon is a standalone process (no Electron imports) supervised by the desktop app over a Unix socket / named pipe; built this way in Phase 1 (macOS); record the validation result in Phase 9.
 - [Scope 2026-10-02]: Owner widened Phase 1 for the investor demo: Slack-style channels + threads + @mentions instead of a shared AI chat, OpenClaw bots from MVP 0 (one-click, model fixed per bot), Work Zone with desktop app and Claude Code/Codex on each user's own subscription (BYO, never pooled), MinIO dropped from Phase 1, third DB role `ocw_auth` approved. Built per 01-BUILD-SPEC.md by parallel agents, bypassing plan-phase/execute-phase (owner delegated full control).
 - [Roadmap 2026-10-04]: Phase 1 re-mapped after a code audit and renamed MVP 0 — Collaborative Workspace Demo Slice: 28 full requirements + SLICE-05…18 (42); SLICE-01…04 and DEV-07 superseded; FOUND-05/06 → Phase 7, ORG-05 → Phase 2, RT-01 → Phase 3, MULTI-02/03/04/08 → Phase 6; Phase 4 adds object storage; Phases 6, 8, 9 renamed; v1 = 140 IDs, 135 active. Details: ROADMAP.md "Restructure 2026-10-04".
+- [Phase 07.18.1]: 07.18.1-01: modelProxyBaseUrl keeps a server path prefix and is built by the daemon from its own server URL (never on the wire)
+- [Phase 07.18.1]: 07.18.1-01: runtimeAccountState is the one device-surface rule (not installed > server preview > own login); update_needed blocks Start, so plan 11 must send it only where the device cannot otherwise run
+- [Phase 07.18.1]: 07.18.1-01: NewPoolAccount.kind follows the DB kind column until plan 05's migration adds server_chatgpt
 
 ### Pending Todos
 
@@ -124,6 +132,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-04
-Stopped at: Phase 07.17 complete, ready to plan Phase 1
+Last session: 2026-12-08T15:22:44.380Z
+Stopped at: Completed 07.18.1-01-PLAN.md
 Resume file: None
