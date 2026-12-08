@@ -498,33 +498,41 @@ describe("the agent explains the preview, templates remember the mapping, and th
       }),
     );
 
-  it("each preview's explanation is posted once in the manager's DM with the HR agent: counts and codes, no name", async () => {
+  it("only a preview that can be applied is explained, once, in the manager's DM: counts and codes, no name", async () => {
     const core = stack.built.core;
     await core.jobs.drain("hr.notify");
     const { importId } = await importAs(ada, adaDm, await onePerson("Kai Dunn", "2019-10"));
-    const first = expectOk(await preview(ada, importId));
-    expect(await core.jobs.drain("hr.notify")).toBe(1);
     const pointer = "Review it and confirm it in HR › People › Import.";
-    expect(await agentPosts(adaDm)).toContain(`${first.explanation}\n\n${pointer}`);
+    const before = (await agentPosts(adaDm)).length;
+    // Review WR-02: "Check columns" (no resolutions yet) is a preview with an unresolved name: nothing is explained.
+    const first = expectOk(await preview(ada, importId));
+    expect(first.preview.counts.unresolved).toBe(1);
+    expect(await core.jobs.drain("hr.notify")).toBe(0);
+    expect(await agentPosts(adaDm)).toHaveLength(before);
 
     const second = expectOk(await preview(ada, importId, { "kai dunn": { action: "create" } }));
-    expect(second.explanation).not.toBe(first.explanation);
+    expect(second.preview.counts).toMatchObject({ unresolved: 0, errors: 0 });
     expect(await core.jobs.drain("hr.notify")).toBe(1);
-    // A retried job is the same message.
-    await core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
-      core.jobs.sendInTx(tx, "hr.notify", {
-        organizationId: orgId,
-        monthId: null,
-        routeId: null,
-        step: "import_preview",
-        questionId: null,
-        importId,
-      }),
-    );
-    expect(await core.jobs.drain("hr.notify")).toBe(1);
+    expect(await agentPosts(adaDm)).toContain(`${second.explanation}\n\n${pointer}`);
+    // A retried job is the same message; a job for a superseded preview posts nothing.
+    for (const previewHash of [second.previewHash, first.previewHash]) {
+      await core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+        core.jobs.sendInTx(tx, "hr.notify", {
+          organizationId: orgId,
+          monthId: null,
+          routeId: null,
+          step: "import_preview",
+          questionId: null,
+          importId,
+          previewHash,
+        }),
+      );
+    }
+    expect(await core.jobs.drain("hr.notify")).toBe(2);
     const posts = await agentPosts(adaDm);
-    expect(posts.filter((b) => b === `${first.explanation}\n\n${pointer}`)).toHaveLength(1);
+    expect(posts).toHaveLength(before + 1);
     expect(posts.filter((b) => b === `${second.explanation}\n\n${pointer}`)).toHaveLength(1);
+    expect(posts).not.toContain(`${first.explanation}\n\n${pointer}`);
     for (const body of posts) expect(body).not.toContain("Kai");
     expect(await audits("hr.notified")).toContainEqual(
       expect.objectContaining({ importId, step: "import_preview" }),

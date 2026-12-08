@@ -493,15 +493,20 @@ export async function previewImport(
       resourceId: now.id,
       metadata: { importId: now.id, counts: preview.counts },
     });
-    // PD-09: the HR agent explains it in the manager's DM (`hr.notify { import_preview }`, ids only).
-    await deps.core.jobs.sendInTx(tx, "hr.notify", {
-      organizationId: now.organizationId,
-      monthId: null,
-      routeId: null,
-      step: "import_preview",
-      questionId: null,
-      importId: now.id,
-    });
+    // PD-09: the HR agent explains it in the manager's DM (`hr.notify { import_preview }`, ids and the hash only).
+    // Review WR-02: only a preview that can be applied (no unresolved name, no error) is explained; "Check columns"
+    // and every preview still waiting for a choice post nothing.
+    if (preview.counts.unresolved === 0 && preview.counts.errors === 0) {
+      await deps.core.jobs.sendInTx(tx, "hr.notify", {
+        organizationId: now.organizationId,
+        monthId: null,
+        routeId: null,
+        step: "import_preview",
+        questionId: null,
+        importId: now.id,
+        previewHash,
+      });
+    }
     return { importId: now.id, preview, previewHash, explanation: importExplanation(preview) };
   });
 }
