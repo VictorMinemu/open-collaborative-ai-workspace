@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  type CompleteServerChatgptSignInRequest,
   type Device,
   type DeviceSignIn,
   POOL_LIMITS,
@@ -9,6 +10,8 @@ import {
   type PoolSignInErrorCode,
   type ProviderAuthErrorCode,
   type ProviderAuthStatus,
+  type ServerChatgptSignInStart,
+  type StartServerChatgptSignInRequest,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -17,6 +20,7 @@ import {
   Bot,
   Check,
   Copy,
+  Globe,
   LogIn,
   type LucideIcon,
   RefreshCw,
@@ -38,6 +42,7 @@ import {
   DialogTitle,
 } from "@/components/ui/panel-dialog";
 import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import { useCopy } from "@/hooks/use-copy";
 import { accountLocationText, healthReasonText } from "@/lib/account-pool-format";
 import {
@@ -48,11 +53,19 @@ import {
   useBotPoolSignIn,
   useCancelBotPoolSignIn,
   useCancelDeviceSignIn,
+  useCompleteServerChatgptSignIn,
   useDeviceSignIn,
   useStartBotPoolSignIn,
   useStartDeviceSignIn,
+  useStartServerChatgptSignIn,
 } from "@/lib/account-pool-queries";
-import { errorMessage } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
+import {
+  type DesktopChatgptLoopbackPrepared,
+  type DesktopChatgptLoopbackResult,
+  desktopChatgptLoopback,
+  useDesktop,
+} from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 import { useDevices } from "@/lib/workzone-queries";
 
@@ -62,9 +75,16 @@ const TOUCH = "max-md:h-11";
 export const WHERE_QUESTION = "Where will this account be used?";
 const LABEL_HINT = "Usually the account's e-mail. Members see it.";
 
-export type Where = "bots" | "device";
+export type Where = "work_zone" | "bots" | "device";
 
 const WHERE_OPTIONS: Array<{ value: Where; label: string; description: string; icon: LucideIcon }> = [
+  // 07.18.1 (D-08): sealed on the server, served to Codex on every device through the model proxy.
+  {
+    value: "work_zone",
+    label: "For the Work Zone",
+    description: "Codex on every device, through the server. No sign-in on devices.",
+    icon: Globe,
+  },
   { value: "bots", label: "For bots", description: "Signs in inside the bots runtime.", icon: Bot },
   {
     value: "device",
@@ -202,9 +222,277 @@ function useNow(active: boolean, fixed?: number): number {
   return fixed ?? now;
 }
 
+// ---- "For the Work Zone": the server's own Sign in with ChatGPT (07.18.1, D-08) ----
+
 /**
- * Settings › Account pool › Add ChatGPT account (D-02, D-10): for bots (the sign-in runs inside the bots runtime) or
- * on a server device (Codex's device code runs there). The dialog shows the verification link and the one-time code
+ * What the admin reads for each refusal, in a member's Sign in with ChatGPT words; `restart` means the sign-in must
+ * begin again from Continue with ChatGPT (the server already used or dropped the flow).
+ */
+const SERVER_ERRORS: Record<string, { text: string; restart: boolean }> = {
+  invalid_redirect: {
+    text: "That isn't the right address. Paste the full address that starts with http://127.0.0.1.",
+    restart: false,
+  },
+  label_required: { text: "Type a label for the account.", restart: false },
+  state_mismatch: {
+    text: "That address belongs to an older sign-in. Continue with ChatGPT again and paste the new address.",
+    restart: true,
+  },
+  signin_cancelled: {
+    text: "The sign-in was cancelled in ChatGPT. Continue with ChatGPT to try again.",
+    restart: true,
+  },
+  sign_in_expired: { text: "This sign-in expired. Continue with ChatGPT to start again.", restart: true },
+  code_refused: {
+    text: "ChatGPT didn't accept this sign-in. Continue with ChatGPT to try again.",
+    restart: true,
+  },
+  plan_usage_disabled: {
+    text: "This ChatGPT account doesn't allow plan usage for apps. Use another account.",
+    restart: true,
+  },
+  chatgpt_unavailable: {
+    text: "ChatGPT sign-in isn't reachable right now. Try again in a moment.",
+    restart: true,
+  },
+};
+
+/** A refusal in plain words; anything unknown keeps the API's own sentence and the flow. */
+export function serverSignInError(err: unknown): { text: string; restart: boolean } {
+  const known = isApiError(err) ? SERVER_ERRORS[err.code] : undefined;
+  return known ?? { text: errorMessage(err), restart: false };
+}
+
+/** Why the desktop path handed over to pasting (the admin's own cancel needs no explanation). */
+const DESKTOP_FALLBACK: Record<Exclude<DesktopChatgptLoopbackResult, { ok: true }>["reason"], string | null> =
+  {
+    cancelled: null,
+    timeout: "The browser didn't come back in time. If you approved, paste the address from that tab.",
+    invalid_url: "The app couldn't open ChatGPT's sign-in page. Open it from the link and paste the address.",
+  };
+
+type OpenWindow = (url: string, target: string, features?: string) => Window | null;
+
+/**
+ * Web: the tab opens inside the click (no popup blocker, and no way back to this page: T-07.18.1-15-02), the API
+ * answers OpenAI's page, and the tab goes there. A blocked tab opens the page afterwards; a refused start closes it.
+ */
+export async function startServerSignInInTab(
+  open: OpenWindow,
+  start: () => Promise<ServerChatgptSignInStart>,
+): Promise<ServerChatgptSignInStart> {
+  const tab = open("about:blank", "_blank");
+  if (tab) tab.opener = null;
+  try {
+    const r = await start();
+    if (tab && !tab.closed) tab.location.href = r.authorizeUrl;
+    else open(r.authorizeUrl, "_blank", "noopener,noreferrer");
+    return r;
+  } catch (err) {
+    tab?.close();
+    throw err;
+  }
+}
+
+interface Loopback {
+  prepare(): Promise<DesktopChatgptLoopbackPrepared>;
+  await(flowToken: string, authorizeUrl: string): Promise<DesktopChatgptLoopbackResult>;
+  cancel(flowToken: string): Promise<void>;
+}
+
+/**
+ * Desktop app: prepare the one-shot 127.0.0.1 listener → start on its port → wait for the browser → complete. Null when
+ * the dialog closed meanwhile; `ok: false` hands over to pasting; an API refusal frees the listener and is rethrown.
+ */
+export async function runDesktopServerSignIn(
+  lb: Loopback,
+  calls: {
+    start(body: StartServerChatgptSignInRequest): Promise<ServerChatgptSignInStart>;
+    complete(body: CompleteServerChatgptSignInRequest): Promise<PoolAccount>;
+  },
+  target: { accountId: string | null; label: string },
+  on: { waiting(token: string | null): void; flow(flow: ServerChatgptSignInStart): void; live(): boolean },
+): Promise<
+  | { ok: true; account: PoolAccount }
+  | { ok: false; reason: Exclude<DesktopChatgptLoopbackResult, { ok: true }>["reason"] }
+  | null
+> {
+  let token: string | null = null;
+  try {
+    const prepared = await lb.prepare();
+    token = prepared.flowToken;
+    on.waiting(token);
+    const r = await calls.start({
+      ...(target.accountId ? { accountId: target.accountId } : {}),
+      redirectPort: prepared.port,
+    });
+    on.flow(r);
+    const result = await lb.await(token, r.authorizeUrl);
+    if (!on.live()) return null;
+    on.waiting(null);
+    if (!result.ok) return { ok: false, reason: result.reason };
+    const account = await calls.complete({
+      flowId: r.flowId,
+      redirectUrl: result.redirectUrl,
+      ...(target.accountId ? {} : { label: target.label }),
+    });
+    return { ok: true, account };
+  } catch (err) {
+    if (token) void lb.cancel(token).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** What the server sign-in view shows (the tests render it from this). */
+export interface ServerSignInState {
+  flow: ServerChatgptSignInStart | null;
+  address: string;
+  error: string | null;
+  /** The desktop listener waits for the browser. */
+  waiting: boolean;
+  /** The paste step is shown (the web, or the desktop path fell back). */
+  pasting: boolean;
+  starting: boolean;
+  connecting: boolean;
+}
+
+/**
+ * The member's Sign in with ChatGPT interaction (ADR-0017) against the pool's server routes: `begin` must run inside the
+ * click (the web path opens the tab there). Closing the dialog frees a waiting desktop listener.
+ */
+function useServerChatgptSignIn({
+  label,
+  accountId,
+  initialError,
+  onConnected,
+}: {
+  label: string;
+  accountId: string | null;
+  initialError?: string;
+  onConnected: (account: PoolAccount) => void;
+}) {
+  const start = useStartServerChatgptSignIn();
+  const complete = useCompleteServerChatgptSignIn();
+  const loopback = desktopChatgptLoopback(useDesktop());
+  const [flow, setFlow] = useState<ServerChatgptSignInStart | null>(null);
+  const [address, setAddress] = useState("");
+  const [error, setError] = useState<string | null>(initialError ?? null);
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const [pasteFallback, setPasteFallback] = useState(false);
+  const live = useRef({ mounted: true, waiting: null as string | null, loopback });
+  live.current.loopback = loopback;
+  const connected = useRef(onConnected);
+  connected.current = onConnected;
+
+  useEffect(() => {
+    live.current.mounted = true;
+    return () => {
+      const { waiting: token, loopback: lb } = live.current;
+      live.current.mounted = false;
+      if (token) void lb?.cancel(token).catch(() => undefined);
+    };
+  }, []);
+
+  function wait(token: string | null) {
+    live.current.waiting = token;
+    setWaiting(token);
+  }
+
+  function fail(err: unknown) {
+    const e = serverSignInError(err);
+    setError(e.text);
+    if (e.restart) {
+      setFlow(null);
+      setAddress("");
+    }
+  }
+
+  async function beginDesktop(lb: Loopback) {
+    setError(null);
+    try {
+      const r = await runDesktopServerSignIn(
+        lb,
+        { start: start.mutateAsync, complete: complete.mutateAsync },
+        { accountId, label: label.trim() },
+        { waiting: wait, flow: setFlow, live: () => live.current.mounted },
+      );
+      if (!r) return;
+      if (r.ok) return connected.current(r.account);
+      setPasteFallback(true);
+      setError(DESKTOP_FALLBACK[r.reason]);
+    } catch (err) {
+      if (!live.current.mounted) return;
+      wait(null);
+      setPasteFallback(true);
+      fail(err);
+    }
+  }
+
+  function begin() {
+    if (loopback && !pasteFallback) {
+      void beginDesktop(loopback);
+      return;
+    }
+    setError(null);
+    startServerSignInInTab(
+      (url, target, features) => window.open(url, target, features),
+      () => start.mutateAsync(accountId ? { accountId } : {}),
+    ).then(
+      (r) => {
+        if (live.current.mounted) setFlow(r);
+      },
+      (err) => {
+        if (live.current.mounted) setError(serverSignInError(err).text);
+      },
+    );
+  }
+
+  async function connect() {
+    if (!flow || !address.trim()) return;
+    setError(null);
+    try {
+      const account = await complete.mutateAsync({
+        flowId: flow.flowId,
+        redirectUrl: address.trim(),
+        ...(accountId ? {} : { label: label.trim() }),
+      });
+      connected.current(account);
+    } catch (err) {
+      if (live.current.mounted) fail(err);
+    }
+  }
+
+  const state: ServerSignInState = {
+    flow,
+    address,
+    error,
+    waiting: waiting !== null,
+    pasting: !loopback || pasteFallback,
+    starting: start.isPending,
+    connecting: complete.isPending,
+  };
+  return {
+    state,
+    /** Past Continue with ChatGPT: the steps view replaces the form. */
+    active: flow !== null || waiting !== null,
+    begin,
+    connect: () => void connect(),
+    setAddress(value: string) {
+      setAddress(value);
+      // After a "start again" error there is no sign-in to complete: keep saying why Connect is off.
+      if (error && flow) setError(null);
+    },
+    clearError: () => setError(null),
+    cancelWaiting() {
+      if (waiting) void loopback?.cancel(waiting).catch(() => undefined);
+    },
+  };
+}
+
+/**
+ * Settings › Account pool › Add ChatGPT account (D-02, D-10): for the Work Zone (07.18.1 D-08: the server's own Sign in
+ * with ChatGPT, as a member's; the account is sealed on the server and serves Codex on every device through the model
+ * proxy), for bots (the sign-in runs inside the bots runtime) or on a server device (Codex's device code runs there). The dialog shows the verification link and the one-time code
  * and closes once the account is connected. Closing it while a sign-in runs cancels the sign-in, and the code leaves
  * the page (T-07.18-15-02). `reconnecting` (07.13.1.1.1, D-08): the same flow for one existing account, signed in
  * again where it lives (the bots runtime or its own device), never a second account.
@@ -237,7 +525,7 @@ export function ChatgptAccountForm({
   reconnecting = null,
 }: {
   onDone: () => void;
-  initial?: { where?: Where; label?: string; deviceId?: string };
+  initial?: { where?: Where; label?: string; deviceId?: string; serverError?: string };
   reconnecting?: PoolAccount | null;
 }) {
   const qc = useQueryClient();
@@ -251,10 +539,12 @@ export function ChatgptAccountForm({
   const fixedWhere: Where | null = reconnecting
     ? reconnecting.kind === "device_slot"
       ? "device"
-      : "bots"
+      : reconnecting.kind === "server_chatgpt"
+        ? "work_zone"
+        : "bots"
     : null;
   const fixedDevice = reconnecting?.kind === "device_slot" ? reconnecting.device : null;
-  const [where, setWhere] = useState<Where>(fixedWhere ?? initial?.where ?? "bots");
+  const [where, setWhere] = useState<Where>(fixedWhere ?? initial?.where ?? "work_zone");
   const [label, setLabel] = useState(reconnecting?.label ?? initial?.label ?? "");
   const [picked, setPicked] = useState<string | null>(initial?.deviceId ?? null);
   const [signing, setSigning] = useState(false);
@@ -275,6 +565,19 @@ export function ChatgptAccountForm({
   const byCommand = !reconnecting && where === "device" && chosen?.command === true;
   const deviceOffline = reconnecting?.kind === "device_slot" && !fixedDevice?.online;
   const command = byCommand ? codexAddCommand(label) : null;
+  const server = useServerChatgptSignIn({
+    label,
+    accountId: reconnecting?.id ?? null,
+    initialError: initial?.serverError,
+    onConnected: () => {
+      if (reconnecting) {
+        toast.success("ChatGPT account reconnected", { description: "It's back in the rotation." });
+      } else {
+        toast.success("ChatGPT account added", { description: "It's in the pool and ready to use." });
+      }
+      onDone();
+    },
+  });
 
   const botFlow = useBotPoolSignIn(signing && where === "bots");
   const deviceFlow = useDeviceSignIn(deviceId, signing && where === "device");
@@ -290,10 +593,14 @@ export function ChatgptAccountForm({
     error: null,
   };
   const running = signing && (shown.state === "starting" || shown.state === "pending");
-  const starting = startBot.isPending || startDevice.isPending;
+  const starting = startBot.isPending || startDevice.isPending || server.state.starting;
   const labelOk = PoolLabel.safeParse(label).success;
   const canStart =
-    labelOk && (where === "bots" || (deviceId !== null && !byCommand && !deviceOffline)) && !starting;
+    labelOk &&
+    (where === "bots" || where === "work_zone" || (deviceId !== null && !byCommand && !deviceOffline)) &&
+    !starting;
+  const workZone = where === "work_zone";
+  const startText = workZone ? "Continue with ChatGPT" : "Start sign-in";
 
   // Closing the dialog mid-flow (Escape, the X, the backdrop) cancels the sign-in and drops the code.
   const live = useRef({ running, where, deviceId, stopped: false, reconnect: !!reconnecting });
@@ -364,7 +671,35 @@ export function ChatgptAccountForm({
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (canStart) void start();
+    if (!canStart) return;
+    // Inside the click: the web path opens ChatGPT's tab before the API answers.
+    if (workZone) server.begin();
+    else void start();
+  }
+
+  const serverError =
+    workZone && server.state.error ? (
+      <p role="alert" className="text-destructive text-sm" data-testid="chatgpt-server-error">
+        {server.state.error}
+      </p>
+    ) : null;
+
+  if (workZone && server.active) {
+    return (
+      <ServerChatgptFlow
+        title={reconnecting ? `Reconnect “${reconnecting.label}”` : `Sign in ${label.trim()}`}
+        description={
+          reconnecting
+            ? "Sealed on the server. Sign in with the same ChatGPT account."
+            : "Sealed on the server. Use the ChatGPT account you want to add."
+        }
+        state={server.state}
+        onAddress={server.setAddress}
+        onCancelWaiting={server.cancelWaiting}
+        onConnect={server.connect}
+        onCancel={onDone}
+      />
+    );
   }
 
   if (signing) {
@@ -423,6 +758,7 @@ export function ChatgptAccountForm({
               {startError}
             </p>
           ) : null}
+          {serverError}
         </DialogBody>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onDone} className={TOUCH}>
@@ -430,7 +766,7 @@ export function ChatgptAccountForm({
           </Button>
           <Button type="submit" disabled={!canStart} className={TOUCH} data-testid="chatgpt-account-start">
             {starting ? <Spinner /> : <LogIn />}
-            Start sign-in
+            {startText}
           </Button>
         </DialogFooter>
       </form>
@@ -457,6 +793,8 @@ export function ChatgptAccountForm({
                   data-testid={`chatgpt-where-${o.value}`}
                   className={cn(
                     "flex cursor-pointer items-start gap-3 rounded-xl border bg-card p-3.5 shadow-xs transition-colors has-focus-visible:ring-[3px] has-focus-visible:ring-ring/40",
+                    // The Work Zone option spans the row; bots and a device share the next one.
+                    o.value === "work_zone" && "sm:col-span-2",
                     on && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
                   )}
                 >
@@ -468,6 +806,7 @@ export function ChatgptAccountForm({
                     onChange={() => {
                       setWhere(o.value);
                       setStartError(null);
+                      server.clearError();
                     }}
                     className="sr-only"
                   />
@@ -532,6 +871,7 @@ export function ChatgptAccountForm({
             onChange={(e) => {
               setLabel(e.target.value);
               setStartError(null);
+              server.clearError();
             }}
             maxLength={POOL_LIMITS.labelMax}
             placeholder="ops@acme.com"
@@ -543,6 +883,7 @@ export function ChatgptAccountForm({
           />
         </FormField>
         {byCommand ? <DeviceCommand deviceName={deviceName} command={command} /> : null}
+        {serverError}
       </DialogBody>
       <DialogFooter>
         {byCommand ? (
@@ -556,7 +897,7 @@ export function ChatgptAccountForm({
             </Button>
             <Button type="submit" disabled={!canStart} className={TOUCH} data-testid="chatgpt-account-start">
               {starting ? <Spinner /> : <LogIn />}
-              Start sign-in
+              {startText}
             </Button>
           </>
         )}
@@ -565,9 +906,135 @@ export function ChatgptAccountForm({
   );
 }
 
+/**
+ * "For the Work Zone" after Continue with ChatGPT (07.18.1 D-08): ChatGPT's tab is open, then the admin pastes the
+ * 127.0.0.1 address it ends on; in the desktop app the browser comes back by itself, with pasting as the way out.
+ */
+export function ServerChatgptFlow({
+  title,
+  description,
+  state: s,
+  onAddress,
+  onCancelWaiting,
+  onConnect,
+  onCancel,
+}: {
+  title: string;
+  description?: string;
+  state: ServerSignInState;
+  onAddress: (value: string) => void;
+  onCancelWaiting: () => void;
+  onConnect: () => void;
+  onCancel: () => void;
+}) {
+  const inputId = useId();
+  const errorId = useId();
+  const error = s.error ? (
+    <p id={errorId} role="alert" className="text-destructive text-sm" data-testid="chatgpt-server-error">
+      {s.error}
+    </p>
+  ) : null;
+  return (
+    <div className="flex min-h-0 flex-col">
+      <DialogHeader>
+        <DialogTitle>{title}</DialogTitle>
+        {description ? <DialogDescription>{description}</DialogDescription> : null}
+      </DialogHeader>
+      <DialogBody className="grid gap-4">
+        <ol className="grid gap-4">
+          <li className="grid gap-2">
+            <span className="flex items-center gap-2 font-medium text-sm">
+              <StepNumber n={1} /> Sign in to ChatGPT
+            </span>
+            {s.waiting ? (
+              <div
+                role="status"
+                data-testid="chatgpt-server-waiting"
+                className="flex flex-wrap items-center gap-x-3 gap-y-2 text-muted-foreground text-sm"
+              >
+                <span className="flex items-center gap-2">
+                  <Spinner />
+                  Waiting for ChatGPT in your browser…
+                </span>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  onClick={onCancelWaiting}
+                  className="h-auto px-0 font-medium text-foreground max-md:min-h-11"
+                >
+                  Paste the address instead
+                </Button>
+              </div>
+            ) : s.flow ? (
+              <p className="text-muted-foreground text-sm">
+                ChatGPT opened in a new tab.{" "}
+                <a
+                  href={s.flow.authorizeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 font-medium text-foreground underline-offset-2 hover:underline"
+                >
+                  Open it again
+                  <ArrowUpRight aria-hidden className="size-3" />
+                </a>
+              </p>
+            ) : null}
+          </li>
+          {s.pasting ? (
+            <li className="grid gap-2">
+              <label htmlFor={inputId} className="flex items-center gap-2 font-medium text-sm">
+                <StepNumber n={2} /> Paste the address from that tab
+              </label>
+              <p className="text-muted-foreground text-sm leading-relaxed">
+                After you approve, the tab shows a page that can't be reached at{" "}
+                <span className="font-mono text-[12.5px] text-foreground">127.0.0.1</span>. That's expected:
+                copy the full address from its address bar and paste it here.
+              </p>
+              <Textarea
+                id={inputId}
+                data-testid="chatgpt-redirect-input"
+                value={s.address}
+                onChange={(e) => onAddress(e.target.value)}
+                placeholder="http://127.0.0.1:1455/auth/callback?code=…"
+                spellCheck={false}
+                autoCapitalize="off"
+                autoComplete="off"
+                rows={3}
+                aria-invalid={s.error ? true : undefined}
+                aria-describedby={s.error ? errorId : undefined}
+                className="min-h-20 resize-none break-all font-mono text-[12.5px]"
+              />
+              {error}
+            </li>
+          ) : null}
+        </ol>
+        {s.pasting ? null : error}
+      </DialogBody>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={s.connecting} className={TOUCH}>
+          Cancel
+        </Button>
+        {s.pasting ? (
+          <Button
+            type="button"
+            onClick={onConnect}
+            disabled={!s.flow || !s.address.trim() || s.connecting || s.waiting}
+            className={TOUCH}
+            data-testid="chatgpt-server-connect"
+          >
+            {s.connecting ? <Spinner /> : null}
+            Connect
+          </Button>
+        ) : null}
+      </DialogFooter>
+    </div>
+  );
+}
+
 /** The account a Reconnect signs in again: its label, where it lives and why it needs it. */
 function ReconnectTarget({ account: a }: { account: PoolAccount }) {
-  const Icon = a.kind === "device_slot" ? Server : Bot;
+  const Icon = a.kind === "device_slot" ? Server : a.kind === "server_chatgpt" ? Globe : Bot;
   const reason = healthReasonText(a.needsSignInReason);
   return (
     <div

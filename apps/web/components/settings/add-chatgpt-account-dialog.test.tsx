@@ -604,14 +604,21 @@ describe("For the Work Zone: the server's Sign in with ChatGPT (07.18.1-15, D-08
 
   it("desktop: prepare → start on the listener's port → wait → complete with the label, nothing to paste", async () => {
     const order: string[] = [];
+    /** Records the step, then answers `value`. */
+    const step =
+      <V,>(name: string, value: V) =>
+      async () => {
+        order.push(name);
+        return value;
+      };
     const lb = {
-      prepare: vi.fn(async () => (order.push("prepare"), { flowToken: "tok", port: 51123 })),
-      await: vi.fn(async () => (order.push("await"), { ok: true as const, redirectUrl: ADDRESS })),
+      prepare: vi.fn(step("prepare", { flowToken: "tok", port: 51123 })),
+      await: vi.fn(step("await", { ok: true as const, redirectUrl: ADDRESS })),
       cancel: vi.fn(async () => undefined),
     };
     const calls = {
-      start: vi.fn(async () => (order.push("start"), started)),
-      complete: vi.fn(async () => (order.push("complete"), serverAccount())),
+      start: vi.fn(step("start", started)),
+      complete: vi.fn(step("complete", serverAccount())),
     };
     const waiting: Array<string | null> = [];
     const result = await runDesktopServerSignIn(
