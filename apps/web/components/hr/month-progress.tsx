@@ -7,7 +7,7 @@ import {
   type HrPayoutProgress,
   type HrPayoutStatus,
 } from "@ocw/contracts";
-import { ArrowRightLeft, CheckCircle2, CircleAlert, Clock, RotateCcw } from "lucide-react";
+import { ArrowRightLeft, CheckCircle2, CircleAlert, Clock, ImageIcon, RotateCcw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,7 +20,14 @@ import {
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, isApiError } from "@/lib/api";
-import { instantDayMonthLabel, periodLabel, routeKindLabel } from "@/lib/hr-format";
+import {
+  instantDayMonthLabel,
+  periodLabel,
+  receiptLabel,
+  receivedSummary,
+  routeKindLabel,
+} from "@/lib/hr-format";
+import { receiptImageUrl } from "@/lib/hr-receipt-queries";
 import { cn } from "@/lib/utils";
 import { HR_TABLE, HrSection, TOUCH } from "./hr-section";
 
@@ -108,6 +115,54 @@ function PayoutStatus({ p, timeZone }: { p: HrPayoutProgress; timeZone: string |
   return <Badge variant={PAYOUT_VARIANT[p.status]}>{label}</Badge>;
 }
 
+// ── Receipts (07.21-15, D-24, D-28, PD-14) ───────────────────────────────────────────────────────────────────────
+
+/** A paid payout whose person has no workspace account: nobody can be asked (D-06). */
+export const NO_ACCOUNT_LABEL = "No account";
+
+/** One payout's receipt in words, as the API says it ("" before it is paid). */
+export function payoutReceiptText(p: HrPayoutProgress): string {
+  if (p.status === "paid" && p.hasAccount === false) return NO_ACCOUNT_LABEL;
+  return receiptLabel(p.receiptStatus, p.status);
+}
+
+/** The receipt cell: the state, the recipient's note on a problem, and the photo (read through the HR route). */
+function PayoutReceipt({ p }: { p: HrPayoutProgress }) {
+  const label = payoutReceiptText(p);
+  if (!label) return null;
+  const tone =
+    p.receiptStatus === "received"
+      ? "text-emerald-700 dark:text-emerald-400"
+      : p.receiptStatus === "problem"
+        ? "text-destructive"
+        : "text-muted-foreground";
+  const Icon =
+    p.receiptStatus === "received" ? CheckCircle2 : p.receiptStatus === "problem" ? CircleAlert : null;
+  return (
+    <span className="grid justify-items-start gap-1 text-sm">
+      <span className={cn("flex items-center gap-1.5", tone)}>
+        {Icon ? <Icon aria-hidden className="size-3.5 shrink-0" /> : null}
+        {label}
+      </span>
+      {p.receiptStatus === "problem" && p.receiptNote ? (
+        <span className="break-words text-[13px] text-muted-foreground">{`“${p.receiptNote}”`}</span>
+      ) : null}
+      {p.hasReceiptImage ? (
+        <a
+          href={receiptImageUrl(p.id)}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`View photo of ${p.payeeLabel}'s receipt (opens in a new tab)`}
+          className="inline-flex min-h-11 items-center gap-1.5 font-medium text-[13px] text-primary underline-offset-4 hover:underline sm:min-h-0"
+        >
+          <ImageIcon aria-hidden className="size-3.5 shrink-0" />
+          View photo
+        </a>
+      ) : null}
+    </span>
+  );
+}
+
 function FundingCard({
   funding,
   timeZone,
@@ -177,6 +232,8 @@ function RouteProgress({
 }) {
   const percent = route.total === 0 ? 0 : Math.round((route.done / route.total) * 100);
   const heading = `Payouts — ${route.done} of ${route.total} paid`;
+  // 07.21 answers carry `received`; an 07.20 answer keeps the old table (no receipt column).
+  const received = route.received;
   return (
     <HrSection
       title={route.name}
@@ -193,7 +250,14 @@ function RouteProgress({
       ) : null}
       <div className="grid gap-2.5">
         <div className="flex items-center justify-between gap-3">
-          <h3 className="font-semibold text-sm">{heading}</h3>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            <h3 className="font-semibold text-sm">{heading}</h3>
+            {received ? (
+              <p className="text-muted-foreground text-sm tabular-nums" data-testid="hr-progress-received">
+                {receivedSummary(received)}
+              </p>
+            ) : null}
+          </div>
           <div
             role="progressbar"
             aria-label={heading}
@@ -222,6 +286,11 @@ function RouteProgress({
                 <th scope="col" className={HR_TABLE.th}>
                   Status
                 </th>
+                {received ? (
+                  <th scope="col" className={HR_TABLE.th}>
+                    Receipt
+                  </th>
+                ) : null}
               </tr>
             </thead>
             <tbody className={HR_TABLE.body}>
@@ -236,6 +305,11 @@ function RouteProgress({
                   <td className={HR_TABLE.td}>
                     <PayoutStatus p={p} timeZone={timeZone} />
                   </td>
+                  {received ? (
+                    <td className={HR_TABLE.td}>
+                      <PayoutReceipt p={p} />
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
@@ -249,6 +323,7 @@ function RouteProgress({
                 <span className="shrink-0 tabular-nums">{formatMinor(p.amountMinor, p.currency)}</span>
               </div>
               <PayoutStatus p={p} timeZone={timeZone} />
+              {received ? <PayoutReceipt p={p} /> : null}
             </li>
           ))}
         </ul>
