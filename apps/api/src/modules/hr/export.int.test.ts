@@ -438,3 +438,60 @@ describe("exports are limited to 10 a minute per user", () => {
     expect((await download(admin, "2032-03")).status).toBe(200);
   });
 });
+
+describe("an imported month exports its history (PD-12)", () => {
+  it("says Imported, sums its stored lines per currency, lists them on a Lines sheet and has no payouts", async () => {
+    const period = "2031-11";
+    const [m] = await rows(
+      `insert into app.hr_months (organization_id, period, status, confirmation_seq, imported_at, confirmed_at,
+                                  closed_at)
+         values ($1, $2, 'closed', 1, now(), now(), now()) returning id`,
+      [orgId, period],
+    );
+    const line = (
+      personId: string,
+      amountMinor: number,
+      stage = "confirmed",
+      breakdown = "Imported from Excel",
+    ) =>
+      su.query(
+        `insert into app.hr_ledger (organization_id, month_id, period, person_id, kind, stage, amount_minor, currency,
+                                    breakdown, source, confirmation_seq)
+           values ($1, $2, $3, $4, 'base', $5, $6, 'USD', $7, 'import', case when $5 = 'confirmed' then 1 end)`,
+        [orgId, m!.id, period, personId, stage, amountMinor, breakdown],
+      );
+    await line(ids.lina!, 118_000, "confirmed", "=Imported 1180.00 USD");
+    await line(ids.kai!, 70_050);
+    // An agreed line waiting on the month is not part of its history.
+    await line(ids.kai!, 5_000, "agreed", "Adjustment not confirmed");
+
+    const file = await download(admin, period);
+    expect(file.status, Buffer.from(file.bytes).toString("utf8").slice(0, 300)).toBe(200);
+    expect(file.headers.get("content-disposition")).toMatch(/^attachment; filename="hr-2031-11\.xlsx"/);
+    const book = await readWorkbook(file.bytes);
+    expect(book.map((s) => s.name)).toEqual(["Summary", "Lines", "Payouts"]);
+
+    const summary = sheet(book, "Summary");
+    expect(values(rowOf(summary, "Status")!).slice(0, 2)).toEqual(["Status", "Paid"]);
+    expect(values(rowOf(summary, "Source")!).slice(0, 2)).toEqual(["Source", "Imported"]);
+    const header = summary.rows.findIndex((r) => r[0]?.value === "Route");
+    expect(summary.rows.slice(header + 1).map((r) => values(r).slice(0, 3))).toEqual([
+      ["Lines", "USD", 1880.5],
+    ]);
+
+    const lines = sheet(book, "Lines");
+    expect(lines.rows.slice(1).map((r) => values(r))).toEqual([
+      ["Lina Sol", "Base pay", "=Imported 1180.00 USD", 1180, "USD"],
+      ["Kai Dunn", "Base pay", "Imported from Excel", 700.5, "USD"],
+    ]);
+    expect(lines.rows[1]![2]!.type).toBe("string");
+
+    const payouts = sheet(book, "Payouts");
+    expect(values(payouts.rows[0]!)).toEqual(["No payouts were recorded for an imported month."]);
+    expect(payouts.rows).toHaveLength(1);
+    for (const s of book) for (const r of s.rows) for (const c of r) expect(c.type).not.toBe("formula");
+
+    const audited = await audits("hr.month_exported");
+    expect(audited.at(-1)).toEqual({ monthId: m!.id, period });
+  });
+});
