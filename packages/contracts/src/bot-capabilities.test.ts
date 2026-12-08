@@ -1124,8 +1124,8 @@ describe("07.17.1.1.2 tasks: the three task tools, the turn's task and agent.tas
   });
 });
 
-describe("07.19 hr: the eleven HR agent tools (D-30, PD-19)", () => {
-  it("are built-ins in D-30's order", () => {
+describe("07.19 hr: the thirteen HR agent tools (D-30, PD-19; 07.20 D-32)", () => {
+  it("are built-ins in D-30's order, then 07.20's time and absences", () => {
     expect([...HR_TOOL_NAMES]).toEqual([
       "ocw_hr_me",
       "ocw_hr_people",
@@ -1138,7 +1138,10 @@ describe("07.19 hr: the eleven HR agent tools (D-30, PD-19)", () => {
       "ocw_hr_fx_rate",
       "ocw_hr_propose",
       "ocw_hr_ask",
+      "ocw_hr_time",
+      "ocw_hr_absences",
     ]);
+    expect(HR_TOOL_NAMES).toHaveLength(13);
     expect([...HR_TOOL_NAMES]).toEqual([
       BUILTIN_TOOLS.hrMe,
       BUILTIN_TOOLS.hrPeople,
@@ -1151,10 +1154,12 @@ describe("07.19 hr: the eleven HR agent tools (D-30, PD-19)", () => {
       BUILTIN_TOOLS.hrFxRate,
       BUILTIN_TOOLS.hrPropose,
       BUILTIN_TOOLS.hrAsk,
+      BUILTIN_TOOLS.hrTime,
+      BUILTIN_TOOLS.hrAbsences,
     ]);
   });
 
-  it("reads, computations and propose are neither side-effecting nor untrusted; ask is side-effecting", () => {
+  it("reads, computations, propose, time and absences are neither side-effecting nor untrusted; ask is side-effecting", () => {
     const quiet = { untrustedOutput: false, sideEffecting: false };
     expect(HR_TOOL_FLAGS).toEqual({
       ocw_hr_me: quiet,
@@ -1168,6 +1173,8 @@ describe("07.19 hr: the eleven HR agent tools (D-30, PD-19)", () => {
       ocw_hr_fx_rate: quiet,
       ocw_hr_propose: quiet,
       ocw_hr_ask: { untrustedOutput: false, sideEffecting: true },
+      ocw_hr_time: quiet,
+      ocw_hr_absences: quiet,
     });
   });
 

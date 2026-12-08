@@ -2608,6 +2608,8 @@ describe("HR guidance (07.19 D-29, D-30, spec §2): one line when the turn carri
     "ocw_hr_fx_rate",
     "ocw_hr_propose",
     "ocw_hr_ask",
+    "ocw_hr_time",
+    "ocw_hr_absences",
   ];
   const LINE =
     "HR: every amount, date or HR fact you state must come from an ocw_hr_* answer; quote its text and breakdown, never compute. Personal HR data stays in a private chat with its owner or an HR manager.";
