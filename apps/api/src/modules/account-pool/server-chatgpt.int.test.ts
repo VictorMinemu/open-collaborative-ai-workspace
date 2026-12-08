@@ -3,7 +3,15 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type AiStack, startAiStack } from "../../testing-ai";
-import { chatgptServerSignInKey, PoolCredentialUnavailableError, serverChatgptAccessToken } from "./index";
+import {
+  chatgptServerSignInKey,
+  keepAliveServerChatgpt,
+  PoolCredentialUnavailableError,
+  SERVER_CHATGPT_KEEPALIVE_CRON,
+  serverChatgptAccessToken,
+  serverChatgptKeepAliveKey,
+  serverChatgptKeepAliveTick,
+} from "./index";
 
 /**
  * 07.18.1-08 (D-03, D-08, ADR-0055): the organization's server-held ChatGPT accounts. An admin signs a ChatGPT account
@@ -551,6 +559,164 @@ describe("serverChatgptAccessToken: the server is the only refresher, serialized
     const refreshes = (await stats()).refresh;
     expect(await refusal(tokenFor(id))).toBe("needs_sign_in");
     expect((await stats()).refresh).toBe(refreshes);
+  });
+});
+
+// ---------------------------------------------------------------- Task 3: the server's own keep-alive (ADR-0048)
+
+const KEEPALIVE_JOB = "account_pool.server_chatgpt_keepalive";
+
+describe("the server keeps its ChatGPT pool accounts alive, never with a model call (D-03, ADR-0048)", () => {
+  const ids = { dueA: "", freshA: "", dueB: "", freshB: "" };
+  const target = (org: string, accountId: string) => ({ organizationId: org, accountId });
+  const keepAlive = (org: string, accountId: string) =>
+    keepAliveServerChatgpt(stack.built.core, target(org, accountId));
+  /** Last refreshed `days` ago, its access token valid for 5 more days (only the idle rule can make it due). */
+  const age = (id: string, days: number) =>
+    su.query(
+      `update app.account_pool_accounts set last_refresh_at = now() - make_interval(days => $2),
+         credential_expires_at = now() + interval '5 days' where id = $1`,
+      [id, days],
+    );
+  const queued = async () =>
+    (
+      await su.query(
+        "select data, singleton_key, start_after from pgboss.job where name = $1 and state = 'created' order by created_on",
+        [KEEPALIVE_JOB],
+      )
+    ).rows as Json[];
+
+  beforeAll(async () => {
+    // Refreshed tokens live 5 days here, so a refreshed account is not due again the same day.
+    await scenario({ expires_in: 5 * 86_400 });
+    ids.dueA = (await signIn(victor, "Keep A")).id;
+    ids.freshA = (await signIn(victor, "Fresh A")).id;
+    ids.dueB = (await signIn(eve, "Keep B")).id;
+    ids.freshB = (await signIn(eve, "Fresh B")).id;
+    // Every other server_chatgpt account (earlier tests) is not due; the four above decide this block.
+    await su.query(
+      `update app.account_pool_accounts set last_refresh_at = now(), credential_expires_at = now() + interval '5 days'
+        where kind = 'server_chatgpt'`,
+    );
+    await age(ids.dueA, 4);
+    await age(ids.dueB, 4);
+    await su.query("delete from pgboss.job where name = $1", [KEEPALIVE_JOB]);
+  });
+
+  afterAll(async () => {
+    await scenario({});
+  });
+
+  it("runs daily at a fixed UTC minute", () => {
+    expect(SERVER_CHATGPT_KEEPALIVE_CRON).toBe("37 3 * * *");
+  });
+
+  it("the tick enqueues exactly the due accounts of both organizations, one singleton job each, ids only", async () => {
+    const result = await serverChatgptKeepAliveTick(stack.built.core);
+    expect(result).toMatchObject({ listed: 2, queued: 2 });
+    const jobs = await queued();
+    expect(jobs.map((j) => j.data.accountId).sort()).toEqual([ids.dueA, ids.dueB].sort());
+    for (const j of jobs) {
+      expect(Object.keys(j.data).sort()).toEqual(["accountId", "organizationId"]);
+      expect(j.singleton_key).toBe(serverChatgptKeepAliveKey(j.data.accountId));
+    }
+    expect(jobs.find((j) => j.data.accountId === ids.dueA)?.data.organizationId).toBe(orgA);
+    expect(jobs.find((j) => j.data.accountId === ids.dueB)?.data.organizationId).toBe(orgB);
+    // A repeated tick adds no duplicate.
+    expect((await serverChatgptKeepAliveTick(stack.built.core)).queued).toBe(0);
+    expect(await queued()).toHaveLength(2);
+  });
+
+  it("each job forces one refresh under the lock; a second run the same day refreshes nothing", async () => {
+    const refreshes = (await stats()).refresh;
+    const before = { a: await rowOf(ids.dueA), b: await rowOf(ids.dueB) };
+    const oldA = await bundleOf(ids.dueA);
+    await su.query("update pgboss.job set start_after = now() where name = $1", [KEEPALIVE_JOB]);
+    expect(await stack.built.core.jobs.drain(KEEPALIVE_JOB)).toBe(2);
+    expect((await stats()).refresh).toBe(refreshes + 2);
+    for (const [id, prev] of [
+      [ids.dueA, before.a],
+      [ids.dueB, before.b],
+    ] as const) {
+      const row = await rowOf(id);
+      expect(Date.now() - new Date(row?.last_refresh_at).getTime()).toBeLessThan(60_000);
+      expect(row?.secret_id).not.toBe(prev?.secret_id);
+      expect(row?.credential_state).toBe("ok");
+    }
+    expect((await bundleOf(ids.dueA))?.refreshToken).not.toBe(oldA?.refreshToken);
+    expect(await bundleOf(ids.dueB, orgB)).not.toBeNull();
+
+    expect(await keepAlive(orgA, ids.dueA)).toBe("fresh");
+    expect((await serverChatgptKeepAliveTick(stack.built.core)).listed).toBe(0);
+    expect((await stats()).refresh).toBe(refreshes + 2);
+  });
+
+  it("an account that is not due is left alone, and a payload naming another organization's account is skipped", async () => {
+    const refreshes = (await stats()).refresh;
+    expect(await keepAlive(orgA, ids.freshA)).toBe("fresh");
+    expect(await keepAlive(orgB, ids.dueA)).toBe("skipped");
+    expect(await keepAlive(orgA, ids.dueB)).toBe("skipped");
+    expect(await keepAlive(orgA, randomUUID())).toBe("skipped");
+    expect((await stats()).refresh).toBe(refreshes);
+  });
+
+  it("an outage counts a transient failure and leaves the account for the next tick, logged with ids and codes only", async () => {
+    await age(ids.freshA, 4);
+    const before = await rowOf(ids.freshA);
+    await scenario({ expires_in: 5 * 86_400, token_unavailable: true });
+    try {
+      expect(await keepAlive(orgA, ids.freshA)).toBe("transient");
+    } finally {
+      await scenario({ expires_in: 5 * 86_400 });
+    }
+    const after = await rowOf(ids.freshA);
+    expect(after).toMatchObject({ credential_state: "ok", secret_id: before?.secret_id });
+    expect(after?.refresh_failures).toBe((before?.refresh_failures ?? 0) + 1);
+    expect(stack.logs.some((l) => l.includes(ids.freshA) && l.includes("temporarily_unavailable"))).toBe(
+      true,
+    );
+    // Still due: the next tick lists it again.
+    expect((await serverChatgptKeepAliveTick(stack.built.core)).listed).toBeGreaterThanOrEqual(1);
+    await su.query("delete from pgboss.job where name = $1", [KEEPALIVE_JOB]);
+    // The next success resets the count.
+    expect(await keepAlive(orgA, ids.freshA)).toBe("refreshed");
+    expect((await rowOf(ids.freshA))?.refresh_failures).toBe(0);
+  });
+
+  it("a dead grant during keep-alive takes the account out of rotation and alerts the admins", async () => {
+    await age(ids.freshB, 4);
+    const bundle = await bundleOf(ids.freshB, orgB);
+    await fetch(`${siwc()}/oauth/revoke`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        token: bundle?.refreshToken ?? "",
+        client_id: bundle?.clientId ?? "",
+      }).toString(),
+    });
+    await su.query("delete from app.stream_events where type = 'account_pool.alert'");
+    expect(await keepAlive(orgB, ids.freshB)).toBe("needs_sign_in");
+    expect(await rowOf(ids.freshB)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "refresh_failed",
+    });
+    const limited = (await auditRows(["account_pool.limited"], orgB)).filter(
+      (r) => r.resource_id === ids.freshB,
+    );
+    expect(limited).toHaveLength(1);
+    const alerts = (await su.query("select payload from app.stream_events where type = 'account_pool.alert'"))
+      .rows as Json[];
+    expect(alerts.map((a) => a.payload)).toEqual([
+      expect.objectContaining({ accountId: ids.freshB, reason: "needs_sign_in" }),
+    ]);
+    // Out of rotation: no further keep-alive, no listing.
+    expect(await keepAlive(orgB, ids.freshB)).toBe("skipped");
+    expect(
+      (await su.query("select id from app.due_server_chatgpt_accounts(1000, now())")).rows.map((r) => r.id),
+    ).not.toContain(ids.freshB);
+    // The admins' banner lists it until someone connects it again.
+    const banner = await ok(eve.request("GET", "/api/v1/account-pool/alerts"));
+    expect(JSON.stringify(banner)).toContain(ids.freshB);
   });
 });
 
