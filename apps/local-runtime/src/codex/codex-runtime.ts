@@ -78,6 +78,7 @@ import {
   catalogWithoutFastMode,
   type EventSink,
   type FullAccessGateOptions,
+  PROXY_RENEWAL_FAILED_MESSAGE,
   type ProxyCredential,
   type RuntimeAccount,
   type RuntimeCapabilities,
@@ -329,10 +330,13 @@ function slotOf(account: CodexAccount | null): SlotAccount | null {
   return account?.kind === "device_slot" ? account : null;
 }
 
-/** 07.18 (A-02 fallback): the session's thread could not resume under the next account. */
+/**
+ * 07.18 (A-02 fallback): the session's thread could not resume under the next account. Review clients IN-02: or under
+ * its renewed proxy credential (no account changed), with its own sentence.
+ */
 class AccountSwitchError extends RuntimeError {
-  constructor() {
-    super(ACCOUNT_SWITCH_FAILED_MESSAGE, "runtime_unavailable");
+  constructor(renewal = false) {
+    super(renewal ? PROXY_RENEWAL_FAILED_MESSAGE : ACCOUNT_SWITCH_FAILED_MESSAGE, "runtime_unavailable");
   }
 }
 
@@ -427,6 +431,8 @@ interface Session {
   launchedProxyExpiresAt: number | null;
   /** 07.18 (A-02): the app-server was stopped to change account; the next wake-up is the switch's resume. */
   switching: boolean;
+  /** Review clients IN-02: that stop only renewed the proxy credential (no account changed). */
+  renewing: boolean;
   /** 07.18 (PD-23): the last rate-limit windows Codex reported for the session's account (null = none yet). */
   windows: CodexWindows | null;
   /** 07.18 (PD-05): this turn already reported a limit (once per turn). */
@@ -752,6 +758,7 @@ export class CodexRuntime implements AgentRuntime {
       pendingAccount: undefined,
       launchedProxyExpiresAt: account?.kind === "proxy" ? Date.parse(account.expiresAt) : null,
       switching: false,
+      renewing: false,
       windows: null,
       limitReported: false,
       onAccountSignal: options.onAccountSignal ?? null,
@@ -1327,6 +1334,7 @@ export class CodexRuntime implements AgentRuntime {
         approvalsReviewer: resp.approvalsReviewer ?? null,
       };
       s.switching = false;
+      s.renewing = false;
       this.log.info("codex app-server woke a retired session", { sessionId: s.id });
       this.readRateLimits(s, releaseSlot);
     } catch (err) {
@@ -1334,7 +1342,7 @@ export class CodexRuntime implements AgentRuntime {
       s.dormant = true;
       await this.closeProcess(s, proc, peer, exited);
       // A-02: the thread did not resume under the new account. Never a fresh thread instead.
-      if (s.switching) throw new AccountSwitchError();
+      if (s.switching) throw new AccountSwitchError(s.renewing);
       throw err instanceof RuntimeError
         ? err
         : new RuntimeError(`codex app-server failed to resume: ${errorMessage(err)}`, "runtime_unavailable");
@@ -1349,6 +1357,7 @@ export class CodexRuntime implements AgentRuntime {
     }
     s.account = next;
     s.switching = true;
+    s.renewing = false;
     s.windows = null; // the readings were the previous account's
     if (s.dormant) return;
     s.dormant = true; // first, as in retireIdle(): a prompt arriving meanwhile wakes a new process
@@ -1377,6 +1386,7 @@ export class CodexRuntime implements AgentRuntime {
     // 07.18.1 (D-04): a proxy credential running low is replaced by the newest one, like an account switch (A-02).
     if (!s.dormant && proxyRenewalNeeded(s)) {
       s.switching = true;
+      s.renewing = true;
       s.dormant = true; // first, as in retireIdle(): a prompt arriving meanwhile wakes a new process
       await this.closeProcess(s, s.proc, s.peer, s.exited);
       this.log.info("codex app-server restarted for a proxy credential renewal", { sessionId: s.id });

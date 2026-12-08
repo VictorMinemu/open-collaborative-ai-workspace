@@ -72,6 +72,7 @@ import {
   catalogWithoutFastMode,
   type EventSink,
   type FullAccessGateOptions,
+  PROXY_RENEWAL_FAILED_MESSAGE,
   type ProxyCredential,
   type RuntimeAccount,
   type RuntimeCapabilities,
@@ -1030,8 +1031,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         // 07.18.1 (D-04): or a fresh proxy credential replaces one with less than 4 h left (Pitfall 8).
         const configured = s.pending?.permissionMode ?? s.configured.permissionMode;
         const mode = prompt.permissionMode ? minMode(configured, prompt.permissionMode) : configured;
+        const renewal = !accountSwitch(s);
         try {
-          await this.relaunch(s, mode, accountSwitch(s) ? "an account change" : "a proxy credential renewal");
+          await this.relaunch(s, mode, renewal ? "a proxy credential renewal" : "an account change");
         } catch (err) {
           this.log.warn("claude-code could not resume under the next account", {
             sessionId: s.id,
@@ -1039,7 +1041,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           });
           // No process runs now: the next turn tries to resume again (never a silent fresh start).
           s.dormant = true;
-          if (!s.stopping) this.emit(s, { type: "session.error", message: ACCOUNT_SWITCH_FAILED_MESSAGE });
+          // Review clients IN-02: a renewal changed no account, and says so.
+          const message = renewal ? PROXY_RENEWAL_FAILED_MESSAGE : ACCOUNT_SWITCH_FAILED_MESSAGE;
+          if (!s.stopping) this.emit(s, { type: "session.error", message });
           return false;
         }
       }

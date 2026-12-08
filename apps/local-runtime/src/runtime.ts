@@ -118,6 +118,13 @@ export const ACCOUNT_SWITCH_FAILED_MESSAGE =
   "This conversation could not continue on the next account. Start a new session.";
 
 /**
+ * 07.18.1 review clients IN-02: the same failure when the process was relaunched only to renew its proxy credential
+ * (no account changed).
+ */
+export const PROXY_RENEWAL_FAILED_MESSAGE =
+  "This conversation could not continue after its pool access was renewed. Start a new session.";
+
+/**
  * 07.18 (D-07, D-09, PD-05, PD-09): what an adapter reports about the account of a session. `limited` is sent before
  * the turn's `prompt.completed`, at most once per turn; `usage` whenever the runtime reports usage. Signals carry no
  * credential and no account e-mail; the daemon adds the account ref it stored.

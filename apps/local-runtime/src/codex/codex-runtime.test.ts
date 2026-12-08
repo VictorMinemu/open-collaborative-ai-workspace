@@ -9,6 +9,7 @@ import type { SessionBrowserTools } from "../browser/manager.js";
 import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
   type AccountSignal,
+  PROXY_RENEWAL_FAILED_MESSAGE,
   type RuntimeAccount,
   RuntimeError,
 } from "../runtime.js";
@@ -3126,7 +3127,7 @@ describe("CodexRuntime — proxy credential renewal and account transitions betw
     await runtime.stopAll();
   });
 
-  it("a renewal whose resume fails fails that turn with the A-02 message and starts no new thread", async () => {
+  it("a renewal whose resume fails fails that turn with the renewal sentence and starts no new thread (review clients IN-02)", async () => {
     const { start, runtime, servers, next, events } = poolSetup();
     await start(proxyAccount({ hoursLeft: 3 }));
     class NoThread extends FakeAppServer {
@@ -3144,7 +3145,7 @@ describe("CodexRuntime — proxy credential renewal and account transitions betw
     expect(methods(failing)).not.toContain("thread/start");
     expect(methods(failing)).not.toContain("turn/start");
     expect(events.filter((e) => e.type === "session.error")).toEqual([
-      { type: "session.error", message: ACCOUNT_SWITCH_FAILED_MESSAGE },
+      { type: "session.error", message: PROXY_RENEWAL_FAILED_MESSAGE },
     ]);
     expect(events.filter((e) => e.type === "prompt.completed")).toEqual([
       expect.objectContaining({ promptId: "p1", isError: true }),

@@ -904,6 +904,35 @@ describe("ClaudeCodeRuntime — proxy credential renewal and fallback between tu
     expect(old.queries).toHaveLength(2);
   });
 
+  it("review clients IN-02: a renewal relaunch that fails says the renewal failed, not an account change", async () => {
+    let launches = 0;
+    const ctx = setup({
+      prepare: (q) => {
+        prepareProbe(q);
+        launches++;
+        if (launches === 2) throw new Error("resume refused");
+      },
+    });
+    const first = await ctx.start("default", { account: proxyAccount("a", PROXY_TOKEN_1, inHours(3)) });
+    first.emit(init("default"));
+    await ctx.runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    first.emit(result());
+    await settle();
+    await ctx.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12)));
+    await ctx.runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    const errors = ctx.events.filter((e) => e.type === "session.error");
+    expect(errors).toEqual([
+      {
+        type: "session.error",
+        message:
+          "This conversation could not continue after its pool access was renewed. Start a new session.",
+      },
+    ]);
+    expect(JSON.stringify(ctx.events)).not.toContain(PROXY_TOKEN_2);
+  });
+
   it("an old launched credential without a newer one held keeps the process", async () => {
     const { runtime, queries } = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(3)]);
     await runtime.prompt("s1", { promptId: "p2", text: "two" });
