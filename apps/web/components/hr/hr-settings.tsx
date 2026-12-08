@@ -32,6 +32,8 @@ import {
 } from "@/lib/hr-queries";
 import { useMembers } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+import { AbsencePoliciesCard } from "./absence-policies-card";
+import { CalendarsCard } from "./calendars-card";
 import { GroupDialog } from "./group-dialog";
 import { HrManagersCard } from "./hr-managers-card";
 import { HR_TABLE, HrEmptyLine, HrSection, NATIVE_SELECT, TOUCH } from "./hr-section";
@@ -136,8 +138,10 @@ export function HrSettingsPanel() {
       )}
       <RoutesAndGroups />
       <HrManagersCard canManage={access.data.canManageManagers} />
-      {/* 07.20-17: time, the workers channel and the clock start date (managers only, like this whole panel). */}
+      {/* 07.20-17: time, workers channel, clock start, holidays and time-off policies (managers only, like this panel). */}
       <TimeSettings />
+      <CalendarsCard />
+      <AbsencePoliciesCard />
     </div>
   );
 }
