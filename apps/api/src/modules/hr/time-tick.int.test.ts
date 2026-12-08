@@ -751,3 +751,34 @@ describe("the presence question is re-decided when it posts; requested leave cou
     expect(bodies).not.toContain(managersUnclosedText("Nia Pell", addDays(d, 1), true));
   });
 });
+
+describe("a day closed and opened again is asked about again (07.20 LO-02)", () => {
+  it("the answered question does not block a new one once a correction voids the clock-out", async () => {
+    const pia = await timePerson("Pia Lorne", latamId);
+    const day = addDays(d, 1);
+    await seed(pia.personId, "clock_in", day, "09:00");
+    await tick(at(addDays(d, 2), "10:30"));
+    expect((await questionsOf(pia.personId)).map((x) => x.status)).toEqual(["open"]);
+    const outId = await seed(pia.personId, "clock_out", day, "17:00");
+    await tick(at(addDays(d, 3), "10:30"));
+    expect((await questionsOf(pia.personId)).map((x) => x.status)).toEqual(["answered"]);
+
+    const reopen = await admin.request("POST", "/api/v1/hr/time/corrections", {
+      personId: pia.personId,
+      date: day,
+      voidIds: [outId],
+      reason: "That clock-out was someone else's",
+    });
+    expect(reopen.status, JSON.stringify(reopen.body)).toBe(200);
+    await tick(at(addDays(d, 4), "10:30"));
+    const qs = await questionsOf(pia.personId);
+    expect(qs.map((x) => [x.day, x.status])).toEqual([
+      [day, "answered"],
+      [day, "open"],
+    ]);
+    expect(await notifyJobs("unclosed_day", qs[1]!.id)).toHaveLength(1);
+    // A later tick still asks only once while it is open.
+    await tick(at(addDays(d, 4), "11:30"));
+    expect(await questionsOf(pia.personId)).toHaveLength(2);
+  });
+});
