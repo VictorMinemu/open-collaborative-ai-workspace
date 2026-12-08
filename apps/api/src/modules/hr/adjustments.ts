@@ -3,6 +3,7 @@ import { hrLedger, hrMonths, type Tx, tenantOf } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
+import { assertNotOwnPay } from "./own-pay";
 import { rebuildProposedMonths } from "./stale";
 
 /**
@@ -62,6 +63,8 @@ export async function addAdjustment(
   body: HrAdjustmentCreate,
   actor: { userId: string | null; agentId?: string | null },
 ): Promise<HrAdjustment> {
+  // PD-16 (code review CR-02): nobody adds a ledger line to their own pay.
+  await assertNotOwnPay(tx, personId, actor.userId);
   await assertMonthOpen(tx, body.period);
   if (body.correctsMonthId) {
     const [corrected] = await tx

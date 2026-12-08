@@ -14,6 +14,7 @@ import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import { assertActiveMember } from "./access";
+import { assertNotOwnPay, assertOwnLinkAllowed } from "./own-pay";
 import { profileFieldsOf, readHrSettingsRow } from "./settings";
 import { rebuildProposedMonths } from "./stale";
 
@@ -264,6 +265,7 @@ export async function patchPerson(
   tx: Tx,
   id: string,
   body: HrPersonPatch,
+  actorUserId: string | null,
 ): Promise<HrPerson> {
   const row = await requirePerson(tx, id);
   const set: Partial<typeof hrPeople.$inferInsert> = {};
@@ -271,6 +273,8 @@ export async function patchPerson(
   const alreadyLinked = () =>
     new HttpError(409, "user_already_linked", "That member is already linked to another person");
   if (body.userId !== undefined && body.userId?.toLowerCase() !== row.userId?.toLowerCase()) {
+    // PD-16 (code review CR-02): never unlink, move or (once it has pay) link one's own record.
+    await assertOwnLinkAllowed(tx, row, body.userId, actorUserId);
     if (body.userId) {
       await assertActiveMember(tx, body.userId);
       const [taken] = await tx
@@ -347,6 +351,7 @@ export async function setPersonGroups(
   tx: Tx,
   id: string,
   groupIds: readonly string[],
+  actorUserId: string | null,
 ): Promise<HrPerson> {
   const row = await requirePerson(tx, id);
   const current = (await groupIdsOf(tx, [row.id])).get(row.id) ?? [];
@@ -354,6 +359,8 @@ export async function setPersonGroups(
   const added = wanted.filter((g) => !current.includes(g));
   const removed = current.filter((g) => !wanted.includes(g));
   if (added.length === 0 && removed.length === 0) return toPerson(row, current);
+  // PD-16 (code review CR-02): a group brings its raise rules, so nobody sets their own groups.
+  await assertNotOwnPay(tx, row.id, actorUserId);
   await assertLiveGroups(tx, added);
   if (removed.length > 0) {
     await tx
