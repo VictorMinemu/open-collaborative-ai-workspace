@@ -629,6 +629,18 @@ async function newCorrection(
   ]);
   return r.rows[0].id;
 }
+/** Inserts a correction under the lens inside `q`'s transaction (a manager's or a job's), then drops the lens. */
+async function asLensInsert(
+  q: Q,
+  person: string,
+  by: string | null,
+  step: "person" | "manager",
+): Promise<string> {
+  await q("select set_config('app.hr_lens', 'manage', true)");
+  const id = await newCorrection(q, person, by, step);
+  await q("select set_config('app.hr_lens', '', true)");
+  return id;
+}
 /** Inserts an absence as `q` and returns its id. */
 async function newAbsence(q: Q, person: string, by: string | null, status: string): Promise<string> {
   const r = await q(`${ABSENCE} returning id`, [
@@ -1012,6 +1024,27 @@ describe("HR time row policies as ocw_app (07.20 D-21, D-35, D-42, PD-08, PD-09,
     ).rejects.toThrow(/^hr: /);
   });
 
+  it("a person never withdraws a correction a manager asked for, at either step (review ME-01)", async () => {
+    for (const step of ["manager", "person"] as const) {
+      await expect(
+        asApp(ORG_A, M, async (q) => {
+          // A manager's correction of M's day (through the HR agent it waits at the manager's step).
+          const c = await asLensInsert(q, A_.pm, G, step);
+          await q("update app.hr_time_corrections set status = 'cancelled', step = null where id = $1", [c]);
+        }),
+        step,
+      ).rejects.toThrow("hr: only the person who asked withdraws this correction");
+    }
+    // Their own request and a job's proposal (no requester) stay theirs to withdraw.
+    for (const by of [M, null]) {
+      const done = await asApp(ORG_A, M, async (q) => {
+        const c = await asLensInsert(q, A_.pm, by, "person");
+        return q("update app.hr_time_corrections set status = 'cancelled', step = null where id = $1", [c]);
+      });
+      expect(done.rowCount, String(by)).toBe(1);
+    }
+  });
+
   it("an absence moves proposed → requested → approved | rejected | cancelled; a person never approves and its content never changes", async () => {
     await asApp(ORG_A, M, async (q) => {
       const a = await newAbsence(q, A_.pm, M, "proposed");
@@ -1165,15 +1198,15 @@ describe("HR time row policies as ocw_app (07.20 D-21, D-35, D-42, PD-08, PD-09,
 });
 
 describe("HR time functions (07.20 D-26, D-42, PD-09, PD-21)", () => {
-  it("app.due_hr_time_orgs lists organizations with an HR agent, ids only", async () => {
+  it("app.due_hr_time_orgs lists every organization with HR settings, agent or not, ids only (review CR-01)", async () => {
     const due = await asApp(ORG_B, null, (q) =>
       q("select * from app.due_hr_time_orgs(10)").then((r) => r.rows),
     );
-    expect(due).toEqual([{ organization_id: ORG_A }]);
-    const none = await asApp(ORG_B, null, (q) =>
+    expect(due).toEqual([ORG_A, ORG_B].sort().map((organization_id) => ({ organization_id })));
+    const one = await asApp(ORG_B, null, (q) =>
       q("select * from app.due_hr_time_orgs(0)").then((r) => r.rows),
     );
-    expect(none).toEqual([{ organization_id: ORG_A }]);
+    expect(one).toHaveLength(1);
   });
 
   it("both functions are SECURITY DEFINER as the migrator with a fixed search_path, executable by the app role only", async () => {
