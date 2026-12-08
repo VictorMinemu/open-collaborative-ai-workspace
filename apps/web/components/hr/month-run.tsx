@@ -8,17 +8,18 @@ import {
   type HrPayRoute,
   type Totals,
 } from "@ocw/contracts";
-import { AlertTriangle, CalendarClock, RefreshCw } from "lucide-react";
+import { AlertTriangle, CalendarClock, FileSpreadsheet, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, isApiError } from "@/lib/api";
+import { getRuntimeConfig } from "@/lib/config";
 import {
   anomalyText,
   currentPeriodIn,
@@ -317,6 +318,26 @@ function MonthFooter({
   );
 }
 
+/** The API route a month's workbook downloads from (07.21 D-26, PD-13): the browser follows it with its cookie. */
+export function monthExportUrl(period: string): string {
+  return `${getRuntimeConfig().apiUrl}/api/v1/hr/months/${encodeURIComponent(period)}/export.xlsx`;
+}
+
+/** "Export to Excel" (07.21 D-26, D-28): a plain download link styled as an outline button, 44 px on phones. */
+function ExportLink({ period }: { period: string }) {
+  return (
+    <a
+      href={monthExportUrl(period)}
+      download
+      data-testid="hr-month-export"
+      className={buttonVariants({ variant: "outline", size: "sm", className: cn(TOUCH, "max-sm:w-full") })}
+    >
+      <FileSpreadsheet aria-hidden />
+      Export to Excel
+    </a>
+  );
+}
+
 /** The Month tab once a month exists for the period (presentational; tested with static markup). */
 export function MonthRunView(p: MonthRunProps) {
   const { view } = p;
@@ -326,7 +347,10 @@ export function MonthRunView(p: MonthRunProps) {
     <div className="grid gap-4" data-testid="hr-month-run">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <PeriodPicker period={view.period} months={p.months} onPeriod={p.onPeriod} />
-        <MonthStepper status={view.status} />
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <MonthStepper status={view.status} />
+          {view.builtAt !== null || view.imported ? <ExportLink period={view.period} /> : null}
+        </div>
       </div>
       <KpiStrip view={view} totals={p.totals} />
       {open ? (

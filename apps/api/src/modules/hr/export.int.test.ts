@@ -98,7 +98,8 @@ const sheet = (book: ReadSheet[], name: string): ReadSheet => {
   if (!found) throw new Error(`no sheet ${name} in ${book.map((s) => s.name).join(", ")}`);
   return found;
 };
-const values = (r: readonly ReadCell[]) => r.map((c) => (c.value instanceof Date ? c.value.toISOString() : c.value));
+const values = (r: readonly ReadCell[]) =>
+  r.map((c) => (c.value instanceof Date ? c.value.toISOString() : c.value));
 /** The row whose first cell is `label`. */
 const rowOf = (s: ReadSheet, label: string) => s.rows.find((r) => r[0]?.value === label);
 
@@ -140,7 +141,13 @@ beforeAll(async () => {
       payByDay: 28,
     })
   ).id as string;
-  const person = async (key: string, displayName: string, amountMinor: number, route: string, userId?: string) => {
+  const person = async (
+    key: string,
+    displayName: string,
+    amountMinor: number,
+    route: string,
+    userId?: string,
+  ) => {
     ids[key] = (
       await addPerson(admin, { displayName, startDate: "2032-01-01", ...(userId ? { userId } : {}) })
     ).id as string;
