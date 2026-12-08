@@ -86,8 +86,8 @@ export const INVITE_ISSUE_TEXT: Partial<Record<HrInviteIssue, (name: string) => 
   already_member: (name) => `${inert(name)} already has an account here. Link it from their page.`,
 };
 
-/** `2026-12-15T10:00:00.000Z` → `15 Dec 2026`, the day in the organization's HR time zone. */
-function localDay(instant: string, timeZone: string): string {
+/** `2026-12-15T10:00:00.000Z` → `15 Dec 2026`, the day in the organization's HR time zone (12 reuses it). */
+export function localDay(instant: string, timeZone: string): string {
   const iso = new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
@@ -237,8 +237,15 @@ async function stillPending(
   }
 }
 
-/** PD-03: may `inviterId` invite `email` with role `standard` (and refresh someone else's pending invitation)? */
-async function mayInvite(deps: OnboardingNotifyDeps, auth: AuthContext, email: string): Promise<boolean> {
+/**
+ * PD-03: may `inviterId` invite `email` with role `standard` (and refresh someone else's pending invitation)? 07.21-12's
+ * Invite / Resend route asks the same question for the caller.
+ */
+export async function mayInvite(
+  deps: Pick<OnboardingNotifyDeps, "core" | "perms" | "invitations">,
+  auth: AuthContext,
+  email: string,
+): Promise<boolean> {
   const pending = await deps.invitations.findPending(auth, email);
   return deps.core.db.withTenant({ organizationId: auth.organizationId, userId: auth.userId }, async (tx) => {
     const principal = { kind: "user" as const, userId: auth.userId };
