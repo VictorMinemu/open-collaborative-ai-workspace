@@ -638,6 +638,38 @@ describe("ClaudeCodeRuntime — limits and usage of the session's account (07.18
   });
 });
 
+describe("ClaudeCodeRuntime — a proxied process reports no limit or usage (review clients WR-03)", () => {
+  it("stays silent after a mid-turn switch to the device login, then reports once relaunched on it", async () => {
+    const signals: AccountSignal[] = [];
+    const { runtime, queries, start } = setup({ prepare: prepareProbe });
+    const q = await start("default", {
+      account: proxyAccount("a", PROXY_TOKEN_1),
+      onAccountSignal: (sig) => signals.push(sig),
+    });
+    q.emit(init("default"));
+    await runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    // A prompt bringing the device's own login arrives while the proxied turn still runs.
+    await runtime.useAccount("s1", null);
+    q.emit({
+      type: "rate_limit_event",
+      rate_limit_info: { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: 1_795_000_000 },
+    });
+    q.emit({ ...result(), is_error: true, result: "You've hit your session limit · resets 4:45pm" });
+    await settle();
+    // The proxy owns that process's limits and usage (Pitfall 4).
+    expect(signals).toEqual([]);
+
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(2);
+    const own = queries[1] as FakeQuery;
+    own.emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day" } });
+    await settle();
+    expect(signals.map((x) => x.kind)).toContain("limited");
+  });
+});
+
 describe("ClaudeCodeRuntime — what is not an account limit (07.18-19 R1.1-R1.3)", () => {
   it("a rejected window served from overage, a per-minute 429 and reply text send only usage", async () => {
     const signals: AccountSignal[] = [];

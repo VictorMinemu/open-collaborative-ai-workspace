@@ -1288,6 +1288,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   private signal(s: Session, signal: AccountSignal): void {
+    // 07.18.1 (Pitfall 4), review clients WR-03: the proxy owns the limits and usage of a process launched through it,
+    // whatever account the newest prompt brought (the running CLI stays on the proxy until the next relaunch).
+    if (s.launchedKind === "proxy") return;
     try {
       s.onAccountSignal(signal);
     } catch (err) {
