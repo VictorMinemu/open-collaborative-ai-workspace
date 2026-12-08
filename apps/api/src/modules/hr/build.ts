@@ -28,6 +28,7 @@ import { loadEngineInput } from "./load";
 import { HR_MONTH_CONFIRM_KIND, headcountOf } from "./month-kind";
 import { askPayerForRate } from "./questions";
 import { readHrSettingsRow } from "./settings";
+import { timeCutoffFor } from "./time-load";
 
 /**
  * Phase 07.19 (D-09, D-27, D-28, D-34, PD-10, PD-11, PD-12, PD-17; ADR-0054): building a month.
@@ -118,10 +119,14 @@ export interface BuildDeps {
   perms: PermissionService;
 }
 
-/** The `hr.month_build` job (PD-10, PD-11): see the file comment. Ids only in; re-read inside the tenant. */
+/**
+ * The `hr.month_build` job (PD-10, PD-11): see the file comment. Ids only in; re-read inside the tenant. 07.20 (PD-18):
+ * `now` fixes the snapshot's time cutoff, min(period end, the organization's yesterday at `now`).
+ */
 export async function runBuild(
   deps: BuildDeps,
   data: { organizationId: string; monthId: string },
+  now?: Date,
 ): Promise<void> {
   const { core } = deps;
   // 07.19 review WR-12: the network first, in its own short transaction and without the month or its confirm locked:
@@ -183,7 +188,14 @@ export async function runBuild(
     let input: HrEngineInput;
     let output: HrEngineOutput;
     try {
-      input = await loadEngineInput(tx, { period: month.period, quotes: fx.quotes, routeIssues });
+      // 07.20 (D-40, PD-18, Pitfall 1): clock facts up to the organization's yesterday; later days count as worked
+      // and Confirm reloads with this same cutoff, so today's taps never stale the month.
+      input = await loadEngineInput(tx, {
+        period: month.period,
+        quotes: fx.quotes,
+        routeIssues,
+        timeCutoff: timeCutoffFor(month.period, settings.timeZone, now ?? new Date()),
+      });
       output = computeMonth(input);
     } catch (err) {
       // An invalid snapshot or an absurd amount is a failed build, never a month (07.19-04 notes).
