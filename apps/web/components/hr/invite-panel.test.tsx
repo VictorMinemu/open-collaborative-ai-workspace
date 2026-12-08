@@ -1,7 +1,8 @@
 import type { HrOnboardingView } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { InvitePanelView, type InvitePanelViewProps } from "./invite-panel";
+import { ApiRequestError } from "@/lib/api";
+import { InvitePanelView, type InvitePanelViewProps, inviteErrorText } from "./invite-panel";
 
 /** 07.21-12 (D-20, D-28, D-43, PD-05, PD-06): the Onboarding box on a person's page (managers). */
 
@@ -16,6 +17,9 @@ const text = (markup: string) =>
     .replace(/&quot;/g, '"')
     .replace(/\s+/g, " ")
     .trim();
+
+const labelFor = (html: string, id: string) =>
+  text(html.match(new RegExp(`<label[^>]*for="${id}"[^>]*>([\\s\\S]*?)</label>`))?.[1] ?? "");
 
 const pending: HrOnboardingView = {
   personId: ID(1),
@@ -117,5 +121,79 @@ describe("InvitePanelView: states (Task 1)", () => {
     const t = text(render({ ...pending, canInvite: false }));
     expect(t).toContain("Copy link");
     expect(t).not.toContain("Resend");
+  });
+});
+
+describe("InvitePanelView: Invite, Resend and Email it (Task 2)", () => {
+  const none: HrOnboardingView = {
+    ...pending,
+    invitation: { state: "none", issue: null, invitedAt: null, expiresAt: null, link: null },
+  };
+
+  it("the Invite form (Their email, Send invitation) shows for none, expired and unavailable when the viewer may invite", () => {
+    const expired: HrOnboardingView = {
+      ...pending,
+      invitation: { ...pending.invitation, state: "expired", link: null },
+    };
+    const unavailable: HrOnboardingView = {
+      ...none,
+      invitation: { ...none.invitation, state: "unavailable", issue: "failed" },
+    };
+    for (const view of [none, expired, unavailable]) {
+      const html = render(view);
+      expect(labelFor(html, "hr-invite-email-input")).toBe("Their email");
+      expect(html).toMatch(/<input[^>]*id="hr-invite-email-input"[^>]*type="email"/);
+      expect(text(html)).toContain("Send invitation");
+      expect(html).toMatch(
+        /data-testid="hr-invite-send"[^>]*class="[^"]*h-11|class="[^"]*h-11[^"]*"[^>]*data-testid="hr-invite-send"/,
+      );
+    }
+    expect(text(render(expired))).toContain("Resend");
+    expect(text(render(expired))).toContain("Invitation expired on 8 Feb 2027");
+    for (const view of [none, expired, unavailable]) {
+      expect(text(render({ ...view, canInvite: false }))).not.toContain("Send invitation");
+    }
+  });
+
+  it("pending: Resend and Email it, no Invite form; linked: none of them", () => {
+    const t = text(render({ ...pending, mailerAvailable: true }));
+    expect(t).toContain("Resend");
+    expect(t).toContain("Email it");
+    expect(t).not.toContain("Send invitation");
+    const linked = text(
+      render({
+        ...none,
+        linked: true,
+        canInvite: false,
+        profile: { state: "incomplete", missing: ["Address"] },
+      }),
+    );
+    expect(linked).not.toContain("Send invitation");
+    expect(linked).not.toContain("Resend");
+    expect(linked).toContain("Linked by hand, without an invitation");
+    expect(linked).toContain("Missing: Address");
+  });
+
+  it("errors render their fixed sentences in an alert", () => {
+    const html = render(none, { error: inviteErrorText(new ApiRequestError(403, "not_allowed", "raw")) });
+    expect(html).toMatch(/role="alert"[^>]*>You can&#x27;t send workspace invitations\. Ask an admin\.</);
+    const cases: [number, string, string][] = [
+      [409, "already_invited", "This person already has an invitation. Use Resend."],
+      [409, "already_member", "That email already has an account here. Link it with Edit."],
+      [409, "already_linked", "This person is already linked to an account."],
+      [409, "inactive", "This person has left. Invitations are only for current people."],
+      [409, "mailer_unavailable", "Email is not set up on this server. Copy the link instead."],
+      [400, "email_required", "Type their email to send an invitation."],
+      [409, "not_pending", "There is no pending invitation to email. Resend it first."],
+      [409, "invitation_taken", "Another person already has the invitation for that email."],
+      [502, "mail_failed", "The email could not be sent. Copy the link instead."],
+      [429, "rate_limited", "Too many tries. Wait a minute and try again."],
+    ];
+    for (const [status, code, sentence] of cases) {
+      expect(inviteErrorText(new ApiRequestError(status, code, "server words"))).toBe(sentence);
+    }
+    expect(inviteErrorText(new ApiRequestError(400, "bad_request", "body/email must match format"))).toBe(
+      "Check the email address and try again.",
+    );
   });
 });
