@@ -24,7 +24,11 @@ export type ProxyUsage = {
   outputTokens: number;
   cachedInputTokens: number | null;
   reasoningTokens: number | null;
-  /** The provider said the generation finished (Anthropic `message_stop`; Responses `response.completed`). */
+  /**
+   * The provider said the generation finished with exact counts (Anthropic `message_stop`; Responses
+   * `response.completed` or `response.incomplete`, e.g. `max_output_tokens`: it ended and reported its usage, review
+   * IN-03). False only for a cut or failed stream (the row is then `estimated`).
+   */
   complete: boolean;
 };
 
@@ -248,9 +252,12 @@ export function createSseUsageParser(
       }
       return;
     }
-    // One terminal event per Responses answer: completed (complete), failed or incomplete (not complete, the usage it
-    // carries, if any).
-    openai = responsesUsage(record(json.response), type === "response.completed");
+    // One terminal event per Responses answer: completed or incomplete (finished, exact counts; review IN-03), or
+    // failed (not complete, the usage it carries, if any).
+    openai = responsesUsage(
+      record(json.response),
+      type === "response.completed" || type === "response.incomplete",
+    );
   };
 
   const endEvent = () => {
@@ -396,7 +403,7 @@ export function usageFromJsonBody(provider: ModelProxyProvider, bytes: Uint8Arra
   if (!json) return null;
   if (provider === "openai") {
     const status = json.status;
-    return responsesUsage(json, status === undefined || status === "completed");
+    return responsesUsage(json, status === undefined || status === "completed" || status === "incomplete");
   }
   const usage = record(json.usage);
   if (!usage) return null;

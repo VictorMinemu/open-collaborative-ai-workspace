@@ -219,6 +219,26 @@ describe("createSseUsageParser: OpenAI Responses", () => {
     expect(parse("openai", [responsesStream("response.failed", null)])).toBeNull();
   });
 
+  it("review IN-03: response.incomplete (e.g. max_output_tokens) finished with exact usage: complete, not estimated", () => {
+    const stream = [
+      ev("response.created", { response: { id: "resp_1", status: "in_progress" } }),
+      ev("response.incomplete", {
+        response: {
+          id: "resp_1",
+          model: "gpt-6-astra",
+          status: "incomplete",
+          incomplete_details: { reason: "max_output_tokens" },
+          usage: responsesUsage,
+        },
+      }),
+    ].join("");
+    expect(parse("openai", [stream])).toMatchObject({ inputTokens: 40, outputTokens: 9, complete: true });
+    const body = enc.encode(
+      JSON.stringify({ id: "resp_1", model: "gpt-6-astra", status: "incomplete", usage: responsesUsage }),
+    );
+    expect(usageFromJsonBody("openai", body)?.complete).toBe(true);
+  });
+
   it("a stream cut before its terminal event counts nothing", () => {
     const text = responsesStream("response.completed");
     expect(parse("openai", [text.slice(0, text.indexOf("event: response.completed"))])).toBeNull();
