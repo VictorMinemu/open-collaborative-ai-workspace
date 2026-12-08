@@ -10,7 +10,11 @@ import {
   CORRECTION_REVIEW_SUMMARY,
   CORRECTION_WAITING_TEXT,
   correctionLines,
+  DIGEST_MAX_LINES,
   dayLabel,
+  digestCountText,
+  digestLineText,
+  digestText,
   managersUnclosedText,
   presenceText,
   rangeLabel,
@@ -21,6 +25,7 @@ import {
   UNCLOSED_POINTER_TEXT,
   UNCLOSED_REASON,
   unclosedDayText,
+  weekDeviationText,
   workingDaysText,
 } from "./time-text";
 
@@ -239,5 +244,64 @@ describe("the managers' notice (D-05, PD-22, PD-27)", () => {
     expect(UNCLOSED_POINTER_TEXT).toBe("A clock-out is still missing. See HR → Time.");
     expect(TIME_NOTICE_TEXTS).toContain(UNCLOSED_POINTER_TEXT);
     expect(UNCLOSED_POINTER_TEXT).not.toMatch(/\d/);
+  });
+});
+
+// ── The morning digest (07.20-15: D-03, D-24, PD-21, PD-27) ─────────────────────────────────────────────────────────
+
+describe("the managers' morning digest (D-03, D-24, PD-21)", () => {
+  const rules = { longDayMinutes: 720, longBreakMinutes: 120 };
+
+  it("names each day's oddity in plain words", () => {
+    const line = (code: Parameters<typeof digestLineText>[0]["code"]) =>
+      digestLineText({ displayName: "Ana Ruiz", code }, rules);
+    expect(line("long_day")).toBe("Ana Ruiz — worked over 12 h");
+    expect(line("long_break")).toBe("Ana Ruiz — break over 2 h");
+    expect(line("no_entry")).toBe("Ana Ruiz — no clock entry on a working day");
+    expect(line("unclosed_day")).toBe("Ana Ruiz — no clock-out");
+    expect(line("invalid_sequence")).toBe("Ana Ruiz — clock entries out of order");
+    expect(digestLineText({ displayName: "Ana Ruiz", code: "long_day" }, { ...rules, longDayMinutes: 630 })).toBe(
+      "Ana Ruiz — worked over 10 h 30 min",
+    );
+  });
+
+  it("says last week's over and under hours in whole hours and a rounded percent", () => {
+    expect(weekDeviationText("Ana Ruiz", 47 * 60, 40 * 60)).toBe(
+      "Careful: Ana Ruiz worked 18 % more than expected last week (47 h of 40 h)",
+    );
+    expect(weekDeviationText("Ben Ortiz", 30 * 60, 40 * 60)).toBe(
+      "Careful: Ben Ortiz worked 25 % less than expected last week (30 h of 40 h)",
+    );
+    expect(weekDeviationText("Cleo Marsh", 0, 40 * 60)).toBe(
+      "Careful: Cleo Marsh worked 100 % less than expected last week (0 h of 40 h)",
+    );
+    expect(
+      digestLineText({ displayName: "Ana Ruiz", code: "hours_over", workedMinutes: 2820, expectedMinutes: 2400 }, rules),
+    ).toBe(weekDeviationText("Ana Ruiz", 2820, 2400));
+  });
+
+  it("one message: the day, then one line per notice, at most 30 and a pointer for the rest", () => {
+    expect(digestText("2026-03-03", ["Ana Ruiz — worked over 12 h", "Ben Ortiz — no clock entry on a working day"])).toBe(
+      "Time notices for Tue 3 Mar:\n- Ana Ruiz — worked over 12 h\n- Ben Ortiz — no clock entry on a working day",
+    );
+    const many = Array.from({ length: 45 }, (_, i) => `Person ${i} — no clock-out`);
+    const body = digestText("2026-03-03", many);
+    const lines = body.split("\n");
+    expect(DIGEST_MAX_LINES).toBe(30);
+    expect(lines.filter((l) => l.startsWith("- "))).toHaveLength(30);
+    expect(lines.at(-1)).toBe("+15 more in HR → Time");
+    expect(body.length).toBeLessThan(20_000);
+  });
+
+  it("a name cannot break the message into more lines and is clipped", () => {
+    const line = digestLineText({ displayName: "Ana\nRuiz\r\n- Fake line", code: "no_entry" }, rules);
+    expect(line).toBe("Ana Ruiz - Fake line — no clock entry on a working day");
+    const long = digestLineText({ displayName: "A".repeat(300), code: "no_entry" }, rules);
+    expect(long.length).toBeLessThanOrEqual(80 + " — no clock entry on a working day".length);
+  });
+
+  it("where someone who is not a manager reads: counts only", () => {
+    expect(digestCountText(3)).toBe("3 time notices yesterday. See HR → Time.");
+    expect(digestCountText(1)).toBe("1 time notice yesterday. See HR → Time.");
   });
 });
