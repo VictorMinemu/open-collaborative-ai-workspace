@@ -6,12 +6,14 @@ import {
   type HrImportApplied,
   type HrImportDiscarded,
   type HrImportExisting,
-  type HrImportMapping,
+  HrImportMapping,
   type HrImportParsed,
   HrImportPreview,
   type HrImportPreviewResult,
   type HrImportResolutions,
   type HrImportSource,
+  type HrImportTemplate,
+  type HrImportTemplateCreate,
   type HrImportWorkbook,
   importExplanation,
   periodBounds,
@@ -19,6 +21,7 @@ import {
 import {
   hrGroups,
   hrImports,
+  hrImportTemplates,
   hrLedger,
   hrMonths,
   hrPayRoutes,
@@ -28,7 +31,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import {
@@ -207,6 +210,7 @@ export async function createImport(
       })
       .returning();
     if (!row) throw new Error("hr import insert failed");
+    const suggestedTemplateId = suggestTemplate(workbook, await listTemplates(tx));
     await deps.core.audit.record(tx, {
       action: "hr.import_parsed",
       resourceType: "hr_import",
@@ -217,8 +221,120 @@ export async function createImport(
         rows: workbook.sheets.reduce((n, s) => n + s.rows.length, 0),
       },
     });
-    return { importId: row.id, source, sheets: summaries(workbook), suggestedTemplateId: null };
+    return { importId: row.id, source, sheets: summaries(workbook), suggestedTemplateId };
   });
+}
+
+// ── Templates (D-25, PD-12) ───────────────────────────────────────────────────────────────────────────────────────
+
+/** Saved mappings an organization keeps. */
+export const HR_IMPORT_TEMPLATES_MAX = 50;
+
+type TemplateRow = typeof hrImportTemplates.$inferSelect;
+
+function toTemplate(r: TemplateRow): HrImportTemplate | null {
+  const mapping = HrImportMapping.safeParse(r.mapping);
+  return mapping.success ? { id: r.id, name: r.name, mapping: mapping.data } : null;
+}
+
+/** `GET /hr/import-templates`: by name (a stored mapping that no longer parses is left out). */
+export async function listTemplates(tx: Tx): Promise<HrImportTemplate[]> {
+  const rows = await tx
+    .select()
+    .from(hrImportTemplates)
+    .orderBy(asc(hrImportTemplates.name), asc(hrImportTemplates.id))
+    .limit(HR_IMPORT_TEMPLATES_MAX);
+  return rows.map(toTemplate).filter((t): t is HrImportTemplate => t !== null);
+}
+
+/** `POST /hr/import-templates`: one name per organization (409 `template_exists`). Audit ids only. */
+export async function saveTemplate(
+  core: Pick<Core, "audit">,
+  tx: Tx,
+  body: HrImportTemplateCreate,
+  userId: string,
+): Promise<HrImportTemplate> {
+  const [{ n } = { n: 0 }] = await tx.select({ n: sql<number>`count(*)::int` }).from(hrImportTemplates);
+  if (n >= HR_IMPORT_TEMPLATES_MAX) {
+    throw conflict(`Keep at most ${HR_IMPORT_TEMPLATES_MAX} templates`, "too_many_templates");
+  }
+  const [row] = await tx
+    .insert(hrImportTemplates)
+    .values({
+      organizationId: tenantOf(tx).organizationId,
+      name: body.name,
+      mapping: body.mapping,
+      createdBy: userId,
+    })
+    .onConflictDoNothing({ target: [hrImportTemplates.organizationId, hrImportTemplates.name] })
+    .returning();
+  if (!row) throw conflict("A template with this name exists", "template_exists");
+  await core.audit.record(tx, {
+    action: "hr.import_template_saved",
+    resourceType: "hr_import_template",
+    resourceId: row.id,
+    metadata: { templateId: row.id },
+  });
+  return { id: row.id, name: row.name, mapping: body.mapping };
+}
+
+/** `DELETE /hr/import-templates/:id` (404 `template_not_found`). */
+export async function deleteTemplate(core: Pick<Core, "audit">, tx: Tx, id: string): Promise<{ id: string }> {
+  const [row] = await tx
+    .delete(hrImportTemplates)
+    .where(eq(hrImportTemplates.id, id))
+    .returning({ id: hrImportTemplates.id });
+  if (!row) throw notFound("Template not found", "template_not_found");
+  await core.audit.record(tx, {
+    action: "hr.import_template_deleted",
+    resourceType: "hr_import_template",
+    resourceId: row.id,
+    metadata: { templateId: row.id },
+  });
+  return { id: row.id };
+}
+
+/** Every sheet and header a mapping names (headers by the sheet they belong to). */
+function namedHeaders(mapping: HrImportMapping): Array<{ sheet: string; headers: string[] }> {
+  const out: Array<{ sheet: string; headers: string[] }> = [];
+  const column = (v: unknown): string[] =>
+    typeof v === "string" ? [v] : v && typeof v === "object" && "column" in v ? [String(v.column)] : [];
+  if (mapping.people) {
+    const p = mapping.people;
+    out.push({
+      sheet: p.sheet,
+      headers: [p.name, p.startDate, p.endDate, p.group, p.route, p.basis, p.amount, p.currency].flatMap(
+        column,
+      ),
+    });
+  }
+  if (mapping.monthly) {
+    const m = mapping.monthly;
+    out.push({
+      sheet: m.sheet,
+      headers: [m.person, m.period, m.concept, m.amount, m.currency].flatMap(column),
+    });
+  }
+  return out;
+}
+
+/**
+ * The template to offer for a workbook: the first (by name) whose every sheet exists in the workbook with every header
+ * it names (trimmed, exact). Only a suggestion: the manager still picks the mapping.
+ */
+export function suggestTemplate(
+  workbook: HrImportWorkbook,
+  templates: readonly HrImportTemplate[],
+): string | null {
+  const sheets = new Map(
+    workbook.sheets.map((s) => [s.name.trim(), new Set(s.headers.map((h) => h.trim()))]),
+  );
+  const fits = (t: HrImportTemplate) =>
+    namedHeaders(t.mapping).every(({ sheet, headers }) => {
+      const found = sheets.get(sheet.trim());
+      return found !== undefined && headers.every((h) => found.has(h.trim()));
+    });
+  return templates.find(fits)?.id ?? null;
 }
 
 /** What exists now, as the preview and the apply check see it (under the lens). */
@@ -378,6 +494,15 @@ export async function previewImport(
       resourceType: "hr_import",
       resourceId: now.id,
       metadata: { importId: now.id, counts: preview.counts },
+    });
+    // PD-09: the HR agent explains it in the manager's DM (`hr.notify { import_preview }`, ids only).
+    await deps.core.jobs.sendInTx(tx, "hr.notify", {
+      organizationId: now.organizationId,
+      monthId: null,
+      routeId: null,
+      step: "import_preview",
+      questionId: null,
+      importId: now.id,
     });
     return { importId: now.id, preview, previewHash, explanation: importExplanation(preview) };
   });
