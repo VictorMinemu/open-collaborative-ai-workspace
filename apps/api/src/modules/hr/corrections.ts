@@ -637,6 +637,11 @@ export async function openCorrectionRequest(
 ): Promise<{ correctionId: string; approvalId: string; cardMessageId: string | null }> {
   const person = await loadTimePerson(tx, input.personId);
   if (!person) throw notFound("Person not found", "person_not_found");
+  // A manager-step correction of the manager's own day would be self-approval (D-42, security review): their own day
+  // only takes the person step, whatever form the id arrived in.
+  if (input.step === "manager" && person.userId !== null && person.userId === input.requestedByUserId) {
+    throw new HttpError(403, "own_correction", "Correct your own day from My time");
+  }
   const decider = input.step === "person" ? person.userId : input.requestedByUserId;
   if (!decider)
     throw new HttpError(409, "no_account", "Only a person with a workspace account confirms this");
@@ -703,4 +708,12 @@ export function breakTypesOf(value: unknown): string[] {
     if (labels.length > 0) return labels;
   }
   return [...HR_TIME_DEFAULTS.breakTypes];
+}
+
+/**
+ * Whether a caller-supplied person id names the caller's own record. Ids arrive as strings from routes and the agent;
+ * a uuid in another case is the same record, so the comparison never depends on its form (security review).
+ */
+export function isOwnPersonId(personId: string, own: { id: string } | null): boolean {
+  return own !== null && personId.toLowerCase() === own.id.toLowerCase();
 }

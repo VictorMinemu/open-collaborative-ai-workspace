@@ -562,22 +562,28 @@ describe("a manager corrects anyone's day at once and the person is told (D-21, 
 });
 
 describe("a manager never corrects their own day on the manager path (security review, D-42)", () => {
-  it("refuses own_correction when the manager's own id arrives in another case", async () => {
+  it("the manager's own id in another case is their own day (person step), never applied as a manager", async () => {
     const own = await addPerson(admin, {
       displayName: "Ada Fernhill",
       userId: adminId,
       startDate: "2025-01-01",
       groupIds: [latamId],
     });
+    const day = addDays(today, -4);
+    await seed(own.id as string, "clock_in", day, "09:00");
     const res = await correct(admin, {
       personId: (own.id as string).toUpperCase(),
-      date: addDays(today, -4),
+      date: day,
       add: [{ kind: "clock_out", time: "17:00" }],
       reason: "My own day",
     });
-    expect(res.status, JSON.stringify(res.body)).toBe(403);
-    expect((res.body as Json).error).toMatchObject({ code: "own_correction" });
-    expect(await rows("select id from app.hr_time_corrections where person_id = $1", [own.id])).toEqual([]);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    // The own path: requested by the manager as the person, never decided by them on the manager step.
+    expect(
+      await rows("select step from app.hr_time_corrections where person_id = $1", [own.id]),
+    ).not.toContainEqual({
+      step: "manager",
+    });
   });
 });
 

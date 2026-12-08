@@ -7,6 +7,8 @@ import {
   HrTimeCorrection,
   HrTimeDayQuery,
   HrTimeDayView,
+  HrTimeWeek,
+  HrTimeWeekQuery,
   IdParams,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
@@ -15,18 +17,20 @@ import { type App, type Core, tenant } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
 import { orgResource, type PermissionService } from "../organization";
-import { decideHr, managerOnly, userOf, withHrLens } from "./access";
+import { decideHr, managerOnly, requireHrManager, userOf, withHrLens } from "./access";
 import { clockView, databaseNow, ownClockPerson, recordClock } from "./clock";
 import {
   cancelCorrection,
   correctAsManager,
   correctOwnDay,
+  isOwnPersonId,
   loadTimePerson,
   ownTimePerson,
   type TimePerson,
   toCorrection,
 } from "./corrections";
 import { dayView, myTime } from "./time-day";
+import { weekView } from "./time-week";
 
 /** PD-07: taps a member may make in a minute. */
 export const HR_CLOCK_TAPS_PER_MINUTE = 30;
@@ -83,7 +87,7 @@ export function registerHrTimeRoutes(
   ): Promise<T> => {
     const userId = userOf(req);
     const own = await ownTimePerson(tx, userId);
-    if (personId === undefined || own?.id === personId) {
+    if (personId === undefined || isOwnPersonId(personId, own)) {
       if (!own) throw noRecord();
       return fn(own);
     }
@@ -127,6 +131,19 @@ export function registerHrTimeRoutes(
     },
   );
 
+  // D-33, T-07.20-16-01: the managers' team week, every cell derived on the server under the HR lens; members 403.
+  app.get(
+    "/hr/time/week",
+    { ...user, schema: { tags, querystring: HrTimeWeekQuery, response: { 200: HrTimeWeek } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return withHr(req, async (tx) => {
+        await requireHrManager(perms, req, tx);
+        return withHrLens(tx, perms, userOf(req), async () => weekView(tx, req.query, await databaseNow(tx)));
+      });
+    },
+  );
+
   // D-21, PD-09: a correction of the caller's own day (the submit is their confirmation); another person's day is a
   // manager's (applied at once, the person told).
   app.post(
@@ -142,7 +159,7 @@ export function registerHrTimeRoutes(
         const userId = userOf(req);
         const own = await ownTimePerson(tx, userId);
         const { personId, ...body } = req.body;
-        if (personId === undefined || own?.id === personId) {
+        if (personId === undefined || isOwnPersonId(personId, own)) {
           if (!own) throw noRecord();
           const row = await correctOwnDay(core, tx, own, userId, body);
           return toCorrection(tx, row, own.zone);
