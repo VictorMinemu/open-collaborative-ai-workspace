@@ -49,7 +49,7 @@ describe("automation.item queue", () => {
  */
 describe("bot task queues", () => {
   it("are in both catalogs (the keep-alive, HR and HR time queues follow them)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-13, -11)).toEqual(["bot_task.continue", "bot_task.tick"]);
+    expect(JOB_QUEUE_NAMES.slice(-16, -14)).toEqual(["bot_task.continue", "bot_task.tick"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(["bot_task.continue", "bot_task.tick"]));
   });
 
@@ -83,7 +83,7 @@ describe("keep-alive queues", () => {
   ];
 
   it("are in both catalogs (07.19 appended the HR queues after them, 07.20 the HR time queues after those)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-11, -6)).toEqual(KEEPALIVE);
+    expect(JOB_QUEUE_NAMES.slice(-14, -9)).toEqual(KEEPALIVE);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(KEEPALIVE));
   });
 
@@ -123,7 +123,7 @@ describe("keep-alive queues", () => {
  */
 describe("HR queues", () => {
   it("are in both catalogs, followed by the 07.20 HR time queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-6, -3)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
+    expect(JOB_QUEUE_NAMES.slice(-9, -6)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(
       expect.arrayContaining(["hr.tick", "hr.month_build", "hr.notify"]),
     );
@@ -176,8 +176,8 @@ describe("HR queues", () => {
 describe("HR time queues", () => {
   const TIME = ["hr.time_tick", "hr.time_notify", "hr.time_changed"];
 
-  it("are the catalog's newest queues, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.slice(-3)).toEqual(TIME);
+  it("are in both catalogs, followed by the 07.21 onboarding queues", () => {
+    expect(JOB_QUEUE_NAMES.slice(-6, -3)).toEqual(TIME);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(TIME));
   });
 
@@ -233,5 +233,107 @@ describe("HR time queues", () => {
     expect(schema.safeParse({ ...data, from: "2026-01-01", to: "2027-02-06" }).success).toBe(false);
     expect(schema.safeParse({ ...data, from: "2026-13-01" }).success).toBe(false);
     expect(schema.safeParse({ ...data, minutes: 480 }).success).toBe(false);
+  });
+});
+
+/**
+ * Phase 07.21 (D-20, D-23, D-24, PD-04, PD-09, PD-10, PD-11; ADR-0056): the accept hook's link, the onboarding posts and
+ * the receipt posts are the catalog's newest queues; the agenda and the import explanation reuse `hr.time_notify` and
+ * `hr.notify` with new steps, so every 07.19 and 07.20 producer's payload still parses unchanged. Ids and closed enums
+ * only (job tables live outside RLS: never an e-mail, a profile value, a note or a file name).
+ */
+describe("HR onboarding queues", () => {
+  const ONBOARDING = ["hr.onboarding_start", "hr.onboarding_notify", "hr.receipt_notify"];
+
+  it("are the catalog's newest queues, in both catalogs", () => {
+    expect(JOB_QUEUE_NAMES.slice(-3)).toEqual(ONBOARDING);
+    expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(ONBOARDING));
+  });
+
+  it("hr.onboarding_start carries the organization, the invitation and the new user only", () => {
+    const schema = JOB_QUEUES["hr.onboarding_start"];
+    const data = { organizationId: randomUUID(), invitationId: randomUUID(), userId: randomUUID() };
+    expect(schema.parse(data)).toEqual(data);
+    expect(schema.safeParse({ ...data, email: "person.a1@example.test" }).success).toBe(false);
+    const { invitationId: _, ...noInvitation } = data;
+    expect(schema.safeParse(noInvitation).success).toBe(false);
+  });
+
+  it("hr.onboarding_notify carries ids and one of three steps", () => {
+    const schema = JOB_QUEUES["hr.onboarding_notify"];
+    const data = {
+      organizationId: randomUUID(),
+      step: "invite",
+      personId: randomUUID(),
+      proposalId: randomUUID(),
+      userId: randomUUID(),
+    } as const;
+    expect(schema.parse(data)).toEqual(data);
+    for (const step of ["profile_ask", "profile_status"] as const) {
+      expect(schema.safeParse({ ...data, step, proposalId: null, userId: null }).success, step).toBe(true);
+    }
+    expect(schema.safeParse({ ...data, step: "email" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, email: "person.a1@example.test" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, personId: null }).success).toBe(false);
+  });
+
+  it("hr.receipt_notify carries the payout and one of two steps", () => {
+    const schema = JOB_QUEUES["hr.receipt_notify"];
+    const data = { organizationId: randomUUID(), step: "ask", payoutId: randomUUID() } as const;
+    expect(schema.parse(data)).toEqual(data);
+    expect(schema.safeParse({ ...data, step: "problem" }).success).toBe(true);
+    expect(schema.safeParse({ ...data, step: "remind" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, note: "Not arrived yet" }).success).toBe(false);
+    const { payoutId: _, ...noPayout } = data;
+    expect(schema.safeParse(noPayout).success).toBe(false);
+  });
+
+  it("hr.time_notify still takes every 07.20 payload and takes the agenda steps with their run", () => {
+    const schema = JOB_QUEUES["hr.time_notify"];
+    const v0720 = {
+      organizationId: randomUUID(),
+      step: "absence_review",
+      questionId: null,
+      correctionId: null,
+      absenceId: randomUUID(),
+    } as const;
+    expect(schema.parse(v0720)).toEqual(v0720);
+    const ids = {
+      organizationId: v0720.organizationId,
+      questionId: null,
+      correctionId: null,
+      absenceId: null,
+    };
+    for (const step of ["chase", "receipt_reminder", "raise_due"] as const) {
+      const data = { ...ids, step, runId: randomUUID() };
+      expect(schema.parse(data), step).toEqual(data);
+      expect(schema.safeParse({ ...ids, step }).success, `${step} without a run`).toBe(false);
+      expect(schema.safeParse({ ...data, runId: "not-an-id" }).success, step).toBe(false);
+    }
+    expect(schema.safeParse({ ...ids, step: "remind", runId: randomUUID() }).success).toBe(false);
+  });
+
+  it("hr.notify still takes every 07.19 payload and takes the import explanation with its import", () => {
+    const schema = JOB_QUEUES["hr.notify"];
+    const v0719 = {
+      organizationId: randomUUID(),
+      monthId: randomUUID(),
+      routeId: randomUUID(),
+      step: "payouts_direct",
+      questionId: null,
+    } as const;
+    expect(schema.parse(v0719)).toEqual(v0719);
+    const data = {
+      organizationId: v0719.organizationId,
+      monthId: null,
+      routeId: null,
+      step: "import_preview",
+      questionId: null,
+      importId: randomUUID(),
+    } as const;
+    expect(schema.parse(data)).toEqual(data);
+    const { importId: _, ...noImport } = data;
+    expect(schema.safeParse(noImport).success).toBe(false);
+    expect(schema.safeParse({ ...data, filename: "history.xlsx" }).success).toBe(false);
   });
 });

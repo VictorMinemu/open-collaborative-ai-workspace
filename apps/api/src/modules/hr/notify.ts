@@ -50,8 +50,10 @@ export interface HrNotifyData {
   /** Null only for a manager's question (`step: "question"`). */
   monthId: string | null;
   routeId: string | null;
-  step: HrNotifyStep | "question";
+  /** 07.21 (PD-09, PD-12): `import_preview` (the import's explanation) is handled from plan 07.21-14 on. */
+  step: HrNotifyStep | "question" | "import_preview";
   questionId: string | null;
+  importId?: string;
 }
 
 export interface NotifyDeps {
@@ -213,6 +215,8 @@ export async function runNotify(deps: NotifyDeps, data: HrNotifyData): Promise<v
     if (data.questionId !== null) await postQuestion(deps, { ...data, questionId: data.questionId });
     return;
   }
+  // 07.21-02 added the step to the queue's payload; its producer and handler ship together in 07.21-14 (PD-09).
+  if (data.step === "import_preview") return;
   if (data.routeId === null || data.monthId === null) return;
   const step = data.step;
   const routeId = data.routeId;
