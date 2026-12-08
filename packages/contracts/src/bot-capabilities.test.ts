@@ -1124,8 +1124,8 @@ describe("07.17.1.1.2 tasks: the three task tools, the turn's task and agent.tas
   });
 });
 
-describe("07.19 hr: the thirteen HR agent tools (D-30, PD-19; 07.20 D-32)", () => {
-  it("are built-ins in D-30's order, then 07.20's time and absences", () => {
+describe("07.19 hr: the fourteen HR agent tools (D-30, PD-19; 07.20 D-32; 07.21 D-27)", () => {
+  it("are built-ins in D-30's order, then 07.20's time and absences, then 07.21's profile", () => {
     expect([...HR_TOOL_NAMES]).toEqual([
       "ocw_hr_me",
       "ocw_hr_people",
@@ -1140,8 +1140,9 @@ describe("07.19 hr: the thirteen HR agent tools (D-30, PD-19; 07.20 D-32)", () =
       "ocw_hr_ask",
       "ocw_hr_time",
       "ocw_hr_absences",
+      "ocw_hr_profile",
     ]);
-    expect(HR_TOOL_NAMES).toHaveLength(13);
+    expect(HR_TOOL_NAMES).toHaveLength(14);
     expect([...HR_TOOL_NAMES]).toEqual([
       BUILTIN_TOOLS.hrMe,
       BUILTIN_TOOLS.hrPeople,
@@ -1156,10 +1157,11 @@ describe("07.19 hr: the thirteen HR agent tools (D-30, PD-19; 07.20 D-32)", () =
       BUILTIN_TOOLS.hrAsk,
       BUILTIN_TOOLS.hrTime,
       BUILTIN_TOOLS.hrAbsences,
+      BUILTIN_TOOLS.hrProfile,
     ]);
   });
 
-  it("reads, computations, propose, time and absences are neither side-effecting nor untrusted; ask is side-effecting", () => {
+  it("reads, computations, propose, time, absences and profile are neither side-effecting nor untrusted; ask is side-effecting", () => {
     const quiet = { untrustedOutput: false, sideEffecting: false };
     expect(HR_TOOL_FLAGS).toEqual({
       ocw_hr_me: quiet,
@@ -1175,10 +1177,12 @@ describe("07.19 hr: the thirteen HR agent tools (D-30, PD-19; 07.20 D-32)", () =
       ocw_hr_ask: { untrustedOutput: false, sideEffecting: true },
       ocw_hr_time: quiet,
       ocw_hr_absences: quiet,
+      ocw_hr_profile: quiet,
     });
   });
 
   it("are never approvable and never a dangerous name, on either host", () => {
+    expect(isDangerousToolName("ocw_hr_profile")).toBe(false);
     for (const name of HR_TOOL_NAMES) {
       expect(isApprovableTool(name), name).toBe(false);
       expect(ToolPattern.safeParse(name).success, name).toBe(false);

@@ -3296,7 +3296,8 @@ export function isConfinedTool(name: string): name is ConfinedToolName {
 // `hr-agent-channel.ts` and the HR names and flags of bot-capabilities.ts; parity: plugin-contract.test.ts
 // "07.19 hr mirror parity").
 /**
- * Contracts `hr-agent-channel.ts` (07.19, ADR-0054; 07.20 D-32). The thirteen `ocw_hr_*` tools post one strict body to
+ * Contracts `hr-agent-channel.ts` (07.19, ADR-0054; 07.20 D-32; 07.21 D-27). The fourteen `ocw_hr_*` tools post one
+ * strict body to
  * `POST /hr/<verb>` and relay the API's server-rendered `text` verbatim, or its fixed sentence; the agent never
  * computes an amount. Unlike the lenient ids above, these bodies and answers are exactly the contracts' (uuids
  * included), so the plugin refuses locally what the API would refuse. `ocw_hr_propose.change` is a bounded opaque
@@ -3321,6 +3322,7 @@ export const HR_TOOL_NAMES = [
   "ocw_hr_ask",
   "ocw_hr_time",
   "ocw_hr_absences",
+  "ocw_hr_profile",
 ] as const;
 export type HrToolName = (typeof HR_TOOL_NAMES)[number];
 
@@ -3339,6 +3341,7 @@ export const HR_TOOL_FLAGS: Readonly<Record<HrToolName, TurnToolFlags>> = {
   ocw_hr_ask: { untrustedOutput: false, sideEffecting: true },
   ocw_hr_time: { untrustedOutput: false, sideEffecting: false },
   ocw_hr_absences: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_profile: { untrustedOutput: false, sideEffecting: false },
 };
 
 /** Contracts `HR_TOOL_LIMITS` (same values). */
@@ -3355,6 +3358,13 @@ const HR_QUERY_MAX_CHARS = 80;
 const HR_HISTORY_MONTHS_MAX = 12;
 const HR_ABSENCE_YEAR_MIN = 2000;
 const HR_ABSENCE_YEAR_MAX = 2100;
+/**
+ * Contracts `HR_PROFILE_FIELDS_MAX` (`values`) and `HR_PROFILE_LIMITS.textarea` (`valueMaxChars`), hr/profile.ts (07.21);
+ * hr-tools.ts states them in the `ocw_hr_profile` schema.
+ */
+export const HR_PROFILE_PROPOSE_LIMITS = { values: 20, valueMaxChars: 1000 } as const;
+/** Contracts `HrProfileFieldKey`'s pattern (07.21): a key like `legal_name`. */
+export const HR_PROFILE_KEY_PATTERN = /^[a-z][a-z0-9_]{1,31}$/;
 
 /** Contracts `Id` (a uuid), `Period`, `IsoDate`, `HrCurrency`, `DecimalString`, `QuantityString`, `HrPersonStatus`, `HrTermsBasis`. */
 const HrUuid = z.uuid();
@@ -3479,6 +3489,21 @@ export const HrAbsencesBody = z.strictObject({
   year: z.number().int().min(HR_ABSENCE_YEAR_MIN).max(HR_ABSENCE_YEAR_MAX).optional(),
 });
 
+/** Contracts `HrProfileFieldKey` (07.21): a key like `legal_name`. */
+const HrProfileFieldKey = z.string().regex(HR_PROFILE_KEY_PATTERN, "must be a key like legal_name");
+/** Contracts `HrProfileValues` (07.21): at most 20 values by field key, each at most 1000 characters. */
+const HrProfileValues = z
+  .record(HrProfileFieldKey, z.string().max(HR_PROFILE_PROPOSE_LIMITS.valueMaxChars))
+  .refine((values) => Object.keys(values).length <= HR_PROFILE_PROPOSE_LIMITS.values, {
+    message: `at most ${HR_PROFILE_PROPOSE_LIMITS.values} values`,
+  });
+/** Contracts `HrProfileBody` (07.21 D-22, D-27): own or a named person's profile, or values to propose. */
+export const HrProfileBody = z.strictObject({
+  ...hrTurn,
+  personId: HrUuid.optional(),
+  propose: HrProfileValues.optional(),
+});
+
 /** Contracts `HrToolBody`: the body schema of each tool, in `HR_TOOL_NAMES` order. */
 export const HrToolBody = {
   ocw_hr_me: HrMeBody,
@@ -3494,6 +3519,7 @@ export const HrToolBody = {
   ocw_hr_ask: HrAskBody,
   ocw_hr_time: HrTimeBody,
   ocw_hr_absences: HrAbsencesBody,
+  ocw_hr_profile: HrProfileBody,
 } as const satisfies { readonly [K in HrToolName]: z.ZodType };
 export type HrToolBody<K extends HrToolName = HrToolName> = z.infer<(typeof HrToolBody)[K]>;
 

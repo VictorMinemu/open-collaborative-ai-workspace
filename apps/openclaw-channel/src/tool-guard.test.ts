@@ -2220,6 +2220,20 @@ describe("the HR tools (07.19 D-30, PD-19): self-validated, static flags a turn 
     expect(fake.requests).toHaveLength(0);
   });
 
+  it("07.21 (D-27): ocw_hr_profile is not side-effecting (the person confirms its card): it runs after outside content and never taints", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g, hrTurn(), true);
+    expect(
+      await g.beforeToolCall(call("ocw_hr_profile", { propose: { legal_name: "Lina Sol" } }), ctx()),
+    ).toBeUndefined();
+    begin(g);
+    expect(await g.beforeToolCall(call("ocw_hr_profile", {}), ctx())).toBeUndefined();
+    expect(active(g).tainted).toBe(false);
+    expect(active(g).calls).toBe(0);
+    expect(fake.requests).toHaveLength(0);
+  });
+
   it("takes its static flags: a turn saying read-only or approvable for ask changes nothing; a turn adding side effects or untrusted output only makes it stricter", async () => {
     const fake = fakeClient();
     const g = createToolGuard({ client: () => fake.client });

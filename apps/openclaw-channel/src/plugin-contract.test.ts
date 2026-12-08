@@ -2273,7 +2273,7 @@ const PLUGIN_TOOLS = [
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
-  // 07.19 (D-30) and 07.20 (D-32): the HR agent's thirteen tools, turn-scoped.
+  // 07.19 (D-30), 07.20 (D-32) and 07.21 (D-27): the HR agent's fourteen tools, turn-scoped.
   "ocw_hr_me",
   "ocw_hr_people",
   "ocw_hr_person",
@@ -2287,6 +2287,7 @@ const PLUGIN_TOOLS = [
   "ocw_hr_ask",
   "ocw_hr_time",
   "ocw_hr_absences",
+  "ocw_hr_profile",
 ];
 
 describe("memory tool (D-10): manifest, registration and the fake API", () => {
@@ -2405,6 +2406,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_hr_ask",
         "ocw_hr_time",
         "ocw_hr_absences",
+        "ocw_hr_profile",
       ],
     });
     const boardTurn = {
@@ -5000,6 +5002,17 @@ describe("07.19 hr mirror parity", () => {
       { ...base, period: "2031-03" },
     ],
     ocw_hr_absences: [base, { ...base, year: 2027 }, { ...base, personId: PERSON, year: 2100 }],
+    // 07.21 (D-22, D-27): own or a named person's profile, or bounded values by field key to propose.
+    ocw_hr_profile: [
+      base,
+      { ...base, personId: PERSON },
+      { ...base, propose: { legal_name: "Lina Sol" } },
+      { ...base, personId: PERSON, propose: { legal_name: " Lina Sol ", address: "a".repeat(1000) } },
+      {
+        ...base,
+        propose: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`field_${i}`, "x"])),
+      },
+    ],
   };
 
   function invalidFor(tool: string): unknown[] {
@@ -5072,6 +5085,16 @@ describe("07.19 hr mirror parity", () => {
         { ...base, year: "2027" },
         { ...base, personId: "ana" },
       ],
+      ocw_hr_profile: [
+        { ...base, propose: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`field_${i}`, "x"])) },
+        { ...base, propose: { "Legal Name": "Lina Sol" } },
+        { ...base, propose: { l: "Lina Sol" } },
+        { ...base, propose: { legal_name: "x".repeat(1001) } },
+        { ...base, propose: { legal_name: 7 } },
+        { ...base, propose: "Lina Sol" },
+        { ...base, personId: "lina" },
+        { ...base, values: { legal_name: "Lina Sol" } },
+      ],
     };
     return [noEvent, noAgent, { ...first, extra: true }, { ...first, userId: PERSON }, ...(own[tool] ?? [])];
   }
@@ -5091,7 +5114,7 @@ describe("07.19 hr mirror parity", () => {
       HrToolBody: Record<string, unknown>;
     };
     expect([...m.HR_TOOL_NAMES]).toEqual([...b.HR_TOOL_NAMES]);
-    expect(m.HR_TOOL_NAMES).toHaveLength(13);
+    expect(m.HR_TOOL_NAMES).toHaveLength(14);
     for (const name of m.HR_TOOL_NAMES) expect(Object.values(b.BUILTIN_TOOLS)).toContain(name);
     expect({ ...m.HR_TOOL_FLAGS }).toEqual({ ...b.HR_TOOL_FLAGS });
     expect({ ...m.HR_TOOL_LIMITS }).toEqual({ ...h.HR_TOOL_LIMITS });
