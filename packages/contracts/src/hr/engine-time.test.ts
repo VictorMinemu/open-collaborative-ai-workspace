@@ -246,6 +246,32 @@ describe("computeMonth with time: daily terms on deduct", () => {
       "1 day × 70.00 EUR not worked (17 Mar)",
     );
   });
+
+  it("assumes days before the person's own clock start worked: no deduction, no anomaly (review HI-01)", () => {
+    const days = workedUpToCutoff().filter((d) => d.date >= "2027-03-15" && d.date !== "2027-03-17");
+    const out = computeMonth(month([person({ time: { days, from: "2027-03-15" } })]));
+    expect(lineView(out)).toEqual([
+      { kind: "base", amountMinor: 161000, breakdown: "23 days × 70.00 EUR", source: "time" },
+      {
+        kind: "deduction",
+        amountMinor: -7000,
+        breakdown: "1 day × 70.00 EUR not worked (17 Mar)",
+        source: "time",
+      },
+    ]);
+    // Monthly deduct and hourly terms read the same start: no missed day and scheduled minutes before it.
+    const monthlyOut = computeMonth(month([person({ terms: [monthly()], time: { days, from: "2027-03-15" } })]));
+    expect(monthlyOut.lines.filter((l) => l.kind === "deduction").map((l) => l.breakdown)).toEqual([
+      "1 missed day × 1,180.00 USD / 23 working days (17 Mar)",
+    ]);
+    const hourlyOut = computeMonth(
+      month([person({ groupIds: [G_MONITOR], terms: [hourly()], time: { days, from: "2027-03-15" } })]),
+    );
+    // 10 weekdays before the 15th and 6 after the cutoff at scheduled 8 h, 6 worked days of 8 h; the 17th pays nothing.
+    expect(hourlyOut.lines.map((l) => l.amountMinor)).toEqual([22 * 8 * 300]);
+    const allFrom15 = workedUpToCutoff().filter((d) => d.date >= "2027-03-15");
+    expect(computeMonth(month([person({ time: { days: allFrom15, from: "2027-03-15" } })])).anomalies).toEqual([]);
+  });
 });
 
 // ── Task 2: holidays, absences, hourly, monthly deduct, unpaid leave, manual inputs ────────────────────────────────

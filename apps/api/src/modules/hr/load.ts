@@ -176,7 +176,7 @@ export async function loadEngineInput(
   }
   const timeKeys = new Map<string, PersonTimeKeys>();
   for (const id of ids) {
-    const keys = personTimeKeys(time?.facts.people.get(id));
+    const keys = personTimeKeys(time?.facts.people.get(id), time && time.clockFrom > first ? time.clockFrom : first);
     if (keys) timeKeys.set(id, keys);
   }
   const named = new Set([...timeKeys.values()].map((k) => k.calendarId).filter((c): c is string => !!c));
