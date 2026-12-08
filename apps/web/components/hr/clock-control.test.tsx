@@ -142,4 +142,12 @@ describe("ClockControlView", () => {
     const m = render(working, { announcement: "Clocked in at 09:02" });
     expect(m).toMatch(/aria-live="polite"[^>]*>Clocked in at 09:02</);
   });
+  it("a pending tap disables both buttons and keeps their labels", () => {
+    for (const placement of ["rail", "sheet"] as const) {
+      const all = buttons(render(working, { pending: true, placement }));
+      expect(all.map(([, label]) => label)).toEqual(["Pause", "Clock out"]);
+      for (const [attrs] of all) expect(attrs).toMatch(/\sdisabled(=""|\s|$)/);
+    }
+    for (const [attrs] of buttons(render(working))) expect(attrs).not.toMatch(/\sdisabled(=""|\s|$)/);
+  });
 });

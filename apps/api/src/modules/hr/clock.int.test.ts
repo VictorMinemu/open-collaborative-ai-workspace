@@ -1,10 +1,11 @@
+import { deriveDay } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { TestClient } from "../../testing";
 import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, type HrStack, setupHr, startHrStack } from "../../testing-hr";
-import { clockView, ownClockPerson } from "./clock";
-import { localDateOf } from "./time-zone";
+import { clockView, loadClockDays, ownClockPerson } from "./clock";
+import { localDateOf, localTimeOf } from "./time-zone";
 
 /**
  * 07.20-04 (HRT-01; D-01, D-20, D-22, D-34, PD-03 … PD-07; ADR-0055): the clock. One tap is one server-timed event,
@@ -21,6 +22,7 @@ const BOGOTA = "America/Bogota";
 let stack: HrStack;
 let su: pg.Client;
 let admin: TestClient;
+let adminId: string;
 let orgId: string;
 let latamId: string;
 let ana: { client: TestClient; userId: string; personId: string };
@@ -72,7 +74,11 @@ beforeAll(async () => {
   stack = await startHrStack();
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
-  ({ client: admin, organizationId: orgId } = await setupAdmin(stack, {
+  ({
+    client: admin,
+    organizationId: orgId,
+    userId: adminId,
+  } = await setupAdmin(stack, {
     name: "Ada Fernhill",
     email: "ada.fernhill@example.test",
     orgName: "Fictional Works",
@@ -260,5 +266,124 @@ describe("tap flooding (PD-07)", () => {
     }
     expect(statuses.slice(0, 30).every((s) => s !== 429)).toBe(true);
     expect(statuses[30]).toBe(429);
+  });
+});
+
+describe("cross-device and edge proofs (D-20, PD-03 … PD-06)", () => {
+  it("device A clocks in, device B sees working; B pauses, A sees on_break; one ids-only frame per tap", async () => {
+    const hana = await clockPerson("Hana Lark");
+    const deviceB = new TestClient(stack.baseUrl);
+    const signedIn = await deviceB.request("POST", "/api/auth/sign-in/email", {
+      email: "hana.lark@example.test",
+      password: "yet-another-long-password",
+    });
+    expect(signedIn.status, JSON.stringify(signedIn.body)).toBe(200);
+
+    expect((await tap(hana.client, { action: "clock_in", clientKey: key("a-in") })).status).toBe(200);
+    expect((await getClock(deviceB)).body).toMatchObject({ available: true, status: "working" });
+    const pause = await tap(deviceB, {
+      action: "break_start",
+      breakType: "Break",
+      clientKey: key("b-pause"),
+    });
+    expect(pause.status, JSON.stringify(pause.body)).toBe(200);
+    expect((await getClock(hana.client)).body).toMatchObject({ status: "on_break" });
+
+    const frames = await rows(
+      "select type, payload from app.stream_events where stream_id = $1 and type like 'hr.%' order by seq",
+      [`user:${hana.userId}`],
+    );
+    expect(frames).toEqual([
+      { type: "hr.clock_updated", payload: { personId: hana.personId } },
+      { type: "hr.clock_updated", payload: { personId: hana.personId } },
+    ]);
+    // Never a time or a duration on the stream: the payload has exactly one key.
+    for (const f of frames) expect(Object.keys(f.payload)).toEqual(["personId"]);
+  });
+
+  it("a Madrid night across the spring-forward change is one session on the 27th of 7 h 30 min", async () => {
+    const ivy = await clockPerson("Ivy Corran", "Europe/Madrid");
+    // 23:30 CET on 27 March 2027 (22:30Z) → 08:00 CEST on the 28th (06:00Z): 8 h 30 on the wall, 7 h 30 elapsed.
+    await seed(ivy.personId, "clock_in", "2027-03-27T22:30:00Z", "2027-03-27");
+    await seed(ivy.personId, "clock_out", "2027-03-28T06:00:00Z", "2027-03-27");
+    expect(localTimeOf("2027-03-27T22:30:00Z", "Europe/Madrid")).toBe("23:30");
+    expect(localTimeOf("2027-03-28T06:00:00Z", "Europe/Madrid")).toBe("08:00");
+    const now = new Date("2027-03-28T06:05:00Z");
+    const { days, view } = await stack.built.core.db.withTenant(
+      { organizationId: orgId, userId: ivy.userId },
+      async (tx) => {
+        const own = await ownClockPerson(tx, ivy.userId, now);
+        if (!own.ok) throw new Error(own.reason);
+        return {
+          days: await loadClockDays(tx, ivy.personId, "2027-03-26", "2027-03-29"),
+          view: await clockView(tx, own, now),
+        };
+      },
+    );
+    expect([...days.keys()]).toEqual(["2027-03-27"]);
+    const day = deriveDay(days.get("2027-03-27")!);
+    expect(day).toMatchObject({ sessions: 1, closed: true, workedSeconds: 7.5 * 3600, invalid: false });
+    expect(view).toMatchObject({
+      available: true,
+      status: "off",
+      unclosed: null,
+      day: { date: "2027-03-28", workedSeconds: 0 },
+    });
+  });
+
+  it("a clock_out while on break closes the break; the totals are the server's, never the client's time", async () => {
+    const jo = await clockPerson("Jo Pellow");
+    const longAgo = "2020-01-01T00:00:00.000Z";
+    for (const [action, extra] of [
+      ["clock_in", {}],
+      ["break_start", { breakType: "Personal" }],
+      ["clock_out", {}],
+    ] as const) {
+      const res = await tap(jo.client, {
+        action,
+        clientKey: key(`jo-${action}`),
+        clientAt: longAgo,
+        ...extra,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain("2020-01-01");
+    }
+    const view = (await getClock(jo.client)).body as Json;
+    expect(view).toMatchObject({ status: "off" });
+    expect(view.day.workedSeconds).toBeLessThan(60);
+    expect(view.day.breakSeconds).toBeLessThan(60);
+    expect(view.day.lastOut).not.toBeNull();
+    const events = await eventsOf(jo.personId);
+    expect(events.map((e) => e.kind)).toEqual(["clock_in", "break_start", "clock_out"]);
+    for (const e of events) {
+      expect(new Date(e.client_at).toISOString()).toBe(longAgo);
+      expect(Math.abs(new Date(e.at).getTime() - Date.now())).toBeLessThan(60_000);
+    }
+  });
+
+  it("a manager clocks only for their own record; a body naming a person is refused (400)", async () => {
+    const before = (await rows("select count(*)::int as n from app.hr_time_events")).at(0)!.n as number;
+    const none = await tap(admin, { action: "clock_in", clientKey: key("ada-none") });
+    expect(none.status).toBe(409);
+    expect(none.body).toMatchObject({ error: { code: "clock_unavailable" } });
+    const forAna = await tap(admin, {
+      action: "clock_in",
+      clientKey: key("ada-ana"),
+      personId: ana.personId,
+    });
+    expect(forAna.status).toBe(400);
+    expect((await rows("select count(*)::int as n from app.hr_time_events")).at(0)!.n).toBe(before);
+
+    const adaPerson = await addPerson(admin, {
+      displayName: "Ada Fernhill",
+      userId: adminId,
+      startDate: "2025-01-01",
+      groupIds: [latamId],
+    });
+    const anaBefore = (await eventsOf(ana.personId)).length;
+    const own = await tap(admin, { action: "clock_in", clientKey: key("ada-own") });
+    expect(own.status, JSON.stringify(own.body)).toBe(200);
+    expect(await eventsOf(adaPerson.id as string)).toHaveLength(1);
+    expect(await eventsOf(ana.personId)).toHaveLength(anaBefore);
   });
 });
