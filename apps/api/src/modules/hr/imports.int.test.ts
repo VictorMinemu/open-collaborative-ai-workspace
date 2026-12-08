@@ -11,6 +11,7 @@ import { addMember, addPerson, type HrStack, setupHr, startHrStack } from "../..
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
 import { workbookBytes, type XlsxCell, zipBombBytes } from "../../testing-xlsx";
 import { hrParsesInFlight, parseWorkbook } from "./import-parse";
+import { HR_IMPORTS_PER_MINUTE } from "./imports";
 import { tickHrOrg } from "./tick";
 import { tickHrTimeOrg } from "./time-tick";
 
@@ -644,5 +645,27 @@ describe("the agent explains the preview, templates remember the mapping, and th
     ]) {
       expect(text).not.toContain(leak);
     }
+  });
+});
+
+describe("the manager check and the rate limit run before an import body is read (review WR-06)", () => {
+  it("a member is refused before the body is parsed, and throttled even with bodies that would not validate", async () => {
+    const { client: noa } = await addMember(stack, ada, "Noa Gate");
+    const importId = "00000000-0000-4000-8000-000000000000";
+    // A body that would fail validation answers 403, not 400: nothing was parsed for a non-manager.
+    for (const res of [
+      await post(noa, "/hr/imports/direct", { fileBase64: "not base64 !!" }),
+      await post(noa, `/hr/imports/${importId}/preview`, { mapping: "nope" }),
+    ]) {
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(errorCode(res)).toBe("manager_only");
+    }
+    // The import limiter counts every request, invalid ones included (one was spent above).
+    const statuses: number[] = [];
+    for (let i = 0; i < HR_IMPORTS_PER_MINUTE; i++) {
+      statuses.push((await post(noa, "/hr/imports/direct", { fileBase64: "x" })).status);
+    }
+    expect(statuses.slice(0, HR_IMPORTS_PER_MINUTE - 1).every((s) => s === 403)).toBe(true);
+    expect(statuses.at(-1)).toBe(429);
   });
 });
