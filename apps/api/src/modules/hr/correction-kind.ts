@@ -19,6 +19,7 @@ import {
   hrNeedsManager,
   loadCorrection,
   loadTimePerson,
+  queueTimeNotify,
   recordConfirmed,
   type TimePerson,
 } from "./corrections";
@@ -276,6 +277,17 @@ export function timeCorrectKind(deps: {
       return withHrLens(tx, perms, ctx.deciderUserId, () =>
         attempt(tx, async (sp) => {
           await applyCorrection(core, sp, r.row.id, { userId: ctx.deciderUserId });
+          // 07.20-14 (PD-21): a manager's correction of someone else's day, proposed through the HR agent, is told to
+          // the person as the panel's is; a correction the person asked for or confirmed is theirs already.
+          const personId = r.person.userId;
+          if (
+            personId !== null &&
+            personId !== ctx.deciderUserId &&
+            r.row.requestedByUserId !== personId &&
+            r.row.personConfirmedAt === null
+          ) {
+            await queueTimeNotify(core, sp, "time_corrected", r.row.id);
+          }
         }),
       );
     },

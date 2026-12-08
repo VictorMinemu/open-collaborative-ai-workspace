@@ -24,6 +24,7 @@ import {
   type HrSimulateBody,
   type HrTerms,
   type HrTimeBody,
+  HrTimeProposal,
   type HrToolAnswer,
   type HrToolRefusal,
   parseAmountMinor,
@@ -137,7 +138,8 @@ export interface HrAgentService {
   fxRate(tx: Tx, asker: HrAsker, body: HrFxRateBody): Promise<HrToolAnswer>;
   /**
    * 07.19-17 (D-26, D-39, PD-18): one `hr.change` proposal for a manager in their 1:1 DM, stored and carded; nothing
-   * changes until a manager confirms it. `manager_only`, `personal_dm_only`, `invalid` (not an `HrChange`, a file the
+   * changes until a manager confirms it. 07.20-14 (RD-08): a `time.correct`, `absence.request` or `absence.decide`
+   * change is parsed first and becomes a card its decider confirms (`agent-time.ts`). `manager_only`, `personal_dm_only`, `invalid` (not an `HrChange`, a file the
    * turn does not read, a raise step that is not waiting), `not_found` (the person it names).
    */
   propose(tx: Tx, asker: HrAsker, body: HrProposeBody, ctx: HrProposeContext): Promise<HrToolAnswer>;
@@ -186,7 +188,7 @@ type PersonRow = NonNullable<Awaited<ReturnType<typeof findPerson>>>;
 export function createHrAgentService(core: Core, perms: PermissionService): HrAgentService {
   const decideManager = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.manage");
   const decideReader = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.read");
-  const timeAgent = createHrTimeAgent(perms);
+  const timeAgent = createHrTimeAgent(core, perms);
 
   /** Runs `fn` as the asker: under the HR lens for a manager (re-decided inside `withHrLens`), else plainly. */
   const asAsker = <T>(tx: Tx, asker: HrAsker, manager: boolean, fn: () => Promise<T>): Promise<T> =>
@@ -531,6 +533,10 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
     },
 
     async propose(tx, asker, body, ctx) {
+      // 07.20-14 (RD-08): the clock and time-off kinds first; their own rules decide who may ask (`agent-time.ts`).
+      const time = HrTimeProposal.safeParse(body.change);
+      if (time.success)
+        return timeAgent.propose(tx, asker, time.data, { turn: ctx.turn, tainted: ctx.tainted });
       if (!(await decideManager(tx, asker.userId))) return no("manager_only");
       if (!asker.dm) return no("personal_dm_only");
       const parsed = HrChange.safeParse(body.change);
