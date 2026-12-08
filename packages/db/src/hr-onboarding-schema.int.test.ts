@@ -339,14 +339,15 @@ describe("HR onboarding and agenda storage (07.21 D-20, D-21, D-24, D-25, D-40, 
       profile(JSON.stringify({ address: "x".repeat(8200) }), "confirmed", "panel"),
       "hr_person_profile_values_ck",
     );
+    // Only an agent's confirmation names a proposal (P_X's own proposal, so the guard lets it reach the check).
     await refused(
       PROFILE,
-      profile("{}", "confirmed", "panel", A_.pxProposed),
+      [ORG_A, A_.px, "{}", "confirmed", "panel", A_.pxProposed, X, null],
       "hr_person_profile_confirms_ck",
     );
     await refused(
       PROFILE,
-      profile("{}", "proposed", "agent", A_.pxProposed),
+      [ORG_A, A_.px, "{}", "proposed", "agent", A_.pxProposed, X, null],
       "hr_person_profile_confirms_ck",
     );
     const imp = (status: string, sha: string, preview: string | null = null) => [
@@ -578,5 +579,414 @@ describe("HR onboarding and agenda storage (07.21 D-20, D-21, D-24, D-25, D-40, 
     ]);
     expect(out.presetCustom).toEqual(custom);
     expect(out.plain).toEqual([]);
+  });
+});
+
+/** Sorted ids a query returns. */
+async function ids(q: Q, sqlText: string, values: unknown[] = []): Promise<string[]> {
+  return (await q(sqlText, values)).rows.map((r) => r.id as string).sort();
+}
+async function count(q: Q, tbl: string): Promise<number> {
+  return (await q(`select count(*)::int as n from app.${tbl}`)).rows[0].n as number;
+}
+/** Expects `stmt` (as `user`, optionally with the lens) to fail with `pattern`, in its own rolled-back transaction. */
+async function refusedAs(
+  user: string | null,
+  stmt: string,
+  params: unknown[],
+  pattern: RegExp,
+  opts: { lens?: boolean } = {},
+): Promise<void> {
+  await expect(
+    asApp(ORG_A, user, (q) => q(stmt, params), opts),
+    `${user ?? "user-less"}${opts.lens ? " (lens)" : ""}: ${stmt} ${JSON.stringify(params)}`,
+  ).rejects.toThrow(pattern);
+}
+
+const PROFILE_APPROVAL =
+  "insert into app.hr_person_profile (organization_id, person_id, values, state, via, created_by, approval_request_id) values ($1, $2, '{}', $3, $4, $5, $6)";
+const RLS = /row-level security/;
+const DENIED = /permission denied/;
+
+describe("HR profile versions belong to their person and the managers (07.21 D-21, PD-07, PD-08)", () => {
+  it("a member reads only their own person's versions and adds their own panel save, never one for someone else", async () => {
+    await asApp(ORG_A, M, async (q) => {
+      expect(await ids(q, "select id from app.hr_person_profile")).toEqual([A_.pmConfirmed]);
+      const r = await q(PROFILE, [
+        ORG_A,
+        A_.pm,
+        '{"phone":"+34 600 000 003"}',
+        "confirmed",
+        "panel",
+        null,
+        M,
+        null,
+      ]);
+      expect(r.rowCount).toBe(1);
+      expect(
+        (await q("select count(*)::int as n from app.hr_person_profile where person_id = $1", [A_.px]))
+          .rows[0].n,
+      ).toBe(0);
+    });
+    await refusedAs(M, PROFILE, [ORG_A, A_.px, "{}", "confirmed", "panel", null, M, null], RLS);
+    // Another member reads only their own; an operator (no person) and a manager without the lens read none.
+    await asApp(ORG_A, X, async (q) => {
+      expect(await ids(q, "select id from app.hr_person_profile")).toEqual(
+        [A_.pxProposed, A_.pxConfirmed].sort(),
+      );
+    });
+    for (const user of [O, G]) {
+      await asApp(ORG_A, user, async (q) => expect(await count(q, "hr_person_profile"), user).toBe(0));
+    }
+  });
+
+  it("a person's own insert never writes a field reserved for someone else (author, agent, approval, a manager's edit, an import)", async () => {
+    const own = (state: string, via: string, createdBy: string | null, agent: string | null = null) => [
+      ORG_A,
+      A_.pm,
+      "{}",
+      state,
+      via,
+      null,
+      createdBy,
+      agent,
+    ];
+    // Someone else as the author, or no author.
+    await refusedAs(M, PROFILE, own("confirmed", "panel", X), RLS);
+    await refusedAs(M, PROFILE, own("confirmed", "panel", null), RLS);
+    // A panel save is confirmed at once, by no agent, through no approval.
+    await refusedAs(M, PROFILE, own("proposed", "panel", M), RLS);
+    await refusedAs(M, PROFILE, own("confirmed", "panel", M, A_.agent), RLS);
+    await refusedAs(M, PROFILE_APPROVAL, [ORG_A, A_.pm, "confirmed", "panel", M, randomUUID()], RLS);
+    // An agent version is confirmed only by naming the proposal it confirms.
+    await refusedAs(M, PROFILE, own("confirmed", "agent", M, A_.agent), RLS);
+    // A manager's edit and an import are the lens's or a job's.
+    await refusedAs(M, PROFILE, own("confirmed", "manager", M), /hr: a manager writes this profile version/);
+    await refusedAs(M, PROFILE, own("confirmed", "import", M), /hr: a manager writes this profile version/);
+    // Nobody else writes P_M's versions: another member, the operator, a manager without the lens.
+    for (const user of [X, O, G]) {
+      await refusedAs(user, PROFILE, [ORG_A, A_.pm, "{}", "confirmed", "panel", null, user, null], RLS);
+      await refusedAs(user, PROFILE, [ORG_A, A_.pm, "{}", "proposed", "agent", null, user, A_.agent], RLS);
+    }
+  });
+
+  it("an agent's proposal is confirmed by its person with a new version naming it, once; never another person's proposal or a confirmed version", async () => {
+    await asApp(ORG_A, M, async (q) => {
+      const proposed = await q(`${PROFILE} returning id`, [
+        ORG_A,
+        A_.pm,
+        '{"phone":"+34 600 000 004"}',
+        "proposed",
+        "agent",
+        null,
+        M,
+        A_.agent,
+      ]);
+      const proposal = proposed.rows[0].id as string;
+      const confirmed = await q(PROFILE, [
+        ORG_A,
+        A_.pm,
+        '{"phone":"+34 600 000 004"}',
+        "confirmed",
+        "agent",
+        proposal,
+        M,
+        A_.agent,
+      ]);
+      expect(confirmed.rowCount).toBe(1);
+      await expect(
+        q(PROFILE, [ORG_A, A_.pm, "{}", "confirmed", "agent", proposal, M, A_.agent]),
+      ).rejects.toThrow(/hr: this proposal is already confirmed/);
+    });
+    const naming = /hr: a confirmation names a proposed version of the same person/;
+    // Another person's proposal (unseen under M's policies), on M's person or on theirs.
+    await refusedAs(
+      M,
+      PROFILE,
+      [ORG_A, A_.pm, "{}", "confirmed", "agent", A_.pxProposed, M, A_.agent],
+      naming,
+    );
+    await refusedAs(
+      M,
+      PROFILE,
+      [ORG_A, A_.px, "{}", "confirmed", "agent", A_.pxProposed, M, A_.agent],
+      naming,
+    );
+    // A confirmed version is not a proposal.
+    await refusedAs(
+      M,
+      PROFILE,
+      [ORG_A, A_.pm, "{}", "confirmed", "agent", A_.pmConfirmed, M, A_.agent],
+      naming,
+    );
+    // The lens too names only a proposal of the same person; a manager who asked about P_X confirms P_X's proposal.
+    await refusedAs(
+      G,
+      PROFILE,
+      [ORG_A, A_.pm, "{}", "confirmed", "agent", A_.pxProposed, G, A_.agent],
+      naming,
+      { lens: true },
+    );
+    const ok = await asApp(
+      ORG_A,
+      G,
+      (q) => q(PROFILE, [ORG_A, A_.px, "{}", "confirmed", "agent", A_.pxProposed, G, A_.agent]),
+      { lens: true },
+    );
+    expect(ok.rowCount).toBe(1);
+  });
+
+  it("with the lens a member reads every version of the tenant and adds a manager's edit for anyone; user-less reads and imports", async () => {
+    await asApp(
+      ORG_A,
+      M,
+      async (q) => {
+        expect(await ids(q, "select id from app.hr_person_profile")).toEqual(
+          [A_.pxProposed, A_.pxConfirmed, A_.pmConfirmed].sort(),
+        );
+        const r = await q(PROFILE, [ORG_A, A_.px, '{"country":"PT"}', "confirmed", "manager", null, M, null]);
+        expect(r.rowCount).toBe(1);
+      },
+      { lens: true },
+    );
+    await asApp(ORG_A, null, async (q) => {
+      expect(await count(q, "hr_person_profile")).toBe(3);
+      const r = await q(PROFILE, [ORG_A, A_.pw, '{"country":"FR"}', "confirmed", "import", null, null, null]);
+      expect(r.rowCount).toBe(1);
+    });
+  });
+
+  it("profile versions are never updated, deleted or truncated by the app role, lens or not", async () => {
+    for (const [user, lens] of [
+      [M, false],
+      [M, true],
+      [null, false],
+    ] as const) {
+      await refusedAs(
+        user,
+        "update app.hr_person_profile set values = '{}' where id = $1",
+        [A_.pmConfirmed],
+        DENIED,
+        { lens },
+      );
+      await refusedAs(user, "delete from app.hr_person_profile where id = $1", [A_.pmConfirmed], DENIED, {
+        lens,
+      });
+      await refusedAs(user, "truncate app.hr_person_profile", [], DENIED, { lens });
+    }
+  });
+});
+
+describe("HR receipts are the recipient's alone (07.21 D-24, PD-10; 07.19 WR-08 extended)", () => {
+  const RECEIVED = "update app.hr_payouts set receipt_status = 'received', received_at = now() where id = $1";
+
+  it("the recipient answers the receipt of their paid payout; received is final, a problem may become received", async () => {
+    await asApp(ORG_A, M, async (q) => {
+      expect((await q(RECEIVED, [A_.paid])).rowCount).toBe(1);
+      expect((await q("select receipt_status from app.hr_payouts where id = $1", [A_.paid])).rows).toEqual([
+        { receipt_status: "received" },
+      ]);
+      await expect(
+        q("update app.hr_payouts set receipt_status = 'problem' where id = $1", [A_.paid]),
+      ).rejects.toThrow(/hr: a received payout is final/);
+    });
+    await asApp(ORG_A, M, async (q) => {
+      const problem = await q(
+        "update app.hr_payouts set receipt_status = 'problem', received_note = 'Not arrived yet', receipt_attachment_id = $2, receipt_request_id = $3 where id = $1",
+        [A_.paid, randomUUID(), randomUUID()],
+      );
+      expect(problem.rowCount).toBe(1);
+      expect((await q(RECEIVED, [A_.paid])).rowCount).toBe(1);
+    });
+    // A problem never goes back to no answer.
+    await asApp(ORG_A, M, async (q) => {
+      await q("update app.hr_payouts set receipt_status = 'problem' where id = $1", [A_.paid]);
+      await expect(
+        q("update app.hr_payouts set receipt_status = null where id = $1", [A_.paid]),
+      ).rejects.toThrow(/hr: a receipt is received or a problem/);
+    });
+  });
+
+  it("the recipient writes no money, routing or mark column, and nothing on a payout not yet paid", async () => {
+    // Not paid yet: the row is not theirs to update at all.
+    await asApp(ORG_A, M, async (q) => {
+      expect((await q(RECEIVED, [A_.pending])).rowCount).toBe(0);
+      expect(
+        (await q("update app.hr_payouts set status = 'paid', paid_at = now() where id = $1", [A_.pending]))
+          .rowCount,
+      ).toBe(0);
+      expect(
+        (await q("select receipt_status, status from app.hr_payouts where id = $1", [A_.pending])).rows,
+      ).toEqual([{ receipt_status: null, status: "pending" }]);
+    });
+    const money = /hr: operators only mark status/;
+    const mark = /hr: only the operator marks a payout/;
+    for (const [stmt, params, pattern] of [
+      ["update app.hr_payouts set amount_minor = 1 where id = $1", [A_.paid], money],
+      ["update app.hr_payouts set currency = 'EUR' where id = $1", [A_.paid], money],
+      ["update app.hr_payouts set operator_user_id = $2 where id = $1", [A_.paid, M], money],
+      ["update app.hr_payouts set payee_label = 'Someone' where id = $1", [A_.paid], money],
+      ["update app.hr_payouts set status = 'pending' where id = $1", [A_.paid], mark],
+      ["update app.hr_payouts set status = 'problem', problem_note = 'x' where id = $1", [A_.paid], mark],
+      ["update app.hr_payouts set paid_by = $2 where id = $1", [A_.paid, M], mark],
+      ["update app.hr_payouts set paid_at = now() - interval '1 day' where id = $1", [A_.paid], mark],
+      ["update app.hr_payouts set request_id = $2 where id = $1", [A_.paid, randomUUID()], mark],
+      ["update app.hr_payouts set card_message_id = $2 where id = $1", [A_.paid, randomUUID()], mark],
+      // A receipt together with a mark is still a mark.
+      [
+        "update app.hr_payouts set receipt_status = 'received', received_at = now(), status = 'void' where id = $1",
+        [A_.paid],
+        mark,
+      ],
+    ] as const) {
+      await refusedAs(M, stmt, [...params], pattern);
+    }
+  });
+
+  it("an operator never writes a receipt column, and still marks the payouts they operate", async () => {
+    const recipientOnly = /hr: only the recipient answers a receipt/;
+    for (const [stmt, params] of [
+      [RECEIVED, [A_.paid]],
+      ["update app.hr_payouts set receipt_status = 'problem', received_note = 'x' where id = $1", [A_.paid]],
+      ["update app.hr_payouts set receipt_request_id = $2 where id = $1", [A_.paid, randomUUID()]],
+      [
+        "update app.hr_payouts set receipt_attachment_id = $2, receipt_status = 'problem' where id = $1",
+        [A_.paid, randomUUID()],
+      ],
+      [RECEIVED, [A_.paidX]],
+    ] as const) {
+      await refusedAs(O, stmt, [...params], recipientOnly);
+    }
+    await asApp(ORG_A, O, async (q) => {
+      const r = await q(
+        "update app.hr_payouts set status = 'paid', paid_at = now(), paid_by = $1 where id = $2",
+        [O, A_.pending],
+      );
+      expect(r.rowCount).toBe(1);
+    });
+  });
+
+  it("another member, or a manager without the lens, updates no one else's payout", async () => {
+    await asApp(ORG_A, X, async (q) => {
+      expect((await q(RECEIVED, [A_.paid])).rowCount).toBe(0);
+      expect((await q(RECEIVED, [A_.pending])).rowCount).toBe(0);
+      expect((await q("update app.hr_payouts set amount_minor = 1 where id = $1", [A_.paid])).rowCount).toBe(
+        0,
+      );
+      // Their own paid payout is theirs to answer.
+      expect((await q(RECEIVED, [A_.paidX])).rowCount).toBe(1);
+    });
+    await asApp(ORG_A, G, async (q) => {
+      expect(
+        (await q("update app.hr_payouts set receipt_status = 'received', received_at = now()")).rowCount,
+      ).toBe(0);
+    });
+  });
+
+  it("the lens and a user-less transaction may correct anything, receipts included", async () => {
+    for (const [user, opts] of [
+      [G, { lens: true }],
+      [null, {}],
+    ] as const) {
+      await asApp(
+        ORG_A,
+        user,
+        async (q) => {
+          expect((await q(RECEIVED, [A_.paid])).rowCount).toBe(1);
+          expect(
+            (
+              await q(
+                "update app.hr_payouts set receipt_status = 'problem', amount_minor = 1 where id = $1",
+                [A_.paid],
+              )
+            ).rowCount,
+          ).toBe(1);
+          expect((await q(RECEIVED, [A_.pending])).rowCount).toBe(1);
+        },
+        opts,
+      );
+    }
+  });
+
+  it("a user who operates their own payout marks it and answers its receipt, and still changes no money", async () => {
+    await refusedAs(W, RECEIVED, [A_.own], /hr: a receipt answers a paid payout/);
+    await refusedAs(
+      W,
+      "update app.hr_payouts set status = 'paid', paid_at = now(), receipt_status = 'received', received_at = now() where id = $1",
+      [A_.own],
+      /hr: a receipt answers a paid payout/,
+    );
+    await asApp(ORG_A, W, async (q) => {
+      expect(
+        (
+          await q("update app.hr_payouts set status = 'paid', paid_at = now(), paid_by = $1 where id = $2", [
+            W,
+            A_.own,
+          ])
+        ).rowCount,
+      ).toBe(1);
+      expect((await q(RECEIVED, [A_.own])).rowCount).toBe(1);
+      await expect(q("update app.hr_payouts set amount_minor = 1 where id = $1", [A_.own])).rejects.toThrow(
+        /hr: operators only mark status/,
+      );
+    });
+  });
+});
+
+describe("HR imports, templates and agenda runs are the managers' (07.21 D-25, D-40, PD-11, PD-12)", () => {
+  const MANAGED = ["hr_imports", "hr_import_templates", "hr_agenda_runs"] as const;
+  const inserts: Array<[string, unknown[]]> = [
+    [IMPORT, [ORG_A, G, "direct", "9".repeat(64), "parsed", null, null, null]],
+    [TEMPLATE, [ORG_A, "Template T9", "{}", G]],
+    [RUN, [ORG_A, "no_agent", "no_agent:2026-12", "2026-12"]],
+  ];
+
+  it("a member (the person, another member, an operator) reads and writes none of them", async () => {
+    for (const user of [M, X, O, W]) {
+      await asApp(ORG_A, user, async (q) => {
+        for (const tbl of MANAGED) expect(await count(q, tbl), `${user} ${tbl}`).toBe(0);
+        expect((await q("update app.hr_imports set status = 'previewed'")).rowCount).toBe(0);
+        expect((await q("update app.hr_import_templates set name = 'Template X'")).rowCount).toBe(0);
+        expect((await q("delete from app.hr_import_templates")).rowCount).toBe(0);
+      });
+      for (const [stmt, params] of inserts) await refusedAs(user, stmt, params, RLS);
+    }
+  });
+
+  it("the lens and user-less transactions read and write them", async () => {
+    for (const [user, opts] of [
+      [M, { lens: true }],
+      [null, {}],
+    ] as const) {
+      await asApp(
+        ORG_A,
+        user,
+        async (q) => {
+          for (const tbl of MANAGED) expect(await count(q, tbl), tbl).toBe(1);
+          for (const [stmt, params] of inserts) expect((await q(stmt, params)).rowCount, stmt).toBe(1);
+          expect(
+            (await q("update app.hr_imports set updated_at = now() where id = $1", [A_.import])).rowCount,
+          ).toBe(1);
+          expect((await q("delete from app.hr_import_templates where id = $1", [A_.template])).rowCount).toBe(
+            1,
+          );
+        },
+        opts,
+      );
+    }
+  });
+
+  it("agenda runs are append-only, imports are never deleted, and none of the four is truncated", async () => {
+    for (const [user, lens] of [
+      [M, true],
+      [null, false],
+    ] as const) {
+      await refusedAs(user, "update app.hr_agenda_runs set ref = 'x' where id = $1", [A_.run], DENIED, {
+        lens,
+      });
+      await refusedAs(user, "delete from app.hr_agenda_runs where id = $1", [A_.run], DENIED, { lens });
+      await refusedAs(user, "delete from app.hr_imports where id = $1", [A_.import], DENIED, { lens });
+      for (const tbl of NEW_TABLES) await refusedAs(user, `truncate app.${tbl}`, [], DENIED, { lens });
+    }
   });
 });
