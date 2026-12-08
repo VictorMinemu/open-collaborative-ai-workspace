@@ -4,7 +4,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { canonicalHash } from "../../lib/canonical-json";
 import type { TestClient } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
-import { addMember, addPerson, addRoute, addTerms, type HrStack, setupHr, startHrStack } from "../../testing-hr";
+import {
+  addMember,
+  addPerson,
+  addRoute,
+  addTerms,
+  type HrStack,
+  setupHr,
+  startHrStack,
+} from "../../testing-hr";
 import { loadEngineInput } from "./load";
 import { localTimeToInstant } from "./time-zone";
 
@@ -45,7 +53,10 @@ const monthOf = (period: string) =>
   one("select * from app.hr_months where organization_id = $1 and period = $2", [orgId, period]);
 const decide = async (as: TestClient, approvalId: string) => {
   const r = await one("select action_hash from app.approval_requests where id = $1", [approvalId]);
-  return req(as, "POST", `/approvals/${approvalId}/decision`, { outcome: "approved", actionHash: r.action_hash });
+  return req(as, "POST", `/approvals/${approvalId}/decision`, {
+    outcome: "approved",
+    actionHash: r.action_hash,
+  });
 };
 
 /** Runs `fn` with only `Date` faked to `iso` (the build job's "now"); timers and the network stay real. */
@@ -169,7 +180,8 @@ afterAll(async () => {
 describe("while clock_from is null nothing changes (PD-31, PD-02)", () => {
   it("a build adds no time key anywhere and equals the 07.19 loader for the same facts", async () => {
     const m = await build(MAY);
-    for (const key of ["timeCutoff", "timeFrom", "timeRules", "calendars"]) expect(m.snapshot).not.toHaveProperty(key);
+    for (const key of ["timeCutoff", "timeFrom", "timeRules", "calendars"])
+      expect(m.snapshot).not.toHaveProperty(key);
     for (const p of m.snapshot.people as Json[]) {
       for (const key of ["time", "absenceDays", "calendarId"]) expect(p).not.toHaveProperty(key);
     }
@@ -178,7 +190,11 @@ describe("while clock_from is null nothing changes (PD-31, PD-02)", () => {
     const [plain, withCutoff] = await stack.built.core.db.withTenant(
       { organizationId: orgId, userId: null },
       async (tx) => [
-        await loadEngineInput(tx, { period: MAY, quotes: m.snapshot.quotes, routeIssues: m.snapshot.routeIssues }),
+        await loadEngineInput(tx, {
+          period: MAY,
+          quotes: m.snapshot.quotes,
+          routeIssues: m.snapshot.routeIssues,
+        }),
         await loadEngineInput(tx, {
           period: MAY,
           quotes: m.snapshot.quotes,
@@ -247,16 +263,21 @@ describe("a missed deduct day reaches the month card; today's taps never stale C
   });
 
   it("the card counts the missing entry and says days after the cutoff count as worked", async () => {
-    const [card] = await rows("select fields, summary from app.message_cards where message_id = $1", [
+    const [card] = await rows("select fields from app.message_cards where message_id = $1", [
       march.card_message_id,
     ]);
     const attention = (card!.fields as Json[]).find((f) => f.label === "Needs attention")?.value as string;
     expect(attention).toContain("1 day without a clock entry");
-    expect(attention).toContain("Days after 23 Mar are counted as worked; any difference settles next month.");
+    expect(attention).toContain(
+      "Days after 23 Mar are counted as worked; any difference settles next month.",
+    );
   });
 
   it("Dani clocks in today after the build; Confirm still applies with the deduction in the ledger", async () => {
-    const tap = await req(dani.client, "POST", "/hr/clock", { action: "clock_in", clientKey: "tap-after-build" });
+    const tap = await req(dani.client, "POST", "/hr/clock", {
+      action: "clock_in",
+      clientKey: "tap-after-build",
+    });
     expect(tap.status, JSON.stringify(tap.body)).toBe(200);
     // The build's own "today" (24 Mar) gets a tap too: past the snapshot's cutoff, so it never stales the month.
     await su.query(
@@ -269,7 +290,7 @@ describe("a missed deduct day reaches the month card; today's taps never stale C
     const m = await monthOf(MARCH);
     expect(m.status).toBe("confirmed");
     const ledger = await rows(
-      "select kind, amount_minor, breakdown, source from app.hr_ledger where month_id = $1 and person_id = $2 and stage = 'confirmed' order by kind",
+      "select kind, amount_minor::int as amount_minor, breakdown, source from app.hr_ledger where month_id = $1 and person_id = $2 and stage = 'confirmed' order by kind",
       [m.id, dani.personId],
     );
     expect(ledger).toEqual([

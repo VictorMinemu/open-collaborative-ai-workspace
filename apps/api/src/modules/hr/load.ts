@@ -3,7 +3,9 @@ import {
   HR_ENGINE_VERSION,
   type HrAdjustment,
   type HrCurrency,
+  type HrEngineCalendar,
   HrEngineInput,
+  type HrEnginePerson,
   type HrEngineRoute,
   type HrMonthlyInputs,
   type HrRaiseRule,
@@ -18,11 +20,13 @@ import {
   hrPeople,
   hrPersonGroups,
   hrRaiseRules,
+  hrSettings,
   hrTerms,
   type Tx,
 } from "@ocw/db";
 import { and, asc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import { toTerms } from "./terms";
+import { loadTimeFacts, type TimeFacts } from "./time-load";
 
 /**
  * Phase 07.19 (D-22, D-27, PD-04 … PD-06, PD-11, Pitfall 6; ADR-0054): the stored facts of one period as the engine's
@@ -37,10 +41,24 @@ import { toTerms } from "./terms";
  * - Inputs and `agreed` adjustments of the period only; non-archived routes with their payer and intermediary.
  * - `quotes` and `routeIssues`: the month's frozen FX quotes and the routes left without one and why (`monthQuotes`,
  *   07.19-11), passed in by the build; none by default.
+ *
+ * Phase 07.20 (D-25, D-31, D-40, PD-02, PD-16 … PD-19, PD-31; ADR-0055): with a `timeCutoff` (the build's min(period
+ * end, organization yesterday); Confirm passes the snapshot's own, the agent the asker's yesterday) AND
+ * `hr_settings.clock_from` set on or before the period's last day, the time facts join the snapshot (`time-load.ts`):
+ * `timeCutoff`, `timeFrom` (when counting starts inside the period), `timeRules`, the calendars people name, each
+ * group's `schedule`, and per person `time` (people who use the clock), `absenceDays` (when any) and `calendarId` (when
+ * one applies to such a person). Never a `null` and never an empty list, so a person without time facts, a month built
+ * without a cutoff (every 07.19 snapshot) and an organization that has not started counting snapshot exactly as in
+ * 07.19, and the Confirm of such a month still matches its hash.
  */
 export async function loadEngineInput(
   tx: Tx,
-  p: { period: string; quotes?: readonly FxQuote[]; routeIssues?: readonly HrRouteIssue[] },
+  p: {
+    period: string;
+    quotes?: readonly FxQuote[];
+    routeIssues?: readonly HrRouteIssue[];
+    timeCutoff?: string;
+  },
 ): Promise<HrEngineInput> {
   const { first, last } = periodBounds(p.period);
   const people = await tx
@@ -70,7 +88,13 @@ export async function loadEngineInput(
   const groupIds = [...new Set(memberships.map((m) => m.groupId))].sort();
   const groups = groupIds.length
     ? await tx
-        .select({ id: hrGroups.id, timePolicy: hrGroups.timePolicy, defaultRouteId: hrGroups.defaultRouteId })
+        .select({
+          id: hrGroups.id,
+          timePolicy: hrGroups.timePolicy,
+          defaultRouteId: hrGroups.defaultRouteId,
+          workDays: hrGroups.workDays,
+          dailyMinutes: hrGroups.dailyMinutes,
+        })
         .from(hrGroups)
         .where(inArray(hrGroups.id, groupIds))
         .orderBy(asc(hrGroups.id))
@@ -134,6 +158,34 @@ export async function loadEngineInput(
     .where(isNull(hrPayRoutes.archivedAt))
     .orderBy(asc(hrPayRoutes.id));
 
+  // 07.20 (PD-18, PD-31): time facts only with a cutoff, and only once a manager started counting.
+  let time: { cutoff: string; clockFrom: string; facts: TimeFacts } | null = null;
+  if (p.timeCutoff !== undefined) {
+    const [settings] = await tx.select({ clockFrom: hrSettings.clockFrom }).from(hrSettings).limit(1);
+    const clockFrom = settings?.clockFrom ?? null;
+    if (clockFrom !== null && clockFrom <= last) {
+      const facts = await loadTimeFacts(tx, {
+        personIds: ids,
+        from: first,
+        to: last,
+        cutoff: p.timeCutoff,
+        clockFrom,
+        terms: termsOf,
+      });
+      time = { cutoff: p.timeCutoff, clockFrom, facts };
+    }
+  }
+  const timeKeys = new Map<string, TimeKeys>();
+  for (const id of ids) {
+    const keys = timeKeysOf(time?.facts, id);
+    if (keys) timeKeys.set(id, keys);
+  }
+  const named = new Set([...timeKeys.values()].map((k) => k.calendarId).filter((c): c is string => !!c));
+  const calendars: HrEngineCalendar[] = [...(time?.facts.holidays ?? [])]
+    .filter(([calendarId, dates]) => named.has(calendarId) && dates.length > 0)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([calendarId, dates]) => ({ calendarId, dates: [...dates] }));
+
   return HrEngineInput.parse({
     engineVersion: HR_ENGINE_VERSION,
     period: p.period,
@@ -152,12 +204,17 @@ export async function loadEngineInput(
         ),
         inputs: inputsOf.get(person.id) ?? null,
         adjustments: adjustmentsOf.get(person.id) ?? [],
+        ...timeKeys.get(person.id),
       };
     }),
     groups: groups.map((g) => ({
       groupId: g.id,
       timePolicy: g.timePolicy,
       defaultRouteId: g.defaultRouteId,
+      // 07.20 (D-23, PD-16): the group's working week, only in a snapshot with time facts.
+      ...(time
+        ? { schedule: { workDays: [...g.workDays].sort((a, b) => a - b), dailyMinutes: g.dailyMinutes } }
+        : {}),
     })),
     routes: routes.map(
       (r): HrEngineRoute => ({
@@ -175,7 +232,33 @@ export async function loadEngineInput(
     quotes: [...(p.quotes ?? [])],
     // Only when the build found any, so a month without FX trouble keeps the plain snapshot shape.
     ...(p.routeIssues?.length ? { routeIssues: [...p.routeIssues] } : {}),
+    ...(time
+      ? {
+          timeCutoff: time.cutoff,
+          ...(time.clockFrom > first ? { timeFrom: time.clockFrom } : {}),
+          timeRules: time.facts.rules,
+          ...(calendars.length ? { calendars } : {}),
+        }
+      : {}),
   });
+}
+
+type TimeKeys = Pick<HrEnginePerson, "time" | "absenceDays" | "calendarId">;
+
+/**
+ * PD-02: a person's time keys, only those that carry information: `time` for someone who uses the clock (even with no
+ * day yet), `absenceDays` when any, and `calendarId` when such a person has one. Null for everyone else.
+ */
+function timeKeysOf(facts: TimeFacts | undefined, personId: string): TimeKeys | null {
+  const pt = facts?.people.get(personId);
+  if (!pt) return null;
+  const absent = pt.absenceDays.length === 0;
+  if (!pt.usesClock && absent) return null;
+  return {
+    ...(pt.usesClock ? { time: { days: pt.days } } : {}),
+    ...(absent ? {} : { absenceDays: pt.absenceDays }),
+    ...(pt.calendarId !== null ? { calendarId: pt.calendarId } : {}),
+  };
 }
 
 function groupBy<R, V>(rows: readonly R[], key: (r: R) => string, value: (r: R) => V): Map<string, V[]> {

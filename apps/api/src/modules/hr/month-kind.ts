@@ -8,6 +8,7 @@ import {
   HrEngineInput,
   HrEngineOutput,
   type HrRouteFunding,
+  periodBounds,
   type Totals,
 } from "@ocw/contracts";
 import {
@@ -290,6 +291,22 @@ interface MonthSummary {
 
 const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
 
+const SHORT_MONTHS = MONTHS.map((m) => m.slice(0, 3));
+
+/**
+ * 07.20 (D-40, PD-18): a month built mid-period counts the days after its time cutoff as worked; the card says so (no
+ * person data). Only when the cutoff falls inside the period (first day ≤ cutoff < last day): a month built before it
+ * started, after it ended or without time facts reads as in 07.19.
+ */
+function cutoffText(month: MonthRow): string | null {
+  const cutoff = (month.snapshot as { timeCutoff?: unknown } | null)?.timeCutoff;
+  if (typeof cutoff !== "string") return null;
+  const { first, last } = periodBounds(month.period);
+  if (cutoff < first || cutoff >= last) return null;
+  const label = `${Number(cutoff.slice(8, 10))} ${SHORT_MONTHS[Number(cutoff.slice(5, 7)) - 1] ?? ""}`;
+  return `Days after ${label} are counted as worked; any difference settles next month.`;
+}
+
 /**
  * The non-personal summary of a built month (PD-17), shared by the card and the inbox view: Period, Pay by, People,
  * one field per route (its pay totals, and the funding when one is computed, as `audience` may read them: WR-05),
@@ -313,7 +330,8 @@ export async function summarizeMonth(
   const people = headcountOf(output);
   const fx = await fxAttention(tx, month, output, routes);
   const rest = attentionText(output, FX_WORDED);
-  const attention = [...fx, ...(rest ? [rest] : [])].join(" · ") || null;
+  const cutoff = cutoffText(month);
+  const attention = [...fx, ...(rest ? [rest] : []), ...(cutoff ? [cutoff] : [])].join(" · ") || null;
 
   const fields: AgentCardField[] = [{ label: "Period", value: periodLabel(month.period) }];
   const payBy = routeRows.length ? Math.min(...routeRows.map((r) => r.payByDay)) : null;
@@ -474,10 +492,13 @@ export function monthConfirmKind(deps: {
         const snapshot = HrEngineInput.parse(month.snapshot);
         // CR-01: the stored facts are part of what is confirmed. Recomputed under the month lock with the month's own
         // frozen rates: a fact changed since the build refuses the Confirm (`settled` queues the rebuild).
+        // 07.20 (PD-18, Pitfall 1): the snapshot's own time cutoff (absent in a month built without time facts, which
+        // then reloads exactly as built), so clock taps made since the build never stale it.
         const fresh = await loadEngineInput(tx, {
           period: month.period,
           quotes: snapshot.quotes,
           routeIssues: snapshot.routeIssues,
+          timeCutoff: snapshot.timeCutoff,
         });
         if (canonicalHash(fresh) !== month.snapshotHash) return { ok: false, code: "month_stale" };
         const output = HrEngineOutput.parse(month.output);
