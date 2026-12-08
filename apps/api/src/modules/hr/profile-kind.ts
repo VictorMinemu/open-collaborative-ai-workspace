@@ -23,7 +23,7 @@ export { HR_PROFILE_CONFIRM_KIND } from "./profile";
  *   or the manager who asked about someone. Nobody else, managers included; the request is hidden from everyone else.
  * - Hash `[proposal id, person id, the canonical values]`, read from the stored proposal only.
  * - The card lives only in the asker's own 1:1 DM with the HR agent (`proposeProfile`): "Is this right?", one field per
- *   value (label: value, in the organization's field order), "Confirm" / "Something's wrong".
+ *   value (label: value, in the organization's field order), Confirm and the deny button (`labels` below).
  * - `apply` writes the confirmed version naming the proposal (`confirmProposed`); a denial stores nothing more.
  * - `gone` when the proposal or its person is gone (or left), it was confirmed, or a newer proposal by the same asker
  *   replaced it (`profile_superseded`).
@@ -33,10 +33,8 @@ const TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RESOURCE = "hr_person_profile";
 const TITLE = "Is this right?";
 const GONE_TITLE = "This profile summary is no longer available";
-const SUMMARY_OWN =
-  "Confirm to save these details to your HR profile, or choose Something's wrong and tell the HR agent what to fix.";
-const SUMMARY_OTHER =
-  "Confirm to save these details to this person's HR profile, or choose Something's wrong and tell the HR agent.";
+const SUMMARY_OWN = "Confirm to save these details to your HR profile, or tell the HR agent what to fix.";
+const SUMMARY_OTHER = "Confirm to save these details to this person's HR profile, or tell the HR agent what to fix.";
 
 const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
 const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>

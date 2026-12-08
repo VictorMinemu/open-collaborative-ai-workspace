@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { HR_PROFILE_PRESET_A } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import pg from "pg";
@@ -64,8 +67,8 @@ beforeAll(async () => {
     orgName: "Fictional Works",
   }));
   await setupHr(admin, "A");
-  // Before Task 3 the preset does not carry the fields yet: a manager sets them (a no-op once it does).
-  expect((await patch(admin, "/hr/settings", { profileFields: HR_PROFILE_PRESET_A })).status).toBe(200);
+  // Preset A carries its seven profile fields (D-21).
+  expect(((await get(admin, "/hr/settings")).body as Json).profileFields).toEqual(HR_PROFILE_PRESET_A);
   lina = await hrMember("Lina Sol");
   xavi = await hrMember("Xavi Moreno");
   ({ client: norecord } = await addMember(stack, admin, "Noa Plain"));
@@ -518,5 +521,82 @@ describe("an agent's proposal waits for the asker's Confirm (D-22, PD-07, PD-16)
     );
     expect(invalid).toBe("400 profile_invalid");
     expect(await versionsOf(lina.personId)).toHaveLength(before);
+  });
+});
+
+describe("agenda settings and the preset (D-02, D-21, D-41, HRO-02, HRO-05, PD-11)", () => {
+  it("raiseLeadDays: 5 is stored and read back, 28 answers 400, the audit names the field only", async () => {
+    expect(((await get(admin, "/hr/settings")).body as Json).raiseLeadDays).toBe(3);
+    const res = await patch(admin, "/hr/settings", { raiseLeadDays: 5 });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(((await get(admin, "/hr/settings")).body as Json).raiseLeadDays).toBe(5);
+    expect((await lastAudit("hr.settings_updated")).metadata).toEqual({ changed: ["raiseLeadDays"] });
+    expect((await patch(admin, "/hr/settings", { raiseLeadDays: 28 })).status).toBe(400);
+    expect((await patch(xavi.client, "/hr/settings", { raiseLeadDays: 4 })).status).toBe(403);
+  });
+
+  it("a route's chaseDay: 30 on create, null on patch (the organization's day applies), 0 answers 400", async () => {
+    const created = await admin.request("POST", "/api/v1/hr/pay-routes", {
+      name: "Chased EUR",
+      kind: "direct",
+      payCurrency: "EUR",
+      payByDay: 28,
+      chaseDay: 30,
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const routeId = (created.body as Json).id as string;
+    expect(created.body).toMatchObject({ chaseDay: 30 });
+    const [stored] = await rows("select chase_day from app.hr_pay_routes where id = $1", [routeId]);
+    expect(stored!.chase_day).toBe(30);
+    const cleared = await patch(admin, `/hr/pay-routes/${routeId}`, { chaseDay: null });
+    expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
+    expect(cleared.body).toMatchObject({ chaseDay: null });
+    const [audit] = await rows(
+      "select metadata from app.audit_events where action = 'hr.route_updated' and resource_id = $1 order by occurred_at desc limit 1",
+      [routeId],
+    );
+    expect(audit!.metadata).toEqual({ routeId, changed: ["chaseDay"] });
+    expect((await patch(admin, `/hr/pay-routes/${routeId}`, { chaseDay: 0 })).status).toBe(400);
+    const listed = (await get(xavi.client, "/hr/pay-routes")).body as unknown as Json[];
+    expect(listed.find((r) => r.id === routeId)).toMatchObject({ chaseDay: null });
+    // Routes created before 07.21 read null.
+    for (const r of listed) expect(r).toHaveProperty("chaseDay");
+  });
+
+  it("a new organization on preset A gets exactly HR_PROFILE_PRESET_A; without a preset, none", async () => {
+    const a = await addMember(stack, admin, "Ines Preset");
+    await moveToNewOrganization(su, a.userId, "admin");
+    const withPreset = await a.client.request("POST", "/api/v1/hr/setup", { preset: "A" });
+    expect(withPreset.status, JSON.stringify(withPreset.body)).toBe(200);
+    expect((withPreset.body as Json).profileFields).toEqual(HR_PROFILE_PRESET_A);
+    const b = await addMember(stack, admin, "Olga Blank");
+    await moveToNewOrganization(su, b.userId, "admin");
+    const plain = await b.client.request("POST", "/api/v1/hr/setup", {});
+    expect(plain.status, JSON.stringify(plain.body)).toBe(200);
+    expect((plain.body as Json).profileFields).toEqual([]);
+  });
+
+  it("re-running setup never overwrites the fields a manager changed", async () => {
+    const custom = [{ key: "nickname", label: "Nickname", kind: "text", required: false }];
+    expect((await patch(admin, "/hr/settings", { profileFields: custom })).status).toBe(200);
+    const again = await admin.request("POST", "/api/v1/hr/setup", { preset: "A" });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect((again.body as Json).profileFields).toEqual(custom);
+    expect((await patch(admin, "/hr/settings", { profileFields: [] })).status).toBe(200);
+    const emptied = await admin.request("POST", "/api/v1/hr/setup", { preset: "A" });
+    expect((emptied.body as Json).profileFields).toEqual([]);
+    expect((await patch(admin, "/hr/settings", { profileFields: HR_PROFILE_PRESET_A })).status).toBe(200);
+  });
+
+  it("the migration's preset A backfill equals HR_PROFILE_PRESET_A (no drift between SQL and contracts)", () => {
+    const drizzle = join(dirname(fileURLToPath(import.meta.url)), "../../../../../packages/db/drizzle");
+    const folder = readdirSync(drizzle).find((d) => d.endsWith("_hr_onboarding"));
+    expect(folder).toBeDefined();
+    const sql = readFileSync(join(drizzle, folder!, "migration.sql"), "utf8");
+    const literal = /SET "profile_fields" = '(.+?)'::jsonb WHERE "preset" = 'A'/.exec(sql)?.[1];
+    expect(literal).toBeDefined();
+    expect(JSON.parse(literal!)).toEqual(HR_PROFILE_PRESET_A);
+    // No bank or transfer field in the preset (D-02).
+    expect(HR_PROFILE_PRESET_A.map((f) => f.key).join(" ")).not.toMatch(/iban|bank|swift|account/);
   });
 });
