@@ -2,6 +2,7 @@ import type { Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import type { PermissionService } from "../organization";
 import { changeKind } from "./change-kind";
+import { timeCorrectKind } from "./correction-kind";
 import { createHrCards } from "./hr-cards";
 import { fundingMarkKind, payoutMarkKind } from "./mark-kinds";
 import { monthConfirmKind } from "./month-kind";
@@ -23,5 +24,7 @@ export function registerHrDecisions(
   approvals.register(payoutMarkKind({ core }));
   approvals.register(fundingMarkKind({ core, approvals: () => approvals }));
   approvals.register(changeKind({ core, perms: deps.perms }));
+  // 07.20-06: `hr.time_correct` (a time correction the person, then a manager when pay depends on it, confirms).
+  approvals.register(timeCorrectKind({ core, perms: deps.perms }));
   core.chatAgent.registerHrCards(createHrCards());
 }

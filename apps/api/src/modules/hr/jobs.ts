@@ -4,6 +4,7 @@ import type { PermissionService } from "../organization";
 import { runBuild } from "./build";
 import { runNotify } from "./notify";
 import { tickHr } from "./tick";
+import { runTimeNotify } from "./time-notify";
 
 /**
  * Phase 07.19 (D-28, PD-10, PD-11; ADR-0054): the HR job workers. 08: `hr.month_build` (Build now and the tick both
@@ -18,6 +19,8 @@ export function registerHrJobs(
 ): void {
   core.jobs.work("hr.month_build", (data) => runBuild({ core, ...deps }, data));
   core.jobs.work("hr.notify", (data) => runNotify({ core, perms: deps.perms }, data));
+  // 07.20 (PD-21): the proactive time posts (06: correction_review, time_corrected).
+  core.jobs.work("hr.time_notify", (data) => runTimeNotify({ core, ...deps }, data));
   core.jobs.schedule("hr.tick", "* * * * *");
   core.jobs.work("hr.tick", async () => {
     const out = await tickHr(core);

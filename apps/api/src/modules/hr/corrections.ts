@@ -13,12 +13,15 @@ import {
   type HrTimeCorrection,
   type HrTimeEventFact,
 } from "@ocw/contracts";
-import { hrPeople, hrTimeCorrections, hrTimeEvents, type Tx, tenantOf } from "@ocw/db";
-import { eq, sql } from "drizzle-orm";
+import { approvalRequests, hrPeople, hrTimeCorrections, hrTimeEvents, type Tx, tenantOf } from "@ocw/db";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { conflict, HttpError, notFound } from "../../lib/errors";
-import { type Directory, loadDirectory } from "../chat";
+import type { ApprovalService } from "../approval";
+import { type Directory, ensureAgentDm, loadDirectory } from "../chat";
+import { createPermissionService } from "../organization";
+import { liveHrAgentId } from "./access";
 import { databaseNow, loadClockDays } from "./clock";
 import { readHrSettingsRow } from "./settings";
 import { localDateOf, localTimeOf, localTimeToInstant, personZone } from "./time-zone";
@@ -298,6 +301,11 @@ export function changeOf(row: CorrectionRow): { add: HrCorrectionEventInput[]; v
   return { add: AddList.parse(row.add), voidIds: [...row.voidIds] };
 }
 
+/** The stored day before the change (PD-08: frozen with the row). */
+export function beforeOf(row: CorrectionRow): HrDaySummary {
+  return HrDaySummary.parse(row.before);
+}
+
 /**
  * PD-08: applies a pending correction under the per-person lock, re-checked against the day as it is now: appends the
  * added events (`source = 'correction'`, the correction's day) and one `void` marker per voided event at the database's
@@ -407,11 +415,39 @@ export async function toCorrection(
   };
 }
 
+/** The approval kind of a correction someone confirms on a card (PD-09); registered in `correction-kind.ts`. */
+export const HR_TIME_CORRECT_KIND = "hr.time_correct";
+
+/** PD-21: one proactive time post for a correction (the worker re-reads everything inside the tenant). */
+export async function queueTimeNotify(
+  core: Pick<Core, "jobs">,
+  tx: Tx,
+  step: "correction_review" | "time_corrected",
+  correctionId: string,
+): Promise<void> {
+  await core.jobs.sendInTx(tx, "hr.time_notify", {
+    organizationId: tenantOf(tx).organizationId,
+    step,
+    questionId: null,
+    correctionId,
+    absenceId: null,
+  });
+}
+
+/** PD-24: the person confirmed their correction (ids and the way it came only). */
+export async function recordConfirmed(core: Pick<Core, "audit">, tx: Tx, row: CorrectionRow): Promise<void> {
+  await core.audit.record(tx, {
+    action: "hr.correction_confirmed",
+    resourceType: "hr_time_correction",
+    resourceId: row.id,
+    metadata: { correctionId: row.id, personId: row.personId, via: row.via },
+  });
+}
+
 /**
  * `POST /hr/time/corrections` for the caller's own day (D-21, PD-09): the submit is the person's confirmation. Under
  * the per-person lock the change is checked, the row inserted at the person's step and, on a day that needs no manager,
- * applied by the person in the same transaction. On a pay-relevant day it moves to the manager's step
- * (`person_confirmed_at`, audited `hr.correction_confirmed`) and waits.
+ * applied by the person in the same transaction. On a pay-relevant day it moves to the manager's step and waits.
  */
 export async function correctOwnDay(
   core: Pick<Core, "audit" | "jobs" | "realtime">,
@@ -422,8 +458,13 @@ export async function correctOwnDay(
 ): Promise<CorrectionRow> {
   await lockPersonClock(tx, person.id);
   const settings = await readHrSettingsRow(tx);
-  const breakTypes = breakTypesOf(settings?.breakTypes);
-  const built = await buildChange(tx, person, body, await databaseNow(tx), breakTypes);
+  const built = await buildChange(
+    tx,
+    person,
+    body,
+    await databaseNow(tx),
+    breakTypesOf(settings?.breakTypes),
+  );
   const row = await createCorrection(core, tx, {
     person,
     date: body.date,
@@ -441,12 +482,15 @@ export async function correctOwnDay(
 
 /**
  * PD-09: the person confirmed a correction of a pay-relevant day: it moves to the manager's step with
- * `person_confirmed_at`, audited `hr.correction_confirmed`.
+ * `person_confirmed_at` (the database allows it only on such a day), is audited `hr.correction_confirmed` and
+ * `hr.time_notify correction_review` is queued to put it in front of the managers. `audited`: the caller already
+ * recorded the confirmation.
  */
 export async function confirmForManager(
   core: Pick<Core, "audit" | "jobs">,
   tx: Tx,
   row: CorrectionRow,
+  opts: { audited?: boolean } = {},
 ): Promise<CorrectionRow> {
   const [moved] = await tx
     .update(hrTimeCorrections)
@@ -454,13 +498,197 @@ export async function confirmForManager(
     .where(eq(hrTimeCorrections.id, row.id))
     .returning();
   if (!moved) throw new Error("hr correction update returned no row");
-  await core.audit.record(tx, {
-    action: "hr.correction_confirmed",
-    resourceType: "hr_time_correction",
-    resourceId: row.id,
-    metadata: { correctionId: row.id, personId: row.personId, via: row.via },
-  });
+  if (!opts.audited) await recordConfirmed(core, tx, row);
+  await queueTimeNotify(core, tx, "correction_review", row.id);
   return moved;
+}
+
+/**
+ * D-21, PD-09: a manager's correction of anyone's day (the caller holds the HR lens): inserted at the manager's step
+ * and applied at once, decided by the manager; the person (when they have an account, and it is not the manager) is
+ * told in their DM with the HR agent (`time_corrected`).
+ */
+export async function correctAsManager(
+  core: Pick<Core, "audit" | "jobs" | "realtime">,
+  tx: Tx,
+  managerUserId: string,
+  personId: string,
+  body: { date: string; add: readonly HrCorrectionEventInput[]; voidIds: readonly string[]; reason: string },
+): Promise<{ row: CorrectionRow; person: TimePerson }> {
+  const person = await loadTimePerson(tx, personId);
+  if (!person) throw notFound("Person not found", "person_not_found");
+  await lockPersonClock(tx, person.id);
+  const settings = await readHrSettingsRow(tx);
+  const built = await buildChange(
+    tx,
+    person,
+    body,
+    await databaseNow(tx),
+    breakTypesOf(settings?.breakTypes),
+  );
+  const created = await createCorrection(core, tx, {
+    person,
+    date: body.date,
+    built,
+    reason: body.reason,
+    via: "panel",
+    step: "manager",
+    tainted: false,
+    requestedByUserId: managerUserId,
+    requestedByAgentId: null,
+  });
+  const row = await applyCorrection(core, tx, created.id, { userId: managerUserId });
+  if (person.userId && person.userId !== managerUserId) {
+    await queueTimeNotify(core, tx, "time_corrected", row.id);
+  }
+  return { row, person };
+}
+
+/** The pending `hr.time_correct` requests of a correction (any step). */
+async function pendingRequestsOf(tx: Tx, correctionId: string): Promise<string[]> {
+  const reqs = await tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .where(
+      and(
+        eq(approvalRequests.kind, HR_TIME_CORRECT_KIND),
+        eq(approvalRequests.resourceId, correctionId),
+        eq(approvalRequests.status, "pending"),
+      ),
+    );
+  return reqs.map((r) => r.id);
+}
+
+/**
+ * `POST /hr/time/corrections/:id/cancel` (PD-08): the person withdraws their own pending correction (at either step).
+ * 404 unless it is theirs (RLS and the person check), 409 `correction_closed` once decided. Audited
+ * `hr.correction_cancelled`; every pending request of it closes as gone (`correction_closed`).
+ */
+export async function cancelCorrection(
+  core: Pick<Core, "audit">,
+  approvals: Pick<ApprovalService, "closeGone">,
+  tx: Tx,
+  userId: string,
+  correctionId: string,
+): Promise<{ row: CorrectionRow; person: TimePerson }> {
+  const person = await ownTimePerson(tx, userId);
+  const first = await loadCorrection(tx, correctionId);
+  if (!person || first?.personId !== person.id)
+    throw notFound("Correction not found", "correction_not_found");
+  await lockPersonClock(tx, person.id);
+  const c = await loadCorrection(tx, correctionId);
+  if (c?.status !== "pending") throw conflict("This correction was already decided", "correction_closed");
+  const [cancelled] = await tx
+    .update(hrTimeCorrections)
+    .set({ status: "cancelled", step: null, decidedByUserId: userId, decidedAt: sql`now()` })
+    .where(and(eq(hrTimeCorrections.id, c.id), eq(hrTimeCorrections.status, "pending")))
+    .returning();
+  if (!cancelled) throw conflict("This correction was already decided", "correction_closed");
+  await core.audit.record(tx, {
+    action: "hr.correction_cancelled",
+    resourceType: "hr_time_correction",
+    resourceId: c.id,
+    metadata: { correctionId: c.id, personId: c.personId },
+  });
+  const open = await pendingRequestsOf(tx, c.id);
+  if (open.length > 0) await approvals.closeGone(tx, { ids: open });
+  return { row: cancelled, person };
+}
+
+/** What the HR agent (14) or the unclosed-day job (12) proposes. */
+export interface CorrectionRequestInput {
+  personId: string;
+  date: string;
+  change: { add: readonly HrCorrectionEventInput[]; voidIds: readonly string[] };
+  reason: string;
+  via: "agent" | "job";
+  /** `person`: the person confirms on the card; `manager`: the asking manager confirms (their correction of someone). */
+  step: HrCorrectionStep;
+  requestedByAgentId: string | null;
+  /** The person (their own proposal) or the manager who asked; null for the job. */
+  requestedByUserId: string | null;
+  tainted: boolean;
+  /** The agent turn's event, when an agent asked. */
+  eventId?: string | null;
+  /**
+   * Where the card goes: the decider's 1:1 DM with the HR agent unless `conversationId` names the turn's own
+   * conversation; null = the request without a card (decided in the inbox or the panel).
+   */
+  card: { conversationId?: string; inReplyToMessageId?: string } | null;
+}
+
+/**
+ * D-21, D-26, PD-09, CR-04: the entry point of a correction someone else proposes. The change is checked like a panel
+ * correction (PD-10), the row inserted pending at `step`, and an `hr.time_correct` request opened for its decider: the
+ * person (`requestedForUserId` = their account) or the asking manager. The card shows Person · Day · before → after
+ * per event · Reason · Requested by, with the taint warning when the proposal followed outside content. The person's
+ * Confirm applies it, or moves it to a manager on a pay-relevant day (`correction-kind.ts`).
+ */
+export async function openCorrectionRequest(
+  core: Core,
+  approvals: Pick<ApprovalService, "request">,
+  tx: Tx,
+  input: CorrectionRequestInput,
+): Promise<{ correctionId: string; approvalId: string; cardMessageId: string | null }> {
+  const person = await loadTimePerson(tx, input.personId);
+  if (!person) throw notFound("Person not found", "person_not_found");
+  const decider = input.step === "person" ? person.userId : input.requestedByUserId;
+  if (!decider)
+    throw new HttpError(409, "no_account", "Only a person with a workspace account confirms this");
+  await lockPersonClock(tx, person.id);
+  const settings = await readHrSettingsRow(tx);
+  const built = await buildChange(
+    tx,
+    person,
+    { date: input.date, add: input.change.add, voidIds: input.change.voidIds },
+    await databaseNow(tx),
+    breakTypesOf(settings?.breakTypes),
+  );
+  const row = await createCorrection(core, tx, {
+    person,
+    date: input.date,
+    built,
+    reason: input.reason,
+    via: input.via,
+    step: input.step,
+    tainted: input.tainted,
+    requestedByUserId: input.requestedByUserId,
+    requestedByAgentId: input.requestedByAgentId,
+  });
+  const agentId = input.requestedByAgentId ?? (await liveHrAgentId(tx, settings?.agentId ?? null));
+  let card:
+    | { agentId: string; conversationId: string; threadRootMessageId: null; inReplyToMessageId?: string }
+    | undefined;
+  if (input.card !== null && agentId) {
+    const conversationId =
+      input.card.conversationId ??
+      (
+        await ensureAgentDm(
+          tx,
+          { audit: core.audit, realtime: core.realtime, perms: createPermissionService(core) },
+          { agentId, userId: decider },
+        )
+      ).conversationId;
+    card = {
+      agentId,
+      conversationId,
+      threadRootMessageId: null,
+      ...(input.card.inReplyToMessageId ? { inReplyToMessageId: input.card.inReplyToMessageId } : {}),
+    };
+  }
+  const req = await approvals.request(tx, {
+    kind: HR_TIME_CORRECT_KIND,
+    resourceId: row.id,
+    requestedByAgentId: input.requestedByAgentId,
+    requestedForUserId: decider,
+    eventId: input.eventId ?? null,
+    ...(card ? { card } : {}),
+  });
+  await tx
+    .update(hrTimeCorrections)
+    .set({ approvalRequestId: req.id })
+    .where(eq(hrTimeCorrections.id, row.id));
+  return { correctionId: row.id, approvalId: req.id, cardMessageId: req.cardMessageId };
 }
 
 /** The organization's break types (PD-30), or the defaults. */
