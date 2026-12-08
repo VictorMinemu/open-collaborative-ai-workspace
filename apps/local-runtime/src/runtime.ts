@@ -86,6 +86,24 @@ export interface ProxyCredential {
   baseUrl: string;
 }
 
+/** 07.18.1 (D-06): why a catalog collected through the model proxy offers no fast mode (it would spend usage credits). */
+export const PROXY_FAST_MODE_REASON = "Off on the org account pool";
+
+/**
+ * 07.18.1 (D-06): a catalog collected through the model proxy: no model offers fast mode (Claude's subscription fast
+ * mode spends usage credits; the SIWC route Codex uses has no fast tier) and nothing is said about its cost.
+ */
+export function catalogWithoutFastMode(catalog: RuntimeCatalog): RuntimeCatalog {
+  return {
+    ...catalog,
+    models: catalog.models.map((m) => ({
+      ...m,
+      fastMode: { supported: false, reason: PROXY_FAST_MODE_REASON },
+    })),
+    fastModeCost: null,
+  };
+}
+
 /**
  * 07.18 (A-01, A-02 fallback): the session could not resume its conversation under the next account. The turn fails
  * with this message; an adapter never starts a fresh conversation silently instead.

@@ -74,8 +74,10 @@ import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
   type AccountSignal,
   type AgentRuntime,
+  catalogWithoutFastMode,
   type EventSink,
   type FullAccessGateOptions,
+  type ProxyCredential,
   type RuntimeAccount,
   type RuntimeCapabilities,
   RuntimeError,
@@ -535,6 +537,8 @@ export class CodexRuntime implements AgentRuntime {
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
   /** 07.18-19 R1.7: app-servers of one slot start one at a time (`accounts/slot-lock.ts`). */
   private readonly slotLocks = new KeyedLock();
+  /** 07.18.1 (D-12): the pool's catalog credential while the pool serves Codex here (memory only), else null. */
+  private catalogCredential: ProxyCredential | null = null;
 
   constructor(private readonly opts: CodexRuntimeOptions = {}) {
     this.log = opts.logger ?? silentLogger;
@@ -575,24 +579,35 @@ export class CodexRuntime implements AgentRuntime {
     try {
       const info = await this.detect();
       if (!info.installed) return null;
-      // 07.18 (D-02): a device that only has pool accounts collects under a signed-in slot's home.
-      const slotHome = info.loggedIn ? null : ((await this.opts.catalogHome?.()) ?? null);
-      if (!info.loggedIn && !slotHome) return null;
+      // 07.18.1 (D-12): a signed-out device the pool serves collects through the proxy with the catalog credential.
+      const viaProxy = info.loggedIn ? null : this.usableCatalogCredential();
+      // 07.18 (D-02): else a device that only has pool accounts collects under a signed-in slot's home.
+      const slotHome = info.loggedIn || viaProxy ? null : ((await this.opts.catalogHome?.()) ?? null);
+      if (!info.loggedIn && !viaProxy && !slotHome) return null;
       const spawnAny: SpawnAppServer =
         this.opts.spawnAppServer ?? (({ cwd, env, args }) => this.spawnReal(cwd, env, args));
-      const spawnFn: SpawnAppServer = slotHome
-        ? (o) => spawnAny({ ...o, args: CODEX_SLOT_APP_SERVER_ARGS })
-        : spawnAny;
+      let spawnFn: SpawnAppServer = spawnAny;
+      let env: Record<string, string | undefined>;
+      if (viaProxy) {
+        const args = codexProxyArgs(viaProxy.baseUrl);
+        spawnFn = (o) => spawnAny({ ...o, args });
+        env = codexProxyEnv(process.env, viaProxy.token);
+      } else if (slotHome) {
+        spawnFn = (o) => spawnAny({ ...o, args: CODEX_SLOT_APP_SERVER_ARGS });
+        env = { ...codexChildEnv(process.env, false), CODEX_HOME: slotHome };
+      } else {
+        env = codexChildEnv(process.env, this.opts.useApiKey ?? false);
+      }
       // R1.7: `model/list` authenticates, so a slot's catalog takes its turn on the slot like a session start.
       const release = slotHome ? await this.slotLocks.acquire(slotHome) : () => undefined;
       try {
-        const value = await collectCodexCatalog(spawnFn, {
-          env: slotHome
-            ? { ...codexChildEnv(process.env, false), CODEX_HOME: slotHome }
-            : codexChildEnv(process.env, this.opts.useApiKey ?? false),
+        const collected = await collectCodexCatalog(spawnFn, {
+          env,
           runtimeVersion: info.version,
           permissionModes: [...this.capabilities.supportsPermissionModes],
         });
+        // 07.18.1 (D-06): the SIWC route has no fast tier; a proxied session never requests one.
+        const value = viaProxy ? catalogWithoutFastMode(collected) : collected;
         this.catalogCache = { at: Date.now(), value };
         return value;
       } finally {
@@ -613,10 +628,19 @@ export class CodexRuntime implements AgentRuntime {
     const row = catalog?.models.find((m) => m.id === req.model);
     const effort =
       [...(row?.efforts ?? [])].sort((a, b) => effortRank(a.value) - effortRank(b.value))[0]?.value ?? null;
-    const spawnFn: SpawnAppServer =
+    const spawnAny: SpawnAppServer =
       this.opts.spawnAppServer ?? (({ cwd, env, args }) => this.spawnReal(cwd, env, args));
+    // 07.18.1 (D-12): a proxied session's title runs through the proxy on its newest credential, never on the device
+    // owner's login; every other title keeps today's env.
+    const s = req.sessionId ? this.sessions.get(req.sessionId) : undefined;
+    const newest = s ? (s.pendingAccount !== undefined ? s.pendingAccount : s.account) : null;
+    const proxy = newest?.kind === "proxy" ? newest : null;
+    const proxyArgs = proxy ? codexProxyArgs(proxy.baseUrl) : null;
+    const spawnFn: SpawnAppServer = proxyArgs ? (o) => spawnAny({ ...o, args: proxyArgs }) : spawnAny;
     return generateCodexTitle(spawnFn, {
-      env: codexChildEnv(process.env, this.opts.useApiKey ?? false),
+      env: proxy
+        ? codexProxyEnv(process.env, proxy.token)
+        : codexChildEnv(process.env, this.opts.useApiKey ?? false),
       prompt: req.prompt,
       model: req.model,
       effort,
@@ -1035,6 +1059,21 @@ export class CodexRuntime implements AgentRuntime {
     } finally {
       release();
     }
+  }
+
+  /**
+   * 07.18.1 (D-12, discretion item): the daemon hands over the pool's catalog credential while the pool serves Codex on
+   * this device (null withdraws it). A change between having one and not drops the cached catalog, so the next
+   * collection describes the right account. Memory only.
+   */
+  setCatalogCredential(cred: ProxyCredential | null): void {
+    if ((cred === null) !== (this.catalogCredential === null)) this.catalogCache = null;
+    this.catalogCredential = cred;
+  }
+
+  private usableCatalogCredential(): ProxyCredential | null {
+    const c = this.catalogCredential;
+    return c && Date.parse(c.expiresAt) > Date.now() ? c : null;
   }
 
   /** A session of this slot has a running app-server (07.11 D-03a: a dormant one has none). */

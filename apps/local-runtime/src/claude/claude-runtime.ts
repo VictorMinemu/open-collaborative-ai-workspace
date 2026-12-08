@@ -68,6 +68,7 @@ import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
   type AccountSignal,
   type AgentRuntime,
+  catalogWithoutFastMode,
   type EventSink,
   type FullAccessGateOptions,
   type ProxyCredential,
@@ -452,7 +453,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         permissionModes: [...this.capabilities.supportsPermissionModes],
       });
       // 07.18.1 (D-06): through the proxy, fast mode is never offered (it would spend the account's usage credits).
-      const value = viaCatalog || pool?.kind === "proxy" ? withoutFastMode(collected) : collected;
+      const value = viaCatalog || pool?.kind === "proxy" ? catalogWithoutFastMode(collected) : collected;
       this.catalogCache = { at: Date.now(), value };
       for (const s of this.sessions.values()) this.syncImageInput(s);
       return value;
@@ -1877,20 +1878,6 @@ function catalogCredentialEnv(cred: ProxyCredential): {
   return {
     env: { ...proxyChildEnv(childEnv(process.env, false), cred.token), ...CLAUDE_PROXY_MODEL_DISCOVERY_VARS },
     flagEnv: proxyFlagEnv(process.env, cred.baseUrl),
-  };
-}
-
-/** 07.18.1 (D-06): fast mode is not offered through the model proxy (it would spend usage credits). */
-const PROXY_FAST_MODE_REASON = "Off on the org account pool";
-
-function withoutFastMode(catalog: RuntimeCatalog): RuntimeCatalog {
-  return {
-    ...catalog,
-    models: catalog.models.map((m) => ({
-      ...m,
-      fastMode: { supported: false, reason: PROXY_FAST_MODE_REASON },
-    })),
-    fastModeCost: null,
   };
 }
 
