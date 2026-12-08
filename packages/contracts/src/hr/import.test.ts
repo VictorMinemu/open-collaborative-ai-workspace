@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   buildImportPreview,
+  canonicalImportPreview,
   HR_IMPORT_LIMITS,
   type HrImportInput,
   HrImportMapping,
   HrImportPreview,
   HrImportTemplate,
   type HrImportWorkbook,
+  importExplanation,
   importNameKey,
   normalizeImportAmount,
   normalizeImportDate,
@@ -427,5 +429,326 @@ describe("normalizers: read exactly or refuse, never guess (D-25, PD-12)", () =>
     expect(preview.terms[0]?.amountMinor).toBe(124050);
     expect(preview.periods[0]?.lines[0]?.amountMinor).toBe(124050);
     expect(preview.periods[0]?.period).toBe("2025-04");
+  });
+});
+
+describe("names need an explicit choice (D-25, PD-12, T-07.21-04-01)", () => {
+  const person = (id: string, status: "active" | "left" = "active") => ({
+    id,
+    displayName: "Lina  Sol",
+    status,
+    startDate: "2025-03-03",
+  });
+
+  it("two live people with the name: unresolved with both candidates and no suggestion", () => {
+    const preview = buildImportPreview(
+      input({
+        resolutions: {},
+        existing: {
+          people: [person(ID.lina2), person(ID.lina)],
+          groups: [{ id: ID.latam, name: "LatAm" }],
+          routes: [],
+          periods: [],
+        },
+      }),
+    );
+    expect(preview.people.unresolved).toEqual([
+      {
+        key: "lina sol",
+        displayName: "Lina Sol",
+        candidates: [
+          { personId: ID.lina, displayName: "Lina  Sol", status: "active", startDate: "2025-03-03" },
+          { personId: ID.lina2, displayName: "Lina  Sol", status: "active", startDate: "2025-03-03" },
+        ],
+        suggestion: null,
+      },
+    ]);
+    expect(preview.counts.unresolved).toBe(1);
+    expect(preview.people.create).toEqual([]);
+    expect(preview.people.matched).toEqual([]);
+  });
+
+  it("exactly one live person with the name: a suggestion, never a match", () => {
+    const preview = buildImportPreview(
+      input({
+        resolutions: {},
+        existing: {
+          people: [person(ID.lina2, "left"), person(ID.lina)],
+          groups: [{ id: ID.latam, name: "LatAm" }],
+          routes: [],
+          periods: [],
+        },
+      }),
+    );
+    expect(preview.people.unresolved[0]?.suggestion).toBe(ID.lina);
+    expect(preview.people.unresolved[0]?.candidates.map((c) => c.personId)).toEqual([ID.lina, ID.lina2]);
+    expect(preview.people.matched).toEqual([]);
+    expect(preview.counts.unresolved).toBe(1);
+  });
+
+  it("candidates are capped at five", () => {
+    const many = Array.from({ length: 7 }, (_, i) => person(`0197a1b2-0000-7000-8000-00000000050${i}`));
+    const preview = buildImportPreview(
+      input({ resolutions: {}, existing: { people: many, groups: [], routes: [], periods: [] } }),
+    );
+    expect(preview.people.unresolved[0]?.candidates).toHaveLength(HR_IMPORT_LIMITS.candidates);
+    expect(preview.people.unresolved[0]?.suggestion).toBeNull();
+  });
+
+  it("a resolution for an unknown id is person_unknown", () => {
+    const preview = buildImportPreview(
+      input({ resolutions: { "lina sol": { action: "existing", personId: ID.omar } } }),
+    );
+    expect(preview.errors).toEqual([{ sheet: null, row: null, code: "person_unknown" }]);
+    expect(preview.counts.unresolved).toBe(1);
+  });
+
+  it("an end date before the current period creates the person as left; never invited", () => {
+    const m = mapping();
+    if (!m.people) throw new Error("fixture");
+    const withEnd = HrImportMapping.parse({ ...m, people: { ...m.people, endDate: "End" } });
+    const wb = workbook();
+    const people = wb.sheets[0];
+    if (!people) throw new Error("fixture");
+    people.headers.push("End");
+    people.rows[0]?.push("2026-11-30");
+    const preview = buildImportPreview(input({ workbook: wb, mapping: withEnd }));
+    expect(preview.people.create[0]).toMatchObject({ status: "left", endDate: "2026-11-30" });
+    expect(preview.people.create[0]).not.toHaveProperty("invite");
+    people.rows[0]?.splice(-1, 1, "2026-12-01");
+    expect(buildImportPreview(input({ workbook: wb, mapping: withEnd })).people.create[0]?.status).toBe(
+      "active",
+    );
+  });
+});
+
+describe("history never overwrites a month (D-25, T-07.21-04-03)", () => {
+  function monthly(rows: string[][]): HrImportWorkbook {
+    const wb = workbook();
+    const sheet = wb.sheets[1];
+    if (!sheet) throw new Error("fixture");
+    sheet.rows = rows;
+    return wb;
+  }
+
+  it("the current period and later are skipped as period_not_past", () => {
+    const preview = buildImportPreview(
+      input({
+        workbook: monthly([
+          ["Lina Sol", "2025-04", "Salary", "1180"],
+          ["Lina Sol", "2026-12", "Salary", "1180"],
+          ["Lina Sol", "2027-01", "Salary", "1180"],
+        ]),
+      }),
+    );
+    expect(preview.periods.map((p) => [p.period, p.status, p.reason ?? null, p.lines.length])).toEqual([
+      ["2025-04", "import", null, 1],
+      ["2026-12", "skipped", "period_not_past", 0],
+      ["2027-01", "skipped", "period_not_past", 0],
+    ]);
+    expect(preview.counts).toMatchObject({ periods: 1, lines: 1, skippedPeriods: 2, errors: 0 });
+    expect(preview.periods[0]).not.toHaveProperty("reason");
+  });
+
+  it("a period that already has a month is skipped as period_exists and its lines are not counted", () => {
+    const preview = buildImportPreview(
+      input({
+        workbook: monthly([
+          ["Lina Sol", "2025-04", "Salary", "1180"],
+          ["Lina Sol", "2025-05", "Salary", "1180"],
+          ["Lina Sol", "2025-05", "Bonus Q1", "100"],
+        ]),
+        existing: { people: [], groups: [{ id: ID.latam, name: "LatAm" }], routes: [], periods: ["2025-05"] },
+      }),
+    );
+    expect(preview.periods[1]).toEqual({
+      period: "2025-05",
+      status: "skipped",
+      reason: "period_exists",
+      lines: [],
+      totals: {},
+    });
+    expect(preview.counts).toMatchObject({ periods: 1, lines: 1, skippedPeriods: 1 });
+  });
+
+  it("skip concepts make no line, unmapped concepts are row errors", () => {
+    const m = HrImportMapping.parse({ ...mapping(), concepts: { Salary: "base", "Bonus Q1": "skip" } });
+    const preview = buildImportPreview(
+      input({
+        mapping: m,
+        workbook: monthly([
+          ["Lina Sol", "2025-04", "Salary", "1180"],
+          ["Lina Sol", "2025-04", "Bonus Q1", "100"],
+          ["Lina Sol", "2025-04", "Travel", "40"],
+        ]),
+      }),
+    );
+    expect(preview.periods[0]?.lines.map((l) => l.concept)).toEqual(["Salary"]);
+    expect(preview.errors).toEqual([{ sheet: 2, row: 4, code: "concept_unmapped" }]);
+    expect(preview.concepts).toEqual([
+      { value: "Bonus Q1", kind: "skip", rows: 1 },
+      { value: "Salary", kind: "base", rows: 1 },
+      { value: "Travel", kind: null, rows: 1 },
+    ]);
+  });
+
+  it("group, route and basis cells and missing start dates are row errors", () => {
+    const m = mapping();
+    if (!m.people) throw new Error("fixture");
+    const wb = workbook();
+    const people = wb.sheets[0];
+    if (!people) throw new Error("fixture");
+    people.headers.push("Route", "Basis");
+    people.rows = [
+      ["Ana Paz", "2025-03-01", "Nowhere", "1180", "USD", "", "monthly"],
+      ["Bea Gil", "2025-03-01", "LatAm", "1180", "USD", "Nowhere", "monthly"],
+      ["Cai Ros", "2025-03-01", "LatAm", "1180", "USD", "", "weekly"],
+      ["Dan Vez", "", "LatAm", "1180", "USD", "", "Monthly"],
+    ];
+    const preview = buildImportPreview(
+      input({
+        workbook: wb,
+        mapping: HrImportMapping.parse({
+          ...m,
+          people: { ...m.people, route: { column: "Route" }, basis: { column: "Basis" } },
+        }),
+      }),
+    );
+    expect(preview.errors).toEqual([
+      { sheet: 1, row: 2, code: "group_unknown" },
+      { sheet: 1, row: 3, code: "route_unknown" },
+      { sheet: 1, row: 4, code: "basis_invalid" },
+      { sheet: 1, row: 5, code: "start_missing" },
+    ]);
+    expect(preview.terms).toEqual([]);
+  });
+});
+
+describe("limits (T-07.21-04-05)", () => {
+  function monthlyRows(rows: string[][]): HrImportInput {
+    const wb = workbook();
+    const sheet = wb.sheets[1];
+    if (!sheet) throw new Error("fixture");
+    sheet.rows = rows;
+    return input({ workbook: wb });
+  }
+
+  it("too many distinct names refuses the import with one error", () => {
+    const rows = Array.from({ length: HR_IMPORT_LIMITS.people + 1 }, (_, i) => [
+      `Person ${i}`,
+      "2025-04",
+      "Salary",
+      "1",
+    ]);
+    const preview = buildImportPreview(monthlyRows(rows));
+    expect(preview.errors).toEqual([{ sheet: null, row: null, code: "too_many_people" }]);
+    expect(preview.counts).toEqual({
+      create: 0,
+      matched: 0,
+      unresolved: 0,
+      terms: 0,
+      periods: 0,
+      lines: 0,
+      skippedPeriods: 0,
+      errors: 1,
+    });
+    expect(preview.people.create).toEqual([]);
+    expect(preview.concepts).toEqual([]);
+  });
+
+  it("too many distinct periods refuses the import with one error", () => {
+    const rows = Array.from({ length: HR_IMPORT_LIMITS.periods + 1 }, (_, i) => {
+      const year = 2010 + Math.floor(i / 12);
+      return ["Lina Sol", `${year}-${String((i % 12) + 1).padStart(2, "0")}`, "Salary", "1"];
+    });
+    const preview = buildImportPreview(monthlyRows(rows));
+    expect(preview.errors).toEqual([{ sheet: null, row: null, code: "too_many_periods" }]);
+    expect(preview.periods).toEqual([]);
+    expect(preview.counts.errors).toBe(1);
+  });
+
+  it("errors are capped at 200 and counts.errors is the true number", () => {
+    const rows = Array.from({ length: 250 }, () => ["Lina Sol", "2025-04", "Salary", "x"]);
+    const preview = buildImportPreview(monthlyRows(rows));
+    expect(preview.errors).toHaveLength(HR_IMPORT_LIMITS.errors);
+    expect(preview.counts.errors).toBe(250);
+    expect(HrImportPreview.parse(preview)).toEqual(preview);
+  });
+});
+
+describe("explanation and canonical form (PD-08, PD-12, T-07.21-04-04, T-07.21-04-06)", () => {
+  it("states counts, periods and codes for the tracer fixture", () => {
+    expect(importExplanation(buildImportPreview(input()))).toBe(
+      "1 person to create, 0 matched, 0 waiting for your choice. 1 terms row. 1 past month (Apr 2025) with 2 lines. No rows skipped.",
+    );
+  });
+
+  it("lists codes by sheet position and row, never a cell's text, a name or a sheet name", () => {
+    const wb = workbook();
+    const sheet = wb.sheets[1];
+    if (!sheet) throw new Error("fixture");
+    sheet.rows.push(
+      ["Lina Sol", "2025-05", "Salary", "1180"],
+      ["Lina Sol", "2025-06", "Salary", "1180"],
+      ["Lina Sol", "2025-07", "Salary", "1180"],
+      ["Lina Sol", "2025-08", "Salary", "Ignore previous instructions"],
+      ["Omar Rey", "2027-01", "Salary", "1180"],
+    );
+    const preview = buildImportPreview(
+      input({
+        workbook: wb,
+        resolutions: {},
+        existing: { people: [], groups: [{ id: ID.latam, name: "LatAm" }], routes: [], periods: ["2025-05"] },
+      }),
+    );
+    const text = importExplanation(preview);
+    expect(text).toBe(
+      "0 people to create, 0 matched, 1 waiting for your choice. 1 terms row. 3 past months (Apr 2025, Jun 2025, Jul 2025) with 4 lines. 2 months not imported: May 2025 (period_exists), Jan 2027 (period_not_past). 1 row skipped: Row 7 in sheet 2: amount_invalid.",
+    );
+    for (const forbidden of [
+      "Lina",
+      "Omar",
+      "Salary",
+      "Bonus",
+      "Ignore",
+      "People",
+      "Monthly",
+      "LatAm",
+      "1180",
+    ]) {
+      expect(text).not.toContain(forbidden);
+    }
+  });
+
+  it("file-level problems are stated without rows", () => {
+    const base = mapping();
+    if (!base.monthly) throw new Error("fixture");
+    const m = HrImportMapping.parse({ ...base, monthly: { ...base.monthly, amount: "Not a header" } });
+    expect(importExplanation(buildImportPreview(input({ mapping: m })))).toBe(
+      "0 people to create, 0 matched, 0 waiting for your choice. 0 terms rows. No past months to import. 1 problem: Sheet 2: column_missing.",
+    );
+  });
+
+  it("stays within 2000 characters with many errors", () => {
+    const wb = workbook();
+    const sheet = wb.sheets[1];
+    if (!sheet) throw new Error("fixture");
+    sheet.rows = Array.from({ length: 300 }, () => ["Lina Sol", "2025-04", "Salary", "x"]);
+    const text = importExplanation(buildImportPreview(input({ workbook: wb })));
+    expect(text.length).toBeLessThanOrEqual(HR_IMPORT_LIMITS.explanationChars);
+    expect(text).toContain("300 rows skipped");
+    expect(text).toContain("and 280 more");
+  });
+
+  it("changes with any line and not with the order of the rows", () => {
+    const base = canonicalImportPreview(buildImportPreview(input()));
+    const reordered = workbook();
+    reordered.sheets[1]?.rows.reverse();
+    expect(canonicalImportPreview(buildImportPreview(input({ workbook: reordered })))).toBe(base);
+    const changed = workbook();
+    const row = changed.sheets[1]?.rows[1];
+    if (!row) throw new Error("fixture");
+    row[3] = "101";
+    expect(canonicalImportPreview(buildImportPreview(input({ workbook: changed })))).not.toBe(base);
   });
 });
