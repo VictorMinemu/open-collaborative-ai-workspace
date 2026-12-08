@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Completed 07.18.1-09-PLAN.md
-last_updated: "2026-12-08T17:13:07.684Z"
+stopped_at: Completed 07.18.1-10-PLAN.md
+last_updated: "2026-12-08T17:41:34.375Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 07.18.1 execution started
-state_head: ddf3a6a7c0f99402cf804625559701a68d489682
+state_head: a938330dee1ded4d27259794350566193e2774f3
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 519
+  completed_plans: 520
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 ## Current Position
 
 Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 10 of 17
+Plan: 11 of 17
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
@@ -70,6 +70,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 07.18.1 P07 | 20min | 3 tasks | 10 files |
 | Phase 07.18.1 P08 | 20min | 3 tasks | 17 files |
 | Phase 07.18.1 P09 | 7min | 3 tasks | 6 files |
+| Phase 07.18.1 P10 | 26min | 3 tasks | 15 files |
 
 ## Accumulated Context
 
@@ -104,6 +105,7 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-08: one SIWC refresher (refreshPlanTokenSerialized + PlanCredentialStore) serves member and pool ChatGPT credentials
 - [Phase 07.18.1]: 07.18.1-09: Codex proxied sessions restart only when the launched proxy credential has < 4 h left; any two proxy accounts are the same account for the app-server (D-09)
 - [Phase 07.18.1]: 07.18.1-09: catalogWithoutFastMode lives in local-runtime runtime.ts, shared by the Claude and Codex adapters
+- [Phase 07.18.1]: 07.18.1-10: model proxy 404 catch-all is a per-prefix not-found handler (no public wildcard routes); auth + account + credential in one short tenant tx committed before streaming; per-credential rate limit keyed by the bearer hash
 
 ### Pending Todos
 
@@ -155,6 +157,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T17:13:06.702Z
-Stopped at: Completed 07.18.1-09-PLAN.md
+Last session: 2026-12-08T17:41:33.363Z
+Stopped at: Completed 07.18.1-10-PLAN.md
 Resume file: None
