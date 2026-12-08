@@ -374,4 +374,14 @@ describe("the days after a confirmed month's cutoff settle once the month is ove
     await drainChanged(APRIL_NOW);
     expect(await timeRows(march.id)).toHaveLength(before);
   });
+
+  it("each tick moves the organization to the back of the due list (review ME-05)", async () => {
+    const stamp = async () =>
+      (await one("select time_ticked_at from app.hr_settings where organization_id = $1", [orgId]))
+        .time_ticked_at as Date;
+    const before = await stamp();
+    expect(before).not.toBeNull();
+    await tick(APRIL_NOW);
+    expect((await stamp()).getTime()).toBeGreaterThan(before.getTime());
+  });
 });
