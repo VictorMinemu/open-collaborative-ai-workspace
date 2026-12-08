@@ -32,6 +32,7 @@ let orgA = "";
 interface Dev {
   device: FakeDevice;
   deviceId: string;
+  deviceToken: string;
   projectId: string;
 }
 let fresh: Dev; // proxy device, neither CLI signed in
@@ -60,6 +61,7 @@ async function connectDevice(name: string, project: string): Promise<Dev> {
   return {
     device,
     deviceId: paired.deviceId,
+    deviceToken: paired.token,
     projectId: projects.find((p) => p.name === project)!.id as string,
   };
 }
@@ -484,5 +486,160 @@ describe("the server refreshes the ChatGPT token, once, under concurrent proxied
   });
 });
 
-// Referenced by Task 3's tests.
-void randomUUID;
+// ---------------------------------------------------------------- Task 3: refusals and the path allow list (D-05)
+
+/** A model-proxy JWT signed by the API's own key, bound as the test says (the claims a wrong mint would carry). */
+async function sign(input: {
+  use?: "session" | "catalog";
+  subject: string;
+  deviceId?: string;
+  organizationId?: string;
+  runtime?: "codex" | "claude-code";
+}): Promise<string> {
+  const { token } = await stack.built.core.identity.signModelProxyToken({
+    use: input.use ?? "session",
+    subject: input.subject,
+    deviceId: input.deviceId ?? fresh.deviceId,
+    organizationId: input.organizationId ?? orgA,
+    runtime: input.runtime ?? "codex",
+  });
+  SEEN.push(token);
+  return token;
+}
+
+/** Every request the fake upstream saw so far, of any kind. */
+const upstreamCount = () => stack.fake.requests().length;
+
+/** The answer is OpenAI's invalid_api_key error (what Codex reports as an auth error) and nothing reached upstream. */
+async function expectAuthRefusal(res: Response, before: number): Promise<void> {
+  expect(res.status).toBe(401);
+  expect(res.headers.get("cache-control")).toContain("no-store");
+  const json = (await res.json()) as Json;
+  expect(json).toEqual({
+    error: { code: "invalid_api_key", type: "invalid_request_error", message: expect.any(String) },
+  });
+  expect(upstreamCount()).toBe(before);
+}
+
+describe("refusals before any upstream call: 401 invalid_api_key in OpenAI's envelope (D-05, PROXY-04)", () => {
+  it("no credential, a malformed bearer and a device JWT", async () => {
+    const before = upstreamCount();
+    await expectAuthRefusal(await responses(null), before);
+    await expectAuthRefusal(await responses("Bearer not-a-jwt"), before);
+    await expectAuthRefusal(await responses(`Bearer ${fresh.deviceToken}`), before);
+  });
+
+  it("a valid JWT after its session was stopped", async () => {
+    await signIn("G");
+    const { id, jwt } = await startCodex();
+    const live = await responses(`Bearer ${jwt}`);
+    expect(live.status).toBe(200);
+    await live.text();
+    await ok(sam.request("POST", `/api/v1/work-sessions/${id}/archive`));
+    await expectAuthRefusal(await responses(`Bearer ${jwt}`), upstreamCount());
+  });
+
+  it("a valid JWT after its device was revoked", async () => {
+    await signIn("G");
+    const doomed = await connectDevice("Doomed Mac", "doomed-repo");
+    try {
+      const { jwt } = await startCodex(doomed);
+      await ok(victor.request("DELETE", `/api/v1/devices/${doomed.deviceId}`));
+      await expectAuthRefusal(await responses(`Bearer ${jwt}`), upstreamCount());
+    } finally {
+      await doomed.device.close().catch(() => {});
+    }
+  });
+
+  it("cross-tenant: a JWT of organization B naming organization A's session and device is refused (RLS hides both)", async () => {
+    await signIn("G");
+    const { id } = await startCodex();
+    const orgB = randomUUID();
+    await su.query("insert into auth.organization (id, name, slug) values ($1, 'Other', $2)", [
+      orgB,
+      `o-${orgB}`,
+    ]);
+    const crossed = await sign({ subject: id, organizationId: orgB });
+    await expectAuthRefusal(await responses(`Bearer ${crossed}`), upstreamCount());
+    expect((await su.query("select status from app.work_sessions where id = $1", [id])).rows[0].status).toBe(
+      "idle",
+    );
+  });
+
+  it("a catalog credential on /v1/responses (inference needs a session credential)", async () => {
+    await signIn("G");
+    const catalog = await sign({ use: "catalog", subject: fresh.deviceId });
+    await expectAuthRefusal(await responses(`Bearer ${catalog}`), upstreamCount());
+  });
+
+  it("a Claude credential (rt claude-code) on /v1/responses, and a Codex session's JWT on the Anthropic routes", async () => {
+    await signIn("G");
+    const { id, jwt } = await startCodex();
+    const claude = await sign({ subject: id, runtime: "claude-code" });
+    const before = upstreamCount();
+    await expectAuthRefusal(await responses(`Bearer ${claude}`), before);
+    // The mirror: Anthropic's own auth error for a Codex credential, never upstream.
+    const res = await fetch(`${stack.baseUrl}/api/v1/model-proxy/anthropic/v1/messages?beta=true`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${jwt}`,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ model: "claude-opus-5-5", max_tokens: 8, messages: [] }),
+    });
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as Json).error.type).toBe("authentication_error");
+    expect(upstreamCount()).toBe(before);
+  });
+
+  it("a session on a device's own sign-in slot (device_slot) never uses the proxy, and is never switched by it", async () => {
+    await signIn("G");
+    const { id, jwt } = await startCodex();
+    const slot = randomUUID();
+    await su.query(
+      "insert into app.account_pool_accounts (id, organization_id, provider, kind, label, device_id, slot_id) values ($1, $2, 'chatgpt', 'device_slot', 'Slot', $3, $4)",
+      [slot, orgA, fresh.deviceId, randomUUID()],
+    );
+    await su.query("update app.work_sessions set pool_account_id = $1 where id = $2", [slot, id]);
+    await expectAuthRefusal(await responses(`Bearer ${jwt}`), upstreamCount());
+    expect(await poolAccountOf(id)).toBe(slot);
+    expect(await switchedEvents(id)).toEqual([]);
+  });
+});
+
+describe("only /v1/responses and /v1/models are proxied for OpenAI (API coverage)", () => {
+  it("other paths and methods answer 404 not_found in OpenAI's envelope and never reach upstream", async () => {
+    await signIn("G");
+    const { jwt } = await startCodex();
+    const before = upstreamCount();
+    const cases: Array<[string, string]> = [
+      ["POST", "/v1/chat/completions"],
+      ["POST", "/v1/files"],
+      ["GET", "/v1/files"],
+      ["GET", "/v1/realtime"],
+      ["POST", "/v1/realtime"],
+      ["GET", "/v1/responses"],
+      ["DELETE", "/v1/models"],
+      ["POST", "/responses"],
+    ];
+    for (const [method, path] of cases) {
+      const res = await fetch(proxyUrl(path), {
+        method,
+        headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json" },
+        ...(method === "POST" ? { body: responsesBody() } : {}),
+      });
+      expect(res.status, `${method} ${path}`).toBe(404);
+      expect(((await res.json()) as Json).error, `${method} ${path}`).toMatchObject({ code: "not_found" });
+    }
+    expect(upstreamCount()).toBe(before);
+  });
+});
+
+describe("no content in logs (D-10)", () => {
+  it("no request body, proxy credential or ChatGPT token reached a log line", () => {
+    const logs = stack.logs.join("\n");
+    expect(logs).not.toContain(MARKER);
+    for (const secret of SEEN) expect(logs).not.toContain(secret);
+  });
+});
