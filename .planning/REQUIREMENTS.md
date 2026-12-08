@@ -576,11 +576,11 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 
 ### HR Onboarding and Agenda (HRO) — added 2026-12-07 by the owner
 
-- [ ] **HRO-01**: A hire told to the agent becomes a person proposal; on confirm, a workspace invitation link; on sign-up the account is linked and the agent collects the configured profile fields in a DM, the person confirms a summary, managers are notified of what is complete or missing
-- [ ] **HRO-02**: Agenda: pay-by and chase days per route; the chase reminds only the payer or intermediary of unmarked payouts
-- [ ] **HRO-03**: Recipients confirm receipt (Yes / There is a problem, optional image); problems open a question to the managers
-- [ ] **HRO-04**: Excel import (people, terms, past months) through a preview explained by the agent, and Excel export of any month
-- [ ] **HRO-05**: Due raise steps become proposals before the calc day; proof with real-PostgreSQL tests and a CI e2e with `0721-*` screenshots; STATUS and release notes
+- [x] **HRO-01**: A hire told to the agent becomes a person proposal; on confirm, a workspace invitation link; on sign-up the account is linked and the agent collects the configured profile fields in a DM, the person confirms a summary, managers are notified of what is complete or missing
+- [x] **HRO-02**: Agenda: pay-by and chase days per route; the chase reminds only the payer or intermediary of unmarked payouts
+- [x] **HRO-03**: Recipients confirm receipt (Yes / There is a problem, optional image); problems open a question to the managers
+- [x] **HRO-04**: Excel import (people, terms, past months) through a preview explained by the agent, and Excel export of any month
+- [x] **HRO-05**: Due raise steps become proposals before the calc day; proof with real-PostgreSQL tests and a CI e2e with `0721-*` screenshots; STATUS and release notes
 
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
@@ -988,11 +988,11 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | HRT-05 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
 | HRT-06 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
 | HRT-07 | Phase 07.20 | Delivered | New (owner, 2026-12-07) |
-| HRO-01 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
-| HRO-02 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
-| HRO-03 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
-| HRO-04 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
-| HRO-05 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
+| HRO-01 | Phase 07.21 | Delivered | New (owner, 2026-12-07) |
+| HRO-02 | Phase 07.21 | Delivered | New (owner, 2026-12-07) |
+| HRO-03 | Phase 07.21 | Delivered | New (owner, 2026-12-07) |
+| HRO-04 | Phase 07.21 | Delivered | New (owner, 2026-12-07) |
+| HRO-05 | Phase 07.21 | Delivered (local gate green; CI e2e `0721-*` and gate:compose owed by the PR) | New (owner, 2026-12-07) |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |
