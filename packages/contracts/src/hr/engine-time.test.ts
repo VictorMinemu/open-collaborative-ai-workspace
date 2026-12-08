@@ -582,13 +582,14 @@ describe("computeMonth with time: manual 07.19 inputs win per field (D-25)", () 
     ]);
   });
 
-  it("uses manual absences instead of the approved absence days, keeping 07.19's paid rules", () => {
+  it("lets a manual absence win only on its own date, keeping 07.19's paid rules (review ME-06)", () => {
     const out = computeMonth(
       month([
         person({
           terms: [terms({ paidVacations: true })],
           time: { days: workedUpToCutoff(["2027-03-15", "2027-03-16"]) },
-          absenceDays: [absence("2027-03-16", "sick", true)],
+          // The approved sick day on the 15th is replaced by the manual vacation; the 16th stays approved and paid.
+          absenceDays: [absence("2027-03-15", "sick", true), absence("2027-03-16", "sick", true)],
           inputs: inputs({ absences: [{ date: "2027-03-15", kind: "vacation" }] }),
         }),
       ]),
@@ -597,13 +598,33 @@ describe("computeMonth with time: manual 07.19 inputs win per field (D-25)", () 
       {
         kind: "base",
         amountMinor: 161000,
-        breakdown: "22 days × 70.00 + 1 paid vacation day × 70.00 EUR",
+        breakdown: "21 days × 70.00 + 1 paid vacation day × 70.00 + 1 paid absence day × 70.00 EUR",
         source: "time",
       },
+    ]);
+  });
+
+  it("keeps approved unpaid leave reducing monthly pay when a manual absence sits on another date (review ME-06)", () => {
+    const out = computeMonth(
+      month([
+        person({
+          groupIds: [G_MONITOR],
+          terms: [monthly()],
+          absenceDays: [
+            absence("2027-03-03", "unpaid", false, { reducesMonthly: true }),
+            absence("2027-03-10", "unpaid", false, { reducesMonthly: true }),
+          ],
+          // The manual holiday replaces the approved unpaid day of the 10th only.
+          inputs: inputs({ absences: [{ date: "2027-03-10", kind: "holiday" }] }),
+        }),
+      ]),
+    );
+    expect(lineView(out)).toEqual([
+      { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -7000,
-        breakdown: "1 day × 70.00 EUR not worked (16 Mar)",
+        amountMinor: -5130,
+        breakdown: "1 unpaid day × 1,240.00 USD / 23 working days (3 Mar)",
         source: "time",
       },
     ]);
