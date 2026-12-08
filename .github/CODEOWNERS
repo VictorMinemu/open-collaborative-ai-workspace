@@ -182,6 +182,10 @@
 /apps/api/src/modules/hr/                                   @VictorMinemu
 /apps/api/src/modules/agent-channel/hr.ts                   @VictorMinemu
 /packages/contracts/src/hr/                                 @VictorMinemu
+# Phase 07.20 (ADR-0055): the HR agent's tool contracts (thirteen tools, the propose kinds and the audience refusals) and
+# the cell's thin HR tool callers; the time module, guards and engine already sit under the HR paths above.
+/packages/contracts/src/hr-agent-channel.ts                 @VictorMinemu
+/apps/openclaw-channel/src/hr-tools.ts                      @VictorMinemu
 
 # The guardrails themselves and the decisions they enforce.
 /.semgrep/                                         @VictorMinemu
