@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import type { HrImportTemplate } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "@/lib/api";
@@ -7,6 +9,7 @@ import {
   ALREADY_IMPORTED_LINE,
   applyOutcome,
   applyVars,
+  DIRECT_LINE,
   DISCARD_QUESTION,
   ImportFromExcelLinkView,
   isDmRefusal,
@@ -14,6 +17,7 @@ import {
   PREVIEW_CHANGED_LINE,
   previewBody,
   resolutionsFor,
+  suggestedTemplate,
   uploadRoute,
 } from "./import-wizard";
 
@@ -151,5 +155,31 @@ describe("Confirm applies exactly the preview", () => {
     expect(resolutionsFor([{ key: "lina sol" }, { key: "new hire" }], chosen)).toEqual({
       "lina sol": { action: "existing", personId: ID(5) },
     });
+  });
+});
+
+describe("templates and the Bots-off path", () => {
+  const mapping = previewBody(done, {}, null)?.mapping;
+  if (!mapping) throw new Error("fixture mapping");
+  const t: HrImportTemplate = { id: ID(20), name: "Old payroll", mapping };
+
+  it("the suggested template is offered only when the API named one that exists", () => {
+    expect(suggestedTemplate({ suggestedTemplateId: ID(20) }, [t])?.name).toBe("Old payroll");
+    expect(suggestedTemplate({ suggestedTemplateId: null }, [t])).toBeNull();
+    expect(suggestedTemplate({ suggestedTemplateId: ID(21) }, [t])).toBeNull();
+  });
+
+  it("says why the file is read directly", () => {
+    expect(DIRECT_LINE).toBe(
+      "The HR agent's chat isn't available, so the file is read directly and not kept.",
+    );
+  });
+
+  it("the workbook is never written to browser storage", () => {
+    for (const f of ["./import-wizard.tsx", "./import-steps.tsx", "../../lib/hr-import-queries.ts"]) {
+      const src = readFileSync(new URL(f, import.meta.url), "utf8");
+      // Code identifiers only (the comments may say "local storage" or "IndexedDB" to explain why it is not used).
+      expect(src).not.toMatch(/\b(localStorage|sessionStorage|indexedDB)\b|\bcaches\./);
+    }
   });
 });
