@@ -395,7 +395,13 @@ export async function buildApp(
   // 07.20-12 (D-05): the time tick reads the online set before asking the team whether someone is around.
   // 07.21-03 (D-20, PD-03): ONE invitation service, shared by identity's routes and HR's invite step.
   const invitations = createInvitationService(identity);
-  const hr = createHrModule(core, { approvals: approvals.service, online, invitations });
+  // 07.21-09 (D-24, PD-10): the receipt image route streams the recipient's upload from the attachments' storage.
+  const hr = createHrModule(core, {
+    approvals: approvals.service,
+    online,
+    invitations,
+    storage: artifactModule.storage,
+  });
   const modules: ApiModule[] = [
     createIdentityModule({
       identity,
