@@ -1611,10 +1611,12 @@ GRANT EXECUTE ON FUNCTION app.hr_needs_manager(uuid, date) TO ocw_app;
 -- included): a void names an event of the same person and day that is not itself a void; a correction's fact names a
 -- pending correction of the same person and is written on the corrected day. A user's transaction without the lens
 -- applies only a correction at the person's step on a day that needs no manager (`app.hr_needs_manager`): a deduct or
--- hourly day is applied by a manager. A user's own tap (sidebar or panel, without the lens) is a plain tap: never a
--- void or a correction fact (also the insert policy's and the checks'), recorded at the server's time (PD-03: `at`
--- within a minute of `now()`) on today's person-local day (the server's UTC date −2 … +1 days covers every zone and a
--- session started up to 16 h earlier, PD-04). The lens and user-less transactions (a manager's record, jobs) are free.
+-- hourly day is applied by a manager; and it writes only the facts the correction states (its voids, its additions by
+-- kind and break type, each once; review LO-03). A user's own tap (sidebar or panel, without the lens) is a plain tap:
+-- never a void or a correction fact (also the insert policy's and the checks'), recorded at the server's time (PD-03:
+-- `at` within a minute of `now()`) on today's person-local day (the server's UTC date −2 … +1 days covers every zone
+-- and a session started up to 16 h earlier, PD-04). The lens and user-less transactions (a manager's record, jobs) are
+-- free.
 -- SECURITY INVOKER: it reads the voided event and the correction under the caller's own policies, so a member never
 -- even sees another person's rows.
 CREATE OR REPLACE FUNCTION app.hr_time_event_guard() RETURNS trigger
@@ -1625,6 +1627,8 @@ DECLARE
   v_day date;
   v_status text;
   v_step text;
+  v_add jsonb;
+  v_void_ids uuid[];
   v_today date := (now() AT TIME ZONE 'UTC')::date;
   v_self boolean := nullif(current_setting('app.user_id', true), '') IS NOT NULL
                     AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage';
@@ -1651,7 +1655,8 @@ BEGIN
     END IF;
   END IF;
   IF NEW.correction_id IS NOT NULL THEN
-    SELECT c.person_id, c.local_date, c.status, c.step INTO v_person, v_day, v_status, v_step
+    SELECT c.person_id, c.local_date, c.status, c.step, c.add, c.void_ids
+      INTO v_person, v_day, v_status, v_step, v_add, v_void_ids
       FROM app.hr_time_corrections c
      WHERE c.organization_id = NEW.organization_id AND c.id = NEW.correction_id;
     IF NOT FOUND OR v_person <> NEW.person_id OR v_status <> 'pending' OR v_day <> NEW.local_date THEN
@@ -1660,6 +1665,25 @@ BEGIN
     END IF;
     IF v_self AND (v_step <> 'person' OR app.hr_needs_manager(NEW.person_id, v_day)) THEN
       RAISE EXCEPTION 'hr: a manager applies this correction' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- Review LO-03: a person writes only what their correction states: a void of an event it names, once; an addition
+    -- of a kind (and break type) it adds, no more times than it adds it. Facts already written by this statement or
+    -- transaction count (a row-level BEFORE trigger sees the rows inserted before it).
+    IF v_self THEN
+      IF NEW.kind = 'void' THEN
+        IF NOT (NEW.voids = ANY (v_void_ids))
+           OR EXISTS (SELECT 1 FROM app.hr_time_events e
+                       WHERE e.organization_id = NEW.organization_id AND e.correction_id = NEW.correction_id
+                         AND e.voids = NEW.voids) THEN
+          RAISE EXCEPTION 'hr: a correction fact is one its correction states' USING ERRCODE = 'insufficient_privilege';
+        END IF;
+      ELSIF (SELECT count(*) FROM jsonb_array_elements(v_add) a
+              WHERE a ->> 'kind' = NEW.kind AND (a ->> 'breakType') IS NOT DISTINCT FROM NEW.break_type)
+            <= (SELECT count(*) FROM app.hr_time_events e
+                 WHERE e.organization_id = NEW.organization_id AND e.correction_id = NEW.correction_id
+                   AND e.kind = NEW.kind AND e.break_type IS NOT DISTINCT FROM NEW.break_type) THEN
+        RAISE EXCEPTION 'hr: a correction fact is one its correction states' USING ERRCODE = 'insufficient_privilege';
+      END IF;
     END IF;
   END IF;
   RETURN NEW;

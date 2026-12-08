@@ -617,16 +617,22 @@ async function newCorrection(
   person: string,
   by: string | null,
   step: "person" | "manager" = "person",
+  change: { add: Record<string, unknown>[]; voidIds: string[] } = { add: [], voidIds: [] },
 ): Promise<string> {
-  const r = await q(`${CORRECTION} returning id`, [
-    ORG_A,
-    person,
-    DAY,
-    "Forgot to clock out",
-    by,
-    "pending",
-    step,
-  ]);
+  const r = await q(
+    "insert into app.hr_time_corrections (organization_id, person_id, local_date, before, reason, requested_by_user_id, via, status, step, add, void_ids) values ($1, $2, $3, '{}', $4, $5, 'panel', $6, $7, $8::jsonb, $9::uuid[]) returning id",
+    [
+      ORG_A,
+      person,
+      DAY,
+      "Forgot to clock out",
+      by,
+      "pending",
+      step,
+      JSON.stringify(change.add),
+      change.voidIds,
+    ],
+  );
   return r.rows[0].id;
 }
 /** Inserts a correction under the lens inside `q`'s transaction (a manager's or a job's), then drops the lens. */
@@ -807,9 +813,54 @@ describe("HR time row policies as ocw_app (07.20 D-21, D-35, D-42, PD-08, PD-09,
     expect(await asApp(ORG_A, G, (q) => newAbsence(q, A_.px, G, "approved"), { lens: true })).toBeTruthy();
   });
 
+  it("a person writes only the facts their own correction states: its voids and its additions, once (review LO-03)", async () => {
+    const stated = (q: Q) =>
+      newCorrection(q, A_.pm, M, "person", {
+        add: [
+          { kind: "clock_out", time: "17:00", nextDay: false },
+          { kind: "break_start", time: "13:00", nextDay: false, breakType: "Meal" },
+        ],
+        voidIds: [A_.em],
+      });
+    const refusedFact = (label: string, fact: (q: Q, c: string) => Promise<unknown>) =>
+      expect(
+        asApp(ORG_A, M, async (q) => fact(q, await stated(q))),
+        label,
+      ).rejects.toThrow("hr: a correction fact is one its correction states");
+    await refusedFact("an addition it does not state", (q, c) =>
+      q(EVENT, [ORG_A, A_.pm, "clock_in", DAY, "correction", null, null, null, c]),
+    );
+    await refusedFact("another break type", (q, c) =>
+      q(EVENT, [ORG_A, A_.pm, "break_start", DAY, "correction", "Break", null, null, c]),
+    );
+    await refusedFact("an addition twice", async (q, c) => {
+      await q(EVENT, [ORG_A, A_.pm, "clock_out", DAY, "correction", null, null, null, c]);
+      await q(EVENT, [ORG_A, A_.pm, "clock_out", DAY, "correction", null, null, null, c]);
+    });
+    // A void of the right event, named by another correction of the day, is not this correction's.
+    await refusedFact("a void it does not state", async (q, c) => {
+      const other = await newCorrection(q, A_.pm, M);
+      await q(EVENT, [ORG_A, A_.pm, "void", DAY, "correction", null, null, A_.em, other]);
+      return c;
+    });
+    // Exactly what it states goes in.
+    await asApp(ORG_A, M, async (q) => {
+      const c = await stated(q);
+      await q(EVENT, [ORG_A, A_.pm, "void", DAY, "correction", null, null, A_.em, c]);
+      await q(EVENT, [ORG_A, A_.pm, "clock_out", DAY, "correction", null, null, null, c]);
+      await q(EVENT, [ORG_A, A_.pm, "break_start", DAY, "correction", "Meal", null, null, c]);
+    });
+  });
+
   it("a monitor person applies their own correction; on a deduct or hourly day a manager must (hr_needs_manager)", async () => {
     await asApp(ORG_A, M, async (q) => {
-      const c = await newCorrection(q, A_.pm, M);
+      const c = await newCorrection(q, A_.pm, M, "person", {
+        add: [
+          { kind: "clock_in", time: "09:00", nextDay: false },
+          { kind: "clock_out", time: "17:00", nextDay: false },
+        ],
+        voidIds: [A_.em],
+      });
       await q(EVENT, [ORG_A, A_.pm, "void", DAY, "correction", null, null, A_.em, c]);
       await q(EVENT, [ORG_A, A_.pm, "clock_in", DAY, "correction", null, null, null, c]);
       await q(EVENT, [ORG_A, A_.pm, "clock_out", DAY, "correction", null, null, null, c]);
