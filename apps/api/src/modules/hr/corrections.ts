@@ -46,12 +46,25 @@ import { localDateOf, localTimeOf, localTimeToInstant, personZone } from "./time
 
 export type CorrectionRow = typeof hrTimeCorrections.$inferSelect;
 
-/** A person's identity for their clock: id, linked account, name and the zone in force. */
+/** A person's identity for their clock: id, linked account, name, the zone in force and whether they are still here. */
 export interface TimePerson {
   id: string;
   userId: string | null;
   displayName: string;
   zone: string;
+  status: "onboarding" | "active" | "left";
+  endDate: string | null;
+}
+
+/**
+ * LO-08: a person who has left, or a day after their end date, gets no correction or time off of their own (409
+ * `inactive`); their reads stay, and a manager still corrects or records for them. `lastDate`: the corrected day or
+ * the last day asked for.
+ */
+export function assertOwnWritable(person: Pick<TimePerson, "status" | "endDate">, lastDate: string): void {
+  if (person.status === "left" || (person.endDate !== null && lastDate > person.endDate)) {
+    throw new HttpError(409, "inactive", "You are no longer active in HR in this workspace");
+  }
 }
 
 const AddList = z.array(HrCorrectionEventInput).max(8);
@@ -64,6 +77,8 @@ export async function loadTimePerson(tx: Tx, personId: string): Promise<TimePers
       userId: hrPeople.userId,
       displayName: hrPeople.displayName,
       timeZone: hrPeople.timeZone,
+      status: hrPeople.status,
+      endDate: hrPeople.endDate,
     })
     .from(hrPeople)
     .where(eq(hrPeople.id, personId))
@@ -75,6 +90,8 @@ export async function loadTimePerson(tx: Tx, personId: string): Promise<TimePers
     userId: row.userId,
     displayName: row.displayName,
     zone: personZone(row, { timeZone: settings?.timeZone ?? "UTC" }),
+    status: row.status,
+    endDate: row.endDate,
   };
 }
 
@@ -506,6 +523,7 @@ export async function correctOwnDay(
   userId: string,
   body: { date: string; add: readonly HrCorrectionEventInput[]; voidIds: readonly string[]; reason: string },
 ): Promise<CorrectionRow> {
+  assertOwnWritable(person, body.date);
   await lockPersonClock(tx, person.id);
   const settings = await readHrSettingsRow(tx);
   const built = await buildChange(
@@ -697,6 +715,8 @@ export async function openCorrectionRequest(
   if (input.step === "manager" && person.userId !== null && person.userId === input.requestedByUserId) {
     throw new HttpError(403, "own_correction", "Correct your own day from My time");
   }
+  // LO-08: the person's own step (the agent's or the daily check's proposal) only while they are still here.
+  if (input.step === "person") assertOwnWritable(person, input.date);
   const decider = input.step === "person" ? person.userId : input.requestedByUserId;
   if (!decider)
     throw new HttpError(409, "no_account", "Only a person with a workspace account confirms this");

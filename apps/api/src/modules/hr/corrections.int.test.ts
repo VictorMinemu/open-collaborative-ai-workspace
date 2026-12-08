@@ -315,6 +315,28 @@ describe("refusals (PD-10, D-35)", () => {
     });
   });
 
+  it("someone who has left corrects no day of their own, nor a day past their end date (07.20 LO-08)", async () => {
+    const gil = await timePerson("Gil Avery", latamId);
+    const day = addDays(today, -13);
+    await seed(gil.personId, "clock_in", day, "09:00");
+    await su.query("update app.hr_people set end_date = $2 where id = $1", [gil.personId, addDays(day, -1)]);
+    const fix = { date: day, add: [{ kind: "clock_out", time: "17:00" }], reason: "Forgot to clock out" };
+    const past = await correct(gil.client, fix);
+    expect(past.status, JSON.stringify(past.body)).toBe(409);
+    expect(past.body).toMatchObject({ error: { code: "inactive" } });
+    await su.query("update app.hr_people set end_date = null, status = 'left' where id = $1", [gil.personId]);
+    const left = await correct(gil.client, fix);
+    expect(left.status, JSON.stringify(left.body)).toBe(409);
+    expect(left.body).toMatchObject({ error: { code: "inactive" } });
+    expect(await rows("select id from app.hr_time_corrections where person_id = $1", [gil.personId])).toEqual(
+      [],
+    );
+    // Their day still reads, and a manager still corrects it.
+    expect((await dayOf(gil.client, day)).status).toBe(200);
+    const byManager = await correct(admin, { ...fix, personId: gil.personId });
+    expect(byManager.status, JSON.stringify(byManager.body)).toBe(200);
+  });
+
   it("an empty reason is 400 and nothing is written", async () => {
     const before = await rows("select count(*)::int as n from app.hr_time_corrections");
     const res = await correct(ana.client, {
