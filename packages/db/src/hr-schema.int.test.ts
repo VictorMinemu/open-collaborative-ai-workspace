@@ -219,7 +219,7 @@ const duplicate = (sqlText: string, params: unknown[], constraint: string) =>
   refusedBy("23505", sqlText, params, constraint);
 
 describe("HR storage (07.19 D-24, D-26, D-39, PD-07)", () => {
-  it("creates the fifteen app.hr_* tables, each org-scoped, forced and under the tenant policy", async () => {
+  it("creates the fifteen 07.19 app.hr_* tables; every hr table is org-scoped, forced and under the tenant policy", async () => {
     const res = await db.query(
       `select c.relname as tbl, c.relrowsecurity as rls, c.relforcerowsecurity as force,
               exists (select 1 from pg_policy p where p.polrelid = c.oid and p.polname = 'tenant_isolation') as tenant,
@@ -227,7 +227,8 @@ describe("HR storage (07.19 D-24, D-26, D-39, PD-07)", () => {
          from pg_class c join pg_namespace n on n.oid = c.relnamespace
         where n.nspname = 'app' and c.relkind = 'r' and c.relname like 'hr\\_%' order by 1`,
     );
-    expect(res.rows.map((r) => r.tbl)).toEqual([...HR_TABLES].sort());
+    // Later phases add their own hr tables (07.20: hr-time-schema.int.test.ts); the generic checks cover them all.
+    expect(res.rows.map((r) => r.tbl)).toEqual(expect.arrayContaining([...HR_TABLES]));
     for (const r of res.rows)
       expect(r, r.tbl).toMatchObject({ rls: true, force: true, tenant: true, org: true });
   });
@@ -841,7 +842,7 @@ describe("HR row policies as ocw_app (07.19 D-24, D-40, PD-08, PD-14)", () => {
       `select tablename, policyname, permissive from pg_policies
         where schemaname = 'app' and tablename like 'hr\\_%' and policyname <> 'tenant_isolation' order by 1, 2`,
     );
-    expect(new Set(res.rows.map((r) => r.tablename))).toEqual(new Set(HR_TABLES));
+    expect([...new Set(res.rows.map((r) => r.tablename))]).toEqual(expect.arrayContaining([...HR_TABLES]));
     for (const r of res.rows) expect(r.permissive, `${r.tablename}.${r.policyname}`).toBe("RESTRICTIVE");
   });
 });

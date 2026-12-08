@@ -28,6 +28,8 @@ import {
   HrSetupRequest,
   HrTerms,
   HrTermsCreate,
+  HrWorkersChannelCreate,
+  HrWorkersChannelCreated,
   IdParams,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
@@ -51,6 +53,7 @@ import { addRaiseRule, disableRaiseRule, listEffectiveRules } from "./rules";
 import { readHrSettings, writeHrSettings } from "./settings";
 import { setupHr } from "./setup";
 import { appendTerms, listTerms } from "./terms";
+import { createWorkersChannel } from "./workers-channel";
 
 /**
  * Phase 07.19 (D-02, D-03, D-24, D-25, D-40; ADR-0054): the HR REST routes. Every route is a signed-in member's
@@ -127,7 +130,10 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
     async (req) =>
       asManager(req, (tx) => {
         const auth = authOf(req);
-        return setupHr(core, tx, { userId: auth.userId, sessionId: auth.sessionId }, req.body);
+        return setupHr(core, tx, { userId: auth.userId, sessionId: auth.sessionId }, req.body, {
+          perms,
+          req,
+        });
       }),
   );
 
@@ -139,6 +145,18 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
     "/hr/settings",
     { ...user, schema: { tags, body: HrSettingsPatch, response: { 200: HrSettings } } },
     async (req) => asManager(req, (tx) => writeHrSettings(core, tx, req.body)),
+  );
+
+  // 07.20 (D-05, D-27, PD-22): a new public workers channel with the HR agent in it, for a manager who may also create
+  // channels (the resolver's channel.create, decided in `createWorkersChannel`). Rate-limited like other config writes.
+  app.post(
+    "/hr/workers-channel",
+    {
+      ...user,
+      config: { ...user.config, rateLimit: { max: 10, timeWindow: "1 minute" } },
+      schema: { tags, body: HrWorkersChannelCreate, response: { 200: HrWorkersChannelCreated } },
+    },
+    async (req) => asManager(req, (tx) => createWorkersChannel(core, perms, tx, req, req.body.name)),
   );
 
   // Pay routes (D-05, D-24): configuration every member with hr.read reads; managers create.

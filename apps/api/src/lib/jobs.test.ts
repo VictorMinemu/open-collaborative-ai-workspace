@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { JOB_QUEUE_NAMES } from "@ocw/db/migrate";
 import { describe, expect, it } from "vitest";
-import { JOB_QUEUES } from "./jobs";
+import { JOB_QUEUES, type TickQueue } from "./jobs";
 
 /**
  * Phase 07.16 (D-09, PD-16, ADR-0028): the bot session wake queue is in the migrator's catalog and the API's, with an
@@ -48,8 +48,8 @@ describe("automation.item queue", () => {
  * RLS).
  */
 describe("bot task queues", () => {
-  it("are in both catalogs (07.13.1.1.1 appended the keep-alive queues and 07.19 the HR queues after them)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-10, -8)).toEqual(["bot_task.continue", "bot_task.tick"]);
+  it("are in both catalogs (the keep-alive, HR and HR time queues follow them)", () => {
+    expect(JOB_QUEUE_NAMES.slice(-13, -11)).toEqual(["bot_task.continue", "bot_task.tick"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(["bot_task.continue", "bot_task.tick"]));
   });
 
@@ -82,8 +82,8 @@ describe("keep-alive queues", () => {
     "chatgpt_plan.keepalive",
   ];
 
-  it("are in both catalogs (07.19 appended the HR queues after them)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-8, -3)).toEqual(KEEPALIVE);
+  it("are in both catalogs (07.19 appended the HR queues after them, 07.20 the HR time queues after those)", () => {
+    expect(JOB_QUEUE_NAMES.slice(-11, -6)).toEqual(KEEPALIVE);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(KEEPALIVE));
   });
 
@@ -122,8 +122,8 @@ describe("keep-alive queues", () => {
  * catalog's newest queues, ids and closed enums only (job tables live outside RLS: never a name, an amount or a rate).
  */
 describe("HR queues", () => {
-  it("are the catalog's newest queues, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.slice(-3)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
+  it("are in both catalogs, followed by the 07.20 HR time queues", () => {
+    expect(JOB_QUEUE_NAMES.slice(-6, -3)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(
       expect.arrayContaining(["hr.tick", "hr.month_build", "hr.notify"]),
     );
@@ -165,5 +165,73 @@ describe("HR queues", () => {
     expect(schema.safeParse({ ...data, amountMinor: 100000 }).success).toBe(false);
     const { questionId: _, ...noQuestion } = data;
     expect(schema.safeParse(noQuestion).success).toBe(false);
+  });
+});
+
+/**
+ * Phase 07.20 (D-26, D-40, PD-20, PD-21; ADR-0055): the 15-minute time tick, one proactive time post and one time-fact
+ * change are the catalog's newest queues, ids, closed enums and dates only (job tables live outside RLS: never a time,
+ * a reason, a note or a name).
+ */
+describe("HR time queues", () => {
+  const TIME = ["hr.time_tick", "hr.time_notify", "hr.time_changed"];
+
+  it("are the catalog's newest queues, in both catalogs", () => {
+    expect(JOB_QUEUE_NAMES.slice(-3)).toEqual(TIME);
+    expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(TIME));
+  });
+
+  it("hr.time_tick is a global tick and carries nothing", () => {
+    const tick: TickQueue = "hr.time_tick";
+    expect(tick).toBe("hr.time_tick");
+    expect(JOB_QUEUES["hr.time_tick"].parse({})).toEqual({});
+    expect(JOB_QUEUES["hr.time_tick"].safeParse({ organizationId: randomUUID() }).success).toBe(false);
+  });
+
+  it("hr.time_notify carries ids and one of the nine steps", () => {
+    const schema = JOB_QUEUES["hr.time_notify"];
+    const data = {
+      organizationId: randomUUID(),
+      step: "unclosed_day",
+      questionId: randomUUID(),
+      correctionId: null,
+      absenceId: null,
+    } as const;
+    expect(schema.parse(data)).toEqual(data);
+    for (const step of [
+      "correction_review",
+      "time_corrected",
+      "absence_review",
+      "absence_decided",
+      "unclosed_day",
+      "presence",
+      "managers_unclosed",
+      "anomaly_digest",
+      "absence_policy",
+    ] as const) {
+      expect(schema.safeParse({ ...data, step }).success, step).toBe(true);
+    }
+    expect(schema.safeParse({ ...data, step: "email" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, reason: "Forgot to clock out" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, correctionId: "not-an-id" }).success).toBe(false);
+    const { absenceId: _, ...noAbsence } = data;
+    expect(schema.safeParse(noAbsence).success).toBe(false);
+  });
+
+  it("hr.time_changed carries the person and a forward date range of at most 400 days", () => {
+    const schema = JOB_QUEUES["hr.time_changed"];
+    const data = {
+      organizationId: randomUUID(),
+      personId: randomUUID(),
+      from: "2026-12-01",
+      to: "2026-12-31",
+    };
+    expect(schema.parse(data)).toEqual(data);
+    expect(schema.safeParse({ ...data, to: "2026-12-01" }).success).toBe(true);
+    expect(schema.safeParse({ ...data, to: "2026-11-30" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, from: "2026-01-01", to: "2027-02-04" }).success).toBe(true);
+    expect(schema.safeParse({ ...data, from: "2026-01-01", to: "2027-02-06" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, from: "2026-13-01" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, minutes: 480 }).success).toBe(false);
   });
 });

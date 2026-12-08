@@ -1,5 +1,5 @@
 /**
- * `ocw_hr_*` (07.19 D-30, PD-18, PD-19, HRC-08): eleven thin callers of `POST /agent-channel/v1/hr/<verb>` that relay
+ * `ocw_hr_*` (07.19 D-30, PD-18, PD-19, HRC-08; 07.20 D-32): thirteen thin callers of `POST /agent-channel/v1/hr/<verb>` that relay
  * the API's server-rendered text verbatim (bounded) or its sentence, and never compute an amount. A recording client
  * stands in for the API (the routes are plans 15 and 17).
  */
@@ -140,6 +140,16 @@ describe("ocw_hr_* tracer (07.19 D-30): a turn's call reaches /hr/<verb> and the
     expect(r.details).toEqual({ ok: false, code: "personal_dm_only" });
   });
 
+  it("07.20 (D-32): ocw_hr_time posts the strict body to the time route and relays the API's text verbatim", async () => {
+    const week = "Week of 2 Nov 2026: 38 h 30 min worked of 40 h.\nMon 2 Nov: in 09:00, out 17:30.";
+    const { calls, begin, tool } = setup(async () => ({ ok: true, text: week, personal: true }));
+    begin();
+    const r = await tool("ocw_hr_time").execute("tc-1", { weekOf: "2026-11-04", date: null });
+    expect(calls).toEqual([{ verb: "time", body: { eventId: EVENT, agentId: BOT, weekOf: "2026-11-04" } }]);
+    expect(text(r)).toBe(week);
+    expect(r.details).toEqual({ ok: true, personal: true });
+  });
+
   it("a text over textMaxChars is cut at 4000 characters", async () => {
     const long = "a".repeat(4500);
     const { begin, tool } = setup(async () => ({ ok: true, text: long, personal: false }));
@@ -150,8 +160,8 @@ describe("ocw_hr_* tracer (07.19 D-30): a turn's call reaches /hr/<verb> and the
   });
 });
 
-describe("ocw_hr_*: the eleven definitions", () => {
-  it("registers the eleven names in HR_TOOL_NAMES order, each with a closed schema matching the mirror body", () => {
+describe("ocw_hr_*: the thirteen definitions", () => {
+  it("registers the thirteen names in HR_TOOL_NAMES order, each with a closed schema matching the mirror body", () => {
     const { registered, tool } = setup();
     expect(registered.map((r) => r.opts.name)).toEqual([...HR_TOOL_NAMES]);
     for (const name of HR_TOOL_NAMES) {
@@ -168,6 +178,26 @@ describe("ocw_hr_*: the eleven definitions", () => {
         expect(Object.keys(t.parameters.properties), `${name} ${forbidden}`).not.toContain(forbidden);
       }
     }
+  });
+
+  it("07.20 (D-32): the time and absences descriptions say what they show and that personal data stays private", () => {
+    const { tool } = setup();
+    expect(tool("ocw_hr_time").description).toMatch(
+      /^Your own hours for a day, a week or a month; managers may name a person\./u,
+    );
+    expect(tool("ocw_hr_absences").description).toMatch(
+      /^Your own time-off balances and requests; managers may name a person\./u,
+    );
+    for (const name of ["ocw_hr_time", "ocw_hr_absences"] as const) {
+      expect(tool(name).description, name).toMatch(/Personal data is answered only in a private chat\./u);
+    }
+    expect(tool("ocw_hr_time").parameters.properties.date).toMatchObject({ type: "string", format: "date" });
+    expect(tool("ocw_hr_time").parameters.properties.period?.pattern).toBe("^\\d{4}-(0[1-9]|1[0-2])$");
+    expect(tool("ocw_hr_absences").parameters.properties.year).toMatchObject({
+      type: "integer",
+      minimum: 2000,
+      maximum: 2100,
+    });
   });
 
   it("the calc and simulate descriptions tell the model to quote the answer, never its own arithmetic", () => {
@@ -221,6 +251,8 @@ describe("ocw_hr_*: the eleven definitions", () => {
       "fx_rate",
       "propose",
       "ask",
+      "time",
+      "absences",
     ]);
   });
 });
@@ -246,6 +278,10 @@ describe("ocw_hr_*: bodies", () => {
       ["ocw_hr_convert", { amount: "1240.00", from: "USD", to: "EUR" }],
       ["ocw_hr_fx_rate", { from: "USD", to: "EUR", refresh: true }],
       ["ocw_hr_ask", { personId: PERSON, question: "How many days did you work in November?" }],
+      ["ocw_hr_time", {}],
+      ["ocw_hr_time", { weekOf: "2026-11-02", personId: PERSON }],
+      ["ocw_hr_absences", { year: 2027 }],
+      ["ocw_hr_absences", { personId: PERSON }],
     ];
     for (const [name, params] of cases) await tool(name).execute("tc", params);
     expect(calls).toEqual(
@@ -315,6 +351,11 @@ describe("ocw_hr_*: bodies", () => {
       ["ocw_hr_ask", { personId: PERSON, question: "   " }],
       ["ocw_hr_ask", { personId: PERSON, question: "q".repeat(HR_TOOL_LIMITS.questionMaxChars + 1) }],
       ["ocw_hr_me", "not an object"],
+      ["ocw_hr_time", { date: "2026-11-03", period: "2026-11" }],
+      ["ocw_hr_time", { date: "2026-11-31" }],
+      ["ocw_hr_time", { personId: "Ana" }],
+      ["ocw_hr_absences", { year: 1999 }],
+      ["ocw_hr_absences", { typeKey: "vacation" }],
     ];
     for (const [name, params] of cases) {
       const r = await tool(name).execute("tc", params);
@@ -404,7 +445,7 @@ describe("ocw_hr_*: what the plugin decides itself", () => {
 });
 
 describe("register-full wires the HR family next to the task tools", () => {
-  it("registerFull registers the eleven HR tools", () => {
+  it("registerFull registers the thirteen HR tools", () => {
     const names: string[] = [];
     registerFull(
       {

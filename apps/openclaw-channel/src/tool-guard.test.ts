@@ -2206,6 +2206,20 @@ describe("the HR tools (07.19 D-30, PD-19): self-validated, static flags a turn 
     expect(await g.beforeToolCall(call(ASK, { personId: PERSON, question: "Days?" }), ctx())).toBeUndefined();
   });
 
+  it("07.20 (D-32): ocw_hr_time and ocw_hr_absences are reads: they run after outside content and never taint", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g, hrTurn(), true);
+    expect(await g.beforeToolCall(call("ocw_hr_time", { date: "2031-03-04" }), ctx())).toBeUndefined();
+    expect(await g.beforeToolCall(call("ocw_hr_absences", { year: 2031 }), ctx())).toBeUndefined();
+    begin(g);
+    expect(await g.beforeToolCall(call("ocw_hr_time", {}), ctx())).toBeUndefined();
+    expect(await g.beforeToolCall(call("ocw_hr_absences", {}), ctx())).toBeUndefined();
+    expect(active(g).tainted).toBe(false);
+    expect(active(g).calls).toBe(0);
+    expect(fake.requests).toHaveLength(0);
+  });
+
   it("takes its static flags: a turn saying read-only or approvable for ask changes nothing; a turn adding side effects or untrusted output only makes it stricter", async () => {
     const fake = fakeClient();
     const g = createToolGuard({ client: () => fake.client });

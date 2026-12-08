@@ -30,6 +30,7 @@ import {
   EphemeralTypes,
   EventTypes,
   extractMentionHandles,
+  HrClockUpdatedEvent,
   IanaTimeZone,
   Invitation,
   isAgentCardRoute,
@@ -673,6 +674,21 @@ describe("Phase 07.9 realtime event types (07.9-01, D-04, D-08)", () => {
     for (const values of [Object.values(EventTypes), Object.values(EphemeralTypes)]) {
       expect(new Set(values).size).toBe(values.length);
     }
+  });
+});
+
+describe("Phase 07.20 clock event type (07.20-04, D-34)", () => {
+  it("adds hr.clock_updated (ids only, HrClockUpdatedEvent); values stay unique", () => {
+    expect(EventTypes.hrClockUpdated).toBe("hr.clock_updated");
+    expect(HrClockUpdatedEvent.safeParse({ personId: "6f1c3b8e-2d4a-4b7c-9e1f-0a2b3c4d5e6f" }).success).toBe(
+      true,
+    );
+    expect(
+      HrClockUpdatedEvent.safeParse({ personId: "6f1c3b8e-2d4a-4b7c-9e1f-0a2b3c4d5e6f", at: "09:02" })
+        .success,
+    ).toBe(false);
+    const values = Object.values(EventTypes);
+    expect(new Set(values).size).toBe(values.length);
   });
 });
 

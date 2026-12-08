@@ -1,11 +1,14 @@
 import type { ApiModule, App, Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import { createPermissionService } from "../organization";
+import type { OnlineSet } from "../realtime";
+import { registerHrAbsenceRoutes } from "./absence-routes";
 import { createHrAgentService, type HrAgentService } from "./agent-service";
 import { registerHrDecisions } from "./decisions";
 import { registerHrJobs } from "./jobs";
 import { registerHrMonthRoutes } from "./month-routes";
 import { registerHrRoutes } from "./routes";
+import { registerHrTimeRoutes } from "./time-routes";
 
 export {
   decideHr,
@@ -21,6 +24,11 @@ export { createHrAgentService, type HrAgentService, type HrAsker } from "./agent
 export interface HrModuleDeps {
   /** The approve-and-apply primitive: `hr.month_confirm` (08); later plans add the marks (14) and `hr.change` (17). */
   approvals: ApprovalService;
+  /**
+   * 07.20-12 (D-05, PD-22): the organization online set the realtime gateway keeps; the time tick asks the team about
+   * someone's presence only when they are not online.
+   */
+  online: Pick<OnlineSet, "onlineUserIds">;
 }
 
 export interface HrModule {
@@ -38,7 +46,7 @@ export interface HrModule {
 export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
   const perms = createPermissionService(core);
   registerHrDecisions(core, deps.approvals, { perms });
-  registerHrJobs(core, { approvals: deps.approvals, perms });
+  registerHrJobs(core, { approvals: deps.approvals, perms, online: deps.online });
   return {
     agent: createHrAgentService(core, perms),
     module: {
@@ -46,6 +54,10 @@ export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
       register(app: App) {
         registerHrRoutes(app, core, perms);
         registerHrMonthRoutes(app, core, perms);
+        // 07.20 (D-34): the clock.
+        registerHrTimeRoutes(app, core, perms, deps.approvals);
+        // 07.20-09 (D-28 … D-30): time off, policies and holiday calendars.
+        registerHrAbsenceRoutes(app, core, perms, { approvals: deps.approvals });
       },
     },
   };

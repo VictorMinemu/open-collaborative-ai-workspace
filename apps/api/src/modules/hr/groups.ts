@@ -1,8 +1,8 @@
 import type { HrCurrency, HrGroup, HrGroupCreate, HrGroupPatch, HrLadderLevel } from "@ocw/contracts";
-import { hrGroups, type Tx, tenantOf } from "@ocw/db";
-import { asc, eq } from "drizzle-orm";
+import { hrCalendars, hrGroups, type Tx, tenantOf } from "@ocw/db";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
-import { notFound } from "../../lib/errors";
+import { HttpError, notFound } from "../../lib/errors";
 import { requireLiveRoute } from "./pay-routes";
 import { rebuildProposedMonths } from "./stale";
 
@@ -10,6 +10,8 @@ import { rebuildProposedMonths } from "./stale";
  * Phase 07.19 (D-04, D-24; ADR-0054): groups drive behaviour (default route, time policy, currency, ladder). They are
  * configuration every member with `hr.read` reads (no row policy beyond the tenant's); only managers write, under the
  * HR lens (the routes wrap these in `withHrLens`). Archived, never deleted. Audit carries ids and field names only.
+ * 07.20 (D-23, D-30, PD-16, PD-17, PD-28): every group also answers its working week (`workDays`, `dailyMinutes`) and
+ * its holiday calendar; a calendar must be a live calendar of the tenant.
  */
 
 export type GroupRow = typeof hrGroups.$inferSelect;
@@ -24,7 +26,20 @@ export function toGroup(r: GroupRow): HrGroup {
     currency: (r.currency ?? "EUR") as HrCurrency,
     ladder: r.ladder as HrLadderLevel[],
     archivedAt: r.archivedAt === null ? null : new Date(r.archivedAt).toISOString(),
+    workDays: [...r.workDays],
+    dailyMinutes: r.dailyMinutes,
+    calendarId: r.calendarId,
   };
+}
+
+/** 400 `calendar_not_found` unless `id` is a live (not archived) calendar the tenant holds (RLS hides the rest). */
+export async function requireLiveCalendar(tx: Tx, id: string): Promise<void> {
+  const [row] = await tx
+    .select({ id: hrCalendars.id })
+    .from(hrCalendars)
+    .where(and(eq(hrCalendars.id, id), isNull(hrCalendars.archivedAt)))
+    .limit(1);
+  if (!row) throw new HttpError(400, "calendar_not_found", "That calendar does not exist");
 }
 
 export async function listGroups(tx: Tx): Promise<HrGroup[]> {
@@ -42,6 +57,7 @@ async function requireGroup(tx: Tx, id: string): Promise<GroupRow> {
 /** Inserts a group (the caller holds the HR lens). A default route must be a live route of the tenant. */
 export async function createGroup(core: Pick<Core, "audit">, tx: Tx, body: HrGroupCreate): Promise<HrGroup> {
   if (body.defaultRouteId) await requireLiveRoute(tx, body.defaultRouteId);
+  if (body.calendarId) await requireLiveCalendar(tx, body.calendarId);
   const [row] = await tx
     .insert(hrGroups)
     .values({
@@ -51,6 +67,10 @@ export async function createGroup(core: Pick<Core, "audit">, tx: Tx, body: HrGro
       timePolicy: body.timePolicy,
       currency: body.currency,
       ladder: body.ladder,
+      // Absent = the database defaults (Mon–Fri, 480 minutes, no calendar).
+      ...(body.workDays !== undefined ? { workDays: body.workDays } : {}),
+      ...(body.dailyMinutes !== undefined ? { dailyMinutes: body.dailyMinutes } : {}),
+      ...(body.calendarId !== undefined ? { calendarId: body.calendarId } : {}),
     })
     .returning();
   if (!row) throw new Error("group insert failed");
@@ -96,6 +116,19 @@ export async function patchGroup(
   if (body.ladder !== undefined && JSON.stringify(body.ladder) !== JSON.stringify(row.ladder)) {
     set.ladder = body.ladder;
     changed.push("ladder");
+  }
+  if (body.workDays !== undefined && JSON.stringify(body.workDays) !== JSON.stringify(row.workDays)) {
+    set.workDays = body.workDays;
+    changed.push("workDays");
+  }
+  if (body.dailyMinutes !== undefined && body.dailyMinutes !== row.dailyMinutes) {
+    set.dailyMinutes = body.dailyMinutes;
+    changed.push("dailyMinutes");
+  }
+  if (body.calendarId !== undefined && body.calendarId?.toLowerCase() !== row.calendarId?.toLowerCase()) {
+    if (body.calendarId) await requireLiveCalendar(tx, body.calendarId);
+    set.calendarId = body.calendarId;
+    changed.push("calendarId");
   }
   if (body.archived !== undefined && body.archived !== (row.archivedAt !== null)) {
     set.archivedAt = body.archived ? new Date().toISOString() : null;

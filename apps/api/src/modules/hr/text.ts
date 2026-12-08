@@ -157,6 +157,14 @@ const ANOMALY_TEXT: Record<HrAnomalyCode, string> = {
   raise_currency_mismatch: "a raise in another currency",
   hours_span_rate_change: "hours across a rate change",
   raise_due: "a raise step waits for approval",
+  // 07.20 (D-24): the time codes; the limits are the organization's settings.
+  no_entry: "a working day has no clock entry",
+  unclosed_day: "the day has no clock-out",
+  long_day: "a day over the long-day limit",
+  long_break: "a break over the long-break limit",
+  hours_over: "a week over the expected hours",
+  hours_under: "a week under the expected hours",
+  invalid_sequence: "clock entries out of order",
 };
 
 /** `Needs attention: the invoice is missing; a raise step waits for approval` (distinct codes, contract order). */

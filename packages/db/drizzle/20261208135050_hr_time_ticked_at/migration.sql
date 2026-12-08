@@ -1,0 +1,1 @@
+ALTER TABLE "app"."hr_settings" ADD COLUMN "time_ticked_at" timestamp with time zone;

@@ -2,13 +2,16 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   HrAdjustmentCreate,
+  HrAnomalyCode,
   HrBuildRequest,
   HrChange,
+  HrGroup,
   HrGroupCreate,
   HrGroupPatch,
   HrHistory,
   HrInputsParams,
   HrInputsPut,
+  HrLineSource,
   HrLog,
   HrLogEntry,
   HrManager,
@@ -18,6 +21,7 @@ import {
   HrMonthView,
   HrPayRouteCreate,
   HrPayRoutePatch,
+  HrPerson,
   HrPersonCreate,
   HrPersonGroupsPut,
   HrPersonPatch,
@@ -26,11 +30,13 @@ import {
   HrSettings,
   HrSettingsPatch,
   HrSetupRequest,
+  HrTerms,
   HrTermsCreate,
   IsoDate,
   Period,
   TimeOfDay,
 } from "./schemas";
+import { HrTimeAnomalyCode } from "./time";
 
 const ID = {
   a: "0197a1b2-0000-7000-8000-000000000001",
@@ -641,6 +647,145 @@ describe("HR managers (07.19-07)", () => {
     ];
     expect(HrManagers.parse(list)).toEqual(list);
     expect(HrManager.safeParse({ ...list[0], via: "delegate" }).success).toBe(false);
+  });
+});
+
+describe("07.20 time vocabulary and optional fields (D-24, D-31, PD-02, PD-28)", () => {
+  const settings0719 = {
+    agentId: ID.a,
+    timeZone: "Europe/Madrid",
+    calcDay: 24,
+    calcTime: "09:00",
+    chaseDay: 29,
+    chaseTime: "09:00",
+    fxDeviationPercent: "5",
+    preset: "A",
+    nextRunAt: AT,
+    managersConversationId: null,
+  };
+  const group0719 = {
+    id: ID.a,
+    name: "LatAm",
+    defaultRouteId: null,
+    timePolicy: "monitor",
+    currency: "USD",
+    ladder: [],
+    archivedAt: null,
+  };
+  const person0719 = {
+    id: ID.b,
+    userId: null,
+    displayName: "Ana",
+    status: "active",
+    startDate: "2031-01-01",
+    endDate: null,
+    groupIds: [ID.a],
+    notes: "",
+    createdAt: AT,
+  };
+  const terms0719 = {
+    id: ID.c,
+    personId: ID.b,
+    effectiveFrom: "2031-01-01",
+    basis: "monthly",
+    amountMinor: 124_000,
+    currency: "USD",
+    perKmMinor: null,
+    routeId: null,
+    paidVacations: true,
+    paidHolidays: true,
+    timePolicy: null,
+    reason: "",
+    corrects: null,
+    fromRaiseRuleId: null,
+    raiseStepOn: null,
+    createdBy: ID.d,
+    createdByAgentId: null,
+    createdAt: AT,
+  };
+
+  it("appends the time anomaly codes and the clock line source, keeping 07.19's order", () => {
+    expect(HrAnomalyCode.options.slice(-7)).toEqual([
+      "no_entry",
+      "unclosed_day",
+      "long_day",
+      "long_break",
+      "hours_over",
+      "hours_under",
+      "invalid_sequence",
+    ]);
+    expect(HrAnomalyCode.options.slice(-7)).toEqual(HrTimeAnomalyCode.options);
+    expect(HrAnomalyCode.options.slice(0, 2)).toEqual(["no_terms", "no_route"]);
+    expect(HrAnomalyCode.options).toHaveLength(19);
+    expect(HrLineSource.options.at(-1)).toBe("time");
+    expect(HrLineSource.options[0]).toBe("terms");
+  });
+
+  it("still parses 07.19-shaped settings, groups, people and terms (no new keys)", () => {
+    expect(HrSettings.parse(settings0719)).toEqual(settings0719);
+    expect(HrGroup.parse(group0719)).toEqual(group0719);
+    expect(HrPerson.parse(person0719)).toEqual(person0719);
+    expect(HrTerms.parse(terms0719)).toEqual(terms0719);
+  });
+
+  it("accepts the new fields where they are set", () => {
+    const settings = {
+      ...settings0719,
+      timeCheckTime: "08:30",
+      breakTypes: ["Break", "Meal"],
+      minWorkedMinutes: 240,
+      weeklyDeviationPercent: 15,
+      longDayMinutes: 720,
+      longBreakMinutes: 120,
+      calendarId: null,
+      workersConversationId: ID.e,
+      clockFrom: "2031-02-01",
+    };
+    expect(HrSettings.parse(settings)).toEqual(settings);
+    const group = { ...group0719, workDays: [1, 2, 3, 4, 5], dailyMinutes: 480, calendarId: ID.d };
+    expect(HrGroup.parse(group)).toEqual(group);
+    expect(HrPerson.parse({ ...person0719, timeZone: "America/Bogota" }).timeZone).toBe("America/Bogota");
+    expect(HrTerms.parse({ ...terms0719, weeklyMinutes: 2250 }).weeklyMinutes).toBe(2250);
+  });
+
+  it("HrSettingsPatch takes the time settings, bounded", () => {
+    expect(HrSettingsPatch.safeParse({ breakTypes: ["Break"] }).success).toBe(true);
+    expect(HrSettingsPatch.safeParse({ timeCheckTime: "08:30" }).success).toBe(true);
+    expect(HrSettingsPatch.safeParse({ clockFrom: "2026-12-07" }).success).toBe(true);
+    expect(HrSettingsPatch.safeParse({ clockFrom: null }).success).toBe(true);
+    expect(HrSettingsPatch.safeParse({ workersConversationId: ID.a, calendarId: null }).success).toBe(true);
+    expect(
+      HrSettingsPatch.safeParse({ breakTypes: Array.from({ length: 7 }, (_, i) => `B${i}`) }).success,
+    ).toBe(false);
+    expect(HrSettingsPatch.safeParse({ breakTypes: [] }).success).toBe(false);
+    expect(HrSettingsPatch.safeParse({ breakTypes: ["x".repeat(25)] }).success).toBe(false);
+    expect(HrSettingsPatch.safeParse({ breakTypes: ["Break", "break"] }).success).toBe(false);
+    expect(HrSettingsPatch.safeParse({ weeklyDeviationPercent: 0 }).success).toBe(false);
+    expect(HrSettingsPatch.safeParse({ timeCheckTime: "24:00" }).success).toBe(false);
+    expect(HrSettingsPatch.safeParse({ timeDigestOn: "2026-12-07" }).success).toBe(false);
+  });
+
+  it("groups, people and terms take their time fields", () => {
+    expect(HrGroupPatch.safeParse({ workDays: [1, 2, 3, 4, 5], dailyMinutes: 480 }).success).toBe(true);
+    expect(HrGroupPatch.safeParse({ calendarId: null }).success).toBe(true);
+    expect(HrGroupPatch.safeParse({ workDays: [0] }).success).toBe(false);
+    expect(HrGroupPatch.safeParse({ workDays: [2, 1] }).success).toBe(false);
+    expect(HrGroupPatch.safeParse({ dailyMinutes: 1441 }).success).toBe(false);
+    const create = HrGroupCreate.parse({ name: "Spain", timePolicy: "deduct", currency: "EUR" });
+    expect("workDays" in create).toBe(false);
+    expect(
+      HrGroupCreate.safeParse({ name: "Spain", timePolicy: "deduct", currency: "EUR", workDays: [1, 2, 3] })
+        .success,
+    ).toBe(true);
+    expect(HrPersonPatch.safeParse({ timeZone: "America/Bogota" }).success).toBe(true);
+    expect(HrPersonPatch.safeParse({ timeZone: null }).success).toBe(true);
+    expect(HrPersonPatch.safeParse({ timeZone: "Mars/Olympus" }).success).toBe(false);
+    expect("timeZone" in HrPersonCreate.parse({ displayName: "Ana" })).toBe(false);
+    const terms = { effectiveFrom: "2031-01-01", basis: "monthly", amountMinor: 100, currency: "USD" };
+    expect(HrTermsCreate.safeParse({ ...terms, weeklyMinutes: 2250 }).success).toBe(true);
+    expect(HrTermsCreate.safeParse({ ...terms, weeklyMinutes: null }).success).toBe(true);
+    expect(HrTermsCreate.safeParse({ ...terms, weeklyMinutes: 30 }).success).toBe(false);
+    expect("weeklyMinutes" in HrTermsCreate.parse(terms)).toBe(false);
   });
 });
 

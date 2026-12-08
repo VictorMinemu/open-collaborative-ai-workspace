@@ -1,7 +1,7 @@
 "use client";
 
 import type { HrGroup, HrPayRoute, HrPersonCreate, HrTermsCreate } from "@ocw/contracts";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -9,7 +9,7 @@ import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
-import { useAddTerms, useCreatePerson } from "@/lib/hr-queries";
+import { useAddTerms, useCreatePerson, useHrSettings } from "@/lib/hr-queries";
 import { NATIVE_SELECT, TOUCH } from "./hr-section";
 import type { PickMember } from "./route-dialog";
 import { CheckLine, emptyTermsDraft, type TermsDraft, TermsFields, termsBody } from "./terms-dialog";
@@ -23,6 +23,8 @@ export interface PersonDraft {
   /** Whether the optional "First pay terms" section is filled in (D-03: terms are optional). */
   addTerms: boolean;
   terms: TermsDraft;
+  /** 07.20 (D-22): the person's own zone; null or absent = the organization's HR zone. */
+  timeZone?: string | null;
 }
 
 export const emptyPersonDraft = (): PersonDraft => ({
@@ -58,17 +60,27 @@ export function personRequest(d: PersonDraft): PersonRequest {
     endDate: null,
     groupIds: d.groupIds,
     notes: "",
+    ...(d.timeZone ? { timeZone: d.timeZone } : {}),
   };
   if (!d.addTerms) return { ok: true, person, terms: null };
   const built = termsBody({ ...d.terms, effectiveFrom: d.terms.effectiveFrom.trim() || (startDate ?? "") });
   return built.ok ? { ok: true, person, terms: built.body } : built;
 }
 
+/** Every IANA zone the browser knows (the API checks the zone again). */
+export function zoneList(): string[] {
+  return typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+}
+
+export const PERSON_ZONE_HINT =
+  "Used for the morning check about open days and to place clock entries on the right day.";
+
 /** The Add person fields (testable in node). The API's refusal is shown inline above the one submit. */
 export function PersonForm({
   members,
   groups,
   routes,
+  orgTimeZone,
   saving,
   error,
   initial,
@@ -78,6 +90,8 @@ export function PersonForm({
   members: readonly PickMember[];
   groups: readonly HrGroup[];
   routes: readonly HrPayRoute[];
+  /** The organization's HR zone, named in the default option. */
+  orgTimeZone?: string | undefined;
   saving: boolean;
   error: string | null;
   initial?: PersonDraft;
@@ -93,6 +107,7 @@ export function PersonForm({
   const setTerms = (p: Partial<TermsDraft>) => set({ terms: { ...draft.terms, ...p } });
   const live = groups.filter((g) => g.archivedAt === null);
   const shown = localError ?? error;
+  const zones = useMemo(zoneList, []);
 
   return (
     <form
@@ -157,6 +172,24 @@ export function PersonForm({
           onChange={(e) => set({ startDate: e.target.value })}
           className={TOUCH}
         />
+      </FormField>
+      <FormField id="hr-person-zone" label="Time zone" hint={PERSON_ZONE_HINT}>
+        <select
+          id="hr-person-zone"
+          value={draft.timeZone ?? ""}
+          onChange={(e) => set({ timeZone: e.target.value || null })}
+          aria-describedby="hr-person-zone-hint"
+          className={NATIVE_SELECT}
+        >
+          <option value="">
+            {orgTimeZone ? `Same as the organization (${orgTimeZone})` : "Same as the organization"}
+          </option>
+          {zones.map((z) => (
+            <option key={z} value={z}>
+              {z}
+            </option>
+          ))}
+        </select>
       </FormField>
       <fieldset className="grid gap-1">
         <legend className="mb-1 font-medium text-sm">Groups</legend>
@@ -235,6 +268,7 @@ export function PersonDialog({
 }) {
   const create = useCreatePerson();
   const addTerms = useAddTerms();
+  const settings = useHrSettings(open);
   const [createdId, setCreatedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const close = () => {
@@ -283,6 +317,7 @@ export function PersonDialog({
           members={members}
           groups={groups}
           routes={routes}
+          orgTimeZone={settings.data?.timeZone}
           saving={create.isPending || addTerms.isPending}
           error={error}
           onCancel={close}

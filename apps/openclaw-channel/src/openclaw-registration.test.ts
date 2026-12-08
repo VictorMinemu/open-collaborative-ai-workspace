@@ -137,6 +137,8 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_hr_fx_rate",
       "ocw_hr_propose",
       "ocw_hr_ask",
+      "ocw_hr_time",
+      "ocw_hr_absences",
     ];
     expect(tools("full")).toEqual(owned);
     for (const name of owned) expect(manifest.contracts?.tools, name).toContain(name);
@@ -199,7 +201,7 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
     ]);
   });
 
-  it("07.19 D-30: every non-disabled bot's alsoAllow configures the eleven ocw_hr_* tools in HR_TOOL_NAMES order; a run may use them only on a turn that offers them", () => {
+  it("07.19 D-30: every non-disabled bot's alsoAllow configures the thirteen ocw_hr_* tools in HR_TOOL_NAMES order; a run may use them only on a turn that offers them", () => {
     expect([...SCOPED_HR_TOOL_NAMES]).toEqual([...HR_TOOL_NAMES]);
     const alsoAllow = withTurnScopedTools(["ocw_agent_card"]);
     expect(alsoAllow.filter((t) => t.startsWith("ocw_hr_"))).toEqual([...HR_TOOL_NAMES]);

@@ -1,12 +1,14 @@
 import { z } from "zod";
 import type { HrToolName } from "./bot-capabilities";
 import { Id } from "./common";
+import { HrAbsenceCreate } from "./hr/absence";
 import { DecimalString, HrCurrency, QuantityString } from "./hr/money";
 import { HrPersonStatus, HrTermsBasis, IsoDate, Period } from "./hr/schemas";
+import { HrCorrectionCreate } from "./hr/time";
 
 /**
- * The HR agent's tools on the Agent Channel API (Phase 07.19, D-30, D-35, D-36, PD-18, PD-19; ADR-0054). The eleven
- * `ocw_hr_*` tools (`HR_TOOL_NAMES` in `bot-capabilities.ts`) each post one strict body to
+ * The HR agent's tools on the Agent Channel API (Phase 07.19, D-30, D-35, D-36, PD-18, PD-19; ADR-0054; 07.20 D-32).
+ * The thirteen `ocw_hr_*` tools (`HR_TOOL_NAMES` in `bot-capabilities.ts`) each post one strict body to
  * `POST /agent-channel/v1/hr/<verb>`; the API re-decides the turn, the agent (only the organization's HR agent), the
  * asker and the audience (personal data only in a 1:1 DM with its owner or a manager, D-36), and answers
  * server-rendered text the plugin relays verbatim, or one fixed refusal sentence. The agent never computes an amount:
@@ -39,6 +41,9 @@ export const HR_TOOL_LIMITS = {
 /** `ocw_hr_people.query` and `ocw_hr_history.months` bounds. */
 const QUERY_MAX_CHARS = 80;
 const HISTORY_MONTHS_MAX = 12;
+/** 07.20 `ocw_hr_absences.year` bounds (a balance year, labelled by the calendar year it starts in). */
+const ABSENCE_YEAR_MIN = 2000;
+const ABSENCE_YEAR_MAX = 2100;
 
 // ---------------------------------------------------------------- bodies (D-30)
 
@@ -155,6 +160,43 @@ export const HrProposeBody = z.strictObject({
 });
 export type HrProposeBody = z.infer<typeof HrProposeBody>;
 
+/**
+ * Re-checks a proposal's fields (without its `kind`) against the panel's own DTO, so the cross-field rules (a
+ * correction changes something; an absence's range and half days) are stated once, in `hr/time` and `hr/absence`.
+ */
+function asTheDto(dto: z.ZodType) {
+  return (proposal: { kind: string }, ctx: z.RefinementCtx): void => {
+    const { kind: _kind, ...fields } = proposal;
+    const parsed = dto.safeParse(fields);
+    if (parsed.success) return;
+    for (const issue of parsed.error.issues) {
+      ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+    }
+  };
+}
+
+const { personId: _personId, ...absenceFields } = HrAbsenceCreate.shape;
+
+/**
+ * 07.20 (D-32, RD-08, PD-10, PD-11): the time and absence kinds of `ocw_hr_propose.change`. The API parses this before
+ * `HrChange`; the wire body stays the opaque `HrProposeChange` (07.19 PD-18), so the plugin mirror never parses it.
+ * - `time.correct`: `HrCorrectionCreate` (local wall times `HH:MM` on `date`, `nextDay` past midnight, a reason of
+ *   1-300 characters); without `personId` the asker's own day (the person confirms the card), with it a manager's.
+ * - `absence.request`: `HrAbsenceCreate` without `personId`: only the asker's own time off (they confirm the card).
+ * - `absence.decide`: a manager's card on a pending request; the card carries the decision, not the proposal.
+ * Any other `kind` fails here and falls through to the 07.19 `HrChange` path.
+ */
+export const HrTimeProposal = z.discriminatedUnion("kind", [
+  z
+    .strictObject({ kind: z.literal("time.correct"), ...HrCorrectionCreate.shape })
+    .superRefine(asTheDto(HrCorrectionCreate)),
+  z
+    .strictObject({ kind: z.literal("absence.request"), ...absenceFields })
+    .superRefine(asTheDto(HrAbsenceCreate)),
+  z.strictObject({ kind: z.literal("absence.decide"), absenceId: Id }),
+]);
+export type HrTimeProposal = z.infer<typeof HrTimeProposal>;
+
 /** `ocw_hr_ask`: one question to a person (in the HR agent's DM with them). */
 export const HrAskBody = z.strictObject({
   ...turn,
@@ -162,6 +204,34 @@ export const HrAskBody = z.strictObject({
   question: z.string().trim().min(1).max(HR_TOOL_LIMITS.questionMaxChars),
 });
 export type HrAskBody = z.infer<typeof HrAskBody>;
+
+/**
+ * 07.20 (D-32) `ocw_hr_time`: hours for one day (`date`), the week holding `weekOf`, or a month (`period`); at most one
+ * of the three (none = today and this week). `personId` absent = the asker; naming anyone else is a manager's.
+ */
+export const HrTimeBody = z
+  .strictObject({
+    ...turn,
+    personId: Id.optional(),
+    date: IsoDate.optional(),
+    weekOf: IsoDate.optional(),
+    period: Period.optional(),
+  })
+  .refine((b) => [b.date, b.weekOf, b.period].filter((v) => v !== undefined).length <= 1, {
+    message: "name at most one of date, weekOf and period",
+  });
+export type HrTimeBody = z.infer<typeof HrTimeBody>;
+
+/**
+ * 07.20 (D-32) `ocw_hr_absences`: time-off balances (server-computed) and requests of one balance year (the current one
+ * when `year` is absent). `personId` absent = the asker; naming anyone else is a manager's.
+ */
+export const HrAbsencesBody = z.strictObject({
+  ...turn,
+  personId: Id.optional(),
+  year: z.number().int().min(ABSENCE_YEAR_MIN).max(ABSENCE_YEAR_MAX).optional(),
+});
+export type HrAbsencesBody = z.infer<typeof HrAbsencesBody>;
 
 /** The body schema of each tool, in `HR_TOOL_NAMES` order. */
 export const HrToolBody = {
@@ -176,6 +246,8 @@ export const HrToolBody = {
   ocw_hr_fx_rate: HrFxRateBody,
   ocw_hr_propose: HrProposeBody,
   ocw_hr_ask: HrAskBody,
+  ocw_hr_time: HrTimeBody,
+  ocw_hr_absences: HrAbsencesBody,
 } as const satisfies { readonly [K in HrToolName]: z.ZodType };
 export type HrToolBody<K extends HrToolName = HrToolName> = z.infer<(typeof HrToolBody)[K]>;
 
@@ -186,7 +258,10 @@ export type HrToolBody<K extends HrToolName = HrToolName> = z.infer<(typeof HrTo
  * `not_hr_agent`: not the organization's HR agent; `not_set_up`: HR is not set up; `not_found`: no such row, or one the
  * asker cannot see (never a hint which); `manager_only`; `personal_dm_only` (D-36); `no_terms`; `fx_unavailable`;
  * `tainted` (`ocw_hr_ask` after outside content); `limit_reached` (per-turn bounds); `invalid` (a change that is not an
- * `HrChange`, or a bad argument); `no_account` (the person has no member to ask); `month_closed`.
+ * `HrChange`, or a bad argument); `no_account` (the person has no member to ask); `month_closed`. 07.20 (PD-10, PD-11):
+ * `correction_invalid` (the corrected day would derive `invalid`); `future_time` (a proposed time after now);
+ * `absence_overlap` (the person already has time off on those days); `not_pending` (a request already decided or
+ * cancelled).
  */
 export const HrToolRefusal = z.enum([
   "unknown_turn",
@@ -203,6 +278,10 @@ export const HrToolRefusal = z.enum([
   "invalid",
   "no_account",
   "month_closed",
+  "correction_invalid",
+  "future_time",
+  "absence_overlap",
+  "not_pending",
 ]);
 export type HrToolRefusal = z.infer<typeof HrToolRefusal>;
 
@@ -225,6 +304,10 @@ export const HR_TOOL_SENTENCES: Readonly<Record<HrToolRefusal, string>> = {
   invalid: "That request is not valid. Check the arguments and try again.",
   no_account: "That person has no account in this workspace, so I cannot message them.",
   month_closed: "That month is closed and cannot change. Propose an adjustment in a later month instead.",
+  correction_invalid: "That change would leave the day out of order. Check the times with the person.",
+  future_time: "That time is in the future. Ask the person when they really finished.",
+  absence_overlap: "The person already has time off on some of those days.",
+  not_pending: "That request was already decided or cancelled.",
 };
 
 /** An answered call: server-rendered text, whether it carries personal data, and the approval a proposal opened. */

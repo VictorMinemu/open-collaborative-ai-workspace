@@ -157,6 +157,12 @@ const HEAD_ONLY = [
   "20261203183531_work_prompt_steered_into",
   "20261203225848_dictation",
   "20261207174939_hr_core",
+  "20261208001641_hr_time",
+  "20261208133033_hr_person_clock_start",
+  "20261208134027_hr_unclosed_question_open",
+  "20261208134305_hr_time_event_zone",
+  "20261208134507_hr_month_tail_reconciled",
+  "20261208135050_hr_time_ticked_at",
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -982,9 +988,11 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       expect(queues).toContain("bot_task.tick");
     });
 
-    it("applies the HR migration last, opens fifteen empty HR tables under their policies, keeps the settings and accepts an hr card (Phase 07.19, D-24, D-26, D-28)", async () => {
-      expect(localMigrations().at(-1)?.name).toBe("20261207174939_hr_core");
-      expect(HEAD_ONLY.at(-1)).toBe("20261207174939_hr_core");
+    it("applies the HR migration, opens every HR table empty under its policies, keeps the settings and accepts an hr card (Phase 07.19, D-24, D-26, D-28)", async () => {
+      // 07.20's hr_time follows it (next case).
+      expect(HEAD_ONLY.indexOf("20261208001641_hr_time")).toBe(
+        HEAD_ONLY.indexOf("20261207174939_hr_core") + 1,
+      );
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -994,7 +1002,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
              from pg_class c join pg_namespace n on n.oid = c.relnamespace
             where n.nspname = 'app' and c.relkind = 'r' and c.relname like 'hr\\_%' order by 1`,
         );
-        expect(tables.rows).toHaveLength(15);
+        // Fifteen from 07.19, seven from 07.20.
+        expect(tables.rows).toHaveLength(22);
         for (const t of tables.rows) {
           expect(t.force, t.tbl).toBe(true);
           expect(t.policies, t.tbl).toBeGreaterThan(1);
@@ -1027,6 +1036,106 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
       const queues = await pgbossQueues();
       for (const q of ["hr.tick", "hr.month_build", "hr.notify"]) expect(queues).toContain(q);
+    });
+
+    it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
+      // 07.20's code-review migrations follow it.
+      expect(localMigrations().at(-1)?.name).toBe("20261208135050_hr_time_ticked_at");
+      expect(HEAD_ONLY.at(-6)).toBe("20261208001641_hr_time");
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const tables = await c.query(
+          `select c.relname as tbl, c.relforcerowsecurity as force,
+                  (select count(*)::int from pg_policy p where p.polrelid = c.oid) as policies
+             from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'app' and c.relkind = 'r' and c.relname = any($1) order by 1`,
+          [
+            [
+              "hr_time_events",
+              "hr_time_corrections",
+              "hr_absence_types",
+              "hr_absence_policies",
+              "hr_absences",
+              "hr_calendars",
+              "hr_holidays",
+            ],
+          ],
+        );
+        expect(tables.rows).toHaveLength(7);
+        for (const t of tables.rows) {
+          expect(t.force, t.tbl).toBe(true);
+          expect(t.policies, t.tbl).toBeGreaterThan(1);
+          const n = await c.query(`select count(*)::int as n from app.${t.tbl}`);
+          expect(n.rows[0].n, t.tbl).toBe(0);
+        }
+        expect((await c.query("select * from app.due_hr_time_orgs(10)")).rows).toEqual([]);
+        // The phase-5 dump holds no HR row, so N-1 (07.19) code's writes are replayed in their own column lists, rolled
+        // back: every value they set is kept, every new column takes its default, and a 07.19 ledger source still fits.
+        await c.query("begin");
+        try {
+          const person = "aaaaaaaa-0000-4000-8000-000000000a01";
+          await c.query("insert into app.hr_settings (organization_id, calc_day) values ($1, 20)", [ORG_A]);
+          await c.query(
+            "insert into app.hr_groups (id, organization_id, name, time_policy) values ('aaaaaaaa-0000-4000-8000-000000000a02', $1, 'Group G1', 'deduct')",
+            [ORG_A],
+          );
+          await c.query(
+            "insert into app.hr_people (id, organization_id, display_name, start_date) values ($1, $2, 'Person A1', '2026-01-01')",
+            [person, ORG_A],
+          );
+          await c.query(
+            "insert into app.hr_terms (organization_id, person_id, effective_from, basis, amount_minor, currency) values ($1, $2, '2026-01-01', 'daily', 7000, 'EUR')",
+            [ORG_A, person],
+          );
+          await c.query(
+            "insert into app.hr_ledger (organization_id, period, person_id, kind, stage, amount_minor, currency, breakdown, source) values ($1, '2026-12', $2, 'adjustment', 'agreed', 100, 'EUR', 'Adjustment', 'adjustment')",
+            [ORG_A, person],
+          );
+          await c.query(
+            "insert into app.hr_questions (organization_id, kind, person_id, text) values ($1, 'missing_info', $2, 'How many days did you work?')",
+            [ORG_A, person],
+          );
+          const read = await c.query(
+            `select s.calc_day, s.time_check_time, s.break_types, s.min_worked_minutes, s.clock_from,
+                    g.time_policy, g.work_days, g.daily_minutes, g.calendar_id, p.time_zone, t.amount_minor,
+                    t.weekly_minutes, l.source, q.kind, q.day, q.ref, q.escalated_at
+               from app.hr_settings s, app.hr_groups g, app.hr_people p
+               join app.hr_terms t on t.person_id = p.id
+               join app.hr_ledger l on l.person_id = p.id
+               join app.hr_questions q on q.person_id = p.id
+              where s.organization_id = $1 and g.organization_id = $1 and p.id = $2`,
+            [ORG_A, person],
+          );
+          expect(read.rows).toEqual([
+            {
+              calc_day: 20,
+              time_check_time: "09:00",
+              break_types: ["Break", "Meal", "Personal"],
+              min_worked_minutes: 240,
+              clock_from: null,
+              time_policy: "deduct",
+              work_days: [1, 2, 3, 4, 5],
+              daily_minutes: 480,
+              calendar_id: null,
+              time_zone: null,
+              amount_minor: "7000",
+              weekly_minutes: null,
+              source: "adjustment",
+              kind: "missing_info",
+              day: null,
+              ref: null,
+              escalated_at: null,
+            },
+          ]);
+        } finally {
+          await c.query("rollback");
+        }
+      } finally {
+        await c.end();
+      }
+      const queues = await pgbossQueues();
+      for (const q of ["hr.time_tick", "hr.time_notify", "hr.time_changed"]) expect(queues).toContain(q);
     });
 
     it("keeps every existing device, session and prompt as it was, on no pool account, opens an empty pool and accepts a pool token (Phase 07.18, D-01, D-03, PD-04, PD-15, PD-21)", async () => {

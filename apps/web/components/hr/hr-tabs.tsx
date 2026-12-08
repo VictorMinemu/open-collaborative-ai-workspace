@@ -2,7 +2,7 @@ import type { HrAccess } from "@ocw/contracts";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
-export type HrTabId = "month" | "people" | "settings" | "payouts" | "me";
+export type HrTabId = "month" | "people" | "time" | "absences" | "settings" | "payouts" | "me";
 
 export interface HrTab {
   id: HrTabId;
@@ -13,6 +13,8 @@ export interface HrTab {
 const TAB: Record<HrTabId, HrTab> = {
   month: { id: "month", label: "Month", href: "/hr/month" },
   people: { id: "people", label: "People", href: "/hr/people" },
+  time: { id: "time", label: "Time", href: "/hr/time" },
+  absences: { id: "absences", label: "Absences", href: "/hr/absences" },
   settings: { id: "settings", label: "Settings", href: "/hr/settings" },
   payouts: { id: "payouts", label: "My payouts", href: "/hr/payouts" },
   me: { id: "me", label: "My HR", href: "/hr/me" },
@@ -21,13 +23,14 @@ const TAB: Record<HrTabId, HrTab> = {
 type TabAccess = Pick<HrAccess, "manager" | "operator">;
 
 /**
- * 07.19 (D-01, D-31): the tabs `GET /hr/access` allows, in a fixed order. Month, People and Settings for HR managers;
+ * 07.19 (D-01, D-31): the tabs `GET /hr/access` allows, in a fixed order. Month, People, Time, Absences (07.20, D-33)
+ * and Settings for HR managers;
  * My payouts for payers and intermediaries of a live route; My HR for everyone. Hiding a tab is only convenience:
  * every route re-decides server-side (T-07.19-13-01).
  */
 export function hrTabsFor(access: TabAccess): HrTab[] {
   return [
-    ...(access.manager ? [TAB.month, TAB.people, TAB.settings] : []),
+    ...(access.manager ? [TAB.month, TAB.people, TAB.time, TAB.absences, TAB.settings] : []),
     ...(access.operator ? [TAB.payouts] : []),
     TAB.me,
   ];

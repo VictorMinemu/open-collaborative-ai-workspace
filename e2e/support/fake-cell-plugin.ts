@@ -289,6 +289,8 @@ const HR_TOOL_KEYS: Record<HrToolName, readonly string[]> = {
   ocw_hr_fx_rate: ["from", "to", "refresh"],
   ocw_hr_propose: ["change", "note"],
   ocw_hr_ask: ["personId", "question"],
+  ocw_hr_time: ["personId", "date", "weekOf", "period"],
+  ocw_hr_absences: ["personId", "year"],
 };
 /** The fields the plugin's mirror trims (`z.string().trim()`); every other value travels as the model gave it. */
 const HR_TRIMMED_KEYS: ReadonlySet<string> = new Set(["query", "note", "question"]);

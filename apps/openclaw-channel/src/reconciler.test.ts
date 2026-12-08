@@ -560,6 +560,8 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_hr_fx_rate",
         "ocw_hr_propose",
         "ocw_hr_ask",
+        "ocw_hr_time",
+        "ocw_hr_absences",
       ],
     });
     expect(plan.upsertAgents["ocw-w"]?.tools).toMatchObject({ alsoAllow: ["web_search"] });

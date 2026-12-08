@@ -892,9 +892,45 @@ async function seedOrg(c: pg.Client, org: string) {
     `insert into app.hr_proposals (organization_id, kind, payload, person_id, requested_by_agent_id, requested_for_user_id) values ($1, 'terms.add', '{"reason":"Annual review"}', $2, $3, $4)`,
     [org, hrPerson, agent, user],
   );
+
+  // Phase 07.20 (D-20, D-21, D-28, D-30, D-35): HR time and absences: a calendar with one holiday, an organization
+  // absence type and the vacation policy, the person's clock-in, a pending correction of that day and a requested
+  // absence. Fictional names only.
+  const hrCalendar = randomUUID();
+  await q("insert into app.hr_calendars (id, organization_id, name) values ($1, $2, 'Calendar C1')", [
+    hrCalendar,
+    org,
+  ]);
+  await q(
+    "insert into app.hr_holidays (organization_id, calendar_id, date, name) values ($1, $2, '2026-12-25', 'Holiday H1')",
+    [org, hrCalendar],
+  );
+  await q(
+    "insert into app.hr_absence_types (organization_id, key, label, paid) values ($1, 'study', 'Study leave', true)",
+    [org],
+  );
+  await q(
+    "insert into app.hr_absence_policies (organization_id, type_key, days_per_year_halves) values ($1, 'vacation', 44)",
+    [org],
+  );
+  await q(
+    "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source) values ($1, $2, 'clock_in', '2026-12-01T09:00:00Z', '2026-12-01', 'sidebar')",
+    [org, hrPerson],
+  );
+  await q(
+    "insert into app.hr_time_corrections (organization_id, person_id, local_date, before, reason, requested_by_user_id, via, step) values ($1, $2, '2026-12-01', '{}', 'Forgot to clock out', $3, 'panel', 'person')",
+    [org, hrPerson, user],
+  );
+  await q(
+    "insert into app.hr_absences (organization_id, person_id, type_key, from_date, to_date, status, via, requested_by_user_id) values ($1, $2, 'vacation', '2026-12-14', '2026-12-18', 'requested', 'panel', $3)",
+    [org, hrPerson, user],
+  );
 }
 
-/** Phase 07.19 (D-24): the fifteen HR tables (person, operator and lens policies on top of the tenant's). */
+/**
+ * Phase 07.19 (D-24): the fifteen HR tables (person, operator and lens policies on top of the tenant's); Phase 07.20
+ * (D-35): the seven time and absence tables (own-person and lens policies).
+ */
 const HR_TABLES = [
   "app.hr_settings",
   "app.hr_groups",
@@ -911,6 +947,13 @@ const HR_TABLES = [
   "app.hr_payouts",
   "app.hr_questions",
   "app.hr_proposals",
+  "app.hr_time_events",
+  "app.hr_time_corrections",
+  "app.hr_absence_types",
+  "app.hr_absence_policies",
+  "app.hr_absences",
+  "app.hr_calendars",
+  "app.hr_holidays",
 ] as const;
 
 /** Phase 07.16: the bot Work Zone profile, its projects, the device consents and the bot side of a session. */
@@ -3465,6 +3508,30 @@ describe("tenant isolation (RLS)", () => {
         userB,
       ),
     ).rejects.toThrow(/row-level security/);
+    // 07.20: nor a clock event or a calendar, user-less or through the lens.
+    const personA = (await migrator.query("select id from app.hr_people where organization_id = $1", [A]))
+      .rows[0].id as string;
+    for (const user of [undefined, userB]) {
+      for (const [stmt, values] of [
+        [
+          "insert into app.hr_time_events (organization_id, person_id, kind, local_date, source) values ($1, $2, 'clock_in', '2026-12-02', 'agent')",
+          [A, personA],
+        ],
+        ["insert into app.hr_calendars (organization_id, name) values ($1, 'Calendar X')", [A]],
+      ] as const) {
+        await expect(
+          inTenant(
+            B,
+            async () => {
+              if (user) await lens();
+              return app.query(stmt, [...values]);
+            },
+            user,
+          ),
+          `${stmt} as ${user ?? "user-less"}`,
+        ).rejects.toThrow(/row-level security/);
+      }
+    }
     // In its own tenant the seeded member reads their person but no month without the lens; with it, every month.
     const own = await inTenant(
       A,

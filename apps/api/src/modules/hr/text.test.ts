@@ -1,6 +1,16 @@
-import type { HrHistory, HrLine, HrMe, HrMonthView, HrPerson } from "@ocw/contracts";
+import type {
+  HrAnomaly,
+  HrEngineOutput,
+  HrHistory,
+  HrLine,
+  HrMe,
+  HrMonthView,
+  HrPerson,
+} from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
+import { attentionText } from "./month-kind";
 import {
+  anomaliesText,
   calcText,
   convertText,
   dayName,
@@ -241,5 +251,57 @@ describe("answers", () => {
       "Rate in use: EUR/USD 1.087015: 1 EUR = 1.087015 USD (Airwallex, 24 Dec 2026 09:00).",
     );
     expectNoRawNumbers(rate);
+  });
+});
+
+describe("time anomalies in words (07.20, D-24)", () => {
+  const anomaly = (code: HrAnomaly["code"], n: number): HrAnomaly => ({
+    code,
+    personId: id(n),
+    routeId: null,
+  });
+  const output = (anomalies: HrAnomaly[]): HrEngineOutput => ({
+    period: "2031-01",
+    lines: [],
+    anomalies,
+    dueSteps: [],
+    withoutTerms: [],
+    routes: [],
+  });
+
+  it("the month card counts each time code, singular and plural", () => {
+    expect(
+      attentionText(
+        output([
+          anomaly("unclosed_day", 1),
+          anomaly("no_entry", 1),
+          anomaly("no_entry", 2),
+          anomaly("long_break", 3),
+          anomaly("hours_over", 3),
+          anomaly("invalid_sequence", 4),
+        ]),
+      ),
+    ).toBe(
+      "2 days without a clock entry · 1 unclosed day · 1 long break · 1 week over the expected hours · 1 day with clock entries out of order",
+    );
+    expect(attentionText(output([anomaly("long_day", 1), anomaly("long_day", 2)]))).toBe("2 long days");
+    expect(attentionText(output([anomaly("hours_under", 1)]))).toBe("1 week under the expected hours");
+  });
+
+  it("the agent words every time code", () => {
+    expect(anomaliesText([anomaly("unclosed_day", 1), anomaly("no_terms", 1)])).toBe(
+      "Needs attention: no pay terms; the day has no clock-out",
+    );
+    const codes = [
+      "no_entry",
+      "long_day",
+      "long_break",
+      "hours_over",
+      "hours_under",
+      "invalid_sequence",
+    ] as const;
+    expect(anomaliesText(codes.map((code) => anomaly(code, 1)))).toBe(
+      "Needs attention: a working day has no clock entry; a day over the long-day limit; a break over the long-break limit; a week over the expected hours; a week under the expected hours; clock entries out of order",
+    );
   });
 });

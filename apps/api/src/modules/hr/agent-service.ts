@@ -5,6 +5,7 @@ import {
   FxQuote,
   HR_TOOL_LIMITS,
   HR_TOOL_SENTENCES,
+  type HrAbsencesBody,
   type HrAskBody,
   type HrCalcBody,
   HrChange,
@@ -22,6 +23,8 @@ import {
   type HrProposeBody,
   type HrSimulateBody,
   type HrTerms,
+  type HrTimeBody,
+  HrTimeProposal,
   type HrToolAnswer,
   type HrToolRefusal,
   parseAmountMinor,
@@ -34,6 +37,7 @@ import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import { decideHr, liveHrAgentId, withHrLens } from "./access";
+import { createHrTimeAgent } from "./agent-time";
 import { currentPeriod } from "./build";
 import { fundsInOtherCurrency, liveRoutes, quoteLabel, refreshRate, toQuote } from "./fx-store";
 import { listGroups } from "./groups";
@@ -70,6 +74,7 @@ import {
   personText,
   simulateText,
 } from "./text";
+import { timeCutoffFor } from "./time-load";
 
 /**
  * Phase 07.19 (D-21, D-29, D-30, D-36, PD-08, PD-17, Pitfalls 7-8; ADR-0054): what the HR agent's tools answer. The Agent
@@ -133,7 +138,8 @@ export interface HrAgentService {
   fxRate(tx: Tx, asker: HrAsker, body: HrFxRateBody): Promise<HrToolAnswer>;
   /**
    * 07.19-17 (D-26, D-39, PD-18): one `hr.change` proposal for a manager in their 1:1 DM, stored and carded; nothing
-   * changes until a manager confirms it. `manager_only`, `personal_dm_only`, `invalid` (not an `HrChange`, a file the
+   * changes until a manager confirms it. 07.20-14 (RD-08): a `time.correct`, `absence.request` or `absence.decide`
+   * change is parsed first and becomes a card its decider confirms (`agent-time.ts`). `manager_only`, `personal_dm_only`, `invalid` (not an `HrChange`, a file the
    * turn does not read, a raise step that is not waiting), `not_found` (the person it names).
    */
   propose(tx: Tx, asker: HrAsker, body: HrProposeBody, ctx: HrProposeContext): Promise<HrToolAnswer>;
@@ -148,6 +154,13 @@ export interface HrAgentService {
     body: HrAskBody,
     ctx: HrAskContext,
   ): Promise<{ answer: HrToolAnswer; claimed: boolean }>;
+  /**
+   * 07.20-14 (D-32, PD-27): the clock of a day, a week or a month as server text; own by default, anyone for an HR
+   * manager. `personal_dm_only`, `manager_only`, `not_found` (`agent-time.ts`).
+   */
+  time(tx: Tx, asker: HrAsker, body: HrTimeBody): Promise<HrToolAnswer>;
+  /** 07.20-14 (D-29, D-32, D-41): time-off balances and requests of a balance year, as `time` decides the subject. */
+  absences(tx: Tx, asker: HrAsker, body: HrAbsencesBody): Promise<HrToolAnswer>;
 }
 
 /** What the route adds to a question: the turn's taint, its asks so far and the side-effecting claim. */
@@ -175,6 +188,7 @@ type PersonRow = NonNullable<Awaited<ReturnType<typeof findPerson>>>;
 export function createHrAgentService(core: Core, perms: PermissionService): HrAgentService {
   const decideManager = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.manage");
   const decideReader = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.read");
+  const timeAgent = createHrTimeAgent(core, perms);
 
   /** Runs `fn` as the asker: under the HR lens for a manager (re-decided inside `withHrLens`), else plainly. */
   const asAsker = <T>(tx: Tx, asker: HrAsker, manager: boolean, fn: () => Promise<T>): Promise<T> =>
@@ -209,14 +223,17 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
 
   /**
    * One person's engine input for `period` (as the transaction reads it) and the snapshot's shared facts; null when
-   * the person is not in the period's pay run (not started, left before it, or onboarding).
+   * the person is not in the period's pay run (not started, left before it, or onboarding). 07.20 (D-32, PD-18): the
+   * time facts up to the organization's yesterday (bounded by the period), the cutoff a build now would take, so the
+   * agent quotes the same lines as the month.
    */
   async function personInput(
     tx: Tx,
     person: PersonRow,
     period: string,
   ): Promise<{ input: HrEngineInput; own: HrEnginePerson } | null> {
-    const input = await loadEngineInput(tx, { period });
+    const timeCutoff = timeCutoffFor(period, await timeZone(tx), new Date());
+    const input = await loadEngineInput(tx, { period, timeCutoff });
     const own = input.people.find((p) => p.personId === person.id);
     if (!own) return null;
     return { input, own };
@@ -516,6 +533,10 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
     },
 
     async propose(tx, asker, body, ctx) {
+      // 07.20-14 (RD-08): the clock and time-off kinds first; their own rules decide who may ask (`agent-time.ts`).
+      const time = HrTimeProposal.safeParse(body.change);
+      if (time.success)
+        return timeAgent.propose(tx, asker, time.data, { turn: ctx.turn, tainted: ctx.tainted });
       if (!(await decideManager(tx, asker.userId))) return no("manager_only");
       if (!asker.dm) return no("personal_dm_only");
       const parsed = HrChange.safeParse(body.change);
@@ -566,6 +587,9 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
         return { answer: ok(text.slice(0, HR_TOOL_LIMITS.textMaxChars), true), claimed: true };
       });
     },
+
+    time: (tx, asker, body) => timeAgent.time(tx, asker, body),
+    absences: (tx, asker, body) => timeAgent.absences(tx, asker, body),
 
     async fxRate(tx, asker, body) {
       if (body.from === body.to) return no("invalid");

@@ -2972,21 +2972,21 @@ echo "   alsoAllow  : $ALSO"
 [[ "$ALSO" == *'["ocw_task_continue","ocw_task_finish","ocw_task_start"]'* ]] ||
   { echo "FAIL: the three task tools are not in the bot's alsoAllow"; exit 1; }
 
-# 07.19 (D-30, Pitfall 10): the HR agent's eleven tools are configured for every served bot (turn-scoped: only the
-# organization's HR agent is offered them, and every route re-decides). The checks above filter by prefix, so the HR
-# family has its own assertion: every ocw-* bot carries exactly the eleven names, in HR_TOOL_NAMES order.
-echo "== [hr] the eleven ocw_hr_* tools are in the bot's alsoAllow (turn-scoped, like the task tools)"
+# 07.19 (D-30, Pitfall 10): the HR agent's thirteen tools (07.20 D-32 adds time and absences) are configured for
+# every served bot (turn-scoped: only the organization's HR agent is offered them, and every route re-decides). The checks above filter by prefix, so the HR
+# family has its own assertion: every ocw-* bot carries exactly the thirteen names, in HR_TOOL_NAMES order.
+echo "== [hr] the thirteen ocw_hr_* tools are in the bot's alsoAllow (turn-scoped, like the task tools)"
 HR_ALSO="$(docker exec "${P}-openclaw" cat /home/node/.openclaw/openclaw.json | node -e '
 const cfg = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const lists = Object.entries(cfg.agents?.entries ?? {}).filter(([id]) => id.startsWith("ocw-")).map(([, a]) => a.tools?.alsoAllow ?? []);
-const want = ["ocw_hr_me","ocw_hr_people","ocw_hr_person","ocw_hr_month","ocw_hr_history","ocw_hr_calc","ocw_hr_simulate","ocw_hr_convert","ocw_hr_fx_rate","ocw_hr_propose","ocw_hr_ask"];
+const want = ["ocw_hr_me","ocw_hr_people","ocw_hr_person","ocw_hr_month","ocw_hr_history","ocw_hr_calc","ocw_hr_simulate","ocw_hr_convert","ocw_hr_fx_rate","ocw_hr_propose","ocw_hr_ask","ocw_hr_time","ocw_hr_absences"];
 const served = lists.filter((l) => l.includes("ocw_agent_card"));
 const ok = served.length > 0 && served.every((l) => JSON.stringify(l.filter((t) => t.startsWith("ocw_hr_"))) === JSON.stringify(want));
 console.log(JSON.stringify({ served: served.length, ok }));
 ')"
 echo "   alsoAllow  : $HR_ALSO"
 [[ "$HR_ALSO" == *'"ok":true'* ]] ||
-  { echo "FAIL: the eleven ocw_hr_* tools are not in the bot's alsoAllow"; exit 1; }
+  { echo "FAIL: the thirteen ocw_hr_* tools are not in the bot's alsoAllow"; exit 1; }
 
 echo "== [bot_tasks] a DM turn starts a task and continues it: the turn's ids and the bot's notes only, never /tool-calls"
 bt_mark start

@@ -580,3 +580,51 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   DM needs the Bots module. **07.20 adds** clock-in, corrections, absences, calendars and clock data feeding the
   engine; **07.21 adds** onboarding invitations, the chase on day 29 to payers and intermediaries only, recipient
   confirmations and Excel import/export (ADR-0054).
+- **07.20 HR time and absences (Phase 07.20):** everyone with an HR record clocks in from the sidebar, every change to a
+  clock day is an append-only correction with its history, the HR agent follows up forgotten clock-outs, people request
+  time off against balances, and the month reads clock days, time off and holidays (ADR-0055, building on ADR-0054).
+  - **Where:** `packages/contracts/src/hr/` (`deriveDay`, schedules and anomaly rules, corrections, balances and
+    working days in half days, the holiday paste parser, the engine with time) and `hr-agent-channel.ts`; seven
+    `app.hr_*` tables in one additive migration (`hr_time`: time events, corrections, absences, absence types and
+    policies, calendars, holidays) with own-person policies, frozen history and guards (`app.hr_time_event_guard`,
+    `hr_correction_guard`, `hr_absence_guard`, `app.hr_needs_manager`, `app.due_hr_time_orgs`); queues `hr.time_tick`,
+    `hr.time_notify`, `hr.time_changed`; `/api/v1/hr/clock`, `/hr/time/*`, `/hr/absences*`, `/hr/calendars*`,
+    `/hr/absence-*`, `/hr/workers-channel`; CODEOWNERS on the HR tool contracts and the plugin's HR tools.
+  - **The clock:** in the rail just above the user name (a dot and the time when collapsed; the top of the menu sheet on
+    phones): Clock in, Pause with a break type, Resume, Clock out, and the day in words. Events are stamped with the
+    server's time and are append-only; a person's own tap is bounded in the database (server time ±1 min, today's local
+    day); per-person lock, `clientKey` idempotency, 30 taps a minute; the person's other devices follow over `user:`.
+  - **Corrections:** a person fixes a day with a reason from My time or through the agent; on a `monitor` day it
+    applies at once, on a `deduct` day or under hourly terms another HR manager approves it (`hr.time_correct`, also
+    enforced in SQL). A manager's correction of someone else applies at once and the person is told. Nobody decides
+    their own pay-relevant correction or time off, managers included; own-record ids compare case-insensitively. Each
+    day shows Punches and History (old → new, who, when, why).
+  - **Follow-up:** each morning at the check time in the person's zone the HR agent asks about yesterday's open day in
+    their DM with a one-press "I finished at …" card; after 24 h with no answer, no clock-in and nobody online, the
+    workers channel gets one fixed presence sentence (never hours, pay or reasons) and the managers are told. The
+    managers get one morning digest of yesterday's oddities and, on Mondays, last week's deviations; a group whose
+    vacation allowance is Not set is asked about, never guessed.
+  - **Absences:** built-in and organization types, policies per group with an organization fallback, balances in half
+    days (accrual, joiners and leavers, a capped carry-over), working days from the schedule minus the calendar's
+    holidays, ONE `hr.absence_decide` card with the balance before → after and who else is away; holiday calendars by
+    hand or paste.
+  - **The month:** clock data counts only from the clock start date a manager sets (`clock_from`; until then the month
+    is exactly 07.19's) up to a snapshot cutoff (yesterday at build), so later taps never make Confirm stale; `deduct`
+    days not worked become a deduction line with their dates, hourly pay uses closed minutes, approved unpaid leave
+    reduces monthly pay pro rata, `monitor` pay never depends on the clock. A later change to a confirmed month settles
+    as one `agreed` line in the next open month that names it.
+  - **HR agent:** thirteen tools (`ocw_hr_time`, `ocw_hr_absences` added) and three propose kinds (`time.correct`,
+    `absence.request`, `absence.decide`), answers in the server's words, personal data only in a 1:1 DM.
+  - **Web:** HR tabs Month, People, **Time** (a week grid with Missing out, anomalies, leave, holidays, Corrected and
+    Review, and a day sheet to correct and approve), **Absences** (requests and a month team calendar), Settings (time
+    rules, break types, workers channel, clock start date, working weeks, zones, calendars with paste, policies) and My
+    HR with **My time** and **My time off**.
+  - **Tests:** contracts unit and property tests (days, balances, engine with a golden 07.19 snapshot); schema, guards,
+    RLS isolation and the upgrade on real PostgreSQL; HR integration suites (clock, corrections, absences, calendars,
+    month with time, reconciliation, tick, digest, week) and the agent-channel suites for the new tools; the plugin
+    parity test and container smoke; web static-markup tests; and the CI-only `hr-time.spec.ts` at 390 and 1440 px in
+    both themes with 13 review screenshots `0720-*`.
+
+  Limits: hourly vacation is valued at scheduled hours (the 3-month average is backlog); one schedule per person; no
+  geofencing, kiosk or photo clock-in. **07.21 adds** onboarding invitations and profile collection, the chase on day
+  29 to payers and intermediaries only, recipient confirmations and Excel import/export.

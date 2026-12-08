@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { expect } from "vitest";
+import { localTimeToInstant } from "./modules/hr/time-zone";
 import type { TestClient } from "./testing";
 import { setupAdmin } from "./testing-dictation";
 import {
@@ -24,6 +25,9 @@ import {
  * - Xavi's person: Spain, daily 70.00 EUR on Spain direct, 20 days entered for December 2026.
  * - Kai (no account): LatAm, monthly 950.00 USD on the Provider route.
  * - December 2026 built (proposed), its EUR/USD rate (1.087015) read from the fake FX and frozen.
+ *
+ * 07.20-14 adds seeders for the time and absence tools (`tap`, `absence`, `allowance`, `zoneOf`): rows written by the
+ * superuser, as the clock, a decision or a policy write leave them.
  */
 
 // biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
@@ -58,7 +62,25 @@ export interface HrAgentStack {
   turnOf(who: TestClient, conversationId: string, agentId: string, body?: string): Promise<Json>;
   /** `who`'s DM with the bot (`POST /dms` answers the existing one). */
   dmWith(who: TestClient, agentId: string): Promise<string>;
+  /** The zone a person's clock reads: their own, else the organization's. */
+  zoneOf(personId: string): Promise<string>;
+  /** Seeds one tap at a local wall time of `date` in the person's zone (superuser); returns its id. */
+  tap(personId: string, kind: string, date: string, time: string): Promise<string>;
+  /** Seeds one absence row (superuser); a decided one is decided by Ada. Returns its id. */
+  absence(personId: string, a: SeedAbsence): Promise<string>;
+  /**
+   * Sets a type's allowance in half days for a group (or the organization with null) with no carry-over, as a policy
+   * write leaves it.
+   */
+  allowance(typeKey: string, groupId: string | null, halves: number | null): Promise<void>;
   stop(): Promise<void>;
+}
+
+export interface SeedAbsence {
+  typeKey: string;
+  from: string;
+  to: string;
+  status: "proposed" | "requested" | "approved" | "rejected" | "cancelled";
 }
 
 async function req(as: TestClient, method: string, path: string, body?: Json): Promise<Json> {
@@ -195,6 +217,69 @@ export async function startHrAgentStack(): Promise<HrAgentStack> {
     const dmWith = async (who: TestClient, forAgent: string) =>
       (await req(who, "POST", "/dms", { participants: [{ kind: "agent", id: forAgent }] })).id as string;
 
+    const zoneOf = async (personId: string): Promise<string> =>
+      (
+        await su.query(
+          `select coalesce(p.time_zone, s.time_zone, 'UTC') as zone
+             from app.hr_people p left join app.hr_settings s on s.organization_id = p.organization_id
+            where p.id = $1`,
+          [personId],
+        )
+      ).rows[0].zone as string;
+
+    const tap = async (personId: string, kind: string, date: string, time: string): Promise<string> =>
+      (
+        await su.query(
+          `insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source, break_type)
+           values ($1, $2, $3, $4, $5, 'sidebar', $6) returning id`,
+          [
+            orgId,
+            personId,
+            kind,
+            localTimeToInstant(date, time, await zoneOf(personId)),
+            date,
+            kind === "break_start" ? "Break" : null,
+          ],
+        )
+      ).rows[0].id as string;
+
+    const absence = async (personId: string, a: SeedAbsence): Promise<string> => {
+      const decided = a.status === "approved" || a.status === "rejected" || a.status === "cancelled";
+      return (
+        await su.query(
+          `insert into app.hr_absences (organization_id, person_id, type_key, from_date, to_date, status, via,
+                                        requested_by_user_id, decided_by_user_id, decided_at)
+           values ($1, $2, $3, $4, $5, $6, 'panel', null, $7, $8) returning id`,
+          [
+            orgId,
+            personId,
+            a.typeKey,
+            a.from,
+            a.to,
+            a.status,
+            decided ? adminId : null,
+            decided ? new Date().toISOString() : null,
+          ],
+        )
+      ).rows[0].id as string;
+    };
+
+    const allowance = async (typeKey: string, groupId: string | null, halves: number | null) => {
+      const updated = await su.query(
+        `update app.hr_absence_policies set days_per_year_halves = $3, carry_over_cap_halves = 0
+          where organization_id = $1 and type_key = $2 and group_id is not distinct from $4`,
+        [orgId, typeKey, halves, groupId],
+      );
+      if (updated.rowCount === 0) {
+        await su.query(
+          `insert into app.hr_absence_policies (organization_id, type_key, group_id, days_per_year_halves,
+                                                carry_over_cap_halves)
+           values ($1, $2, $4, $3, 0)`,
+          [orgId, typeKey, halves, groupId],
+        );
+      }
+    };
+
     return {
       stack,
       su,
@@ -213,6 +298,10 @@ export async function startHrAgentStack(): Promise<HrAgentStack> {
       cell,
       turnOf,
       dmWith,
+      zoneOf,
+      tap,
+      absence,
+      allowance,
       async stop() {
         try {
           await su.end();

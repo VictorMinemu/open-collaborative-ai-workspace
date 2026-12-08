@@ -2021,25 +2021,25 @@ month, and each person asks the agent about their own pay, hours and vacations.
 
 Plans:
 
-- [ ] 07.20-01-PLAN.md — W1: contracts: clock and time core (deriveDay, schedules, anomaly rules, correction and view shapes) + phase hub
-- [ ] 07.20-02-PLAN.md — W1: the one migration: time events, corrections, absences, policies, calendars; own-person RLS, guards, queues
-- [ ] 07.20-03-PLAN.md — W2: contracts: absences, balances in half days, holiday calendars and paste parser
-- [ ] 07.20-04-PLAN.md — W2: TRACER: clock tap → server event → derived state → other device; control above the user name (rail, sheet)
-- [ ] 07.20-05-PLAN.md — W2: schedules, person time zone, weekly hours, time settings, workers channel, preset A time structure
-- [ ] 07.20-06-PLAN.md — W3: corrections log (panel, manager, two-step on deduct/hourly, `hr.time_correct`), day and My time reads
-- [ ] 07.20-07-PLAN.md — W3: the engine with time (pure, backward compatible: golden 07.19 recompute, deduct/monitor, absences, holidays)
-- [ ] 07.20-08-PLAN.md — W3: agent tool contracts + plugin (`ocw_hr_time`, `ocw_hr_absences`, three propose kinds, guidance)
-- [ ] 07.20-09-PLAN.md — W4: absences API (request, `hr.absence_decide`, balances, policies, types) and holiday calendars
-- [ ] 07.20-10-PLAN.md — W4: the month with time (loader, snapshot cutoff, Confirm, `clock_from`) and reconciliation into the next open month
-- [ ] 07.20-11-PLAN.md — W4: web: My time, day sheet (Punches · History), correction dialog, My HR sub-nav
-- [ ] 07.20-12-PLAN.md — W5: unclosed day: morning DM + card, 24 h presence-only workers-channel question, managers' notice
-- [ ] 07.20-13-PLAN.md — W5: web: Absences tab (requests, team calendar) and My time off
-- [ ] 07.20-14-PLAN.md — W5: agent API: own hours and time off, propose corrections and absence requests as cards
-- [ ] 07.20-15-PLAN.md — W6: daily anomaly digest to managers and absence-policy questions
-- [ ] 07.20-16-PLAN.md — W6: team week grid end to end (API + Time tab) and the HR tabs
-- [ ] 07.20-17-PLAN.md — W6: web Settings: time rules, break types, workers channel, schedules, zones, holidays, time-off policies
-- [ ] 07.20-18-PLAN.md — W7: CI e2e `hr-time.spec.ts` with `0720-*` screenshots (390/1440, both themes) and CI wiring
-- [ ] 07.20-19-PLAN.md — W8: ADR-0055, AGENTS.md HR row, STATUS, VALIDATION, REQUIREMENTS/ROADMAP ticks, phase gate
+- [x] 07.20-01-PLAN.md — W1: contracts: clock and time core (deriveDay, schedules, anomaly rules, correction and view shapes) + phase hub
+- [x] 07.20-02-PLAN.md — W1: the one migration: time events, corrections, absences, policies, calendars; own-person RLS, guards, queues
+- [x] 07.20-03-PLAN.md — W2: contracts: absences, balances in half days, holiday calendars and paste parser
+- [x] 07.20-04-PLAN.md — W2: TRACER: clock tap → server event → derived state → other device; control above the user name (rail, sheet)
+- [x] 07.20-05-PLAN.md — W2: schedules, person time zone, weekly hours, time settings, workers channel, preset A time structure
+- [x] 07.20-06-PLAN.md — W3: corrections log (panel, manager, two-step on deduct/hourly, `hr.time_correct`), day and My time reads
+- [x] 07.20-07-PLAN.md — W3: the engine with time (pure, backward compatible: golden 07.19 recompute, deduct/monitor, absences, holidays)
+- [x] 07.20-08-PLAN.md — W3: agent tool contracts + plugin (`ocw_hr_time`, `ocw_hr_absences`, three propose kinds, guidance)
+- [x] 07.20-09-PLAN.md — W4: absences API (request, `hr.absence_decide`, balances, policies, types) and holiday calendars
+- [x] 07.20-10-PLAN.md — W4: the month with time (loader, snapshot cutoff, Confirm, `clock_from`) and reconciliation into the next open month
+- [x] 07.20-11-PLAN.md — W4: web: My time, day sheet (Punches · History), correction dialog, My HR sub-nav
+- [x] 07.20-12-PLAN.md — W5: unclosed day: morning DM + card, 24 h presence-only workers-channel question, managers' notice
+- [x] 07.20-13-PLAN.md — W5: web: Absences tab (requests, team calendar) and My time off
+- [x] 07.20-14-PLAN.md — W5: agent API: own hours and time off, propose corrections and absence requests as cards
+- [x] 07.20-15-PLAN.md — W6: daily anomaly digest to managers and absence-policy questions
+- [x] 07.20-16-PLAN.md — W6: team week grid end to end (API + Time tab) and the HR tabs
+- [x] 07.20-17-PLAN.md — W6: web Settings: time rules, break types, workers channel, schedules, zones, holidays, time-off policies
+- [x] 07.20-18-PLAN.md — W7: CI e2e `hr-time.spec.ts` with `0720-*` screenshots (390/1440, both themes) and CI wiring
+- [x] 07.20-19-PLAN.md — W8: ADR-0055, AGENTS.md HR row, STATUS, VALIDATION, REQUIREMENTS/ROADMAP ticks, phase gate
 
 ### Phase 07.21: HR onboarding and agenda: a hire becomes an invitation and a profile the HR agent collects, the monthly agenda (calc, pay-by, chase), recipients confirm receipt, Excel import and export (INSERTED)
 
@@ -2059,11 +2059,28 @@ received, and history goes in and out as Excel.
   4. Due raise steps become proposals before the calc day
   5. Proven by real-PostgreSQL tests and a CI e2e with `0721-*` screenshots; STATUS and release notes updated
 
-**Plans:** 0 plans
+**Plans:** 18 plans (7 waves)
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.21 to break down)
+- [ ] 07.21-01-PLAN.md — W1: contracts hub: profile fields and completeness, hire/onboarding/invite, receipts, agenda settings, import-shared vocabulary
+- [ ] 07.21-02-PLAN.md — W1: the one migration: profile versions, imports, templates, agenda runs, receipt columns + recipient-only trigger, invitation columns, imported months; queues; Semgrep
+- [ ] 07.21-03-PLAN.md — W2: TRACER: hire card → Confirm → active person → standard invitation → sign-up → person linked by invitation id
+- [ ] 07.21-04-PLAN.md — W2: import contracts: mapping by header, normalizers, pure preview builder, canonical form, explanation (property-tested)
+- [ ] 07.21-05-PLAN.md — W2: profile service (versions, panel routes, `hr.profile_confirm`) and agenda settings (raise lead days, route chase day, preset A fields)
+- [ ] 07.21-06-PLAN.md — W2: `ocw_hr_profile` tool contracts + plugin (fourteen HR tools) and HR guidance for hires and profiles
+- [ ] 07.21-07-PLAN.md — W3: the onboarding conversation: welcome DM on link, `ocw_hr_profile` API, managers told complete or missing
+- [ ] 07.21-08-PLAN.md — W3: exceljs 4.4.0 (legitimacy, licence, overrides) and the bounded child-process workbook reader
+- [ ] 07.21-09-PLAN.md — W3: receipts API: `hr.payout_receipt` asked on paid, problem → question + notices, panel answer and image route, counts
+- [ ] 07.21-10-PLAN.md — W3: the agenda in the time tick: chase to payers/intermediaries only, receipt reminders, raise proposals before the calc day, no self-decisions
+- [ ] 07.21-11-PLAN.md — W3: web: My HR › Profile, Settings › Profile fields and Agenda, route chase day
+- [ ] 07.21-12-PLAN.md — W5: invitations from People end to end: onboarding view, Invite / Resend / Email it, onboarding column, manager profile edit
+- [ ] 07.21-13-PLAN.md — W4: Excel export end to end: managers-only route and the Month's Export to Excel
+- [ ] 07.21-14-PLAN.md — W4: import API: upload (DM or direct), templates, preview + hash + agent explanation, apply, imported-month guards
+- [ ] 07.21-15-PLAN.md — W4: web receipts: My HR answer and problem dialog, Month "received x of n"
+- [ ] 07.21-16-PLAN.md — W5: web: People › Import wizard (upload → match → names → preview → Confirm)
+- [ ] 07.21-17-PLAN.md — W6: CI e2e `hr-onboarding.spec.ts` with `0721-*` screenshots (390/1440, both themes) and CI wiring
+- [ ] 07.21-18-PLAN.md — W7: ADR-0056, AGENTS.md HR row, STATUS, v0.6.0 release notes draft, CODEOWNERS, VALIDATION, ticks, phase gate
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 

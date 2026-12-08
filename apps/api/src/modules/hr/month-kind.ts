@@ -8,6 +8,7 @@ import {
   HrEngineInput,
   HrEngineOutput,
   type HrRouteFunding,
+  periodBounds,
   type Totals,
 } from "@ocw/contracts";
 import {
@@ -144,6 +145,14 @@ const ATTENTION: Record<HrAnomalyCode, [string, string]> = {
   raise_currency_mismatch: ["raise in another currency", "raises in another currency"],
   hours_span_rate_change: ["hours across a rate change", "hours across a rate change"],
   raise_due: ["raise to approve", "raises to approve"],
+  // 07.20 (D-24): the time codes. The limits are the organization's, so no threshold is named here.
+  no_entry: ["day without a clock entry", "days without a clock entry"],
+  unclosed_day: ["unclosed day", "unclosed days"],
+  long_day: ["long day", "long days"],
+  long_break: ["long break", "long breaks"],
+  hours_over: ["week over the expected hours", "weeks over the expected hours"],
+  hours_under: ["week under the expected hours", "weeks under the expected hours"],
+  invalid_sequence: ["day with clock entries out of order", "days with clock entries out of order"],
 };
 
 /**
@@ -282,6 +291,27 @@ interface MonthSummary {
 
 const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
 
+const SHORT_MONTHS = MONTHS.map((m) => m.slice(0, 3));
+
+/**
+ * 07.20 (D-40, PD-18): a month built mid-period counts the days after its time cutoff as worked; the card says so (no
+ * person data). Only when the cutoff falls inside the period (first day ≤ cutoff < last day): a month built before it
+ * started, after it ended or without time facts reads as in 07.19.
+ */
+function cutoffText(month: MonthRow): string | null {
+  const snapshot = month.snapshot as { timeCutoff?: unknown; people?: unknown } | null;
+  const cutoff = snapshot?.timeCutoff;
+  if (typeof cutoff !== "string") return null;
+  // Review HI-03: a month whose clock does not count carries a cutoff too (for later absence decisions); no day of it
+  // is "counted as worked", so the card says nothing.
+  const people = Array.isArray(snapshot?.people) ? (snapshot.people as { time?: unknown }[]) : [];
+  if (!people.some((p) => p.time !== undefined)) return null;
+  const { first, last } = periodBounds(month.period);
+  if (cutoff < first || cutoff >= last) return null;
+  const label = `${Number(cutoff.slice(8, 10))} ${SHORT_MONTHS[Number(cutoff.slice(5, 7)) - 1] ?? ""}`;
+  return `Days after ${label} are counted as worked; any difference settles next month.`;
+}
+
 /**
  * The non-personal summary of a built month (PD-17), shared by the card and the inbox view: Period, Pay by, People,
  * one field per route (its pay totals, and the funding when one is computed, as `audience` may read them: WR-05),
@@ -305,7 +335,8 @@ export async function summarizeMonth(
   const people = headcountOf(output);
   const fx = await fxAttention(tx, month, output, routes);
   const rest = attentionText(output, FX_WORDED);
-  const attention = [...fx, ...(rest ? [rest] : [])].join(" · ") || null;
+  const cutoff = cutoffText(month);
+  const attention = [...fx, ...(rest ? [rest] : []), ...(cutoff ? [cutoff] : [])].join(" · ") || null;
 
   const fields: AgentCardField[] = [{ label: "Period", value: periodLabel(month.period) }];
   const payBy = routeRows.length ? Math.min(...routeRows.map((r) => r.payByDay)) : null;
@@ -466,10 +497,13 @@ export function monthConfirmKind(deps: {
         const snapshot = HrEngineInput.parse(month.snapshot);
         // CR-01: the stored facts are part of what is confirmed. Recomputed under the month lock with the month's own
         // frozen rates: a fact changed since the build refuses the Confirm (`settled` queues the rebuild).
+        // 07.20 (PD-18, Pitfall 1): the snapshot's own time cutoff (absent in a month built without time facts, which
+        // then reloads exactly as built), so clock taps made since the build never stale it.
         const fresh = await loadEngineInput(tx, {
           period: month.period,
           quotes: snapshot.quotes,
           routeIssues: snapshot.routeIssues,
+          timeCutoff: snapshot.timeCutoff,
         });
         if (canonicalHash(fresh) !== month.snapshotHash) return { ok: false, code: "month_stale" };
         const output = HrEngineOutput.parse(month.output);
@@ -529,6 +563,30 @@ export function monthConfirmKind(deps: {
             fundings: payouts.fundings,
           },
         });
+        // 07.20 (D-40, PD-20): a month confirmed again after a reopen already has time rows citing it; their people are
+        // reconciled against this confirmation, so the earlier rows and the new snapshot net out.
+        const cited = await tx
+          .selectDistinct({ personId: hrLedger.personId })
+          .from(hrLedger)
+          .where(
+            and(
+              eq(hrLedger.correctsMonthId, month.id),
+              eq(hrLedger.source, "time"),
+              eq(hrLedger.stage, "agreed"),
+            ),
+          );
+        const { first, last } = periodBounds(month.period);
+        for (const personId of cited
+          .map((c) => c.personId)
+          .filter((id): id is string => id !== null)
+          .sort()) {
+          await core.jobs.sendInTx(tx, "hr.time_changed", {
+            organizationId: month.organizationId,
+            personId,
+            from: first,
+            to: last,
+          });
+        }
         return { ok: true };
       });
     },

@@ -1874,6 +1874,31 @@ describe("FakeCellPlugin HR tools (07.19-10, D-30, PD-18)", () => {
     ).toEqual(["Tool ocw_hr_me: not offered"]);
     expect(since(from)).toEqual([]);
   });
+
+  it("07.20 (D-32): ocw_hr_time and ocw_hr_absences post only their own keys to /hr/time and /hr/absences", async () => {
+    const day = "Tuesday 4 March 2031: in 09:02, out 17:31, 8 h worked.";
+    const balance = "Vacation: 19 days left, 3 requested.";
+    answers["/agent-channel/v1/hr/time"] = [200, { ok: true, text: day, personal: true }];
+    answers["/agent-channel/v1/hr/absences"] = [200, { ok: true, text: balance, personal: true }];
+    const m = hrMention(["ocw_hr_time", "ocw_hr_absences"], "00000000-0000-4000-8000-0000000001e4");
+    const from = seen.length;
+    expect(
+      await plugin.simulateToolCalls(m, [
+        { tool: "ocw_hr_time", args: { date: "2031-03-04", personId: null, hours: 8 } },
+        { tool: "ocw_hr_absences", args: { personId: PERSON, year: 2031, typeKey: "vacation" } },
+      ]),
+    ).toEqual([`Tool ocw_hr_time: ${day}`, `Tool ocw_hr_absences: ${balance}`]);
+    expect(seen.slice(from)).toEqual([
+      {
+        path: "/agent-channel/v1/hr/time",
+        body: { eventId: m.eventId, agentId: m.agent.id, date: "2031-03-04" },
+      },
+      {
+        path: "/agent-channel/v1/hr/absences",
+        body: { eventId: m.eventId, agentId: m.agent.id, personId: PERSON, year: 2031 },
+      },
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------- 07.18-16: account pool profiles (PD-12, E14, E15)

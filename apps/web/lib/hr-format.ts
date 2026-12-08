@@ -211,6 +211,7 @@ const LINE_SOURCE: Record<HrLineSource, string> = {
   raise: "Raise",
   fx: "Exchange rate",
   commission: "Commission",
+  time: "From the clock",
 };
 
 /** Where an engine line comes from, in words. */
@@ -283,7 +284,9 @@ export function deltaItems(totals: Totals, previous: Totals | null): DeltaItem[]
 export type AttentionFix =
   | { kind: "person"; href: string; label: string }
   | { kind: "rate"; routeId: string; label: string }
-  | { kind: "settings"; href: string; label: string };
+  | { kind: "settings"; href: string; label: string }
+  /** 07.20 (D-24): a link to the person's time (the team week, filtered to them). */
+  | { kind: "time"; href: string; label: string };
 
 export interface AttentionContext {
   personName: (personId: string) => string;
@@ -300,6 +303,12 @@ const personFix = (personId: string | null, tab: "terms" | "inputs", label: stri
     : { kind: "person", href: `/hr/people/${personId}?tab=${tab}`, label };
 
 const SETTINGS = (label: string): AttentionFix => ({ kind: "settings", href: "/hr/settings", label });
+
+const timeFix = (personId: string | null, label: string): AttentionFix => ({
+  kind: "time",
+  href: personId === null ? "/hr/time" : `/hr/time?person=${encodeURIComponent(personId)}`,
+  label,
+});
 
 /** One attention item in words, with the one link or button that fixes it (D-07). */
 export function anomalyText(a: HrAnomaly, ctx: AttentionContext): { text: string; fix: AttentionFix } {
@@ -355,5 +364,19 @@ export function anomalyText(a: HrAnomaly, ctx: AttentionContext): { text: string
         fix: personFix(a.personId, "terms", "Review raise"),
       };
     }
+    case "no_entry":
+      return { text: `No clock entry on a working day: ${who}`, fix: timeFix(a.personId, "Open time") };
+    case "unclosed_day":
+      return { text: `Day without a clock-out: ${who}`, fix: timeFix(a.personId, "Fix the day") };
+    case "long_day":
+      return { text: `Day over the long-day limit: ${who}`, fix: timeFix(a.personId, "Open time") };
+    case "long_break":
+      return { text: `Break over the long-break limit: ${who}`, fix: timeFix(a.personId, "Open time") };
+    case "hours_over":
+      return { text: `More hours than expected in a week: ${who}`, fix: timeFix(a.personId, "Open time") };
+    case "hours_under":
+      return { text: `Fewer hours than expected in a week: ${who}`, fix: timeFix(a.personId, "Open time") };
+    case "invalid_sequence":
+      return { text: `Clock entries out of order: ${who}`, fix: timeFix(a.personId, "Fix the day") };
   }
 }

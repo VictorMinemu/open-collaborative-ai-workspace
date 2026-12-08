@@ -5750,6 +5750,23 @@ export const hrSettings = appSchema.table(
     preset: text("preset"),
     nextRunAt: ts("next_run_at"),
     managersConversationId: uuid("managers_conversation_id"),
+    /** Phase 07.20 (D-24, D-26, D-27, D-30, PD-30, PD-31; ADR-0055): time and absences. */
+    timeCheckTime: text("time_check_time").notNull().default("09:00"),
+    breakTypes: jsonb("break_types").notNull().default(["Break", "Meal", "Personal"]),
+    minWorkedMinutes: integer("min_worked_minutes").notNull().default(240),
+    weeklyDeviationPercent: integer("weekly_deviation_percent").notNull().default(15),
+    longDayMinutes: integer("long_day_minutes").notNull().default(720),
+    longBreakMinutes: integer("long_break_minutes").notNull().default(120),
+    calendarId: uuid("calendar_id"),
+    workersConversationId: uuid("workers_conversation_id"),
+    timeDigestOn: date("time_digest_on", { mode: "string" }),
+    /** PD-31: null until a manager starts counting clock data for pay and notices. */
+    clockFrom: date("clock_from", { mode: "string" }),
+    /**
+     * 07.20 review ME-05: when the quarter-hour time tick last handled the organization; `app.due_hr_time_orgs` lists
+     * the least recently ticked first, so no organization waits behind the first batch forever.
+     */
+    timeTickedAt: ts("time_ticked_at"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
@@ -5779,6 +5796,29 @@ export const hrSettings = appSchema.table(
       sql`${t.fxDeviationPercent} ~ ${sql.raw(String.raw`'^\d{1,3}(\.\d{1,4})?$'`)}`,
     ),
     check("hr_settings_preset_ck", sql`${t.preset} is null or ${t.preset} in ('A')`),
+    // Phase 07.20. Both keys narrowed to `SET NULL ("calendar_id")` / `SET NULL ("workers_conversation_id")` in the
+    // migration, as 07.19 did for the managers' conversation.
+    foreignKey({
+      name: "hr_settings_calendar_fk",
+      columns: [t.organizationId, t.calendarId],
+      foreignColumns: [hrCalendars.organizationId, hrCalendars.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: "hr_settings_workers_conversation_fk",
+      columns: [t.organizationId, t.workersConversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("set null"),
+    hrTimeCheck("hr_settings_time_check_time_ck", t.timeCheckTime),
+    // PD-30: one to six labels of 1-24 characters.
+    check(
+      "hr_settings_break_types_ck",
+      sql`jsonb_typeof(${t.breakTypes}) = 'array' and jsonb_array_length(${t.breakTypes}) between 1 and 6
+        and not jsonb_path_exists(${t.breakTypes}, '$[*] ? (@.type() != "string" || !(@ like_regex "^.{1,24}$"))')`,
+    ),
+    check("hr_settings_min_worked_minutes_ck", sql`${t.minWorkedMinutes} between 0 and 1440`),
+    check("hr_settings_weekly_deviation_percent_ck", sql`${t.weeklyDeviationPercent} between 1 and 100`),
+    check("hr_settings_long_day_minutes_ck", sql`${t.longDayMinutes} between 60 and 1440`),
+    check("hr_settings_long_break_minutes_ck", sql`${t.longBreakMinutes} between 15 and 1440`),
   ],
 );
 
@@ -5841,6 +5881,10 @@ export const hrGroups = appSchema.table(
       .default("monitor"),
     currency: text("currency"),
     ladder: jsonb("ladder").notNull().default([]),
+    /** Phase 07.20 (D-23, D-30, PD-16, PD-17): the schedule (ISO weekdays, minutes a day) and the holiday calendar. */
+    workDays: smallint("work_days").array().notNull().default(sql`'{1,2,3,4,5}'::smallint[]`),
+    dailyMinutes: integer("daily_minutes").notNull().default(480),
+    calendarId: uuid("calendar_id"),
     archivedAt: ts("archived_at"),
     createdAt: createdAt(),
   },
@@ -5858,6 +5902,17 @@ export const hrGroups = appSchema.table(
       "hr_groups_ladder_ck",
       sql`jsonb_typeof(${t.ladder}) = 'array' and jsonb_array_length(${t.ladder}) <= 10`,
     ),
+    // Narrowed to `SET NULL ("calendar_id")` in the migration (a calendar is archived, never deleted, anyway).
+    foreignKey({
+      name: "hr_groups_calendar_fk",
+      columns: [t.organizationId, t.calendarId],
+      foreignColumns: [hrCalendars.organizationId, hrCalendars.id],
+    }).onDelete("set null"),
+    check(
+      "hr_groups_work_days_ck",
+      sql`${t.workDays} <@ '{1,2,3,4,5,6,7}'::smallint[] and cardinality(${t.workDays}) between 1 and 7`,
+    ),
+    check("hr_groups_daily_minutes_ck", sql`${t.dailyMinutes} between 1 and 1440`),
   ],
 );
 
@@ -5879,6 +5934,14 @@ export const hrPeople = appSchema.table(
     startDate: date("start_date", { mode: "string" }).notNull(),
     endDate: date("end_date", { mode: "string" }),
     notes: text("notes"),
+    /** Phase 07.20 (D-22): the person's IANA zone; null = the organization's HR zone. */
+    timeZone: text("time_zone"),
+    /**
+     * 07.20 review HI-01: the person-local day their account was first linked, set only by the database
+     * (`app.hr_person_clock_start`); their clock counts from the earlier of it and their first tap, never before the
+     * organization's `clock_from`. Null = never linked.
+     */
+    clockStart: date("clock_start", { mode: "string" }),
     createdBy: hrUser("created_by"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
@@ -5890,6 +5953,7 @@ export const hrPeople = appSchema.table(
     check("hr_people_status_ck", sql`${t.status} in ('onboarding','active','left')`),
     check("hr_people_end_date_ck", sql`${t.endDate} is null or ${t.endDate} >= ${t.startDate}`),
     hrTextCheck("hr_people_notes_ck", t.notes, 2000),
+    hrTextCheck("hr_people_time_zone_ck", t.timeZone, 64),
   ],
 );
 
@@ -5939,6 +6003,8 @@ export const hrTerms = appSchema.table(
     paidVacations: boolean("paid_vacations").notNull().default(false),
     paidHolidays: boolean("paid_holidays").notNull().default(false),
     timePolicy: text("time_policy", { enum: ["monitor", "deduct"] }),
+    /** Phase 07.20 (D-23, PD-16): weekly hours override of the group schedule, in minutes. */
+    weeklyMinutes: integer("weekly_minutes"),
     reason: text("reason"),
     corrects: uuid("corrects"),
     fromRaiseRuleId: uuid("from_raise_rule_id"),
@@ -5969,6 +6035,10 @@ export const hrTerms = appSchema.table(
     check("hr_terms_time_policy_ck", sql`${t.timePolicy} is null or ${t.timePolicy} in ('monitor','deduct')`),
     hrTextCheck("hr_terms_reason_ck", t.reason, 300),
     check("hr_terms_raise_step_ck", sql`(${t.fromRaiseRuleId} is null) = (${t.raiseStepOn} is null)`),
+    check(
+      "hr_terms_weekly_minutes_ck",
+      sql`${t.weeklyMinutes} is null or ${t.weeklyMinutes} between 60 and 6000`,
+    ),
   ],
 );
 
@@ -6106,6 +6176,11 @@ export const hrMonths = appSchema.table(
     approvalRequestId: uuid("approval_request_id"),
     cardMessageId: uuid("card_message_id"),
     conversationId: uuid("conversation_id"),
+    /**
+     * 07.20 review CR-01 (D-40): when the days after a confirmed month's time cutoff were sent to reconciliation, once
+     * the month was over (`time-tick.ts`, `queueMonthTails`); null until then, and for a month with nothing to settle.
+     */
+    tailReconciledAt: ts("tail_reconciled_at"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
@@ -6146,7 +6221,7 @@ export const hrLedger = appSchema.table(
     currency: text("currency").notNull(),
     breakdown: text("breakdown").notNull(),
     source: text("source", {
-      enum: ["terms", "input", "invoice", "adjustment", "raise", "fx", "commission"],
+      enum: ["terms", "input", "invoice", "adjustment", "raise", "fx", "commission", "time"],
     }).notNull(),
     confirmationSeq: integer("confirmation_seq"),
     correctsMonthId: uuid("corrects_month_id"),
@@ -6193,7 +6268,7 @@ export const hrLedger = appSchema.table(
     check("hr_ledger_breakdown_ck", sql`char_length(${t.breakdown}) between 1 and 500`),
     check(
       "hr_ledger_source_ck",
-      sql`${t.source} in ('terms','input','invoice','adjustment','raise','fx','commission')`,
+      sql`${t.source} in ('terms','input','invoice','adjustment','raise','fx','commission','time')`,
     ),
     hrTextCheck("hr_ledger_reason_ck", t.reason, 120),
   ],
@@ -6397,7 +6472,9 @@ export const hrQuestions = appSchema.table(
   {
     id: id(),
     organizationId: orgId(),
-    kind: text("kind", { enum: ["fx_rate", "missing_info", "free"] }).notNull(),
+    kind: text("kind", {
+      enum: ["fx_rate", "missing_info", "free", "unclosed_day", "absence_policy"],
+    }).notNull(),
     personId: uuid("person_id"),
     targetUserId: hrUser("target_user_id"),
     askedByUserId: hrUser("asked_by_user_id"),
@@ -6410,6 +6487,10 @@ export const hrQuestions = appSchema.table(
       .default("open"),
     conversationId: uuid("conversation_id"),
     messageId: uuid("message_id"),
+    /** Phase 07.20 (D-26, D-41, PD-23): the unclosed day asked about, an absence policy's key, the escalation. */
+    day: date("day", { mode: "string" }),
+    ref: text("ref"),
+    escalatedAt: ts("escalated_at"),
     createdAt: createdAt(),
     closedAt: ts("closed_at"),
   },
@@ -6430,7 +6511,21 @@ export const hrQuestions = appSchema.table(
       foreignColumns: [hrMonths.organizationId, hrMonths.id],
     }),
     index("hr_questions_target_idx").on(t.organizationId, t.targetUserId).where(sql`status = 'open'`),
-    check("hr_questions_kind_ck", sql`${t.kind} in ('fx_rate','missing_info','free')`),
+    check(
+      "hr_questions_kind_ck",
+      sql`${t.kind} in ('fx_rate','missing_info','free','unclosed_day','absence_policy')`,
+    ),
+    hrTextCheck("hr_questions_ref_ck", t.ref, 120),
+    /**
+     * PD-23 / Pitfall 10: one OPEN unclosed-day question per person and day (07.20 LO-02: a day answered and opened
+     * again by a correction is asked about again); one open policy question per ref.
+     */
+    uniqueIndex("hr_questions_unclosed_day_uq")
+      .on(t.organizationId, t.personId, t.day)
+      .where(sql`kind = 'unclosed_day' and status = 'open'`),
+    uniqueIndex("hr_questions_absence_policy_uq")
+      .on(t.organizationId, t.ref)
+      .where(sql`kind = 'absence_policy' and status = 'open'`),
     check("hr_questions_text_ck", sql`char_length(${t.text}) between 1 and 500`),
     check("hr_questions_status_ck", sql`${t.status} in ('open','answered','closed')`),
   ],
@@ -6474,5 +6569,320 @@ export const hrProposals = appSchema.table(
       sql`jsonb_typeof(${t.payload}) = 'object' and octet_length(${t.payload}::text) <= 16384`,
     ),
     check("hr_proposals_status_ck", sql`${t.status} in ('pending','applied','denied','failed','gone')`),
+  ],
+);
+
+// ---------------------------------------------------------------- HR time and absences (Phase 07.20)
+
+/** A built-in or organization absence type key (`HrAbsenceTypeKey` of the contracts). */
+const hrTypeKeyCheck = (name: string, column: AnyPgColumn) =>
+  check(name, sql`${column} ~ ${sql.raw("'^[a-z][a-z0-9_]{1,31}$'")}`);
+
+/**
+ * Phase 07.20 (D-21, D-42, PD-08, PD-09; ADR-0055): a request to correct one person's day, kept forever: what the day
+ * looked like (`before`, bounded), the events to add (`add`) and the events to void (`void_ids`), the required reason,
+ * who asked and how, and the outcome. Content is frozen by `app.hr_correction_guard()`; DELETE and TRUNCATE are revoked.
+ * `step` says who confirms next while it is pending (the person, then a manager when `app.hr_needs_manager` is true).
+ * The person reads and requests their own; managers all (post-migrate.sql).
+ */
+export const hrTimeCorrections = appSchema.table(
+  "hr_time_corrections",
+  {
+    id: id(),
+    organizationId: orgId(),
+    personId: uuid("person_id").notNull(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    before: jsonb("before").notNull(),
+    add: jsonb("add").notNull().default([]),
+    voidIds: uuid("void_ids").array().notNull().default(sql`'{}'::uuid[]`),
+    reason: text("reason").notNull(),
+    requestedByUserId: hrUser("requested_by_user_id"),
+    requestedByAgentId: uuid("requested_by_agent_id"),
+    via: text("via", { enum: ["panel", "agent", "job"] }).notNull(),
+    tainted: boolean("tainted").notNull().default(false),
+    status: text("status", { enum: ["pending", "applied", "rejected", "cancelled"] })
+      .notNull()
+      .default("pending"),
+    step: text("step", { enum: ["person", "manager"] }),
+    approvalRequestId: uuid("approval_request_id"),
+    personConfirmedAt: ts("person_confirmed_at"),
+    decidedByUserId: hrUser("decided_by_user_id"),
+    decidedAt: ts("decided_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_time_corrections_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "hr_time_corrections_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    index("hr_time_corrections_person_idx").on(t.organizationId, t.personId, t.localDate),
+    check(
+      "hr_time_corrections_before_ck",
+      sql`jsonb_typeof(${t.before}) = 'object' and octet_length(${t.before}::text) <= 16384`,
+    ),
+    check(
+      "hr_time_corrections_add_ck",
+      sql`jsonb_typeof(${t.add}) = 'array' and jsonb_array_length(${t.add}) <= 8`,
+    ),
+    check("hr_time_corrections_void_ids_ck", sql`cardinality(${t.voidIds}) <= 16`),
+    check("hr_time_corrections_reason_ck", sql`char_length(${t.reason}) between 1 and 300`),
+    check("hr_time_corrections_via_ck", sql`${t.via} in ('panel','agent','job')`),
+    check("hr_time_corrections_status_ck", sql`${t.status} in ('pending','applied','rejected','cancelled')`),
+    // PD-08: `step` exists exactly while the correction is pending.
+    check(
+      "hr_time_corrections_step_ck",
+      sql`(${t.step} is null) = (${t.status} <> 'pending') and (${t.step} is null or ${t.step} in ('person','manager'))`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.20 (D-20, PD-03, PD-06, PD-08; ADR-0055): one clock tap or correction fact of one person, append-only
+ * (UPDATE, DELETE and TRUNCATE revoked from the app role). `at` is the server's instant; `client_at` only metadata;
+ * `local_date` the person-local day of the session's clock-in. A correction appends `source = 'correction'` events and
+ * `void` markers naming a voided event; nothing is ever rewritten. `client_key` makes a retried tap idempotent.
+ */
+export const hrTimeEvents = appSchema.table(
+  "hr_time_events",
+  {
+    id: id(),
+    organizationId: orgId(),
+    personId: uuid("person_id").notNull(),
+    kind: text("kind", { enum: ["clock_in", "break_start", "break_end", "clock_out", "void"] }).notNull(),
+    at: ts("at").notNull().defaultNow(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    breakType: text("break_type"),
+    source: text("source", { enum: ["sidebar", "panel", "agent", "correction"] }).notNull(),
+    clientAt: ts("client_at"),
+    clientKey: text("client_key"),
+    voids: uuid("voids"),
+    correctionId: uuid("correction_id"),
+    /**
+     * 07.20 review ME-07: the zone `local_date` and the local times of this event were read in (the person's zone when
+     * it was recorded). A correction of the day converts typed times in it; null on rows from before it was kept.
+     */
+    timeZone: text("time_zone"),
+    createdBy: hrUser("created_by"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_time_events_org_id_uq").on(t.organizationId, t.id),
+    hrTextCheck("hr_time_events_time_zone_ck", t.timeZone, 64),
+    foreignKey({
+      name: "hr_time_events_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    foreignKey({
+      name: "hr_time_events_voids_fk",
+      columns: [t.organizationId, t.voids],
+      foreignColumns: [t.organizationId, t.id],
+    }),
+    foreignKey({
+      name: "hr_time_events_correction_fk",
+      columns: [t.organizationId, t.correctionId],
+      foreignColumns: [hrTimeCorrections.organizationId, hrTimeCorrections.id],
+    }),
+    uniqueIndex("hr_time_events_client_key_uq")
+      .on(t.organizationId, t.personId, t.clientKey)
+      .where(sql`client_key is not null`),
+    index("hr_time_events_person_day_idx").on(t.organizationId, t.personId, t.localDate),
+    index("hr_time_events_day_idx").on(t.organizationId, t.localDate),
+    check(
+      "hr_time_events_kind_ck",
+      sql`${t.kind} in ('clock_in','break_start','break_end','clock_out','void')`,
+    ),
+    check(
+      "hr_time_events_break_type_ck",
+      sql`(${t.breakType} is null) = (${t.kind} <> 'break_start') and (${t.breakType} is null or char_length(${t.breakType}) between 1 and 24)`,
+    ),
+    check("hr_time_events_source_ck", sql`${t.source} in ('sidebar','panel','agent','correction')`),
+    check(
+      "hr_time_events_client_key_ck",
+      sql`${t.clientKey} is null or ${t.clientKey} ~ ${sql.raw("'^[A-Za-z0-9_-]{8,64}$'")}`,
+    ),
+    check("hr_time_events_voids_ck", sql`(${t.voids} is null) = (${t.kind} <> 'void')`),
+    // A correction's facts name it; a void is only ever a correction's.
+    check(
+      "hr_time_events_correction_ck",
+      sql`(${t.correctionId} is null) = (${t.source} <> 'correction') and (${t.kind} <> 'void' or ${t.source} = 'correction')`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.20 (D-28, PD-12; ADR-0055): an organization's own absence type (the four built-ins are constants in the
+ * contracts and never rows). Archived, never deleted. Readable by every member; written only through the HR lens or a
+ * user-less transaction.
+ */
+export const hrAbsenceTypes = appSchema.table(
+  "hr_absence_types",
+  {
+    id: id(),
+    organizationId: orgId(),
+    key: text("key").notNull(),
+    label: text("label").notNull(),
+    paid: boolean("paid").notNull(),
+    archivedAt: ts("archived_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_absence_types_key_uq").on(t.organizationId, t.key),
+    check(
+      "hr_absence_types_key_ck",
+      sql`${t.key} ~ ${sql.raw("'^[a-z][a-z0-9_]{1,31}$'")} and ${t.key} not in ('vacation','sick','personal','unpaid')`,
+    ),
+    check("hr_absence_types_label_ck", sql`char_length(${t.label}) between 1 and 40`),
+  ],
+);
+
+/**
+ * Phase 07.20 (D-29, D-41, D-44, PD-13, PD-14; ADR-0055): the allowance of one absence type for one group, or for the
+ * organization (`group_id` null) as the fallback. `days_per_year_halves` null = "Not set" (the HR agent asks the
+ * managers, never guesses). Readable by every member; written only through the HR lens or a user-less transaction.
+ */
+export const hrAbsencePolicies = appSchema.table(
+  "hr_absence_policies",
+  {
+    id: id(),
+    organizationId: orgId(),
+    typeKey: text("type_key").notNull(),
+    groupId: uuid("group_id"),
+    daysPerYearHalves: integer("days_per_year_halves"),
+    accrual: text("accrual", { enum: ["upfront", "monthly"] })
+      .notNull()
+      .default("upfront"),
+    carryOverCapHalves: integer("carry_over_cap_halves"),
+    yearStartMonth: smallint("year_start_month").notNull().default(1),
+    reducesMonthly: boolean("reduces_monthly").notNull().default(true),
+    updatedBy: hrUser("updated_by"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_absence_policies_group_fk",
+      columns: [t.organizationId, t.groupId],
+      foreignColumns: [hrGroups.organizationId, hrGroups.id],
+    }),
+    uniqueIndex("hr_absence_policies_type_group_uq")
+      .on(t.organizationId, t.typeKey, t.groupId)
+      .where(sql`group_id is not null`),
+    uniqueIndex("hr_absence_policies_type_org_uq")
+      .on(t.organizationId, t.typeKey)
+      .where(sql`group_id is null`),
+    hrTypeKeyCheck("hr_absence_policies_type_key_ck", t.typeKey),
+    check(
+      "hr_absence_policies_days_per_year_halves_ck",
+      sql`${t.daysPerYearHalves} is null or ${t.daysPerYearHalves} between 0 and 730`,
+    ),
+    check("hr_absence_policies_accrual_ck", sql`${t.accrual} in ('upfront','monthly')`),
+    check(
+      "hr_absence_policies_carry_over_cap_halves_ck",
+      sql`${t.carryOverCapHalves} is null or ${t.carryOverCapHalves} between 0 and 730`,
+    ),
+    check("hr_absence_policies_year_start_month_ck", sql`${t.yearStartMonth} between 1 and 12`),
+  ],
+);
+
+/**
+ * Phase 07.20 (D-28, PD-11, PD-15; ADR-0055): one absence of one person, kept forever: `proposed` (an agent request
+ * waiting for the person's card) → `requested` → `approved | rejected`; the person cancels their own proposed or
+ * requested one, a manager an approved one. Content is frozen by `app.hr_absence_guard()`; DELETE and TRUNCATE are
+ * revoked. The person reads and requests their own; managers all (post-migrate.sql).
+ */
+export const hrAbsences = appSchema.table(
+  "hr_absences",
+  {
+    id: id(),
+    organizationId: orgId(),
+    personId: uuid("person_id").notNull(),
+    typeKey: text("type_key").notNull(),
+    fromDate: date("from_date", { mode: "string" }).notNull(),
+    toDate: date("to_date", { mode: "string" }).notNull(),
+    halfStart: boolean("half_start").notNull().default(false),
+    halfEnd: boolean("half_end").notNull().default(false),
+    note: text("note"),
+    status: text("status", {
+      enum: ["proposed", "requested", "approved", "rejected", "cancelled"],
+    }).notNull(),
+    via: text("via", { enum: ["panel", "agent", "manager"] }).notNull(),
+    tainted: boolean("tainted").notNull().default(false),
+    requestedByUserId: hrUser("requested_by_user_id"),
+    requestedByAgentId: uuid("requested_by_agent_id"),
+    decidedByUserId: hrUser("decided_by_user_id"),
+    decidedAt: ts("decided_at"),
+    approvalRequestId: uuid("approval_request_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_absences_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "hr_absences_person_fk",
+      columns: [t.organizationId, t.personId],
+      foreignColumns: [hrPeople.organizationId, hrPeople.id],
+    }),
+    index("hr_absences_person_idx").on(t.organizationId, t.personId, t.fromDate),
+    index("hr_absences_range_idx")
+      .on(t.organizationId, t.fromDate, t.toDate)
+      .where(sql`status in ('requested','approved')`),
+    hrTypeKeyCheck("hr_absences_type_key_ck", t.typeKey),
+    // At most 366 calendar days, never backwards.
+    check("hr_absences_dates_ck", sql`${t.toDate} >= ${t.fromDate} and ${t.toDate} - ${t.fromDate} <= 365`),
+    hrTextCheck("hr_absences_note_ck", t.note, 300),
+    check(
+      "hr_absences_status_ck",
+      sql`${t.status} in ('proposed','requested','approved','rejected','cancelled')`,
+    ),
+    check("hr_absences_via_ck", sql`${t.via} in ('panel','agent','manager')`),
+  ],
+);
+
+/**
+ * Phase 07.20 (D-30, PD-17; ADR-0055): a holiday calendar of a group or of the organization. Archived, never deleted.
+ * Readable by every member; written only through the HR lens or a user-less transaction.
+ */
+export const hrCalendars = appSchema.table(
+  "hr_calendars",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    archivedAt: ts("archived_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("hr_calendars_org_id_uq").on(t.organizationId, t.id),
+    check("hr_calendars_name_ck", sql`char_length(${t.name}) between 1 and 80`),
+  ],
+);
+
+/**
+ * Phase 07.20 (D-30, PD-17, PD-20; ADR-0055): one holiday of a calendar. Soft-removed (`removed_at`), never deleted
+ * (DELETE and TRUNCATE revoked), so reconciliation still sees what a confirmed month counted; a removed one frees its
+ * date. Readable by every member; written only through the HR lens or a user-less transaction.
+ */
+export const hrHolidays = appSchema.table(
+  "hr_holidays",
+  {
+    id: id(),
+    organizationId: orgId(),
+    calendarId: uuid("calendar_id").notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    name: text("name").notNull(),
+    removedAt: ts("removed_at"),
+    createdBy: hrUser("created_by"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "hr_holidays_calendar_fk",
+      columns: [t.organizationId, t.calendarId],
+      foreignColumns: [hrCalendars.organizationId, hrCalendars.id],
+    }),
+    uniqueIndex("hr_holidays_live_uq").on(t.calendarId, t.date).where(sql`removed_at is null`),
+    check("hr_holidays_name_ck", sql`char_length(${t.name}) between 1 and 80`),
   ],
 );

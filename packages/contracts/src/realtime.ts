@@ -220,6 +220,12 @@ export const EventTypes = {
    * needs a new sign-in, expires soon, expired or is usable again.
    */
   accountPoolAlert: "account_pool.alert",
+  // Phase 07.20 (D-34).
+  /**
+   * Durable on `user:<userId>` of the person's own account only, ids only (HrClockUpdatedEvent: never a time or a
+   * duration): their clock changed, so each of their devices refetches `GET /hr/clock`.
+   */
+  hrClockUpdated: "hr.clock_updated",
 } as const;
 
 export const MemberUpdatedPayload = z.object({ userId: z.uuid(), changed: z.array(z.string()) });

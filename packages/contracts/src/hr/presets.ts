@@ -31,10 +31,24 @@ type PresetGroup<RouteKey extends string> = Pick<HrGroupCreate, "name" | "timePo
   defaultRoute: RouteKey;
 };
 
-type HrPreset<RouteKey extends string> = {
+/**
+ * 07.20 (D-30, D-41, PD-13, PD-17, PD-30): the time part of a preset. Configuration only: labels, the morning check
+ * time, one calendar name per preset group and the shape of the vacation policy. D-41: allowances are never committed;
+ * an unset policy reads Not set and the agent asks the managers. No holiday date is ever part of a preset either.
+ */
+type PresetTime<GroupName extends string> = Required<Pick<HrSettings, "timeCheckTime">> & {
+  breakTypes: readonly string[];
+  /** One empty calendar per preset group, named here; matched to the group by its name when applied. */
+  calendars: readonly { group: GroupName; name: string }[];
+  /** Seeded once for the organization (no group) and once per preset group, with no allowance or carry-over cap. */
+  vacationPolicy: { typeKey: "vacation"; accrual: "upfront" | "monthly"; yearStartMonth: number };
+};
+
+type HrPreset<RouteKey extends string, GroupName extends string> = {
   settings: PresetSettings;
   routes: Record<RouteKey, PresetRoute>;
-  groups: readonly PresetGroup<RouteKey>[];
+  groups: readonly (PresetGroup<RouteKey> & { name: GroupName })[];
+  time: PresetTime<GroupName>;
 };
 
 function deepFreeze<T>(value: T): T {
@@ -96,5 +110,18 @@ export const HR_PRESET_A = deepFreeze({
     /** Daily EUR; a missed working day is deducted (D-04). */
     { name: "Spain", timePolicy: "deduct", currency: "EUR", ladder: [], defaultRoute: "spainDirect" },
   ],
-} satisfies HrPreset<"provider" | "spainDirect">);
+  /**
+   * 07.20 (D-30): break types, the morning check, empty calendars and the vacation policy slots. D-41: allowances are
+   * never committed; an unset policy reads Not set and the agent asks the managers.
+   */
+  time: {
+    timeCheckTime: "09:00",
+    breakTypes: ["Break", "Meal", "Personal"],
+    calendars: [
+      { group: "LatAm", name: "LatAm" },
+      { group: "Spain", name: "Spain" },
+    ],
+    vacationPolicy: { typeKey: "vacation", accrual: "upfront", yearStartMonth: 1 },
+  },
+} satisfies HrPreset<"provider" | "spainDirect", "LatAm" | "Spain">);
 export type HrPresetA = typeof HR_PRESET_A;

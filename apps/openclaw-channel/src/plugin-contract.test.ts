@@ -2273,7 +2273,7 @@ const PLUGIN_TOOLS = [
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
-  // 07.19 (D-30): the HR agent's eleven tools, turn-scoped.
+  // 07.19 (D-30) and 07.20 (D-32): the HR agent's thirteen tools, turn-scoped.
   "ocw_hr_me",
   "ocw_hr_people",
   "ocw_hr_person",
@@ -2285,6 +2285,8 @@ const PLUGIN_TOOLS = [
   "ocw_hr_fx_rate",
   "ocw_hr_propose",
   "ocw_hr_ask",
+  "ocw_hr_time",
+  "ocw_hr_absences",
 ];
 
 describe("memory tool (D-10): manifest, registration and the fake API", () => {
@@ -2401,6 +2403,8 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_hr_fx_rate",
         "ocw_hr_propose",
         "ocw_hr_ask",
+        "ocw_hr_time",
+        "ocw_hr_absences",
       ],
     });
     const boardTurn = {
@@ -4970,9 +4974,32 @@ describe("07.19 hr mirror parity", () => {
     ocw_hr_fx_rate: [{ ...base, from: "EUR", to: "CLP", refresh: false }],
     ocw_hr_propose: [
       { ...base, change: { kind: "terms.add", personId: PERSON, amountMinor: 130000 } },
+      // 07.20 (D-32, RD-08): the time and absence kinds travel in the same opaque body.
+      {
+        ...base,
+        change: {
+          kind: "time.correct",
+          date: "2031-03-04",
+          add: [{ kind: "clock_out", time: "18:00" }],
+          voidIds: [],
+          reason: "Left at six",
+        },
+      },
+      {
+        ...base,
+        change: { kind: "absence.request", typeKey: "vacation", from: "2031-03-03", to: "2031-03-05" },
+      },
+      { ...base, change: { kind: "absence.decide", absenceId: U(41) } },
       { ...base, change: { kind: "inputs.set", inputs: { days: [] } }, note: " From the invoice " },
     ],
     ocw_hr_ask: [{ ...base, personId: PERSON, question: "How many days did you work in January?" }],
+    ocw_hr_time: [
+      base,
+      { ...base, date: "2031-03-04" },
+      { ...base, weekOf: "2031-03-04", personId: PERSON },
+      { ...base, period: "2031-03" },
+    ],
+    ocw_hr_absences: [base, { ...base, year: 2027 }, { ...base, personId: PERSON, year: 2100 }],
   };
 
   function invalidFor(tool: string): unknown[] {
@@ -5029,6 +5056,22 @@ describe("07.19 hr mirror parity", () => {
         { ...base, personId: PERSON, question: "   " },
         { ...base, question: "Hi?" },
       ],
+      ocw_hr_time: [
+        { ...base, date: "2031-03-04", period: "2031-03" },
+        { ...base, date: "2031-03-04", weekOf: "2031-03-02" },
+        { ...base, weekOf: "2031-03-02", period: "2031-03" },
+        { ...base, date: "2031-02-30" },
+        { ...base, period: "2031-13" },
+        { ...base, personId: "ana" },
+        { ...base, month: "2031-03" },
+      ],
+      ocw_hr_absences: [
+        { ...base, year: 1999 },
+        { ...base, year: 2101 },
+        { ...base, year: 2027.5 },
+        { ...base, year: "2027" },
+        { ...base, personId: "ana" },
+      ],
     };
     return [noEvent, noAgent, { ...first, extra: true }, { ...first, userId: PERSON }, ...(own[tool] ?? [])];
   }
@@ -5048,7 +5091,7 @@ describe("07.19 hr mirror parity", () => {
       HrToolBody: Record<string, unknown>;
     };
     expect([...m.HR_TOOL_NAMES]).toEqual([...b.HR_TOOL_NAMES]);
-    expect(m.HR_TOOL_NAMES).toHaveLength(11);
+    expect(m.HR_TOOL_NAMES).toHaveLength(13);
     for (const name of m.HR_TOOL_NAMES) expect(Object.values(b.BUILTIN_TOOLS)).toContain(name);
     expect({ ...m.HR_TOOL_FLAGS }).toEqual({ ...b.HR_TOOL_FLAGS });
     expect({ ...m.HR_TOOL_LIMITS }).toEqual({ ...h.HR_TOOL_LIMITS });
@@ -5086,6 +5129,11 @@ describe("07.19 hr mirror parity", () => {
       { ...ok, text: "x".repeat(4000) },
       { ok: false, code: "personal_dm_only", sentence: m.HR_PERSONAL_DM_SENTENCE },
       { ok: false, code: "fx_unavailable", sentence: m.HR_TOOL_SENTENCES.fx_unavailable },
+      // 07.20 (PD-10, PD-11): the time and absence refusals.
+      { ok: false, code: "correction_invalid", sentence: m.HR_TOOL_SENTENCES.correction_invalid },
+      { ok: false, code: "future_time", sentence: m.HR_TOOL_SENTENCES.future_time },
+      { ok: false, code: "absence_overlap", sentence: m.HR_TOOL_SENTENCES.absence_overlap },
+      { ok: false, code: "not_pending", sentence: m.HR_TOOL_SENTENCES.not_pending },
       { ...ok, text: "x".repeat(4001) },
       { ...ok, text: "" },
       { ok: true, text: "x" },

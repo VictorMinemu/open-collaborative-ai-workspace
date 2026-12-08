@@ -1,0 +1,537 @@
+{
+  "engineVersion": 1,
+  "period": "2026-12",
+  "people": [
+    {
+      "personId": "00000000-0000-4000-8000-000000000001",
+      "startDate": "2026-06-10",
+      "endDate": null,
+      "groupIds": ["00000000-0000-4000-8000-000000000201"],
+      "terms": [
+        {
+          "id": "00000000-0000-4000-8000-000000005002",
+          "personId": "00000000-0000-4000-8000-000000000001",
+          "effectiveFrom": "2026-06-10",
+          "basis": "monthly",
+          "amountMinor": 124000,
+          "currency": "USD",
+          "perKmMinor": null,
+          "routeId": null,
+          "paidVacations": false,
+          "paidHolidays": false,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": null,
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "rules": [
+        {
+          "id": "00000000-0000-4000-8000-000000003001",
+          "personId": "00000000-0000-4000-8000-000000000001",
+          "groupId": null,
+          "kind": "after_months",
+          "months": 6,
+          "onDate": null,
+          "amountMinor": 130000,
+          "deltaMinor": null,
+          "currency": "USD",
+          "levelName": "Level 2",
+          "requiresApproval": false,
+          "supersedes": null,
+          "disabled": false,
+          "createdAt": "2026-01-01T00:00:00Z"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000003002",
+          "personId": null,
+          "groupId": "00000000-0000-4000-8000-000000000201",
+          "kind": "on_date",
+          "months": null,
+          "onDate": "2026-12-20",
+          "amountMinor": 150000,
+          "deltaMinor": null,
+          "currency": "USD",
+          "levelName": "Top",
+          "requiresApproval": true,
+          "supersedes": null,
+          "disabled": false,
+          "createdAt": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "inputs": null,
+      "adjustments": [
+        {
+          "id": "00000000-0000-4000-8000-000000004001",
+          "personId": "00000000-0000-4000-8000-000000000001",
+          "period": "2026-12",
+          "kind": "bonus",
+          "amountMinor": 20000,
+          "currency": "USD",
+          "reason": "Year-end bonus",
+          "correctsMonthId": null
+        }
+      ]
+    },
+    {
+      "personId": "00000000-0000-4000-8000-000000000002",
+      "startDate": "2025-03-01",
+      "endDate": null,
+      "groupIds": ["00000000-0000-4000-8000-000000000202"],
+      "terms": [
+        {
+          "id": "00000000-0000-4000-8000-000000005003",
+          "personId": "00000000-0000-4000-8000-000000000002",
+          "effectiveFrom": "2026-01-01",
+          "basis": "monthly",
+          "amountMinor": 250000,
+          "currency": "EUR",
+          "perKmMinor": null,
+          "routeId": null,
+          "paidVacations": false,
+          "paidHolidays": false,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": null,
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "rules": [],
+      "inputs": {
+        "days": [],
+        "hours": [],
+        "units": [],
+        "absences": [],
+        "missedDays": "1.5",
+        "invoice": null,
+        "personId": "00000000-0000-4000-8000-000000000002",
+        "period": "2026-12"
+      },
+      "adjustments": []
+    },
+    {
+      "personId": "00000000-0000-4000-8000-000000000003",
+      "startDate": "2025-01-01",
+      "endDate": null,
+      "groupIds": ["00000000-0000-4000-8000-000000000202"],
+      "terms": [
+        {
+          "id": "00000000-0000-4000-8000-000000005004",
+          "personId": "00000000-0000-4000-8000-000000000003",
+          "effectiveFrom": "2026-01-01",
+          "basis": "daily",
+          "amountMinor": 7000,
+          "currency": "EUR",
+          "perKmMinor": null,
+          "routeId": null,
+          "paidVacations": true,
+          "paidHolidays": true,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": null,
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000005005",
+          "personId": "00000000-0000-4000-8000-000000000003",
+          "effectiveFrom": "2026-12-16",
+          "basis": "daily",
+          "amountMinor": 7500,
+          "currency": "EUR",
+          "perKmMinor": null,
+          "routeId": null,
+          "paidVacations": true,
+          "paidHolidays": true,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": null,
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "rules": [],
+      "inputs": {
+        "days": [
+          {
+            "from": "2026-12-01",
+            "to": "2026-12-15",
+            "quantity": "9"
+          },
+          {
+            "from": "2026-12-16",
+            "to": "2026-12-31",
+            "quantity": "8.5"
+          }
+        ],
+        "hours": [],
+        "units": [],
+        "absences": [
+          {
+            "date": "2026-12-08",
+            "kind": "holiday"
+          },
+          {
+            "date": "2026-12-24",
+            "kind": "vacation"
+          },
+          {
+            "date": "2026-12-25",
+            "kind": "holiday"
+          },
+          {
+            "date": "2026-12-28",
+            "kind": "sick"
+          },
+          {
+            "date": "2026-12-29",
+            "kind": "vacation"
+          }
+        ],
+        "missedDays": null,
+        "invoice": null,
+        "personId": "00000000-0000-4000-8000-000000000003",
+        "period": "2026-12"
+      },
+      "adjustments": [
+        {
+          "id": "00000000-0000-4000-8000-000000004002",
+          "personId": "00000000-0000-4000-8000-000000000003",
+          "period": "2026-12",
+          "kind": "deduction",
+          "amountMinor": -3500,
+          "currency": "EUR",
+          "reason": "Advance returned",
+          "correctsMonthId": null
+        }
+      ]
+    },
+    {
+      "personId": "00000000-0000-4000-8000-000000000004",
+      "startDate": "2026-02-01",
+      "endDate": null,
+      "groupIds": ["00000000-0000-4000-8000-000000000201"],
+      "terms": [
+        {
+          "id": "00000000-0000-4000-8000-000000005006",
+          "personId": "00000000-0000-4000-8000-000000000004",
+          "effectiveFrom": "2026-01-01",
+          "basis": "hourly",
+          "amountMinor": 300,
+          "currency": "USD",
+          "perKmMinor": null,
+          "routeId": "00000000-0000-4000-8000-000000000103",
+          "paidVacations": false,
+          "paidHolidays": false,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": null,
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000005007",
+          "personId": "00000000-0000-4000-8000-000000000004",
+          "effectiveFrom": "2026-12-16",
+          "basis": "hourly",
+          "amountMinor": 333,
+          "currency": "USD",
+          "perKmMinor": null,
+          "routeId": "00000000-0000-4000-8000-000000000103",
+          "paidVacations": false,
+          "paidHolidays": false,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": null,
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "rules": [],
+      "inputs": {
+        "days": [],
+        "hours": [
+          {
+            "from": "2026-12-01",
+            "to": "2026-12-15",
+            "quantity": "54.5"
+          },
+          {
+            "from": "2026-12-16",
+            "to": "2026-12-31",
+            "quantity": "40.25"
+          }
+        ],
+        "units": [],
+        "absences": [],
+        "missedDays": null,
+        "invoice": null,
+        "personId": "00000000-0000-4000-8000-000000000004",
+        "period": "2026-12"
+      },
+      "adjustments": []
+    },
+    {
+      "personId": "00000000-0000-4000-8000-000000000005",
+      "startDate": null,
+      "endDate": null,
+      "groupIds": ["00000000-0000-4000-8000-000000000202"],
+      "terms": [
+        {
+          "id": "00000000-0000-4000-8000-000000005008",
+          "personId": "00000000-0000-4000-8000-000000000005",
+          "effectiveFrom": "2026-01-01",
+          "basis": "per_unit",
+          "amountMinor": 2500,
+          "currency": "EUR",
+          "perKmMinor": 19,
+          "routeId": "00000000-0000-4000-8000-000000000102",
+          "paidVacations": false,
+          "paidHolidays": false,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": null,
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "rules": [],
+      "inputs": {
+        "days": [],
+        "hours": [],
+        "units": [
+          {
+            "from": "2026-12-01",
+            "to": "2026-12-15",
+            "quantity": "7",
+            "km": "200"
+          },
+          {
+            "from": "2026-12-16",
+            "to": "2026-12-31",
+            "quantity": "5",
+            "km": "140.5"
+          }
+        ],
+        "absences": [],
+        "missedDays": null,
+        "invoice": null,
+        "personId": "00000000-0000-4000-8000-000000000005",
+        "period": "2026-12"
+      },
+      "adjustments": []
+    },
+    {
+      "personId": "00000000-0000-4000-8000-000000000006",
+      "startDate": "2026-01-01",
+      "endDate": null,
+      "groupIds": ["00000000-0000-4000-8000-000000000203"],
+      "terms": [],
+      "rules": [],
+      "inputs": {
+        "days": [],
+        "hours": [],
+        "units": [],
+        "absences": [],
+        "missedDays": null,
+        "invoice": {
+          "amountMinor": 145000,
+          "currency": "EUR",
+          "attachmentId": null,
+          "note": "December invoice"
+        },
+        "personId": "00000000-0000-4000-8000-000000000006",
+        "period": "2026-12"
+      },
+      "adjustments": []
+    },
+    {
+      "personId": "00000000-0000-4000-8000-000000000007",
+      "startDate": "2026-11-01",
+      "endDate": null,
+      "groupIds": ["00000000-0000-4000-8000-000000000202"],
+      "terms": [],
+      "rules": [],
+      "inputs": null,
+      "adjustments": []
+    },
+    {
+      "personId": "00000000-0000-4000-8000-000000000008",
+      "startDate": "2024-01-01",
+      "endDate": "2026-12-18",
+      "groupIds": ["00000000-0000-4000-8000-000000000201"],
+      "terms": [
+        {
+          "id": "00000000-0000-4000-8000-000000005001",
+          "personId": "00000000-0000-4000-8000-000000000008",
+          "effectiveFrom": "2026-01-01",
+          "basis": "monthly",
+          "amountMinor": 90000,
+          "currency": "USD",
+          "perKmMinor": null,
+          "routeId": "00000000-0000-4000-8000-000000000103",
+          "paidVacations": false,
+          "paidHolidays": false,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": null,
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000005009",
+          "personId": "00000000-0000-4000-8000-000000000008",
+          "effectiveFrom": "2026-01-01",
+          "basis": "monthly",
+          "amountMinor": 95000,
+          "currency": "USD",
+          "perKmMinor": null,
+          "routeId": "00000000-0000-4000-8000-000000000103",
+          "paidVacations": false,
+          "paidHolidays": false,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": "00000000-0000-4000-8000-000000005001",
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000005010",
+          "personId": "00000000-0000-4000-8000-000000000008",
+          "effectiveFrom": "2026-12-10",
+          "basis": "monthly",
+          "amountMinor": 100000,
+          "currency": "USD",
+          "perKmMinor": null,
+          "routeId": "00000000-0000-4000-8000-000000000103",
+          "paidVacations": false,
+          "paidHolidays": false,
+          "timePolicy": null,
+          "reason": "",
+          "corrects": null,
+          "fromRaiseRuleId": null,
+          "raiseStepOn": null,
+          "createdBy": null,
+          "createdByAgentId": null,
+          "createdAt": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "rules": [],
+      "inputs": null,
+      "adjustments": []
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "00000000-0000-4000-8000-000000000201",
+      "timePolicy": "monitor",
+      "defaultRouteId": "00000000-0000-4000-8000-000000000103"
+    },
+    {
+      "groupId": "00000000-0000-4000-8000-000000000202",
+      "timePolicy": "deduct",
+      "defaultRouteId": "00000000-0000-4000-8000-000000000102"
+    },
+    {
+      "groupId": "00000000-0000-4000-8000-000000000203",
+      "timePolicy": "monitor",
+      "defaultRouteId": "00000000-0000-4000-8000-000000000104"
+    }
+  ],
+  "routes": [
+    {
+      "routeId": "00000000-0000-4000-8000-000000000101",
+      "kind": "direct",
+      "payCurrency": "USD",
+      "fundingCurrency": null,
+      "fxSource": null,
+      "commissionPercent": "0",
+      "commissionFixedMinor": 0
+    },
+    {
+      "routeId": "00000000-0000-4000-8000-000000000102",
+      "kind": "direct",
+      "payCurrency": "EUR",
+      "fundingCurrency": null,
+      "fxSource": null,
+      "commissionPercent": "0",
+      "commissionFixedMinor": 0,
+      "payerUserId": "00000000-0000-4000-8000-000000000501"
+    },
+    {
+      "routeId": "00000000-0000-4000-8000-000000000103",
+      "kind": "via_intermediary",
+      "payCurrency": "USD",
+      "fundingCurrency": "EUR",
+      "fxSource": "airwallex",
+      "commissionPercent": "0.5",
+      "commissionFixedMinor": 150,
+      "payerUserId": "00000000-0000-4000-8000-000000000501",
+      "intermediaryUserId": "00000000-0000-4000-8000-000000000502"
+    },
+    {
+      "routeId": "00000000-0000-4000-8000-000000000104",
+      "kind": "invoice",
+      "payCurrency": "EUR",
+      "fundingCurrency": null,
+      "fxSource": null,
+      "commissionPercent": "0",
+      "commissionFixedMinor": 0
+    }
+  ],
+  "quotes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000601",
+      "base": "EUR",
+      "quote": "USD",
+      "rate": "1.087015",
+      "source": "airwallex",
+      "rateAt": "2026-12-24T08:00:00Z",
+      "label": "Airwallex, 24 Dec 2026 09:00"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000602",
+      "base": "EUR",
+      "quote": "USD",
+      "rate": "1.0801",
+      "source": "ecb",
+      "rateAt": "2026-12-23T15:00:00Z",
+      "label": "ECB, 23 Dec 2026"
+    }
+  ],
+  "routeIssues": [
+    {
+      "routeId": "00000000-0000-4000-8000-000000000103",
+      "code": "fx_deviation"
+    }
+  ]
+}

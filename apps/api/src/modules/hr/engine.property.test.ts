@@ -19,6 +19,7 @@ import {
   type HrQuantityEntry,
   type HrRaiseRule,
   type HrTerms,
+  type HrTimeDay,
 } from "@ocw/contracts";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -433,6 +434,291 @@ describe("HR engine properties", () => {
         },
       ),
     );
+  });
+});
+
+// ── 07.20 (PD-02, D-24, D-25, T-07.20-07-02/03): time facts ───────────────────────────────────────────────────────
+
+describe("HR engine properties: 07.19-shaped inputs (PD-02)", () => {
+  it("gives the same output with the new optional fields absent or explicitly undefined, and no time line", () => {
+    fc.assert(
+      fc.property(inputArb, (input) => {
+        const explicit = {
+          ...input,
+          timeCutoff: undefined,
+          timeFrom: undefined,
+          timeRules: undefined,
+          calendars: undefined,
+          groups: input.groups.map((g) => ({ ...g, schedule: undefined })),
+          people: input.people.map((p) => ({
+            ...p,
+            time: undefined,
+            absenceDays: undefined,
+            calendarId: undefined,
+          })),
+        } as HrEngineInput;
+        const out = computeMonth(input);
+        expect(JSON.stringify(computeMonth(explicit))).toBe(JSON.stringify(out));
+        expect(out.lines.some((l) => l.source === "time")).toBe(false);
+      }),
+    );
+  });
+});
+
+const TIME_GROUP = uuid(250);
+const TIME_ROUTE = uuid(150);
+const TIME_CAL = uuid(350);
+
+/** One person on time facts: monthly, daily or hourly terms, clock days, absences and holidays (bounded). */
+const timeInputArb = (policy: "monitor" | "deduct", bases: readonly ("monthly" | "daily" | "hourly")[]) =>
+  periodArb.chain((period) => {
+    const days = daysInMonth(period);
+    const offset = fc.integer({ min: 0, max: days - 1 });
+    return fc
+      .record({
+        cutoff: offset,
+        timeFrom: fc.option(offset, { nil: null }),
+        start: fc.option(fc.integer({ min: -40, max: days - 1 }), { nil: null }),
+        basis: fc.constantFrom(...bases),
+        amount: fc.integer({ min: 1, max: 5_000_000 }),
+        change: fc.option(fc.record({ day: offset, amount: fc.integer({ min: 1, max: 5_000_000 }) }), {
+          nil: null,
+        }),
+        paidHolidays: fc.boolean(),
+        weeklyMinutes: fc.option(fc.integer({ min: 60, max: 3000 }), { nil: null }),
+        workDays: fc.uniqueArray(fc.integer({ min: 1, max: 7 }), { minLength: 1, maxLength: 7 }),
+        dailyMinutes: fc.integer({ min: 60, max: 720 }),
+        holidays: fc.uniqueArray(offset, { maxLength: 4 }),
+        clock: fc.uniqueArray(
+          fc.record({
+            day: offset,
+            workedMinutes: fc.integer({ min: 0, max: 900 }),
+            longestBreakMinutes: fc.integer({ min: 0, max: 200 }),
+            closed: fc.boolean(),
+            invalid: fc.boolean(),
+          }),
+          { selector: (d) => d.day, maxLength: 31 },
+        ),
+        absences: fc.uniqueArray(
+          fc.record({
+            day: offset,
+            typeKey: fc.constantFrom("vacation", "sick", "unpaid", "study_leave"),
+            paid: fc.boolean(),
+            half: fc.boolean(),
+            reducesMonthly: fc.boolean(),
+          }),
+          { selector: (a) => a.day, maxLength: 6 },
+        ),
+        rules: fc.record({
+          minWorkedMinutes: fc.integer({ min: 0, max: 600 }),
+          weeklyDeviationPercent: fc.integer({ min: 1, max: 100 }),
+          longDayMinutes: fc.integer({ min: 60, max: 1440 }),
+          longBreakMinutes: fc.integer({ min: 15, max: 1440 }),
+        }),
+      })
+      .map((d): HrEngineInput => {
+        const date = (o: number) => addDays(`${period}-01`, o);
+        const personId = uuid(1);
+        const row = (id: number, effectiveFrom: string, amount: number): HrTerms => ({
+          id: uuid(id),
+          personId,
+          effectiveFrom,
+          basis: d.basis,
+          amountMinor: amount,
+          currency: "USD",
+          perKmMinor: null,
+          routeId: TIME_ROUTE,
+          paidVacations: false,
+          paidHolidays: d.paidHolidays,
+          timePolicy: null,
+          reason: "",
+          corrects: null,
+          fromRaiseRuleId: null,
+          raiseStepOn: null,
+          createdBy: null,
+          createdByAgentId: null,
+          createdAt: CREATED[0],
+          ...(d.weeklyMinutes === null ? {} : { weeklyMinutes: d.weeklyMinutes }),
+        });
+        const terms = [row(10_001, "2019-01-01", d.amount)];
+        if (d.change) terms.push(row(10_002, date(d.change.day), d.change.amount));
+        return {
+          engineVersion: HR_ENGINE_VERSION,
+          period,
+          people: [
+            {
+              personId,
+              startDate: d.start === null ? null : date(d.start),
+              endDate: null,
+              groupIds: [TIME_GROUP],
+              terms,
+              rules: [],
+              inputs: null,
+              adjustments: [],
+              time: {
+                days: d.clock.map((c) => ({
+                  date: date(c.day),
+                  workedMinutes: c.workedMinutes,
+                  breakMinutes: c.longestBreakMinutes,
+                  longestBreakMinutes: c.longestBreakMinutes,
+                  closed: c.closed,
+                  invalid: c.invalid,
+                })),
+              },
+              absenceDays: d.absences.map((a) => ({
+                date: date(a.day),
+                typeKey: a.typeKey,
+                paid: a.typeKey === "unpaid" ? false : a.paid,
+                half: a.half,
+                reducesMonthly: a.reducesMonthly,
+              })),
+              calendarId: TIME_CAL,
+            },
+          ],
+          groups: [
+            {
+              groupId: TIME_GROUP,
+              timePolicy: policy,
+              defaultRouteId: TIME_ROUTE,
+              schedule: { workDays: [...d.workDays].sort((a, b) => a - b), dailyMinutes: d.dailyMinutes },
+            },
+          ],
+          routes: [
+            {
+              routeId: TIME_ROUTE,
+              kind: "direct",
+              payCurrency: "USD",
+              fundingCurrency: null,
+              fxSource: null,
+              commissionPercent: "0",
+              commissionFixedMinor: 0,
+            },
+          ],
+          quotes: [],
+          timeCutoff: date(d.cutoff),
+          ...(d.timeFrom === null ? {} : { timeFrom: date(d.timeFrom) }),
+          timeRules: d.rules,
+          calendars: [{ calendarId: TIME_CAL, dates: d.holidays.map(date) }],
+        };
+      });
+  });
+
+const withDays = (input: HrEngineInput, map: (days: HrTimeDay[]) => HrTimeDay[]): HrEngineInput => ({
+  ...input,
+  people: input.people.map((p) => ({ ...p, time: { days: map(p.time?.days ?? []) } })),
+});
+
+const deductionTotal = (input: HrEngineInput) =>
+  computeMonth(input)
+    .lines.filter((l) => l.kind === "deduction" && l.source === "time")
+    .reduce((sum, l) => sum - l.amountMinor, 0);
+
+describe("HR engine properties: time facts (D-24, D-25)", () => {
+  it("on monitor, pay never depends on the clock days (fixed and daily terms)", () => {
+    fc.assert(
+      fc.property(timeInputArb("monitor", ["monthly", "daily"]), (input) => {
+        const without = withDays(input, () => []);
+        expect(computeMonth(input).lines).toEqual(computeMonth(without).lines);
+      }),
+    );
+  });
+
+  it("decides the policy per day: clock days under a monitor terms row never change pay (review HI-02)", () => {
+    const policyArb = fc.constantFrom("monitor" as const, "deduct" as const, null);
+    fc.assert(
+      fc.property(
+        timeInputArb("deduct", ["monthly", "daily"]),
+        policyArb,
+        policyArb,
+        (base, first, second) => {
+          const input: HrEngineInput = {
+            ...base,
+            people: base.people.map((p) => ({
+              ...p,
+              terms: p.terms.map((t, i) => ({ ...t, timePolicy: i === 0 ? first : second })),
+            })),
+          };
+          const rows = [...(input.people[0]?.terms ?? [])].sort((a, b) =>
+            a.effectiveFrom < b.effectiveFrom ? -1 : a.effectiveFrom > b.effectiveFrom ? 1 : 0,
+          );
+          const policyOn = (date: string) => {
+            const row = rows.filter((t) => t.effectiveFrom <= date).at(-1);
+            return row?.timePolicy ?? "deduct";
+          };
+          const withoutMonitorDays = withDays(input, (days) =>
+            days.filter((d) => policyOn(d.date) !== "monitor"),
+          );
+          expect(computeMonth(withoutMonitorDays).lines).toEqual(computeMonth(input).lines);
+        },
+      ),
+    );
+  });
+
+  it("on deduct, adding a closed worked day never increases the deduction", () => {
+    fc.assert(
+      fc.property(
+        timeInputArb("deduct", ["monthly", "daily"]),
+        fc.integer({ min: 0, max: 30 }),
+        (input, offset) => {
+          const date = addDays(`${input.period}-01`, Math.min(offset, daysInMonth(input.period) - 1));
+          const worked: HrTimeDay = {
+            date,
+            workedMinutes: 1440,
+            breakMinutes: 0,
+            longestBreakMinutes: 0,
+            closed: true,
+            invalid: false,
+          };
+          const more = withDays(input, (days) => [...days.filter((d) => d.date !== date), worked]);
+          expect(deductionTotal(more)).toBeLessThanOrEqual(deductionTotal(input));
+        },
+      ),
+    );
+  });
+
+  it("emits a valid output on every basis and policy: integer amounts, breakdowns within 500 characters", () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          timeInputArb("monitor", ["monthly", "daily", "hourly"]),
+          timeInputArb("deduct", ["monthly", "daily", "hourly"]),
+        ),
+        (input) => {
+          const out = HrEngineOutput.parse(computeMonth(input));
+          for (const line of out.lines) {
+            expect(Number.isSafeInteger(line.amountMinor)).toBe(true);
+            expect(line.breakdown.length).toBeLessThanOrEqual(500);
+          }
+          const codes = out.anomalies.map((a) => `${a.code}|${a.personId}`);
+          expect(new Set(codes).size).toBe(codes.length);
+        },
+      ),
+    );
+  });
+
+  it("is not vacuous: samples reach time deductions, extra days and every time anomaly", () => {
+    const seen = new Set<string>();
+    for (const input of fc.sample(timeInputArb("deduct", ["monthly", "daily", "hourly"]), {
+      numRuns: 400,
+      seed: 11,
+    })) {
+      const out = computeMonth(input);
+      for (const line of out.lines) if (line.source === "time") seen.add(`${line.kind}`);
+      if (out.lines.some((l) => l.breakdown.includes("extra day"))) seen.add("extra");
+      for (const a of out.anomalies) seen.add(a.code);
+    }
+    for (const key of [
+      "base",
+      "deduction",
+      "extra",
+      "no_entry",
+      "unclosed_day",
+      "long_day",
+      "long_break",
+      "invalid_sequence",
+    ]) {
+      expect(seen).toContain(key);
+    }
   });
 });
 

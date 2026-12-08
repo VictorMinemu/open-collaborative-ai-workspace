@@ -104,5 +104,41 @@ describe("HR_PRESET_A", () => {
     expect(Object.isFrozen(HR_PRESET_A)).toBe(true);
     expect(Object.isFrozen(HR_PRESET_A.routes.provider)).toBe(true);
     expect(Object.isFrozen(HR_PRESET_A.groups[0]?.ladder)).toBe(true);
+    expect(Object.isFrozen(HR_PRESET_A.time.calendars[0])).toBe(true);
+  });
+});
+
+describe("HR_PRESET_A.time (07.20 D-30, D-41, PD-13, PD-17, PD-30)", () => {
+  it("sets the break types, the morning check, one calendar per group and a vacation policy shape", () => {
+    expect(HR_PRESET_A.time).toEqual({
+      timeCheckTime: "09:00",
+      breakTypes: ["Break", "Meal", "Personal"],
+      calendars: [
+        { group: "LatAm", name: "LatAm" },
+        { group: "Spain", name: "Spain" },
+      ],
+      vacationPolicy: { typeKey: "vacation", accrual: "upfront", yearStartMonth: 1 },
+    });
+    const { timeCheckTime, breakTypes } = HR_PRESET_A.time;
+    expect(HrSettingsPatch.safeParse({ timeCheckTime, breakTypes: [...breakTypes] }).success).toBe(true);
+  });
+
+  it("names a calendar for every preset group and only for them", () => {
+    expect(HR_PRESET_A.time.calendars.map((c) => c.group)).toEqual(HR_PRESET_A.groups.map((g) => g.name));
+  });
+
+  it("commits no allowance, carry-over or date (D-41: managers set the numbers, the agent asks)", () => {
+    const keys = keysOf(HR_PRESET_A.time);
+    for (const forbidden of [...FORBIDDEN_KEYS, "daysPerYearHalves", "carryOverCapHalves", "date", "dates"]) {
+      expect(keys).not.toContain(forbidden);
+    }
+    const values: unknown[] = [];
+    const walk = (v: unknown) => {
+      if (Array.isArray(v)) for (const item of v) walk(item);
+      else if (v !== null && typeof v === "object") for (const inner of Object.values(v)) walk(inner);
+      else values.push(v);
+    };
+    walk(HR_PRESET_A);
+    expect(values.some((v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v))).toBe(false);
   });
 });

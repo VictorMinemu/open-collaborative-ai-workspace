@@ -9,9 +9,11 @@ import { buildMentionEvents } from "./mentions";
 
 /**
  * 07.19-15 (HRC-08; D-21, D-29, D-30, PD-19; ADR-0054): the HR agent's tools on the Agent Channel API. Only the
- * organization's HR agent, on a person's turn, is offered the eleven `ocw_hr_*` tools; every route re-decides the stored
- * turn as its human, the tool, the agent and the per-turn bound, and answers server-rendered text built from the engine
- * and the stored rates. Real PostgreSQL + pg-boss; the FX comes from the fake source; every name and amount is fictional.
+ * organization's HR agent, on a person's turn, is offered the thirteen `ocw_hr_*` tools; every route re-decides the
+ * stored turn as its human, the tool, the agent and the per-turn bound, and answers server-rendered text built from the
+ * engine and the stored rates. 07.20-14 (HRT-05; D-29, D-32, PD-27): `ocw_hr_time` and `ocw_hr_absences` answer the
+ * clock and time off as server text. Real PostgreSQL + pg-boss; the FX comes from the fake source; every name and
+ * amount is fictional.
  */
 
 let s: HrAgentStack;
@@ -44,7 +46,7 @@ afterAll(async () => {
 });
 
 describe("the HR tool offer (D-30)", () => {
-  it("a member's DM turn of the HR agent carries the eleven HR tools with their flags", async () => {
+  it("a member's DM turn of the HR agent carries the thirteen HR tools with their flags", async () => {
     const event = await maraTurn();
     for (const name of HR_TOOL_NAMES) {
       expect(event.turn.tools).toContain(name);
@@ -394,6 +396,8 @@ describe("code review WR-02: the HR module turned off for a person holds on the 
         ["history", {}],
         ["calc", { personId: s.people.mara, period: DECEMBER }],
         ["convert", { amount: "1.00", from: "USD", to: "EUR" }],
+        ["time", {}],
+        ["absences", { year: 2031 }],
       ] as const) {
         const res = await hrCall(verb, earlier, body);
         expect(res.body, verb).toEqual({
@@ -409,5 +413,152 @@ describe("code review WR-02: the HR module turned off for a person holds on the 
       expect(on.status, JSON.stringify(on.body)).toBe(200);
     }
     expect((await hrCall("me", await maraTurn())).body).toMatchObject({ ok: true });
+  });
+});
+
+describe("07.20-14: ocw_hr_time answers the clock from the server (D-32, PD-27)", () => {
+  let tueIds: string[];
+
+  beforeAll(async () => {
+    // Mara's week of Mon 16 Nov 2026: Mon closed with a break, Tue closed with a break, Wed never clocked out.
+    const m = s.people.mara;
+    await s.tap(m, "clock_in", "2026-11-16", "09:00");
+    await s.tap(m, "break_start", "2026-11-16", "13:00");
+    await s.tap(m, "break_end", "2026-11-16", "13:30");
+    await s.tap(m, "clock_out", "2026-11-16", "17:00");
+    tueIds = [
+      await s.tap(m, "clock_in", "2026-11-17", "09:02"),
+      await s.tap(m, "break_start", "2026-11-17", "12:00"),
+      await s.tap(m, "break_end", "2026-11-17", "12:30"),
+      await s.tap(m, "clock_out", "2026-11-17", "18:00"),
+    ];
+    await s.tap(m, "clock_in", "2026-11-18", "09:00");
+  });
+
+  it("a day: in, out, breaks and worked, with the entry ids a correction names", async () => {
+    const event = await maraTurn();
+    const res = await hrCall("time", event, { date: "2026-11-17" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, personal: true });
+    const text = res.body!.text as string;
+    expect(text).toContain("Mara Quill");
+    expect(text).toContain("Tue 17 Nov 2026: in 09:02, out 18:00, breaks 30 min, worked 8 h 28 min.");
+    expect(text).toContain(`In 09:02 = ${tueIds[0]}`);
+    expect(text).toContain(`Out 18:00 = ${tueIds[3]}`);
+    const calls = await rows("select tool, decision from app.agent_tool_calls where event_id = $1", [
+      event.eventId,
+    ]);
+    expect(calls).toEqual([{ tool: "ocw_hr_time", decision: "allowed" }]);
+  });
+
+  it("a week: each day against the schedule and the total against the expected hours", async () => {
+    const res = await hrCall("time", await maraTurn(), { weekOf: "2026-11-19" });
+    expect(res.body).toMatchObject({ ok: true, personal: true });
+    const text = res.body!.text as string;
+    expect(text).toContain("Week of Mon 16 Nov 2026 for Mara Quill:");
+    expect(text).toContain("- Mon 16 Nov: 7 h 30 min of 8 h");
+    expect(text).toContain("- Tue 17 Nov: 8 h 28 min of 8 h");
+    expect(text).toContain("- Wed 18 Nov: 0 min of 8 h, no clock-out");
+    expect(text).toContain("- Sat 21 Nov: day off");
+    expect(text).toContain("Total 15 h 58 min of 40 h expected.");
+  });
+
+  it("a month: worked days, the days without a clock-out and what needs attention", async () => {
+    const res = await hrCall("time", await maraTurn(), { period: "2026-11" });
+    expect(res.body).toMatchObject({ ok: true, personal: true });
+    const text = res.body!.text as string;
+    expect(text).toContain("November 2026 for Mara Quill, counted to Mon 30 Nov:");
+    expect(text).toContain("Worked 2 days, 15 h 58 min in total.");
+    expect(text).toContain("Days without a clock-out: Wed 18 Nov.");
+    // 21 working days, 3 of them with entries: 18 without any (the first five named).
+    expect(text).toContain(
+      "No clock entry on 18 working days: Mon 2 Nov, Tue 3 Nov, Wed 4 Nov, Thu 5 Nov, Fri 6 Nov and 13 more.",
+    );
+  });
+
+  it("no argument: today and this week", async () => {
+    const res = await hrCall("time", await maraTurn());
+    expect(res.body).toMatchObject({ ok: true, personal: true });
+    expect(res.body!.text).toMatch(/^Today, \w{3} \d{1,2} \w{3} \d{4}: /);
+    expect(res.body!.text).toContain("Week of Mon ");
+  });
+
+  it("a manager reads anyone's; a member naming someone else is manager_only; no HR record is not_found", async () => {
+    const managers = await hrCall("time", await adaTurn(), { personId: s.people.mara, date: "2026-11-17" });
+    expect(managers.body).toMatchObject({ ok: true, personal: true });
+    expect(managers.body!.text).toContain("Tue 17 Nov 2026: in 09:02, out 18:00");
+    const member = await hrCall("time", await maraTurn(), { personId: s.people.xavi });
+    expect(member.body).toEqual({
+      ok: false,
+      code: "manager_only",
+      sentence: HR_TOOL_SENTENCES.manager_only,
+    });
+    // Naming herself is her own read.
+    const own = await hrCall("time", await maraTurn(), { personId: s.people.mara, date: "2026-11-17" });
+    expect(own.body).toMatchObject({ ok: true });
+    // Ada has no HR person of her own.
+    const none = await hrCall("time", await adaTurn(), { date: "2026-11-17" });
+    expect(none.body).toEqual({ ok: false, code: "not_found", sentence: HR_TOOL_SENTENCES.not_found });
+  });
+});
+
+describe("07.20-14: ocw_hr_absences answers balances and requests from the server (D-29, D-41)", () => {
+  it("an allowance never set reads 'no allowance set'", async () => {
+    const res = await hrCall("absences", await maraTurn(), { year: 2031 });
+    expect(res.body).toMatchObject({ ok: true, personal: true });
+    expect(res.body!.text).toContain("Time off in 2031 for Mara Quill:");
+    expect(res.body!.text).toContain("Vacation: no allowance set.");
+    expect(res.body!.text).toContain("No time-off requests in 2031.");
+  });
+
+  it("the balance left, what is requested, and each request with its status", async () => {
+    await s.allowance("vacation", s.groups.latam, 44);
+    await s.absence(s.people.mara, {
+      typeKey: "vacation",
+      from: "2031-03-03",
+      to: "2031-03-05",
+      status: "approved",
+    });
+    await s.absence(s.people.mara, {
+      typeKey: "vacation",
+      from: "2031-04-07",
+      to: "2031-04-08",
+      status: "requested",
+    });
+    const res = await hrCall("absences", await maraTurn(), { year: 2031 });
+    expect(res.body).toMatchObject({ ok: true, personal: true });
+    const text = res.body!.text as string;
+    expect(text).toContain("Vacation: 19 days left, 2 days requested.");
+    expect(text).toContain("- Vacation · Mon 3 – Wed 5 Mar 2031 · 3 working days · approved");
+    expect(text).toContain(
+      "- Vacation · Mon 7 – Tue 8 Apr 2031 · 2 working days · waiting for an HR manager",
+    );
+    // A manager reads hers; she cannot read Xavi's.
+    const managers = await hrCall("absences", await adaTurn(), { personId: s.people.mara, year: 2031 });
+    expect(managers.body!.text).toBe(text);
+    const member = await hrCall("absences", await maraTurn(), { personId: s.people.xavi, year: 2031 });
+    expect(member.body).toEqual({
+      ok: false,
+      code: "manager_only",
+      sentence: HR_TOOL_SENTENCES.manager_only,
+    });
+  });
+
+  it("the new reads count toward the per-turn bound", async () => {
+    const event = await maraTurn();
+    for (let i = 0; i < HR_TOOL_LIMITS.callsPerTurn; i += 1) {
+      const res = await hrCall(
+        i % 2 === 0 ? "time" : "absences",
+        event,
+        i % 2 === 0 ? { date: "2026-11-17" } : { year: 2031 },
+      );
+      expect(res.body?.ok, JSON.stringify(res.body)).toBe(true);
+    }
+    const over = await hrCall("absences", event, { year: 2031 });
+    expect(over.body).toEqual({
+      ok: false,
+      code: "limit_reached",
+      sentence: HR_TOOL_SENTENCES.limit_reached,
+    });
   });
 });

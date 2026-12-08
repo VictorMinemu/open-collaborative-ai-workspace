@@ -26,6 +26,8 @@ export function toPerson(r: PersonRow, groupIds: readonly string[]): HrPerson {
     groupIds: [...groupIds],
     notes: r.notes ?? "",
     createdAt: new Date(r.createdAt).toISOString(),
+    // 07.20 (D-22, PD-28): the person's own zone; null = the organization's HR zone.
+    timeZone: r.timeZone,
   };
 }
 
@@ -122,6 +124,7 @@ export async function createPerson(
       startDate,
       endDate: body.endDate,
       notes: body.notes === "" ? null : body.notes,
+      timeZone: body.timeZone ?? null,
       createdBy,
     })
     .returning();
@@ -203,6 +206,10 @@ export async function patchPerson(
   if (body.notes !== undefined && body.notes !== (row.notes ?? "")) {
     set.notes = body.notes === "" ? null : body.notes;
     changed.push("notes");
+  }
+  if (body.timeZone !== undefined && body.timeZone !== row.timeZone) {
+    set.timeZone = body.timeZone;
+    changed.push("timeZone");
   }
   const start = set.startDate ?? row.startDate;
   const end = set.endDate !== undefined ? set.endDate : row.endDate;

@@ -3296,14 +3296,17 @@ export function isConfinedTool(name: string): name is ConfinedToolName {
 // `hr-agent-channel.ts` and the HR names and flags of bot-capabilities.ts; parity: plugin-contract.test.ts
 // "07.19 hr mirror parity").
 /**
- * Contracts `hr-agent-channel.ts` (07.19, ADR-0054). The eleven `ocw_hr_*` tools post one strict body to
+ * Contracts `hr-agent-channel.ts` (07.19, ADR-0054; 07.20 D-32). The thirteen `ocw_hr_*` tools post one strict body to
  * `POST /hr/<verb>` and relay the API's server-rendered `text` verbatim, or its fixed sentence; the agent never
  * computes an amount. Unlike the lenient ids above, these bodies and answers are exactly the contracts' (uuids
  * included), so the plugin refuses locally what the API would refuse. `ocw_hr_propose.change` is a bounded opaque
  * object here (PD-18): the API parses it as `HrChange`.
  */
 
-/** Contracts `HR_TOOL_NAMES` (`BUILTIN_TOOLS.hrMe` … `hrAsk`, D-30 order): turn-scoped, never in `GET /cell`. */
+/**
+ * Contracts `HR_TOOL_NAMES` (`BUILTIN_TOOLS.hrMe` … `hrAsk` in D-30 order, then 07.20's `hrTime` and `hrAbsences`):
+ * turn-scoped, never in `GET /cell`.
+ */
 export const HR_TOOL_NAMES = [
   "ocw_hr_me",
   "ocw_hr_people",
@@ -3316,6 +3319,8 @@ export const HR_TOOL_NAMES = [
   "ocw_hr_fx_rate",
   "ocw_hr_propose",
   "ocw_hr_ask",
+  "ocw_hr_time",
+  "ocw_hr_absences",
 ] as const;
 export type HrToolName = (typeof HR_TOOL_NAMES)[number];
 
@@ -3332,6 +3337,8 @@ export const HR_TOOL_FLAGS: Readonly<Record<HrToolName, TurnToolFlags>> = {
   ocw_hr_fx_rate: { untrustedOutput: false, sideEffecting: false },
   ocw_hr_propose: { untrustedOutput: false, sideEffecting: false },
   ocw_hr_ask: { untrustedOutput: false, sideEffecting: true },
+  ocw_hr_time: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_absences: { untrustedOutput: false, sideEffecting: false },
 };
 
 /** Contracts `HR_TOOL_LIMITS` (same values). */
@@ -3346,6 +3353,8 @@ export const HR_TOOL_LIMITS = {
 
 const HR_QUERY_MAX_CHARS = 80;
 const HR_HISTORY_MONTHS_MAX = 12;
+const HR_ABSENCE_YEAR_MIN = 2000;
+const HR_ABSENCE_YEAR_MAX = 2100;
 
 /** Contracts `Id` (a uuid), `Period`, `IsoDate`, `HrCurrency`, `DecimalString`, `QuantityString`, `HrPersonStatus`, `HrTermsBasis`. */
 const HrUuid = z.uuid();
@@ -3451,6 +3460,25 @@ export const HrAskBody = z.strictObject({
   question: z.string().trim().min(1).max(HR_TOOL_LIMITS.questionMaxChars),
 });
 
+/** Contracts `HrTimeBody` (07.20 D-32): at most one of `date`, `weekOf` and `period`. */
+export const HrTimeBody = z
+  .strictObject({
+    ...hrTurn,
+    personId: HrUuid.optional(),
+    date: HrIsoDate.optional(),
+    weekOf: HrIsoDate.optional(),
+    period: HrPeriod.optional(),
+  })
+  .refine((b) => [b.date, b.weekOf, b.period].filter((v) => v !== undefined).length <= 1, {
+    message: "name at most one of date, weekOf and period",
+  });
+/** Contracts `HrAbsencesBody` (07.20 D-32). */
+export const HrAbsencesBody = z.strictObject({
+  ...hrTurn,
+  personId: HrUuid.optional(),
+  year: z.number().int().min(HR_ABSENCE_YEAR_MIN).max(HR_ABSENCE_YEAR_MAX).optional(),
+});
+
 /** Contracts `HrToolBody`: the body schema of each tool, in `HR_TOOL_NAMES` order. */
 export const HrToolBody = {
   ocw_hr_me: HrMeBody,
@@ -3464,6 +3492,8 @@ export const HrToolBody = {
   ocw_hr_fx_rate: HrFxRateBody,
   ocw_hr_propose: HrProposeBody,
   ocw_hr_ask: HrAskBody,
+  ocw_hr_time: HrTimeBody,
+  ocw_hr_absences: HrAbsencesBody,
 } as const satisfies { readonly [K in HrToolName]: z.ZodType };
 export type HrToolBody<K extends HrToolName = HrToolName> = z.infer<(typeof HrToolBody)[K]>;
 
@@ -3483,6 +3513,10 @@ export const HrToolRefusal = z.enum([
   "invalid",
   "no_account",
   "month_closed",
+  "correction_invalid",
+  "future_time",
+  "absence_overlap",
+  "not_pending",
 ]);
 export type HrToolRefusal = z.infer<typeof HrToolRefusal>;
 
@@ -3505,6 +3539,10 @@ export const HR_TOOL_SENTENCES: Readonly<Record<HrToolRefusal, string>> = {
   invalid: "That request is not valid. Check the arguments and try again.",
   no_account: "That person has no account in this workspace, so I cannot message them.",
   month_closed: "That month is closed and cannot change. Propose an adjustment in a later month instead.",
+  correction_invalid: "That change would leave the day out of order. Check the times with the person.",
+  future_time: "That time is in the future. Ask the person when they really finished.",
+  absence_overlap: "The person already has time off on some of those days.",
+  not_pending: "That request was already decided or cancelled.",
 };
 
 /** Contracts `HrToolAnswer`: server-rendered text (relayed verbatim) or a refusal with its sentence. */

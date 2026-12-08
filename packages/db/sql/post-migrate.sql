@@ -1468,3 +1468,380 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.hr_confirmed_months(uuid[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.hr_confirmed_months(uuid[]) TO ocw_app;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 07.20 HR time and absences (ADR-0055; D-21, D-26, D-35, D-42, PD-08, PD-09, PD-11, PD-17, PD-21). Layered ON TOP of
+-- the tenant loop like 07.19's section: every policy here is RESTRICTIVE (ANDs with `tenant_isolation`, never widens),
+-- keyed on the same three predicates (user-less, the HR lens, me). The 07.19 lens-only write loop above is untouched:
+-- these seven tables are outside it, because a person writes their own clock taps and requests (D-35).
+
+-- Append-only history (D-20, D-21, PD-08, PD-17): a clock event is never updated or deleted (a correction appends facts
+-- and void markers); a correction, an absence and a holiday are never deleted (status moves; a holiday is
+-- soft-removed). TRUNCATE ignores RLS, so the app role truncates none of the seven.
+REVOKE UPDATE, DELETE, TRUNCATE ON app.hr_time_events FROM ocw_app;
+REVOKE DELETE, TRUNCATE ON app.hr_time_corrections, app.hr_absences, app.hr_holidays FROM ocw_app;
+REVOKE TRUNCATE ON app.hr_absence_types, app.hr_absence_policies, app.hr_calendars FROM ocw_app;
+
+-- Configuration (D-28, D-30, D-41, PD-12, PD-13, PD-17): absence types, policies, calendars and holidays are read by
+-- every member (the balance, the request dialog and the calendar show them; no read policy beyond the tenant's) and
+-- written only through the lens or by a user-less transaction (setup, jobs). Separate write policies, as 07.19's.
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['hr_absence_types', 'hr_absence_policies', 'hr_calendars', 'hr_holidays'] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS hr_manage_insert ON app.%I', t);
+    EXECUTE format('DROP POLICY IF EXISTS hr_manage_update ON app.%I', t);
+    EXECUTE format('DROP POLICY IF EXISTS hr_manage_delete ON app.%I', t);
+    EXECUTE format(
+      'CREATE POLICY hr_manage_insert ON app.%I AS RESTRICTIVE FOR INSERT '
+      'WITH CHECK (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+    EXECUTE format(
+      'CREATE POLICY hr_manage_update ON app.%I AS RESTRICTIVE FOR UPDATE '
+      'USING (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'') '
+      'WITH CHECK (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+    EXECUTE format(
+      'CREATE POLICY hr_manage_delete ON app.%I AS RESTRICTIVE FOR DELETE '
+      'USING (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+  END LOOP;
+END
+$$;
+
+-- Own-person tables (D-21, D-35, PD-27): clock events, corrections and absences are read by the person whose
+-- `hr_people.user_id` is the caller, by the lens and by user-less transactions. Separate per command (07.19's reason: a
+-- FOR ALL policy's USING would let a person DELETE; DELETE is revoked anyway). A person inserts only their own rows:
+-- a tap from the sidebar or the panel, or a fact of their own correction (the guard below decides whether they may
+-- apply it); a correction they request (pending, undecided); an absence they propose or request (never approved).
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['hr_time_events', 'hr_time_corrections', 'hr_absences'] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS hr_own_read ON app.%I', t);
+    EXECUTE format('DROP POLICY IF EXISTS hr_own_insert ON app.%I', t);
+    EXECUTE format('DROP POLICY IF EXISTS hr_own_update ON app.%I', t);
+    EXECUTE format(
+      'CREATE POLICY hr_own_read ON app.%1$I AS RESTRICTIVE FOR SELECT '
+      'USING (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'' '
+      'OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = %1$I.person_id '
+      'AND p.user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid))', t);
+  END LOOP;
+END
+$$;
+CREATE POLICY hr_own_insert ON app.hr_time_events AS RESTRICTIVE FOR INSERT
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR (((source IN ('sidebar', 'panel') AND kind <> 'void' AND voids IS NULL AND correction_id IS NULL)
+              OR (source = 'correction' AND correction_id IS NOT NULL))
+             AND EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_time_events.person_id
+                         AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid)));
+CREATE POLICY hr_own_insert ON app.hr_time_corrections AS RESTRICTIVE FOR INSERT
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR (status = 'pending' AND decided_by_user_id IS NULL
+             AND requested_by_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+             AND EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_time_corrections.person_id
+                         AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid)));
+CREATE POLICY hr_own_insert ON app.hr_absences AS RESTRICTIVE FOR INSERT
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR (status IN ('proposed', 'requested') AND decided_by_user_id IS NULL
+             AND requested_by_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+             AND EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_absences.person_id
+                         AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid)));
+-- Updates choose rows only (own, lens, user-less); which transitions a person may make is the guards' (below).
+CREATE POLICY hr_own_update ON app.hr_time_corrections AS RESTRICTIVE FOR UPDATE
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_time_corrections.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid))
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_time_corrections.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+CREATE POLICY hr_own_update ON app.hr_absences AS RESTRICTIVE FOR UPDATE
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_absences.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid))
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_absences.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+
+-- Whether a person's day needs a manager to apply a correction (D-42, PD-09): their effective time policy that day is
+-- `deduct`, or the terms in force that day are hourly (pay depends on the clock). Effective policy: the terms in force
+-- (latest `effective_from` on or before the day, then `created_at`, then `id`, skipping a row another row corrects, as
+-- the engine does: review ME-04) when they set one, else the person's
+-- first group by id, else `monitor`. The database backstop of the correction guards and the API's authority;
+-- `needsManagerApproval` in the contracts states the same rule. Only rows of the caller's tenant
+-- (`app.organization_id`; another tenant's person, or no tenant, is `false` = nothing found). SECURITY DEFINER as
+-- ocw_migrator (a person reads their own terms and groups anyway; the guard runs under any caller), fixed search_path,
+-- schema-qualified tables, a boolean only.
+CREATE OR REPLACE FUNCTION app.hr_needs_manager(p_person uuid, p_day date) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH terms AS (
+    SELECT t.basis, t.time_policy FROM app.hr_terms t
+     WHERE t.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+       AND t.person_id = p_person AND t.effective_from <= p_day
+       AND NOT EXISTS (SELECT 1 FROM app.hr_terms c
+                        WHERE c.organization_id = t.organization_id AND c.corrects = t.id)
+     ORDER BY t.effective_from DESC, t.created_at DESC, t.id DESC
+     LIMIT 1
+  ), grp AS (
+    SELECT g.time_policy FROM app.hr_person_groups pg
+      JOIN app.hr_groups g ON g.organization_id = pg.organization_id AND g.id = pg.group_id
+     WHERE pg.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+       AND pg.person_id = p_person
+     ORDER BY g.id
+     LIMIT 1
+  )
+  SELECT coalesce((SELECT time_policy FROM terms), (SELECT time_policy FROM grp), 'monitor') = 'deduct'
+      OR coalesce((SELECT basis = 'hourly' FROM terms), false)
+$fn$;
+REVOKE ALL ON FUNCTION app.hr_needs_manager(uuid, date) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.hr_needs_manager(uuid, date) TO ocw_app;
+
+-- Clock event integrity (D-21, PD-08, PD-09; threats T-07.20-02-03, -06). BEFORE INSERT, for everyone (the lens
+-- included): a void names an event of the same person and day that is not itself a void; a correction's fact names a
+-- pending correction of the same person and is written on the corrected day. A user's transaction without the lens
+-- applies only a correction at the person's step on a day that needs no manager (`app.hr_needs_manager`): a deduct or
+-- hourly day is applied by a manager; and it writes only the facts the correction states (its voids, its additions by
+-- kind and break type, each once; review LO-03). A user's own tap (sidebar or panel, without the lens) is a plain tap:
+-- never a void or a correction fact (also the insert policy's and the checks'), recorded at the server's time (PD-03:
+-- `at` within a minute of `clock_timestamp()`, LO-06) on today's person-local day (the server's UTC date −2 … +1 days
+-- covers every zone and a session started up to 16 h earlier, PD-04). The lens and user-less transactions (a manager's
+-- record, jobs) are free.
+-- SECURITY INVOKER: it reads the voided event and the correction under the caller's own policies, so a member never
+-- even sees another person's rows.
+CREATE OR REPLACE FUNCTION app.hr_time_event_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_person uuid;
+  v_kind text;
+  v_day date;
+  v_status text;
+  v_step text;
+  v_add jsonb;
+  v_void_ids uuid[];
+  v_today date := (now() AT TIME ZONE 'UTC')::date;
+  v_self boolean := nullif(current_setting('app.user_id', true), '') IS NOT NULL
+                    AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage';
+BEGIN
+  IF v_self AND NEW.source <> 'correction' THEN
+    IF NEW.kind = 'void' OR NEW.voids IS NOT NULL OR NEW.correction_id IS NOT NULL THEN
+      RAISE EXCEPTION 'hr: a tap is never a correction' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- Review LO-06: the statement's clock, not the transaction start; the API stamps `at` after the person's clock lock,
+    -- so a tap that waited behind a slow correction is still on time.
+    IF NEW.at < clock_timestamp() - interval '1 minute' OR NEW.at > clock_timestamp() + interval '1 minute' THEN
+      RAISE EXCEPTION 'hr: a tap is recorded at the server''s time' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.local_date < v_today - 2 OR NEW.local_date > v_today + 1 THEN
+      RAISE EXCEPTION 'hr: a tap belongs to today' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END IF;
+  IF v_self AND NEW.source = 'correction' AND NEW.correction_id IS NULL THEN
+    RAISE EXCEPTION 'hr: a correction fact names its correction' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.voids IS NOT NULL THEN
+    SELECT e.person_id, e.kind, e.local_date INTO v_person, v_kind, v_day FROM app.hr_time_events e
+     WHERE e.organization_id = NEW.organization_id AND e.id = NEW.voids;
+    IF NOT FOUND OR v_person <> NEW.person_id OR v_kind = 'void' OR v_day <> NEW.local_date THEN
+      RAISE EXCEPTION 'hr: a void names an event of the same person and day' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF NEW.correction_id IS NOT NULL THEN
+    SELECT c.person_id, c.local_date, c.status, c.step, c.add, c.void_ids
+      INTO v_person, v_day, v_status, v_step, v_add, v_void_ids
+      FROM app.hr_time_corrections c
+     WHERE c.organization_id = NEW.organization_id AND c.id = NEW.correction_id;
+    IF NOT FOUND OR v_person <> NEW.person_id OR v_status <> 'pending' OR v_day <> NEW.local_date THEN
+      RAISE EXCEPTION 'hr: a correction fact names a pending correction of the same person and day'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_self AND (v_step <> 'person' OR app.hr_needs_manager(NEW.person_id, v_day)) THEN
+      RAISE EXCEPTION 'hr: a manager applies this correction' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- Review LO-03: a person writes only what their correction states: a void of an event it names, once; an addition
+    -- of a kind (and break type) it adds, no more times than it adds it. Facts already written by this statement or
+    -- transaction count (a row-level BEFORE trigger sees the rows inserted before it).
+    IF v_self THEN
+      IF NEW.kind = 'void' THEN
+        IF NOT (NEW.voids = ANY (v_void_ids))
+           OR EXISTS (SELECT 1 FROM app.hr_time_events e
+                       WHERE e.organization_id = NEW.organization_id AND e.correction_id = NEW.correction_id
+                         AND e.voids = NEW.voids) THEN
+          RAISE EXCEPTION 'hr: a correction fact is one its correction states' USING ERRCODE = 'insufficient_privilege';
+        END IF;
+      ELSIF (SELECT count(*) FROM jsonb_array_elements(v_add) a
+              WHERE a ->> 'kind' = NEW.kind AND (a ->> 'breakType') IS NOT DISTINCT FROM NEW.break_type)
+            <= (SELECT count(*) FROM app.hr_time_events e
+                 WHERE e.organization_id = NEW.organization_id AND e.correction_id = NEW.correction_id
+                   AND e.kind = NEW.kind AND e.break_type IS NOT DISTINCT FROM NEW.break_type) THEN
+        RAISE EXCEPTION 'hr: a correction fact is one its correction states' USING ERRCODE = 'insufficient_privilege';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+
+-- Corrections are history (D-21, PD-08, PD-09; T-07.20-02-03, -05). BEFORE UPDATE: the content never changes for
+-- anyone; a decided correction (applied, rejected, cancelled) never changes; a pending one moves to applied, rejected or
+-- cancelled. A user's transaction without the lens (the person) may only: apply their own at the person's step when the
+-- day needs no manager; send it to a manager when it does (confirming, `person_confirmed_at`); reject or cancel it at
+-- the person's step; cancel it at the manager's step (a cancel only of a request of their own or a job's proposal, never a
+-- manager's, review ME-01); never name someone else as the decider. A referential action
+-- (ON DELETE SET NULL of a deleted user's id) runs nested in its RI trigger (`pg_trigger_depth() > 1`) and passes.
+CREATE OR REPLACE FUNCTION app.hr_correction_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_me uuid := nullif(current_setting('app.user_id', true), '')::uuid;
+BEGIN
+  IF pg_trigger_depth() > 1 THEN
+    RETURN NEW;
+  END IF;
+  IF (NEW.organization_id, NEW.person_id, NEW.local_date, NEW.before, NEW.add, NEW.void_ids, NEW.reason,
+      NEW.requested_by_user_id, NEW.requested_by_agent_id, NEW.via, NEW.tainted, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.organization_id, OLD.person_id, OLD.local_date, OLD.before, OLD.add, OLD.void_ids, OLD.reason,
+      OLD.requested_by_user_id, OLD.requested_by_agent_id, OLD.via, OLD.tainted, OLD.created_at) THEN
+    RAISE EXCEPTION 'hr: a correction''s content never changes' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.status <> 'pending' THEN
+    IF NEW IS DISTINCT FROM OLD THEN
+      RAISE EXCEPTION 'hr: a decided correction never changes' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF v_me IS NULL OR coalesce(current_setting('app.hr_lens', true), '') = 'manage' THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.decided_by_user_id IS DISTINCT FROM OLD.decided_by_user_id AND NEW.decided_by_user_id IS DISTINCT FROM v_me THEN
+    RAISE EXCEPTION 'hr: a person decides only as themselves' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Review ME-01: a correction someone else asked for (a manager's, through the panel or the HR agent) is theirs to
+  -- withdraw, at either step; the person withdraws only their own requests and the job's proposals (no requester).
+  IF NEW.status = 'cancelled' AND OLD.requested_by_user_id IS NOT NULL AND OLD.requested_by_user_id <> v_me THEN
+    RAISE EXCEPTION 'hr: only the person who asked withdraws this correction' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.step = 'manager' THEN
+    IF NEW.status = 'cancelled'
+       OR (NEW.status = 'pending' AND NEW.step = 'manager'
+           AND NEW.person_confirmed_at IS NOT DISTINCT FROM OLD.person_confirmed_at
+           AND NEW.decided_by_user_id IS NOT DISTINCT FROM OLD.decided_by_user_id
+           AND NEW.decided_at IS NOT DISTINCT FROM OLD.decided_at) THEN
+      RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'hr: a manager applies this correction' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- At the person's step.
+  IF NEW.status = 'applied' AND app.hr_needs_manager(OLD.person_id, OLD.local_date) THEN
+    RAISE EXCEPTION 'hr: a manager applies this correction' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.status = 'pending' AND NEW.step = 'manager'
+     AND (NOT app.hr_needs_manager(OLD.person_id, OLD.local_date) OR NEW.person_confirmed_at IS NULL) THEN
+    RAISE EXCEPTION 'hr: this correction needs no manager' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+
+-- Absences are history (D-28, PD-11; T-07.20-02-04, -05). BEFORE UPDATE: the content never changes for anyone;
+-- rejected and cancelled never change; the only moves are proposed → requested | cancelled, requested → approved |
+-- rejected | cancelled, approved → cancelled. A user's transaction without the lens (the person) may only confirm a
+-- proposal (→ requested) or cancel their own proposed or requested absence, never decide it, never name someone else as
+-- the decider. Referential actions pass (`pg_trigger_depth() > 1`).
+CREATE OR REPLACE FUNCTION app.hr_absence_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_me uuid := nullif(current_setting('app.user_id', true), '')::uuid;
+BEGIN
+  IF pg_trigger_depth() > 1 THEN
+    RETURN NEW;
+  END IF;
+  IF (NEW.organization_id, NEW.person_id, NEW.type_key, NEW.from_date, NEW.to_date, NEW.half_start, NEW.half_end,
+      NEW.note, NEW.via, NEW.tainted, NEW.requested_by_user_id, NEW.requested_by_agent_id, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.organization_id, OLD.person_id, OLD.type_key, OLD.from_date, OLD.to_date, OLD.half_start, OLD.half_end,
+      OLD.note, OLD.via, OLD.tainted, OLD.requested_by_user_id, OLD.requested_by_agent_id, OLD.created_at) THEN
+    RAISE EXCEPTION 'hr: an absence''s content never changes' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.status IN ('rejected', 'cancelled') THEN
+    IF NEW IS DISTINCT FROM OLD THEN
+      RAISE EXCEPTION 'hr: a decided absence never changes' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.status <> OLD.status
+     AND (OLD.status, NEW.status) NOT IN (('proposed', 'requested'), ('proposed', 'cancelled'),
+                                          ('requested', 'approved'), ('requested', 'rejected'),
+                                          ('requested', 'cancelled'), ('approved', 'cancelled')) THEN
+    RAISE EXCEPTION 'hr: this absence cannot move there' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF v_me IS NULL OR coalesce(current_setting('app.hr_lens', true), '') = 'manage' THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.decided_by_user_id IS DISTINCT FROM OLD.decided_by_user_id AND NEW.decided_by_user_id IS DISTINCT FROM v_me THEN
+    RAISE EXCEPTION 'hr: a person decides only as themselves' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.status = 'approved' OR NEW.status IN ('approved', 'rejected') THEN
+    RAISE EXCEPTION 'hr: a manager decides this absence' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.hr_time_event_guard() FROM PUBLIC;
+REVOKE ALL ON FUNCTION app.hr_correction_guard() FROM PUBLIC;
+REVOKE ALL ON FUNCTION app.hr_absence_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER hr_time_event_guard BEFORE INSERT ON app.hr_time_events
+  FOR EACH ROW EXECUTE FUNCTION app.hr_time_event_guard();
+CREATE OR REPLACE TRIGGER hr_correction_guard BEFORE UPDATE ON app.hr_time_corrections
+  FOR EACH ROW EXECUTE FUNCTION app.hr_correction_guard();
+CREATE OR REPLACE TRIGGER hr_absence_guard BEFORE UPDATE ON app.hr_absences
+  FOR EACH ROW EXECUTE FUNCTION app.hr_absence_guard();
+
+-- A person's own clock start (07.20 review HI-01). BEFORE INSERT OR UPDATE OF user_id on `hr_people`: the first time a
+-- record gets an account, `clock_start` becomes that day in the person's zone (else the organization's HR zone, else
+-- UTC); once set a re-link keeps it (the API never writes the column). The engine counts the person's clock from the
+-- earlier of it and their first tap, never before the organization's `clock_from`, so the days before someone could
+-- clock are never missed work. SECURITY INVOKER: it reads the tenant's own settings row under the writer's policies
+-- (the lens or a user-less transaction).
+CREATE OR REPLACE FUNCTION app.hr_person_clock_start() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_zone text;
+BEGIN
+  IF NEW.user_id IS NOT NULL AND NEW.clock_start IS NULL THEN
+    SELECT s.time_zone INTO v_zone FROM app.hr_settings s WHERE s.organization_id = NEW.organization_id;
+    NEW.clock_start := (now() AT TIME ZONE coalesce(NEW.time_zone, v_zone, 'UTC'))::date;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.hr_person_clock_start() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER hr_person_clock_start BEFORE INSERT OR UPDATE OF user_id ON app.hr_people
+  FOR EACH ROW EXECUTE FUNCTION app.hr_person_clock_start();
+
+-- The pre-tenant read of the `hr.time_tick` 15-minute job (D-26, PD-21): organizations with HR settings. Review CR-01:
+-- every one of them, agent or not, since the tails of confirmed months settle pay without the agent (the tick follows
+-- up unclosed days and posts time notices only where an HR agent lives). Review ME-05: the least recently ticked first
+-- (`time_ticked_at`, set by each organization's tick; never ticked first), so past the batch limit every organization
+-- still gets its turn. Same shape as `due_hr_orgs`: SECURITY DEFINER as ocw_migrator, fixed search_path, limit clamped
+-- to 1..1000, across organizations by design, organization ids only; the tick re-reads each organization inside its own
+-- withTenant() transaction, where RLS applies again.
+CREATE OR REPLACE FUNCTION app.due_hr_time_orgs(p_limit integer)
+RETURNS TABLE (organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT s.organization_id FROM app.hr_settings s
+  ORDER BY s.time_ticked_at ASC NULLS FIRST, s.organization_id
+  LIMIT least(greatest(p_limit, 1), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.due_hr_time_orgs(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_hr_time_orgs(integer) TO ocw_app;
