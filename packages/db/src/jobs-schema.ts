@@ -50,6 +50,10 @@ export const JOB_QUEUE_NAMES = [
   "hr.time_tick",
   "hr.time_notify",
   "hr.time_changed",
+  // 07.21 (D-20, D-23, PD-04, PD-09, ADR-0056): the accept hook's link, the onboarding posts, the receipt posts (ids only).
+  "hr.onboarding_start",
+  "hr.onboarding_notify",
+  "hr.receipt_notify",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

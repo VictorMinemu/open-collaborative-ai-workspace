@@ -23,6 +23,8 @@ import { z } from "zod";
 const Empty = z.object({}).strict();
 /** `hr.time_changed`: the widest date range one time-fact change may cover (PD-20), in days. */
 const HR_TIME_CHANGED_MAX_DAYS = 400;
+/** `hr.time_notify`: the 07.21 agenda steps, each bound to its `hr_agenda_runs` row (`runId`). */
+const HR_AGENDA_STEPS: ReadonlySet<string> = new Set(["chase", "receipt_reminder", "raise_due"]);
 
 export const JOB_QUEUES = {
   "automation.tick": Empty,
@@ -76,10 +78,17 @@ export const JOB_QUEUES = {
       // 07.19-17: a manager's question (`step: "question"`) belongs to no month.
       monthId: Id.nullable(),
       routeId: Id.nullable(),
-      step: z.enum(["funding_send", "intermediary", "payouts_direct", "question"]),
+      // Phase 07.21 (D-25, D-27, PD-09, PD-12): `import_preview` posts an import's explanation in the manager's DM.
+      step: z.enum(["funding_send", "intermediary", "payouts_direct", "question", "import_preview"]),
       questionId: Id.nullable(),
+      // Phase 07.21: optional so every 07.19 producer's payload still parses; required for `import_preview`.
+      importId: Id.optional(),
     })
-    .strict(),
+    .strict()
+    .refine((d) => d.step !== "import_preview" || d.importId !== undefined, {
+      message: "import_preview names its import",
+      path: ["importId"],
+    }),
   // Phase 07.20 (D-26, D-40, PD-20, PD-21; ADR-0055): the 15-minute time tick reading `app.due_hr_time_orgs`, one
   // proactive time post (each step's handler and its only producer ship together, plans 06, 09, 12, 15) and one
   // time-fact change of a person over a date range (the user-less reconciliation, plan 10). Ids, closed enums and dates
@@ -98,12 +107,23 @@ export const JOB_QUEUES = {
         "managers_unclosed",
         "anomaly_digest",
         "absence_policy",
+        // Phase 07.21 (D-03, D-23, D-40, D-41, D-44, PD-11): the month's agenda, each post bound to its `hr_agenda_runs`
+        // row (once per ref).
+        "chase",
+        "receipt_reminder",
+        "raise_due",
       ]),
       questionId: Id.nullable(),
       correctionId: Id.nullable(),
       absenceId: Id.nullable(),
+      // Phase 07.21: optional so every 07.20 producer's payload still parses; required for the three agenda steps.
+      runId: Id.optional(),
     })
-    .strict(),
+    .strict()
+    .refine((d) => !HR_AGENDA_STEPS.has(d.step) || d.runId !== undefined, {
+      message: "an agenda step names its run",
+      path: ["runId"],
+    }),
   "hr.time_changed": z
     .object({ organizationId: Id, personId: Id, from: IsoDate, to: IsoDate })
     .strict()
@@ -112,6 +132,23 @@ export const JOB_QUEUES = {
       message: "range too long",
       path: ["to"],
     }),
+  // Phase 07.21 (D-20, D-23, D-24, PD-04, PD-09, PD-10; ADR-0056): the accept hook's link (user-less: the person whose
+  // invitation matches gets the new user), the onboarding posts (the invite notice, the profile ask, the managers'
+  // completeness notice) and the receipt posts (the recipient's question, the operator's problem). Ids and closed enums
+  // only: never an e-mail, a profile value, a note or a file name.
+  "hr.onboarding_start": z.object({ organizationId: Id, invitationId: Id, userId: Id }).strict(),
+  "hr.onboarding_notify": z
+    .object({
+      organizationId: Id,
+      step: z.enum(["invite", "profile_ask", "profile_status"]),
+      personId: Id,
+      proposalId: Id.nullable(),
+      userId: Id.nullable(),
+    })
+    .strict(),
+  "hr.receipt_notify": z
+    .object({ organizationId: Id, step: z.enum(["ask", "problem"]), payoutId: Id })
+    .strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
