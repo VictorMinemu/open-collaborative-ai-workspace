@@ -71,7 +71,19 @@ export function registerHrImportRoutes(
         return withHrLens(tx, perms, userOf(req), () => fn(tx));
       });
 
-  // Checked after requireUser, so the key is the user. One limiter for both ways in.
+  /**
+   * Review WR-06: the manager check as an `onRequest` hook, so a member is refused before Fastify buffers, parses and
+   * validates a body of up to `IMPORT_BODY_LIMIT`. The handler's transaction checks again with the lens.
+   */
+  const managerGate = async (req: FastifyRequest): Promise<void> => {
+    await core.db.withTenant(tenant(req), async (tx) => {
+      await perms.assertCan(req, tx, "hr.read", orgResource());
+      await requireHrManager(perms, req, tx);
+    });
+  };
+
+  // Checked after requireUser, so the key is the user. One limiter for both ways in. Both limiters run in `onRequest`
+  // (WR-06), before the body is read, so a request that would not validate still counts.
   const importLimit = app.rateLimit({
     max: HR_IMPORTS_PER_MINUTE,
     timeWindow: "1 minute",
@@ -82,12 +94,16 @@ export function registerHrImportRoutes(
     timeWindow: "1 minute",
     keyGenerator: (req: FastifyRequest) => `hr-import-preview:${req.auth?.userId ?? req.ip}`,
   });
+  /** Before the body: the user, the throttle, then the manager check (WR-06). */
+  const gated = (limit: typeof importLimit) => ({
+    config: { authz: "user" as const },
+    onRequest: [core.identity.requireUser, limit, managerGate],
+  });
 
   app.post(
     "/hr/imports",
     {
-      ...user,
-      preHandler: importLimit,
+      ...gated(importLimit),
       schema: { tags, body: HrImportCreate, response: { 200: HrImportParsed } },
     },
     async (req, reply) => {
@@ -102,9 +118,8 @@ export function registerHrImportRoutes(
   app.post(
     "/hr/imports/direct",
     {
-      ...user,
+      ...gated(importLimit),
       bodyLimit: IMPORT_BODY_LIMIT,
-      preHandler: importLimit,
       schema: { tags, body: HrImportDirectCreate, response: { 200: HrImportParsed } },
     },
     async (req, reply) => {
@@ -119,9 +134,8 @@ export function registerHrImportRoutes(
   app.post(
     "/hr/imports/:id/preview",
     {
-      ...user,
+      ...gated(previewLimit),
       bodyLimit: IMPORT_BODY_LIMIT,
-      preHandler: previewLimit,
       schema: {
         tags,
         params: IdParams,
