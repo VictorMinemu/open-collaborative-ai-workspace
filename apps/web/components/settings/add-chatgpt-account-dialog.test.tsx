@@ -25,6 +25,7 @@ import {
   SignInCodeView,
   serverSignInError,
   signInErrorText,
+  signInPageUrl,
   startServerSignInInTab,
   viewOfBotSignIn,
   viewOfDeviceSignIn,
@@ -717,6 +718,40 @@ describe("For the Work Zone: the server's Sign in with ChatGPT (07.18.1-15, D-08
       <ServerChatgptFlow {...flowProps} state={state({ address: "nope", error: "That isn't it." })} />,
     );
     expect(text(from(failed, "chatgpt-server-error"))).toContain("That isn't it.");
+  });
+
+  it("review clients IN-01: only an https sign-in page is ever opened or linked", async () => {
+    expect(signInPageUrl(AUTHORIZE)).toBe(AUTHORIZE);
+    for (const bad of [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "http://auth.openai.com/oauth/authorize",
+      "https://user:pass@auth.openai.com/oauth/authorize",
+      "not a url",
+    ]) {
+      expect(signInPageUrl(bad), bad).toBeNull();
+    }
+    // A tab opened inside the click never goes to such a page: it closes and the start fails.
+    const tab = { opener: {} as unknown, closed: false, location: { href: "" }, close: vi.fn() };
+    const open = vi.fn().mockReturnValue(tab);
+    await expect(
+      startServerSignInInTab(
+        open,
+        vi.fn().mockResolvedValue({ ...started, authorizeUrl: "javascript:alert(1)" }),
+      ),
+    ).rejects.toThrow();
+    expect(tab.location.href).toBe("");
+    expect(tab.close).toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(1);
+    // The "Open it again" link is not rendered for it either.
+    const html = render(
+      <ServerChatgptFlow
+        {...flowProps}
+        state={state({ flow: { ...started, authorizeUrl: "javascript:alert(1)" } })}
+      />,
+    );
+    expect(html).not.toContain("javascript:");
+    expect(html.match(/<a[^>]*>/)).toBeNull();
   });
 
   it("on the desktop app: waits for the browser with a way to paste instead, and no paste step yet", () => {

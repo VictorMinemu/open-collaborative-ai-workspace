@@ -274,6 +274,24 @@ const DESKTOP_FALLBACK: Record<Exclude<DesktopChatgptLoopbackResult, { ok: true 
 type OpenWindow = (url: string, target: string, features?: string) => Window | null;
 
 /**
+ * Review clients IN-01: the sign-in page the API answered, only when it is an https URL without credentials in it
+ * (or, outside a production build, the local fake on http://127.0.0.1 / localhost, as the desktop app allows in dev);
+ * else null and nothing is opened or linked. The contract's `z.url()` alone accepts `javascript:` and `data:`.
+ */
+export function signInPageUrl(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password) return null;
+  if (url.protocol === "https:") return raw;
+  const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  return process.env.NODE_ENV !== "production" && url.protocol === "http:" && loopback ? raw : null;
+}
+
+/**
  * Web: the tab opens inside the click (no popup blocker, and no way back to this page: T-07.18.1-15-02), the API
  * answers OpenAI's page, and the tab goes there. A blocked tab opens the page afterwards; a refused start closes it.
  */
@@ -285,8 +303,10 @@ export async function startServerSignInInTab(
   if (tab) tab.opener = null;
   try {
     const r = await start();
-    if (tab && !tab.closed) tab.location.href = r.authorizeUrl;
-    else open(r.authorizeUrl, "_blank", "noopener,noreferrer");
+    const page = signInPageUrl(r.authorizeUrl);
+    if (!page) throw new Error("The app couldn't open ChatGPT's sign-in page: its address is not https.");
+    if (tab && !tab.closed) tab.location.href = page;
+    else open(page, "_blank", "noopener,noreferrer");
     return r;
   } catch (err) {
     tab?.close();
@@ -966,11 +986,11 @@ export function ServerChatgptFlow({
                   Paste the address instead
                 </Button>
               </div>
-            ) : s.flow ? (
+            ) : s.flow && signInPageUrl(s.flow.authorizeUrl) ? (
               <p className="text-muted-foreground text-sm">
                 ChatGPT opened in a new tab.{" "}
                 <a
-                  href={s.flow.authorizeUrl}
+                  href={signInPageUrl(s.flow.authorizeUrl) ?? undefined}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-0.5 font-medium text-foreground underline-offset-2 hover:underline"
