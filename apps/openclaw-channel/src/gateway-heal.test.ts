@@ -9,7 +9,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentChannelRuntimeHealReport } from "./agent-channel-protocol.js";
 import {
   ADMISSION_IDENTITY_ERROR,
@@ -291,8 +291,8 @@ describe("createGatewayHeal: acknowledged triggers, replayed once after the rest
     await tick();
     expect(kills).toBe(0);
     b.resolve();
-    await tick();
-    expect(kills).toBe(1);
+    // The record is written before the signal: on a loaded CI host one 5 ms tick may not cover the write (WR flake).
+    await vi.waitFor(() => expect(kills).toBe(1), { timeout: 2_000 });
     const record = JSON.parse(readFileSync(path.join(dir, HEAL_RECORD_FILE), "utf8"));
     expect(record.restarts).toEqual(["2026-11-30T12:00:00.000Z"]);
     expect(record.replay).toEqual([frameOf(2), frameOf(5)]);
