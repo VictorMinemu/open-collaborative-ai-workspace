@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Completed 07.18.1-13-PLAN.md
-last_updated: "2026-12-08T18:33:43.335Z"
+stopped_at: Completed 07.18.1-14-PLAN.md
+last_updated: "2026-12-08T18:41:57.524Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 07.18.1 execution started
-state_head: 063c932ea79428b69952154a678bd1d9e3998920
+state_head: 036cba61c83789ad5496f963ecb43b9851f9411b
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 524
+  completed_plans: 525
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 ## Current Position
 
 Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 15 of 17
+Plan: 16 of 17
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
@@ -75,6 +75,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 07.18.1 P15 | 12min | 3 tasks | 6 files |
 | Phase 07.18.1 P12 | 14min | 3 tasks | 12 files |
 | Phase 07.18.1 P13 | 12min | 3 tasks | 9 files |
+| Phase 07.18.1 P14 | 6min | 3 tasks | 15 files |
 
 ## Accumulated Context
 
@@ -117,6 +118,7 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-13: work_zone usage rows count input as total (cache reads included, cached a subset) per ADR-0018; Anthropic input = input + cache_creation + cache_read
 - [Phase 07.18.1]: 07.18.1-13: the proxied request's requester is read in sessions.resolve when it arrives (running prompt's author, else owner) and carried on ProxySession, not at row-write time
 - [Phase 07.18.1]: 07.18.1-13: work_zone rows have no cost and add nothing to ai_usage_daily (subscription pool, recorded not billed)
+- [Phase 07.18.1]: 07.18.1-14: every device surface (Devices chip/facts, new-session dialog, bot profile, proposal view, desktop onboarding) reads accountSources through runtimeAccountState; desktop keeps a local copy of the rule (source only)
 
 ### Pending Todos
 
@@ -168,6 +170,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T18:33:42.343Z
-Stopped at: Completed 07.18.1-13-PLAN.md
+Last session: 2026-12-08T18:41:56.539Z
+Stopped at: Completed 07.18.1-14-PLAN.md
 Resume file: None
