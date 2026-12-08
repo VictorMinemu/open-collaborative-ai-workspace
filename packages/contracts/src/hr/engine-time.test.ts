@@ -609,3 +609,101 @@ describe("computeMonth with time: manual 07.19 inputs win per field (D-25)", () 
     ]);
   });
 });
+
+// ── Task 3: time anomalies (D-24) ──────────────────────────────────────────────────────────────────────────────────
+
+describe("computeMonth with time: anomalies", () => {
+  const codes = (out: ReturnType<typeof computeMonth>) => out.anomalies.map((a) => a.code);
+
+  it("flags a scheduled day without entry on deduct and on monitor, once per person and code", () => {
+    // Two missing days in two whole weeks: each week is also 20 % under its 40 h.
+    const days = workedUpToCutoff(["2027-03-12", "2027-03-17"]);
+    const expected = [
+      { code: "no_entry", personId: P, routeId: R_EUR },
+      { code: "hours_under", personId: P, routeId: R_EUR },
+    ];
+    expect(computeMonth(month([person({ time: { days } })])).anomalies).toEqual(expected);
+    const monitor = computeMonth(month([person({ groupIds: [G_MONITOR], time: { days } })]));
+    expect(monitor.anomalies).toEqual(expected);
+  });
+
+  it("flags unclosed, invalid, long days and long breaks in the contract's order", () => {
+    const days = workedUpToCutoff().map((d) => {
+      if (d.date === "2027-03-02") return { ...d, longestBreakMinutes: 130, breakMinutes: 130 };
+      if (d.date === "2027-03-03") return { ...d, workedMinutes: 750 };
+      if (d.date === "2027-03-10") return { ...d, closed: false };
+      if (d.date === "2027-03-11") return { ...d, invalid: true };
+      return d;
+    });
+    const out = computeMonth(month([person({ time: { days } })]));
+    expect(codes(out)).toEqual(["long_break", "long_day", "unclosed_day", "invalid_sequence"]);
+  });
+
+  it("expects no entry on holidays, absences or after the cutoff, nor before timeFrom", () => {
+    const days = workedUpToCutoff(["2027-03-03", "2027-03-04", "2027-03-19"]);
+    const out = computeMonth(
+      month(
+        [
+          person({
+            calendarId: CAL,
+            time: { days },
+            absenceDays: [absence("2027-03-03", "vacation", true), absence("2027-03-04", "unpaid", false)],
+          }),
+        ],
+        { calendars: [{ calendarId: CAL, dates: ["2027-03-19"] }] },
+      ),
+    );
+    expect(codes(out)).toEqual([]);
+    const late = computeMonth(
+      month([person({ time: { days: workedUpToCutoff().filter((d) => d.date >= "2027-03-08") } })], {
+        timeFrom: "2027-03-08",
+      }),
+    );
+    expect(codes(late)).toEqual([]);
+  });
+
+  it("still expects an entry on a half-day absence", () => {
+    const out = computeMonth(
+      month([
+        person({
+          time: { days: workedUpToCutoff(["2027-03-03"]) },
+          absenceDays: [absence("2027-03-03", "vacation", true, { half: true })],
+        }),
+      ]),
+    );
+    expect(codes(out)).toEqual(["no_entry"]);
+  });
+
+  it("flags a whole ISO week over or under the expected hours beyond the threshold", () => {
+    const week = (minutes: number) =>
+      workedUpToCutoff().map((d) =>
+        d.date >= "2027-03-08" && d.date <= "2027-03-12" ? { ...d, workedMinutes: minutes } : d,
+      );
+    // 5 × 564 = 47 h against 40 h expected: over by more than 15 %.
+    expect(codes(computeMonth(month([person({ time: { days: week(564) } })])))).toEqual(["hours_over"]);
+    // 5 × 552 = 46 h: exactly +15 % is not flagged (strict threshold, 07.20-01).
+    expect(codes(computeMonth(month([person({ time: { days: week(552) } })])))).toEqual([]);
+    // 5 × 400 = 33 h 20 min: under by more than 15 %.
+    expect(
+      codes(computeMonth(month([person({ groupIds: [G_MONITOR], time: { days: week(400) } })]))),
+    ).toEqual(["hours_under"]);
+  });
+
+  it("never judges a week cut by the cutoff, timeFrom or the employment", () => {
+    // 22-28 Mar is cut by the cutoff (23 Mar): two long-but-allowed days are no weekly anomaly.
+    const days = workedUpToCutoff().map((d) => (d.date >= "2027-03-22" ? { ...d, workedMinutes: 700 } : d));
+    expect(codes(computeMonth(month([person({ time: { days } })])))).toEqual([]);
+    // 1-7 Mar starts before the person does.
+    const joiner = workedUpToCutoff()
+      .filter((d) => d.date >= "2027-03-03")
+      .map((d) => (d.date <= "2027-03-05" ? { ...d, workedMinutes: 700 } : d));
+    expect(codes(computeMonth(month([person({ startDate: "2027-03-03", time: { days: joiner } })])))).toEqual(
+      [],
+    );
+  });
+
+  it("raises no time anomaly for a person without time facts", () => {
+    const out = computeMonth(month([person({ terms: [monthly()], groupIds: [G_MONITOR] })]));
+    expect(out.anomalies).toEqual([]);
+  });
+});
