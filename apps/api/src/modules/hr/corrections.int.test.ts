@@ -291,6 +291,30 @@ describe("refusals (PD-10, D-35)", () => {
     expect(early.body).toMatchObject({ error: { code: "correction_overlap" } });
   });
 
+  it("a day's summary names each break start's type, and a correction's before keeps it (07.20 LO-04)", async () => {
+    const day = addDays(today, -12);
+    await seed(ben.personId, "clock_in", day, "09:00");
+    const [meal] = await rows(
+      "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source, break_type) values ($1, $2, 'break_start', $3, $4, 'sidebar', 'Meal') returning id",
+      [orgId, ben.personId, localTimeToInstant(day, "13:00", BOGOTA), day],
+    );
+    await seed(ben.personId, "break_end", day, "14:00");
+    const view = (await dayOf(ben.client, day)).body as Json;
+    expect(view.summary.events.find((e: Json) => e.id === meal!.id)).toMatchObject({
+      kind: "break_start",
+      breakType: "Meal",
+    });
+    const res = await correct(ben.client, {
+      date: day,
+      add: [{ kind: "clock_out", time: "18:00" }],
+      reason: "Forgot to clock out",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((res.body as Json).before.events.find((e: Json) => e.id === meal!.id)).toMatchObject({
+      breakType: "Meal",
+    });
+  });
+
   it("an empty reason is 400 and nothing is written", async () => {
     const before = await rows("select count(*)::int as n from app.hr_time_corrections");
     const res = await correct(ana.client, {

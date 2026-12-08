@@ -135,6 +135,7 @@ export function daySummary(
       kind: f.kind as HrClockAction,
       time: localTimeOf(f.at, zone),
       nextDay: localDateOf(f.at, zone) > date,
+      ...(f.kind === "break_start" && f.breakType ? { breakType: f.breakType } : {}),
     })),
   };
 }
@@ -165,7 +166,13 @@ export function afterOf(
   const facts: HrTimeEventFact[] = [];
   for (const e of before.events) {
     if (change.voidIds.includes(e.id)) continue;
-    facts.push({ id: e.id, kind: e.kind, at: instantOf(date, e, zone), breakType: null, voids: null });
+    facts.push({
+      id: e.id,
+      kind: e.kind,
+      at: instantOf(date, e, zone),
+      breakType: e.breakType ?? null,
+      voids: null,
+    });
   }
   change.add.forEach((a, i) => {
     facts.push({
