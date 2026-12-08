@@ -45,9 +45,31 @@
 // Fake OpenAI Responses API (fake-responses.mjs, Phase 5): `POST /v1/responses` (SSE) and, for `fake-plan-…`
 // bearers, the ChatGPT-plan catalog on `GET /v1/models`. Every route also honours `[[slow]]` (40 deltas 100 ms
 // apart) and appends ` [images:N]` / ` [files:N]` when the last user message carries images / files (PDFs).
-// `createFakeModelServer({ onRequest })` reports `{kind, path, headers, body}` for every model request
-// (kinds: models, responses, openai, anthropic, transcription, and search for the fake SearXNG with its query string in
-// `path`).
+// `createFakeModelServer({ onRequest })` reports `{kind, path, headers, body, rawBodySha256}` for every model request
+// (kinds: models, responses, openai, anthropic, anthropic_count_tokens, anthropic_models, transcription, and search for
+// the fake SearXNG with its query string in `path`).
+//
+// Model proxy upstream (07.18.1-02): the model proxy's tests point its fixed Anthropic and OpenAI hosts here.
+//   Setup-token rule (as the real API, Pitfall 6): a `Bearer sk-ant-oat…` request to an Anthropic route without
+//     `oauth-2025-04-20` among its comma-separated `anthropic-beta` values gets 401 `authentication_error` "OAuth
+//     authentication is currently not supported."; `x-api-key` requests are unchanged.
+//   `POST /v1/messages/count_tokens` answers `{ input_tokens }`; `GET /v1/models` with an `anthropic-version` header
+//     answers Anthropic's list shape (kind `anthropic_models`; a `fake-plan-…` bearer still gets the plan catalog).
+//   `/v1/messages` and `/v1/messages/count_tokens` report `rawBodySha256`, the SHA-256 of the exact bytes received
+//     (every other report carries `rawBodySha256: null`), so a test proves a body was forwarded byte-identical.
+//   Control route `POST /__fake/upstream-behaviour` `{ provider: "anthropic" | "openai", bearer, behaviour, times? }`
+//     (204; 400 for an unknown provider or behaviour) and `DELETE /__fake/upstream-behaviour` (clear all). The
+//     behaviour applies to the next `times` requests of that bearer (absent = until cleared), before any streaming:
+//       ok            clears the bearer's entry
+//       limit_429     a plan limit: Anthropic 429 `rate_limit_error` + `anthropic-ratelimit-unified-status: rejected`,
+//                     `-reset` (epoch s), `-representative-claim: five_hour`, `retry-after: 30`; OpenAI 429
+//                     `subscription_sharing_usage_limit_exceeded`
+//       throttle_429  a transient 429 (`retry-after: 1`, never `unified-status: rejected`)
+//       auth_401      Anthropic `authentication_error`; OpenAI `subscription_sharing_invalid_user`
+//       slow_stream   keep-alives (`event: ping`; OpenAI `: ping` comments) every 100 ms for 2 s before the content
+//       hold_open     keep-alives every 100 ms until the client disconnects; that request's report then has
+//                     `aborted: true` (it is `false` while held)
+//     The registry keys on the SHA-256 of the bearer; the fake never logs, stores or echoes a bearer.
 //
 // Fake MCP server (fake-mcp.mjs): `/mcp` (streamable HTTP) and `/sse` + `/sse/messages` (HTTP+SSE), tools
 // `echo` (read-only) and `write_note` (destructive).
@@ -84,6 +106,7 @@
 // OCW_FAKE_ERP_TOKEN (optional: the bearer `/erp-mcp` requires; default `e2e-erp-token`).
 // FAKE_MODEL_DEBUG=1 (optional, off by default: log a short preview of each tool-offering request's messages,
 // to diagnose directive parsing inside a real cell; run-container-smoke.sh passes it through).
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -506,9 +529,78 @@ function readBody(req) {
   });
 }
 
-function sendJson(res, status, obj) {
-  res.writeHead(status, { "content-type": "application/json" });
+/** The exact request bytes (07.18.1-02: Anthropic routes hash them before parsing). */
+function readRawBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+const parseJson = (raw) => (raw.length ? JSON.parse(raw.toString("utf8")) : {});
+
+function sendJson(res, status, obj, headers = {}) {
+  res.writeHead(status, { "content-type": "application/json", ...headers });
   res.end(JSON.stringify(obj));
+}
+
+const OAUTH_BETA = "oauth-2025-04-20";
+
+/** True when a `Bearer sk-ant-oat…` (setup-token) request lacks the OAuth beta: Anthropic answers 401 (Pitfall 6). */
+function setupTokenWithoutBeta(headers) {
+  if (!/^sk-ant-oat/u.test(bearerFrom(headers) ?? "")) return false;
+  const beta = headers["anthropic-beta"];
+  const values = (Array.isArray(beta) ? beta.join(",") : (beta ?? "")).split(",").map((v) => v.trim());
+  return !values.includes(OAUTH_BETA);
+}
+
+/** The bearer of an Authorization header, or null (fake-responses.mjs `bearerOf`, kept here for old images). */
+function bearerFrom(headers) {
+  const m = /^Bearer\s+(\S+)$/u.exec(String(headers?.authorization ?? "").trim());
+  return m ? m[1] : null;
+}
+
+const anthropicError = (type, message) => ({ type: "error", error: { type, message } });
+
+/** Anthropic's answer for a per-bearer failure behaviour (07.18.1-02), or null for the streaming/ok ones. */
+function anthropicBehaviourError(behaviour) {
+  if (behaviour === "limit_429") {
+    return [
+      429,
+      anthropicError(
+        "rate_limit_error",
+        "This request would exceed your account's rate limit. Please try again later.",
+      ),
+      {
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-reset": String(Math.floor(Date.now() / 1000) + 3_600),
+        "anthropic-ratelimit-unified-representative-claim": "five_hour",
+        "retry-after": "30",
+      },
+    ];
+  }
+  if (behaviour === "throttle_429") {
+    return [
+      429,
+      anthropicError("rate_limit_error", "Too many requests, please retry shortly."),
+      { "retry-after": "1" },
+    ];
+  }
+  if (behaviour === "auth_401") {
+    return [401, anthropicError("authentication_error", "Invalid authentication credentials"), {}];
+  }
+  return null;
+}
+
+/** Anthropic's `GET /v1/models` list shape. */
+function anthropicModels() {
+  const data = [
+    { id: "claude-opus-fake-1", display_name: "Claude Opus (fake)" },
+    { id: "claude-sonnet-fake-1", display_name: "Claude Sonnet (fake)" },
+  ].map((m) => ({ ...m, type: "model", created_at: "2026-01-01T00:00:00Z" }));
+  return { data, has_more: false, first_id: data[0].id, last_id: data.at(-1).id };
 }
 
 /** The title reply when the instructions ask for a short title (05-10), else null. */
@@ -668,8 +760,21 @@ function openAIToolCall(res, body, call) {
   res.end();
 }
 
-async function anthropicMessages(res, body) {
+/**
+ * `opts.pingMs`: `event: ping` keep-alives every 100 ms for that long before the content (`slow_stream`); Infinity
+ * holds the request open until the client goes away (`hold_open`) and calls `opts.onAborted()` then.
+ */
+async function anthropicMessages(res, body, opts = {}) {
   capture("anthropic", body);
+  if (opts.pingMs) {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    const ping = () => `event: ping\ndata: ${JSON.stringify({ type: "ping" })}\n\n`;
+    const finished = await (fakeResponses?.pingFor(res, ping, opts.pingMs) ?? Promise.resolve(true));
+    if (!finished) {
+      opts.onAborted?.();
+      return;
+    }
+  }
   const toolCount = Array.isArray(body.tools) ? body.tools.length : 0;
   const flags = turnFlags(Array.isArray(body.messages) ? body.messages : []);
   if (flags.httpStatus) {
@@ -689,7 +794,7 @@ async function anthropicMessages(res, body) {
   const model = body.model ?? MODELS[0];
   const cache = flags.cacheRead ? { cache_read_input_tokens: flags.cacheRead } : {};
   const usage = { input_tokens: 100, output_tokens: reply.length, ...cache };
-  if (!body.stream) {
+  if (!body.stream && !res.headersSent) {
     sendJson(res, 200, {
       id,
       type: "message",
@@ -702,7 +807,8 @@ async function anthropicMessages(res, body) {
     });
     return;
   }
-  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  if (!res.headersSent)
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   const ev = (event, data) =>
     res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
   ev("message_start", {
@@ -742,12 +848,40 @@ const SANDBOXD_PREFIX = "/__sandboxd";
  * `FAKE_CLAWHUB_ARTIFACT_DIR`; `opts.onRequest({kind, path, headers, body})` sees every model request.
  */
 export function createFakeModelServer(opts = {}) {
-  const report = (kind, req, path, body) => {
+  /** Reports one model request and returns the reported object (a held request flips its `aborted` later). */
+  const report = (kind, req, path, body, extra = {}) => {
+    const entry = { kind, path, headers: { ...req.headers }, body, rawBodySha256: null, ...extra };
     try {
-      opts.onRequest?.({ kind, path, headers: { ...req.headers }, body });
+      opts.onRequest?.(entry);
     } catch {
       /* a test hook never breaks the fake */
     }
+    return entry;
+  };
+  // Per-bearer upstream behaviours (07.18.1-02), one registry per fake.
+  const behaviours = fakeResponses?.createUpstreamBehaviours() ?? null;
+  /** The Anthropic routes' common start: hash the raw body, report, apply the setup-token rule and the behaviour. */
+  const anthropicRequest = async (kind, req, res, url) => {
+    const raw = await readRawBody(req);
+    const entry = report(kind, req, url.pathname, parseJson(raw), {
+      rawBodySha256: createHash("sha256").update(raw).digest("hex"),
+    });
+    if (setupTokenWithoutBeta(req.headers)) {
+      sendJson(
+        res,
+        401,
+        anthropicError("authentication_error", "OAuth authentication is currently not supported."),
+      );
+      return null;
+    }
+    const behaviour = behaviours?.takeBehaviour("anthropic", req.headers) ?? "ok";
+    const failure = anthropicBehaviourError(behaviour);
+    if (failure) {
+      sendJson(res, failure[0], failure[1], failure[2]);
+      return null;
+    }
+    if (behaviour === "hold_open") entry.aborted = false;
+    return { entry, behaviour };
   };
   const mcp =
     createFakeMcp?.({
@@ -797,9 +931,36 @@ export function createFakeModelServer(opts = {}) {
       if (fx?.(req, res, url)) return;
       if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/healthz"))
         return sendJson(res, 200, { ok: true });
+      if (url.pathname === "/__fake/upstream-behaviour" && behaviours) {
+        if (req.method === "DELETE") {
+          behaviours.clear();
+          res.writeHead(204);
+          return void res.end();
+        }
+        if (req.method === "POST") {
+          const problem = behaviours.set(await readBody(req));
+          if (problem) return sendJson(res, 400, { error: { message: `fake-model: ${problem}` } });
+          res.writeHead(204);
+          return void res.end();
+        }
+      }
       if (req.method === "GET" && url.pathname === "/v1/models") {
+        if (fakeResponses?.isPlanBearer(req.headers)) {
+          report("models", req, url.pathname, null);
+          return sendJson(res, 200, fakeResponses.planCatalog());
+        }
+        if (req.headers["anthropic-version"]) {
+          report("anthropic_models", req, url.pathname, null);
+          if (setupTokenWithoutBeta(req.headers)) {
+            return sendJson(
+              res,
+              401,
+              anthropicError("authentication_error", "OAuth authentication is currently not supported."),
+            );
+          }
+          return sendJson(res, 200, anthropicModels());
+        }
         report("models", req, url.pathname, null);
-        if (fakeResponses?.isPlanBearer(req.headers)) return sendJson(res, 200, fakeResponses.planCatalog());
         return sendJson(res, 200, {
           object: "list",
           data: MODELS.map((id) => ({ id, object: "model", created: 0, owned_by: "ocw-fake" })),
@@ -811,8 +972,16 @@ export function createFakeModelServer(opts = {}) {
       }
       if (req.method === "POST" && url.pathname === "/v1/responses" && fakeResponses) {
         const body = await readBody(req);
-        report("responses", req, url.pathname, body);
-        return await fakeResponses.handleResponses(req, res, body);
+        const entry = report("responses", req, url.pathname, body);
+        return await fakeResponses.handleResponses(req, res, body, {
+          behaviours,
+          onAborted: () => {
+            entry.aborted = true;
+          },
+          onHold: () => {
+            entry.aborted = false;
+          },
+        });
       }
       if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
         const body = await readBody(req);
@@ -820,9 +989,27 @@ export function createFakeModelServer(opts = {}) {
         return await openAIChat(res, body);
       }
       if (req.method === "POST" && url.pathname === "/v1/messages") {
-        const body = await readBody(req);
-        report("anthropic", req, url.pathname, body);
-        return await anthropicMessages(res, body);
+        const started = await anthropicRequest("anthropic", req, res, url);
+        if (!started) return;
+        const { entry, behaviour } = started;
+        const pingMs =
+          behaviour === "hold_open"
+            ? Number.POSITIVE_INFINITY
+            : behaviour === "slow_stream"
+              ? (fakeResponses?.SLOW_STREAM_MS ?? 2_000)
+              : 0;
+        return await anthropicMessages(res, entry.body, {
+          pingMs,
+          onAborted: () => {
+            entry.aborted = true;
+          },
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/v1/messages/count_tokens") {
+        const started = await anthropicRequest("anthropic_count_tokens", req, res, url);
+        if (!started) return;
+        const length = JSON.stringify(started.entry.body ?? {}).length;
+        return sendJson(res, 200, { input_tokens: Math.max(1, Math.ceil(length / 4)) });
       }
       if (transcription && (await transcription(req, res, url))) return;
       sendJson(res, 404, { error: { message: `fake-model: no route ${req.method} ${url.pathname}` } });
