@@ -1,4 +1,4 @@
-import { Id } from "@ocw/contracts";
+import { Id, IsoDate } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { JOB_QUEUE_NAMES, JOB_SCHEMA, type JobQueueName } from "@ocw/db/migrate";
 import { sql } from "drizzle-orm";
@@ -21,6 +21,8 @@ import { z } from "zod";
  */
 
 const Empty = z.object({}).strict();
+/** `hr.time_changed`: the widest date range one time-fact change may cover (PD-20), in days. */
+const HR_TIME_CHANGED_MAX_DAYS = 400;
 
 export const JOB_QUEUES = {
   "automation.tick": Empty,
@@ -78,6 +80,38 @@ export const JOB_QUEUES = {
       questionId: Id.nullable(),
     })
     .strict(),
+  // Phase 07.20 (D-26, D-40, PD-20, PD-21; ADR-0055): the 15-minute time tick reading `app.due_hr_time_orgs`, one
+  // proactive time post (each step's handler and its only producer ship together, plans 06, 09, 12, 15) and one
+  // time-fact change of a person over a date range (the user-less reconciliation, plan 10). Ids, closed enums and dates
+  // only: never a time, a reason, a note or a name.
+  "hr.time_tick": Empty,
+  "hr.time_notify": z
+    .object({
+      organizationId: Id,
+      step: z.enum([
+        "correction_review",
+        "time_corrected",
+        "absence_review",
+        "absence_decided",
+        "unclosed_day",
+        "presence",
+        "managers_unclosed",
+        "anomaly_digest",
+        "absence_policy",
+      ]),
+      questionId: Id.nullable(),
+      correctionId: Id.nullable(),
+      absenceId: Id.nullable(),
+    })
+    .strict(),
+  "hr.time_changed": z
+    .object({ organizationId: Id, personId: Id, from: IsoDate, to: IsoDate })
+    .strict()
+    .refine((d) => d.to >= d.from, { message: "to before from", path: ["to"] })
+    .refine((d) => Date.parse(d.to) - Date.parse(d.from) <= HR_TIME_CHANGED_MAX_DAYS * 86_400_000, {
+      message: "range too long",
+      path: ["to"],
+    }),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -110,7 +144,8 @@ export type TickQueue =
   | "account_pool.keepalive_tick"
   | "account_pool.daily"
   | "chatgpt_plan.keepalive_tick"
-  | "hr.tick";
+  | "hr.tick"
+  | "hr.time_tick";
 
 export interface JobContext {
   /** Aborted when pg-boss gives up on the job (expiry or shutdown past the grace period). */
