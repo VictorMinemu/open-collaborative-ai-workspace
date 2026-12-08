@@ -291,3 +291,56 @@ describe("GET /hr/time/week (D-33, D-20)", () => {
     }
   });
 });
+
+describe("GET /hr/time/week for large teams and empty groups (D-06, T-07.20-16-03)", () => {
+  it("answers 300 people in one request under 2 s, rows by name then id", async () => {
+    await su.query(
+      `insert into app.hr_people (organization_id, display_name, start_date, time_zone)
+       select $1, 'Load ' || lpad(g::text, 3, '0'), '2025-01-01', 'America/Bogota' from generate_series(1, 298) g`,
+      [orgId],
+    );
+    await su.query(
+      `insert into app.hr_people (organization_id, display_name, start_date)
+       values ($1, 'Zed Same', '2025-01-01'), ($1, 'Zed Same', '2025-01-01')`,
+      [orgId],
+    );
+    await su.query(
+      `insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source)
+       select $1, p.id, k.kind, ((d::date + k.t) at time zone 'America/Bogota'), d::date, 'sidebar'
+         from app.hr_people p
+        cross join generate_series($2::date, $2::date + 4, interval '1 day') d
+        cross join (values ('clock_in', time '09:00'), ('clock_out', time '17:00')) k(kind, t)
+        where p.organization_id = $1 and p.display_name like 'Load %'`,
+      [orgId, WEEK],
+    );
+    await week(admin, "?start=2026-11-23");
+    const t0 = performance.now();
+    const res = await week(admin, `?start=${WEEK}`);
+    const ms = performance.now() - t0;
+    expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(200);
+    expect(ms).toBeLessThan(2000);
+    const body = res.body as Json;
+    expect(body.rows.length).toBeGreaterThanOrEqual(303);
+    const load = (body.rows as Json[]).filter((r) => String(r.displayName).startsWith("Load "));
+    expect(load).toHaveLength(298);
+    expect(load[0]).toMatchObject({ displayName: "Load 001", totalMinutes: 2400, expectedMinutes: 2400 });
+    const keys = (body.rows as Json[]).map((r) => [r.displayName as string, r.personId as string] as const);
+    const sorted = [...keys].sort(([an, ai], [bn, bi]) =>
+      an === bn ? (ai < bi ? -1 : ai > bi ? 1 : 0) : an < bn ? -1 : 1,
+    );
+    expect(keys).toEqual(sorted);
+    expect(keys.filter(([n]) => n === "Zed Same")).toHaveLength(2);
+  });
+
+  it("a group with nobody in it answers no rows", async () => {
+    const empty = await admin.request("POST", "/api/v1/hr/groups", {
+      name: "Night shift",
+      timePolicy: "monitor",
+      currency: "USD",
+    });
+    expect(empty.status, JSON.stringify(empty.body)).toBe(200);
+    const res = await week(admin, `?start=${WEEK}&groupId=${(empty.body as Json).id}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ start: WEEK, rows: [] });
+  });
+});
