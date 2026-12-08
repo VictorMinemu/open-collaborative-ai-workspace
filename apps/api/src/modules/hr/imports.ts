@@ -3,6 +3,8 @@ import {
   HrImportApplied,
   HrImportApplyRequest,
   HrImportCreate,
+  HrImportDirectCreate,
+  HrImportDiscarded,
   HrImportParsed,
   HrImportPreviewRequest,
   HrImportPreviewResult,
@@ -14,16 +16,26 @@ import { type App, type Core, tenant } from "../../core";
 import type { ObjectStorage } from "../artifact";
 import { orgResource, type PermissionService } from "../organization";
 import { requireHrManager, userOf, withHrLens } from "./access";
-import { applyImport, createImport, type ImportDeps, previewImport, purgeImportFile } from "./import-service";
+import {
+  applyImport,
+  createImport,
+  discardImport,
+  type ImportDeps,
+  previewImport,
+  purgeImportFile,
+} from "./import-service";
 
 /**
  * Phase 07.21 (D-05, D-25, D-42, PD-12, PD-16; ADR-0056): the Excel history import's routes. Managers only: `hr.read`
  * first (the module's deny included), then `hr.manage` decided for the request, then the HR lens for the work (a
  * member answers 403 `manager_only`; another organization's import is 404). The work is `import-service.ts`.
  *
- * - `POST /hr/imports { attachmentId }`: the caller's own upload → the sheets (10 imports a minute).
- * - `POST /hr/imports/:id/preview { mapping, resolutions }`: the preview, its hash and the explanation.
+ * - `POST /hr/imports { attachmentId }`: the caller's own upload → the sheets (10 imports a minute, shared with direct).
+ * - `POST /hr/imports/direct { fileBase64 }`: the same with the bytes held for the request only (D-42).
+ * - `POST /hr/imports/:id/preview { mapping, resolutions, fileBase64? }`: the preview, its hash and the explanation.
  * - `POST /hr/imports/:id/apply { previewHash }`: Confirm.
+ * - `POST /hr/imports/:id/discard`: ends it unapplied.
+ * An applied or discarded import's stored workbook is deleted once its transaction committed (PD-17).
  */
 
 /** Imports a manager may start in a minute (each one runs the bounded reader). */
@@ -52,7 +64,7 @@ export function registerHrImportRoutes(
         return withHrLens(tx, perms, userOf(req), () => fn(tx));
       });
 
-  // Checked after requireUser, so the key is the user.
+  // Checked after requireUser, so the key is the user. One limiter for both ways in.
   const importLimit = app.rateLimit({
     max: HR_IMPORTS_PER_MINUTE,
     timeWindow: "1 minute",
@@ -81,6 +93,23 @@ export function registerHrImportRoutes(
   );
 
   app.post(
+    "/hr/imports/direct",
+    {
+      ...user,
+      bodyLimit: IMPORT_BODY_LIMIT,
+      preHandler: importLimit,
+      schema: { tags, body: HrImportDirectCreate, response: { 200: HrImportParsed } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return createImport(svc, asManager(req), {
+        userId: userOf(req),
+        file: { fileBase64: req.body.fileBase64 },
+      });
+    },
+  );
+
+  app.post(
     "/hr/imports/:id/preview",
     {
       ...user,
@@ -99,6 +128,7 @@ export function registerHrImportRoutes(
         importId: req.params.id,
         mapping: req.body.mapping,
         resolutions: req.body.resolutions,
+        userId: userOf(req),
         ...(req.body.fileBase64 === undefined ? {} : { fileBase64: req.body.fileBase64 }),
       });
     },
@@ -118,9 +148,18 @@ export function registerHrImportRoutes(
           userId: userOf(req),
         }),
       );
-      // The stored workbook is deleted once the history is in (PD-17).
       await purgeImportFile(svc, out.file);
       return out.applied;
+    },
+  );
+
+  app.post(
+    "/hr/imports/:id/discard",
+    { ...user, schema: { tags, params: IdParams, response: { 200: HrImportDiscarded } } },
+    async (req) => {
+      const out = await asManager(req)((tx) => discardImport(svc, tx, req.params.id));
+      if (out.file) await purgeImportFile(svc, out.file);
+      return out.discarded;
     },
   );
 }
