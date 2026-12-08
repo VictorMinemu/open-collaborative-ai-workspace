@@ -540,6 +540,31 @@ describe("a manager records an absence for someone (D-28, PD-11)", () => {
     expect([403, 404]).toContain((await decide(admin, req!.id, "approved")).status);
     const [row] = await rows("select status from app.hr_absences where id = $1", [(res.body as Json).id]);
     expect(row!.status).toBe("requested");
+
+    // Recording is approving: never for oneself, whatever case the id arrives in (security review).
+    // A manager naming their own record (any case of the id) gets their own request, never an approval at once.
+    const exact = await requestOff(admin, {
+      personId: own.id,
+      typeKey: "unpaid",
+      from: "2031-09-08",
+      to: "2031-09-08",
+    });
+    expect(exact.body).toMatchObject({ status: "requested", via: "panel" });
+    const recorded = await requestOff(admin, {
+      personId: (own.id as string).toUpperCase(),
+      typeKey: "unpaid",
+      from: "2031-09-15",
+      to: "2031-09-15",
+    });
+    // Either refused or routed to the person's own request: never approved at once.
+    expect(recorded.body).not.toMatchObject({ status: "approved" });
+    // Cancelling one's own approved time off changes pay: another manager does it.
+    await rows("update app.hr_absences set status = 'approved' where id = $1", [(res.body as Json).id]);
+    const cancel = await admin.request("POST", `/api/v1/hr/absences/${(res.body as Json).id}/cancel`);
+    expect(cancel.status, JSON.stringify(cancel.body)).toBe(403);
+    expect(cancel.body).toMatchObject({ error: { code: "own_absence" } });
+    const [still] = await rows("select status from app.hr_absences where id = $1", [(res.body as Json).id]);
+    expect(still!.status).toBe("approved");
   });
 });
 
