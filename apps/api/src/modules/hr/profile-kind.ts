@@ -34,7 +34,8 @@ const RESOURCE = "hr_person_profile";
 const TITLE = "Is this right?";
 const GONE_TITLE = "This profile summary is no longer available";
 const SUMMARY_OWN = "Confirm to save these details to your HR profile, or tell the HR agent what to fix.";
-const SUMMARY_OTHER = "Confirm to save these details to this person's HR profile, or tell the HR agent what to fix.";
+const SUMMARY_OTHER =
+  "Confirm to save these details to this person's HR profile, or tell the HR agent what to fix.";
 
 const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
 const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
