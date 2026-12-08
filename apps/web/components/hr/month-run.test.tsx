@@ -109,7 +109,9 @@ describe("MonthRunView", () => {
 
   it("offers ONE Export to Excel link to the API's file for a month with output, 44 px on phones (07.21 D-26, D-28)", () => {
     const html = render({ view: { ...proposedView, period: "2032-03", status: "confirmed" } });
-    const links = [...html.matchAll(/<a [^>]*data-testid="hr-month-export"[^>]*>[\s\S]*?<\/a>/g)].map((m) => m[0]);
+    const links = [...html.matchAll(/<a [^>]*data-testid="hr-month-export"[^>]*>[\s\S]*?<\/a>/g)].map(
+      (m) => m[0],
+    );
     expect(links).toHaveLength(1);
     const link = links[0]!;
     expect(text(link)).toBe("Export to Excel");
