@@ -327,6 +327,19 @@ function logUnconfirmed(req: FastifyRequest, caller: ProxyCaller): void {
 export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply> {
   const { req, reply, provider } = input;
   let caller = input.caller;
+  // Review IN-01: a client that left while the request was authenticated (its `close` fired before the listener below
+  // existed) gets nothing more, and the provider is never asked (no generation burns quota for nobody).
+  // (`req.raw.destroyed` says nothing here: the request stream is destroyed once its body was read.)
+  if (reply.raw.destroyed || req.raw.socket?.destroyed === true) {
+    req.log.warn(
+      { code: "client_closed", sessionId: caller.session?.sessionId ?? null, accountId: caller.account.id },
+      "model proxy upstream request failed",
+    );
+    return sendRefusal(
+      reply,
+      proxyRefusal(provider, 502, "api_error", "The model provider could not be reached. Try again."),
+    );
+  }
   const abort = new AbortController();
   const onClose = () => {
     if (!reply.raw.writableFinished) abort.abort();
