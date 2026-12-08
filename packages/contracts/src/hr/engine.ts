@@ -19,6 +19,7 @@ import {
   type Totals,
 } from "./money";
 import {
+  type HrAbsenceKind,
   HrAdjustment,
   HrAnomaly,
   type HrAnomalyCode,
@@ -40,6 +41,8 @@ import {
   Period,
 } from "./schemas";
 import {
+  expectedDailyMinutes,
+  formatMinutes,
   HR_DEFAULT_SCHEDULE,
   HR_TIME_DEFAULTS,
   HrSchedule,
@@ -412,7 +415,33 @@ function lineFor(map: Map<string, DerivedLine>, key: string, value: DayValue): D
 }
 
 const dayParts = (singular: string, plural: string) => (qty: bigint) => quantityText(qty, singular, plural);
+const hourParts = (suffix: string) => (qty: bigint) => `${formatMinutes(Number(qty))}${suffix}`;
+
+/** Part order inside a derived line (07.19's daily line has days 0, paid vacation 2, paid holiday 3). */
 const DAYS_PART = { order: 0, label: dayParts("day", "days") };
+const EXTRA_PART = { order: 1, label: dayParts("extra day", "extra days") };
+const HOURS_PART = { order: 0, label: hourParts("") };
+
+/** What covers a day besides work: a paid or unpaid absence, or a holiday. */
+interface Cover {
+  label: "vacation" | "holiday" | "absence";
+  halves: 1 | 2;
+  paid: boolean;
+  /** D-44: an unpaid absence whose policy reduces fixed monthly pay. */
+  reducesMonthly: boolean;
+}
+
+const COVER_DAY_PARTS: Record<Cover["label"], Pick<DerivedPart, "order" | "label">> = {
+  vacation: { order: 2, label: dayParts("paid vacation day", "paid vacation days") },
+  holiday: { order: 3, label: dayParts("paid holiday day", "paid holiday days") },
+  absence: { order: 4, label: dayParts("paid absence day", "paid absence days") },
+};
+
+const COVER_HOUR_PARTS: Record<Cover["label"], Pick<DerivedPart, "order" | "label">> = {
+  vacation: { order: 2, label: hourParts(" paid vacation") },
+  holiday: { order: 3, label: hourParts(" paid holiday") },
+  absence: { order: 4, label: hourParts(" paid absence") },
+};
 
 /** How a day of the expected part classifies (PD-18): only `missed` is ever deducted. */
 type DayClass = "assumed" | "worked" | "held" | "missed";
@@ -543,6 +572,9 @@ class PersonMonth {
   private readonly clock: ReadonlyMap<string, HrTimeDay> | null;
   private readonly schedule: HrSchedule | typeof HR_DEFAULT_SCHEDULE;
   private readonly holidays: ReadonlySet<string>;
+  private readonly absenceDays: ReadonlyMap<string, HrEngineAbsenceDay>;
+  /** 07.19 manual absence days by date; when any exists they replace the approved absence days (manual wins). */
+  private readonly manualAbsences: ReadonlyMap<string, HrAbsenceKind>;
 
   constructor(
     private readonly out: MonthBuilder,
@@ -563,6 +595,8 @@ class PersonMonth {
     this.schedule = this.groups[0]?.schedule ?? HR_DEFAULT_SCHEDULE;
     const calendarId = p.calendarId ?? null;
     this.holidays = (calendarId !== null && env.calendars.get(calendarId)) || new Set<string>();
+    this.absenceDays = new Map((p.absenceDays ?? []).map((d) => [d.date, d]));
+    this.manualAbsences = new Map((p.inputs?.absences ?? []).map((a) => [a.date, a.kind]));
   }
 
   /** The time policy of a day's terms row: the row's override, else the first group's, else `monitor`. */
@@ -575,9 +609,36 @@ class PersonMonth {
     return isScheduledDay(this.schedule, date) && !this.holidays.has(date);
   }
 
-  /** Halves of a day the person is expected to work (0, 1 or 2). */
-  private expectedHalves(date: string): number {
-    return this.workingDay(date) ? 2 : 0;
+  /**
+   * What covers a day besides work (D-25, PD-12). Manual 07.19 absences win over approved absence days and keep
+   * 07.19's paid rules (vacation by `paidVacations`, holiday by `paidHolidays`, other kinds unpaid); a holiday of the
+   * person's calendar on a scheduled day is paid by `paidHolidays`; an approved absence day carries its own flags.
+   */
+  private cover(value: DayValue): Cover | null {
+    const { date, row } = value;
+    const manual = this.manualAbsences.get(date);
+    if (manual === "vacation")
+      return { label: "vacation", halves: 2, paid: row.paidVacations, reducesMonthly: false };
+    if (manual === "holiday")
+      return { label: "holiday", halves: 2, paid: row.paidHolidays, reducesMonthly: false };
+    if (manual !== undefined) return { label: "absence", halves: 2, paid: false, reducesMonthly: false };
+    if (isScheduledDay(this.schedule, date) && this.holidays.has(date)) {
+      return { label: "holiday", halves: 2, paid: row.paidHolidays, reducesMonthly: false };
+    }
+    if (this.manualAbsences.size > 0 || !this.workingDay(date)) return null;
+    const day = this.absenceDays.get(date);
+    if (!day) return null;
+    return {
+      label: day.typeKey === "vacation" ? "vacation" : "absence",
+      halves: day.half ? 1 : 2,
+      paid: day.paid,
+      reducesMonthly: !day.paid && day.reducesMonthly,
+    };
+  }
+
+  /** Halves of a day the person is expected to work (0, 1 or 2): a working day minus what an absence covers. */
+  private expectedHalves(date: string, cover: Cover | null): number {
+    return this.workingDay(date) ? Math.max(0, 2 - (cover?.halves ?? 0)) : 0;
   }
 
   /** PD-18, PD-31: days after the cutoff or before `timeFrom` count as worked; their clock facts are not final. */
@@ -607,16 +668,118 @@ class PersonMonth {
     const base = new DerivedLines(CENTI);
     const missed = new DerivedLines(CENTI);
     for (const value of days) {
-      const halves = this.expectedHalves(value.date);
-      if (halves === 0) continue;
-      const qty = BigInt(halves) * HALF;
-      base.add(value, DAYS_PART, qty, value.date);
-      if (this.policyOf(value.row) === "deduct" && this.classify(value.date, halves) === "missed") {
-        missed.add(value, DAYS_PART, qty, value.date, true);
+      const { date, row } = value;
+      const cover = this.cover(value);
+      const halves = this.expectedHalves(date, cover);
+      const deduct = this.policyOf(row) === "deduct";
+      if (halves > 0) {
+        const qty = BigInt(halves) * HALF;
+        base.add(value, DAYS_PART, qty, date);
+        if (deduct && this.classify(date, halves) === "missed") missed.add(value, DAYS_PART, qty, date, true);
+      } else if (cover === null && deduct && this.classify(date, 2) === "worked") {
+        // A closed day worked outside the schedule is paid on deduct; monitor pay never depends on the clock.
+        base.add(value, EXTRA_PART, CENTI, date);
       }
+      if (cover?.paid) base.add(value, COVER_DAY_PARTS[cover.label], BigInt(cover.halves) * HALF, date);
     }
     base.emit(this.out, this.p.personId, "base", 1);
     missed.emit(this.out, this.p.personId, "deduction", -1, (dates) => ` not worked (${datesText(dates)})`);
+  }
+
+  /**
+   * D-25, D-43, PD-19 hourly: exact clock minutes of closed days, scheduled minutes for days counted as worked (after
+   * the cutoff, before `timeFrom`; a held day at least those), and paid absences at scheduled minutes. One part per
+   * rate segment, divisor 60, rounded once per line. A day without entry pays nothing.
+   */
+  private derivedHourlyLines(days: readonly DayValue[]): void {
+    const base = new DerivedLines(60n);
+    for (const value of days) {
+      const { date, row } = value;
+      const cover = this.cover(value);
+      const halves = this.expectedHalves(date, cover);
+      const daily = expectedDailyMinutes(this.schedule, row.weeklyMinutes ?? null);
+      const expected = Math.round((daily * halves) / 2);
+      let minutes = 0;
+      const day = this.clock?.get(date);
+      if (this.assumed(date)) minutes = expected;
+      else if (day)
+        minutes = day.closed && !day.invalid ? day.workedMinutes : Math.max(expected, day.workedMinutes);
+      base.add(value, HOURS_PART, BigInt(minutes), date);
+      if (cover?.paid) {
+        base.add(value, COVER_HOUR_PARTS[cover.label], BigInt(Math.round((daily * cover.halves) / 2)), date);
+      }
+    }
+    base.emit(this.out, this.p.personId, "base", 1);
+  }
+
+  /** PD-19: monthly terms on `deduct` deduct derived missed days with the 07.19 formula, listing their dates. */
+  private derivedMissedLine(last: DayValue & { amount: number }): void {
+    if (this.policyOf(last.row) !== "deduct") return;
+    let missed = 0n;
+    const dates: string[] = [];
+    for (const value of this.timeline) {
+      if (value.basis !== "monthly") continue;
+      const halves = this.expectedHalves(value.date, this.cover(value));
+      if (halves === 0 || this.classify(value.date, halves) !== "missed") continue;
+      missed += BigInt(halves) * HALF;
+      dates.push(value.date);
+    }
+    if (missed === 0n) return;
+    const monthDays = this.env.days.length;
+    const amount = 0 - mulDivRound(last.amount, missed, CENTI * BigInt(monthDays));
+    const breakdown = `${quantityText(missed, "missed day", "missed days")} × ${formatMinor(last.amount, last.currency)} / ${monthDays} days (${datesText(dates)})`;
+    this.out.personLine(
+      this.p.personId,
+      last.routeId,
+      "deduction",
+      amount,
+      last.currency,
+      clip(breakdown),
+      "time",
+    );
+  }
+
+  /**
+   * D-44, PD-19: an approved unpaid absence on monthly terms whose policy `reducesMonthly` takes `unpaid × amount /
+   * working days of the month` (schedule minus holidays), under either time policy (an absence is not clock data).
+   * Manual 07.19 absences win: with them, no derived unpaid line.
+   */
+  private unpaidLine(): void {
+    if (!this.p.absenceDays?.length || this.manualAbsences.size > 0) return;
+    const segments = new Map<
+      string,
+      { value: DayValue & { amount: number }; halves: bigint; dates: string[] }
+    >();
+    for (const value of this.timeline) {
+      if (value.basis !== "monthly" || value.amount === null) continue;
+      const cover = this.cover(value);
+      if (!cover?.reducesMonthly) continue;
+      const key = `${value.amount}|${value.currency}|${value.routeId ?? ""}`;
+      const segment = segments.get(key) ?? {
+        value: { ...value, amount: value.amount },
+        halves: 0n,
+        dates: [],
+      };
+      segment.halves += BigInt(cover.halves);
+      segment.dates.push(value.date);
+      segments.set(key, segment);
+    }
+    const workingDays = this.env.days.filter((d) => this.workingDay(d)).length;
+    if (workingDays === 0) return;
+    for (const { value, halves, dates } of segments.values()) {
+      const qty = halves * HALF;
+      const amount = 0 - mulDivRound(value.amount, qty, CENTI * BigInt(workingDays));
+      const breakdown = `${quantityText(qty, "unpaid day", "unpaid days")} × ${formatMinor(value.amount, value.currency)} / ${workingDays} working days (${datesText(dates)})`;
+      this.out.personLine(
+        this.p.personId,
+        value.routeId,
+        "deduction",
+        amount,
+        value.currency,
+        clip(breakdown),
+        "time",
+      );
+    }
   }
 
   private resolveRoute(routeId: string | null): string | null {
@@ -682,6 +845,7 @@ class PersonMonth {
       this.monthlyLines();
       for (const spec of QUANTITY_BASES) this.quantityLine(spec);
       this.missedDaysLine();
+      this.unpaidLine();
       const invoiceDay = this.timeline.find((v) => v.basis === "invoice");
       if (invoiceDay) this.invoiceLine(invoiceDay.routeId);
       this.raiseSteps();
@@ -750,6 +914,10 @@ class PersonMonth {
     // 07.20 (D-25, PD-19): manual inputs win per field; without them, clock facts derive the line.
     if (this.clock !== null && spec.basis === "daily" && (p.inputs?.days.length ?? 0) === 0) {
       this.derivedDailyLines([...covered.values()]);
+      return;
+    }
+    if (this.clock !== null && spec.basis === "hourly" && (p.inputs?.hours.length ?? 0) === 0) {
+      this.derivedHourlyLines([...covered.values()]);
       return;
     }
     const lines = new Map<string, QuantityLine>();
@@ -844,7 +1012,12 @@ class PersonMonth {
   private missedDaysLine(): void {
     const missedDays = this.p.inputs?.missedDays ?? null;
     const last = this.timeline.filter((v) => v.basis === "monthly").at(-1);
-    if (missedDays === null || !last || last.amount === null) return;
+    if (!last || last.amount === null) return;
+    if (missedDays === null) {
+      // 07.20 (D-25, PD-19): without manual missed days, clock facts derive them.
+      if (this.clock !== null) this.derivedMissedLine({ ...last, amount: last.amount });
+      return;
+    }
     const policy = last.row.timePolicy ?? this.groups[0]?.timePolicy ?? "monitor";
     const missed = centi(missedDays);
     if (policy !== "deduct" || missed === 0n) return;
