@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   type APIRequestContext,
   type Browser,
@@ -8,28 +9,39 @@ import {
   test,
 } from "@playwright/test";
 import type { HrProfileView } from "../../packages/contracts/src/hr/profile.ts";
-import type { HrOnboardingView } from "../../packages/contracts/src/hr/schemas.ts";
+import type { HrMe, HrMonthProgress, HrOnboardingView } from "../../packages/contracts/src/hr/schemas.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, openAs, userIdOf } from "../support/actors";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin, type MentionPayload, type SimulatedCall } from "../support/fake-cell-plugin";
-import { agentDm, hrAccess, hrCardOf, hrCardSelector, waitHrCard } from "../support/hr";
+import { agentDm, hrAccess, hrCardOf, hrCardSelector, periodLabel, waitHrCard } from "../support/hr";
 import {
+  addMonthlyTerms,
+  buildAndConfirm,
+  createExternal,
+  enqueueTimeTick,
   ensureDirectRoute,
   ensureOnboardingGroup,
+  eur,
   findMessage,
+  freePeriod,
   type Hire,
   hireCalls,
   hireOf,
   type hrPeople,
   hrSettings,
+  markPayoutPaid,
+  messagesIn,
   onboardingOf,
   onboardTag,
+  patchHrSettings,
+  periodBounds,
   profileCalls,
   profileValues,
   retireEarlierHires,
+  searchMessages,
 } from "../support/hr-onboarding";
-import { ensureHrSetUp, waitFor } from "../support/hr-time";
+import { ensureHrSetUp, hrZone, localDate, waitFor } from "../support/hr-time";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -67,6 +79,11 @@ import { ADMIN, API_URL } from "./env";
  */
 test.describe.configure({ mode: "serial" });
 
+/** The hire's monthly pay on "Pay <tag>" (fictional). */
+const HIRE_PAY_MINOR = 120_000;
+/** The external person's monthly pay on "Chase <tag>" (fictional). */
+const CHASE_PAY_MINOR = 100_000;
+
 let admin: APIRequestContext;
 let hireApi: APIRequestContext;
 let mobile = false;
@@ -78,9 +95,13 @@ let agentId = "";
 let adminDmId = "";
 let groupId = "";
 let groupName = "";
+let payRouteId = "";
 let earlierHires: string[] = [];
 let personId = "";
 let hireDmId = "";
+let kaiId = "";
+/** The organization's chase time before this spec changed it (restored in `afterAll`), or null when untouched. */
+let savedChaseTime: string | null = null;
 let cell: FakeCellPlugin;
 /** The calls the fake HR agent makes for a message carrying `[[hire]]` / `[[profile]]`. */
 let scripted: { hire: SimulatedCall[]; profile: SimulatedCall[] } = { hire: [], profile: [] };
@@ -173,7 +194,7 @@ test.beforeAll(async () => {
   const group = await ensureOnboardingGroup(admin, tag);
   groupId = group.id;
   groupName = group.name;
-  await ensureDirectRoute(admin, `Pay ${tag}`, adminId, null);
+  payRouteId = (await ensureDirectRoute(admin, `Pay ${tag}`, adminId, null)).id;
   earlierHires = await retireEarlierHires(admin, hire);
   scripted = {
     hire: hireCalls(hire, groupId),
@@ -196,6 +217,9 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  if (savedChaseTime !== null) {
+    await patchHrSettings(admin, { chaseTime: savedChaseTime }).catch(() => undefined);
+  }
   await cell?.stop();
   for (const c of contexts) await c.close().catch(() => undefined);
   for (const api of [hireApi, admin]) await api?.dispose();
@@ -352,4 +376,158 @@ test("the hire answers, confirms the summary and the managers read that the prof
   await expect(profile.getByTestId("hr-profile-status")).toContainText("Complete", { timeout: 30_000 });
   await pageChecks(page, '[data-testid="hr-profile"]', "my profile");
   await captureReview(page, `0721-my-profile-${tag}`);
+});
+
+test("a paid payout asks the hire, who answers Yes; the month counts it and goes out as Excel", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  // ---- The hire's terms on "Pay <tag>"; the month of their own built and confirmed; ADMIN (the payer) marks it paid
+  await addMonthlyTerms(admin, personId, {
+    effectiveFrom: hire.startDate,
+    amountMinor: HIRE_PAY_MINOR,
+    routeId: payRouteId,
+  });
+  const period = await freePeriod(admin, mobile ? 2033 : 2032);
+  await buildAndConfirm(admin, period);
+  const paid = await markPayoutPaid(admin, { period, routeId: payRouteId, payee: hire.name });
+
+  // ---- The receipt card in the hire's DM: "Did you receive … for …?" with Yes / There is a problem
+  const question = `Did you receive ${eur(paid.amountMinor)} for ${periodLabel(period)}?`;
+  const cardId = await waitHrCard(hireApi, hireDmId, question, 90_000);
+  const page = await open(browser, hireActor);
+  await page.goto(`${BASE_URL}/chat/dm/${hireDmId}`);
+  const card = hrCardOf(page, cardId);
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  await expect(card).toContainText(question);
+  await expect(card.getByTestId("agent-card-deny")).toContainText("There is a problem");
+  await card.scrollIntoViewIfNeeded();
+  await pageChecks(page, hrCardSelector(cardId), "receipt card");
+  await captureReview(page, `0721-receipt-card-${tag}`);
+
+  await confirmCard(page, card, "Yes");
+  await waitFor<HrMe, true>(
+    hireApi,
+    "/hr/me",
+    (me) =>
+      me.payments.find((p) => p.payoutId === paid.payoutId)?.receiptStatus === "received" ? true : undefined,
+    "the payment is recorded as received",
+    60_000,
+  );
+
+  // ---- My HR › Pay: "Received on …"
+  await page.goto(`${BASE_URL}/hr/me`);
+  const mine = page.getByTestId("hr-me");
+  await expect(mine).toBeVisible({ timeout: 30_000 });
+  await expect(mine).toContainText("Received on", { timeout: 30_000 });
+  await pageChecks(page, '[data-testid="hr-me"]', "my hr received");
+  await captureReview(page, `0721-my-hr-received-${tag}`);
+
+  // ---- The Month: "Received 1 of 1" on the route, as the server counts it
+  const progress = (await (
+    await admin.get(`/api/v1/hr/months/${period}/progress`)
+  ).json()) as HrMonthProgress;
+  expect(progress.routes.find((r) => r.routeId === payRouteId)?.received).toEqual({ done: 1, total: 1 });
+  const adminPage = await open(browser, ADMIN);
+  await adminPage.goto(`${BASE_URL}/hr/month?period=${period}`);
+  const route = adminPage.getByTestId(`hr-progress-route-${payRouteId}`);
+  await expect(route).toBeVisible({ timeout: 30_000 });
+  await expect(route.getByTestId("hr-progress-received")).toHaveText("Received 1 of 1", { timeout: 30_000 });
+  await route.scrollIntoViewIfNeeded();
+  await pageChecks(adminPage, `[data-testid="hr-progress-route-${payRouteId}"]`, "month received");
+  await captureReview(adminPage, `0721-month-received-${tag}`);
+
+  // ---- Export to Excel: `hr-<period>.xlsx`, not empty, a zip ("PK")
+  const exportLink = adminPage.getByTestId("hr-month-export");
+  await expect(exportLink).toBeVisible({ timeout: 30_000 });
+  await expect(exportLink).toContainText("Export to Excel");
+  await exportLink.scrollIntoViewIfNeeded();
+  await pageChecks(adminPage, '[data-testid="hr-month-run"]', "month export");
+  await captureReview(adminPage, `0721-month-export-${tag}`);
+  const [download] = await Promise.all([
+    adminPage.waitForEvent("download", { timeout: 60_000 }),
+    exportLink.click(),
+  ]);
+  expect(download.suggestedFilename()).toBe(`hr-${period}.xlsx`);
+  const file = await download.path();
+  const bytes = readFileSync(file);
+  expect(bytes.length, "the workbook is not empty").toBeGreaterThan(0);
+  expect(bytes.subarray(0, 2).toString("latin1"), "the workbook is a zip").toBe("PK");
+});
+
+test("on the chase day only the payer is reminded, in their DM, of what is still unmarked", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  // ---- A route whose chase day is the organization's today, the chase time at 00:00 (restored in afterAll)
+  const zone = await hrZone(admin);
+  const today = localDate(new Date(), zone);
+  const chaseRoute = await ensureDirectRoute(admin, `Chase ${tag}`, adminId, Number(today.slice(8, 10)));
+  const settings = await hrSettings(admin);
+  if (settings.chaseTime !== "00:00") {
+    savedChaseTime = settings.chaseTime;
+    await patchHrSettings(admin, { chaseTime: "00:00" });
+  }
+
+  // ---- A past month of its own: Kai (no account) on that route, confirmed, the payout left unmarked
+  const period = await freePeriod(admin, mobile ? 2016 : 2017);
+  const { first, last } = periodBounds(period);
+  const kaiName = `Kai Ros ${tag}`;
+  kaiId = await createExternal(admin, { displayName: kaiName, groupId, first, last });
+  await addMonthlyTerms(admin, kaiId, {
+    effectiveFrom: first,
+    amountMinor: CHASE_PAY_MINOR,
+    routeId: chaseRoute.id,
+  });
+  await buildAndConfirm(admin, period);
+
+  // ---- One quarter-hour tick (the agenda): ADMIN's DM with the HR agent lists their own unmarked row
+  const line = `Chase ${tag} — pay ${kaiName} ${eur(CHASE_PAY_MINOR)} (${periodLabel(period)}).`;
+  let chase: { id: string; body: string } | undefined;
+  await enqueueTimeTick();
+  const started = Date.now();
+  let enqueuedAt = started;
+  await expect
+    .poll(
+      async () => {
+        chase = (await messagesIn(admin, adminDmId)).find((m) => m.body.includes(line));
+        // The tick is idempotent (one run per period, route and person): a lost job is simply enqueued again.
+        if (!chase && Date.now() - enqueuedAt > 30_000) {
+          enqueuedAt = Date.now();
+          await enqueueTimeTick();
+        }
+        return chase !== undefined;
+      },
+      { timeout: 120_000, intervals: [1_000, 2_000], message: "ADMIN is reminded of the unmarked payout" },
+    )
+    .toBe(true);
+  const message = chase as unknown as { id: string; body: string };
+  expect(message.body).toContain("you still have to mark:");
+  expect(message.body).toContain("Open My payouts: /hr/payouts");
+
+  // ---- Never the team: no channel (or channel thread) holds a chase sentence ADMIN can read
+  const hits = await searchMessages(admin, "still have to mark");
+  expect(
+    hits.filter((h) => h.conversation.kind === "channel" || h.conversation.kind === "thread"),
+    "no chase post in a channel",
+  ).toEqual([]);
+
+  const page = await open(browser, ADMIN);
+  await page.goto(`${BASE_URL}/chat/dm/${adminDmId}`);
+  const selector = await agentMessage(page, message.id, `pay ${kaiName}`);
+  await pageChecks(page, selector, "chase dm", []);
+  await captureReview(page, `0721-chase-dm-${tag}`);
+
+  // ---- Privacy (HRO-05): the hire reads no one else's profile, no import template and no export
+  expect([403, 404], "another person's profile is refused to the hire").toContain(
+    (await hireApi.get(`/api/v1/hr/people/${kaiId}/profile`)).status(),
+  );
+  expect(
+    (await hireApi.get("/api/v1/hr/import-templates")).status(),
+    "import templates are managers only",
+  ).toBe(403);
+  expect(
+    (await hireApi.get(`/api/v1/hr/months/${period}/export.xlsx`)).status(),
+    "an export is managers only",
+  ).toBe(403);
 });
