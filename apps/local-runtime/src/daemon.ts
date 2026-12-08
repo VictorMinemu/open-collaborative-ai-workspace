@@ -1077,11 +1077,11 @@ export class Daemon {
     let collectAgain = false;
     for (const runtime of this.runtimes.values()) {
       const pool = frame.runtimes[runtime.id].source === "pool";
+      const wasPool = before?.[runtime.id].source === "pool";
       const catalog = next[runtime.id] ?? null;
-      if (
-        pool &&
-        (before?.[runtime.id].source !== "pool" || (!hadCatalogs[runtime.id] && catalog !== null))
-      ) {
+      // Review clients WR-04, IN-05: also when the pool stops serving a runtime, so the server stops offering what the
+      // pool's catalog said (and gets fast mode back where the device's own login has it).
+      if (pool !== wasPool || (pool && !hadCatalogs[runtime.id] && catalog !== null)) {
         collectAgain = true;
       }
       if (!runtime.setCatalogCredential) continue;
@@ -1094,7 +1094,7 @@ export class Daemon {
           cred = null; // a server URL the proxy cannot be reached at: no catalog through it
         }
       }
-      runtime.setCatalogCredential(cred);
+      runtime.setCatalogCredential(cred, pool);
     }
     if (!collectAgain || !this.isConnected) return;
     void this.capabilitiesFrame()

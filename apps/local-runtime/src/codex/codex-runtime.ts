@@ -551,6 +551,8 @@ export class CodexRuntime implements AgentRuntime {
   private readonly slotLocks = new KeyedLock();
   /** 07.18.1 (D-12): the pool's catalog credential while the pool serves Codex here (memory only), else null. */
   private catalogCredential: ProxyCredential | null = null;
+  /** Review clients WR-04: the server says the pool serves Codex on this device (`account.sources`). */
+  private poolServes = false;
 
   constructor(private readonly opts: CodexRuntimeOptions = {}) {
     this.log = opts.logger ?? silentLogger;
@@ -618,8 +620,13 @@ export class CodexRuntime implements AgentRuntime {
           runtimeVersion: info.version,
           permissionModes: [...this.capabilities.supportsPermissionModes],
         });
-        // 07.18.1 (D-06): the SIWC route has no fast tier; a proxied session never requests one.
-        const value = viaProxy ? catalogWithoutFastMode(collected) : collected;
+        // 07.18.1 (D-06): the SIWC route has no fast tier; a proxied session never requests one. Review clients WR-04:
+        // nor on a signed-in device the pool serves only through the proxy (no signed-in slot here could take a pool
+        // session with a fast tier), so the login's fast tier would be a control that does nothing there.
+        const proxiedPool =
+          viaProxy !== null ||
+          (this.poolServes && (slotHome ?? (await this.opts.catalogHome?.()) ?? null) === null);
+        const value = proxiedPool ? catalogWithoutFastMode(collected) : collected;
         this.catalogCache = { at: Date.now(), value };
         return value;
       } finally {
@@ -814,8 +821,15 @@ export class CodexRuntime implements AgentRuntime {
    * D-07 / D-14: merge authorized settings; nothing is sent now (the stable API has no between-turn setter).
    * The next `turn/start` carries them, and the effective values come back as `session.settings`.
    */
-  async configure(sessionId: string, patch: SessionSettingsPatch): Promise<void> {
+  async configure(sessionId: string, asked: SessionSettingsPatch): Promise<void> {
     const s = this.get(sessionId);
+    // 07.18.1 (D-06), review clients WR-04: a proxied session has no fast tier. Fast mode is dropped from the patch, as
+    // Claude Code drops it, and the rest of the change applies (never a rejection of the whole patch).
+    let patch = asked;
+    if (s.account?.kind === "proxy" && asked.fastMode !== undefined) {
+      const { fastMode: _dropped, ...rest } = asked;
+      patch = rest;
+    }
     if (
       patch.permissionMode !== undefined &&
       !this.capabilities.supportsPermissionModes.includes(patch.permissionMode)
@@ -849,9 +863,6 @@ export class CodexRuntime implements AgentRuntime {
         throw new RuntimeError(`effort ${next.effort} is not offered for ${model.id}`, "settings_rejected");
       }
       next.effort = model.defaultEffort; // model switch: drop to the new model's default
-    }
-    if (patch.fastMode === true && s.account?.kind === "proxy") {
-      throw new RuntimeError("fast mode is off on the org account pool", "settings_rejected");
     }
     if (patch.fastMode !== undefined) next.fastMode = patch.fastMode;
     if (model && next.fastMode === true && !model.fastMode.supported) {
@@ -1084,9 +1095,12 @@ export class CodexRuntime implements AgentRuntime {
    * this device (null withdraws it). A change between having one and not drops the cached catalog, so the next
    * collection describes the right account. Memory only.
    */
-  setCatalogCredential(cred: ProxyCredential | null): void {
-    if ((cred === null) !== (this.catalogCredential === null)) this.catalogCache = null;
+  setCatalogCredential(cred: ProxyCredential | null, poolServes = false): void {
+    if ((cred === null) !== (this.catalogCredential === null) || poolServes !== this.poolServes) {
+      this.catalogCache = null;
+    }
     this.catalogCredential = cred;
+    this.poolServes = poolServes;
   }
 
   private usableCatalogCredential(): ProxyCredential | null {

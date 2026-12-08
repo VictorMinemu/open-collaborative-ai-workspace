@@ -210,9 +210,15 @@ class FakeRuntime implements AgentRuntime {
   /** 07.18.1: every catalog credential the daemon handed over (null = withdrawn); the latest one is held. */
   readonly catalogCredentials: Array<{ token: string; expiresAt: string; baseUrl: string } | null> = [];
   catalogCredential: { token: string; expiresAt: string; baseUrl: string } | null = null;
-  setCatalogCredential(cred: { token: string; expiresAt: string; baseUrl: string } | null): void {
+  /** Review clients WR-04: whether the daemon last said the pool serves this runtime here. */
+  readonly poolServesCalls: boolean[] = [];
+  setCatalogCredential(
+    cred: { token: string; expiresAt: string; baseUrl: string } | null,
+    poolServes?: boolean,
+  ): void {
     this.catalogCredentials.push(cred);
     this.catalogCredential = cred;
+    this.poolServesCalls.push(poolServes === true);
   }
   detect(): Promise<RuntimeInfo> {
     return Promise.resolve({ id: "claude-code", installed: true, version: "9.9.9", loggedIn: this.loggedIn });
@@ -4170,6 +4176,30 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
     expect(
       server.allFrames.filter((f) => f.type === "capabilities").every((f) => f.catalogs.length === 0),
     ).toBe(true);
+  });
+
+  it("review clients WR-04, IN-05: tells each adapter whether the pool serves it, and sends the catalogs again both ways", async () => {
+    await daemon.start();
+    await server.frame("capabilities");
+    const capabilities = () => server.allFrames.filter((f) => f.type === "capabilities").length;
+    const before = capabilities();
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    await eventually(() => (capabilities() > before ? true : undefined));
+    expect(runtime.poolServesCalls).toEqual([true]);
+    const served = capabilities();
+    // The pool stops serving Claude Code here: the adapter hears it and the server gets the catalog again.
+    server.push({
+      type: "account.sources",
+      runtimes: sources({ source: "device_login" }),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    await eventually(() => (capabilities() > served ? true : undefined));
+    expect(runtime.poolServesCalls).toEqual([true, false]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
   });
 
   it("no limit frame for a proxied session: the proxy owns limits and usage (Pitfall 4)", async () => {

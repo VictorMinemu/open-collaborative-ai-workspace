@@ -403,6 +403,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
   /** 07.18.1 (D-12): the pool's device-scoped catalog credential (model list only). Memory only, never logged. */
   private catalogCredential: ProxyCredential | null = null;
+  /** Review clients WR-04: the server says the pool serves Claude Code on this device (`account.sources`). */
+  private poolServes = false;
 
   constructor(private readonly opts: ClaudeCodeRuntimeOptions = {}) {
     this.queryFn = opts.queryFn ?? ((params) => sdkQuery(params));
@@ -453,7 +455,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         permissionModes: [...this.capabilities.supportsPermissionModes],
       });
       // 07.18.1 (D-06): through the proxy, fast mode is never offered (it would spend the account's usage credits).
-      const value = viaCatalog || pool?.kind === "proxy" ? catalogWithoutFastMode(collected) : collected;
+      // Review clients WR-04: nor on a signed-in device the pool serves: every Claude pool session on this daemon runs
+      // through the proxy, so the device login's fast mode would be a control that does nothing there.
+      const value =
+        viaCatalog || pool?.kind === "proxy" || this.poolServes
+          ? catalogWithoutFastMode(collected)
+          : collected;
       this.catalogCache = { at: Date.now(), value };
       for (const s of this.sessions.values()) this.syncImageInput(s);
       return value;
@@ -496,9 +503,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * Code on this device (null withdraws it). A change between having one and not drops the cached catalog, so the next
    * collection describes the right account.
    */
-  setCatalogCredential(cred: ProxyCredential | null): void {
-    if ((cred === null) !== (this.catalogCredential === null)) this.catalogCache = null;
+  setCatalogCredential(cred: ProxyCredential | null, poolServes = false): void {
+    if ((cred === null) !== (this.catalogCredential === null) || poolServes !== this.poolServes) {
+      this.catalogCache = null;
+    }
     this.catalogCredential = cred;
+    this.poolServes = poolServes;
   }
 
   private usableCatalogCredential(): ProxyCredential | null {

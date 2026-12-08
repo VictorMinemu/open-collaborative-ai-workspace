@@ -240,8 +240,10 @@ export interface AgentRuntime {
    * 07.18.1 (D-12, discretion item): the device-scoped catalog credential of the model proxy (`use: "catalog"`, model
    * list only), handed over while the pool serves this runtime on this device; null withdraws it. A signed-out runtime
    * then describes what the pool offers without a first session. Absent = the adapter cannot use one.
+   * Review clients WR-04: `poolServes` = the server says the pool serves this runtime here (`account.sources`), so the
+   * adapter's catalog reports no fast mode wherever it was collected when the pool's sessions here run through the proxy.
    */
-  setCatalogCredential?(cred: ProxyCredential | null): void;
+  setCatalogCredential?(cred: ProxyCredential | null, poolServes?: boolean): void;
   /**
    * Generate a short session title with a small model, isolated from every session (D-18). Returns the model's raw
    * text; the daemon normalizes, sanitizes and validates it (`runTitle`). Absent = no automatic titles.

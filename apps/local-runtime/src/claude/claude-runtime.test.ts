@@ -653,7 +653,12 @@ describe("ClaudeCodeRuntime — a proxied process reports no limit or usage (rev
     await runtime.useAccount("s1", null);
     q.emit({
       type: "rate_limit_event",
-      rate_limit_info: { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: 1_795_000_000 },
+      rate_limit_info: {
+        status: "rejected",
+        rateLimitType: "five_hour",
+        utilization: 1,
+        resetsAt: 1_795_000_000,
+      },
     });
     q.emit({ ...result(), is_error: true, result: "You've hit your session limit · resets 4:45pm" });
     await settle();
@@ -664,7 +669,10 @@ describe("ClaudeCodeRuntime — a proxied process reports no limit or usage (rev
     await settle();
     expect(queries).toHaveLength(2);
     const own = queries[1] as FakeQuery;
-    own.emit({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day" } });
+    own.emit({
+      type: "rate_limit_event",
+      rate_limit_info: { status: "rejected", rateLimitType: "seven_day" },
+    });
     await settle();
     expect(signals.map((x) => x.kind)).toContain("limited");
   });
@@ -1496,6 +1504,22 @@ describe("ClaudeCodeRuntime — the pool's catalog credential on a signed-out de
     const probe = queries.at(-1);
     expect(probe?.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
     expect(flagEnv(probe)).toBeUndefined();
+  });
+
+  it("review clients WR-04: a signed-in device the pool serves offers no fast mode; it comes back when the pool stops", async () => {
+    const { runtime } = setup({
+      prepare: (q) => {
+        prepareProbe(q);
+        q.models = q.models.map((m) => ({ ...m, supportsFastMode: true }));
+      },
+    });
+    const offered = async () => (await runtime.catalog())?.models.some((m) => m.fastMode.supported);
+    expect(await offered()).toBe(true);
+    // Every Claude pool session on this daemon runs through the proxy, where fast mode is off (D-06).
+    runtime.setCatalogCredential(catalogCredential(), true);
+    expect(await offered()).toBe(false);
+    runtime.setCatalogCredential(null, false);
+    expect(await offered()).toBe(true);
   });
 });
 

@@ -2998,16 +2998,18 @@ describe("CodexRuntime — a proxied session (07.18.1 D-04, D-07)", () => {
     await runtime.stopAll();
   });
 
-  it("configure refuses fast mode on a proxied session; off is accepted and still sends no tier", async () => {
+  it("review clients WR-04: configure drops fast mode on a proxied session and applies the rest of the patch", async () => {
     const { start, runtime, servers } = poolSetup();
     await start(proxyAccount());
-    await expect(runtime.configure("s1", { fastMode: true })).rejects.toMatchObject({
-      code: "settings_rejected",
-    });
+    await expect(
+      runtime.configure("s1", { fastMode: true, permissionMode: "acceptEdits" }),
+    ).resolves.toBeUndefined();
     await runtime.configure("s1", { fastMode: false });
     await runtime.prompt("s1", { promptId: "p1", text: "work" });
     await wait();
-    expect(turnStarts(servers[0] as FakeAppServer)[0]?.params).not.toHaveProperty("serviceTier");
+    const params = turnStarts(servers[0] as FakeAppServer)[0]?.params as Record<string, unknown> | undefined;
+    expect(params).not.toHaveProperty("serviceTier");
+    expect(params).toMatchObject({ sandboxPolicy: { type: "workspaceWrite" } });
     await runtime.stopAll();
   });
 
@@ -3350,6 +3352,24 @@ describe("CodexRuntime.catalog() — through the proxy on a pool-only device (07
     expired.runtime.setCatalogCredential(credential(-1));
     expect(await expired.runtime.catalog()).toBeNull();
     expect(expired.servers).toHaveLength(0);
+  });
+
+  it("review clients WR-04: signed in, the pool serving Codex here only through the proxy: no fast mode offered", async () => {
+    process.env.CODEX_HOME = "/parent/codex-home";
+    const proxied = make({ loggedIn: true, home: null });
+    proxied.runtime.setCatalogCredential(credential(), true);
+    const catalog = await proxied.runtime.catalog();
+    expect(proxied.servers[0]?.env).toEqual(codexChildEnv(process.env, false));
+    expect(catalog?.models.every((m) => m.fastMode.supported === false)).toBe(true);
+    expect(catalog?.fastModeCost).toBeNull();
+    // The pool stops serving it here: the next catalog offers fast mode again.
+    proxied.runtime.setCatalogCredential(null, false);
+    expect((await proxied.runtime.catalog())?.fastModeCost).not.toBeNull();
+
+    // A signed-in slot on this device may serve the pool's sessions with a fast tier: nothing is taken away.
+    const slots = make({ loggedIn: true, home: "/tmp/ocw-slots/a" });
+    slots.runtime.setCatalogCredential(credential(), true);
+    expect((await slots.runtime.catalog())?.fastModeCost).not.toBeNull();
   });
 });
 
