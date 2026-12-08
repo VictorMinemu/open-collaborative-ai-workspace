@@ -9,8 +9,12 @@
 // The credential (a per-session proxy credential, never an account credential) is only in the child's environment,
 // under a variable that survives `codexChildEnv` (which drops every `OCW_*` variable and `OPENAI_API_KEY` /
 // `CODEX_API_KEY`). Codex 0.172 gives shell commands its whole environment (`shell_environment_policy.
-// ignore_default_excludes` defaults to true, so the `*TOKEN*` default exclude does not apply): the variable is excluded
-// explicitly, so it is not in a shell command's own environment (Pitfall 3). That narrows the exposure; it does not
+// ignore_default_excludes` defaults to true, so the `*TOKEN*` default exclude does not apply): the variable is set to
+// "" for shell commands, so it is not in a shell command's own environment (Pitfall 3). Review clients WR-02: through
+// `shell_environment_policy.set.<VAR>`, a dotted key that merges into the user's `set` table and applies after every
+// exclude (codex-rs `protocol/src/shell_environment.rs` populate_env @ rust-v0.172.0). A `-c` `exclude` array would
+// replace the user's own `exclude` list and displace their `filters` (`config/src/merge.rs`), so secrets they keep out
+// of shell commands would reach them in proxied sessions only. That narrows the exposure; it does not
 // close it: the variable stays in the app-server's own environment, which any process of the same OS user can read
 // (`/proc/<pid>/environ`, `ps eww`), so code a turn runs can read the session's proxy credential while the session is
 // live. Codex reads a provider's bearer only from `env_key` or a command (`auth`), which that code could run too.
@@ -44,7 +48,7 @@ export function codexProxyArgs(baseUrl: string): string[] {
     `${p}.wire_api="responses"`,
     `${p}.requires_openai_auth=false`,
     `${p}.supports_websockets=false`,
-    `shell_environment_policy.exclude=["${CODEX_PROXY_TOKEN_VAR}"]`,
+    `shell_environment_policy.set.${CODEX_PROXY_TOKEN_VAR}=""`,
   ];
   return [...CODEX_APP_SERVER_ARGS, ...overrides.flatMap((o) => ["-c", o])];
 }

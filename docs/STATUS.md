@@ -696,7 +696,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
     ChatGPT, sealed per account, refreshed only by the server, kept alive daily) never reach an updated device. Claude
     Code runs with `ANTHROPIC_AUTH_TOKEN` = the JWT, the base URL pinned in flag settings, subprocess scrub on and fast
     mode off; the proxy appends the OAuth beta. Codex runs `app-server` with OpenAI's documented SIWC provider
-    overrides pointed at the proxy, the JWT only in a variable excluded from shell commands, no slot, no websockets.
+    overrides pointed at the proxy, the JWT only in a variable blanked for shell commands, no slot, no websockets.
   - **Selection and failover:** the session's sticky account while usable, else `ensureAccount` (the 07.18 switch line
     and `account_pool.*` audit unchanged). Plan limits (Anthropic's rejected unified rate limit, OpenAI's
     `subscription_sharing_*` codes) and dead credentials are read server-side: before the first byte the same request

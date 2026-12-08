@@ -37,8 +37,16 @@ describe("codexProxyArgs (07.18.1 D-07)", () => {
       "-c",
       "model_providers.ocw_pool.supports_websockets=false",
       "-c",
-      'shell_environment_policy.exclude=["CODEX_OCW_PROXY_TOKEN"]',
+      'shell_environment_policy.set.CODEX_OCW_PROXY_TOKEN=""',
     ]);
+  });
+
+  it("review clients WR-02: blanks the credential in shell commands without replacing the user's filter lists", () => {
+    // Codex 0.172 (`config/src/merge.rs`): a `-c` `exclude` / `include_only` displaces the user's `filters` and replaces
+    // the user's own `exclude` array. A dotted `set.<VAR>` merges into the user's `set` table, applied after the
+    // excludes (`protocol/src/shell_environment.rs` populate_env step 4), so the variable is empty in every command.
+    const policy = codexProxyArgs(BASE).filter((a) => a.startsWith("shell_environment_policy."));
+    expect(policy).toEqual([`shell_environment_policy.set.${CODEX_PROXY_TOKEN_VAR}=""`]);
   });
 
   it("names the credential's variable, never the credential", () => {

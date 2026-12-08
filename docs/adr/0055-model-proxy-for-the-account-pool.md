@@ -198,8 +198,9 @@ request. This record states the terms so that the decision is on record; it does
 - The daemon starts `codex app-server` with per-process `-c` overrides, never touching the user's `config.toml`:
   `model_provider="ocw_pool"`, `model_providers.ocw_pool.base_url="<serverUrl>/api/v1/model-proxy/openai/v1"`,
   `env_key` = the variable holding the proxy JWT, `wire_api="responses"`, `requires_openai_auth=false`,
-  `supports_websockets=false` (SSE only), and `shell_environment_policy` keeping the credential variable out of shell
-  commands' own environment, because Codex 0.172 passes the whole environment to shell commands by default. The JWT
+  `supports_websockets=false` (SSE only), and `shell_environment_policy.set.<var>=""` blanking the credential variable
+  in shell commands' own environment (a `set` entry merges with the user's own policy; an `exclude` array would replace
+  their list), because Codex 0.172 passes the whole environment to shell commands by default. The JWT
   stays readable in the app-server's own environment (see "Residual risk"). No `CODEX_HOME` slot and no Codex login.
 - Upstream is `https://api.openai.com/v1/responses` with the `server_chatgpt` account's SIWC access token as bearer.
   Request headers follow the same deny list as § 4. Codex "fast" / priority tier stays off (the SIWC route refuses
