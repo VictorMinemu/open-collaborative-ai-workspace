@@ -228,6 +228,8 @@ export const HrProfileView = z.strictObject({
   missing: z.array(z.string().max(60)).max(HR_PROFILE_FIELDS_MAX),
   updatedAt: IsoDateTime.nullable(),
   updatedVia: HrProfileVia.nullable(),
+  /** The current (latest confirmed) version, null before any: a save names it as its base (review WR-04). */
+  currentVersionId: Id.nullable(),
   /** The agent's proposal waiting for this viewer's `hr.profile_confirm` (PD-07). */
   pending: z
     .strictObject({ approvalId: Id, actionHash: ActionHash, values: HrProfileValues, createdAt: IsoDateTime })
@@ -237,6 +239,13 @@ export const HrProfileView = z.strictObject({
 });
 export type HrProfileView = z.infer<typeof HrProfileView>;
 
-/** `PUT /hr/me/profile` and `PUT /hr/people/:id/profile`: the whole set of values (validated by `parseProfileValues`). */
-export const HrProfilePut = z.strictObject({ values: HrProfileValues });
+/**
+ * `PUT /hr/me/profile` and `PUT /hr/people/:id/profile`: the whole set of values (validated by `parseProfileValues`).
+ * `baseVersionId` is the view's `currentVersionId` the form was loaded from (null: none yet). When given and no longer
+ * the current version, the save answers 409 `profile_changed`, so a stale form never erases newer values (review WR-04).
+ */
+export const HrProfilePut = z.strictObject({
+  values: HrProfileValues,
+  baseVersionId: Id.nullable().optional(),
+});
 export type HrProfilePut = z.infer<typeof HrProfilePut>;

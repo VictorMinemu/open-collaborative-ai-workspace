@@ -12,6 +12,7 @@ import {
   ProfileNoRecordView,
   pendingDecision,
   profileBody,
+  profilePut,
 } from "./my-profile";
 
 /**
@@ -41,6 +42,7 @@ const view: HrProfileView = {
   missing: ["ID document number", "Address", "Country", "Phone", "Birth date"],
   updatedAt: "2026-12-08T10:12:00.000Z",
   updatedVia: "panel",
+  currentVersionId: ID(10),
   pending: null,
   canEdit: true,
   versions: [
@@ -86,6 +88,17 @@ describe("a field keyed like an Object.prototype member (review WR-08)", () => {
   it("the form renders the field empty", () => {
     const html = render({ view: legacy, draft: {} });
     expect(html).not.toContain("function Object");
+  });
+});
+
+describe("the save names the version its draft was loaded from (review WR-04)", () => {
+  it("sends the draft's version, not the view's newer one", () => {
+    const newer: HrProfileView = { ...view, currentVersionId: ID(11) };
+    expect(profilePut(newer, { legal_name: "Lina Sol" }, ID(10))).toEqual({
+      values: profileBody(newer, { legal_name: "Lina Sol" }),
+      baseVersionId: ID(10),
+    });
+    expect(profilePut(view, {}, null).baseVersionId).toBeNull();
   });
 });
 

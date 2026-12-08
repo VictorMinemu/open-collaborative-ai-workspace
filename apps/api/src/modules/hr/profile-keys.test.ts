@@ -21,6 +21,7 @@ const view: HrProfileView = {
   missing: [],
   updatedAt: null,
   updatedVia: null,
+  currentVersionId: null,
   pending: null,
   canEdit: true,
   versions: [],

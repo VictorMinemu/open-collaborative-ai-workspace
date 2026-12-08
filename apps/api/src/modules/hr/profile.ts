@@ -12,7 +12,7 @@ import {
   profileValueOf,
 } from "@ocw/contracts";
 import { approvalRequests, hrPeople, hrPersonProfile, type Tx, tenantOf } from "@ocw/db";
-import { and, desc, eq, gte, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { ensureAgentDm, loadDirectory } from "../chat";
@@ -190,10 +190,25 @@ export async function auditSaved(
 export async function saveProfile(
   tx: Tx,
   core: Pick<Core, "audit" | "jobs">,
-  input: { personId: string; values: Record<string, string>; via: HrProfileVia; byUserId: string | null },
+  input: {
+    personId: string;
+    values: Record<string, string>;
+    via: HrProfileVia;
+    byUserId: string | null;
+    /** The version the caller's form was loaded from (null: none); undefined skips the check. */
+    baseVersionId?: string | null | undefined;
+  },
 ): Promise<ProfileVersionRow> {
   const person = await findPerson(tx, input.personId);
   if (!person) throw notFound("Person not found", "person_not_found");
+  await lockProfile(tx, person.id);
+  if (input.baseVersionId !== undefined) {
+    const latest = await latestConfirmed(tx, person.id);
+    const current = latest?.id ?? null;
+    if (current === null ? input.baseVersionId !== null : !sameId(current, input.baseVersionId)) {
+      throw conflict("This profile changed since you opened it. Reload it and try again.", "profile_changed");
+    }
+  }
   const fields = await profileFields(tx);
   const merged = mergeProfile(fields, await currentProfile(tx, person.id), input.values);
   const row = await insertProfileVersion(tx, {
@@ -313,6 +328,7 @@ export async function readProfileView(
     missing: missingRequired(fields, values),
     updatedAt: latest ? iso(latest.createdAt) : null,
     updatedVia: latest ? latest.via : null,
+    currentVersionId: latest?.id ?? null,
     pending: await pendingFor(tx, versions, input.viewerUserId),
     canEdit: fields.length > 0 && (own || input.isManager),
     versions: versions.map(
@@ -388,6 +404,16 @@ export async function readProposal(
   });
 }
 
+/**
+ * Serializes the writes of one person's profile (a save, a Confirm) for the rest of the transaction, so a base-version
+ * check and the version it inserts cannot interleave with another write (review WR-04).
+ */
+async function lockProfile(tx: Tx, personId: string): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`hr_profile:${tenantOf(tx).organizationId}:${personId.toLowerCase()}`}, 0))`,
+  );
+}
+
 /** Why a proposal can never be confirmed any more (null = it still can). */
 export async function proposalGone(
   tx: Tx,
@@ -423,8 +449,27 @@ export async function proposalGone(
         ),
       )
       .limit(1);
-    return newer ? "profile_superseded" : null;
+    if (newer) return "profile_superseded";
+    // Review WR-04: the proposal holds the whole profile as it was then; a confirmed version saved after it (a panel
+    // save, a manager's edit, another Confirm) supersedes it, so its Confirm never overwrites newer values.
+    return (await confirmedAfter(tx, version.personId, version.createdAt)) ? "profile_superseded" : null;
   });
+}
+
+/** Whether a confirmed version of the person was saved after `createdAt` (compared in PostgreSQL, to the microsecond). */
+async function confirmedAfter(tx: Tx, personId: string, createdAt: string): Promise<boolean> {
+  const [later] = await tx
+    .select({ id: hrPersonProfile.id })
+    .from(hrPersonProfile)
+    .where(
+      and(
+        eq(hrPersonProfile.personId, personId),
+        eq(hrPersonProfile.state, "confirmed"),
+        gt(hrPersonProfile.createdAt, createdAt),
+      ),
+    )
+    .limit(1);
+  return later !== undefined;
 }
 
 export interface ProfileProposal {
@@ -544,6 +589,11 @@ export async function confirmProposed(
       .where(eq(hrPersonProfile.id, input.proposalId))
       .limit(1);
     if (proposal?.state !== "proposed") throw conflict("This proposal is closed", "profile_closed");
+    // Review WR-04: under the person's profile lock, a confirmed version newer than the proposal supersedes it.
+    await lockProfile(tx, person.id);
+    if (await confirmedAfter(tx, person.id, proposal.createdAt)) {
+      throw conflict("This profile changed after the summary; ask again", "profile_superseded");
+    }
     const fields = await profileFields(tx);
     const parsed = parseProfileValues(fields, configuredOnly(fields, valuesOf(proposal)));
     if (!parsed.ok) throw new HttpError(409, "profile_invalid", "The profile fields changed; ask again");

@@ -1,6 +1,6 @@
 "use client";
 
-import { type HrProfileError, HrProfileErrorCode, type HrProfileValues, HrProfileView } from "@ocw/contracts";
+import { type HrProfileError, HrProfileErrorCode, type HrProfilePut, HrProfileView } from "@ocw/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError } from "./api";
 import { hrKeys, noRetryOn4xx } from "./hr-queries";
@@ -37,12 +37,14 @@ export function usePersonProfile(personId: string, enabled = true) {
   });
 }
 
-/** `PUT /hr/me/profile`: the whole set of values (an empty value removes it); the API answers the new view. */
+/**
+ * `PUT /hr/me/profile`: the whole set of values (an empty value removes it) and the version the form was loaded from
+ * (`baseVersionId`; 409 `profile_changed` when someone saved since, review WR-04); the API answers the new view.
+ */
 export function useSaveMyProfile() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (values: HrProfileValues) =>
-      api.put("/api/v1/hr/me/profile", { body: { values }, schema: HrProfileView }),
+    mutationFn: (body: HrProfilePut) => api.put("/api/v1/hr/me/profile", { body, schema: HrProfileView }),
     onSuccess: (saved) => {
       qc.setQueryData(hrProfileKeys.mine, saved);
       void qc.invalidateQueries({ queryKey: hrProfileKeys.all });
@@ -54,11 +56,8 @@ export function useSaveMyProfile() {
 export function useSavePersonProfile(personId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (values: HrProfileValues) =>
-      api.put(`/api/v1/hr/people/${encodeURIComponent(personId)}/profile`, {
-        body: { values },
-        schema: HrProfileView,
-      }),
+    mutationFn: (body: HrProfilePut) =>
+      api.put(`/api/v1/hr/people/${encodeURIComponent(personId)}/profile`, { body, schema: HrProfileView }),
     onSuccess: (saved) => {
       qc.setQueryData(hrProfileKeys.person(personId), saved);
       void qc.invalidateQueries({ queryKey: hrProfileKeys.all });

@@ -288,6 +288,7 @@ describe("Personal details: a manager completes someone's profile (07.21-12, D-2
     missing: ["Address"],
     updatedAt: "2027-02-02T10:00:00.000Z",
     updatedVia: "manager",
+    currentVersionId: ID(800),
     pending: null,
     canEdit: true,
     versions: [

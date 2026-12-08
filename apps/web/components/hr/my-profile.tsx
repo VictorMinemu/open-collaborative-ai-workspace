@@ -4,6 +4,7 @@ import {
   type HrProfileError,
   type HrProfileErrorCode,
   type HrProfileField,
+  type HrProfilePut,
   type HrProfileVersion,
   type HrProfileView,
   profileValueOf,
@@ -504,6 +505,19 @@ export function profileBody(
   return Object.fromEntries(view.fields.map((f) => [f.key, profileValueOf(draft, f.key)]));
 }
 
+/**
+ * The save body (review WR-04): the values and the version the draft was loaded from, which is not the view's current
+ * version once a background refetch brought newer values under an edit in progress. The API answers 409
+ * `profile_changed` when that version is no longer the current one, so a stale form never erases newer values.
+ */
+export function profilePut(
+  view: HrProfileView,
+  draft: Readonly<Record<string, string>>,
+  draftVersionId: string | null,
+): HrProfilePut {
+  return { values: profileBody(view, draft), baseVersionId: draftVersionId };
+}
+
 /** The container: the caller's own profile, read and saved as themselves. */
 export function MyProfile() {
   const profile = useMyProfile();
@@ -512,13 +526,18 @@ export function MyProfile() {
   const qc = useQueryClient();
   const [base, setBase] = useState<HrProfileView | undefined>(undefined);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  /** The version the draft was loaded from (WR-04). */
+  const [draftVersion, setDraftVersion] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [errors, setErrors] = useState<HrProfileError[]>([]);
 
-  // Newer server values replace an untouched draft; edits in progress stay.
+  // Newer server values replace an untouched draft; edits in progress stay (on the version they were loaded from).
   if (profile.data && profile.data !== base) {
     setBase(profile.data);
-    if (!dirty) setDraft({ ...profile.data.values });
+    if (!dirty) {
+      setDraft({ ...profile.data.values });
+      setDraftVersion(profile.data.currentVersionId);
+    }
   }
 
   if (profile.isPending) return <ProfileSkeleton />;
@@ -567,11 +586,12 @@ export function MyProfile() {
         setErrors((list) => list.filter((e) => e.key !== key));
       }}
       onSave={() =>
-        save.mutate(profileBody(view, draft), {
+        save.mutate(profilePut(view, draft, draftVersion), {
           onSuccess: (saved) => {
             setDirty(false);
             setErrors([]);
             setDraft({ ...saved.values });
+            setDraftVersion(saved.currentVersionId);
             toast.success(saved.state === "complete" ? "Saved. Your profile is complete." : "Saved");
           },
           onError: (err) => setErrors(profileFieldErrors(err)),
