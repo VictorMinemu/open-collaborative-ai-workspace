@@ -5,11 +5,13 @@
  * flagged). They live in apps/api because fast-check is already a devDependency of @ocw/api; no package is installed.
  */
 import {
+  addDays,
   allowedClockActions,
   deriveDay,
   type HrClockStatus,
   type HrTimeEventFact,
   HrTimeEventKind,
+  isoWeekday,
   nextClockStatus,
 } from "@ocw/contracts";
 import fc from "fast-check";
@@ -118,6 +120,18 @@ describe("HR time derivation properties", () => {
         expect(out.sessions).toBe(events.filter((e) => e.kind === "clock_in").length);
       }),
       { numRuns: 300 },
+    );
+  });
+
+  it("knows the ISO weekday of every date 1970-2100 as Date.UTC does (D-23)", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 47_846 }), (offset) => {
+        const date = addDays("1970-01-01", offset);
+        const [y, m, d] = date.split("-").map(Number) as [number, number, number];
+        const js = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+        expect(isoWeekday(date)).toBe(js === 0 ? 7 : js);
+      }),
+      { numRuns: 1000 },
     );
   });
 });
