@@ -65,6 +65,12 @@ export interface ApprovalKind {
    * it; null keeps it pending. Asked only by `closeGone`, which the owners of those lifecycles call (07.2, WINDOWS 144).
    */
   gone?(tx: Tx, row: ApprovalRow): Promise<string | null>;
+  /**
+   * Optional (07.19-17): runs in the decision transaction, outside `apply`'s savepoint, once a decision left the request
+   * `denied` or `failed` (an apply that refused rolls its own writes back, so a kind that keeps its own state row
+   * records the outcome here). Never runs for an applied or a grant request.
+   */
+  settled?(tx: Tx, row: ApprovalRow, ctx: { deciderUserId: string }): Promise<void>;
   /** True when the request concerns private data: the decision note is then audited as its length only. */
   isPrivate?(tx: Tx, row: ApprovalRow): Promise<boolean>;
   /**
@@ -85,10 +91,10 @@ export interface ApprovalCardContent {
   labels?: { approve?: string; deny?: string; open?: string };
   /**
    * 07.5 (UI-SPEC Surface 3): the card's kind. Default `approval`; a Work Zone proposal is a `work_zone` card (its header
-   * reads "Work Zone"); 07.6 (Surface 5): a bot's automation proposal is an `automation` card. The service still owns
-   * the status and the decision actions.
+   * reads "Work Zone"); 07.6 (Surface 5): a bot's automation proposal is an `automation` card; 07.19 (D-09, D-26): the
+   * HR month confirm is an `hr` card (platform-only). The service still owns the status and the decision actions.
    */
-  cardKind?: "approval" | "work_zone" | "automation";
+  cardKind?: "approval" | "work_zone" | "automation" | "hr";
 }
 
 /** The kind-composed fields of a card's approval link (`ApprovalKind.link`). */

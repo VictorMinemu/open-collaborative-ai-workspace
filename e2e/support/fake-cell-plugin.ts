@@ -3,6 +3,8 @@
 import {
   BROWSER_TOOL_NAMES,
   BUILTIN_TOOLS,
+  HR_TOOL_NAMES,
+  type HrToolName,
   SANDBOX_TOOL_NAMES,
   TASK_TOOL_NAMES,
   type TaskToolName,
@@ -45,6 +47,10 @@ import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
  * /agent-channel/v1/tasks/<verb>`, each at most once per turn; an `agent.task.v1` turn runs `taskCallsFor` on the task
  * card, in the task's thread; a turn whose continue answered `quiet: true` posts no reply; with `autoDone` every turn
  * offered a task tool and every task turn reports `/turns/:eventId/done`.
+ *
+ * HR tools (07.19-10, D-30, PD-18): `[[call ocw_hr_calc {"personId":"…"}]]` (and the other ten `ocw_hr_*`) posts exactly
+ * the plugin's body (`eventId`, `agentId` and the tool's own fields; `change` unchanged) to `POST
+ * /agent-channel/v1/hr/<verb>` and relays the API's `text` verbatim; a refusal reads `refused (<code>)`.
  */
 
 export interface FakeCellEvent {
@@ -267,6 +273,25 @@ const TASK_TOOL_KEYS: Record<TaskToolName, readonly string[]> = {
   ocw_task_continue: ["progress", "nextStep", "afterSeconds", "waitFor"],
   ocw_task_finish: ["summary", "outcome"],
 };
+
+const isHrTool = (name: string): name is HrToolName => (HR_TOOL_NAMES as readonly string[]).includes(name);
+const hrVerb = (tool: HrToolName) => tool.slice("ocw_hr_".length);
+/** The keys each HR tool sends besides the turn's ids (apps/openclaw-channel's hr-tools.ts, the mirror's strict bodies). */
+const HR_TOOL_KEYS: Record<HrToolName, readonly string[]> = {
+  ocw_hr_me: [],
+  ocw_hr_people: ["query", "groupId", "status"],
+  ocw_hr_person: ["personId"],
+  ocw_hr_month: ["period"],
+  ocw_hr_history: ["personId", "months"],
+  ocw_hr_calc: ["personId", "period"],
+  ocw_hr_simulate: ["personId", "period", "terms", "inputs"],
+  ocw_hr_convert: ["amount", "from", "to", "period"],
+  ocw_hr_fx_rate: ["from", "to", "refresh"],
+  ocw_hr_propose: ["change", "note"],
+  ocw_hr_ask: ["personId", "question"],
+};
+/** The fields the plugin's mirror trims (`z.string().trim()`); every other value travels as the model gave it. */
+const HR_TRIMMED_KEYS: ReadonlySet<string> = new Set(["query", "note", "question"]);
 
 /** The turn numbers of a task turn: the turn's task block, else the sentence (`Continue your task (turn 2 of 4).`). */
 export function taskTurnOf(t: MentionPayload): TaskTurnContext {
@@ -1111,6 +1136,40 @@ export class FakeCellPlugin {
     return `finished (${b.status})`;
   }
 
+  /** Every HR route call (07.19-10): the tool, the route, the body sent exactly, the status and the answer. */
+  readonly hrRequests: Array<{
+    eventId: string;
+    tool: HrToolName;
+    route: string;
+    sent: Record<string, unknown>;
+    status: number;
+    body: Loose | null;
+  }> = [];
+
+  /**
+   * `ocw_hr_*` the way apps/openclaw-channel's hr-tools.ts sends them (07.19-10): `POST /agent-channel/v1/hr/<verb>`
+   * with the turn's `eventId` and `agentId` and only the tool's own keys the model gave (`HR_TOOL_KEYS`; `query`,
+   * `note` and `question` trimmed; `null` the same as absent; `change` unchanged), never a person asking, a
+   * conversation or an amount of its own. The line is the API's `text` verbatim, else `refused (<code>)` (the answer's
+   * code, else the error envelope's, else the HTTP status).
+   */
+  private async hrCall(m: MentionPayload, tool: HrToolName, args: Record<string, unknown>) {
+    const route = `/hr/${hrVerb(tool)}`;
+    const sent: Record<string, unknown> = { eventId: m.eventId, agentId: m.agent.id };
+    for (const key of HR_TOOL_KEYS[tool]) {
+      const value = args[key];
+      if (value === undefined || value === null) continue;
+      sent[key] = HR_TRIMMED_KEYS.has(key) && typeof value === "string" ? value.trim() : value;
+    }
+    const res = await this.request<Loose | null>("POST", route, sent);
+    this.hrRequests.push({ eventId: m.eventId, tool, route, sent, status: res.status, body: res.body });
+    const b = res.body;
+    if (res.status !== 200 || b?.ok !== true || typeof b.text !== "string") {
+      return `refused (${b?.code ?? b?.error?.code ?? res.status})`;
+    }
+    return b.text;
+  }
+
   async onEvent(type: string, data: FakeCellEvent["data"]) {
     try {
       if (type === "cell.config.changed" && this.opts.autoAck) await this.ackAll();
@@ -1202,7 +1261,8 @@ export class FakeCellPlugin {
    * (`workSessionCall`, 07.16-21); `ocw_sandbox_*` / `ocw_browser_*` call `/agent-channel/v1/sandbox|browser/<verb>`
    * (`sandbox` / `browser`, 07.8-08); `ocw_consult_agent` calls `/agent-channel/v1/consultations` (`consultCall`,
    * 07.7-10); `ocw_attachment_read` calls `/agent-channel/v1/attachments/read` (`attachmentRead`, 07.15-09);
-   * `ocw_task_start|continue|finish` call `/agent-channel/v1/tasks/<verb>` (`taskCall`, 07.17.1.1.2-13); any other
+   * `ocw_task_start|continue|finish` call `/agent-channel/v1/tasks/<verb>` (`taskCall`, 07.17.1.1.2-13); `ocw_hr_*`
+   * call `/agent-channel/v1/hr/<verb>` and relay the API's text (`hrCall`, 07.19-10); any other
    * tool asks `/agent-channel/v1/tool-calls` (with the call's `arguments` only when
    * its delivered flags carry `approval`, 07.5 D-01) and, when allowed, reports a result. Before any of that, a
    * `{{attachment:N}}` argument becomes the turn's N-th file id (`withAttachmentIds`; outside the list the call is not
@@ -1296,6 +1356,10 @@ export class FakeCellPlugin {
       }
       if (isTaskTool(name)) {
         lines.push(`Tool ${call.tool}: ${await this.taskCall(m, name, call.args)}`);
+        continue;
+      }
+      if (isHrTool(name)) {
+        lines.push(`Tool ${call.tool}: ${await this.hrCall(m, name, call.args)}`);
         continue;
       }
       const params: { query?: string; url?: string } = {};

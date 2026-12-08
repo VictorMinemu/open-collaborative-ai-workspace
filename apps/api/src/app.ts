@@ -51,6 +51,7 @@ import { createConnectorsModule } from "./modules/connectors";
 import { createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
+import { createHrModule } from "./modules/hr";
 import { createAuth, createIdentityModule, IdentityService } from "./modules/identity";
 import { createKeychainModule } from "./modules/keychain";
 import { createMcpModule } from "./modules/mcp";
@@ -384,6 +385,9 @@ export async function buildApp(
     modelGateway,
     memory,
   });
+  // Phase 07.19 (ADR-0054): HR people, pay routes, terms and the HR agent; built before the Agent Channel, which later
+  // serves the HR agent's tools (07.19-15), and its approval kinds register on `approvals` (07.19-08, -14, -17).
+  const hr = createHrModule(core, { approvals: approvals.service });
   const modules: ApiModule[] = [
     createIdentityModule({
       identity,
@@ -402,6 +406,7 @@ export async function buildApp(
     createSearchModule(core, { modelLabel: (ref) => modelGateway.labelOf(ref) }), // Phase 4: full-text search (CHAT-11, D-04); AI chats of their owner (05-10)
     createModelGatewayModule(core, modelGateway), // Phase 5: AI chat models and ChatGPT plan status
     createDictationModule(core, { gateway: modelGateway }), // 07.13.1.1.5: dictation settings, language, transcription
+    hr.module, // Phase 07.19: HR (built above)
     createAiChatModule(core, { gateway: modelGateway, storage: artifactModule.storage }), // Phase 5: direct AI chat (AICHAT-02/03/07/08)
     // B2; 07.2: a bot deletion closes its pending approvals; 07.8-11: and purges its sandbox; 07.8-28: its sessions
     createAgentModule(core, { approvals: approvals.service, sandbox: sandbox.service, browser }),
@@ -425,6 +430,7 @@ export async function buildApp(
       automations: automation.proposals, // 07.6-12: natural-language automation proposals (AUTO-03)
       fanOut: automation.fanOut, // 07.17-16: a fan-out run opens one conversation per new item (AFO-02)
       records: createRecordWrites(core), // 07.6-14: compare-and-set writes to watched records (AUTO-04)
+      hr: hr.agent, // 07.19-15: the HR agent's tools (D-30), offered to the organization's HR agent only
       toolApproval: toolApproval.service, // 07.5-11: the approval decision of every agent action (D-04)
       sandbox, // 07.8-05: the sandboxd client of the bots' sandbox routes
       events: sandbox.events, // 07.17.1.1.2-11: sandboxd's `process` events wake the tasks waiting on them

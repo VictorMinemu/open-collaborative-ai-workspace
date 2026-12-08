@@ -420,6 +420,11 @@ describe("Agent Card mirror parity (plugin ↔ packages/contracts/src/agent-card
       "https://evil.example",
       "javascript:alert(1)",
       "/share\u0000x",
+      // Phase 07.19 (D-09): the HR panel route, same verdicts in both copies.
+      "/hr",
+      "/hr/month?period=2027-01",
+      "/hrx",
+      "/hr/../settings",
       `/chat/${"a".repeat(600)}`,
       "",
     ]) {

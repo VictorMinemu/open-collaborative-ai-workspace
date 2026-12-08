@@ -38,6 +38,7 @@ import {
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
 import type { AutomationFanOut, AutomationProposals } from "../automation";
 import { cellAgentCapabilities, loadPolicy } from "../bot-capabilities";
+import type { HrAgentService } from "../hr";
 import { cellMcpServers } from "../mcp";
 import type { MemoryService } from "../memory";
 import { channelResource, createPermissionService, type ResourceFacts } from "../organization";
@@ -67,6 +68,7 @@ import { registerConsultRoutes } from "./consult";
 import { registerConsultTick } from "./consult-tick";
 import { registerConversationOpenRoute } from "./conversations-open";
 import { registerCellGateway } from "./gateway";
+import { registerHrRoutes } from "./hr";
 import { registerHttpRequestRoutes } from "./http-requests";
 import { registerMcpCellRoutes } from "./mcp";
 import { registerMemoryRoutes } from "./memories";
@@ -208,6 +210,11 @@ export function createAgentChannelModule(
      */
     records?: RecordWrites | null;
     /**
+     * The HR agent's tools (07.19-15, D-30): the hr module's agent service; absent = the `ocw_hr_*` tools are never
+     * offered and the `/hr/*` routes are not served.
+     */
+    hr?: HrAgentService | null;
+    /**
      * Per-tool approvals (07.5-11, D-04): the tool-approval service's one decision, asked by every agent-action route
      * (`/tool-calls`, `/connectors/call`, `/http-requests`) inside its claim transaction.
      */
@@ -241,7 +248,7 @@ export function createAgentChannelModule(
   /** Every Agent Channel route: the authenticated cell principal must hold `cell.sync`. */
   const cellRoute = { config: { authz: "cell" as const } };
   const providerAuth = createProviderAuth(core, presence);
-  registerMentionHandler(core, { modelLabel: opts.modelLabel, memory: opts.memory });
+  registerMentionHandler(core, { modelLabel: opts.modelLabel, memory: opts.memory, hr: opts.hr ?? null });
   // Agent Cards (P-11): a reader's decision reaches the card's agent as `agent.card_action.v1`.
   registerCardActionHandler(core, { perms, modelLabel: opts.modelLabel, memory: opts.memory });
   // Consult timeouts (07.7-09, D-11): the one-minute `consult.tick` on 07.6's job runtime (workers start and stop with
@@ -720,6 +727,9 @@ export function createAgentChannelModule(
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
           // re-decided on the stored turn and the task row under its lock; outside the cap of 8 (D-13).
           registerTaskRoutes(scope, core);
+          // The HR agent's tools (07.19-15, D-30, D-36, PD-19): only the organization's HR agent, re-decided per call on
+          // the stored turn as its human; personal data only in a 1:1 DM; outside the cap of 8, 16 per turn.
+          if (opts.hr) registerHrRoutes(scope, core, opts.hr);
           // Agent-to-agent consults (07.7-04, D-07, D-08): a visible question in the turn's thread and a turn for the
           // consulted bot on behalf of the same human, under the canonical decision and the chain guards.
           registerConsultRoutes(scope, { core, perms, modelLabel: opts.modelLabel, memory: opts.memory });

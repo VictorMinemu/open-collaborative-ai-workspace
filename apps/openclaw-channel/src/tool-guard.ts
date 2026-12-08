@@ -8,6 +8,9 @@ import {
   CONFINED_TOOL_FLAGS,
   CONNECTOR_SAFE_NAME,
   CONNECTOR_TOOL_LIMITS,
+  HR_TOOL_FLAGS,
+  HR_TOOL_SENTENCES,
+  type HrToolName,
   isConfinedTool,
   SANDBOX_LIMITS,
   TOOL_APPROVAL_LIMITS,
@@ -30,6 +33,7 @@ import { recordTaintedSentence } from "./record-tool.js";
 import {
   BOARD_TOOL_NAME,
   CONVERSATION_OPEN_TOOL,
+  HR_TOOL_NAMES,
   TASK_CONTINUE_TOOL,
   TASK_FINISH_TOOL,
   TASK_START_TOOL,
@@ -233,9 +237,18 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // 07.17.1.1.2 (PD-08): `/tasks/start|continue|finish` re-decide the turn, the tool on it, the task, the requester,
   // the policy and the budgets, claim the call (not counted) and audit it; never `/tool-calls`.
   ...TASK_TOOL_NAMES,
+  // 07.19 (D-30, PD-19): `/hr/<verb>` re-decides the turn, the tool on it, the HR agent, the asker's rights and the
+  // audience, claims the call on its own per-turn bound and audits it; never `/tool-calls`.
+  ...HR_TOOL_NAMES,
 ]);
 /** 07.17.1.1.2: the bot's own long-task tools (cap-exempt, once per turn, `TASK_TOOL_FLAGS`). */
 const TASK_TOOLS: ReadonlySet<string> = new Set(TASK_TOOL_NAMES);
+/**
+ * 07.19 (D-30, PD-19): the HR agent's tools. Static flags (`HR_TOOL_FLAGS`: only `ocw_hr_ask` is side-effecting) that a
+ * turn may only make stricter, never approvable, and not counted against the local cap of 8: the API bounds HR calls
+ * per turn itself (`HR_TOOL_LIMITS.callsPerTurn`), so a manager's look at the month never burns the turn's other tools.
+ */
+const HR_TOOLS: ReadonlySet<string> = new Set(HR_TOOL_NAMES);
 /** 07.16: the bot's own Work Zone session tools. */
 const WORK_SESSION_TOOLS: ReadonlySet<string> = new Set(WORK_SESSION_TOOL_NAMES);
 /**
@@ -460,6 +473,16 @@ function callFlags(
     return {
       untrustedOutput: CONVERSATION_OPEN_FLAGS.untrustedOutput || delivered?.untrustedOutput === true,
       sideEffecting: CONVERSATION_OPEN_FLAGS.sideEffecting || delivered?.sideEffecting === true,
+    };
+  }
+  if (HR_TOOLS.has(tool)) {
+    // 07.19 (D-30, PD-19): the static flags, made stricter (never looser) by the turn's. Never approvable, so a turn's
+    // approval mode is ignored.
+    const base = HR_TOOL_FLAGS[tool as HrToolName];
+    const delivered = t.turn.toolFlags[tool];
+    return {
+      untrustedOutput: base.untrustedOutput || delivered?.untrustedOutput === true,
+      sideEffecting: base.sideEffecting || delivered?.sideEffecting === true,
     };
   }
   if (TASK_TOOLS.has(tool)) {
@@ -790,7 +813,9 @@ export function createToolGuard(
       }
       // 07.17.1.1.2 (D-13): the task tools are not counted, so a turn that used its 8 calls can still continue.
       const taskTool = TASK_TOOLS.has(tool);
-      if (!confined && !attachmentRead && !taskTool && t.calls >= t.turn.maxToolCalls) {
+      // 07.19 (PD-19): nor are the HR tools; the API bounds them per turn (`HR_TOOL_LIMITS.callsPerTurn`).
+      const hrTool = HR_TOOLS.has(tool);
+      if (!confined && !attachmentRead && !taskTool && !hrTool && t.calls >= t.turn.maxToolCalls) {
         return block(
           `Tool ${tool} blocked: the turn reached its limit of ${t.turn.maxToolCalls} tool calls.`,
         );
@@ -813,6 +838,8 @@ export function createToolGuard(
         if (tool === "ocw_consult_agent") return block(consultTaintedSentence(t.requesterName));
         // 07.8: `ocw_sandbox_share` (and an act the API flags) reads the 07.4 sentence its route would answer.
         if (confined) return block(REFUSAL_SENTENCE.tainted);
+        // 07.19: `ocw_hr_ask` reads the sentence its route would answer (`tainted`).
+        if (hrTool) return block(HR_TOOL_SENTENCES.tainted);
         return block(
           `Tool ${tool} blocked: this turn is read-only after untrusted content (web or tool output) was read.`,
         );
@@ -854,7 +881,7 @@ export function createToolGuard(
       // Count before awaiting the API so concurrent calls of one turn can never exceed the caps.
       if (confined) t.sandboxCalls++;
       else if (attachmentRead) t.attachmentReads++;
-      else if (!taskTool) t.calls++;
+      else if (!taskTool && !hrTool) t.calls++;
       if (web) t.webCalls++;
 
       if (!selfValidated) {

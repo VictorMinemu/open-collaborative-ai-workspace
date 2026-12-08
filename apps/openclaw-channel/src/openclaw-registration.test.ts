@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CellAgent } from "./agent-channel-protocol.js";
+import { type CellAgent, HR_TOOL_NAMES } from "./agent-channel-protocol.js";
 import { createAgentChannelClient } from "./api-client.js";
 import { mapMention, openClawAgentIdFor } from "./mention-mapper.js";
 import { planReconcile } from "./reconciler.js";
@@ -20,6 +20,7 @@ import {
   type RegistrationMode,
 } from "./testing/openclaw-host.js";
 import { setToolGuardClient, TOOL_GATE_PRIORITY, TOOL_PIN_PRIORITY, toolGuard } from "./tool-guard.js";
+import { HR_TOOL_NAMES as SCOPED_HR_TOOL_NAMES, withTurnScopedTools } from "./turn-scoped-tools.js";
 
 vi.mock(
   "openclaw/plugin-sdk/channel-core",
@@ -125,6 +126,17 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_task_start",
       "ocw_task_continue",
       "ocw_task_finish",
+      "ocw_hr_me",
+      "ocw_hr_people",
+      "ocw_hr_person",
+      "ocw_hr_month",
+      "ocw_hr_history",
+      "ocw_hr_calc",
+      "ocw_hr_simulate",
+      "ocw_hr_convert",
+      "ocw_hr_fx_rate",
+      "ocw_hr_propose",
+      "ocw_hr_ask",
     ];
     expect(tools("full")).toEqual(owned);
     for (const name of owned) expect(manifest.contracts?.tools, name).toContain(name);
@@ -184,6 +196,58 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
     expect(asTurn(["ocw_agent_card", "ocw_conversation_open"])).toEqual([
       "ocw_agent_card",
       "ocw_conversation_open",
+    ]);
+  });
+
+  it("07.19 D-30: every non-disabled bot's alsoAllow configures the eleven ocw_hr_* tools in HR_TOOL_NAMES order; a run may use them only on a turn that offers them", () => {
+    expect([...SCOPED_HR_TOOL_NAMES]).toEqual([...HR_TOOL_NAMES]);
+    const alsoAllow = withTurnScopedTools(["ocw_agent_card"]);
+    expect(alsoAllow.filter((t) => t.startsWith("ocw_hr_"))).toEqual([...HR_TOOL_NAMES]);
+    expect(alsoAllow.slice(-HR_TOOL_NAMES.length)).toEqual([...HR_TOOL_NAMES]);
+    // A bot with no delivered-turn tools (disabled or tool-less) configures none of them.
+    expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
+    expect(withTurnScopedTools(undefined)).toEqual([]);
+    const bot: CellAgent = {
+      id: BOT,
+      handle: "hr",
+      displayName: "HR",
+      avatarUrl: null,
+      description: null,
+      instructions: null,
+      status: "ready",
+      modelRef: "fake/mock-1",
+      model: { provider: "mock", providerId: "fake", id: "mock-1" },
+      capabilities: { tools: ["ocw_agent_card"] },
+    };
+    const asTurn = (tools: string[]) =>
+      mapMention(
+        {
+          seq: 1,
+          type: "agent.mention.v1",
+          organizationId: "o",
+          cellId: "c",
+          eventId: "evt-hr-1",
+          agent: { id: BOT, handle: "hr", displayName: "HR" },
+          conversation: { id: "c4", kind: "dm", name: null },
+          thread: { rootMessageId: "m1" },
+          message: {
+            id: "m1",
+            text: "What is my pay this month?",
+            createdAt: "2026-12-01T09:00:00.000Z",
+            author: { kind: "user", id: "u-1", displayName: "Sam" },
+            mentions: [{ kind: "agent", id: BOT }],
+          },
+          threadHistory: [],
+          roster: [],
+          turn: { ...WEB_TURN, tools },
+        },
+        bot,
+      ).allowedTools;
+    expect(asTurn(["ocw_agent_card"])).toEqual(["ocw_agent_card"]);
+    expect(asTurn(["ocw_agent_card", "ocw_hr_me", "ocw_hr_calc"])).toEqual([
+      "ocw_agent_card",
+      "ocw_hr_me",
+      "ocw_hr_calc",
     ]);
   });
 

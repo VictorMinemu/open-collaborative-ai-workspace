@@ -25,13 +25,43 @@ const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 const now = 1_790_000_000;
 
 describe("permission vocabulary", () => {
-  it("has exactly the 79 agreed permissions", () => {
+  it("has exactly the 81 agreed permissions", () => {
     // 64 through 07.4; 07.5-01 appended `tool_approval.manage`; 07.8-30 appended the five sandbox and browser grains;
     // 07.9-01 appended `work_session.visibility` and `work_project.manage`; 07.11-01 appended `device.maintain`;
     // 07.6-01 appended the three automation grains and `record.watch`; 07.7-01 appended `agent.message` (ADR-0027);
-    // 07.13.1.1.5-01 appended `dictation.use` (ADR-0052).
-    expect(Permission.options).toHaveLength(79);
-    expect(new Set(Permission.options).size).toBe(79);
+    // 07.13.1.1.5-01 appended `dictation.use` (ADR-0052); 07.19-02 appended hr.read and hr.manage (ADR-0054).
+    expect(Permission.options).toHaveLength(81);
+    expect(new Set(Permission.options).size).toBe(81);
+  });
+
+  it("Phase 07.19 `hr.read` is every member's and `hr.manage` an admin's, both delegable, never an agent's (D-01, D-25)", () => {
+    // Appended at the end, never renamed (positions 79 and 80).
+    expect(Permission.options[79]).toBe("hr.read");
+    expect(Permission.options[80]).toBe("hr.manage");
+    expect(PERMISSION_SURFACE["hr.read"]).toBe("account");
+    expect(PERMISSION_SURFACE["hr.manage"]).toBe("team");
+    const holders = (p: Permission) => OrgRole.options.filter((role) => ROLE_PERMISSIONS[role].includes(p));
+    expect(holders("hr.read")).toEqual(["standard", "developer", "lead", "admin"]);
+    expect(holders("hr.manage")).toEqual(["admin"]);
+    for (const p of ["hr.read", "hr.manage"] as const) {
+      // A lead does not run the pay of their unit by leading it; bots read HR only through the HR tools as the asker.
+      expect(LEAD_PERMISSIONS, p).not.toContain(p);
+      expect(AGENT_PERMISSIONS, p).not.toContain(p);
+      // An allow rule may hand the panel to a non-admin (D-25).
+      expect(NON_DELEGABLE_PERMISSIONS, p).not.toContain(p);
+      expect(PermissionPattern.safeParse(p).success, p).toBe(true);
+    }
+    expect(AGENT_PERMISSIONS).toHaveLength(9);
+    expect(PermissionPattern.safeParse("hr.*").success).toBe(true);
+    expect(PERMISSION_DESCRIPTIONS["hr.read"]).toBe("See your own HR record and payments");
+    expect(PERMISSION_DESCRIPTIONS["hr.manage"]).toBe("Manage people, pay terms and the monthly pay run");
+    // ADR-0024: the HR switch takes both away.
+    const modulesOf = (p: Permission) =>
+      ModuleId.options.filter((m) =>
+        MODULE_CATALOG[m].patterns.some((pattern) => permissionMatches(pattern, p)),
+      );
+    expect(modulesOf("hr.read")).toEqual(["hr"]);
+    expect(modulesOf("hr.manage")).toEqual(["hr"]);
   });
 
   it("Phase 07.13.1.1.5 `dictation.use` is a delegable Chat grain every role holds and agents never do (D-04)", () => {

@@ -1,0 +1,52 @@
+import type { ApiModule, App, Core } from "../../core";
+import type { ApprovalService } from "../approval";
+import { createPermissionService } from "../organization";
+import { createHrAgentService, type HrAgentService } from "./agent-service";
+import { registerHrDecisions } from "./decisions";
+import { registerHrJobs } from "./jobs";
+import { registerHrMonthRoutes } from "./month-routes";
+import { registerHrRoutes } from "./routes";
+
+export {
+  decideHr,
+  hrAccess,
+  isRouteOperator,
+  listHrManagers,
+  managerOnly,
+  requireHrManager,
+  withHrLens,
+} from "./access";
+export { createHrAgentService, type HrAgentService, type HrAsker } from "./agent-service";
+
+export interface HrModuleDeps {
+  /** The approve-and-apply primitive: `hr.month_confirm` (08); later plans add the marks (14) and `hr.change` (17). */
+  approvals: ApprovalService;
+}
+
+export interface HrModule {
+  module: ApiModule;
+  /** The HR agent's tools (07.19-15): the one thing the Agent Channel takes from this module. */
+  agent: HrAgentService;
+}
+
+/**
+ * HR (Phase 07.19, ADR-0054): people, pay routes, effective-dated terms and the organization's HR agent, decided by
+ * `hr.read` / `hr.manage` (D-25) with the HR lens set only in `access.ts` (PD-08). Amounts are integer minor units
+ * (D-40); audit rows carry ids, kinds and codes only. 08: the month (Build now → `hr.month_build` job → ONE confirm
+ * card → confirmed ledger lines and payouts).
+ */
+export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
+  const perms = createPermissionService(core);
+  registerHrDecisions(core, deps.approvals, { perms });
+  registerHrJobs(core, { approvals: deps.approvals, perms });
+  return {
+    agent: createHrAgentService(core, perms),
+    module: {
+      name: "hr",
+      register(app: App) {
+        registerHrRoutes(app, core, perms);
+        registerHrMonthRoutes(app, core, perms);
+      },
+    },
+  };
+}

@@ -15,6 +15,7 @@ import {
   buildPersonaPrompt,
   buildTarget,
   formatGroupMembers,
+  HR_GUIDANCE,
   mapAutomationItem,
   mapAutomationRun,
   mapCardAction,
@@ -2590,5 +2591,67 @@ describe("long tasks (07.17.1.1.2 D-02, D-06, PD-16, PD-26, E25): the persona pa
     const m = mapWorkSessionEvent(wakeTurn, TASK_BOT);
     expect(m.personaPrompt).toContain(ACTIVE);
     expect(m.personaPrompt).not.toContain(PERSON);
+  });
+});
+
+describe("HR guidance (07.19 D-29, D-30, spec §2): one line when the turn carries HR tools", () => {
+  const HR_BOT: CellAgent = { ...BOT, capabilities: { tools: ["ocw_agent_card"] } };
+  const HR_NAMES = [
+    "ocw_hr_me",
+    "ocw_hr_people",
+    "ocw_hr_person",
+    "ocw_hr_month",
+    "ocw_hr_history",
+    "ocw_hr_calc",
+    "ocw_hr_simulate",
+    "ocw_hr_convert",
+    "ocw_hr_fx_rate",
+    "ocw_hr_propose",
+    "ocw_hr_ask",
+  ];
+  const LINE =
+    "HR: every amount, date or HR fact you state must come from an ocw_hr_* answer; quote its text and breakdown, never compute. Personal HR data stays in a private chat with its owner or an HR manager.";
+  const turnWith = (tools: string[]) => ({
+    tools: ["ocw_agent_card", ...tools],
+    toolFlags: {},
+    memory: [],
+    now: null,
+    maxToolCalls: 8,
+    maxWebCalls: 5,
+  });
+  const prompt = (tools: string[], bot: CellAgent = HR_BOT) =>
+    mapMention(mention({ turn: turnWith(tools) } as never), bot).personaPrompt;
+
+  it("HR_GUIDANCE is the line verbatim", () => {
+    expect(HR_GUIDANCE).toBe(LINE);
+  });
+
+  it("a turn with any ocw_hr_* tool gets exactly one line; a turn without them gets none", () => {
+    const without = prompt([]);
+    expect(without).not.toContain("HR:");
+    expect(without).toBe(buildPersonaPrompt(BOT));
+    const one = prompt(["ocw_hr_me"]);
+    const all = prompt(HR_NAMES);
+    for (const p of [one, all]) expect(p.split(LINE)).toHaveLength(2);
+    expect(one).toBe(all);
+    expect(all).toBe(buildPersonaPrompt(BOT, { hr: true }));
+    // Any other tool family leaves the prompt as it was.
+    expect(prompt(["ocw_board_card", "ocw_task_continue"])).not.toContain(LINE);
+  });
+
+  it("the line is one separate paragraph after the fixed part (and after the task paragraph), before the configured instructions", () => {
+    const base = buildPersonaPrompt(BOT);
+    const instructions = "\n\nInstructions from the person who configured you:";
+    expect(buildPersonaPrompt(BOT, { hr: true })).toBe(
+      base.replace(instructions, `\n\n${LINE}${instructions}`),
+    );
+    const withTask = buildPersonaPrompt(BOT, { tasks: "offer", hr: true });
+    expect(withTask.indexOf(TASK_GUIDANCE.offer)).toBeLessThan(withTask.indexOf(LINE));
+    expect(withTask.indexOf(LINE)).toBeLessThan(withTask.indexOf("Instructions from"));
+    expect(buildPersonaPrompt(BOT, { hr: false })).toBe(base);
+  });
+
+  it("a bot not served delivered-turn tools is never told about HR tools", () => {
+    expect(prompt(HR_NAMES, { ...BOT, capabilities: { tools: [] } })).not.toContain(LINE);
   });
 });
