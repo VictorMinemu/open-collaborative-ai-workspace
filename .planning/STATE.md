@@ -1,19 +1,19 @@
 ---
 gsd_state_version: 1.0
 milestone: v1.0
-current_phase: 07.13
-current_phase_name: MVP 0 — Collaborative Workspace Demo Slice
+current_phase: 07.18.1
+current_phase_name: model proxy for the account pool
 status: executing
 stopped_at: Phase 07.17 complete, ready to plan Phase 1
-last_updated: "2026-11-26T15:59:35.831Z"
+last_updated: "2026-12-08T13:56:11.554Z"
 last_activity: 2026-11-11
 last_activity_desc: Phase 07.17 complete, transitioned to Phase 1
-state_head: e4e0bf669e1917d5c8a2017c81e1cc26c91d125b
+state_head: b9562148641a8a6b6812e7fcf9389eaffed29c6c
 progress:
   total_phases: 12
   completed_phases: 8
-  total_plans: 436
-  completed_plans: 436
+  total_plans: 529
+  completed_plans: 510
 ---
 
 # Project State
@@ -27,7 +27,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 
 ## Current Position
 
-Phase: 07.13 — READY TO EXECUTE
+Phase: 07.18.1 — model proxy for the account pool (inserted, not planned)
 Plan: Not started
 Status: Executing (wave 1 done: plans 01–03)
 Last activity: 2026-11-11 — Phase 07.17.1 wave 1 done; main (PR #71: quick tasks 261111-gyk, 261111-hs9) merged in
@@ -112,6 +112,7 @@ Recent decisions affecting current work:
 - Phase 07.14 inserted after Phase 07.12: Organization connector auth: organization OAuth sign-in and client credentials for MCP servers, OAuth diagnosis; runs before 07.13 (owner: MCPs with OAuth could not be configured)
 - Phase 07.18 inserted after Phase 07: Subscription account pool for Work Zone runtimes and bots (owner request 2026-11-24)
 - Phase 07.13.1 inserted after Phase 07.13: Desktop auto-update on macOS, Windows and Linux (owner request 2026-11-26) (URGENT)
+- Phase 07.18.1 inserted after Phase 07.18: Model proxy: Codex and Claude Code on any device use the org pool with no sign-in; the server holds, refreshes and sends every account's credential (Victor, 2026-12-08) (URGENT)
 
 ## Deferred Items
 

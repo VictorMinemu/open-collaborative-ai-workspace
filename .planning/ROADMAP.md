@@ -440,6 +440,17 @@ Plans:
 - [x] 07.18-16-PLAN.md — browser journey e2e (real daemon, fake runtime; fake cell), desktop and mobile, light and dark
 - [x] 07.18-17-PLAN.md — admin docs, release notes draft, STATUS/DEMO, owner UAT checklist, phase gate
 
+### Phase 07.18.1: Model proxy for the account pool: Codex and Claude Code on any device run on the organization pool with no sign-in, through a server-side model proxy that holds and refreshes every account (supersedes ADR-0044 never-a-proxy) (INSERTED)
+
+**Goal:** [Urgent work - to be planned]
+**Requirements**: TBD
+**Depends on:** Phase 07.18
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.18.1 to break down)
+
 ### Phase 07.1: Board channels and record templates (INSERTED)
 
 **Goal**: Any team runs a workflow (case files, orders, tickets, candidates) as a board channel whose cards are threads
