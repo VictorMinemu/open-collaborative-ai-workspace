@@ -11,7 +11,13 @@ declare const log: {
 declare const req: { log: typeof log; body: unknown; headers: Record<string, string>; raw: unknown };
 declare const res: { headers: Headers; rawBody: string };
 declare const core: { log: typeof log };
-declare const cred: { token: string; accessToken: string; refreshToken: string; setupToken: string };
+declare const cred: {
+  token: string;
+  accessToken: string;
+  refreshToken: string;
+  idToken: string;
+  setupToken: string;
+};
 declare const upstream: { authorization: string };
 declare const chunk: Uint8Array;
 declare const line: string;
@@ -59,6 +65,10 @@ function contentLogged() {
   log.info({ bundle });
   // ruleid: ocw.model-proxy-content-logging
   log.warn({ credential }, "renewal failed");
+  // ruleid: ocw.model-proxy-content-logging
+  core.log.warn({ accountId, id: cred.idToken }, "chatgpt pool sign-in refused");
+  // ruleid: ocw.model-proxy-content-logging
+  core.log.warn({ accountId, bundle }, "chatgpt pool grant could not be revoked at the issuer");
 }
 
 function metadataLogged() {
@@ -74,4 +84,6 @@ function metadataLogged() {
   req.log.info({ status }, "proxied");
   // ok: ocw.model-proxy-content-logging
   log.warn({ status }, "the upstream data line ended early");
+  // ok: ocw.model-proxy-content-logging
+  core.log.warn({ accountId, code: "revoke_failed" }, "chatgpt pool grant could not be revoked at the issuer");
 }

@@ -261,8 +261,9 @@ rules:
     languages: [typescript]
     severity: ERROR
     message: >-
-      The model proxy never logs a request or response body, a header map, an SSE chunk or a credential (07.18.1 D-10,
-      ADR-0055). Log ids, status codes and error names only.
+      The model proxy, and the server code that holds a pool account's ChatGPT bundle, never log a request or response
+      body, a header map, an SSE chunk or a credential (07.18.1 D-10, ADR-0055). Log ids, status codes and error names
+      only.
     patterns:
       - pattern-inside: $LOG.$LEVEL(...)
       - metavariable-regex:
@@ -277,16 +278,24 @@ rules:
           - pattern: $X.token
           - pattern: $X.accessToken
           - pattern: $X.refreshToken
+          - pattern: $X.idToken
           - pattern: $X.setupToken
           # A value named like content or a credential, as an argument, a property value or a shorthand property
           # (`{ chunk }`), never a word inside a message string. A regex, not bare identifier patterns: Semgrep 1.178
           # derives no prefilter from those and then breaks the SQL fixture's rule test (rules.sql).
           - pattern-regex: '[({,:]\s*(?:chunk|line|data|bundle|bearer|credential)\s*(?=[,})])'
     paths:
-      # Where provider traffic and proxy credentials pass: the API's model proxy and the daemon's launch wiring.
+      # Where provider traffic and proxy credentials pass: the API's model proxy and the daemon's launch wiring; and
+      # (review pool IN-03) where a ChatGPT token bundle is opened, refreshed, sealed or revoked: the server-held pool
+      # accounts' sign-in, refresher and keep-alive, the pool's sealing, and the shared refresher they reuse.
       # Fixture: .semgrep/tests/model-proxy-content-logging.ts.
       include:
         - /apps/api/src/modules/model-proxy/
+        - /apps/api/src/modules/account-pool/server-chatgpt.ts
+        - /apps/api/src/modules/account-pool/chatgpt-server-sign-in.ts
+        - /apps/api/src/modules/account-pool/keepalive.ts
+        - /apps/api/src/modules/account-pool/tokens.ts
+        - /apps/api/src/modules/model-gateway/chatgpt-plan/credentials.ts
         - /apps/local-runtime/src/claude/proxy-env.ts
         - /apps/local-runtime/src/codex/proxy-args.ts
       exclude:
