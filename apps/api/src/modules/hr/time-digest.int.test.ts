@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { hrSettings } from "@ocw/db";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -6,7 +7,7 @@ import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, addTerms, type HrStack, setupHr, startHrStack } from "../../testing-hr";
 import { dailyDigest } from "./time-digest";
 import { absencePolicyText, digestCountText, weekDeviationText } from "./time-text";
-import { tickHrTime } from "./time-tick";
+import { tickHrTime, tickHrTimeOrg } from "./time-tick";
 import { localTimeToInstant } from "./time-zone";
 
 /**
@@ -455,5 +456,153 @@ describe("missing vacation allowances are asked for, never guessed (D-41, PD-13)
     expect((await policyQuestions(q.org)).map((x) => [x.ref, x.status])).toEqual([
       [`vacation:${q.spainId}`, "answered"],
     ]);
+  });
+});
+
+/** `n` members of `org` linked to active HR people in no group, in `tz`, written as the superuser (fictional). */
+async function orgPeople(org: string, prefix: string, n: number, tz: string | null): Promise<string[]> {
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const userId = randomUUID();
+    const name = `${prefix} ${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`;
+    const email = `${prefix.toLowerCase()}.${i}.${org.slice(0, 8)}@example.test`;
+    await su.query("insert into auth.user (id, name, email, email_verified) values ($1, $2, $3, true)", [
+      userId,
+      name,
+      email,
+    ]);
+    await su.query("insert into auth.member (organization_id, user_id, role) values ($1, $2, 'member')", [
+      org,
+      userId,
+    ]);
+    await su.query(
+      "insert into app.org_members (organization_id, user_id, display_name, role, email) values ($1, $2, $3, 'standard', $4)",
+      [org, userId, name, email],
+    );
+    const [p] = await rows(
+      "insert into app.hr_people (organization_id, user_id, display_name, start_date, time_zone) values ($1, $2, $3, '2025-01-01', $4) returning id",
+      [org, userId, name, tz],
+    );
+    out.push(p!.id as string);
+  }
+  return out;
+}
+
+/** PD-22: the one sentence the workers channel ever gets. */
+const PRESENCE =
+  /^Is @[a-z0-9._-]+ around\? I have no clock-in for .+ today\. If you see them, please let them know HR is looking for them\.$/;
+
+describe("private, bounded and once a day in every zone (PD-27, T-07.20-15-01 … 03)", () => {
+  const tickOrg = (org: string, now: Date) => tickHrTimeOrg(core(), { online: nobodyOnline }, org, now);
+
+  it("two organizations in different zones each get exactly one digest on their own morning, across the autumn change", async () => {
+    // Madrid leaves summer time on Sun 25 Oct 2026 (03:00 CEST → 02:00 CET); New York stays on EDT that week.
+    const zones = [
+      { label: "Ria", zone: MADRID },
+      { label: "Ned", zone: "America/New_York" },
+    ];
+    const orgs: { org: string; userId: string; agentId: string; zone: string; marks: string[] }[] = [];
+    for (const z of zones) {
+      const o = await hrOrg(z.label);
+      await su.query(
+        "update app.hr_settings set time_zone = $2, clock_from = '2026-10-01', time_digest_on = '2026-10-23' where organization_id = $1",
+        [o.org, z.zone],
+      );
+      const [personId] = await orgPeople(o.org, z.label, 1, null);
+      // A 13 h day each of Fri 23, Sat 24 and Sun 25 Oct: one long-day notice every morning.
+      for (const date of ["2026-10-23", "2026-10-24", "2026-10-25"]) {
+        await seed(personId!, "clock_in", date, "07:00", z.zone);
+        await seed(personId!, "clock_out", date, "20:00", z.zone);
+      }
+      orgs.push({ org: o.org, userId: o.userId, agentId: o.agentId, zone: z.zone, marks: [] });
+    }
+    const start = Date.parse("2026-10-24T00:00:00.000Z");
+    for (let t = start; t < start + 72 * 3_600_000; t += 15 * 60_000) {
+      for (const o of orgs) {
+        const before = await digestOn(o.org);
+        await tickOrg(o.org, new Date(t));
+        if ((await digestOn(o.org)) === before) continue;
+        o.marks.push(new Date(t).toISOString());
+        // The workers run the queued post within seconds; the step reads the day the tick marked.
+        await drainNotify();
+      }
+    }
+    const [ria, ned] = orgs;
+    expect(ria!.marks).toEqual([
+      "2026-10-24T07:00:00.000Z",
+      "2026-10-25T08:00:00.000Z",
+      "2026-10-26T08:00:00.000Z",
+    ]);
+    expect(ned!.marks).toEqual([
+      "2026-10-24T13:00:00.000Z",
+      "2026-10-25T13:00:00.000Z",
+      "2026-10-26T13:00:00.000Z",
+    ]);
+    await drainNotify();
+    for (const o of orgs) {
+      expect(await digestJobs(o.org)).toHaveLength(3);
+      const dm = (await agentDmOf(o.userId, o.agentId))!;
+      const digests = await digestsIn(dm, o.agentId);
+      expect(digests.map((b) => b.split("\n")[0])).toEqual([
+        "Time notices for Fri 23 Oct:",
+        "Time notices for Sat 24 Oct:",
+        "Time notices for Sun 25 Oct:",
+      ]);
+      for (const b of digests) expect(b).toMatch(/ — worked over 12 h$/m);
+    }
+  }, 240_000);
+
+  it("45 notices post 30 lines and '+15 more in HR → Time', well under the chat body limit", async () => {
+    const w = await hrOrg("Wren");
+    await su.query("update app.hr_settings set clock_from = '2026-05-01' where organization_id = $1", [
+      w.org,
+    ]);
+    await orgPeople(w.org, "Wade", 45, MADRID);
+    // Tue 5 May 2026: a working day without a single entry for any of the 45.
+    const out = await tickOrg(w.org, at("2026-05-06", "09:00"));
+    expect(out.digests).toBe(1);
+    await drainNotify();
+    const [body] = await digestsIn((await agentDmOf(w.userId, w.agentId))!, w.agentId);
+    const lines = body!.split("\n");
+    expect(lines[0]).toBe("Time notices for Tue 5 May:");
+    expect(lines.filter((l) => l.startsWith("- "))).toHaveLength(30);
+    for (const l of lines.slice(1, 31))
+      expect(l).toMatch(/^- Wade [A-Z][a-z] — no clock entry on a working day$/);
+    expect(lines.at(-1)).toBe("+15 more in HR → Time");
+    expect(lines).toHaveLength(32);
+    expect(body!.length).toBeLessThan(20_000);
+  });
+
+  it("nothing from the digest or the allowance questions is ever posted in any workers channel", async () => {
+    const posts = await rows(
+      `select m.body, c.message_id as card from app.hr_settings s
+         join app.messages m on m.conversation_id = s.workers_conversation_id
+         left join app.message_cards c on c.message_id = m.id
+        where m.author_kind = 'agent'`,
+    );
+    for (const p of posts) {
+      expect(p.body).toMatch(PRESENCE);
+      expect(p.body).not.toMatch(DIGEST);
+      expect(p.body).not.toMatch(POLICY);
+      expect(p.card).toBeNull();
+    }
+    // The digests and questions this file produced all went to managers' conversations.
+    const workers = new Set(
+      (
+        await rows(
+          "select workers_conversation_id as id from app.hr_settings where workers_conversation_id is not null",
+        )
+      ).map((r) => r.id as string),
+    );
+    const policyPosts = await rows(
+      "select conversation_id from app.hr_questions where kind = 'absence_policy' and conversation_id is not null",
+    );
+    expect(policyPosts.length).toBeGreaterThan(0);
+    for (const p of policyPosts) expect(workers.has(p.conversation_id as string)).toBe(false);
+    const digestPosts = await rows(
+      "select conversation_id, body from app.messages where author_kind = 'agent' and (body like 'Time notices for %' or body like '% time notice% yesterday. See HR → Time.')",
+    );
+    expect(digestPosts.length).toBeGreaterThan(0);
+    for (const p of digestPosts) expect(workers.has(p.conversation_id as string)).toBe(false);
   });
 });
