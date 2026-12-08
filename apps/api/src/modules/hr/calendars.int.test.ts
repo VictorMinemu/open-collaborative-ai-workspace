@@ -213,7 +213,7 @@ describe("every holiday change reaches the people on that calendar (PD-17, PD-20
       ["Ana Ruiz", latamCalendar],
       ["Ben Hollow", latamCalendar],
     ]);
-    expect((body.people as Json[])[0].entries).toEqual([
+    expect((body.people as Json[])[0]!.entries).toEqual([
       expect.objectContaining({
         typeKey: "vacation",
         from: "2031-03-03",

@@ -1,5 +1,7 @@
 import {
   HrAbsence,
+  HrAbsenceCalendar,
+  HrAbsenceCalendarQuery,
   HrAbsenceCreate,
   HrAbsenceList,
   HrAbsenceListQuery,
@@ -12,6 +14,16 @@ import {
   HrAbsenceTypeList,
   HrAbsenceTypeParams,
   HrAbsenceTypePatch,
+  HrCalendar,
+  HrCalendarCreate,
+  HrCalendarList,
+  HrCalendarPatch,
+  HrHoliday,
+  HrHolidayCreate,
+  HrHolidayList,
+  HrHolidayParams,
+  HrHolidayPaste,
+  HrHolidayPasteResult,
   HrMyAbsences,
   HrMyAbsencesQuery,
   IdParams,
@@ -30,6 +42,7 @@ import {
   putPolicy,
 } from "./absence-policies";
 import {
+  absenceCalendar,
   cancelAbsence,
   listAbsences,
   myAbsences,
@@ -39,6 +52,15 @@ import {
   toAbsence,
 } from "./absences";
 import { decideHr, managerOnly, requireHrManager, userOf, withHrLens } from "./access";
+import {
+  addHoliday,
+  createCalendar,
+  listCalendars,
+  listHolidays,
+  pasteHolidays,
+  patchCalendar,
+  removeHoliday,
+} from "./calendars";
 import { loadTimePerson, ownTimePerson, type TimePerson } from "./corrections";
 
 /** PD-07: absence writes a member may make in a minute. */
@@ -246,5 +268,75 @@ export function registerHrAbsenceRoutes(
       schema: { tags, body: HrAbsencePolicyPut, response: { 200: HrAbsencePolicy } },
     },
     async (req) => asManager(req, (tx) => putPolicy(core, tx, userOf(req), req.body)),
+  );
+
+  // D-30, D-33: the managers' month of people × absences with the holidays.
+  app.get(
+    "/hr/absences/calendar",
+    { ...user, schema: { tags, querystring: HrAbsenceCalendarQuery, response: { 200: HrAbsenceCalendar } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return asManager(req, (tx) => absenceCalendar(tx, req.query.month, req.query.groupId));
+    },
+  );
+
+  // D-30, PD-17: holiday calendars, every member's to read, managers' to write.
+  app.get("/hr/calendars", { ...user, schema: { tags, response: { 200: HrCalendarList } } }, async (req) =>
+    withHr(req, (tx) => listCalendars(tx)),
+  );
+
+  app.post(
+    "/hr/calendars",
+    {
+      ...user,
+      preHandler: writeLimit,
+      schema: { tags, body: HrCalendarCreate, response: { 200: HrCalendar } },
+    },
+    async (req) => asManager(req, (tx) => createCalendar(core, tx, req.body)),
+  );
+
+  app.patch(
+    "/hr/calendars/:id",
+    {
+      ...user,
+      preHandler: writeLimit,
+      schema: { tags, params: IdParams, body: HrCalendarPatch, response: { 200: HrCalendar } },
+    },
+    async (req) => asManager(req, (tx) => patchCalendar(core, tx, req.params.id, req.body)),
+  );
+
+  app.get(
+    "/hr/calendars/:id/holidays",
+    { ...user, schema: { tags, params: IdParams, response: { 200: HrHolidayList } } },
+    async (req) => withHr(req, (tx) => listHolidays(tx, req.params.id)),
+  );
+
+  app.post(
+    "/hr/calendars/:id/holidays",
+    {
+      ...user,
+      preHandler: writeLimit,
+      schema: { tags, params: IdParams, body: HrHolidayCreate, response: { 200: HrHoliday } },
+    },
+    async (req) => asManager(req, (tx) => addHoliday(core, tx, userOf(req), req.params.id, req.body)),
+  );
+
+  app.post(
+    "/hr/calendars/:id/holidays/paste",
+    {
+      ...user,
+      preHandler: writeLimit,
+      schema: { tags, params: IdParams, body: HrHolidayPaste, response: { 200: HrHolidayPasteResult } },
+    },
+    async (req) => asManager(req, (tx) => pasteHolidays(core, tx, userOf(req), req.params.id, req.body.text)),
+  );
+
+  app.delete(
+    "/hr/calendars/:id/holidays/:holidayId",
+    { ...user, preHandler: writeLimit, schema: { tags, params: HrHolidayParams } },
+    async (req, reply) => {
+      await asManager(req, (tx) => removeHoliday(core, tx, req.params.id, req.params.holidayId));
+      return reply.status(204).send();
+    },
   );
 }
