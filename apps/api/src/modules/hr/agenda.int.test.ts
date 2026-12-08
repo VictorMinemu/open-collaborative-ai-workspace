@@ -1,9 +1,21 @@
+import { HrChange } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
-import { addMember, addPerson, addRoute, type HrStack, setupHr, startHrStack } from "../../testing-hr";
-import { type ChaseRow, chaseText, receiptReminderText } from "./agenda-text";
+import {
+  addMember,
+  addPerson,
+  addRoute,
+  addTerms,
+  type HrStack,
+  setupHr,
+  startHrStack,
+} from "../../testing-hr";
+import { createPermissionService } from "../organization";
+import { type ChaseRow, chaseText, RAISE_WAITING_TEXT, receiptReminderText } from "./agenda-text";
+import { decidesOwnPay } from "./change-kind";
+import { createScheduledProposal } from "./proposals";
 import { tickHrTimeOrg } from "./time-tick";
 import { localTimeToInstant } from "./time-zone";
 
@@ -533,5 +545,299 @@ describe("a refused post is audited and the job succeeds (PD-11)", () => {
       expect(on.status, JSON.stringify(on.body)).toBe(200);
       await closeMonth(sep);
     }
+  });
+});
+
+// Task 3 runs in February and March 2032, after Task 1's January month is closed.
+const raiseRule = async (
+  personId: string,
+  onDate: string,
+  requiresApproval: boolean,
+  amountMinor: number,
+) => {
+  const res = await admin.request("POST", "/api/v1/hr/raise-rules", {
+    personId,
+    kind: "on_date",
+    onDate,
+    amountMinor,
+    currency: personId === ids.lina ? "USD" : "EUR",
+    levelName: "Expert",
+    requiresApproval,
+  });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return (res.body as Json).id as string;
+};
+const raiseProposals = () =>
+  rows(
+    `select p.id, p.person_id, p.payload, p.status, p.requested_for_user_id, p.requested_by_agent_id, p.event_id,
+            p.approval_request_id, a.status as request_status, a.card_message_id, a.action_hash, m.conversation_id
+       from app.hr_proposals p join app.approval_requests a on a.id = p.approval_request_id
+       left join app.messages m on m.id = a.card_message_id
+      where p.organization_id = $1 and p.kind = 'raise_step.approve' order by p.created_at, p.id`,
+    [orgId],
+  );
+const cardFields = async (messageId: string) =>
+  (await rows("select fields from app.message_cards where message_id = $1", [messageId]))[0]!
+    .fields as Json[];
+const decideAs = (as: TestClient, approvalId: string, actionHash: string, outcome: "approved" | "denied") =>
+  as.request("POST", `/api/v1/approvals/${approvalId}/decision`, { outcome, actionHash });
+const decideOnCard = (
+  as: TestClient,
+  messageId: string,
+  actionHash: string,
+  outcome: "approved" | "denied",
+) => as.request("POST", `/api/v1/cards/${messageId}/decision`, { outcome, actionHash });
+const groupOfManagers = async () =>
+  (
+    await rows(
+      `select c.id from app.conversations c
+         join app.conversation_members a on a.conversation_id = c.id and a.member_kind = 'agent' and a.member_id = $1
+         join app.conversation_members u1 on u1.conversation_id = c.id and u1.member_kind = 'user' and u1.member_id = $2
+         join app.conversation_members u2 on u2.conversation_id = c.id and u2.member_kind = 'user' and u2.member_id = $3
+        where c.kind <> 'dm'`,
+      [agentId, adaId, beaId],
+    )
+  )[0]?.id as string | undefined;
+
+describe("due raise steps become proposals before the calc day, once each (HRO-05, PD-11)", () => {
+  let linaRule: string;
+
+  beforeAll(async () => {
+    await addTerms(admin, ids.lina!, {
+      effectiveFrom: "2031-01-01",
+      amountMinor: 124_000,
+      currency: "USD",
+      routeId: ids.provider,
+    });
+    for (const key of ["sara", "saul", "tom"]) {
+      await addTerms(admin, ids[key]!, {
+        effectiveFrom: "2031-01-01",
+        amountMinor: 100_000,
+        routeId: ids.direct,
+      });
+    }
+    linaRule = await raiseRule(ids.lina!, "2032-02-10", true, 140_000);
+    // Not gated: applied by the engine, never proposed.
+    await raiseRule(ids.sara!, "2032-02-05", false, 110_000);
+  });
+
+  it("calc day 24 − 3 lead days: nothing on the 20th; ONE proposal on the 21st with its card where only managers read", async () => {
+    await tick(at("2032-02-20", "09:05"));
+    expect(await runs("raise_due")).toEqual([]);
+    await tick(at("2032-02-21", "09:05"));
+    const due = await runs("raise_due");
+    expect(due.map((r) => [r.ref, r.person_id, r.rule_id, r.effective_on, r.period])).toEqual([
+      [`raise:${ids.lina}:${linaRule}:2032-02-10`, ids.lina, linaRule, "2032-02-10", "2032-02"],
+    ]);
+    await drainNotify();
+    const [p, ...more] = await raiseProposals();
+    expect(more).toEqual([]);
+    expect(p).toMatchObject({
+      person_id: ids.lina,
+      status: "pending",
+      requested_for_user_id: null,
+      requested_by_agent_id: agentId,
+      event_id: null,
+      request_status: "pending",
+    });
+    expect(p!.payload).toEqual({
+      kind: "raise_step.approve",
+      personId: ids.lina,
+      ruleId: linaRule,
+      effectiveOn: "2032-02-10",
+    });
+    const group = await groupOfManagers();
+    expect(group).toBeDefined();
+    expect(p!.conversation_id).toBe(group);
+    expect(await cardFields(p!.card_message_id)).toContainEqual({ label: "Amount", value: "1,400.00 USD" });
+    const [audit] = (await audits("hr.raise_proposed")).map((a) => a.metadata);
+    expect(audit).toEqual({
+      proposalId: p!.id,
+      personId: ids.lina,
+      ruleId: linaRule,
+      approvalId: p!.approval_request_id,
+    });
+  });
+
+  it("ticks on the 22nd and 23rd add nothing", async () => {
+    await tick(at("2032-02-22", "09:05"));
+    await tick(at("2032-02-23", "09:05"));
+    await drainNotify();
+    expect(await runs("raise_due")).toHaveLength(1);
+    expect(await raiseProposals()).toHaveLength(1);
+  });
+
+  it("a mixed managers' conversation gets the pointer only; the proposal still waits in the panel", async () => {
+    const saulRule = await raiseRule(ids.saul!, "2032-02-12", true, 120_000);
+    const ch = await admin.request("POST", "/api/v1/channels", { name: "hr-leads", visibility: "private" });
+    expect(ch.status, JSON.stringify(ch.body)).toBe(200);
+    const leads = (ch.body as Json).id as string;
+    for (const m of [
+      { kind: "agent", id: agentId },
+      { kind: "user", id: benId },
+    ]) {
+      const add = await admin.request("POST", `/api/v1/channels/${leads}/members`, m);
+      expect(add.status, JSON.stringify(add.body)).toBe(200);
+    }
+    expect(
+      (await admin.request("PATCH", "/api/v1/hr/settings", { managersConversationId: leads })).status,
+    ).toBe(200);
+    try {
+      await tick(at("2032-02-23", "10:00"));
+      await drainNotify();
+      const saul = (await raiseProposals()).filter((p) => p.person_id === ids.saul);
+      expect(saul).toHaveLength(1);
+      expect(saul[0]).toMatchObject({ status: "pending", request_status: "pending", card_message_id: null });
+      expect((saul[0]!.payload as Json).ruleId).toBe(saulRule);
+      const inLeads = (await agentPosts()).filter((m) => m.conversation_id === leads).map((m) => m.body);
+      expect(inLeads).toEqual([RAISE_WAITING_TEXT]);
+      expect(RAISE_WAITING_TEXT).toBe("A raise step is waiting for a decision. Open HR › Month.");
+    } finally {
+      await admin.request("PATCH", "/api/v1/hr/settings", { managersConversationId: null });
+    }
+  });
+
+  it("a denied step is never asked again; once the month is confirmed no new step is proposed for it", async () => {
+    const [p] = (await raiseProposals()).filter((x) => x.person_id === ids.lina);
+    const denied = await decideAs(admin, p!.approval_request_id, p!.action_hash, "denied");
+    expect(denied.status, JSON.stringify(denied.body)).toBe(200);
+    expect((await raiseProposals()).find((x) => x.id === p!.id)).toMatchObject({ status: "denied" });
+
+    await raiseRule(ids.tom!, "2032-02-15", true, 105_000);
+    const feb = await confirmedMonth("2032-02");
+    await tick(at("2032-02-23", "11:00"));
+    await drainNotify();
+    expect((await runs("raise_due")).map((r) => r.person_id).sort()).toEqual([ids.lina, ids.saul].sort());
+    expect((await raiseProposals()).filter((x) => x.person_id === ids.lina)).toHaveLength(1);
+    expect((await raiseProposals()).filter((x) => x.person_id === ids.tom)).toEqual([]);
+    await closeMonth(feb);
+  });
+});
+
+describe("nobody decides a pay change about their own person (PD-16)", () => {
+  let adaPerson: string;
+
+  beforeAll(async () => {
+    adaPerson = (
+      await addPerson(admin, { displayName: "Ada Fernhill", startDate: "2031-01-01", userId: adaId })
+    ).id as string;
+    await addTerms(admin, adaPerson, {
+      effectiveFrom: "2031-01-01",
+      amountMinor: 300_000,
+      routeId: ids.direct,
+    });
+  });
+
+  it("Ada's own scheduled raise: Ada is refused (403), Bea confirms it with the engine's amount", async () => {
+    const rule = await raiseRule(adaPerson, "2032-03-05", true, 330_000);
+    await tick(at("2032-03-21", "09:05"));
+    await drainNotify();
+    const [p] = (await raiseProposals()).filter((x) => x.person_id === adaPerson);
+    expect(p).toMatchObject({ status: "pending" });
+    expect(p!.card_message_id).not.toBeNull();
+    const own = await decideOnCard(admin, p!.card_message_id, p!.action_hash, "approved");
+    expect(own.status, JSON.stringify(own.body)).toBe(403);
+    expect((own.body as Json).error?.code ?? (own.body as Json).code).toBe("not_approver");
+    const byBea = await decideAs(bea, p!.approval_request_id, p!.action_hash, "approved");
+    expect(byBea.status, JSON.stringify(byBea.body)).toBe(200);
+    const [t] = await rows(
+      "select amount_minor::int as amount, created_by from app.hr_terms where person_id = $1 and from_raise_rule_id = $2",
+      [adaPerson, rule],
+    );
+    expect(t).toEqual({ amount: 330_000, created_by: beaId });
+  });
+
+  it("the same holds for terms, inputs, invoices and adjustments about the decider's own person", async () => {
+    const perms = createPermissionService(core());
+    const changes: Json[] = [
+      {
+        kind: "terms.add",
+        personId: adaPerson,
+        terms: {
+          effectiveFrom: "2032-04-01",
+          basis: "monthly",
+          amountMinor: 350_000,
+          currency: "EUR",
+          routeId: ids.direct,
+        },
+      },
+      {
+        kind: "inputs.set",
+        personId: adaPerson,
+        period: "2032-04",
+        inputs: { days: [], hours: [], units: [], absences: [], missedDays: "2", invoice: null },
+      },
+      {
+        kind: "invoice.set",
+        personId: adaPerson,
+        period: "2032-04",
+        amountMinor: 10_000,
+        currency: "EUR",
+        attachmentId: null,
+      },
+      {
+        kind: "adjustment.add",
+        personId: adaPerson,
+        adjustment: {
+          kind: "bonus",
+          period: "2032-04",
+          amountMinor: 5_000,
+          currency: "EUR",
+          reason: "Fictional bonus",
+        },
+      },
+    ];
+    for (const change of changes) {
+      const { proposalId, approvalId } = await core().db.withTenant(
+        { organizationId: orgId, userId: null },
+        (tx) =>
+          createScheduledProposal(
+            tx,
+            { core: core(), perms, approvals: stack.built.approvals },
+            {
+              change: HrChange.parse(change),
+              agentId,
+            },
+          ),
+      );
+      const [a] = await rows("select action_hash, card_message_id from app.approval_requests where id = $1", [
+        approvalId,
+      ]);
+      expect(a!.card_message_id, change.kind).not.toBeNull();
+      const own = await decideOnCard(admin, a!.card_message_id, a!.action_hash, "approved");
+      expect(own.status, `${change.kind}: ${JSON.stringify(own.body)}`).toBe(403);
+      // Ids compare case-insensitively.
+      expect(
+        await core().db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+          decidesOwnPay(tx, proposalId, adaId.toUpperCase()),
+        ),
+      ).toBe(true);
+      const byBea = await decideAs(bea, approvalId, a!.action_hash, "denied");
+      expect(byBea.status, `${change.kind}: ${JSON.stringify(byBea.body)}`).toBe(200);
+    }
+    // Someone else's change stays decidable by Ada.
+    expect(
+      await core().db.withTenant({ organizationId: orgId, userId: null }, async (tx) => {
+        const { proposalId } = await createScheduledProposal(
+          tx,
+          { core: core(), perms, approvals: stack.built.approvals },
+          {
+            change: HrChange.parse({
+              kind: "adjustment.add",
+              personId: ids.sara!,
+              adjustment: {
+                kind: "bonus",
+                period: "2032-04",
+                amountMinor: 1_000,
+                currency: "EUR",
+                reason: "Other",
+              },
+            }),
+            agentId,
+          },
+        );
+        return decidesOwnPay(tx, proposalId, adaId);
+      }),
+    ).toBe(false);
   });
 });
