@@ -14,6 +14,9 @@ import {
   requestedByText,
   TIME_NOTICE_TEXTS,
   timeCorrectedText,
+  UNCLOSED_PICK_TEXT,
+  UNCLOSED_REASON,
+  unclosedDayText,
   workingDaysText,
 } from "./time-text";
 
@@ -159,5 +162,24 @@ describe("time off words (07.20-09: D-28, PD-21, PD-27)", () => {
       expect(TIME_NOTICE_TEXTS).toContain(text);
       expect(text).not.toMatch(/\d/);
     }
+  });
+});
+
+describe("the unclosed day (07.20-12: D-26, PD-23)", () => {
+  it("the morning sentence greets by first name and names the day and the clock-in only", () => {
+    expect(unclosedDayText({ displayName: "Ana Ruiz", date: "2026-03-03", clockIn: "09:02" })).toBe(
+      "Good morning, Ana. Your clock is still running since Tue 3 Mar, 09:02. When did you finish?",
+    );
+    expect(unclosedDayText({ displayName: "  Bo  ", date: "2026-12-07", clockIn: "20:00" })).toBe(
+      "Good morning, Bo. Your clock is still running since Mon 7 Dec, 20:00. When did you finish?",
+    );
+  });
+
+  it("the tail without a card and the correction's reason carry nothing personal", () => {
+    expect(UNCLOSED_PICK_TEXT).toBe("Pick the time you finished in HR → My time.");
+    expect(UNCLOSED_REASON).toBe("The clock was still running the next morning");
+    expect(TIME_NOTICE_TEXTS).toContain(UNCLOSED_PICK_TEXT);
+    expect(UNCLOSED_PICK_TEXT).not.toMatch(/\d/);
+    expect(UNCLOSED_REASON).not.toMatch(/\d/);
   });
 });
