@@ -238,6 +238,26 @@ describe("client ids resolve only to snapshot ids (security review)", () => {
     expect(preview.errors).toEqual([]);
   });
 
+  it("review WR-03: a person already in HR gets no terms row: their current terms and route never change", () => {
+    const preview = buildImportPreview(
+      input({
+        resolutions: { "lina sol": { action: "existing", personId: ID.lina } },
+        existing: { people: [lina], groups: [{ id: ID.latam, name: "LatAm" }], routes: [], periods: [] },
+      }),
+    );
+    expect(preview.people.matched).toHaveLength(1);
+    expect(preview.terms).toEqual([]);
+    expect(preview.counts).toMatchObject({ matched: 1, terms: 0, periods: 1, lines: 2, errors: 0 });
+    // Their past months are still imported (closed historical lines), and the explanation says what was kept.
+    expect(importExplanation(preview)).toContain("People already in HR keep their current terms and route.");
+  });
+
+  it("review WR-03: a name still waiting for a choice gets no terms row either", () => {
+    const preview = buildImportPreview(input({ resolutions: {} }));
+    expect(preview.people.unresolved).toHaveLength(1);
+    expect(preview.terms).toEqual([]);
+  });
+
   it("a fixed group or route id not in the snapshot refuses the import", () => {
     const base = mapping();
     if (!base.people) throw new Error("fixture");
@@ -703,7 +723,7 @@ describe("explanation and canonical form (PD-08, PD-12, T-07.21-04-04, T-07.21-0
     );
     const text = importExplanation(preview);
     expect(text).toBe(
-      "0 people to create, 0 matched, 1 waiting for your choice. 1 terms row. 3 past months (Apr 2025, Jun 2025, Jul 2025) with 4 lines. 2 months not imported: May 2025 (period_exists), Jan 2027 (period_not_past). 1 row skipped: Row 7 in sheet 2: amount_invalid.",
+      "0 people to create, 0 matched, 1 waiting for your choice. 0 terms rows. 3 past months (Apr 2025, Jun 2025, Jul 2025) with 4 lines. 2 months not imported: May 2025 (period_exists), Jan 2027 (period_not_past). 1 row skipped: Row 7 in sheet 2: amount_invalid.",
     );
     for (const forbidden of [
       "Lina",
