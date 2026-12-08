@@ -317,6 +317,15 @@ export const EnvSchema = z
      * an `OCW_EGRESS_TEST_HOSTS` host instead. Refused when NODE_ENV is production.
      */
     OCW_MODEL_PROXY_OPENAI_BASE_URL: optionalUrl,
+    /**
+     * 07.18.1-10 (T-07.18.1-10-01, -06): model-proxy requests per proxy credential per minute (one session's CLI, its
+     * subagents included), counted in Redis across replicas; over it the CLI gets the provider's 429. The default
+     * (600) is far above what one Claude Code or Codex session sends; tests lower it.
+     */
+    OCW_MODEL_PROXY_RATE_PER_MINUTE: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.coerce.number().int().min(1).max(10_000).default(600),
+    ),
     /** The fake model as seen from the API (mock AI chat backend, 05-04); defaults to OCW_MOCK_MODEL_BASE_URL. */
     OCW_AI_MOCK_BASE_URL: optionalUrl,
     /** SearXNG as seen from the API (AI chat web search on org keys, 05-11); defaults to OCW_SEARXNG_URL. */

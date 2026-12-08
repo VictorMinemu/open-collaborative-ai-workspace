@@ -820,3 +820,32 @@ describe("model proxy upstream overrides (07.18.1-02, D-01)", () => {
     },
   );
 });
+
+describe("OCW_MODEL_PROXY_RATE_PER_MINUTE (07.18.1-10)", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+
+  it("600 a minute per proxy credential unless the operator says otherwise; empty means the default", () => {
+    expect(loadEnv(base).OCW_MODEL_PROXY_RATE_PER_MINUTE).toBe(600);
+    expect(loadEnv({ ...base, OCW_MODEL_PROXY_RATE_PER_MINUTE: "" }).OCW_MODEL_PROXY_RATE_PER_MINUTE).toBe(
+      600,
+    );
+    expect(loadEnv({ ...base, OCW_MODEL_PROXY_RATE_PER_MINUTE: "5" }).OCW_MODEL_PROXY_RATE_PER_MINUTE).toBe(
+      5,
+    );
+  });
+
+  it("refuses a value outside 1..10000 or not an integer", () => {
+    for (const value of ["0", "10001", "2.5", "many"]) {
+      expect(() => loadEnv({ ...base, OCW_MODEL_PROXY_RATE_PER_MINUTE: value }), value).toThrow(
+        /OCW_MODEL_PROXY_RATE_PER_MINUTE/,
+      );
+    }
+  });
+});

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { request } from "node:http";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
@@ -102,8 +103,50 @@ const eventNames = (text: string) =>
 
 const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
+/** A POST that declares `declaredLength` bytes and sends only `head`, then waits for the answer (status and text). */
+function rawPost(
+  jwt: string,
+  path: string,
+  declaredLength: number,
+  head: string,
+): Promise<{ status: number; text: string }> {
+  const url = new URL(proxyUrl(path));
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: url.hostname,
+        port: url.port,
+        path: `${url.pathname}${url.search}`,
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${jwt}`,
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "content-length": String(declaredLength),
+        },
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (c: string) => {
+          text += c;
+        });
+        res.on("end", () => {
+          resolve({ status: res.statusCode ?? 0, text });
+          req.destroy();
+        });
+      },
+    );
+    req.on("error", reject);
+    req.write(head);
+  });
+}
+
 beforeAll(async () => {
-  stack = await startModelProxyStack({ env: { LOG_LEVEL: "debug" } });
+  // Five requests a minute per credential (the production default is 600), so the limit test needs six only.
+  stack = await startModelProxyStack({
+    env: { LOG_LEVEL: "debug", OCW_MODEL_PROXY_RATE_PER_MINUTE: "5" },
+  });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   victor = new TestClient(stack.baseUrl);
@@ -228,5 +271,133 @@ describe("tracer: a Claude Messages request streams through the proxy on the poo
     expect(both.map((r) => r.headers.authorization)).toEqual([`Bearer ${TB}`, `Bearer ${TB}`]);
     const row = await su.query("select pool_account_id from app.work_sessions where id = $1", [id]);
     expect(row.rows[0].pool_account_id).toBe(b);
+  });
+});
+
+describe("resource limits: abort, body size, rate, connections (Security Domain, T-07.18.1-10-06)", () => {
+  it("a client that disconnects aborts the upstream request within 2 s", async () => {
+    await addToken("A", TA);
+    const { jwt } = await startProxied();
+    await stack.upstream.setBehaviour("anthropic", TA, "hold_open", 1);
+    const controller = new AbortController();
+    const res = await messages(jwt, messageBody(), { signal: controller.signal });
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes("event: ping")) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    expect(text).toContain("event: ping");
+    const held = stack.fake.requests("anthropic").at(-1)!;
+    expect(held.aborted).toBe(false);
+    controller.abort();
+    await eventually(async () => held.aborted === true, 2_000);
+  });
+
+  it("a body over 32 MiB answers 413 request_too_large and never reaches upstream", async () => {
+    await addToken("A", TA);
+    const { jwt } = await startProxied();
+    const before = stack.fake.requests().length;
+    // The declared length is over the limit: the proxy answers before reading the body (fetch would hit EPIPE while
+    // still uploading, so a raw request declares the length and sends the first bytes only).
+    const res = await rawPost(jwt, "/v1/messages?beta=true", 33 * 1024 * 1024, messageBody());
+    expect(res.status).toBe(413);
+    expect(JSON.parse(res.text)).toEqual({
+      type: "error",
+      error: { type: "request_too_large", message: expect.any(String) },
+    });
+    expect(stack.fake.requests().length).toBe(before);
+  });
+
+  it("a body over the API's global 2 MiB limit is forwarded byte-identical", async () => {
+    await addToken("A", TA);
+    const { jwt } = await startProxied();
+    const big = messageBody({ padding: "y".repeat(2 * 1024 * 1024 + 4096) });
+    const res = await messages(jwt, big);
+    expect(res.status).toBe(200);
+    expect(eventNames(await res.text()).at(-1)).toBe("message_stop");
+    expect(stack.fake.requests("anthropic").at(-1)!.rawBodySha256).toBe(sha256(big));
+  });
+
+  it("over the per-credential rate limit: the sixth request in a minute answers 429; another credential is not affected", async () => {
+    await addToken("A", TA);
+    const first = await startProxied();
+    const second = await startProxied();
+    const count = (jwt: string) =>
+      fetch(proxyUrl("/v1/messages/count_tokens?beta=true"), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${jwt}`,
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+        },
+        body: messageBody({ stream: false }),
+      });
+    for (let i = 0; i < 5; i++) {
+      const res = await count(first.jwt);
+      expect(res.status, `request ${i + 1}`).toBe(200);
+      await res.text();
+    }
+    const before = stack.fake.requests().length;
+    const limited = await count(first.jwt);
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as Json).error.type).toBe("rate_limit_error");
+    expect(stack.fake.requests().length).toBe(before);
+    const other = await count(second.jwt);
+    expect(other.status).toBe(200);
+    await other.text();
+  });
+
+  it("15 concurrent streams of 15 sessions all run at once on a database pool of 10 connections", async () => {
+    await addToken("A", TA);
+    const sessions: string[] = [];
+    for (let i = 0; i < 15; i++) sessions.push((await startProxied()).jwt);
+    await stack.upstream.setBehaviour("anthropic", TA, "slow_stream", 15);
+    const started = Date.now();
+    const runs = await Promise.all(
+      sessions.map(async (jwt) => {
+        const res = await messages(jwt);
+        const reader = res.body!.getReader();
+        const decoder = new TextDecoder();
+        let text = "";
+        let firstPingAt = Number.POSITIVE_INFINITY;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          text += decoder.decode(value, { stream: true });
+          if (firstPingAt === Number.POSITIVE_INFINITY && text.includes("event: ping"))
+            firstPingAt = Date.now();
+        }
+        return { status: res.status, text, firstPingAt, endedAt: Date.now() };
+      }),
+    );
+    for (const run of runs) {
+      expect(run.status).toBe(200);
+      expect(eventNames(run.text).at(-1)).toBe("message_stop");
+    }
+    // Every stream was flowing before any of them ended: none waited for a connection another stream held.
+    const lastFirstPing = Math.max(...runs.map((r) => r.firstPingAt));
+    const firstEnd = Math.min(...runs.map((r) => r.endedAt));
+    expect(lastFirstPing).toBeLessThan(firstEnd);
+    expect(lastFirstPing - started).toBeLessThan(5_000);
+  }, 60_000);
+});
+
+describe("no content in logs (D-10, T-07.18.1-10-05)", () => {
+  it("no API log line carries a request body, a proxy credential, a setup-token or an SSE line", () => {
+    expect(stack.logs.length).toBeGreaterThan(0);
+    expect(SEEN_JWTS.length).toBeGreaterThan(0);
+    for (const line of stack.logs) {
+      expect(line).not.toContain(MARKER);
+      expect(line).not.toContain(TA);
+      expect(line).not.toContain(TB);
+      expect(line).not.toContain("data: ");
+      expect(line).not.toContain("message_start");
+      expect(line).not.toContain("anthropic-beta");
+      for (const jwt of SEEN_JWTS) expect(line).not.toContain(jwt);
+    }
   });
 });

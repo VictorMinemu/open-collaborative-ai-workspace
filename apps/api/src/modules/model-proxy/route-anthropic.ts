@@ -8,6 +8,7 @@ import {
   identifyProxyCaller,
   type ProxyAuthDeps,
   ProxyRefusal,
+  proxyRateKey,
   proxyRefusal,
   sendRefusal,
 } from "./auth";
@@ -95,11 +96,30 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
         sendRefusal(reply, proxyRefusal("anthropic", 404, "not_found_error", "Not found.")),
       );
 
-      const routeOptions = {
-        config: { authz: "device" as const },
+      /**
+       * Each route's own options (the rate-limit plugin adds hooks to a route's options, never to share). The limit is
+       * per proxy credential (`OCW_MODEL_PROXY_RATE_PER_MINUTE`, keyed by a hash of the bearer, never the bearer), in
+       * Redis across replicas, counted before the body is read; over it the CLI gets Anthropic's 429 envelope.
+       */
+      const routeOptions = () => ({
+        config: {
+          authz: "device" as const,
+          rateLimit: {
+            max: core.env.OCW_MODEL_PROXY_RATE_PER_MINUTE,
+            timeWindow: "1 minute",
+            keyGenerator: proxyRateKey,
+            errorResponseBuilder: () =>
+              proxyRefusal(
+                "anthropic",
+                429,
+                "rate_limit_error",
+                "Too many requests to the model proxy. Try again shortly.",
+              ),
+          },
+        },
         bodyLimit: MODEL_PROXY_BODY_LIMIT,
         schema: { hide: true },
-      };
+      });
 
       /** Authenticate, rebuild the headers and stream the upstream answer back. */
       const forward = async (
@@ -131,19 +151,19 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
         });
       };
 
-      scope.post("/v1/messages", routeOptions, (req, reply) =>
+      scope.post("/v1/messages", routeOptions(), (req, reply) =>
         forward(req, reply, SESSION, "POST", `/v1/messages${betaQuery(req)}`),
       );
-      scope.post("/v1/messages/count_tokens", routeOptions, (req, reply) =>
+      scope.post("/v1/messages/count_tokens", routeOptions(), (req, reply) =>
         forward(req, reply, SESSION, "POST", `/v1/messages/count_tokens${betaQuery(req)}`),
       );
-      scope.get("/v1/models", { ...routeOptions, exposeHeadRoute: false }, (req, reply) =>
+      scope.get("/v1/models", { ...routeOptions(), exposeHeadRoute: false }, (req, reply) =>
         forward(req, reply, SESSION_OR_CATALOG, "GET", `/v1/models${limitQuery(req)}`),
       );
       scope.route({
         method: "HEAD",
         url: "/api/hello",
-        ...routeOptions,
+        ...routeOptions(),
         handler: async (req, reply) => {
           const caller = await identifyProxyCaller(deps, req, "anthropic", SESSION_OR_CATALOG);
           if (caller instanceof ProxyRefusal) return sendRefusal(reply, caller);
