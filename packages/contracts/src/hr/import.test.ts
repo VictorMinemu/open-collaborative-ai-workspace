@@ -205,3 +205,101 @@ describe("HrImportMapping and HrImportTemplate", () => {
     expect(HrImportTemplate.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
   });
 });
+
+describe("client ids resolve only to snapshot ids (security review)", () => {
+  const lina = { id: ID.lina, displayName: "Lina Sol", status: "active" as const, startDate: "2025-03-01" };
+
+  it("an existing person id not in the snapshot is person_unknown and stays unresolved", () => {
+    const preview = buildImportPreview(
+      input({
+        resolutions: { "lina sol": { action: "existing", personId: ID.omar } },
+        existing: { people: [lina], groups: [{ id: ID.latam, name: "LatAm" }], routes: [], periods: [] },
+      }),
+    );
+    expect(preview.people.matched).toEqual([]);
+    expect(preview.people.unresolved.map((u) => u.key)).toEqual(["lina sol"]);
+    expect(preview.errors).toContainEqual({ sheet: null, row: null, code: "person_unknown" });
+    expect(preview.counts.unresolved).toBe(1);
+  });
+
+  it("an existing person id matches case-insensitively and is answered as the snapshot's id", () => {
+    const preview = buildImportPreview(
+      input({
+        resolutions: { "lina sol": { action: "existing", personId: ID.lina.toUpperCase() } },
+        existing: { people: [lina], groups: [{ id: ID.latam, name: "LatAm" }], routes: [], periods: [] },
+      }),
+    );
+    expect(preview.people.matched).toEqual([{ key: "lina sol", displayName: "Lina Sol", personId: ID.lina }]);
+    expect(preview.errors).toEqual([]);
+  });
+
+  it("a fixed group or route id not in the snapshot refuses the import", () => {
+    const base = mapping();
+    if (!base.people) throw new Error("fixture");
+    for (const [field, code] of [
+      ["group", "group_unknown"],
+      ["route", "route_unknown"],
+    ] as const) {
+      const m = HrImportMapping.parse({ ...base, people: { ...base.people, [field]: { fixed: ID.emea } } });
+      const preview = buildImportPreview(input({ mapping: m }));
+      expect(preview.errors).toEqual([{ sheet: 1, row: null, code }]);
+      expect(preview.counts).toMatchObject({ create: 0, terms: 0, periods: 0, lines: 0, errors: 1 });
+    }
+  });
+
+  it("a fixed group or route id in the snapshot is answered as the snapshot's id", () => {
+    const base = mapping();
+    if (!base.people) throw new Error("fixture");
+    const m = HrImportMapping.parse({
+      ...base,
+      people: { ...base.people, group: { fixed: ID.latam.toUpperCase() }, route: { fixed: ID.route.toUpperCase() } },
+    });
+    const preview = buildImportPreview(
+      input({
+        mapping: m,
+        existing: {
+          people: [],
+          groups: [{ id: ID.latam, name: "LatAm" }],
+          routes: [{ id: ID.route, name: "Provider" }],
+          periods: [],
+        },
+      }),
+    );
+    expect(preview.people.create[0]?.groupIds).toEqual([ID.latam]);
+    expect(preview.terms[0]?.routeId).toBe(ID.route);
+  });
+
+  it("group and route cells resolve only to snapshot ids by exact name, else a row error", () => {
+    const base = mapping();
+    if (!base.people) throw new Error("fixture");
+    const m = HrImportMapping.parse({ ...base, people: { ...base.people, route: { column: "Route" } } });
+    const wb = workbook();
+    const people = wb.sheets[0];
+    if (!people) throw new Error("fixture");
+    people.headers.push("Route");
+    people.rows = [
+      ["Lina Sol", "2025-03-01", "latam", "1180", "USD", "PROVIDER"],
+      ["Omar Rey", "2025-03-01", ID.latam, "1180", "USD", ID.route],
+    ];
+    const preview = buildImportPreview(
+      input({
+        workbook: wb,
+        mapping: m,
+        resolutions: { "lina sol": { action: "create" }, "omar rey": { action: "create" } },
+        existing: {
+          people: [],
+          groups: [{ id: ID.latam, name: "LatAm" }],
+          routes: [{ id: ID.route, name: "Provider" }],
+          periods: [],
+        },
+      }),
+    );
+    expect(preview.people.create.find((p) => p.key === "lina sol")?.groupIds).toEqual([ID.latam]);
+    expect(preview.terms.find((t) => t.personKey === "lina sol")?.routeId).toBe(ID.route);
+    // An id typed into a cell is not a name: refused.
+    expect(preview.errors).toEqual([
+      { sheet: 1, row: 3, code: "group_unknown" },
+      { sheet: 1, row: 3, code: "route_unknown" },
+    ]);
+  });
+});
