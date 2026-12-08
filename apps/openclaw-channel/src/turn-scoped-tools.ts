@@ -75,7 +75,7 @@ export const TASK_CONTINUE_TOOL = "ocw_task_continue";
 export const TASK_FINISH_TOOL = "ocw_task_finish";
 export const TASK_TOOL_NAMES = [TASK_START_TOOL, TASK_CONTINUE_TOOL, TASK_FINISH_TOOL] as const;
 /**
- * 07.19 (D-30, PD-19): the HR agent's eleven tools. The API offers them only on the turns of the organization's HR
+ * 07.19 (D-30, PD-19) and 07.20 (D-32): the HR agent's thirteen tools. The API offers them only on the turns of the organization's HR
  * agent (and every route re-decides that, the asker and the audience); never in `GET /cell`. Same values and order as
  * the mirror's `HR_TOOL_NAMES` (agent-channel-protocol.ts), declared here without imports for the gate's sets.
  */
@@ -91,6 +91,8 @@ export const HR_TOOL_NAMES = [
   "ocw_hr_fx_rate",
   "ocw_hr_propose",
   "ocw_hr_ask",
+  "ocw_hr_time",
+  "ocw_hr_absences",
 ] as const;
 const DELIVERED_TURN_TOOL = "ocw_agent_card";
 

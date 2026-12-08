@@ -19,7 +19,7 @@ import { type AgentChannelClient, AgentChannelHttpError, type HrToolVerb } from 
 import type { ActiveTurn, ToolGuard } from "./tool-guard.js";
 
 /**
- * `ocw_hr_*` (07.19 D-29, D-30, PD-18, PD-19, HRC-08): the HR agent's eleven tools. Like the task tools
+ * `ocw_hr_*` (07.19 D-29, D-30, PD-18, PD-19, HRC-08; 07.20 D-32): the HR agent's thirteen tools. Like the task tools
  * (task-tools.ts) they are thin, credential-free callers of the Agent Channel API that never decide:
  *   - each resolves the active OCW turn from the trusted tool context and refuses locally without one, or when the turn
  *     does not offer the tool (`not_in_turn`, the API's own refusal too),
@@ -174,6 +174,18 @@ const quantity = (description: string) => ({
 const currency = (description: string) => ({ type: "string", enum: CURRENCIES, description });
 const PERSON_ID = uuid("The person's id, from an ocw_hr_people or ocw_hr_person answer.");
 const PERIOD = period("The month as YYYY-MM; leave it out for the current month.");
+const OTHER_PERSON = uuid("Another person's id (HR managers only); leave it out for the asking person.");
+/** The `ocw_hr_absences.year` bounds of the mirror body (`HrAbsencesBody`). */
+function boundsOf(name: HrToolName, key: string): { minimum?: number; maximum?: number } {
+  let s = fieldOf(name, key) as unknown as
+    | { minValue?: number | null; maxValue?: number | null; unwrap?: () => unknown }
+    | undefined;
+  while (s && s.minValue === undefined && typeof s.unwrap === "function") s = s.unwrap() as typeof s;
+  return {
+    ...(typeof s?.minValue === "number" ? { minimum: s.minValue } : {}),
+    ...(typeof s?.maxValue === "number" ? { maximum: s.maxValue } : {}),
+  };
+}
 
 type Spec = {
   name: HrToolName;
@@ -343,6 +355,37 @@ const SPECS: readonly Spec[] = [
     },
     required: ["personId", "question"],
   },
+  {
+    name: "ocw_hr_time",
+    label: "HR hours",
+    description:
+      "Your own hours for a day, a week or a month; managers may name a person. Personal data is answered only in a " +
+      "private chat. Give at most one of date, weekOf and period (none = today and this week). Quote the answer's " +
+      "text; never add up hours yourself.",
+    properties: {
+      personId: OTHER_PERSON,
+      date: { type: "string", format: "date", description: "One day, as YYYY-MM-DD." },
+      weekOf: { type: "string", format: "date", description: "Any day of the week to show, as YYYY-MM-DD." },
+      period: period("A whole month, as YYYY-MM."),
+    },
+    required: [],
+  },
+  {
+    name: "ocw_hr_absences",
+    label: "HR time off",
+    description:
+      "Your own time-off balances and requests; managers may name a person. Personal data is answered only in a " +
+      "private chat. Quote the answer's text; never count days yourself.",
+    properties: {
+      personId: OTHER_PERSON,
+      year: {
+        type: "integer",
+        ...boundsOf("ocw_hr_absences", "year"),
+        description: "The balance year, labelled by the year it starts in; leave it out for the current one.",
+      },
+    },
+    required: [],
+  },
 ];
 
 /** What the log shows of a result: its code or flags, never the text. */
@@ -398,7 +441,7 @@ export function registerHrTools(api: OpenClawPluginApi, deps: Deps): void {
   }
 }
 
-/** The eleven definitions are exactly the mirror's names, in order (checked once at load). */
+/** The thirteen definitions are exactly the mirror's names, in order (checked once at load). */
 if (SPECS.map((s) => s.name).join(",") !== HR_TOOL_NAMES.join(",")) {
   throw new Error("hr-tools: the HR tool definitions drifted from HR_TOOL_NAMES");
 }
