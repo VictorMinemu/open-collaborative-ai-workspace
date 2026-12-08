@@ -68,7 +68,7 @@ export function personRequest(d: PersonDraft): PersonRequest {
 }
 
 /** Every IANA zone the browser knows (the API checks the zone again). */
-function zoneList(): string[] {
+export function zoneList(): string[] {
   return typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
 }
 

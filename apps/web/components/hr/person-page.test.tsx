@@ -60,6 +60,17 @@ describe("PersonHeader", () => {
     );
     expect(text(html)).toContain("Workspace account: Alex Example");
   });
+
+  it("offers Edit (44 px on phones) only when the page gives an edit action", () => {
+    const withEdit = renderToStaticMarkup(
+      <PersonHeader person={person} account={null} groupNames={[]} onEdit={() => {}} />,
+    );
+    expect(withEdit).toMatch(/<button[^>]*data-testid="hr-person-edit"[^>]*>/);
+    expect(withEdit).toMatch(/data-testid="hr-person-edit"[^>]*class="[^"]*h-11/);
+    expect(text(withEdit)).toContain("Edit");
+    const readOnly = renderToStaticMarkup(<PersonHeader person={person} account={null} groupNames={[]} />);
+    expect(readOnly).not.toContain("hr-person-edit");
+  });
 });
 
 describe("person tabs", () => {
@@ -247,5 +258,16 @@ describe("ProfileDetails", () => {
     expect(withPay).toContain("1,180.00 USD a month");
     const without = renderToStaticMarkup(<ProfileDetails person={person} account={null} groupNames={[]} />);
     expect(without).toContain("Current pay");
+  });
+
+  it("names the person's time zone, or the organization's when unset", () => {
+    const own = renderToStaticMarkup(
+      <ProfileDetails person={{ ...person, timeZone: "America/Lima" }} account={null} groupNames={[]} />,
+    );
+    expect(text(own)).toContain("Time zone America/Lima");
+    const org = renderToStaticMarkup(
+      <ProfileDetails person={person} account={null} groupNames={[]} orgTimeZone="Europe/Madrid" />,
+    );
+    expect(text(org)).toContain("Time zone Same as the organization (Europe/Madrid)");
   });
 });
