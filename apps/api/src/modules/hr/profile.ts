@@ -9,6 +9,7 @@ import {
   missingRequired,
   parseProfileValues,
   profileState,
+  profileValueOf,
 } from "@ocw/contracts";
 import { approvalRequests, hrPeople, hrPersonProfile, type Tx, tenantOf } from "@ocw/db";
 import { and, desc, eq, gte, inArray, ne } from "drizzle-orm";
@@ -124,8 +125,9 @@ export function mergeProfile(
   if (!parsed.ok) throw invalid(parsed.errors);
   const merged: HrProfileValues = configuredOnly(fields, current);
   for (const key of Object.keys(input)) {
-    const value = parsed.values[key];
-    if (value === undefined) delete merged[key];
+    // Own values only (review WR-08): parsed values are never empty, so "" means the key was sent empty.
+    const value = profileValueOf(parsed.values, key);
+    if (value === "") delete merged[key];
     else merged[key] = value;
   }
   if (storedBytes(merged) > HR_PROFILE_LIMITS.valuesBytes) {
