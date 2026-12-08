@@ -38,6 +38,8 @@ export interface TermsDraft {
   paidVacations: boolean;
   paidHolidays: boolean;
   reason: string;
+  /** 07.20 (D-23, PD-16): optional weekly hours as typed ("37.5"); empty = the group's hours per day. */
+  weeklyHours?: string;
 }
 
 export function emptyTermsDraft(p: Partial<TermsDraft> = {}): TermsDraft {
@@ -66,6 +68,14 @@ function minorOf(text: string, currency: HrCurrency): number | null {
   }
 }
 
+/** Weekly minutes as hours for the field: 2250 → "37.5". */
+export function weeklyHoursText(minutes: number): string {
+  return String(Math.round((minutes / 60) * 100) / 100);
+}
+
+export const WEEKLY_HOURS_HINT =
+  "Optional. Spread over the group's working days to set the hours expected each day. Empty: the group's hours per day.";
+
 /**
  * The create body for a typed terms row. Invoice terms carry no amount (D-06), a per-km rate belongs to per-unit terms;
  * the API checks everything again and its message is shown inline.
@@ -84,6 +94,15 @@ export function termsBody(d: TermsDraft): { ok: true; body: HrTermsCreate } | { 
     perKmMinor = minorOf(d.perKm, d.currency);
     if (perKmMinor === null) return { ok: false, error: `Per km must be an amount like 0.25 ${d.currency}.` };
   }
+  // Empty sends nothing for the field (PD-28: a 07.19-shaped request); the API checks the 1-100 h bounds.
+  const weekly = (d.weeklyHours ?? "").trim().replace(",", ".");
+  let weeklyMinutes: number | undefined;
+  if (weekly !== "") {
+    if (!/^\d+(\.\d+)?$/.test(weekly)) {
+      return { ok: false, error: "Weekly hours must be a number of hours, like 37.5." };
+    }
+    weeklyMinutes = Math.round(Number(weekly) * 60);
+  }
   return {
     ok: true,
     body: {
@@ -98,6 +117,7 @@ export function termsBody(d: TermsDraft): { ok: true; body: HrTermsCreate } | { 
       timePolicy: null,
       reason: d.reason.trim(),
       corrects: null,
+      ...(weeklyMinutes === undefined ? {} : { weeklyMinutes }),
     },
   };
 }
@@ -248,6 +268,22 @@ export function TermsFields({
               Pays holidays
             </CheckLine>
           </div>
+          <FormField
+            id="hr-terms-weekly"
+            label="Weekly hours (if different from the group)"
+            hint={WEEKLY_HOURS_HINT}
+          >
+            <Input
+              id="hr-terms-weekly"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="37.5"
+              value={draft.weeklyHours ?? ""}
+              onChange={(e) => onChange({ weeklyHours: e.target.value })}
+              aria-describedby="hr-terms-weekly-hint"
+              className={TOUCH}
+            />
+          </FormField>
           <FormField id="hr-terms-reason" label="Reason" hint="Optional. Shown in the terms history.">
             <Input
               id="hr-terms-reason"
