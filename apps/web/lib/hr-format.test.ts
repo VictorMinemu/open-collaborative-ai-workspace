@@ -87,6 +87,25 @@ describe("hr-format · month", () => {
     expect(totalsLine({})).toBe("Nothing to pay");
     expect(lineSourceLabel("terms")).toBe("From terms");
     expect(lineSourceLabel("input")).toBe("From inputs");
+    expect(lineSourceLabel("time")).toBe("From the clock");
+  });
+
+  it("words the time attention items with a link to the person's time (07.20, D-24)", () => {
+    expect(anomalyText({ code: "no_entry", personId: ANA, routeId: null }, ctx)).toEqual({
+      text: "No clock entry on a working day: Ana Ruiz",
+      fix: { kind: "time", href: `/hr/time?person=${ANA}`, label: "Open time" },
+    });
+    expect(anomalyText({ code: "unclosed_day", personId: ANA, routeId: null }, ctx)).toEqual({
+      text: "Day without a clock-out: Ana Ruiz",
+      fix: { kind: "time", href: `/hr/time?person=${ANA}`, label: "Fix the day" },
+    });
+    expect(anomalyText({ code: "hours_under", personId: ANA, routeId: null }, ctx).text).toBe(
+      "Fewer hours than expected in a week: Ana Ruiz",
+    );
+    expect(anomalyText({ code: "invalid_sequence", personId: null, routeId: null }, ctx)).toEqual({
+      text: "Clock entries out of order: someone",
+      fix: { kind: "time", href: "/hr/time", label: "Fix the day" },
+    });
   });
 
   it("subtracts last month per currency with integers only", () => {
