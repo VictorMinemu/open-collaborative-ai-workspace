@@ -20,14 +20,18 @@ const done: MappingDraft = {
 
 describe("the People page link", () => {
   it("managers see Import from Excel, pointing at the wizard", () => {
-    const html = renderToStaticMarkup(<ImportFromExcelLinkView manager>Import from Excel</ImportFromExcelLinkView>);
+    const html = renderToStaticMarkup(
+      <ImportFromExcelLinkView manager>Import from Excel</ImportFromExcelLinkView>,
+    );
     expect(html).toContain('href="/hr/people/import"');
     expect(html).toContain("Import from Excel");
   });
 
   it("anyone else sees nothing", () => {
     expect(
-      renderToStaticMarkup(<ImportFromExcelLinkView manager={false}>Import from Excel</ImportFromExcelLinkView>),
+      renderToStaticMarkup(
+        <ImportFromExcelLinkView manager={false}>Import from Excel</ImportFromExcelLinkView>,
+      ),
     ).toBe("");
   });
 });
@@ -55,7 +59,13 @@ describe("the preview request", () => {
     expect(previewBody(done, {}, null)).toEqual({
       mapping: {
         people: null,
-        monthly: { sheet: "Monthly", person: "Employee", period: "Month", concept: "Concept", amount: "Amount" },
+        monthly: {
+          sheet: "Monthly",
+          person: "Employee",
+          period: "Month",
+          concept: "Concept",
+          amount: "Amount",
+        },
         concepts: { Salary: "base" },
         decimalSeparator: ".",
       },
@@ -80,7 +90,9 @@ describe("files and errors in words", () => {
   });
 
   it("API codes become plain sentences", () => {
-    expect(importErrorText(new ApiRequestError(413, "too_large", "x"))).toBe("This file is larger than 5 MB.");
+    expect(importErrorText(new ApiRequestError(413, "too_large", "x"))).toBe(
+      "This file is larger than 5 MB.",
+    );
     expect(importErrorText(new ApiRequestError(400, "not_xlsx", "x"))).toBe(
       "This isn't an Excel workbook. Save it as .xlsx and try again.",
     );
