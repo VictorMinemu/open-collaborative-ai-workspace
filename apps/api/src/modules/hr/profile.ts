@@ -10,12 +10,15 @@ import {
   parseProfileValues,
   profileState,
 } from "@ocw/contracts";
-import { approvalRequests, hrPersonProfile, type Tx, tenantOf } from "@ocw/db";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { approvalRequests, hrPeople, hrPersonProfile, type Tx, tenantOf } from "@ocw/db";
+import { and, desc, eq, gte, inArray, ne } from "drizzle-orm";
 import type { Core } from "../../core";
-import { HttpError, notFound } from "../../lib/errors";
-import { loadDirectory } from "../chat";
-import { findPerson } from "./people";
+import { conflict, HttpError, notFound } from "../../lib/errors";
+import { ensureAgentDm, loadDirectory } from "../chat";
+import { createPermissionService, type PermissionService } from "../organization";
+import { decideHr, liveHrAgentId, managerOnly, withHrLens } from "./access";
+import { hrApprovals } from "./payouts";
+import { findPerson, type PersonRow } from "./people";
 import { profileFieldsOf, readHrSettingsRow } from "./settings";
 
 /**
@@ -300,4 +303,238 @@ export async function readProfileView(
       }),
     ),
   };
+}
+
+// ── The agent's proposals (D-22, PD-07, PD-16) ─────────────────────────────────────────────────────────────────────
+
+const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Runs `fn` with `personId`'s row as `userId` may act on it: their own person as themselves (their row policies), anyone
+ * else only for a holder of `hr.manage` (403 `manager_only`), under the HR lens when the transaction is that user's
+ * (a user-less transaction needs none). `userId` must be the transaction's own user when it has one. 404 when absent.
+ */
+async function asActor<T>(
+  tx: Tx,
+  perms: PermissionService,
+  userId: string,
+  personId: string,
+  fn: (person: PersonRow) => Promise<T>,
+): Promise<T> {
+  const txUser = tenantOf(tx).userId ?? null;
+  if (txUser !== null && !sameId(txUser, userId)) {
+    throw new Error("a profile proposal or confirmation runs as its own user");
+  }
+  const [own] = await tx.select().from(hrPeople).where(eq(hrPeople.userId, userId)).limit(1);
+  if (own && sameId(own.id, personId)) return fn(own);
+  if (!(await decideHr(tx, perms, userId, "hr.manage"))) throw managerOnly();
+  const run = async () => {
+    const person = await findPerson(tx, personId);
+    if (!person) throw notFound("Person not found", "person_not_found");
+    return fn(person);
+  };
+  return txUser === null ? run() : withHrLens(tx, perms, txUser, run);
+}
+
+/** Runs `read` as this transaction may read profiles: under the HR lens for a holder of `hr.manage`, else plainly. */
+async function asReader<T>(tx: Tx, perms: PermissionService, read: () => Promise<T>): Promise<T> {
+  const userId = tenantOf(tx).userId ?? null;
+  if (userId && (await decideHr(tx, perms, userId, "hr.manage"))) return withHrLens(tx, perms, userId, read);
+  return read();
+}
+
+/**
+ * A stored version and its person as this transaction may read them: under the HR lens for a holder of `hr.manage`, as
+ * themselves otherwise (the person their own), everything for a user-less job. Null = gone or not theirs.
+ */
+export async function readProposal(
+  tx: Tx,
+  perms: PermissionService,
+  versionId: string,
+): Promise<{ version: ProfileVersionRow; person: PersonRow } | null> {
+  return asReader(tx, perms, async () => {
+    const [version] = await tx
+      .select()
+      .from(hrPersonProfile)
+      .where(eq(hrPersonProfile.id, versionId))
+      .limit(1);
+    if (!version) return null;
+    const person = await findPerson(tx, version.personId);
+    return person ? { version, person } : null;
+  });
+}
+
+/** Why a proposal can never be confirmed any more (null = it still can). */
+export async function proposalGone(
+  tx: Tx,
+  perms: PermissionService,
+  versionId: string,
+): Promise<string | null> {
+  return asReader(tx, perms, async () => {
+    const [version] = await tx
+      .select()
+      .from(hrPersonProfile)
+      .where(eq(hrPersonProfile.id, versionId))
+      .limit(1);
+    if (version?.state !== "proposed") return "profile_gone";
+    const person = await findPerson(tx, version.personId);
+    if (!person || person.status === "left") return "person_left";
+    const [confirmed] = await tx
+      .select({ id: hrPersonProfile.id })
+      .from(hrPersonProfile)
+      .where(eq(hrPersonProfile.confirms, version.id))
+      .limit(1);
+    if (confirmed) return "profile_confirmed";
+    // A newer proposal by the same asker for the same person replaces this one.
+    const [newer] = await tx
+      .select({ id: hrPersonProfile.id })
+      .from(hrPersonProfile)
+      .where(
+        and(
+          eq(hrPersonProfile.personId, version.personId),
+          eq(hrPersonProfile.state, "proposed"),
+          version.createdBy ? eq(hrPersonProfile.createdBy, version.createdBy) : undefined,
+          ne(hrPersonProfile.id, version.id),
+          gte(hrPersonProfile.createdAt, version.createdAt),
+        ),
+      )
+      .limit(1);
+    return newer ? "profile_superseded" : null;
+  });
+}
+
+export interface ProfileProposal {
+  versionId: string;
+  approvalId: string;
+  cardMessageId: string | null;
+  state: ReturnType<typeof profileState>;
+  missing: string[];
+}
+
+/**
+ * The HR agent's summary of a profile (D-22, PD-07): `values` merged over the current ones and validated like a panel
+ * save, stored as a `proposed` version by the asker (the person, or a manager asking about someone, under the lens),
+ * and put in front of the asker as ONE `hr.profile_confirm` card in their 1:1 DM with the HR agent. The asker's older
+ * pending proposals for that person close as gone (`profile_superseded`). Nothing changes until the asker confirms.
+ * Runs as the asker (the transaction's own user) or user-less. 409 `profile_no_fields` when nothing is configured;
+ * 403 `manager_only` for someone else's profile without `hr.manage`. Audited `hr.profile_proposed { personId,
+ * versionId }`.
+ */
+export async function proposeProfile(
+  tx: Tx,
+  core: Core,
+  input: {
+    personId: string;
+    values: Record<string, string>;
+    askerUserId: string;
+    agentId: string | null;
+    eventId: string | null;
+  },
+): Promise<ProfileProposal> {
+  const perms = createPermissionService(core);
+  return asActor(tx, perms, input.askerUserId, input.personId, async (person) => {
+    const fields = await profileFields(tx);
+    if (fields.length === 0) {
+      throw conflict("HR collects no profile details in this workspace", "profile_no_fields");
+    }
+    const merged = mergeProfile(fields, await currentProfile(tx, person.id), input.values);
+    const version = await insertProfileVersion(tx, {
+      personId: person.id,
+      values: merged,
+      state: "proposed",
+      via: "agent",
+      createdBy: input.askerUserId,
+      createdByAgentId: input.agentId,
+    });
+    await core.audit.record(tx, {
+      action: "hr.profile_proposed",
+      resourceType: "hr_person",
+      resourceId: person.id,
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      metadata: { personId: person.id, versionId: version.id },
+    });
+    const approvals = hrApprovals(core);
+    const older = await tx
+      .select({ id: approvalRequests.id })
+      .from(approvalRequests)
+      .innerJoin(hrPersonProfile, eq(hrPersonProfile.id, approvalRequests.resourceId))
+      .where(
+        and(
+          eq(approvalRequests.kind, HR_PROFILE_CONFIRM_KIND),
+          eq(approvalRequests.status, "pending"),
+          eq(approvalRequests.requestedForUserId, input.askerUserId),
+          eq(hrPersonProfile.personId, person.id),
+          ne(hrPersonProfile.id, version.id),
+        ),
+      );
+    if (older.length > 0) await approvals.closeGone(tx, { ids: older.map((r) => r.id) });
+    const settings = await readHrSettingsRow(tx);
+    const cardAgentId = input.agentId ?? (await liveHrAgentId(tx, settings?.agentId ?? null));
+    const conversationId = cardAgentId
+      ? (
+          await ensureAgentDm(
+            tx,
+            { audit: core.audit, realtime: core.realtime, perms },
+            { agentId: cardAgentId, userId: input.askerUserId },
+          )
+        ).conversationId
+      : null;
+    const req = await approvals.request(tx, {
+      kind: HR_PROFILE_CONFIRM_KIND,
+      resourceId: version.id,
+      requestedByAgentId: input.agentId,
+      requestedForUserId: input.askerUserId,
+      eventId: input.eventId,
+      ...(cardAgentId && conversationId
+        ? { card: { agentId: cardAgentId, conversationId, threadRootMessageId: null } }
+        : {}),
+    });
+    return {
+      versionId: version.id,
+      approvalId: req.id,
+      cardMessageId: req.cardMessageId,
+      state: profileState(fields, merged),
+      missing: missingRequired(fields, merged),
+    };
+  });
+}
+
+/**
+ * The asker's Confirm on `hr.profile_confirm` (`apply`, in the decision transaction, as the decider): the proposal's
+ * values (the ones the card listed), kept to the fields configured now and re-validated against them, become a
+ * `confirmed` version `via agent` naming the proposal (`confirms`) and the request; audited like a save. 409
+ * `profile_closed` when it is no longer a proposal; 409 `profile_invalid` when a field changed under it.
+ */
+export async function confirmProposed(
+  tx: Tx,
+  core: Core,
+  input: { proposalId: string; deciderUserId: string; approvalRequestId: string | null },
+): Promise<ProfileVersionRow> {
+  const perms = createPermissionService(core);
+  const first = await readProposal(tx, perms, input.proposalId);
+  if (!first) throw notFound("Profile proposal not found", "profile_gone");
+  return asActor(tx, perms, input.deciderUserId, first.person.id, async (person) => {
+    const [proposal] = await tx
+      .select()
+      .from(hrPersonProfile)
+      .where(eq(hrPersonProfile.id, input.proposalId))
+      .limit(1);
+    if (proposal?.state !== "proposed") throw conflict("This proposal is closed", "profile_closed");
+    const fields = await profileFields(tx);
+    const parsed = parseProfileValues(fields, configuredOnly(fields, valuesOf(proposal)));
+    if (!parsed.ok) throw new HttpError(409, "profile_invalid", "The profile fields changed; ask again");
+    const row = await insertProfileVersion(tx, {
+      personId: person.id,
+      values: parsed.values,
+      state: "confirmed",
+      via: "agent",
+      createdBy: input.deciderUserId,
+      createdByAgentId: proposal.createdByAgentId,
+      confirms: proposal.id,
+      approvalRequestId: input.approvalRequestId,
+    });
+    await auditSaved(core, tx, row, profileState(fields, parsed.values));
+    return row;
+  });
 }
