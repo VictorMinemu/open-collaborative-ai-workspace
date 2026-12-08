@@ -26,6 +26,7 @@ import type { TurnStartParams } from "./generated/v2/TurnStartParams.js";
 import type { TurnSteerParams } from "./generated/v2/TurnSteerParams.js";
 import type { UserInput } from "./generated/v2/UserInput.js";
 import { JsonRpcPeer } from "./jsonrpc.js";
+import { codexProxyArgs, codexProxyEnv } from "./proxy-args.js";
 
 type Msg = {
   id?: number | string;
@@ -1968,10 +1969,6 @@ function poolSetup(opts: { useApiKey?: boolean } = {}) {
 }
 
 describe("CodexRuntime — a session on a ChatGPT account slot (07.18 D-02, PD-03)", () => {
-  it("says it runs device_slot accounts only", () => {
-    expect(new CodexRuntime().capabilities.supportsAccounts).toEqual(["device_slot"]);
-  });
-
   it("spawns the app-server with CODEX_HOME = the slot's home, no API key and no OCW_*, then thread/start", async () => {
     process.env.OPENAI_API_KEY = "sk-should-not-leak";
     process.env.CODEX_API_KEY = "ck-should-not-leak";
@@ -2936,4 +2933,119 @@ describe("CodexRuntime — the recorded browser-mcp turns replay through the ada
       expect(events.find((e) => e.type === "prompt.completed")).toMatchObject({ promptId: "prompt-1" });
     },
   );
+});
+
+// ------------------------------------------------------------------------------------------------
+// 07.18.1 (D-04, D-07, ADR-0055): a session on a `proxy` account runs `codex app-server` against the API's model proxy
+// with OpenAI's documented SIWC provider overrides (only `base_url` changed); no ChatGPT login and no slot.
+
+// A proxy-credential-shaped value joined at runtime, so no credential literal lives in the repo.
+const PROXY_TOKEN = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", "c2lnbmF0dXJl"].join(".");
+const PROXY_TOKEN_2 = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJyZW5ld2VkIn0", "c2lnbmF0dXJlMg"].join(".");
+const OPENAI_PROXY_BASE = "https://ocw.example.com/api/v1/model-proxy/openai/v1";
+const HOUR_MS = 3_600_000;
+
+function proxyAccount(
+  o: { token?: string; ref?: string; hoursLeft?: number; provider?: "chatgpt" | "claude" } = {},
+): RuntimeAccount {
+  return {
+    kind: "proxy",
+    ref: o.ref ?? "acct-pool-1",
+    label: "ChatGPT pool",
+    provider: o.provider ?? "chatgpt",
+    token: o.token ?? PROXY_TOKEN,
+    expiresAt: new Date(Date.now() + (o.hoursLeft ?? 12) * HOUR_MS).toISOString(),
+    baseUrl: OPENAI_PROXY_BASE,
+  };
+}
+
+describe("CodexRuntime — a proxied session (07.18.1 D-04, D-07)", () => {
+  it("says it runs device_slot and proxy accounts", () => {
+    expect(new CodexRuntime().capabilities.supportsAccounts).toEqual(["device_slot", "proxy"]);
+  });
+
+  it("spawns the app-server with the proxy provider, the credential only in its env and no CODEX_HOME slot", async () => {
+    delete process.env.CODEX_HOME;
+    process.env.OPENAI_API_KEY = "sk-should-not-leak";
+    process.env.OCW_DEVICE_TOKEN = "device-secret";
+    const { start, runtime } = poolSetup({ useApiKey: true });
+    const server = await start(proxyAccount());
+    await wait();
+    expect(server.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    expect(server.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN));
+    expect(server.env.CODEX_OCW_PROXY_TOKEN).toBe(PROXY_TOKEN);
+    expect(server.env.CODEX_HOME).toBeUndefined();
+    expect(server.env.OPENAI_API_KEY).toBeUndefined();
+    for (const arg of server.args) expect(arg).not.toContain(PROXY_TOKEN);
+    expect(server.received.map((m) => m.method)).toEqual(["initialize", "initialized", "thread/start"]);
+    await runtime.stopAll();
+  });
+
+  it("sends no account/rateLimits/read and never a service tier, even when the session asked for fast mode", async () => {
+    const { runtime, servers, cwd } = poolSetup();
+    await runtime.start(
+      { sessionId: "s1", cwd, permissionMode: "default", fastMode: true, account: proxyAccount() },
+      () => undefined,
+    );
+    const server = servers[0] as FakeAppServer;
+    expect(server.received.find((m) => m.method === "thread/start")?.params).not.toHaveProperty(
+      "serviceTier",
+    );
+    await runtime.prompt("s1", { promptId: "p1", text: "work" });
+    await wait();
+    expect(turnStarts(server)[0]?.params).not.toHaveProperty("serviceTier");
+    expect(server.received.map((m) => m.method)).not.toContain("account/rateLimits/read");
+    await runtime.stopAll();
+  });
+
+  it("configure refuses fast mode on a proxied session; off is accepted and still sends no tier", async () => {
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount());
+    await expect(runtime.configure("s1", { fastMode: true })).rejects.toMatchObject({
+      code: "settings_rejected",
+    });
+    await runtime.configure("s1", { fastMode: false });
+    await runtime.prompt("s1", { promptId: "p1", text: "work" });
+    await wait();
+    expect(turnStarts(servers[0] as FakeAppServer)[0]?.params).not.toHaveProperty("serviceTier");
+    await runtime.stopAll();
+  });
+
+  it("with the browser available the shim's overrides follow the proxy's", async () => {
+    const { start, runtime } = browserSetup();
+    const browser = scriptedBrowser(true);
+    const server = await start(browser, { account: proxyAccount() });
+    expect(server.args).toEqual([
+      ...codexProxyArgs(OPENAI_PROXY_BASE),
+      ...browserOverrides(browser.tokenFile),
+    ]);
+    await runtime.stopAll();
+  });
+
+  it("refuses a proxy account of another provider before spawning anything", async () => {
+    const { runtime, cwd, servers } = poolSetup();
+    await expect(
+      runtime.start(
+        { sessionId: "s1", cwd, permissionMode: "default", account: proxyAccount({ provider: "claude" }) },
+        () => undefined,
+      ),
+    ).rejects.toBeInstanceOf(RuntimeError);
+    expect(servers).toHaveLength(0);
+  });
+
+  it("the device_slot and own-login spawns keep their 07.18 arguments and env (regression)", async () => {
+    delete process.env.CODEX_HOME;
+    const slot = poolSetup();
+    const account = slotAccount(SLOT_A);
+    const slotServer = await slot.start(account);
+    expect(slotServer.args).toEqual(CODEX_SLOT_APP_SERVER_ARGS);
+    expect(slotServer.env).toEqual({ ...codexChildEnv(process.env, false), CODEX_HOME: account.codexHome });
+    await slot.runtime.stopAll();
+    const own = poolSetup();
+    const ownServer = await own.start(null);
+    expect(ownServer.args).toEqual([]);
+    expect(ownServer.env).toEqual(codexChildEnv(process.env, false));
+    expect(ownServer.env.CODEX_OCW_PROXY_TOKEN).toBeUndefined();
+    await own.runtime.stopAll();
+  });
 });

@@ -16,6 +16,11 @@
 //   slot's tokens stay in its `auth.json`, written and refreshed by Codex only; this adapter never reads it.
 //   OPENAI_API_KEY / CODEX_API_KEY are stripped from the child environment unless `useApiKey` is set, and always for a
 //   slot session (subscriptions first). OCW_* never reaches Codex.
+// - the model proxy (07.18.1 D-04, D-07, ADR-0055): a session on a `proxy` account runs its app-server with the SIWC
+//   provider overrides of `proxy-args.ts` (only `base_url` changed to the API's proxy) and the per-session proxy
+//   credential in the child env only: no ChatGPT login, no `CODEX_HOME` slot, no websockets, never a service tier,
+//   no rate-limit read and no limit or usage signal (the proxy owns them, Pitfall 4). A fresh credential is applied
+//   between turns by a restart + `thread/resume` only when the launched one has less than 4 h left (D-09).
 // - approval requests (commands, patches, extra permissions) are forwarded as approval.requested
 //   and answered from approval.resolve; secret paths are declined without asking.
 // - one update authority (07.11 D-12): every app-server the daemon launches (sessions, catalog, titles) runs with
@@ -105,6 +110,7 @@ import {
   summarizeItem,
 } from "./mapper.js";
 import { type CodexPolicyMode, codexModePolicy, isUnrestrictedCodexPolicy } from "./mode-policy.js";
+import { codexProxyArgs, codexProxyEnv } from "./proxy-args.js";
 import { generateCodexTitle } from "./title.js";
 
 export const CODEX_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
@@ -297,12 +303,26 @@ export function codexChildEnv(
 
 type Outcome = ApprovalDecision | "expired";
 
-/** 07.18 (PD-10): the only pool account kind Codex runs: a ChatGPT account slot on this device. */
+/** 07.18 (PD-10): a ChatGPT account slot on this device. */
 type SlotAccount = Extract<RuntimeAccount, { kind: "device_slot" }>;
+/** 07.18.1 (D-07): a session through the API's model proxy (the server holds the ChatGPT account). */
+type ProxyAccount = Extract<RuntimeAccount, { kind: "proxy" }>;
+/** The pool account kinds Codex runs; null = the device's own login. */
+type CodexAccount = SlotAccount | ProxyAccount;
 
-/** Same platform account (by ref), null = the device's own login. */
-function sameAccount(a: SlotAccount | null, b: SlotAccount | null): boolean {
-  return (a?.ref ?? null) === (b?.ref ?? null);
+/**
+ * Same platform account for the app-server: the same kind and (for a slot) the same ref; null = the device's own
+ * login. 07.18.1 (D-09): any two proxy accounts are the same here, the server switches accounts behind the proxy by
+ * itself, so another proxy account never restarts Codex (a credential renewal is `proxyRenewalNeeded`'s).
+ */
+function sameAccount(a: CodexAccount | null, b: CodexAccount | null): boolean {
+  if ((a?.kind ?? null) !== (b?.kind ?? null)) return false;
+  return a?.kind === "proxy" || (a?.ref ?? null) === (b?.ref ?? null);
+}
+
+/** The slot of a session's account (its `CODEX_HOME` and start lock), or null. */
+function slotOf(account: CodexAccount | null): SlotAccount | null {
+  return account?.kind === "device_slot" ? account : null;
 }
 
 /** 07.18 (A-02 fallback): the session's thread could not resume under the next account. */
@@ -312,13 +332,20 @@ class AccountSwitchError extends RuntimeError {
   }
 }
 
-/** A start's or a switch's account for this adapter: a slot, or null (the device's own login). */
-function slotAccountOf(account: RuntimeAccount | null | undefined): SlotAccount | null {
+/**
+ * A start's or a switch's account for this adapter: a slot, a ChatGPT proxy account (07.18.1), or null (the device's
+ * own login). A token account, or a proxy account of another provider, never reaches Codex.
+ */
+function accountOf(account: RuntimeAccount | null | undefined): CodexAccount | null {
   if (!account) return null;
-  if (account.kind !== "device_slot") {
-    throw new RuntimeError(`codex cannot run a session on a ${account.kind} account`, "runtime_unavailable");
-  }
-  return account;
+  if (account.kind === "device_slot") return account;
+  if (account.kind === "proxy" && account.provider === "chatgpt") return account;
+  throw new RuntimeError(`codex cannot run a session on a ${account.kind} account`, "runtime_unavailable");
+}
+
+/** 07.18.1 (D-06, Pitfall 4): the SIWC route has no fast tier, so a proxied session never requests a service tier. */
+function fastModeFor(s: { account: CodexAccount | null; configured: { fastMode: boolean | undefined } }) {
+  return s.account?.kind === "proxy" ? undefined : s.configured.fastMode;
 }
 
 /** What the platform authorized for the session (merged `configure()` patches; null = runtime default). */
@@ -369,12 +396,17 @@ interface Session {
    * that resumes `threadId`.
    */
   dormant: boolean;
-  /** 07.18 (D-02): the slot the app-server runs under (its `CODEX_HOME`), or null for the device's own login. */
-  account: SlotAccount | null;
+  /**
+   * 07.18 (D-02): the slot the app-server runs under (its `CODEX_HOME`), or null for the device's own login. 07.18.1
+   * (D-04): or the proxy account, holding the newest credential the session got (memory only).
+   */
+  account: CodexAccount | null;
   /**
    * 07.18 (D-08): an account asked for while a turn was in flight, applied before the next turn (undefined = none).
    */
-  pendingAccount: SlotAccount | null | undefined;
+  pendingAccount: CodexAccount | null | undefined;
+  /** 07.18.1 (D-04): the expiry (ms) of the proxy credential the running app-server was launched with; else null. */
+  launchedProxyExpiresAt: number | null;
   /** 07.18 (A-02): the app-server was stopped to change account; the next wake-up is the switch's resume. */
   switching: boolean;
   /** 07.18 (PD-23): the last rate-limit windows Codex reported for the session's account (null = none yet). */
@@ -473,8 +505,8 @@ export class CodexRuntime implements AgentRuntime {
         ...(this.allowFullAccess() ? (["fullAccess"] as const) : []),
       ],
       supportsImages: true,
-      // 07.18 (D-02): ChatGPT account slots only; a Claude token never reaches Codex.
-      supportsAccounts: ["device_slot"],
+      // 07.18 (D-02): ChatGPT account slots; 07.18.1 (D-07): the model proxy. A Claude token never reaches Codex.
+      supportsAccounts: ["device_slot", "proxy"],
     };
   }
 
@@ -596,7 +628,7 @@ export class CodexRuntime implements AgentRuntime {
       throw new RuntimeError("project directory not found on this device", "runtime_unavailable");
     }
 
-    const account = slotAccountOf(options.account);
+    const account = accountOf(options.account);
     const browser = options.browser ?? null;
     // 07.13 (PD-08): the shim's overrides when the session's browser is available now (the token file first).
     const browserArgs = await this.browserSpawnArgs(options.sessionId, browser);
@@ -604,7 +636,8 @@ export class CodexRuntime implements AgentRuntime {
     const sessionTools = options.sessionTools ?? null;
     const sessionArgs = await this.sessionToolSpawnArgs(options.sessionId, sessionTools);
     // R1.7: one app-server of a slot starts at a time; held until its first authenticated read settles.
-    const releaseSlot = account ? await this.slotLocks.acquire(account.codexHome) : () => undefined;
+    const slot = slotOf(account);
+    const releaseSlot = slot ? await this.slotLocks.acquire(slot.codexHome) : () => undefined;
     let proc: AppServerProcess;
     try {
       proc = this.spawnSessionServer(options.sessionId, options.cwd, account, [
@@ -625,7 +658,8 @@ export class CodexRuntime implements AgentRuntime {
       configured: {
         model: options.model ?? null,
         effort: options.effort ?? null,
-        fastMode: options.fastMode,
+        // 07.18.1 (D-06): a proxied session never chose a tier (none is sent).
+        fastMode: account?.kind === "proxy" ? undefined : options.fastMode,
         permissionMode: startMode,
       },
       pending: null,
@@ -656,6 +690,7 @@ export class CodexRuntime implements AgentRuntime {
       dormant: false,
       account,
       pendingAccount: undefined,
+      launchedProxyExpiresAt: account?.kind === "proxy" ? Date.parse(account.expiresAt) : null,
       switching: false,
       windows: null,
       limitReported: false,
@@ -669,7 +704,7 @@ export class CodexRuntime implements AgentRuntime {
 
     try {
       await this.initialize(session.peer);
-      const threadParams = codexThreadParams(options.cwd, policy, options.model, options.fastMode);
+      const threadParams = codexThreadParams(options.cwd, policy, options.model, fastModeFor(session));
       const resp = options.resumeRuntimeSessionId
         ? await session.peer.request<ThreadStartResponse>(
             "thread/resume",
@@ -757,6 +792,9 @@ export class CodexRuntime implements AgentRuntime {
         throw new RuntimeError(`effort ${next.effort} is not offered for ${model.id}`, "settings_rejected");
       }
       next.effort = model.defaultEffort; // model switch: drop to the new model's default
+    }
+    if (patch.fastMode === true && s.account?.kind === "proxy") {
+      throw new RuntimeError("fast mode is off on the org account pool", "settings_rejected");
     }
     if (patch.fastMode !== undefined) next.fastMode = patch.fastMode;
     if (model && next.fastMode === true && !model.fastMode.supported) {
@@ -867,7 +905,7 @@ export class CodexRuntime implements AgentRuntime {
   async useAccount(sessionId: string, account: RuntimeAccount | null): Promise<void> {
     const s = this.get(sessionId);
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
-    const next = slotAccountOf(account);
+    const next = accountOf(account);
     const target = s.pendingAccount !== undefined ? s.pendingAccount : s.account;
     if (sameAccount(target, next)) return;
     if (isBusy(s)) {
@@ -977,7 +1015,7 @@ export class CodexRuntime implements AgentRuntime {
   /** A session of this slot has a running app-server (07.11 D-03a: a dormant one has none). */
   private slotInUse(home: string): boolean {
     for (const s of this.sessions.values()) {
-      if (s.account?.codexHome === home && !s.dormant && !s.finished) return true;
+      if (slotOf(s.account)?.codexHome === home && !s.dormant && !s.finished) return true;
     }
     return false;
   }
@@ -1048,19 +1086,28 @@ export class CodexRuntime implements AgentRuntime {
   /**
    * A session's app-server (start and wake-up): the same filtered env and arguments every time. A slot session runs
    * with `CODEX_HOME` = the slot's directory and never with an API key (07.18 D-02, D-15); without one the env is
-   * exactly as before 07.18. `mcpArgs` are our shims' overrides (07.13 `ocw_browser`, 07.13.1.1 `ocw_session`),
-   * appended to either argument list; none = the arguments are exactly as before 07.13.
+   * exactly as before 07.18. A proxied session (07.18.1 D-07) runs with the proxy provider's arguments and its
+   * credential in the env only, never an API key and no slot. `mcpArgs` are our shims' overrides (07.13
+   * `ocw_browser`, 07.13.1.1 `ocw_session`), appended to any argument list; none = the arguments are exactly as before.
    */
   private spawnSessionServer(
     sessionId: string,
     cwd: string,
-    account: SlotAccount | null,
+    account: CodexAccount | null,
     mcpArgs: readonly string[],
   ): AppServerProcess {
-    const env = account
-      ? { ...codexChildEnv(process.env, false), CODEX_HOME: account.codexHome }
-      : codexChildEnv(process.env, this.opts.useApiKey ?? false);
-    const base = account ? CODEX_SLOT_APP_SERVER_ARGS : mcpArgs.length > 0 ? CODEX_APP_SERVER_ARGS : null;
+    let env: Record<string, string | undefined>;
+    let base: readonly string[] | null;
+    if (account?.kind === "proxy") {
+      env = codexProxyEnv(process.env, account.token);
+      base = codexProxyArgs(account.baseUrl);
+    } else if (account) {
+      env = { ...codexChildEnv(process.env, false), CODEX_HOME: account.codexHome };
+      base = CODEX_SLOT_APP_SERVER_ARGS;
+    } else {
+      env = codexChildEnv(process.env, this.opts.useApiKey ?? false);
+      base = mcpArgs.length > 0 ? CODEX_APP_SERVER_ARGS : null;
+    }
     const args = base ? [...base, ...mcpArgs] : undefined;
     const proc = this.opts.spawnAppServer
       ? this.opts.spawnAppServer({ cwd, env, ...(args ? { args } : {}) })
@@ -1129,7 +1176,8 @@ export class CodexRuntime implements AgentRuntime {
     // 07.13 (PD-08): the overrides follow the browser's availability (and 07.13.1.1 the session tools') at this wake-up.
     const browserArgs = await this.browserSpawnArgs(s.id, s.browser);
     const sessionArgs = await this.sessionToolSpawnArgs(s.id, s.sessionTools);
-    const releaseSlot = s.account ? await this.slotLocks.acquire(s.account.codexHome) : () => undefined;
+    const slot = slotOf(s.account);
+    const releaseSlot = slot ? await this.slotLocks.acquire(slot.codexHome) : () => undefined;
     let proc: AppServerProcess;
     try {
       if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
@@ -1138,6 +1186,8 @@ export class CodexRuntime implements AgentRuntime {
       releaseSlot();
       throw err;
     }
+    // 07.18.1 (D-04): the credential this process reads once, for the renewal rule.
+    s.launchedProxyExpiresAt = s.account?.kind === "proxy" ? Date.parse(s.account.expiresAt) : null;
     this.attach(s, proc);
     s.dormant = false;
     s.browserOn = browserArgs.length > 0;
@@ -1146,7 +1196,12 @@ export class CodexRuntime implements AgentRuntime {
     const c = s.configured;
     // Never resume into full access without the device opt-in (ADR-0012); the turn itself is refused anyway.
     const mode = c.permissionMode === "fullAccess" && !this.allowFullAccess() ? "default" : c.permissionMode;
-    const params = codexThreadParams(s.cwd, codexModePolicy(mode, s.cwd), c.model ?? undefined, c.fastMode);
+    const params = codexThreadParams(
+      s.cwd,
+      codexModePolicy(mode, s.cwd),
+      c.model ?? undefined,
+      fastModeFor(s),
+    );
     try {
       await this.initialize(peer);
       const resp = await peer.request<ThreadStartResponse>(
@@ -1188,7 +1243,7 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   /** Stops the current app-server (unless already dormant) and records the new account; the next turn wakes it. */
-  private async switchAccount(s: Session, next: SlotAccount | null): Promise<void> {
+  private async switchAccount(s: Session, next: CodexAccount | null): Promise<void> {
     if (sameAccount(s.account, next)) return;
     s.account = next;
     s.switching = true;
@@ -1321,7 +1376,7 @@ export class CodexRuntime implements AgentRuntime {
         sandboxPolicy: policy.sandboxPolicy,
         ...(c.model ? { model: c.model } : {}),
         ...(c.effort ? { effort: c.effort } : {}),
-        ...(c.fastMode !== undefined ? { serviceTier: c.fastMode ? "priority" : "default" } : {}),
+        ...(fastModeFor(s) !== undefined ? { serviceTier: c.fastMode ? "priority" : "default" } : {}),
       },
     };
   }
@@ -1500,7 +1555,8 @@ export class CodexRuntime implements AgentRuntime {
    * R1.7: it is the slot app-server's first authenticated call, so `done` (the slot's start lock) runs once it settles.
    */
   private readRateLimits(s: Session, done: () => void = () => undefined): void {
-    if (!s.account) {
+    // 07.18.1 (Pitfall 4): a proxied session has no account on this device to read (the proxy owns limits and usage).
+    if (s.account?.kind !== "device_slot") {
       done();
       return;
     }
