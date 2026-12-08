@@ -21,6 +21,7 @@ import { liveHrAgentId } from "./access";
 import { managersConversation } from "./build";
 import { databaseNow } from "./clock";
 import {
+  dayZone,
   HR_TIME_CORRECT_KIND,
   loadCorrection,
   loadDayFacts,
@@ -400,18 +401,20 @@ const unclosedDay: StepHandler = async (deps, tx, data) => {
   // Fixed meanwhile: nothing to ask (the hr.time_changed worker answers the question).
   const day = deriveDay(await loadDayFacts(tx, person.id, date));
   if (day.status === "off" || day.openSince === null) return;
+  // ME-07: the day's own zone, the one the proposal is converted back in.
+  const zone = await dayZone(tx, person, date);
 
   const text = unclosedDayText({
     displayName: person.displayName,
     date,
-    clockIn: localTimeOf(day.openSince, person.zone),
+    clockIn: localTimeOf(day.openSince, zone),
   });
   const proposal = proposedClockOut({
     date,
     openSince: day.openSince,
     expectedMinutes: await expectedMinutesOn(tx, person.id, date),
     breakMinutes: Math.floor(day.breakSeconds / 60),
-    zone: person.zone,
+    zone,
     now: await databaseNow(tx),
   });
   const postSentence = async (sp: Tx, body: string) => {

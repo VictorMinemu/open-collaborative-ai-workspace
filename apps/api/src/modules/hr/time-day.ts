@@ -16,7 +16,14 @@ import { hrGroups, hrPersonGroups, hrTerms, hrTimeCorrections, hrTimeEvents, typ
 import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { loadDirectory } from "../chat";
 import { databaseNow, loadClockDays } from "./clock";
-import { type CorrectionRow, daySummary, hrNeedsManager, type TimePerson, toCorrection } from "./corrections";
+import {
+  type CorrectionRow,
+  daySummary,
+  dayZone,
+  hrNeedsManager,
+  type TimePerson,
+  toCorrection,
+} from "./corrections";
 import { localDateOf } from "./time-zone";
 
 /**
@@ -88,6 +95,8 @@ export async function dayView(
   const voided = new Set(rows.filter((r) => r.kind === "void" && r.voids).map((r) => r.voids as string));
   const now = await databaseNow(tx);
   const today = localDateOf(now, person.zone);
+  // ME-07: the day reads in the zone it was recorded in, not the person's zone now.
+  const zone = await dayZone(tx, person, date);
   const facts = rows.map((r) => ({
     id: r.id,
     kind: r.kind,
@@ -105,13 +114,13 @@ export async function dayView(
     personId: person.id,
     displayName: person.displayName,
     date,
-    timeZone: person.zone,
+    timeZone: zone,
     punches: rows
       .filter((r) => r.kind !== "void")
       .slice(0, 60)
       .map((r) => toTimeEvent(r, voided)),
-    summary: daySummary(facts, date, person.zone, date === today ? now.toISOString() : undefined),
-    corrections: await correctionsOf(tx, corrections, person.zone),
+    summary: daySummary(facts, date, zone, date === today ? now.toISOString() : undefined),
+    corrections: await correctionsOf(tx, corrections, zone),
     canCorrect: opts.canCorrect,
     needsManager: await hrNeedsManager(tx, person.id, date),
   };

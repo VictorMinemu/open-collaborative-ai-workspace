@@ -337,6 +337,50 @@ describe("refusals (PD-10, D-35)", () => {
     expect(byManager.status, JSON.stringify(byManager.body)).toBe(200);
   });
 
+  it("a day recorded in Bogotá is corrected and shown in Bogotá after the person moves to Madrid (07.20 ME-07)", async () => {
+    const gus = await timePerson("Gus Mora", latamId);
+    const day = addDays(today, -14);
+    await rows(
+      "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source, time_zone) values ($1, $2, 'clock_in', $3, $4, 'sidebar', $5)",
+      [orgId, gus.personId, localTimeToInstant(day, "09:00", BOGOTA), day, BOGOTA],
+    );
+    const moved = await admin.request("PATCH", `/api/v1/hr/people/${gus.personId}`, { timeZone: MADRID });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+
+    const res = await correct(gus.client, {
+      date: day,
+      add: [{ kind: "clock_out", time: "18:00" }],
+      reason: "Forgot to clock out",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      before: { firstIn: "09:00" },
+      after: { firstIn: "09:00", lastOut: "18:00", workedMinutes: 540 },
+    });
+    const out = (await eventsOf(gus.personId, day)).find((e) => e.kind === "clock_out");
+    expect(new Date(out!.at).toISOString()).toBe(localTimeToInstant(day, "18:00", BOGOTA));
+    const [stored] = await rows("select time_zone from app.hr_time_events where id = $1", [out!.id]);
+    expect(stored!.time_zone).toBe(BOGOTA);
+
+    const view = (await dayOf(gus.client, day)).body as Json;
+    expect(view).toMatchObject({
+      timeZone: BOGOTA,
+      summary: { firstIn: "09:00", lastOut: "18:00", workedMinutes: 540 },
+    });
+
+    // A new tap records the zone it was taken in.
+    const tap = await gus.client.request("POST", "/api/v1/hr/clock", {
+      action: "clock_in",
+      clientKey: "me07-tap-0001",
+    });
+    expect(tap.status, JSON.stringify(tap.body)).toBe(200);
+    const [tapped] = await rows(
+      "select time_zone from app.hr_time_events where person_id = $1 and client_key = 'me07-tap-0001'",
+      [gus.personId],
+    );
+    expect(tapped!.time_zone).toBe(MADRID);
+  });
+
   it("an empty reason is 400 and nothing is written", async () => {
     const before = await rows("select count(*)::int as n from app.hr_time_corrections");
     const res = await correct(ana.client, {

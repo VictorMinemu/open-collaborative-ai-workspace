@@ -6649,11 +6649,17 @@ export const hrTimeEvents = appSchema.table(
     clientKey: text("client_key"),
     voids: uuid("voids"),
     correctionId: uuid("correction_id"),
+    /**
+     * 07.20 review ME-07: the zone `local_date` and the local times of this event were read in (the person's zone when
+     * it was recorded). A correction of the day converts typed times in it; null on rows from before it was kept.
+     */
+    timeZone: text("time_zone"),
     createdBy: hrUser("created_by"),
     createdAt: createdAt(),
   },
   (t) => [
     unique("hr_time_events_org_id_uq").on(t.organizationId, t.id),
+    hrTextCheck("hr_time_events_time_zone_ck", t.timeZone, 64),
     foreignKey({
       name: "hr_time_events_person_fk",
       columns: [t.organizationId, t.personId],
