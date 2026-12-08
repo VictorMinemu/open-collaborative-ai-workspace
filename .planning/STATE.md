@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Completed 07.18.1-05-PLAN.md
-last_updated: "2026-12-08T15:56:46.042Z"
+stopped_at: Completed 07.18.1-06-PLAN.md
+last_updated: "2026-12-08T16:20:44.166Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 07.18.1 execution started
-state_head: 8ff09c34d82589d236999ed160768ec08c64503d
+state_head: 05d6c2e2fcb75b871bbc75762b245d205c967bf2
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 515
+  completed_plans: 516
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 ## Current Position
 
 Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 6 of 17
+Plan: 7 of 17
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
@@ -66,6 +66,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 07.18.1 P03 | 25min | 2 tasks | 5 files |
 | Phase 07.18.1 P04 | 10min | 2 tasks | 3 files |
 | Phase 07.18.1 P05 | 10 min | 2 tasks | 11 files |
+| Phase 07.18.1 P06 | 22min | 3 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -92,6 +93,9 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: D-14 on record: the organization running the pool accepts Anthropic's suspension-without-notice risk; CLAUDE_POOL_TERMS_NOTE, no blocking, no toggle
 - [Phase 07.18.1]: 07.18.1-05: due_server_chatgpt_accounts uses coalesce(last_refresh_at, created_at) for the 3-day idle rule
 - [Phase 07.18.1]: 07.18.1-05: AI chat usage report excludes work_zone rows in SQL; Work Zone pool usage is recorded, not billed
+- [Phase 07.18.1]: 07.18.1-06: proxy credential only in Options.env; flag settings pin base URL, empties and the scrub/fast-mode switches, never the credential
+- [Phase 07.18.1]: 07.18.1-06: Claude relaunches for a proxy credential only when the launched one has < 4 h left and a newer one is held; another proxy accountId never relaunches
+- [Phase 07.18.1]: 07.18.1-06: proxied sessions send no session.account_limited/account.usage; fast mode always off through the proxy
 
 ### Pending Todos
 
@@ -143,6 +147,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T15:56:44.350Z
-Stopped at: Completed 07.18.1-05-PLAN.md
+Last session: 2026-12-08T16:20:43.044Z
+Stopped at: Completed 07.18.1-06-PLAN.md
 Resume file: None
