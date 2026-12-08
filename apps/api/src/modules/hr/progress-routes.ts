@@ -19,7 +19,7 @@ import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { loadDirectory } from "../chat";
 import { orgResource, type PermissionService } from "../organization";
 import { requireHrManager, userOf, withHrLens } from "./access";
-import { requestBuild } from "./build";
+import { monthImported, requestBuild } from "./build";
 import {
   cardTopics,
   type FundingRow,
@@ -293,6 +293,8 @@ export function registerHrProgressRoutes(app: App, core: Core, perms: Permission
     const notConfirmed = (status: string) => status === "draft" || status === "proposed";
     const [peek] = await tx.select().from(hrMonths).where(eq(hrMonths.id, monthId)).limit(1);
     if (!peek) throw notFound("Month not found", "month_not_found");
+    // 07.21 (D-25, PD-12): imported history stays closed, before any lock or change.
+    if (peek.importedAt !== null) throw monthImported();
     if (notConfirmed(peek.status)) throw conflict("This month is not confirmed", "month_not_confirmed");
     // WR-03: the locks in the order a mark takes them (Pitfall 5: request → streams → payout/funding → month), never the
     // month first, so a reopen racing an operator's click waits instead of deadlocking.

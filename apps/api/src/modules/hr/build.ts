@@ -50,6 +50,14 @@ import { timeCutoffFor } from "./time-load";
 
 const MONTH_STATUSES_OPEN = ["draft", "proposed"] as const;
 
+/** 409 `month_imported` (07.21, D-25, PD-12): an imported month is closed history; never rebuilt nor reopened. */
+export const monthImported = (): HttpError =>
+  new HttpError(
+    409,
+    "month_imported",
+    "This month was imported from history; it can't be rebuilt or reopened",
+  );
+
 /** The period (`YYYY-MM`) of `now` in `timeZone`. */
 export function currentPeriod(timeZone: string, now: Date): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -64,7 +72,8 @@ export function currentPeriod(timeZone: string, now: Date): string {
 
 /**
  * Build now (PD-11): the caller holds the HR lens (`asManager`). Returns the month queued for the job. 409 `not_set_up`
- * before setup; 409 `month_closed` for a month past `proposed`.
+ * before setup; 409 `month_imported` for a month brought in from Excel (07.21, PD-12); 409 `month_closed` for a
+ * month past `proposed`.
  */
 export async function requestBuild(
   core: Pick<Core, "audit" | "jobs">,
@@ -81,6 +90,8 @@ export async function requestBuild(
     .onConflictDoNothing({ target: [hrMonths.organizationId, hrMonths.period] });
   const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.period, p)).for("update");
   if (!month) throw new Error("hr month insert-or-get found no row");
+  // 07.21 (D-25, PD-12): a month brought in from Excel is history: never built, before anything else.
+  if (month.importedAt !== null) throw monthImported();
   if (!(MONTH_STATUSES_OPEN as readonly string[]).includes(month.status)) {
     throw new HttpError(409, "month_closed", "This month is already confirmed; it can no longer be rebuilt");
   }
@@ -106,7 +117,9 @@ export async function queueMonthRebuild(
   try {
     return { monthId: (await requestBuild(core, tx, period, "fx_manual")).monthId, queued: true };
   } catch (err) {
-    if (!(err instanceof HttpError && err.code === "month_closed")) throw err;
+    if (!(err instanceof HttpError && (err.code === "month_closed" || err.code === "month_imported"))) {
+      throw err;
+    }
     const [month] = await tx.select({ id: hrMonths.id }).from(hrMonths).where(eq(hrMonths.period, period));
     if (!month) throw err;
     return { monthId: month.id, queued: false };

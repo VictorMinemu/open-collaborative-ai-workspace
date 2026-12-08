@@ -4,6 +4,7 @@ import {
   canonicalImportPreview,
   HR_IMPORT_LIMITS,
   type HrImportApplied,
+  type HrImportDiscarded,
   type HrImportExisting,
   type HrImportMapping,
   type HrImportParsed,
@@ -86,7 +87,7 @@ export interface ImportDeps {
 }
 
 /** The file the import reads: a stored upload, or bytes sent with the request. */
-export type ImportFile = { attachmentId: string } | { bytes: Uint8Array };
+export type ImportFile = { attachmentId: string } | { fileBase64: string };
 
 const IMPORT_NOT_FOUND = "Import not found";
 
@@ -186,9 +187,10 @@ export async function createImport(
     attachmentId = row.id;
     bytes = await readStoredWorkbook(deps, row);
   } else {
+    // Managers only before a byte is decoded or read (a member never makes the server parse anything).
+    await asManager(async () => undefined);
     source = "direct";
-    bytes = input.file.bytes;
-    if (bytes.byteLength > HR_IMPORT_LIMITS.maxBytes) throw fileTooLarge();
+    bytes = decodeDirectFile(input.file.fileBase64);
   }
   const workbook = await parseOrRefuse(bytes, deps);
   const fileSha256 = sha256(bytes);
@@ -279,6 +281,36 @@ function assertOpen(imp: ImportRow): void {
   if (imp.status === "discarded") throw conflict("This import was discarded", "import_discarded");
 }
 
+/** 403 `own_record` (PD-16): a manager never brings in, nor confirms, their own pay history. */
+const ownRecord = (): HttpError =>
+  new HttpError(
+    403,
+    "own_record",
+    "Your own record is in this import. Ask another HR manager to preview and confirm it.",
+  );
+
+/** The persons linked to `userId`'s account, lowercased (under the lens a manager reads every person). */
+async function ownPersonIds(tx: Tx, userId: string): Promise<Set<string>> {
+  const rows = await tx.select({ id: hrPeople.id }).from(hrPeople).where(eq(hrPeople.userId, userId));
+  return new Set(rows.map((r) => r.id.toLowerCase()));
+}
+
+/**
+ * Whether the preview writes anything for one of `own`'s persons (ids compared case-insensitively): a matched person,
+ * a terms row or a month line of theirs. A person the import creates has no account (D-06), so it is never the caller.
+ */
+function touchesOwnRecord(preview: HrImportPreview, own: ReadonlySet<string>): boolean {
+  if (own.size === 0) return false;
+  const keys = new Set(
+    preview.people.matched.filter((m) => own.has(m.personId.toLowerCase())).map((m) => m.key),
+  );
+  return (
+    keys.size > 0 ||
+    preview.terms.some((t) => keys.has(t.personKey)) ||
+    preview.periods.some((p) => p.lines.some((l) => keys.has(l.personKey)))
+  );
+}
+
 /**
  * `POST /hr/imports/:id/preview`: see the file comment. Stores the preview and its hash (`previewed`) and queues the
  * HR agent's explanation. Audit `hr.import_previewed { importId, counts }`.
@@ -291,6 +323,7 @@ export async function previewImport(
     mapping: HrImportMapping;
     resolutions: HrImportResolutions;
     fileBase64?: string;
+    userId: string;
   },
 ): Promise<HrImportPreviewResult> {
   const imp = await asManager((tx) => readImport(tx, input.importId));
@@ -309,6 +342,8 @@ export async function previewImport(
       existing: await loadExisting(tx),
       currentPeriod: currentPeriod(settings.timeZone, new Date()),
     });
+    // PD-16: the caller's own record blocks their preview (and so their Confirm); another manager previews it.
+    if (touchesOwnRecord(preview, await ownPersonIds(tx, input.userId))) throw ownRecord();
     const canonical = canonicalImportPreview(preview);
     if (Buffer.byteLength(canonical, "utf8") > HR_IMPORT_LIMITS.previewBytes) {
       throw new HttpError(422, "preview_too_large", "This preview is too large; import fewer months at once");
@@ -387,6 +422,19 @@ export async function applyImport(
     throw previewChanged();
   }
   const preview = parsed.data;
+  // Nothing is guessed: every name needs the manager's choice before Confirm (PD-12).
+  if (preview.counts.unresolved > 0 || preview.people.unresolved.length > 0) {
+    throw conflict("Choose who each name is before confirming", "unresolved_people");
+  }
+  // PD-16: never the applying manager's own record, whoever made the preview.
+  if (touchesOwnRecord(preview, await ownPersonIds(tx, input.userId))) throw ownRecord();
+  // A file's history comes in once (T-07.21-14-04); a discarded import of it does not count.
+  const [done] = await tx
+    .select({ id: hrImports.id })
+    .from(hrImports)
+    .where(and(eq(hrImports.fileSha256, imp.fileSha256), eq(hrImports.status, "applied")))
+    .limit(1);
+  if (done) throw conflict("This file was already imported", "already_imported");
   const settings = await readHrSettingsRow(tx);
   if (!settings) throw new HttpError(409, "not_set_up", "Set HR up first");
 
@@ -404,6 +452,9 @@ export async function applyImport(
     imported.some((p) => periods.has(p.period))
   ) {
     throw previewChanged();
+  }
+  if (preview.people.create.length === 0 && preview.terms.length === 0 && imported.length === 0) {
+    throw conflict("This preview has nothing to import", "nothing_to_import");
   }
 
   const { organizationId } = tenantOf(tx);
@@ -511,16 +562,24 @@ export async function applyImport(
     periods: imported.length,
     lines,
   };
-  await tx
-    .update(hrImports)
-    .set({
-      status: "applied",
-      appliedAt: sql`now()`,
-      preview: null,
-      counts: { people: applied.people, periods: applied.periods, lines: applied.lines },
-      updatedAt: sql`now()`,
-    })
-    .where(eq(hrImports.id, imp.id));
+  try {
+    await tx
+      .update(hrImports)
+      .set({
+        status: "applied",
+        appliedAt: sql`now()`,
+        preview: null,
+        counts: { people: applied.people, periods: applied.periods, lines: applied.lines },
+        updatedAt: sql`now()`,
+      })
+      .where(eq(hrImports.id, imp.id));
+  } catch (err) {
+    // Two Confirms of the same file at once: the applied-file index decides; everything above rolls back.
+    if ((err as { code?: unknown })?.code === "23505") {
+      throw conflict("This file was already imported", "already_imported");
+    }
+    throw err;
+  }
   await core.audit.record(tx, {
     action: "hr.import_applied",
     resourceType: "hr_import",
@@ -530,6 +589,32 @@ export async function applyImport(
   // New people and terms may belong in a month waiting for Confirm.
   await rebuildProposedMonths(core, tx, null);
   return { applied, file: imp };
+}
+
+/**
+ * `POST /hr/imports/:id/discard`: the import ends unapplied (`discarded`, its preview cleared); discarding twice answers
+ * the same. Audit `hr.import_discarded { importId }`. The caller purges the stored workbook after commit.
+ */
+export async function discardImport(
+  deps: ImportDeps,
+  tx: Tx,
+  importId: string,
+): Promise<{ discarded: HrImportDiscarded; file: ImportRow | null }> {
+  const imp = await readImport(tx, importId, true);
+  const discarded: HrImportDiscarded = { importId: imp.id, status: "discarded" };
+  if (imp.status === "discarded") return { discarded, file: null };
+  if (imp.status === "applied") throw conflict("This import was already applied", "already_imported");
+  await tx
+    .update(hrImports)
+    .set({ status: "discarded", discardedAt: sql`now()`, preview: null, updatedAt: sql`now()` })
+    .where(eq(hrImports.id, imp.id));
+  await deps.core.audit.record(tx, {
+    action: "hr.import_discarded",
+    resourceType: "hr_import",
+    resourceId: imp.id,
+    metadata: { importId: imp.id },
+  });
+  return { discarded, file: imp };
 }
 
 /**
