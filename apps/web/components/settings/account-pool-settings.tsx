@@ -104,7 +104,9 @@ type Adding =
 
 /**
  * 07.13.1.1.1 (D-08): Reconnect brings the same account back. A token opens the Claude dialog replacing its token; a
- * ChatGPT account (bots or a device) opens the ChatGPT dialog signing that very account in again.
+ * ChatGPT account opens the ChatGPT dialog signing that very account in again where it lives: a `server_chatgpt`
+ * account through the server's Sign in with ChatGPT (fixed on "For the Work Zone", 07.18.1 D-08), a bots account in the
+ * bots runtime, a device slot on its device. The dialog fixes where from the account's kind.
  */
 export function reconnectTarget(a: PoolAccount): NonNullable<Adding> {
   return a.kind === "token" ? { provider: "claude", replacing: a } : { provider: "chatgpt", reconnecting: a };

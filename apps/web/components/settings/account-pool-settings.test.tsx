@@ -15,11 +15,13 @@ import {
   poolKeys,
   removePoolAccountMutation,
   reorderPoolMutation,
+  startServerChatgptSignInMutation,
   updatePoolAccountMutation,
   updatePoolPolicyMutation,
 } from "@/lib/account-pool-queries";
 import { api } from "@/lib/api";
 import { PoolSections, reconnectTarget } from "./account-pool-settings";
+import { ChatgptAccountForm, WHERE_QUESTION } from "./add-chatgpt-account-dialog";
 import { ClaudeAccountForm, claudeTokenError, SETUP_TOKEN_HELP } from "./add-claude-account-dialog";
 import { SETTINGS_SECTIONS } from "./settings-nav";
 
@@ -500,5 +502,55 @@ describe("real health and Reconnect (07.13.1.1.1-08, D-07, D-08)", () => {
     expect(reconnectTarget(main)).toEqual({ provider: "claude", replacing: main });
     expect(reconnectTarget(ops)).toEqual({ provider: "chatgpt", reconnecting: ops });
     expect(reconnectTarget(slot)).toEqual({ provider: "chatgpt", reconnecting: slot });
+  });
+});
+
+describe("Reconnect a ChatGPT account for the Work Zone (07.18.1-15, D-08, ADR-0048)", () => {
+  const SRV = "01a11635-d6e7-7c87-9f17-0000000000e4";
+  const srv = account({
+    id: SRV,
+    provider: "chatgpt",
+    kind: "server_chatgpt",
+    label: "wz@acme",
+    status: "needs_sign_in",
+    needsSignInReason: "refresh_failed",
+    planType: "pro",
+  });
+  const html = render(<PoolSections view={view({ chatgpt: [srv] })} />);
+
+  it("the row says it is sealed on the server, its plan, and offers Reconnect", () => {
+    const row = text(from(html, `pool-account-${SRV}`));
+    expect(row).toContain("Sealed on the server");
+    expect(row).toContain("ChatGPT Pro");
+    expect(row).toContain("Renewal failed");
+    expect(named(html, "Reconnect wz@acme")).not.toBe("");
+  });
+
+  it("opens the ChatGPT dialog fixed on For the Work Zone, for that account", () => {
+    expect(reconnectTarget(srv)).toEqual({ provider: "chatgpt", reconnecting: srv });
+    const form = inDialog(<ChatgptAccountForm onDone={() => undefined} reconnecting={srv} />);
+    expect(text(form)).toContain("Reconnect “wz@acme”");
+    // No where-picker, no label to type: the account keeps both.
+    expect(text(form)).not.toContain(WHERE_QUESTION);
+    expect(tagsOf(form, "chatgpt-where-work_zone")).toHaveLength(0);
+    expect(tagsOf(form, "chatgpt-account-label")).toHaveLength(0);
+    expect(text(from(form, "chatgpt-reconnect-target"))).toContain("Sealed on the server");
+    const start = tagsOf(form, "chatgpt-account-start")[0] ?? "";
+    expect(start).not.toContain(` disabled=""`);
+    expect(text(from(form, "chatgpt-account-start"))).toMatch(/^Continue with ChatGPT/);
+  });
+
+  it("starts the server sign-in with the account's id, so the same account comes back", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      flowId: "01a11635-d6e7-7c87-9f17-0000000000f1",
+      authorizeUrl: "https://auth.openai.com/oauth/authorize?state=s",
+      expiresAt: T,
+    });
+    await new MutationObserver(new QueryClient(), startServerChatgptSignInMutation()).mutate({
+      accountId: SRV,
+    });
+    const [path, opts] = vi.mocked(api.post).mock.calls[0] ?? [];
+    expect(path).toBe("/api/v1/account-pool/chatgpt/server-sign-ins");
+    expect((opts as { body: unknown }).body).toEqual({ accountId: SRV });
   });
 });
