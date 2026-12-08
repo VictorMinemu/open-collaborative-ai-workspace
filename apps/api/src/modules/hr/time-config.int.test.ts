@@ -2,7 +2,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
-import { addMember, addPerson, addTerms, type HrStack, startHrStack } from "../../testing-hr";
+import { addMember, addPerson, addTerms, type HrStack, setupHr, startHrStack } from "../../testing-hr";
 
 /**
  * 07.20-05 (D-05, D-22, D-23, D-24, D-27, D-30, D-41, PD-02, PD-16, PD-17, PD-22, PD-28, PD-30; ADR-0055): the
@@ -192,5 +192,191 @@ describe("a change on a proposed month queues its rebuild (07.19 CR-01)", () => 
     const started = (await audits("hr.month_build_started")).filter((a) => a.metadata.monthId === month!.id);
     expect(started).toHaveLength(1);
     expect(started[0]!.metadata).toMatchObject({ trigger: "facts_changed" });
+  });
+});
+
+describe("time settings (D-24, PD-30, PD-31)", () => {
+  let agentId: string;
+
+  beforeAll(async () => {
+    agentId = (await setupHr(admin)).agentId as string;
+  });
+
+  it("answers every time field with its default until a manager sets it; clockFrom stays null", async () => {
+    const view = await get(admin, "/hr/settings");
+    expect(view.status).toBe(200);
+    expect(view.body).toMatchObject({
+      timeCheckTime: "09:00",
+      breakTypes: ["Break", "Meal", "Personal"],
+      minWorkedMinutes: 240,
+      weeklyDeviationPercent: 15,
+      longDayMinutes: 720,
+      longBreakMinutes: 120,
+      calendarId: null,
+      workersConversationId: null,
+      clockFrom: null,
+    });
+    expect(agentId).toBeTruthy();
+  });
+
+  it("a manager changes the check time, break types, a threshold and the default calendar", async () => {
+    const res = await send(admin, "PATCH", "/hr/settings", {
+      timeCheckTime: "08:30",
+      breakTypes: ["Break", "Meal"],
+      weeklyDeviationPercent: 20,
+      calendarId,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const view = (await get(admin, "/hr/settings")).body;
+    expect(view).toMatchObject({
+      timeCheckTime: "08:30",
+      breakTypes: ["Break", "Meal"],
+      weeklyDeviationPercent: 20,
+      calendarId,
+      longDayMinutes: 720,
+    });
+    const [audit] = (await audits("hr.settings_updated")).slice(-1);
+    expect([...audit!.metadata.changed].sort()).toEqual([
+      "breakTypes",
+      "calendarId",
+      "timeCheckTime",
+      "weeklyDeviationPercent",
+    ]);
+    // The same break types again change nothing (no audit row).
+    const before = (await audits("hr.settings_updated")).length;
+    expect((await send(admin, "PATCH", "/hr/settings", { breakTypes: ["Break", "Meal"] })).status).toBe(200);
+    expect(await audits("hr.settings_updated")).toHaveLength(before);
+  });
+
+  it("refuses an archived or foreign calendar, duplicate break types and non-managers", async () => {
+    for (const id of [archivedCalendarId, foreignCalendarId]) {
+      const res = await send(admin, "PATCH", "/hr/settings", { calendarId: id });
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ error: { code: "calendar_not_found" } });
+    }
+    expect((await send(admin, "PATCH", "/hr/settings", { breakTypes: ["Meal", "meal"] })).status).toBe(400);
+    expect((await send(member, "PATCH", "/hr/settings", { timeCheckTime: "07:00" })).status).toBe(403);
+  });
+
+  it("clockFrom is set only by a manager, audited by field name only (PD-31)", async () => {
+    const res = await send(admin, "PATCH", "/hr/settings", { clockFrom: "2026-12-07" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ clockFrom: "2026-12-07" });
+    const [audit] = (await audits("hr.settings_updated")).slice(-1);
+    expect(audit!.metadata).toEqual({ changed: ["clockFrom"] });
+  });
+});
+
+describe("the workers channel (D-05, D-27, PD-22)", () => {
+  let agentId: string;
+  let tess: TestClient;
+  let tessId: string;
+
+  const members = async (conversationId: string) =>
+    rows(
+      "select member_kind, member_id, role from app.conversation_members where conversation_id = $1 order by member_kind",
+      [conversationId],
+    );
+  const workersId = async () =>
+    (
+      await rows("select workers_conversation_id from app.hr_settings where organization_id = $1", [orgId])
+    )[0]!.workers_conversation_id as string | null;
+
+  beforeAll(async () => {
+    agentId = ((await get(admin, "/hr/settings")).body as Json).agentId as string;
+    ({ client: tess, userId: tessId } = await addMember(stack, admin, "Tess Grove"));
+    const named = await send(admin, "PUT", `/hr/managers/${tessId}`, {});
+    expect(named.status, JSON.stringify(named.body)).toBe(200);
+  });
+
+  it("a DM or a private channel is not a workers channel (400 not_a_channel)", async () => {
+    const dm = await send(admin, "POST", "/dms", { participants: [{ kind: "agent", id: agentId }] });
+    expect(dm.status, JSON.stringify(dm.body)).toBe(200);
+    const priv = await send(admin, "POST", "/channels", { name: "hr-private", visibility: "private" });
+    expect(priv.status, JSON.stringify(priv.body)).toBe(200);
+    for (const id of [(dm.body as Json).id, (priv.body as Json).id]) {
+      const res = await send(admin, "PATCH", "/hr/settings", { workersConversationId: id });
+      expect(res.status, JSON.stringify(res.body)).toBe(400);
+      expect(res.body).toMatchObject({ error: { code: "not_a_channel" } });
+    }
+    expect(await workersId()).toBeNull();
+  });
+
+  it("choosing a public channel stores it and adds the HR agent as a member", async () => {
+    const channel = await send(admin, "POST", "/channels", { name: "floor-team" });
+    expect(channel.status, JSON.stringify(channel.body)).toBe(200);
+    const id = (channel.body as Json).id as string;
+    const res = await send(admin, "PATCH", "/hr/settings", { workersConversationId: id });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ workersConversationId: id });
+    expect(await members(id)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ member_kind: "agent", member_id: agentId })]),
+    );
+    const [audit] = (await audits("hr.workers_channel_set")).slice(-1);
+    expect(audit!.metadata).toEqual({ conversationId: id });
+  });
+
+  it("POST /hr/workers-channel creates a public channel exactly as POST /channels does, with the HR agent in it", async () => {
+    const res = await send(admin, "POST", "/hr/workers-channel", { name: "Workers" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const id = (res.body as Json).conversationId as string;
+    const [conv] = await rows("select * from app.conversations where id = $1", [id]);
+    expect(conv).toMatchObject({ kind: "channel", name: "workers", slug: "workers", visibility: "public" });
+    const created = (await audits("channel.created")).filter((a) => a.metadata.name === "workers");
+    expect(created).toHaveLength(1);
+    const events = await rows(
+      "select payload from app.stream_events where stream_id = $1 and type = 'conversation.created'",
+      [`org:${orgId}`],
+    );
+    expect(events.some((e) => e.payload.conversationId === id)).toBe(true);
+    expect(await members(id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ member_kind: "agent", member_id: agentId }),
+        expect.objectContaining({ member_kind: "user", role: "owner" }),
+      ]),
+    );
+    expect(await workersId()).toBe(id);
+    expect((await get(admin, "/hr/settings")).body).toMatchObject({ workersConversationId: id });
+    expect((await audits("hr.workers_channel_set")).slice(-1)[0]!.metadata).toEqual({ conversationId: id });
+    // The same name again is the channel's own conflict; nothing else is stored.
+    expect((await send(admin, "POST", "/hr/workers-channel", { name: "workers" })).status).toBe(409);
+    expect(await workersId()).toBe(id);
+  });
+
+  it("a manager who may not create channels gets 403 and nothing is created; a member gets 403", async () => {
+    const rule = await send(admin, "POST", "/permission-rules", {
+      subjectKind: "user",
+      subjectId: tessId,
+      permission: "channel.create",
+      effect: "deny",
+    });
+    expect(rule.status, JSON.stringify(rule.body)).toBe(200);
+    try {
+      const res = await send(tess, "POST", "/hr/workers-channel", { name: "tess-workers" });
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(await rows("select id from app.conversations where name = 'tess-workers'")).toHaveLength(0);
+    } finally {
+      await admin.request("DELETE", `/api/v1/permission-rules/${(rule.body as Json).id as string}`);
+    }
+    const byMember = await send(member, "POST", "/hr/workers-channel", { name: "milo-workers" });
+    expect(byMember.status).toBe(403);
+    expect(await rows("select id from app.conversations where name = 'milo-workers'")).toHaveLength(0);
+    // With the deny gone, the same manager may.
+    const ok = await send(tess, "POST", "/hr/workers-channel", { name: "tess-workers" });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+  });
+
+  it("deleting the channel nulls the workers channel and nothing else", async () => {
+    const id = await workersId();
+    expect(id).toBeTruthy();
+    await su.query("delete from app.conversations where id = $1", [id]);
+    const [row] = await rows("select * from app.hr_settings where organization_id = $1", [orgId]);
+    expect(row).toMatchObject({
+      organization_id: orgId,
+      workers_conversation_id: null,
+      time_check_time: "08:30",
+      agent_id: agentId,
+    });
+    expect(row!.calendar_id).toBe(calendarId);
   });
 });
