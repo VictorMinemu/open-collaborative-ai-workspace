@@ -486,6 +486,15 @@ function readCell(
   return { ok: true, value: value.trim() };
 }
 
+/**
+ * Snapshot ids by lowercased id (07.20: ids compare case-insensitively). A client-chosen id (a resolution, a fixed
+ * group or route) is used only through this index, so the preview never shows an id the snapshot does not have.
+ */
+function idIndex(list: readonly { id: string }[]): Map<string, string> {
+  return new Map(list.map((x) => [x.id.toLowerCase(), x.id]));
+}
+
+/** A snapshot id by exact (case-insensitive) name; none or several → null. Cells are names, never ids. */
 function findByName(list: readonly { id: string; name: string }[], name: string): string | null {
   const key = importNameKey(name);
   const found = list.filter((x) => importNameKey(x.name) === key);
@@ -564,6 +573,7 @@ function readPeople(
   mapping: HrImportPeopleMapping,
   located: Located,
   problems: Problems,
+  fixed: { groupId: string | null; routeId: string | null },
 ): PeopleRow[] {
   const { existing } = input;
   const out: { row: number; value: PeopleRow | null; key: string | null }[] = [];
@@ -587,8 +597,8 @@ function readPeople(
     if (startDate && endDate && endDate < startDate) r.fail("dates_out_of_order");
 
     const groupIds: string[] = [];
-    if (mapping.group && "fixed" in mapping.group) groupIds.push(mapping.group.fixed);
-    else if (mapping.group) {
+    if (fixed.groupId !== null) groupIds.push(fixed.groupId);
+    else if (mapping.group && "column" in mapping.group) {
       const g = r.cell(mapping.group.column);
       if (g) {
         const id = findByName(existing.groups, g);
@@ -624,8 +634,8 @@ function readPeople(
         }
       }
       let routeId: string | null = null;
-      if (mapping.route && "fixed" in mapping.route) routeId = mapping.route.fixed;
-      else if (mapping.route) {
+      if (fixed.routeId !== null) routeId = fixed.routeId;
+      else if (mapping.route && "column" in mapping.route) {
         const name = r.cell(mapping.route.column);
         if (name) {
           routeId = findByName(existing.routes, name);
@@ -810,10 +820,22 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
         problems,
       )
     : null;
+  // Fixed group and route ids must be in the snapshot; an unknown one refuses the import (never shown as valid).
+  const fixed = { groupId: null as string | null, routeId: null as string | null };
+  if (mapping.people && peopleSheet) {
+    if (mapping.people.group && "fixed" in mapping.people.group) {
+      fixed.groupId = idIndex(input.existing.groups).get(mapping.people.group.fixed.toLowerCase()) ?? null;
+      if (fixed.groupId === null) problems.refuse(peopleSheet.position, "group_unknown");
+    }
+    if (mapping.people.route && "fixed" in mapping.people.route) {
+      fixed.routeId = idIndex(input.existing.routes).get(mapping.people.route.fixed.toLowerCase()) ?? null;
+      if (fixed.routeId === null) problems.refuse(peopleSheet.position, "route_unknown");
+    }
+  }
   if (problems.fatal) return emptyPreview(sortErrors(problems.list), problems.list.length);
 
   const people =
-    mapping.people && peopleSheet ? readPeople(input, mapping.people, peopleSheet, problems) : [];
+    mapping.people && peopleSheet ? readPeople(input, mapping.people, peopleSheet, problems, fixed) : [];
   const monthly =
     mapping.monthly && monthlySheet
       ? readMonthly(input, mapping.monthly, monthlySheet, problems)
@@ -823,6 +845,7 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
   const keys = [...new Set([...byKey.keys(), ...monthly.names.keys()])].sort(cmp);
   const resolutions = new Map(Object.entries(input.resolutions).map(([k, v]) => [importNameKey(k), v]));
   const currentFirst = periodBounds(input.currentPeriod).first;
+  const knownPeople = idIndex(input.existing.people);
 
   const create: HrImportPersonCreate[] = [];
   const matched: HrImportPersonMatch[] = [];
@@ -832,6 +855,9 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
     const spellings = [...(monthly.names.get(key) ?? [])].sort(cmp);
     const displayName = row?.displayName ?? spellings[0] ?? key;
     const resolution = resolutions.get(key);
+    // An id the snapshot does not have is never matched: the name waits for a valid choice (person_unknown).
+    const personId =
+      resolution?.action === "existing" ? (knownPeople.get(resolution.personId.toLowerCase()) ?? null) : null;
     if (resolution?.action === "create") {
       const endDate = row?.endDate ?? null;
       create.push({
@@ -842,9 +868,10 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
         endDate,
         groupIds: row?.groupIds ?? [],
       });
-    } else if (resolution?.action === "existing") {
-      matched.push({ key, displayName, personId: resolution.personId });
+    } else if (personId !== null) {
+      matched.push({ key, displayName, personId });
     } else {
+      if (resolution?.action === "existing") problems.add(null, null, "person_unknown");
       unresolved.push({ key, displayName, candidates: [], suggestion: null });
     }
   }

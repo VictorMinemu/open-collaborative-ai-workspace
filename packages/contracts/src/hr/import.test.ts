@@ -252,7 +252,11 @@ describe("client ids resolve only to snapshot ids (security review)", () => {
     if (!base.people) throw new Error("fixture");
     const m = HrImportMapping.parse({
       ...base,
-      people: { ...base.people, group: { fixed: ID.latam.toUpperCase() }, route: { fixed: ID.route.toUpperCase() } },
+      people: {
+        ...base.people,
+        group: { fixed: ID.latam.toUpperCase() },
+        route: { fixed: ID.route.toUpperCase() },
+      },
     });
     const preview = buildImportPreview(
       input({
