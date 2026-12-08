@@ -62,7 +62,8 @@ import { rebuildProposedMonths } from "./stale";
  *   posts the server-composed explanation in the manager's DM (`hr.notify { import_preview }`, PD-09).
  * - `applyImport`: ONE transaction under the lens. The stored preview must be the one hashed and the one the client
  *   saw; every person, group and route id it names is re-checked as it is now (case-insensitive); no imported period
- *   may have a month. Then people (never invited, D-06), terms (reason "Imported"), and per period one month `closed`,
+ *   may have a month. Then people (never invited, D-06), terms (reason "Imported") for those new people only (review
+ *   WR-03: a person already in HR keeps their current terms and route), and per period one month `closed`,
  *   confirmation 1, no snapshot, `imported_at`, with its `import` ledger lines `confirmed` (PD-12). The stored workbook
  *   is deleted after commit.
  *
@@ -573,7 +574,11 @@ export async function applyImport(
   const routes = new Set(existing.routes.map((r) => r.id.toLowerCase()));
   const periods = new Set(existing.periods);
   const imported = preview.periods.filter((p) => p.status === "import");
+  // Review WR-03: terms only for the people this import creates; a stored preview naming terms for anyone else (built
+  // before that rule) is never applied, so an import never changes a current person's terms or route.
+  const created = new Set(preview.people.create.map((c) => c.key));
   if (
+    preview.terms.some((t) => !created.has(t.personKey)) ||
     preview.people.matched.some((m) => !people.has(m.personId.toLowerCase())) ||
     preview.people.create.some((c) => c.groupIds.some((g) => !groups.has(g.toLowerCase()))) ||
     preview.terms.some((t) => t.routeId !== null && !routes.has(t.routeId.toLowerCase())) ||

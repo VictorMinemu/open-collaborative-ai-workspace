@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { canonicalImportPreview, HrImportPreview } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
@@ -105,6 +106,7 @@ const onePerson = (name: string, period: string, base = 1180, bonus = 50) =>
 
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const sha256Text = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 /** Ada uploads `bytes` into her DM with the HR agent and starts the import; returns the parsed answer. */
 async function importAs(as: TestClient, dm: string, bytes: Uint8Array, name = "history.xlsx"): Promise<Json> {
@@ -329,7 +331,7 @@ describe("imports never guess, never repeat, never overwrite, and imported month
     const p = expectOk(
       await preview(ada, again.importId, { "lina sol": { action: "existing", personId: linaId } }),
     );
-    expect(p.preview.counts).toMatchObject({ matched: 1, terms: 1, periods: 0, skippedPeriods: 1 });
+    expect(p.preview.counts).toMatchObject({ matched: 1, terms: 0, periods: 0, skippedPeriods: 1 });
     const refused = await post(ada, `/hr/imports/${again.importId}/apply`, { previewHash: p.previewHash });
     expect(refused.status).toBe(409);
     expect(errorCode(refused)).toBe("already_imported");
@@ -353,6 +355,66 @@ describe("imports never guess, never repeat, never overwrite, and imported month
     expect(
       expectOk(await post(ada, `/hr/imports/${kept.importId}/apply`, { previewHash: pk.previewHash })),
     ).toEqual({ importId: kept.importId, people: 1, periods: 1, lines: 2 });
+  });
+
+  it("review WR-03: an import never changes the current terms or route of a person already in HR", async () => {
+    const termsOf = () =>
+      rows(
+        "select effective_from::text, amount_minor, currency, route_id, reason from app.hr_terms where person_id = $1 order by effective_from, created_at",
+        [linaId],
+      );
+    const before = await termsOf();
+    // The sheet says Lina starts later at another amount, with no route: none of it may become her terms.
+    const bytes = await history(
+      [["Lina Sol", "2019-02-01", "monthly", 2500, "USD"]],
+      [
+        ["Lina Sol", "2018-06", "Salario base", 900, "USD"],
+        ["Lina Sol", "2018-06", "Prima", 10, "USD"],
+      ],
+    );
+    const { importId } = await importAs(ada, adaDm, bytes, "lina-2018.xlsx");
+    const p = expectOk(
+      await preview(ada, importId, { "lina sol": { action: "existing", personId: linaId } }),
+    );
+    expect(p.preview.terms).toEqual([]);
+    expect(p.preview.counts).toMatchObject({ matched: 1, terms: 0, periods: 1, lines: 2, errors: 0 });
+    expect(p.explanation).toContain("People already in HR keep their current terms and route.");
+
+    // A stored preview that still names terms for a matched person (built before this rule) is refused at Confirm.
+    const stored = HrImportPreview.parse((await importRow(importId)).preview);
+    const legacy = {
+      ...stored,
+      terms: [
+        {
+          personKey: "lina sol",
+          effectiveFrom: "2019-02-01",
+          basis: "monthly" as const,
+          amountMinor: 250000,
+          currency: "USD" as const,
+          routeId: null,
+        },
+      ],
+      counts: { ...stored.counts, terms: 1 },
+    };
+    const legacyHash = sha256Text(canonicalImportPreview(legacy));
+    await su.query("update app.hr_imports set preview = $2, preview_hash = $3 where id = $1", [
+      importId,
+      JSON.stringify(legacy),
+      legacyHash,
+    ]);
+    const refused = await post(ada, `/hr/imports/${importId}/apply`, { previewHash: legacyHash });
+    expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+    expect(errorCode(refused)).toBe("preview_changed");
+    expect(await termsOf()).toEqual(before);
+
+    // The real preview applies: the past month comes in, her terms stay exactly as they were.
+    const again = expectOk(
+      await preview(ada, importId, { "lina sol": { action: "existing", personId: linaId } }),
+    );
+    expect(
+      expectOk(await post(ada, `/hr/imports/${importId}/apply`, { previewHash: again.previewHash })),
+    ).toEqual({ importId, people: 0, periods: 1, lines: 2 });
+    expect(await termsOf()).toEqual(before);
   });
 
   it("a manager's own record is never theirs to import: preview and Confirm refuse it, another manager applies it", async () => {

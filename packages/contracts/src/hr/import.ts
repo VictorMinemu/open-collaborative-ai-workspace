@@ -1052,8 +1052,12 @@ function build(input: HrImportInput): HrImportPreview {
     }
   }
 
+  // Review WR-03: terms only for the people this import creates. A person already in HR (matched) keeps their current
+  // terms and route: the import adds their past months as closed historical lines and never a terms row, which could
+  // become the one in force (a later start date) or drop their route. A name still waiting for a choice gets none.
+  const created = new Set(create.map((c) => c.key));
   const terms: HrImportTermsRow[] = people
-    .flatMap((p) => (p.terms ? [{ personKey: p.key, ...p.terms }] : []))
+    .flatMap((p) => (p.terms && created.has(p.key) ? [{ personKey: p.key, ...p.terms }] : []))
     .sort((a, b) => cmp(a.personKey, b.personKey) || cmp(a.effectiveFrom, b.effectiveFrom));
 
   const perPeriod = new Map<string, HrImportLine[]>();
@@ -1154,6 +1158,7 @@ export function importExplanation(preview: HrImportPreview): string {
     `${plural(c.create, "person", "people")} to create, ${c.matched} matched, ${c.unresolved} waiting for your choice.`,
     `${plural(c.terms, "terms row", "terms rows")}.`,
   ];
+  if (c.matched > 0) parts.push("People already in HR keep their current terms and route.");
   const imported = preview.periods.filter((p) => p.status === "import").map((p) => p.period);
   const first = imported[0];
   const last = imported.at(-1);
