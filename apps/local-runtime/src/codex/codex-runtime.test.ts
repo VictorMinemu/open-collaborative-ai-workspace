@@ -3049,3 +3049,199 @@ describe("CodexRuntime — a proxied session (07.18.1 D-04, D-07)", () => {
     await own.runtime.stopAll();
   });
 });
+
+describe("CodexRuntime — proxy credential renewal and account transitions between turns (07.18.1 D-04, D-09, D-11)", () => {
+  const sessionEnds = (events: SessionEvent[]) =>
+    events.filter(
+      (e) =>
+        (e.type === "session.error" && e.message !== ACCOUNT_SWITCH_FAILED_MESSAGE) ||
+        (e.type === "session.state" && (e.status === "completed" || e.status === "failed")),
+    );
+  const methods = (s: FakeAppServer | undefined) =>
+    (s?.received ?? []).map((m) => m.method).filter((m) => m !== "account/rateLimits/read");
+
+  it("no restart while the launched credential has 4 h or more left: a fresh one is only kept", async () => {
+    const { start, runtime, servers } = poolSetup();
+    const a = await start(proxyAccount({ hoursLeft: 12 }));
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+    await wait();
+    expect(a.killed).toEqual([]);
+    expect(servers).toHaveLength(1);
+    expect(methods(a)).toEqual(["initialize", "initialized", "thread/start", "turn/start"]);
+    await runtime.stopAll();
+  });
+
+  it("restarts only when the launched credential has less than 4 h left: stop, then thread/resume on the fresh one", async () => {
+    const { start, runtime, servers, events } = poolSetup();
+    const a = await start(proxyAccount({ hoursLeft: 3 }));
+    const startParams = a.received.find((m) => m.method === "thread/start")?.params;
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    expect(a.killed).toEqual([]); // nothing happens until the next turn
+    await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+    await wait();
+    expect(a.killed).toEqual(["SIGTERM"]);
+    expect(servers).toHaveLength(2);
+    const b = servers[1] as FakeAppServer;
+    expect(b.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN_2));
+    expect(b.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    expect(methods(b)).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    expect(b.received.find((m) => m.method === "thread/resume")?.params).toEqual({
+      ...startParams,
+      threadId: "thread-1",
+    });
+    b.completeTurn();
+    await wait();
+    expect(sessionEnds(events)).toEqual([]);
+
+    // The new process was launched with 12 h: the next fresh credential is only kept.
+    await runtime.useAccount("s1", proxyAccount({ hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p2", text: "more" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    await runtime.stopAll();
+  });
+
+  it("a credential that arrives during a turn is applied right before the next turn, never inside it", async () => {
+    const { start, runtime, servers, events } = poolSetup();
+    const a = await start(proxyAccount({ hoursLeft: 3 }));
+    await runtime.prompt("s1", { promptId: "p1", text: "long" });
+    await wait();
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p2", text: "next" });
+    await wait();
+    expect(a.killed).toEqual([]);
+    expect(servers).toHaveLength(1);
+
+    a.completeTurn();
+    await wait(20);
+    expect(a.killed).toEqual(["SIGTERM"]);
+    expect(servers).toHaveLength(2);
+    expect(servers[1]?.env.CODEX_OCW_PROXY_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(methods(servers[1])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    expect(methods(a).filter((m) => m === "turn/start")).toHaveLength(1);
+    expect(sessionEnds(events)).toEqual([]);
+    await runtime.stopAll();
+  });
+
+  it("a renewal whose resume fails fails that turn with the A-02 message and starts no new thread", async () => {
+    const { start, runtime, servers, next, events } = poolSetup();
+    await start(proxyAccount({ hoursLeft: 3 }));
+    class NoThread extends FakeAppServer {
+      protected override handleExtra(m: Msg): boolean {
+        if (m.method !== "thread/resume") return false;
+        this.send({ id: m.id, error: { code: -32000, message: "no rollout found" } });
+        return true;
+      }
+    }
+    next.push((env) => new NoThread(env));
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+    await wait(20);
+    const failing = servers[1] as FakeAppServer;
+    expect(methods(failing)).not.toContain("thread/start");
+    expect(methods(failing)).not.toContain("turn/start");
+    expect(events.filter((e) => e.type === "session.error")).toEqual([
+      { type: "session.error", message: ACCOUNT_SWITCH_FAILED_MESSAGE },
+    ]);
+    expect(events.filter((e) => e.type === "prompt.completed")).toEqual([
+      expect.objectContaining({ promptId: "p1", isError: true }),
+    ]);
+    expect(runtime.activeTurns()).toBe(0);
+    await runtime.stopAll();
+  });
+
+  it("no restart on a server-side account switch: another proxy account with a long-lived credential", async () => {
+    const { start, runtime, servers } = poolSetup();
+    const a = await start(proxyAccount({ hoursLeft: 12 }));
+    await runtime.useAccount("s1", proxyAccount({ ref: "acct-pool-2", token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+    await wait();
+    expect(a.killed).toEqual([]);
+    expect(servers).toHaveLength(1);
+    await runtime.stopAll();
+  });
+
+  it("a retired proxied session wakes on the newest credential", async () => {
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount({ hoursLeft: 12 }));
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await expect(runtime.retireIdle()).resolves.toBe(1);
+    await runtime.prompt("s1", { promptId: "p1", text: "after the update" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    expect(servers[1]?.env.CODEX_OCW_PROXY_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(methods(servers[1])).toContain("thread/resume");
+    await runtime.stopAll();
+  });
+
+  it("proxy → own login restarts on today's env and arguments; own login → proxy on the proxy's", async () => {
+    delete process.env.CODEX_HOME;
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount());
+    await runtime.useAccount("s1", null);
+    await runtime.prompt("s1", { promptId: "p1", text: "on my login" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    expect(servers[1]?.env).toEqual(codexChildEnv(process.env, false));
+    expect(servers[1]?.args).toEqual([]);
+    expect(methods(servers[1])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    servers[1]?.completeTurn();
+    await wait();
+
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2 }));
+    await runtime.prompt("s1", { promptId: "p2", text: "on the pool" });
+    await wait();
+    expect(servers).toHaveLength(3);
+    expect(servers[2]?.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN_2));
+    expect(servers[2]?.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    expect(methods(servers[2])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    await runtime.stopAll();
+  });
+
+  it("proxy → device_slot restarts under the slot's home and arguments; slot → proxy without it", async () => {
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount());
+    const slot = slotAccount(SLOT_A);
+    await runtime.useAccount("s1", slot);
+    await runtime.prompt("s1", { promptId: "p1", text: "on the slot" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    expect(servers[1]?.env.CODEX_HOME).toBe(slot.codexHome);
+    expect(servers[1]?.env.CODEX_OCW_PROXY_TOKEN).toBeUndefined();
+    expect(servers[1]?.args).toEqual(CODEX_SLOT_APP_SERVER_ARGS);
+    servers[1]?.completeTurn();
+    await wait();
+
+    await runtime.useAccount("s1", proxyAccount());
+    await runtime.prompt("s1", { promptId: "p2", text: "on the pool" });
+    await wait();
+    expect(servers).toHaveLength(3);
+    expect(servers[2]?.env.CODEX_HOME).toBeUndefined();
+    expect(servers[2]?.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    await runtime.stopAll();
+  });
+
+  it("a limit or usage report from a proxied session never reaches the daemon (Pitfall 4)", async () => {
+    const { start, runtime, signals } = poolSetup();
+    const server = await start(proxyAccount());
+    server.notify("account/rateLimits/updated", {
+      rateLimits: { primary: { usedPercent: 100, resetsAt: 1_795_000_000 } },
+    });
+    await runtime.prompt("s1", { promptId: "p1", text: "work" });
+    await wait();
+    const error = {
+      message: "You've hit your usage limit.",
+      codexErrorInfo: "usageLimitExceeded",
+      additionalDetails: null,
+    };
+    server.notify("error", { threadId: "thread-1", turnId: "turn-1", willRetry: false, error });
+    server.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { id: "turn-1", status: "failed", items: [], error },
+    });
+    await wait();
+    expect(signals).toEqual([]);
+    await runtime.stopAll();
+  });
+});

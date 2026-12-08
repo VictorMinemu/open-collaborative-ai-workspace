@@ -48,6 +48,7 @@ import {
   type ApprovalDecision,
   DEFERRED_EFFORTS,
   effortRank,
+  MODEL_PROXY_RENEW_BEFORE_MS,
   minMode,
   PERMISSION_MODE_RANK,
   PermissionMode,
@@ -341,6 +342,20 @@ function accountOf(account: RuntimeAccount | null | undefined): CodexAccount | n
   if (account.kind === "device_slot") return account;
   if (account.kind === "proxy" && account.provider === "chatgpt") return account;
   throw new RuntimeError(`codex cannot run a session on a ${account.kind} account`, "runtime_unavailable");
+}
+
+/**
+ * 07.18.1 (D-04, Pitfall 8): the running app-server read its proxy credential once, at launch. It is replaced (stop +
+ * `thread/resume` before the next turn) only when that credential has less than `MODEL_PROXY_RENEW_BEFORE_MS` left and
+ * the session holds one expiring later; a fresh credential alone never restarts a process good for 4 h more.
+ */
+function proxyRenewalNeeded(s: {
+  account: CodexAccount | null;
+  launchedProxyExpiresAt: number | null;
+}): boolean {
+  if (s.account?.kind !== "proxy" || s.launchedProxyExpiresAt === null) return false;
+  const launched = s.launchedProxyExpiresAt;
+  return Date.parse(s.account.expiresAt) > launched && launched - Date.now() < MODEL_PROXY_RENEW_BEFORE_MS;
 }
 
 /** 07.18.1 (D-06, Pitfall 4): the SIWC route has no fast tier, so a proxied session never requests a service tier. */
@@ -901,13 +916,23 @@ export class CodexRuntime implements AgentRuntime {
    * (its end is not the session's end) and the session goes dormant under the new account, so the next turn wakes it
    * there and `thread/resume`s the same thread (one spawn). Asked while a turn is in flight, the switch waits for it:
    * it is applied right before the next turn. A resume that fails there fails that turn (A-02).
+   * 07.18.1 (D-04, D-09, D-11): a proxy account is kept as the newest credential (memory only); another proxy account
+   * (the server switched behind the proxy) never restarts Codex, and the process is replaced before a turn only when
+   * its own credential runs low (`proxyRenewalNeeded`). Proxy ↔ own login ↔ slot are switches like any other.
    */
   async useAccount(sessionId: string, account: RuntimeAccount | null): Promise<void> {
     const s = this.get(sessionId);
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
     const next = accountOf(account);
     const target = s.pendingAccount !== undefined ? s.pendingAccount : s.account;
-    if (sameAccount(target, next)) return;
+    if (sameAccount(target, next)) {
+      // 07.18.1 (D-04, D-09): the newest proxy credential is kept (memory only) for the next spawn or renewal.
+      if (next?.kind === "proxy") {
+        if (s.pendingAccount !== undefined) s.pendingAccount = next;
+        else s.account = next;
+      }
+      return;
+    }
     if (isBusy(s)) {
       s.pendingAccount = next;
       return;
@@ -1244,7 +1269,10 @@ export class CodexRuntime implements AgentRuntime {
 
   /** Stops the current app-server (unless already dormant) and records the new account; the next turn wakes it. */
   private async switchAccount(s: Session, next: CodexAccount | null): Promise<void> {
-    if (sameAccount(s.account, next)) return;
+    if (sameAccount(s.account, next)) {
+      if (next?.kind === "proxy") s.account = next; // the newest credential (D-04)
+      return;
+    }
     s.account = next;
     s.switching = true;
     s.windows = null; // the readings were the previous account's
@@ -1272,6 +1300,13 @@ export class CodexRuntime implements AgentRuntime {
    */
   private async prepareTurn(s: Session): Promise<void> {
     await this.applyPendingAccount(s);
+    // 07.18.1 (D-04): a proxy credential running low is replaced by the newest one, like an account switch (A-02).
+    if (!s.dormant && proxyRenewalNeeded(s)) {
+      s.switching = true;
+      s.dormant = true; // first, as in retireIdle(): a prompt arriving meanwhile wakes a new process
+      await this.closeProcess(s, s.proc, s.peer, s.exited);
+      this.log.info("codex app-server restarted for a proxy credential renewal", { sessionId: s.id });
+    }
     const browserChanged = (s.browser?.available ?? false) !== s.browserOn;
     const sessionToolsChanged = (s.sessionTools?.offered ?? false) !== s.sessionToolsOn;
     if (!s.dormant && (browserChanged || sessionToolsChanged)) {
@@ -1576,7 +1611,8 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   private signal(s: Session, signal: AccountSignal): void {
-    if (!s.onAccountSignal) return;
+    // 07.18.1 (Pitfall 4): the proxy owns a proxied session's limits and usage; the device reports none.
+    if (!s.onAccountSignal || s.account?.kind === "proxy") return;
     try {
       s.onAccountSignal(signal);
     } catch (err) {
