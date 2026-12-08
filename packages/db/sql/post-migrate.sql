@@ -1328,7 +1328,8 @@ CREATE POLICY hr_user_update ON app.hr_payouts AS RESTRICTIVE FOR UPDATE
 -- receipt_request_id) only when the caller is the payout's person, on a payout that is and stays `paid`, not yet
 -- `received` (a problem may later become received; received is final), never back to no answer. A user who is both
 -- (an operator paid on their own route) gets both sets; the money and routing columns stay frozen for everyone. The
--- recipient check reads `hr_people` under the caller's own policy (a member reads only their own person).
+-- recipient check reads `hr_people` under the caller's own policy (a member reads only their own person). The row's
+-- `id` is frozen with the money columns (07.21 review IN-03), for payouts and fundings alike.
 CREATE OR REPLACE FUNCTION app.hr_payout_immutable() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 DECLARE
@@ -1337,10 +1338,10 @@ BEGIN
   IF pg_trigger_depth() <> 1 OR v_me IS NULL OR coalesce(current_setting('app.hr_lens', true), '') = 'manage' THEN
     RETURN NEW;
   END IF;
-  IF (NEW.organization_id, NEW.month_id, NEW.route_id, NEW.person_id, NEW.confirmation_seq, NEW.payee_label,
+  IF (NEW.id, NEW.organization_id, NEW.month_id, NEW.route_id, NEW.person_id, NEW.confirmation_seq, NEW.payee_label,
       NEW.operator_user_id, NEW.amount_minor, NEW.currency, NEW.created_at)
      IS DISTINCT FROM
-     (OLD.organization_id, OLD.month_id, OLD.route_id, OLD.person_id, OLD.confirmation_seq, OLD.payee_label,
+     (OLD.id, OLD.organization_id, OLD.month_id, OLD.route_id, OLD.person_id, OLD.confirmation_seq, OLD.payee_label,
       OLD.operator_user_id, OLD.amount_minor, OLD.currency, OLD.created_at) THEN
     RAISE EXCEPTION 'hr: operators only mark status' USING ERRCODE = 'insufficient_privilege';
   END IF;
@@ -1375,11 +1376,11 @@ BEGIN
   IF pg_trigger_depth() = 1
      AND nullif(current_setting('app.user_id', true), '') IS NOT NULL
      AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage'
-     AND (NEW.organization_id, NEW.month_id, NEW.route_id, NEW.confirmation_seq, NEW.payer_user_id,
+     AND (NEW.id, NEW.organization_id, NEW.month_id, NEW.route_id, NEW.confirmation_seq, NEW.payer_user_id,
           NEW.intermediary_user_id, NEW.currency, NEW.counter_value_minor, NEW.commission_minor, NEW.total_minor,
           NEW.fx_rate_id, NEW.created_at)
          IS DISTINCT FROM
-         (OLD.organization_id, OLD.month_id, OLD.route_id, OLD.confirmation_seq, OLD.payer_user_id,
+         (OLD.id, OLD.organization_id, OLD.month_id, OLD.route_id, OLD.confirmation_seq, OLD.payer_user_id,
           OLD.intermediary_user_id, OLD.currency, OLD.counter_value_minor, OLD.commission_minor, OLD.total_minor,
           OLD.fx_rate_id, OLD.created_at) THEN
     RAISE EXCEPTION 'hr: operators only mark status' USING ERRCODE = 'insufficient_privilege';
