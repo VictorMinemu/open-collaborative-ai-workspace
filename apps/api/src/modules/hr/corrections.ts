@@ -5,6 +5,7 @@ import {
   EventTypes,
   HR_TIME_DEFAULTS,
   type HrClockAction,
+  type HrClockStatus,
   type HrClockUpdatedEvent,
   HrCorrectionEventInput,
   type HrCorrectionStep,
@@ -13,6 +14,7 @@ import {
   type HrTimeCorrection,
   type HrTimeEventFact,
   mayWithdrawCorrection,
+  nextClockStatus,
 } from "@ocw/contracts";
 import { approvalRequests, hrPeople, hrTimeCorrections, hrTimeEvents, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
@@ -240,7 +242,47 @@ export async function buildChange(
   if (deriveDay(after).invalid) {
     throw new HttpError(400, "correction_invalid", "That change would leave the day out of order");
   }
+  // ME-03: a day's sessions never overlap the day before's or the day after's (the same hour counted twice).
+  const neighbours = await loadClockDays(tx, person.id, addDays(body.date, -1), addDays(body.date, 1));
+  const theirs = [addDays(body.date, -1), addDays(body.date, 1)].flatMap((d) =>
+    sessionSpans(neighbours.get(d) ?? []),
+  );
+  if (sessionSpans(after).some(([s1, e1]) => theirs.some(([s2, e2]) => s1 < e2 && s2 < e1))) {
+    throw new HttpError(
+      400,
+      "correction_overlap",
+      "That change would overlap the time of the day before or after",
+    );
+  }
   return { before: daySummary(facts, body.date, person.zone), add, voidIds, adds };
+}
+
+/**
+ * ME-03: each session of a day as `[start, end]` epoch milliseconds, walked like `deriveDay` (voided events dropped,
+ * events the state does not allow ignored): a clock-in to its clock-out, a session still open to its last event.
+ */
+export function sessionSpans(facts: readonly HrTimeEventFact[]): Array<[number, number]> {
+  const voided = new Set<string>();
+  for (const f of facts) if (f.kind === "void" && f.voids) voided.add(f.voids);
+  const live = facts
+    .filter((f) => f.kind !== "void" && !voided.has(f.id))
+    .map((f) => ({ kind: f.kind as HrClockAction, t: Date.parse(f.at), id: f.id }))
+    .filter((f) => !Number.isNaN(f.t))
+    .sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const spans: Array<[number, number]> = [];
+  let status: HrClockStatus = "off";
+  let start = 0;
+  let last = 0;
+  for (const e of live) {
+    const next = nextClockStatus(status, e.kind);
+    if (next === null) continue;
+    if (e.kind === "clock_in") start = e.t;
+    if (next === "off") spans.push([start, e.t]);
+    status = next;
+    last = e.t;
+  }
+  if (status !== "off") spans.push([start, last]);
+  return spans;
 }
 
 /**
