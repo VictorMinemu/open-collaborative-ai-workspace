@@ -164,6 +164,7 @@ const HEAD_ONLY = [
   "20261208134507_hr_month_tail_reconciled",
   "20261208135050_hr_time_ticked_at",
   "20261208151805_hr_onboarding",
+  "20261208173310_hr_profile_confirms_uq",
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -1040,8 +1041,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
-      // 07.20's code-review migrations and 07.21's hr_onboarding follow it (the 07.21 case below).
-      expect(HEAD_ONLY.at(-7)).toBe("20261208001641_hr_time");
+      // 07.20's code-review migrations and 07.21's hr_onboarding (with its code-review index) follow it (the 07.21 case
+      // below).
+      expect(HEAD_ONLY.at(-8)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1139,8 +1141,12 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the HR onboarding migration last, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
-      expect(localMigrations().at(-1)?.name).toBe("20261208151805_hr_onboarding");
-      expect(HEAD_ONLY.at(-1)).toBe("20261208151805_hr_onboarding");
+      // 07.21's code review (IN-02) added the profile confirmation index right after it.
+      expect(localMigrations().at(-1)?.name).toBe("20261208173310_hr_profile_confirms_uq");
+      expect(HEAD_ONLY.slice(-2)).toEqual([
+        "20261208151805_hr_onboarding",
+        "20261208173310_hr_profile_confirms_uq",
+      ]);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1152,6 +1158,10 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           [["hr_person_profile", "hr_imports", "hr_import_templates", "hr_agenda_runs"]],
         );
         expect(tables.rows).toHaveLength(4);
+        const confirmsUq = await c.query(
+          "select indexdef from pg_indexes where schemaname = 'app' and indexname = 'hr_person_profile_confirms_uq'",
+        );
+        expect(confirmsUq.rows[0]?.indexdef).toMatch(/UNIQUE INDEX .* WHERE \(confirms IS NOT NULL\)/);
         for (const t of tables.rows) {
           expect(t.force, t.tbl).toBe(true);
           expect(t.policies, t.tbl).toBeGreaterThan(1);
