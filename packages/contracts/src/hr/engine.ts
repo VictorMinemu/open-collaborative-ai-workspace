@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Id } from "../common";
 import { HrAbsenceTypeKey } from "./absence";
-import { addDays, addMonthsClamped, monthsBetween, periodBounds, periodDays } from "./dates";
+import { addDays, addMonthsClamped, isoWeekday, monthsBetween, periodBounds, periodDays } from "./dates";
 import {
   AmountMinor,
   addToTotals,
@@ -41,6 +41,7 @@ import {
   Period,
 } from "./schemas";
 import {
+  dayAnomalies,
   expectedDailyMinutes,
   formatMinutes,
   HR_DEFAULT_SCHEDULE,
@@ -49,6 +50,7 @@ import {
   HrTimeDay,
   HrTimeRules,
   isScheduledDay,
+  weekDeviation,
 } from "./time";
 
 /**
@@ -855,6 +857,55 @@ class PersonMonth {
     for (const a of [...p.adjustments].sort((x, y) => cmp(x.id, y.id))) {
       const breakdown = `${ADJUSTMENT_LABEL[a.kind]} for ${a.period}: ${a.reason}`;
       out.personLine(p.personId, routeId, a.kind, a.amountMinor, a.currency, breakdown, "adjustment");
+    }
+    this.timeAnomalies(employed, routeId);
+  }
+
+  /** How much of a day an absence or a holiday covers (D-24): manual absences win over approved absence days. */
+  private coveredHalves(date: string): 0 | 1 | 2 {
+    if (this.manualAbsences.has(date) || this.holidays.has(date)) return 2;
+    if (this.manualAbsences.size > 0) return 0;
+    const day = this.absenceDays.get(date);
+    if (!day) return 0;
+    return day.half ? 1 : 2;
+  }
+
+  /**
+   * D-24, PD-18, PD-31: time anomalies of a person on the clock (either policy). Per day from the first employed day
+   * to the cutoff (not before `timeFrom`) through `dayAnomalies`; weekly deviation only for ISO weeks entirely inside
+   * the period, the employment and `[timeFrom, cutoff]` (partial weeks are the daily job's). One anomaly per (code,
+   * person): `HrAnomaly` carries no date, the panel recomputes dated cells with the same functions.
+   */
+  private timeAnomalies(employed: readonly string[], routeId: string | null): void {
+    if (this.clock === null) return;
+    const clock = this.clock;
+    const { rules } = this.env;
+    const counted = new Set(employed.filter((d) => !this.assumed(d)));
+    for (const date of [...counted].sort(cmp)) {
+      const codes = dayAnomalies({
+        day: clock.get(date) ?? null,
+        scheduled: isScheduledDay(this.schedule, date),
+        coveredHalves: this.coveredHalves(date),
+        rules,
+      });
+      for (const code of codes) this.out.anomaly(code, this.p.personId, routeId);
+    }
+    for (const date of [...counted].sort(cmp)) {
+      if (isoWeekday(date) !== 1) continue;
+      const week = Array.from({ length: 7 }, (_, i) => addDays(date, i));
+      if (!week.every((d) => counted.has(d))) continue;
+      let worked = 0;
+      let expectedHalfMinutes = 0;
+      for (const d of week) {
+        worked += clock.get(d)?.workedMinutes ?? 0;
+        if (!this.workingDay(d)) continue;
+        const daily = expectedDailyMinutes(this.schedule, this.baseOn(d)?.weeklyMinutes ?? null);
+        expectedHalfMinutes += daily * (2 - this.coveredHalves(d));
+      }
+      const expected = Math.round(expectedHalfMinutes / 2);
+      if (expected === 0) continue;
+      const code = weekDeviation({ workedMinutes: worked, expectedMinutes: expected, rules });
+      if (code !== null) this.out.anomaly(code, this.p.personId, routeId);
     }
   }
 
