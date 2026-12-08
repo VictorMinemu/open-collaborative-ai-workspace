@@ -1,4 +1,5 @@
 import {
+  formatHalves,
   type HrClockAction,
   type HrCorrectionEventInput,
   type HrCorrectionVia,
@@ -88,9 +89,66 @@ export const CORRECTION_CONFIRM_SUMMARY = "Confirm this change to your clock, or
 /** The summary of the card a manager approves. */
 export const CORRECTION_REVIEW_SUMMARY = "Approve or reject this time correction, or open it in HR → Time.";
 
+// ── Time off (07.20-09: D-28, PD-21, PD-27) ──────────────────────────────────────────────────────────────────────
+
+/** `Mon 3 Mar 2031`, `Mon 3 – Wed 5 Mar 2031`, `Mon 31 Mar – Wed 2 Apr 2031`, `Wed 31 Dec 2031 – Fri 2 Jan 2032`. */
+export function rangeLabel(from: string, to: string): string {
+  const year = (d: string) => d.slice(0, 4);
+  const month = (d: string) => d.slice(5, 7);
+  if (from === to) return `${dayLabel(from)} ${year(from)}`;
+  if (year(from) !== year(to)) return `${dayLabel(from)} ${year(from)} – ${dayLabel(to)} ${year(to)}`;
+  if (month(from) !== month(to)) return `${dayLabel(from)} – ${dayLabel(to)} ${year(to)}`;
+  const [weekday, day] = dayLabel(from).split(" ");
+  return `${weekday} ${day} – ${dayLabel(to)} ${year(to)}`;
+}
+
+const days = (halves: number) => `${halves / 2}`;
+
+/** Half days as working days: `3 working days`, `1 working day`, `half a working day`. */
+export function workingDaysText(halves: number): string {
+  if (halves === 1) return "half a working day";
+  return `${days(halves)} working ${Math.abs(halves) === 2 ? "day" : "days"}`;
+}
+
+/** A balance before → after, in days: `22 → 19 days`, `1.5 → half a day`. */
+export function balanceChangeText(beforeHalves: number, afterHalves: number): string {
+  return `${days(beforeHalves)} → ${formatHalves(afterHalves)}`;
+}
+
+/** How an absence ended, as the person is told. */
+export type AbsenceOutcomeWord = "approved" | "rejected" | "cancelled" | "recorded";
+
+/** PD-21: the person's DM after a manager decided, cancelled or recorded their time off (only the dates). */
+export function absenceDecidedText(outcome: AbsenceOutcomeWord, from: string, to: string): string {
+  const range = rangeLabel(from, to);
+  switch (outcome) {
+    case "approved":
+      return `Your time off for ${range} was approved.`;
+    case "rejected":
+      return `Your time off for ${range} was not approved. You can ask an HR manager why.`;
+    case "cancelled":
+      return `Your time off for ${range} was cancelled by an HR manager. You can ask them why.`;
+    case "recorded":
+      return `An HR manager recorded time off for you: ${range}. You can see it in HR → My time off.`;
+  }
+}
+
+/** PD-27: the pointer posted where someone who is not an HR manager reads the managers' conversation. */
+export const ABSENCE_WAITING_TEXT = "A time-off request is waiting for an HR manager in HR → Absences.";
+
+/** The summary of the card a manager approves. */
+export const ABSENCE_REVIEW_SUMMARY = "Approve or reject this time-off request, or open it in HR → Absences.";
+
+/** The summary of the card the person confirms (the HR agent's proposal). */
+export const ABSENCE_CONFIRM_SUMMARY =
+  "Confirm this time-off request to send it to an HR manager, or open it in HR → My time off.";
+
 /** Every fixed sentence without a variable (pinned by the tests: no time, reason, amount or date). */
 export const TIME_NOTICE_TEXTS: readonly string[] = [
   CORRECTION_WAITING_TEXT,
   CORRECTION_CONFIRM_SUMMARY,
   CORRECTION_REVIEW_SUMMARY,
+  ABSENCE_WAITING_TEXT,
+  ABSENCE_REVIEW_SUMMARY,
+  ABSENCE_CONFIRM_SUMMARY,
 ];

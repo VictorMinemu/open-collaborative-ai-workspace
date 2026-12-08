@@ -46,9 +46,10 @@ const requestsFor = (absenceId: string, kind = "hr.absence_decide") =>
     [absenceId, kind],
   );
 const notifyJobs = (absenceId: string) =>
-  rows("select data from pgboss.job where name = 'hr.time_notify' and data->>'absenceId' = $1 order by created_on", [
-    absenceId,
-  ]);
+  rows(
+    "select data from pgboss.job where name = 'hr.time_notify' and data->>'absenceId' = $1 order by created_on",
+    [absenceId],
+  );
 const changedJobs = (personId: string) =>
   rows(
     "select data from pgboss.job where name = 'hr.time_changed' and data->>'personId' = $1 order by created_on",
@@ -90,7 +91,12 @@ async function hrMember(name: string, groupId: string) {
 }
 
 /** Sets a group's (or the organization's, `groupId` null) policy for `typeKey` as the superuser. */
-async function setPolicy(typeKey: string, groupId: string | null, days: number | null, cap: number | null = 0) {
+async function setPolicy(
+  typeKey: string,
+  groupId: string | null,
+  days: number | null,
+  cap: number | null = 0,
+) {
   const updated = await su.query(
     `update app.hr_absence_policies set days_per_year_halves = $3, carry_over_cap_halves = $4
       where organization_id = $1 and type_key = $2 and group_id is not distinct from $5`,
@@ -198,7 +204,13 @@ describe("Ana asks for three days off and a manager approves them with one press
       { label: "Note", value: "Family trip" },
     ]);
 
-    await resend({ organizationId: orgId, step: "absence_review", questionId: null, correctionId: null, absenceId });
+    await resend({
+      organizationId: orgId,
+      step: "absence_review",
+      questionId: null,
+      correctionId: null,
+      absenceId,
+    });
     await drainNotify();
     expect(await requestsFor(absenceId)).toHaveLength(1);
   });
@@ -220,9 +232,10 @@ describe("Ana asks for three days off and a manager approves them with one press
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const [a] = await rows("select status from app.approval_requests where id = $1", [approvalId]);
     expect(a!.status).toBe("applied");
-    const [row] = await rows("select status, decided_by_user_id, decided_at from app.hr_absences where id = $1", [
-      absenceId,
-    ]);
+    const [row] = await rows(
+      "select status, decided_by_user_id, decided_at from app.hr_absences where id = $1",
+      [absenceId],
+    );
     expect(row).toMatchObject({ status: "approved", decided_by_user_id: adminId });
     expect(row!.decided_at).not.toBeNull();
     expect((await changedJobs(ana.personId)).map((j) => j.data)).toEqual([
@@ -237,9 +250,20 @@ describe("Ana asks for three days off and a manager approves them with one press
   });
 
   it("draining absence_decided tells Ana in her DM with the HR agent, once", async () => {
-    expect((await notifyJobs(absenceId)).map((j) => j.data.step)).toEqual(["absence_review", "absence_decided"]);
+    // Two absence_review jobs: the request's and the rerun above; one absence_decided from the decision.
+    expect((await notifyJobs(absenceId)).map((j) => j.data.step)).toEqual([
+      "absence_review",
+      "absence_review",
+      "absence_decided",
+    ]);
     await drainNotify();
-    await resend({ organizationId: orgId, step: "absence_decided", questionId: null, correctionId: null, absenceId });
+    await resend({
+      organizationId: orgId,
+      step: "absence_decided",
+      questionId: null,
+      correctionId: null,
+      absenceId,
+    });
     await drainNotify();
     const dm = await agentDmOf(ana.userId);
     expect(dm).not.toBeNull();
@@ -282,7 +306,9 @@ describe("a manager rejects a request (D-28)", () => {
     expect((await changedJobs(ana.personId)).map((j) => j.data.from)).toEqual(["2031-03-03"]);
     await drainNotify();
     const text = absenceDecidedText("rejected", "2031-04-07", "2031-04-08");
-    expect(text).toBe("Your time off for Mon 7 – Tue 8 Apr 2031 was not approved. You can ask an HR manager why.");
+    expect(text).toBe(
+      "Your time off for Mon 7 – Tue 8 Apr 2031 was not approved. You can ask an HR manager why.",
+    );
     const posts = (await messagesIn((await agentDmOf(ana.userId))!)).filter((m) => m.body === text);
     expect(posts).toHaveLength(1);
   });
@@ -298,10 +324,18 @@ describe("refusals (PD-11, PD-15)", () => {
   });
 
   it("a weekend only is 400 no_working_days; an unknown type is 400 unknown_absence_type", async () => {
-    const weekend = await requestOff(ana.client, { typeKey: "vacation", from: "2031-03-08", to: "2031-03-09" });
+    const weekend = await requestOff(ana.client, {
+      typeKey: "vacation",
+      from: "2031-03-08",
+      to: "2031-03-09",
+    });
     expect(weekend.status).toBe(400);
     expect(weekend.body).toMatchObject({ error: { code: "no_working_days" } });
-    const unknown = await requestOff(ana.client, { typeKey: "sabbatical", from: "2031-05-05", to: "2031-05-05" });
+    const unknown = await requestOff(ana.client, {
+      typeKey: "sabbatical",
+      from: "2031-05-05",
+      to: "2031-05-05",
+    });
     expect(unknown.status).toBe(400);
     expect(unknown.body).toMatchObject({ error: { code: "unknown_absence_type" } });
   });

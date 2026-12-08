@@ -149,7 +149,9 @@ describe("time off words (07.20-09: D-28, PD-21, PD-27)", () => {
 
   it("the pointer and the card summaries carry nothing personal", () => {
     expect(ABSENCE_WAITING_TEXT).toBe("A time-off request is waiting for an HR manager in HR → Absences.");
-    expect(ABSENCE_REVIEW_SUMMARY).toBe("Approve or reject this time-off request, or open it in HR → Absences.");
+    expect(ABSENCE_REVIEW_SUMMARY).toBe(
+      "Approve or reject this time-off request, or open it in HR → Absences.",
+    );
     expect(ABSENCE_CONFIRM_SUMMARY).toBe(
       "Confirm this time-off request to send it to an HR manager, or open it in HR → My time off.",
     );

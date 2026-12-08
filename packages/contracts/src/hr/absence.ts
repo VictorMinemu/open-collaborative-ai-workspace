@@ -315,6 +315,39 @@ export const HrAbsenceCalendar = z.strictObject({
 });
 export type HrAbsenceCalendar = z.infer<typeof HrAbsenceCalendar>;
 
+// ── Requests (07.20-09) ────────────────────────────────────────────────────────────────────────────────────────────
+
+/** `GET /hr/absences/mine?year`: a balance year (default: the current one). */
+export const HrMyAbsencesQuery = z.strictObject({
+  year: z.coerce.number().int().min(1970).max(9998).optional(),
+});
+export type HrMyAbsencesQuery = z.infer<typeof HrMyAbsencesQuery>;
+
+/** `GET /hr/absences` (managers): requests by status, person and the days they touch. */
+export const HrAbsenceListQuery = z.strictObject({
+  status: HrAbsenceStatus.optional(),
+  personId: Id.optional(),
+  from: IsoDate.optional(),
+  to: IsoDate.optional(),
+});
+export type HrAbsenceListQuery = z.infer<typeof HrAbsenceListQuery>;
+
+/** The most rows `GET /hr/absences` answers. */
+export const HR_ABSENCE_LIST_MAX = 200;
+export const HrAbsenceList = z.array(HrAbsenceListItem).max(HR_ABSENCE_LIST_MAX);
+export type HrAbsenceList = z.infer<typeof HrAbsenceList>;
+
+/** `GET /hr/absences/calendar?month&groupId` (managers). */
+export const HrAbsenceCalendarQuery = z.strictObject({ month: Period, groupId: Id.optional() });
+export type HrAbsenceCalendarQuery = z.infer<typeof HrAbsenceCalendarQuery>;
+
+/** `PATCH /hr/absence-types/:key`. */
+export const HrAbsenceTypeParams = z.strictObject({ key: HrAbsenceTypeKey });
+export type HrAbsenceTypeParams = z.infer<typeof HrAbsenceTypeParams>;
+
+export const HrAbsenceTypeList = z.array(HrAbsenceType).max(50);
+export const HrAbsencePolicyList = z.array(HrAbsencePolicy).max(1000);
+
 // ── Pure functions ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 type ScheduleLike = { readonly workDays: readonly number[] };

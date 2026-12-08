@@ -1,6 +1,7 @@
 import type { ApiModule, App, Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import { createPermissionService } from "../organization";
+import { registerHrAbsenceRoutes } from "./absence-routes";
 import { createHrAgentService, type HrAgentService } from "./agent-service";
 import { registerHrDecisions } from "./decisions";
 import { registerHrJobs } from "./jobs";
@@ -49,6 +50,8 @@ export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
         registerHrMonthRoutes(app, core, perms);
         // 07.20 (D-34): the clock.
         registerHrTimeRoutes(app, core, perms, deps.approvals);
+        // 07.20-09 (D-28 … D-30): time off, policies and holiday calendars.
+        registerHrAbsenceRoutes(app, core, perms, { approvals: deps.approvals });
       },
     },
   };
