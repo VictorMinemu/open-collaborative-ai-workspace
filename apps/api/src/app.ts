@@ -28,6 +28,7 @@ import { createChatAgentBridge } from "./lib/chat-agent-bridge";
 import { createChatEvents } from "./lib/chat-events";
 import { HttpError } from "./lib/errors";
 import { createJobs } from "./lib/jobs";
+import { createPoolHealthEvents } from "./lib/pool-health-events";
 import { redisRateLimitStore } from "./lib/rate-limit-store";
 import { RedisBus } from "./lib/redis";
 import { createEnvFileSecretStore, type SecretStore } from "./lib/secret-store";
@@ -203,6 +204,7 @@ export async function buildApp(
   const secrets = createSecretsService({ key: encryptionKey, audit, store: secretStore });
   const chatAgent = createChatAgentBridge();
   const chatEvents = createChatEvents();
+  const poolHealth = createPoolHealthEvents({ log: app.log });
   // Organization-level online set (@here, CHAT-08): maintained by the realtime gateway, read by notifications.
   const online = createOnlineSet(bus);
   // Phase 07.6 (AUTO-01, D-07): pg-boss as ocw_app, no DDL. Created before the modules so their `register` can call
@@ -225,6 +227,7 @@ export async function buildApp(
     chatAgent,
     chatEvents,
     jobs,
+    poolHealth,
   };
 
   const allowedOrigins = new Set([
@@ -511,6 +514,7 @@ export async function buildApp(
     moduleNames: modules.map((m) => m.name),
     async close() {
       await app.close();
+      poolHealth.close();
       // In-flight handlers finish (up to 8 s, inside closeWithGrace's 10 s) before the pool they use closes.
       await jobs.stop();
       for (const m of modules) await m.close?.();

@@ -64,6 +64,7 @@ import { and, asc, count, desc, eq, inArray, isNotNull, isNull, min, type SQL, s
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
 import type { Jobs } from "../../lib/jobs";
+import type { PoolHealthEvents } from "../../lib/pool-health-events";
 import {
   type AccountPoolPort,
   cooldownUntil,
@@ -308,6 +309,11 @@ export interface WorkSessionDeps {
    * Null = no pool (services built directly in unit tests): every session runs on its device's own login.
    */
   pool?: AccountPoolPort | null;
+  /**
+   * 07.18.1 review pool WR-01: told when a device's report changes a pool account's health, so the organization's
+   * proxy devices hear a fresh `account.sources`. Absent = nobody listens.
+   */
+  poolHealth?: PoolHealthEvents | undefined;
   /**
    * Phase 07.18.1 (D-02, D-04, ADR-0055): mints the per-session model-proxy credential a proxy account carries in the
    * frame sent to its device (never stored). Null with a proxy account = the command fails `account_unavailable`; an
@@ -1702,6 +1708,11 @@ export class WorkSessionService implements DeviceSessionHandler {
     return rows.length > 0;
   }
 
+  /** What a device's limit report writes a pool account's health with (WR-01: the observers hear it). */
+  private poolHealthPorts() {
+    return { audit: this.deps.audit, realtime: this.deps.realtime, poolHealth: this.deps.poolHealth };
+  }
+
   private sys(device: DeviceRef) {
     return { organizationId: device.organizationId, userId: null };
   }
@@ -2435,9 +2446,9 @@ export class WorkSessionService implements DeviceSessionHandler {
         if (state.modelProxy && storedSessionAccount(from, { modelProxy: true })?.kind === "proxy") return;
         const report = { account: from, now, deviceId: device.deviceId, sessionId: s.id };
         until = authFailed
-          ? (await markNeedsSignIn(tx, { audit: this.deps.audit, realtime: this.deps.realtime }, report))
-              .until
-          : (await markLimited(tx, this.deps.audit, { ...report, reason: frame.reason, resetsAt })).until;
+          ? (await markNeedsSignIn(tx, this.poolHealthPorts(), report)).until
+          : (await markLimited(tx, this.poolHealthPorts(), { ...report, reason: frame.reason, resetsAt }))
+              .until;
       } else if (!authFailed && resetsAt) {
         // The device's own login has no row to cool; the switch line still says until when it is limited.
         until = cooldownUntil(resetsAt, now);

@@ -196,6 +196,7 @@ export function createWorkSessionModule(
     jobs: core.jobs,
     // 07.18 (D-02, D-05, PD-02): sessions on pool-capable devices start on, and switch between, pool accounts.
     pool,
+    poolHealth: core.poolHealth,
     // 07.18.1 (D-02, D-04): a proxy account's per-session credential, minted for the frame actually sent.
     proxyTokens: core.identity,
     // ADR-0045: a prompt file's limit is the lower of this ceiling and the organization's.
@@ -324,7 +325,11 @@ export function createWorkSessionModule(
     bots,
     botRead: (tx, p) => readBotWorkSession(tx, { core, perms }, p),
     botFiles,
-    proxyPort: createModelProxySessionPort(service, pool, { audit: core.audit, realtime: core.realtime }),
+    proxyPort: createModelProxySessionPort(service, pool, {
+      audit: core.audit,
+      realtime: core.realtime,
+      poolHealth: core.poolHealth,
+    }),
     // Shutdown (07.9 fan-out): the background queue drains for a bounded time, then what still waits is dropped.
     close: () => service.close(),
   };

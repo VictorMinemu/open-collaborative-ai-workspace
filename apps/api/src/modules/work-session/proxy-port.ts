@@ -218,7 +218,7 @@ export function createModelProxySessionPort(
           if (input.verdict.kind === "auth_failed") {
             await markNeedsSignIn(tx, ports, report);
           } else {
-            await markLimited(tx, ports.audit, {
+            await markLimited(tx, ports, {
               ...report,
               reason: input.verdict.reason,
               resetsAt: input.verdict.resetsAt,

@@ -1,6 +1,7 @@
 import type { PoolCredentialReason } from "@ocw/contracts";
 import { accountPoolAccounts, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
+import type { PoolHealthEvents } from "../../lib/pool-health-events";
 import type { AuditService } from "../audit";
 import type { RealtimeService } from "../realtime";
 import { announcePoolAlert } from "./alerts";
@@ -21,6 +22,11 @@ import type { PoolAccountRow } from "./store";
 export interface PoolHealthPorts {
   audit: AuditService;
   realtime: RealtimeService;
+  /**
+   * 07.18.1 review pool WR-01: told of every state change (and cooldown) inside its transaction, so the organization's
+   * proxy devices hear a fresh `account.sources` once it commits. `core` carries it; absent = nobody listens.
+   */
+  poolHealth?: PoolHealthEvents | undefined;
 }
 
 /** Who reported the change (audited as `source`). */
@@ -107,6 +113,7 @@ export async function setCredentialHealth(
   if (!updated) return { changed: false, stateChanged: false };
   Object.assign(row, updated);
   if (!stateChanged) return { changed: true, stateChanged: false };
+  ports.poolHealth?.changed(tx);
 
   await ports.audit.record(tx, {
     action: "account_pool.account_updated",

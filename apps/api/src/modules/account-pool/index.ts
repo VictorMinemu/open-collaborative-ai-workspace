@@ -162,6 +162,10 @@ export function createAccountPoolModule(core: Core, deps: AccountPoolDeps = {}):
       registerAccountPoolRoutes(app, core, deps);
       // 07.18.1 (D-12): the one preview rule behind `GET /devices` and the `account.sources` frame.
       deps.hub?.setAccountSourcesProvider(previewAccountSourcesForDevices);
+      // Review pool WR-01: the server's own health changes (a dead refresh, a proxy's cooldown, the expiry pass, a
+      // keep-alive, a cooldown's end) reach the proxy devices too, not only an admin's edit.
+      const hub = deps.hub;
+      if (hub) core.poolHealth?.onChanged((organizationId) => hub.pushAccountSources(organizationId));
       // 07.13.1.1.1 (D-06, D-07): the bots' 6-hourly keep-alive and the daily token expiry pass. Workers and ticks
       // register here, before `core.jobs` starts (onReady).
       registerAccountPoolJobs(core);

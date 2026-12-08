@@ -6,9 +6,12 @@ import type {
 } from "@ocw/contracts";
 import { accountPoolAccounts, type Tx, workSessions } from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import type { AuditService } from "../audit";
 import { announcePoolAlert } from "./alerts";
 import type { PoolHealthPorts } from "./health";
+
+/** What `markLimited` writes with: the audit, and the pool's health observers (WR-01; optional). */
+export type LimitPorts = Pick<PoolHealthPorts, "audit" | "poolHealth">;
+
 import { cooldownUntil, earliestReset, isCooling } from "./select";
 import { type PoolConsumer, servesConsumer } from "./selection";
 import { listPoolAccounts, loadPoolPolicy, type PoolAccountRow } from "./store";
@@ -48,7 +51,7 @@ const cooldownOf = (row: Pick<PoolAccountRow, "cooldownUntil">) =>
  * end (a replay, or one without a reset while it already cools) writes and audits nothing. Audited
  * `account_pool.limited` with the device and session.
  */
-export async function markLimited(tx: Tx, audit: AuditService, input: LimitInput): Promise<LimitResult> {
+export async function markLimited(tx: Tx, ports: LimitPorts, input: LimitInput): Promise<LimitResult> {
   const { account, now } = input;
   const current = cooldownOf(account);
   const cooling = isCooling(current, now);
@@ -65,7 +68,9 @@ export async function markLimited(tx: Tx, audit: AuditService, input: LimitInput
   if (!row) return { until: current, changed: false };
   account.cooldownUntil = until.toISOString();
   account.limitReason = input.reason;
-  await audit.record(tx, {
+  // WR-01: the organization's proxy devices hear it now, and again when the cooldown ends.
+  ports.poolHealth?.changed(tx, { coolsUntil: until });
+  await ports.audit.record(tx, {
     action: "account_pool.limited",
     resourceType: "account_pool_account",
     resourceId: account.id,
@@ -115,6 +120,7 @@ export async function markNeedsSignIn(
   if (!row) return { until: null, changed: false };
   account.credentialState = "needs_sign_in";
   account.needsSignInReason = stored;
+  ports.poolHealth?.changed(tx);
   await ports.audit.record(tx, {
     action: "account_pool.limited",
     resourceType: "account_pool_account",

@@ -101,17 +101,13 @@ export const poolCredentialStore: PlanCredentialStore<PoolAccountRow> = {
     // The row keeps its secret id (a live `server_chatgpt` row always has one: `account_pool_accounts_shape_ck`), but
     // the sealed value no longer holds any token: Connect again seals a new bundle and deletes this secret.
     if (row.secretId) await wipePoolChatgptBundle(tx, core.secrets, row);
-    await markNeedsSignIn(
-      tx,
-      { audit: core.audit, realtime: core.realtime },
-      {
-        account: row,
-        now: new Date(),
-        deviceId: null,
-        sessionId: null,
-        credentialReason: "refresh_failed",
-      },
-    );
+    await markNeedsSignIn(tx, core, {
+      account: row,
+      now: new Date(),
+      deviceId: null,
+      sessionId: null,
+      credentialReason: "refresh_failed",
+    });
     core.log.warn({ accountId: row.id, code }, "chatgpt pool account needs a new sign-in: its grant is dead");
   },
 };
@@ -249,7 +245,7 @@ export async function keepAliveServerChatgpt(
       await core.db.withTenant(tenant, async (tx) => {
         const [row] = await readRow(tx, true);
         if (row && row.credentialState === "ok") {
-          await recordTransientFailure(tx, { audit: core.audit, realtime: core.realtime }, row, {
+          await recordTransientFailure(tx, core, row, {
             reportedExpiresAt: null,
             now: new Date(),
             source: "server",

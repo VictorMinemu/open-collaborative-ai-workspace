@@ -1,11 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { UPDATE_FOR_POOL_TEXT } from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { FakeDevice, sleep } from "../../testing-device";
 import { pairDevice } from "../../testing-workzone";
-import { previewAccountSourcesForDevices } from "../account-pool";
+import {
+  getPoolAccount,
+  markLimited,
+  markNeedsSignIn,
+  type PoolAccountRow,
+  previewAccountSourcesForDevices,
+  setCredentialHealth,
+} from "../account-pool";
 import { poolTokenAad } from "../account-pool/tokens";
 import { DeviceHub } from "./hub";
 
@@ -453,6 +461,82 @@ describe("account.sources: a proxy device knows what serves it (D-12, discretion
       for (const row of stored.rows) expect(row.text).not.toContain(token);
       for (const line of logs) expect(line).not.toContain(token);
     }
+  });
+});
+
+describe("account.sources follows the server's own health changes (review pool WR-01)", () => {
+  /** Runs `fn` with org A's live row of `id`, in org A's tenant, with the API's own core as the health ports. */
+  const withAccount = (id: string, fn: (tx: Tx, row: PoolAccountRow) => Promise<unknown>) =>
+    stack.built.core.db.withTenant({ organizationId: orgA, userId: null }, async (tx) => {
+      const row = await getPoolAccount(tx, id);
+      if (!row) throw new Error("no account");
+      await fn(tx, row);
+    });
+
+  /** The next `account.sources` frame of d1 whose Claude Code answer is `expected`. */
+  async function nextClaudeAnswer(expected: Json, timeoutMs = 2_000): Promise<Json> {
+    const frame = (await d1.device.next(
+      (f) => isSources(f) && JSON.stringify((f as Json).runtimes["claude-code"]) === JSON.stringify(expected),
+      timeoutMs,
+    )) as Json;
+    return frame;
+  }
+
+  it("a needs_sign_in set by the server (a dead refresh, a proxy auth failure) pushes `none` at once", async () => {
+    const a = await addToken(victor, "Ana Claude", TA);
+    await setPolicy("claude", { fallbackToDeviceLogin: false });
+    await nextClaudeAnswer(POOL_ONE);
+    drainSources(d1);
+    await withAccount(a, (tx, row) =>
+      markNeedsSignIn(tx, stack.built.core, {
+        account: row,
+        now: new Date(),
+        deviceId: null,
+        sessionId: null,
+        credentialReason: "refresh_failed",
+      }),
+    );
+    await nextClaudeAnswer({ source: "none", resetsAt: null });
+  });
+
+  it("a cooldown set by the server pushes `none`, and its end pushes the pool again", async () => {
+    const a = await addToken(victor, "Ana Claude", TA);
+    await setPolicy("claude", { fallbackToDeviceLogin: false });
+    await nextClaudeAnswer(POOL_ONE);
+    drainSources(d1);
+    const resetsAt = new Date(Date.now() + 1_500);
+    await withAccount(a, (tx, row) =>
+      markLimited(tx, stack.built.core, {
+        account: row,
+        reason: "five_hour",
+        resetsAt,
+        now: new Date(),
+        deviceId: d1.deviceId,
+        sessionId: null,
+      }),
+    );
+    await nextClaudeAnswer({ source: "none", resetsAt: resetsAt.toISOString() });
+    // No admin edit and no 30-minute timer: the cooldown's own end brings the pool back.
+    await nextClaudeAnswer(POOL_ONE, 5_000);
+  });
+
+  it("a credential state change by the server (expiry pass, keep-alive) pushes the new answer", async () => {
+    const a = await addToken(victor, "Ana Claude", TA);
+    await setPolicy("claude", { fallbackToDeviceLogin: false });
+    await nextClaudeAnswer(POOL_ONE);
+    drainSources(d1);
+    await withAccount(a, (tx, row) =>
+      setCredentialHealth(tx, stack.built.core, row, {
+        state: "needs_sign_in",
+        reason: "expired",
+        source: "expiry",
+      }),
+    );
+    await nextClaudeAnswer({ source: "none", resetsAt: null });
+    await withAccount(a, (tx, row) =>
+      setCredentialHealth(tx, stack.built.core, row, { state: "ok", source: "server" }),
+    );
+    await nextClaudeAnswer(POOL_ONE);
   });
 });
 
