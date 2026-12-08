@@ -28,6 +28,7 @@ const base: MyTimeViewProps = {
   onWeek: noop,
   onCancel: noop,
   cancelling: null,
+  viewerId: myTime.pending[0]!.requestedBy.userId,
 };
 
 const render = (p: Partial<MyTimeViewProps> = {}) => renderToStaticMarkup(<MyTimeView {...base} {...p} />);
@@ -98,6 +99,20 @@ describe("MyTimeView", () => {
     expect(t).toContain("Waiting for an HR manager");
     expect(t).toContain("In: 08:50 → 08:30");
     expect(t).toContain("Cancel request");
+  });
+
+  it("a manager's pending correction of the day is shown without Cancel request (07.20 ME-01)", () => {
+    const managers = myTime.pending.map((c) => ({
+      ...c,
+      requestedBy: { userId: "0190f1a0-0000-7000-8000-0000000000ee", agentId: null, label: "Ada Fernhill" },
+    }));
+    const t = text(render({ data: { ...myTime, pending: managers } }));
+    expect(t).toContain("In: 08:50 → 08:30");
+    expect(t).not.toContain("Cancel request");
+    expect(t).toContain("Asked by Ada Fernhill");
+    // The daily check's proposal (nobody asked) stays the person's to withdraw.
+    const job = myTime.pending.map((c) => ({ ...c, requestedBy: { ...c.requestedBy, userId: null } }));
+    expect(text(render({ data: { ...myTime, pending: job } }))).toContain("Cancel request");
   });
 
   it("never offers a next week past the current one", () => {

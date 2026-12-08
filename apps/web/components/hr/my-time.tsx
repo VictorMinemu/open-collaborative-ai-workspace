@@ -21,6 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { isApiError } from "@/lib/api";
 import {
+  canWithdraw,
   clockKindLabel,
   correctionLines,
   correctionStatusText,
@@ -55,6 +56,8 @@ export interface MyTimeViewProps {
   onCancel: (correctionId: string) => void;
   /** The correction whose cancel is in flight. */
   cancelling: string | null;
+  /** The signed-in user (null while loading): Cancel request only on what they may withdraw (ME-01). */
+  viewerId: string | null;
 }
 
 const TODAY_STATE: Record<HrMyTime["today"]["state"], string> = {
@@ -102,7 +105,15 @@ export function MyTimeNoRecordView() {
   );
 }
 
-export function MyTimeView({ data, onFix, onOpenDay, onWeek, onCancel, cancelling }: MyTimeViewProps) {
+export function MyTimeView({
+  data,
+  onFix,
+  onOpenDay,
+  onWeek,
+  onCancel,
+  cancelling,
+  viewerId,
+}: MyTimeViewProps) {
   const { today, week, unclosed } = data;
   const thisWeek = weekStart(today.date);
   const corrected = new Set(data.recent.filter((e) => e.source === "correction").map((e) => e.localDate));
@@ -268,7 +279,12 @@ export function MyTimeView({ data, onFix, onOpenDay, onWeek, onCancel, cancellin
           ) : (
             <ul className="divide-y">
               {data.pending.map((c) => (
-                <PendingRow key={c.id} c={c} busy={cancelling === c.id} onCancel={onCancel} />
+                <PendingRow
+                  key={c.id}
+                  c={c}
+                  busy={cancelling === c.id}
+                  onCancel={canWithdraw(c, viewerId) ? onCancel : null}
+                />
               ))}
             </ul>
           )}
@@ -285,7 +301,8 @@ function PendingRow({
 }: {
   c: HrTimeCorrection;
   busy: boolean;
-  onCancel: (id: string) => void;
+  /** Null: someone else asked for it (a manager's correction of the day): shown, never withdrawn here. */
+  onCancel: ((id: string) => void) | null;
 }) {
   return (
     <li className="grid gap-2 px-4 py-3 sm:px-5" data-testid="hr-time-pending-row">
@@ -298,16 +315,20 @@ function PendingRow({
           <li key={line}>{line}</li>
         ))}
       </ul>
-      <Button
-        variant="outline"
-        size="sm"
-        className={cn(TOUCH, "justify-self-start")}
-        disabled={busy}
-        onClick={() => onCancel(c.id)}
-      >
-        {busy ? <Spinner /> : null}
-        Cancel request
-      </Button>
+      {onCancel ? (
+        <Button
+          variant="outline"
+          size="sm"
+          className={cn(TOUCH, "justify-self-start")}
+          disabled={busy}
+          onClick={() => onCancel(c.id)}
+        >
+          {busy ? <Spinner /> : null}
+          Cancel request
+        </Button>
+      ) : (
+        <p className="text-muted-foreground text-sm">Asked by {c.requestedBy.label}</p>
+      )}
     </li>
   );
 }
@@ -453,6 +474,7 @@ export function MyTime({ fix }: { fix?: string }) {
         onOpenDay={setOpened}
         onWeek={setWeekOf}
         cancelling={cancel.isPending ? (cancel.variables ?? null) : null}
+        viewerId={me.data?.user.id ?? null}
         onCancel={(id) =>
           cancel.mutate(id, {
             onSuccess: () => toast.success("Fix request cancelled"),

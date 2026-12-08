@@ -14,6 +14,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useApproval, useDecideApproval } from "@/lib/approval-queries";
 import {
+  canWithdraw,
   clockKindLabel,
   correctionLines,
   correctionStatusText,
@@ -25,6 +26,7 @@ import {
   viaText,
 } from "@/lib/hr-time-format";
 import { invalidateTime, useCancelCorrection, useTimeDay } from "@/lib/hr-time-queries";
+import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { CorrectDialog, correctionError } from "./correct-dialog";
 import { TOUCH } from "./hr-section";
@@ -62,6 +64,8 @@ export interface DaySheetViewProps {
   /** Own mode: withdraw a pending fix. */
   onCancel: (correctionId: string) => void;
   cancelling: string | null;
+  /** The signed-in user (null while loading): own mode offers Cancel only on what they may withdraw (ME-01). */
+  viewerId: string | null;
   /** Manager mode: the decision buttons of a correction waiting for a manager. */
   decision: (c: HrTimeCorrection) => ReactNode;
 }
@@ -200,16 +204,18 @@ export function DaySheetView(props: DaySheetViewProps) {
                   mode={mode}
                   footer={
                     mode === "own" ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className={cn(TOUCH, "justify-self-start")}
-                        disabled={props.cancelling === c.id}
-                        onClick={() => props.onCancel(c.id)}
-                      >
-                        {props.cancelling === c.id ? <Spinner /> : null}
-                        Cancel request
-                      </Button>
+                      canWithdraw(c, props.viewerId) ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className={cn(TOUCH, "justify-self-start")}
+                          disabled={props.cancelling === c.id}
+                          onClick={() => props.onCancel(c.id)}
+                        >
+                          {props.cancelling === c.id ? <Spinner /> : null}
+                          Cancel request
+                        </Button>
+                      ) : null
                     ) : waitsForManager(c) && c.approvalId ? (
                       props.decision(c)
                     ) : null
@@ -335,6 +341,7 @@ export function DaySheet({
 }) {
   const day = useTimeDay(personId, date);
   const cancel = useCancelCorrection();
+  const me = useMe();
   const [tab, setTab] = useState<DaySheetTab>("punches");
   const [correcting, setCorrecting] = useState<string | null>(null);
 
@@ -370,6 +377,7 @@ export function DaySheet({
               onTab={setTab}
               onCorrect={() => setCorrecting(date)}
               cancelling={cancel.isPending ? (cancel.variables ?? null) : null}
+              viewerId={me.data?.user.id ?? null}
               onCancel={(id) =>
                 cancel.mutate(id, {
                   onSuccess: () => toast.success("Fix request cancelled"),

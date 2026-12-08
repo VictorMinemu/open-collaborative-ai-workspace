@@ -660,6 +660,62 @@ describe("the agent's and the daily check's entry point: openCorrectionRequest (
     await drainNotify();
     expect(await requestsFor(opened.correctionId)).toHaveLength(2);
   });
+
+  it("the person cannot withdraw a manager's pending correction of their day; their own confirmed one they can (07.20 ME-01)", async () => {
+    const day = addDays(today, -8);
+    await seed(ana.personId, "clock_in", day, "09:00");
+    const opened = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      openCorrectionRequest(stack.built.core, stack.built.approvals, tx, {
+        personId: ana.personId,
+        date: day,
+        change: { add: [{ kind: "clock_out", time: "13:00", nextDay: false }], voidIds: [] },
+        reason: "Left at one, per the rota",
+        via: "agent",
+        step: "manager",
+        requestedByAgentId: agentId,
+        requestedByUserId: adminId,
+        tainted: false,
+        card: {},
+      }),
+    );
+    const mine = (await ana.client.request("GET", "/api/v1/hr/time/mine")).body as Json;
+    expect((mine.pending as Json[]).map((c) => c.id)).toContain(opened.correctionId);
+    const res = await ana.client.request("POST", `/api/v1/hr/time/corrections/${opened.correctionId}/cancel`);
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+    expect(res.body).toMatchObject({ error: { code: "not_your_request" } });
+    const [c] = await rows("select status, step from app.hr_time_corrections where id = $1", [
+      opened.correctionId,
+    ]);
+    expect(c).toMatchObject({ status: "pending", step: "manager" });
+    const [req] = await requestsFor(opened.correctionId);
+    expect(req).toMatchObject({ status: "pending" });
+
+    // The daily check's proposal (no requesting user) the person confirmed stays theirs to withdraw.
+    const day2 = addDays(today, -9);
+    await seed(dani.personId, "clock_in", day2, "09:00", MADRID);
+    const job = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      openCorrectionRequest(stack.built.core, stack.built.approvals, tx, {
+        personId: dani.personId,
+        date: day2,
+        change: { add: [{ kind: "clock_out", time: "17:00", nextDay: false }], voidIds: [] },
+        reason: "No clock-out",
+        via: "job",
+        step: "person",
+        requestedByAgentId: agentId,
+        requestedByUserId: null,
+        tainted: false,
+        card: {},
+      }),
+    );
+    const [jobReq] = await requestsFor(job.correctionId);
+    expect((await decide(dani.client, jobReq!.id, "approved")).status).toBe(200);
+    const withdraw = await dani.client.request(
+      "POST",
+      `/api/v1/hr/time/corrections/${job.correctionId}/cancel`,
+    );
+    expect(withdraw.status, JSON.stringify(withdraw.body)).toBe(200);
+    expect(withdraw.body).toMatchObject({ status: "cancelled" });
+  });
 });
 
 describe("a managers' conversation someone else reads gets a pointer only (PD-27)", () => {

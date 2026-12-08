@@ -16,6 +16,7 @@ import {
   type HrTimeEventKind,
   type HrTimeSource,
   isoWeekday,
+  mayWithdrawCorrection,
 } from "@ocw/contracts";
 
 /**
@@ -207,6 +208,16 @@ export function dayTags(
   if (ctx.requested.has(day.date)) tags.push("requested");
   else if (ctx.corrected.has(day.date)) tags.push("corrected");
   return tags;
+}
+
+/**
+ * ME-01: whether the viewer may withdraw a pending correction (the API decides with the same rule); while the viewer
+ * is unknown only a proposal nobody asked for (the daily check's) is offered.
+ */
+export function canWithdraw(c: HrTimeCorrection, viewerId: string | null): boolean {
+  return viewerId === null
+    ? c.requestedBy.userId === null
+    : mayWithdrawCorrection(c.requestedBy.userId, viewerId);
 }
 
 /** Where a correction stands, for the person (`own`) or a manager. */
