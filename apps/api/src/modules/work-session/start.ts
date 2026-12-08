@@ -364,6 +364,8 @@ export async function createWorkSession(
         provider: POOL_PROVIDER_OF_RUNTIME[runtimeId],
         deviceId: d.id,
         consumer: "work_zone",
+        // 07.18.1 (D-02, D-08): only a device that announced the model proxy may run on a server-held ChatGPT account.
+        modelProxy: d.modelProxyVersion !== null,
         now: new Date(),
       })
     : null;

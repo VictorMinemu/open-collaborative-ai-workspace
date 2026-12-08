@@ -169,13 +169,28 @@ export async function getPoolAccount(tx: Tx, id: string): Promise<PoolAccountRow
   return row ?? null;
 }
 
-/** The account as a stored command names it (PD-02): never the token. */
+/**
+ * The account as a stored command names it (PD-02): never the token. 07.18.1 (D-02, ADR-0055): a device that announced
+ * the model proxy gets the `proxy` form; its credential (a model-proxy JWT) is minted when the frame is sent and added
+ * to that sent copy only.
+ */
 export type StoredSessionAccount =
   | { kind: "token"; accountId: string; label: string }
-  | { kind: "device_slot"; accountId: string; label: string; slotId: string };
+  | { kind: "device_slot"; accountId: string; label: string; slotId: string }
+  | { kind: "proxy"; accountId: string; label: string; provider: PoolProvider };
 
-/** The stored form of an account for a `session.start` or `prompt` payload, or null for a kind sessions never use. */
-export function storedSessionAccount(row: PoolAccountRow): StoredSessionAccount | null {
+/**
+ * The stored form of an account for a `session.start` or `prompt` payload, or null for a kind sessions never use. With
+ * `modelProxy` (the device announced it), a `token` or `server_chatgpt` account is the `proxy` form; without it the
+ * 07.18 forms, and a `server_chatgpt` account is null (an older daemon never runs on one, D-02).
+ */
+export function storedSessionAccount(
+  row: PoolAccountRow,
+  opts: { modelProxy?: boolean } = {},
+): StoredSessionAccount | null {
+  if (opts.modelProxy === true && (row.kind === "token" || row.kind === "server_chatgpt")) {
+    return { kind: "proxy", accountId: row.id, label: row.label, provider: row.provider };
+  }
   if (row.kind === "token") return { kind: "token", accountId: row.id, label: row.label };
   if (row.kind === "device_slot" && row.slotId !== null) {
     return { kind: "device_slot", accountId: row.id, label: row.label, slotId: row.slotId };

@@ -214,6 +214,8 @@ interface LocalLink {
   stopListening: () => Promise<void>;
   /** 07.13 (PD-20): the device's hello carried `browser`; only then may a browser frame be sent on this link. */
   browser: boolean;
+  /** 07.18.1 (D-02): the device's hello carried `modelProxy`; only then may a proxy account go to this device. */
+  modelProxy: boolean;
 }
 
 const deviceChannel = (deviceId: string) => `ocw:device:${deviceId}`;
@@ -606,6 +608,7 @@ export class DeviceHub {
       sending: Promise.resolve(),
       stopListening: async () => {},
       browser: hello.browser !== undefined,
+      modelProxy: hello.modelProxy !== undefined,
     };
     this.links.set(device.deviceId, link);
     link.stopListening = await this.opts.bus.subscribe(deviceChannel(device.deviceId), (msg) => {
@@ -649,6 +652,9 @@ export class DeviceHub {
           // 07.18 (PD-04): written only from the device's own hello; a daemon without pool support stores null and
           // never gets a pool account.
           accountPoolVersion: hello.accountPool ?? null,
+          // 07.18.1 (D-02, ADR-0055): written only from the device's own hello; null (an older daemon) keeps the 07.18
+          // path, so that device never gets a proxy account or a `server_chatgpt` one.
+          modelProxyVersion: hello.modelProxy ?? null,
           // 07.13 (D-19, PD-20): from the device's own hello only; absent (an older daemon) = no browser, and the API
           // never sends that device a browser grant or frame. The opt-in is its owner's local switch (D-10).
           browserVersion: hello.browser?.version ?? null,

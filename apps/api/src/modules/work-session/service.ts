@@ -14,8 +14,10 @@ import {
   type PermissionMode,
   POOL_LIMITS,
   POOL_PROVIDER_OF_RUNTIME,
+  PoolProvider,
   PROMPT_FILE_FAILURE_PREFIX,
   PROMPT_FILES_UPDATE_DEVICE,
+  type RuntimeId,
   RuntimeInfo,
   SERVER_ONLY_SESSION_EVENTS,
   type SessionAccount,
@@ -84,6 +86,7 @@ import {
   type DeviceRef,
   type DeviceSessionHandler,
 } from "../device";
+import type { IdentityService } from "../identity";
 import { memberDirectory, type PermissionService, type ResourceFacts, uuidArray } from "../organization";
 import type { RealtimeService } from "../realtime";
 import { botLayerForSession } from "./bot-profile";
@@ -203,10 +206,26 @@ export type AccountCheck =
   | { ok: true; account: StoredSessionAccount | null | undefined }
   | { ok: false; message: string };
 
+type StoredTokenAccount = Extract<StoredSessionAccount, { kind: "token" }>;
+type StoredProxyAccount = Extract<StoredSessionAccount, { kind: "proxy" }>;
+
+/**
+ * The account part of a command plan (memory only): 07.18 a token account with its opened token (null = it would not
+ * open), or 07.18.1 (D-02, D-04) a proxy account with what its credential binds (null = the session is not this
+ * device's), the credential itself minted in `hydrateCommand` for the sent copy only.
+ */
+type CommandAccountPlan =
+  | { kind: "token"; stored: StoredTokenAccount; token: string | null }
+  | {
+      kind: "proxy";
+      stored: StoredProxyAccount;
+      claims: { sessionId: string; deviceId: string; organizationId: string; runtime: RuntimeId } | null;
+    };
+
 /** What `prepareCommand` hands to `hydrateCommand` (memory only, never stored). */
 interface CommandPlan {
   images: PromptImagesPlan | undefined;
-  account: { stored: Extract<StoredSessionAccount, { kind: "token" }>; token: string | null } | undefined;
+  account: CommandAccountPlan | undefined;
   /** 07.13 (PD-09, PD-20): the turn's browser grant, decided at send time; undefined for a device without a browser. */
   browser?: SessionBrowserGrant;
   /** 07.13.1.1 (D-07, D-08, PD-10, PD-13): the turn's `ocw_session` grant, decided at send time (start and prompt). */
@@ -214,9 +233,7 @@ interface CommandPlan {
 }
 
 /** The token account a stored `session.start` or `prompt` payload names (the API wrote it; checked anyway), or null. */
-function tokenAccountOf(
-  payload: Record<string, unknown>,
-): Extract<StoredSessionAccount, { kind: "token" }> | null {
+function tokenAccountOf(payload: Record<string, unknown>): StoredTokenAccount | null {
   const a = payload.account;
   if (typeof a !== "object" || a === null) return null;
   const { kind, accountId, label } = a as Record<string, unknown>;
@@ -229,6 +246,27 @@ function tokenAccountOf(
     return null;
   }
   return { kind, accountId, label };
+}
+
+/**
+ * 07.18.1 (D-02): the proxy account a stored `session.start` or `prompt` payload names (the API wrote it; checked the
+ * same way as `tokenAccountOf`), or null. The stored form never holds a credential.
+ */
+function proxyAccountOf(payload: Record<string, unknown>): StoredProxyAccount | null {
+  const a = payload.account;
+  if (typeof a !== "object" || a === null) return null;
+  const { kind, accountId, label, provider } = a as Record<string, unknown>;
+  const parsed = PoolProvider.safeParse(provider);
+  if (
+    kind !== "proxy" ||
+    typeof accountId !== "string" ||
+    !UUID_RE.test(accountId) ||
+    typeof label !== "string" ||
+    !parsed.success
+  ) {
+    return null;
+  }
+  return { kind, accountId, label, provider: parsed.data };
 }
 
 export type SessionRow = typeof workSessions.$inferSelect;
@@ -270,6 +308,12 @@ export interface WorkSessionDeps {
    * Null = no pool (services built directly in unit tests): every session runs on its device's own login.
    */
   pool?: AccountPoolPort | null;
+  /**
+   * Phase 07.18.1 (D-02, D-04, ADR-0055): mints the per-session model-proxy credential a proxy account carries in the
+   * frame sent to its device (never stored). Null with a proxy account = the command fails `account_unavailable`; an
+   * account credential is never sent instead.
+   */
+  proxyTokens?: Pick<IdentityService, "signModelProxyToken"> | null;
   /**
    * ADR-0045: the server's attachment ceiling (`OCW_ATTACHMENT_MAX_BYTES`); a prompt file's limit is the lower of it
    * and the organization's. Absent (services built directly in unit tests) = the chat default, 25 MiB.
@@ -904,13 +948,14 @@ export class WorkSessionService implements DeviceSessionHandler {
   ): Promise<StoredSessionAccount | null | undefined> {
     if (!this.deps.pool) return undefined;
     const [d] = await tx
-      .select({ version: devices.accountPoolVersion })
+      .select({ version: devices.accountPoolVersion, modelProxy: devices.modelProxyVersion })
       .from(devices)
       .where(eq(devices.id, s.deviceId));
     if (!d || d.version === null) return undefined;
     if (s.poolAccountId === null) return null;
     const row = await this.deps.pool.get(tx, s.poolAccountId);
-    return row ? storedSessionAccount(row) : null;
+    // 07.18.1 (D-02): a device that announced the model proxy gets the proxy form, any other the 07.18 form.
+    return row ? storedSessionAccount(row, { modelProxy: d.modelProxy !== null }) : null;
   }
 
   /** (Re)attach the session to a runtime on its device (07.18: on an account that can serve, PD-06). */
@@ -1098,12 +1143,14 @@ export class WorkSessionService implements DeviceSessionHandler {
     const now = new Date();
     const current = await pool.get(tx, s.poolAccountId);
     const { scope } = await pool.policy(tx, provider);
-    const stored = current ? storedSessionAccount(current) : null;
+    // 07.18.1 (D-02, D-08): the stored form and the usable rule follow the device's own proxy announcement.
+    const modelProxy = device.modelProxy;
+    const stored = current ? storedSessionAccount(current, { modelProxy }) : null;
     if (
       current &&
       stored &&
       current.provider === provider &&
-      usableFor(current, { deviceId: s.deviceId, consumer: "work_zone", scope, now })
+      usableFor(current, { deviceId: s.deviceId, consumer: "work_zone", scope, modelProxy, now })
     ) {
       return { ok: true, account: stored };
     }
@@ -1119,11 +1166,12 @@ export class WorkSessionService implements DeviceSessionHandler {
       provider,
       deviceId: s.deviceId,
       consumer: "work_zone",
+      modelProxy,
       now,
       exclude: [s.poolAccountId],
     });
     if ("row" in picked) {
-      const next = storedSessionAccount(picked.row);
+      const next = storedSessionAccount(picked.row, { modelProxy });
       if (next) {
         await this.switchAccount(tx, s, { ...change, to: picked.row, until: limited ? until : null });
         return { ok: true, account: next };
@@ -1143,18 +1191,22 @@ export class WorkSessionService implements DeviceSessionHandler {
   private async deviceAccountState(
     tx: Tx,
     s: Pick<SessionRow, "deviceId" | "runtime">,
-  ): Promise<{ pool: boolean; loggedIn: boolean }> {
+  ): Promise<{ pool: boolean; loggedIn: boolean; modelProxy: boolean }> {
     const [d] = await tx
-      .select({ version: devices.accountPoolVersion, runtimeInfo: devices.runtimeInfo })
+      .select({
+        version: devices.accountPoolVersion,
+        modelProxy: devices.modelProxyVersion,
+        runtimeInfo: devices.runtimeInfo,
+      })
       .from(devices)
       .where(eq(devices.id, s.deviceId));
-    if (!d || d.version === null) return { pool: false, loggedIn: false };
+    if (!d || d.version === null) return { pool: false, loggedIn: false, modelProxy: false };
     const runtime = z
       .array(RuntimeInfo)
       .catch([])
       .parse(d.runtimeInfo)
       .find((r) => r.id === s.runtime);
-    return { pool: true, loggedIn: runtime?.loggedIn === true };
+    return { pool: true, loggedIn: runtime?.loggedIn === true, modelProxy: d.modelProxy !== null };
   }
 
   /**
@@ -1893,11 +1945,32 @@ export class WorkSessionService implements DeviceSessionHandler {
    */
   private async prepareAccount(tx: Tx, cmd: DeviceCommandRow): Promise<CommandPlan["account"]> {
     if (!this.deps.pool || (cmd.kind !== "session.start" && cmd.kind !== "prompt")) return undefined;
+    // 07.18.1 (D-02, D-04): a proxy account carries no account credential; the credential the device gets binds the
+    // session, this device, the organization and the runtime, read here and minted after the commit.
+    const proxy = proxyAccountOf(cmd.payload);
+    if (proxy) {
+      const [s] = cmd.workSessionId
+        ? await tx
+            .select({ deviceId: workSessions.deviceId, runtime: workSessions.runtime })
+            .from(workSessions)
+            .where(eq(workSessions.id, cmd.workSessionId))
+        : [];
+      const claims =
+        s && cmd.workSessionId && s.deviceId === cmd.deviceId
+          ? {
+              sessionId: cmd.workSessionId,
+              deviceId: cmd.deviceId,
+              organizationId: tenantOf(tx).organizationId,
+              runtime: s.runtime,
+            }
+          : null;
+      return { kind: "proxy", stored: proxy, claims };
+    }
     const stored = tokenAccountOf(cmd.payload);
     if (!stored) return undefined;
     const row = await this.deps.pool.get(tx, stored.accountId);
     const token = row && row.kind === "token" ? await this.deps.pool.open(tx, row) : null;
-    return { stored, token };
+    return { kind: "token", stored, token };
   }
 
   /**
@@ -1910,14 +1983,30 @@ export class WorkSessionService implements DeviceSessionHandler {
     plan: unknown,
   ): Promise<Record<string, unknown>> {
     const { images, account, browser, sessionTools } = plan as CommandPlan;
-    if (account && account.token === null) {
+    if (account?.kind === "token" && account.token === null) {
+      throw new CommandUndeliverableError(ACCOUNT_UNAVAILABLE, "The session's pool account is not available");
+    }
+    // 07.18.1 (D-02): a proxy account without a minter or claims is never sent, and never with an account credential.
+    const proxyTokens = this.deps.proxyTokens ?? null;
+    if (account?.kind === "proxy" && (account.claims === null || proxyTokens === null)) {
       throw new CommandUndeliverableError(ACCOUNT_UNAVAILABLE, "The session's pool account is not available");
     }
     const payload = images ? await hydratePromptImages(this.deps.storage ?? null, cmd, images) : cmd.payload;
-    // The sent copy only: `SessionAccount` with the token, on its way to this session's own device.
-    const sent: SessionAccount | undefined = account?.token
-      ? { ...account.stored, oauthToken: account.token }
-      : undefined;
+    // The sent copy only: `SessionAccount` with its credential, on its way to this session's own device. 07.18 a token
+    // account's setup-token; 07.18.1 (D-04) a proxy account's fresh 12-hour credential, minted for every command sent.
+    let sent: SessionAccount | undefined;
+    if (account?.kind === "token" && account.token) {
+      sent = { ...account.stored, oauthToken: account.token };
+    } else if (account?.kind === "proxy" && account.claims && proxyTokens) {
+      const credential = await proxyTokens.signModelProxyToken({
+        use: "session",
+        subject: account.claims.sessionId,
+        deviceId: account.claims.deviceId,
+        organizationId: account.claims.organizationId,
+        runtime: account.claims.runtime,
+      });
+      sent = { ...account.stored, token: credential.token, expiresAt: credential.expiresAt };
+    }
     // 07.13 (PD-09): then the turn's browser grant, and 07.13.1.1 (PD-10) its session tools grant, on the sent copy
     // only too (never written back).
     if (!sent && !browser && !sessionTools) return payload;
@@ -1952,8 +2041,15 @@ export class WorkSessionService implements DeviceSessionHandler {
         return;
       }
       if (cmd.kind === "session.start") {
-        if (!ok && origin === "hub" && error === ACCOUNT_UNAVAILABLE && s.status !== "archived") {
-          // 07.18 (PD-02): never sent; start again on an account whose token opens.
+        if (
+          !ok &&
+          origin === "hub" &&
+          error === ACCOUNT_UNAVAILABLE &&
+          s.status !== "archived" &&
+          tokenAccountOf(cmd.payload) !== null
+        ) {
+          // 07.18 (PD-02): never sent; start again on an account whose token opens. 07.18.1: a proxy account that
+          // could not get its credential fails like any other start (a restart would only fail the same way).
           await this.accountUnavailable(tx, cmd);
           await this.restart(tx, s);
           return;
@@ -2025,9 +2121,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (cmd.kind === "prompt" && !ok) {
         const promptId = String((cmd.payload as { promptId?: unknown }).promptId ?? "");
         if (!UUID_RE.test(promptId)) return;
-        if (origin === "hub" && error === ACCOUNT_UNAVAILABLE) {
+        if (origin === "hub" && error === ACCOUNT_UNAVAILABLE && tokenAccountOf(cmd.payload) !== null) {
           // 07.18 (PD-02): the prompt was never sent. Back at its place in the queue, never failed; the arbiter's
-          // account check moves the session to the next account before it is dispatched again.
+          // account check moves the session to the next account before it is dispatched again. 07.18.1: a token account
+          // only; a proxy account that could not get its credential fails as reported (a re-queue would loop).
           await this.accountUnavailable(tx, cmd);
           const [p] = await tx
             .update(workPrompts)
@@ -2336,12 +2433,14 @@ export class WorkSessionService implements DeviceSessionHandler {
         provider,
         deviceId: s.deviceId,
         consumer: "work_zone",
+        modelProxy: state.modelProxy,
         now,
         exclude: from ? [from.id] : [],
       });
       // undefined = nowhere to go; null = the device's own login (PD-16), never when that login is what was limited.
       let to: PoolAccountRow | null | undefined;
-      if ("row" in picked && storedSessionAccount(picked.row)) to = picked.row;
+      if ("row" in picked && storedSessionAccount(picked.row, { modelProxy: state.modelProxy }))
+        to = picked.row;
       else if (from !== null && picked.policy.fallbackToDeviceLogin && state.loggedIn) to = null;
       if (to === undefined) {
         // PD-16: no account for this turn; it fails as the device reports it. A session on the device's own login in an

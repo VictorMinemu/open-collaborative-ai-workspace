@@ -179,6 +179,8 @@ export function createWorkSessionModule(
     jobs: core.jobs,
     // 07.18 (D-02, D-05, PD-02): sessions on pool-capable devices start on, and switch between, pool accounts.
     pool: createAccountPoolPort(core),
+    // 07.18.1 (D-02, D-04): a proxy account's per-session credential, minted for the frame actually sent.
+    proxyTokens: core.identity,
     // ADR-0045: a prompt file's limit is the lower of this ceiling and the organization's.
     serverFileMaxBytes: serverFileMaxBytes(core.env),
   });
