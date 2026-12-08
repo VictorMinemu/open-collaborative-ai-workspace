@@ -5,6 +5,7 @@ import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
 import { type ModelProxyStack, startModelProxyStack } from "../../testing-model-proxy";
 import { invite, pairDevice } from "../../testing-workzone";
+import { serverChatgptAccessToken } from "../account-pool";
 
 /**
  * Phase 07.18.1-16 (D-09, D-10, PROXY-05, PROXY-06; Pitfalls 4, 5, 6, 7) on a real PostgreSQL + Redis, the full API and
@@ -20,7 +21,11 @@ type Json = Record<string, any>;
 const setupToken = (fill: string) => ["sk", "ant", "oat01", fill.repeat(48)].join("-");
 const TA = setupToken("A");
 const TB = setupToken("B");
-const TOKENS = [TA, TB];
+const TC = setupToken("C");
+const TD = setupToken("D");
+const TOKENS = [TA, TB, TC, TD];
+/** The ChatGPT access tokens this file saw (scanned against the stored rows). */
+const SEEN: string[] = [];
 
 let stack: ModelProxyStack;
 let su: pg.Client;
@@ -28,6 +33,10 @@ let victor: TestClient; // admin
 let sam: TestClient; // developer, owner of the device and of the sessions
 let device: FakeDevice;
 let projectId: string;
+let orgA = "";
+/** A 07.18 device (pool support, no proxy, Claude signed in): its sessions carry the token, it reports limits itself. */
+let legacy: FakeDevice;
+let legacyProjectId: string;
 
 async function ok(res: Promise<{ status: number; body: Json | null }>, status = 200): Promise<Json> {
   const r = await res;
@@ -41,21 +50,25 @@ const addToken = async (label: string, token: string) =>
 /** Sam starts a session of `runtime` on the proxy device and brings it to idle; its id, proxy JWT and pool account. */
 async function startProxied(
   runtime: "claude-code" | "codex" = "claude-code",
+  on: { device: FakeDevice; projectId: string } = { device, projectId },
+  kind = "proxy",
 ): Promise<{ id: string; jwt: string; accountId: string }> {
-  const created = await ok(sam.request("POST", "/api/v1/work-sessions", { projectId, runtime }));
+  const created = await ok(
+    sam.request("POST", "/api/v1/work-sessions", { projectId: on.projectId, runtime }),
+  );
   const id = created.id as string;
-  const frame = await device.command("session.start", id);
+  const frame = await on.device.command("session.start", id);
   const account = frame.payload.account as Json;
-  expect(account.kind).toBe("proxy");
-  device.ack(frame.id);
-  device.event(id, {
+  expect(account.kind).toBe(kind);
+  on.device.ack(frame.id);
+  on.device.event(id, {
     type: "session.started",
     runtime,
     runtimeSessionId: `rt-${id}`,
     model: runtime === "codex" ? "gpt-6-astra" : "claude-opus-5-5",
     permissionMode: "default",
   });
-  device.event(id, { type: "session.state", status: "idle" });
+  on.device.event(id, { type: "session.state", status: "idle" });
   await eventually(async () => {
     const d = await sam.request("GET", `/api/v1/work-sessions/${id}`);
     return (d.body?.session as { status?: string } | undefined)?.status === "idle";
@@ -124,12 +137,72 @@ const anthropicBearers = (before: number) =>
     .slice(before)
     .map((r) => r.headers.authorization);
 
+const usageRows = async (sessionId: string): Promise<Json[]> =>
+  (
+    await su.query(
+      "select * from app.ai_usage_records where kind = 'work_zone' and work_session_id = $1 order by created_at",
+      [sessionId],
+    )
+  ).rows;
+
+/** Lets any late write (usage, a failover after the stream) land before asserting there is none. */
+const settle = () => new Promise((r) => setTimeout(r, 500));
+
+// ---------------------------------------------------------------- server-held ChatGPT accounts (plan 08's routes)
+
+const siwc = () => `${stack.fake.baseUrl}/siwc`;
+
+/** Víctor signs a ChatGPT account in for the Work Zone through the server, end to end; its pool account id. */
+async function signIn(label: string): Promise<string> {
+  const started = await ok(victor.request("POST", "/api/v1/account-pool/chatgpt/server-sign-ins", {}));
+  const res = await fetch(started.authorizeUrl as string, { redirect: "manual" });
+  const account = await ok(
+    victor.request("POST", "/api/v1/account-pool/chatgpt/server-sign-ins/complete", {
+      flowId: started.flowId,
+      redirectUrl: res.headers.get("location") ?? "",
+      label,
+    }),
+  );
+  return account.id as string;
+}
+
+/** The account's current access token as the server holds it (no refresh while it is fresh). */
+async function accessTokenOf(id: string): Promise<string> {
+  const token = await serverChatgptAccessToken(stack.built.core, { organizationId: orgA, accountId: id });
+  SEEN.push(token);
+  return token;
+}
+
+const responsesBody = (text = "say hello") =>
+  JSON.stringify({
+    model: "gpt-6-astra",
+    instructions: "You are Codex.",
+    input: [{ type: "message", role: "user", content: [{ type: "input_text", text }] }],
+    tools: [],
+    tool_choice: "auto",
+    parallel_tool_calls: false,
+    store: false,
+    stream: true,
+    include: [],
+  });
+
+const responses = (jwt: string, body: string = responsesBody()) =>
+  fetch(`${stack.baseUrl}/api/v1/model-proxy/openai/v1/responses`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${jwt}`,
+      "content-type": "application/json",
+      accept: "text/event-stream",
+    },
+    body,
+  });
+
 beforeAll(async () => {
   stack = await startModelProxyStack({ env: { LOG_LEVEL: "debug" } });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   victor = new TestClient(stack.baseUrl);
-  await ok(
+  const setup = await ok(
     victor.request("POST", "/api/v1/setup", {
       token: TEST_SETUP_TOKEN,
       name: "Víctor Ruiz",
@@ -138,6 +211,7 @@ beforeAll(async () => {
       orgName: "Autofy Labs",
     }),
   );
+  orgA = setup.organization.id as string;
   ({ client: sam } = await invite(stack, victor, "sam@example.test", "Sam", "developer"));
   const paired = await pairDevice(stack, sam, "Fresh Mac");
   device = await FakeDevice.connect(stack.baseUrl, paired.token, undefined, {
@@ -153,10 +227,21 @@ beforeAll(async () => {
   await device.next((f) => f.type === "projects.ack");
   const projects = (await ok(sam.request("GET", "/api/v1/projects"))).projects as Json[];
   projectId = projects.find((p) => p.name === "repo")!.id as string;
+
+  const pairedLegacy = await pairDevice(stack, sam, "Old Mac");
+  legacy = await FakeDevice.connect(stack.baseUrl, pairedLegacy.token, undefined, { accountPool: 1 });
+  legacy.send({
+    type: "projects.sync",
+    projects: [{ localId: "lp_old", name: "old-repo", gitRemote: null, defaultBranch: "main" }],
+  });
+  await legacy.next((f) => f.type === "projects.ack");
+  const all = (await ok(sam.request("GET", "/api/v1/projects"))).projects as Json[];
+  legacyProjectId = all.find((p) => p.name === "old-repo")!.id as string;
 }, 180_000);
 
 afterAll(async () => {
   await device?.close().catch(() => {});
+  await legacy?.close().catch(() => {});
   await su?.end();
   await stack?.stop();
 });
@@ -166,6 +251,12 @@ beforeEach(async () => {
   await su.query("update app.account_pool_accounts set removed_at = now() where removed_at is null");
   await su.query("delete from app.account_pool_policies");
   await stack.upstream.reset();
+  const res = await fetch(`${siwc()}/__scenario`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  expect(res.status).toBe(200);
 });
 
 describe("tracer: a Claude plan limit before the first byte fails over inside the same request (D-09, PROXY-05)", () => {
@@ -242,5 +333,217 @@ describe("tracer: a Claude plan limit before the first byte fails over inside th
     await res.text();
     expect(anthropicBearers(before)).toEqual([`Bearer ${TB}`]);
     expect(await switchedEvents(id)).toHaveLength(1);
+  });
+
+  it("after the failover the request has exactly one usage row, on the account that answered (D-10, PROXY-06)", async () => {
+    await addToken("A", TA);
+    const b = await addToken("B", TB);
+    const { id, jwt } = await startProxied();
+    await stack.upstream.setBehaviour("anthropic", TA, "limit_429", 1);
+    const res = await messages(jwt);
+    expect(res.status).toBe(200);
+    await res.text();
+    await eventually(async () => (await usageRows(id)).length >= 1, 5_000);
+    await settle();
+    const rows = await usageRows(id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ pool_account_id: b, backend: "pool_claude", estimated: false });
+  });
+});
+
+describe("after the first byte, throttles, dead credentials and the switch cap (D-09; Pitfalls 5, 6, 7)", () => {
+  it("a ChatGPT usage limit before the first byte fails over from G to H inside the same request", async () => {
+    const g = await signIn("G");
+    const h = await signIn("H");
+    const { id, jwt, accountId } = await startProxied("codex");
+    expect(accountId).toBe(g);
+    const [tg, th] = [await accessTokenOf(g), await accessTokenOf(h)];
+    await stack.upstream.setBehaviour("openai", tg, "limit_429", 1);
+    const before = stack.fake.requests("responses").length;
+
+    const res = await responses(jwt);
+    expect(res.status).toBe(200);
+    expect(eventNames(await res.text()).at(-1)).toBe("response.completed");
+    const seen = stack.fake.requests("responses").slice(before);
+    expect(seen.map((r) => r.headers.authorization)).toEqual([`Bearer ${tg}`, `Bearer ${th}`]);
+    const row = await accountRow(g);
+    expect(row.limit_reason).toBe("usage_limit");
+    expect((await sessionRow(id)).pool_account_id).toBe(h);
+    expect(await switchedEvents(id)).toMatchObject([{ fromLabel: "G", toLabel: "H", reason: "limit" }]);
+  });
+
+  it("never retries after the first byte: a Codex stream failing on G's usage limit reaches the client, G cools, the next request goes to H", async () => {
+    const g = await signIn("G");
+    const h = await signIn("H");
+    const { id, jwt, accountId } = await startProxied("codex");
+    expect(accountId).toBe(g);
+    const [tg, th] = [await accessTokenOf(g), await accessTokenOf(h)];
+    const before = stack.fake.requests("responses").length;
+    const startedAt = Date.now();
+
+    const res = await responses(jwt, responsesBody("run out [[plan:usage_limit]]"));
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    const names = eventNames(text);
+    expect(names.filter((n) => n === "response.output_text.delta")).toHaveLength(3);
+    expect(names.at(-1)).toBe("response.failed");
+    expect(text).toContain("subscription_sharing_usage_limit_exceeded");
+    // One upstream request only: the bytes already went downstream.
+    expect(
+      stack.fake
+        .requests("responses")
+        .slice(before)
+        .map((r) => r.headers.authorization),
+    ).toEqual([`Bearer ${tg}`]);
+
+    // Once the stream ended: G cools for 5 minutes (no reset is reported) and the session moves to H.
+    await eventually(async () => (await sessionRow(id)).pool_account_id === h, 5_000);
+    const row = await accountRow(g);
+    const until = new Date(row.cooldown_until).getTime();
+    expect(until).toBeGreaterThanOrEqual(startedAt + 300_000);
+    expect(until).toBeLessThan(Date.now() + 300_000 + 1_000);
+    expect(row.limit_reason).toBe("usage_limit");
+    expect(await switchedEvents(id)).toMatchObject([{ fromLabel: "G", toLabel: "H", reason: "limit" }]);
+    expect(await auditOf("account_pool.switched", id)).toHaveLength(1);
+
+    // The failed request is counted once, on G (it answered); the next request goes to H and is counted there.
+    await eventually(async () => (await usageRows(id)).length >= 1, 5_000);
+    const failed = await usageRows(id);
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ pool_account_id: g, backend: "pool_chatgpt", estimated: true });
+
+    const next = await responses(jwt);
+    expect(next.status).toBe(200);
+    await next.text();
+    expect(stack.fake.requests("responses").at(-1)!.headers.authorization).toBe(`Bearer ${th}`);
+    await eventually(async () => (await usageRows(id)).length >= 2, 5_000);
+    await settle();
+    const rows = await usageRows(id);
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({ pool_account_id: h, estimated: false });
+    const stored = JSON.stringify([rows, await auditOf("account_pool.limited", id)]);
+    for (const token of SEEN) expect(stored).not.toContain(token);
+  });
+
+  it("a transient throttle passes through with its retry-after and cools nothing (Pitfall 7)", async () => {
+    const a = await addToken("A", TA);
+    await addToken("B", TB);
+    const { id, jwt } = await startProxied();
+    await stack.upstream.setBehaviour("anthropic", TA, "throttle_429", 1);
+    const before = stack.fake.requests("anthropic").length;
+
+    const res = await messages(jwt);
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("1");
+    expect(((await res.json()) as Json).error.type).toBe("rate_limit_error");
+    expect(anthropicBearers(before)).toEqual([`Bearer ${TA}`]);
+    await settle();
+    const row = await accountRow(a);
+    expect(row.cooldown_until).toBeNull();
+    expect(row.credential_state).toBe("ok");
+    expect((await sessionRow(id)).pool_account_id).toBe(a);
+    expect(await switchedEvents(id)).toEqual([]);
+    expect(await auditOf("account_pool.limited", id)).toEqual([]);
+  });
+
+  it("a 401 authentication_error marks A needs_sign_in and the same request is retried on B", async () => {
+    const a = await addToken("A", TA);
+    const b = await addToken("B", TB);
+    const { id, jwt } = await startProxied();
+    await stack.upstream.setBehaviour("anthropic", TA, "auth_401", 1);
+    const before = stack.fake.requests("anthropic").length;
+
+    const res = await messages(jwt);
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(anthropicBearers(before)).toEqual([`Bearer ${TA}`, `Bearer ${TB}`]);
+    const row = await accountRow(a);
+    expect(row.credential_state).toBe("needs_sign_in");
+    expect(row.cooldown_until).toBeNull();
+    expect((await sessionRow(id)).pool_account_id).toBe(b);
+    expect(await switchedEvents(id)).toMatchObject([{ fromLabel: "A", toLabel: "B", reason: "unavailable" }]);
+    expect(await auditOf("account_pool.limited", id)).toMatchObject([
+      { metadata: { reason: "auth_failed" } },
+    ]);
+  });
+
+  it("at most three switches per request: with A, B, C and D all limited the fourth answer passes through", async () => {
+    const ids = [
+      await addToken("A", TA),
+      await addToken("B", TB),
+      await addToken("C", TC),
+      await addToken("D", TD),
+    ];
+    const { id, jwt } = await startProxied();
+    for (const t of TOKENS) await stack.upstream.setBehaviour("anthropic", t, "limit_429", 1);
+    const before = stack.fake.requests("anthropic").length;
+
+    const res = await messages(jwt);
+    expect(res.status).toBe(429);
+    const retryAfter = Number(res.headers.get("retry-after"));
+    expect(retryAfter).toBeGreaterThan(0);
+    expect(retryAfter).toBeLessThanOrEqual(60);
+    expect(res.headers.get("anthropic-ratelimit-unified-status")).toBe("rejected");
+    expect(((await res.json()) as Json).error.type).toBe("rate_limit_error");
+    expect(anthropicBearers(before)).toEqual(TOKENS.map((t) => `Bearer ${t}`));
+
+    const switched = await auditOf("account_pool.switched", id);
+    expect(switched.map((r) => [r.metadata.fromLabel, r.metadata.toLabel])).toEqual([
+      ["A", "B"],
+      ["B", "C"],
+      ["C", "D"],
+    ]);
+    expect(await switchedEvents(id)).toHaveLength(3);
+    // Every account that answered with its limit cools; the session stays on the last one tried.
+    for (const accountId of ids) expect((await accountRow(accountId)).cooldown_until).not.toBeNull();
+    expect((await sessionRow(id)).pool_account_id).toBe(ids[3]);
+  });
+
+  it("a device's session.account_limited frame changes nothing for a proxied session (Pitfall 4)", async () => {
+    const a = await addToken("A", TA);
+    await addToken("B", TB);
+    const { id } = await startProxied();
+    device.send({
+      type: "session.account_limited",
+      sessionId: id,
+      promptId: null,
+      accountId: a,
+      reason: "five_hour",
+      resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+      at: new Date().toISOString(),
+    });
+    await settle();
+    const row = await accountRow(a);
+    expect(row.cooldown_until).toBeNull();
+    expect(row.limit_reason).toBeNull();
+    expect((await sessionRow(id)).pool_account_id).toBe(a);
+    expect(await switchedEvents(id)).toEqual([]);
+    expect(await auditOf("account_pool.limited", id)).toEqual([]);
+  });
+
+  it("the same frame still cools the account of a 07.18 token session on a device without the proxy", async () => {
+    const a = await addToken("A", TA);
+    await addToken("B", TB);
+    const { id, accountId } = await startProxied(
+      "claude-code",
+      { device: legacy, projectId: legacyProjectId },
+      "token",
+    );
+    expect(accountId).toBe(a);
+    const resetsAt = new Date(Date.now() + 3_600_000);
+    legacy.send({
+      type: "session.account_limited",
+      sessionId: id,
+      promptId: null,
+      accountId: a,
+      reason: "five_hour",
+      resetsAt: resetsAt.toISOString(),
+      at: new Date().toISOString(),
+    });
+    await eventually(async () => (await accountRow(a)).cooldown_until !== null, 5_000);
+    const row = await accountRow(a);
+    expect(new Date(row.cooldown_until).toISOString()).toBe(resetsAt.toISOString());
+    expect(row.limit_reason).toBe("five_hour");
+    expect(await auditOf("account_pool.limited", id)).toHaveLength(1);
   });
 });
