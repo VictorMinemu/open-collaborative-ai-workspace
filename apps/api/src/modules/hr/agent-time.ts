@@ -12,18 +12,23 @@ import {
   type HrMyTime,
   type HrTimeAnomalyCode,
   type HrTimeBody,
+  type HrTimeProposal,
   type HrToolAnswer,
   type HrToolRefusal,
   isScheduledDay,
   periodBounds,
 } from "@ocw/contracts";
-import { hrPeople, type Tx } from "@ocw/db";
+import { hrPeople, type Tx, withSavepoint } from "@ocw/db";
 import { eq } from "drizzle-orm";
+import type { Core } from "../../core";
+import { HttpError } from "../../lib/errors";
 import type { PermissionService } from "../organization";
-import { myAbsences } from "./absences";
+import { myAbsences, openAbsenceDecision, proposeAbsence } from "./absences";
 import { decideHr, withHrLens } from "./access";
 import { databaseNow } from "./clock";
-import { loadTimePerson, ownTimePerson, type TimePerson } from "./corrections";
+import { loadTimePerson, openCorrectionRequest, ownTimePerson, type TimePerson } from "./corrections";
+import { hrApprovals } from "./payouts";
+import type { ProposingTurn } from "./proposals";
 import { readHrSettingsRow } from "./settings";
 import { fitText, periodName } from "./text";
 import { dayView, myTime } from "./time-day";
@@ -40,6 +45,16 @@ import { localDateOf } from "./time-zone";
  * Every number comes from the 06/09/10 services (`dayView`, `myTime`, `loadTimeFacts`, `myAbsences`); durations are
  * written by `formatMinutes` and half days by `formatHalves` / `workingDaysText`, so the model never adds up hours or
  * days (D-07). The month's anomalies are the contract's own `dayAnomalies`, the function the engine applies.
+ *
+ * `propose` (RD-08, PD-09 … PD-11) handles the three `HrTimeProposal` kinds `agent-service.ts` parsed: every write is a
+ * card a person decides, posted in the turn's own conversation (the asker's 1:1 DM) in reply to their message.
+ * - `time.correct` of the asker's own day: `openCorrectionRequest` at the person's step (only they confirm; a
+ *   pay-relevant day then moves to a manager who is not them). Any member with an HR person may ask.
+ * - `time.correct` naming someone else: an HR manager's, under the lens, at the manager's step for that manager.
+ * - `absence.request`: only the asker's own (`proposeAbsence`, an `hr.absence_request` card they confirm).
+ * - `absence.decide`: an HR manager's second `hr.absence_decide` card (`openAbsenceDecision`), never on their own time
+ *   off.
+ * Each entry point runs in a savepoint, so a refusal leaves nothing behind, and its error becomes the fixed refusal.
  */
 
 /** Who asks, as the route decided it (the shape of `HrAsker` in `agent-service.ts`). */
@@ -256,12 +271,64 @@ async function absencesText(tx: Tx, person: TimePerson, year: number | undefined
   );
 }
 
+/** What the route adds to a time proposal: the stored turn and whether it read outside content (the card warns). */
+export interface TimeProposeContext {
+  turn: ProposingTurn;
+  tainted: boolean;
+}
+
 export interface HrTimeAgent {
   time(tx: Tx, asker: TimeAsker, body: HrTimeBody): Promise<HrToolAnswer>;
   absences(tx: Tx, asker: TimeAsker, body: HrAbsencesBody): Promise<HrToolAnswer>;
+  propose(tx: Tx, asker: TimeAsker, proposal: HrTimeProposal, ctx: TimeProposeContext): Promise<HrToolAnswer>;
 }
 
-export function createHrTimeAgent(perms: PermissionService): HrTimeAgent {
+const CONFIRM_CHANGE = "I put the change on a card for you to confirm.";
+const CONFIRM_REQUEST = "I put the request on a card for you to confirm.";
+const DECIDE = "I put it on a card for you to decide.";
+
+/** A service refusal as the fixed refusal the model reads; null = not a refusal (it propagates). */
+export function refusalOf(err: unknown): HrToolRefusal | null {
+  if (!(err instanceof HttpError) || err.statusCode >= 500) return null;
+  switch (err.code) {
+    case "future_time":
+    case "correction_invalid":
+    case "absence_overlap":
+    case "not_pending":
+    case "no_account":
+    case "manager_only":
+      return err.code;
+    case "absence_closed":
+      return "not_pending";
+    // Nobody decides their own time off (another HR manager does).
+    case "own_absence":
+      return "manager_only";
+    case "person_not_found":
+    case "absence_not_found":
+      return "not_found";
+    default:
+      // A void of an event not on that day, an unknown type or break type, a range without a working day.
+      return "invalid";
+  }
+}
+
+/** Runs one entry point in a savepoint: its approval on success, else the refusal (and nothing written). */
+async function attempt(
+  tx: Tx,
+  open: (sp: Tx) => Promise<{ approvalId: string }>,
+  text: string,
+): Promise<HrToolAnswer> {
+  try {
+    const { approvalId } = await withSavepoint(tx, open, () => true);
+    return { ok: true, text, personal: true, approvalId };
+  } catch (err) {
+    const code = refusalOf(err);
+    if (code === null) throw err;
+    return no(code);
+  }
+}
+
+export function createHrTimeAgent(core: Core, perms: PermissionService): HrTimeAgent {
   /**
    * The subject of a read: the asker's own person (no `personId`, or their own), read as them; anyone else only for
    * an HR manager, under the lens. `manager_only` for a member naming someone else; `not_found` for no such person.
@@ -286,7 +353,92 @@ export function createHrTimeAgent(perms: PermissionService): HrTimeAgent {
     });
   }
 
+  async function propose(
+    tx: Tx,
+    asker: TimeAsker,
+    proposal: HrTimeProposal,
+    ctx: TimeProposeContext,
+  ): Promise<HrToolAnswer> {
+    if (!asker.dm) return no("personal_dm_only");
+    const { turn, tainted } = ctx;
+    const approvals = hrApprovals(core);
+    // The card goes to the turn's own conversation (the asker's 1:1 DM), in reply to the message that asked.
+    const card = { conversationId: turn.conversationId, inReplyToMessageId: turn.messageId };
+    const by = { requestedByAgentId: turn.agentId, eventId: turn.eventId };
+    const isManager = () => decideHr(tx, perms, asker.userId, "hr.manage");
+
+    switch (proposal.kind) {
+      case "time.correct": {
+        const own = await ownTimePerson(tx, asker.userId);
+        const correction = (personId: string, step: "person" | "manager") => ({
+          ...by,
+          personId,
+          date: proposal.date,
+          change: { add: proposal.add, voidIds: proposal.voidIds },
+          reason: proposal.reason,
+          via: "agent" as const,
+          step,
+          requestedByUserId: asker.userId,
+          tainted,
+          card,
+        });
+        if (proposal.personId === undefined || proposal.personId === own?.id) {
+          if (!own) return no("not_found");
+          return attempt(
+            tx,
+            (sp) => openCorrectionRequest(core, approvals, sp, correction(own.id, "person")),
+            CONFIRM_CHANGE,
+          );
+        }
+        if (!(await isManager())) return no("manager_only");
+        const personId = proposal.personId;
+        return withHrLens(tx, perms, asker.userId, () =>
+          attempt(
+            tx,
+            (sp) => openCorrectionRequest(core, approvals, sp, correction(personId, "manager")),
+            CONFIRM_CHANGE,
+          ),
+        );
+      }
+      case "absence.request": {
+        const own = await ownTimePerson(tx, asker.userId);
+        if (!own) return no("not_found");
+        const { kind: _kind, ...body } = proposal;
+        return attempt(
+          tx,
+          (sp) =>
+            proposeAbsence(core, approvals, sp, {
+              ...by,
+              personId: own.id,
+              body,
+              requestedByUserId: asker.userId,
+              tainted,
+              card,
+            }),
+          CONFIRM_REQUEST,
+        );
+      }
+      case "absence.decide": {
+        if (!(await isManager())) return no("manager_only");
+        return withHrLens(tx, perms, asker.userId, () =>
+          attempt(
+            tx,
+            (sp) =>
+              openAbsenceDecision(core, approvals, sp, {
+                ...by,
+                absenceId: proposal.absenceId,
+                managerUserId: asker.userId,
+                card,
+              }),
+            DECIDE,
+          ),
+        );
+      }
+    }
+  }
+
   return {
+    propose,
     time: (tx, asker, body) => asSubject(tx, asker, body.personId, (p) => timeText(tx, p, body)),
     absences: (tx, asker, body) => asSubject(tx, asker, body.personId, (p) => absencesText(tx, p, body.year)),
   };
