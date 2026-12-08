@@ -392,7 +392,9 @@ const escalationJobs = (questionId: string) =>
     [questionId],
   );
 const handleOf = async (userId: string) =>
-  ((await rows("select email from app.org_members where user_id = $1", [userId]))[0]!.email as string).split("@")[0]!;
+  ((await rows("select email from app.org_members where user_id = $1", [userId]))[0]!.email as string).split(
+    "@",
+  )[0]!;
 
 describe("after 24 h: a presence-only question to the team and a notice to the managers (D-05, D-27, PD-22)", () => {
   const q = async (p: Person) => (await questionsOf(p.personId))[0]!;
@@ -421,7 +423,10 @@ describe("after 24 h: a presence-only question to the team and a notice to the m
     }
     expect((await escalationJobs((await q(eli)).id)).map((j) => j.step)).toEqual(["presence"]);
     for (const p of [fay, gus, hal, cy]) {
-      expect((await escalationJobs((await q(p)).id)).map((j) => j.step), p.name).toEqual(["managers_unclosed"]);
+      expect(
+        (await escalationJobs((await q(p)).id)).map((j) => j.step),
+        p.name,
+      ).toEqual(["managers_unclosed"]);
     }
   });
 
@@ -488,7 +493,9 @@ describe("after 24 h: a presence-only question to the team and a notice to the m
     expect(
       (await admin.request("PATCH", "/api/v1/hr/settings", { managersConversationId: leads })).status,
     ).toBe(200);
-    await su.query("update app.hr_settings set workers_conversation_id = null where organization_id = $1", [orgId]);
+    await su.query("update app.hr_settings set workers_conversation_id = null where organization_id = $1", [
+      orgId,
+    ]);
     try {
       const kimQ = await q(kim);
       const leeQ = await q(lee);
