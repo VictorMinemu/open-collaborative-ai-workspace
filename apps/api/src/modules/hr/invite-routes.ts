@@ -16,8 +16,8 @@ import { HttpError } from "../../lib/errors";
 import { createMailer } from "../../lib/mailer";
 import type { InvitationService } from "../identity";
 import { invitationResource, orgResource, type PermissionService } from "../organization";
-import { requireHrManager, userOf, withHrLens } from "./access";
-import { uniqueViolationOn } from "./onboarding";
+import { requireHrManager, sameId, userOf, withHrLens } from "./access";
+import { heldByAnother, lockForInvite, revokeUnheld, uniqueViolationOn } from "./onboarding";
 import { localDay, mayInvite } from "./onboarding-notify";
 import { invitationStateOf, type PersonRow, requirePerson } from "./people";
 import { latestConfirmed, profileFields, valuesOf } from "./profile";
@@ -53,12 +53,11 @@ export const HR_INVITES_PER_MINUTE = 5;
 /** Invitation emails a user may send in a minute. */
 export const HR_INVITE_EMAILS_PER_MINUTE = 5;
 
-const sameId = (a: string | null | undefined, b: string | null | undefined) =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase();
-
 const refused = (status: number, code: string, message: string) => new HttpError(status, code, message);
 const alreadyLinked = () =>
   refused(409, "already_linked", "This person is already linked to a workspace account");
+const invitationTaken = () =>
+  refused(409, "invitation_taken", "Another person already has the invitation for that email");
 
 /** No line breaks or control characters in a mail header or a plain line (an organization's name). */
 const oneLine = (s: string) =>
@@ -94,7 +93,10 @@ export function inviteEmail(p: { organization: string; link: string; expiresOn: 
   return { subject: `You're invited to ${org}`, text, html };
 }
 
-type Invitations = Pick<InvitationService, "createInvitation" | "findPending" | "getInvitation">;
+type Invitations = Pick<
+  InvitationService,
+  "createInvitation" | "findPending" | "getInvitation" | "revokeInvitation"
+>;
 
 /** The view's `mailerAvailable`: `createMailer(env) !== null`, without building a transport to ask. */
 export const mailerConfigured = (env: Pick<Core["env"], "OCW_SMTP_URL">): boolean =>
@@ -262,6 +264,16 @@ export function registerHrInviteRoutes(
       if (!(await mayInvite({ core, perms, invitations: deps.invitations }, auth, email))) {
         throw refused(403, "not_allowed", "You can't send workspace invitations");
       }
+      // Code review WR-07: another person's pending invitation for this address is refused before identity refreshes
+      // it in place (its inviter and expiry would change for a person this request cannot store it on).
+      const pending = await deps.invitations.findPending(auth, email);
+      if (
+        pending &&
+        !sameId(pending.id, person.invitationId) &&
+        (await asManager(req, (tx) => heldByAnother(tx, pending.id, person.id)))
+      ) {
+        throw invitationTaken();
+      }
       let invitation: Invitation;
       try {
         invitation = await deps.invitations.createInvitation(auth, { email, role: "standard" });
@@ -273,38 +285,45 @@ export function registerHrInviteRoutes(
         }
         throw err;
       }
-      await asManager(req, async (tx) => {
-        let stored: { id: string }[];
-        try {
-          stored = await tx
-            .update(hrPeople)
-            .set({
-              invitationId: invitation.id,
-              invitedAt: sql`now()`,
-              inviteExpiresAt: invitation.expiresAt,
-              inviteIssue: null,
-            })
-            .where(and(eq(hrPeople.id, person.id), isNull(hrPeople.userId)))
-            .returning({ id: hrPeople.id });
-        } catch (err) {
-          // Another person already holds this invitation (two people, one address).
-          if (uniqueViolationOn(err) === "hr_people_invitation_uq") {
-            throw refused(
-              409,
-              "invitation_taken",
-              "Another person already has the invitation for that email",
-            );
+      // WR-07: a new invitation (not a refresh of one that existed) that cannot be stored on the person is revoked.
+      const fresh = !pending || !sameId(pending.id, invitation.id);
+      try {
+        await asManager(req, async (tx) => {
+          // The person locked and still as read: two managers inviting at once store one invitation (WR-07).
+          const lock = await lockForInvite(tx, person);
+          if (lock === "linked") throw alreadyLinked();
+          if (lock === "changed") {
+            throw refused(409, "invite_changed", "Someone else just invited this person. Reload the page.");
           }
-          throw err;
-        }
-        if (stored.length === 0) throw alreadyLinked();
-        await core.audit.record(tx, {
-          action: "hr.invite_created",
-          resourceType: "hr_person",
-          resourceId: person.id,
-          metadata: { personId: person.id, refreshed: sameId(person.invitationId, invitation.id) },
+          let stored: { id: string }[];
+          try {
+            stored = await tx
+              .update(hrPeople)
+              .set({
+                invitationId: invitation.id,
+                invitedAt: sql`now()`,
+                inviteExpiresAt: invitation.expiresAt,
+                inviteIssue: null,
+              })
+              .where(and(eq(hrPeople.id, person.id), isNull(hrPeople.userId)))
+              .returning({ id: hrPeople.id });
+          } catch (err) {
+            // Another person already holds this invitation (two people, one address).
+            if (uniqueViolationOn(err) === "hr_people_invitation_uq") throw invitationTaken();
+            throw err;
+          }
+          if (stored.length === 0) throw alreadyLinked();
+          await core.audit.record(tx, {
+            action: "hr.invite_created",
+            resourceType: "hr_person",
+            resourceId: person.id,
+            metadata: { personId: person.id, refreshed: sameId(person.invitationId, invitation.id) },
+          });
         });
-      });
+      } catch (err) {
+        if (fresh) await revokeUnheld(deps.invitations, auth, invitation.id);
+        throw err;
+      }
       return readView(req, person.id);
     },
   );

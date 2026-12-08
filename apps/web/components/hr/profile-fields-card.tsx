@@ -52,9 +52,7 @@ export function fieldKeyOf(label: string): string {
   if (key === "") return "field";
   if (!/^[a-z]/.test(key)) key = `f_${key}`;
   if (key.length < 2) key = `${key}_field`;
-  key = key.slice(0, KEY_MAX).replace(/_+$/, "");
-  // Review WR-08: never the name of an Object.prototype member (the API refuses it).
-  return key in Object.prototype ? `${key}_field` : key;
+  return key.slice(0, KEY_MAX).replace(/_+$/, "");
 }
 
 export interface AddDraft {

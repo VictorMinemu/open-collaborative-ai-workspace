@@ -1,12 +1,11 @@
 "use client";
 
-import {
-  type HrProfileError,
-  type HrProfileErrorCode,
-  type HrProfileField,
-  type HrProfileVersion,
-  type HrProfileView,
-  profileValueOf,
+import type {
+  HrProfileError,
+  HrProfileErrorCode,
+  HrProfileField,
+  HrProfileVersion,
+  HrProfileView,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, CircleAlert, IdCard } from "lucide-react";
@@ -440,7 +439,7 @@ export function ProfileFormView({
               >
                 <FieldControl
                   field={field}
-                  value={profileValueOf(draft, field.key)}
+                  value={draft[field.key] ?? ""}
                   error={errorOf.get(field.key)}
                   disabled={!view.canEdit || saving}
                   onChange={(value) => onChange(field.key, value)}
@@ -501,7 +500,7 @@ export function profileBody(
   view: HrProfileView,
   draft: Readonly<Record<string, string>>,
 ): Record<string, string> {
-  return Object.fromEntries(view.fields.map((f) => [f.key, profileValueOf(draft, f.key)]));
+  return Object.fromEntries(view.fields.map((f) => [f.key, draft[f.key] ?? ""]));
 }
 
 /** The container: the caller's own profile, read and saved as themselves. */

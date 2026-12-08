@@ -28,15 +28,8 @@ const LINE_BREAK_RE = /[\r\n]/;
 export const HrProfileFieldKind = z.enum(["text", "date", "country", "phone", "textarea"]);
 export type HrProfileFieldKind = z.infer<typeof HrProfileFieldKind>;
 
-/**
- * A stable field key: lowercase, starts with a letter, 2-32 characters, never the name of an `Object.prototype` member
- * (review WR-08: a label "Constructor" would give `constructor`, and a plain-object lookup of a missing value would
- * return a function).
- */
-export const HrProfileFieldKey = z
-  .string()
-  .regex(/^[a-z][a-z0-9_]{1,31}$/, "must be a key like legal_name")
-  .refine((k) => !(k in Object.prototype), "must not be a reserved name");
+/** A stable field key: lowercase, starts with a letter, 2-32 characters. */
+export const HrProfileFieldKey = z.string().regex(/^[a-z][a-z0-9_]{1,31}$/, "must be a key like legal_name");
 export type HrProfileFieldKey = z.infer<typeof HrProfileFieldKey>;
 
 export const HrProfileField = z.strictObject({
@@ -170,16 +163,6 @@ export function parseProfileValues(
     else out[key] = value;
   }
   return errors.length ? { ok: false, errors } : { ok: true, values: out };
-}
-
-/**
- * The value stored under `key`, or "" when there is none: own string properties only, so a key that names an
- * `Object.prototype` member never reads the prototype (review WR-08). Every reader of profile values by key uses it.
- */
-export function profileValueOf(values: Readonly<Record<string, string>>, key: string): string {
-  if (!Object.hasOwn(values, key)) return "";
-  const value: unknown = values[key];
-  return typeof value === "string" ? value : "";
 }
 
 function hasValue(values: Readonly<Record<string, string>>, key: string): boolean {

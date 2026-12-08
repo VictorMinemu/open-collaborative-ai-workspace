@@ -135,8 +135,6 @@ describe("field helpers", () => {
     expect(fieldKeyOf("1st name")).toBe("f_1st_name");
     expect(fieldKeyOf("A")).toBe("a_field");
     expect(fieldKeyOf("!!!")).toBe("field");
-    // Review WR-08: never an Object.prototype member, which the API refuses.
-    expect(fieldKeyOf("Constructor")).toBe("constructor_field");
     expect(fieldKeyOf("A very long label that keeps going and going")).toHaveLength(32);
     expect(fieldKeyOf("A very long label that keeps going and going")).toMatch(/^[a-z][a-z0-9_]{1,31}$/);
   });

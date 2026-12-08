@@ -26,7 +26,10 @@ export function registerHrJobs(
     approvals: ApprovalService;
     perms: PermissionService;
     online: Pick<OnlineSet, "onlineUserIds">;
-    invitations: Pick<InvitationService, "createInvitation" | "findPending" | "getInvitation">;
+    invitations: Pick<
+      InvitationService,
+      "createInvitation" | "findPending" | "getInvitation" | "revokeInvitation"
+    >;
   },
 ): void {
   const { online, invitations, ...rest } = deps;

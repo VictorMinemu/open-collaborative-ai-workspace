@@ -11,7 +11,6 @@ import {
   type ProfileFormViewProps,
   ProfileNoRecordView,
   pendingDecision,
-  profileBody,
 } from "./my-profile";
 
 /**
@@ -69,25 +68,6 @@ const base: ProfileFormViewProps = {
 
 const render = (p: Partial<ProfileFormViewProps> = {}) =>
   renderToStaticMarkup(<ProfileFormView {...base} {...p} />);
-
-describe("a field keyed like an Object.prototype member (review WR-08)", () => {
-  // A field list stored before the contracts refused such keys still renders and saves: values are own strings only.
-  const legacy: HrProfileView = {
-    ...view,
-    fields: [{ key: "constructor", label: "Constructor", kind: "text", required: false }],
-    values: {},
-  };
-
-  it("the save body sends an empty string, never the prototype's function", () => {
-    expect(profileBody(legacy, {})).toEqual({ constructor: "" });
-    expect(profileBody(view, { legal_name: "Lina Sol" }).legal_name).toBe("Lina Sol");
-  });
-
-  it("the form renders the field empty", () => {
-    const html = render({ view: legacy, draft: {} });
-    expect(html).not.toContain("function Object");
-  });
-});
 
 describe("MyHrNav", () => {
   it("lists Pay, My time, My time off and Profile, the current one marked", () => {

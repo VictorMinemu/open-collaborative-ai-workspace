@@ -1,10 +1,4 @@
-import {
-  HrChange,
-  type HrInviteIssue,
-  type Invitation,
-  missingRequired,
-  profileValueOf,
-} from "@ocw/contracts";
+import { HrChange, type HrInviteIssue, type Invitation, missingRequired } from "@ocw/contracts";
 import { hrPeople, hrProposals, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { AuthContext, Core } from "../../core";
@@ -13,10 +7,10 @@ import { type JobContext, type JobData, lastAttempt } from "../../lib/jobs";
 import { ensureAgentDm } from "../chat";
 import type { InvitationService } from "../identity";
 import { invitationResource, type PermissionService } from "../organization";
-import { liveHrAgentId } from "./access";
+import { liveHrAgentId, sameId } from "./access";
 import { managersConversation } from "./build";
 import { summaryAudience } from "./month-kind";
-import { uniqueViolationOn } from "./onboarding";
+import { heldByAnother, lockForInvite, revokeUnheld, uniqueViolationOn } from "./onboarding";
 import {
   firstNameOf,
   inert,
@@ -67,14 +61,14 @@ import { dayName } from "./text";
 export interface OnboardingNotifyDeps {
   core: Pick<Core, "db" | "audit" | "realtime" | "chatAgent">;
   perms: PermissionService;
-  invitations: Pick<InvitationService, "createInvitation" | "findPending" | "getInvitation">;
+  invitations: Pick<
+    InvitationService,
+    "createInvitation" | "findPending" | "getInvitation" | "revokeInvitation"
+  >;
 }
 
 type OnboardingNotifyData = JobData<"hr.onboarding_notify">;
 type Step = (deps: OnboardingNotifyDeps, data: OnboardingNotifyData, ctx?: JobContext) => Promise<void>;
-
-const sameId = (a: string | null | undefined, b: string | null | undefined) =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 /** PD-05: the invited notice: the person, the expiry day and their panel page, never the link or the email. */
 export function inviteSentText(name: string, expiresOn: string, personId: string): string {
@@ -327,6 +321,16 @@ const inviteStep: Step = async (deps, data, ctx) => {
   };
   if (person.invitationId && (await stillPending(deps, auth, person.invitationId))) return;
   if (!(await mayInvite(deps, auth, email))) return recordIssue(deps, data, "not_allowed");
+  // Code review WR-07: another person's pending invitation for this address is refused before identity refreshes it
+  // in place (its inviter and expiry would change for a person this step cannot store it on).
+  const pending = await deps.invitations.findPending(auth, email);
+  if (
+    pending &&
+    !sameId(pending.id, person.invitationId) &&
+    (await deps.core.db.withTenant(tenant, (tx) => heldByAnother(tx, pending.id, person.id)))
+  ) {
+    return recordIssue(deps, data, "failed", "invitation_taken");
+  }
 
   let invitation: Invitation;
   try {
@@ -339,7 +343,9 @@ const inviteStep: Step = async (deps, data, ctx) => {
     if (lastAttempt(ctx)) return recordIssue(deps, data, "failed");
     throw err;
   }
-  const taken = await deps.core.db.withTenant(tenant, async (tx) => {
+  const outcome = await deps.core.db.withTenant(tenant, async (tx): Promise<"stored" | "taken" | "stale"> => {
+    // WR-07: the person locked and still as read (no account, the same stored invitation), else nothing is stored.
+    if ((await lockForInvite(tx, person)) !== "ok") return "stale";
     // Another person already holds this invitation (two hires with one email): its own savepoint, then a code.
     const stored = await withSavepoint(
       tx,
@@ -363,8 +369,8 @@ const inviteStep: Step = async (deps, data, ctx) => {
       },
       (r) => r.ok,
     );
-    if (!stored.ok) return true;
-    if (stored.count === 0) return false;
+    if (!stored.ok) return "taken";
+    if (stored.count === 0) return "stale";
     await deps.core.audit.record(tx, {
       action: "hr.invite_created",
       resourceType: "hr_person",
@@ -378,9 +384,13 @@ const inviteStep: Step = async (deps, data, ctx) => {
       body: inviteSentText(person.displayName, localDay(invitation.expiresAt, zone), person.id),
       idempotencyKey: `hr:invite:${person.id}:${invitation.id}:${invitation.expiresAt}`,
     });
-    return false;
+    return "stored";
   });
-  if (taken) await recordIssue(deps, data, "failed", "invitation_taken");
+  if (outcome === "stored") return;
+  // WR-07: a new invitation (not a refresh of one that existed) that no person holds is revoked.
+  if (!pending || !sameId(pending.id, invitation.id))
+    await revokeUnheld(deps.invitations, auth, invitation.id);
+  if (outcome === "taken") await recordIssue(deps, data, "failed", "invitation_taken");
 };
 
 /**
@@ -433,7 +443,7 @@ const profileAskStep: Step = async (deps, data) => {
       });
     }
     const values = await currentProfile(tx, person.id);
-    const labels = fields.filter((f) => profileValueOf(values, f.key).trim() === "").map((f) => f.label);
+    const labels = fields.filter((f) => (values[f.key] ?? "").trim() === "").map((f) => f.label);
     if (labels.length === 0) return tellProfileStatus(deps, tx, person, "profile_ask");
     await tellInDm(deps, tx, {
       personId: person.id,
