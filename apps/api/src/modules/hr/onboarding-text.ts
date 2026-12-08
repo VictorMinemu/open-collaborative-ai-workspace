@@ -5,14 +5,10 @@
  * and labels are made markdown-inert first, so they can never add a link, an image or emphasis to the message.
  */
 
-/**
- * Markdown-inert text: a stored name or label never becomes a link, an image, an autolink or emphasis in the agent's
- * message. Parentheses stay as typed (a label like "Emergency contact (name and phone)"): without an unescaped `[`
- * they can never form a link.
- */
-export const inert = (v: string): string => v.replace(/[\\`*_[\]<>~|!#]/g, (c) => `\\${c}`);
+import { clip, inert } from "./inert";
 
-const clip = (v: string, max: number): string => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
+/** The one markdown-inert rule (`inert.ts`), re-exported for the onboarding callers (review WR-01, IN-01). */
+export { inert };
 
 /** Labels as one list (each bounded; the field list itself is bounded by the contracts). */
 const labelList = (labels: readonly string[]): string => labels.map((l) => inert(clip(l, 60))).join(", ");

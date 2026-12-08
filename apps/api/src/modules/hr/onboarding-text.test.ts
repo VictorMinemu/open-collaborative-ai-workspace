@@ -49,7 +49,7 @@ describe("onboarding sentences (D-01, D-22, PD-08)", () => {
   it("stored names and labels stay markdown-inert (never a link or an image)", () => {
     const text = profileStatusText({ name: "[Eve](https://evil.example)", missing: ["![x](y)"] });
     expect(text).not.toMatch(/(^|[^\\])\[Eve\]\(/);
-    expect(text).toContain("\\[Eve\\](https://evil.example)");
+    expect(text).toContain("\\[Eve\\](https:\u2060//evil.example)");
     expect(text).toContain("\\!\\[x\\](y)");
     expect(profileStatusText({ name: "Lina Sol", missing: ["Emergency contact (name and phone)"] })).toBe(
       "Lina Sol's profile is missing: Emergency contact (name and phone).",
