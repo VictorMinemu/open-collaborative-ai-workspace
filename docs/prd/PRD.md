@@ -1833,6 +1833,13 @@ The router will decide the account according to:
 
 It will not be limited to simple round robin.
 
+**Work Zone model proxy (ADR-0055).** For Work Zone sessions this router runs in the API's model proxy. The Claude Code
+and Codex CLIs on a device send their model requests to the API, never to the provider. The proxy picks the pool
+account by the pool's strategy (sticky per session), attaches the account's credential server-side and forwards to a
+fixed provider host. It fails over to the next account when a limit is hit before the first byte, and records usage
+per generation without content. Devices hold no account credential and need no CLI sign-in. A device whose app is too
+old for the proxy says "Update OCW on this device to use the account pool".
+
 ---
 
 ### 56. Provider Account State
