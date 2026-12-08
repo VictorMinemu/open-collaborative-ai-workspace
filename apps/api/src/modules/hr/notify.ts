@@ -232,10 +232,15 @@ export const IMPORT_PREVIEW_POINTER = "Review it and confirm it in HR › People
  * import no longer previewed posts nothing. A refused post (no agent, the Bots module off) is audited
  * `hr.import_unposted { importId, code }` and never fails the job: the panel shows the same preview.
  */
-async function postImportPreview(deps: NotifyDeps, data: { organizationId: string; importId: string }) {
+async function postImportPreview(
+  deps: NotifyDeps,
+  data: { organizationId: string; importId: string; previewHash?: string | undefined },
+) {
   await deps.core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
     const [imp] = await tx.select().from(hrImports).where(eq(hrImports.id, data.importId)).limit(1);
     if (imp?.status !== "previewed" || imp.previewHash === null || imp.createdBy === null) return;
+    // Review WR-02: a job for a preview the manager has since replaced posts nothing.
+    if (data.previewHash !== undefined && data.previewHash !== imp.previewHash) return;
     const parsed = HrImportPreview.safeParse(imp.preview);
     if (!parsed.success) return;
     const target = imp.createdBy;
@@ -295,7 +300,11 @@ export async function runNotify(deps: NotifyDeps, data: HrNotifyData): Promise<v
   }
   if (data.step === "import_preview") {
     if (data.importId !== undefined) {
-      await postImportPreview(deps, { organizationId: data.organizationId, importId: data.importId });
+      await postImportPreview(deps, {
+        organizationId: data.organizationId,
+        importId: data.importId,
+        previewHash: data.previewHash,
+      });
     }
     return;
   }

@@ -83,6 +83,11 @@ export const JOB_QUEUES = {
       questionId: Id.nullable(),
       // Phase 07.21: optional so every 07.19 producer's payload still parses; required for `import_preview`.
       importId: Id.optional(),
+      // 07.21 review WR-02: the preview this job explains; a newer stored preview supersedes it (nothing posts).
+      previewHash: z
+        .string()
+        .regex(/^[0-9a-f]{64}$/)
+        .optional(),
     })
     .strict()
     .refine((d) => d.step !== "import_preview" || d.importId !== undefined, {
