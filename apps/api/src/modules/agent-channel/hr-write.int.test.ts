@@ -1,12 +1,17 @@
-import { HR_TOOL_SENTENCES } from "@ocw/contracts";
+import { addDays, HR_TOOL_SENTENCES } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { addPerson } from "../../testing-hr";
 import { type HrAgentStack, type Json, startHrAgentStack } from "../../testing-hr-agent";
+import { TAINTED_WARNING } from "../hr/change-kind";
+import { localDateOf } from "../hr/time-zone";
 
 /**
  * 07.19-17 (HRC-08; D-26, D-30, D-36, D-39, PD-18, PD-19; ADR-0054): the HR agent's two write tools on the Agent
  * Channel API. `ocw_hr_propose` stores an `hr.change` proposal and posts ONE `hr` card in the manager's DM; nothing
  * changes until a manager confirms it. `ocw_hr_ask` sends a manager's question to a person as an attributed platform
- * post. Real PostgreSQL + pg-boss; every name and amount is fictional.
+ * post. 07.20-14 (HRT-02, HRT-05; D-07, D-32, RD-08, PD-09 … PD-11): the same tool turns a person's clock fix or
+ * time-off request into a card that person confirms, and a manager's correction or decision into a card in the manager's
+ * DM. Real PostgreSQL + pg-boss; every name and amount is fictional.
  */
 
 let s: HrAgentStack;
@@ -327,5 +332,274 @@ describe("ocw_hr_ask: a manager's question to a person, as the platform (D-30, P
     expect(member.body).toEqual(refused("manager_only"));
     const channel = await hrCall("ask", await adaChannel(), { personId: s.people.mara, question: QUESTION });
     expect(channel.body).toEqual(refused("personal_dm_only"));
+  });
+});
+
+describe("07.20-14: ocw_hr_propose for the clock and time off, confirmed on a card (D-07, D-32, RD-08)", () => {
+  let today: string;
+  let yesterday: string;
+  let twoDaysAgo: string;
+  let maraDmId: string;
+  let maraAbsenceId: string;
+
+  const xaviTurn = async () => s.turnOf(s.xavi, await s.dmWith(s.xavi, s.agentId), s.agentId);
+  const approvalOf = async (id: string) =>
+    (
+      await rows(
+        `select a.kind, a.status, a.resource_id, a.requested_for_user_id, a.card_warnings, m.conversation_id
+           from app.approval_requests a left join app.messages m on m.id = a.card_message_id where a.id = $1`,
+        [id],
+      )
+    )[0]!;
+  const correctionOf = async (approvalId: string) =>
+    (
+      await rows(
+        `select id, status, step, via, tainted, requested_by_user_id, requested_by_agent_id
+           from app.hr_time_corrections where approval_request_id = $1`,
+        [approvalId],
+      )
+    )[0]!;
+  const notifyJobs = (key: string, id: string) =>
+    rows("select data from pgboss.job where name = 'hr.time_notify' and data->>$1 = $2 order by created_on", [
+      key,
+      id,
+    ]);
+  const fixClockOut = (date: string, time = "18:00", personId?: string) => ({
+    change: {
+      kind: "time.correct",
+      ...(personId ? { personId } : {}),
+      date,
+      add: [{ kind: "clock_out", time }],
+      voidIds: [],
+      reason: "Left at six",
+    },
+  });
+  const statusOf = async (table: "hr_time_corrections" | "hr_absences", id: string) =>
+    (await rows(`select status from app.${table} where id = $1`, [id]))[0]!.status as string;
+
+  beforeAll(async () => {
+    today = localDateOf(new Date(), await s.zoneOf(s.people.mara));
+    yesterday = addDays(today, -1);
+    twoDaysAgo = addDays(today, -2);
+    maraDmId = await s.dmWith(s.mara, s.agentId);
+    await s.tap(s.people.mara, "clock_in", yesterday, "09:00");
+    await s.tap(s.people.xavi, "clock_in", yesterday, "09:00");
+    await s.tap(s.people.mara, "clock_in", twoDaysAgo, "09:00");
+  });
+
+  it("Mara's own time.correct: an hr.time_correct card in her DM, decided by her, applied on her monitor day", async () => {
+    const res = await hrCall("propose", await maraTurn(), fixClockOut(yesterday));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      ok: true,
+      personal: true,
+      text: "I put the change on a card for you to confirm.",
+    });
+    const approvalId = res.body!.approvalId as string;
+    expect(await approvalOf(approvalId)).toMatchObject({
+      kind: "hr.time_correct",
+      status: "pending",
+      requested_for_user_id: s.maraId,
+      conversation_id: maraDmId,
+      card_warnings: [],
+    });
+    const correction = await correctionOf(approvalId);
+    expect(correction).toMatchObject({
+      status: "pending",
+      step: "person",
+      via: "agent",
+      tainted: false,
+      requested_by_user_id: s.maraId,
+      requested_by_agent_id: s.agentId,
+    });
+    const [card] = await rows(
+      `select c.fields from app.approval_requests a join app.message_cards c on c.message_id = a.card_message_id
+        where a.id = $1`,
+      [approvalId],
+    );
+    expect(card!.fields).toEqual(
+      expect.arrayContaining([{ label: "Requested by", value: "Mara Quill, via the HR agent" }]),
+    );
+    // A manager cannot decide the person's step; Mara confirms and it applies at once.
+    expect((await decide(approvalId, "approved", s.admin)).status).toBe(404);
+    const confirm = await decide(approvalId, "approved", s.mara);
+    expect(confirm.status, JSON.stringify(confirm.body)).toBe(200);
+    expect(await statusOf("hr_time_corrections", correction.id)).toBe("applied");
+    expect(
+      await rows("select kind from app.hr_time_events where correction_id = $1 and kind = 'clock_out'", [
+        correction.id,
+      ]),
+    ).toHaveLength(1);
+  });
+
+  it("Xavi's own correction on a deduct day: his Confirm moves it to a manager", async () => {
+    const res = await hrCall("propose", await xaviTurn(), fixClockOut(yesterday, "17:00"));
+    expect(res.body).toMatchObject({ ok: true });
+    const approvalId = res.body!.approvalId as string;
+    const correction = await correctionOf(approvalId);
+    expect((await decide(approvalId, "approved", s.xavi)).status).toBe(200);
+    const [after] = await rows("select status, step from app.hr_time_corrections where id = $1", [
+      correction.id,
+    ]);
+    expect(after).toEqual({ status: "pending", step: "manager" });
+    expect((await notifyJobs("correctionId", correction.id)).map((j) => j.data.step)).toContain(
+      "correction_review",
+    );
+  });
+
+  it("a manager's time.correct about Mara: a card in the manager's DM, applied at once, Mara told", async () => {
+    const res = await hrCall("propose", await adaTurn(), fixClockOut(twoDaysAgo, "17:30", s.people.mara));
+    expect(res.body).toMatchObject({ ok: true, text: "I put the change on a card for you to confirm." });
+    const approvalId = res.body!.approvalId as string;
+    expect(await approvalOf(approvalId)).toMatchObject({
+      kind: "hr.time_correct",
+      requested_for_user_id: s.adminId,
+      conversation_id: adaDmId,
+    });
+    const correction = await correctionOf(approvalId);
+    expect(correction).toMatchObject({ step: "manager", requested_by_user_id: s.adminId });
+    expect((await decide(approvalId, "approved", s.admin)).status).toBe(200);
+    expect(await statusOf("hr_time_corrections", correction.id)).toBe("applied");
+    expect((await notifyJobs("correctionId", correction.id)).map((j) => j.data.step)).toContain(
+      "time_corrected",
+    );
+  });
+
+  it("Mara's absence.request: a proposed absence and an hr.absence_request card she confirms", async () => {
+    const res = await hrCall("propose", await maraTurn(), {
+      change: { kind: "absence.request", typeKey: "vacation", from: "2031-06-02", to: "2031-06-03" },
+    });
+    expect(res.body).toMatchObject({
+      ok: true,
+      personal: true,
+      text: "I put the request on a card for you to confirm.",
+    });
+    const approvalId = res.body!.approvalId as string;
+    const approval = await approvalOf(approvalId);
+    expect(approval).toMatchObject({
+      kind: "hr.absence_request",
+      requested_for_user_id: s.maraId,
+      conversation_id: maraDmId,
+    });
+    maraAbsenceId = approval.resource_id as string;
+    const [proposed] = await rows(
+      "select status, via, requested_by_user_id, requested_by_agent_id from app.hr_absences where id = $1",
+      [maraAbsenceId],
+    );
+    expect(proposed).toEqual({
+      status: "proposed",
+      via: "agent",
+      requested_by_user_id: s.maraId,
+      requested_by_agent_id: s.agentId,
+    });
+    expect((await decide(approvalId, "approved", s.mara)).status).toBe(200);
+    expect(await statusOf("hr_absences", maraAbsenceId)).toBe("requested");
+    expect((await notifyJobs("absenceId", maraAbsenceId)).map((j) => j.data.step)).toContain(
+      "absence_review",
+    );
+  });
+
+  it("a manager's absence.decide: a second card in the manager's DM; deciding it closes the managers' review", async () => {
+    // The managers' review request opens first (the queued absence_review).
+    await s.stack.built.core.jobs.drain("hr.time_notify");
+    const [review] = await rows(
+      "select id from app.approval_requests where kind = 'hr.absence_decide' and resource_id = $1 and status = 'pending'",
+      [maraAbsenceId],
+    );
+    expect(review).toBeDefined();
+    const res = await hrCall("propose", await adaTurn(), {
+      change: { kind: "absence.decide", absenceId: maraAbsenceId },
+    });
+    expect(res.body).toMatchObject({ ok: true, text: "I put it on a card for you to decide." });
+    const approvalId = res.body!.approvalId as string;
+    expect(await approvalOf(approvalId)).toMatchObject({
+      kind: "hr.absence_decide",
+      requested_for_user_id: s.adminId,
+      conversation_id: adaDmId,
+    });
+    expect((await decide(approvalId, "approved", s.admin)).status).toBe(200);
+    expect(await statusOf("hr_absences", maraAbsenceId)).toBe("approved");
+    const [closed] = await rows("select status from app.approval_requests where id = $1", [review!.id]);
+    expect(closed!.status).not.toBe("pending");
+  });
+
+  it("refusals use the fixed sentences and store nothing", async () => {
+    const corrections = await rows("select id from app.hr_time_corrections");
+    // Naming someone else, or deciding time off, is a manager's.
+    const other = await hrCall("propose", await maraTurn(), fixClockOut(yesterday, "18:00", s.people.xavi));
+    expect(other.body).toEqual(refused("manager_only"));
+    const decideOwn = await hrCall("propose", await maraTurn(), {
+      change: { kind: "absence.decide", absenceId: maraAbsenceId },
+    });
+    expect(decideOwn.body).toEqual(refused("manager_only"));
+    // A time that has not happened yet; a clock-out with nothing to close.
+    const future = await hrCall("propose", await maraTurn(), fixClockOut(addDays(today, 1), "08:00"));
+    expect(future.body).toEqual(refused("future_time"));
+    const outOfOrder = await hrCall("propose", await maraTurn(), fixClockOut(addDays(today, -5), "17:00"));
+    expect(outOfOrder.body).toEqual(refused("correction_invalid"));
+    expect(await rows("select id from app.hr_time_corrections")).toHaveLength(corrections.length);
+    // Time off on days she already has.
+    const overlap = await hrCall("propose", await maraTurn(), {
+      change: { kind: "absence.request", typeKey: "vacation", from: "2031-06-03", to: "2031-06-04" },
+    });
+    expect(overlap.body).toEqual(refused("absence_overlap"));
+    // A request already cancelled.
+    const cancelled = await s.absence(s.people.mara, {
+      typeKey: "vacation",
+      from: "2031-09-01",
+      to: "2031-09-01",
+      status: "cancelled",
+    });
+    const gone = await hrCall("propose", await adaTurn(), {
+      change: { kind: "absence.decide", absenceId: cancelled },
+    });
+    expect(gone.body).toEqual(refused("not_pending"));
+    // Outside a 1:1 DM.
+    expect((await hrCall("propose", await adaChannel(), fixClockOut(yesterday))).body).toEqual(
+      refused("personal_dm_only"),
+    );
+  });
+
+  it("a tainted turn's proposal is marked and its card warns", async () => {
+    const event = await maraTurn();
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [event.eventId]);
+    const res = await hrCall("propose", event, {
+      change: { kind: "absence.request", typeKey: "personal", from: "2031-10-06", to: "2031-10-06" },
+    });
+    expect(res.body).toMatchObject({ ok: true });
+    const approval = await approvalOf(res.body!.approvalId as string);
+    expect(approval.card_warnings).toEqual([TAINTED_WARNING]);
+    const [row] = await rows("select tainted from app.hr_absences where id = $1", [approval.resource_id]);
+    expect(row!.tainted).toBe(true);
+  });
+
+  it("the 07.19 kinds still take the manager-only hr.change path", async () => {
+    expect((await hrCall("propose", await maraTurn(), { change: raise() })).body).toEqual(
+      refused("manager_only"),
+    );
+    const res = await hrCall("propose", await adaTurn(), {
+      change: { ...raise(), terms: { ...raise().terms, effectiveFrom: "2027-06-01" } },
+    });
+    expect(res.body).toMatchObject({ ok: true });
+    expect((await approvalOf(res.body!.approvalId as string)).kind).toBe("hr.change");
+  });
+
+  it("nobody decides their own time off: a manager's absence.decide on their own request is refused", async () => {
+    const ada = await addPerson(s.admin, {
+      displayName: "Ada Fernhill",
+      startDate: "2026-01-01",
+      groupIds: [s.groups.spain],
+      userId: s.adminId,
+    });
+    const own = await s.absence(ada.id as string, {
+      typeKey: "vacation",
+      from: "2031-11-03",
+      to: "2031-11-03",
+      status: "requested",
+    });
+    const res = await hrCall("propose", await adaTurn(), {
+      change: { kind: "absence.decide", absenceId: own },
+    });
+    expect(res.body).toEqual(refused("manager_only"));
   });
 });
