@@ -1,12 +1,24 @@
-import type { HrCalendar, HrGroup, HrSettings } from "@ocw/contracts";
+import type { HrAbsencePolicy, HrCalendar, HrGroup, HrSettings } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { hrKeys } from "@/lib/hr-queries";
+import {
+  AbsencePoliciesCard,
+  AbsencePoliciesCardView,
+  newTypeKey,
+  policyDraftOf,
+  policyPut,
+} from "./absence-policies-card";
+import { CalendarsCard, CalendarsCardView, pasteResultText } from "./calendars-card";
 import { GroupForm, scheduleBody, scheduleDraftOf, schedulePatch } from "./group-dialog";
 import { emptyPersonDraft, PersonForm, personRequest } from "./person-dialog";
 import { AddChangeForm, emptyTermsDraft, termsBody } from "./terms-dialog";
 import {
   ClockFromView,
   TimeCardView,
+  TimeSettings,
   TimeSettingsView,
   timeDraftOf,
   timePatch,
@@ -497,5 +509,249 @@ describe("Terms weekly hours", () => {
       ok: false,
       error: "Weekly hours must be a number of hours, like 37.5.",
     });
+  });
+});
+
+// ── Task 3: holidays with paste, time-off policies with Not set (D-29, D-30, D-41, D-44, PD-13) ──────────────────────
+
+const holidays = [
+  { id: ID(60), calendarId: ID(20), date: "2027-01-06", name: "Epiphany" },
+  { id: ID(61), calendarId: ID(20), date: "2027-03-19", name: "Saint Joseph" },
+];
+
+describe("CalendarsCardView", () => {
+  const render = (p: Partial<Parameters<typeof CalendarsCardView>[0]> = {}) =>
+    renderToStaticMarkup(
+      <CalendarsCardView
+        calendars={calendars}
+        selectedId={ID(20)}
+        holidays={holidays}
+        thisYear={2027}
+        busy={false}
+        error={null}
+        pasteResult={null}
+        onSelect={() => {}}
+        onAddCalendar={() => {}}
+        onAdd={() => {}}
+        onPaste={() => {}}
+        onRemove={() => {}}
+        {...p}
+      />,
+    );
+
+  it("lists live calendars with their holiday count, the selected one pressed", () => {
+    const html = render();
+    const t = text(html);
+    expect(t).toContain("Spain · 12 holidays");
+    expect(t).toContain("LatAm · 0 holidays");
+    expect(t).not.toContain("Old");
+    expect(html).toMatch(/aria-pressed="true"[^>]*>[\s\S]*?Spain/);
+  });
+
+  it("lists the selected calendar's holidays with Remove", () => {
+    const html = render();
+    expect(text(html)).toContain("Wed 6 Jan 2027 · Epiphany");
+    expect(text(html)).toContain("Fri 19 Mar 2027 · Saint Joseph");
+    expect(buttons(html)).toContain("Remove Epiphany on Wed 6 Jan 2027");
+  });
+
+  it("adds one holiday with a date and a name, one primary Add holiday", () => {
+    const html = render();
+    expect(labelFor(html, "hr-holiday-date")).toBe("Date");
+    expect(labelFor(html, "hr-holiday-name")).toBe("Name");
+    expect(buttons(html)).toContain("Add holiday");
+    expect(html.match(/data-variant="default"|data-primary="true"/g)?.length ?? 0).toBeLessThanOrEqual(1);
+  });
+
+  it("pastes a list with the format hint and per-line feedback", () => {
+    const html = render({ pasteResult: { added: 12, skipped: 1, errors: [{ line: 4, reason: "date" }] } });
+    expect(labelFor(html, "hr-holiday-paste")).toBe("Paste holidays");
+    expect(html).toMatch(/<textarea[^>]*id="hr-holiday-paste"/);
+    expect(text(html)).toContain("One per line: 2027-01-06 Epiphany or 06/01/2027 Epiphany");
+    expect(text(html)).toContain("Added 12, skipped 1 (already there), 1 line not understood: line 4");
+    expect(buttons(html)).toContain("Add pasted holidays");
+  });
+
+  it("offers a new calendar, and says when there is none", () => {
+    const html = render({ calendars: [], selectedId: null, holidays: undefined });
+    expect(text(html)).toContain("No holiday calendars yet");
+    expect(labelFor(html, "hr-calendar-name")).toBe("New calendar");
+    expect(buttons(html)).toContain("Add calendar");
+  });
+});
+
+describe("pasteResultText", () => {
+  it("says what was added, skipped and refused, line by line", () => {
+    expect(pasteResultText({ added: 3, skipped: 0, errors: [] })).toBe("Added 3.");
+    expect(
+      pasteResultText({
+        added: 1,
+        skipped: 2,
+        errors: [
+          { line: 4, reason: "date" },
+          { line: 7, reason: "date" },
+          { line: 9, reason: "duplicate" },
+        ],
+      }),
+    ).toBe(
+      "Added 1, skipped 2 (already there), 2 lines not understood: lines 4, 7, 1 repeated date: line 9.",
+    );
+    expect(pasteResultText({ added: 0, skipped: 0, errors: [{ line: 101, reason: "too_many" }] })).toBe(
+      "Nothing added: paste at most 100 lines at a time.",
+    );
+  });
+});
+
+const types = [
+  { key: "vacation", label: "Vacation", paid: "terms" as const, builtIn: true, archivedAt: null },
+  { key: "unpaid", label: "Unpaid leave", paid: false, builtIn: true, archivedAt: null },
+  { key: "training", label: "Training", paid: true, builtIn: false, archivedAt: null },
+  { key: "old_type", label: "Old type", paid: true, builtIn: false, archivedAt: "2026-01-01T00:00:00.000Z" },
+];
+const policy = (p: Partial<HrAbsencePolicy>): HrAbsencePolicy => ({
+  id: ID(70),
+  typeKey: "vacation",
+  groupId: null,
+  daysPerYearHalves: null,
+  accrual: "upfront",
+  carryOverCapHalves: null,
+  yearStartMonth: 1,
+  reducesMonthly: true,
+  ...p,
+});
+const policies = [
+  policy({}),
+  policy({ id: ID(71), groupId: ID(40), daysPerYearHalves: 44, carryOverCapHalves: 10 }),
+  policy({ id: ID(72), typeKey: "unpaid", accrual: "monthly" }),
+];
+const groups = [group(), group({ id: ID(41), name: "LatAm" })];
+
+describe("AbsencePoliciesCardView", () => {
+  const render = (p: Partial<Parameters<typeof AbsencePoliciesCardView>[0]> = {}) =>
+    renderToStaticMarkup(
+      <AbsencePoliciesCardView
+        types={types}
+        groups={groups}
+        policies={policies}
+        saving={false}
+        error={null}
+        onSave={() => {}}
+        typeSaving={false}
+        typeError={null}
+        onAddType={() => {}}
+        {...p}
+      />,
+    );
+
+  it("one row per live type × Whole organization and each group", () => {
+    const html = render();
+    const t = text(html);
+    expect(t).toContain("Vacation");
+    expect(t).toContain("Unpaid leave");
+    expect(t).toContain("Training");
+    expect(t).not.toContain("Old type");
+    expect(t).toContain("Whole organization");
+    expect(html.match(/data-testid="hr-policy-row"/g)).toHaveLength(9);
+  });
+
+  it("Not set is a warning badge that says what people see", () => {
+    const html = render();
+    expect(text(html)).toContain("Not set — people see 'Not set' and the HR agent asks you");
+    expect(html).toMatch(/data-testid="hr-policy-not-set"/);
+  });
+
+  it("a set policy reads in words; a group without its own follows the organization", () => {
+    const t = text(render());
+    expect(t).toContain(
+      "22 days a year · given all at once · carry over up to 5 days · year starts in January",
+    );
+    expect(t).toContain("Same as the whole organization");
+  });
+
+  it("editing shows days, how they are given, carry-over, the year start and, for unpaid leave, monthly pay", () => {
+    const html = render({ initialEdit: { typeKey: "unpaid", groupId: null } });
+    expect(labelFor(html, "hr-policy-days")).toBe("Days a year");
+    expect(labelFor(html, "hr-policy-accrual")).toBe("Given");
+    expect(text(html)).toContain("All at once");
+    expect(text(html)).toContain("Month by month");
+    expect(labelFor(html, "hr-policy-carry")).toBe("Carry over up to (days)");
+    expect(labelFor(html, "hr-policy-year-start")).toBe("Year starts in");
+    expect(labelFor(html, "hr-policy-reduces")).toContain("Reduces monthly pay");
+    const vacation = render({ initialEdit: { typeKey: "vacation", groupId: null } });
+    expect(vacation).not.toContain('id="hr-policy-reduces"');
+  });
+
+  it("adds an organization type with a label and paid yes/no", () => {
+    const html = render();
+    expect(labelFor(html, "hr-type-label")).toBe("New type");
+    expect(labelFor(html, "hr-type-paid")).toBe("Paid");
+    expect(buttons(html)).toContain("Add a type");
+  });
+});
+
+describe("policyPut", () => {
+  const vacationOrg = policy({});
+
+  it("sends days as halves, empty days as Not set, empty carry-over as no cap", () => {
+    const d = policyDraftOf(vacationOrg);
+    expect(policyPut("vacation", null, { ...d, days: "22.5", carry: "" })).toEqual({
+      ok: true,
+      body: {
+        typeKey: "vacation",
+        groupId: null,
+        daysPerYearHalves: 45,
+        accrual: "upfront",
+        carryOverCapHalves: null,
+        yearStartMonth: 1,
+        reducesMonthly: true,
+      },
+    });
+    const unset = policyPut("vacation", ID(40), { ...d, days: "", carry: "5" });
+    expect(unset.ok && unset.body).toMatchObject({
+      groupId: ID(40),
+      daysPerYearHalves: null,
+      carryOverCapHalves: 10,
+    });
+  });
+
+  it("refuses what isn't whole or half days, in words", () => {
+    const d = policyDraftOf(vacationOrg);
+    expect(policyPut("vacation", null, { ...d, days: "22.3" })).toEqual({
+      ok: false,
+      error: "Days a year must be whole or half days, like 22 or 22.5.",
+    });
+    expect(policyPut("vacation", null, { ...d, days: "22", carry: "x" })).toEqual({
+      ok: false,
+      error: "Carry over must be whole or half days, like 5, or empty for no limit.",
+    });
+  });
+});
+
+describe("newTypeKey", () => {
+  it("derives a free key from the label", () => {
+    expect(newTypeKey("Parental leave", [])).toBe("parental_leave");
+    expect(newTypeKey("Vacation", ["vacation"])).toBe("vacation_2");
+    expect(newTypeKey("2024", [])).toBe("t_2024");
+  });
+});
+
+describe("managers only", () => {
+  const asMember = (node: ReactNode) => {
+    const qc = new QueryClient();
+    qc.setQueryData(hrKeys.access, {
+      setUp: true,
+      manager: false,
+      operator: false,
+      hasRecord: true,
+      agentId: ID(1),
+      canManageManagers: false,
+    });
+    return renderToStaticMarkup(<QueryClientProvider client={qc}>{node}</QueryClientProvider>);
+  };
+
+  it("members see none of the time, holiday or policy cards", () => {
+    expect(asMember(<TimeSettings />)).toBe("");
+    expect(asMember(<CalendarsCard />)).toBe("");
+    expect(asMember(<AbsencePoliciesCard />)).toBe("");
   });
 });
