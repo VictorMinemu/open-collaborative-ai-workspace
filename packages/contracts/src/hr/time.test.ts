@@ -1,15 +1,28 @@
 import { describe, expect, it } from "vitest";
 import {
   allowedClockActions,
+  dayAnomalies,
   deriveDay,
+  expectedDailyMinutes,
   formatMinutes,
+  HR_DEFAULT_SCHEDULE,
   HR_OPEN_SESSION_MAX_HOURS,
   HR_TIME_DEFAULTS,
   HrClockRequest,
   HrClockView,
+  HrCorrectionCreate,
+  HrMyTime,
+  HrSchedule,
+  HrTimeCorrection,
+  type HrTimeDay,
+  HrTimeDayView,
   type HrTimeEventFact,
+  HrTimeRules,
+  isScheduledDay,
+  needsManagerApproval,
   nextClockStatus,
   toTimeDay,
+  weekDeviation,
 } from "./time";
 
 /**
@@ -247,5 +260,200 @@ describe("HR time · transitions and DTOs", () => {
     expect(HrClockView.parse(on)).toEqual(on);
     expect(HrClockView.safeParse({ ...on, extra: 1 }).success).toBe(false);
     expect(HrClockView.safeParse({ available: false, reason: "busy" }).success).toBe(false);
+  });
+});
+
+const RULES = HrTimeRules.parse({
+  minWorkedMinutes: 240,
+  weeklyDeviationPercent: 15,
+  longDayMinutes: 720,
+  longBreakMinutes: 120,
+});
+const MON_FRI = { workDays: [1, 2, 3, 4, 5], dailyMinutes: 480 };
+
+const timeDay = (over: Partial<HrTimeDay> = {}): HrTimeDay => ({
+  date: "2026-12-07",
+  workedMinutes: 480,
+  breakMinutes: 30,
+  longestBreakMinutes: 30,
+  closed: true,
+  invalid: false,
+  ...over,
+});
+
+describe("HR time · schedules and anomalies (D-23, D-24)", () => {
+  it("states the expected daily minutes from the schedule or the weekly hours", () => {
+    expect(expectedDailyMinutes(MON_FRI, null)).toBe(480);
+    expect(expectedDailyMinutes(MON_FRI, 2400)).toBe(480);
+    expect(expectedDailyMinutes(MON_FRI, 2250)).toBe(450);
+    expect(expectedDailyMinutes({ workDays: [1, 2, 3, 4], dailyMinutes: 480 }, 2000)).toBe(500);
+    expect(expectedDailyMinutes(HR_DEFAULT_SCHEDULE, null)).toBe(480);
+    expect(isScheduledDay(MON_FRI, "2026-12-12")).toBe(false);
+    expect(isScheduledDay(MON_FRI, "2026-12-11")).toBe(true);
+    expect(HrSchedule.safeParse(MON_FRI).success).toBe(true);
+    expect(HrSchedule.safeParse({ workDays: [], dailyMinutes: 480 }).success).toBe(false);
+    expect(HrSchedule.safeParse({ workDays: [2, 1], dailyMinutes: 480 }).success).toBe(false);
+    expect(HrSchedule.safeParse({ workDays: [1, 1], dailyMinutes: 480 }).success).toBe(false);
+    expect(HrSchedule.safeParse({ workDays: [1], dailyMinutes: 0 }).success).toBe(false);
+  });
+
+  it("flags a day by the settings' thresholds", () => {
+    const base = { scheduled: true, coveredHalves: 0 as const, rules: RULES };
+    expect(dayAnomalies({ ...base, day: null })).toEqual(["no_entry"]);
+    expect(dayAnomalies({ ...base, day: null, coveredHalves: 2 })).toEqual([]);
+    expect(dayAnomalies({ ...base, day: null, coveredHalves: 1 })).toEqual(["no_entry"]);
+    expect(dayAnomalies({ ...base, day: null, scheduled: false })).toEqual([]);
+    expect(dayAnomalies({ ...base, day: timeDay() })).toEqual([]);
+    expect(dayAnomalies({ ...base, day: timeDay({ closed: false }) })).toEqual(["unclosed_day"]);
+    expect(dayAnomalies({ ...base, day: timeDay({ workedMinutes: 721 }) })).toEqual(["long_day"]);
+    expect(dayAnomalies({ ...base, day: timeDay({ workedMinutes: 720 }) })).toEqual([]);
+    expect(dayAnomalies({ ...base, day: timeDay({ longestBreakMinutes: 121, breakMinutes: 121 }) })).toEqual([
+      "long_break",
+    ]);
+    expect(dayAnomalies({ ...base, day: timeDay({ invalid: true }) })).toEqual(["invalid_sequence"]);
+    expect(dayAnomalies({ ...base, scheduled: false, day: timeDay({ workedMinutes: 800 }) })).toEqual([
+      "long_day",
+    ]);
+  });
+
+  it("flags a week strictly past the deviation percent", () => {
+    expect(weekDeviation({ workedMinutes: 2772, expectedMinutes: 2400, rules: RULES })).toBe("hours_over");
+    expect(weekDeviation({ workedMinutes: 2760, expectedMinutes: 2400, rules: RULES })).toBeNull();
+    // Exactly −15 % is within the threshold, like exactly +15 % (strictly greater, integer arithmetic).
+    expect(weekDeviation({ workedMinutes: 2040, expectedMinutes: 2400, rules: RULES })).toBeNull();
+    expect(weekDeviation({ workedMinutes: 2039, expectedMinutes: 2400, rules: RULES })).toBe("hours_under");
+    expect(weekDeviation({ workedMinutes: 0, expectedMinutes: 0, rules: RULES })).toBeNull();
+  });
+
+  it("asks a manager when pay depends on the clock (D-42)", () => {
+    expect(needsManagerApproval({ timePolicy: "deduct", basis: "monthly" })).toBe(true);
+    expect(needsManagerApproval({ timePolicy: "monitor", basis: "hourly" })).toBe(true);
+    expect(needsManagerApproval({ timePolicy: "monitor", basis: "monthly" })).toBe(false);
+    expect(needsManagerApproval({ timePolicy: "monitor", basis: "daily" })).toBe(false);
+    expect(needsManagerApproval({ timePolicy: "monitor", basis: null })).toBe(false);
+  });
+
+  it("bounds the time rules", () => {
+    expect(HrTimeRules.safeParse({ ...RULES, weeklyDeviationPercent: 0 }).success).toBe(false);
+    expect(HrTimeRules.safeParse({ ...RULES, longDayMinutes: 59 }).success).toBe(false);
+    expect(HrTimeRules.safeParse({ ...RULES, longBreakMinutes: 14 }).success).toBe(false);
+    expect(HrTimeRules.safeParse({ ...RULES, minWorkedMinutes: 1441 }).success).toBe(false);
+  });
+});
+
+const summary = (over: Record<string, unknown> = {}) => ({
+  state: "closed",
+  firstIn: "09:02",
+  lastOut: "18:00",
+  workedMinutes: 508,
+  breakMinutes: 30,
+  events: [
+    { id: id(1), kind: "clock_in", time: "09:02", nextDay: false },
+    { id: id(4), kind: "clock_out", time: "18:00", nextDay: false },
+  ],
+  ...over,
+});
+
+const correction = {
+  id: id(50),
+  personId: id(60),
+  date: "2026-12-07",
+  before: summary({ state: "open", lastOut: null, events: [summary().events[0]] }),
+  after: summary(),
+  change: { add: [{ kind: "clock_out", time: "18:00", nextDay: false }], voidIds: [] },
+  reason: "Forgot to clock out",
+  via: "panel",
+  tainted: false,
+  status: "applied",
+  step: null,
+  requestedBy: { userId: id(70), agentId: null, label: "Ana" },
+  decidedBy: null,
+  decidedAt: null,
+  approvalId: null,
+  createdAt: "2026-12-08T09:00:00Z",
+};
+
+describe("HR time · corrections and views (D-21, PD-08 … PD-10)", () => {
+  it("parses a correction and refuses an empty, oversized or ill-formed one", () => {
+    expect(
+      HrCorrectionCreate.parse({
+        date: "2026-12-07",
+        add: [{ kind: "clock_out", time: "18:00" }],
+        voidIds: [],
+        reason: "Forgot to clock out",
+      }),
+    ).toEqual({
+      date: "2026-12-07",
+      add: [{ kind: "clock_out", time: "18:00", nextDay: false }],
+      voidIds: [],
+      reason: "Forgot to clock out",
+    });
+    const ok = { date: "2026-12-07", add: [], voidIds: [id(1)], reason: "Tapped twice" };
+    expect(HrCorrectionCreate.safeParse(ok).success).toBe(true);
+    expect(HrCorrectionCreate.safeParse({ ...ok, personId: id(60) }).success).toBe(true);
+    expect(HrCorrectionCreate.safeParse({ ...ok, voidIds: [] }).success).toBe(false);
+    const add = Array.from({ length: 9 }, () => ({ kind: "clock_in", time: "09:00" }));
+    expect(HrCorrectionCreate.safeParse({ ...ok, add }).success).toBe(false);
+    const voidIds = Array.from({ length: 17 }, (_, i) => id(i));
+    expect(HrCorrectionCreate.safeParse({ ...ok, voidIds }).success).toBe(false);
+    expect(HrCorrectionCreate.safeParse({ ...ok, voidIds: [id(1), id(1)] }).success).toBe(false);
+    expect(HrCorrectionCreate.safeParse({ ...ok, reason: "x".repeat(301) }).success).toBe(false);
+    expect(HrCorrectionCreate.safeParse({ ...ok, reason: "   " }).success).toBe(false);
+    const outWithBreak = [{ kind: "clock_out", time: "18:00", breakType: "Meal" }];
+    expect(HrCorrectionCreate.safeParse({ ...ok, add: outWithBreak }).success).toBe(false);
+    const breakStart = [{ kind: "break_start", time: "13:00", breakType: "Meal" }];
+    expect(HrCorrectionCreate.safeParse({ ...ok, add: breakStart }).success).toBe(true);
+    const lateTime = [{ kind: "clock_out", time: "25:00" }];
+    expect(HrCorrectionCreate.safeParse({ ...ok, add: lateTime }).success).toBe(false);
+    expect(HrCorrectionCreate.safeParse({ ...ok, minutes: 30 }).success).toBe(false);
+  });
+
+  it("round-trips a correction, a day view and My time", () => {
+    expect(HrTimeCorrection.parse(correction)).toEqual(correction);
+    expect(HrTimeCorrection.safeParse({ ...correction, status: "approved" }).success).toBe(false);
+    const view = {
+      personId: id(60),
+      displayName: "Ana",
+      date: "2026-12-07",
+      timeZone: "Europe/Madrid",
+      punches: [
+        {
+          id: id(1),
+          kind: "clock_in",
+          at: "2026-12-07T08:02:00Z",
+          localDate: "2026-12-07",
+          breakType: null,
+          source: "sidebar",
+          voids: null,
+          voided: false,
+          correctionId: null,
+        },
+      ],
+      summary: summary(),
+      corrections: [correction],
+      canCorrect: true,
+      needsManager: false,
+    };
+    expect(HrTimeDayView.parse(view)).toEqual(view);
+    const days = Array.from({ length: 7 }, (_, i) => ({
+      date: `2026-12-${String(7 + i).padStart(2, "0")}`,
+      workedMinutes: i < 5 ? 480 : 0,
+      closed: i < 5,
+      open: false,
+      scheduled: i < 5,
+      expectedMinutes: i < 5 ? 480 : 0,
+    }));
+    const mine = {
+      personId: id(60),
+      timeZone: "Europe/Madrid",
+      today: { date: "2026-12-09", ...summary() },
+      week: { start: "2026-12-07", days, workedMinutes: 2400, expectedMinutes: 2400 },
+      unclosed: ["2026-12-04"],
+      recent: view.punches,
+      pending: [{ ...correction, status: "pending", step: "manager" }],
+    };
+    expect(HrMyTime.parse(mine)).toEqual(mine);
+    const sixDays = { ...mine, week: { ...mine.week, days: days.slice(0, 6) } };
+    expect(HrMyTime.safeParse(sixDays).success).toBe(false);
   });
 });
