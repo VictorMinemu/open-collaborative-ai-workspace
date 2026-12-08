@@ -140,13 +140,14 @@ export async function recordReceipt(
   return after;
 }
 
-/** 400 `bad_attachment` unless `attachmentId` is the recipient's own ready image upload. */
+/** 400 `bad_attachment` unless `attachmentId` is the recipient's own ready, unpurged image upload. */
 async function assertOwnImage(tx: Tx, attachmentId: string, userId: string): Promise<void> {
   const [a] = await attachmentRowsByIds(tx, [attachmentId]);
   if (
     !a ||
     !sameId(a.uploaderId, userId) ||
     a.status !== "ready" ||
+    a.purgedAt !== null ||
     !RECEIPT_IMAGE_TYPES.has(a.contentType ?? "")
   ) {
     throw badRequest("Attach an image you uploaded yourself", "bad_attachment");
@@ -279,7 +280,8 @@ export function registerHrReceiptRoutes(
         }
         if (!p.receiptAttachmentId) throw notFound("No receipt image", "no_image");
         const [a] = await attachmentRowsByIds(tx, [p.receiptAttachmentId]);
-        if (a?.status !== "ready" || !RECEIPT_IMAGE_TYPES.has(a.contentType ?? "")) {
+        // Review WR-09: a purged image (its message deleted and swept) has no bytes left to stream.
+        if (a?.status !== "ready" || a.purgedAt !== null || !RECEIPT_IMAGE_TYPES.has(a.contentType ?? "")) {
           throw notFound("No receipt image", "no_image");
         }
         return a;

@@ -373,7 +373,10 @@ describe("a problem asks the operator and tells the managers; the panel answers 
       type: "image/png",
       bytes: png,
     });
-    for (const attachmentId of [text, adaImage, "00000000-0000-4000-8000-000000000000"]) {
+    // Review WR-09: an own image upload that was purged is no longer an image to attach.
+    const purged = await uploadAttachment(lina, linaDm, { name: "gone.png", type: "image/png", bytes: png });
+    await su.query("update app.attachments set purged_at = now() where id = $1", [purged]);
+    for (const attachmentId of [text, adaImage, purged, "00000000-0000-4000-8000-000000000000"]) {
       const bad = await answer(lina, p.id, { outcome: "problem", note: "See the image", attachmentId });
       expect(bad.status, JSON.stringify(bad.body)).toBe(400);
       expect((bad.body as Json).error.code).toBe("bad_attachment");
@@ -428,6 +431,14 @@ describe("a problem asks the operator and tells the managers; the panel answers 
     const none = await image(admin, (await payoutOf(jan.id, ids.lina!)).id);
     expect(none.status).toBe(404);
     await none.body?.cancel();
+    // Review WR-09: once the image is purged (its message deleted and swept), it answers no_image, never the bytes.
+    await su.query("update app.attachments set purged_at = now() where id = $1", [imageId]);
+    for (const who of [lina, admin]) {
+      const gone = await image(who, p.id);
+      expect(gone.status).toBe(404);
+      expect(((await gone.json()) as Json).error.code).toBe("no_image");
+    }
+    await su.query("update app.attachments set purged_at = null where id = $1", [imageId]);
   });
 
   it("a later Yes from the panel turns the problem into received and answers the question; then it is final", async () => {
