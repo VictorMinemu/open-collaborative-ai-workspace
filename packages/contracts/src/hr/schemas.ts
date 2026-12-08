@@ -59,7 +59,10 @@ export const HrLineKind = z.enum([
 ]);
 export type HrLineKind = z.infer<typeof HrLineKind>;
 
-/** Where an engine line comes from; `time` (07.20, D-25) is a line derived from clock facts. */
+/**
+ * Where an engine line comes from; `time` (07.20, D-25) is a line derived from clock facts; `import` (07.21, D-25,
+ * PD-12) is a ledger line of a past month brought in from Excel (never produced by the engine).
+ */
 export const HrLineSource = z.enum([
   "terms",
   "input",
@@ -69,6 +72,7 @@ export const HrLineSource = z.enum([
   "fx",
   "commission",
   "time",
+  "import",
 ]);
 export type HrLineSource = z.infer<typeof HrLineSource>;
 
@@ -1042,6 +1046,8 @@ export const HrMonthView = z.strictObject({
   withoutTerms: z.array(z.strictObject({ personId: Id, displayName: Name(120) })).max(1000),
   approval: z.strictObject({ id: Id, actionHash: ActionHash, status: ApprovalRequestStatus }).nullable(),
   snapshotHash: ActionHash.nullable(),
+  /** 07.21 (D-25): a past month brought in from Excel: closed, no snapshot, never rebuilt (PD-12). */
+  imported: z.boolean().optional(),
 });
 export type HrMonthView = z.infer<typeof HrMonthView>;
 
@@ -1056,6 +1062,8 @@ export const HrMonthSummary = z.strictObject({
   confirmedAt: IsoDateTime.nullable(),
   headcount: z.number().int().nonnegative(),
   totals: Totals,
+  /** 07.21 (D-25): a past month brought in from Excel: closed, no snapshot, never rebuilt (PD-12). */
+  imported: z.boolean().optional(),
 });
 export type HrMonthSummary = z.infer<typeof HrMonthSummary>;
 

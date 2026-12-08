@@ -25,6 +25,7 @@ import {
   HrManagers,
   HrManualRateCreate,
   HrMonthProgress,
+  HrMonthSummary,
   HrMonthView,
   HrMyPayment,
   HrOnboardingSummary,
@@ -525,6 +526,25 @@ describe("views", () => {
     ).toBe(false);
   });
 
+  it("imported months: HrMonthView accepts imported and parses without it (07.21, PD-12)", () => {
+    expect(HrMonthView.parse({ ...monthView, imported: true }).imported).toBe(true);
+    expect("imported" in HrMonthView.parse(monthView)).toBe(false);
+    const summary = {
+      id: ID.e,
+      period: "2019-03",
+      status: "closed",
+      buildSeq: 0,
+      confirmationSeq: 1,
+      builtAt: null,
+      confirmedAt: AT,
+      headcount: 2,
+      totals: { EUR: 300000 },
+    };
+    expect(HrMonthSummary.parse(summary)).toEqual(summary);
+    expect(HrMonthSummary.parse({ ...summary, imported: true })).toEqual({ ...summary, imported: true });
+    expect(HrMonthSummary.safeParse({ ...summary, imported: "yes" }).success).toBe(false);
+  });
+
   it("HrMonthProgress round-trips a two-currency fixture", () => {
     const progress = {
       monthId: ID.e,
@@ -731,7 +751,18 @@ describe("07.20 time vocabulary and optional fields (D-24, D-31, PD-02, PD-28)",
     expect(HrAnomalyCode.options.slice(-7)).toEqual(HrTimeAnomalyCode.options);
     expect(HrAnomalyCode.options.slice(0, 2)).toEqual(["no_terms", "no_route"]);
     expect(HrAnomalyCode.options).toHaveLength(19);
-    expect(HrLineSource.options.at(-1)).toBe("time");
+    expect(HrLineSource.options).toEqual([
+      "terms",
+      "input",
+      "invoice",
+      "adjustment",
+      "raise",
+      "fx",
+      "commission",
+      "time",
+      "import",
+    ]);
+    expect(HrLineSource.options.at(-2)).toBe("time");
     expect(HrLineSource.options[0]).toBe("terms");
   });
 
