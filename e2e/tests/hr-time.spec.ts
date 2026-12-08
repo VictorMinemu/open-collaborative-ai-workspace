@@ -7,18 +7,26 @@ import {
   type Page,
   test,
 } from "@playwright/test";
+import type {
+  HrAbsenceList,
+  HrAbsencePolicy,
+  HrMyAbsences,
+} from "../../packages/contracts/src/hr/absence.ts";
 import type { HrClockView, HrMyTime } from "../../packages/contracts/src/hr/time.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import {
+  addDays,
   clockTag,
   ensureClockGroup,
   ensureClockPerson,
   ensureHrSetUp,
   ensureOtherPerson,
+  findCardConversation,
   hrZone,
   lastWorkday,
   localDate,
+  myAbsences,
   seedClosedDay,
   seedOpenDay,
   timeWeek,
@@ -63,6 +71,10 @@ test.describe.configure({ mode: "serial" });
 /** What the person types as the missing clock-out and why. */
 const FIX_OUT = "17:30";
 const FIX_REASON = "Forgot to clock out";
+/** The vacation allowance the manager sets for the group (days a year). */
+const ALLOWANCE_DAYS = 22;
+/** The balance year the request falls in (inside the employment, before the 07.19 spec's 2031 pay runs). */
+const LEAVE_YEAR = 2030;
 
 let admin: APIRequestContext;
 let person: APIRequestContext;
@@ -71,16 +83,28 @@ let mobile = false;
 let tag: "1440" | "390" = "1440";
 let zone = "UTC";
 let groupId = "";
+let groupName = "";
 let personId = "";
 let otherPersonId = "";
 /** The day left open (two working days ago, person-local). */
 let openDay = "";
+/** The person's three days of vacation, Mon–Wed. */
+let leaveFrom = "";
+let leaveTo = "";
+let absenceId = "";
 const contexts: BrowserContext[] = [];
 
 async function open(browser: Browser, user: Actor): Promise<Page> {
   const { context, page } = await openAs(browser, user, test.info().project.name);
   contexts.push(context);
   return page;
+}
+
+/** A toast `text` is on screen (within `timeout`). */
+async function expectToast(page: Page, text: string, timeout = 15_000): Promise<void> {
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: text }).first()).toBeVisible({
+    timeout,
+  });
 }
 
 /**
@@ -139,6 +163,7 @@ test.beforeAll(async () => {
   zone = await hrZone(admin);
   const group = await ensureClockGroup(admin, tag);
   groupId = group.id;
+  groupName = group.name;
 
   // A fresh member per run: one HR record per member, and a retry never inherits a clocked-in day or a request.
   personActor = mobile
@@ -153,6 +178,10 @@ test.beforeAll(async () => {
   openDay = lastWorkday(zone, 2);
   await seedClosedDay(personId, lastWorkday(zone, 3), "09:00", "17:00", zone);
   await seedOpenDay(personId, openDay, "09:00", zone);
+
+  // Mon–Wed of a March 2030 week, one per project (desktop the 4th, mobile the 11th).
+  leaveFrom = mobile ? "2030-03-11" : "2030-03-04";
+  leaveTo = addDays(leaveFrom, 2);
 
   const clock = await waitFor<HrClockView, string>(
     person,
@@ -349,4 +378,185 @@ test("the manager's grid reads Corrected and the day's History says who, when, h
     (await person.get(`/api/v1/hr/time/day?personId=${otherPersonId}&date=${openDay}`)).status(),
     "another person's day is hidden",
   ).toBe(404);
+});
+
+test("the manager sets the group's vacation allowance in Settings", async ({ browser }) => {
+  test.setTimeout(180_000);
+  // ---- Settings › Time off: 22 days a year, all at once, nothing carried over (the balance is the year's allowance)
+  const page = await open(browser, ADMIN);
+  await page.goto(`${BASE_URL}/hr/settings`);
+  const policies = page.getByTestId("hr-absence-policies");
+  await expect(policies).toBeVisible({ timeout: 60_000 });
+  const row = policies
+    .locator('section[aria-labelledby="hr-type-vacation"]')
+    .getByTestId("hr-policy-row")
+    .filter({ hasText: groupName });
+  await expect(row).toHaveCount(1, { timeout: 30_000 });
+  await row.getByRole("button", { name: new RegExp(`(Set|Edit) Vacation for ${groupName}`) }).click();
+  const form = row.getByTestId("hr-policy-form");
+  await expect(form).toBeVisible({ timeout: 15_000 });
+  await form.locator("#hr-policy-days").fill(String(ALLOWANCE_DAYS));
+  await form.locator("#hr-policy-accrual").selectOption("upfront");
+  await form.locator("#hr-policy-carry").fill("0");
+  await form.getByTestId("hr-policy-save").click();
+  await expectToast(page, "Policy saved");
+  await expect(form).toHaveCount(0, { timeout: 15_000 });
+  await expect(row).toContainText(`${ALLOWANCE_DAYS} days a year`, { timeout: 15_000 });
+  await expect(row).toContainText("given all at once");
+  await expect(row).toContainText("nothing carried over");
+  const saved = ((await (await admin.get("/api/v1/hr/absence-policies")).json()) as HrAbsencePolicy[]).find(
+    (p) => p.typeKey === "vacation" && p.groupId === groupId,
+  );
+  expect(saved, "the group's own vacation policy").toMatchObject({
+    daysPerYearHalves: ALLOWANCE_DAYS * 2,
+    accrual: "upfront",
+    carryOverCapHalves: 0,
+  });
+  await row.scrollIntoViewIfNeeded();
+  await pageChecks(page, '[data-testid="hr-absence-policies"]', "time off settings");
+  await captureReview(page, `0720-time-settings-${tag}`);
+});
+
+test("the person requests three days with the server's live summary", async ({ browser }) => {
+  test.setTimeout(180_000);
+  // ---- My time off reads "Vacation · 22 days left"; Request time off sums the range on the server
+  const page = await open(browser, personActor);
+  await page.goto(`${BASE_URL}/hr/me/time-off`);
+  const balance = page.getByTestId("hr-balance-vacation");
+  await expect(balance).toContainText("Vacation", { timeout: 30_000 });
+  await expect(balance).toContainText(`${ALLOWANCE_DAYS} days left`, { timeout: 30_000 });
+  await page.getByTestId("hr-time-off-request").click();
+  const dialog = page.getByTestId("hr-time-off-dialog");
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
+  await dialog.getByLabel("Type", { exact: true }).selectOption("vacation");
+  await dialog.getByLabel("First day", { exact: true }).fill(leaveFrom);
+  await dialog.getByLabel("Last day", { exact: true }).fill(leaveTo);
+  await expect(dialog.getByTestId("hr-time-off-summary")).toHaveText(
+    `3 working days · ${ALLOWANCE_DAYS - 3} left after this`,
+    { timeout: 30_000 },
+  );
+  await expect(dialog.getByTestId("hr-time-off-submit")).toBeEnabled();
+  await pageChecks(page, '[data-testid="hr-time-off-dialog"]', "request time off", [
+    '[data-testid="hr-time-off-form"]',
+  ]);
+  await captureReview(page, `0720-time-off-request-${tag}`);
+  await dialog.getByTestId("hr-time-off-submit").click();
+  await expectToast(page, "Time off requested");
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  const requested = (await myAbsences(person, LEAVE_YEAR)).absences.find(
+    (a) => a.from === leaveFrom && a.to === leaveTo,
+  );
+  expect(requested, "the request, as the person's own").toMatchObject({
+    typeKey: "vacation",
+    status: "requested",
+  });
+  absenceId = requested?.id ?? "";
+});
+
+test("the request reaches the managers, is approved from the panel and shows on the team calendar", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  expect(absenceId, "the person's request").not.toBe("");
+  // ---- Absences: the request's review is ready (bounded), focused, with Approve and Reject
+  await waitFor<HrAbsenceList, string>(
+    admin,
+    "/hr/absences",
+    (list) => list.find((a) => a.id === absenceId)?.approvalId ?? undefined,
+    "the time-off request's review is open",
+    60_000,
+  );
+  const page = await open(browser, ADMIN);
+  await page.goto(`${BASE_URL}/hr/absences?absence=${absenceId}`);
+  await expect(page.getByTestId("hr-tab-absences")).toBeVisible({ timeout: 30_000 });
+  const item = page.locator(`#hr-absence-${absenceId}`);
+  await expect(item).toBeVisible({ timeout: 30_000 });
+  await expect(item).toHaveAttribute("data-focused", "true");
+  await expect(item).toContainText(personActor.name);
+  await expect(item).toContainText("Vacation");
+  await expect(item).toContainText("3 working days");
+  await expect(item).toContainText("Balance after:");
+  const approve = item.getByRole("button", { name: `Approve time off for ${personActor.name}` });
+  await expect(approve).toBeEnabled({ timeout: 30_000 });
+  await item.scrollIntoViewIfNeeded();
+  await pageChecks(page, '[data-testid="hr-absences"]', "absences", [`#hr-absence-${absenceId}`]);
+  await captureReview(page, `0720-absences-${tag}`);
+
+  // ---- The HR agent's time-off card in the managers' conversation (found by its title; other posts ignored)
+  const where = await findCardConversation(admin, `Time off · ${personActor.name}`);
+  await page.goto(`${BASE_URL}/chat/dm/${where.conversationId}`);
+  const cardSelector = `[data-message-id="${where.messageId}"] [data-testid="agent-card"]`;
+  const card = page.locator(cardSelector).first();
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  await expect(card).toContainText(personActor.name, { timeout: 15_000 });
+  await card.scrollIntoViewIfNeeded();
+  await pageChecks(page, cardSelector, "time-off card", [card]);
+  await captureReview(page, `0720-absence-card-${tag}`);
+
+  // ---- Approve from the panel → approved for the person
+  await page.goto(`${BASE_URL}/hr/absences?absence=${absenceId}`);
+  const again = page
+    .locator(`#hr-absence-${absenceId}`)
+    .getByRole("button", { name: `Approve time off for ${personActor.name}` });
+  await expect(again).toBeEnabled({ timeout: 30_000 });
+  await again.click();
+  await waitFor<HrMyAbsences, true>(
+    person,
+    `/hr/absences/mine?year=${LEAVE_YEAR}`,
+    (m) => (m.absences.find((a) => a.id === absenceId)?.status === "approved" ? true : undefined),
+    "the time off is approved",
+    30_000,
+  );
+
+  // ---- The team calendar of March 2030 for the group: the three days read Vacation (approved, solid)
+  await page.goto(`${BASE_URL}/hr/absences?month=${LEAVE_YEAR}-03&group=${groupId}`);
+  const calendar = page.getByTestId("hr-team-calendar");
+  await expect(calendar).toBeVisible({ timeout: 30_000 });
+  const row = calendar
+    .getByTestId("hr-team-calendar-row")
+    .filter({ hasText: personActor.name })
+    .filter({ has: page.locator(`td[data-day="${leaveFrom}"][data-status="approved"]`) })
+    .first();
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  for (const day of [leaveFrom, addDays(leaveFrom, 1), leaveTo]) {
+    const cell = row.locator(`td[data-day="${day}"]`);
+    await expect(cell).toHaveAttribute("data-status", "approved");
+    await expect(cell).toContainText("Vacation");
+  }
+  await calendar.scrollIntoViewIfNeeded();
+  await row.locator(`td[data-day="${leaveFrom}"]`).scrollIntoViewIfNeeded();
+  await pageChecks(page, '[data-testid="hr-team-calendar"]', "team calendar");
+  await captureReview(page, `0720-team-calendar-${tag}`);
+});
+
+test("the person reads Approved and 19 days left, and never the managers' list", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const after = await myAbsences(person, LEAVE_YEAR);
+  expect(
+    after.balances.find((b) => b.typeKey === "vacation"),
+    "the 2030 vacation balance",
+  ).toMatchObject({ set: true, remainingHalves: (ALLOWANCE_DAYS - 3) * 2 });
+
+  // ---- My time off, stepped to 2030 with the year buttons: Approved and "19 days left"
+  const current = (await (await person.get("/api/v1/hr/absences/mine")).json()) as HrMyAbsences;
+  const page = await open(browser, personActor);
+  await page.goto(`${BASE_URL}/hr/me/time-off`);
+  const years = page.getByRole("group", { name: "Balance year" });
+  await expect(years).toContainText(String(current.year), { timeout: 30_000 });
+  const dir = LEAVE_YEAR > current.year ? 1 : -1;
+  for (let y = current.year; y !== LEAVE_YEAR; y += dir) {
+    await page.getByRole("button", { name: dir > 0 ? "Next year" : "Previous year" }).click();
+    await expect(years).toContainText(String(y + dir), { timeout: 30_000 });
+  }
+  await expect(page.getByTestId("hr-balance-vacation")).toContainText(`${ALLOWANCE_DAYS - 3} days left`, {
+    timeout: 30_000,
+  });
+  const leave = page.getByTestId("hr-time-off-row").filter({ hasText: "Approved" });
+  await expect(leave).toHaveCount(1, { timeout: 30_000 });
+  await expect(leave).toContainText("3 working days");
+  await pageChecks(page, '[data-testid="hr-my-time-off"]', "my time off");
+  await captureReview(page, `0720-my-time-off-${tag}`);
+
+  // ---- Privacy (D-33, PD-27): the managers' list of requests is refused to the person
+  expect((await person.get("/api/v1/hr/absences")).status(), "a member may not list time off").toBe(403);
 });
