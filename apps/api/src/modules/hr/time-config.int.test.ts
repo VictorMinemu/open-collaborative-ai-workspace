@@ -380,3 +380,138 @@ describe("the workers channel (D-05, D-27, PD-22)", () => {
     expect(row!.calendar_id).toBe(calendarId);
   });
 });
+
+describe("preset A's time structure (D-30, D-41, PD-13, PD-17, PD-30)", () => {
+  const countIn = async (table: string, org: string, extra = "") =>
+    Number(
+      (await rows(`select count(*)::int as n from ${table} where organization_id = $1 ${extra}`, [org]))[0]!
+        .n,
+    );
+  const settingsOf = async (org: string) =>
+    (await rows("select * from app.hr_settings where organization_id = $1", [org]))[0]!;
+  const workersMembers = async (conversationId: string) =>
+    rows(
+      "select member_kind, member_id from app.conversation_members where conversation_id = $1 order by member_kind",
+      [conversationId],
+    );
+
+  /** Every time row preset A adds, for one organization. */
+  async function expectTimeStructure(org: string) {
+    const groups = await rows(
+      `select g.name, g.calendar_id, c.name as calendar_name from app.hr_groups g
+       left join app.hr_calendars c on c.id = g.calendar_id where g.organization_id = $1 order by g.name`,
+      [org],
+    );
+    expect(groups.map((g) => [g.name, g.calendar_name])).toEqual([
+      ["LatAm", "LatAm"],
+      ["Spain", "Spain"],
+    ]);
+    expect(new Set(groups.map((g) => g.calendar_id)).size).toBe(2);
+    expect(await countIn("app.hr_calendars", org)).toBe(2);
+    expect(await countIn("app.hr_holidays", org)).toBe(0);
+    const policies = await rows(
+      `select p.type_key, p.days_per_year_halves, p.carry_over_cap_halves, p.accrual, p.year_start_month,
+         g.name as group_name
+       from app.hr_absence_policies p left join app.hr_groups g on g.id = p.group_id
+       where p.organization_id = $1 order by g.name nulls first`,
+      [org],
+    );
+    expect(policies).toEqual(
+      [null, "LatAm", "Spain"].map((group_name) => ({
+        type_key: "vacation",
+        days_per_year_halves: null,
+        carry_over_cap_halves: null,
+        accrual: "upfront",
+        year_start_month: 1,
+        group_name,
+      })),
+    );
+    const settings = await settingsOf(org);
+    expect(settings).toMatchObject({
+      break_types: ["Break", "Meal", "Personal"],
+      time_check_time: "09:00",
+      clock_from: null,
+      preset: "A",
+    });
+    return settings;
+  }
+
+  it("a first preset A setup adds the calendars, the unset policies, the break types and the workers channel", async () => {
+    const cleo = await addMember(stack, admin, "Cleo Fresh");
+    const org = await moveToNewOrganization(su, cleo.userId, "admin");
+    const view = await setupHr(cleo.client, "A");
+    expect(view).toMatchObject({ preset: "A", clockFrom: null, breakTypes: ["Break", "Meal", "Personal"] });
+    const settings = await expectTimeStructure(org);
+    const workers = settings.workers_conversation_id as string;
+    expect(workers).toBeTruthy();
+    const [conv] = await rows("select * from app.conversations where id = $1", [workers]);
+    expect(conv).toMatchObject({ kind: "channel", name: "workers", visibility: "public" });
+    expect(await workersMembers(workers)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ member_kind: "agent", member_id: settings.agent_id }),
+      ]),
+    );
+    const [audit] = (await audits("hr.setup", org)).slice(-1);
+    expect(audit!.metadata).toMatchObject({ presetApplied: true, timeApplied: true });
+  });
+
+  it("an organization set up with preset A in 07.19 gets it once on the next setup; again changes nothing", async () => {
+    const dara = await addMember(stack, admin, "Dara Legacy");
+    const org = await moveToNewOrganization(su, dara.userId, "admin");
+    await setupHr(dara.client, "A");
+    // Back to a 07.19 organization: groups and routes, no calendar, policy, workers channel or time setting.
+    const before = await settingsOf(org);
+    await su.query("update app.hr_groups set calendar_id = null where organization_id = $1", [org]);
+    await su.query("delete from app.hr_absence_policies where organization_id = $1", [org]);
+    await su.query("delete from app.hr_calendars where organization_id = $1", [org]);
+    await su.query("delete from app.conversations where id = $1", [before.workers_conversation_id]);
+    await su.query(
+      `update app.hr_settings set break_types = '["Break"]'::jsonb, time_check_time = '10:00'
+       where organization_id = $1`,
+      [org],
+    );
+    // This time the admin may not create channels: the structure lands, the workers channel does not.
+    const rule = await send(dara.client, "POST", "/permission-rules", {
+      subjectKind: "user",
+      subjectId: dara.userId,
+      permission: "channel.create",
+      effect: "deny",
+    });
+    expect(rule.status, JSON.stringify(rule.body)).toBe(200);
+    const audited = (await audits("hr.setup", org)).length;
+    try {
+      await setupHr(dara.client, "A");
+    } finally {
+      await dara.client.request("DELETE", `/api/v1/permission-rules/${(rule.body as Json).id as string}`);
+    }
+    const settings = await expectTimeStructure(org);
+    expect(settings.workers_conversation_id).toBeNull();
+    expect(await audits("hr.setup", org)).toHaveLength(audited + 1);
+    expect((await audits("hr.setup", org)).slice(-1)[0]!.metadata).toMatchObject({
+      presetApplied: false,
+      timeApplied: true,
+    });
+
+    const calendars = await rows("select id from app.hr_calendars where organization_id = $1 order by id", [
+      org,
+    ]);
+    await setupHr(dara.client, "A");
+    expect(
+      await rows("select id from app.hr_calendars where organization_id = $1 order by id", [org]),
+    ).toEqual(calendars);
+    expect(await countIn("app.hr_absence_policies", org)).toBe(3);
+    expect(await countIn("app.conversations", org, "and kind = 'channel' and name = 'workers'")).toBe(0);
+    expect(await audits("hr.setup", org)).toHaveLength(audited + 1);
+  });
+
+  it("an organization without preset A gets none of it", async () => {
+    const before = await countIn("app.hr_calendars", orgId);
+    const channels = await countIn("app.conversations", orgId, "and kind = 'channel'");
+    const res = await send(admin, "POST", "/hr/setup", { preset: "A" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ preset: null, breakTypes: ["Break", "Meal"] });
+    expect(await countIn("app.hr_calendars", orgId)).toBe(before);
+    expect(await countIn("app.hr_absence_policies", orgId)).toBe(0);
+    expect(await countIn("app.conversations", orgId, "and kind = 'channel'")).toBe(channels);
+  });
+});
