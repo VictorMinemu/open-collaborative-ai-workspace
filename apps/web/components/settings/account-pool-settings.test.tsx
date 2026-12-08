@@ -1,6 +1,7 @@
 import {
   type AccountPoolView,
   BOTS_WEIGHTED_NOTE,
+  CLAUDE_POOL_TERMS_NOTE,
   type PoolAccount,
   type PoolPolicy,
   type PoolProvider,
@@ -552,5 +553,52 @@ describe("Reconnect a ChatGPT account for the Work Zone (07.18.1-15, D-08, ADR-0
     const [path, opts] = vi.mocked(api.post).mock.calls[0] ?? [];
     expect(path).toBe("/api/v1/account-pool/chatgpt/server-sign-ins");
     expect((opts as { body: unknown }).body).toEqual({ accountId: SRV });
+  });
+});
+
+describe("the Claude terms sentence and the Work Zone line (07.18.1-15, D-14, D-08)", () => {
+  const sectionOf = (html: string, provider: PoolProvider) => {
+    const at = html.indexOf(`data-testid="pool-section-${provider}"`);
+    const end = provider === "claude" ? html.indexOf('data-testid="pool-section-chatgpt"') : undefined;
+    return html.slice(at, end);
+  };
+  const occurrences = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+  const note = CLAUDE_POOL_TERMS_NOTE.replace(/'/g, "&#x27;");
+
+  it("states the contract's sentence once, in the Claude section only, under its plan line", () => {
+    const html = render(
+      <PoolSections view={view({ chatgpt: [account({ provider: "chatgpt", kind: "cell_profile" })] })} />,
+    );
+    expect(tagsOf(html, "claude-pool-terms")).toHaveLength(1);
+    expect(occurrences(html, note)).toBe(1);
+    const claude = sectionOf(html, "claude");
+    expect(text(from(claude, "claude-pool-terms"))).toContain(CLAUDE_POOL_TERMS_NOTE);
+    expect(claude.indexOf("Claude Pro, Max and Team subscriptions")).toBeLessThan(
+      claude.indexOf('data-testid="claude-pool-terms"'),
+    );
+    expect(sectionOf(html, "chatgpt")).not.toContain("claude-pool-terms");
+    // Plain muted text: nothing to click, tick or switch.
+    const tag = tagsOf(html, "claude-pool-terms")[0] ?? "";
+    expect(tag).toMatch(/^<p /);
+    expect(tag).toContain("text-muted-foreground");
+  });
+
+  it("shows with or without Claude accounts, and blocks nothing", () => {
+    const empty = render(<PoolSections view={view({ claude: [] })} />);
+    expect(tagsOf(empty, "claude-pool-terms")).toHaveLength(1);
+    for (const html of [empty, render(<PoolSections view={view({ claude: THREE })} />)]) {
+      for (const button of tagsOf(html, "pool-add-claude")) expect(button).not.toContain("disabled");
+      expect(html).not.toMatch(/type="checkbox"/);
+    }
+    // The same switches as before: one per account, none for the sentence.
+    const three = render(<PoolSections view={view({ claude: THREE })} />);
+    expect(occurrences(sectionOf(three, "claude"), 'role="switch"')).toBe(THREE.length);
+  });
+
+  it("the ChatGPT section says what an account for the Work Zone does, in one line", () => {
+    const html = render(<PoolSections view={view()} />);
+    const line = "Accounts for the Work Zone serve Codex on every device through the server.";
+    expect(text(sectionOf(html, "chatgpt"))).toContain(line);
+    expect(text(sectionOf(html, "claude"))).not.toContain(line);
   });
 });
