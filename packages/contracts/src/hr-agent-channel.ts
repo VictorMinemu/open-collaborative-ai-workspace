@@ -5,8 +5,8 @@ import { DecimalString, HrCurrency, QuantityString } from "./hr/money";
 import { HrPersonStatus, HrTermsBasis, IsoDate, Period } from "./hr/schemas";
 
 /**
- * The HR agent's tools on the Agent Channel API (Phase 07.19, D-30, D-35, D-36, PD-18, PD-19; ADR-0054). The eleven
- * `ocw_hr_*` tools (`HR_TOOL_NAMES` in `bot-capabilities.ts`) each post one strict body to
+ * The HR agent's tools on the Agent Channel API (Phase 07.19, D-30, D-35, D-36, PD-18, PD-19; ADR-0054; 07.20 D-32).
+ * The thirteen `ocw_hr_*` tools (`HR_TOOL_NAMES` in `bot-capabilities.ts`) each post one strict body to
  * `POST /agent-channel/v1/hr/<verb>`; the API re-decides the turn, the agent (only the organization's HR agent), the
  * asker and the audience (personal data only in a 1:1 DM with its owner or a manager, D-36), and answers
  * server-rendered text the plugin relays verbatim, or one fixed refusal sentence. The agent never computes an amount:
@@ -39,6 +39,9 @@ export const HR_TOOL_LIMITS = {
 /** `ocw_hr_people.query` and `ocw_hr_history.months` bounds. */
 const QUERY_MAX_CHARS = 80;
 const HISTORY_MONTHS_MAX = 12;
+/** 07.20 `ocw_hr_absences.year` bounds (a balance year, labelled by the calendar year it starts in). */
+const ABSENCE_YEAR_MIN = 2000;
+const ABSENCE_YEAR_MAX = 2100;
 
 // ---------------------------------------------------------------- bodies (D-30)
 
@@ -163,6 +166,34 @@ export const HrAskBody = z.strictObject({
 });
 export type HrAskBody = z.infer<typeof HrAskBody>;
 
+/**
+ * 07.20 (D-32) `ocw_hr_time`: hours for one day (`date`), the week holding `weekOf`, or a month (`period`); at most one
+ * of the three (none = today and this week). `personId` absent = the asker; naming anyone else is a manager's.
+ */
+export const HrTimeBody = z
+  .strictObject({
+    ...turn,
+    personId: Id.optional(),
+    date: IsoDate.optional(),
+    weekOf: IsoDate.optional(),
+    period: Period.optional(),
+  })
+  .refine((b) => [b.date, b.weekOf, b.period].filter((v) => v !== undefined).length <= 1, {
+    message: "name at most one of date, weekOf and period",
+  });
+export type HrTimeBody = z.infer<typeof HrTimeBody>;
+
+/**
+ * 07.20 (D-32) `ocw_hr_absences`: time-off balances (server-computed) and requests of one balance year (the current one
+ * when `year` is absent). `personId` absent = the asker; naming anyone else is a manager's.
+ */
+export const HrAbsencesBody = z.strictObject({
+  ...turn,
+  personId: Id.optional(),
+  year: z.number().int().min(ABSENCE_YEAR_MIN).max(ABSENCE_YEAR_MAX).optional(),
+});
+export type HrAbsencesBody = z.infer<typeof HrAbsencesBody>;
+
 /** The body schema of each tool, in `HR_TOOL_NAMES` order. */
 export const HrToolBody = {
   ocw_hr_me: HrMeBody,
@@ -176,6 +207,8 @@ export const HrToolBody = {
   ocw_hr_fx_rate: HrFxRateBody,
   ocw_hr_propose: HrProposeBody,
   ocw_hr_ask: HrAskBody,
+  ocw_hr_time: HrTimeBody,
+  ocw_hr_absences: HrAbsencesBody,
 } as const satisfies { readonly [K in HrToolName]: z.ZodType };
 export type HrToolBody<K extends HrToolName = HrToolName> = z.infer<(typeof HrToolBody)[K]>;
 

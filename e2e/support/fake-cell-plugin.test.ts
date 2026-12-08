@@ -1889,7 +1889,10 @@ describe("FakeCellPlugin HR tools (07.19-10, D-30, PD-18)", () => {
       ]),
     ).toEqual([`Tool ocw_hr_time: ${day}`, `Tool ocw_hr_absences: ${balance}`]);
     expect(seen.slice(from)).toEqual([
-      { path: "/agent-channel/v1/hr/time", body: { eventId: m.eventId, agentId: m.agent.id, date: "2031-03-04" } },
+      {
+        path: "/agent-channel/v1/hr/time",
+        body: { eventId: m.eventId, agentId: m.agent.id, date: "2031-03-04" },
+      },
       {
         path: "/agent-channel/v1/hr/absences",
         body: { eventId: m.eventId, agentId: m.agent.id, personId: PERSON, year: 2031 },

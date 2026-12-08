@@ -744,6 +744,13 @@ export const BUILTIN_TOOLS = {
   hrFxRate: "ocw_hr_fx_rate",
   hrPropose: "ocw_hr_propose",
   hrAsk: "ocw_hr_ask",
+  /**
+   * 07.20 (D-32): the HR agent's self-service reads. `ocw_hr_time` answers a person's own hours for a day, a week or a
+   * month (a manager may name anyone), `ocw_hr_absences` their own time-off balances and requests (same rule); both
+   * server-rendered text, personal data only in a 1:1 DM, like the 07.19 reads.
+   */
+  hrTime: "ocw_hr_time",
+  hrAbsences: "ocw_hr_absences",
 } as const;
 
 /** 07.17.1.1.2 (D-02): the three task tools, in this order (start, continue, finish). */
@@ -765,7 +772,10 @@ export const TASK_TOOL_FLAGS: Readonly<Record<TaskToolName, TurnToolFlags>> = {
   ocw_task_finish: { untrustedOutput: false, sideEffecting: false },
 };
 
-/** 07.19 (D-30): the eleven HR agent tools, in this order. Offered all-or-none, only to the organization's HR agent. */
+/**
+ * 07.19 (D-30): the HR agent tools, in this order; 07.20 (D-32) appends `ocw_hr_time` and `ocw_hr_absences`, so the
+ * thirteen. Offered all-or-none, only to the organization's HR agent.
+ */
 export const HR_TOOL_NAMES = [
   BUILTIN_TOOLS.hrMe,
   BUILTIN_TOOLS.hrPeople,
@@ -778,11 +788,14 @@ export const HR_TOOL_NAMES = [
   BUILTIN_TOOLS.hrFxRate,
   BUILTIN_TOOLS.hrPropose,
   BUILTIN_TOOLS.hrAsk,
+  BUILTIN_TOOLS.hrTime,
+  BUILTIN_TOOLS.hrAbsences,
 ] as const;
 export type HrToolName = (typeof HR_TOOL_NAMES)[number];
 
 /**
- * 07.19 (PD-19): reads, computations and `ocw_hr_propose` (a manager decides the proposal, like `ocw_memory_propose`)
+ * 07.19 (PD-19): reads (07.20's time and absences included), computations and `ocw_hr_propose` (a person decides the
+ * proposal, like `ocw_memory_propose`)
  * are neither side-effecting nor untrusted output: the answers are the platform's own server-rendered text.
  * `ocw_hr_ask` messages a person, so it is side-effecting (capped per turn and refused on a tainted turn). Not counted
  * in `MAX_TOOL_CALLS_PER_TURN`; the API bounds HR calls itself (`HR_TOOL_LIMITS.callsPerTurn`).
@@ -799,6 +812,9 @@ export const HR_TOOL_FLAGS: Readonly<Record<HrToolName, TurnToolFlags>> = {
   ocw_hr_fx_rate: { untrustedOutput: false, sideEffecting: false },
   ocw_hr_propose: { untrustedOutput: false, sideEffecting: false },
   ocw_hr_ask: { untrustedOutput: false, sideEffecting: true },
+  // 07.20 (D-32): reads of the platform's own time and absence records.
+  ocw_hr_time: { untrustedOutput: false, sideEffecting: false },
+  ocw_hr_absences: { untrustedOutput: false, sideEffecting: false },
 };
 
 /**

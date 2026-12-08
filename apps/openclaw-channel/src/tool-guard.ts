@@ -244,7 +244,8 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
 /** 07.17.1.1.2: the bot's own long-task tools (cap-exempt, once per turn, `TASK_TOOL_FLAGS`). */
 const TASK_TOOLS: ReadonlySet<string> = new Set(TASK_TOOL_NAMES);
 /**
- * 07.19 (D-30, PD-19): the HR agent's tools. Static flags (`HR_TOOL_FLAGS`: only `ocw_hr_ask` is side-effecting) that a
+ * 07.19 (D-30, PD-19): the HR agent's tools (07.20's `ocw_hr_time` and `ocw_hr_absences` are reads, D-32). Static
+ * flags (`HR_TOOL_FLAGS`: only `ocw_hr_ask` is side-effecting) that a
  * turn may only make stricter, never approvable, and not counted against the local cap of 8: the API bounds HR calls
  * per turn itself (`HR_TOOL_LIMITS.callsPerTurn`), so a manager's look at the month never burns the turn's other tools.
  */

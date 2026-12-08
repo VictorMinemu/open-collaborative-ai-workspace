@@ -189,7 +189,7 @@ describe("ocw_hr_*: the thirteen definitions", () => {
       /^Your own time-off balances and requests; managers may name a person\./u,
     );
     for (const name of ["ocw_hr_time", "ocw_hr_absences"] as const) {
-      expect(tool(name).description, name).toMatch(/personal only in a private chat/u);
+      expect(tool(name).description, name).toMatch(/Personal data is answered only in a private chat\./u);
     }
     expect(tool("ocw_hr_time").parameters.properties.date).toMatchObject({ type: "string", format: "date" });
     expect(tool("ocw_hr_time").parameters.properties.period?.pattern).toBe("^\\d{4}-(0[1-9]|1[0-2])$");
