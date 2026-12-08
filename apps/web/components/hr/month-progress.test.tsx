@@ -7,6 +7,8 @@ import {
   canReopen,
   fundingLines,
   MonthProgressView,
+  NO_ACCOUNT_LABEL,
+  payoutReceiptText,
   payoutStatusText,
   REOPEN_BLOCKED_LINE,
   reopenErrorText,
@@ -203,5 +205,121 @@ describe("a confirmed month in the Month tab", () => {
     expect(html).not.toContain("hr-month-attention");
     // The progress sits above the route tables.
     expect(html.indexOf("Payouts — 1 of 2 paid")).toBeLessThan(html.indexOf("<caption"));
+  });
+});
+
+/** 07.21-15 (D-24, D-28, PD-14): managers see per route how many recipients confirmed, and each payout's receipt. */
+describe("receipts in the Month's progress", () => {
+  const [provider, spain] = confirmedProgress.routes;
+  const paid = provider?.payouts[0];
+  const pending = provider?.payouts[1];
+  if (!provider || !spain || !paid || !pending) throw new Error("fixture changed");
+  const withReceipts: HrMonthProgress = {
+    ...confirmedProgress,
+    routes: [
+      {
+        ...provider,
+        received: { done: 1, total: 2 },
+        payouts: [
+          {
+            ...paid,
+            receiptStatus: "received",
+            receivedAt: "2026-12-28T09:00:00.000Z",
+            hasAccount: true,
+            hasReceiptImage: false,
+            receiptNote: null,
+          },
+          {
+            ...paid,
+            id: ID(83),
+            payeeLabel: "Cleo Park",
+            receiptStatus: "problem",
+            receivedAt: null,
+            hasAccount: true,
+            hasReceiptImage: true,
+            receiptNote: "Only 4,000.00 USD arrived",
+          },
+          {
+            ...paid,
+            id: ID(84),
+            payeeLabel: "Dan Moss",
+            receiptStatus: null,
+            receivedAt: null,
+            hasAccount: true,
+            hasReceiptImage: false,
+          },
+          {
+            ...paid,
+            id: ID(85),
+            payeeLabel: "Eli Shaw",
+            receiptStatus: null,
+            receivedAt: null,
+            hasAccount: false,
+            hasReceiptImage: false,
+          },
+          { ...pending, receiptStatus: null, receivedAt: null, hasAccount: true },
+        ],
+        done: 4,
+        total: 5,
+      },
+      spain,
+    ],
+  };
+  const routeHtml = (html: string, routeId: string) =>
+    html.match(new RegExp(`data-testid="hr-progress-route-${routeId}"[\\s\\S]*?</section>`))?.[0] ?? "";
+
+  it('says "Received 1 of 2" beside the paid count, from the API\'s counts', () => {
+    const t = text(render(withReceipts));
+    expect(t).toContain("Payouts — 4 of 5 paid");
+    expect(t).toContain("Received 1 of 2");
+  });
+
+  it("shows a Receipt column with each payout's state, the recipient's note and a photo link", () => {
+    const html = render(withReceipts);
+    const route = routeHtml(html, PROVIDER);
+    const table = route.match(/<table[\s\S]*?<\/table>/)?.[0] ?? "";
+    expect([...table.matchAll(/<th scope="col"[^>]*>([^<]*)</g)].map((m) => m[1])).toEqual([
+      "Name",
+      "Amount",
+      "Status",
+      "Receipt",
+    ]);
+    const t = text(table);
+    expect(t).toContain("Received");
+    expect(t).toContain("Problem reported");
+    expect(t).toContain("Only 4,000.00 USD arrived");
+    expect(t).toContain("Waiting for the person's answer");
+    expect(t).toContain(NO_ACCOUNT_LABEL);
+    const photo = [...route.matchAll(/<a[^>]*>[\s\S]*?<\/a>/g)]
+      .map((m) => m[0])
+      .filter((a) => text(a) === "View photo");
+    // Once in the table, once in the stacked list for phones; only Cleo has a photo.
+    expect(photo).toHaveLength(2);
+    for (const a of photo) {
+      expect(a).toMatch(new RegExp(`href="[^"]*/api/v1/hr/payouts/${ID(83)}/receipt-image"`));
+      expect(a).toContain('target="_blank"');
+      expect(a).toContain('rel="noopener noreferrer"');
+    }
+    // A route without receipt counts (an 07.20 answer) keeps its old table.
+    expect(routeHtml(html, spain.routeId)).not.toContain("Receipt");
+  });
+
+  it("an 07.20-shaped progress (no received) renders no receipt words", () => {
+    const html = render(confirmedProgress);
+    expect(html).not.toContain(">Receipt<");
+    expect(text(html)).not.toMatch(/Received \d+ of \d+/);
+    expect(text(html)).not.toContain("Waiting for the person's answer");
+    expect(text(html)).not.toContain("View photo");
+  });
+
+  it("payoutReceiptText: nothing before it is paid, No account for someone who can't be asked", () => {
+    const rows = withReceipts.routes[0]?.payouts ?? [];
+    expect(rows.map(payoutReceiptText)).toEqual([
+      "Received",
+      "Problem reported",
+      "Waiting for the person's answer",
+      "No account",
+      "",
+    ]);
   });
 });
