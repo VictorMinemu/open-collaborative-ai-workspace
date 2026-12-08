@@ -247,3 +247,365 @@ describe("computeMonth with time: daily terms on deduct", () => {
     );
   });
 });
+
+// ── Task 2: holidays, absences, hourly, monthly deduct, unpaid leave, manual inputs ────────────────────────────────
+
+const absence = (date: string, typeKey: string, paid: boolean, over: Record<string, unknown> = {}) => ({
+  date,
+  typeKey,
+  paid,
+  half: false,
+  reducesMonthly: false,
+  ...over,
+});
+
+describe("computeMonth with time: holidays and absences on daily terms", () => {
+  const withHoliday = (paidHolidays: boolean) =>
+    computeMonth(
+      month(
+        [
+          person({
+            terms: [terms({ paidHolidays })],
+            calendarId: CAL,
+            time: { days: workedUpToCutoff(["2027-03-19"]) },
+          }),
+        ],
+        { calendars: [{ calendarId: CAL, dates: ["2027-03-19"] }] },
+      ),
+    );
+
+  it("pays a holiday of the person's calendar as a paid holiday day when the terms say so, never as missed", () => {
+    expect(lineView(withHoliday(true))).toEqual([
+      {
+        kind: "base",
+        amountMinor: 161000,
+        breakdown: "22 days × 70.00 + 1 paid holiday day × 70.00 EUR",
+        source: "time",
+      },
+    ]);
+    expect(lineView(withHoliday(false))).toEqual([
+      { kind: "base", amountMinor: 154000, breakdown: "22 days × 70.00 EUR", source: "time" },
+    ]);
+  });
+
+  it("ignores holidays of a calendar the person does not use", () => {
+    const out = computeMonth(
+      month([person({ time: { days: workedUpToCutoff(["2027-03-19"]) } })], {
+        calendars: [{ calendarId: CAL, dates: ["2027-03-19"] }],
+      }),
+    );
+    expect(out.lines.map((l) => l.breakdown)).toEqual([
+      "23 days × 70.00 EUR",
+      "1 day × 70.00 EUR not worked (19 Mar)",
+    ]);
+  });
+
+  it("pays approved paid vacation and paid absence days, and neither pays nor deducts unpaid ones", () => {
+    const skip = ["2027-03-15", "2027-03-16", "2027-03-17", "2027-03-18"];
+    const out = computeMonth(
+      month([
+        person({
+          time: { days: workedUpToCutoff(skip) },
+          absenceDays: [
+            absence("2027-03-15", "vacation", true),
+            absence("2027-03-16", "vacation", true),
+            absence("2027-03-17", "sick", true),
+            absence("2027-03-18", "unpaid", false, { reducesMonthly: true }),
+          ],
+        }),
+      ]),
+    );
+    expect(lineView(out)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 154000,
+        breakdown: "19 days × 70.00 + 2 paid vacation days × 70.00 + 1 paid absence day × 70.00 EUR",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("splits a half-day absence: half expected (half the minimum), half paid", () => {
+    const days = workedUpToCutoff().map((d) => (d.date === "2027-03-15" ? { ...d, workedMinutes: 150 } : d));
+    const out = computeMonth(
+      month([
+        person({ time: { days }, absenceDays: [absence("2027-03-15", "vacation", true, { half: true })] }),
+      ]),
+    );
+    expect(lineView(out)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 161000,
+        breakdown: "22.5 days × 70.00 + 0.5 paid vacation days × 70.00 EUR",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("adds a worked day outside the schedule as an extra day on deduct, not on monitor", () => {
+    const days = [...workedUpToCutoff(), day("2027-03-06", 360)];
+    const deduct = computeMonth(month([person({ time: { days } })]));
+    expect(lineView(deduct)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 168000,
+        breakdown: "23 days × 70.00 + 1 extra day × 70.00 EUR",
+        source: "time",
+      },
+    ]);
+    const monitor = computeMonth(month([person({ groupIds: [G_MONITOR], time: { days } })]));
+    expect(lineView(monitor).map((l) => l.breakdown)).toEqual(["23 days × 70.00 EUR"]);
+  });
+
+  it("pays a mid-month rate change per segment and deducts at the rate of the missed day", () => {
+    const out = computeMonth(
+      month([
+        person({
+          terms: [terms(), terms({ id: uuid(1002), effectiveFrom: "2027-03-16", amountMinor: 7500 })],
+          time: { days: workedUpToCutoff(["2027-03-17"]) },
+        }),
+      ]),
+    );
+    expect(lineView(out)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 167000,
+        breakdown: "11 days × 70.00 + 12 days × 75.00 EUR",
+        source: "time",
+      },
+      {
+        kind: "deduction",
+        amountMinor: -7500,
+        breakdown: "1 day × 75.00 EUR not worked (17 Mar)",
+        source: "time",
+      },
+    ]);
+  });
+});
+
+describe("computeMonth with time: hourly terms (D-43)", () => {
+  it("pays exact clock minutes, scheduled minutes after the cutoff and paid vacation at scheduled minutes", () => {
+    const days = weekdays("2027-03-01", CUTOFF)
+      .filter((d) => d !== "2027-03-15" && d !== "2027-03-16")
+      .map((d) => day(d, 218));
+    const out = computeMonth(
+      month([
+        person({
+          groupIds: [G_MONITOR],
+          terms: [hourly()],
+          time: { days },
+          absenceDays: [absence("2027-03-15", "vacation", true), absence("2027-03-16", "vacation", true)],
+        }),
+      ]),
+    );
+    expect(lineView(out)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 35550,
+        breakdown: "102 h 30 min × 3.00 + 16 h paid vacation × 3.00 USD",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("pays each rate segment its own minutes and takes the terms' weekly minutes for scheduled days", () => {
+    const out = computeMonth(
+      month([
+        person({
+          groupIds: [G_MONITOR],
+          terms: [
+            hourly({ weeklyMinutes: 2250 }),
+            hourly({ id: uuid(1002), effectiveFrom: "2027-03-22", amountMinor: 350, weeklyMinutes: 2250 }),
+          ],
+          time: { days: workedUpToCutoff([], 450) },
+        }),
+      ]),
+    );
+    // 15 days × 450 min at 3.00 before the 22nd; 22-23 Mar clocked and 6 days assumed after the cutoff at 3.50.
+    expect(lineView(out)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 33750 + 21000,
+        breakdown: "112 h 30 min × 3.00 + 60 h × 3.50 USD",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("pays nothing for a day without entry and never invents minutes for it", () => {
+    const out = computeMonth(
+      month([
+        person({
+          groupIds: [G_MONITOR],
+          terms: [hourly()],
+          time: { days: workedUpToCutoff(["2027-03-12"]) },
+        }),
+      ]),
+    );
+    // 16 days × 480 clocked + 6 days × 480 assumed = 176 h.
+    expect(lineView(out)).toEqual([
+      { kind: "base", amountMinor: 52800, breakdown: "176 h × 3.00 USD", source: "time" },
+    ]);
+  });
+});
+
+describe("computeMonth with time: monthly terms", () => {
+  it("deducts derived missed days under deduct with their dates, and nothing under monitor", () => {
+    const days = workedUpToCutoff(["2027-03-12", "2027-03-15"]);
+    const deduct = computeMonth(month([person({ terms: [monthly()], time: { days } })]));
+    expect(lineView(deduct)).toEqual([
+      { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
+      {
+        kind: "deduction",
+        amountMinor: -7613,
+        breakdown: "2 missed days × 1,180.00 USD / 31 days (12 Mar, 15 Mar)",
+        source: "time",
+      },
+    ]);
+    const monitor = computeMonth(
+      month([person({ groupIds: [G_MONITOR], terms: [monthly()], time: { days } })]),
+    );
+    expect(lineView(monitor).map((l) => l.amountMinor)).toEqual([118000]);
+  });
+
+  it("reduces monthly pay by approved unpaid days over the month's working days when the policy says so (D-44)", () => {
+    const unpaid = (reducesMonthly: boolean) =>
+      computeMonth(
+        month([
+          person({
+            groupIds: [G_MONITOR],
+            terms: [monthly()],
+            time: { days: workedUpToCutoff(["2027-03-03"]) },
+            absenceDays: [
+              absence("2027-03-03", "unpaid", false, { reducesMonthly }),
+              absence("2027-03-04", "unpaid", false, { reducesMonthly, half: true }),
+            ],
+          }),
+        ]),
+      );
+    expect(lineView(unpaid(true))).toEqual([
+      { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
+      {
+        kind: "deduction",
+        amountMinor: -7696,
+        breakdown: "1.5 unpaid days × 1,180.00 USD / 23 working days (3 Mar, 4 Mar)",
+        source: "time",
+      },
+    ]);
+    expect(lineView(unpaid(false)).map((l) => l.amountMinor)).toEqual([118000]);
+  });
+
+  it("reduces monthly pay for unpaid leave of a person without the clock, holidays out of the divisor", () => {
+    const out = computeMonth(
+      month(
+        [
+          person({
+            groupIds: [G_MONITOR],
+            terms: [monthly()],
+            calendarId: CAL,
+            absenceDays: [absence("2027-03-03", "unpaid", false, { reducesMonthly: true })],
+          }),
+        ],
+        { calendars: [{ calendarId: CAL, dates: ["2027-03-19"] }] },
+      ),
+    );
+    expect(lineView(out)).toEqual([
+      { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
+      {
+        kind: "deduction",
+        amountMinor: -5364,
+        breakdown: "1 unpaid day × 1,180.00 USD / 22 working days (3 Mar)",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("never reduces pay for a paid absence", () => {
+    const out = computeMonth(
+      month([
+        person({
+          groupIds: [G_MONITOR],
+          terms: [monthly()],
+          absenceDays: [absence("2027-03-03", "sick", true, { reducesMonthly: true })],
+        }),
+      ]),
+    );
+    expect(lineView(out).map((l) => l.amountMinor)).toEqual([118000]);
+  });
+});
+
+describe("computeMonth with time: manual 07.19 inputs win per field (D-25)", () => {
+  const days = workedUpToCutoff(["2027-03-12"]);
+
+  it("uses manual days instead of the clock, with no derived deduction", () => {
+    const out = computeMonth(
+      month([
+        person({
+          time: { days },
+          inputs: inputs({ days: [{ from: "2027-03-01", to: "2027-03-31", quantity: "20" }] }),
+        }),
+      ]),
+    );
+    expect(lineView(out)).toEqual([
+      { kind: "base", amountMinor: 140000, breakdown: "20 days × 70.00 EUR", source: "input" },
+    ]);
+  });
+
+  it("uses manual missed days on monthly deduct instead of the derived ones", () => {
+    const out = computeMonth(
+      month([person({ terms: [monthly()], time: { days }, inputs: inputs({ missedDays: "2" }) })]),
+    );
+    expect(lineView(out)).toEqual([
+      { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
+      {
+        kind: "deduction",
+        amountMinor: -7613,
+        breakdown: "2 missed days × 1,180.00 USD / 31 days",
+        source: "input",
+      },
+    ]);
+  });
+
+  it("uses manual hours on hourly terms", () => {
+    const out = computeMonth(
+      month([
+        person({
+          groupIds: [G_MONITOR],
+          terms: [hourly()],
+          time: { days },
+          inputs: inputs({ hours: [{ from: "2027-03-01", to: "2027-03-31", quantity: "100" }] }),
+        }),
+      ]),
+    );
+    expect(lineView(out)).toEqual([
+      { kind: "base", amountMinor: 30000, breakdown: "100 h × 3.00 USD", source: "input" },
+    ]);
+  });
+
+  it("uses manual absences instead of the approved absence days, keeping 07.19's paid rules", () => {
+    const out = computeMonth(
+      month([
+        person({
+          terms: [terms({ paidVacations: true })],
+          time: { days: workedUpToCutoff(["2027-03-15", "2027-03-16"]) },
+          absenceDays: [absence("2027-03-16", "sick", true)],
+          inputs: inputs({ absences: [{ date: "2027-03-15", kind: "vacation" }] }),
+        }),
+      ]),
+    );
+    expect(lineView(out)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 161000,
+        breakdown: "22 days × 70.00 + 1 paid vacation day × 70.00 EUR",
+        source: "time",
+      },
+      {
+        kind: "deduction",
+        amountMinor: -7000,
+        breakdown: "1 day × 70.00 EUR not worked (16 Mar)",
+        source: "time",
+      },
+    ]);
+  });
+});
