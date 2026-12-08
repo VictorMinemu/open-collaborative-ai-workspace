@@ -1,4 +1,5 @@
 export * from "./absence";
+export * from "./calendar";
 export * from "./dates";
 export * from "./engine";
 export * from "./fx";
