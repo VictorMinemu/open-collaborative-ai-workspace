@@ -219,3 +219,127 @@ describe("outside a 1:1 DM (D-36): a channel or a group DM, even of managers onl
     expect(res.body!.text).toBe("100.00 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 92.00 EUR");
   });
 });
+
+describe("07.20-14 (PD-27): ocw_hr_time and ocw_hr_absences answer hours and time off only in a 1:1 DM", () => {
+  let workersId: string;
+
+  /** `who` replies in a thread of `conversationId` mentioning the HR agent; returns that delivered turn. */
+  async function threadTurn(who: TestClient, conversationId: string): Promise<Json> {
+    await s.su.query("delete from app.agent_usage_daily");
+    const root = await who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
+      body: "time question",
+    });
+    expect(root.status, JSON.stringify(root.body)).toBe(200);
+    const reply = await who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
+      body: mention(),
+      threadRootId: (root.body as Json).id,
+    });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    const found = (
+      await s.su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2 and payload->'agent'->>'id' = $3",
+        [`cell:${s.orgId}`, (reply.body as Json).id, s.agentId],
+      )
+    ).rows;
+    expect(found, "one delivered thread turn").toHaveLength(1);
+    return found[0].payload as Json;
+  }
+
+  /** The three time proposals as the model writes them. */
+  const proposals = () => [
+    {
+      kind: "time.correct",
+      date: "2026-11-17",
+      add: [{ kind: "clock_out", time: "18:00" }],
+      voidIds: [],
+      reason: "Left at six",
+    },
+    { kind: "absence.request", typeKey: "vacation", from: "2031-06-02", to: "2031-06-03" },
+    { kind: "absence.decide", absenceId: "00000000-0000-4000-8000-000000000001" },
+  ];
+
+  beforeAll(async () => {
+    // The workers channel (public; the HR agent joins it when it is set) with Mara in it.
+    const ch = await s.admin.request("POST", "/api/v1/channels", {
+      name: "crew-floor",
+      visibility: "public",
+    });
+    expect(ch.status, JSON.stringify(ch.body)).toBe(200);
+    workersId = (ch.body as Json).id as string;
+    const set = await s.admin.request("PATCH", "/api/v1/hr/settings", { workersConversationId: workersId });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    const joined = await s.admin.request("POST", `/api/v1/channels/${workersId}/members`, {
+      kind: "user",
+      id: s.maraId,
+    });
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+  });
+
+  it("ocw_hr_time, ocw_hr_absences and the three proposals are personal_dm_only outside a 1:1 DM", async () => {
+    const turns = [
+      await maraChannel(),
+      await adaChannel(),
+      await managersGroup(),
+      await s.turnOf(s.mara, workersId, s.agentId, mention()),
+      await threadTurn(s.mara, channelId),
+    ];
+    const proposalsBefore = (await s.su.query("select count(*)::int as n from app.approval_requests")).rows[0]
+      .n;
+    for (const event of turns) {
+      for (const [verb, body] of [
+        ["time", {}],
+        ["time", { personId: s.people.mara, period: "2026-11" }],
+        ["absences", {}],
+        ["absences", { personId: s.people.xavi, year: 2031 }],
+      ] as const) {
+        const res = await hrCall(verb, event, body);
+        expect(res.body, `${verb} ${JSON.stringify(body)}`).toEqual(refused("personal_dm_only"));
+        expect(res.body!.sentence).toBe(HR_PERSONAL_DM_SENTENCE);
+      }
+      for (const change of proposals()) {
+        const res = await hrCall("propose", event, { change });
+        expect(res.body, change.kind).toEqual(refused("personal_dm_only"));
+      }
+    }
+    // Nothing was carded anywhere.
+    expect((await s.su.query("select count(*)::int as n from app.approval_requests")).rows[0].n).toBe(
+      proposalsBefore,
+    );
+  });
+
+  it("a turn stored in someone else's DM never answers: refused before any HR read", async () => {
+    // Mara's DM with the HR agent, the stored turn's human swapped for Xavi (a DM whose one human is not the asker):
+    // the live-turn check, run as Xavi, does not see it, so the call is 404 unknown_turn and nothing personal leaves.
+    const event = await maraDm();
+    await s.su.query("update app.agent_turns set user_id = $2 where event_id = $1", [
+      event.eventId,
+      s.xaviId,
+    ]);
+    for (const [verb, body] of [
+      ["time", { personId: s.people.xavi }],
+      ["absences", { personId: s.people.xavi }],
+      ["time", {}],
+    ] as const) {
+      const res = await hrCall(verb, event, body);
+      expect(res.status, verb).toBe(404);
+      expect(res.body?.error?.code, verb).toBe("unknown_turn");
+      expect(JSON.stringify(res.body)).not.toContain("Xavi");
+    }
+  });
+
+  it("in the asker's 1:1 DM the answers are personal and never mark the turn as having read outside content", async () => {
+    const event = await maraDm();
+    expect(event.turn.toolFlags.ocw_hr_time).toEqual({ untrustedOutput: false, sideEffecting: false });
+    expect(event.turn.toolFlags.ocw_hr_absences).toEqual({ untrustedOutput: false, sideEffecting: false });
+    const time = await hrCall("time", event, { period: "2026-11" });
+    expect(time.body).toMatchObject({ ok: true, personal: true });
+    const absences = await hrCall("absences", event, { year: 2031 });
+    expect(absences.body).toMatchObject({ ok: true, personal: true });
+    const [turn] = (
+      await s.su.query("select tainted, session_output_read from app.agent_turns where event_id = $1", [
+        event.eventId,
+      ])
+    ).rows;
+    expect(turn).toEqual({ tainted: false, session_output_read: false });
+  });
+});
