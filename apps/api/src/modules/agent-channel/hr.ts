@@ -210,6 +210,10 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
   serve("ocw_hr_simulate", (tx, asker, body) => hr.simulate(tx, asker, body));
   serve("ocw_hr_convert", (tx, asker, body) => hr.convert(tx, asker, body));
   serve("ocw_hr_fx_rate", (tx, asker, body) => hr.fxRate(tx, asker, body));
+  // 07.20-14 (D-29, D-32, PD-27): the clock and time off, read-only, personal only in the asker's 1:1 DM; claimed and
+  // counted in the per-turn HR bound like every other read.
+  serve("ocw_hr_time", (tx, asker, body) => hr.time(tx, asker, body));
+  serve("ocw_hr_absences", (tx, asker, body) => hr.absences(tx, asker, body));
 
   // 07.19-17 (D-06, D-26, D-39, PD-18): a proposal a manager confirms on its card. Not side-effecting (nothing changes
   // until a person decides), so its claim is the uncapped one above, counted in the HR bound. The file an invoice
