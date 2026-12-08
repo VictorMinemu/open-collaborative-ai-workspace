@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Completed 07.18.1-14-PLAN.md
-last_updated: "2026-12-08T18:41:57.524Z"
+stopped_at: Completed 07.18.1-16-PLAN.md
+last_updated: "2026-12-08T19:03:01.333Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 07.18.1 execution started
-state_head: 036cba61c83789ad5496f963ecb43b9851f9411b
+state_head: 00c329450b96a7822a2097a59f9c189986843075
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 525
+  completed_plans: 526
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 ## Current Position
 
 Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 16 of 17
+Plan: 17 of 17
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
@@ -76,6 +76,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 07.18.1 P12 | 14min | 3 tasks | 12 files |
 | Phase 07.18.1 P13 | 12min | 3 tasks | 9 files |
 | Phase 07.18.1 P14 | 6min | 3 tasks | 15 files |
+| Phase 07.18.1 P16 | 30min | 3 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -119,6 +120,7 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-13: the proxied request's requester is read in sessions.resolve when it arrives (running prompt's author, else owner) and carried on ProxySession, not at row-write time
 - [Phase 07.18.1]: 07.18.1-13: work_zone rows have no cost and add nothing to ai_usage_daily (subscription pool, recorded not billed)
 - [Phase 07.18.1]: 07.18.1-14: every device surface (Devices chip/facts, new-session dialog, bot profile, proposal view, desktop onboarding) reads accountSources through runtimeAccountState; desktop keeps a local copy of the rule (source only)
+- [Phase 07.18.1]: 07.18.1-16: the model proxy owns limits for proxied sessions: pre-first-byte failover (<=3 switches) via ModelProxySessionPort.limited; device session.account_limited frames are ignored for proxied sessions
 
 ### Pending Todos
 
@@ -170,6 +172,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T18:41:56.539Z
-Stopped at: Completed 07.18.1-14-PLAN.md
+Last session: 2026-12-08T19:03:00.298Z
+Stopped at: Completed 07.18.1-16-PLAN.md
 Resume file: None
