@@ -11,6 +11,7 @@ import { conflict } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
 import type { PermissionService } from "../organization";
 import { attempt } from "./absence-kind";
+import { sameId } from "./access";
 import { TAINTED_WARNING } from "./change-kind";
 import {
   confirmProposed,
@@ -45,9 +46,6 @@ const SUMMARY_OTHER =
   "Confirm to save these details to this person's HR profile, or tell the HR agent what to fix.";
 
 const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
-const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase();
-
 /** The values as one canonical string: entries sorted by key, so the same values always hash the same. */
 export function canonicalValues(values: Readonly<Record<string, string>>): string {
   return JSON.stringify(Object.entries(values).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));

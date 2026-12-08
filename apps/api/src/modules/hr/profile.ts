@@ -17,7 +17,7 @@ import type { Core } from "../../core";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { ensureAgentDm, loadDirectory } from "../chat";
 import { createPermissionService, type PermissionService } from "../organization";
-import { decideHr, liveHrAgentId, managerOnly, withHrLens } from "./access";
+import { decideHr, liveHrAgentId, managerOnly, sameId, withHrLens } from "./access";
 import { hrApprovals } from "./payouts";
 import { findPerson, type PersonRow } from "./people";
 import { profileFieldsOf, readHrSettingsRow } from "./settings";
@@ -40,9 +40,6 @@ export const HR_PROFILE_CONFIRM_KIND = "hr.profile_confirm";
 
 /** The most versions a view lists (the contract's bound). */
 const VERSIONS_MAX = 20;
-
-const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 export type ProfileVersionRow = typeof hrPersonProfile.$inferSelect;
 

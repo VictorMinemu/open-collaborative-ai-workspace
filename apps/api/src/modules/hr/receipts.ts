@@ -7,7 +7,7 @@ import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
 import { attachmentKey, attachmentRowsByIds, type ObjectStorage } from "../artifact";
 import { orgResource, type PermissionService } from "../organization";
-import { decideHr, userOf, withHrLens } from "./access";
+import { decideHr, sameId, userOf, withHrLens } from "./access";
 import type { PayoutRow } from "./hr-cards";
 import { operatorPeriods } from "./hr-cards";
 import { personPayments, withCanAnswer } from "./me";
@@ -46,9 +46,6 @@ const RECEIPT_IMAGE_TYPES: ReadonlySet<string> = new Set([
   "image/webp",
   "image/gif",
 ]);
-
-const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 const NOT_FOUND = "Payout not found";
 

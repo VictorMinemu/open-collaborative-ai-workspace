@@ -42,6 +42,7 @@ import {
   purgeAttachment,
   readAttachmentBytes,
 } from "../artifact";
+import { sameId } from "./access";
 import { currentPeriod } from "./build";
 import { type HrParseCode, parseWorkbook } from "./import-parse";
 import { hrToday } from "./people";
@@ -73,9 +74,6 @@ const WORKBOOK_TYPES: ReadonlySet<string> = new Set([
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "application/zip",
 ]);
-
-const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 const sha256 = (data: Uint8Array | string): string => createHash("sha256").update(data).digest("hex");
 
