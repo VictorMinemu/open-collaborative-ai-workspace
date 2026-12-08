@@ -132,3 +132,44 @@ describe("DecisionButtonsView", () => {
     expect(failed).toMatch(/role="alert"[^>]*>This request was already decided\./);
   });
 });
+
+describe("DaySheetView on phones and screen readers", () => {
+  it("every button is at least 44 px tall and every icon is hidden beside its words", () => {
+    for (const mode of ["own", "manager"] as const) {
+      const m = render({
+        mode,
+        view: {
+          ...dayView,
+          corrections: [correction({ status: "pending", step: "manager", approvalId: TID(300) })],
+        },
+      });
+      for (const tag of m.match(/<button\b[^>]*>/g) ?? []) expect(tag).toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      for (const svg of m.match(/<svg[^>]*>/g) ?? []) expect(svg).toContain('aria-hidden="true"');
+    }
+  });
+
+  it("an empty day says so in both tabs", () => {
+    const empty = { ...dayView, punches: [], corrections: [] };
+    expect(text(render({ view: empty }))).toContain("No punches on this day.");
+    expect(text(render({ view: empty, tab: "history" }))).toContain("No changes to this day.");
+  });
+
+  it("the status of each change is a word, not only a colour", () => {
+    const view = {
+      ...dayView,
+      corrections: [
+        correction({
+          id: TID(220),
+          status: "rejected",
+          decidedBy: { userId: TID(5), label: "Bea Gil" },
+          decidedAt: "2026-12-01T09:00:00.000Z",
+        }),
+        correction({ id: TID(221) }),
+      ],
+    };
+    const t = text(render({ view, tab: "history" }));
+    expect(t).toContain("Rejected");
+    expect(t).toContain("Rejected by Bea Gil · 1 Dec 10:00");
+    expect(t).toContain("Applied");
+  });
+});
