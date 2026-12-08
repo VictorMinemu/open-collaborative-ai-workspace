@@ -13,8 +13,17 @@ import {
   weekDeviation,
   weekStart,
 } from "@ocw/contracts";
-import { hrPeople, type hrSettings, hrTerms, hrTimeEvents, type Tx } from "@ocw/db";
-import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import {
+  hrAbsencePolicies,
+  hrGroups,
+  hrPeople,
+  hrPersonGroups,
+  type hrSettings,
+  hrTerms,
+  hrTimeEvents,
+  type Tx,
+} from "@ocw/db";
+import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { loadTimeFacts, type PersonTime } from "./time-load";
 import { localDateOf } from "./time-zone";
 
@@ -236,4 +245,38 @@ export async function dailyDigest(tx: Tx, settings: DigestSettings, now: Date): 
     rules: facts.rules,
     items: [...dayItems.sort(byNameThenId), ...weekItems.sort(byNameThenId)],
   };
+}
+
+// ── Missing vacation allowances (D-41, PD-13) ──────────────────────────────────────────────────────────────────────
+
+export interface UnsetPolicy {
+  groupId: string;
+  groupName: string;
+}
+
+/**
+ * D-41, PD-13: the live groups with active people whose vacation allowance is not set: the group's own vacation row
+ * when it has one (PD-13: it wins over the organization's), else the organization's row, has no allowance, or neither
+ * exists. Groups by id. Nothing is ever filled in: the caller asks the managers.
+ */
+export async function unsetVacationPolicies(tx: Tx): Promise<UnsetPolicy[]> {
+  const groups = await tx
+    .selectDistinct({ id: hrGroups.id, name: hrGroups.name })
+    .from(hrGroups)
+    .innerJoin(hrPersonGroups, eq(hrPersonGroups.groupId, hrGroups.id))
+    .innerJoin(hrPeople, eq(hrPeople.id, hrPersonGroups.personId))
+    .where(and(isNull(hrGroups.archivedAt), eq(hrPeople.status, "active")))
+    .orderBy(asc(hrGroups.id));
+  if (groups.length === 0) return [];
+  const policies = await tx
+    .select({ groupId: hrAbsencePolicies.groupId, days: hrAbsencePolicies.daysPerYearHalves })
+    .from(hrAbsencePolicies)
+    .where(eq(hrAbsencePolicies.typeKey, "vacation"));
+  const org = policies.find((r) => r.groupId === null);
+  return groups
+    .filter((g) => {
+      const own = policies.find((r) => r.groupId === g.id);
+      return (own ?? org)?.days == null;
+    })
+    .map((g) => ({ groupId: g.id, groupName: g.name }));
 }

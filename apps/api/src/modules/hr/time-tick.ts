@@ -1,13 +1,14 @@
 import { addDays, deriveDay, HR_OPEN_SESSION_MAX_HOURS, isScheduledDay } from "@ocw/contracts";
 import { hrPeople, hrQuestions, hrSettings, hrTimeEvents, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, like, lte, notInArray, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { OnlineSet } from "../realtime";
+import { policyQuestionRef } from "./absence-policies";
 import { liveHrAgentId } from "./access";
 import { loadClockDays } from "./clock";
-import { dailyDigest } from "./time-digest";
+import { dailyDigest, unsetVacationPolicies } from "./time-digest";
 import { loadTimeFacts } from "./time-load";
-import { unclosedDayText } from "./time-text";
+import { absencePolicyText, unclosedDayText } from "./time-text";
 import { localDateOf, localNow, localTimeOf, personZone } from "./time-zone";
 
 /**
@@ -30,7 +31,8 @@ import { localDateOf, localNow, localTimeOf, personZone } from "./time-zone";
  *    online set that cannot be read counts as "maybe around": the team is never asked on a guess (T-07.20-12-06).
  * 3. The daily pass (07.20-15, D-03, D-24): once per organization-local day after the check time, guarded by
  *    `hr_settings.time_digest_on`, ONE `anomaly_digest` job when yesterday (and, on Mondays, last week) has something
- *    to tell the managers (`time-digest.ts`).
+ *    to tell the managers (`time-digest.ts`), and ONE `absence_policy` question per group whose vacation allowance is
+ *    not set (D-41: asked, never guessed).
  */
 
 /** How many organizations one tick handles (the rest wait for the next quarter hour). */
@@ -57,6 +59,8 @@ export interface HrTimeTickResult {
   escalated: number;
   /** Morning digests queued (07.20-15). */
   digests: number;
+  /** Missing-allowance questions opened (07.20-15). */
+  policyQuestions: number;
   /** Organizations whose tick threw (logged, retried next quarter hour). */
   failed: number;
 }
@@ -220,7 +224,7 @@ export async function tickHrTimeOrg(
   deps: HrTimeTickDeps,
   organizationId: string,
   now: Date,
-): Promise<{ asked: number; escalated: number; digests: number }> {
+): Promise<{ asked: number; escalated: number; digests: number; policyQuestions: number }> {
   // Read once per organization and only when someone may be missing; unreadable = "maybe around".
   let online: Promise<Set<string> | null> | null = null;
   const onlineIds = () => {
@@ -230,7 +234,7 @@ export async function tickHrTimeOrg(
   return core.db.withTenant({ organizationId, userId: null }, async (tx) => {
     // The settings row lock serializes two ticks of one organization (several replicas, a late tick).
     const [settings] = await tx.select().from(hrSettings).limit(1).for("update");
-    if (!settings?.agentId) return { asked: 0, escalated: 0, digests: 0 };
+    if (!settings?.agentId) return { asked: 0, escalated: 0, digests: 0, policyQuestions: 0 };
     const agentId = await liveHrAgentId(tx, settings.agentId);
     const rows = await tx
       .select({
@@ -258,39 +262,95 @@ export async function tickHrTimeOrg(
     for (const person of people.values())
       asked += await checkPerson(core, tx, { person, settings, agentId, now });
     const escalated = await escalate(core, tx, { people, now, onlineIds });
-    const daily = agentId ? await dailyPass(core, tx, { settings, now }) : { digests: 0 };
+    const daily = agentId
+      ? await dailyPass(core, tx, { settings, agentId, now })
+      : { digests: 0, policyQuestions: 0 };
     return { asked, escalated, ...daily };
   });
 }
 
 /**
- * 07.20-15 (D-03, D-24, PD-21, PD-27): the managers' morning digest, once per organization-local day after the check
- * time. `time_digest_on` is set to the organization's today in the same transaction (under the settings row lock), so a
- * later tick, a second replica or a clock running behind never sends a second one; ONE `anomaly_digest` job is queued
- * only when the day has something to tell. Skipped while the organization has no live HR agent (nothing marked, so it
- * runs once the agent is back).
+ * 07.20-15 (D-41, PD-13): ONE open `absence_policy` question per live group with active people whose vacation
+ * allowance is not set (ref `vacation:<groupId>`, unique while open, so a later day adds nothing) and ONE
+ * `absence_policy` post per new question. A question whose group is covered meanwhile by any path (its own row, the
+ * organization's fallback, archived, nobody active) is answered here; `PUT /hr/absence-policies` answers it at once.
+ */
+async function askMissingAllowances(
+  core: TickCore,
+  tx: Tx,
+  p: { agentId: string; now: Date },
+): Promise<number> {
+  const { organizationId } = tenantOf(tx);
+  const unset = await unsetVacationPolicies(tx);
+  const refs = unset.map((u) => policyQuestionRef("vacation", u.groupId));
+  await tx
+    .update(hrQuestions)
+    .set({ status: "answered", closedAt: sql`now()` })
+    .where(
+      and(
+        eq(hrQuestions.kind, "absence_policy"),
+        eq(hrQuestions.status, "open"),
+        like(hrQuestions.ref, "vacation:%"),
+        refs.length > 0 ? notInArray(hrQuestions.ref, refs) : undefined,
+      ),
+    );
+  let asked = 0;
+  for (const u of unset) {
+    const [question] = await tx
+      .insert(hrQuestions)
+      .values({
+        organizationId,
+        kind: "absence_policy",
+        askedByAgentId: p.agentId,
+        ref: policyQuestionRef("vacation", u.groupId),
+        text: absencePolicyText(u.groupName),
+        createdAt: p.now.toISOString(),
+      })
+      .onConflictDoNothing()
+      .returning({ id: hrQuestions.id });
+    if (!question) continue;
+    await core.jobs.sendInTx(tx, "hr.time_notify", {
+      organizationId,
+      step: "absence_policy",
+      questionId: question.id,
+      correctionId: null,
+      absenceId: null,
+    });
+    asked++;
+  }
+  return asked;
+}
+
+/**
+ * 07.20-15 (D-03, D-24, D-41, PD-21, PD-27): the daily pass, once per organization-local day after the check time.
+ * `time_digest_on` is set to the organization's today in the same transaction (under the settings row lock), so a
+ * later tick, a second replica or a clock running behind never runs it twice. ONE `anomaly_digest` job is queued only
+ * when the day has something to tell; then the missing allowances are asked. Skipped while the organization has no
+ * live HR agent (nothing marked, so it runs once the agent is back).
  */
 async function dailyPass(
   core: TickCore,
   tx: Tx,
-  p: { settings: SettingsRow; now: Date },
-): Promise<{ digests: number }> {
+  p: { settings: SettingsRow; agentId: string; now: Date },
+): Promise<{ digests: number; policyQuestions: number }> {
   const { settings, now } = p;
   const local = localNow(settings.timeZone, now);
-  if (local.time < settings.timeCheckTime) return { digests: 0 };
-  if (settings.timeDigestOn !== null && settings.timeDigestOn >= local.date) return { digests: 0 };
+  const done = settings.timeDigestOn !== null && settings.timeDigestOn >= local.date;
+  if (local.time < settings.timeCheckTime || done) return { digests: 0, policyQuestions: 0 };
   await tx.update(hrSettings).set({ timeDigestOn: local.date }).where(eq(hrSettings.id, settings.id));
   const { organizationId } = tenantOf(tx);
   const digest = await dailyDigest(tx, settings, now);
-  if (digest.items.length === 0) return { digests: 0 };
-  await core.jobs.sendInTx(tx, "hr.time_notify", {
-    organizationId,
-    step: "anomaly_digest",
-    questionId: null,
-    correctionId: null,
-    absenceId: null,
-  });
-  return { digests: 1 };
+  if (digest.items.length > 0) {
+    await core.jobs.sendInTx(tx, "hr.time_notify", {
+      organizationId,
+      step: "anomaly_digest",
+      questionId: null,
+      correctionId: null,
+      absenceId: null,
+    });
+  }
+  const policyQuestions = await askMissingAllowances(core, tx, { agentId: p.agentId, now });
+  return { digests: digest.items.length > 0 ? 1 : 0, policyQuestions };
 }
 
 /**
@@ -307,13 +367,21 @@ export async function tickHrTime(
     "select organization_id from app.due_hr_time_orgs($1)",
     [TICK_BATCH],
   );
-  const out: HrTimeTickResult = { due: due.rows.length, asked: 0, escalated: 0, digests: 0, failed: 0 };
+  const out: HrTimeTickResult = {
+    due: due.rows.length,
+    asked: 0,
+    escalated: 0,
+    digests: 0,
+    policyQuestions: 0,
+    failed: 0,
+  };
   for (const row of due.rows) {
     try {
       const r = await tickHrTimeOrg(core, deps, row.organization_id, now);
       out.asked += r.asked;
       out.escalated += r.escalated;
       out.digests += r.digests;
+      out.policyQuestions += r.policyQuestions;
     } catch (err) {
       out.failed++;
       core.log.warn(

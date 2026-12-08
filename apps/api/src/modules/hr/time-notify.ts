@@ -76,6 +76,8 @@ import { ensureWorkersMember, requireWorkersChannel } from "./workers-channel";
  *   a manager, the fixed pointer otherwise (key `hr:managers_unclosed:<questionId>`).
  * - `anomaly_digest` (07.20-15: D-03, D-24, PD-27): the managers' ONE morning message of yesterday's time notices
  *   (and last week's on Mondays), the count only where someone who is not a manager reads (key `hr:digest:<orgDate>`).
+ * - `absence_policy` (07.20-15: D-41, PD-13): asks the managers to set a group's missing vacation allowance (key
+ *   `hr:absence_policy:<questionId>`); `PUT /hr/absence-policies` or the next daily pass answers the question.
  *
  * A refused post (no agent, no manager can read it, chat's checks) is audited `hr.time_unposted { code }` and never
  * fails the job: the panel shows the same thing.
@@ -643,6 +645,39 @@ const anomalyDigest: StepHandler = async (deps, tx, data) => {
   if (posted.value) return unposted(deps, tx, data, resource, posted.value);
 };
 
+/**
+ * D-41, PD-13: asks the managers to set a group's missing vacation allowance, with the question's fixed sentence (the
+ * group's name is configuration, so it is the same for every audience). Only while the question is open and not yet
+ * posted; the question keeps the post's ids (idempotency key `hr:absence_policy:<questionId>`).
+ */
+const absencePolicy: StepHandler = async (deps, tx, data) => {
+  if (!data.questionId) return;
+  const [q] = await tx.select().from(hrQuestions).where(eq(hrQuestions.id, data.questionId)).limit(1);
+  if (q?.kind !== "absence_policy" || q.status !== "open" || q.messageId !== null) return;
+  const resource = { type: "hr_question", id: q.id };
+  const settings = await readHrSettingsRow(tx);
+  const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+  if (!agentId) return unposted(deps, tx, data, resource, "no_agent");
+  const posted = await tryPost(tx, async (sp) => {
+    const target = await managersConversation(deps.core, deps.perms, sp, { agentId });
+    if ("code" in target) return target;
+    const msg = await deps.core.chatAgent.postAgentMessageIn(sp, {
+      agentId,
+      conversationId: target.conversationId,
+      threadRootId: null,
+      body: q.text,
+      idempotencyKey: `hr:absence_policy:${q.id}`,
+    });
+    return { conversationId: target.conversationId, messageId: msg.messageId };
+  });
+  if (!posted.ok) return unposted(deps, tx, data, resource, `post_refused:${posted.code}`);
+  if ("code" in posted.value) return unposted(deps, tx, data, resource, posted.value.code);
+  await tx
+    .update(hrQuestions)
+    .set({ conversationId: posted.value.conversationId, messageId: posted.value.messageId })
+    .where(eq(hrQuestions.id, q.id));
+};
+
 /** PD-21: the handler of each step; a step without one is ignored (its producer ships with it). */
 const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   correction_review: correctionReview,
@@ -653,6 +688,7 @@ const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   presence,
   managers_unclosed: managersUnclosed,
   anomaly_digest: anomalyDigest,
+  absence_policy: absencePolicy,
 };
 
 /** The `hr.time_notify` job (see the file comment): ids only in, everything re-read inside the tenant. */

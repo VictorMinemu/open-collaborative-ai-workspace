@@ -283,6 +283,17 @@ export function digestCountText(count: number): string {
   return `${count} time ${count === 1 ? "notice" : "notices"} yesterday. See HR → Time.`;
 }
 
+/**
+ * D-41, PD-13: the HR agent asks the managers to set a group's missing vacation allowance (never guessed). The group's
+ * name is configuration, not personal data, so the sentence is the same for every audience.
+ */
+export function absencePolicyText(groupName: string): string {
+  return (
+    `The vacation allowance for the ${oneLineName(groupName)} group is not set. ` +
+    "Please set it in HR → Settings → Time off."
+  );
+}
+
 /** Every fixed sentence without a variable (pinned by the tests: no time, reason, amount or date). */
 export const TIME_NOTICE_TEXTS: readonly string[] = [
   CORRECTION_WAITING_TEXT,
