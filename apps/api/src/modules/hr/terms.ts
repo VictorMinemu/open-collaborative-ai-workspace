@@ -35,6 +35,8 @@ export function toTerms(r: TermsRow): HrTerms {
     createdBy: r.createdBy,
     createdByAgentId: r.createdByAgentId,
     createdAt: new Date(r.createdAt).toISOString(),
+    // PD-02: `HrTerms` is part of stored engine snapshots, so a key that was absent in 07.19 stays absent when unset.
+    ...(r.weeklyMinutes !== null ? { weeklyMinutes: r.weeklyMinutes } : {}),
   };
 }
 
@@ -86,6 +88,7 @@ export async function appendTerms(
       timePolicy: body.timePolicy,
       reason: body.reason === "" ? null : body.reason,
       corrects: body.corrects,
+      weeklyMinutes: body.weeklyMinutes ?? null,
       fromRaiseRuleId: raiseStep?.ruleId ?? null,
       raiseStepOn: raiseStep?.on ?? null,
       createdBy: actor.userId,
