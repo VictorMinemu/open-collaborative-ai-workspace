@@ -450,7 +450,7 @@ every device surface says "Org account pool", or "Update OCW on this device to u
 **Requirements**: PROXY-01, PROXY-02, PROXY-03, PROXY-04, PROXY-05, PROXY-06, PROXY-07, PROXY-08, DAEMON, TERMS
 (phase-local, defined in 07.18.1-VALIDATION.md)
 **Depends on:** Phase 07.18
-**Plans:** 6/17 plans executed
+**Plans:** 7/17 plans executed
 
 Plans:
 **Wave 1**
@@ -467,7 +467,7 @@ Plans:
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
-- [ ] 07.18.1-07-PLAN.md — API: proxy JWT minted at send time; proxy devices never get an account credential; 07.18 regression
+- [x] 07.18.1-07-PLAN.md — API: proxy JWT minted at send time; proxy devices never get an account credential; 07.18 regression
 - [ ] 07.18.1-08-PLAN.md — API: server-held ChatGPT pool accounts (admin sign-in, one serialized refresher, keep-alive)
 - [ ] 07.18.1-09-PLAN.md — daemon: Codex through the proxy (SIWC provider config, shell env exclude, renewal, catalog)
 
