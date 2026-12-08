@@ -38,6 +38,7 @@ let linaId: string;
 let omar: TestClient;
 let omarId: string;
 let bea: TestClient;
+let noor: TestClient;
 const ids: Record<string, string> = {};
 
 const post = (as: TestClient, path: string, body: Json) => as.request("POST", `/api/v1${path}`, body);
@@ -119,6 +120,8 @@ beforeAll(async () => {
   ({ client: xavi, userId: xaviId } = await addMember(stack, admin, "Xavi Mont"));
   ({ client: lina, userId: linaId } = await addMember(stack, admin, "Lina Sol"));
   ({ client: omar, userId: omarId } = await addMember(stack, admin, "Omar Reed"));
+  // A second manager, whose exports run into the limit.
+  ({ client: noor } = await addMember(stack, admin, "Noor Vale", "admin"));
   const outsider = await addMember(stack, admin, "Bea Other");
   bea = outsider.client;
   await moveToNewOrganization(su, outsider.userId, "admin");
@@ -267,5 +270,169 @@ describe("only the organization's HR managers export, and only a month with some
 
   it("nothing but the one export was audited", async () => {
     expect(await audits("hr.month_exported")).toHaveLength(1);
+  });
+});
+
+describe("the Payouts sheet says who was paid and who confirmed receipt; fundings sit at their route's foot", () => {
+  let book: ReadSheet[];
+  let month: Json;
+
+  it("after marks, a problem and a receipt, the payouts read Paid / Pending / Problem with Received, Waiting or No account", async () => {
+    month = await monthOf("2032-03");
+    // Spain direct (operator Ada): Xavi paid (has an account, has not answered), Saul a problem, Sara still pending.
+    await mark(admin, (await payoutOf(month.id, ids.xavi!)).request_id);
+    const saul = await payoutOf(month.id, ids.saul!);
+    const problem = await post(admin, `/hr/payouts/${saul.id}/problem`, { note: "Bank details look wrong" });
+    expect(problem.status, JSON.stringify(problem.body)).toBe(200);
+    // Provider (operator Omar): Lina paid and says she received it; Kai paid, no account (never asked).
+    const linaPayout = await payoutOf(month.id, ids.lina!);
+    await mark(omar, linaPayout.request_id);
+    const answer = await post(lina, `/hr/payouts/${linaPayout.id}/receipt`, { outcome: "received" });
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+    await mark(omar, (await payoutOf(month.id, ids.kai!)).request_id);
+
+    const file = await download(admin, "2032-03");
+    expect(file.status).toBe(200);
+    book = await readWorkbook(file.bytes);
+    const payouts = sheet(book, "Payouts");
+    expect(values(payouts.rows[0]!)).toEqual([
+      "Person",
+      "Route",
+      "Amount",
+      "Currency",
+      "Status",
+      "Paid at (UTC)",
+      "Received",
+    ]);
+    const body = payouts.rows.slice(1);
+    expect(body.map((r) => [r[0]!.value, r[1]!.value, r[2]!.value, r[3]!.value, r[4]!.value, r[6]!.value])).toEqual([
+      ["Kai Dunn", "Provider: US/MX", 700, "USD", "Paid", "No account"],
+      ["Lina Sol", "Provider: US/MX", 1180, "USD", "Paid", "Received"],
+      ["Sara Llull", "Spain direct", 1540, "EUR", "Pending", null],
+      ["Saul Ibarra", "Spain direct", 900, "EUR", "Problem", null],
+      ["Xavi Mont", "Spain direct", 1200.5, "EUR", "Paid", "Waiting"],
+    ]);
+    // Paid at is a date cell for the paid ones, empty otherwise; amounts are numbers in the currency's format.
+    expect(body.map((r) => r[5]!.type)).toEqual(["date", "date", "null", "null", "date"]);
+    const xaviPaid = await payoutOf(month.id, ids.xavi!);
+    expect((body[4]![5]!.value as Date).toISOString()).toBe(new Date(xaviPaid.paid_at).toISOString());
+    for (const r of body) expect(r[2]).toMatchObject({ type: "number", numFmt: "#,##0.00" });
+  });
+
+  it("the via route's sheet ends with its funding: amount sent, counter-value, commission, rate and rate time as text", async () => {
+    const funding = await one("select * from app.hr_fundings where month_id = $1 and status <> 'void'", [
+      month.id,
+    ]);
+    const rate = await one("select * from app.hr_fx_rates where id = $1", [funding.fx_rate_id]);
+    const provider = sheet(book, "Provider- US-MX");
+    const at = provider.rows.findIndex((r) => r[0]?.value === "Funding");
+    expect(at).toBeGreaterThan(2);
+    const foot = provider.rows.slice(at + 1).map((r) => values(r).slice(0, 3));
+    expect(foot).toEqual([
+      ["Amount sent", Number(funding.total_minor) / 100, "EUR"],
+      ["Counter-value", Number(funding.counter_value_minor) / 100, "EUR"],
+      ["Commission", Number(funding.commission_minor) / 100, "EUR"],
+      ["Rate", `1 ${rate.base} = ${rate.rate} ${rate.quote}`, null],
+      ["Rate time (UTC)", new Date(rate.rate_at).toISOString().slice(0, 16).replace("T", " "), null],
+      ["Status", "Pending", null],
+    ]);
+    expect(provider.rows[at + 4]![1]!.type).toBe("string");
+    expect(provider.rows[at + 5]![1]!.type).toBe("string");
+    // The direct route has no funding foot.
+    expect(sheet(book, "Spain direct").rows.some((r) => r[0]?.value === "Funding")).toBe(false);
+  });
+
+  it("no cell in the file is a formula", () => {
+    for (const s of book) for (const r of s.rows) for (const c of r) expect(c.type).not.toBe("formula");
+  });
+});
+
+describe("hostile text stays text, and a big month exports fast", () => {
+  const HOSTILE_LABEL = '=HYPERLINK("http://x")';
+  const HOSTILE_NAMES = ["@SUM(1,2)", "-2+3", "+cmd|' /C calc'!A0"];
+
+  it("a month with 300 payouts exports in under 2 s; labels and breakdowns starting with = + - @ read back as strings", async () => {
+    const period = "2033-05";
+    const people = (
+      await rows(
+        `insert into app.hr_people (organization_id, display_name, start_date)
+           select $1, case g when 1 then $2 when 2 then $3 when 3 then $4 else 'Person ' || lpad(g::text, 3, '0') end,
+                  '2033-01-01'
+             from generate_series(1, 300) g
+         returning id, display_name`,
+        [orgId, ...HOSTILE_NAMES],
+      )
+    ).sort((a, b) => (a.display_name < b.display_name ? -1 : 1));
+    const lines = people.map((p, i) => ({
+      personId: p.id,
+      routeId: ids.spain,
+      kind: "base",
+      amountMinor: 100_000 + i,
+      currency: "EUR",
+      breakdown: i === 0 ? "+1+1" : `Monthly terms ${i}`,
+      source: "terms",
+    }));
+    const total = lines.reduce((sum, l) => sum + l.amountMinor, 0);
+    const output = {
+      period,
+      lines,
+      anomalies: [],
+      dueSteps: [],
+      withoutTerms: [],
+      routes: [
+        {
+          routeId: ids.spain,
+          kind: "direct",
+          headcount: 300,
+          pay: { EUR: total },
+          funding: null,
+          fundingStatus: "none",
+        },
+      ],
+    };
+    const [m] = await rows(
+      `insert into app.hr_months (organization_id, period, status, build_seq, output, built_at, confirmed_at,
+                                  confirmation_seq)
+         values ($1, $2, 'confirmed', 1, $3, now(), now(), 1) returning id`,
+      [orgId, period, JSON.stringify(output)],
+    );
+    await su.query(
+      `insert into app.hr_payouts (organization_id, month_id, route_id, person_id, confirmation_seq, payee_label,
+                                   amount_minor, currency)
+         select $1, $2, $3, p.id, 1, case when p.display_name = $5 then $4 else p.display_name end, 100000, 'EUR'
+           from app.hr_people p where p.organization_id = $1 and p.start_date = '2033-01-01'`,
+      [orgId, m!.id, ids.spain, HOSTILE_LABEL, HOSTILE_NAMES[0]],
+    );
+
+    const started = performance.now();
+    const file = await download(admin, period);
+    const elapsed = performance.now() - started;
+    expect(file.status).toBe(200);
+    expect(elapsed).toBeLessThan(2000);
+
+    const book = await readWorkbook(file.bytes);
+    for (const s of book) for (const r of s.rows) for (const c of r) expect(c.type).not.toBe("formula");
+    const payouts = sheet(book, "Payouts");
+    expect(payouts.rows.length).toBe(301);
+    const hostile = payouts.rows.find((r) => r[0]?.value === HOSTILE_LABEL);
+    expect(hostile?.[0]).toMatchObject({ type: "string", value: HOSTILE_LABEL });
+    const spain = sheet(book, "Spain direct");
+    expect(spain.rows.length).toBe(301);
+    const first = spain.rows[1]!;
+    expect(first[2]).toMatchObject({ type: "string", value: "+1+1" });
+    for (const name of HOSTILE_NAMES) {
+      const row = spain.rows.find((r) => r[0]?.value === name);
+      expect(row?.[0], name).toMatchObject({ type: "string", value: name });
+    }
+  });
+});
+
+describe("exports are limited to 10 a minute per user", () => {
+  it("Noor's 11th export within the minute is 429; Ada's next one still works", async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 11; i++) statuses.push((await download(noor, "2032-03")).status);
+    expect(statuses.slice(0, 10)).toEqual(Array(10).fill(200));
+    expect(statuses[10]).toBe(429);
+    expect((await download(admin, "2032-03")).status).toBe(200);
   });
 });
