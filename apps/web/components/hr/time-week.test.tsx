@@ -197,3 +197,25 @@ describe("TimeWeekView", () => {
     expect(html).toContain("With anomalies");
   });
 });
+
+describe("TimeWeekView · corrections (D-21, Pitfall 12)", () => {
+  const cellHtml = (html: string, personId: string, date: string) =>
+    new RegExp(`<button[^>]*data-testid="hr-week-cell-${personId}-${date}"[^>]*>[\\s\\S]*?</button>`).exec(
+      html,
+    )?.[0] ?? "";
+
+  it("a corrected cell shows Corrected; a cell whose fix waits for a manager shows Review", () => {
+    const html = render();
+    expect(text(cellHtml(html, ANA, "2026-11-30"))).toContain("Corrected");
+    expect(text(cellHtml(html, BEN, "2026-12-03"))).toContain("Review");
+    expect(text(cellHtml(html, BEN, "2026-12-03"))).not.toContain("Corrected");
+    expect(labelOf(cellHtml(html, BEN, "2026-12-03"))).toBe(
+      "Ben Hollow, Thu 3 Dec: 8 h, fix waiting for review",
+    );
+  });
+
+  it("every day of every person is a button", () => {
+    const html = render();
+    expect([...html.matchAll(/<button[^>]*data-testid="hr-week-cell-/g)]).toHaveLength(14);
+  });
+});
