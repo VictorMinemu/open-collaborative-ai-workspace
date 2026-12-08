@@ -164,6 +164,27 @@ nginx, Traefik, HAProxy, a cloud load balancer and others all work if they follo
    only believed when it comes from one of those addresses. Keep the api port off any network your clients can
    reach.
 9. **Serve HTTPS**. Plain HTTP public URLs give non-`Secure` cookies and `ws://` sockets.
+10. **Do not compress or buffer `/api/v1/model-proxy/`.** Claude Code and Codex on Work Zone devices reach the
+    organization's account pool through it ([account-pool.md](account-pool.md), ADR-0055). Answers are server-sent
+    events that must reach the CLI as they are written, a turn can stream for many minutes, and a request body can be
+    up to 32 MiB (a long conversation). The API answers with `cache-control: no-store, no-transform` and
+    `x-accel-buffering: no`; do not rely on your proxy honouring them. The bundled Caddy excludes the path from
+    `encode`, and the release gate checks it (`model-proxy-route` in `scripts/gate/proxy-check.mjs`). In nginx:
+
+    ```nginx
+    location /api/v1/model-proxy/ {
+        client_max_body_size    32m;
+        proxy_request_buffering off;
+        proxy_buffering         off;    # send each event as it arrives
+        gzip                    off;
+        proxy_http_version      1.1;
+        proxy_read_timeout      3600s;  # a long turn between two events (the provider pings, but allow slack)
+        proxy_send_timeout      600s;
+        proxy_pass              http://api:4000;
+    }
+    ```
+
+    A CDN in front must not buffer these responses either (Cloudflare streams `text/event-stream` as it arrives).
 
 To keep Caddy and put another front end on the same host in front of it (a tunnel, a load-balancer agent), add
 `infra/caddy/compose.loopback.yaml` to `COMPOSE_FILE`, e.g. `COMPOSE_FILE=compose.yaml:infra/caddy/compose.loopback.yaml`.
