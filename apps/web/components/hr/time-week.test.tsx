@@ -219,3 +219,39 @@ describe("TimeWeekView · corrections (D-21, Pitfall 12)", () => {
     expect([...html.matchAll(/<button[^>]*data-testid="hr-week-cell-/g)]).toHaveLength(14);
   });
 });
+
+describe("TimeWeekView · phones, large teams and empty weeks (D-06)", () => {
+  it("scrolls inside its own box, never the page, and every control is 44 px on phones", () => {
+    const html = render({ personFiltered: true });
+    expect(html).toMatch(/<div[^>]*class="[^"]*overflow-x-auto[^"]*"[^>]*data-testid="hr-time-week-scroll"/);
+    for (const b of buttons(html)) {
+      expect(b, labelOf(b) ?? b.slice(0, 80)).toMatch(/min-h-11|size-11|h-11/);
+    }
+    for (const s of html.match(/<select [^>]*>/g) ?? []) expect(s).toContain("h-11");
+    expect(text(html)).toContain("Show everyone");
+    // Filters wrap on phones.
+    expect(html).toContain("flex-wrap");
+  });
+
+  it("an empty week says so above the grid", () => {
+    const empty: HrTimeWeek = {
+      ...data,
+      rows: data.rows.map((r) => ({
+        ...r,
+        cells: r.cells.map((c) => cell(c.date, { state: "off", workedMinutes: null })),
+        totalMinutes: 0,
+      })),
+    };
+    const t = text(render({ data: empty }));
+    expect(t).toContain("No clock entries this week.");
+    expect(t).not.toContain("Nobody in this group.");
+  });
+
+  it("a group with nobody in it says so, without a table", () => {
+    const html = render({ data: { ...data, rows: [] }, groupId: TID(10) });
+    expect(text(html)).toContain("Nobody in this group.");
+    expect(html).not.toContain("<table");
+    const filtered = text(render({ data: { ...data, rows: [] }, only: "missing" }));
+    expect(filtered).toContain("Nobody with a missing clock-out this week.");
+  });
+});
