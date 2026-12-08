@@ -29,8 +29,8 @@ import { registerWorkZoneTools } from "./work-zone-tools.js";
  * `ocw_attachment_read` (attachment-tool.ts), the 07.6 tools
  * `ocw_automation_propose` (automation-tool.ts) and `ocw_record_update` (record-tool.ts), the 07.7 consult tool
  * `ocw_consult_agent` (consult-tool.ts), the 07.17 fan-out tool `ocw_conversation_open` (conversation-open-tool.ts),
- * the 07.17.1.1.2 long-task tools `ocw_task_start|continue|finish` (task-tools.ts), the 07.19 HR agent's eleven
- * `ocw_hr_*` tools (hr-tools.ts), and the restart-loop breaker guard on
+ * the 07.17.1.1.2 long-task tools `ocw_task_start|continue|finish` (task-tools.ts), the HR agent's fourteen
+ * `ocw_hr_*` tools (07.19-07.21, `HR_TOOL_NAMES`, hr-tools.ts), and the restart-loop breaker guard on
  * `gateway_start` (autostart-guard.ts; fired from the boot registry, which is "full"). OpenClaw resolves plugin tools
  * from the boot registry or a tool-discovery load, both of which run this. The call-time tool gate is NOT here: it
  * must also exist in the non-activated registry agent turns run with (register-capabilities.ts). Kept out of

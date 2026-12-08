@@ -1,9 +1,21 @@
-import type { HrPerson, HrPersonCreate, HrPersonPatch } from "@ocw/contracts";
-import { hrGroups, hrPeople, hrPersonGroups, hrSettings, type Tx, tenantOf } from "@ocw/db";
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import {
+  type HrInvitationState,
+  type HrInviteIssue,
+  type HrOnboardingSummary,
+  type HrPerson,
+  type HrPersonCreate,
+  type HrPersonPatch,
+  type Invitation,
+  missingRequired,
+  profileState,
+} from "@ocw/contracts";
+import { hrGroups, hrPeople, hrPersonGroups, hrPersonProfile, hrSettings, type Tx, tenantOf } from "@ocw/db";
+import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import { assertActiveMember } from "./access";
+import { assertNotOwnPay, assertOwnLinkAllowed } from "./own-pay";
+import { profileFieldsOf, readHrSettingsRow } from "./settings";
 import { rebuildProposedMonths } from "./stale";
 
 /**
@@ -29,6 +41,94 @@ export function toPerson(r: PersonRow, groupIds: readonly string[]): HrPerson {
     // 07.20 (D-22, PD-28): the person's own zone; null = the organization's HR zone.
     timeZone: r.timeZone,
   };
+}
+
+/** What the invitation state needs of a person: its account and the invitation columns (07.21-02). */
+export type InvitationColumns = Pick<
+  PersonRow,
+  "userId" | "invitationId" | "inviteExpiresAt" | "inviteIssue"
+>;
+
+/**
+ * 07.21-12 (D-45, PD-06): where a person's invitation stands, apart from `status`. A linked person reads `accepted` when
+ * an invitation linked them (`none` when a manager linked a member by hand). Otherwise: with `live` (identity's
+ * invitation, one person's page) its status decides, pending until its expiry; without it (`undefined`, lists) the HR
+ * columns do: pending until `invite_expires_at`, expired after. A gone or revoked invitation (`live === null`) reads as
+ * never sent. An issue (`invite_issue`) reads `unavailable` when no invitation stands.
+ */
+export function invitationStateOf(
+  p: InvitationColumns,
+  live?: Pick<Invitation, "status" | "expiresAt"> | null,
+  now: number = Date.now(),
+): { state: HrInvitationState; issue: HrInviteIssue | null } {
+  if (p.userId !== null) return { state: p.invitationId ? "accepted" : "none", issue: null };
+  const issue = (p.inviteIssue as HrInviteIssue | null) ?? null;
+  const unsent = { state: issue ? ("unavailable" as const) : ("none" as const), issue };
+  if (!p.invitationId) return unsent;
+  if (live === undefined) {
+    const expires = p.inviteExpiresAt ? Date.parse(p.inviteExpiresAt) : 0;
+    return { state: expires > now ? "pending" : "expired", issue: null };
+  }
+  if (live === null) return unsent;
+  if (live.status === "accepted") return { state: "accepted", issue: null };
+  if (live.status !== "pending") return unsent;
+  return { state: Date.parse(live.expiresAt) > now ? "pending" : "expired", issue: null };
+}
+
+/**
+ * 07.21-12 (D-28, PD-06, PD-14): each person's onboarding for the managers' directory, in two batched reads (the
+ * invitation columns of `hr_people`; the latest confirmed profile version per person) plus the configured fields,
+ * never one query per person. The invitation comes from the HR columns (`invitationStateOf` without `live`); the
+ * profile's state and how many required fields are empty (never which values). Only the managers' list calls this:
+ * agent tools and a member's own record never carry it (T-07.21-12-05).
+ */
+export async function onboardingSummaries(
+  tx: Tx,
+  personIds: readonly string[],
+): Promise<Map<string, HrOnboardingSummary>> {
+  const out = new Map<string, HrOnboardingSummary>();
+  if (personIds.length === 0) return out;
+  const ids = [...personIds];
+  const people = await tx
+    .select({
+      id: hrPeople.id,
+      userId: hrPeople.userId,
+      invitationId: hrPeople.invitationId,
+      inviteExpiresAt: hrPeople.inviteExpiresAt,
+      inviteIssue: hrPeople.inviteIssue,
+    })
+    .from(hrPeople)
+    .where(inArray(hrPeople.id, ids));
+  const latest = await tx
+    .selectDistinctOn([hrPersonProfile.personId], {
+      personId: hrPersonProfile.personId,
+      values: hrPersonProfile.values,
+    })
+    .from(hrPersonProfile)
+    .where(and(inArray(hrPersonProfile.personId, ids), eq(hrPersonProfile.state, "confirmed")))
+    .orderBy(hrPersonProfile.personId, desc(hrPersonProfile.createdAt), desc(hrPersonProfile.id));
+  const valuesBy = new Map(latest.map((r) => [r.personId, stringValues(r.values)]));
+  const fields = profileFieldsOf(await readHrSettingsRow(tx));
+  for (const p of people) {
+    const values = valuesBy.get(p.id) ?? {};
+    const { state, issue } = invitationStateOf(p);
+    out.set(p.id, {
+      invitation: state,
+      linked: p.userId !== null,
+      profile: profileState(fields, values),
+      issue,
+      missingCount: missingRequired(fields, values).length,
+    });
+  }
+  return out;
+}
+
+/** A stored profile version's values (jsonb), strings only. */
+function stringValues(raw: unknown): Record<string, string> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (typeof v === "string") out[k] = v;
+  return out;
 }
 
 async function groupIdsOf(tx: Tx, personIds: readonly string[]): Promise<Map<string, string[]>> {
@@ -165,6 +265,7 @@ export async function patchPerson(
   tx: Tx,
   id: string,
   body: HrPersonPatch,
+  actorUserId: string | null,
 ): Promise<HrPerson> {
   const row = await requirePerson(tx, id);
   const set: Partial<typeof hrPeople.$inferInsert> = {};
@@ -172,6 +273,8 @@ export async function patchPerson(
   const alreadyLinked = () =>
     new HttpError(409, "user_already_linked", "That member is already linked to another person");
   if (body.userId !== undefined && body.userId?.toLowerCase() !== row.userId?.toLowerCase()) {
+    // PD-16 (code review CR-02): never unlink, move or (once it has pay) link one's own record.
+    await assertOwnLinkAllowed(tx, row, body.userId, actorUserId);
     if (body.userId) {
       await assertActiveMember(tx, body.userId);
       const [taken] = await tx
@@ -234,6 +337,17 @@ export async function patchPerson(
     resourceId: row.id,
     metadata: { personId: row.id, changed: changed.sort() },
   });
+  // Code review WR-10: a person who left keeps no live invitation. The revoke runs on the auth plane, so it is its own
+  // job step after this commits (`onboarding-notify.ts`); until then the accept hook links no person who left.
+  if (updated.status === "left" && updated.userId === null && updated.invitationId !== null) {
+    await core.jobs.sendInTx(tx, "hr.onboarding_notify", {
+      organizationId: tenantOf(tx).organizationId,
+      step: "revoke_invite",
+      personId: row.id,
+      proposalId: null,
+      userId: actorUserId,
+    });
+  }
   await rebuildProposedMonths(core, tx, null);
   return toPerson(updated, (await groupIdsOf(tx, [row.id])).get(row.id) ?? []);
 }
@@ -248,6 +362,7 @@ export async function setPersonGroups(
   tx: Tx,
   id: string,
   groupIds: readonly string[],
+  actorUserId: string | null,
 ): Promise<HrPerson> {
   const row = await requirePerson(tx, id);
   const current = (await groupIdsOf(tx, [row.id])).get(row.id) ?? [];
@@ -255,6 +370,8 @@ export async function setPersonGroups(
   const added = wanted.filter((g) => !current.includes(g));
   const removed = current.filter((g) => !wanted.includes(g));
   if (added.length === 0 && removed.length === 0) return toPerson(row, current);
+  // PD-16 (code review CR-02): a group brings its raise rules, so nobody sets their own groups.
+  await assertNotOwnPay(tx, row.id, actorUserId);
   await assertLiveGroups(tx, added);
   if (removed.length > 0) {
     await tx

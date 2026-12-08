@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { HR_PROFILE_PRESET_A } from "./profile";
 import {
+  HR_RAISE_LEAD_DAYS_DEFAULT,
   HrAdjustmentCreate,
   HrAnomalyCode,
   HrBuildRequest,
@@ -8,9 +10,14 @@ import {
   HrGroup,
   HrGroupCreate,
   HrGroupPatch,
+  HrHire,
+  HrHireChange,
   HrHistory,
   HrInputsParams,
   HrInputsPut,
+  HrInvitationState,
+  HrInviteIssue,
+  HrInviteRequest,
   HrLineSource,
   HrLog,
   HrLogEntry,
@@ -18,7 +25,13 @@ import {
   HrManagers,
   HrManualRateCreate,
   HrMonthProgress,
+  HrMonthSummary,
   HrMonthView,
+  HrMyPayment,
+  HrOnboardingSummary,
+  HrOnboardingView,
+  HrPayoutProgress,
+  HrPayRoute,
   HrPayRouteCreate,
   HrPayRoutePatch,
   HrPerson,
@@ -27,6 +40,8 @@ import {
   HrPersonPatch,
   HrRaiseRuleCreate,
   HrRaiseRuleQuery,
+  HrReceiptAnswer,
+  HrReceiptStatus,
   HrSettings,
   HrSettingsPatch,
   HrSetupRequest,
@@ -391,10 +406,16 @@ describe("HrChange", () => {
       kind: "fx_rate.manual",
       rate: { base: "EUR", quote: "USD", rate: "1.08", rateAt: AT, evidenceUrl: "https://example.test/r" },
     },
+    // 07.21-03 (PD-02).
+    "person.hire": {
+      kind: "person.hire",
+      person: { displayName: "Person B", startDate: "2031-02-01" },
+      email: "person.b@example.test",
+    },
   };
 
-  it("lists exactly the 13 kinds", () => {
-    expect(Object.keys(cases)).toHaveLength(13);
+  it("lists exactly the 14 kinds", () => {
+    expect(Object.keys(cases)).toHaveLength(14);
     expect(HrChange.options.map((o) => o.shape.kind.value).sort()).toEqual(Object.keys(cases).sort());
   });
 
@@ -442,13 +463,13 @@ describe("views", () => {
         pay: { USD: 124000 },
         funding: {
           currency: "EUR",
-          counterValueMinor: 039882,
-          commissionMinor: 543,
-          totalMinor: 036033,
+          counterValueMinor: 114074,
+          commissionMinor: 570,
+          totalMinor: 114644,
           quoteId: ID.d,
           breakdown: [
-            "1,240.00 USD ÷ 1.087015 (EUR/USD, Airwallex) = 0,398.82 EUR",
-            "0.5 % × 0,398.82 EUR = 5.43 EUR",
+            "1,240.00 USD ÷ 1.087015 (EUR/USD, Airwallex) = 1,140.74 EUR",
+            "0.5 % × 1,140.74 EUR = 5.70 EUR",
           ],
         },
         fundingStatus: "ok",
@@ -511,6 +532,25 @@ describe("views", () => {
     ).toBe(false);
   });
 
+  it("imported months: HrMonthView accepts imported and parses without it (07.21, PD-12)", () => {
+    expect(HrMonthView.parse({ ...monthView, imported: true }).imported).toBe(true);
+    expect("imported" in HrMonthView.parse(monthView)).toBe(false);
+    const summary = {
+      id: ID.e,
+      period: "2019-03",
+      status: "closed",
+      buildSeq: 0,
+      confirmationSeq: 1,
+      builtAt: null,
+      confirmedAt: AT,
+      headcount: 2,
+      totals: { EUR: 300000 },
+    };
+    expect(HrMonthSummary.parse(summary)).toEqual(summary);
+    expect(HrMonthSummary.parse({ ...summary, imported: true })).toEqual({ ...summary, imported: true });
+    expect(HrMonthSummary.safeParse({ ...summary, imported: "yes" }).success).toBe(false);
+  });
+
   it("HrMonthProgress round-trips a two-currency fixture", () => {
     const progress = {
       monthId: ID.e,
@@ -525,9 +565,9 @@ describe("views", () => {
             id: ID.a,
             status: "received",
             currency: "EUR",
-            counterValueMinor: 039882,
-            commissionMinor: 543,
-            totalMinor: 036033,
+            counterValueMinor: 114074,
+            commissionMinor: 570,
+            totalMinor: 114644,
             sentAt: AT,
             receivedAt: AT,
           },
@@ -717,7 +757,18 @@ describe("07.20 time vocabulary and optional fields (D-24, D-31, PD-02, PD-28)",
     expect(HrAnomalyCode.options.slice(-7)).toEqual(HrTimeAnomalyCode.options);
     expect(HrAnomalyCode.options.slice(0, 2)).toEqual(["no_terms", "no_route"]);
     expect(HrAnomalyCode.options).toHaveLength(19);
-    expect(HrLineSource.options.at(-1)).toBe("time");
+    expect(HrLineSource.options).toEqual([
+      "terms",
+      "input",
+      "invoice",
+      "adjustment",
+      "raise",
+      "fx",
+      "commission",
+      "time",
+      "import",
+    ]);
+    expect(HrLineSource.options.at(-2)).toBe("time");
     expect(HrLineSource.options[0]).toBe("terms");
   });
 
@@ -786,6 +837,269 @@ describe("07.20 time vocabulary and optional fields (D-24, D-31, PD-02, PD-28)",
     expect(HrTermsCreate.safeParse({ ...terms, weeklyMinutes: null }).success).toBe(true);
     expect(HrTermsCreate.safeParse({ ...terms, weeklyMinutes: 30 }).success).toBe(false);
     expect("weeklyMinutes" in HrTermsCreate.parse(terms)).toBe(false);
+  });
+});
+
+describe("07.21 hire, onboarding, receipts and agenda (D-20, D-24, D-41, D-45, PD-02, PD-06, PD-10, PD-11)", () => {
+  const hire = { displayName: "Ana Ruiz", startDate: "2027-02-01", groupIds: [] };
+
+  it("HrHireChange defaults invite to true and email and terms to null", () => {
+    const parsed = HrHireChange.parse({ person: hire, email: "ana@example.test" });
+    expect(parsed).toEqual({ person: hire, email: "ana@example.test", invite: true, terms: null });
+    expect(HrHireChange.parse({ person: hire })).toEqual({
+      person: hire,
+      email: null,
+      invite: true,
+      terms: null,
+    });
+    expect(HrHireChange.parse({ person: hire, email: null, invite: false }).invite).toBe(false);
+    const terms = { effectiveFrom: "2027-02-01", basis: "monthly", amountMinor: 100_000, currency: "EUR" };
+    expect(HrHireChange.parse({ person: hire, terms }).terms?.amountMinor).toBe(100_000);
+  });
+
+  it("HrHireChange refuses a hire without a start date, a bad email and unknown keys", () => {
+    expect(HrHireChange.safeParse({ person: { displayName: "Ana Ruiz", groupIds: [] } }).success).toBe(false);
+    expect(HrHireChange.safeParse({ person: { ...hire, startDate: null } }).success).toBe(false);
+    expect(HrHireChange.safeParse({ person: hire, email: "not-an-email" }).success).toBe(false);
+    expect(HrHireChange.safeParse({ person: hire, role: "admin" }).success).toBe(false);
+    expect(HrHireChange.safeParse({ person: { ...hire, status: "onboarding" } }).success).toBe(false);
+    expect(
+      HrHireChange.safeParse({ person: { ...hire, groupIds: Array.from({ length: 21 }, () => ID.a) } })
+        .success,
+    ).toBe(false);
+    expect(HrHire.parse({ ...hire, timeZone: "America/Bogota", notes: "Starts remote" }).notes).toBe(
+      "Starts remote",
+    );
+    expect(HrHire.parse({ displayName: "Ana Ruiz", startDate: "2027-02-01" }).groupIds).toEqual([]);
+  });
+
+  it("07.21-03 (PD-02): person.hire is a member of HrChange; inviting needs an email", () => {
+    const lina = { displayName: "Lina Sol", startDate: "2027-02-01", groupIds: [] };
+    const parsed = HrChange.parse({ kind: "person.hire", person: lina, email: "lina.sol@example.test" });
+    expect(parsed).toEqual({
+      kind: "person.hire",
+      person: lina,
+      email: "lina.sol@example.test",
+      invite: true,
+      terms: null,
+    });
+    // An external without an account: no email, no invitation.
+    expect(HrChange.parse({ kind: "person.hire", person: lina, invite: false })).toMatchObject({
+      email: null,
+      invite: false,
+    });
+    // `invite` (true by default) without an email is refused with its code.
+    for (const body of [
+      { kind: "person.hire", person: lina },
+      { kind: "person.hire", person: lina, email: null, invite: true },
+    ]) {
+      const refused = HrChange.safeParse(body);
+      expect(refused.success).toBe(false);
+      expect(refused.error?.issues.map((i) => i.message)).toContain("invite_needs_email");
+    }
+    // The standalone shape keeps its defaults (the union adds the rule).
+    expect(HrHireChange.safeParse({ person: lina }).success).toBe(true);
+    // Never a role, a status or a linked account from the model.
+    expect(
+      HrChange.safeParse({ kind: "person.hire", person: lina, invite: false, role: "admin" }).success,
+    ).toBe(false);
+    expect(
+      HrChange.safeParse({
+        kind: "person.hire",
+        person: { ...lina, userId: "00000000-0000-4000-8000-000000000001" },
+        invite: false,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("onboarding vocabulary: five invitation states, four issues, view and summary round-trip", () => {
+    expect(HrInvitationState.options).toEqual(["none", "pending", "expired", "accepted", "unavailable"]);
+    expect(HrInviteIssue.options).toEqual(["not_allowed", "already_member", "account_exists", "failed"]);
+    const view = {
+      personId: ID.a,
+      invitation: {
+        state: "pending",
+        issue: null,
+        invitedAt: AT,
+        expiresAt: AT,
+        link: `https://ocw.example.test/invite/${ID.b}`,
+      },
+      linked: false,
+      profile: { state: "not_started", missing: [] },
+      canInvite: true,
+      mailerAvailable: false,
+    };
+    expect(HrOnboardingView.parse(view)).toEqual(view);
+    const none = {
+      ...view,
+      invitation: {
+        state: "unavailable",
+        issue: "not_allowed",
+        invitedAt: null,
+        expiresAt: null,
+        link: null,
+      },
+    };
+    expect(HrOnboardingView.parse(none)).toEqual(none);
+    expect(
+      HrOnboardingView.safeParse({ ...view, invitation: { ...view.invitation, link: "javascript:alert(1)" } })
+        .success,
+    ).toBe(false);
+    const summary = { invitation: "pending", linked: false, profile: "not_started" };
+    expect(HrOnboardingSummary.parse(summary)).toEqual(summary);
+    expect(HrInviteRequest.parse({})).toEqual({});
+    expect(HrInviteRequest.parse({ email: "ana@example.test" })).toEqual({ email: "ana@example.test" });
+    expect(HrInviteRequest.safeParse({ email: "nope" }).success).toBe(false);
+    expect(HrInviteRequest.safeParse({ role: "admin" }).success).toBe(false);
+  });
+
+  it("HrReceiptAnswer: received alone, problem with an optional note and image", () => {
+    expect(HrReceiptStatus.options).toEqual(["received", "problem"]);
+    expect(HrReceiptAnswer.parse({ outcome: "received" })).toEqual({ outcome: "received" });
+    const problem = { outcome: "problem", note: "Arrived 1,100 only", attachmentId: ID.a };
+    expect(HrReceiptAnswer.parse(problem)).toEqual(problem);
+    expect(HrReceiptAnswer.parse({ outcome: "problem" })).toEqual({ outcome: "problem" });
+    expect(HrReceiptAnswer.safeParse({ outcome: "received", note: "ok" }).success).toBe(false);
+    expect(HrReceiptAnswer.safeParse({ outcome: "received", attachmentId: ID.a }).success).toBe(false);
+    expect(HrReceiptAnswer.safeParse({ outcome: "problem", note: "x".repeat(501) }).success).toBe(false);
+    expect(HrReceiptAnswer.safeParse({ outcome: "lost" }).success).toBe(false);
+  });
+
+  it("agenda settings: raiseLeadDays 0-27, profile fields, a route chase day 1-31 or null", () => {
+    expect(HR_RAISE_LEAD_DAYS_DEFAULT).toBe(3);
+    expect(HrSettingsPatch.safeParse({ raiseLeadDays: 3 }).success).toBe(true);
+    expect(HrSettingsPatch.safeParse({ raiseLeadDays: 0 }).success).toBe(true);
+    expect(HrSettingsPatch.safeParse({ raiseLeadDays: 28 }).success).toBe(false);
+    expect(HrSettingsPatch.safeParse({ raiseLeadDays: 1.5 }).success).toBe(false);
+    expect(HrSettingsPatch.safeParse({ profileFields: HR_PROFILE_PRESET_A }).success).toBe(true);
+    expect(HrSettingsPatch.safeParse({ profileFields: [] }).success).toBe(true);
+    expect(
+      HrSettingsPatch.safeParse({ profileFields: [HR_PROFILE_PRESET_A[0], HR_PROFILE_PRESET_A[0]] }).success,
+    ).toBe(false);
+    expect(HrPayRoutePatch.safeParse({ chaseDay: 31 }).success).toBe(true);
+    expect(HrPayRoutePatch.safeParse({ chaseDay: null }).success).toBe(true);
+    expect(HrPayRoutePatch.safeParse({ chaseDay: 0 }).success).toBe(false);
+    expect(HrPayRoutePatch.safeParse({ chaseDay: 32 }).success).toBe(false);
+    expect(HrPayRouteCreate.parse({ ...viaRoute, chaseDay: 10 }).chaseDay).toBe(10);
+    expect("chaseDay" in HrPayRouteCreate.parse(viaRoute)).toBe(false);
+  });
+
+  const settings0720 = {
+    agentId: ID.a,
+    timeZone: "Europe/Madrid",
+    calcDay: 24,
+    calcTime: "09:00",
+    chaseDay: 29,
+    chaseTime: "09:00",
+    fxDeviationPercent: "5",
+    managersConversationId: null,
+    timeCheckTime: "08:30",
+    breakTypes: ["Break"],
+    calendarId: null,
+    workersConversationId: null,
+    clockFrom: null,
+    preset: "A",
+    nextRunAt: AT,
+  };
+  const route0720 = {
+    id: ID.c,
+    name: "Provider",
+    kind: "via_intermediary",
+    payerUserId: ID.a,
+    intermediaryUserId: ID.b,
+    payCurrency: "USD",
+    fundingCurrency: "EUR",
+    fxSource: "airwallex",
+    commissionPercent: "0.5",
+    commissionFixedMinor: 0,
+    payByDay: 28,
+    archivedAt: null,
+  };
+  const person0720 = {
+    id: ID.b,
+    userId: null,
+    displayName: "Ana",
+    status: "active",
+    startDate: "2031-01-01",
+    endDate: null,
+    groupIds: [ID.a],
+    notes: "",
+    createdAt: AT,
+    timeZone: null,
+  };
+  const payment0720 = {
+    payoutId: ID.a,
+    monthId: ID.b,
+    period: "2031-01",
+    routeName: "Provider",
+    amountMinor: 124_000,
+    currency: "USD",
+    status: "paid",
+    paidAt: AT,
+  };
+  const payout0720 = {
+    id: ID.b,
+    payeeLabel: "Person A",
+    amountMinor: 124_000,
+    currency: "USD",
+    status: "paid",
+    paidAt: AT,
+  };
+  const progress0720 = {
+    monthId: ID.e,
+    period: "2031-01",
+    status: "paying",
+    routes: [
+      {
+        routeId: ID.c,
+        name: "Spain direct",
+        kind: "direct",
+        funding: null,
+        payouts: [payout0720],
+        done: 1,
+        total: 1,
+      },
+    ],
+  };
+
+  it("still parses 07.20-shaped settings, routes, people, payments and progress (no new keys)", () => {
+    expect(HrSettings.parse(settings0720)).toEqual(settings0720);
+    expect(HrPayRoute.parse(route0720)).toEqual(route0720);
+    expect(HrPerson.parse(person0720)).toEqual(person0720);
+    expect(HrMyPayment.parse(payment0720)).toEqual(payment0720);
+    expect(HrPayoutProgress.parse(payout0720)).toEqual(payout0720);
+    expect(HrMonthProgress.parse(progress0720)).toEqual(progress0720);
+  });
+
+  it("accepts the 07.21 keys where they are set", () => {
+    const settings = { ...settings0720, raiseLeadDays: 3, profileFields: HR_PROFILE_PRESET_A };
+    expect(HrSettings.parse(settings)).toEqual(settings);
+    const route = { ...route0720, chaseDay: 15 };
+    expect(HrPayRoute.parse(route)).toEqual(route);
+    expect(HrPayRoute.parse({ ...route0720, chaseDay: null }).chaseDay).toBeNull();
+    const person = {
+      ...person0720,
+      onboarding: { invitation: "pending", linked: false, profile: "not_started" },
+    };
+    expect(HrPerson.parse(person)).toEqual(person);
+    const payment = { ...payment0720, receiptStatus: "received", receivedAt: AT, canAnswer: false };
+    expect(HrMyPayment.parse(payment)).toEqual(payment);
+    const payout = {
+      ...payout0720,
+      receiptStatus: "received",
+      receivedAt: AT,
+      hasAccount: true,
+      hasReceiptImage: false,
+    };
+    expect(HrPayoutProgress.parse(payout)).toEqual(payout);
+    const progress = {
+      ...progress0720,
+      routes: [{ ...progress0720.routes[0], payouts: [payout], received: { done: 1, total: 2 } }],
+    };
+    expect(HrMonthProgress.parse(progress)).toEqual(progress);
+    expect(HrMyPayment.safeParse({ ...payment0720, receiptStatus: "lost" }).success).toBe(false);
+    const badReceived = { ...progress0720.routes[0], received: { done: -1, total: 2 } };
+    expect(HrMonthProgress.safeParse({ ...progress0720, routes: [badReceived] }).success).toBe(false);
   });
 });
 

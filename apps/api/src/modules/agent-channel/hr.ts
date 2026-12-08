@@ -53,16 +53,27 @@ const refused = (code: HrToolRefusal): HrToolAnswer => ({
 const verbOf = (name: HrToolName): string => name.slice("ocw_hr_".length);
 
 export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): void {
-  /** The claim of an HR call: recorded and audited, outside the cap of 8; `reason` set = a refusal. */
+  /**
+   * The claim of an HR call: recorded and audited, outside the cap of 8; `reason` set = a refusal. `untrusted` (code
+   * review CR-01): the answer carries words someone other than the asker wrote, so the claim taints the turn whatever
+   * the tool's static flag says (and the return turns of a consult chain with it).
+   */
   async function claim(
     tx: Tx,
-    p: { cell: CellPrincipal; turn: AgentTurnRow; tool: HrToolName; reason: string | null },
+    p: {
+      cell: CellPrincipal;
+      turn: AgentTurnRow;
+      tool: HrToolName;
+      reason: string | null;
+      untrusted?: boolean;
+    },
   ): Promise<void> {
+    const flags = HR_TOOL_FLAGS[p.tool];
     const claimed = await claimToolCall(tx, core, {
       cell: p.cell,
       turn: p.turn,
       tool: p.tool,
-      flags: HR_TOOL_FLAGS[p.tool],
+      flags: p.untrusted ? { ...flags, untrustedOutput: true } : flags,
       web: false,
       sourceKind: "builtin",
       sourceId: null,
@@ -152,7 +163,8 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
 
   /**
    * One route per tool: the checks above, then `call` (the service) as the turn's human, then the claim. A call that
-   * claimed itself (`ocw_hr_ask`'s side-effecting claim) answers `{ claimed }` and is not claimed again.
+   * claimed itself (`ocw_hr_ask`'s side-effecting claim) answers `{ claimed }` and is not claimed again; one whose
+   * answer carries another person's words answers `{ untrusted }` and its claim taints the turn (CR-01).
    */
   function serve<K extends HrToolName>(
     tool: K,
@@ -162,7 +174,7 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
       body: HrToolBody<K>,
       turn: AgentTurnRow,
       cell: CellPrincipal,
-    ) => Promise<HrToolAnswer | { claimed: HrToolAnswer }>,
+    ) => Promise<HrToolAnswer | { claimed: HrToolAnswer } | { untrusted: HrToolAnswer }>,
   ): void {
     scope.post(
       `/hr/${verbOf(tool)}`,
@@ -192,9 +204,11 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
             dm: await isOneHumanDm(tx, turn.conversationId, turn.userId),
             conversationId: turn.conversationId,
           };
-          const answer = await call(tx, asker, body, turn, cell);
-          if ("claimed" in answer) return answer.claimed;
-          await claim(tx, { cell, turn, tool, reason: answer.ok ? null : answer.code });
+          const out = await call(tx, asker, body, turn, cell);
+          if ("claimed" in out) return out.claimed;
+          const untrusted = "untrusted" in out;
+          const answer = untrusted ? out.untrusted : out;
+          await claim(tx, { cell, turn, tool, reason: answer.ok ? null : answer.code, untrusted });
           return answer;
         });
       },
@@ -214,6 +228,14 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
   // counted in the per-turn HR bound like every other read.
   serve("ocw_hr_time", (tx, asker, body) => hr.time(tx, asker, body));
   serve("ocw_hr_absences", (tx, asker, body) => hr.absences(tx, asker, body));
+  // 07.21-07 (D-22, D-27, PD-08): a profile read, or a summary card the asker confirms (nothing changes until they
+  // do), only in the asker's 1:1 DM; claimed with ids only and counted in the per-turn HR bound like every read. The
+  // proposal records the turn (`eventId`), so a turn that read outside content warns on its card. Code review CR-01:
+  // a read of someone else's values is outside content (they wrote it), so its claim taints the turn.
+  serve("ocw_hr_profile", async (tx, asker, body, turn) => {
+    const out = await hr.profile(tx, asker, body, { agentId: turn.agentId, eventId: turn.eventId });
+    return out.untrustedOutput ? { untrusted: out.answer } : out.answer;
+  });
 
   // 07.19-17 (D-06, D-26, D-39, PD-18): a proposal a manager confirms on its card. Not side-effecting (nothing changes
   // until a person decides), so its claim is the uncapped one above, counted in the HR bound. The file an invoice

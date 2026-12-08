@@ -453,7 +453,7 @@ describe("absences, holidays, hourly clock time and unpaid leave reach the month
     expect(lines.filter((l) => l.source === "time")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5_364,
+        amountMinor: -5_636,
         breakdown: "1 unpaid day × 1,240.00 USD / 22 working days (9 Apr)",
         source: "time",
       },

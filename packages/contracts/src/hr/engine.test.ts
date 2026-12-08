@@ -540,7 +540,7 @@ describe("computeMonth: raise rules", () => {
     const r = rule({ levelName: "Worker" });
     const out = raised(r);
     expect(out.lines).toEqual([
-      base(53290, "14/31 days × 1,240.00 USD"),
+      base(56000, "14/31 days × 1,240.00 USD"),
       base(71290, "17/31 days × 1,300.00 USD", { source: "raise" }),
     ]);
     expect(out.dueSteps).toEqual([
@@ -594,7 +594,7 @@ describe("computeMonth: raise rules", () => {
     });
     const out = raised(r, [approval]);
     expect(out.lines.map((l) => [l.amountMinor, l.breakdown])).toEqual([
-      [53290, "14/31 days × 1,240.00 USD"],
+      [56000, "14/31 days × 1,240.00 USD"],
       [71290, "17/31 days × 1,300.00 USD"],
     ]);
     expect(out.dueSteps.map((s) => [s.effectiveOn, s.applied, s.requiresApproval])).toEqual([
@@ -682,7 +682,7 @@ describe("computeMonth: adjustments", () => {
       base(-2500, "Deduction for 2026-12: Advance", { kind: "deduction", source: "adjustment" }),
       base(5000, "Bonus for 2026-12: Year end", { kind: "bonus", source: "adjustment" }),
     ]);
-    expect(out.routes[0]?.pay).toEqual({ USD: 130500 });
+    expect(out.routes[0]?.pay).toEqual({ USD: 136500 });
   });
 });
 
@@ -698,7 +698,7 @@ describe("computeMonth: FX counter-value and commission", () => {
     input.routes = input.routes.map((r) => (r.routeId === VIA ? { ...r, ...routeOver } : r));
     return computeMonth(input);
   };
-  const counter = "8,264.50 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 2,470.39 EUR";
+  const counter = "8,264.50 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 7,602.93 EUR";
 
   it("converts the route's pay total once with the frozen quote and reports the commission apart", () => {
     const out = viaMonth([AIRWALLEX]);
@@ -707,7 +707,7 @@ describe("computeMonth: FX counter-value and commission", () => {
         personId: null,
         routeId: VIA,
         kind: "counter_value",
-        amountMinor: 247039,
+        amountMinor: 760293,
         currency: "EUR",
         breakdown: counter,
         source: "fx",
@@ -716,9 +716,9 @@ describe("computeMonth: FX counter-value and commission", () => {
         personId: null,
         routeId: VIA,
         kind: "commission",
-        amountMinor: 3661,
+        amountMinor: 3801,
         currency: "EUR",
-        breakdown: "0.5 % × 2,470.39 EUR = 45.50 EUR",
+        breakdown: "0.5 % × 7,602.93 EUR = 38.01 EUR",
         source: "commission",
       },
     ]);
@@ -730,11 +730,11 @@ describe("computeMonth: FX counter-value and commission", () => {
         pay: { USD: 826450 },
         funding: {
           currency: "EUR",
-          counterValueMinor: 247039,
-          commissionMinor: 3661,
-          totalMinor: 248256,
+          counterValueMinor: 760293,
+          commissionMinor: 3801,
+          totalMinor: 764094,
           quoteId: QUOTE,
-          breakdown: [counter, "0.5 % × 2,470.39 EUR = 45.50 EUR"],
+          breakdown: [counter, "0.5 % × 7,602.93 EUR = 38.01 EUR"],
         },
         fundingStatus: "ok",
       },
@@ -743,8 +743,8 @@ describe("computeMonth: FX counter-value and commission", () => {
 
   it("adds a fixed commission part before the total", () => {
     const out = viaMonth([AIRWALLEX], { commissionFixedMinor: 200 });
-    expect(out.routes[0]?.funding?.breakdown[1]).toBe("0.5 % × 2,470.39 EUR + 2.00 EUR = 49.50 EUR");
-    expect(out.routes[0]?.funding?.totalMinor).toBe(248656);
+    expect(out.routes[0]?.funding?.breakdown[1]).toBe("0.5 % × 7,602.93 EUR + 2.00 EUR = 40.01 EUR");
+    expect(out.routes[0]?.funding?.totalMinor).toBe(764294);
   });
 
   it("multiplies when the pay currency is the quote's base", () => {
@@ -752,7 +752,7 @@ describe("computeMonth: FX counter-value and commission", () => {
       { ...AIRWALLEX, base: "USD", quote: "EUR", rate: "0.92", label: "ECB, 24 Dec 2026" },
     ]);
     expect(out.routes[0]?.funding?.breakdown[0]).toBe(
-      "8,264.50 USD × 0.92 (USD/EUR, ECB, 24 Dec 2026) = 2,470.12 EUR",
+      "8,264.50 USD × 0.92 (USD/EUR, ECB, 24 Dec 2026) = 7,603.34 EUR",
     );
   });
 
@@ -764,14 +764,14 @@ describe("computeMonth: FX counter-value and commission", () => {
 
   it("funds a via route paid in its own funding currency: the pay total plus the commission, no FX (CR-02)", () => {
     const out = viaMonth([], { fundingCurrency: "USD", fxSource: null, commissionFixedMinor: 200 });
-    const commission = "0.5 % × 8,264.50 USD + 2.00 USD = 10.26 USD";
+    const commission = "0.5 % × 8,264.50 USD + 2.00 USD = 43.32 USD";
     // No counter-value (FX) line: only the commission follows the person's line.
     expect(out.lines.slice(1)).toEqual([
       {
         personId: null,
         routeId: VIA,
         kind: "commission",
-        amountMinor: 4179,
+        amountMinor: 4332,
         currency: "USD",
         breakdown: commission,
         source: "commission",
@@ -786,8 +786,8 @@ describe("computeMonth: FX counter-value and commission", () => {
         funding: {
           currency: "USD",
           counterValueMinor: 826450,
-          commissionMinor: 4179,
-          totalMinor: 266660,
+          commissionMinor: 4332,
+          totalMinor: 830782,
           quoteId: null,
           breakdown: ["Pay total 8,264.50 USD, no conversion", commission],
         },

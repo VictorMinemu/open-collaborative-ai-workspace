@@ -723,6 +723,8 @@ describe("HR row policies as ocw_app (07.19 D-24, D-40, PD-08, PD-14)", () => {
       ["update app.hr_payouts set confirmation_seq = 2 where id = $1", [A_.payoutM]],
       ["update app.hr_payouts set payee_label = 'Someone' where id = $1", [A_.payoutM]],
       ["update app.hr_payouts set operator_user_id = null where id = $1", [A_.payoutM]],
+      // 07.21 review IN-03: the row's id is frozen too.
+      ["update app.hr_payouts set id = gen_random_uuid() where id = $1", [A_.payoutM]],
     ];
     for (const [stmt, params] of payoutWrites) {
       await expect(
@@ -738,6 +740,7 @@ describe("HR row policies as ocw_app (07.19 D-24, D-40, PD-08, PD-14)", () => {
       ["update app.hr_fundings set intermediary_user_id = $2 where id = $1", [A_.funding, O]],
       ["update app.hr_fundings set payer_user_id = $2 where id = $1", [A_.funding, I]],
       ["update app.hr_fundings set fx_rate_id = null where id = $1", [A_.funding]],
+      ["update app.hr_fundings set id = gen_random_uuid() where id = $1", [A_.funding]],
     ];
     for (const who of [O, I]) {
       for (const [stmt, params] of fundingWrites) {

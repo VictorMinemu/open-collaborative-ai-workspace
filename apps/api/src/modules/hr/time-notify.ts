@@ -2,13 +2,14 @@ import { addDays, deriveDay, expectedDailyMinutes, HR_DEFAULT_SCHEDULE } from "@
 import {
   approvalRequests,
   hrAbsences,
+  hrProposals,
   hrQuestions,
   hrTerms,
   hrTimeCorrections,
   type Tx,
   withSavepoint,
 } from "@ocw/db";
-import { and, eq, isNull, ne, or } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { JobData } from "../../lib/jobs";
@@ -18,6 +19,8 @@ import type { PermissionService } from "../organization";
 import type { OnlineSet } from "../realtime";
 import { HR_ABSENCE_DECIDE_KIND, loadAbsence } from "./absences";
 import { liveHrAgentId } from "./access";
+import { loadRun, receiptsDue, unmarkedRows } from "./agenda";
+import { chaseText, RAISE_WAITING_TEXT, receiptReminderText } from "./agenda-text";
 import { managersConversation } from "./build";
 import { databaseNow } from "./clock";
 import {
@@ -30,6 +33,7 @@ import {
 } from "./corrections";
 import { termsInForce } from "./me";
 import { summaryAudience } from "./month-kind";
+import { createScheduledProposal, dueStepFor } from "./proposals";
 import { readHrSettingsRow } from "./settings";
 import { toTerms } from "./terms";
 import { dailyDigest } from "./time-digest";
@@ -86,6 +90,12 @@ import { ensureWorkersMember, requireWorkersChannel } from "./workers-channel";
  *
  * A refused post (no agent, no manager can read it, chat's checks) is audited `hr.time_unposted { code }` and never
  * fails the job: the panel shows the same thing.
+ *
+ * Phase 07.21 (D-03, D-41, D-44, PD-11): the month's agenda steps, each bound to its `hr_agenda_runs` row (`runId`)
+ * and produced only by `agenda.ts`. `chase`: the responsible person's own unmarked rows in their 1:1 DM, never the team
+ * (key `hr:chase:<runId>`). `receipt_reminder` (D-44): the recipient's own DM, once per unanswered paid payout (key
+ * `hr:receipt_reminder:<runId>`). `raise_due` (HRO-05): ONE turn-less `raise_step.approve` proposal, its card where
+ * only managers read (`createScheduledProposal`). A refused agenda post is audited `hr.agenda_unposted { step, runId, code }`.
  */
 
 export type TimeNotifyData = JobData<"hr.time_notify">;
@@ -206,16 +216,37 @@ async function openManagersReview(
   await p.record(posted.value.id);
 }
 
+/**
+ * 07.21 (PD-11): an agenda post that did not go out (no agent, the reader's Bots module off, chat's checks) is audited
+ * `hr.agenda_unposted { step, runId, code }` (ids and a code only) and never fails the job.
+ */
+async function agendaUnposted(
+  deps: TimeNotifyDeps,
+  tx: Tx,
+  data: TimeNotifyData,
+  _resource: { type: string; id: string },
+  code: string,
+): Promise<void> {
+  await deps.core.audit.record(tx, {
+    action: "hr.agenda_unposted",
+    resourceType: "hr_agenda_run",
+    resourceId: data.runId ?? null,
+    result: "error",
+    metadata: { step: data.step, ...(data.runId ? { runId: data.runId } : {}), code: clip64(code) },
+  });
+}
+
 /** PD-21: tells the person, in their 1:1 DM with the HR agent, a fixed sentence (audited `hr.time_unposted` if refused). */
 async function tellPerson(
   deps: TimeNotifyDeps,
   tx: Tx,
   data: TimeNotifyData,
   p: { resource: { type: string; id: string }; userId: string; body: string; idempotencyKey: string },
+  refused: typeof unposted = unposted,
 ): Promise<void> {
   const settings = await readHrSettingsRow(tx);
   const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
-  if (!agentId) return unposted(deps, tx, data, p.resource, "no_agent");
+  if (!agentId) return refused(deps, tx, data, p.resource, "no_agent");
   const posted = await tryPost(tx, async (sp) => {
     const dm = await ensureAgentDm(
       sp,
@@ -231,7 +262,7 @@ async function tellPerson(
       onBehalfOfUserId: p.userId,
     });
   });
-  if (!posted.ok) await unposted(deps, tx, data, p.resource, posted.code);
+  if (!posted.ok) await refused(deps, tx, data, p.resource, posted.code);
 }
 
 /** PD-09, PD-27: the manager's step of a confirmed correction (see the file comment). */
@@ -699,6 +730,95 @@ const absencePolicy: StepHandler = async (deps, tx, data) => {
     .where(eq(hrQuestions.id, q.id));
 };
 
+// ── The month's agenda (07.21-10: D-03, D-41, D-44, PD-11) ──────────────────────────────────────────────────────
+
+/**
+ * D-03, D-41: the chase of one (period, route, person) run. The person's rows are re-read now (a row marked meanwhile
+ * drops out; none left, nothing is posted) and listed in ONE message in their own 1:1 DM with the HR agent, never the
+ * team (idempotency key `hr:chase:<runId>`).
+ */
+const chase: StepHandler = async (deps, tx, data) => {
+  const run = await loadRun(tx, data.runId, "chase");
+  if (!run?.userId || !run.routeId || !run.period) return;
+  const items = await unmarkedRows(tx, { upTo: run.period, routeIds: [run.routeId], userId: run.userId });
+  if (items.length === 0) return;
+  const name = (await loadDirectory(tx)).users.get(run.userId)?.displayName;
+  if (!name) return;
+  await tellPerson(
+    deps,
+    tx,
+    data,
+    {
+      resource: { type: "hr_agenda_run", id: run.id },
+      userId: run.userId,
+      body: chaseText({ name, period: run.period, rows: items.map((i) => i.row) }),
+      idempotencyKey: `hr:chase:${run.id}`,
+    },
+    agendaUnposted,
+  );
+};
+
+/**
+ * D-44: a recipient who has not answered about a paid payout is reminded once, in their own 1:1 DM with the HR agent
+ * (key `hr:receipt_reminder:<runId>`). Re-read now: answered meanwhile (received or problem), voided or relinked →
+ * nothing. A sentence only: the receipt card itself is 07.21-09's.
+ */
+const receiptReminder: StepHandler = async (deps, tx, data) => {
+  const run = await loadRun(tx, data.runId, "receipt_reminder");
+  if (!run?.payoutId || !run.userId || !run.period) return;
+  const [due] = await receiptsDue(tx, { period: run.period, payoutId: run.payoutId });
+  if (!due || due.userId.toLowerCase() !== run.userId.toLowerCase()) return;
+  await tellPerson(
+    deps,
+    tx,
+    data,
+    {
+      resource: { type: "hr_agenda_run", id: run.id },
+      userId: due.userId,
+      body: receiptReminderText({ amountMinor: due.amountMinor, currency: due.currency, period: due.period }),
+      idempotencyKey: `hr:receipt_reminder:${run.id}`,
+    },
+    agendaUnposted,
+  );
+};
+
+/**
+ * HRO-05, PD-11: a due raise step becomes ONE turn-less `raise_step.approve` proposal (`createScheduledProposal`), its
+ * card where only managers read, else the pointer. Re-checked now: still due (the engine's `dueStepFor`) and no
+ * proposal for the same step waiting already (e.g. one the HR agent made in a turn); without a live agent nothing
+ * opens and `hr.agenda_unposted { code: "no_agent" }` is audited.
+ */
+const raiseDue: StepHandler = async (deps, tx, data) => {
+  const run = await loadRun(tx, data.runId, "raise_due");
+  if (!run?.personId || !run.ruleId || !run.effectiveOn) return;
+  const step = { personId: run.personId, ruleId: run.ruleId, effectiveOn: run.effectiveOn };
+  if (!(await dueStepFor(tx, step))) return;
+  const [waiting] = await tx
+    .select({ id: hrProposals.id })
+    .from(hrProposals)
+    .where(
+      and(
+        eq(hrProposals.kind, "raise_step.approve"),
+        eq(hrProposals.status, "pending"),
+        eq(hrProposals.personId, step.personId),
+        // Code review WR-05: the HR agent's proposal may type the rule's UUID in upper case (the `uuid` column above
+        // compares either way; the payload's text does not).
+        sql`lower(${hrProposals.payload} ->> 'ruleId') = lower(${step.ruleId})`,
+        sql`${hrProposals.payload} ->> 'effectiveOn' = ${step.effectiveOn}`,
+      ),
+    )
+    .limit(1);
+  if (waiting) return;
+  const settings = await readHrSettingsRow(tx);
+  const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+  if (!agentId) return agendaUnposted(deps, tx, data, { type: "hr_agenda_run", id: run.id }, "no_agent");
+  await createScheduledProposal(
+    tx,
+    { core: deps.core, perms: deps.perms, approvals: deps.approvals },
+    { change: { kind: "raise_step.approve", ...step }, agentId, pointer: RAISE_WAITING_TEXT },
+  );
+};
+
 /** PD-21: the handler of each step; a step without one is ignored (its producer ships with it). */
 const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   correction_review: correctionReview,
@@ -710,6 +830,9 @@ const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   managers_unclosed: managersUnclosed,
   anomaly_digest: anomalyDigest,
   absence_policy: absencePolicy,
+  chase,
+  receipt_reminder: receiptReminder,
+  raise_due: raiseDue,
 };
 
 /** The `hr.time_notify` job (see the file comment): ids only in, everything re-read inside the tenant. */

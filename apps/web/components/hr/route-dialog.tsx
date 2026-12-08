@@ -45,6 +45,8 @@ export interface RouteDraft {
   /** Typed in the funding currency ("2.50"); parsed by contracts' `parseAmountMinor`, never computed here. */
   commissionFixed: string;
   payByDay: string;
+  /** 07.21 (D-41, HRO-02): the route's own chase day as typed; empty = the organization's. */
+  chaseDay: string;
   /** A direct route funded in another currency (a direct transfer with conversion). */
   otherCurrency: boolean;
 }
@@ -54,7 +56,7 @@ export function showsFunding(d: Pick<RouteDraft, "kind" | "otherCurrency">): boo
   return d.kind === "via_intermediary" || (d.kind === "direct" && d.otherCurrency);
 }
 
-function draftOf(route: HrPayRoute | undefined): RouteDraft {
+export function draftOfRoute(route: HrPayRoute | undefined): RouteDraft {
   const funding = route?.fundingCurrency ?? null;
   return {
     name: route?.name ?? "",
@@ -70,6 +72,7 @@ function draftOf(route: HrPayRoute | undefined): RouteDraft {
         ? formatMinorPlain(route.commissionFixedMinor, funding).replaceAll(",", "")
         : "",
     payByDay: String(route?.payByDay ?? 28),
+    chaseDay: route?.chaseDay == null ? "" : String(route.chaseDay),
     otherCurrency: route?.kind === "direct" && funding !== null && funding !== route.payCurrency,
   };
 }
@@ -103,6 +106,8 @@ export function routeBody(
       commissionPercent: funding ? d.commissionPercent.trim() || "0" : "0",
       commissionFixedMinor: fixed,
       payByDay: Number(d.payByDay.trim() || 0),
+      // Sent as typed (the API's message is the one shown for a bad day); empty = the organization's chase day.
+      chaseDay: d.chaseDay.trim() === "" ? null : Number(d.chaseDay.trim()),
     },
   };
 }
@@ -127,6 +132,9 @@ export function routePatch(
 ): HrPayRoutePatch | null {
   const out: Record<string, unknown> = {};
   for (const key of PATCH_KEYS) if (body[key] !== route[key]) out[key] = body[key];
+  // A 07.20 route has no chase day in its view: absent and null both mean the organization's.
+  const chaseDay = body.chaseDay ?? null;
+  if (chaseDay !== (route.chaseDay ?? null)) out.chaseDay = chaseDay;
   if (archived !== (route.archivedAt !== null)) out.archived = archived;
   return Object.keys(out).length > 0 ? (out as HrPayRoutePatch) : null;
 }
@@ -205,7 +213,7 @@ export function RouteForm({
   onSubmit: (input: SaveRouteInput | null) => void;
   onCancel?: () => void;
 }) {
-  const [draft, setDraft] = useState<RouteDraft>(() => draftOf(route));
+  const [draft, setDraft] = useState<RouteDraft>(() => draftOfRoute(route));
   const [archived, setArchived] = useState(route?.archivedAt != null);
   const [localError, setLocalError] = useState<string | null>(null);
   const set = (p: Partial<RouteDraft>) => {
@@ -375,6 +383,24 @@ export function RouteForm({
           value={draft.payByDay}
           onChange={(e) => set({ payByDay: e.target.value })}
           className={TOUCH}
+        />
+      </FormField>
+      <FormField
+        id="hr-route-chase-day"
+        label="Chase day (optional)"
+        hint="Leave empty to use the organization's chase day."
+      >
+        <Input
+          id="hr-route-chase-day"
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={31}
+          placeholder="Organization's"
+          value={draft.chaseDay}
+          onChange={(e) => set({ chaseDay: e.target.value })}
+          aria-describedby="hr-route-chase-day-hint"
+          className={cn(TOUCH, "sm:max-w-40")}
         />
       </FormField>
       {route ? (

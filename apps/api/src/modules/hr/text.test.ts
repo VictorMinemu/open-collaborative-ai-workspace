@@ -43,7 +43,7 @@ const line = (n: number, over: Partial<HrLine> = {}): HrLine => ({
   kind: "base",
   amountMinor: 124_000 + n,
   currency: "USD",
-  breakdown: `${(1180 + n / 100).toFixed(2)} USD monthly`,
+  breakdown: `${(1240 + n / 100).toFixed(2)} USD monthly`,
   source: "terms",
   ...over,
 });

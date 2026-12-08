@@ -15,7 +15,7 @@ import { type AttachmentScopes, presignPart, registerAttachmentRoutes } from "./
 import { type AttachmentRow, toAttachment } from "./model";
 import { SNIFF_BYTES, sniff } from "./sniff";
 import { type AttachmentPart, attachmentKey, createObjectStorage, type ObjectStorage } from "./storage";
-import { createAttachmentSweeper } from "./sweeper";
+import { createAttachmentSweeper, purgeAttachmentRow } from "./sweeper";
 
 export type { AttachmentScope, AttachmentScopes, ScopedKind } from "./attachments";
 export { EXTRACT_LIMITS } from "./extract/limits";
@@ -119,6 +119,19 @@ export function createArtifactModule(
       sweeper?.stop();
     },
   };
+}
+
+/**
+ * 07.21-14 (D-25, PD-12): deletes one attachment's stored objects and marks it purged (the sweeper's per-row step),
+ * for a file the server is done with (an imported workbook once applied or discarded). Run it in a user-less tenant
+ * transaction; false when it was already purged.
+ */
+export async function purgeAttachment(
+  tx: Tx,
+  storage: ObjectStorage,
+  row: Pick<AttachmentRow, "id" | "organizationId" | "conversationId">,
+): Promise<boolean> {
+  return purgeAttachmentRow(tx, storage, row, new Date());
 }
 
 /** 409 `attachment_not_linkable`: the one refusal for any file that cannot join a message (never says why). */

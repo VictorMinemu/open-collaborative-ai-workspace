@@ -5,11 +5,14 @@ import { localTimeToInstant } from "./modules/hr/time-zone";
 import type { TestClient } from "./testing";
 import { setupAdmin } from "./testing-dictation";
 import {
+  acceptInvite,
   addMember,
   addPerson,
   addTerms,
   controlFakeFx,
   type HrStack,
+  hire,
+  LINA_HIRE,
   setupHr,
   startHrStack,
 } from "./testing-hr";
@@ -315,4 +318,53 @@ export async function startHrAgentStack(): Promise<HrAgentStack> {
     await stack.stop();
     throw err;
   }
+}
+
+/** A hired person who signed up through their invitation (`linkedHire`). */
+export interface LinkedHire {
+  personId: string;
+  client: TestClient;
+  userId: string;
+}
+
+/**
+ * 07.21-07 (D-01, D-20): Ada hires `name` with `email` (Lina Sol by default), the invite step runs, the invitee signs
+ * up through the real accept route and the link job runs. The link's `profile_ask` step is left queued for the caller.
+ */
+export async function linkedHire(
+  s: HrAgentStack,
+  name = LINA_HIRE.person.displayName,
+  email = LINA_HIRE.email,
+): Promise<LinkedHire> {
+  const jobs = s.stack.built.core.jobs;
+  const { decision } = await hire(s, {
+    change: { ...LINA_HIRE, person: { ...LINA_HIRE.person, displayName: name }, email },
+  });
+  expect(decision!.status, JSON.stringify(decision!.body)).toBe(200);
+  const [person] = (
+    await s.su.query("select id from app.hr_people where organization_id = $1 and display_name = $2", [
+      s.orgId,
+      name,
+    ])
+  ).rows;
+  const personId = person.id as string;
+  expect(await jobs.drain("hr.onboarding_notify")).toBe(1);
+  const [inv] = (await s.su.query("select invitation_id from app.hr_people where id = $1", [personId])).rows;
+  const joined = await acceptInvite(s.stack, inv.invitation_id as string, name);
+  expect(joined.res.status, JSON.stringify(joined.res.body)).toBe(200);
+  expect(await jobs.drain("hr.onboarding_start")).toBeGreaterThanOrEqual(1);
+  return { personId, client: joined.client, userId: joined.userId as string };
+}
+
+/** The HR agent's plain messages (not cards) in `conversationId`, oldest first. */
+export async function agentPosts(s: HrAgentStack, conversationId: string): Promise<string[]> {
+  return (
+    await s.su.query(
+      `select m.body from app.messages m
+        where m.conversation_id = $1 and m.author_kind = 'agent' and m.author_id = $2
+          and not exists (select 1 from app.message_cards c where c.message_id = m.id)
+        order by m.seq`,
+      [conversationId, s.agentId],
+    )
+  ).rows.map((r) => r.body as string);
 }

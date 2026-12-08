@@ -11,7 +11,7 @@ import {
   PayRoutesTable,
   SetupHrCard,
 } from "./hr-settings";
-import { RouteForm, routeBody, showsFunding } from "./route-dialog";
+import { draftOfRoute, RouteForm, routeBody, routePatch, showsFunding } from "./route-dialog";
 
 /** 07.19 (D-04, D-29, D-32): Settings › set up HR with preset A and edit the pay run calendar. */
 
@@ -79,16 +79,30 @@ describe("HrAgentLine", () => {
   });
 });
 
-describe("PayCalendarForm", () => {
+describe("PayCalendarForm (Agenda)", () => {
   const html = renderToStaticMarkup(
     <PayCalendarForm settings={settings} saving={false} error={null} onSave={async () => settings} />,
   );
 
+  it("is titled Agenda and keeps its test id", () => {
+    expect(html).toMatch(/data-testid="hr-calendar"/);
+    expect(html).toMatch(/<h2 id="hr-calendar-heading"[^>]*>Agenda<\/h2>/);
+  });
+
   it("labels every field", () => {
     expect(labelFor(html, "hr-calc-day")).toBe("Calculation day");
-    expect(labelFor(html, "hr-calc-time")).toBe("Time");
+    expect(labelFor(html, "hr-calc-time")).toBe("Calculation time");
     expect(labelFor(html, "hr-time-zone")).toBe("Time zone");
     expect(labelFor(html, "hr-chase-day")).toBe("Chase day");
+    expect(labelFor(html, "hr-chase-time")).toBe("Chase time");
+    expect(labelFor(html, "hr-raise-lead-days")).toBe("Propose raises (days before the calc day)");
+    expect(html).toMatch(/<input[^>]*id="hr-chase-time"[^>]*value="09:00"/);
+    // 07.20 rows without raiseLeadDays show the API's default, 3.
+    expect(html).toMatch(/<input[^>]*id="hr-raise-lead-days"[^>]*value="3"/);
+    expect(html).toMatch(/<input[^>]*id="hr-raise-lead-days"[^>]*min="0"[^>]*max="27"/);
+    expect(text(html)).toContain(
+      "The agent reminds payers and intermediaries of anything not marked. Day 29–31 means the last day in short months.",
+    );
     expect(html).toMatch(/<input[^>]*id="hr-calc-day"[^>]*value="24"/);
     expect(html).toMatch(/<input[^>]*id="hr-calc-time"[^>]*value="09:00"/);
     expect(html).toMatch(/<select[^>]*id="hr-time-zone"/);
@@ -118,7 +132,14 @@ describe("PayCalendarForm", () => {
 });
 
 describe("calendarPatch", () => {
-  const draft = { calcDay: "24", calcTime: "09:00", timeZone: "Europe/Madrid", chaseDay: "29" };
+  const draft = {
+    calcDay: "24",
+    calcTime: "09:00",
+    timeZone: "Europe/Madrid",
+    chaseDay: "29",
+    chaseTime: "09:00",
+    raiseLeadDays: "3",
+  };
 
   it("sends only what changed", () => {
     expect(calendarPatch(settings, draft)).toBeNull();
@@ -132,6 +153,13 @@ describe("calendarPatch", () => {
   it("passes a bad day to the API as typed, so its message is the one shown", () => {
     expect(calendarPatch(settings, { ...draft, calcDay: "31" })).toEqual({ calcDay: 31 });
     expect(calendarPatch(settings, { ...draft, calcDay: "" })).toEqual({ calcDay: 0 });
+  });
+
+  it("sends the chase time and the raise lead days when they changed", () => {
+    expect(calendarPatch(settings, { ...draft, chaseTime: "17:30" })).toEqual({ chaseTime: "17:30" });
+    expect(calendarPatch(settings, { ...draft, raiseLeadDays: "5" })).toEqual({ raiseLeadDays: 5 });
+    expect(calendarPatch({ ...settings, raiseLeadDays: 5 }, { ...draft, raiseLeadDays: "5" })).toBeNull();
+    expect(calendarPatch(settings, { ...draft, raiseLeadDays: "40" })).toEqual({ raiseLeadDays: 40 });
   });
 });
 
@@ -276,6 +304,7 @@ describe("RouteForm", () => {
       "hr-route-pay-currency",
       "hr-route-other-currency",
       "hr-route-pay-by",
+      "hr-route-chase-day",
     ]);
     expect(labelFor(html, "hr-route-payer")).toBe("Payer");
   });
@@ -293,10 +322,32 @@ describe("RouteForm", () => {
       "hr-route-commission-percent",
       "hr-route-commission-fixed",
       "hr-route-pay-by",
+      "hr-route-chase-day",
     ]);
     expect(labelFor(html, "hr-route-funding-currency")).toBe("Funds in");
     // The kind never changes after creation.
     expect(html.match(/<select[^>]*id="hr-route-kind"[^>]*>/)?.[0]).toContain('disabled=""');
+  });
+
+  it("has an optional chase day that falls back to the organization's", () => {
+    const html = render();
+    expect(labelFor(html, "hr-route-chase-day")).toBe("Chase day (optional)");
+    expect(text(html)).toContain("Leave empty to use the organization's chase day.");
+    expect(html).toMatch(/<input[^>]*id="hr-route-chase-day"[^>]*value=""/);
+    expect(render(route({ chaseDay: 15 }))).toMatch(/<input[^>]*id="hr-route-chase-day"[^>]*value="15"/);
+  });
+
+  it("routePatch sends the chase day only when it changed, empty as null", () => {
+    const r = route({});
+    const built = routeBody({ ...draftOfRoute(r), chaseDay: "" });
+    if (!built.ok) throw new Error("draft");
+    expect(routePatch(r, built.body, false)).toBeNull();
+    const set = routeBody({ ...draftOfRoute(r), chaseDay: "20" });
+    if (!set.ok) throw new Error("draft");
+    expect(routePatch(r, set.body, false)).toEqual({ chaseDay: 20 });
+    const cleared = routeBody({ ...draftOfRoute(route({ chaseDay: 20 })), chaseDay: "" });
+    if (!cleared.ok) throw new Error("draft");
+    expect(routePatch(route({ chaseDay: 20 }), cleared.body, false)).toEqual({ chaseDay: null });
   });
 
   it("picks the payer from members", () => {
@@ -329,6 +380,7 @@ describe("RouteForm", () => {
       commissionPercent: "0.5",
       commissionFixed: "2.50",
       payByDay: "28",
+      chaseDay: "",
       otherCurrency: false,
     };
     expect(routeBody(base)).toEqual({
@@ -344,8 +396,10 @@ describe("RouteForm", () => {
         commissionPercent: "0.5",
         commissionFixedMinor: 250,
         payByDay: 28,
+        chaseDay: null,
       },
     });
+    expect(routeBody({ ...base, chaseDay: " 15 " })).toMatchObject({ ok: true, body: { chaseDay: 15 } });
     expect(routeBody({ ...base, kind: "direct" })).toMatchObject({
       ok: true,
       body: {

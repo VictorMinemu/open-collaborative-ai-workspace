@@ -10,6 +10,8 @@ import { rebuildProposedMonths } from "./stale";
  * Phase 07.19 (D-05, D-07, D-08, D-24; ADR-0054): pay routes. Configuration every member with `hr.read` reads (the
  * table has no row policy beyond the tenant's); only managers write, under the HR lens (the caller runs these inside
  * `withHrLens`). Archived, never deleted. Audit carries ids only.
+ * 07.21 (D-41, HRO-02, PD-11): `chaseDay` overrides the organization's chase day for this route (null = the
+ * organization's); the agenda clamps it to the month's last day. A change is audited as the field name only.
  */
 
 export type PayRouteRow = typeof hrPayRoutes.$inferSelect;
@@ -30,6 +32,7 @@ export function toPayRoute(r: PayRouteRow): HrPayRoute {
     commissionFixedMinor: r.commissionFixedMinor ?? 0,
     payByDay: r.payByDay,
     archivedAt: iso(r.archivedAt),
+    chaseDay: r.chaseDay ?? null,
   };
 }
 
@@ -66,6 +69,7 @@ export async function createPayRoute(
       commissionPercent: body.commissionPercent,
       commissionFixedMinor: body.commissionFixedMinor,
       payByDay: body.payByDay,
+      chaseDay: body.chaseDay ?? null,
     })
     .returning();
   if (!row) throw new Error("pay route insert failed");
@@ -102,6 +106,7 @@ const ROUTE_FIELDS = [
   "commissionPercent",
   "commissionFixedMinor",
   "payByDay",
+  "chaseDay",
 ] as const;
 
 /**

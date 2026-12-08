@@ -13,6 +13,8 @@ import {
   payByLabel,
   payoutStatusLabel,
   periodLabel,
+  receiptLabel,
+  receivedSummary,
   routeKindLabel,
   termsAmountLine,
   timePolicyLabel,
@@ -88,6 +90,19 @@ describe("hr-format · month", () => {
     expect(lineSourceLabel("terms")).toBe("From terms");
     expect(lineSourceLabel("input")).toBe("From inputs");
     expect(lineSourceLabel("time")).toBe("From the clock");
+    expect(lineSourceLabel("import")).toBe("Imported");
+  });
+
+  it("words a payout's receipt and the route's received count (07.21, D-24)", () => {
+    expect(receiptLabel(null, "paid")).toBe("Waiting for the person's answer");
+    expect(receiptLabel(undefined, "paid")).toBe("Waiting for the person's answer");
+    expect(receiptLabel("received", "paid")).toBe("Received");
+    expect(receiptLabel("problem", "paid")).toBe("Problem reported");
+    expect(receiptLabel(null, "pending")).toBe("");
+    expect(receiptLabel(null, "problem")).toBe("");
+    expect(receiptLabel(null, "void")).toBe("");
+    expect(receivedSummary({ done: 1, total: 2 })).toBe("Received 1 of 2");
+    expect(receivedSummary({ done: 0, total: 0 })).toBe("Received 0 of 0");
   });
 
   it("words the time attention items with a link to the person's time (07.20, D-24)", () => {
@@ -109,8 +124,8 @@ describe("hr-format · month", () => {
   });
 
   it("subtracts last month per currency with integers only", () => {
-    expect(deltaMinor({ USD: 124000 }, { USD: 100000 })).toEqual({ USD: 18000 });
-    expect(deltaMinor({ USD: 100000 }, { USD: 124000 })).toEqual({ USD: -18000 });
+    expect(deltaMinor({ USD: 124000 }, { USD: 100000 })).toEqual({ USD: 24000 });
+    expect(deltaMinor({ USD: 100000 }, { USD: 124000 })).toEqual({ USD: -24000 });
     expect(deltaMinor({ EUR: 5000 }, { USD: 3000 })).toEqual({ EUR: 5000, USD: -3000 });
     expect(deltaMinor({ USD: 1 }, null)).toBeNull();
   });
@@ -118,7 +133,7 @@ describe("hr-format · month", () => {
   it("highlights a change over 10 % of last month (|Δ| × 100 > previous × 10)", () => {
     expect(DELTA_HIGHLIGHT_PERCENT).toBe(10);
     expect(deltaItems({ USD: 124000 }, { USD: 100000 })).toEqual([
-      { currency: "USD", text: "+180.00 USD", highlight: true },
+      { currency: "USD", text: "+240.00 USD", highlight: true },
     ]);
     expect(deltaItems({ USD: 103000 }, { USD: 100000 })).toEqual([
       { currency: "USD", text: "+30.00 USD", highlight: false },

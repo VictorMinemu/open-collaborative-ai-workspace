@@ -194,6 +194,58 @@ await core.audit.record(tx, { action: "hr.terms_added", metadata: { personId, te
 await core.audit.record(tx, { action: "hr.settings_updated", metadata: { changed: ["calcDay"] } });
 // ok: ocw.hr-amounts-in-audit
 await core.audit.record(tx, { action: "agent.created", metadata: { username, name: body.name } });
+// Phase 07.21 (PD-08, PD-17): never an e-mail, a profile value, a note, a file name, a concept or a header either.
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.person_hired", metadata: { personId, email: change.email } });
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.profile_saved", metadata: { personId, values: body.values } });
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.receipt_recorded", metadata: { payoutId, note: body.note } });
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.import_parsed", metadata: { importId, filename: upload.filename } });
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.import_parsed", metadata: { importId, header: sheet.headers[0] } });
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.import_previewed", metadata: { importId, concept: row.concept } });
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.invite_created", metadata: { personId, link: invitation.link } });
+// ok: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.profile_saved", metadata: { personId, via, state } });
+// ok: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.import_parsed", metadata: { importId, sheets: 2, rows: 140 } });
+
+// Phase 07.21 (PD-01): exceljs is imported only by the bounded import worker, the export builder and the test helper.
+// ruleid: ocw.exceljs-confined
+import ExcelJS from "exceljs";
+// ruleid: ocw.exceljs-confined
+import { Workbook } from "exceljs";
+// ruleid: ocw.exceljs-confined
+import * as excel from "exceljs";
+// ruleid: ocw.exceljs-confined
+const excelLib = await import("exceljs");
+// ruleid: ocw.exceljs-confined
+const excelReq = require("exceljs");
+// ok: ocw.exceljs-confined
+import { workbookBytes } from "../testing-xlsx";
+// Anywhere, the excluded files included: never the streaming namespace, never a file path or a stream (in memory only).
+// ruleid: ocw.exceljs-in-memory
+const streamReader = new ExcelJS.stream.xlsx.WorkbookReader(input, {});
+// ruleid: ocw.exceljs-in-memory
+const streamWriter = new excel.stream.xlsx.WorkbookWriter({ filename: "/tmp/pay.xlsx" });
+// ruleid: ocw.exceljs-in-memory
+await workbook.xlsx.readFile("/tmp/pay.xlsx");
+// ruleid: ocw.exceljs-in-memory
+await workbook.xlsx.writeFile(target);
+// ruleid: ocw.exceljs-in-memory
+await workbook.xlsx.read(fileStream);
+// ruleid: ocw.exceljs-in-memory
+await workbook.xlsx.write(response);
+// ruleid: ocw.exceljs-in-memory
+await workbook.csv.readFile("/tmp/pay.csv");
+// ok: ocw.exceljs-in-memory
+await workbook.xlsx.load(buffer);
+// ok: ocw.exceljs-in-memory
+const exported = await workbook.xlsx.writeBuffer();
 
 // ruleid: ocw.hr-lens-outside-access
 await tx.execute(sql`select set_config('app.hr_lens', 'manage', true)`);

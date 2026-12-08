@@ -925,11 +925,31 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.hr_absences (organization_id, person_id, type_key, from_date, to_date, status, via, requested_by_user_id) values ($1, $2, 'vacation', '2026-12-14', '2026-12-18', 'requested', 'panel', $3)",
     [org, hrPerson, user],
   );
+
+  // Phase 07.21 (D-21, D-25, D-40): HR onboarding and agenda: the person's confirmed profile version (their panel save),
+  // a parsed import with its template, and the route's chase run for November. Fictional values only.
+  await q(
+    `insert into app.hr_person_profile (organization_id, person_id, values, state, via, created_by) values ($1, $2, '{"country":"ES"}', 'confirmed', 'panel', $3)`,
+    [org, hrPerson, user],
+  );
+  await q(
+    "insert into app.hr_imports (organization_id, created_by, source, file_sha256) values ($1, $2, 'direct', $3)",
+    [org, user, "e".repeat(64)],
+  );
+  await q(
+    `insert into app.hr_import_templates (organization_id, name, mapping, created_by) values ($1, 'Template T1', '{"people":null}', $2)`,
+    [org, user],
+  );
+  await q(
+    "insert into app.hr_agenda_runs (organization_id, kind, ref, period, user_id, route_id) values ($1, 'chase', $2, '2026-11', $3, $4)",
+    [org, `chase:2026-11:${hrRoute}:${user}`, user, hrRoute],
+  );
 }
 
 /**
  * Phase 07.19 (D-24): the fifteen HR tables (person, operator and lens policies on top of the tenant's); Phase 07.20
- * (D-35): the seven time and absence tables (own-person and lens policies).
+ * (D-35): the seven time and absence tables (own-person and lens policies); Phase 07.21 (D-21, D-25, D-40): the profile
+ * versions (own-person and lens policies), the imports, templates and agenda runs (lens only).
  */
 const HR_TABLES = [
   "app.hr_settings",
@@ -954,6 +974,10 @@ const HR_TABLES = [
   "app.hr_absences",
   "app.hr_calendars",
   "app.hr_holidays",
+  "app.hr_person_profile",
+  "app.hr_imports",
+  "app.hr_import_templates",
+  "app.hr_agenda_runs",
 ] as const;
 
 /** Phase 07.16: the bot Work Zone profile, its projects, the device consents and the bot side of a session. */
@@ -3518,6 +3542,23 @@ describe("tenant isolation (RLS)", () => {
           [A, personA],
         ],
         ["insert into app.hr_calendars (organization_id, name) values ($1, 'Calendar X')", [A]],
+        // 07.21: nor a profile version, an import, a template or an agenda run.
+        [
+          "insert into app.hr_person_profile (organization_id, person_id, values, state, via) values ($1, $2, '{}', 'confirmed', 'manager')",
+          [A, personA],
+        ],
+        [
+          "insert into app.hr_imports (organization_id, source, file_sha256) values ($1, 'direct', $2)",
+          [A, "f".repeat(64)],
+        ],
+        [
+          "insert into app.hr_import_templates (organization_id, name, mapping) values ($1, 'Template X', '{}')",
+          [A],
+        ],
+        [
+          "insert into app.hr_agenda_runs (organization_id, kind, ref) values ($1, 'no_agent', 'no_agent:2026-12')",
+          [A],
+        ],
       ] as const) {
         await expect(
           inTenant(

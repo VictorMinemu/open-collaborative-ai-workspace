@@ -55,12 +55,12 @@ export const benRow: HrMonthPersonRow = {
   displayName: "Ben Ito",
   lines: [
     line(BEN, PROVIDER, {
-      amountMinor: 428907,
-      breakdown: "54 h × 30.00 + 58 h × 45.95 USD",
+      amountMinor: 406450,
+      breakdown: "58 h × 30.00 + 50 h × 46.49 USD",
       source: "input",
     }),
   ],
-  totals: { USD: 428907 },
+  totals: { USD: 406450 },
   previous: null,
 };
 
@@ -89,13 +89,13 @@ export const providerRoute: HrMonthRoute = {
   pay: { USD: 826450 },
   funding: {
     currency: "EUR",
-    counterValueMinor: 247039,
-    commissionMinor: 3661,
-    totalMinor: 248256,
+    counterValueMinor: 760293,
+    commissionMinor: 3801,
+    totalMinor: 764094,
     quoteId: ID(90),
     breakdown: [
-      "8,264.50 USD × 0.919962 (USD/EUR, Airwallex 26 Dec 09:00) = 2,470.39 EUR",
-      "0.5 % × 2,470.39 EUR = 45.50 EUR",
+      "8,264.50 USD × 0.919962 (USD/EUR, Airwallex 26 Dec 09:00) = 7,602.93 EUR",
+      "0.5 % × 7,602.93 EUR = 38.01 EUR",
     ],
   },
   fundingStatus: "ok",
@@ -174,9 +174,9 @@ export const confirmedProgress: HrMonthProgress = {
         id: ID(80),
         status: "sent",
         currency: "EUR",
-        counterValueMinor: 247039,
-        commissionMinor: 3661,
-        totalMinor: 248256,
+        counterValueMinor: 760293,
+        commissionMinor: 3801,
+        totalMinor: 764094,
         sentAt: "2026-12-26T10:00:00.000Z",
         receivedAt: null,
         problemNote: null,
@@ -194,7 +194,7 @@ export const confirmedProgress: HrMonthProgress = {
         {
           id: ID(82),
           payeeLabel: "Ben Ito",
-          amountMinor: 428907,
+          amountMinor: 406450,
           currency: "USD",
           status: "pending",
           paidAt: null,

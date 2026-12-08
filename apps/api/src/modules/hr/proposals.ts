@@ -6,12 +6,27 @@ import {
   type HrDueStep,
   HrEngineInput,
 } from "@ocw/contracts";
-import { approvalRequests, hrGroups, hrPayRoutes, hrProposals, messages, type Tx, tenantOf } from "@ocw/db";
+import {
+  approvalRequests,
+  hrGroups,
+  hrPayRoutes,
+  hrProposals,
+  messages,
+  type Tx,
+  tenantOf,
+  withSavepoint,
+} from "@ocw/db";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import { HttpError } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
 import { type Directory, loadDirectory } from "../chat";
+import type { PermissionService } from "../organization";
+import { sameId } from "./access";
+import { RAISE_WAITING_TEXT } from "./agenda-text";
+import { managersConversation } from "./build";
 import { loadEngineInput } from "./load";
+import { summaryAudience } from "./month-kind";
 import { findPerson } from "./people";
 import { dayName, periodName } from "./text";
 
@@ -57,6 +72,9 @@ export function changePersonId(c: HrChange): string | null {
       return c.personId;
     case "raise_rule.add":
       return c.rule.personId;
+    // 07.21-03 (PD-02): a hire names no stored person yet; its apply creates one.
+    case "person.hire":
+      return null;
     default:
       return null;
   }
@@ -72,6 +90,8 @@ export interface ChangeWords {
   details: string | null;
   /** `new terms for Mara Quill: 1,300.00 USD a month from 1 Jan 2027` (no trailing period). */
   sentence: string;
+  /** 07.21-03: the card's own title when the kind has one (`Add Lina Sol (starts 1 Feb 2027)`); else `HR change · …`. */
+  title?: string;
 }
 
 const money = (minor: number, currency: string) => formatMinor(minor, currency as HrCurrency);
@@ -200,7 +220,8 @@ export async function dueStepFor(
   p: { personId: string; ruleId: string; effectiveOn: string },
 ): Promise<HrDueStep | null> {
   const input = await loadEngineInput(tx, { period: p.effectiveOn.slice(0, 7) });
-  const own = input.people.find((x) => x.personId === p.personId);
+  // Code review WR-05: ids compare case-insensitively (the HR agent may type a UUID in upper case).
+  const own = input.people.find((x) => sameId(x.personId, p.personId));
   if (!own) return null;
   const out = computeMonth(
     HrEngineInput.parse({ ...input, people: [own], quotes: [], routeIssues: undefined }),
@@ -208,13 +229,27 @@ export async function dueStepFor(
   return (
     out.dueSteps.find(
       (s) =>
-        s.personId === p.personId &&
-        s.ruleId === p.ruleId &&
+        sameId(s.personId, p.personId) &&
+        sameId(s.ruleId, p.ruleId) &&
         s.effectiveOn === p.effectiveOn &&
         s.requiresApproval &&
         !s.applied,
     ) ?? null
   );
+}
+
+/** `1,300.00 USD a month from 1 Feb 2027`, or `paid by invoice in USD from 1 Feb 2027`. */
+function termsLine(t: {
+  basis: keyof typeof BASIS_UNIT | "invoice";
+  amountMinor: number | null;
+  currency: string;
+  effectiveFrom: string;
+}) {
+  const what =
+    t.basis === "invoice" || t.amountMinor === null
+      ? `paid by invoice in ${t.currency}`
+      : `${money(t.amountMinor, t.currency)} ${BASIS_UNIT[t.basis]}`;
+  return `${what} from ${dayName(t.effectiveFrom)}`;
 }
 
 /** The words of a change (see the file comment), read under the caller's HR lens. */
@@ -233,6 +268,20 @@ function withDetails(w: Omit<ChangeWords, "details">, details: string | null): C
  */
 async function describeDetails(tx: Tx, c: HrChange): Promise<string | null> {
   switch (c.kind) {
+    case "person.hire": {
+      // 07.21-03 (D-20, PD-02): who is invited where, e.g. "Groups: LatAm · Email: … · Invitation: yes" (an external:
+      // "Invitation: no — no account (external)"). The email is shown to the managers who decide the card (the
+      // proposal is theirs only); it never enters audit or the person's row.
+      const groups: string[] = [];
+      for (const id of c.person.groupIds) groups.push((await groupName(tx, id)) ?? "Unknown group");
+      const invite = c.invite && c.email !== null;
+      return detailsText([
+        { label: "Groups", after: groups.length ? groups.join(", ") : "none" },
+        { label: "Email", after: text(c.email) },
+        { label: "Invitation", after: invite ? "yes" : "no — no account (external)" },
+        ...(c.terms ? [{ label: "Terms", after: termsLine(c.terms) }] : []),
+      ]);
+    }
     case "person.create": {
       if (!c.person.userId) return null;
       const dir = await loadDirectory(tx);
@@ -348,6 +397,17 @@ async function describeBase(tx: Tx, c: HrChange): Promise<Omit<ChangeWords, "det
         amount: null,
         from,
         sentence: `add ${c.person.displayName} to HR${from ? ` from ${from}` : ""}`,
+      };
+    }
+    case "person.hire": {
+      const from = dayName(c.person.startDate);
+      return {
+        person: c.person.displayName,
+        change: "New hire",
+        amount: null,
+        from,
+        sentence: `add ${c.person.displayName} to HR from ${from}`,
+        title: `Add ${c.person.displayName} (starts ${from})`,
       };
     }
     case "person.update": {
@@ -598,4 +658,122 @@ export async function createHrProposal(
     },
   });
   return { proposalId: row.id, approvalId: approval.id };
+}
+
+/**
+ * Phase 07.21 (HRO-05, PD-11; ADR-0056): a TURN-LESS proposal the platform makes for the HR agent (the agenda's due raise
+ * steps, `agenda.ts` → `time-notify.ts`), in a user-less transaction: the same `hr_proposals` row and `hr.change`
+ * request as `createHrProposal`, with `requestedByAgentId` = the HR agent, no asking user and no event. Its card goes
+ * to the managers' conversation (`managersConversation`, no reply target) only when every human reader there holds
+ * `hr.manage` (`summaryAudience`, T-07.21-10-03); otherwise the request has no card (decided from the panel or the
+ * inbox) and that conversation gets `pointer` only. A refused card or pointer never blocks the request (PD-11).
+ * Audited `hr.raise_proposed { proposalId, personId, ruleId, approvalId }` for a raise step, `hr.change_proposed`
+ * otherwise (ids only).
+ */
+export async function createScheduledProposal(
+  tx: Tx,
+  deps: {
+    core: Pick<Core, "audit" | "realtime" | "chatAgent">;
+    perms: PermissionService;
+    approvals: Pick<ApprovalService, "request">;
+  },
+  p: { change: HrChange; agentId: string; pointer?: string },
+): Promise<{ proposalId: string; approvalId: string; cardMessageId: string | null }> {
+  const { change, agentId } = p;
+  const personId = changePersonId(change);
+  await closeStaleProposals(tx);
+  const [row] = await tx
+    .insert(hrProposals)
+    .values({
+      organizationId: tenantOf(tx).organizationId,
+      kind: change.kind,
+      payload: change,
+      personId,
+      requestedByAgentId: agentId,
+      requestedForUserId: null,
+      eventId: null,
+      tainted: false,
+    })
+    .returning({ id: hrProposals.id });
+  if (!row) throw new Error("hr proposal insert returned no row");
+  const base = {
+    kind: HR_CHANGE_KIND,
+    resourceId: row.id,
+    requestedByAgentId: agentId,
+    requestedForUserId: null,
+    eventId: null,
+  };
+
+  const target = await managersConversation(deps.core, deps.perms, tx, { agentId });
+  const conversationId = "conversationId" in target ? target.conversationId : null;
+  const everyReaderManages =
+    conversationId !== null && (await summaryAudience(tx, deps.perms, conversationId)) !== "anyone";
+  // The card runs chat's agent checks in its own savepoint: a refusal leaves the request without a card.
+  const carded =
+    conversationId !== null && everyReaderManages
+      ? await withSavepoint(
+          tx,
+          async (sp) => {
+            try {
+              return await deps.approvals.request(sp, {
+                ...base,
+                card: { agentId, conversationId, threadRootMessageId: null },
+              });
+            } catch (err) {
+              if (err instanceof HttpError) return null;
+              throw err;
+            }
+          },
+          (r) => r !== null,
+        )
+      : null;
+  const approval = carded ?? (await deps.approvals.request(tx, base));
+  if (!carded && conversationId !== null && !everyReaderManages) {
+    const body = p.pointer ?? RAISE_WAITING_TEXT;
+    await withSavepoint(
+      tx,
+      async (sp) => {
+        try {
+          await deps.core.chatAgent.postAgentMessageIn(sp, {
+            agentId,
+            conversationId,
+            threadRootId: null,
+            body,
+            idempotencyKey: `hr:proposal_pointer:${row.id}`,
+          });
+          return true;
+        } catch (err) {
+          if (err instanceof HttpError) return false;
+          throw err;
+        }
+      },
+      (ok) => ok,
+    );
+  }
+  await tx.update(hrProposals).set({ approvalRequestId: approval.id }).where(eq(hrProposals.id, row.id));
+  const raise = change.kind === "raise_step.approve" ? change : null;
+  await deps.core.audit.record(tx, {
+    action: raise ? "hr.raise_proposed" : "hr.change_proposed",
+    resourceType: "hr_proposal",
+    resourceId: row.id,
+    actorKind: "agent",
+    actorId: agentId,
+    agentId,
+    metadata: raise
+      ? { proposalId: row.id, personId, ruleId: raise.ruleId, approvalId: approval.id }
+      : {
+          proposalId: row.id,
+          kind: change.kind,
+          personId,
+          approvalId: approval.id,
+          eventId: null,
+          tainted: false,
+        },
+  });
+  const [req] = await tx
+    .select({ cardMessageId: approvalRequests.cardMessageId })
+    .from(approvalRequests)
+    .where(eq(approvalRequests.id, approval.id))
+    .limit(1);
+  return { proposalId: row.id, approvalId: approval.id, cardMessageId: req?.cardMessageId ?? null };
 }

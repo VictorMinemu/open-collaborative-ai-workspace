@@ -14,6 +14,7 @@ import {
   HrMonthBody,
   HrPeopleBody,
   HrPersonBody,
+  HrProfileBody,
   HrProposeBody,
   HrSimulateBody,
   HrTimeBody,
@@ -53,7 +54,7 @@ const VALID: Record<(typeof HR_TOOL_NAMES)[number], unknown[]> = {
   ],
   ocw_hr_convert: [
     { ...base, amount: "1240.00", from: "USD", to: "EUR" },
-    { ...base, amount: "1180", from: "USD", to: "EUR", period: "2031-01" },
+    { ...base, amount: "1240", from: "USD", to: "EUR", period: "2031-01" },
   ],
   ocw_hr_fx_rate: [
     { ...base, from: "EUR", to: "USD" },
@@ -71,6 +72,12 @@ const VALID: Record<(typeof HR_TOOL_NAMES)[number], unknown[]> = {
     { ...base, period: "2031-03" },
   ],
   ocw_hr_absences: [base, { ...base, year: 2027 }, { ...base, personId: PERSON, year: 2031 }],
+  ocw_hr_profile: [
+    base,
+    { ...base, personId: PERSON },
+    { ...base, propose: { legal_name: "Lina Sol" } },
+    { ...base, personId: PERSON, propose: { legal_name: "Lina Sol", country: "ES" } },
+  ],
 };
 
 describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-18, PD-19)", () => {
@@ -89,6 +96,7 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
     expect(HrToolBody.ocw_hr_ask).toBe(HrAskBody);
     expect(HrToolBody.ocw_hr_time).toBe(HrTimeBody);
     expect(HrToolBody.ocw_hr_absences).toBe(HrAbsencesBody);
+    expect(HrToolBody.ocw_hr_profile).toBe(HrProfileBody);
   });
 
   it("pins the limits", () => {
@@ -175,6 +183,24 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
     expect(HrAbsencesBody.safeParse({ ...base, typeKey: "vacation" }).success).toBe(false);
   });
 
+  it("07.21 (D-22, D-27): profile reads (own or a named person) or proposes bounded values by field key", () => {
+    const twenty = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`field_${i}`, "x"]));
+    expect(HrProfileBody.safeParse({ ...base, propose: twenty }).success).toBe(true);
+    const twentyOne = { ...twenty, field_20: "x" };
+    expect(HrProfileBody.safeParse({ ...base, propose: twentyOne }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, propose: { "Legal Name": "Lina Sol" } }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, propose: { legal_name: "x".repeat(1000) } }).success).toBe(
+      true,
+    );
+    expect(HrProfileBody.safeParse({ ...base, propose: { legal_name: "x".repeat(1001) } }).success).toBe(
+      false,
+    );
+    expect(HrProfileBody.safeParse({ ...base, propose: { legal_name: 7 } }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, propose: "Lina Sol" }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, personId: "lina" }).success).toBe(false);
+    expect(HrProfileBody.safeParse({ ...base, values: { legal_name: "Lina Sol" } }).success).toBe(false);
+  });
+
   it("propose carries a bounded opaque change with a string kind (PD-18)", () => {
     expect(HrProposeBody.safeParse({ ...base, change: { personId: PERSON } }).success).toBe(false);
     expect(HrProposeBody.safeParse({ ...base, change: { kind: 7 } }).success).toBe(false);
@@ -229,6 +255,8 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
       "future_time",
       "absence_overlap",
       "not_pending",
+      "profile_invalid",
+      "profile_no_fields",
     ]);
     expect(Object.keys(HR_TOOL_SENTENCES).sort()).toEqual([...HrToolRefusal.options].sort());
     for (const code of HrToolRefusal.options) {
@@ -253,6 +281,28 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
     );
     expect(HR_TOOL_SENTENCES.absence_overlap).toBe("The person already has time off on some of those days.");
     expect(HR_TOOL_SENTENCES.not_pending).toBe("That request was already decided or cancelled.");
+    // 07.21 (D-22, D-27): the profile refusals.
+    expect(HR_TOOL_SENTENCES.profile_invalid).toBe(
+      "Some answers are not in the right format. Ask again for the fields the tool named.",
+    );
+    expect(HR_TOOL_SENTENCES.profile_no_fields).toBe(
+      "Your organization has not set up any profile fields yet. Ask an HR manager.",
+    );
+  });
+
+  it("07.21 (D-01, PD-18): a person.hire travels in the opaque propose body unchanged; the API parses it", () => {
+    const hire = {
+      kind: "person.hire",
+      person: { displayName: "Lina Sol", startDate: "2031-04-01", groupIds: [GROUP] },
+      email: "lina@example.test",
+      invite: false,
+      terms: null,
+    };
+    const parsed = HrProposeBody.parse({ ...base, change: hire, note: "Starts in April" });
+    expect(parsed.change).toEqual(hire);
+    // Keys the API would refuse are not the wire body's business either (PD-18).
+    const odd = { ...hire, person: { displayName: "Lina Sol", nickname: "L" }, extra: true };
+    expect(HrProposeBody.parse({ ...base, change: odd }).change).toEqual(odd);
   });
 
   describe("07.20 HrTimeProposal (D-32, RD-08, PD-10, PD-11): the time and absence kinds of ocw_hr_propose.change", () => {

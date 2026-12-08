@@ -3,6 +3,7 @@ import { hrGroups, hrRaiseRules, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, isNotNull, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
+import { assertNotOwnRaiseRule } from "./own-pay";
 import { findPerson } from "./people";
 import { rebuildProposedMonths } from "./stale";
 
@@ -110,6 +111,8 @@ export async function addRaiseRule(
       throw new HttpError(400, "group_not_found", "That group does not exist");
     }
   }
+  // PD-16 (code review CR-02): never a rule on one's own pay (a group's only with approval, see `own-pay.ts`).
+  await assertNotOwnRaiseRule(tx, body, createdBy);
   if (body.supersedes) {
     const [old] = await tx.select().from(hrRaiseRules).where(eq(hrRaiseRules.id, body.supersedes)).limit(1);
     const sameTarget =
@@ -166,6 +169,7 @@ export async function disableRaiseRule(
   createdBy: string,
 ): Promise<HrRaiseRule> {
   const old = await requireRule(tx, id);
+  await assertNotOwnRaiseRule(tx, old, createdBy);
   if (old.disabled) throw new HttpError(409, "rule_superseded", "That raise rule is already disabled");
   await assertNotSuperseded(tx, old.id);
   const [row] = await tx

@@ -8,6 +8,7 @@ import {
   type HrMonthStatus,
   type HrPayoutStatus,
   type HrPayRoute,
+  type HrReceiptStatus,
   type HrRouteKind,
   type HrTermsBasis,
   type HrTimePolicy,
@@ -212,11 +213,33 @@ const LINE_SOURCE: Record<HrLineSource, string> = {
   fx: "Exchange rate",
   commission: "Commission",
   time: "From the clock",
+  import: "Imported",
 };
 
 /** Where an engine line comes from, in words. */
 export function lineSourceLabel(source: HrLineSource): string {
   return LINE_SOURCE[source];
+}
+
+// ── Receipts (07.21, D-24, PD-10) ─────────────────────────────────────────────────────────────────────────────────
+
+const RECEIPT_STATUS: Record<HrReceiptStatus, string> = {
+  received: "Received",
+  problem: "Problem reported",
+};
+
+/** A paid payout's receipt in words; "" while nothing has been paid (nothing to confirm yet). */
+export function receiptLabel(
+  status: HrReceiptStatus | null | undefined,
+  payoutStatus: HrPayoutStatus,
+): string {
+  if (payoutStatus !== "paid") return "";
+  return status ? RECEIPT_STATUS[status] : "Waiting for the person's answer";
+}
+
+/** A route's received count as the API counts it: "Received 1 of 2". */
+export function receivedSummary(counts: { done: number; total: number }): string {
+  return `Received ${counts.done} of ${counts.total}`;
 }
 
 /** The period (`YYYY-MM`) `now` falls in, in `timeZone` (the organization's), as the API's Build now picks it. */

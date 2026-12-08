@@ -59,7 +59,8 @@
       "ocw_hr_propose",
       "ocw_hr_ask",
       "ocw_hr_time",
-      "ocw_hr_absences"
+      "ocw_hr_absences",
+      "ocw_hr_profile"
     ]
   },
   "activation": {

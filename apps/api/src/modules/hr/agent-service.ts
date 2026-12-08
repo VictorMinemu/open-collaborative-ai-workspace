@@ -20,6 +20,7 @@ import {
   type HrMonthlyInputs,
   type HrPeopleBody,
   type HrPersonBody,
+  type HrProfileBody,
   type HrProposeBody,
   type HrSimulateBody,
   type HrTerms,
@@ -37,6 +38,7 @@ import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import { decideHr, liveHrAgentId, withHrLens } from "./access";
+import { createHrProfileAgent, type HrProfileAnswer, type HrProfileContext } from "./agent-profile";
 import { createHrTimeAgent } from "./agent-time";
 import { currentPeriod } from "./build";
 import { fundsInOtherCurrency, liveRoutes, quoteLabel, refreshRate, toQuote } from "./fx-store";
@@ -161,6 +163,13 @@ export interface HrAgentService {
   time(tx: Tx, asker: HrAsker, body: HrTimeBody): Promise<HrToolAnswer>;
   /** 07.20-14 (D-29, D-32, D-41): time-off balances and requests of a balance year, as `time` decides the subject. */
   absences(tx: Tx, asker: HrAsker, body: HrAbsencesBody): Promise<HrToolAnswer>;
+  /**
+   * 07.21-07 (D-22, D-27, PD-08): a profile's fields, values and missing labels, or a summary card the asker confirms
+   * (`propose`); own by default, anyone for an HR manager, only in the asker's 1:1 DM. `personal_dm_only`,
+   * `manager_only`, `not_found`, `profile_no_fields`, `profile_invalid` (`agent-profile.ts`). CR-01: says whether the
+   * answer carries another person's words (the route then taints the turn).
+   */
+  profile(tx: Tx, asker: HrAsker, body: HrProfileBody, ctx: HrProfileContext): Promise<HrProfileAnswer>;
 }
 
 /** What the route adds to a question: the turn's taint, its asks so far and the side-effecting claim. */
@@ -189,6 +198,7 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
   const decideManager = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.manage");
   const decideReader = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.read");
   const timeAgent = createHrTimeAgent(core, perms);
+  const profileAgent = createHrProfileAgent(core, perms);
 
   /** Runs `fn` as the asker: under the HR lens for a manager (re-decided inside `withHrLens`), else plainly. */
   const asAsker = <T>(tx: Tx, asker: HrAsker, manager: boolean, fn: () => Promise<T>): Promise<T> =>
@@ -590,6 +600,7 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
 
     time: (tx, asker, body) => timeAgent.time(tx, asker, body),
     absences: (tx, asker, body) => timeAgent.absences(tx, asker, body),
+    profile: (tx, asker, body, ctx) => profileAgent.profile(tx, asker, body, ctx),
 
     async fxRate(tx, asker, body) {
       if (body.from === body.to) return no("invalid");

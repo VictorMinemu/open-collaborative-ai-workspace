@@ -3,6 +3,7 @@ import { ActionHash, ApprovalRequestStatus } from "../approvals";
 import { AutomationTimeZone } from "../automations";
 import { ChannelSlug } from "../chat";
 import { Id, IsoDateTime } from "../common";
+import { Email } from "../identity";
 import {
   AmountMinor,
   DecimalString,
@@ -13,6 +14,7 @@ import {
   QuantityString,
   Totals,
 } from "./money";
+import { HrProfileFields, HrProfileState } from "./profile";
 import { HrBreakType, HrDailyMinutes, HrTimeRules, HrWeeklyMinutes, HrWorkDays } from "./time";
 
 /**
@@ -57,7 +59,10 @@ export const HrLineKind = z.enum([
 ]);
 export type HrLineKind = z.infer<typeof HrLineKind>;
 
-/** Where an engine line comes from; `time` (07.20, D-25) is a line derived from clock facts. */
+/**
+ * Where an engine line comes from; `time` (07.20, D-25) is a line derived from clock facts; `import` (07.21, D-25,
+ * PD-12) is a ledger line of a past month brought in from Excel (never produced by the engine).
+ */
 export const HrLineSource = z.enum([
   "terms",
   "input",
@@ -67,6 +72,7 @@ export const HrLineSource = z.enum([
   "fx",
   "commission",
   "time",
+  "import",
 ]);
 export type HrLineSource = z.infer<typeof HrLineSource>;
 
@@ -110,6 +116,21 @@ export type HrPayoutStatus = z.infer<typeof HrPayoutStatus>;
 
 export const HrAdjustmentKind = z.enum(["adjustment", "bonus", "deduction"]);
 export type HrAdjustmentKind = z.infer<typeof HrAdjustmentKind>;
+
+/**
+ * 07.21 (D-20, D-45, PD-06): where a person's invitation stands, kept apart from `HrPersonStatus`. `none` = never
+ * invited (externals, imported people), `unavailable` = the invite step could not create one (see `HrInviteIssue`).
+ */
+export const HrInvitationState = z.enum(["none", "pending", "expired", "accepted", "unavailable"]);
+export type HrInvitationState = z.infer<typeof HrInvitationState>;
+
+/** 07.21 (D-43, PD-03): why no invitation exists; the managers see it and may Invite again. */
+export const HrInviteIssue = z.enum(["not_allowed", "already_member", "account_exists", "failed"]);
+export type HrInviteIssue = z.infer<typeof HrInviteIssue>;
+
+/** 07.21 (D-24, PD-10): what the recipient answered about a paid payout; `problem` may later become `received`. */
+export const HrReceiptStatus = z.enum(["received", "problem"]);
+export type HrReceiptStatus = z.infer<typeof HrReceiptStatus>;
 
 // ── Scalars ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -181,18 +202,33 @@ const timeSettingsFields = {
   clockFrom: IsoDate.nullable(),
 };
 
+/** 07.21 (D-41, PD-11): a gated raise step becomes a proposal this many days before the calc day (≥ day 1). */
+export const HR_RAISE_LEAD_DAYS_DEFAULT = 3;
+
+/**
+ * 07.21 (D-21, D-41, PD-07, PD-11): the agenda and profile settings. Optional on `HrSettings` so 07.20 fixtures and
+ * stored rows parse (07.20 PD-28); the API fills them.
+ */
+const agendaSettingsFields = {
+  /** D-41: days before the calc day the raise pass starts proposing due gated steps (default 3). */
+  raiseLeadDays: z.number().int().min(0).max(27),
+  /** D-21: what HR collects about each person (preset A by default; an empty list collects nothing). */
+  profileFields: HrProfileFields,
+};
+
 /** One row per organization (D-24, D-28). `agentId` is null only if the HR agent was removed after setup. */
 export const HrSettings = z.strictObject({
   agentId: Id.nullable(),
   ...settingsFields,
   ...z.strictObject(timeSettingsFields).partial().shape,
+  ...z.strictObject(agendaSettingsFields).partial().shape,
   preset: z.literal("A").nullable(),
   nextRunAt: IsoDateTime.nullable(),
 });
 export type HrSettings = z.infer<typeof HrSettings>;
 
 export const HrSettingsPatch = z
-  .strictObject({ ...settingsFields, ...timeSettingsFields })
+  .strictObject({ ...settingsFields, ...timeSettingsFields, ...agendaSettingsFields })
   .partial()
   .refine(nonEmpty, NON_EMPTY);
 export type HrSettingsPatch = z.infer<typeof HrSettingsPatch>;
@@ -273,6 +309,12 @@ export type HrGroupPatch = z.infer<typeof HrGroupPatch>;
 
 // ── Pay routes ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * 07.21 (D-41, PD-11): the route's chase day overrides the organization's, clamped to the month's last day; null = the
+ * organization's. Optional (no default) so a 07.20 row or request parses to the same object.
+ */
+const RouteChaseDay = DayOfMonth.nullable();
+
 /** A pay route (D-05, D-07). Commission (D-08) is a percent of the counter-value plus an optional fixed part. */
 export const HrPayRoute = z.strictObject({
   id: Id,
@@ -287,6 +329,7 @@ export const HrPayRoute = z.strictObject({
   commissionFixedMinor: NonNegativeMinor,
   payByDay: DayOfPayMonth,
   archivedAt: IsoDateTime.nullable(),
+  chaseDay: RouteChaseDay.optional(),
 });
 export type HrPayRoute = z.infer<typeof HrPayRoute>;
 
@@ -346,6 +389,7 @@ export const HrPayRouteCreate = z
     commissionPercent: PercentString.default("0"),
     commissionFixedMinor: NonNegativeMinor.default(0),
     payByDay: DayOfPayMonth,
+    chaseDay: RouteChaseDay.optional(),
   })
   .superRefine(checkPayRoute);
 export type HrPayRouteCreate = z.infer<typeof HrPayRouteCreate>;
@@ -363,6 +407,7 @@ export const HrPayRoutePatch = z
     commissionFixedMinor: NonNegativeMinor,
     payByDay: DayOfPayMonth,
     archived: z.boolean(),
+    chaseDay: RouteChaseDay,
   })
   .partial()
   .refine(nonEmpty, NON_EMPTY);
@@ -376,6 +421,21 @@ export type HrPayRoutePatch = z.infer<typeof HrPayRoutePatch>;
  */
 const personTimeZone = AutomationTimeZone.nullable().optional();
 
+/**
+ * 07.21 (D-45, PD-06): a person's onboarding progress, apart from `status`: the invitation, whether an account is
+ * linked, the profile's completeness. Filled for managers only (plan 12); optional so 07.20 rows parse.
+ */
+export const HrOnboardingSummary = z.strictObject({
+  invitation: HrInvitationState,
+  linked: z.boolean(),
+  profile: HrProfileState,
+  /** 07.21-12: why no invitation exists (`invitation: unavailable`), so the directory can say it in words. */
+  issue: HrInviteIssue.nullable().optional(),
+  /** 07.21-12: how many required fields are still empty (the directory's "N missing"), never which values. */
+  missingCount: z.number().int().min(0).max(20).optional(),
+});
+export type HrOnboardingSummary = z.infer<typeof HrOnboardingSummary>;
+
 /** A person the company pays, with or without a workspace account (D-02: `userId` is nullable). */
 export const HrPerson = z.strictObject({
   id: Id,
@@ -388,6 +448,7 @@ export const HrPerson = z.strictObject({
   notes: Text(2000),
   createdAt: IsoDateTime,
   timeZone: personTimeZone,
+  onboarding: HrOnboardingSummary.optional(),
 });
 export type HrPerson = z.infer<typeof HrPerson>;
 
@@ -507,6 +568,38 @@ export const HrTermsCreate = z
     }
   });
 export type HrTermsCreate = z.infer<typeof HrTermsCreate>;
+
+// ── Hire (07.21: D-01, D-06, D-20, D-45, PD-02) ───────────────────────────────────────────────────────────────────
+
+/** A new hire: always `active` from its start date (never `onboarding`, which the month build skips). */
+export const HrHire = z.strictObject({
+  displayName: Name(120),
+  startDate: IsoDate,
+  groupIds: z
+    .array(Id)
+    .max(20)
+    .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length, {
+      message: "group ids must be unique",
+    })
+    .default([]),
+  timeZone: AutomationTimeZone.nullable().optional(),
+  notes: Text(2000).optional(),
+});
+export type HrHire = z.infer<typeof HrHire>;
+
+/**
+ * The `person.hire` change (a member of `HrChange`, which also refuses `invite` without an email): the person, the
+ * optional first terms and, with `invite` and an email, an invitation sent after a manager confirms. Without an email,
+ * or with `invite: false` (externals), nothing is ever sent.
+ */
+export const HrHireChange = z.strictObject({
+  person: HrHire,
+  /** Kept only in the proposal payload and identity's invitation (PD-02); never in `hr_people`, audit or logs. */
+  email: Email.nullable().default(null),
+  invite: z.boolean().default(true),
+  terms: HrTermsCreate.nullable().default(null),
+});
+export type HrHireChange = z.infer<typeof HrHireChange>;
 
 // ── Raise rules (PD-04) ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -749,6 +842,12 @@ export const HrChange = z.discriminatedUnion("kind", [
   }),
   change("adjustment.add", { personId: Id, adjustment: HrAdjustmentCreate }),
   change("fx_rate.manual", { rate: HrManualRateCreate }),
+  // 07.21-03 (D-01, D-06, D-45, PD-02): a hire. `invite` (true by default) needs an email; an external without an
+  // account is `invite: false` and is never sent anything.
+  change("person.hire", HrHireChange.shape).refine((c) => !c.invite || c.email !== null, {
+    message: "invite_needs_email",
+    path: ["email"],
+  }),
 ]);
 export type HrChange = z.infer<typeof HrChange>;
 export type HrChangeKind = HrChange["kind"];
@@ -825,6 +924,12 @@ export const HrAccess = z.strictObject({
 });
 export type HrAccess = z.infer<typeof HrAccess>;
 
+/** 07.21 (D-24, PD-10): the recipient's answer on a paid payout; optional so 07.20 answers parse. */
+const receiptFields = {
+  receiptStatus: HrReceiptStatus.nullable().optional(),
+  receivedAt: IsoDateTime.nullable().optional(),
+};
+
 /** One of the caller's own payouts (My HR). */
 export const HrMyPayment = z.strictObject({
   payoutId: Id,
@@ -835,6 +940,9 @@ export const HrMyPayment = z.strictObject({
   currency: HrCurrency,
   status: HrPayoutStatus,
   paidAt: IsoDateTime.nullable(),
+  ...receiptFields,
+  /** 07.21 (PD-10): the caller may answer this payout's receipt request now. */
+  canAnswer: z.boolean().optional(),
 });
 export type HrMyPayment = z.infer<typeof HrMyPayment>;
 
@@ -948,6 +1056,8 @@ export const HrMonthView = z.strictObject({
   withoutTerms: z.array(z.strictObject({ personId: Id, displayName: Name(120) })).max(1000),
   approval: z.strictObject({ id: Id, actionHash: ActionHash, status: ApprovalRequestStatus }).nullable(),
   snapshotHash: ActionHash.nullable(),
+  /** 07.21 (D-25): a past month brought in from Excel: closed, no snapshot, never rebuilt (PD-12). */
+  imported: z.boolean().optional(),
 });
 export type HrMonthView = z.infer<typeof HrMonthView>;
 
@@ -962,6 +1072,8 @@ export const HrMonthSummary = z.strictObject({
   confirmedAt: IsoDateTime.nullable(),
   headcount: z.number().int().nonnegative(),
   totals: Totals,
+  /** 07.21 (D-25): a past month brought in from Excel: closed, no snapshot, never rebuilt (PD-12). */
+  imported: z.boolean().optional(),
 });
 export type HrMonthSummary = z.infer<typeof HrMonthSummary>;
 
@@ -990,6 +1102,13 @@ export const HrPayoutProgress = z.strictObject({
   status: HrPayoutStatus,
   paidAt: IsoDateTime.nullable(),
   problemNote: z.string().max(500).nullable().optional(),
+  ...receiptFields,
+  /** 07.21 (PD-10): the person has a workspace account, so a receipt can be asked. */
+  hasAccount: z.boolean().optional(),
+  /** 07.21 (PD-10): the recipient attached an image to a problem (read through the HR route, never copied). */
+  hasReceiptImage: z.boolean().optional(),
+  /** 07.21 (D-24): the recipient's problem note, for the managers and the payout's operator only (never My HR). */
+  receiptNote: z.string().max(500).nullable().optional(),
 });
 export type HrPayoutProgress = z.infer<typeof HrPayoutProgress>;
 
@@ -1009,6 +1128,8 @@ export const HrMonthProgress = z.strictObject({
         funding: HrFundingProgress.nullable(),
         payouts: z.array(HrPayoutProgress).max(1000),
         ...progressCounts,
+        /** 07.21 (D-24): payouts the recipients confirmed received, of the paid ones that can be asked. */
+        received: z.strictObject(progressCounts).optional(),
       }),
     )
     .max(100),
@@ -1036,7 +1157,7 @@ export const HrMyPayouts = z.strictObject({
         role: z.enum(["payer", "intermediary"]),
         /**
          * 07.19-19 (D-05): the other side of the funding, the intermediary for its payer and the payer for its
-         * intermediary ("Send 2,482.56 EUR to <name>"); null without a funding. Optional: absent on older answers.
+         * intermediary ("Send 7,640.94 EUR to <name>"); null without a funding. Optional: absent on older answers.
          */
         counterpartLabel: Name(160).nullable().optional(),
         funding: HrFundingProgress.nullable(),
@@ -1072,3 +1193,52 @@ export const HrMonthReopened = z.strictObject({
   }),
 });
 export type HrMonthReopened = z.infer<typeof HrMonthReopened>;
+
+// ── Onboarding and receipts (07.21) ─────────────────────────────────────────────────────────────────────────────
+
+/** An invitation link as identity builds it (http allowed for self-hosted local servers). */
+const InvitationLink = z.url({ protocol: /^https?$/ }).max(2048);
+
+/**
+ * `GET /hr/people/:id/onboarding` (managers, D-20, D-43, D-45, PD-05, PD-06): the invitation (with its link, shown in
+ * the panel only, never in a chat message), whether an account is linked and the profile's completeness.
+ */
+export const HrOnboardingView = z.strictObject({
+  personId: Id,
+  invitation: z.strictObject({
+    state: HrInvitationState,
+    issue: HrInviteIssue.nullable(),
+    invitedAt: IsoDateTime.nullable(),
+    expiresAt: IsoDateTime.nullable(),
+    link: InvitationLink.nullable(),
+  }),
+  linked: z.boolean(),
+  profile: z.strictObject({ state: HrProfileState, missing: z.array(z.string().max(60)).max(20) }),
+  canInvite: z.boolean(),
+  mailerAvailable: z.boolean(),
+});
+export type HrOnboardingView = z.infer<typeof HrOnboardingView>;
+
+/** `POST /hr/people/:id/invite` (D-43, PD-03): invite, or resend to the stored address when no email is given. */
+export const HrInviteRequest = z.strictObject({ email: Email.optional() });
+export type HrInviteRequest = z.infer<typeof HrInviteRequest>;
+
+/**
+ * `POST /hr/payouts/:id/receipt` (D-24, PD-10): the recipient's answer. `received` carries nothing else; `problem` may
+ * carry a note and an image (the panel only).
+ */
+export const HrReceiptAnswer = z
+  .strictObject({
+    outcome: HrReceiptStatus,
+    note: z.string().trim().max(500).optional(),
+    attachmentId: Id.optional(),
+  })
+  .superRefine((answer, ctx) => {
+    if (answer.outcome === "received" && answer.note !== undefined) {
+      ctx.addIssue({ code: "custom", message: "only a problem carries a note", path: ["note"] });
+    }
+    if (answer.outcome === "received" && answer.attachmentId !== undefined) {
+      ctx.addIssue({ code: "custom", message: "only a problem carries an image", path: ["attachmentId"] });
+    }
+  });
+export type HrReceiptAnswer = z.infer<typeof HrReceiptAnswer>;

@@ -126,9 +126,9 @@ describe("absence words", () => {
 });
 
 describe("MyHrNav", () => {
-  it("has Pay · My time · My time off, the current one marked", () => {
+  it("has Pay · My time · My time off · Profile, the current one marked", () => {
     const m = renderToStaticMarkup(<MyHrNavView hasRecord pathname="/hr/me/time-off" />);
-    expect(text(m)).toBe("Pay My time My time off");
+    expect(text(m)).toBe("Pay My time My time off Profile");
     expect(m).toMatch(/<a[^>]*aria-current="page"[^>]*href="\/hr\/me\/time-off"[^>]*>My time off<\/a>/);
     expect(m.match(/aria-current="page"/g)?.length).toBe(1);
   });

@@ -550,7 +550,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
     terms (monthly, daily, hourly, per unit, invoice), raise rules and ladders (gated steps need a manager), monthly
     inputs entered by managers (07.20 replaces them with clock data), adjustments, and a ledger that never changes.
   - **Engine:** integer minor units, BigInt only inside the rate math, one half-away-from-zero rounding per line,
-    breakdowns rendered from the same numbers ("22 days × 70.00 EUR", "8,264.50 USD ÷ 1.087015 (EUR/USD, …) = 2,470.39
+    breakdowns rendered from the same numbers ("22 days × 70.00 EUR", "8,264.50 USD ÷ 1.087015 (EUR/USD, …) = 7,602.93
     EUR"), never summed across currencies; table and fast-check property tests.
   - **FX:** per route Airwallex's public live rate or the ECB daily XML through `lib/egress.ts` only, or a manual rate
     with an https evidence link (agent-entered = a proposal); frozen per route and month; a jump past the deviation
@@ -628,3 +628,50 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   Limits: hourly vacation is valued at scheduled hours (the 3-month average is backlog); one schedule per person; no
   geofencing, kiosk or photo clock-in. **07.21 adds** onboarding invitations and profile collection, the chase on day
   29 to payers and intermediaries only, recipient confirmations and Excel import/export.
+- **07.21 HR onboarding and agenda (Phase 07.21):** a manager tells the HR agent about a hire and the rest runs by
+  itself: the person, a `standard` invitation, and on sign-up a DM where the HR agent collects the configured profile,
+  which the person confirms; the month's agenda chases only the people who still have to mark something; each recipient
+  says whether the money arrived; history comes in from Excel through an explained preview and any month goes out as
+  Excel (ADR-0056, building on ADR-0054 and ADR-0055).
+  - **Where:** `packages/contracts/src/hr/` (`profile.ts`, hire, onboarding, receipt and agenda shapes, `import.ts` with
+    the pure preview builder) and `hr-agent-channel.ts` (`ocw_hr_profile`); four `app.hr_*` tables and new columns in
+    one additive migration (`hr_onboarding`: profile versions, imports, import templates, agenda runs; invitation,
+    profile-field, chase-day, receipt and imported-month columns) plus `hr_profile_confirms_uq`; queues
+    `hr.onboarding_start`, `hr.onboarding_notify`, `hr.receipt_notify` and new steps on `hr.time_notify` and `hr.notify`;
+    `/api/v1/hr/me/profile`, `/hr/people/:id/profile|onboarding|invite`, `/hr/payouts/:id/receipt*`, `/hr/imports*`,
+    `/hr/import-templates*`, `/hr/months/:period/export.xlsx`; identity's accept route enqueues the link job.
+  - **Hire → invitation → linked account:** the HR agent proposes `person.hire` (one card); Confirm creates an `active`
+    person with its start date and, through a durable job decided for the confirming manager, ONE `standard`
+    invitation. The link never enters a chat: the manager copies it or uses **Email it** (when SMTP is configured) in
+    HR › People. The invitee's sign-up links exactly that person by invitation id, never by name or email. People paid
+    by invoice without an account are never invited; a person who leaves has a pending invitation revoked.
+  - **Profiles:** fields per organization (preset A: legal name, ID number, address, country, phone, birth date,
+    emergency contact; no bank fields), append-only versions only the person and HR managers see. The HR agent welcomes
+    the person in their DM, asks field by field and the person confirms a summary card, or the person fills My HR ›
+    Profile (the private path). Managers read "X's profile is complete" or "… is missing: <labels>", never values, and
+    can edit any profile (logged). A stale form answers `profile_changed`; a manager's read of someone else's profile
+    taints the agent's turn.
+  - **Agenda:** in the 15-minute time tick, due raise steps that need approval become one proposal each before the calc
+    day (default 3 days); on the chase day (preset A: 29 at 09:00, per route if set, clamped to the month's end) each
+    payer, intermediary or operator gets ONE private DM listing only their unmarked rows, and each recipient with an
+    unanswered paid payout a reminder; never a channel, never the team; once per period.
+  - **Receipts:** a paid payout asks its recipient "Did you receive … for January?" **Yes / There is a problem** (note
+    and image optional); a problem opens a question to the route's operator and tells the managers; Month shows
+    "received x of n". Only the recipient writes the answer (also in SQL).
+  - **Excel:** `exceljs` 4.4.0 pinned (in-memory API only); untrusted workbooks are read only in a bounded child
+    process; People › Import uploads, matches columns (templates per organization), asks for an explicit choice for
+    every name, shows a hashed preview the HR agent explains, and one Confirm writes new people (terms only for them)
+    and past months as closed imported history. Month › Export writes every route, line, FX, funding and payout with
+    its receipt state (text cells never formulas, 10 a minute, audited).
+  - **Nobody sets their own pay** by any path (`hr/own-pay.ts`: terms, inputs, invoices, adjustments, raise rules,
+    own groups, imports, linking an account to a record with pay).
+  - **Tests:** contracts unit and fast-check property tests (profiles, import normalisers and preview); schema, guards,
+    RLS isolation and the upgrade on real PostgreSQL; HR integration suites (onboarding, invite integrity, profiles,
+    own pay, raise ids, receipts, agenda, imports, export, hostile workbooks); the agent-channel suite for
+    `ocw_hr_profile`; the plugin parity test; web static-markup tests; and the CI-only `hr-onboarding.spec.ts` at 390
+    and 1440 px in both themes with 17 review screenshots `0721-*`.
+
+  Limits: an existing account cannot accept an invitation and is linked by hand (no welcome then); the chase runs with
+  15-minute precision; imported months are history only (never rebuilt or reopened, no route on their lines); values
+  typed to the HR agent reach the model provider (My HR › Profile does not); a manager in every group can edit those
+  groups' ladders; no payslips, e-signature or document storage beyond receipt images.

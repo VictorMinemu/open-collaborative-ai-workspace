@@ -3,12 +3,13 @@ import type { HrToolName } from "./bot-capabilities";
 import { Id } from "./common";
 import { HrAbsenceCreate } from "./hr/absence";
 import { DecimalString, HrCurrency, QuantityString } from "./hr/money";
+import { HrProfileValues } from "./hr/profile";
 import { HrPersonStatus, HrTermsBasis, IsoDate, Period } from "./hr/schemas";
 import { HrCorrectionCreate } from "./hr/time";
 
 /**
- * The HR agent's tools on the Agent Channel API (Phase 07.19, D-30, D-35, D-36, PD-18, PD-19; ADR-0054; 07.20 D-32).
- * The thirteen `ocw_hr_*` tools (`HR_TOOL_NAMES` in `bot-capabilities.ts`) each post one strict body to
+ * The HR agent's tools on the Agent Channel API (Phase 07.19, D-30, D-35, D-36, PD-18, PD-19; ADR-0054; 07.20 D-32;
+ * 07.21 D-27). The fourteen `ocw_hr_*` tools (`HR_TOOL_NAMES` in `bot-capabilities.ts`) each post one strict body to
  * `POST /agent-channel/v1/hr/<verb>`; the API re-decides the turn, the agent (only the organization's HR agent), the
  * asker and the audience (personal data only in a 1:1 DM with its owner or a manager, D-36), and answers
  * server-rendered text the plugin relays verbatim, or one fixed refusal sentence. The agent never computes an amount:
@@ -233,6 +234,18 @@ export const HrAbsencesBody = z.strictObject({
 });
 export type HrAbsencesBody = z.infer<typeof HrAbsencesBody>;
 
+/**
+ * 07.21 (D-22, D-27) `ocw_hr_profile`: a person's profile (`personId` absent = the asker; naming anyone else is a
+ * manager's). `propose` (≤ 20 values by field key, each ≤ 1000 characters) asks the API to open a profile card the
+ * person confirms; the API checks the values against the organization's fields (`profile_invalid`, `profile_no_fields`).
+ */
+export const HrProfileBody = z.strictObject({
+  ...turn,
+  personId: Id.optional(),
+  propose: HrProfileValues.optional(),
+});
+export type HrProfileBody = z.infer<typeof HrProfileBody>;
+
 /** The body schema of each tool, in `HR_TOOL_NAMES` order. */
 export const HrToolBody = {
   ocw_hr_me: HrMeBody,
@@ -248,6 +261,7 @@ export const HrToolBody = {
   ocw_hr_ask: HrAskBody,
   ocw_hr_time: HrTimeBody,
   ocw_hr_absences: HrAbsencesBody,
+  ocw_hr_profile: HrProfileBody,
 } as const satisfies { readonly [K in HrToolName]: z.ZodType };
 export type HrToolBody<K extends HrToolName = HrToolName> = z.infer<(typeof HrToolBody)[K]>;
 
@@ -261,7 +275,8 @@ export type HrToolBody<K extends HrToolName = HrToolName> = z.infer<(typeof HrTo
  * `HrChange`, or a bad argument); `no_account` (the person has no member to ask); `month_closed`. 07.20 (PD-10, PD-11):
  * `correction_invalid` (the corrected day would derive `invalid`); `future_time` (a proposed time after now);
  * `absence_overlap` (the person already has time off on those days); `not_pending` (a request already decided or
- * cancelled).
+ * cancelled). 07.21 (D-22, D-27): `profile_invalid` (`ocw_hr_profile.propose` values that fail the organization's
+ * fields); `profile_no_fields` (the organization has no profile fields to propose).
  */
 export const HrToolRefusal = z.enum([
   "unknown_turn",
@@ -282,6 +297,8 @@ export const HrToolRefusal = z.enum([
   "future_time",
   "absence_overlap",
   "not_pending",
+  "profile_invalid",
+  "profile_no_fields",
 ]);
 export type HrToolRefusal = z.infer<typeof HrToolRefusal>;
 
@@ -308,6 +325,8 @@ export const HR_TOOL_SENTENCES: Readonly<Record<HrToolRefusal, string>> = {
   future_time: "That time is in the future. Ask the person when they really finished.",
   absence_overlap: "The person already has time off on some of those days.",
   not_pending: "That request was already decided or cancelled.",
+  profile_invalid: "Some answers are not in the right format. Ask again for the fields the tool named.",
+  profile_no_fields: "Your organization has not set up any profile fields yet. Ask an HR manager.",
 };
 
 /** An answered call: server-rendered text, whether it carries personal data, and the approval a proposal opened. */

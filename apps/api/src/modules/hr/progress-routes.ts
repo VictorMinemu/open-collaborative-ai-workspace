@@ -10,7 +10,7 @@ import {
   IdParams,
   Period,
 } from "@ocw/contracts";
-import { approvalRequests, hrFundings, hrMonths, hrPayouts, hrPayRoutes, type Tx } from "@ocw/db";
+import { approvalRequests, hrFundings, hrMonths, hrPayouts, hrPayRoutes, hrPeople, type Tx } from "@ocw/db";
 import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -19,7 +19,7 @@ import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { loadDirectory } from "../chat";
 import { orgResource, type PermissionService } from "../organization";
 import { requireHrManager, userOf, withHrLens } from "./access";
-import { requestBuild } from "./build";
+import { monthImported, requestBuild } from "./build";
 import {
   cardTopics,
   type FundingRow,
@@ -46,7 +46,8 @@ import { hrApprovals } from "./payouts";
  *   `hr.payout_problem` / `hr.funding_problem` is audited with ids only.
  * - `GET /hr/months/:period/progress` (managers, under the HR lens): per route, the funding (payer → intermediary)
  *   apart from the payouts (→ each person), `done`/`total` over the payouts. Only the live (current confirmation's)
- *   rows.
+ *   rows. 07.21 (D-24, PD-10): `received` = how many of the paid payouts whose person has an account (only they are
+ *   asked, D-06) the recipient confirmed, and each payout's receipt state, account and image flag.
  * - `GET /hr/payouts/mine` (any member, as themselves): the route steps where they pay or relay, with the marks they
  *   may decide now (the same `POST /approvals/:id/decision` as the cards).
  * - `POST /hr/months/:id/reopen` (managers, D-38): only a `confirmed` (or `paying`) month where no money moved: no
@@ -292,6 +293,8 @@ export function registerHrProgressRoutes(app: App, core: Core, perms: Permission
     const notConfirmed = (status: string) => status === "draft" || status === "proposed";
     const [peek] = await tx.select().from(hrMonths).where(eq(hrMonths.id, monthId)).limit(1);
     if (!peek) throw notFound("Month not found", "month_not_found");
+    // 07.21 (D-25, PD-12): imported history stays closed, before any lock or change.
+    if (peek.importedAt !== null) throw monthImported();
     if (notConfirmed(peek.status)) throw conflict("This month is not confirmed", "month_not_confirmed");
     // WR-03: the locks in the order a mark takes them (Pitfall 5: request → streams → payout/funding → month), never the
     // month first, so a reopen racing an operator's click waits instead of deadlocking.
@@ -399,7 +402,8 @@ function fundingProgress(f: FundingRow): HrFundingProgress {
   };
 }
 
-function payoutProgress(p: PayoutRow): HrPayoutProgress {
+/** `hasAccount` only where the reader may know it (managers, under the lens); an operator's list leaves it out. */
+function payoutProgress(p: PayoutRow, hasAccount?: boolean): HrPayoutProgress {
   return {
     id: p.id,
     payeeLabel: p.payeeLabel,
@@ -408,7 +412,32 @@ function payoutProgress(p: PayoutRow): HrPayoutProgress {
     status: p.status,
     paidAt: iso(p.paidAt),
     problemNote: p.problemNote,
+    // 07.21 (D-24, PD-10): the recipient's answer and note (only the managers and the operator read these lists).
+    receiptStatus: p.receiptStatus,
+    receivedAt: iso(p.receivedAt),
+    receiptNote: p.receivedNote,
+    ...(hasAccount === undefined ? {} : { hasAccount }),
+    hasReceiptImage: p.receiptAttachmentId !== null,
   };
+}
+
+/** 07.21 (D-24): the people of `personIds` who have an account (read under the HR lens). */
+async function peopleWithAccount(tx: Tx, personIds: readonly string[]): Promise<Set<string>> {
+  if (personIds.length === 0) return new Set();
+  const rows = await tx
+    .select({ id: hrPeople.id, userId: hrPeople.userId })
+    .from(hrPeople)
+    .where(inArray(hrPeople.id, [...new Set(personIds)]));
+  return new Set(rows.filter((r) => r.userId !== null).map((r) => r.id));
+}
+
+/** "received x of n": the paid payouts whose person has an account (only they are asked), and how many said Yes. */
+export function receivedCounts(
+  payouts: ReadonlyArray<Pick<PayoutRow, "personId" | "status" | "receiptStatus">>,
+  withAccount: ReadonlySet<string>,
+): { done: number; total: number } {
+  const asked = payouts.filter((p) => p.status === "paid" && withAccount.has(p.personId));
+  return { done: asked.filter((p) => p.receiptStatus === "received").length, total: asked.length };
 }
 
 const byLabel = (a: PayoutRow, b: PayoutRow) =>
@@ -434,6 +463,10 @@ async function monthProgressView(tx: Tx, period: string): Promise<HrMonthProgres
   const { fundings, payouts } = await liveRowsOfMonth(tx, month.id);
   const ids = [...new Set([...fundings.map((f) => f.routeId), ...payouts.map((p) => p.routeId)])];
   const routes = await routesById(tx, ids);
+  const withAccount = await peopleWithAccount(
+    tx,
+    payouts.map((p) => p.personId),
+  );
   const nameOf = (id: string) => routes.get(id)?.name ?? "Route";
   const list = ids
     .sort((a, b) => cmp(nameOf(a), nameOf(b)) || cmp(a, b))
@@ -446,9 +479,10 @@ async function monthProgressView(tx: Tx, period: string): Promise<HrMonthProgres
         name: nameOf(id).slice(0, 80),
         kind: routes.get(id)?.kind ?? ("direct" as const),
         funding: funding ? fundingProgress(funding) : null,
-        payouts: operated.slice(0, 1000).map(payoutProgress),
+        payouts: operated.slice(0, 1000).map((p) => payoutProgress(p, withAccount.has(p.personId))),
         done: operated.filter((p) => p.status === "paid").length,
         total: operated.length,
+        received: receivedCounts(operated, withAccount),
       };
     });
   return { monthId: month.id, period: month.period, status: month.status, routes: list };
@@ -541,7 +575,7 @@ async function myPayouts(tx: Tx, userId: string): Promise<HrMyPayouts> {
       role: relays ? "intermediary" : "payer",
       counterpartLabel: counterpart ? counterpart.slice(0, 160) : null,
       funding: funding ? fundingProgress(funding) : null,
-      payouts: operated.slice(0, 1000).map(payoutProgress),
+      payouts: operated.slice(0, 1000).map((p) => payoutProgress(p)),
       approvals: approvals.slice(0, 1001),
     });
   }

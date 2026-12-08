@@ -65,7 +65,7 @@ describe("MonthRunView", () => {
     expect(kpi).toContain("3 people");
     expect(kpi).toContain("8,264.50 USD");
     expect(kpi).toContain("1,540.00 EUR");
-    expect(kpi).toContain("Funding 2,482.56 EUR");
+    expect(kpi).toContain("Funding 7,640.94 EUR");
   });
 
   it("renders one table per route, in the view's order", () => {
@@ -105,6 +105,31 @@ describe("MonthRunView", () => {
     const html = render({ building: true });
     expect(text(html)).toContain("Building the pay run");
     expect(html).not.toContain("Confirm month");
+  });
+
+  it("offers ONE Export to Excel link to the API's file for a month with output, 44 px on phones (07.21 D-26, D-28)", () => {
+    const html = render({ view: { ...proposedView, period: "2032-03", status: "confirmed" } });
+    const links = [...html.matchAll(/<a [^>]*data-testid="hr-month-export"[^>]*>[\s\S]*?<\/a>/g)].map(
+      (m) => m[0],
+    );
+    expect(links).toHaveLength(1);
+    const link = links[0]!;
+    expect(text(link)).toBe("Export to Excel");
+    expect(link).toMatch(/href="[^"]*\/api\/v1\/hr\/months\/2032-03\/export\.xlsx"/);
+    expect(link).toMatch(/ download=""/);
+    expect(link).toContain("h-11");
+    expect(link).not.toContain("data-primary");
+    // An imported month (no build, D-25) exports its history too.
+    const imported = render({
+      view: { ...proposedView, period: "2031-11", status: "closed", builtAt: null, imported: true },
+    });
+    expect(imported).toMatch(/href="[^"]*\/api\/v1\/hr\/months\/2031-11\/export\.xlsx"/);
+  });
+
+  it("offers no export for a draft with nothing built", () => {
+    const html = render({ view: { ...proposedView, status: "draft", builtAt: null, approval: null } });
+    expect(html).not.toContain("export.xlsx");
+    expect(html).not.toContain("Export to Excel");
   });
 });
 

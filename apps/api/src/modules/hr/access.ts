@@ -17,6 +17,13 @@ import { orgResource, type PermissionService } from "../organization";
  * only the person linked to their account and that person's rows. User-less transactions (jobs) need no lens.
  */
 
+/**
+ * Whether two ids name the same row, compared case-insensitively (a model or a client may type a UUID in upper case;
+ * PostgreSQL's `uuid` compares them equal, JavaScript strings do not). Null or empty never matches.
+ */
+export const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
 /** The 403 every manager-only HR action answers (D-25). */
 export function managerOnly(): HttpError {
   return new HttpError(403, "manager_only", "Only HR managers can do this");

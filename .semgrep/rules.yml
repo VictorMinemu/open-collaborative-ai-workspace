@@ -306,15 +306,57 @@ rules:
       - metavariable-regex:
           metavariable: $ACTION
           regex: ^hr\.
+      # 07.21 (PD-08, PD-17): never an e-mail, a profile value, an address, a phone, a document number, a birth date,
+      # a note, a file name, a concept, a header or an invitation link either.
       - metavariable-regex:
           metavariable: $KEY
-          regex: ^(amountMinor|amount|rate|displayName|name|legalName|notes|breakdown|reason|question)$
+          regex: ^(amountMinor|amount|rate|displayName|name|legalName|notes|breakdown|reason|question|email|values|value|address|phone|idNumber|birthDate|note|filename|fileName|concept|header|headers|link)$
     paths:
       include:
         - /apps/api/src/modules/hr/
         - /apps/api/src/modules/agent-channel/hr*.ts
       exclude:
         - "*.test.ts"
+
+  - id: ocw.exceljs-confined
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      exceljs reads untrusted workbooks only in the bounded child (apps/api/src/modules/hr/import-worker.mjs) and writes
+      our own data only in the export builder (apps/api/src/modules/hr/export.ts); tests build workbooks through
+      apps/api/src/testing-xlsx.ts (07.21 PD-01, ADR-0056). Call parseWorkbook, buildMonthWorkbook or workbookBytes
+      instead of importing the library.
+    pattern-either:
+      - pattern: import $X from "exceljs"
+      - pattern: import * as $X from "exceljs"
+      - pattern: import { ... } from "exceljs"
+      - pattern: import "exceljs"
+      - pattern: import("exceljs")
+      - pattern: require("exceljs")
+    paths:
+      exclude:
+        - /apps/api/src/modules/hr/import-worker.mjs
+        - /apps/api/src/modules/hr/export.ts
+        - /apps/api/src/testing-xlsx.ts
+
+  - id: ocw.exceljs-in-memory
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      exceljs is used in memory only (07.21 PD-01, ADR-0056): `workbook.xlsx.load(buffer)` and
+      `workbook.xlsx.writeBuffer()`. Never its streaming reader or writer and never a file path or a stream, so salary
+      data never lands on disk and untrusted archives are never unpacked through its streaming code. Applies
+      everywhere, the three files that may import exceljs included.
+    pattern-either:
+      - pattern: $LIB.stream.xlsx.$CLASS
+      - pattern: $WB.xlsx.readFile(...)
+      - pattern: $WB.xlsx.writeFile(...)
+      - pattern: $WB.xlsx.read(...)
+      - pattern: $WB.xlsx.write(...)
+      - pattern: $WB.csv.readFile(...)
+      - pattern: $WB.csv.writeFile(...)
+      - pattern: $WB.csv.read(...)
+      - pattern: $WB.csv.write(...)
 
   - id: ocw.hr-lens-outside-access
     languages: [typescript]

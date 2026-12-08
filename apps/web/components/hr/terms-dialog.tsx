@@ -57,7 +57,7 @@ export function emptyTermsDraft(p: Partial<TermsDraft> = {}): TermsDraft {
   };
 }
 
-const example = (currency: HrCurrency) => `${HR_CURRENCIES[currency] === 0 ? "1180" : "1240.00"} ${currency}`;
+const example = (currency: HrCurrency) => `${HR_CURRENCIES[currency] === 0 ? "1240" : "1240.00"} ${currency}`;
 
 function minorOf(text: string, currency: HrCurrency): number | null {
   try {
@@ -197,7 +197,7 @@ export function TermsFields({
               id="hr-terms-amount"
               inputMode="decimal"
               autoComplete="off"
-              placeholder={HR_CURRENCIES[draft.currency] === 0 ? "1180" : "1240.00"}
+              placeholder={HR_CURRENCIES[draft.currency] === 0 ? "1240" : "1240.00"}
               value={draft.amount}
               onChange={(e) => onChange({ amount: e.target.value })}
               className={TOUCH}

@@ -163,6 +163,8 @@ const HEAD_ONLY = [
   "20261208134305_hr_time_event_zone",
   "20261208134507_hr_month_tail_reconciled",
   "20261208135050_hr_time_ticked_at",
+  "20261208151805_hr_onboarding",
+  "20261208173310_hr_profile_confirms_uq",
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -1002,8 +1004,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
              from pg_class c join pg_namespace n on n.oid = c.relnamespace
             where n.nspname = 'app' and c.relkind = 'r' and c.relname like 'hr\\_%' order by 1`,
         );
-        // Fifteen from 07.19, seven from 07.20.
-        expect(tables.rows).toHaveLength(22);
+        // Fifteen from 07.19, seven from 07.20, four from 07.21.
+        expect(tables.rows).toHaveLength(26);
         for (const t of tables.rows) {
           expect(t.force, t.tbl).toBe(true);
           expect(t.policies, t.tbl).toBeGreaterThan(1);
@@ -1039,9 +1041,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
-      // 07.20's code-review migrations follow it.
-      expect(localMigrations().at(-1)?.name).toBe("20261208135050_hr_time_ticked_at");
-      expect(HEAD_ONLY.at(-6)).toBe("20261208001641_hr_time");
+      // 07.20's code-review migrations and 07.21's hr_onboarding (with its code-review index) follow it (the 07.21 case
+      // below).
+      expect(HEAD_ONLY.at(-8)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1136,6 +1138,116 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
       const queues = await pgbossQueues();
       for (const q of ["hr.time_tick", "hr.time_notify", "hr.time_changed"]) expect(queues).toContain(q);
+    });
+
+    it("applies the HR onboarding migration last, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
+      // 07.21's code review (IN-02) added the profile confirmation index right after it.
+      expect(localMigrations().at(-1)?.name).toBe("20261208173310_hr_profile_confirms_uq");
+      expect(HEAD_ONLY.slice(-2)).toEqual([
+        "20261208151805_hr_onboarding",
+        "20261208173310_hr_profile_confirms_uq",
+      ]);
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const tables = await c.query(
+          `select c.relname as tbl, c.relforcerowsecurity as force,
+                  (select count(*)::int from pg_policy p where p.polrelid = c.oid) as policies
+             from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'app' and c.relkind = 'r' and c.relname = any($1) order by 1`,
+          [["hr_person_profile", "hr_imports", "hr_import_templates", "hr_agenda_runs"]],
+        );
+        expect(tables.rows).toHaveLength(4);
+        const confirmsUq = await c.query(
+          "select indexdef from pg_indexes where schemaname = 'app' and indexname = 'hr_person_profile_confirms_uq'",
+        );
+        expect(confirmsUq.rows[0]?.indexdef).toMatch(/UNIQUE INDEX .* WHERE \(confirms IS NOT NULL\)/);
+        for (const t of tables.rows) {
+          expect(t.force, t.tbl).toBe(true);
+          expect(t.policies, t.tbl).toBeGreaterThan(1);
+          const n = await c.query(`select count(*)::int as n from app.${t.tbl}`);
+          expect(n.rows[0].n, t.tbl).toBe(0);
+        }
+        // The phase-5 dump holds no HR row, so N-1 (07.20) code's writes are replayed in their own column lists, rolled
+        // back: every value they set is kept, every new column takes its default, and a 07.20 ledger source still fits.
+        await c.query("begin");
+        try {
+          const ids = {
+            route: "aaaaaaaa-0000-4000-8000-000000000b01",
+            person: "aaaaaaaa-0000-4000-8000-000000000b02",
+            month: "aaaaaaaa-0000-4000-8000-000000000b03",
+            payout: "aaaaaaaa-0000-4000-8000-000000000b04",
+          };
+          await c.query(
+            "insert into app.hr_settings (organization_id, preset, calc_day, chase_day, time_check_time, break_types) values ($1, 'A', 20, 28, '10:00', '[\"Break\"]')",
+            [ORG_A],
+          );
+          await c.query(
+            "insert into app.hr_pay_routes (id, organization_id, name, kind, payer_user_id, pay_currency, pay_by_day) values ($1, $2, 'Route R1', 'direct', $3, 'EUR', 25)",
+            [ids.route, ORG_A, ADA_ADMIN],
+          );
+          await c.query(
+            "insert into app.hr_people (id, organization_id, user_id, display_name, start_date, time_zone) values ($1, $2, $3, 'Person A1', '2026-01-01', 'Europe/Madrid')",
+            [ids.person, ORG_A, MAX_MEMBER],
+          );
+          await c.query(
+            "insert into app.hr_months (id, organization_id, period, status, confirmation_seq) values ($1, $2, '2026-11', 'confirmed', 1)",
+            [ids.month, ORG_A],
+          );
+          await c.query(
+            "insert into app.hr_ledger (organization_id, month_id, period, person_id, route_id, kind, stage, amount_minor, currency, breakdown, source, confirmation_seq) values ($1, $2, '2026-11', $3, $4, 'deduction', 'confirmed', -2500, 'EUR', 'Missed time: 1 day', 'time', 1)",
+            [ORG_A, ids.month, ids.person, ids.route],
+          );
+          await c.query(
+            "insert into app.hr_payouts (id, organization_id, month_id, route_id, person_id, confirmation_seq, payee_label, operator_user_id, amount_minor, currency, status, paid_at, paid_by) values ($1, $2, $3, $4, $5, 1, 'Person A1', $6, 97500, 'EUR', 'paid', now(), $6)",
+            [ids.payout, ORG_A, ids.month, ids.route, ids.person, ADA_ADMIN],
+          );
+          const read = await c.query(
+            `select s.preset, s.calc_day, s.chase_day as org_chase_day, s.time_check_time, s.break_types,
+                    s.profile_fields, s.raise_lead_days, r.pay_by_day, r.chase_day, p.time_zone, p.invitation_id,
+                    p.invite_issue, m.status as month_status, m.imported_at, m.import_id, l.source, l.amount_minor,
+                    y.status, y.amount_minor as paid_minor, y.receipt_status, y.received_at, y.received_note
+               from app.hr_settings s, app.hr_pay_routes r, app.hr_people p, app.hr_months m
+               join app.hr_ledger l on l.month_id = m.id
+               join app.hr_payouts y on y.month_id = m.id
+              where s.organization_id = $1 and r.id = $2 and p.id = $3 and m.id = $4`,
+            [ORG_A, ids.route, ids.person, ids.month],
+          );
+          expect(read.rows).toEqual([
+            {
+              preset: "A",
+              calc_day: 20,
+              org_chase_day: 28,
+              time_check_time: "10:00",
+              break_types: ["Break"],
+              profile_fields: [],
+              raise_lead_days: 3,
+              pay_by_day: 25,
+              chase_day: null,
+              time_zone: "Europe/Madrid",
+              invitation_id: null,
+              invite_issue: null,
+              month_status: "confirmed",
+              imported_at: null,
+              import_id: null,
+              source: "time",
+              amount_minor: "-2500",
+              status: "paid",
+              paid_minor: "97500",
+              receipt_status: null,
+              received_at: null,
+              received_note: null,
+            },
+          ]);
+        } finally {
+          await c.query("rollback");
+        }
+      } finally {
+        await c.end();
+      }
+      const queues = await pgbossQueues();
+      for (const q of ["hr.onboarding_start", "hr.onboarding_notify", "hr.receipt_notify"])
+        expect(queues).toContain(q);
     });
 
     it("keeps every existing device, session and prompt as it was, on no pool account, opens an empty pool and accepts a pool token (Phase 07.18, D-01, D-03, PD-04, PD-15, PD-21)", async () => {

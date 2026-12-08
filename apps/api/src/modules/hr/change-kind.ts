@@ -6,7 +6,7 @@ import { canonicalHash } from "../../lib/canonical-json";
 import { conflict, HttpError } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
 import type { PermissionService } from "../organization";
-import { decideHr, listHrManagers, withHrLens } from "./access";
+import { decideHr, listHrManagers, sameId, withHrLens } from "./access";
 import { addAdjustment } from "./adjustments";
 import { queueMonthRebuild } from "./build";
 import { recordManualRate } from "./fx-store";
@@ -14,6 +14,8 @@ import { createGroup, patchGroup } from "./groups";
 import { putInputs, readInputs } from "./inputs";
 import { termsInForce } from "./me";
 import { readAsHr } from "./month-kind";
+import { applyHire } from "./onboarding";
+import { changeIsOwnPay } from "./own-pay";
 import { createPayRoute, patchPayRoute } from "./pay-routes";
 import { createPerson, patchPerson, requirePerson } from "./people";
 import {
@@ -32,6 +34,9 @@ import { appendTerms, listTerms } from "./terms";
  * HR agent proposes (`proposals.ts`). `server_apply`, 7 days; decided by a holder of `hr.manage` (the resolver, live at
  * every read and decision), private (a decision note is audited as its length).
  *
+ * - Phase 07.21 (PD-16): nobody decides a pay change (terms, raise steps and rules, inputs, invoices, adjustments, a
+ *   link change of their own record) about the person record linked to their own account (`decidesOwnPay`, ids
+ *   compared case-insensitively); code review CR-02: the services refuse the same at apply (`own-pay.ts`).
  * - Hash `[proposal.id, kind, canonicalHash(payload), person_id, tainted]`, read from the stored proposal only: a
  *   payload changed since the request never applies (`approval_action_changed`).
  * - The card: a platform `hr` card in the manager's DM with Confirm / Not now / Open in panel and the fields Person,
@@ -63,7 +68,8 @@ async function loadProposal(tx: Tx, id: string, lock = false): Promise<ProposalR
 export const proposalAtoms = (p: ProposalRow) =>
   [p.id, p.kind, canonicalHash(p.payload), p.personId ?? "", p.tainted] as const;
 
-const titleOf = (w: ChangeWords) => (w.person ? `HR change · ${w.person}` : "HR change").slice(0, 200);
+const titleOf = (w: ChangeWords) =>
+  (w.title ?? (w.person ? `HR change · ${w.person}` : "HR change")).slice(0, 200);
 
 function fieldsOf(w: ChangeWords): AgentCardField[] {
   return [
@@ -81,6 +87,24 @@ function warningOf(p: ProposalRow): string | null {
   return p.kind === "invoice.set" ? TAINTED_INVOICE_WARNING : TAINTED_WARNING;
 }
 
+/**
+ * PD-16: whether proposal `proposalId` is about the pay of the person record linked to `deciderUserId` (`own-pay.ts`:
+ * terms, raise steps and rules, inputs, invoices, adjustments, and a link change of one's own record; ids compared
+ * case-insensitively). Nobody decides one, whatever grains they hold (as nobody approves their own time off,
+ * `absence-kind.ts`); the services refuse the same at apply. Read in the caller's transaction as it may read
+ * (`readAsHr` decides the lens for a user).
+ */
+export async function decidesOwnPay(tx: Tx, proposalId: string, deciderUserId: string): Promise<boolean> {
+  const [p] = await tx
+    .select({ payload: hrProposals.payload })
+    .from(hrProposals)
+    .where(eq(hrProposals.id, proposalId))
+    .limit(1);
+  if (!p) return false;
+  const change = HrChange.safeParse(p.payload);
+  return change.success && (await changeIsOwnPay(tx, change.data, deciderUserId));
+}
+
 /** The panel page a proposal opens. */
 function panelTarget(p: ProposalRow): string {
   if (p.personId) return `/hr/people/${p.personId}`;
@@ -94,13 +118,23 @@ async function applyChange(
   tx: Tx,
   change: HrChange,
   actor: { userId: string; agentId: string },
+  proposalId: string,
 ): Promise<void> {
   switch (change.kind) {
     case "person.create":
       await createPerson(core, tx, change.person, actor.userId);
       return;
+    case "person.hire":
+      // 07.21-03 (PD-02): an active person, its first terms and, with an email, the invite step (`onboarding.ts`).
+      await applyHire(tx, core, {
+        change,
+        deciderUserId: actor.userId,
+        agentId: actor.agentId,
+        proposalId,
+      });
+      return;
     case "person.update":
-      await patchPerson(core, tx, change.personId, change.patch);
+      await patchPerson(core, tx, change.personId, change.patch, actor.userId);
       return;
     case "group.create":
       await createGroup(core, tx, change.group);
@@ -246,7 +280,10 @@ export function changeKind(deps: {
       return proposalAtoms(await stored(tx, row));
     },
 
-    async canDecide(tx, deciderUserId) {
+    async canDecide(tx, deciderUserId, row) {
+      // PD-16: never one's own pay, checked before the grain (a non-manager reads no proposal and is refused below).
+      const own = await readAsHr(tx, perms, () => decidesOwnPay(tx, row.resourceId, deciderUserId));
+      if (own.ok && own.value) return false;
       return decideHr(tx, perms, deciderUserId, "hr.manage");
     },
 
@@ -307,7 +344,10 @@ export function changeKind(deps: {
         if (!p) return { ok: false, code: "proposal_gone" };
         if (p.status !== "pending") return { ok: false, code: "proposal_closed" };
         const parsed = HrChange.safeParse(p.payload);
-        if (!parsed.success || parsed.data.kind !== p.kind || changePersonId(parsed.data) !== p.personId) {
+        if (!parsed.success || parsed.data.kind !== p.kind) return { ok: false, code: "invalid" };
+        // Code review WR-05: the payload keeps the case the HR agent typed; the `uuid` column reads lower case.
+        const named = changePersonId(parsed.data);
+        if (named === null ? p.personId !== null : !sameId(named, p.personId)) {
           return { ok: false, code: "invalid" };
         }
         const change = parsed.data;
@@ -317,10 +357,13 @@ export function changeKind(deps: {
           tx,
           async (sp): Promise<ApplyResult> => {
             try {
-              await applyChange(core, sp, change, {
-                userId: ctx.deciderUserId,
-                agentId: p.requestedByAgentId,
-              });
+              await applyChange(
+                core,
+                sp,
+                change,
+                { userId: ctx.deciderUserId, agentId: p.requestedByAgentId },
+                p.id,
+              );
               return { ok: true };
             } catch (err) {
               if (err instanceof HttpError) return { ok: false, code: err.code };

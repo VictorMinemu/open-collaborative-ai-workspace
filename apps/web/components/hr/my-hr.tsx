@@ -2,7 +2,7 @@
 
 import { formatMinor, type HrMe, type HrMyPayment, type HrPayoutStatus, type HrPerson } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { MessageCircle, Wallet } from "lucide-react";
+import { CheckCircle2, CircleAlert, MessageCircle, Wallet } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { EmptyState } from "@/components/common/empty-state";
@@ -22,12 +22,27 @@ import {
   termsAmountLine,
 } from "@/lib/hr-format";
 import { useHrAccess, useHrMe } from "@/lib/hr-queries";
-import { HR_TABLE, HrEmptyLine, HrSection } from "./hr-section";
+import { receiptErrorText, receivedAnswer, useAnswerReceipt } from "@/lib/hr-receipt-queries";
+import { HR_TABLE, HrEmptyLine, HrSection, TOUCH } from "./hr-section";
+import { ReceiptProblemDialog } from "./receipt-dialog";
 
 export const NO_RECORD_LINE = "You don't have an HR record yet. Ask an HR manager if you expect one.";
 export const NOT_SET_UP_LINE = "HR isn't set up yet, so there is no HR agent to ask.";
 export const BOTS_OFF_LINE =
   "The HR agent is a bot, and bots are turned off for you. Ask an HR manager instead.";
+
+/**
+ * 07.21-15 (D-04, D-24, D-28, PD-14): the receipt answers of My HR. `busyId` is the payout being answered, `error` the
+ * last refusal shown beside that payout. The API decides who may answer (`canAnswer`); the browser only mirrors it.
+ */
+export interface MyHrReceipts {
+  busyId: string | null;
+  error: { payoutId: string; text: string } | null;
+  onYes: (payment: HrMyPayment) => void;
+  onProblem: (payment: HrMyPayment) => void;
+}
+
+const NO_RECEIPTS: MyHrReceipts = { busyId: null, error: null, onYes: () => {}, onProblem: () => {} };
 
 /** The "Ask the HR agent" state: a button that opens the DM (its refusal shown under it), or why it can't. */
 export type MyHrAsk =
@@ -47,6 +62,9 @@ export function MyHr() {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const answer = useAnswerReceipt();
+  const [receiptError, setReceiptError] = useState<MyHrReceipts["error"]>(null);
+  const [problemFor, setProblemFor] = useState<HrMyPayment | null>(null);
 
   if (me.isPending) return <MyHrSkeleton />;
   if (me.isError) {
@@ -81,7 +99,36 @@ export function MyHr() {
                 });
             },
           };
-  return <MyHrView me={me.data} ask={ask} />;
+  const receipts: MyHrReceipts = {
+    busyId: answer.isPending ? (answer.variables?.payoutId ?? null) : null,
+    error: receiptError,
+    onYes: (payment) => {
+      setReceiptError(null);
+      answer.mutate(
+        { payoutId: payment.payoutId, answer: receivedAnswer },
+        {
+          onError: (err) => setReceiptError({ payoutId: payment.payoutId, text: receiptErrorText(err) }),
+        },
+      );
+    },
+    onProblem: (payment) => {
+      setReceiptError(null);
+      setProblemFor(payment);
+    },
+  };
+  return (
+    <>
+      <MyHrView me={me.data} ask={ask} receipts={receipts} />
+      <ReceiptProblemDialog
+        payment={problemFor}
+        agentId={agentId}
+        photoAvailable={bots !== "off" && agentId !== null}
+        onOpenChange={(open) => {
+          if (!open) setProblemFor(null);
+        }}
+      />
+    </>
+  );
 }
 
 function MyHrSkeleton() {
@@ -113,9 +160,122 @@ function PayoutBadge({ status }: { status: HrPayoutStatus }) {
 
 const paidOn = (p: HrMyPayment, timeZone?: string) => (p.paidAt ? instantDateLabel(p.paidAt, timeZone) : "—");
 
+/** A payment as an 07.21 API answers it (receipt keys present); 07.20 answers keep the old table. */
+const hasReceiptKeys = (p: HrMyPayment) => p.receiptStatus !== undefined || p.canAnswer !== undefined;
+
+/**
+ * One payment's receipt: "Did you receive it?" with Yes / There is a problem while the API says it can be answered,
+ * "Received on 28 Jan 2032" once confirmed, "Problem reported" (and "It arrived after all") after a problem; nothing
+ * before it is paid. `idSuffix` keeps ids unique between the table and the stacked list.
+ */
+function ReceiptAnswer({
+  p,
+  receipts,
+  timeZone,
+  idSuffix,
+}: {
+  p: HrMyPayment;
+  receipts: MyHrReceipts;
+  timeZone: string | undefined;
+  idSuffix: string;
+}) {
+  if (p.status !== "paid") return null;
+  const busy = receipts.busyId === p.payoutId;
+  const error = receipts.error?.payoutId === p.payoutId ? receipts.error.text : null;
+  const aboutId = `hr-me-receipt-${p.payoutId}-${idSuffix}`;
+  const about = (
+    <span id={aboutId} className="sr-only">
+      {`${periodLabel(p.period)} payment, ${formatMinor(p.amountMinor, p.currency)}`}
+    </span>
+  );
+  const alert = error ? (
+    <p role="alert" className="text-[13px] text-destructive">
+      {error}
+    </p>
+  ) : null;
+
+  if (p.receiptStatus === "received") {
+    return (
+      <p className="flex items-center gap-1.5 text-emerald-700 text-sm dark:text-emerald-400">
+        <CheckCircle2 aria-hidden className="size-4 shrink-0" />
+        {p.receivedAt ? `Received on ${instantDateLabel(p.receivedAt, timeZone)}` : "Received"}
+      </p>
+    );
+  }
+  if (p.receiptStatus === "problem") {
+    return (
+      <div className="grid justify-items-start gap-2">
+        <p className="flex items-center gap-1.5 text-destructive text-sm">
+          <CircleAlert aria-hidden className="size-4 shrink-0" />
+          Problem reported
+        </p>
+        {p.canAnswer ? (
+          <>
+            {about}
+            <Button
+              type="button"
+              variant="outline"
+              className={`${TOUCH} max-sm:w-full`}
+              aria-describedby={aboutId}
+              disabled={busy}
+              onClick={() => receipts.onYes(p)}
+            >
+              {busy ? <Spinner /> : <CheckCircle2 aria-hidden />}
+              It arrived after all
+            </Button>
+          </>
+        ) : null}
+        {alert}
+      </div>
+    );
+  }
+  if (!p.canAnswer) return null;
+  return (
+    <div className="grid gap-2">
+      <p className="font-medium text-sm">Did you receive it?</p>
+      {about}
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Button
+          type="button"
+          className={`${TOUCH} max-sm:w-full`}
+          aria-describedby={aboutId}
+          disabled={busy}
+          onClick={() => receipts.onYes(p)}
+        >
+          {busy ? <Spinner /> : <CheckCircle2 aria-hidden />}
+          Yes
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          className={`${TOUCH} max-sm:w-full`}
+          aria-describedby={aboutId}
+          disabled={busy}
+          onClick={() => receipts.onProblem(p)}
+        >
+          <CircleAlert aria-hidden />
+          There is a problem
+        </Button>
+      </div>
+      {alert}
+    </div>
+  );
+}
+
 /** The markup (testable in node). `timeZone` is for tests; the browser's own zone otherwise. */
-export function MyHrView({ me, ask, timeZone }: { me: HrMe; ask: MyHrAsk; timeZone?: string }) {
+export function MyHrView({
+  me,
+  ask,
+  receipts = NO_RECEIPTS,
+  timeZone,
+}: {
+  me: HrMe;
+  ask: MyHrAsk;
+  receipts?: MyHrReceipts | undefined;
+  timeZone?: string;
+}) {
   const { person, currentTerms: terms, payments } = me;
+  const withReceipts = payments.some(hasReceiptKeys);
   return (
     <div className="grid gap-4" data-testid="hr-me">
       <div className="flex flex-col gap-3 rounded-2xl border bg-card p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between sm:p-5">
@@ -197,6 +357,11 @@ export function MyHrView({ me, ask, timeZone }: { me: HrMe; ask: MyHrAsk; timeZo
                         <th scope="col" className={HR_TABLE.th}>
                           Paid on
                         </th>
+                        {withReceipts ? (
+                          <th scope="col" className={HR_TABLE.th}>
+                            Receipt
+                          </th>
+                        ) : null}
                       </tr>
                     </thead>
                     <tbody className={HR_TABLE.body}>
@@ -215,6 +380,11 @@ export function MyHrView({ me, ask, timeZone }: { me: HrMe; ask: MyHrAsk; timeZo
                             <PayoutBadge status={p.status} />
                           </td>
                           <td className={`${HR_TABLE.td} tabular-nums`}>{paidOn(p, timeZone)}</td>
+                          {withReceipts ? (
+                            <td className={HR_TABLE.td}>
+                              <ReceiptAnswer p={p} receipts={receipts} timeZone={timeZone} idSuffix="t" />
+                            </td>
+                          ) : null}
                         </tr>
                       ))}
                     </tbody>
@@ -238,6 +408,11 @@ export function MyHrView({ me, ask, timeZone }: { me: HrMe; ask: MyHrAsk; timeZo
                           {p.paidAt ? `Paid ${paidOn(p, timeZone)}` : "Not paid yet"}
                         </span>
                       </div>
+                      {withReceipts ? (
+                        <div className="empty:hidden pt-1">
+                          <ReceiptAnswer p={p} receipts={receipts} timeZone={timeZone} idSuffix="s" />
+                        </div>
+                      ) : null}
                     </li>
                   ))}
                 </ul>

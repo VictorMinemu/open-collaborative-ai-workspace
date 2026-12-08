@@ -215,7 +215,7 @@ describe("calculations, simulations and conversions are server text (D-21, D-29)
       period: DECEMBER,
     });
     expect(res.body!.text).toBe(
-      "1,240.00 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 0,398.81 EUR",
+      "1,240.00 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 1,140.74 EUR",
     );
   });
 

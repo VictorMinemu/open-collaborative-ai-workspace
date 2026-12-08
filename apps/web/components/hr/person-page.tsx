@@ -7,17 +7,22 @@ import {
   type HrLogKind,
   type HrPayoutStatus,
   type HrPerson,
+  type HrProfileError,
+  type HrProfileView,
   type HrTerms,
 } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Pencil, Plus, UserX } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useState } from "react";
+import { toast } from "sonner";
 import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isApiError } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
+import { useDecideApproval } from "@/lib/approval-queries";
 import {
   dateLabel,
   instantDateLabel,
@@ -35,6 +40,13 @@ import {
   todayIso,
 } from "@/lib/hr-people";
 import {
+  hrProfileKeys,
+  profileFieldErrors,
+  usePersonProfile,
+  useSavePersonProfile,
+} from "@/lib/hr-profile-queries";
+import {
+  hrKeys,
   useHrAccess,
   useHrGroups,
   useHrHistory,
@@ -49,6 +61,8 @@ import { useMembers } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { HR_TABLE, HrEmptyLine, HrSection, TOUCH } from "./hr-section";
 import { InputsPanel } from "./inputs-form";
+import { InvitePanel } from "./invite-panel";
+import { ProfileFormView, type ProfileFormViewProps, pendingDecision, profilePut } from "./my-profile";
 import { ManagersOnly } from "./people-directory";
 import { PersonEditDialog } from "./person-edit-dialog";
 import { TermsDialog, type TermsDraft, weeklyHoursText } from "./terms-dialog";
@@ -224,6 +238,132 @@ export function ProfileDetails({
         <Detail term="Notes">{person.notes || "—"}</Detail>
       </dl>
     </HrSection>
+  );
+}
+
+/**
+ * The Profile tab (managers): 07.21's Onboarding box first (invitation, account, profile progress), then the 07.19
+ * record fields unchanged, then the person's personal details when given (07.21-12, D-22, D-28).
+ */
+export function ProfileTabLayout({
+  onboarding,
+  details,
+  personal,
+}: {
+  onboarding: ReactNode;
+  details: ReactNode;
+  personal?: ReactNode;
+}) {
+  return (
+    <div className="grid gap-4" data-testid="hr-person-profile-tab">
+      {onboarding}
+      {details}
+      {personal ?? null}
+    </div>
+  );
+}
+
+/**
+ * Personal details (07.21-12, D-22, PD-06, PD-07): the person's profile fields as a manager edits them, the same form
+ * the person fills in My HR › Profile in manager mode. A save is confirmed at once, `via manager`, and listed in the
+ * person's history (who and how, never a value).
+ */
+export function PersonalDetailsView(props: Omit<ProfileFormViewProps, "mode">) {
+  return (
+    <section
+      aria-labelledby="hr-personal-details-heading"
+      className="grid gap-3"
+      data-testid="hr-personal-details"
+    >
+      <div className="grid gap-0.5 px-1">
+        <h2 id="hr-personal-details-heading" className="font-semibold text-[15px] tracking-tight">
+          Personal details
+        </h2>
+        <p className="text-muted-foreground text-sm">
+          What the person gave for HR. You can complete or correct it; they see who changed it.
+        </p>
+      </div>
+      <ProfileFormView {...props} mode="manager" />
+    </section>
+  );
+}
+
+/** The container: `GET|PUT /hr/people/:id/profile` (managers) and the viewer's own waiting summary about the person. */
+export function PersonalDetails({ personId, timeZone }: { personId: string; timeZone?: string | undefined }) {
+  const profile = usePersonProfile(personId);
+  const save = useSavePersonProfile(personId);
+  const decide = useDecideApproval();
+  const qc = useQueryClient();
+  const [base, setBase] = useState<HrProfileView | undefined>(undefined);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  /** The version the draft was loaded from (07.21 review WR-04). */
+  const [draftVersion, setDraftVersion] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [errors, setErrors] = useState<HrProfileError[]>([]);
+
+  // Newer server values replace an untouched draft; edits in progress stay (on the version they were loaded from).
+  if (profile.data && profile.data !== base) {
+    setBase(profile.data);
+    if (!dirty) {
+      setDraft({ ...profile.data.values });
+      setDraftVersion(profile.data.currentVersionId);
+    }
+  }
+
+  if (profile.isPending) return <Skeleton className="h-64 rounded-2xl" />;
+  if (profile.isError) {
+    return (
+      <SectionError
+        what="the personal details"
+        onRetry={() => void profile.refetch()}
+        retrying={profile.isFetching}
+      />
+    );
+  }
+  const view = profile.data;
+  const fieldErrors = profileFieldErrors(save.error);
+  return (
+    <PersonalDetailsView
+      view={view}
+      draft={draft}
+      errors={errors}
+      formError={save.isError && fieldErrors.length === 0 ? errorMessage(save.error) : null}
+      saving={save.isPending}
+      deciding={decide.isPending}
+      {...(timeZone ? { timeZone } : {})}
+      onDecide={(outcome) => {
+        if (!view.pending) return;
+        decide.mutate(pendingDecision(view.pending, outcome), {
+          onSuccess: (out) => {
+            if (out.status === "applied" || out.status === "approved") toast.success("Profile updated");
+            else if (out.status === "denied") toast.success("Summary turned down. Fix the values here.");
+            else toast.error("This summary is no longer waiting. Reload the page.");
+          },
+          onError: (err) => toast.error(errorMessage(err)),
+          onSettled: () => void qc.invalidateQueries({ queryKey: hrProfileKeys.all }),
+        });
+      }}
+      onChange={(key, value) => {
+        setDirty(true);
+        setDraft((d) => ({ ...d, [key]: value }));
+        setErrors((list) => list.filter((e) => e.key !== key));
+      }}
+      onSave={() =>
+        save.mutate(profilePut(view, draft, draftVersion), {
+          onSuccess: (saved) => {
+            setDirty(false);
+            setErrors([]);
+            setDraft({ ...saved.values });
+            setDraftVersion(saved.currentVersionId);
+            // The Onboarding box and the directory read the profile's state too.
+            void qc.invalidateQueries({ queryKey: hrKeys.person(personId) });
+            void qc.invalidateQueries({ queryKey: hrKeys.people });
+            toast.success(saved.state === "complete" ? "Saved. The profile is complete." : "Saved");
+          },
+          onError: (err) => setErrors(profileFieldErrors(err)),
+        })
+      }
+    />
   );
 }
 
@@ -462,12 +602,18 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
       <PersonHeader person={p} account={account} groupNames={groupNames} onEdit={() => setEditing(true)} />
       <PersonTabsNav personId={personId} current={tab} showInputs={showInputs} />
       {tab === "profile" ? (
-        <ProfileDetails
-          person={p}
-          account={account}
-          groupNames={groupNames}
-          currentPay={currentPay}
-          orgTimeZone={settings.data?.timeZone}
+        <ProfileTabLayout
+          onboarding={<InvitePanel personId={personId} timeZone={settings.data?.timeZone} />}
+          details={
+            <ProfileDetails
+              person={p}
+              account={account}
+              groupNames={groupNames}
+              currentPay={currentPay}
+              orgTimeZone={settings.data?.timeZone}
+            />
+          }
+          personal={<PersonalDetails personId={personId} timeZone={settings.data?.timeZone} />}
         />
       ) : null}
       {tab === "terms" ? (

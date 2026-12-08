@@ -1,12 +1,15 @@
-import type { HrHistory, HrLogEntry, HrPerson } from "@ocw/contracts";
+import type { HrHistory, HrLogEntry, HrPerson, HrProfileView } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { InvitePanelView } from "./invite-panel";
 import {
   LogList,
   PaymentsTable,
+  PersonalDetailsView,
   PersonHeader,
   PersonTabsNav,
   ProfileDetails,
+  ProfileTabLayout,
   parsePersonTab,
   personTabsFor,
 } from "./person-page";
@@ -269,5 +272,128 @@ describe("ProfileDetails", () => {
       <ProfileDetails person={person} account={null} groupNames={[]} orgTimeZone="Europe/Madrid" />,
     );
     expect(text(org)).toContain("Time zone Same as the organization (Europe/Madrid)");
+  });
+});
+
+describe("Personal details: a manager completes someone's profile (07.21-12, D-22, PD-06)", () => {
+  const view: HrProfileView = {
+    personId: ID(100),
+    displayName: "Blair Sample",
+    fields: [
+      { key: "legal_name", label: "Full legal name", kind: "text", required: true },
+      { key: "address", label: "Address", kind: "textarea", required: true },
+    ],
+    values: { legal_name: "Blair Q. Sample" },
+    state: "incomplete",
+    missing: ["Address"],
+    updatedAt: "2027-02-02T10:00:00.000Z",
+    updatedVia: "manager",
+    currentVersionId: ID(800),
+    pending: null,
+    canEdit: true,
+    versions: [
+      {
+        id: ID(800),
+        via: "manager",
+        state: "confirmed",
+        by: { userId: ID(900), agentId: null, label: "Alex Example" },
+        createdAt: "2027-02-02T10:00:00.000Z",
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <PersonalDetailsView
+      view={view}
+      draft={{ ...view.values }}
+      errors={[]}
+      onChange={() => {}}
+      onSave={() => {}}
+      saving={false}
+      onDecide={() => {}}
+      deciding={false}
+      timeZone="UTC"
+    />,
+  );
+
+  it("is the profile form in manager mode: labelled fields, the status, one Save (44 px on phones)", () => {
+    const t = text(html);
+    expect(t).toContain("Personal details");
+    expect(t).toContain("Blair Sample's profile");
+    expect(t).toContain("The person sees every change and who made it.");
+    expect(t).toContain("Missing: Address");
+    expect(labelFor(html, "hr-profile-legal_name")).toContain("Full legal name");
+    expect(html).toContain('value="Blair Q. Sample"');
+    expect(html).toMatch(
+      /data-testid="hr-profile-save"[^>]*class="[^"]*h-11|class="[^"]*h-11[^"]*"[^>]*data-testid="hr-profile-save"/,
+    );
+  });
+
+  it("lists the history with who changed it and how, never a value", () => {
+    const t = text(html);
+    expect(t).toContain("Alex Example");
+    expect(t).toContain("edited by an HR manager");
+    const history = html.slice(html.indexOf("hr-profile-history"));
+    expect(history).not.toContain("Blair Q. Sample");
+  });
+
+  it("says when the organization has no profile fields", () => {
+    const empty = renderToStaticMarkup(
+      <PersonalDetailsView
+        view={{ ...view, fields: [], values: {}, state: "no_fields", missing: [], canEdit: false }}
+        draft={{}}
+        errors={[]}
+        onChange={() => {}}
+        onSave={() => {}}
+        saving={false}
+        onDecide={() => {}}
+        deciding={false}
+      />,
+    );
+    expect(text(empty)).toContain("Personal details");
+    expect(text(empty)).toContain("Your organization has not set up profile fields yet.");
+  });
+});
+
+describe("the Profile tab (07.21-12, D-28)", () => {
+  it("shows the Onboarding box above the 07.19 record fields, which stay as they were", () => {
+    const html = renderToStaticMarkup(
+      <ProfileTabLayout
+        onboarding={
+          <InvitePanelView
+            view={{
+              personId: person.id,
+              invitation: { state: "none", issue: null, invitedAt: null, expiresAt: null, link: null },
+              linked: false,
+              profile: { state: "not_started", missing: ["Full legal name"] },
+              canInvite: true,
+              mailerAvailable: false,
+            }}
+            onInvite={() => {}}
+            onResend={() => {}}
+            onEmail={() => {}}
+            busy={null}
+            error={null}
+          />
+        }
+        details={<ProfileDetails person={person} account={null} groupNames={["LatAm"]} />}
+      />,
+    );
+    const onboarding = html.indexOf('data-testid="hr-onboarding"');
+    const details = html.indexOf('data-testid="hr-person-profile"');
+    expect(onboarding).toBeGreaterThan(-1);
+    expect(details).toBeGreaterThan(onboarding);
+    const t = text(html);
+    expect(t).toContain("Not invited");
+    for (const term of [
+      "Name",
+      "Workspace account",
+      "Status",
+      "Current pay",
+      "Start date",
+      "Groups",
+      "Notes",
+    ]) {
+      expect(t).toContain(term);
+    }
   });
 });

@@ -48,6 +48,7 @@ import { hrMe } from "./me";
 import { createPayRoute, listPayRoutes, patchPayRoute } from "./pay-routes";
 import { createPerson, findPerson, getPerson, patchPerson, requirePerson, setPersonGroups } from "./people";
 import { listPeopleWithTerms } from "./people-list";
+import { registerHrProfileRoutes } from "./profile-routes";
 import { registerHrProgressRoutes } from "./progress-routes";
 import { addRaiseRule, disableRaiseRule, listEffectiveRules } from "./rules";
 import { readHrSettings, writeHrSettings } from "./settings";
@@ -216,12 +217,13 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
   app.patch(
     "/hr/people/:id",
     { ...user, schema: { tags, params: IdParams, body: HrPersonPatch, response: { 200: HrPerson } } },
-    async (req) => asManager(req, (tx) => patchPerson(core, tx, req.params.id, req.body)),
+    async (req) => asManager(req, (tx) => patchPerson(core, tx, req.params.id, req.body, userOf(req))),
   );
   app.put(
     "/hr/people/:id/groups",
     { ...user, schema: { tags, params: IdParams, body: HrPersonGroupsPut, response: { 200: HrPerson } } },
-    async (req) => asManager(req, (tx) => setPersonGroups(core, tx, req.params.id, req.body.groupIds)),
+    async (req) =>
+      asManager(req, (tx) => setPersonGroups(core, tx, req.params.id, req.body.groupIds, userOf(req))),
   );
 
   // Terms (D-03): append-only; the person's member reads their own timeline.
@@ -322,4 +324,7 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
 
   // 07.19-14 (D-05, D-38, D-39): the money after Confirm: problems, progress, the operator's list and reopen.
   registerHrProgressRoutes(app, core, perms);
+
+  // 07.21 (D-21, D-22, PD-07, PD-08): profiles, the person's own and the managers'.
+  registerHrProfileRoutes(app, core, perms);
 }

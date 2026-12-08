@@ -1288,7 +1288,7 @@ CREATE POLICY hr_operator_mark ON app.hr_fundings AS RESTRICTIVE FOR UPDATE
 
 -- Payouts (D-39, PD-14, Pitfall 12): the operator (`operator_user_id`: the intermediary on a via route, the payer on a
 -- direct one) reads and marks the payouts they operate and cannot hand one to someone else; the paid person reads
--- their own and marks nothing. Creating and deleting one stays Confirm's and a reopen's (the write policies above).
+-- their own. Creating and deleting one stays Confirm's and a reopen's (the write policies above).
 DROP POLICY IF EXISTS hr_read ON app.hr_payouts;
 CREATE POLICY hr_read ON app.hr_payouts AS RESTRICTIVE FOR SELECT
   USING (nullif(current_setting('app.user_id', true), '') IS NULL
@@ -1296,33 +1296,76 @@ CREATE POLICY hr_read ON app.hr_payouts AS RESTRICTIVE FOR SELECT
          OR operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid
          OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_payouts.person_id
                     AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+-- Phase 07.21 (D-24, PD-10; ADR-0056) widened the 07.19 `hr_operator_mark` into `hr_user_update`: the operator updates
+-- the payouts they operate, and the paid person updates their own payout once it is `paid` (to answer its receipt).
+-- Which columns each of them may change is the trigger's (`app.hr_payout_immutable` below); another member updates
+-- nothing, and the paid person nothing on a payout that is not paid yet.
 DROP POLICY IF EXISTS hr_operator_mark ON app.hr_payouts;
-CREATE POLICY hr_operator_mark ON app.hr_payouts AS RESTRICTIVE FOR UPDATE
+DROP POLICY IF EXISTS hr_user_update ON app.hr_payouts;
+CREATE POLICY hr_user_update ON app.hr_payouts AS RESTRICTIVE FOR UPDATE
   USING (nullif(current_setting('app.user_id', true), '') IS NULL
          OR current_setting('app.hr_lens', true) = 'manage'
-         OR operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+         OR operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+         OR (status = 'paid'
+             AND EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_payouts.person_id
+                         AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid)))
   WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
          OR current_setting('app.hr_lens', true) = 'manage'
-         OR operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+         OR operator_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+         OR (status = 'paid'
+             AND EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_payouts.person_id
+                         AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid)));
 
 -- Code review WR-08: the operator policies above choose which rows an operator updates, not which columns. These
 -- BEFORE UPDATE triggers keep the money and routing columns of a payout or a funding as Confirm (or a manager) wrote
 -- them: a user's transaction without the HR lens (an operator's mark or problem) changes only the status, who and
 -- when, the note and the approval request. User-less transactions (Confirm, a reopen, the notify job) and the lens
 -- pass. A referential action (ON DELETE SET NULL of a deleted user's id) runs nested in its RI trigger
--- (`pg_trigger_depth() > 1`) and passes too. SECURITY INVOKER: reads settings only, never a table.
+-- (`pg_trigger_depth() > 1`) and passes too. SECURITY INVOKER (the funding trigger reads settings only).
+-- Phase 07.21 (D-24, PD-10, T-07.21-02-04/-05; 07.19 WR-08 extended): for a user without the lens, the mark columns
+-- (status, paid_at, paid_by, problem_note, request_id, card_message_id) change only when the caller is the payout's
+-- operator, and the receipt columns (receipt_status, received_at, received_note, receipt_attachment_id,
+-- receipt_request_id) only when the caller is the payout's person, on a payout that is and stays `paid`, not yet
+-- `received` (a problem may later become received; received is final), never back to no answer. A user who is both
+-- (an operator paid on their own route) gets both sets; the money and routing columns stay frozen for everyone. The
+-- recipient check reads `hr_people` under the caller's own policy (a member reads only their own person). The row's
+-- `id` is frozen with the money columns (07.21 review IN-03), for payouts and fundings alike.
 CREATE OR REPLACE FUNCTION app.hr_payout_immutable() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_me uuid := nullif(current_setting('app.user_id', true), '')::uuid;
 BEGIN
-  IF pg_trigger_depth() = 1
-     AND nullif(current_setting('app.user_id', true), '') IS NOT NULL
-     AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage'
-     AND (NEW.organization_id, NEW.month_id, NEW.route_id, NEW.person_id, NEW.confirmation_seq, NEW.payee_label,
-          NEW.operator_user_id, NEW.amount_minor, NEW.currency, NEW.created_at)
-         IS DISTINCT FROM
-         (OLD.organization_id, OLD.month_id, OLD.route_id, OLD.person_id, OLD.confirmation_seq, OLD.payee_label,
-          OLD.operator_user_id, OLD.amount_minor, OLD.currency, OLD.created_at) THEN
+  IF pg_trigger_depth() <> 1 OR v_me IS NULL OR coalesce(current_setting('app.hr_lens', true), '') = 'manage' THEN
+    RETURN NEW;
+  END IF;
+  IF (NEW.id, NEW.organization_id, NEW.month_id, NEW.route_id, NEW.person_id, NEW.confirmation_seq, NEW.payee_label,
+      NEW.operator_user_id, NEW.amount_minor, NEW.currency, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.id, OLD.organization_id, OLD.month_id, OLD.route_id, OLD.person_id, OLD.confirmation_seq, OLD.payee_label,
+      OLD.operator_user_id, OLD.amount_minor, OLD.currency, OLD.created_at) THEN
     RAISE EXCEPTION 'hr: operators only mark status' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (NEW.status, NEW.paid_at, NEW.paid_by, NEW.problem_note, NEW.request_id, NEW.card_message_id)
+     IS DISTINCT FROM (OLD.status, OLD.paid_at, OLD.paid_by, OLD.problem_note, OLD.request_id, OLD.card_message_id)
+     AND OLD.operator_user_id IS DISTINCT FROM v_me THEN
+    RAISE EXCEPTION 'hr: only the operator marks a payout' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (NEW.receipt_status, NEW.received_at, NEW.received_note, NEW.receipt_attachment_id, NEW.receipt_request_id)
+     IS DISTINCT FROM
+     (OLD.receipt_status, OLD.received_at, OLD.received_note, OLD.receipt_attachment_id, OLD.receipt_request_id) THEN
+    IF NOT EXISTS (SELECT 1 FROM app.hr_people p
+                    WHERE p.organization_id = OLD.organization_id AND p.id = OLD.person_id AND p.user_id = v_me) THEN
+      RAISE EXCEPTION 'hr: only the recipient answers a receipt' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF OLD.status <> 'paid' OR NEW.status <> 'paid' THEN
+      RAISE EXCEPTION 'hr: a receipt answers a paid payout' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF OLD.receipt_status = 'received' THEN
+      RAISE EXCEPTION 'hr: a received payout is final' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.receipt_status IS NULL THEN
+      RAISE EXCEPTION 'hr: a receipt is received or a problem' USING ERRCODE = 'insufficient_privilege';
+    END IF;
   END IF;
   RETURN NEW;
 END
@@ -1333,11 +1376,11 @@ BEGIN
   IF pg_trigger_depth() = 1
      AND nullif(current_setting('app.user_id', true), '') IS NOT NULL
      AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage'
-     AND (NEW.organization_id, NEW.month_id, NEW.route_id, NEW.confirmation_seq, NEW.payer_user_id,
+     AND (NEW.id, NEW.organization_id, NEW.month_id, NEW.route_id, NEW.confirmation_seq, NEW.payer_user_id,
           NEW.intermediary_user_id, NEW.currency, NEW.counter_value_minor, NEW.commission_minor, NEW.total_minor,
           NEW.fx_rate_id, NEW.created_at)
          IS DISTINCT FROM
-         (OLD.organization_id, OLD.month_id, OLD.route_id, OLD.confirmation_seq, OLD.payer_user_id,
+         (OLD.id, OLD.organization_id, OLD.month_id, OLD.route_id, OLD.confirmation_seq, OLD.payer_user_id,
           OLD.intermediary_user_id, OLD.currency, OLD.counter_value_minor, OLD.commission_minor, OLD.total_minor,
           OLD.fx_rate_id, OLD.created_at) THEN
     RAISE EXCEPTION 'hr: operators only mark status' USING ERRCODE = 'insufficient_privilege';
@@ -1845,3 +1888,107 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.due_hr_time_orgs(integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.due_hr_time_orgs(integer) TO ocw_app;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 07.21 HR onboarding and agenda (ADR-0056; D-21, D-24, D-25, D-40, PD-07, PD-08, PD-10, PD-12). Layered ON TOP of the
+-- tenant loop like the 07.19 and 07.20 sections: every policy here is RESTRICTIVE (ANDs with `tenant_isolation`, never
+-- widens), keyed on the same three predicates (user-less, the HR lens, me). The recipient-only receipt rule lives with
+-- the 07.19 payout objects it widens (`hr_user_update` and `app.hr_payout_immutable` above).
+
+-- Append-only history (D-21, D-40, PD-07, PD-11): a profile version and an agenda run are never updated or deleted (a
+-- change is a new version; a run is a once-only marker); an import is never deleted (it is discarded); TRUNCATE ignores
+-- RLS, so the app role truncates none of the four.
+REVOKE UPDATE, DELETE, TRUNCATE ON app.hr_person_profile, app.hr_agenda_runs FROM ocw_app;
+REVOKE DELETE, TRUNCATE ON app.hr_imports FROM ocw_app;
+REVOKE TRUNCATE ON app.hr_import_templates FROM ocw_app;
+
+-- Managers' tables (D-25, D-40, PD-11, PD-12; T-07.21-02-06): imports (their previews carry names and amounts),
+-- templates and agenda runs are read and written only through the lens or by a user-less transaction (jobs), never by
+-- a member. Separate per command, as 07.19's.
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['hr_imports', 'hr_import_templates', 'hr_agenda_runs'] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS hr_read ON app.%I', t);
+    EXECUTE format('DROP POLICY IF EXISTS hr_manage_insert ON app.%I', t);
+    EXECUTE format('DROP POLICY IF EXISTS hr_manage_update ON app.%I', t);
+    EXECUTE format('DROP POLICY IF EXISTS hr_manage_delete ON app.%I', t);
+    EXECUTE format(
+      'CREATE POLICY hr_read ON app.%I AS RESTRICTIVE FOR SELECT '
+      'USING (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+    EXECUTE format(
+      'CREATE POLICY hr_manage_insert ON app.%I AS RESTRICTIVE FOR INSERT '
+      'WITH CHECK (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+    EXECUTE format(
+      'CREATE POLICY hr_manage_update ON app.%I AS RESTRICTIVE FOR UPDATE '
+      'USING (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'') '
+      'WITH CHECK (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+    EXECUTE format(
+      'CREATE POLICY hr_manage_delete ON app.%I AS RESTRICTIVE FOR DELETE '
+      'USING (nullif(current_setting(''app.user_id'', true), '''') IS NULL '
+      'OR current_setting(''app.hr_lens'', true) = ''manage'')', t);
+  END LOOP;
+END
+$$;
+
+-- Profile versions (D-21, D-22, PD-07, PD-08; T-07.21-02-01, -03): read by the person whose `hr_people.user_id` is the
+-- caller, by the lens and by user-less transactions; never by an operator or another member. A person adds versions
+-- only of their own person, only as themselves (`created_by`), and only of three shapes: their panel save (confirmed
+-- at once, no agent, no approval), an agent's proposal (proposed), or their confirmation of a proposal (confirmed,
+-- naming it). A manager's edit and an import (`via manager` / `import`) are the lens's or a job's (the guard below).
+DROP POLICY IF EXISTS hr_own_read ON app.hr_person_profile;
+DROP POLICY IF EXISTS hr_own_insert ON app.hr_person_profile;
+CREATE POLICY hr_own_read ON app.hr_person_profile AS RESTRICTIVE FOR SELECT
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_person_profile.person_id
+                    AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+CREATE POLICY hr_own_insert ON app.hr_person_profile AS RESTRICTIVE FOR INSERT
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR current_setting('app.hr_lens', true) = 'manage'
+         OR (created_by = nullif(current_setting('app.user_id', true), '')::uuid
+             AND ((via = 'panel' AND state = 'confirmed' AND confirms IS NULL
+                   AND created_by_agent_id IS NULL AND approval_request_id IS NULL)
+                  OR (via = 'agent' AND state = 'proposed' AND confirms IS NULL)
+                  OR (via = 'agent' AND state = 'confirmed' AND confirms IS NOT NULL))
+             AND EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_person_profile.person_id
+                         AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid)));
+
+-- Profile integrity (D-21, PD-07; T-07.21-02-03). BEFORE INSERT, for everyone (the lens included): a confirmation names
+-- a `proposed` version of the same person that no other version confirmed yet. A user's transaction without the lens
+-- never writes a manager's edit or an import (`via manager` / `import`). SECURITY INVOKER: it reads the named proposal
+-- under the caller's own policies, so a member never even sees another person's versions.
+CREATE OR REPLACE FUNCTION app.hr_profile_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_person uuid;
+  v_state text;
+BEGIN
+  IF NEW.via IN ('manager', 'import')
+     AND nullif(current_setting('app.user_id', true), '') IS NOT NULL
+     AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage' THEN
+    RAISE EXCEPTION 'hr: a manager writes this profile version' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.confirms IS NOT NULL THEN
+    SELECT v.person_id, v.state INTO v_person, v_state FROM app.hr_person_profile v
+     WHERE v.organization_id = NEW.organization_id AND v.id = NEW.confirms;
+    IF NOT FOUND OR v_person <> NEW.person_id OR v_state <> 'proposed' THEN
+      RAISE EXCEPTION 'hr: a confirmation names a proposed version of the same person'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM app.hr_person_profile v
+                WHERE v.organization_id = NEW.organization_id AND v.confirms = NEW.confirms) THEN
+      RAISE EXCEPTION 'hr: this proposal is already confirmed' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.hr_profile_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER hr_profile_guard BEFORE INSERT ON app.hr_person_profile
+  FOR EACH ROW EXECUTE FUNCTION app.hr_profile_guard();

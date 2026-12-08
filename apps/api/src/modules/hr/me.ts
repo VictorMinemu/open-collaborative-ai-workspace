@@ -8,7 +8,7 @@ import { listTerms } from "./terms";
  * Phase 07.19 (D-01, D-03, D-24; ADR-0054): My HR, the caller's own record. Everything here runs as the caller, never
  * under the HR lens: RLS returns only the person linked to their account and that person's terms, ledger lines and
  * payouts, so another person's data cannot leak even through a bug in a filter. A member without a record gets
- * `{ person: null }`.
+ * `{ person: null }`. 07.21 (D-24, D-28): each payment carries its receipt state, and My HR whether it can be answered.
  */
 
 /** How many payouts My HR lists (the contract's bound). */
@@ -57,6 +57,8 @@ export async function personPayments(
       currency: hrPayouts.currency,
       status: hrPayouts.status,
       paidAt: hrPayouts.paidAt,
+      receiptStatus: hrPayouts.receiptStatus,
+      receivedAt: hrPayouts.receivedAt,
       createdAt: hrPayouts.createdAt,
     })
     .from(hrPayouts)
@@ -91,6 +93,8 @@ export async function personPayments(
       currency: p.currency as HrCurrency,
       status: p.status as HrMyPayment["status"],
       paidAt: p.paidAt === null ? null : new Date(p.paidAt).toISOString(),
+      receiptStatus: p.receiptStatus,
+      receivedAt: p.receivedAt === null ? null : new Date(p.receivedAt).toISOString(),
       createdAt: p.createdAt,
     });
   }
@@ -102,6 +106,15 @@ export async function personPayments(
   );
   return out.slice(0, limit).map(({ createdAt: _createdAt, ...payment }) => payment);
 }
+
+/**
+ * 07.21 (D-24, D-28, PD-10): one of the caller's OWN payments with whether they may answer its receipt now: paid and
+ * not yet received (unanswered, or a problem that may still become received). Only for the recipient's own record.
+ */
+export const withCanAnswer = (p: HrMyPayment): HrMyPayment => ({
+  ...p,
+  canAnswer: p.status === "paid" && p.receiptStatus !== "received",
+});
 
 /** `GET /hr/me`: the caller's own person, the terms in force today (HR time zone) and their last payments. */
 export async function hrMe(tx: Tx, userId: string): Promise<HrMe> {
@@ -115,6 +128,6 @@ export async function hrMe(tx: Tx, userId: string): Promise<HrMe> {
   return {
     person,
     currentTerms: termsInForce(await listTerms(tx, person.id), await hrToday(tx)),
-    payments: await personPayments(tx, person.id),
+    payments: (await personPayments(tx, person.id)).map(withCanAnswer),
   };
 }

@@ -31,7 +31,7 @@ const fundingReceive: AgentCardHrRow = {
   kind: "funding_receive",
   id: ID(1),
   label: "Funding from Avery Payer",
-  amountText: "2,482.56 EUR",
+  amountText: "7,640.94 EUR",
   status: "pending",
   approvalId: ID(11),
   actionHash: HASH("a"),
@@ -49,7 +49,7 @@ const openPayout: AgentCardHrRow = {
   kind: "payout",
   id: ID(3),
   label: "Luca Moreno",
-  amountText: "5,229.07 USD",
+  amountText: "7,024.50 USD",
   status: "pending",
   approvalId: ID(13),
   actionHash: HASH("b"),
@@ -70,14 +70,14 @@ function hrLink(over: Partial<AgentCardHrLink> = {}): AgentCardHrLink {
 }
 
 const SUMMARY =
-  "Avery Payer sent you 2,482.56 EUR for December 2026. Please confirm you received it, then send: Lena Ortiz 1,240.00 USD, Luca Moreno 5,229.07 USD. Mark each one paid below.";
+  "Avery Payer sent you 7,640.94 EUR for December 2026. Please confirm you received it, then send: Lena Ortiz 1,240.00 USD, Luca Moreno 7,024.50 USD. Mark each one paid below.";
 
 function hrCard(over: Partial<AgentCard> = {}, link: Partial<AgentCardHrLink> = {}): AgentCard {
   return {
     kind: "hr",
     title: "Funding and payouts · Provider · December 2026",
     fields: [
-      { label: "Funding", value: "2,482.56 EUR from Avery Payer" },
+      { label: "Funding", value: "7,640.94 EUR from Avery Payer" },
       { label: "Payouts", value: "2 people: 8,264.50 USD" },
     ],
     status: "pending",
@@ -154,12 +154,12 @@ describe("the hr step card (tracer, D-05, D-39, PD-23)", () => {
 
     const receive = rowOf(html, fundingReceive.id);
     expect(receive).toContain("Funding from Avery Payer");
-    expect(receive).toContain("2,482.56 EUR");
+    expect(receive).toContain("7,640.94 EUR");
     expect(buttons(receive).map(buttonText)).toEqual(["Received", "There is a problem"]);
 
     const open = rowOf(html, openPayout.id);
     expect(open).toContain("Luca Moreno");
-    expect(open).toContain("5,229.07 USD");
+    expect(open).toContain("7,024.50 USD");
     expect(buttons(open).map(buttonText)).toEqual(["Paid", "There is a problem"]);
 
     const done = rowOf(html, paidPayout.id);
@@ -176,8 +176,8 @@ describe("the hr step card (tracer, D-05, D-39, PD-23)", () => {
       expect(b).toContain("max-lg:h-11");
       expect(buttonText(b).length).toBeGreaterThan(0);
     }
-    expect(open[0]).toContain('aria-label="Paid: Luca Moreno, 5,229.07 USD"');
-    expect(open[1]).toContain('aria-label="There is a problem: Luca Moreno, 5,229.07 USD"');
+    expect(open[0]).toContain('aria-label="Paid: Luca Moreno, 7,024.50 USD"');
+    expect(open[1]).toContain('aria-label="There is a problem: Luca Moreno, 7,024.50 USD"');
   });
 
   it("the server's sentence stays visible above the rows, once for screen readers", () => {

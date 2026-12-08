@@ -7,8 +7,19 @@ import {
   type HrEngineInput,
   HrEngineOutput,
   type HrFxSource,
+  HrImportPreview,
+  importExplanation,
 } from "@ocw/contracts";
-import { hrFundings, hrFxRates, hrMonths, hrPayouts, hrPayRoutes, hrQuestions, withSavepoint } from "@ocw/db";
+import {
+  hrFundings,
+  hrFxRates,
+  hrImports,
+  hrMonths,
+  hrPayouts,
+  hrPayRoutes,
+  hrQuestions,
+  withSavepoint,
+} from "@ocw/db";
 import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
@@ -50,8 +61,12 @@ export interface HrNotifyData {
   /** Null only for a manager's question (`step: "question"`). */
   monthId: string | null;
   routeId: string | null;
-  step: HrNotifyStep | "question";
+  /** 07.21 (PD-09, PD-12): `import_preview` posts the import's explanation in its creator's DM (`importId`). */
+  step: HrNotifyStep | "question" | "import_preview";
   questionId: string | null;
+  importId?: string;
+  /** 07.21 review WR-02: the preview an `import_preview` job explains (a superseded one posts nothing). */
+  previewHash?: string;
 }
 
 export interface NotifyDeps {
@@ -70,7 +85,7 @@ export function ordinal(day: number): string {
   return `${day}${{ 1: "st", 2: "nd", 3: "rd" }[day % 10] ?? "th"}`;
 }
 
-/** `Lena Ortiz 1,240.00 USD, Luca Moreno 5,229.07 USD` (by label, then id). */
+/** `Lena Ortiz 1,240.00 USD, Luca Moreno 7,024.50 USD` (by label, then id). */
 export function payoutList(
   payouts: ReadonlyArray<Pick<PayoutRow, "id" | "payeeLabel" | "amountMinor" | "currency">>,
 ) {
@@ -207,10 +222,92 @@ async function postQuestion(deps: NotifyDeps, data: HrNotifyData & { questionId:
   });
 }
 
+/** The pointer after an import's explanation: where the manager reviews and confirms it. */
+export const IMPORT_PREVIEW_POINTER = "Review it and confirm it in HR › People › Import.";
+
+/**
+ * The `import_preview` step (07.21-14; D-25, D-27, PD-08, PD-09, PD-12): the import's stored preview, explained in the
+ * words `importExplanation` composes from it (counts, period labels, codes: never a name, a header, a concept or a
+ * cell, because the HR agent's model reads that DM, T-07.21-14-07), posted as the HR agent with no turn in the 1:1 DM
+ * of the manager who started the import, with a pointer to the panel. Read user-less; the idempotency key
+ * `hr:import_preview:<importId>:<previewHash>` posts each preview once (a new preview posts its new explanation). An
+ * import no longer previewed posts nothing. A refused post (no agent, the Bots module off) is audited
+ * `hr.import_unposted { importId, code }` and never fails the job: the panel shows the same preview.
+ */
+async function postImportPreview(
+  deps: NotifyDeps,
+  data: { organizationId: string; importId: string; previewHash?: string | undefined },
+) {
+  await deps.core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
+    const [imp] = await tx.select().from(hrImports).where(eq(hrImports.id, data.importId)).limit(1);
+    if (imp?.status !== "previewed" || imp.previewHash === null || imp.createdBy === null) return;
+    // Review WR-02: a job for a preview the manager has since replaced posts nothing.
+    if (data.previewHash !== undefined && data.previewHash !== imp.previewHash) return;
+    const parsed = HrImportPreview.safeParse(imp.preview);
+    if (!parsed.success) return;
+    const target = imp.createdBy;
+    const unposted = (code: string) =>
+      deps.core.audit.record(tx, {
+        action: "hr.import_unposted",
+        resourceType: "hr_import",
+        resourceId: imp.id,
+        result: "error",
+        metadata: { importId: imp.id, code: code.slice(0, 64) },
+      });
+    const settings = await readHrSettingsRow(tx);
+    const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+    if (!agentId) return unposted("no_agent");
+    const body = `${importExplanation(parsed.data)}\n\n${IMPORT_PREVIEW_POINTER}`;
+    const posted = await withSavepoint(
+      tx,
+      async (sp) => {
+        try {
+          const dm = await ensureAgentDm(
+            sp,
+            { audit: deps.core.audit, realtime: deps.core.realtime, perms: deps.perms },
+            { agentId, userId: target },
+          );
+          const msg = await deps.core.chatAgent.postAgentMessageIn(sp, {
+            agentId,
+            conversationId: dm.conversationId,
+            threadRootId: null,
+            body,
+            idempotencyKey: `hr:import_preview:${imp.id}:${imp.previewHash}`,
+            onBehalfOfUserId: target,
+          });
+          return { ok: true as const, messageId: msg.messageId };
+        } catch (err) {
+          if (err instanceof HttpError) return { ok: false as const, code: err.code };
+          throw err;
+        }
+      },
+      (r) => r.ok,
+    );
+    if (!posted.ok) return unposted(posted.code);
+    await deps.core.audit.record(tx, {
+      action: "hr.notified",
+      resourceType: "hr_import",
+      resourceId: imp.id,
+      agentId,
+      metadata: { importId: imp.id, step: "import_preview", messageId: posted.messageId },
+    });
+  });
+}
+
 /** The `hr.notify` job (see the file comment); the `question` step is a manager's question (07.19-17). */
 export async function runNotify(deps: NotifyDeps, data: HrNotifyData): Promise<void> {
   if (data.step === "question") {
     if (data.questionId !== null) await postQuestion(deps, { ...data, questionId: data.questionId });
+    return;
+  }
+  if (data.step === "import_preview") {
+    if (data.importId !== undefined) {
+      await postImportPreview(deps, {
+        organizationId: data.organizationId,
+        importId: data.importId,
+        previewHash: data.previewHash,
+      });
+    }
     return;
   }
   if (data.routeId === null || data.monthId === null) return;

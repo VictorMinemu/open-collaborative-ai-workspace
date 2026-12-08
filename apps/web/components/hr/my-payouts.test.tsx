@@ -20,9 +20,9 @@ const funding = (f: Partial<HrFundingProgress> = {}): HrFundingProgress => ({
   id: ID(1),
   status: "pending",
   currency: "EUR",
-  counterValueMinor: 247039,
-  commissionMinor: 3661,
-  totalMinor: 248256,
+  counterValueMinor: 760293,
+  commissionMinor: 3801,
+  totalMinor: 764094,
   sentAt: null,
   receivedAt: null,
   problemNote: null,
@@ -85,10 +85,10 @@ describe("My payouts", () => {
     });
     expect(stepTitle(step({}))).toBe("December 2026 · Provider");
     expect(text(html)).toContain("December 2026 · Provider");
-    expect(text(html)).toContain("Send 2,482.56 EUR to Iris Relay");
+    expect(text(html)).toContain("Send 7,640.94 EUR to Iris Relay");
     const row = rowOf(html, f.id);
     expect(row).toContain("Funding to Iris Relay");
-    expect(row).toContain("2,482.56 EUR");
+    expect(row).toContain("7,640.94 EUR");
     expect(buttonTexts(row)).toEqual(["Sent", "There is a problem"]);
     expect(html).not.toContain('data-testid="hr-payouts"');
     expect(html).not.toContain(NOTHING_TO_PAY_LINE);
@@ -167,6 +167,30 @@ describe("My payouts", () => {
     expect(hrPayoutsHeading(myStepRows(step({ payouts: [payout(6, { status: "void" })] }), TZ))).toBe(
       "Payouts — 0 of 0 paid",
     );
+  });
+
+  it("07.21-15: a paid payout says what its recipient answered, with their note on a problem", () => {
+    const paidAt = "2026-12-27T09:00:00.000Z";
+    const rows = myStepRows(
+      step({
+        payouts: [
+          payout(7, { status: "paid", paidAt, receiptStatus: "received", receivedAt: paidAt }),
+          payout(8, { status: "paid", paidAt, receiptStatus: "problem", receiptNote: "Only part arrived" }),
+          payout(9, { status: "paid", paidAt, receiptStatus: "problem", receiptNote: null }),
+          payout(10, { status: "paid", paidAt, receiptStatus: null }),
+          payout(11, { status: "paid", paidAt }),
+        ],
+      }),
+      TZ,
+    );
+    expect(rows.map((r) => r.statusText)).toEqual([
+      "Paid ✓ 27 Dec · Received ✓",
+      "Paid ✓ 27 Dec · Problem reported: “Only part arrived”",
+      "Paid ✓ 27 Dec · Problem reported",
+      "Paid ✓ 27 Dec",
+      "Paid ✓ 27 Dec",
+    ]);
+    expect(rows.every((r) => r.status === "done")).toBe(true);
   });
 
   it("newest month first, as the API orders them", () => {

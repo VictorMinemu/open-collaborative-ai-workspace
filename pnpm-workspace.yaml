@@ -7,6 +7,13 @@ saveExact: true
 minimumReleaseAge: 10080
 engineStrict: true
 
+# 07.21 PD-01 (ADR-0056): exceljs 4.4.0 pins old transitive versions with advisories (unzipper Zip Slip, uuid buffer
+# bounds). Both sit on exceljs's streaming paths, which we never call (in-memory load/writeBuffer only, enforced by
+# Semgrep `ocw.exceljs-in-memory`); pinned to fixed versions anyway.
+overrides:
+  "exceljs>unzipper": 0.12.5
+  "exceljs>uuid": 11.1.1
+
 # Lifecycle scripts are blocked by default; allow only what the stack needs.
 allowBuilds:
   esbuild: true

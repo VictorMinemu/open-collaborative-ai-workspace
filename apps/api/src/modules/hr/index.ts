@@ -1,12 +1,17 @@
 import type { ApiModule, App, Core } from "../../core";
 import type { ApprovalService } from "../approval";
+import type { ObjectStorage } from "../artifact";
+import type { InvitationService } from "../identity";
 import { createPermissionService } from "../organization";
 import type { OnlineSet } from "../realtime";
 import { registerHrAbsenceRoutes } from "./absence-routes";
 import { createHrAgentService, type HrAgentService } from "./agent-service";
 import { registerHrDecisions } from "./decisions";
+import { registerHrImportRoutes } from "./imports";
+import { registerHrInviteRoutes } from "./invite-routes";
 import { registerHrJobs } from "./jobs";
 import { registerHrMonthRoutes } from "./month-routes";
+import { registerHrReceiptRoutes } from "./receipts";
 import { registerHrRoutes } from "./routes";
 import { registerHrTimeRoutes } from "./time-routes";
 
@@ -29,6 +34,19 @@ export interface HrModuleDeps {
    * someone's presence only when they are not online.
    */
   online: Pick<OnlineSet, "onlineUserIds">;
+  /**
+   * 07.21-03 (D-20, PD-03): identity's invitation service (the app builds ONE and shares it). The `hr.onboarding_notify`
+   * invite step creates a confirmed hire's invitation through it, as the deciding manager, outside any HR transaction.
+   */
+  invitations: Pick<
+    InvitationService,
+    "createInvitation" | "findPending" | "getInvitation" | "revokeInvitation"
+  >;
+  /**
+   * 07.21-09 (D-24, PD-10): the attachments' object storage (null when not configured): the receipt image route
+   * streams the recipient's own upload from it (503 `attachments_disabled` without it), never a copy.
+   */
+  storage: ObjectStorage | null;
 }
 
 export interface HrModule {
@@ -46,7 +64,12 @@ export interface HrModule {
 export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
   const perms = createPermissionService(core);
   registerHrDecisions(core, deps.approvals, { perms });
-  registerHrJobs(core, { approvals: deps.approvals, perms, online: deps.online });
+  registerHrJobs(core, {
+    approvals: deps.approvals,
+    perms,
+    online: deps.online,
+    invitations: deps.invitations,
+  });
   return {
     agent: createHrAgentService(core, perms),
     module: {
@@ -58,6 +81,12 @@ export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
         registerHrTimeRoutes(app, core, perms, deps.approvals);
         // 07.20-09 (D-28 … D-30): time off, policies and holiday calendars.
         registerHrAbsenceRoutes(app, core, perms, { approvals: deps.approvals });
+        // 07.21-09 (D-04, D-24, PD-10): the recipient's receipt answer and the receipt image.
+        registerHrReceiptRoutes(app, core, perms, { approvals: deps.approvals, storage: deps.storage });
+        // 07.21-14 (D-05, D-25, D-42, PD-12): history in from Excel through a preview the HR agent explains.
+        registerHrImportRoutes(app, core, perms, { storage: deps.storage });
+        // 07.21-12 (D-20, D-43, PD-03, PD-05): invitations and onboarding progress from HR › People.
+        registerHrInviteRoutes(app, core, perms, { invitations: deps.invitations });
       },
     },
   };
