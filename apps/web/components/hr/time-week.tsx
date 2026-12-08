@@ -10,7 +10,7 @@ import {
 } from "@ocw/contracts";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,7 @@ import {
 } from "@/lib/hr-time-format";
 import { type TimeWeekQuery, useTimeWeek } from "@/lib/hr-time-queries";
 import { cn } from "@/lib/utils";
+import { DaySheet } from "./day-sheet";
 import { HrSection, NATIVE_SELECT, TOUCH } from "./hr-section";
 import { DayTagBadge } from "./my-time";
 import { ManagersOnly } from "./people-directory";
@@ -123,6 +124,16 @@ function CellTags({ cell }: { cell: HrTimeCell }) {
         Holiday
       </Badge>,
     );
+  }
+  // Pitfall 12, T-07.20-16-04: a changed day is never silent in the grid.
+  if (cell.review) {
+    tags.push(
+      <Badge key="review" variant="warning" data-testid="hr-time-tag-review">
+        Review
+      </Badge>,
+    );
+  } else if (cell.corrected) {
+    tags.push(<DayTagBadge key="corrected" tag="corrected" />);
   }
   return tags.length > 0 ? <span className="flex flex-wrap justify-center gap-0.5">{tags}</span> : null;
 }
@@ -381,6 +392,7 @@ function WeekSkeleton() {
  */
 export function TimeWeek({ start, groupId, only, personId }: TimeWeekQuery) {
   const router = useRouter();
+  const [open, setOpen] = useState<{ personId: string; date: string } | null>(null);
   const groups = useHrGroups();
   const week = useTimeWeek({ start, groupId, only, personId });
 
@@ -411,19 +423,29 @@ export function TimeWeek({ start, groupId, only, personId }: TimeWeekQuery) {
   }
   const shown: TimeWeekQuery = { start: week.data.start, groupId, only, personId };
   return (
-    <TimeWeekView
-      data={week.data}
-      groups={(groups.data ?? []).filter((g) => g.archivedAt === null)}
-      groupId={groupId}
-      only={only}
-      personFiltered={personId !== null}
-      thisWeek={weekStart(week.data.today)}
-      stale={week.isPlaceholderData}
-      onWeek={(s) => go({ ...shown, start: s })}
-      onGroup={(g) => go({ ...shown, groupId: g })}
-      onOnly={(o) => go({ ...shown, only: o })}
-      onShowEveryone={() => go({ ...shown, personId: null })}
-      onOpen={() => {}}
-    />
+    <>
+      <TimeWeekView
+        data={week.data}
+        groups={(groups.data ?? []).filter((g) => g.archivedAt === null)}
+        groupId={groupId}
+        only={only}
+        personFiltered={personId !== null}
+        thisWeek={weekStart(week.data.today)}
+        stale={week.isPlaceholderData}
+        onWeek={(s) => go({ ...shown, start: s })}
+        onGroup={(g) => go({ ...shown, groupId: g })}
+        onOnly={(o) => go({ ...shown, only: o })}
+        onShowEveryone={() => go({ ...shown, personId: null })}
+        onOpen={(p, d) => setOpen({ personId: p, date: d })}
+      />
+      {/* D-21, D-33: Punches · History with Correct and Approve/Reject; a correction or a decision invalidates
+          `hrTimeKeys.all`, so this grid refetches. */}
+      <DaySheet
+        personId={open?.personId ?? null}
+        date={open?.date ?? null}
+        mode="manager"
+        onClose={() => setOpen(null)}
+      />
+    </>
   );
 }
