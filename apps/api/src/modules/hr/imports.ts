@@ -8,10 +8,13 @@ import {
   HrImportParsed,
   HrImportPreviewRequest,
   HrImportPreviewResult,
+  HrImportTemplate,
+  HrImportTemplateCreate,
   IdParams,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
+import { z } from "zod";
 import { type App, type Core, tenant } from "../../core";
 import type { ObjectStorage } from "../artifact";
 import { orgResource, type PermissionService } from "../organization";
@@ -19,10 +22,13 @@ import { requireHrManager, userOf, withHrLens } from "./access";
 import {
   applyImport,
   createImport,
+  deleteTemplate,
   discardImport,
   type ImportDeps,
+  listTemplates,
   previewImport,
   purgeImportFile,
+  saveTemplate,
 } from "./import-service";
 
 /**
@@ -35,6 +41,7 @@ import {
  * - `POST /hr/imports/:id/preview { mapping, resolutions, fileBase64? }`: the preview, its hash and the explanation.
  * - `POST /hr/imports/:id/apply { previewHash }`: Confirm.
  * - `POST /hr/imports/:id/discard`: ends it unapplied.
+ * - `GET|POST /hr/import-templates`, `DELETE /hr/import-templates/:id`: saved mappings, one name per organization.
  * An applied or discarded import's stored workbook is deleted once its transaction committed (PD-17).
  */
 
@@ -161,5 +168,21 @@ export function registerHrImportRoutes(
       if (out.file) await purgeImportFile(svc, out.file);
       return out.discarded;
     },
+  );
+
+  app.get(
+    "/hr/import-templates",
+    { ...user, schema: { tags, response: { 200: z.array(HrImportTemplate) } } },
+    async (req) => asManager(req)((tx) => listTemplates(tx)),
+  );
+  app.post(
+    "/hr/import-templates",
+    { ...user, schema: { tags, body: HrImportTemplateCreate, response: { 200: HrImportTemplate } } },
+    async (req) => asManager(req)((tx) => saveTemplate(core, tx, req.body, userOf(req))),
+  );
+  app.delete(
+    "/hr/import-templates/:id",
+    { ...user, schema: { tags, params: IdParams, response: { 200: z.strictObject({ id: z.uuid() }) } } },
+    async (req) => asManager(req)((tx) => deleteTemplate(core, tx, req.params.id)),
   );
 }
