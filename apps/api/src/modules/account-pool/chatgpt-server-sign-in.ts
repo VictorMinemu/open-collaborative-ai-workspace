@@ -51,8 +51,12 @@ export const chatgptServerSignInKey = (flowId: string) => `ocw:account-pool:chat
 /** The loopback port a sign-in lands on when the admin does not choose one (Codex's and the member flow's). */
 const DEFAULT_REDIRECT_PORT = 1455;
 
-/** Scopes granted when the token answer omits `scope` (RFC 6749: then it equals the request). */
-const REQUESTED_SCOPES = CHATGPT_SCOPES.split(" ");
+/**
+ * Scopes granted when the token answer omits `scope` (RFC 6749: then it equals the request). A function, never a
+ * load-time constant: `model-gateway` → `agent` → `account-pool` is an import cycle, so `CHATGPT_SCOPES` is not yet
+ * defined while this file loads in a graph that entered through `model-gateway` (`load-order.test.ts`).
+ */
+const requestedScopes = (): string[] => CHATGPT_SCOPES.split(" ");
 
 const FlowRecord = z.object({
   organizationId: z.string(),
@@ -228,7 +232,7 @@ export function createChatgptServerSignIns(core: Core) {
     } catch {
       return refuse(badRequest(MESSAGES.not_verified, "code_refused"), "id_token_invalid");
     }
-    const scopes = tokens.scopes ?? REQUESTED_SCOPES;
+    const scopes = tokens.scopes ?? requestedScopes();
     if (!scopes.includes(PLAN_SCOPE))
       return refuse(conflict(MESSAGES.plan_usage_disabled, "plan_usage_disabled"), "plan_usage_disabled");
 
