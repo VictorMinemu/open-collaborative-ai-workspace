@@ -99,7 +99,14 @@ export async function runOnboardingStart(
           const rows = await sp
             .update(hrPeople)
             .set({ userId: data.userId, inviteIssue: null })
-            .where(and(eq(hrPeople.invitationId, data.invitationId), isNull(hrPeople.userId)))
+            .where(
+              and(
+                eq(hrPeople.invitationId, data.invitationId),
+                isNull(hrPeople.userId),
+                // Code review WR-10: a person who left is never linked (their HR record stays theirs alone to read).
+                ne(hrPeople.status, "left"),
+              ),
+            )
             .returning({ id: hrPeople.id });
           return { ok: true as const, personId: rows[0]?.id ?? null };
         } catch (err) {

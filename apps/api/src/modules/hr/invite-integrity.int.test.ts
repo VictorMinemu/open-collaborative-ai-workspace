@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
-import { addMember, addPerson, hire } from "../../testing-hr";
+import { acceptInvite, addMember, addPerson, hire } from "../../testing-hr";
 import { type HrAgentStack, type Json, startHrAgentStack } from "../../testing-hr-agent";
 
 /**
@@ -88,5 +88,45 @@ describe("one address, one person (WR-07)", () => {
     const pending = (await invitationsFor(emails)).filter((i) => i.status === "pending");
     expect(pending).toHaveLength(1);
     expect((await personRow(cy)).invitation_id).toBe(pending[0]!.id);
+  });
+});
+
+describe("a person who left (WR-10)", () => {
+  it("setting a person with a pending invitation to left revokes it, audited; their sign-up links nothing", async () => {
+    const dee = (await addPerson(s.admin, { displayName: "Dee Field", startDate: "2026-01-01" }))
+      .id as string;
+    expect((await invite(s.admin, dee, { email: "dee.field@example.test" })).status).toBe(200);
+    const invitationId = (await personRow(dee)).invitation_id as string;
+    const left = await s.admin.request("PATCH", `/api/v1/hr/people/${dee}`, {
+      status: "left",
+      endDate: "2026-06-30",
+    });
+    expect(left.status, JSON.stringify(left.body)).toBe(200);
+    await core().jobs.drain("hr.onboarding_notify");
+    expect((await rows("select status from auth.invitation where id = $1", [invitationId]))[0]).toEqual({
+      status: "canceled",
+    });
+    expect(await personRow(dee)).toMatchObject({ status: "left", invitation_id: null, user_id: null });
+    const revoked = await rows(
+      "select metadata from app.audit_events where organization_id = $1 and action = 'hr.invite_revoked'",
+      [s.orgId],
+    );
+    expect(revoked.map((r) => r.metadata)).toEqual([{ personId: dee, invitationId }]);
+    expect((await acceptInvite(s.stack, invitationId, "Dee Field")).res.status).not.toBe(200);
+  });
+
+  it("the accept hook never links a person who left while the invitation was pending", async () => {
+    const eli = (await addPerson(s.admin, { displayName: "Eli Field", startDate: "2026-01-01" }))
+      .id as string;
+    expect((await invite(s.admin, eli, { email: "eli.field@example.test" })).status).toBe(200);
+    const invitationId = (await personRow(eli)).invitation_id as string;
+    // Left before the revoke ran (a person set to left by hand in the database, no job yet).
+    await s.su.query("update app.hr_people set status = 'left', end_date = '2026-06-30' where id = $1", [
+      eli,
+    ]);
+    const joined = await acceptInvite(s.stack, invitationId, "Eli Field");
+    expect(joined.res.status, JSON.stringify(joined.res.body)).toBe(200);
+    await core().jobs.drain("hr.onboarding_start");
+    expect(await personRow(eli)).toMatchObject({ user_id: null });
   });
 });
