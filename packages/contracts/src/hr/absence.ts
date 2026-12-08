@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Id, IsoDateTime } from "../common";
-import { addDays, assertIsoDate, isoWeekday } from "./dates";
-import { IsoDate } from "./schemas";
+import { addDays, addMonthsClamped, assertIsoDate, isoWeekday } from "./dates";
+import { IsoDate, Period } from "./schemas";
 
 /**
  * Phase 07.20 (D-28, D-29, ADR-0055): absences, their types and policies, and balances. Units are half days: one
@@ -256,6 +256,65 @@ export const HrAbsencePreview = z.strictObject({
 });
 export type HrAbsencePreview = z.infer<typeof HrAbsencePreview>;
 
+// ── Views (D-33) ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** `GET /hr/absences/mine?year`: the caller's types, balances (server-computed) and absences of a balance year. */
+export const HrMyAbsences = z.strictObject({
+  year: Year,
+  types: z.array(HrAbsenceType).max(50),
+  balances: z.array(HrBalance).max(12),
+  absences: z.array(HrAbsence).max(100),
+});
+export type HrMyAbsences = z.infer<typeof HrMyAbsences>;
+
+/** A teammate away on some of the same days (managers only, PD-27). */
+export const HrAbsenceTeamOverlap = z.strictObject({
+  personId: Id,
+  displayName: Name(120),
+  from: IsoDate,
+  to: IsoDate,
+  status: HrAbsenceStatus,
+});
+export type HrAbsenceTeamOverlap = z.infer<typeof HrAbsenceTeamOverlap>;
+
+/** `GET /hr/absences`: a request with whose it is, the balance it would leave and who else is away then. */
+export const HrAbsenceListItem = HrAbsence.extend({
+  displayName: Name(120),
+  balanceAfter: HrBalance.nullable(),
+  teamOverlap: z.array(HrAbsenceTeamOverlap).max(10),
+});
+export type HrAbsenceListItem = z.infer<typeof HrAbsenceListItem>;
+
+/** One absence on the team calendar (the range as stored; the view clips it to the month). */
+export const HrAbsenceCalendarEntry = z.strictObject({
+  absenceId: Id,
+  typeKey: HrAbsenceTypeKey,
+  from: IsoDate,
+  to: IsoDate,
+  halfStart: z.boolean(),
+  halfEnd: z.boolean(),
+  status: HrAbsenceStatus,
+});
+export type HrAbsenceCalendarEntry = z.infer<typeof HrAbsenceCalendarEntry>;
+
+/** `GET /hr/absences/calendar?month&groupId`: people × absences of a month, with each person's calendar holidays. */
+export const HrAbsenceCalendar = z.strictObject({
+  month: Period,
+  days: z.array(IsoDate).min(28).max(31),
+  people: z
+    .array(
+      z.strictObject({
+        personId: Id,
+        displayName: Name(120),
+        calendarId: Id.nullable(),
+        entries: z.array(HrAbsenceCalendarEntry).max(31),
+      }),
+    )
+    .max(500),
+  holidays: z.array(z.strictObject({ calendarId: Id, date: IsoDate, name: Name(80) })).max(200),
+});
+export type HrAbsenceCalendar = z.infer<typeof HrAbsenceCalendar>;
+
 // ── Pure functions ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 type ScheduleLike = { readonly workDays: readonly number[] };
@@ -311,6 +370,60 @@ export interface HrEmployment {
   endDate: string | null;
 }
 
+function assertYearStartMonth(month: number): void {
+  if (!Number.isInteger(month) || month < 1 || month > 12) throw new RangeError("invalid_year_start_month");
+}
+
+/** PD-14: the balance year a date falls in, labelled by the calendar year it starts in (`yearStartMonth` 1-12). */
+export function balanceYearOf(date: string, yearStartMonth: number): number {
+  assertIsoDate(date);
+  assertYearStartMonth(yearStartMonth);
+  const year = Number(date.slice(0, 4));
+  return Number(date.slice(5, 7)) >= yearStartMonth ? year : year - 1;
+}
+
+/** PD-14: first and last day of balance year `year` (12 months from the 1st of `yearStartMonth`). */
+export function balanceYearBounds(year: number, yearStartMonth: number): { first: string; last: string } {
+  assertYearStartMonth(yearStartMonth);
+  if (!Number.isInteger(year) || year < 0 || year > 9998) throw new RangeError("invalid_year");
+  const first = `${year.toString().padStart(4, "0")}-${yearStartMonth.toString().padStart(2, "0")}-01`;
+  return { first, last: addDays(addMonthsClamped(first, 12), -1) };
+}
+
+/** Whether the person is employed on at least half of the days of `[first, last]`. */
+function employedHalfOf(first: string, last: string, employment: HrEmployment): boolean {
+  const from = employment.startDate !== null && employment.startDate > first ? employment.startDate : first;
+  const to = employment.endDate !== null && employment.endDate < last ? employment.endDate : last;
+  if (to < from) return false;
+  return 2 * spanDays(from, to) >= spanDays(first, last);
+}
+
+/**
+ * PD-14: the entitlement of balance year `year` as of `asOf`, in half days. `upfront` grants the year at once;
+ * `monthly` grants floor(allowance × completed months / 12), a month completing on its last day. Joiners and leavers
+ * are prorated by months employed in the year: a month counts when the person is employed on at least half of its
+ * days. Always floored to whole halves, so it never exceeds the allowance.
+ */
+export function entitlementHalves(input: {
+  daysPerYearHalves: number;
+  accrual: HrAbsenceAccrual;
+  yearStartMonth: number;
+  year: number;
+  asOf: string;
+  employment: HrEmployment;
+}): number {
+  assertIsoDate(input.asOf);
+  const { first } = balanceYearBounds(input.year, input.yearStartMonth);
+  let months = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const monthFirst = addMonthsClamped(first, i);
+    const monthLast = addDays(addMonthsClamped(first, i + 1), -1);
+    if (input.accrual === "monthly" && monthLast > input.asOf) break;
+    if (employedHalfOf(monthFirst, monthLast, input.employment)) months += 1;
+  }
+  return Math.floor((input.daysPerYearHalves * months) / 12);
+}
+
 /**
  * D-29, PD-14: a type's balance in balance year `year` as of `asOf`. Remaining = entitlement + carry − approved; after
  * requests = remaining − requested. Carry into the year = min(cap, max(0, entitlement(year − 1) − approved(year − 1))),
@@ -340,8 +453,16 @@ export function absenceBalance(input: {
       afterRequestedHalves: null,
     };
   }
-  const entitlement = policy.daysPerYearHalves;
-  const previous = policy.daysPerYearHalves;
+  const common = {
+    daysPerYearHalves: policy.daysPerYearHalves,
+    accrual: policy.accrual,
+    yearStartMonth: policy.yearStartMonth,
+    employment: input.employment,
+  };
+  const entitlement = entitlementHalves({ ...common, year, asOf: input.asOf });
+  // The previous year is over: its whole (prorated) entitlement, never its own carry (one level).
+  const previousEnd = balanceYearBounds(year - 1, policy.yearStartMonth).last;
+  const previous = entitlementHalves({ ...common, year: year - 1, asOf: previousEnd });
   const unused = Math.max(0, previous - input.previousApprovedHalves);
   const carry = policy.carryOverCapHalves === null ? unused : Math.min(policy.carryOverCapHalves, unused);
   const remaining = entitlement + carry - approvedHalves;
