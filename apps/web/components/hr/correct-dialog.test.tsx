@@ -102,6 +102,22 @@ describe("correction drafts", () => {
     });
   });
 
+  it("a changed break start keeps its break type (07.20 LO-04)", () => {
+    const events = [
+      { id: TID(1), kind: "clock_in" as const, time: "09:00", nextDay: false },
+      { id: TID(2), kind: "break_start" as const, time: "13:00", nextDay: false, breakType: "Meal" },
+      { id: TID(3), kind: "break_end" as const, time: "14:00", nextDay: false },
+    ];
+    const draft: CorrectionDraft = {
+      edits: [{ id: TID(2), action: "change", time: "13:15" }],
+      adds: [],
+      reason: "Lunch started later",
+    };
+    expect(correctionBody("2026-11-30", events, draft).add).toEqual([
+      { kind: "break_start", time: "13:15", breakType: "Meal" },
+    ]);
+  });
+
   it("skips empty rows and unchanged times", () => {
     const draft: CorrectionDraft = {
       edits: [{ id: TID(101), action: "change", time: "09:02" }],

@@ -487,7 +487,16 @@ export const HrDaySummary = z.strictObject({
   workedMinutes: DayMinutes,
   breakMinutes: DayMinutes,
   events: z
-    .array(z.strictObject({ id: Id, kind: HrClockAction, time: TimeOfDay, nextDay: z.boolean() }))
+    .array(
+      z.strictObject({
+        id: Id,
+        kind: HrClockAction,
+        time: TimeOfDay,
+        nextDay: z.boolean(),
+        /** A break start's type (LO-04: a changed break start keeps it); absent on other taps and older rows. */
+        breakType: HrBreakType.optional(),
+      }),
+    )
     .max(40),
 });
 export type HrDaySummary = z.infer<typeof HrDaySummary>;

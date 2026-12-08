@@ -90,7 +90,13 @@ export function correctionBody(
       voidIds.push(old.id);
     } else if (edit.time && edit.time !== old.time) {
       voidIds.push(old.id);
-      add.push({ kind: old.kind, time: edit.time, ...(old.nextDay ? { nextDay: true as const } : {}) });
+      // LO-04: a changed break start keeps its type (the API would otherwise fill in the first one).
+      add.push({
+        kind: old.kind,
+        time: edit.time,
+        ...(old.nextDay ? { nextDay: true as const } : {}),
+        ...(old.kind === "break_start" && old.breakType ? { breakType: old.breakType } : {}),
+      });
     }
   }
   for (const a of draft.adds) {
