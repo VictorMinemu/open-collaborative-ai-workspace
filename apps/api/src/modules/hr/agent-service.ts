@@ -5,6 +5,7 @@ import {
   FxQuote,
   HR_TOOL_LIMITS,
   HR_TOOL_SENTENCES,
+  type HrAbsencesBody,
   type HrAskBody,
   type HrCalcBody,
   HrChange,
@@ -22,6 +23,7 @@ import {
   type HrProposeBody,
   type HrSimulateBody,
   type HrTerms,
+  type HrTimeBody,
   type HrToolAnswer,
   type HrToolRefusal,
   parseAmountMinor,
@@ -34,6 +36,7 @@ import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import { decideHr, liveHrAgentId, withHrLens } from "./access";
+import { createHrTimeAgent } from "./agent-time";
 import { currentPeriod } from "./build";
 import { fundsInOtherCurrency, liveRoutes, quoteLabel, refreshRate, toQuote } from "./fx-store";
 import { listGroups } from "./groups";
@@ -149,6 +152,13 @@ export interface HrAgentService {
     body: HrAskBody,
     ctx: HrAskContext,
   ): Promise<{ answer: HrToolAnswer; claimed: boolean }>;
+  /**
+   * 07.20-14 (D-32, PD-27): the clock of a day, a week or a month as server text; own by default, anyone for an HR
+   * manager. `personal_dm_only`, `manager_only`, `not_found` (`agent-time.ts`).
+   */
+  time(tx: Tx, asker: HrAsker, body: HrTimeBody): Promise<HrToolAnswer>;
+  /** 07.20-14 (D-29, D-32, D-41): time-off balances and requests of a balance year, as `time` decides the subject. */
+  absences(tx: Tx, asker: HrAsker, body: HrAbsencesBody): Promise<HrToolAnswer>;
 }
 
 /** What the route adds to a question: the turn's taint, its asks so far and the side-effecting claim. */
@@ -176,6 +186,7 @@ type PersonRow = NonNullable<Awaited<ReturnType<typeof findPerson>>>;
 export function createHrAgentService(core: Core, perms: PermissionService): HrAgentService {
   const decideManager = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.manage");
   const decideReader = (tx: Tx, userId: string) => decideHr(tx, perms, userId, "hr.read");
+  const timeAgent = createHrTimeAgent(perms);
 
   /** Runs `fn` as the asker: under the HR lens for a manager (re-decided inside `withHrLens`), else plainly. */
   const asAsker = <T>(tx: Tx, asker: HrAsker, manager: boolean, fn: () => Promise<T>): Promise<T> =>
@@ -570,6 +581,9 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
         return { answer: ok(text.slice(0, HR_TOOL_LIMITS.textMaxChars), true), claimed: true };
       });
     },
+
+    time: (tx, asker, body) => timeAgent.time(tx, asker, body),
+    absences: (tx, asker, body) => timeAgent.absences(tx, asker, body),
 
     async fxRate(tx, asker, body) {
       if (body.from === body.to) return no("invalid");
