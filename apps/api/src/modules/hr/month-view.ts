@@ -11,7 +11,7 @@ import {
   type Totals,
 } from "@ocw/contracts";
 import { approvalRequests, hrLedger, hrMonths, hrPayRoutes, hrPeople, type Tx } from "@ocw/db";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { notFound } from "../../lib/errors";
 import { headcountOf, type MonthRow } from "./month-kind";
 
@@ -39,6 +39,44 @@ function outputOf(month: MonthRow): HrEngineOutput {
   return month.output === null ? EMPTY_OUTPUT(month.period) : HrEngineOutput.parse(month.output);
 }
 
+/**
+ * 07.21 (D-25, PD-12): an imported month has no build: its lines are its `import` ledger lines (confirmation 1), shown
+ * as they were written, never recomputed and never through the engine.
+ */
+async function importedOutputs(tx: Tx, months: readonly MonthRow[]): Promise<Map<string, HrEngineOutput>> {
+  const out = new Map<string, HrEngineOutput>();
+  const imported = months.filter((m) => m.importedAt !== null);
+  if (imported.length === 0) return out;
+  for (const m of imported) out.set(m.id, EMPTY_OUTPUT(m.period));
+  const lines = await tx
+    .select()
+    .from(hrLedger)
+    .where(
+      and(
+        inArray(
+          hrLedger.monthId,
+          imported.map((m) => m.id),
+        ),
+        eq(hrLedger.stage, "confirmed"),
+        eq(hrLedger.confirmationSeq, 1),
+      ),
+    )
+    .orderBy(asc(hrLedger.personId), asc(hrLedger.kind), asc(hrLedger.createdAt), asc(hrLedger.id));
+  for (const l of lines) {
+    if (l.monthId === null) continue;
+    out.get(l.monthId)?.lines.push({
+      personId: l.personId,
+      routeId: l.routeId,
+      kind: l.kind,
+      amountMinor: l.amountMinor,
+      currency: l.currency as HrCurrency,
+      breakdown: l.breakdown,
+      source: l.source,
+    });
+  }
+  return out;
+}
+
 function totalsOf(lines: readonly Pick<HrLine, "currency" | "amountMinor">[]): Totals {
   let totals: Totals = {};
   for (const l of lines) totals = addToTotals(totals, l.currency, l.amountMinor);
@@ -54,8 +92,9 @@ export function previousPeriod(period: string): string {
 /** `GET /hr/months`: newest first, at most 120 (ten years), totals per currency over every person's lines. */
 export async function listMonths(tx: Tx): Promise<HrMonthSummary[]> {
   const rows = await tx.select().from(hrMonths).orderBy(desc(hrMonths.period)).limit(120);
+  const imported = await importedOutputs(tx, rows);
   return rows.map((m) => {
-    const output = outputOf(m);
+    const output = imported.get(m.id) ?? outputOf(m);
     return {
       id: m.id,
       period: m.period,
@@ -66,6 +105,7 @@ export async function listMonths(tx: Tx): Promise<HrMonthSummary[]> {
       confirmedAt: iso(m.confirmedAt),
       headcount: headcountOf(output),
       totals: totalsOf(output.lines.filter((l) => l.personId !== null)),
+      ...(m.importedAt !== null ? { imported: true } : {}),
     };
   });
 }
@@ -106,7 +146,7 @@ async function previousTotals(
 export async function monthView(tx: Tx, period: string): Promise<HrMonthView> {
   const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.period, period)).limit(1);
   if (!month) throw notFound("No pay run for that month", "month_not_found");
-  const output = outputOf(month);
+  const output = (await importedOutputs(tx, [month])).get(month.id) ?? outputOf(month);
 
   const personIds = [
     ...new Set([
@@ -200,5 +240,6 @@ export async function monthView(tx: Tx, period: string): Promise<HrMonthView> {
     withoutTerms: output.withoutTerms.map((personId) => ({ personId, displayName: nameOf(personId) })),
     approval,
     snapshotHash: month.snapshotHash,
+    ...(month.importedAt !== null ? { imported: true } : {}),
   };
 }

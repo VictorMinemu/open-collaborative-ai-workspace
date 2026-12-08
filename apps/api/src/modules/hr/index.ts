@@ -7,6 +7,7 @@ import type { OnlineSet } from "../realtime";
 import { registerHrAbsenceRoutes } from "./absence-routes";
 import { createHrAgentService, type HrAgentService } from "./agent-service";
 import { registerHrDecisions } from "./decisions";
+import { registerHrImportRoutes } from "./imports";
 import { registerHrJobs } from "./jobs";
 import { registerHrMonthRoutes } from "./month-routes";
 import { registerHrReceiptRoutes } from "./receipts";
@@ -78,6 +79,8 @@ export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
         registerHrAbsenceRoutes(app, core, perms, { approvals: deps.approvals });
         // 07.21-09 (D-04, D-24, PD-10): the recipient's receipt answer and the receipt image.
         registerHrReceiptRoutes(app, core, perms, { approvals: deps.approvals, storage: deps.storage });
+        // 07.21-14 (D-05, D-25, D-42, PD-12): history in from Excel through a preview the HR agent explains.
+        registerHrImportRoutes(app, core, perms, { storage: deps.storage });
       },
     },
   };

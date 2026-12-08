@@ -336,6 +336,64 @@ export const HrImportPreview = z.strictObject({
 });
 export type HrImportPreview = z.infer<typeof HrImportPreview>;
 
+// ── Routes (07.21-14) ──────────────────────────────────────────────────────────────────────────────────────────────
+
+const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
+
+/**
+ * A workbook sent in the request body (D-42: the direct path when the manager's DM with the HR agent is refused), held
+ * in memory for that request only. The string may be a little longer than `maxBytes` encodes, so a file just over the
+ * limit answers `too_large` (413) after decoding instead of a shape error.
+ */
+export const HR_IMPORT_BASE64_MAX = Math.ceil((HR_IMPORT_LIMITS.maxBytes + 1024) / 3) * 4;
+export const HrImportFileBase64 = z
+  .string()
+  .min(4)
+  .max(HR_IMPORT_BASE64_MAX)
+  .regex(/^[A-Za-z0-9+/]*={0,2}$/, { message: "must be base64" })
+  .refine((s) => s.length % 4 === 0, { message: "must be base64" });
+
+/** `POST /hr/imports`: the caller's own ready upload (in their DM with the HR agent). */
+export const HrImportCreate = z.strictObject({ attachmentId: Id });
+export type HrImportCreate = z.infer<typeof HrImportCreate>;
+
+/** `POST /hr/imports/direct`: the file itself, never stored. */
+export const HrImportDirectCreate = z.strictObject({ fileBase64: HrImportFileBase64 });
+export type HrImportDirectCreate = z.infer<typeof HrImportDirectCreate>;
+
+/** `POST /hr/imports/:id/preview`: a direct import sends its file again (refused unless its sha256 is the same). */
+export const HrImportPreviewRequest = z.strictObject({
+  mapping: HrImportMapping,
+  resolutions: HrImportResolutions,
+  fileBase64: HrImportFileBase64.optional(),
+});
+export type HrImportPreviewRequest = z.infer<typeof HrImportPreviewRequest>;
+
+/** The preview, the hash Confirm must send back, and the words the HR agent posts (`importExplanation`). */
+export const HrImportPreviewResult = z.strictObject({
+  importId: Id,
+  preview: HrImportPreview,
+  previewHash: Sha256Hex,
+  explanation: z.string().max(HR_IMPORT_LIMITS.explanationChars),
+});
+export type HrImportPreviewResult = z.infer<typeof HrImportPreviewResult>;
+
+/** `POST /hr/imports/:id/apply`: Confirm, bound to the preview the manager saw. */
+export const HrImportApplyRequest = z.strictObject({ previewHash: Sha256Hex });
+export type HrImportApplyRequest = z.infer<typeof HrImportApplyRequest>;
+
+/** What Confirm wrote: people created, past months and their lines. */
+export const HrImportApplied = z.strictObject({
+  importId: Id,
+  people: Count,
+  periods: Count,
+  lines: Count,
+});
+export type HrImportApplied = z.infer<typeof HrImportApplied>;
+
+export const HrImportDiscarded = z.strictObject({ importId: Id, status: z.literal("discarded") });
+export type HrImportDiscarded = z.infer<typeof HrImportDiscarded>;
+
 // ── Normalizers (never throw) ──────────────────────────────────────────────────────────────────────────────────────
 
 export type HrImportResult<T> = { ok: true; value: T } | { ok: false; code: HrImportErrorCode };

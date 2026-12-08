@@ -125,8 +125,9 @@ beforeAll(async () => {
   agentId = (await setupHr(ada)).agentId as string;
   adaDm = await dmWith(ada);
   // Ada is paid too: her own record (PD-16).
-  adaPersonId = (await addPerson(ada, { displayName: "Ada Fernhill", startDate: "2018-01-01", userId: adaId }))
-    .id as string;
+  adaPersonId = (
+    await addPerson(ada, { displayName: "Ada Fernhill", startDate: "2018-01-01", userId: adaId })
+  ).id as string;
 }, 240_000);
 
 afterAll(async () => {
@@ -212,7 +213,10 @@ describe("a manager's workbook becomes a preview, and Confirm brings the people 
     linaId = lina.id;
     const person = await one("select * from app.hr_people where id = $1", [linaId]);
     expect(person.invitation_id).toBeNull();
-    const terms = await rows("select * from app.hr_terms where person_id = $1", [linaId]);
+    const terms = await rows(
+      "select basis, amount_minor, currency, effective_from::text, reason from app.hr_terms where person_id = $1",
+      [linaId],
+    );
     expect(terms).toHaveLength(1);
     expect(terms[0]).toMatchObject({
       basis: "monthly",
@@ -249,7 +253,11 @@ describe("a manager's workbook becomes a preview, and Confirm brings the people 
     const view = expectOk(await get(ada, "/hr/months/2019-04"));
     expect(view).toMatchObject({ status: "closed", imported: true, headcount: 1, snapshotHash: null });
     expect(view.unrouted).toHaveLength(1);
-    expect(view.unrouted[0]).toMatchObject({ personId: linaId, displayName: "Lina Sol", totals: { USD: 123_000 } });
+    expect(view.unrouted[0]).toMatchObject({
+      personId: linaId,
+      displayName: "Lina Sol",
+      totals: { USD: 123_000 },
+    });
     expect(view.unrouted[0].lines).toHaveLength(2);
 
     const hist = expectOk(await get(ada, `/hr/people/${linaId}/history`));
