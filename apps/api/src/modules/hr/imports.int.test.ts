@@ -478,3 +478,171 @@ describe("imports never guess, never repeat, never overwrite, and imported month
     expect((await importRow(importId)).status).toBe("previewed");
   });
 });
+
+describe("the agent explains the preview, templates remember the mapping, and the direct path works with Bots off", () => {
+  const agentPosts = async (conversationId: string) =>
+    (
+      await rows(
+        "select body from app.messages where conversation_id = $1 and author_kind = 'agent' order by created_at, id",
+        [conversationId],
+      )
+    ).map((m) => m.body as string);
+  const setBots = async (userId: string, enabled: boolean) =>
+    expectOk(
+      await ada.request("PUT", "/api/v1/module-access", {
+        module: "bots",
+        scopeUnitId: null,
+        subject: { kind: "user", userId },
+        enabled,
+      }),
+    );
+
+  it("each preview's explanation is posted once in the manager's DM with the HR agent: counts and codes, no name", async () => {
+    const core = stack.built.core;
+    await core.jobs.drain("hr.notify");
+    const { importId } = await importAs(ada, adaDm, await onePerson("Kai Dunn", "2019-10"));
+    const first = expectOk(await preview(ada, importId));
+    expect(await core.jobs.drain("hr.notify")).toBe(1);
+    const pointer = "Review it and confirm it in HR › People › Import.";
+    expect(await agentPosts(adaDm)).toContain(`${first.explanation}\n\n${pointer}`);
+
+    const second = expectOk(await preview(ada, importId, { "kai dunn": { action: "create" } }));
+    expect(second.explanation).not.toBe(first.explanation);
+    expect(await core.jobs.drain("hr.notify")).toBe(1);
+    // A retried job is the same message.
+    await core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      core.jobs.sendInTx(tx, "hr.notify", {
+        organizationId: orgId,
+        monthId: null,
+        routeId: null,
+        step: "import_preview",
+        questionId: null,
+        importId,
+      }),
+    );
+    expect(await core.jobs.drain("hr.notify")).toBe(1);
+    const posts = await agentPosts(adaDm);
+    expect(posts.filter((b) => b === `${first.explanation}\n\n${pointer}`)).toHaveLength(1);
+    expect(posts.filter((b) => b === `${second.explanation}\n\n${pointer}`)).toHaveLength(1);
+    for (const body of posts) expect(body).not.toContain("Kai");
+    expect(await audits("hr.notified")).toContainEqual(
+      expect.objectContaining({ importId, step: "import_preview" }),
+    );
+  });
+
+  it("with Bots off the file is sent directly: never stored, re-sent for the preview, Confirm needs no file", async () => {
+    await setBots(beaId, false);
+    try {
+      const bytes = await onePerson("Lea Moss", "2019-11");
+      const parsed = expectOk(await post(bea, "/hr/imports/direct", { fileBase64: base64(bytes) }));
+      expect(parsed.source).toBe("direct");
+      const row = await importRow(parsed.importId);
+      expect(row).toMatchObject({ source: "direct", attachment_id: null, file_sha256: sha256(bytes) });
+
+      const missing = await preview(bea, parsed.importId);
+      expect(missing.status).toBe(400);
+      expect(errorCode(missing)).toBe("file_required");
+      const other = await onePerson("Lea Moss", "2019-12");
+      const changed = await preview(bea, parsed.importId, {}, { fileBase64: base64(other) });
+      expect(changed.status).toBe(409);
+      expect(errorCode(changed)).toBe("file_changed");
+      const p = expectOk(
+        await preview(
+          bea,
+          parsed.importId,
+          { "lea moss": { action: "create" } },
+          { fileBase64: base64(bytes) },
+        ),
+      );
+      expect(p.preview.counts).toMatchObject({ create: 1, periods: 1, lines: 2 });
+
+      // The agent's DM is refused for Bea: audited with a code, and the job still succeeds.
+      expect(await stack.built.core.jobs.drain("hr.notify")).toBe(1);
+      const unposted = (await audits("hr.import_unposted")).filter((m) => m.importId === parsed.importId);
+      expect(unposted).toHaveLength(1);
+      expect(unposted[0]!.code).toBe("bot_not_readable");
+      const [job] = await rows(
+        "select state from pgboss.job where name = 'hr.notify' and data->>'importId' = $1",
+        [parsed.importId],
+      );
+      expect(job!.state).toBe("completed");
+
+      expect(
+        expectOk(await post(bea, `/hr/imports/${parsed.importId}/apply`, { previewHash: p.previewHash })),
+      ).toEqual({ importId: parsed.importId, people: 1, periods: 1, lines: 2 });
+    } finally {
+      await setBots(beaId, true);
+    }
+  });
+
+  it("templates are saved once per name, listed, suggested for a workbook with their headers, and deleted", async () => {
+    const saved = expectOk(
+      await post(ada, "/hr/import-templates", { name: "Old payroll", mapping: MAPPING }),
+    );
+    expect(saved).toMatchObject({ name: "Old payroll", mapping: MAPPING });
+    const twice = await post(ada, "/hr/import-templates", { name: "Old payroll", mapping: MAPPING });
+    expect(twice.status).toBe(409);
+    expect(errorCode(twice)).toBe("template_exists");
+    expect(expectOk(await get(bea, "/hr/import-templates"))).toEqual([saved]);
+
+    const parsed = expectOk(
+      await post(bea, "/hr/imports/direct", { fileBase64: base64(await onePerson("Rio Vance", "2019-02")) }),
+    );
+    expect(parsed.suggestedTemplateId).toBe(saved.id);
+    const plain = expectOk(
+      await post(bea, "/hr/imports/direct", {
+        fileBase64: base64(
+          await workbookBytes({ sheets: [{ name: "People", rows: [["Who"], ["Rio Vance"]] }] }),
+        ),
+      }),
+    );
+    expect(plain.suggestedTemplateId).toBeNull();
+
+    for (const res of [
+      await get(xavi, "/hr/import-templates"),
+      await post(xavi, "/hr/import-templates", { name: "Mine", mapping: MAPPING }),
+      await xavi.request("DELETE", `/api/v1/hr/import-templates/${saved.id}`),
+    ]) {
+      expect(res.status).toBe(403);
+      expect(errorCode(res)).toBe("manager_only");
+    }
+    expect(expectOk(await ada.request("DELETE", `/api/v1/hr/import-templates/${saved.id}`))).toEqual({
+      id: saved.id,
+    });
+    expect(expectOk(await get(ada, "/hr/import-templates"))).toEqual([]);
+    const gone = await ada.request("DELETE", `/api/v1/hr/import-templates/${saved.id}`);
+    expect(gone.status).toBe(404);
+  });
+
+  it("a discarded import's stored workbook is purged; no audit row of the flow carries a name, header, concept or amount", async () => {
+    const [dropped] = await rows(
+      "select id, attachment_id from app.hr_imports where organization_id = $1 and status = 'discarded' and source = 'attachment'",
+      [orgId],
+    );
+    expect(dropped).toBeTruthy();
+    expect(
+      (await one("select purged_at from app.attachments where id = $1", [dropped!.attachment_id])).purged_at,
+    ).toBeTruthy();
+    expect(await audits("hr.import_discarded")).toContainEqual({ importId: dropped!.id });
+
+    const all = await rows(
+      "select action, metadata from app.audit_events where organization_id = $1 and (action like 'hr.import%' or (action = 'hr.notified' and metadata ? 'importId'))",
+      [orgId],
+    );
+    expect(all.length).toBeGreaterThan(10);
+    const text = JSON.stringify(all);
+    for (const leak of [
+      "Lina",
+      "Sol",
+      "Noa",
+      "Full name",
+      "Salario",
+      "Prima",
+      "history.xlsx",
+      "1180",
+      "124000",
+    ]) {
+      expect(text).not.toContain(leak);
+    }
+  });
+});
