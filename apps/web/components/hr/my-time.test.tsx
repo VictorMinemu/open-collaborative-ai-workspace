@@ -68,6 +68,15 @@ describe("MyTimeView", () => {
     expect(t).toContain("32 h 10 min of 40 h");
   });
 
+  it("every day row opens that day's sheet", () => {
+    const m = render();
+    for (const d of myTime.week.days) {
+      expect(m).toMatch(
+        new RegExp(`<button[^>]*data-testid="hr-time-open-${d.date}"[^>]*aria-haspopup="dialog"`),
+      );
+    }
+  });
+
   it("lists the unclosed days with a Fix button", () => {
     const m = render();
     const t = text(m);

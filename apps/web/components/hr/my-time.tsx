@@ -34,6 +34,7 @@ import { useCancelCorrection, useHrTimeLive, useMyTime } from "@/lib/hr-time-que
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { CorrectDialog, correctionError } from "./correct-dialog";
+import { DaySheet } from "./day-sheet";
 import { HrEmptyLine, HrSection, TOUCH } from "./hr-section";
 
 /**
@@ -331,6 +332,8 @@ function WeekTable({
                 <th scope="row" className="sticky left-0 bg-card p-0 text-left font-medium">
                   <button
                     type="button"
+                    data-testid={`hr-time-open-${d.date}`}
+                    aria-haspopup="dialog"
                     className="flex min-h-11 w-full items-center px-4 text-left outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset sm:pl-5"
                     onClick={() => onOpenDay(d.date)}
                   >
@@ -392,6 +395,7 @@ export function MyTime({ fix }: { fix?: string }) {
   const router = useRouter();
   const [weekOf, setWeekOf] = useState<string | null>(null);
   const [fixing, setFixing] = useState<string | null>(null);
+  const [opened, setOpened] = useState<string | null>(null);
   const [fixTaken, setFixTaken] = useState(false);
   const mine = useMyTime(weekOf);
   const cancel = useCancelCorrection();
@@ -419,7 +423,7 @@ export function MyTime({ fix }: { fix?: string }) {
       <MyTimeView
         data={mine.data}
         onFix={setFixing}
-        onOpenDay={setFixing}
+        onOpenDay={setOpened}
         onWeek={setWeekOf}
         cancelling={cancel.isPending ? (cancel.variables ?? null) : null}
         onCancel={(id) =>
@@ -429,6 +433,7 @@ export function MyTime({ fix }: { fix?: string }) {
           })
         }
       />
+      <DaySheet personId={null} date={opened} mode="own" onClose={() => setOpened(null)} />
       <CorrectDialog
         personId={null}
         date={fixing}
