@@ -2,17 +2,17 @@
 gsd_state_version: 1.0
 milestone: v1.0
 current_phase: 07.18.1
-current_phase_name: model proxy for the account pool
+current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
 stopped_at: Phase 07.17 complete, ready to plan Phase 1
-last_updated: "2026-12-08T13:56:11.554Z"
+last_updated: "2026-12-08T15:14:14.863Z"
 last_activity: 2026-11-11
 last_activity_desc: Phase 07.17 complete, transitioned to Phase 1
-state_head: b9562148641a8a6b6812e7fcf9389eaffed29c6c
+state_head: aaf3a1a53caff8b1b7801cb5f70c7c17fe9114d1
 progress:
   total_phases: 12
   completed_phases: 8
-  total_plans: 529
+  total_plans: 546
   completed_plans: 510
 ---
 
@@ -27,7 +27,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 
 ## Current Position
 
-Phase: 07.18.1 — model proxy for the account pool (inserted, not planned)
+Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — READY TO EXECUTE
 Plan: Not started
 Status: Executing (wave 1 done: plans 01–03)
 Last activity: 2026-11-11 — Phase 07.17.1 wave 1 done; main (PR #71: quick tasks 261111-gyk, 261111-hs9) merged in

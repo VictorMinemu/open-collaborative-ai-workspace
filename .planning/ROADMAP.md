@@ -453,23 +453,42 @@ every device surface says "Org account pool", or "Update OCW on this device to u
 **Plans:** 17 plans
 
 Plans:
+**Wave 1**
 
 - [ ] 07.18.1-01-PLAN.md — contracts (hello.modelProxy, proxy session account, account.sources, claims, server_chatgpt, update_needed, copy) + phase hub
 - [ ] 07.18.1-02-PLAN.md — fake Anthropic/OpenAI upstreams per bearer, test-only upstream overrides, proxy test harness
 - [ ] 07.18.1-03-PLAN.md — egress stream policy (idle/headers timeouts, no cap) and Semgrep guards for the proxy
 - [ ] 07.18.1-04-PLAN.md — ADR-0055 (supersedes ADR-0044 in part, terms risk accepted), AGENTS.md row, PRD § 55
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
 - [ ] 07.18.1-05-PLAN.md — the one migration (server_chatgpt, devices.model_proxy_version, work_zone usage) + servesConsumer
 - [ ] 07.18.1-06-PLAN.md — daemon: hello.modelProxy, Claude Code through the proxy, renewal between turns, account.sources
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
 - [ ] 07.18.1-07-PLAN.md — API: proxy JWT minted at send time; proxy devices never get an account credential; 07.18 regression
 - [ ] 07.18.1-08-PLAN.md — API: server-held ChatGPT pool accounts (admin sign-in, one serialized refresher, keep-alive)
 - [ ] 07.18.1-09-PLAN.md — daemon: Codex through the proxy (SIWC provider config, shell env exclude, renewal, catalog)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+
 - [ ] 07.18.1-10-PLAN.md — API model-proxy module: Claude routes, per-request re-check, header rewrite, streaming forward
 - [ ] 07.18.1-11-PLAN.md — API device truth: GET /devices accountSources, account.sources frames, update_needed starts
+- [ ] 07.18.1-15-PLAN.md — web: ChatGPT "For the Work Zone" sign-in, Connect again, the D-14 terms sentence
+
+**Wave 5** *(blocked on Wave 4 completion)*
+
 - [ ] 07.18.1-12-PLAN.md — API: Codex Responses through the proxy on server-held ChatGPT accounts
 - [ ] 07.18.1-13-PLAN.md — API: one numeric usage record per upstream generation
 - [ ] 07.18.1-14-PLAN.md — web and desktop: every device surface says "Org account pool" / "Update OCW…"
-- [ ] 07.18.1-15-PLAN.md — web: ChatGPT "For the Work Zone" sign-in, Connect again, the D-14 terms sentence
+
+**Wave 6** *(blocked on Wave 5 completion)*
+
 - [ ] 07.18.1-16-PLAN.md — API: limits and failover in the proxy (before first byte ≤ 3, after first byte cools)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+
 - [ ] 07.18.1-17-PLAN.md — Caddy encode exclusion + gate step, admin docs, STATUS, release notes, owner UAT, pnpm verify
 
 ### Phase 07.1: Board channels and record templates (INSERTED)
