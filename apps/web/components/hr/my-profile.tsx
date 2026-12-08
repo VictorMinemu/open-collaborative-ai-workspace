@@ -7,6 +7,7 @@ import type {
   HrProfileVersion,
   HrProfileView,
 } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, CircleAlert, IdCard } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -19,8 +20,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage, isApiError } from "@/lib/api";
+import { useDecideApproval } from "@/lib/approval-queries";
 import { instantDateLabel } from "@/lib/hr-format";
-import { profileFieldErrors, useMyProfile, useSaveMyProfile } from "@/lib/hr-profile-queries";
+import { hrProfileKeys, profileFieldErrors, useMyProfile, useSaveMyProfile } from "@/lib/hr-profile-queries";
 import { cn } from "@/lib/utils";
 import { HR_TABLE, HrEmptyLine, HrSection, NATIVE_SELECT, TOUCH } from "./hr-section";
 
@@ -101,13 +103,95 @@ const VIA: Record<HrProfileVersion["via"], string> = {
   import: "imported",
 };
 
-/** Who and how, in words (the viewer's own page says "you" for the summary they confirmed). */
-export function versionWords(v: HrProfileVersion, mode: "own" | "manager"): { who: string; how: string } {
+/**
+ * Who and how, in words, for the table's columns and the phone line (the person's own page says "you" for the summary
+ * they confirmed). Never a value (PD-08).
+ */
+export function versionWords(
+  v: HrProfileVersion,
+  mode: "own" | "manager",
+): { who: string; how: string; line: string } {
   if (v.via === "agent" && v.state === "proposed") {
-    return { who: "HR agent", how: "summary waiting for an answer" };
+    return {
+      who: "HR agent",
+      how: "summary waiting for an answer",
+      line: "HR agent summary waiting for an answer",
+    };
   }
-  if (v.via === "agent" && mode === "own") return { who: "HR agent summary", how: "you confirmed" };
-  return { who: v.by.label, how: VIA[v.via] };
+  if (v.via === "agent" && mode === "own") {
+    return { who: "You", how: VIA.agent, line: "HR agent summary you confirmed" };
+  }
+  const who = v.by.label || (v.via === "import" ? "Import" : "Someone");
+  return { who, how: VIA[v.via], line: `${who} · ${VIA[v.via]}` };
+}
+
+/** The approval decision for the viewer's own waiting summary: its own id and the hash of what the card showed. */
+export function pendingDecision(
+  pending: NonNullable<HrProfileView["pending"]>,
+  outcome: "approved" | "denied",
+): { id: string; outcome: "approved" | "denied"; actionHash: string } {
+  return { id: pending.approvalId, outcome, actionHash: pending.actionHash };
+}
+
+export const PENDING_LINE = "The HR agent prepared this summary from your chat. Is it right?";
+
+/** The HR agent's summary waiting for the person's answer (D-22): label: value pairs and two answers. */
+function PendingSummary({
+  view,
+  deciding,
+  onDecide,
+}: {
+  view: HrProfileView;
+  deciding: boolean;
+  onDecide: (outcome: "approved" | "denied") => void;
+}) {
+  const pending = view.pending;
+  if (!pending) return null;
+  const labels = new Map(view.fields.map((f) => [f.key, f.label]));
+  const rows = Object.entries(pending.values).filter(([key]) => labels.has(key));
+  return (
+    <section
+      aria-labelledby="hr-profile-pending-heading"
+      data-testid="hr-profile-pending"
+      className="rounded-2xl border border-sky-300 bg-sky-50 p-4 shadow-xs sm:p-5 dark:border-sky-500/30 dark:bg-sky-500/10"
+    >
+      <h2
+        id="hr-profile-pending-heading"
+        className="font-semibold text-[15px] text-sky-950 tracking-tight dark:text-sky-100"
+      >
+        {PENDING_LINE}
+      </h2>
+      <ul className="mt-3 grid gap-1 text-sm">
+        {rows.map(([key, value]) => (
+          <li key={key} className="break-words">
+            <span className="text-muted-foreground">{labels.get(key)}:</span> {value}
+          </li>
+        ))}
+      </ul>
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+        <Button
+          type="button"
+          data-testid="hr-profile-confirm"
+          className={cn(TOUCH, "max-sm:w-full")}
+          disabled={deciding}
+          onClick={() => onDecide("approved")}
+        >
+          {deciding ? <Spinner /> : null}
+          Confirm
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="hr-profile-reject"
+          className={cn(TOUCH, "max-sm:w-full")}
+          disabled={deciding}
+          onClick={() => onDecide("denied")}
+        >
+          Something's wrong
+        </Button>
+      </div>
+    </section>
+  );
 }
 
 export interface ProfileFormViewProps {
@@ -119,7 +203,7 @@ export interface ProfileFormViewProps {
   onChange: (key: string, value: string) => void;
   onSave: () => void;
   saving: boolean;
-  /** Confirm (`approved`) or Something's wrong (`denied`) on the HR agent's waiting summary. */
+  /** The person's answer (`approved` Confirm, `denied` the reject button) on the HR agent's waiting summary. */
   onDecide: (outcome: "approved" | "denied") => void;
   deciding: boolean;
   /** A refusal that is not about one field (e.g. `profile_too_large`). */
@@ -285,7 +369,7 @@ function History({
               const w = versionWords(v, mode);
               return (
                 <li key={v.id} className="px-4 py-2.5 text-sm">
-                  {[w.who, w.how, whenLabel(v.createdAt, timeZone)].join(" · ")}
+                  {`${w.line} · ${whenLabel(v.createdAt, timeZone)}`}
                 </li>
               );
             })}
@@ -303,6 +387,8 @@ export function ProfileFormView({
   onChange,
   onSave,
   saving,
+  onDecide,
+  deciding,
   formError = null,
   mode = "own",
   timeZone,
@@ -318,6 +404,7 @@ export function ProfileFormView({
   const errorOf = new Map(errors.map((e) => [e.key, profileErrorText(e.code, byKey.get(e.key))]));
   return (
     <div className="grid max-w-2xl gap-4" data-testid="hr-profile">
+      <PendingSummary view={view} deciding={deciding} onDecide={onDecide} />
       <form
         noValidate
         onSubmit={(e) => {
@@ -420,6 +507,8 @@ export function profileBody(
 export function MyProfile() {
   const profile = useMyProfile();
   const save = useSaveMyProfile();
+  const decide = useDecideApproval();
+  const qc = useQueryClient();
   const [base, setBase] = useState<HrProfileView | undefined>(undefined);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState(false);
@@ -453,8 +542,24 @@ export function MyProfile() {
       errors={errors}
       formError={save.isError && fieldErrors.length === 0 ? errorMessage(save.error) : null}
       saving={save.isPending}
-      deciding={false}
-      onDecide={() => {}}
+      deciding={decide.isPending}
+      onDecide={(outcome) => {
+        if (!view.pending) return;
+        decide.mutate(pendingDecision(view.pending, outcome), {
+          onSuccess: (out) => {
+            if (out.status === "applied" || out.status === "approved") {
+              toast.success("Thanks. Your profile is updated.");
+            } else if (out.status === "denied") {
+              toast.success("Thanks. Fix the values here, or tell the HR agent in your chat.");
+            } else {
+              toast.error("This summary is no longer waiting. Reload the page.");
+            }
+          },
+          onError: (err) => toast.error(errorMessage(err)),
+          // The approvals route decided; the profile (values, state, pending, history) is the server's again.
+          onSettled: () => void qc.invalidateQueries({ queryKey: hrProfileKeys.all }),
+        });
+      }}
       onChange={(key, value) => {
         setDirty(true);
         setDraft((d) => ({ ...d, [key]: value }));
