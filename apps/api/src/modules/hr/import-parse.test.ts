@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { HR_IMPORT_LIMITS } from "@ocw/contracts";
+import { HR_IMPORT_LIMITS, normalizeImportAmount } from "@ocw/contracts";
 import { beforeAll, describe, expect, it } from "vitest";
 import { makePdf } from "../../testing-pdf";
 import {
@@ -46,6 +46,132 @@ describe("parseWorkbook", () => {
       },
     });
     expect(hrParsesInFlight()).toBe(0);
+  });
+});
+
+/** The one sheet's cells as the reader returns them, for one row of cells under a header. */
+async function readRow(cells: XlsxCell[], options: { date1904?: boolean } = {}): Promise<string[]> {
+  const header = cells.map((_, i) => `C${i + 1}`);
+  const out = await parseWorkbook(
+    await workbookBytes({ sheets: [{ name: "Cells", rows: [header, cells] }], ...options }),
+  );
+  if (!out.ok) throw new Error(`expected a workbook, got ${out.code}`);
+  return out.workbook.sheets[0]?.rows[0] ?? [];
+}
+
+/** 2025-03-01 as a serial day number: 1900 date system, and 1904 (1,462 days fewer). */
+const SERIAL_1900 = 45717;
+const SERIAL_1904 = SERIAL_1900 - 1462;
+
+describe("parseWorkbook cells: the text a person sees, formulas never run (D-25, PD-12)", () => {
+  it("dates read as YYYY-MM-DD from UTC parts, in a 1900 and in a date1904 workbook", async () => {
+    const march = new Date(Date.UTC(2025, 2, 1));
+    const afternoon = new Date(Date.UTC(2025, 2, 1, 14, 30));
+    expect(await readRow([march, afternoon, { number: SERIAL_1900, numFmt: "yyyy-mm-dd" }])).toEqual([
+      "2025-03-01",
+      "2025-03-01",
+      "2025-03-01",
+    ]);
+    // date1904 (old Mac files, assumption A6): exceljs converts serials with the workbook's own date system.
+    expect(
+      await readRow([march, afternoon, { number: SERIAL_1904, numFmt: "yyyy-mm-dd" }], { date1904: true }),
+    ).toEqual(["2025-03-01", "2025-03-01", "2025-03-01"]);
+  });
+
+  it("numbers read in shortest round-trip form with a dot, never formatted and never rounded", async () => {
+    expect(await readRow([1180.5, 0.3, 1e21, -42, { number: 1180.5, numFmt: "#,##0.00 €" }])).toEqual([
+      "1180.5",
+      "0.3",
+      "1e+21",
+      "-42",
+      "1180.5",
+    ]);
+    // An exponent is refused by the amount normalizer (never rounded into a number).
+    expect(normalizeImportAmount("1e+21", "EUR", ".")).toEqual({ ok: false, code: "amount_invalid" });
+  });
+
+  it("a formula gives only its cached result; text starting with = stays text", async () => {
+    expect(
+      await readRow([
+        5,
+        { formula: "A2*2", result: 10 },
+        { formula: "A2*3" },
+        "=1+1",
+        { formula: 'CONCAT("a","b")', result: "ab" },
+        { formula: "DATE(2025,3,1)", result: new Date(Date.UTC(2025, 2, 1)) },
+        { formula: "A2>1", result: true },
+      ]),
+    ).toEqual(["5", "10", "", "=1+1", "ab", "2025-03-01", "TRUE"]);
+  });
+
+  it("rich text, hyperlinks, errors and booleans read as their visible text", async () => {
+    expect(
+      await readRow([
+        { richText: ["Lina ", "Sol"] },
+        { text: "Payroll notes", hyperlink: "https://example.com/notes" },
+        { error: "#DIV/0!" },
+        true,
+        false,
+      ]),
+    ).toEqual(["Lina Sol", "Payroll notes", "", "TRUE", "FALSE"]);
+  });
+
+  it("a merged range gives its value in the top-left cell only", async () => {
+    const out = await parseWorkbook(
+      await workbookBytes({
+        sheets: [
+          {
+            name: "People",
+            rows: [
+              ["Name", "Group", "Monthly"],
+              ["Lina Sol", "Ops", 900],
+            ],
+            merges: ["A2:B2"],
+          },
+        ],
+      }),
+    );
+    if (!out.ok) throw new Error(`expected a workbook, got ${out.code}`);
+    expect(out.workbook.sheets[0]?.rows).toEqual([["Lina Sol", "", "900"]]);
+  });
+
+  it("the header row is the first row with text; trailing empty rows and columns are dropped; headers trimmed", async () => {
+    const out = await parseWorkbook(
+      await workbookBytes({
+        sheets: [
+          {
+            name: "Monthly",
+            rows: [
+              [null, null],
+              [null, "  Name ", " Period", null, ""],
+              [null, "Lina Sol", "2025-03", null, ""],
+              [],
+              [null, "Teo Mar", null],
+              [null, null, null, null, ""],
+              [],
+            ],
+          },
+          { name: "Empty", rows: [] },
+        ],
+      }),
+    );
+    expect(out).toEqual({
+      ok: true,
+      workbook: {
+        sheets: [
+          {
+            name: "Monthly",
+            headers: ["", "Name", "Period"],
+            rows: [
+              ["", "Lina Sol", "2025-03"],
+              ["", "", ""],
+              ["", "Teo Mar", ""],
+            ],
+          },
+          { name: "Empty", headers: [], rows: [] },
+        ],
+      },
+    });
   });
 });
 
