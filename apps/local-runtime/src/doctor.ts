@@ -24,6 +24,7 @@ import {
   type RuntimeUpdatesLevelSource,
   runtimeAccountState,
   runtimeAccountStateText,
+  runtimeCanStart,
 } from "@ocw/contracts";
 import { z } from "zod";
 import {
@@ -142,7 +143,8 @@ export const DaemonStatusView = z.object({
     .loose()
     .optional(),
   /** 07.18.1 (D-12): what serves each runtime on this device, as the server told the daemon (absent before 07.18.1). */
-  accountSources: AccountPoolPreview.optional(),
+  // Review clients IN-03: a value from a daemon of another build drops only the sources (as the desktop app does).
+  accountSources: AccountPoolPreview.optional().catch(undefined),
   sessions: z.array(z.unknown()).default([]),
 });
 export type DaemonStatusView = z.infer<typeof DaemonStatusView>;
@@ -624,6 +626,14 @@ async function checkCodingRuntime(ctx: Context, id: RuntimeId): Promise<Finding>
       "Install the latest OCW for this device (the install command in Settings › Devices), then restart the runtime",
     );
   }
+  // Review clients IN-04: no pool account is ready and the policy allows no fallback: a start would be refused, even
+  // with the device's own login signed in.
+  if (state === "no_account") {
+    return warn(
+      `${label} ${version}: ${runtimeAccountStateText(state)}`,
+      "An admin adds or reconnects an account in Settings › Account pool, or allows the device's own login as fallback",
+    );
+  }
   if (!info.loggedIn && state !== "pool") {
     // RESEARCH A2: `claude auth status` may not count the env token, so a set token is a warn, never a fail.
     if (id === "claude-code" && (await hasEnvClaudeToken(ctx))) {
@@ -650,8 +660,10 @@ async function checkRuntimes(ctx: Context): Promise<Finding> {
   for (const id of ["claude-code", "codex"] as const) {
     const info = await ctx.runtime(id);
     if (!info.installed || (await ctx.compatibility(id, info)) === "broken") continue;
-    // 07.18.1 (D-12): a runtime the org pool serves here is ready without a sign-in on this device.
-    if (info.loggedIn || runtimeAccountState(info, await ctx.accountSource(id)) === "pool") {
+    // 07.18.1 (D-12): a runtime the org pool serves here is ready without a sign-in on this device. Review clients
+    // IN-04: and one the server says nothing can serve (no account ready, or only an update away) is not, signed in
+    // or not (`runtimeCanStart`: the pool or the device's own login).
+    if (runtimeCanStart(runtimeAccountState(info, await ctx.accountSource(id)))) {
       ready.push(RUNTIME_LABEL[id]);
     } else if (id === "claude-code" && (await hasEnvClaudeToken(ctx))) claudeByEnvToken = true;
   }

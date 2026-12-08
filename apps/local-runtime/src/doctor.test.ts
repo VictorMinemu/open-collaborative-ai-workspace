@@ -708,6 +708,32 @@ describe("ocw-runtime doctor says what serves each runtime (07.18.1 D-12, D-13)"
     expect(check(report, "runtimes").status).toBe("fail");
   });
 
+  it("review clients IN-04: no pool account ready warns with that sentence, even when signed in, and is not ready", async () => {
+    const report = await runDoctor(
+      withSources({ source: "none", resetsAt: null }, { source: "device_login" }, [
+        claudeReady,
+        { ...codexReady, loggedIn: false },
+      ]),
+    );
+    const claude = check(report, "claude-code");
+    expect(claude.status).toBe("warn");
+    expect(claude.summary).toContain("No pool account is ready");
+    expect(claude.summary).not.toContain("signed in as");
+    expect(check(report, "runtimes").status).toBe("fail");
+  });
+
+  it("review clients IN-03: a source value from another build loses only the sources, never the daemon status", () => {
+    const view = DaemonStatusView.parse({
+      paired: true,
+      connected: true,
+      runtimes: [claudeReady],
+      accountSources: { "claude-code": { source: "something_new" }, codex: { source: "device_login" } },
+      sessions: [],
+    });
+    expect(view.paired).toBe(true);
+    expect(view.accountSources).toBeUndefined();
+  });
+
   it("without accountSources (an older daemon) the device's own login decides as before", async () => {
     const report = await runDoctor(
       deps({
