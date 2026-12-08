@@ -1,4 +1,4 @@
-import { addDays, daysInMonth, periodOf } from "@ocw/contracts";
+import { addDays, computeMonth, daysInMonth, type HrDueStep, HrEngineInput, periodOf } from "@ocw/contracts";
 import {
   hrAgendaRuns,
   hrFundings,
@@ -6,14 +6,17 @@ import {
   hrPayouts,
   hrPayRoutes,
   hrPeople,
+  hrRaiseRules,
   type hrSettings,
   type Tx,
   tenantOf,
+  withSavepoint,
 } from "@ocw/db";
 import { and, asc, eq, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import type { Core } from "../../core";
 import { loadDirectory } from "../chat";
 import type { ChaseRow } from "./agenda-text";
+import { loadEngineInput } from "./load";
 import { localNow } from "./time-zone";
 
 /**
@@ -32,13 +35,17 @@ import { localNow } from "./time-zone";
  * - The receipt reminders (D-44): on the same route chase date, each paid payout of the chased pay run or the one
  *   before whose person has an account and has not answered (`receipt_status` null) gets ONE `receipt_reminder` run
  *   (ref per payout) and ONE post in that recipient's own DM: a sentence only (07.21-09 owns the receipt request).
+ * - The raise pass (HRO-05, D-23): from `calcDay − raiseLeadDays` of the current period until its month is confirmed,
+ *   each due raise step that requires approval and is not applied (`dueRaiseSteps`, the engine's) gets ONE `raise_due`
+ *   run (ref per person, rule and date, forever: a denied step is never asked again) and the job opens ONE turn-less
+ *   `raise_step.approve` proposal (`createScheduledProposal`), its card where only managers read.
  * - No live HR agent (PD-11): nothing is queued; ONE `no_agent` run per period guards ONE `hr.agenda_unposted` audit.
  *
  * Every run is inserted `ON CONFLICT DO NOTHING RETURNING` on its unique `ref`, so a later tick, another replica or a
  * re-sent job never asks twice (Pitfall 8). Runs are append-only (post-migrate.sql).
  */
 
-type AgendaCore = Pick<Core, "jobs" | "audit">;
+type AgendaCore = Pick<Core, "jobs" | "audit" | "log">;
 type SettingsRow = typeof hrSettings.$inferSelect;
 
 export interface AgendaResult {
@@ -46,6 +53,8 @@ export interface AgendaResult {
   chases: number;
   /** Receipt reminders created (one per paid, unanswered payout of a recipient with an account). */
   reminders: number;
+  /** Raise-step proposals queued (one per person, rule and date, ever). */
+  raises: number;
   /** Every run created by this pass. */
   runs: number;
 }
@@ -311,9 +320,10 @@ export async function agendaPass(
   const due = await dueRoutes(tx, { settings: p.settings, local, period });
   const groups = due.length ? await chaseGroups(tx, { period, due }) : [];
   const receipts = due.length ? await receiptsDue(tx, { period, due }) : [];
+  const steps = await raiseStepsSafely(core, tx, { settings: p.settings, local, period });
   if (!p.agentId) {
-    const work = groups.length + receipts.length;
-    return { chases: 0, reminders: 0, runs: work > 0 ? await noAgent(core, tx, period) : 0 };
+    const work = groups.length + receipts.length + steps.length;
+    return { chases: 0, reminders: 0, raises: 0, runs: work > 0 ? await noAgent(core, tx, period) : 0 };
   }
 
   let chases = 0;
@@ -345,7 +355,74 @@ export async function agendaPass(
     await queueStep(core, tx, "receipt_reminder", runId);
     reminders++;
   }
-  return { chases, reminders, runs: chases + reminders };
+  // HRO-05, Pitfall 8: one run per (person, rule, date), forever: a denied step is never asked again.
+  let raises = 0;
+  for (const s of steps) {
+    const runId = await newRun(tx, {
+      kind: "raise_due",
+      ref: `raise:${s.personId}:${s.ruleId}:${s.effectiveOn}`,
+      period,
+      personId: s.personId,
+      ruleId: s.ruleId,
+      effectiveOn: s.effectiveOn,
+    });
+    if (!runId) continue;
+    await queueStep(core, tx, "raise_due", runId);
+    raises++;
+  }
+  return { chases, reminders, raises, runs: chases + reminders + raises };
+}
+
+/**
+ * HRO-05 (D-23, PD-11): the due raise steps that need a manager's decision, from `max(1, calcDay − raiseLeadDays)` of
+ * the current period while its month is absent, a draft or proposed: the engine's own `dueSteps` for that period
+ * (`loadEngineInput` + `computeMonth`, never a model's figure), those with `requiresApproval && !applied`. Nothing is
+ * computed while no live rule is gated.
+ */
+export async function dueRaiseSteps(
+  tx: Tx,
+  p: { settings: SettingsRow; local: { date: string; time: string }; period: string },
+): Promise<HrDueStep[]> {
+  const from = Math.max(1, p.settings.calcDay - p.settings.raiseLeadDays);
+  if (p.local.date < `${p.period}-${String(from).padStart(2, "0")}`) return [];
+  const [month] = await tx
+    .select({ status: hrMonths.status })
+    .from(hrMonths)
+    .where(eq(hrMonths.period, p.period))
+    .limit(1);
+  if (month && month.status !== "draft" && month.status !== "proposed") return [];
+  const [gated] = await tx
+    .select({ id: hrRaiseRules.id })
+    .from(hrRaiseRules)
+    .where(and(eq(hrRaiseRules.requiresApproval, true), eq(hrRaiseRules.disabled, false)))
+    .limit(1);
+  if (!gated) return [];
+  const input = await loadEngineInput(tx, { period: p.period });
+  if (input.people.length === 0) return [];
+  const out = computeMonth(HrEngineInput.parse({ ...input, quotes: [], routeIssues: undefined }));
+  return out.dueSteps
+    .filter((s) => s.requiresApproval && !s.applied)
+    .sort((a, b) =>
+      `${a.personId}:${a.ruleId}:${a.effectiveOn}` < `${b.personId}:${b.ruleId}:${b.effectiveOn}` ? -1 : 1,
+    );
+}
+
+/** The raise steps in a savepoint: a failure costs only this pass (logged by name), never the 07.20 passes. */
+async function raiseStepsSafely(
+  core: AgendaCore,
+  tx: Tx,
+  p: { settings: SettingsRow; local: { date: string; time: string }; period: string },
+): Promise<HrDueStep[]> {
+  try {
+    return await withSavepoint(
+      tx,
+      (sp) => dueRaiseSteps(sp, p),
+      () => true,
+    );
+  } catch (err) {
+    core.log.warn({ err: { name: (err as Error)?.name } }, "hr agenda raise pass failed");
+    return [];
+  }
 }
 
 /** An agenda run by id and kind (null when gone or of another kind). */

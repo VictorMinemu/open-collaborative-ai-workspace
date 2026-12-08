@@ -2,13 +2,14 @@ import { addDays, deriveDay, expectedDailyMinutes, HR_DEFAULT_SCHEDULE } from "@
 import {
   approvalRequests,
   hrAbsences,
+  hrProposals,
   hrQuestions,
   hrTerms,
   hrTimeCorrections,
   type Tx,
   withSavepoint,
 } from "@ocw/db";
-import { and, eq, isNull, ne, or } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { JobData } from "../../lib/jobs";
@@ -19,7 +20,7 @@ import type { OnlineSet } from "../realtime";
 import { HR_ABSENCE_DECIDE_KIND, loadAbsence } from "./absences";
 import { liveHrAgentId } from "./access";
 import { loadRun, receiptsDue, unmarkedRows } from "./agenda";
-import { chaseText, receiptReminderText } from "./agenda-text";
+import { chaseText, RAISE_WAITING_TEXT, receiptReminderText } from "./agenda-text";
 import { managersConversation } from "./build";
 import { databaseNow } from "./clock";
 import {
@@ -32,6 +33,7 @@ import {
 } from "./corrections";
 import { termsInForce } from "./me";
 import { summaryAudience } from "./month-kind";
+import { createScheduledProposal, dueStepFor } from "./proposals";
 import { readHrSettingsRow } from "./settings";
 import { toTerms } from "./terms";
 import { dailyDigest } from "./time-digest";
@@ -92,7 +94,8 @@ import { ensureWorkersMember, requireWorkersChannel } from "./workers-channel";
  * Phase 07.21 (D-03, D-41, D-44, PD-11): the month's agenda steps, each bound to its `hr_agenda_runs` row (`runId`)
  * and produced only by `agenda.ts`. `chase`: the responsible person's own unmarked rows in their 1:1 DM, never the team
  * (key `hr:chase:<runId>`). `receipt_reminder` (D-44): the recipient's own DM, once per unanswered paid payout (key
- * `hr:receipt_reminder:<runId>`). A refused agenda post is audited `hr.agenda_unposted { step, runId, code }`.
+ * `hr:receipt_reminder:<runId>`). `raise_due` (HRO-05): ONE turn-less `raise_step.approve` proposal, its card where
+ * only managers read (`createScheduledProposal`). A refused agenda post is audited `hr.agenda_unposted { step, runId, code }`.
  */
 
 export type TimeNotifyData = JobData<"hr.time_notify">;
@@ -779,6 +782,41 @@ const receiptReminder: StepHandler = async (deps, tx, data) => {
   );
 };
 
+/**
+ * HRO-05, PD-11: a due raise step becomes ONE turn-less `raise_step.approve` proposal (`createScheduledProposal`), its
+ * card where only managers read, else the pointer. Re-checked now: still due (the engine's `dueStepFor`) and no
+ * proposal for the same step waiting already (e.g. one the HR agent made in a turn); without a live agent nothing
+ * opens and `hr.agenda_unposted { code: "no_agent" }` is audited.
+ */
+const raiseDue: StepHandler = async (deps, tx, data) => {
+  const run = await loadRun(tx, data.runId, "raise_due");
+  if (!run?.personId || !run.ruleId || !run.effectiveOn) return;
+  const step = { personId: run.personId, ruleId: run.ruleId, effectiveOn: run.effectiveOn };
+  if (!(await dueStepFor(tx, step))) return;
+  const [waiting] = await tx
+    .select({ id: hrProposals.id })
+    .from(hrProposals)
+    .where(
+      and(
+        eq(hrProposals.kind, "raise_step.approve"),
+        eq(hrProposals.status, "pending"),
+        eq(hrProposals.personId, step.personId),
+        sql`${hrProposals.payload} ->> 'ruleId' = ${step.ruleId}`,
+        sql`${hrProposals.payload} ->> 'effectiveOn' = ${step.effectiveOn}`,
+      ),
+    )
+    .limit(1);
+  if (waiting) return;
+  const settings = await readHrSettingsRow(tx);
+  const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+  if (!agentId) return agendaUnposted(deps, tx, data, { type: "hr_agenda_run", id: run.id }, "no_agent");
+  await createScheduledProposal(
+    tx,
+    { core: deps.core, perms: deps.perms, approvals: deps.approvals },
+    { change: { kind: "raise_step.approve", ...step }, agentId, pointer: RAISE_WAITING_TEXT },
+  );
+};
+
 /** PD-21: the handler of each step; a step without one is ignored (its producer ships with it). */
 const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   correction_review: correctionReview,
@@ -792,6 +830,7 @@ const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   absence_policy: absencePolicy,
   chase,
   receipt_reminder: receiptReminder,
+  raise_due: raiseDue,
 };
 
 /** The `hr.time_notify` job (see the file comment): ids only in, everything re-read inside the tenant. */

@@ -73,6 +73,12 @@ export function chaseText(p: { name: string; period: string; rows: readonly Chas
 }
 
 /**
+ * HRO-05, PD-11 (T-07.21-10-03): what a managers' conversation someone else also reads gets instead of a raise card
+ * (no person, no amount); the proposal waits in the panel.
+ */
+export const RAISE_WAITING_TEXT = "A raise step is waiting for a decision. Open HR › Month.";
+
+/**
  * D-44: the chase-day reminder to a recipient who has not answered about a paid payout (their own DM; the receipt card
  * itself belongs to 07.21-09). Amount and month only.
  */

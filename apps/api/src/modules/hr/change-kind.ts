@@ -1,5 +1,5 @@
 import { type AgentCardField, type ApprovalHeadline, HrChange } from "@ocw/contracts";
-import { hrProposals, type Tx, withSavepoint } from "@ocw/db";
+import { hrPeople, hrProposals, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
@@ -33,6 +33,8 @@ import { appendTerms, listTerms } from "./terms";
  * HR agent proposes (`proposals.ts`). `server_apply`, 7 days; decided by a holder of `hr.manage` (the resolver, live at
  * every read and decision), private (a decision note is audited as its length).
  *
+ * - Phase 07.21 (PD-16): nobody decides a pay change (terms, raise steps, inputs, invoices, adjustments) about the
+ *   person record linked to their own account (`decidesOwnPay`, ids compared case-insensitively).
  * - Hash `[proposal.id, kind, canonicalHash(payload), person_id, tainted]`, read from the stored proposal only: a
  *   payload changed since the request never applies (`approval_action_changed`).
  * - The card: a platform `hr` card in the manager's DM with Confirm / Not now / Open in panel and the fields Person,
@@ -81,6 +83,37 @@ function fieldsOf(w: ChangeWords): AgentCardField[] {
 function warningOf(p: ProposalRow): string | null {
   if (!p.tainted) return null;
   return p.kind === "invoice.set" ? TAINTED_INVOICE_WARNING : TAINTED_WARNING;
+}
+
+/**
+ * PD-16: the change kinds that set someone's pay. Nobody decides one about their own person record, whatever grains they
+ * hold (as nobody approves their own time off, `absence-kind.ts`).
+ */
+const PAY_KINDS: ReadonlySet<string> = new Set([
+  "terms.add",
+  "raise_step.approve",
+  "inputs.set",
+  "invoice.set",
+  "adjustment.add",
+]);
+
+/**
+ * PD-16: whether proposal `proposalId` is a pay change about the person record linked to `deciderUserId` (ids compared
+ * case-insensitively). Read in the caller's transaction as it may read (`readAsHr` decides the lens for a user).
+ */
+export async function decidesOwnPay(tx: Tx, proposalId: string, deciderUserId: string): Promise<boolean> {
+  const [p] = await tx
+    .select({ kind: hrProposals.kind, personId: hrProposals.personId })
+    .from(hrProposals)
+    .where(eq(hrProposals.id, proposalId))
+    .limit(1);
+  if (!p?.personId || !PAY_KINDS.has(p.kind)) return false;
+  const [person] = await tx
+    .select({ userId: hrPeople.userId })
+    .from(hrPeople)
+    .where(eq(hrPeople.id, p.personId))
+    .limit(1);
+  return !!person?.userId && person.userId.toLowerCase() === deciderUserId.toLowerCase();
 }
 
 /** The panel page a proposal opens. */
@@ -258,7 +291,10 @@ export function changeKind(deps: {
       return proposalAtoms(await stored(tx, row));
     },
 
-    async canDecide(tx, deciderUserId) {
+    async canDecide(tx, deciderUserId, row) {
+      // PD-16: never one's own pay, checked before the grain (a non-manager reads no proposal and is refused below).
+      const own = await readAsHr(tx, perms, () => decidesOwnPay(tx, row.resourceId, deciderUserId));
+      if (own.ok && own.value) return false;
       return decideHr(tx, perms, deciderUserId, "hr.manage");
     },
 

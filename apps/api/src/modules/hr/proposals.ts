@@ -6,12 +6,26 @@ import {
   type HrDueStep,
   HrEngineInput,
 } from "@ocw/contracts";
-import { approvalRequests, hrGroups, hrPayRoutes, hrProposals, messages, type Tx, tenantOf } from "@ocw/db";
+import {
+  approvalRequests,
+  hrGroups,
+  hrPayRoutes,
+  hrProposals,
+  messages,
+  type Tx,
+  tenantOf,
+  withSavepoint,
+} from "@ocw/db";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import { HttpError } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
 import { type Directory, loadDirectory } from "../chat";
+import type { PermissionService } from "../organization";
+import { RAISE_WAITING_TEXT } from "./agenda-text";
+import { managersConversation } from "./build";
 import { loadEngineInput } from "./load";
+import { summaryAudience } from "./month-kind";
 import { findPerson } from "./people";
 import { dayName, periodName } from "./text";
 
@@ -642,4 +656,122 @@ export async function createHrProposal(
     },
   });
   return { proposalId: row.id, approvalId: approval.id };
+}
+
+/**
+ * Phase 07.21 (HRO-05, PD-11; ADR-0056): a TURN-LESS proposal the platform makes for the HR agent (the agenda's due raise
+ * steps, `agenda.ts` → `time-notify.ts`), in a user-less transaction: the same `hr_proposals` row and `hr.change`
+ * request as `createHrProposal`, with `requestedByAgentId` = the HR agent, no asking user and no event. Its card goes
+ * to the managers' conversation (`managersConversation`, no reply target) only when every human reader there holds
+ * `hr.manage` (`summaryAudience`, T-07.21-10-03); otherwise the request has no card (decided from the panel or the
+ * inbox) and that conversation gets `pointer` only. A refused card or pointer never blocks the request (PD-11).
+ * Audited `hr.raise_proposed { proposalId, personId, ruleId, approvalId }` for a raise step, `hr.change_proposed`
+ * otherwise (ids only).
+ */
+export async function createScheduledProposal(
+  tx: Tx,
+  deps: {
+    core: Pick<Core, "audit" | "realtime" | "chatAgent">;
+    perms: PermissionService;
+    approvals: Pick<ApprovalService, "request">;
+  },
+  p: { change: HrChange; agentId: string; pointer?: string },
+): Promise<{ proposalId: string; approvalId: string; cardMessageId: string | null }> {
+  const { change, agentId } = p;
+  const personId = changePersonId(change);
+  await closeStaleProposals(tx);
+  const [row] = await tx
+    .insert(hrProposals)
+    .values({
+      organizationId: tenantOf(tx).organizationId,
+      kind: change.kind,
+      payload: change,
+      personId,
+      requestedByAgentId: agentId,
+      requestedForUserId: null,
+      eventId: null,
+      tainted: false,
+    })
+    .returning({ id: hrProposals.id });
+  if (!row) throw new Error("hr proposal insert returned no row");
+  const base = {
+    kind: HR_CHANGE_KIND,
+    resourceId: row.id,
+    requestedByAgentId: agentId,
+    requestedForUserId: null,
+    eventId: null,
+  };
+
+  const target = await managersConversation(deps.core, deps.perms, tx, { agentId });
+  const conversationId = "conversationId" in target ? target.conversationId : null;
+  const everyReaderManages =
+    conversationId !== null && (await summaryAudience(tx, deps.perms, conversationId)) !== "anyone";
+  // The card runs chat's agent checks in its own savepoint: a refusal leaves the request without a card.
+  const carded =
+    conversationId !== null && everyReaderManages
+      ? await withSavepoint(
+          tx,
+          async (sp) => {
+            try {
+              return await deps.approvals.request(sp, {
+                ...base,
+                card: { agentId, conversationId, threadRootMessageId: null },
+              });
+            } catch (err) {
+              if (err instanceof HttpError) return null;
+              throw err;
+            }
+          },
+          (r) => r !== null,
+        )
+      : null;
+  const approval = carded ?? (await deps.approvals.request(tx, base));
+  if (!carded && conversationId !== null && !everyReaderManages) {
+    const body = p.pointer ?? RAISE_WAITING_TEXT;
+    await withSavepoint(
+      tx,
+      async (sp) => {
+        try {
+          await deps.core.chatAgent.postAgentMessageIn(sp, {
+            agentId,
+            conversationId,
+            threadRootId: null,
+            body,
+            idempotencyKey: `hr:proposal_pointer:${row.id}`,
+          });
+          return true;
+        } catch (err) {
+          if (err instanceof HttpError) return false;
+          throw err;
+        }
+      },
+      (ok) => ok,
+    );
+  }
+  await tx.update(hrProposals).set({ approvalRequestId: approval.id }).where(eq(hrProposals.id, row.id));
+  const raise = change.kind === "raise_step.approve" ? change : null;
+  await deps.core.audit.record(tx, {
+    action: raise ? "hr.raise_proposed" : "hr.change_proposed",
+    resourceType: "hr_proposal",
+    resourceId: row.id,
+    actorKind: "agent",
+    actorId: agentId,
+    agentId,
+    metadata: raise
+      ? { proposalId: row.id, personId, ruleId: raise.ruleId, approvalId: approval.id }
+      : {
+          proposalId: row.id,
+          kind: change.kind,
+          personId,
+          approvalId: approval.id,
+          eventId: null,
+          tainted: false,
+        },
+  });
+  const [req] = await tx
+    .select({ cardMessageId: approvalRequests.cardMessageId })
+    .from(approvalRequests)
+    .where(eq(approvalRequests.id, approval.id))
+    .limit(1);
+  return { proposalId: row.id, approvalId: approval.id, cardMessageId: req?.cardMessageId ?? null };
 }
