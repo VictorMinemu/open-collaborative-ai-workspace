@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 178
+open_count: 179
 waived_count: 7
 fixed_count: 149
-total_count: 334
-last_updated: 2026-11-03T20:18:26.346Z
+total_count: 335
+last_updated: 2026-12-08T17:40:11.906Z
 ---
 
 # Broken Windows Ledger
@@ -349,6 +349,7 @@ last_updated: 2026-11-03T20:18:26.346Z
 | 332 | 07.9 | deviation | apps/web/components/work-zone/session-sidebar.tsx |  | 07.9-polish: the sidebar header + and the session search are under 44 px on mobile (shared components); the 640–767 px two-row header is not covered by any e2e | open |  | 2026-10-23T10:05:54.945Z |  |
 | 333 | 07.9 | deviation | apps/openclaw-channel/src/sandbox-tools.ts |  | SHOULD FIX (brwopen debug): ocw_sandbox_exec has the same inverted timeout chain as the browser had (cell waits 35 s; the API may take up to 60 s ensure + 40 s); only bites with a cold sandbox and a command reaching the 25 s yield — nest the budgets like BROWSER_TIMEOUTS_MS | open |  | 2026-10-23T17:55:55.748Z |  |
 | 334 | 07.7 | deviation | e2e/tests/bot-activity.spec.ts |  | 07.7-11: bot-activity's sandbox case is fake-broker-only (the real broker answers 'timeout: failed to run command python' where the fake says 'sh: python: not found'); it cannot pass under e2e-isolated.sh --sandbox, like sandbox-tab and browser-tab; run it without --sandbox | open |  | 2026-11-03T20:18:26.346Z |  |
+| 335 | 07.18.1 | stub | apps/api/src/modules/model-proxy/auth.ts |  | openCredential returns null for provider openai until plan 12 adds the server_chatgpt access token (no OpenAI route exists yet) | open |  | 2026-12-08T17:40:11.906Z |  |
 
 ````json
 [
@@ -4358,6 +4359,18 @@ last_updated: 2026-11-03T20:18:26.346Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-11-03T20:18:26.346Z",
+    "resolved_at": null
+  },
+  {
+    "id": 335,
+    "kind": "stub",
+    "phase": "07.18.1",
+    "file": "apps/api/src/modules/model-proxy/auth.ts",
+    "line": null,
+    "description": "openCredential returns null for provider openai until plan 12 adds the server_chatgpt access token (no OpenAI route exists yet)",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-08T17:40:11.906Z",
     "resolved_at": null
   }
 ]
