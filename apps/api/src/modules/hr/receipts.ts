@@ -10,7 +10,7 @@ import { orgResource, type PermissionService } from "../organization";
 import { decideHr, userOf, withHrLens } from "./access";
 import type { PayoutRow } from "./hr-cards";
 import { operatorPeriods } from "./hr-cards";
-import { personPayments } from "./me";
+import { personPayments, withCanAnswer } from "./me";
 import { HR_PAYOUT_RECEIPT_KIND } from "./receipt-kind";
 
 /**
@@ -216,7 +216,7 @@ export async function answerReceipt(
   const mine = await personPayments(tx, p.personId, Number.MAX_SAFE_INTEGER);
   const payment = mine.find((m) => m.payoutId === p.id);
   if (!payment) throw notFound(NOT_FOUND, "payout_not_found");
-  return payment;
+  return withCanAnswer(payment);
 }
 
 export function registerHrReceiptRoutes(
