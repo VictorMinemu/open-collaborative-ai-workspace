@@ -254,6 +254,43 @@ describe("refusals (PD-10, D-35)", () => {
     expect((await dayOf(ana.client, yesterday, ben.personId)).status).toBe(404);
   });
 
+  it("a session that would overlap the next day's own session is 400 correction_overlap; a night shift before it is fine (07.20 ME-03)", async () => {
+    const day = addDays(today, -10);
+    const eve = addDays(day, -1);
+    await seed(ben.personId, "clock_in", day, "09:00");
+    await seed(ben.personId, "clock_out", day, "17:00");
+    const overlap = await correct(ben.client, {
+      date: eve,
+      add: [
+        { kind: "clock_in", time: "20:00" },
+        { kind: "clock_out", time: "10:00", nextDay: true },
+      ],
+      reason: "Night shift",
+    });
+    expect(overlap.status, JSON.stringify(overlap.body)).toBe(400);
+    expect(overlap.body).toMatchObject({ error: { code: "correction_overlap" } });
+    expect(await eventsOf(ben.personId, eve)).toEqual([]);
+    // The same overlap seen from the other side: the next day may not start inside the eve's night shift.
+    const night = await correct(ben.client, {
+      date: eve,
+      add: [
+        { kind: "clock_in", time: "20:00" },
+        { kind: "clock_out", time: "08:30", nextDay: true },
+      ],
+      reason: "Night shift",
+    });
+    expect(night.status, JSON.stringify(night.body)).toBe(200);
+    const [dayIn] = await eventsOf(ben.personId, day);
+    const early = await correct(ben.client, {
+      date: day,
+      add: [{ kind: "clock_in", time: "08:00" }],
+      voidIds: [dayIn!.id],
+      reason: "Started earlier",
+    });
+    expect(early.status, JSON.stringify(early.body)).toBe(400);
+    expect(early.body).toMatchObject({ error: { code: "correction_overlap" } });
+  });
+
   it("an empty reason is 400 and nothing is written", async () => {
     const before = await rows("select count(*)::int as n from app.hr_time_corrections");
     const res = await correct(ana.client, {
