@@ -5,7 +5,6 @@ import {
   type HrCurrency,
   type HrEngineCalendar,
   HrEngineInput,
-  type HrEnginePerson,
   type HrEngineRoute,
   type HrMonthlyInputs,
   type HrRaiseRule,
@@ -26,7 +25,7 @@ import {
 } from "@ocw/db";
 import { and, asc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import { toTerms } from "./terms";
-import { loadTimeFacts, type TimeFacts } from "./time-load";
+import { loadTimeFacts, type PersonTimeKeys, personTimeKeys, type TimeFacts } from "./time-load";
 
 /**
  * Phase 07.19 (D-22, D-27, PD-04 … PD-06, PD-11, Pitfall 6; ADR-0054): the stored facts of one period as the engine's
@@ -175,9 +174,9 @@ export async function loadEngineInput(
       time = { cutoff: p.timeCutoff, clockFrom, facts };
     }
   }
-  const timeKeys = new Map<string, TimeKeys>();
+  const timeKeys = new Map<string, PersonTimeKeys>();
   for (const id of ids) {
-    const keys = timeKeysOf(time?.facts, id);
+    const keys = personTimeKeys(time?.facts.people.get(id));
     if (keys) timeKeys.set(id, keys);
   }
   const named = new Set([...timeKeys.values()].map((k) => k.calendarId).filter((c): c is string => !!c));
@@ -241,24 +240,6 @@ export async function loadEngineInput(
         }
       : {}),
   });
-}
-
-type TimeKeys = Pick<HrEnginePerson, "time" | "absenceDays" | "calendarId">;
-
-/**
- * PD-02: a person's time keys, only those that carry information: `time` for someone who uses the clock (even with no
- * day yet), `absenceDays` when any, and `calendarId` when such a person has one. Null for everyone else.
- */
-function timeKeysOf(facts: TimeFacts | undefined, personId: string): TimeKeys | null {
-  const pt = facts?.people.get(personId);
-  if (!pt) return null;
-  const absent = pt.absenceDays.length === 0;
-  if (!pt.usesClock && absent) return null;
-  return {
-    ...(pt.usesClock ? { time: { days: pt.days } } : {}),
-    ...(absent ? {} : { absenceDays: pt.absenceDays }),
-    ...(pt.calendarId !== null ? { calendarId: pt.calendarId } : {}),
-  };
 }
 
 function groupBy<R, V>(rows: readonly R[], key: (r: R) => string, value: (r: R) => V): Map<string, V[]> {

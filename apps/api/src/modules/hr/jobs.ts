@@ -3,6 +3,7 @@ import type { ApprovalService } from "../approval";
 import type { PermissionService } from "../organization";
 import { runBuild } from "./build";
 import { runNotify } from "./notify";
+import { runTimeChanged } from "./reconcile";
 import { tickHr } from "./tick";
 import { runTimeNotify } from "./time-notify";
 
@@ -21,6 +22,8 @@ export function registerHrJobs(
   core.jobs.work("hr.notify", (data) => runNotify({ core, perms: deps.perms }, data));
   // 07.20 (PD-21): the proactive time posts (06: correction_review, time_corrected).
   core.jobs.work("hr.time_notify", (data) => runTimeNotify({ core, ...deps }, data));
+  // 07.20-10 (D-40, PD-20, PD-23): every later change to a person's time facts reaches pay (`reconcile.ts`).
+  core.jobs.work("hr.time_changed", (data) => runTimeChanged(core, data));
   core.jobs.schedule("hr.tick", "* * * * *");
   core.jobs.work("hr.tick", async () => {
     const out = await tickHr(core);
