@@ -99,7 +99,7 @@ beforeAll(async () => {
   ids.l1 = (await addPerson(admin, { displayName: "Lena Ortiz", startDate: "2026-01-01" })).id as string;
   await addTerms(admin, ids.l1, {
     effectiveFrom: "2026-01-01",
-    amountMinor: 118_000,
+    amountMinor: 124_000,
     currency: "USD",
     routeId: ids.provider,
   });
@@ -125,9 +125,9 @@ describe("progress, my payouts and reopen", () => {
       funding: {
         status: "pending",
         currency: "EUR",
-        counterValueMinor: 108_554,
-        commissionMinor: 543,
-        totalMinor: 109_097,
+        counterValueMinor: 114_074,
+        commissionMinor: 570,
+        totalMinor: 114_644,
         sentAt: null,
         receivedAt: null,
       },
@@ -137,7 +137,7 @@ describe("progress, my payouts and reopen", () => {
     expect(provider!.payouts).toEqual([
       expect.objectContaining({
         payeeLabel: "Lena Ortiz",
-        amountMinor: 118_000,
+        amountMinor: 124_000,
         currency: "USD",
         status: "pending",
       }),
@@ -171,7 +171,7 @@ describe("progress, my payouts and reopen", () => {
       role: "payer",
       // 07.19-19: the other side of the funding, so My payouts reads "Send … to Iris Relay".
       counterpartLabel: "Iris Relay",
-      funding: { id: funding.id, status: "pending", totalMinor: 109_097 },
+      funding: { id: funding.id, status: "pending", totalMinor: 114_644 },
       payouts: [],
       approvals: [
         {

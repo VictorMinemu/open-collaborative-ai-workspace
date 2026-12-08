@@ -87,7 +87,7 @@ export function instantLabel(iso: string, timeZone: string): string {
   return `${weekday} ${date}, ${time}`;
 }
 
-/** "1,180.00 USD a month"; invoice terms carry no amount: "By invoice, in EUR". */
+/** "1,240.00 USD a month"; invoice terms carry no amount: "By invoice, in EUR". */
 export function termsAmountLine(terms: {
   basis: HrTermsBasis;
   amountMinor: number | null;
@@ -193,7 +193,7 @@ export function totalsParts(totals: Totals): string[] {
     .map(([currency, minor]) => formatMinor(minor, currency));
 }
 
-/** "7,958.12 USD · 1,540.00 EUR" (never summed across currencies); "Nothing to pay" when empty. */
+/** "8,264.50 USD · 1,540.00 EUR" (never summed across currencies); "Nothing to pay" when empty. */
 export function totalsLine(totals: Totals, separator = " · "): string {
   const parts = totalsParts(totals);
   return parts.length ? parts.join(separator) : "Nothing to pay";

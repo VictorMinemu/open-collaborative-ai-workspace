@@ -148,7 +148,7 @@ describe("inputsBody", () => {
     money.invoice = { amount: "12.345", currency: "EUR", note: "", attachmentId: null };
     expect(inputsBody(money, "invoice", inputs({}), "2026-11")).toEqual({
       ok: false,
-      error: "Amount must be an amount like 1180.00 EUR.",
+      error: "Amount must be an amount like 1240.00 EUR.",
     });
   });
 });

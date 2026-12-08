@@ -55,12 +55,12 @@ export const benRow: HrMonthPersonRow = {
   displayName: "Ben Ito",
   lines: [
     line(BEN, PROVIDER, {
-      amountMinor: 375812,
-      breakdown: "54 h × 30.00 + 58 h × 36.86 USD",
+      amountMinor: 406450,
+      breakdown: "58 h × 30.00 + 50 h × 46.49 USD",
       source: "input",
     }),
   ],
-  totals: { USD: 375812 },
+  totals: { USD: 406450 },
   previous: null,
 };
 
@@ -86,16 +86,16 @@ export const providerRoute: HrMonthRoute = {
   kind: "via_intermediary",
   payByDay: 28,
   headcount: 2,
-  pay: { USD: 795812 },
+  pay: { USD: 826450 },
   funding: {
     currency: "EUR",
-    counterValueMinor: 732108,
-    commissionMinor: 3661,
-    totalMinor: 735769,
+    counterValueMinor: 760293,
+    commissionMinor: 3801,
+    totalMinor: 764094,
     quoteId: ID(90),
     breakdown: [
-      "7,958.12 USD × 0.919962 (USD/EUR, Airwallex 26 Dec 09:00) = 7,321.08 EUR",
-      "0.5 % × 7,321.08 EUR = 36.61 EUR",
+      "8,264.50 USD × 0.919962 (USD/EUR, Airwallex 26 Dec 09:00) = 7,602.93 EUR",
+      "0.5 % × 7,602.93 EUR = 38.01 EUR",
     ],
   },
   fundingStatus: "ok",
@@ -142,7 +142,7 @@ export const proposedSummary: HrMonthSummary = {
   builtAt: "2026-12-24T08:00:00.000Z",
   confirmedAt: null,
   headcount: 3,
-  totals: { USD: 795812, EUR: 154000 },
+  totals: { USD: 826450, EUR: 154000 },
 };
 
 export const routeRow = (n: string, name: string, r: Partial<HrPayRoute> = {}): HrPayRoute => ({
@@ -174,9 +174,9 @@ export const confirmedProgress: HrMonthProgress = {
         id: ID(80),
         status: "sent",
         currency: "EUR",
-        counterValueMinor: 732108,
-        commissionMinor: 3661,
-        totalMinor: 735769,
+        counterValueMinor: 760293,
+        commissionMinor: 3801,
+        totalMinor: 764094,
         sentAt: "2026-12-26T10:00:00.000Z",
         receivedAt: null,
         problemNote: null,
@@ -194,7 +194,7 @@ export const confirmedProgress: HrMonthProgress = {
         {
           id: ID(82),
           payeeLabel: "Ben Ito",
-          amountMinor: 375812,
+          amountMinor: 406450,
           currency: "USD",
           status: "pending",
           paidAt: null,

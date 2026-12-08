@@ -63,7 +63,7 @@ describe("scalar schemas", () => {
 
 describe("formatMinor", () => {
   it.each([
-    [118000, "USD", "1,180.00 USD"],
+    [124000, "USD", "1,240.00 USD"],
     [0, "EUR", "0.00 EUR"],
     [-2500, "EUR", "-25.00 EUR"],
     [150000, "CLP", "150,000 CLP"],
@@ -87,9 +87,9 @@ describe("formatMinor", () => {
 
 describe("parseAmountMinor", () => {
   it.each([
-    ["1180", "USD", 118000],
-    ["1180.5", "USD", 118050],
-    ["1180.50", "USD", 118050],
+    ["1240", "USD", 124000],
+    ["1240.5", "USD", 124050],
+    ["1240.50", "USD", 124050],
     ["0.05", "USD", 5],
     ["-25.00", "EUR", -2500],
     ["12", "CLP", 12],
@@ -98,7 +98,7 @@ describe("parseAmountMinor", () => {
   });
 
   it.each([
-    ["1,180.50", "USD"],
+    ["1,240.50", "USD"],
     ["1.005", "USD"],
     ["12.0", "CLP"],
     ["", "USD"],
@@ -147,7 +147,7 @@ describe("mulDivRound and roundRational", () => {
 
 describe("convertMinor", () => {
   it("divides by the stored quote when converting quote → base (never a rounded inverse)", () => {
-    expect(convertMinor(795812, "USD", "EUR", EURUSD)).toEqual({ amountMinor: 732108, operation: "divide" });
+    expect(convertMinor(826450, "USD", "EUR", EURUSD)).toEqual({ amountMinor: 760293, operation: "divide" });
   });
 
   it("multiplies when converting base → quote", () => {
@@ -185,10 +185,10 @@ describe("convertMinor", () => {
 describe("addToTotals", () => {
   it("keeps one key per currency and never adds EUR to USD", () => {
     let totals: Totals = {};
-    totals = addToTotals(totals, "USD", 118000);
+    totals = addToTotals(totals, "USD", 124000);
     totals = addToTotals(totals, "EUR", 7000);
-    totals = addToTotals(totals, "USD", 84000);
-    expect(totals).toEqual({ USD: 202000, EUR: 7000 });
+    totals = addToTotals(totals, "USD", 91000);
+    expect(totals).toEqual({ USD: 215000, EUR: 7000 });
   });
 
   it("does not mutate its input and throws amount_overflow", () => {

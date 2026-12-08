@@ -85,7 +85,7 @@ export function ordinal(day: number): string {
   return `${day}${{ 1: "st", 2: "nd", 3: "rd" }[day % 10] ?? "th"}`;
 }
 
-/** `Lena Ortiz 1,180.00 USD, Luca Moreno 6,778.12 USD` (by label, then id). */
+/** `Lena Ortiz 1,240.00 USD, Luca Moreno 7,024.50 USD` (by label, then id). */
 export function payoutList(
   payouts: ReadonlyArray<Pick<PayoutRow, "id" | "payeeLabel" | "amountMinor" | "currency">>,
 ) {

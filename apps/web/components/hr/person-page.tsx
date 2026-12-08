@@ -214,7 +214,7 @@ export function ProfileDetails({
   person: HrPerson;
   account: string | null;
   groupNames: readonly string[];
-  /** The terms in force today in words ("1,180.00 USD a month"), or null while unknown or without terms. */
+  /** The terms in force today in words ("1,240.00 USD a month"), or null while unknown or without terms. */
   currentPay?: string | null;
   /** The organization's HR zone, named when the person has none of their own (07.20 D-22). */
   orgTimeZone?: string | undefined;

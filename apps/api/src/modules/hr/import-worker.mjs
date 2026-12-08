@@ -104,7 +104,7 @@ function isoDate(d) {
   return `${String(y).padStart(4, "0")}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 }
 
-/** A cell's stored double in shortest round-trip form (`1180.5`, `0.3`, `1e+21`): never formatted, never rounded. */
+/** A cell's stored double in shortest round-trip form (`1240.5`, `0.3`, `1e+21`): never formatted, never rounded. */
 function numberText(n) {
   if (!Number.isFinite(n)) return "";
   return Object.is(n, -0) ? "0" : String(n);

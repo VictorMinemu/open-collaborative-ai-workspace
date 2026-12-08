@@ -44,8 +44,8 @@ describe("hr-format", () => {
   });
 
   it("states the terms amount with formatMinor and the basis", () => {
-    expect(termsAmountLine({ basis: "monthly", amountMinor: 118000, currency: "USD" })).toBe(
-      "1,180.00 USD a month",
+    expect(termsAmountLine({ basis: "monthly", amountMinor: 124000, currency: "USD" })).toBe(
+      "1,240.00 USD a month",
     );
     expect(termsAmountLine({ basis: "hourly", amountMinor: 300, currency: "USD" })).toBe("3.00 USD an hour");
     expect(termsAmountLine({ basis: "daily", amountMinor: 7000, currency: "CLP" })).toBe("7,000 CLP a day");
@@ -85,7 +85,7 @@ describe("hr-format · month", () => {
     expect(monthStatusLabel("paying")).toBe("Confirmed");
     expect(monthStatusLabel("closed")).toBe("Paid");
     expect(payByLabel("2026-12", 28)).toBe("28 Dec");
-    expect(totalsLine({ USD: 795812, EUR: 154000 })).toBe("7,958.12 USD · 1,540.00 EUR");
+    expect(totalsLine({ USD: 826450, EUR: 154000 })).toBe("8,264.50 USD · 1,540.00 EUR");
     expect(totalsLine({})).toBe("Nothing to pay");
     expect(lineSourceLabel("terms")).toBe("From terms");
     expect(lineSourceLabel("input")).toBe("From inputs");
@@ -124,16 +124,16 @@ describe("hr-format · month", () => {
   });
 
   it("subtracts last month per currency with integers only", () => {
-    expect(deltaMinor({ USD: 118000 }, { USD: 100000 })).toEqual({ USD: 18000 });
-    expect(deltaMinor({ USD: 100000 }, { USD: 118000 })).toEqual({ USD: -18000 });
+    expect(deltaMinor({ USD: 124000 }, { USD: 100000 })).toEqual({ USD: 24000 });
+    expect(deltaMinor({ USD: 100000 }, { USD: 124000 })).toEqual({ USD: -24000 });
     expect(deltaMinor({ EUR: 5000 }, { USD: 3000 })).toEqual({ EUR: 5000, USD: -3000 });
     expect(deltaMinor({ USD: 1 }, null)).toBeNull();
   });
 
   it("highlights a change over 10 % of last month (|Δ| × 100 > previous × 10)", () => {
     expect(DELTA_HIGHLIGHT_PERCENT).toBe(10);
-    expect(deltaItems({ USD: 118000 }, { USD: 100000 })).toEqual([
-      { currency: "USD", text: "+180.00 USD", highlight: true },
+    expect(deltaItems({ USD: 124000 }, { USD: 100000 })).toEqual([
+      { currency: "USD", text: "+240.00 USD", highlight: true },
     ]);
     expect(deltaItems({ USD: 103000 }, { USD: 100000 })).toEqual([
       { currency: "USD", text: "+30.00 USD", highlight: false },

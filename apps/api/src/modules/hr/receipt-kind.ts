@@ -12,7 +12,7 @@ import { payoutPeriod, readPayoutRow, recordReceipt } from "./receipts";
 
 /**
  * Phase 07.21 (D-04, D-06, D-24, PD-10, PD-16; ADR-0056): `hr.payout_receipt`, the question a recipient answers once
- * their payout is marked paid: "Did you receive 1,180.00 USD for January 2032?" Yes / There is a problem.
+ * their payout is marked paid: "Did you receive 1,240.00 USD for January 2032?" Yes / There is a problem.
  * `server_apply`, 30 days, private.
  *
  * - Opened only by the user-less `hr.receipt_notify { ask }` job, for a person with an account (D-06), with its card in
@@ -38,7 +38,7 @@ const SUMMARY =
 export const receiptAtoms = (p: PayoutRow) =>
   [p.id, p.monthId, p.confirmationSeq, p.amountMinor, p.currency, p.personId] as const;
 
-/** `Did you receive 1,180.00 USD for January 2032?` */
+/** `Did you receive 1,240.00 USD for January 2032?` */
 export function receiptQuestion(p: { amountMinor: number; currency: string; period: string | null }): string {
   const amount = formatMinor(p.amountMinor, p.currency as HrCurrency);
   return p.period ? `Did you receive ${amount} for ${periodLabel(p.period)}?` : `Did you receive ${amount}?`;

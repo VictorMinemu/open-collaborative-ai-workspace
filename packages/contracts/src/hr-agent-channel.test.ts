@@ -53,8 +53,8 @@ const VALID: Record<(typeof HR_TOOL_NAMES)[number], unknown[]> = {
     },
   ],
   ocw_hr_convert: [
-    { ...base, amount: "1180.00", from: "USD", to: "EUR" },
-    { ...base, amount: "1180", from: "USD", to: "EUR", period: "2031-01" },
+    { ...base, amount: "1240.00", from: "USD", to: "EUR" },
+    { ...base, amount: "1240", from: "USD", to: "EUR", period: "2031-01" },
   ],
   ocw_hr_fx_rate: [
     { ...base, from: "EUR", to: "USD" },
@@ -157,7 +157,7 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
     ).toBe(false);
     expect(HrSimulateBody.safeParse({ ...sim, inputs: { days: "1e3" } }).success).toBe(false);
     expect(HrSimulateBody.safeParse({ ...sim, inputs: { overtime: "1" } }).success).toBe(false);
-    expect(HrConvertBody.safeParse({ ...base, amount: "1,180.00", from: "USD", to: "EUR" }).success).toBe(
+    expect(HrConvertBody.safeParse({ ...base, amount: "1,240.00", from: "USD", to: "EUR" }).success).toBe(
       false,
     );
     expect(HrFxRateBody.safeParse({ ...base, from: "EUR", to: "USD", refresh: "yes" }).success).toBe(false);
@@ -222,7 +222,7 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
   });
 
   it("answers are server text or a fixed refusal", () => {
-    const ok = { ok: true, text: "1,180.00 USD monthly", personal: false };
+    const ok = { ok: true, text: "1,240.00 USD monthly", personal: false };
     expect(HrToolAnswer.parse(ok)).toEqual(ok);
     const proposed = { ok: true, text: "Proposed.", personal: true, approvalId: APPROVAL };
     expect(HrToolAnswer.parse(proposed)).toEqual(proposed);

@@ -110,8 +110,8 @@ describe("ocw_hr_me (D-30)", () => {
     const text = res.body!.text as string;
     expect(text).toContain("Mara Quill");
     expect(text).toContain("LatAm");
-    expect(text).toContain("1,180.00 USD a month from 1 Jan 2026");
-    expect(text).toContain("November 2026 · Provider · 1,180.00 USD · paid 28 Nov 2026");
+    expect(text).toContain("1,240.00 USD a month from 1 Jan 2026");
+    expect(text).toContain("November 2026 · Provider · 1,240.00 USD · paid 28 Nov 2026");
     // One claim row for the turn, outside the cap of 8 (the turn's counter is untouched).
     const calls = await rows("select tool, decision from app.agent_tool_calls where event_id = $1", [
       event.eventId,
@@ -162,8 +162,8 @@ describe("calculations, simulations and conversions are server text (D-21, D-29)
   it("ocw_hr_calc: the engine's lines for the person and month, with the breakdown and the total", async () => {
     const res = await hrCall("calc", await maraTurn(), { personId: s.people.mara, period: DECEMBER });
     expect(res.body).toMatchObject({ ok: true, personal: true });
-    expect(res.body!.text).toContain("1,180.00 USD monthly");
-    expect(res.body!.text).toContain("Total 1,180.00 USD");
+    expect(res.body!.text).toContain("1,240.00 USD monthly");
+    expect(res.body!.text).toContain("Total 1,240.00 USD");
   });
 
   it("ocw_hr_simulate: hypothetical terms and inputs, run in memory, nothing written", async () => {
@@ -209,13 +209,13 @@ describe("calculations, simulations and conversions are server text (D-21, D-29)
 
   it("ocw_hr_convert with a period: a manager gets the month's frozen rate", async () => {
     const res = await hrCall("convert", await adaTurn(), {
-      amount: "1180.00",
+      amount: "1240.00",
       from: "USD",
       to: "EUR",
       period: DECEMBER,
     });
     expect(res.body!.text).toBe(
-      "1,180.00 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 1,085.54 EUR",
+      "1,240.00 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 1,140.74 EUR",
     );
   });
 

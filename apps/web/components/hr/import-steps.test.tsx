@@ -62,18 +62,18 @@ const parsed: HrImportParsed = {
     {
       name: "People",
       headers: ["Name", "Start", "Team", "Salary", "Currency"],
-      sample: [["Sample Person", "2019-03-01", "Design", "1180.00", "USD"]],
+      sample: [["Sample Person", "2019-03-01", "Design", "1240.00", "USD"]],
       rowCount: 1,
     },
     {
       name: "Monthly",
       headers: ["Employee", "Month", "Concept", "Amount"],
       sample: [
-        ["Sample Person", "2019-04", "Salary", "1180.00"],
+        ["Sample Person", "2019-04", "Salary", "1240.00"],
         ["Sample Person", "2019-04", "Bonus", "50.00"],
-        ["Sample Person", "2019-05", "Salary", "1180.00"],
-        ["Sample Person", "2019-06", "Salary", "1180.00"],
-        ["Sample Person", "2019-07", "Salary", "1180.00"],
+        ["Sample Person", "2019-05", "Salary", "1240.00"],
+        ["Sample Person", "2019-06", "Salary", "1240.00"],
+        ["Sample Person", "2019-07", "Salary", "1240.00"],
       ],
       rowCount: 9,
     },
@@ -113,7 +113,7 @@ const preview: HrImportPreview = {
       personKey: "sample person",
       effectiveFrom: "2019-03-01",
       basis: "monthly",
-      amountMinor: 118000,
+      amountMinor: 124000,
       currency: "USD",
       routeId: null,
     },
@@ -127,7 +127,7 @@ const preview: HrImportPreview = {
           personKey: "sample person",
           kind: "base",
           concept: "Salary",
-          amountMinor: 118000,
+          amountMinor: 124000,
           currency: "USD",
           breakdown: "",
         },
@@ -388,7 +388,7 @@ describe("PreviewView", () => {
   it("one table per past month, amounts through formatMinor", () => {
     const table = html.match(/<table[\s\S]*?<\/table>/)?.[0] ?? "";
     expect(text(table)).toContain("April 2019");
-    expect(text(table)).toContain("Sample Person Base pay Salary 1,180.00 USD");
+    expect(text(table)).toContain("Sample Person Base pay Salary 1,240.00 USD");
     expect(text(table)).toContain("Sample Person Bonus Bonus 50.00 USD");
     expect(text(table)).toContain("1,230.00 USD");
   });

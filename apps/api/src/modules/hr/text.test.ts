@@ -41,9 +41,9 @@ const line = (n: number, over: Partial<HrLine> = {}): HrLine => ({
   personId: id(n),
   routeId: ROUTE,
   kind: "base",
-  amountMinor: 118_000 + n,
+  amountMinor: 124_000 + n,
   currency: "USD",
-  breakdown: `${(1180 + n / 100).toFixed(2)} USD monthly`,
+  breakdown: `${(1240 + n / 100).toFixed(2)} USD monthly`,
   source: "terms",
   ...over,
 });
@@ -130,8 +130,8 @@ describe("formatting", () => {
 
   it("terms read as a sentence, invoice terms without an amount", () => {
     expect(
-      termsText({ basis: "monthly", amountMinor: 118_000, currency: "USD", effectiveFrom: "2026-01-01" }),
-    ).toBe("1,180.00 USD a month from 1 Jan 2026");
+      termsText({ basis: "monthly", amountMinor: 124_000, currency: "USD", effectiveFrom: "2026-01-01" }),
+    ).toBe("1,240.00 USD a month from 1 Jan 2026");
     expect(
       termsText({ basis: "daily", amountMinor: 7_000, currency: "EUR", effectiveFrom: "2026-03-01" }),
     ).toBe("70.00 EUR a day from 1 Mar 2026");
@@ -161,7 +161,7 @@ describe("bounds (HR_TOOL_LIMITS.textMaxChars)", () => {
         monthId: id(200 + i),
         period: `2025-${String((i % 12) + 1).padStart(2, "0")}`,
         routeName: "Provider",
-        amountMinor: 118_000,
+        amountMinor: 124_000,
         currency: "USD" as const,
         status: "paid" as const,
         paidAt: "2025-01-28T10:00:00.000Z",
@@ -204,11 +204,11 @@ describe("answers", () => {
     const text = calcText({
       name: "Mara Quill",
       period: "2026-12",
-      lines: [line(0, { amountMinor: 118_000, breakdown: "1,180.00 USD monthly" })],
+      lines: [line(0, { amountMinor: 124_000, breakdown: "1,240.00 USD monthly" })],
       anomalies: [],
     });
-    expect(text).toContain("Pay: 1,180.00 USD (1,180.00 USD monthly)");
-    expect(text).toContain("Total 1,180.00 USD");
+    expect(text).toContain("Pay: 1,240.00 USD (1,240.00 USD monthly)");
+    expect(text).toContain("Total 1,240.00 USD");
     expectNoRawNumbers(text);
   });
 

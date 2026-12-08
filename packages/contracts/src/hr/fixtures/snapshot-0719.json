@@ -13,7 +13,7 @@
           "personId": "00000000-0000-4000-8000-000000000001",
           "effectiveFrom": "2026-06-10",
           "basis": "monthly",
-          "amountMinor": 118000,
+          "amountMinor": 124000,
           "currency": "USD",
           "perKmMinor": null,
           "routeId": null,

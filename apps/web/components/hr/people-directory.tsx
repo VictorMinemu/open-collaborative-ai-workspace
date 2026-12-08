@@ -40,7 +40,7 @@ export interface DirectoryRow {
   groups: string[];
   statusKey: HrPersonStatus;
   status: string;
-  /** "1,180.00 USD a month", "By invoice", "No terms yet", "Starts 1 Mar 2027", "…" while loading. */
+  /** "1,240.00 USD a month", "By invoice", "No terms yet", "Starts 1 Mar 2027", "…" while loading. */
   pay: string;
   route: string;
   /** 07.21-12: the onboarding in words ("Invited", "Linked · 2 missing", …); null when the list carries none. */

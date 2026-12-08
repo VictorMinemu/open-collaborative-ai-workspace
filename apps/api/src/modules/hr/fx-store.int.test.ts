@@ -86,7 +86,7 @@ beforeAll(async () => {
   const person = await addPerson(admin, { displayName: "Lina Vale", startDate: "2026-01-01" });
   await addTerms(admin, person.id as string, {
     effectiveFrom: "2026-01-01",
-    amountMinor: 795_812,
+    amountMinor: 826_450,
     currency: "USD",
     routeId: providerId,
   });
@@ -121,12 +121,12 @@ describe("a via-intermediary month fetches, stores and freezes its rate", () => 
     expect(route.fundingStatus).toBe("ok");
     expect(route.funding).toMatchObject({
       currency: "EUR",
-      counterValueMinor: 732_108,
-      commissionMinor: 3_661,
-      totalMinor: 735_769,
+      counterValueMinor: 760_293,
+      commissionMinor: 3_801,
+      totalMinor: 764_094,
     });
     expect(await field(decemberId, "Provider")).toBe(
-      "7,958.12 USD · fund 7,357.69 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)",
+      "8,264.50 USD · fund 7,640.94 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)",
     );
 
     const audits = await rows(
@@ -169,7 +169,7 @@ describe("a via-intermediary month fetches, stores and freezes its rate", () => 
     const stored = await fxRows(decemberId);
     expect(stored.map((r) => r.rate)).toEqual(["1.087015"]);
     expect(await field(decemberId, "Provider")).toBe(
-      "7,958.12 USD · fund 7,357.69 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)",
+      "8,264.50 USD · fund 7,640.94 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)",
     );
     await controlFakeFx(stack, { reset: true, rateDate: RATE_DATE });
   });
@@ -178,7 +178,7 @@ describe("a via-intermediary month fetches, stores and freezes its rate", () => 
     const view = await get(admin, `/hr/months/${DECEMBER}`);
     expect(view.status).toBe(200);
     const route = ((view.body as Json).routes as Json[]).find((r) => r.routeId === providerId)!;
-    expect(route.funding.totalMinor).toBe(735_769);
+    expect(route.funding.totalMinor).toBe(764_094);
     expect((await get(payer, `/hr/months/${DECEMBER}`)).status).toBe(403);
   });
 });
@@ -308,9 +308,9 @@ describe("no rate is ever guessed: a failing source asks the route's payer once"
     expect(m.build_seq).toBe(3);
     const route = (m.output.routes as Json[]).find((r) => r.routeId === providerId)!;
     expect(route.fundingStatus).toBe("ok");
-    expect(route.funding.totalMinor).toBe(733_754);
+    expect(route.funding.totalMinor).toBe(762_002);
     expect(await field(januaryId, "Provider")).toBe(
-      "7,958.12 USD · fund 7,337.54 EUR (1.09, Manual, 24 Jan 2027 09:00)",
+      "8,264.50 USD · fund 7,620.02 EUR (1.09, Manual, 24 Jan 2027 09:00)",
     );
     expect(await field(januaryId, "Needs attention")).toBeUndefined();
     const audit = await rows(

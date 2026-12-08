@@ -124,7 +124,7 @@ export function periodLabel(period: string): string {
   return `${MONTHS[Number(m) - 1] ?? m} ${y}`;
 }
 
-/** Totals per currency, ascending by currency: `1,500.00 EUR + 1,180.00 USD`. */
+/** Totals per currency, ascending by currency: `1,500.00 EUR + 1,240.00 USD`. */
 export function totalsText(totals: Totals): string {
   return (Object.entries(totals) as Array<[HrCurrency, number]>)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -196,7 +196,7 @@ function frozenQuotes(month: MonthRow): Map<string, FxQuote> {
   return out;
 }
 
-/** D-08: ` · fund 7,357.69 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)`: the funding total and the frozen rate. */
+/** D-08: ` · fund 7,640.94 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)`: the funding total and the frozen rate. */
 function fundingText(funding: HrRouteFunding | null, quotes: Map<string, FxQuote>): string {
   if (!funding) return "";
   const quote = funding.quoteId ? quotes.get(funding.quoteId) : undefined;

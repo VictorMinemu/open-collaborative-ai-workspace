@@ -390,7 +390,7 @@ describe("absences, holidays, hourly clock time and unpaid leave reach the month
       paidVacations: true,
       paidHolidays: true,
     });
-    ana = await person("Ana Ruiz", latamId, { basis: "monthly", amountMinor: 118_000, currency: "USD" });
+    ana = await person("Ana Ruiz", latamId, { basis: "monthly", amountMinor: 124_000, currency: "USD" });
     hal = await person("Hal Brisk", latamId, {
       basis: "hourly",
       amountMinor: 300,
@@ -449,12 +449,12 @@ describe("absences, holidays, hourly clock time and unpaid leave reach the month
 
   it("monthly on monitor: one unpaid day off the month, and the clock never changes the pay", () => {
     const lines = linesOf(april.output, ana.personId);
-    expect(lines.find((l) => l.kind === "base")?.amountMinor).toBe(118_000);
+    expect(lines.find((l) => l.kind === "base")?.amountMinor).toBe(124_000);
     expect(lines.filter((l) => l.source === "time")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5_364,
-        breakdown: "1 unpaid day × 1,180.00 USD / 22 working days (9 Apr)",
+        amountMinor: -5_636,
+        breakdown: "1 unpaid day × 1,240.00 USD / 22 working days (9 Apr)",
         source: "time",
       },
     ]);

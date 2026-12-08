@@ -91,17 +91,17 @@ describe("a manager in their 1:1 DM with the HR agent", () => {
     expect(res.body).toMatchObject({ ok: true, personal: true });
     const text = res.body!.text as string;
     expect(text).toContain("Pay run December 2026: waiting for confirmation. People: 3.");
-    expect(text).toContain("- Mara Quill: 1,180.00 USD — Pay: 1,180.00 USD (1,180.00 USD monthly)");
+    expect(text).toContain("- Mara Quill: 1,240.00 USD — Pay: 1,240.00 USD (1,240.00 USD monthly)");
     expect(text).toContain("- Xavi Stone: 1,400.00 EUR — Pay: 1,400.00 EUR (20 days × 70.00 EUR)");
     expect(text).toContain("Funding");
-    expect(text).toContain("2,130.00 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00)");
+    expect(text).toContain("2,190.00 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00)");
   });
 
   it("ocw_hr_history lists a person's confirmed months and payouts", async () => {
     const res = await hrCall("history", await adaDm(), { personId: s.people.mara });
     expect(res.body).toMatchObject({ ok: true, personal: true });
-    expect(res.body!.text).toContain("November 2026: 1,180.00 USD");
-    expect(res.body!.text).toContain("Payout: November 2026 · Provider · 1,180.00 USD · paid 28 Nov 2026");
+    expect(res.body!.text).toContain("November 2026: 1,240.00 USD");
+    expect(res.body!.text).toContain("Payout: November 2026 · Provider · 1,240.00 USD · paid 28 Nov 2026");
   });
 });
 
@@ -110,7 +110,7 @@ describe("a member in their 1:1 DM with the HR agent", () => {
     const event = await maraDm();
     const own = await hrCall("person", event, { personId: s.people.mara });
     expect(own.body).toMatchObject({ ok: true, personal: true });
-    expect(own.body!.text).toContain("Current terms: 1,180.00 USD a month from 1 Jan 2026.");
+    expect(own.body!.text).toContain("Current terms: 1,240.00 USD a month from 1 Jan 2026.");
     for (const other of [s.people.xavi, s.people.kai]) {
       const res = await hrCall("person", event, { personId: other });
       expect(res.body).toEqual(refused("not_found"));
@@ -128,7 +128,7 @@ describe("a member in their 1:1 DM with the HR agent", () => {
     expect(december.body).toMatchObject({ ok: true, personal: true });
     expect(december.body!.text).toContain("Your pay for December 2026 is not confirmed yet.");
     const november = await hrCall("month", event, { period: NOVEMBER });
-    expect(november.body!.text).toContain("Your pay for November 2026 is confirmed: 1,180.00 USD.");
+    expect(november.body!.text).toContain("Your pay for November 2026 is confirmed: 1,240.00 USD.");
     for (const text of [december.body!.text, november.body!.text] as string[]) {
       expect(text).not.toContain("Xavi");
       expect(text).not.toContain("Kai");
@@ -182,14 +182,14 @@ describe("outside a 1:1 DM (D-36): a channel or a group DM, even of managers onl
   it("code review WR-05: no summary lets one person's pay be derived outside a manager's 1:1 DM", async () => {
     // Managers only (Ada and Noor): a route of two shows its total, a route of one only its count.
     const group = (await hrCall("month", await managersGroup(), { period: DECEMBER })).body!.text as string;
-    expect(group).toContain("Provider: 2,130.00 USD");
+    expect(group).toContain("Provider: 2,190.00 USD");
     expect(group).toContain("Spain direct: 1 person");
     expect(group).not.toContain("1,400.00 EUR");
     // A channel Mara reads (a payee of the Provider route): counts only, or she could subtract her own pay.
     const channel = (await hrCall("month", await adaChannel(), { period: DECEMBER })).body!.text as string;
     expect(channel).toContain("Provider: 2 people");
     expect(channel).toContain("Spain direct: 1 person");
-    expect(channel).not.toContain("2,130.00 USD");
+    expect(channel).not.toContain("2,190.00 USD");
     expect(channel).not.toContain("1,400.00 EUR");
   });
 

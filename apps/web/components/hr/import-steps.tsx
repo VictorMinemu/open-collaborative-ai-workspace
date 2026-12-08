@@ -802,11 +802,11 @@ export function MapColumnsView({
             aria-describedby="hr-import-decimal-hint"
             onChange={(e) => onChange({ ...draft, decimalSeparator: e.target.value === "," ? "," : "." })}
           >
-            <option value=".">Point: 1,180.50</option>
-            <option value=",">Comma: 1.180,50</option>
+            <option value=".">Point: 1,240.50</option>
+            <option value=",">Comma: 1.240,50</option>
           </select>
           <p id="hr-import-decimal-hint" className="text-[13px] text-muted-foreground">
-            Choose comma only when amounts are typed as text like 1.180,50.
+            Choose comma only when amounts are typed as text like 1.240,50.
           </p>
         </div>
         <div className="grid gap-2">

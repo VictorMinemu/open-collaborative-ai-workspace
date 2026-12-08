@@ -159,8 +159,8 @@ beforeAll(async () => {
   // Spain direct from December 2026; the provider's people from January 2027.
   await person("s1", "Sara Llull", "2026-01-01", 154_000, ids.direct);
   await person("s2", "Saul Ibarra", "2026-01-01", 90_000, ids.direct);
-  await person("l1", "Lena Ortiz", "2027-01-01", 118_000, ids.provider);
-  await person("l2", "Luca Moreno", "2027-01-01", 677_812, ids.provider);
+  await person("l1", "Lena Ortiz", "2027-01-01", 124_000, ids.provider);
+  await person("l2", "Luca Moreno", "2027-01-01", 702_450, ids.provider);
 }, 240_000);
 
 afterAll(async () => {
@@ -323,9 +323,9 @@ describe("a provider route: the payer funds the intermediary, who confirms recei
       payer_user_id: payerId,
       intermediary_user_id: relayId,
       currency: "EUR",
-      counter_value_minor: "732108",
-      commission_minor: "3661",
-      total_minor: "735769",
+      counter_value_minor: "760293",
+      commission_minor: "3801",
+      total_minor: "764094",
       status: "pending",
       confirmation_seq: 1,
     });
@@ -337,8 +337,8 @@ describe("a provider route: the payer funds the intermediary, who confirms recei
     expect(funding.receive_request_id).toBeNull();
     const provider = (await payoutsOf(month.id)).filter((p) => p.route_id === ids.provider);
     expect(provider.map((p) => [p.payee_label, p.amount_minor, p.currency, p.operator_user_id])).toEqual([
-      ["Lena Ortiz", "118000", "USD", relayId],
-      ["Luca Moreno", "677812", "USD", relayId],
+      ["Lena Ortiz", "124000", "USD", relayId],
+      ["Luca Moreno", "702450", "USD", relayId],
     ]);
   });
 
@@ -351,12 +351,12 @@ describe("a provider route: the payer funds the intermediary, who confirms recei
     const label = month.snapshot.quotes[0].label as string;
     const when = label.slice(label.indexOf(", ") + 2);
     expect(msg.body).toBe(
-      "Please send 7,357.69 EUR to Iris Relay for the January 2027 pay run: 7,321.08 EUR counter-value of " +
-        `7,958.12 USD at the Airwallex rate 1.087015 (${when}), plus 36.61 EUR commission (0.5 %). Mark it sent below.`,
+      "Please send 7,640.94 EUR to Iris Relay for the January 2027 pay run: 7,602.93 EUR counter-value of " +
+        `8,264.50 USD at the Airwallex rate 1.087015 (${when}), plus 38.01 EUR commission (0.5 %). Mark it sent below.`,
     );
     expect(msg.fields).toEqual([
-      { label: "Funding", value: "7,357.69 EUR to Iris Relay" },
-      { label: "Payouts", value: "Iris Relay pays 2 people: 7,958.12 USD" },
+      { label: "Funding", value: "7,640.94 EUR to Iris Relay" },
+      { label: "Payouts", value: "Iris Relay pays 2 people: 8,264.50 USD" },
     ]);
     const card = await cardAs(payer, sendCardId);
     expect(card.hr.rows).toEqual([
@@ -364,7 +364,7 @@ describe("a provider route: the payer funds the intermediary, who confirms recei
         kind: "funding_send",
         id: funding.id,
         label: "Funding to Iris Relay",
-        amountText: "7,357.69 EUR",
+        amountText: "7,640.94 EUR",
         status: "pending",
         approvalId: funding.send_request_id,
         actionHash: expect.stringMatching(/^[0-9a-f]{64}$/),
@@ -389,18 +389,18 @@ describe("a provider route: the payer funds the intermediary, who confirms recei
     const msg = await message(relayCardId);
     expect(msg.conversation_id).toBe(await agentDmOf(relayId));
     expect(msg.body).toBe(
-      "Avery Payer sent you 7,357.69 EUR for January 2027. Please confirm you received it, then send: " +
-        "Lena Ortiz 1,180.00 USD, Luca Moreno 6,778.12 USD. Mark each one paid below.",
+      "Avery Payer sent you 7,640.94 EUR for January 2027. Please confirm you received it, then send: " +
+        "Lena Ortiz 1,240.00 USD, Luca Moreno 7,024.50 USD. Mark each one paid below.",
     );
     expect(msg.fields).toEqual([
-      { label: "Funding", value: "7,357.69 EUR from Avery Payer" },
-      { label: "Payouts", value: "2 people: 7,958.12 USD" },
+      { label: "Funding", value: "7,640.94 EUR from Avery Payer" },
+      { label: "Payouts", value: "2 people: 8,264.50 USD" },
     ]);
     const card = await cardAs(relay, relayCardId);
     expect(card.hr.rows.map((r: Json) => [r.kind, r.label, r.amountText, r.status])).toEqual([
-      ["funding_receive", "Funding from Avery Payer", "7,357.69 EUR", "pending"],
-      ["payout", "Lena Ortiz", "1,180.00 USD", "pending"],
-      ["payout", "Luca Moreno", "6,778.12 USD", "pending"],
+      ["funding_receive", "Funding from Avery Payer", "7,640.94 EUR", "pending"],
+      ["payout", "Lena Ortiz", "1,240.00 USD", "pending"],
+      ["payout", "Luca Moreno", "7,024.50 USD", "pending"],
     ]);
     expect(card.hr.rows[0].approvalId).toBe(sent.receive_request_id);
     expect(card.hr.canMark).toBe(true);
@@ -435,7 +435,7 @@ describe("a provider route: the payer funds the intermediary, who confirms recei
     expect(await fundingOf(month.id)).toMatchObject({
       status: "received",
       received_by: relayId,
-      received_minor: "735769",
+      received_minor: "764094",
     });
     for (const p of await payoutsOf(month.id)) {
       if (p.route_id === ids.provider) await mark(relay, p.request_id);
@@ -447,7 +447,7 @@ describe("a provider route: the payer funds the intermediary, who confirms recei
     expect((await monthOf("2027-01")).status).toBe("closed");
     const funded = await audits("hr.funding_marked");
     expect(funded.map((a) => a.stage)).toEqual(["send", "receive"]);
-    expect(JSON.stringify(funded)).not.toContain("735769");
+    expect(JSON.stringify(funded)).not.toContain("764094");
   });
 });
 
@@ -490,9 +490,9 @@ describe("a month confirmed without a rate funds the route once a manager enters
     const funding = await fundingOf(month.id);
     expect(funding).toMatchObject({
       status: "pending",
-      counter_value_minor: "730103",
-      commission_minor: "3651",
-      total_minor: "733754",
+      counter_value_minor: "758211",
+      commission_minor: "3791",
+      total_minor: "762002",
       fx_rate_id: rateId,
     });
     expect(await request(funding.send_request_id)).toMatchObject({
@@ -506,8 +506,8 @@ describe("a month confirmed without a rate funds the route once a manager enters
     ]);
     const label = quoteLabel("manual", new Date("2027-02-24T08:00:00Z"), settings!.time_zone);
     expect(msg.body).toBe(
-      "Please send 7,337.54 EUR to Iris Relay for the February 2027 pay run: 7,301.03 EUR counter-value of " +
-        `7,958.12 USD at the manual rate 1.09 (${label.slice(label.indexOf(", ") + 2)}), plus 36.51 EUR commission ` +
+      "Please send 7,620.02 EUR to Iris Relay for the February 2027 pay run: 7,582.11 EUR counter-value of " +
+        `8,264.50 USD at the manual rate 1.09 (${label.slice(label.indexOf(", ") + 2)}), plus 37.91 EUR commission ` +
         "(0.5 %). Mark it sent below.",
     );
   });

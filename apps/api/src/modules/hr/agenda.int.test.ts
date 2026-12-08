@@ -225,7 +225,7 @@ describe("the chase: one DM per responsible person listing only their unmarked r
     await payout(monthId, ids.provider!, ids.lina!, {
       label: "Lina Sol",
       operator: inesId,
-      amountMinor: 118_000,
+      amountMinor: 124_000,
       currency: "USD",
     });
     await payout(monthId, ids.provider!, ids.kai!, {
@@ -462,7 +462,7 @@ describe("receipt reminders: each recipient with an account and an unanswered pa
     const jun = await confirmedMonth("2027-06", "closed");
     await funding(jun, ids.provider!, { totalMinor: 230_000, status: "received", sent: true });
     const paid = { operator: inesId, currency: "USD", status: "paid" };
-    lina = await payout(jun, ids.provider!, ids.lina!, { ...paid, label: "Lina Sol", amountMinor: 118_000 });
+    lina = await payout(jun, ids.provider!, ids.lina!, { ...paid, label: "Lina Sol", amountMinor: 124_000 });
     // Kai has no account; Pau answered one payout "received" and the other "There is a problem".
     await payout(jun, ids.provider!, ids.kai!, { ...paid, label: "Kai Dorn", amountMinor: 95_000 });
     await payout(jun, ids.provider!, ids.pauPerson!, {
@@ -493,7 +493,7 @@ describe("receipt reminders: each recipient with an account and an unanswered pa
     const posts = (await agentPosts()).filter((m) => !before.has(m.id));
     const linaDm = await agentDmOf(linaId);
     expect(posts.map((m) => [m.conversation_id, m.body])).toEqual([
-      [linaDm, receiptReminderText({ amountMinor: 118_000, currency: "USD", period: "2027-06" })],
+      [linaDm, receiptReminderText({ amountMinor: 124_000, currency: "USD", period: "2027-06" })],
     ]);
 
     await tick(at("2027-06-29", "09:20"));
@@ -629,7 +629,7 @@ describe("due raise steps become proposals before the calc day, once each (HRO-0
   beforeAll(async () => {
     await addTerms(admin, ids.lina!, {
       effectiveFrom: "2031-01-01",
-      amountMinor: 118_000,
+      amountMinor: 124_000,
       currency: "USD",
       routeId: ids.provider,
     });

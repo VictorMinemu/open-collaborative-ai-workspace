@@ -88,7 +88,7 @@ export function fitText(
   return clip(out.join("\n"), max);
 }
 
-/** Totals per currency, ascending by currency: `1,500.00 EUR + 1,180.00 USD`; never a sum across currencies. */
+/** Totals per currency, ascending by currency: `1,500.00 EUR + 1,240.00 USD`; never a sum across currencies. */
 export function totalsLine(totals: Totals): string {
   const parts = (Object.entries(totals) as Array<[HrCurrency, number]>)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -109,7 +109,7 @@ const BASIS_TEXT: Record<Exclude<HrTerms["basis"], "invoice">, string> = {
   per_unit: "per unit",
 };
 
-/** `1,180.00 USD a month from 1 Jan 2026`; invoice terms: `paid by invoice in EUR from 1 Jan 2026`. */
+/** `1,240.00 USD a month from 1 Jan 2026`; invoice terms: `paid by invoice in EUR from 1 Jan 2026`. */
 export function termsText(t: Pick<HrTerms, "basis" | "amountMinor" | "currency" | "effectiveFrom">): string {
   const from = `from ${dayName(t.effectiveFrom)}`;
   if (t.basis === "invoice" || t.amountMinor === null) return `paid by invoice in ${t.currency} ${from}`;
@@ -126,7 +126,7 @@ const KIND_TEXT: Record<HrLineKind, string> = {
   commission: "Commission",
 };
 
-/** One engine line: `Pay: 1,180.00 USD (1,180.00 USD monthly)`; the breakdown verbatim. */
+/** One engine line: `Pay: 1,240.00 USD (1,240.00 USD monthly)`; the breakdown verbatim. */
 export function lineText(l: Pick<HrLine, "kind" | "amountMinor" | "currency" | "breakdown">): string {
   return `${KIND_TEXT[l.kind]}: ${formatMinor(l.amountMinor, l.currency)} (${clip(l.breakdown, 300)})`;
 }
@@ -138,7 +138,7 @@ const PAYOUT_TEXT: Record<HrMyPayment["status"], string> = {
   void: "void",
 };
 
-/** `December 2026 · Provider · 1,180.00 USD · paid 28 Dec 2026`. */
+/** `December 2026 · Provider · 1,240.00 USD · paid 28 Dec 2026`. */
 export function paymentText(p: HrMyPayment): string {
   const status = p.status === "paid" && p.paidAt ? `paid ${dayName(p.paidAt)}` : PAYOUT_TEXT[p.status];
   return `${periodName(p.period)} · ${clip(p.routeName, 80)} · ${formatMinor(p.amountMinor, p.currency)} · ${status}`;

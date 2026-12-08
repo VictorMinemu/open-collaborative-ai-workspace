@@ -63,9 +63,9 @@ describe("MonthRunView", () => {
     expect(kpi).toContain("December 2026");
     expect(kpi).toContain("Pay by 28 Dec");
     expect(kpi).toContain("3 people");
-    expect(kpi).toContain("7,958.12 USD");
+    expect(kpi).toContain("8,264.50 USD");
     expect(kpi).toContain("1,540.00 EUR");
-    expect(kpi).toContain("Funding 7,357.69 EUR");
+    expect(kpi).toContain("Funding 7,640.94 EUR");
   });
 
   it("renders one table per route, in the view's order", () => {
@@ -78,7 +78,7 @@ describe("MonthRunView", () => {
     const html = render();
     const footer = html.match(/data-testid="hr-month-footer"[\s\S]*$/)?.[0] ?? "";
     expect(footer).toMatch(/class="[^"]*sticky[^"]*bottom-0/);
-    expect(text(footer)).toContain("7,958.12 USD · 1,540.00 EUR");
+    expect(text(footer)).toContain("8,264.50 USD · 1,540.00 EUR");
     expect(footer.match(/Confirm month/g)?.length).toBe(1);
     expect(html.match(/data-primary="true"/g)?.length).toBe(1);
   });
@@ -145,8 +145,8 @@ describe("MonthEmptyView", () => {
 
 describe("confirm month dialog", () => {
   it("names the period, the headcount and the totals", () => {
-    expect(confirmMonthSentence("2026-12", 3, { USD: 795812, EUR: 154000 })).toBe(
-      "Confirm the December 2026 pay run for 3 people: 7,958.12 USD and 1,540.00 EUR. Payers will be told what to send.",
+    expect(confirmMonthSentence("2026-12", 3, { USD: 826450, EUR: 154000 })).toBe(
+      "Confirm the December 2026 pay run for 3 people: 8,264.50 USD and 1,540.00 EUR. Payers will be told what to send.",
     );
     expect(confirmMonthSentence("2027-01", 1, { USD: 100000 })).toBe(
       "Confirm the January 2027 pay run for 1 person: 1,000.00 USD. Payers will be told what to send.",

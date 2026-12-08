@@ -281,7 +281,7 @@ const SPECS: readonly Spec[] = [
         description: "The pay terms to try instead of the current ones.",
         properties: {
           basis: { type: "string", enum: BASES, description: "How the amount is paid." },
-          amount: decimal("The amount as a decimal string, like 1180.00."),
+          amount: decimal("The amount as a decimal string, like 1240.00."),
           currency: currency("The amount's currency."),
           effectiveFrom: { type: "string", format: "date", description: "The first day these terms apply." },
         },
@@ -308,7 +308,7 @@ const SPECS: readonly Spec[] = [
       "Convert an amount between currencies with the exchange rate the workspace holds for the month. Quote the " +
       "answer's text, never your own arithmetic.",
     properties: {
-      amount: decimal("The amount as a decimal string, like 1180.00."),
+      amount: decimal("The amount as a decimal string, like 1240.00."),
       from: currency("The amount's currency."),
       to: currency("The currency to convert to."),
       period: PERIOD,

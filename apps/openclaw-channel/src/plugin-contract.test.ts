@@ -5059,7 +5059,7 @@ describe("07.19 hr mirror parity", () => {
         { ...base, personId: PERSON, inputs: { overtime: "2" } },
       ],
       ocw_hr_convert: [
-        { ...base, amount: "1,180.00", from: "USD", to: "EUR" },
+        { ...base, amount: "1,240.00", from: "USD", to: "EUR" },
         { ...base, amount: "10", from: "USD", to: "XXX" },
       ],
       ocw_hr_fx_rate: [
@@ -5171,7 +5171,7 @@ describe("07.19 hr mirror parity", () => {
 
   it("the answer: server text, a refusal with its sentence, or neither", async () => {
     const { hr, m } = await load();
-    const ok = { ok: true, text: "1,180.00 USD monthly", personal: true };
+    const ok = { ok: true, text: "1,240.00 USD monthly", personal: true };
     expectSameVerdicts(m.HrToolAnswer, hr.HrToolAnswer as Schema, [
       ok,
       { ...ok, personal: false },

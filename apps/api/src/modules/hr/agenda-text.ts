@@ -37,7 +37,7 @@ export type ChaseRow =
 const money = (minor: number, currency: string) => formatMinor(minor, currency as HrCurrency);
 
 /**
- * `Provider — pay Lina Sol 1,180.00 USD.` (the row's month in parentheses when it is not `chased`). Route names, payee
+ * `Provider — pay Lina Sol 1,240.00 USD.` (the row's month in parentheses when it is not `chased`). Route names, payee
  * labels and member names are clipped and markdown-inert (`safeText`).
  */
 export function chaseRowText(row: ChaseRow, chased?: string): string {

@@ -95,7 +95,7 @@ export function mulDivRound(a: number, num: bigint, den: bigint): number {
   return roundRational(BigInt(a) * num, den);
 }
 
-/** Parses a typed amount (`"1180"`, `"1180.50"`, `"-25.00"`) into minor units; no grouping, no more decimals than the currency has. */
+/** Parses a typed amount (`"1240"`, `"1240.50"`, `"-25.00"`) into minor units; no grouping, no more decimals than the currency has. */
 export function parseAmountMinor(text: string, currency: HrCurrency): number {
   const match = AMOUNT_RE.exec(text);
   if (!match) throw new RangeError("invalid_amount");
@@ -116,7 +116,7 @@ function groupThousands(digits: string): string {
   return out;
 }
 
-/** `118000, "USD"` → `"1,180.00"` (en-US grouping, integer math only). */
+/** `124000, "USD"` → `"1,240.00"` (en-US grouping, integer math only). */
 export function formatMinorPlain(minor: number, currency: HrCurrency): string {
   assertSafeAmount(minor);
   const decimals = HR_CURRENCIES[currency];
@@ -128,7 +128,7 @@ export function formatMinorPlain(minor: number, currency: HrCurrency): string {
   return negative ? `-${text}` : text;
 }
 
-/** `118000, "USD"` → `"1,180.00 USD"`. */
+/** `124000, "USD"` → `"1,240.00 USD"`. */
 export function formatMinor(minor: number, currency: HrCurrency): string {
   return `${formatMinorPlain(minor, currency)} ${currency}`;
 }

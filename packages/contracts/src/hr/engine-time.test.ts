@@ -46,7 +46,7 @@ function terms(over: Partial<HrTerms> = {}): HrTerms {
 }
 
 const monthly = (over: Partial<HrTerms> = {}) =>
-  terms({ basis: "monthly", amountMinor: 118000, currency: "USD", routeId: R_USD, ...over });
+  terms({ basis: "monthly", amountMinor: 124000, currency: "USD", routeId: R_USD, ...over });
 const hourly = (over: Partial<HrTerms> = {}) =>
   terms({ basis: "hourly", amountMinor: 300, currency: "USD", routeId: R_USD, ...over });
 
@@ -264,7 +264,7 @@ describe("computeMonth with time: daily terms on deduct", () => {
       month([person({ terms: [monthly()], time: { days, from: "2027-03-15" } })]),
     );
     expect(monthlyOut.lines.filter((l) => l.kind === "deduction").map((l) => l.breakdown)).toEqual([
-      "1 missed day × 1,180.00 USD / 23 working days (17 Mar)",
+      "1 missed day × 1,240.00 USD / 23 working days (17 Mar)",
     ]);
     const hourlyOut = computeMonth(
       month([person({ groupIds: [G_MONITOR], terms: [hourly()], time: { days, from: "2027-03-15" } })]),
@@ -484,18 +484,18 @@ describe("computeMonth with time: monthly terms", () => {
     const days = workedUpToCutoff(["2027-03-12", "2027-03-15"]);
     const deduct = computeMonth(month([person({ terms: [monthly()], time: { days } })]));
     expect(lineView(deduct)).toEqual([
-      { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
+      { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -10261,
-        breakdown: "2 missed days × 1,180.00 USD / 23 working days (12 Mar, 15 Mar)",
+        amountMinor: -10783,
+        breakdown: "2 missed days × 1,240.00 USD / 23 working days (12 Mar, 15 Mar)",
         source: "time",
       },
     ]);
     const monitor = computeMonth(
       month([person({ groupIds: [G_MONITOR], terms: [monthly()], time: { days } })]),
     );
-    expect(lineView(monitor).map((l) => l.amountMinor)).toEqual([118000]);
+    expect(lineView(monitor).map((l) => l.amountMinor)).toEqual([124000]);
   });
 
   it("decides the time policy per day: only days whose own terms row is deduct are deducted (review HI-02)", () => {
@@ -508,8 +508,8 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(toDeduct).filter((l) => l.kind === "deduction")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5130,
-        breakdown: "1 missed day × 1,180.00 USD / 23 working days (17 Mar)",
+        amountMinor: -5391,
+        breakdown: "1 missed day × 1,240.00 USD / 23 working days (17 Mar)",
         source: "time",
       },
     ]);
@@ -517,8 +517,8 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(toMonitor).filter((l) => l.kind === "deduction")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5130,
-        breakdown: "1 missed day × 1,180.00 USD / 23 working days (10 Mar)",
+        amountMinor: -5391,
+        breakdown: "1 missed day × 1,240.00 USD / 23 working days (10 Mar)",
         source: "time",
       },
     ]);
@@ -540,8 +540,8 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(out).filter((l) => l.kind === "deduction")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5130,
-        breakdown: "1 missed day × 1,180.00 USD / 23 working days (10 Mar)",
+        amountMinor: -5391,
+        breakdown: "1 missed day × 1,240.00 USD / 23 working days (10 Mar)",
         source: "time",
       },
       {
@@ -578,12 +578,12 @@ describe("computeMonth with time: monthly terms", () => {
     expect(deduction(missed)).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5364,
-        breakdown: "1 missed day × 1,180.00 USD / 22 working days (3 Mar)",
+        amountMinor: -5636,
+        breakdown: "1 missed day × 1,240.00 USD / 22 working days (3 Mar)",
         source: "time",
       },
     ]);
-    expect(deduction(unpaid).map((l) => l.amountMinor)).toEqual([-5364]);
+    expect(deduction(unpaid).map((l) => l.amountMinor)).toEqual([-5636]);
   });
 
   it("reduces monthly pay by approved unpaid days over the month's working days when the policy says so (D-44)", () => {
@@ -602,15 +602,15 @@ describe("computeMonth with time: monthly terms", () => {
         ]),
       );
     expect(lineView(unpaid(true))).toEqual([
-      { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
+      { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -7696,
-        breakdown: "1.5 unpaid days × 1,180.00 USD / 23 working days (3 Mar, 4 Mar)",
+        amountMinor: -8087,
+        breakdown: "1.5 unpaid days × 1,240.00 USD / 23 working days (3 Mar, 4 Mar)",
         source: "time",
       },
     ]);
-    expect(lineView(unpaid(false)).map((l) => l.amountMinor)).toEqual([118000]);
+    expect(lineView(unpaid(false)).map((l) => l.amountMinor)).toEqual([124000]);
   });
 
   it("reduces monthly pay for unpaid leave of a person without the clock, holidays out of the divisor", () => {
@@ -628,11 +628,11 @@ describe("computeMonth with time: monthly terms", () => {
       ),
     );
     expect(lineView(out)).toEqual([
-      { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
+      { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -5364,
-        breakdown: "1 unpaid day × 1,180.00 USD / 22 working days (3 Mar)",
+        amountMinor: -5636,
+        breakdown: "1 unpaid day × 1,240.00 USD / 22 working days (3 Mar)",
         source: "time",
       },
     ]);
@@ -648,7 +648,7 @@ describe("computeMonth with time: monthly terms", () => {
         }),
       ]),
     );
-    expect(lineView(out).map((l) => l.amountMinor)).toEqual([118000]);
+    expect(lineView(out).map((l) => l.amountMinor)).toEqual([124000]);
   });
 });
 
@@ -674,11 +674,11 @@ describe("computeMonth with time: manual 07.19 inputs win per field (D-25)", () 
       month([person({ terms: [monthly()], time: { days }, inputs: inputs({ missedDays: "2" }) })]),
     );
     expect(lineView(out)).toEqual([
-      { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
+      { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -7613,
-        breakdown: "2 missed days × 1,180.00 USD / 31 days",
+        amountMinor: -8000,
+        breakdown: "2 missed days × 1,240.00 USD / 31 days",
         source: "input",
       },
     ]);
@@ -807,11 +807,11 @@ describe("computeMonth with time: manual 07.19 inputs win per field (D-25)", () 
       ]),
     );
     expect(lineView(out)).toEqual([
-      { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
+      { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -5130,
-        breakdown: "1 unpaid day × 1,180.00 USD / 23 working days (3 Mar)",
+        amountMinor: -5391,
+        breakdown: "1 unpaid day × 1,240.00 USD / 23 working days (3 Mar)",
         source: "time",
       },
     ]);

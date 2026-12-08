@@ -27,11 +27,11 @@ describe("chaseText (D-03, D-41)", () => {
         name: "Ada",
         period: "2032-01",
         rows: [
-          { kind: "payout", payee: "Lina Sol", amountMinor: 118000, currency: "USD", route: "Provider" },
+          { kind: "payout", payee: "Lina Sol", amountMinor: 124000, currency: "USD", route: "Provider" },
         ],
       }),
     ).toBe(
-      "Ada, for January 2032 you still have to mark: Provider — pay Lina Sol 1,180.00 USD. Open My payouts: /hr/payouts",
+      "Ada, for January 2032 you still have to mark: Provider — pay Lina Sol 1,240.00 USD. Open My payouts: /hr/payouts",
     );
   });
 
@@ -44,18 +44,18 @@ describe("chaseText (D-03, D-41)", () => {
           {
             kind: "funding_receive",
             counterpart: "Pau Vidal",
-            amountMinor: 728639,
+            amountMinor: 764094,
             currency: "EUR",
             route: "Provider",
           },
-          { kind: "payout", payee: "Lina Sol", amountMinor: 118000, currency: "USD", route: "Provider" },
+          { kind: "payout", payee: "Lina Sol", amountMinor: 124000, currency: "USD", route: "Provider" },
         ],
       }),
     ).toBe(
       [
         "Ines, for January 2032 you still have to mark:",
-        "Provider — confirm what arrived from Pau Vidal (7,286.39 EUR).",
-        "Provider — pay Lina Sol 1,180.00 USD.",
+        "Provider — confirm what arrived from Pau Vidal (7,640.94 EUR).",
+        "Provider — pay Lina Sol 1,240.00 USD.",
         "Open My payouts: /hr/payouts",
       ].join("\n"),
     );
@@ -66,11 +66,11 @@ describe("chaseText (D-03, D-41)", () => {
       chaseRowText({
         kind: "funding_send",
         counterpart: "Ines Mar",
-        amountMinor: 728639,
+        amountMinor: 764094,
         currency: "EUR",
         route: "Provider",
       }),
-    ).toBe("Provider — send 7,286.39 EUR to Ines Mar.");
+    ).toBe("Provider — send 7,640.94 EUR to Ines Mar.");
     expect(
       chaseRowText({
         kind: "funding_send",
@@ -123,19 +123,19 @@ describe("chaseText (D-03, D-41)", () => {
       chaseRowText({
         kind: "payout",
         payee: "Lina Sol",
-        amountMinor: 118000,
+        amountMinor: 124000,
         currency: "USD",
         route: "Provider",
         period: "2031-12",
       }),
-    ).toBe("Provider — pay Lina Sol 1,180.00 USD (December 2031).");
+    ).toBe("Provider — pay Lina Sol 1,240.00 USD (December 2031).");
   });
 });
 
 describe("receiptReminderText (D-44)", () => {
   it("asks the recipient once more about their paid payout, pointing at the card and My HR", () => {
-    expect(receiptReminderText({ amountMinor: 118000, currency: "USD", period: "2032-01" })).toBe(
-      "Did you receive 1,180.00 USD for January 2032? Answer on the card above or in My HR › Pay.",
+    expect(receiptReminderText({ amountMinor: 124000, currency: "USD", period: "2032-01" })).toBe(
+      "Did you receive 1,240.00 USD for January 2032? Answer on the card above or in My HR › Pay.",
     );
   });
 });

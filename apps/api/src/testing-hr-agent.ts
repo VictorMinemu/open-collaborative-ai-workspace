@@ -23,7 +23,7 @@ import {
  * amount here is fictional.
  *
  * - Ada (admin, an HR manager by role), Mara and Xavi (standard members), Iris (the provider's intermediary).
- * - Mara's person: LatAm, monthly 1,180.00 USD on the Provider route from 1 Jan 2026; a confirmed November 2026 with a
+ * - Mara's person: LatAm, monthly 1,240.00 USD on the Provider route from 1 Jan 2026; a confirmed November 2026 with a
  *   paid payout (seeded as stored rows).
  * - Xavi's person: Spain, daily 70.00 EUR on Spain direct, 20 days entered for December 2026.
  * - Kai (no account): LatAm, monthly 950.00 USD on the Provider route.
@@ -153,7 +153,7 @@ export async function startHrAgentStack(): Promise<HrAgentStack> {
       currency: "USD",
       routeId: routes.provider,
     };
-    await addTerms(admin, people.mara, { ...monthly, amountMinor: 118_000 });
+    await addTerms(admin, people.mara, { ...monthly, amountMinor: 124_000 });
     await addTerms(admin, people.kai, { ...monthly, amountMinor: 95_000 });
     await addTerms(admin, people.xavi, {
       effectiveFrom: "2026-01-01",
@@ -177,13 +177,13 @@ export async function startHrAgentStack(): Promise<HrAgentStack> {
     await su.query(
       `insert into app.hr_ledger (organization_id, month_id, period, person_id, route_id, kind, stage, amount_minor,
          currency, breakdown, source, confirmation_seq)
-       values ($1, $2, $3, $4, $5, 'base', 'confirmed', 118000, 'USD', '1,180.00 USD monthly', 'terms', 1)`,
+       values ($1, $2, $3, $4, $5, 'base', 'confirmed', 124000, 'USD', '1,240.00 USD monthly', 'terms', 1)`,
       [orgId, november, NOVEMBER, people.mara, routes.provider],
     );
     await su.query(
       `insert into app.hr_payouts (organization_id, month_id, route_id, person_id, confirmation_seq, payee_label,
          operator_user_id, amount_minor, currency, status, paid_at)
-       values ($1, $2, $3, $4, 1, 'Mara Quill', $5, 118000, 'USD', 'paid', '2026-11-28T10:00:00Z')`,
+       values ($1, $2, $3, $4, 1, 'Mara Quill', $5, 124000, 'USD', 'paid', '2026-11-28T10:00:00Z')`,
       [orgId, november, routes.provider, people.mara, relayId],
     );
 

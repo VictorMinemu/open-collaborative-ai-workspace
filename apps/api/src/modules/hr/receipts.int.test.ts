@@ -154,7 +154,7 @@ beforeAll(async () => {
       routeId: ids.route,
     });
   };
-  await person("lina", "Lina Sol", 118_000, linaId);
+  await person("lina", "Lina Sol", 124_000, linaId);
   await person("omar", "Omar Reed", 95_000, omarId);
   // An external without an account (D-06): never asked anything.
   await person("kai", "Kai Dunn", 70_000);
@@ -174,7 +174,7 @@ describe("a payout marked paid asks its recipient, and Yes records the receipt",
   it("marking Lina's payout paid queues ONE ask; the job posts one card in Lina's DM with the HR agent", async () => {
     jan = await buildAndConfirm("2032-01");
     linaPayout = await payoutOf(jan.id, ids.lina!);
-    expect(linaPayout).toMatchObject({ amount_minor: "118000", currency: "USD", status: "pending" });
+    expect(linaPayout).toMatchObject({ amount_minor: "124000", currency: "USD", status: "pending" });
     expect(linaPayout.receipt_request_id).toBeNull();
 
     await mark(admin, linaPayout.request_id);
@@ -206,7 +206,7 @@ describe("a payout marked paid asks its recipient, and Yes records the receipt",
       conversation_id: dm,
       author_kind: "agent",
       author_id: agentId,
-      title: "Did you receive 1,180.00 USD for January 2032?",
+      title: "Did you receive 1,240.00 USD for January 2032?",
     });
     const card = await lina.request("GET", `/api/v1/cards/${cardId}`);
     expect(card.status, JSON.stringify(card.body)).toBe(200);
@@ -283,7 +283,7 @@ const answer = (who: TestClient, payoutId: string, body: Json) =>
   post(who, `/hr/payouts/${payoutId}/receipt`, body);
 
 const SENTENCE =
-  "Lina Sol reports a problem with the February 2032 payment (1,180.00 USD). Open My payouts to see it.";
+  "Lina Sol reports a problem with the February 2032 payment (1,240.00 USD). Open My payouts to see it.";
 
 const problemQuestions = () =>
   rows("select * from app.hr_questions where organization_id = $1 and kind = 'receipt_problem'", [orgId]);

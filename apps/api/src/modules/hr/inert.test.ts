@@ -56,11 +56,11 @@ describe("inert (WR-01)", () => {
 });
 
 describe("receiptProblemText (CR-03)", () => {
-  const base = { period: "2032-01", amountMinor: 118000, currency: "USD" };
+  const base = { period: "2032-01", amountMinor: 124000, currency: "USD" };
 
   it("keeps the fixed sentence for a plain name", () => {
     expect(receiptProblemText({ ...base, name: "Lina Sol" })).toBe(
-      "Lina Sol reports a problem with the January 2032 payment (1,180.00 USD). Open My payouts to see it.",
+      "Lina Sol reports a problem with the January 2032 payment (1,240.00 USD). Open My payouts to see it.",
     );
   });
 

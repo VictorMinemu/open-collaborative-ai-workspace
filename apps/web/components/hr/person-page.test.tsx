@@ -123,7 +123,7 @@ const history: HrHistory = {
           monthId: ID(500),
           period: "2026-11",
           routeName: "Provider USD",
-          amountMinor: 118000,
+          amountMinor: 124000,
           currency: "USD",
           status: "paid",
           paidAt: "2026-12-03T10:00:00.000Z",
@@ -141,7 +141,7 @@ const history: HrHistory = {
           monthId: ID(501),
           period: "2026-10",
           routeName: "Provider USD",
-          amountMinor: 118000,
+          amountMinor: 124000,
           currency: "USD",
           status: "problem",
           paidAt: null,
@@ -157,7 +157,7 @@ describe("PaymentsTable", () => {
     const heads = [...html.matchAll(/<th scope="col"[^>]*>([\s\S]*?)<\/th>/g)].map((m) => text(m[1] ?? ""));
     expect(heads).toEqual(["Period", "Route", "Amount", "Status", "Paid on"]);
     const t = text(html);
-    for (const v of ["November 2026", "Provider USD", "1,180.00 USD", "Paid", "3 Dec 2026", "Problem"]) {
+    for (const v of ["November 2026", "Provider USD", "1,240.00 USD", "Paid", "3 Dec 2026", "Problem"]) {
       expect(t).toContain(v);
     }
     expect(html).toContain("sm:hidden");
@@ -255,10 +255,10 @@ describe("AddChangeForm", () => {
 describe("ProfileDetails", () => {
   it("names the pay in force today, or a dash without terms", () => {
     const withPay = renderToStaticMarkup(
-      <ProfileDetails person={person} account={null} groupNames={[]} currentPay="1,180.00 USD a month" />,
+      <ProfileDetails person={person} account={null} groupNames={[]} currentPay="1,240.00 USD a month" />,
     );
     expect(withPay).toContain("Current pay");
-    expect(withPay).toContain("1,180.00 USD a month");
+    expect(withPay).toContain("1,240.00 USD a month");
     const without = renderToStaticMarkup(<ProfileDetails person={person} account={null} groupNames={[]} />);
     expect(without).toContain("Current pay");
   });

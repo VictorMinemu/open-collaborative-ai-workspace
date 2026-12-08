@@ -5,9 +5,9 @@
       "personId": "00000000-0000-4000-8000-000000000001",
       "routeId": "00000000-0000-4000-8000-000000000103",
       "kind": "base",
-      "amountMinor": 34258,
+      "amountMinor": 36000,
       "currency": "USD",
-      "breakdown": "9/31 days × 1,180.00 USD",
+      "breakdown": "9/31 days × 1,240.00 USD",
       "source": "terms"
     },
     {
@@ -113,18 +113,18 @@
       "personId": null,
       "routeId": "00000000-0000-4000-8000-000000000103",
       "kind": "counter_value",
-      "amountMinor": 214240,
+      "amountMinor": 215842,
       "currency": "EUR",
-      "breakdown": "2,328.82 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 2,142.40 EUR",
+      "breakdown": "2,346.24 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 2,158.42 EUR",
       "source": "fx"
     },
     {
       "personId": null,
       "routeId": "00000000-0000-4000-8000-000000000103",
       "kind": "commission",
-      "amountMinor": 1221,
+      "amountMinor": 1229,
       "currency": "EUR",
-      "breakdown": "0.5 % × 2,142.40 EUR + 1.50 EUR = 12.21 EUR",
+      "breakdown": "0.5 % × 2,158.42 EUR + 1.50 EUR = 12.29 EUR",
       "source": "commission"
     }
   ],
@@ -184,17 +184,17 @@
       "kind": "via_intermediary",
       "headcount": 3,
       "pay": {
-        "USD": 232882
+        "USD": 234624
       },
       "funding": {
         "currency": "EUR",
-        "counterValueMinor": 214240,
-        "commissionMinor": 1221,
-        "totalMinor": 215461,
+        "counterValueMinor": 215842,
+        "commissionMinor": 1229,
+        "totalMinor": 217071,
         "quoteId": "00000000-0000-4000-8000-000000000601",
         "breakdown": [
-          "2,328.82 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 2,142.40 EUR",
-          "0.5 % × 2,142.40 EUR + 1.50 EUR = 12.21 EUR"
+          "2,346.24 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 2,158.42 EUR",
+          "0.5 % × 2,158.42 EUR + 1.50 EUR = 12.29 EUR"
         ]
       },
       "fundingStatus": "ok"

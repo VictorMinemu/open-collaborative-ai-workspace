@@ -15,12 +15,12 @@ describe("MonthRouteTable", () => {
     );
     const foot = text(html.match(/<tfoot[^>]*>([\s\S]*?)<\/tfoot>/)?.[1] ?? "");
     expect(foot).toContain("Subtotal · 2 people");
-    expect(foot).toContain("7,958.12 USD");
+    expect(foot).toContain("8,264.50 USD");
     const t = text(html);
     expect(t).toContain("Ana Ruiz");
     expect(t).toContain("4,200.00 USD");
     expect(t).toContain("Ben Ito");
-    expect(t).toContain("3,758.12 USD");
+    expect(t).toContain("4,064.50 USD");
   });
 
   it("gives every person a visible Show breakdown button, collapsed by default", () => {
@@ -64,13 +64,13 @@ describe("MonthRouteTable", () => {
     expect(funding).toBeGreaterThan(tableEnd);
     const t = text(html.slice(funding));
     expect(t).toContain("Funding");
-    expect(t).toContain("7,321.08 EUR counter-value + 36.61 EUR commission = 7,357.69 EUR");
-    expect(t).toContain("7,958.12 USD × 0.919962 (USD/EUR, Airwallex 26 Dec 09:00) = 7,321.08 EUR");
+    expect(t).toContain("7,602.93 EUR counter-value + 38.01 EUR commission = 7,640.94 EUR");
+    expect(t).toContain("8,264.50 USD × 0.919962 (USD/EUR, Airwallex 26 Dec 09:00) = 7,602.93 EUR");
   });
 
   it("writes the funding sentence from the API's numbers only", () => {
     expect(fundingSentence(providerRoute.funding ?? null)).toBe(
-      "7,321.08 EUR counter-value + 36.61 EUR commission = 7,357.69 EUR",
+      "7,602.93 EUR counter-value + 38.01 EUR commission = 7,640.94 EUR",
     );
     expect(
       fundingSentence({

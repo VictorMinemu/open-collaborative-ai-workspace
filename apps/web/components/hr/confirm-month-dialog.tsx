@@ -31,7 +31,7 @@ function joinWords(parts: readonly string[]): string {
   return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
-/** "Confirm the December 2026 pay run for 3 people: 7,958.12 USD and 1,540.00 EUR. Payers will be told what to send." */
+/** "Confirm the December 2026 pay run for 3 people: 8,264.50 USD and 1,540.00 EUR. Payers will be told what to send." */
 export function confirmMonthSentence(period: string, headcount: number, totals: Totals): string {
   return `Confirm the ${periodLabel(period)} pay run for ${peopleCount(headcount)}: ${joinWords(totalsParts(totals))}. Payers will be told what to send.`;
 }

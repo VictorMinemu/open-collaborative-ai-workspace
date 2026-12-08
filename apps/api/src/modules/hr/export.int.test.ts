@@ -164,7 +164,7 @@ beforeAll(async () => {
   await person("sara", "Sara Llull", 154_000, ids.spain);
   await person("saul", "Saul Ibarra", 90_000, ids.spain);
   await person("xavi", "Xavi Mont", 120_050, ids.spain, xaviId);
-  await person("lina", "Lina Sol", 118_000, ids.provider, linaId);
+  await person("lina", "Lina Sol", 124_000, ids.provider, linaId);
   await person("kai", "Kai Dunn", 70_000, ids.provider);
 }, 240_000);
 
@@ -309,7 +309,7 @@ describe("the Payouts sheet says who was paid and who confirmed receipt; funding
       body.map((r) => [r[0]!.value, r[1]!.value, r[2]!.value, r[3]!.value, r[4]!.value, r[6]!.value]),
     ).toEqual([
       ["Kai Dunn", "Provider: US/MX", 700, "USD", "Paid", "No account"],
-      ["Lina Sol", "Provider: US/MX", 1180, "USD", "Paid", "Received"],
+      ["Lina Sol", "Provider: US/MX", 1240, "USD", "Paid", "Received"],
       ["Sara Llull", "Spain direct", 1540, "EUR", "Pending", null],
       ["Saul Ibarra", "Spain direct", 900, "EUR", "Problem", null],
       ["Xavi Mont", "Spain direct", 1200.5, "EUR", "Paid", "Waiting"],
@@ -460,7 +460,7 @@ describe("an imported month exports its history (PD-12)", () => {
            values ($1, $2, $3, $4, 'base', $5, $6, 'USD', $7, 'import', case when $5 = 'confirmed' then 1 end)`,
         [orgId, m!.id, period, personId, stage, amountMinor, breakdown],
       );
-    await line(ids.lina!, 118_000, "confirmed", "=Imported 1180.00 USD");
+    await line(ids.lina!, 124_000, "confirmed", "=Imported 1240.00 USD");
     await line(ids.kai!, 70_050);
     // An agreed line waiting on the month is not part of its history.
     await line(ids.kai!, 5_000, "agreed", "Adjustment not confirmed");
@@ -476,12 +476,12 @@ describe("an imported month exports its history (PD-12)", () => {
     expect(values(rowOf(summary, "Source")!).slice(0, 2)).toEqual(["Source", "Imported"]);
     const header = summary.rows.findIndex((r) => r[0]?.value === "Route");
     expect(summary.rows.slice(header + 1).map((r) => values(r).slice(0, 3))).toEqual([
-      ["Lines", "USD", 1880.5],
+      ["Lines", "USD", 1940.5],
     ]);
 
     const lines = sheet(book, "Lines");
     expect(lines.rows.slice(1).map((r) => values(r))).toEqual([
-      ["Lina Sol", "Base pay", "=Imported 1180.00 USD", 1180, "USD"],
+      ["Lina Sol", "Base pay", "=Imported 1240.00 USD", 1240, "USD"],
       ["Kai Dunn", "Base pay", "Imported from Excel", 700.5, "USD"],
     ]);
     expect(lines.rows[1]![2]!.type).toBe("string");

@@ -22,7 +22,7 @@ const text = (markup: string) =>
 const noop = () => {};
 const base = (p: Partial<ReceiptProblemDialogViewProps> = {}): ReceiptProblemDialogViewProps => ({
   period: "2032-01",
-  amountText: "1,180.00 USD",
+  amountText: "1,240.00 USD",
   note: "",
   onNote: noop,
   photoAvailable: true,
@@ -50,7 +50,7 @@ describe("ReceiptProblemDialogView", () => {
     const html = render({ note: "Only part arrived" });
     const t = text(html);
     expect(t).toContain("January 2032");
-    expect(t).toContain("1,180.00 USD");
+    expect(t).toContain("1,240.00 USD");
     const textarea = /<textarea[^>]*>/.exec(html)?.[0] ?? "";
     const noteId = /id="([^"]+)"/.exec(textarea)?.[1];
     expect(html).toMatch(

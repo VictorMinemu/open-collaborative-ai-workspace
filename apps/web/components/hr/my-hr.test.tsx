@@ -26,7 +26,7 @@ const terms: HrTerms = {
   personId: ID(1),
   effectiveFrom: "2026-01-01",
   basis: "monthly",
-  amountMinor: 118000,
+  amountMinor: 124000,
   currency: "USD",
   perKmMinor: null,
   routeId: null,
@@ -47,7 +47,7 @@ const payment = (p: Partial<HrMyPayment>): HrMyPayment => ({
   monthId: ID(11),
   period: "2026-11",
   routeName: "Provider",
-  amountMinor: 118000,
+  amountMinor: 124000,
   currency: "USD",
   status: "paid",
   paidAt: "2026-11-27T10:00:00.000Z",
@@ -80,7 +80,7 @@ describe("MyHrView", () => {
   it("shows the current terms in plain words", () => {
     const t = text(render(me));
     expect(t).toContain("Current terms");
-    expect(t).toContain("1,180.00 USD a month");
+    expect(t).toContain("1,240.00 USD a month");
     expect(t).toContain("Effective from 1 Jan 2026");
     expect(t).toContain("Paid vacations");
   });
@@ -96,7 +96,7 @@ describe("MyHrView", () => {
       "Paid on",
     ]);
     expect(text(table)).toContain("November 2026");
-    expect(text(table)).toContain("1,180.00 USD");
+    expect(text(table)).toContain("1,240.00 USD");
     expect(text(table)).toContain("27 Nov 2026");
     expect(text(table)).toContain("Pending");
     expect(html).toMatch(/<ul[^>]*data-testid="hr-me-payments-stacked"/);
@@ -170,7 +170,7 @@ describe("MyHrView receipts", () => {
       expect(describedById).toBeTruthy();
       const target = new RegExp(`id="${describedById}"[^>]*>([^<]*)<`).exec(html)?.[1] ?? "";
       expect(target).toContain("January 2032");
-      expect(target).toContain("1,180.00 USD");
+      expect(target).toContain("1,240.00 USD");
     }
     expect([...html.matchAll(/<th scope="col"[^>]*>([^<]*)</g)].map((m) => m[1])).toEqual([
       "Period",

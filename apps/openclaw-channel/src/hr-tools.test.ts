@@ -28,7 +28,7 @@ const CONV = "0199a6f0-0000-7000-8000-00000000c0b1";
 const SESSION = `agent:${openClawAgentIdFor(BOT)}:ocw:channel:${CONV}`;
 const EVENT = "0199a6f0-0000-7000-8000-00000000e021";
 const PERSON = "0199a6f0-0000-7000-8000-0000000000b1";
-const ME_TEXT = "You are in Ops. Terms: 1,180.00 USD a month from 1 Jan 2026.\nLast payment: 2026-11, paid.";
+const ME_TEXT = "You are in Ops. Terms: 1,240.00 USD a month from 1 Jan 2026.\nLast payment: 2026-11, paid.";
 
 function hrTurn(over: Partial<TurnContext> = {}): TurnContext {
   return {
@@ -316,7 +316,7 @@ describe("ocw_hr_*: bodies", () => {
           inputs: { days: "21", missedDays: "1" },
         },
       ],
-      ["ocw_hr_convert", { amount: "1180.00", from: "USD", to: "EUR" }],
+      ["ocw_hr_convert", { amount: "1240.00", from: "USD", to: "EUR" }],
       ["ocw_hr_fx_rate", { from: "USD", to: "EUR", refresh: true }],
       ["ocw_hr_ask", { personId: PERSON, question: "How many days did you work in November?" }],
       ["ocw_hr_time", {}],
@@ -386,8 +386,8 @@ describe("ocw_hr_*: bodies", () => {
       ["ocw_hr_month", { period: "2026-13" }],
       ["ocw_hr_history", { months: 13 }],
       ["ocw_hr_history", { months: 2.5 }],
-      ["ocw_hr_simulate", { personId: PERSON, terms: { basis: "monthly", amount: 1180, currency: "USD" } }],
-      ["ocw_hr_convert", { amount: "1,180.00", from: "USD", to: "EUR" }],
+      ["ocw_hr_simulate", { personId: PERSON, terms: { basis: "monthly", amount: 1240, currency: "USD" } }],
+      ["ocw_hr_convert", { amount: "1,240.00", from: "USD", to: "EUR" }],
       ["ocw_hr_fx_rate", { from: "usd", to: "EUR" }],
       ["ocw_hr_propose", { change: { personId: PERSON } }],
       ["ocw_hr_propose", { change: { kind: "terms.add", blob: "x".repeat(HR_TOOL_LIMITS.changeMaxBytes) } }],
@@ -484,7 +484,7 @@ describe("ocw_hr_*: what the plugin decides itself", () => {
     await tool("ocw_hr_propose").execute("tc", { change: { kind: "terms.add", reason: "secret reason" } });
     const all = logs.join("\n");
     expect(all).toContain(EVENT);
-    for (const secret of ["1,180.00", "Secret question", "secret reason", PERSON]) {
+    for (const secret of ["1,240.00", "Secret question", "secret reason", PERSON]) {
       expect(all).not.toContain(secret);
     }
   });

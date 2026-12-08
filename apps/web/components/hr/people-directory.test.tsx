@@ -99,7 +99,7 @@ const alex = person(100, {
   userId: ID(900),
   displayName: "Alex Example",
   groupIds: [latam.id],
-  currentTerms: terms(200, { personId: ID(100), amountMinor: 118000 }),
+  currentTerms: terms(200, { personId: ID(100), amountMinor: 124000 }),
 });
 const blair = person(101, {
   displayName: "Blair Sample",
@@ -151,7 +151,7 @@ describe("currentTermsOf and routeIdOf", () => {
 describe("directoryRows", () => {
   it("states the account, groups, status, current pay and route of each person", () => {
     expect(rows.map((r) => [r.account, r.groups.join(", ") || "—", r.status, r.pay, r.route])).toEqual([
-      ["Alex Example (member)", "LatAm", "Active", "1,180.00 USD a month", "Provider USD"],
+      ["Alex Example (member)", "LatAm", "Active", "1,240.00 USD a month", "Provider USD"],
       ["No account", "Spain", "Active", "By invoice", "Invoices"],
       ["No account", "—", "Left", "No terms yet", "—"],
     ]);
@@ -216,7 +216,7 @@ describe("PeopleDirectoryView", () => {
     expect(heads).toEqual(["Name", "Account", "Group", "Status", "Current pay", "Route"]);
     expect(html).toContain("sm:hidden");
     const t = text(html);
-    for (const v of ["No account", "1,180.00 USD a month", "By invoice", "No terms yet", "Provider USD"]) {
+    for (const v of ["No account", "1,240.00 USD a month", "By invoice", "No terms yet", "Provider USD"]) {
       expect(t).toContain(v);
     }
     expect(html).toContain(`href="/hr/people/${alex.id}"`);
@@ -298,12 +298,12 @@ describe("personRequest", () => {
 
   it("parses the first terms' amount into minor units (no float) and defaults the date to the start", () => {
     const built = personRequest(
-      draft({ addTerms: true, terms: { ...draft().terms, amount: "1180.50", routeId: viaProvider.id } }),
+      draft({ addTerms: true, terms: { ...draft().terms, amount: "1240.50", routeId: viaProvider.id } }),
     );
     expect(built.ok && built.terms).toMatchObject({
       effectiveFrom: "2027-01-01",
       basis: "monthly",
-      amountMinor: 118050,
+      amountMinor: 124050,
       currency: "USD",
       routeId: viaProvider.id,
       perKmMinor: null,
@@ -326,8 +326,8 @@ describe("personRequest", () => {
       ok: false,
       error: "Pick the member, or untick Has a workspace account.",
     });
-    expect(personRequest(draft({ addTerms: true, terms: { ...draft().terms, amount: "1.180,50" } }))).toEqual(
-      { ok: false, error: "Amount must be an amount like 1180.00 USD." },
+    expect(personRequest(draft({ addTerms: true, terms: { ...draft().terms, amount: "1.240,50" } }))).toEqual(
+      { ok: false, error: "Amount must be an amount like 1240.00 USD." },
     );
     expect(
       personRequest(draft({ startDate: "", addTerms: true, terms: { ...draft().terms, amount: "10" } })),

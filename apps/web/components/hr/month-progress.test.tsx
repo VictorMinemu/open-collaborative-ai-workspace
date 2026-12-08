@@ -35,9 +35,9 @@ const funding = (f: Partial<HrFundingProgress>): HrFundingProgress => ({
   id: ID(80),
   status: "pending",
   currency: "EUR",
-  counterValueMinor: 732108,
-  commissionMinor: 3661,
-  totalMinor: 735769,
+  counterValueMinor: 760293,
+  commissionMinor: 3801,
+  totalMinor: 764094,
   sentAt: null,
   receivedAt: null,
   problemNote: null,
@@ -59,7 +59,7 @@ describe("MonthProgressView", () => {
   it("shows per route the funding first, then the payouts with x of n paid", () => {
     const html = render();
     const t = text(html);
-    expect(t).toContain("Sent ✓ 7,357.69 EUR on 26 Dec");
+    expect(t).toContain("Sent ✓ 7,640.94 EUR on 26 Dec");
     expect(t).toContain("Payouts — 1 of 2 paid");
     expect(t).toContain("Payouts — 0 of 1 paid");
     expect(t).toContain("Ana Ruiz");
@@ -79,7 +79,7 @@ describe("MonthProgressView", () => {
     expect(fundingAt).toBeGreaterThan(-1);
     expect(fundingAt).toBeLessThan(tableAt);
     const table = provider?.match(/<table[\s\S]*?<\/table>/)?.[0] ?? "";
-    expect(text(table)).not.toContain("7,357.69 EUR");
+    expect(text(table)).not.toContain("7,640.94 EUR");
   });
 
   it("has no funding card on a route without one", () => {
@@ -122,9 +122,9 @@ describe("MonthProgressView", () => {
 
 describe("fundingLines and payoutStatusText", () => {
   it("states each funding step in words with the API's amounts", () => {
-    expect(fundingLines(funding({}), TZ)).toEqual(["Waiting for the payer to send 7,357.69 EUR"]);
+    expect(fundingLines(funding({}), TZ)).toEqual(["Waiting for the payer to send 7,640.94 EUR"]);
     expect(fundingLines(funding({ status: "sent", sentAt: "2026-12-26T10:00:00.000Z" }), TZ)).toEqual([
-      "Sent ✓ 7,357.69 EUR on 26 Dec",
+      "Sent ✓ 7,640.94 EUR on 26 Dec",
       "Waiting for the intermediary to confirm it arrived",
     ]);
     expect(
@@ -136,7 +136,7 @@ describe("fundingLines and payoutStatusText", () => {
         }),
         TZ,
       ),
-    ).toEqual(["Sent ✓ 7,357.69 EUR on 26 Dec", "Received ✓ on 27 Dec"]);
+    ).toEqual(["Sent ✓ 7,640.94 EUR on 26 Dec", "Received ✓ on 27 Dec"]);
     expect(
       fundingLines(
         funding({

@@ -48,7 +48,7 @@ import { ADMIN } from "./env";
  * (`hrPeriod`: 2031-01 on desktop, 2031-02 on mobile), with people employed only inside it. Fictional names and amounts.
  * - The admin (an HR manager) sets HR up in Settings with preset A when it is not yet, names Pat the Provider route's
  *   payer and Ivo its intermediary and themselves the payer of Spain direct (route dialogs); in People adds Lena (a
- *   member, LatAm, 1,180.00 USD a month; Add person with first terms); Marta (no account, Spain, 70.00 EUR a day, 20
+ *   member, LatAm, 1,240.00 USD a month; Add person with first terms); Marta (no account, Spain, 70.00 EUR a day, 20
  *   days) is entered through the API as the HR agent's confirmed proposals would be.
  * - Month: Build → In review (KPI strip, the Provider route's EUR funding); exactly ONE `hr` card for the period with
  *   Confirm month reaches the managers' conversation with the HR agent; Confirm month from the panel's dialog → Confirmed.
@@ -231,7 +231,7 @@ test("the manager sets HR up with preset A, names the operators and adds the peo
   await routes.scrollIntoViewIfNeeded();
   await captureReview(page, `0719-hr-settings-${tag}`);
 
-  // ---- People: Add person (a member, LatAm, first terms 1,180.00 USD a month), employed in this period only
+  // ---- People: Add person (a member, LatAm, first terms 1,240.00 USD a month), employed in this period only
   const latam = await hrGroup(admin, "LatAm");
   const spain = await hrGroup(admin, "Spain");
   await page.goto(`${BASE_URL}/hr/people`);
@@ -251,14 +251,14 @@ test("the manager sets HR up with preset A, names the operators and adds the peo
   await dialog.locator("#hr-terms-from").fill("2026-01-01");
   await dialog.locator("#hr-terms-basis").selectOption("monthly");
   await dialog.locator("#hr-terms-currency").selectOption("USD");
-  await dialog.locator("#hr-terms-amount").fill("1180.00");
+  await dialog.locator("#hr-terms-amount").fill("1240.00");
   await dialog.getByRole("button", { name: "Add person", exact: true }).click();
   await expectToast(page, `${lenaActor.name} added`);
   await expect(dialog).toHaveCount(0, { timeout: 15_000 });
   const lenaPerson = await hrPersonOf(admin, lenaId);
   expect(lenaPerson, "Lena's record, linked to her account").toBeTruthy();
   lenaPersonId = lenaPerson?.id ?? "";
-  expect(lenaPerson?.currentTerms).toMatchObject({ basis: "monthly", amountMinor: 118_000, currency: "USD" });
+  expect(lenaPerson?.currentTerms).toMatchObject({ basis: "monthly", amountMinor: 124_000, currency: "USD" });
   await endHrPerson(admin, lenaPersonId, last);
 
   // Marta has no account: entered as the HR agent's confirmed proposals would enter her (person, terms, inputs).
@@ -286,7 +286,7 @@ test("the manager sets HR up with preset A, names the operators and adds the peo
   await expect(person).toBeVisible({ timeout: 30_000 });
   await expect(person).toContainText(lenaActor.name, { timeout: 15_000 });
   // "Current pay" on the Profile tab: the terms load after the record.
-  await expect(person).toContainText("1,180.00 USD", { timeout: 30_000 });
+  await expect(person).toContainText("1,240.00 USD", { timeout: 30_000 });
   await pageChecks(page, '[data-testid="hr-person"]', "hr person");
   await captureReview(page, `0719-hr-person-${tag}`);
 });
@@ -313,12 +313,12 @@ test("the manager builds the month, sees one card with Confirm month and confirm
   const kpis = page.getByTestId("hr-month-kpis");
   await expect(kpis).toContainText(label, { timeout: 30_000 });
   await expect(kpis).toContainText("2 people", { timeout: 30_000 });
-  await expect(kpis).toContainText("1,180.00 USD", { timeout: 30_000 });
+  await expect(kpis).toContainText("1,240.00 USD", { timeout: 30_000 });
   await expect(kpis).toContainText("1,400.00 EUR", { timeout: 30_000 });
   await expect(kpis).toContainText("Funding");
   const providerTable = page.getByTestId(`hr-month-route-${providerId}`);
   await expect(providerTable).toContainText(lenaActor.name, { timeout: 15_000 });
-  await expect(providerTable).toContainText("1,180.00 USD");
+  await expect(providerTable).toContainText("1,240.00 USD");
   await expect(providerTable).toContainText("EUR");
   const spainTable = page.getByTestId(`hr-month-route-${spainId}`);
   await expect(spainTable).toContainText(martaName);
@@ -444,7 +444,7 @@ test("in My payouts the intermediary confirms the funding and pays Lena, and the
   await expect(receive.getByTestId("hr-row-status")).toContainText("Received", { timeout: 15_000 });
   const lenaPayout = hrRow(relaySection, "payout", lenaActor.name);
   await expect(lenaPayout.getByTestId("hr-mark")).toHaveAccessibleName(
-    `Paid: ${lenaActor.name}, 1,180.00 USD`,
+    `Paid: ${lenaActor.name}, 1,240.00 USD`,
     { timeout: 30_000 },
   );
   await lenaPayout.getByTestId("hr-mark").click();
@@ -495,7 +495,7 @@ test("Lena sees her terms and payment in My HR, and never anyone else's record",
   const me = await hrMe(lena);
   expect(me.person?.id).toBe(lenaPersonId);
   expect(me.payments.find((p) => p.period === period)).toMatchObject({
-    amountMinor: 118_000,
+    amountMinor: 124_000,
     currency: "USD",
     status: "paid",
   });
@@ -503,7 +503,7 @@ test("Lena sees her terms and payment in My HR, and never anyone else's record",
   await page.goto(`${BASE_URL}/hr/me`);
   const mine = page.getByTestId("hr-me");
   await expect(mine).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("hr-me-terms-amount")).toHaveText("1,180.00 USD a month", {
+  await expect(page.getByTestId("hr-me-terms-amount")).toHaveText("1,240.00 USD a month", {
     timeout: 15_000,
   });
   const payment = mine
@@ -511,7 +511,7 @@ test("Lena sees her terms and payment in My HR, and never anyone else's record",
     .filter({ visible: true })
     .filter({ hasText: label });
   await expect(payment).toHaveCount(1, { timeout: 15_000 });
-  await expect(payment).toContainText("1,180.00 USD");
+  await expect(payment).toContainText("1,240.00 USD");
   await expect(payment).toContainText("Paid");
   await pageChecks(page, '[data-testid="hr-me"]', "hr me");
   await captureReview(page, `0719-hr-me-${tag}`);
