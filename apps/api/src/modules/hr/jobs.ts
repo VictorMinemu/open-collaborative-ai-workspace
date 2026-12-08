@@ -24,7 +24,7 @@ export function registerHrJobs(
   core.jobs.work("hr.month_build", (data) => runBuild({ core, ...rest }, data));
   core.jobs.work("hr.notify", (data) => runNotify({ core, perms: deps.perms }, data));
   // 07.20 (PD-21): the proactive time posts (06: corrections; 09: time off; 12: unclosed days and presence).
-  core.jobs.work("hr.time_notify", (data) => runTimeNotify({ core, ...rest }, data));
+  core.jobs.work("hr.time_notify", (data) => runTimeNotify({ core, ...rest, online }, data));
   // 07.20-10 (D-40, PD-20, PD-23): every later change to a person's time facts reaches pay (`reconcile.ts`).
   core.jobs.work("hr.time_changed", (data) => runTimeChanged(core, data));
   core.jobs.schedule("hr.tick", "* * * * *");

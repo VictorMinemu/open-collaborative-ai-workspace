@@ -712,3 +712,42 @@ describe("privacy of the follow-up (D-27, PD-22, PD-27, T-07.20-12-01)", () => {
     expect(((mine.body as Json).messages as Json[]).some((m) => m.id === req!.card_message_id)).toBe(true);
   });
 });
+
+describe("the presence question is re-decided when it posts; requested leave counts (07.20 LO-09)", () => {
+  let nia: Person;
+  let oto: Person;
+  let workers: string;
+  const q = async (p: Person) => (await questionsOf(p.personId))[0]!;
+
+  beforeAll(async () => {
+    workers = (await workersOf(orgId))!;
+    nia = await timePerson("Nia Pell", latamId);
+    oto = await timePerson("Oto Brand", latamId);
+    for (const p of [nia, oto]) await seed(p.personId, "clock_in", addDays(d, 1), "09:00");
+    await tick(at(addDays(d, 2), "10:00"));
+    // Oto asked for the escalation day off; nobody decided it yet.
+    await su.query(
+      `insert into app.hr_absences (organization_id, person_id, type_key, from_date, to_date, status, via, requested_by_user_id)
+       values ($1, $2, 'sick', $3, $3, 'requested', 'panel', $4)`,
+      [orgId, oto.personId, addDays(d, 3), oto.userId],
+    );
+  });
+
+  it("a pending time-off request covering the day means the team is never asked about them", async () => {
+    expect((await q(oto)).day).toBe(addDays(d, 1));
+    await tick(at(addDays(d, 3), "10:00"));
+    expect((await escalationJobs((await q(oto)).id)).map((j) => j.step)).toEqual(["managers_unclosed"]);
+  });
+
+  it("someone who clocks in after the tick decided is not asked about in the workers channel", async () => {
+    const niaQ = await q(nia);
+    expect((await escalationJobs(niaQ.id)).map((j) => j.step)).toEqual(["presence"]);
+    const before = (await agentPostsIn(workers)).length;
+    await seed(nia.personId, "clock_in", addDays(d, 3), "10:05");
+    await drainNotify();
+    expect(await agentPostsIn(workers)).toHaveLength(before);
+    const bodies = (await agentPostsIn((await agentDmOf(adminId))!)).map((m) => m.body);
+    expect(bodies).toContain(managersUnclosedText("Nia Pell", addDays(d, 1), false));
+    expect(bodies).not.toContain(managersUnclosedText("Nia Pell", addDays(d, 1), true));
+  });
+});
