@@ -1,5 +1,6 @@
 import type { ApiModule, Core } from "../../core";
 import { registerAccountPoolJobs } from "./keepalive";
+import { previewAccountSourcesForDevices } from "./preview";
 import { type AccountPoolDeps, registerAccountPoolRoutes } from "./routes";
 
 export { announcePoolAlert, listPoolAlerts, poolAlertRecipients } from "./alerts";
@@ -63,7 +64,7 @@ export {
   type RecordUsageInput,
   recordUsage,
 } from "./limits";
-export { previewAccountSources } from "./preview";
+export { previewAccountSources, previewAccountSourcesForDevices } from "./preview";
 export type { AccountPoolDeps } from "./routes";
 export { cooldownUntil } from "./select";
 export {
@@ -159,6 +160,8 @@ export function createAccountPoolModule(core: Core, deps: AccountPoolDeps = {}):
     name: "account-pool",
     register(app) {
       registerAccountPoolRoutes(app, core, deps);
+      // 07.18.1 (D-12): the one preview rule behind `GET /devices` and the `account.sources` frame.
+      deps.hub?.setAccountSourcesProvider(previewAccountSourcesForDevices);
       // 07.13.1.1.1 (D-06, D-07): the bots' 6-hourly keep-alive and the daily token expiry pass. Workers and ticks
       // register here, before `core.jobs` starts (onReady).
       registerAccountPoolJobs(core);

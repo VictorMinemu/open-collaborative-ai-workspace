@@ -1,5 +1,6 @@
 import {
   type AccountLoginFrame,
+  type AccountPoolPreview,
   type AccountsSyncFrame,
   type AccountUsageFrame,
   type AckFrame,
@@ -268,6 +269,17 @@ export type BrowserSendResult = SendResult | "published" | "unsupported";
 /** Reads the organization's runtime updates level inside its tenant transaction (07.11, D-02). */
 export type RuntimePolicySource = (tx: Tx) => Promise<RuntimeUpdatesLevel>;
 
+/**
+ * 07.18.1 (D-12): where each runtime of each listed device gets its account, computed in the caller's tenant
+ * transaction by the account-pool module's one rule (`previewAccountSourcesForDevices`). A device of another
+ * organization (RLS) or an unknown id is absent from the map.
+ */
+export type AccountSourcesProvider = (
+  tx: Tx,
+  deviceIds: readonly string[],
+  now: Date,
+) => Promise<Map<string, AccountPoolPreview>>;
+
 export interface DeviceHubOptions {
   db: TenantDb;
   bus: RedisBus;
@@ -329,6 +341,7 @@ export class DeviceHub {
   /** What session start and the device DTO decide compatibility with (07.11 D-04, PD-12, PD-13). */
   readonly runtimeManifest: RuntimeCompatibilityManifest;
   private policySource: RuntimePolicySource | null = null;
+  private sourcesProvider: AccountSourcesProvider | null = null;
   private readonly maintenance: MaintenanceDeps;
 
   constructor(private readonly opts: DeviceHubOptions) {
@@ -387,6 +400,23 @@ export class DeviceHub {
    */
   setRuntimePolicySource(source: RuntimePolicySource): void {
     this.policySource = source;
+  }
+
+  /**
+   * 07.18.1 (D-12): the account-pool module's preview of what serves each runtime of a device (late binding like
+   * `setAccountHandler`, so the device module never imports the account-pool module).
+   */
+  setAccountSourcesProvider(provider: AccountSourcesProvider): void {
+    this.sourcesProvider = provider;
+  }
+
+  /** The preview of every listed device, read in `tx` (its tenant); null until the account-pool module registered. */
+  async accountSourcesFor(
+    tx: Tx,
+    deviceIds: readonly string[],
+    now = new Date(),
+  ): Promise<Map<string, AccountPoolPreview> | null> {
+    return this.sourcesProvider ? this.sourcesProvider(tx, deviceIds, now) : null;
   }
 
   /** The organization's runtime updates level, read in `tx` (its tenant); `automatic` (the default) until registered. */

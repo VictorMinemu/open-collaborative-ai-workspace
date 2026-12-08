@@ -18,6 +18,7 @@ export {
 export { authenticateDeviceJwt } from "./auth";
 export { listGrants, loadGrants } from "./grants";
 export {
+  type AccountSourcesProvider,
   type BrowserSendResult,
   CommandUndeliverableError,
   type DeviceAccountHandler,
