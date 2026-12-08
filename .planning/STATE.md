@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Completed 07.18.1-04-PLAN.md
-last_updated: "2026-12-08T15:44:53.282Z"
+stopped_at: Completed 07.18.1-05-PLAN.md
+last_updated: "2026-12-08T15:56:46.042Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 07.18.1 execution started
-state_head: e7bda9203a3b19f0a5e3a017ee3cc626b73f5074
+state_head: 8ff09c34d82589d236999ed160768ec08c64503d
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 514
+  completed_plans: 515
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 ## Current Position
 
 Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 5 of 17
+Plan: 6 of 17
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
@@ -65,6 +65,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 07.18.1 P02 | 8min | 2 tasks | 9 files |
 | Phase 07.18.1 P03 | 25min | 2 tasks | 5 files |
 | Phase 07.18.1 P04 | 10min | 2 tasks | 3 files |
+| Phase 07.18.1 P05 | 10 min | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -89,6 +90,8 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-03: Semgrep identifier checks use a value-position pattern-regex, never bare identifier patterns (prefilter, rules.sql)
 - [Phase 07.18.1]: ADR-0055 supersedes six named ADR-0044 statements (never a proxy, Codex on the device, setup-token to proxy-capable devices); ADR-0044 untouched
 - [Phase 07.18.1]: D-14 on record: the organization running the pool accepts Anthropic's suspension-without-notice risk; CLAUDE_POOL_TERMS_NOTE, no blocking, no toggle
+- [Phase 07.18.1]: 07.18.1-05: due_server_chatgpt_accounts uses coalesce(last_refresh_at, created_at) for the 3-day idle rule
+- [Phase 07.18.1]: 07.18.1-05: AI chat usage report excludes work_zone rows in SQL; Work Zone pool usage is recorded, not billed
 
 ### Pending Todos
 
@@ -140,6 +143,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T15:44:51.116Z
-Stopped at: Completed 07.18.1-04-PLAN.md
+Last session: 2026-12-08T15:56:44.350Z
+Stopped at: Completed 07.18.1-05-PLAN.md
 Resume file: None
