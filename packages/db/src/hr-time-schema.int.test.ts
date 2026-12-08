@@ -26,6 +26,8 @@ const H = randomUUID();
 const G = randomUUID();
 
 const DAY = "2026-12-01";
+/** The server's UTC date: a member's own sidebar or panel tap belongs to today (within the zone margin). */
+const TODAY = new Date().toISOString().slice(0, 10);
 
 const TIME_TABLES = [
   "hr_time_events",
@@ -637,7 +639,7 @@ describe("HR time row policies as ocw_app (07.20 D-21, D-35, D-42, PD-08, PD-09,
         ORG_A,
         A_.pm,
         "clock_out",
-        DAY,
+        TODAY,
         "sidebar",
         null,
         null,
@@ -650,11 +652,11 @@ describe("HR time row policies as ocw_app (07.20 D-21, D-35, D-42, PD-08, PD-09,
       expect(await count(q, "hr_absences")).toBe(0);
     });
     await expect(
-      asApp(ORG_A, M, (q) => q(EVENT, [ORG_A, A_.px, "clock_in", DAY, "sidebar", null, null, null, null])),
+      asApp(ORG_A, M, (q) => q(EVENT, [ORG_A, A_.px, "clock_in", TODAY, "sidebar", null, null, null, null])),
     ).rejects.toThrow(/row-level security/);
     // The agent never taps for a person: its clock facts are corrections.
     await expect(
-      asApp(ORG_A, M, (q) => q(EVENT, [ORG_A, A_.pm, "clock_in", DAY, "agent", null, null, null, null])),
+      asApp(ORG_A, M, (q) => q(EVENT, [ORG_A, A_.pm, "clock_in", TODAY, "agent", null, null, null, null])),
     ).rejects.toThrow(/row-level security/);
     for (const tbl of ["hr_time_events", "hr_time_corrections", "hr_absences"]) {
       const want = await seeded(tbl);
@@ -670,6 +672,75 @@ describe("HR time row policies as ocw_app (07.20 D-21, D-35, D-42, PD-08, PD-09,
         ORG_A,
         user,
         (q) => q(EVENT, [ORG_A, A_.px, "clock_in", "2026-12-02", "agent", null, null, null, null]),
+        { lens },
+      );
+      expect(r.rowCount).toBe(1);
+    }
+  });
+
+  it("a member's own tap is a plain tap of today at the server's time, never a void or a correction fact in disguise", async () => {
+    const tap = (q: Q, values: unknown[]) => q(EVENT, values);
+    // The plain tap of today goes in.
+    expect(
+      (
+        await asApp(ORG_A, M, (q) =>
+          tap(q, [ORG_A, A_.pm, "clock_in", TODAY, "panel", null, null, null, null]),
+        )
+      ).rowCount,
+    ).toBe(1);
+    const disguised: [string, (q: Q) => Promise<unknown>][] = [
+      ["a sidebar void", (q) => tap(q, [ORG_A, A_.pm, "void", DAY, "sidebar", null, null, A_.em, null])],
+      [
+        "a panel tap naming the person's own pending correction",
+        async (q) => {
+          const c = await newCorrection(q, A_.pm, M);
+          await tap(q, [ORG_A, A_.pm, "clock_out", DAY, "panel", null, null, null, c]);
+        },
+      ],
+      [
+        "a correction fact without its correction",
+        (q) => tap(q, [ORG_A, A_.pm, "clock_out", DAY, "correction", null, null, null, null]),
+      ],
+      [
+        "a tap of another day",
+        (q) => tap(q, [ORG_A, A_.pm, "clock_in", DAY, "sidebar", null, null, null, null]),
+      ],
+      [
+        "a backdated tap",
+        (q) =>
+          q(
+            "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source) values ($1, $2, 'clock_in', now() - interval '3 hours', $3, 'sidebar')",
+            [ORG_A, A_.pm, TODAY],
+          ),
+      ],
+    ];
+    for (const [label, fn] of disguised) {
+      await expect(asApp(ORG_A, M, fn), label).rejects.toThrow();
+    }
+    await expect(
+      asApp(ORG_A, M, (q) => tap(q, [ORG_A, A_.pm, "clock_in", DAY, "sidebar", null, null, null, null])),
+    ).rejects.toThrow("hr: a tap belongs to today");
+    await expect(
+      asApp(ORG_A, M, (q) =>
+        q(
+          "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source) values ($1, $2, 'clock_in', now() - interval '3 hours', $3, 'sidebar')",
+          [ORG_A, A_.pm, TODAY],
+        ),
+      ),
+    ).rejects.toThrow("hr: a tap is recorded at the server's time");
+    // A manager (the lens) and a job record any day and instant.
+    for (const [user, lens] of [
+      [G, true],
+      [null, false],
+    ] as const) {
+      const r = await asApp(
+        ORG_A,
+        user,
+        (q) =>
+          q(
+            "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source) values ($1, $2, 'clock_out', '2026-12-01T17:00:00Z', $3, 'panel')",
+            [ORG_A, A_.pm, DAY],
+          ),
         { lens },
       );
       expect(r.rowCount).toBe(1);
