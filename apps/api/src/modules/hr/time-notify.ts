@@ -13,7 +13,7 @@ import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { JobData } from "../../lib/jobs";
 import type { ApprovalService } from "../approval";
-import { ensureAgentDm } from "../chat";
+import { ensureAgentDm, loadDirectory } from "../chat";
 import type { PermissionService } from "../organization";
 import { HR_ABSENCE_DECIDE_KIND, loadAbsence } from "./absences";
 import { liveHrAgentId } from "./access";
@@ -34,19 +34,23 @@ import {
   type AbsenceOutcomeWord,
   absenceDecidedText,
   CORRECTION_WAITING_TEXT,
+  managersUnclosedText,
+  presenceText,
   timeCorrectedText,
   UNCLOSED_PICK_TEXT,
+  UNCLOSED_POINTER_TEXT,
   UNCLOSED_REASON,
   unclosedDayText,
 } from "./time-text";
 import { localDateOf, localTimeOf, localTimeToInstant } from "./time-zone";
+import { ensureWorkersMember, requireWorkersChannel } from "./workers-channel";
 
 /**
  * Phase 07.20 (D-21, D-28, D-42, PD-09, PD-21, PD-27; ADR-0055): the `hr.time_notify` job, the platform's proactive
  * time posts, as the HR agent and with no model turn. Proactive posts happen only here, in a user-less transaction
  * (07.19 PD-10). One handler per step in `STEPS`; each plan adds its steps together with their only producer, so no
  * step is ever queued before its handler exists (06: `correction_review`, `time_corrected`; 09: `absence_review`,
- * `absence_decided`; 12: `unclosed_day`).
+ * `absence_decided`; 12: `unclosed_day`, `presence`, `managers_unclosed`).
  *
  * - `correction_review` / `absence_review`: a correction the person confirmed on a pay-relevant day, or a time-off
  *   request, opens ONE request for the managers (`hr.time_correct` at the manager's step, `hr.absence_decide`). Its
@@ -61,6 +65,11 @@ import { localDateOf, localTimeOf, localTimeToInstant } from "./time-zone";
  *   minutes + breaks taken, capped at 23:59 local and never in the future; without a proposal (or when the card is
  *   refused) the sentence asks them to pick the time in the panel instead. The question keeps the post's ids, and a
  *   question that has them is never posted again (idempotency key `hr:unclosed:<questionId>`).
+ * - `presence` / `managers_unclosed` (D-05, D-27, PD-22, PD-27): a question escalated by the tick. `presence` posts
+ *   the ONE presence sentence in the workers channel (`presenceText`: handle and display name only; key
+ *   `hr:presence:<questionId>`) and then tells the managers, saying the team was asked only when that post went out;
+ *   `managers_unclosed` tells the managers alone. The managers get the person and the day only where every reader is
+ *   a manager, the fixed pointer otherwise (key `hr:managers_unclosed:<questionId>`).
  *
  * A refused post (no agent, no manager can read it, chat's checks) is audited `hr.time_unposted { code }` and never
  * fails the job: the panel shows the same thing.
@@ -444,6 +453,147 @@ const unclosedDay: StepHandler = async (deps, tx, data) => {
     .where(eq(hrQuestions.id, q.id));
 };
 
+// ── The 24 h escalation (07.20-12: D-05, D-27, PD-22, PD-27) ─────────────────────────────────────────────────────
+
+/** An escalated `unclosed_day` question still open, and its person (null when there is nothing left to tell). */
+async function escalatedQuestion(
+  tx: Tx,
+  data: TimeNotifyData,
+): Promise<{
+  id: string;
+  day: string;
+  person: NonNullable<Awaited<ReturnType<typeof loadTimePerson>>>;
+} | null> {
+  if (!data.questionId) return null;
+  const [q] = await tx.select().from(hrQuestions).where(eq(hrQuestions.id, data.questionId)).limit(1);
+  if (q?.kind !== "unclosed_day" || q.status !== "open" || q.escalatedAt === null) return null;
+  if (!q.personId || !q.day) return null;
+  const person = await loadTimePerson(tx, q.personId);
+  return person ? { id: q.id, day: q.day, person } : null;
+}
+
+/**
+ * D-05, D-27, PD-22: asks the workers channel whether the person is around, with the one presence sentence (handle
+ * and display name from the directory, by the stable user id), as the HR agent kept a member there. Returns whether
+ * it went out; a refusal is audited `hr.time_unposted` with its code.
+ */
+async function askTeam(
+  deps: TimeNotifyDeps,
+  tx: Tx,
+  data: TimeNotifyData,
+  p: { questionId: string; userId: string; agentId: string; workersId: string | null },
+): Promise<boolean> {
+  const resource = { type: "hr_question", id: p.questionId };
+  if (!p.workersId) {
+    await unposted(deps, tx, data, resource, "no_workers_channel");
+    return false;
+  }
+  const member = (await loadDirectory(tx)).users.get(p.userId);
+  if (!member) {
+    await unposted(deps, tx, data, resource, "no_member");
+    return false;
+  }
+  let body: string;
+  try {
+    body = presenceText(member.handle, member.displayName);
+  } catch {
+    await unposted(deps, tx, data, resource, "invalid_handle");
+    return false;
+  }
+  const workersId = p.workersId;
+  const posted = await tryPost(tx, async (sp) => {
+    const conv = await requireWorkersChannel(sp, workersId);
+    await ensureWorkersMember(sp, deps.core, conv, p.agentId);
+    await deps.core.chatAgent.postAgentMessageIn(sp, {
+      agentId: p.agentId,
+      conversationId: conv.id,
+      threadRootId: null,
+      body,
+      idempotencyKey: `hr:presence:${p.questionId}`,
+    });
+  });
+  if (posted.ok) return true;
+  await unposted(
+    deps,
+    tx,
+    data,
+    resource,
+    posted.code === "not_a_channel" ? posted.code : `post_refused:${posted.code}`,
+  );
+  return false;
+}
+
+/**
+ * PD-22, PD-27: tells the managers an unclosed day is still open. The person and the day only where every reader is an
+ * HR manager (`summaryAudience`); a fixed pointer otherwise. `askedTeam`: the workers channel was asked.
+ */
+async function tellManagersUnclosed(
+  deps: TimeNotifyDeps,
+  tx: Tx,
+  data: TimeNotifyData,
+  p: { questionId: string; day: string; displayName: string; agentId: string | null; askedTeam: boolean },
+): Promise<void> {
+  const resource = { type: "hr_question", id: p.questionId };
+  const agentId = p.agentId;
+  if (!agentId) return unposted(deps, tx, data, resource, "no_agent");
+  const posted = await tryPost(tx, async (sp) => {
+    const target = await managersConversation(deps.core, deps.perms, sp, { agentId });
+    if ("code" in target) return target.code;
+    const audience = await summaryAudience(sp, deps.perms, target.conversationId);
+    await deps.core.chatAgent.postAgentMessageIn(sp, {
+      agentId,
+      conversationId: target.conversationId,
+      threadRootId: null,
+      body:
+        audience === "anyone"
+          ? UNCLOSED_POINTER_TEXT
+          : managersUnclosedText(p.displayName, p.day, p.askedTeam),
+      idempotencyKey: `hr:managers_unclosed:${p.questionId}`,
+    });
+    return null;
+  });
+  if (!posted.ok) return unposted(deps, tx, data, resource, `post_refused:${posted.code}`);
+  if (posted.value) return unposted(deps, tx, data, resource, posted.value);
+}
+
+/** D-05: the presence question in the workers channel, then the managers' notice saying whether it went out. */
+const presence: StepHandler = async (deps, tx, data) => {
+  const q = await escalatedQuestion(tx, data);
+  if (!q) return;
+  const settings = await readHrSettingsRow(tx);
+  const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+  const askedTeam =
+    agentId !== null && q.person.userId !== null
+      ? await askTeam(deps, tx, data, {
+          questionId: q.id,
+          userId: q.person.userId,
+          agentId,
+          workersId: settings?.workersConversationId ?? null,
+        })
+      : false;
+  await tellManagersUnclosed(deps, tx, data, {
+    questionId: q.id,
+    day: q.day,
+    displayName: q.person.displayName,
+    agentId,
+    askedTeam,
+  });
+};
+
+/** D-05: the managers' notice alone (the person clocked in today, is online, on leave or it is not a working day). */
+const managersUnclosed: StepHandler = async (deps, tx, data) => {
+  const q = await escalatedQuestion(tx, data);
+  if (!q) return;
+  const settings = await readHrSettingsRow(tx);
+  await tellManagersUnclosed(deps, tx, data, {
+    questionId: q.id,
+    day: q.day,
+    displayName: q.person.displayName,
+    agentId: await liveHrAgentId(tx, settings?.agentId ?? null),
+    askedTeam: false,
+  });
+};
+
 /** PD-21: the handler of each step; a step without one is ignored (its producer ships with it). */
 const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   correction_review: correctionReview,
@@ -451,6 +601,8 @@ const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   absence_review: absenceReview,
   absence_decided: absenceDecided,
   unclosed_day: unclosedDay,
+  presence,
+  managers_unclosed: managersUnclosed,
 };
 
 /** The `hr.time_notify` job (see the file comment): ids only in, everything re-read inside the tenant. */

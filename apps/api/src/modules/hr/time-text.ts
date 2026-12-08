@@ -173,18 +173,19 @@ export const UNCLOSED_REASON = "The clock was still running the next morning";
  * hours, pay, absence or reason) can reach that shared channel. D-26's first draft ("@X, are you around? I have no
  * clock-in for you today.") became this third-person form so the team is asked, not the absent person.
  *
- * The handle is checked against the directory's alphabet and the name is flattened to one line with no digit and no
- * `@`, so neither can smuggle a number or a second mention into the post.
+ * The handle is checked against the directory's alphabet and the name is flattened to one line with no digit (of any
+ * script) and no `@`, so neither can smuggle a number or a second mention into the post; a name left empty reads
+ * "this teammate".
  */
 export function presenceText(handle: string, displayName: string): string {
   if (!/^[a-z0-9._-]{1,48}$/.test(handle)) throw new RangeError("invalid_handle");
   const name =
     displayName
-      .replace(/[0-9@]/g, "")
+      .replace(/[\p{Nd}@]/gu, "")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 80)
-      .trim() || handle;
+      .trim() || "this teammate";
   return (
     `Is @${handle} around? I have no clock-in for ${name} today. ` +
     "If you see them, please let them know HR is looking for them."
