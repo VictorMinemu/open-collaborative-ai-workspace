@@ -1,11 +1,12 @@
-import { HrChange, type Invitation } from "@ocw/contracts";
-import { hrPeople, hrProposals, type Tx } from "@ocw/db";
+import { HrChange, type HrInviteIssue, type Invitation } from "@ocw/contracts";
+import { hrPeople, hrProposals, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { AuthContext, Core } from "../../core";
 import { HttpError } from "../../lib/errors";
-import type { JobContext, JobData } from "../../lib/jobs";
+import { type JobContext, type JobData, lastAttempt } from "../../lib/jobs";
 import type { InvitationService } from "../identity";
 import { invitationResource, type PermissionService } from "../organization";
+import { uniqueViolationOn } from "./onboarding";
 import { findPerson, type PersonRow } from "./people";
 
 /**
@@ -24,6 +25,12 @@ import { findPerson, type PersonRow } from "./people";
  *    audits `invitation.created` by them and refreshes a pending one in place, so a resend keeps its id);
  * 5. a user-less transaction stores its id, sent and expiry times on the person and audits `hr.invite_created
  *    { personId, refreshed }`.
+ *
+ * What cannot be sent is recorded on the person (`invite_issue`) and audited `hr.invite_unavailable { personId, code }`
+ * (D-43, PD-03): `not_allowed` when the resolver refuses the manager (anyone who may invite sees Invite on the
+ * person's page, plan 12); `already_member` when identity answers that the email is a member (the manager links the
+ * member through the 07.19 person edit); any other failure is thrown so the job retries, and on its last attempt
+ * becomes `failed` (never the error's text). Audit rows carry ids and codes only, never the email (PD-17).
  */
 
 export interface OnboardingNotifyDeps {
@@ -94,8 +101,32 @@ async function mayInvite(deps: OnboardingNotifyDeps, auth: AuthContext, email: s
   });
 }
 
+/** Records why no invitation was sent (see the file comment). */
+async function recordIssue(
+  deps: OnboardingNotifyDeps,
+  data: OnboardingNotifyData,
+  issue: HrInviteIssue,
+  auditCode: string = issue,
+): Promise<void> {
+  await deps.core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
+    const rows = await tx
+      .update(hrPeople)
+      .set({ inviteIssue: issue })
+      .where(and(eq(hrPeople.id, data.personId), isNull(hrPeople.userId)))
+      .returning({ id: hrPeople.id });
+    if (rows.length === 0) return;
+    await deps.core.audit.record(tx, {
+      action: "hr.invite_unavailable",
+      resourceType: "hr_person",
+      resourceId: data.personId,
+      result: "error",
+      metadata: { personId: data.personId, code: auditCode },
+    });
+  });
+}
+
 /** The `invite` step (see the file comment). */
-const inviteStep: Step = async (deps, data) => {
+const inviteStep: Step = async (deps, data, ctx) => {
   const { proposalId, userId: inviterId } = data;
   if (!proposalId || !inviterId) return;
   const tenant = { organizationId: data.organizationId, userId: null };
@@ -114,28 +145,54 @@ const inviteStep: Step = async (deps, data) => {
     clientKind: "web",
   };
   if (person.invitationId && (await stillPending(deps, auth, person.invitationId))) return;
-  if (!(await mayInvite(deps, auth, email))) return;
+  if (!(await mayInvite(deps, auth, email))) return recordIssue(deps, data, "not_allowed");
 
-  const invitation = await deps.invitations.createInvitation(auth, { email, role: "standard" });
-  await deps.core.db.withTenant(tenant, async (tx) => {
-    const stored = await tx
-      .update(hrPeople)
-      .set({
-        invitationId: invitation.id,
-        invitedAt: sql`now()`,
-        inviteExpiresAt: invitation.expiresAt,
-        inviteIssue: null,
-      })
-      .where(and(eq(hrPeople.id, person.id), isNull(hrPeople.userId)))
-      .returning({ id: hrPeople.id });
-    if (stored.length === 0) return;
+  let invitation: Invitation;
+  try {
+    invitation = await deps.invitations.createInvitation(auth, { email, role: "standard" });
+  } catch (err) {
+    // Identity's own conflict code, never its message text.
+    if (err instanceof HttpError && err.code === "already_member") {
+      return recordIssue(deps, data, "already_member");
+    }
+    if (lastAttempt(ctx)) return recordIssue(deps, data, "failed");
+    throw err;
+  }
+  const taken = await deps.core.db.withTenant(tenant, async (tx) => {
+    // Another person already holds this invitation (two hires with one email): its own savepoint, then a code.
+    const stored = await withSavepoint(
+      tx,
+      async (sp) => {
+        try {
+          const rows = await sp
+            .update(hrPeople)
+            .set({
+              invitationId: invitation.id,
+              invitedAt: sql`now()`,
+              inviteExpiresAt: invitation.expiresAt,
+              inviteIssue: null,
+            })
+            .where(and(eq(hrPeople.id, person.id), isNull(hrPeople.userId)))
+            .returning({ id: hrPeople.id });
+          return { ok: true as const, count: rows.length };
+        } catch (err) {
+          if (uniqueViolationOn(err) === "hr_people_invitation_uq") return { ok: false as const };
+          throw err;
+        }
+      },
+      (r) => r.ok,
+    );
+    if (!stored.ok) return true;
+    if (stored.count === 0) return false;
     await deps.core.audit.record(tx, {
       action: "hr.invite_created",
       resourceType: "hr_person",
       resourceId: person.id,
       metadata: { personId: person.id, refreshed: sameId(person.invitationId, invitation.id) },
     });
+    return false;
   });
+  if (taken) await recordIssue(deps, data, "failed", "invitation_taken");
 };
 
 /** 07.21-07 ships the profile steps with their producers (PD-09); until then they post nothing. */
