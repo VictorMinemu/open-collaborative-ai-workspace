@@ -4,11 +4,14 @@
 // from strings, an empty environment and a fresh temporary working directory, and watches its resident memory. Plain
 // JavaScript on purpose: the API's `--import tsx` preload is never inherited.
 //
-// argv: <exceljs entry URL> <limits JSON>
+// argv: <exceljs entry URL> <limits JSON: maxBytes, sheets, rows, columns, cellChars, cells, inflatedBytes, answerBytes>
 // stdin: the workbook bytes, at most limits.maxBytes. They are never written anywhere (in-memory `xlsx.load` only).
 // stdout carries exactly one JSON answer and nothing else (no IPC channel; the parent reads at most limits.answerBytes):
 //   { ok: true, workbook: { sheets: [{ name, headers, rows }] } }   every cell a string
 //   { ok: false, error: "too_large" | "too_many_rows" | "too_many_columns" | "too_many_sheets" | "not_xlsx" | "failed" }
+// Before exceljs sees the bytes, the zip's central directory is checked (an OOXML workbook, no encrypted entry, the
+// entries' declared sizes within limits.inflatedBytes); while walking the sheets every limit stops the walk at the
+// first breach. The parent enforces heap, memory, time and answer size on its own, so a bug here removes no bound.
 // No message, warning or cell text ever leaves this process except the answer: the console is silenced and the
 // parent drops stderr. No formula is ever evaluated: a formula cell gives its cached result only.
 for (const method of ["log", "info", "warn", "error", "debug", "trace", "dir"])
@@ -20,7 +23,17 @@ const limits = JSON.parse(limitsArg);
 process.stdout.on("error", () => process.exit(0));
 
 function answer(message) {
-  process.stdout.write(JSON.stringify(message), () => process.exit(0));
+  let json = JSON.stringify(message);
+  if (Buffer.byteLength(json) > limits.answerBytes) json = JSON.stringify({ ok: false, error: "too_large" });
+  process.stdout.write(json, () => process.exit(0));
+}
+
+/** A limit breached: the walk stops and the answer is this code. */
+class Refused extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
 }
 
 /** The workbook from stdin into one fresh buffer, refused past maxBytes (the parent already checked the size). */
@@ -29,11 +42,59 @@ async function input() {
   let total = 0;
   for await (const chunk of process.stdin) {
     total += chunk.length;
-    if (total > limits.maxBytes)
-      throw Object.assign(new Error("input over the cap"), { name: "InputTooLarge" });
+    if (total > limits.maxBytes) throw new Refused("too_large");
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, total);
+}
+
+const CFB = 0xd0cf11e0; // an OLE container: a password-protected workbook or a legacy .xls
+const LOCAL = 0x04034b50;
+const CENTRAL = 0x02014b50;
+const END = 0x06054b50;
+const MAX_ENTRIES = 10_000;
+
+/**
+ * The zip's central directory, read before anything is inflated: an OOXML workbook (`[Content_Types].xml` and
+ * `xl/workbook.xml`), no encrypted entry, no zip64, and the entries' declared uncompressed sizes within
+ * `limits.inflatedBytes` (a header that lies is still stopped by the parent's heap and memory bounds).
+ */
+function checkZip(data) {
+  if (data.length >= 4 && data.readUInt32BE(0) === CFB) throw new Refused("not_xlsx");
+  if (data.length < 22 || data.readUInt32LE(0) !== LOCAL) throw new Refused("not_xlsx");
+  let end = -1;
+  for (let i = data.length - 22; i >= Math.max(0, data.length - 22 - 0xffff); i--) {
+    if (data.readUInt32LE(i) === END) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) throw new Refused("not_xlsx");
+  const count = data.readUInt16LE(end + 10);
+  const offset = data.readUInt32LE(end + 16);
+  if (count === 0xffff || offset === 0xffffffff) throw new Refused("not_xlsx");
+  if (count > MAX_ENTRIES) throw new Refused("too_large");
+  let at = offset;
+  let declared = 0;
+  let contentTypes = false;
+  let workbook = false;
+  for (let n = 0; n < count; n++) {
+    if (at + 46 > data.length || data.readUInt32LE(at) !== CENTRAL) throw new Refused("not_xlsx");
+    const flags = data.readUInt16LE(at + 8);
+    const size = data.readUInt32LE(at + 24);
+    const nameLength = data.readUInt16LE(at + 28);
+    const next = at + 46 + nameLength + data.readUInt16LE(at + 30) + data.readUInt16LE(at + 32);
+    if (next > data.length) throw new Refused("not_xlsx");
+    if (flags & 1) throw new Refused("not_xlsx");
+    if (size === 0xffffffff) throw new Refused("too_large");
+    declared += size;
+    if (declared > limits.inflatedBytes) throw new Refused("too_large");
+    const name = data.toString("utf8", at + 46, at + 46 + nameLength).replace(/^\//u, "");
+    if (name === "[Content_Types].xml") contentTypes = true;
+    if (name === "xl/workbook.xml") workbook = true;
+    at = next;
+  }
+  if (!contentTypes || !workbook) throw new Refused("not_xlsx");
 }
 
 function isoDate(d) {
@@ -50,9 +111,12 @@ function text(value) {
   return "";
 }
 
-/** One sheet as strings: from the first row with any text, trailing empty rows and columns dropped. */
-function readSheet(ws) {
-  const grid = [];
+/**
+ * One sheet as strings: from the first row with any text (the header row), trailing empty rows and columns dropped,
+ * every row as wide as the widest. Stops at the first breach of a limit; `budget.cells` counts across sheets.
+ */
+function readSheet(ws, budget) {
+  const grid = new Map();
   let width = 0;
   let first = 0;
   let last = 0;
@@ -61,46 +125,58 @@ function readSheet(ws) {
     if (!row) continue;
     const cells = [];
     for (let c = 1; c <= row.cellCount; c++) {
-      const t = text(row.findCell(c)?.value);
-      if (t !== "") {
-        cells[c - 1] = t;
-        if (c > width) width = c;
-      }
+      const cell = row.findCell(c);
+      if (!cell) continue;
+      const t = text(cell.value);
+      if (t === "") continue;
+      if (t.length > limits.cellChars) throw new Refused("too_large");
+      if (c > limits.columns) throw new Refused("too_many_columns");
+      cells[c - 1] = t;
+      if (c > width) width = c;
     }
-    if (cells.length > 0) {
-      grid[r] = cells;
-      if (first === 0) first = r;
-      last = r;
-    }
+    if (cells.length === 0) continue;
+    if (first === 0) first = r;
+    else if (r - first > limits.rows) throw new Refused("too_many_rows");
+    grid.set(r, cells);
+    last = r;
   }
-  const line = (r) => Array.from({ length: width }, (_, c) => grid[r]?.[c] ?? "");
   if (first === 0) return { name: ws.name, headers: [], rows: [] };
+  budget.cells += width * (last - first + 1);
+  if (budget.cells > limits.cells) throw new Refused("too_large");
+  const line = (r) => {
+    const cells = grid.get(r);
+    return Array.from({ length: width }, (_, c) => cells?.[c] ?? "");
+  };
   const rows = [];
   for (let r = first + 1; r <= last; r++) rows.push(line(r));
   return { name: ws.name, headers: line(first).map((h) => h.trim()), rows };
 }
 
-let data;
-try {
-  data = await input();
-} catch {
-  answer({ ok: false, error: "too_large" });
+function refusal(err, fallback) {
+  if (err instanceof Refused) return err.code;
+  // An allocation the engine could not make (an array or string past its maximum): the workbook is too large.
+  if (err && typeof err === "object" && err.name === "RangeError") return "too_large";
+  return fallback;
 }
-if (data) {
-  let wb;
+
+let wb;
+try {
+  const data = await input();
+  checkZip(data);
+  const ExcelJS = (await import(excelUrl)).default;
+  wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(data);
+} catch (err) {
+  wb = undefined;
+  answer({ ok: false, error: refusal(err, "not_xlsx") });
+}
+if (wb) {
   try {
-    const ExcelJS = (await import(excelUrl)).default;
-    wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(data);
-  } catch {
-    answer({ ok: false, error: "not_xlsx" });
-    wb = undefined;
-  }
-  if (wb) {
-    try {
-      answer({ ok: true, workbook: { sheets: wb.worksheets.map(readSheet) } });
-    } catch {
-      answer({ ok: false, error: "failed" });
-    }
+    if (wb.worksheets.length > limits.sheets) throw new Refused("too_many_sheets");
+    const budget = { cells: 0 };
+    const sheets = wb.worksheets.map((ws) => readSheet(ws, budget));
+    answer({ ok: true, workbook: { sheets } });
+  } catch (err) {
+    answer({ ok: false, error: refusal(err, "failed") });
   }
 }
