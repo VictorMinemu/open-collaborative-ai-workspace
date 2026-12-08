@@ -3998,6 +3998,82 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
     expect(runtime.started).toEqual([]);
     expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
   });
+
+  it("a prompt bringing a fresh proxy credential always reaches the adapter, even for the same account", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    const { id, sessionId } = await startWith(proxyAccount());
+    await server.frame("ack", (f) => f.commandId === id);
+    const prompt = async (promptId: string, account?: unknown) => {
+      const cid = randomUUID();
+      server.send({
+        id: cid,
+        kind: "prompt",
+        sessionId,
+        payload: { promptId, text: "go", ...(account !== undefined ? { account } : {}) },
+      });
+      return server.frame("ack", (f) => f.commandId === cid);
+    };
+    expect(await prompt("p1", proxyAccount(ACCOUNT_A, "A", PROXY_TOKEN_2))).toMatchObject({ ok: true });
+    // The server switched accounts under the proxy: the adapter gets the new label and credential.
+    expect(await prompt("p2", proxyAccount(ACCOUNT_B, "B", PROXY_TOKEN))).toMatchObject({ ok: true });
+    expect(await prompt("p3")).toMatchObject({ ok: true });
+    expect(runtime.calls).toEqual([
+      `useAccount:${ACCOUNT_A}`,
+      "prompt:p1",
+      `useAccount:${ACCOUNT_B}`,
+      "prompt:p2",
+      "prompt:p3",
+    ]);
+    expect(runtime.accountSwitches.map((s) => s.account)).toEqual([
+      expect.objectContaining({
+        kind: "proxy",
+        ref: ACCOUNT_A,
+        token: PROXY_TOKEN_2,
+        baseUrl: anthropicBase(),
+      }),
+      expect.objectContaining({ kind: "proxy", ref: ACCOUNT_B, label: "B", token: PROXY_TOKEN }),
+    ]);
+    // Back to the device's own login (D-11 fallback).
+    expect(await prompt("p4", null)).toMatchObject({ ok: true });
+    expect(runtime.calls.slice(-2)).toEqual(["useAccount:device", "prompt:p4"]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN_2);
+  });
+
+  it("no limit frame for a proxied session: the proxy owns limits and usage (Pitfall 4)", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    const { id, sessionId } = await startWith(proxyAccount());
+    await server.frame("ack", (f) => f.commandId === id);
+    const signal = runtime.started[0]?.onAccountSignal;
+    if (!signal) throw new Error("no onAccountSignal");
+    signal({ kind: "limited", promptId: "p1", reason: "five_hour", resetsAt: null });
+    signal({ kind: "usage", usage: { windows: [], at: new Date().toISOString() } });
+    // A token account on the same session reports again (07.18 unchanged).
+    const cid = randomUUID();
+    server.send({
+      id: cid,
+      kind: "prompt",
+      sessionId,
+      payload: {
+        promptId: "p2",
+        text: "go",
+        account: {
+          kind: "token",
+          accountId: ACCOUNT_B,
+          label: "T",
+          oauthToken: ["sk", "ant", "oat01", "pooltokenBBBBBBBBBBBBBBBBBBBBBBBB"].join("-"),
+        },
+      },
+    });
+    await server.frame("ack", (f) => f.commandId === cid);
+    signal({ kind: "limited", promptId: "p2", reason: "five_hour", resetsAt: null });
+    expect(await server.frame("session.account_limited")).toMatchObject({
+      promptId: "p2",
+      accountId: ACCOUNT_B,
+    });
+    expect(server.allFrames.filter((f) => f.type === "session.account_limited")).toHaveLength(1);
+    expect(server.allFrames.some((f) => f.type === "account.usage")).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------

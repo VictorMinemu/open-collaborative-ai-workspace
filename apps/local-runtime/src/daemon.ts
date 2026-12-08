@@ -468,6 +468,8 @@ interface ActiveSession {
   mode: PermissionMode;
   /** 07.18 (PD-03): the pool account ref the session runs on (null = the device's own login). Never the token. */
   accountRef: string | null;
+  /** 07.18.1: that account's kind (null = the device's own login). A `proxy` session sends no limit or usage frame. */
+  accountKind: RuntimeAccount["kind"] | null;
 }
 
 /** 07.18 (D-02, T-07.18-08-05): one sign-in per slot at a time. */
@@ -1980,6 +1982,9 @@ export class Daemon {
     }
     // 07.18 (PD-03): absent = keep the current account; null or an object = this turn's account, switched only when
     // the ref differs (the adapter applies it between turns). The daemon keeps the ref, never the token.
+    // 07.18.1 (D-04, D-09): another kind is a switch too, and a proxy account always reaches the adapter: it brings a
+    // fresh credential (renewed over the Device Link) and the account the proxy picked; the adapter decides whether
+    // its process must be relaunched.
     if (prompt.account !== undefined) {
       const account = await runtimeAccountOf(
         prompt.account,
@@ -1988,12 +1993,14 @@ export class Daemon {
         s.runtime.id,
       );
       const ref = account?.ref ?? null;
-      if (ref !== s.accountRef) {
+      const kind = account?.kind ?? null;
+      if (ref !== s.accountRef || kind !== s.accountKind || kind === "proxy") {
         if (account) refuseAccountKind(s.runtime, account);
         if (!s.runtime.useAccount)
           throw new Error(`${s.runtime.id} cannot change accounts in a live session`);
         await s.runtime.useAccount(cmd.sessionId, account);
         s.accountRef = ref;
+        s.accountKind = kind;
       }
     }
     // ADR-0045: the prompt's files land in the working tree before the turn, and the runtime reads the note listing
@@ -2159,6 +2166,7 @@ export class Daemon {
       worktreeBranch,
       mode: payload.permissionMode,
       accountRef: account?.ref ?? null,
+      accountKind: account?.kind ?? null,
     });
     // 07.13 (D-10, PD-09): the start's grant decides whether the adapter offers the browser tools from the start.
     this.browser.onPrompt(cmd.sessionId, null, payload.browser);
@@ -2210,6 +2218,9 @@ export class Daemon {
   private sendAccountSignal(sessionId: string, signal: AccountSignal): void {
     const active = this.sessions.get(sessionId);
     if (!active) return; // the session already left this device
+    // 07.18.1 (D-09, Pitfall 4): through the model proxy the server sees every limit and usage header itself and
+    // switches accounts without the device; a second report from here would re-queue a turn the CLI still runs.
+    if (active.accountKind === "proxy") return;
     const accountId = active.accountRef;
     if (signal.kind === "limited") {
       this.send({

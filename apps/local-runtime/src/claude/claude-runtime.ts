@@ -41,6 +41,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import {
   type ApprovalDecision,
+  MODEL_PROXY_RENEW_BEFORE_MS,
   minMode,
   PERMISSION_MODE_RANK,
   PermissionMode,
@@ -224,6 +225,10 @@ interface Session {
   account: SessionAccount | null;
   /** The account ref the current CLI process was launched with; differs from `account.ref` until the next turn. */
   launchedAccountRef: string | null;
+  /** 07.18.1: what the current CLI process was launched on (the device's own login, a pool token or the proxy). */
+  launchedKind: "own" | "token" | "proxy";
+  /** 07.18.1 (D-04): the expiry (ms) of the proxy credential the current process was launched with; null otherwise. */
+  launchedProxyExpiresAt: number | null;
   /** The current process was launched for an account switch and has not reported its init yet (A-01). */
   accountSwitching: boolean;
   /** 07.18 (PD-05): where limits and usage of the account go; a no-op when the daemon passed none. */
@@ -576,6 +581,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       cwd: options.cwd,
       account,
       launchedAccountRef: account?.ref ?? null,
+      launchedKind: account?.kind ?? "own",
+      launchedProxyExpiresAt: account?.kind === "proxy" ? Date.parse(account.expiresAt) : null,
       accountSwitching: false,
       onAccountSignal: options.onAccountSignal ?? (() => undefined),
       limitReported: false,
@@ -752,9 +759,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.input = new AsyncQueue<SDKUserMessage>();
     const q = this.queryFn({ prompt: s.input, options });
     s.q = q;
-    const accountRef = s.account?.ref ?? null;
-    s.accountSwitching = accountRef !== s.launchedAccountRef;
-    s.launchedAccountRef = accountRef;
+    s.accountSwitching = accountSwitch(s);
+    s.launchedAccountRef = s.account?.ref ?? null;
+    s.launchedKind = s.account?.kind ?? "own";
+    s.launchedProxyExpiresAt = s.account?.kind === "proxy" ? Date.parse(s.account.expiresAt) : null;
     s.bypass = mode === "fullAccess";
     s.applied.permissionMode = mode;
     this.syncImageInput(s);
@@ -800,7 +808,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const cap = minMode(configured, prompt.permissionMode ?? configured);
     // Review CR-03: a held settings change or another account for the next turn would not reach a steer the CLI runs
     // as a turn of its own, so the steer waits for a normal turn instead (set up by `dispatch`).
-    const held = s.pending !== null || (s.account?.ref ?? null) !== s.launchedAccountRef;
+    const held = s.pending !== null || accountRelaunchNeeded(s);
     if (
       !live ||
       held ||
@@ -854,6 +862,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * changes nothing now; another one is applied before the next turn (never inside one): the CLI is closed and
    * relaunched with `resume` under the new env, and a retired session wakes directly under it (one launch). A failed
    * resume fails that turn with `ACCOUNT_SWITCH_FAILED_MESSAGE` (A-01).
+   * 07.18.1 (D-04, D-09): a proxy account is kept as the newest credential (memory only); the process is relaunched
+   * only when its own credential runs low (`accountRelaunchNeeded`), never because the server picked another account.
    */
   async useAccount(sessionId: string, account: RuntimeAccount | null): Promise<void> {
     const s = this.get(sessionId);
@@ -978,12 +988,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           }
           return false;
         }
-      } else if ((s.account?.ref ?? null) !== s.launchedAccountRef) {
+      } else if (accountRelaunchNeeded(s)) {
         // 07.18 (PD-03): another account for this turn: a new CLI resumes the session under it, in this turn's mode.
+        // 07.18.1 (D-04): or a fresh proxy credential replaces one with less than 4 h left (Pitfall 8).
         const configured = s.pending?.permissionMode ?? s.configured.permissionMode;
         const mode = prompt.permissionMode ? minMode(configured, prompt.permissionMode) : configured;
         try {
-          await this.relaunch(s, mode, "an account change");
+          await this.relaunch(s, mode, accountSwitch(s) ? "an account change" : "a proxy credential renewal");
         } catch (err) {
           this.log.warn("claude-code could not resume under the next account", {
             sessionId: s.id,
@@ -1482,7 +1493,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private async prepareOwnTurn(s: Session, item: SteerItem): Promise<void> {
     const refused = await this.serially(s, async () => {
       if (s.running !== item.prompt) return false;
-      if ((s.account?.ref ?? null) !== s.launchedAccountRef) return true;
+      if (accountRelaunchNeeded(s)) return true;
       await this.syncServers(s);
       await this.applyPending(s, false);
       const configured = s.configured.permissionMode;
@@ -1783,6 +1794,31 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       return { behavior: "deny", message };
     };
   }
+}
+
+/**
+ * 07.18 (PD-03): the session's next turn runs on another account than the one its process was launched on: another
+ * kind (own login, pool token, proxy) or another pool token. 07.18.1 (D-09): under the proxy the server switches
+ * accounts by itself, so another proxy account is not a switch (no relaunch, the label just follows).
+ */
+function accountSwitch(s: Session): boolean {
+  const kind = s.account?.kind ?? "own";
+  if (kind !== s.launchedKind) return true;
+  return kind === "token" && (s.account?.ref ?? null) !== s.launchedAccountRef;
+}
+
+/**
+ * Whether the next turn needs a new CLI process for its credential (read once at launch, Pitfall 8): an account switch,
+ * or (07.18.1 D-04) a proxy credential launched with less than `MODEL_PROXY_RENEW_BEFORE_MS` left while the session
+ * holds a newer one. A fresh credential alone never relaunches a process launched with one still good for 4 h.
+ */
+function accountRelaunchNeeded(s: Session): boolean {
+  if (accountSwitch(s)) return true;
+  if (s.account?.kind !== "proxy" || s.launchedProxyExpiresAt === null) return false;
+  const held = Date.parse(s.account.expiresAt);
+  return (
+    held > s.launchedProxyExpiresAt && s.launchedProxyExpiresAt - Date.now() < MODEL_PROXY_RENEW_BEFORE_MS
+  );
 }
 
 /**

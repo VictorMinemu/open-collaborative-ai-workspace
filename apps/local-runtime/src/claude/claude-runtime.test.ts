@@ -811,6 +811,121 @@ describe("ClaudeCodeRuntime — switching account between turns (07.18 D-08, PD-
   });
 });
 
+describe("ClaudeCodeRuntime — proxy credential renewal and fallback between turns (07.18.1 D-04, D-09, D-11)", () => {
+  const promptTexts = (q: FakeQuery) => q.prompts.map((p) => p.message.content);
+  const flagEnv = (q: FakeQuery) => (q.params.options.settings as { env?: Record<string, string> }).env;
+  const saved = { ...process.env };
+  beforeEach(() => {
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete process.env.ANTHROPIC_AUTH_TOKEN;
+  });
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  async function afterOneTurn(account: Parameters<typeof proxyAccount> | null) {
+    const ctx = setup({ prepare: prepareProbe });
+    const first = await ctx.start("default", account ? { account: proxyAccount(...account) } : {});
+    first.emit(init("default"));
+    await ctx.runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    first.emit(result());
+    await settle();
+    return { ...ctx, first };
+  }
+
+  it("relaunches only when the launched credential has less than 4 h left", async () => {
+    // Launched with 12 h left: a fresh credential changes nothing now.
+    const fresh = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(12)]);
+    await fresh.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12.5)));
+    await fresh.runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(fresh.queries).toHaveLength(1);
+    expect(promptTexts(fresh.first)).toEqual(["one", "two"]);
+
+    // Launched with 3 h left: the next turn runs on a new CLI resuming the session under the fresh credential.
+    const old = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(3)]);
+    await old.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12)));
+    await old.runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(old.queries).toHaveLength(2);
+    expect(old.first.closed).toBe(true);
+    const next = old.queries[1] as FakeQuery;
+    expect(next.params.options).toMatchObject({ resume: "rt-1" });
+    expect(next.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(promptTexts(next)).toEqual(["two"]);
+    expect(JSON.stringify(old.events)).not.toContain(PROXY_TOKEN_2);
+    // Relaunched with 12 h left: the next fresh credential changes nothing again.
+    next.emit(result());
+    await settle();
+    await old.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_1, inHours(12.2)));
+    await old.runtime.prompt("s1", { promptId: "p3", text: "three" });
+    await settle();
+    expect(old.queries).toHaveLength(2);
+  });
+
+  it("an old launched credential without a newer one held keeps the process", async () => {
+    const { runtime, queries } = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(3)]);
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(1);
+  });
+
+  it("no relaunch on a server-side account switch", async () => {
+    const { runtime, queries, first } = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(12)]);
+    await runtime.useAccount("s1", proxyAccount("b", PROXY_TOKEN_2, inHours(12), "Account B"));
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(1);
+    expect(promptTexts(first)).toEqual(["one", "two"]);
+  });
+
+  it("falls back to the device's own login without any proxy variable, and back to the proxy", async () => {
+    const { runtime, queries } = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(12)]);
+    await runtime.useAccount("s1", null);
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(2);
+    const own = queries[1] as FakeQuery;
+    expect(own.params.options.resume).toBe("rt-1");
+    expect(own.params.options.env).toEqual(childEnv(process.env, false));
+    expect(own.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(flagEnv(own)).toBeUndefined();
+    own.emit(result());
+    await settle();
+
+    await runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12)));
+    await runtime.prompt("s1", { promptId: "p3", text: "three" });
+    await settle();
+    expect(queries).toHaveLength(3);
+    const back = queries[2] as FakeQuery;
+    expect(back.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(flagEnv(back)?.ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
+  });
+
+  it("moves from the device's own login to the proxy before the next turn", async () => {
+    const { runtime, queries } = await afterOneTurn(null);
+    await runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_1, inHours(12)));
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(2);
+    expect((queries[1] as FakeQuery).params.options.env?.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_1);
+  });
+
+  it("a proxied session's title runs on its latest proxy credential, never the device's login", async () => {
+    const { runtime, queries } = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(12)]);
+    await runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12.5)));
+    await runtime
+      .generateTitle({ sessionId: "s1", prompt: "fix the bug", model: "haiku", signal: signal() })
+      .catch(() => undefined);
+    const title = queries.find((q) => Array.isArray(q.params.options.tools));
+    expect(title?.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(title?.params.options.env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+    expect(flagEnv(title as FakeQuery)?.ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
+    expect(JSON.stringify(title?.params.options.settings)).not.toContain(PROXY_TOKEN_2);
+  });
+});
+
 describe("ClaudeCodeRuntime — approvals via canUseTool", () => {
   it("emits approval.requested and allows once", async () => {
     const { start, runtime, events, cwd } = setup();
