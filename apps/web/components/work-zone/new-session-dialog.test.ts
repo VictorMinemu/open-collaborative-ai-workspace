@@ -340,6 +340,21 @@ describe("runtimeCardState with the account source (PD-17)", () => {
     }
   });
 
+  it("update needed (07.18.1 D-13): not ready, says the update sentence, signed in or not", () => {
+    for (const loggedIn of [false, true]) {
+      expect(
+        runtimeCardState({ ...signedOut, loggedIn }, "supported", ask, { source: "update_needed" }),
+      ).toEqual({
+        ready: false,
+        note: "Update OCW on this device to use the account pool",
+        tone: "warning",
+      });
+    }
+    expect(runtimeCardState(undefined, undefined, ask, { source: "update_needed" }).note).toBe(
+      "Not installed on this device",
+    );
+  });
+
   it("the pool never hides a missing install or a version that can't run sessions", () => {
     expect(runtimeCardState(undefined, undefined, ask, pool).note).toBe("Not installed on this device");
     expect(runtimeCardState(signedOut, "broken", ask, pool)).toEqual({
