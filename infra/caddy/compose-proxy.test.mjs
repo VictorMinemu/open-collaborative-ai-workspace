@@ -3,8 +3,9 @@
 // The `proxy` profile (SELF-05, D-07): proven with `docker compose config` and `caddy adapt` only (nothing is
 // served). Without the profile there is no caddy; with it, the digest-pinned image publishes exactly 80, 443 and
 // 443/udp from their variables, keeps certificates in named volumes and adds no other published port. The Caddyfile
-// keeps the admin endpoint off, answers 404 for the Agent Channel API, sends the bucket path to Garage with Host and
-// path untouched (SigV4 signs both) and everything else to the API or the web.
+// keeps the admin endpoint off, answers 404 for the Agent Channel API, never compresses the model proxy (07.18.1),
+// sends the bucket path to Garage with Host and path untouched (SigV4 signs both) and everything else to the API or
+// the web.
 //
 // Every compose call uses a temp env file, --project-directory the repo, `-p ocw-gate-config-<pid>` and a minimal
 // environment (no inherited OCW_* / COMPOSE_* variables). The repository's .env is never read.
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { encodeExcludesModelProxy } from "../../scripts/gate/proxy-check.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PROJECT = `ocw-gate-config-${process.pid}`;
@@ -232,6 +234,8 @@ describe("proxy profile: Caddyfile (D-07, D-18)", () => {
       // No Host rewrite and no path rewrite anywhere.
       assert.doesNotMatch(flat, /"Host":/);
       assert.doesNotMatch(flat, /strip_path_prefix|"rewrite"/);
+      // 07.18.1-17 (Pitfall 2): the model proxy's SSE is never compressed; the encode route excludes its path.
+      assert.deepEqual(encodeExcludesModelProxy(json), { ok: true, reason: "excluded", encodeRoutes: 1 });
     },
   );
 });

@@ -187,7 +187,10 @@ describe("putRuntimeFileBody", () => {
 
 const AUTH_ERROR = {
   type: "error",
-  error: { type: "authentication_error", message: "This Work Zone session's credential is not valid any more." },
+  error: {
+    type: "authentication_error",
+    message: "This Work Zone session's credential is not valid any more.",
+  },
 };
 const PROXY_401 = {
   status: 401,
@@ -236,15 +239,17 @@ describe("modelProxyRouteVerdict", () => {
 
 describe("modelProxyNotFoundVerdict", () => {
   it("passes the proxy's 404 in OpenAI's envelope", () => {
-    assert.deepEqual(
-      modelProxyNotFoundVerdict({ status: 404, body: { error: { code: "not_found" } } }),
-      { ok: true, reason: "proxy_404" },
-    );
+    assert.deepEqual(modelProxyNotFoundVerdict({ status: 404, body: { error: { code: "not_found" } } }), {
+      ok: true,
+      reason: "proxy_404",
+    });
     assert.equal(
       modelProxyNotFoundVerdict({
         status: 404,
         headers: { "content-type": JSON_TYPE },
-        body: JSON.stringify({ error: { message: "Not found.", type: "invalid_request_error", code: "not_found" } }),
+        body: JSON.stringify({
+          error: { message: "Not found.", type: "invalid_request_error", code: "not_found" },
+        }),
       }).ok,
       true,
     );
@@ -322,7 +327,11 @@ describe("encodeExcludesModelProxy", () => {
   });
 
   it("passes a config without compression at all", () => {
-    assert.deepEqual(encodeExcludesModelProxy(adapted(null)), { ok: true, reason: "no_encode", encodeRoutes: 0 });
+    assert.deepEqual(encodeExcludesModelProxy(adapted(null)), {
+      ok: true,
+      reason: "no_encode",
+      encodeRoutes: 0,
+    });
   });
 });
 
@@ -361,7 +370,11 @@ describe("requestModelProxy", () => {
       assert.doesNotThrow(() => JSON.parse(req.body));
       assert.equal(res.status, 401);
       // Only the headers the step reads; never set-cookie or anything else.
-      assert.deepEqual(Object.keys(res.headers).sort(), ["cache-control", "content-encoding", "content-type"]);
+      assert.deepEqual(Object.keys(res.headers).sort(), [
+        "cache-control",
+        "content-encoding",
+        "content-type",
+      ]);
       assert.equal(res.headers["content-encoding"], null);
       assert.deepEqual(modelProxyRouteVerdict(res), { ok: true, reason: "proxy_401" });
     } finally {
@@ -395,11 +408,18 @@ describe("requestModelProxy", () => {
       });
       req.on("end", () => {
         res.writeHead(404, { "content-type": JSON_TYPE });
-        res.end(JSON.stringify({ error: { message: "Not found.", type: "invalid_request_error", code: "not_found" } }));
+        res.end(
+          JSON.stringify({
+            error: { message: "Not found.", type: "invalid_request_error", code: "not_found" },
+          }),
+        );
       });
     });
     try {
-      const res = await requestModelProxy(srv.origin, { method: "GET", path: "/api/v1/model-proxy/openai/v1/nope" });
+      const res = await requestModelProxy(srv.origin, {
+        method: "GET",
+        path: "/api/v1/model-proxy/openai/v1/nope",
+      });
       const [req] = srv.seen;
       assert.equal(req.method, "GET");
       assert.equal(req.received, 0);

@@ -24,7 +24,13 @@
 
 {$OCW_SITE_ADDRESS:localhost} {
 	import tls-{$OCW_PROXY_TLS:auto}
-	encode zstd gzip
+
+	# Compression for everything except the model proxy (07.18.1, ADR-0055, Pitfall 2): Claude Code and Codex stream
+	# their turns from /api/v1/model-proxy/* as SSE, and every event must reach the CLI as it is written. Excluding the
+	# path is deterministic (it does not rely on Caddy honouring the API's `cache-control: no-transform`); reverse_proxy
+	# itself flushes `text/event-stream` immediately. The release gate's `model-proxy-route` step checks both.
+	@compressible not path /api/v1/model-proxy/*
+	encode @compressible zstd gzip
 
 	# The Agent Channel API is for the OpenClaw cell on the compose network only (principle 9): never public.
 	@agentchannel path /agent-channel /agent-channel/*
