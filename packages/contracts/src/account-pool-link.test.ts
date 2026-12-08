@@ -3,11 +3,14 @@ import { AccountUsageSnapshot, ClaudeSetupToken, POOL_LIMITS, PoolLabel } from "
 import {
   AccountLoginPayload,
   AccountLogoutPayload,
+  AccountSourcesFrame,
   CommandKind,
   DEVICE_ACCOUNT_POOL_VERSION,
+  DEVICE_MODEL_PROXY_VERSION,
   DeviceToServerFrame,
   HelloFrame,
   PromptPayload,
+  ServerToDeviceFrame,
   SessionAccount,
   SessionStartPayload,
 } from "./device-link";
@@ -17,6 +20,7 @@ const fake = (...parts: string[]) => parts.join("");
 const URL_SAFE = "abcdefghijKLMNOPQRST0123456789_-uvwxyzAB";
 const TOKEN = fake("sk-", "ant-", "oat01-", URL_SAFE);
 const API_KEY = fake("sk-", "ant-", "api03-", URL_SAFE);
+const PROXY_TOKEN = fake("eyJhbGciOiJFZERTQSJ9", ".", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", ".", URL_SAFE);
 
 const ACCOUNT_ID = "0199f0a0-0000-7000-8000-0000000000a1";
 const SLOT_ID = "0199f0a0-0000-4000-8000-0000000000b2";
@@ -124,6 +128,78 @@ describe("HelloFrame.accountPool", () => {
     expect(HelloFrame.parse({ ...hello0717, accountPool: DEVICE_ACCOUNT_POOL_VERSION }).accountPool).toBe(1);
     expect(HelloFrame.safeParse({ ...hello0717, accountPool: 2 }).success).toBe(false);
     expect(DeviceToServerFrame.safeParse({ ...hello0717, accountPool: 1 }).success).toBe(true);
+  });
+});
+
+describe("HelloFrame.modelProxy", () => {
+  it("parses a 07.18 hello and one with modelProxy 1; refuses 2", () => {
+    const hello0718 = { ...hello0717, accountPool: DEVICE_ACCOUNT_POOL_VERSION };
+    expect(HelloFrame.parse(hello0717).modelProxy).toBeUndefined();
+    expect(HelloFrame.parse(hello0718).modelProxy).toBeUndefined();
+    expect(HelloFrame.parse({ ...hello0718, modelProxy: DEVICE_MODEL_PROXY_VERSION }).modelProxy).toBe(1);
+    expect(HelloFrame.safeParse({ ...hello0718, modelProxy: 2 }).success).toBe(false);
+    expect(DeviceToServerFrame.safeParse({ ...hello0718, modelProxy: 1 }).success).toBe(true);
+  });
+});
+
+describe("SessionAccount proxy", () => {
+  const proxyAccount = {
+    kind: "proxy",
+    accountId: ACCOUNT_ID,
+    label: "A",
+    provider: "claude",
+    token: PROXY_TOKEN,
+    expiresAt: AT,
+  } as const;
+
+  it("parses a proxy account next to the unchanged 07.18 kinds", () => {
+    expect(SessionAccount.parse(proxyAccount)).toEqual(proxyAccount);
+    expect(SessionAccount.parse({ ...proxyAccount, provider: "chatgpt" }).kind).toBe("proxy");
+    expect(SessionAccount.parse(tokenAccount)).toEqual(tokenAccount);
+    expect(SessionAccount.parse(slotAccount)).toEqual(slotAccount);
+    expect(SessionStartPayload.parse({ ...start0717, account: proxyAccount }).account).toEqual(proxyAccount);
+    expect(PromptPayload.parse({ promptId: "p-1", text: "hi", account: proxyAccount }).account).toEqual(
+      proxyAccount,
+    );
+  });
+
+  it("refuses a proxy account without its token or expiry, or with an unknown provider", () => {
+    const { token: _token, ...noToken } = proxyAccount;
+    const { expiresAt: _exp, ...noExpiry } = proxyAccount;
+    expect(SessionAccount.safeParse(noToken).success).toBe(false);
+    expect(SessionAccount.safeParse(noExpiry).success).toBe(false);
+    expect(SessionAccount.safeParse({ ...proxyAccount, token: "short" }).success).toBe(false);
+    expect(SessionAccount.safeParse({ ...proxyAccount, provider: "openai" }).success).toBe(false);
+  });
+});
+
+describe("account.sources frame", () => {
+  const runtimes = {
+    "claude-code": { source: "pool", strategy: "failover", ready: 1 },
+    codex: { source: "device_login" },
+  } as const;
+
+  it("parses with and without a catalog credential", () => {
+    const bare = { type: "account.sources", runtimes, catalog: null };
+    expect(ServerToDeviceFrame.parse(bare)).toEqual(bare);
+    expect(AccountSourcesFrame.parse(bare).catalog).toBeNull();
+    const withCatalog = { ...bare, catalog: { token: PROXY_TOKEN, expiresAt: AT } };
+    expect(ServerToDeviceFrame.safeParse(withCatalog).success).toBe(true);
+  });
+
+  it("is strict: an extra key, a missing catalog or a missing runtime fails", () => {
+    expect(
+      ServerToDeviceFrame.safeParse({ type: "account.sources", runtimes, catalog: null, labels: ["A"] })
+        .success,
+    ).toBe(false);
+    expect(ServerToDeviceFrame.safeParse({ type: "account.sources", runtimes }).success).toBe(false);
+    expect(
+      ServerToDeviceFrame.safeParse({
+        type: "account.sources",
+        runtimes: { "claude-code": runtimes["claude-code"] },
+        catalog: null,
+      }).success,
+    ).toBe(false);
   });
 });
 
