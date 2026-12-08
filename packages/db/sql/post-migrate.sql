@@ -1614,9 +1614,9 @@ GRANT EXECUTE ON FUNCTION app.hr_needs_manager(uuid, date) TO ocw_app;
 -- hourly day is applied by a manager; and it writes only the facts the correction states (its voids, its additions by
 -- kind and break type, each once; review LO-03). A user's own tap (sidebar or panel, without the lens) is a plain tap:
 -- never a void or a correction fact (also the insert policy's and the checks'), recorded at the server's time (PD-03:
--- `at` within a minute of `now()`) on today's person-local day (the server's UTC date −2 … +1 days covers every zone
--- and a session started up to 16 h earlier, PD-04). The lens and user-less transactions (a manager's record, jobs) are
--- free.
+-- `at` within a minute of `clock_timestamp()`, LO-06) on today's person-local day (the server's UTC date −2 … +1 days
+-- covers every zone and a session started up to 16 h earlier, PD-04). The lens and user-less transactions (a manager's
+-- record, jobs) are free.
 -- SECURITY INVOKER: it reads the voided event and the correction under the caller's own policies, so a member never
 -- even sees another person's rows.
 CREATE OR REPLACE FUNCTION app.hr_time_event_guard() RETURNS trigger
@@ -1637,7 +1637,9 @@ BEGIN
     IF NEW.kind = 'void' OR NEW.voids IS NOT NULL OR NEW.correction_id IS NOT NULL THEN
       RAISE EXCEPTION 'hr: a tap is never a correction' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    IF NEW.at < now() - interval '1 minute' OR NEW.at > now() + interval '1 minute' THEN
+    -- Review LO-06: the statement's clock, not the transaction start; the API stamps `at` after the person's clock lock,
+    -- so a tap that waited behind a slow correction is still on time.
+    IF NEW.at < clock_timestamp() - interval '1 minute' OR NEW.at > clock_timestamp() + interval '1 minute' THEN
       RAISE EXCEPTION 'hr: a tap is recorded at the server''s time' USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF NEW.local_date < v_today - 2 OR NEW.local_date > v_today + 1 THEN
