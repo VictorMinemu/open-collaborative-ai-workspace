@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { errorMessage, isApiError } from "@/lib/api";
+import { errorMessage } from "@/lib/api";
 import { createDm } from "@/lib/chat-queries";
 import {
   dateLabel,
@@ -22,8 +22,9 @@ import {
   termsAmountLine,
 } from "@/lib/hr-format";
 import { useHrAccess, useHrMe } from "@/lib/hr-queries";
-import { receivedAnswer, useAnswerReceipt } from "@/lib/hr-receipt-queries";
+import { receiptErrorText, receivedAnswer, useAnswerReceipt } from "@/lib/hr-receipt-queries";
 import { HR_TABLE, HrEmptyLine, HrSection, TOUCH } from "./hr-section";
+import { ReceiptProblemDialog } from "./receipt-dialog";
 
 export const NO_RECORD_LINE = "You don't have an HR record yet. Ask an HR manager if you expect one.";
 export const NOT_SET_UP_LINE = "HR isn't set up yet, so there is no HR agent to ask.";
@@ -42,16 +43,6 @@ export interface MyHrReceipts {
 }
 
 const NO_RECEIPTS: MyHrReceipts = { busyId: null, error: null, onYes: () => {}, onProblem: () => {} };
-
-export const ALREADY_RECEIVED_LINE = "This payment was already confirmed.";
-export const NOT_PAID_LINE = "This payment isn't marked paid yet.";
-
-/** A refused receipt answer in words (`{ error: { code } }` from the API). */
-export function receiptErrorText(err: unknown): string {
-  if (isApiError(err, 409) && err.code === "already_received") return ALREADY_RECEIVED_LINE;
-  if (isApiError(err, 409) && err.code === "not_paid") return NOT_PAID_LINE;
-  return errorMessage(err);
-}
 
 /** The "Ask the HR agent" state: a button that opens the DM (its refusal shown under it), or why it can't. */
 export type MyHrAsk =
@@ -73,7 +64,7 @@ export function MyHr() {
   const [error, setError] = useState<string | null>(null);
   const answer = useAnswerReceipt();
   const [receiptError, setReceiptError] = useState<MyHrReceipts["error"]>(null);
-  const [, setProblemFor] = useState<HrMyPayment | null>(null);
+  const [problemFor, setProblemFor] = useState<HrMyPayment | null>(null);
 
   if (me.isPending) return <MyHrSkeleton />;
   if (me.isError) {
@@ -125,7 +116,19 @@ export function MyHr() {
       setProblemFor(payment);
     },
   };
-  return <MyHrView me={me.data} ask={ask} receipts={receipts} />;
+  return (
+    <>
+      <MyHrView me={me.data} ask={ask} receipts={receipts} />
+      <ReceiptProblemDialog
+        payment={problemFor}
+        agentId={agentId}
+        photoAvailable={bots !== "off" && agentId !== null}
+        onOpenChange={(open) => {
+          if (!open) setProblemFor(null);
+        }}
+      />
+    </>
+  );
 }
 
 function MyHrSkeleton() {

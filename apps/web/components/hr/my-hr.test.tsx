@@ -2,8 +2,8 @@ import type { HrMe, HrMyPayment, HrPerson, HrTerms } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "@/lib/api";
-import { receiptImageUrl, receiptPath, receivedAnswer } from "@/lib/hr-receipt-queries";
-import { type MyHrAsk, type MyHrReceipts, MyHrView, NO_RECORD_LINE, receiptErrorText } from "./my-hr";
+import { receiptErrorText, receiptImageUrl, receiptPath, receivedAnswer } from "@/lib/hr-receipt-queries";
+import { type MyHrAsk, type MyHrReceipts, MyHrView, NO_RECORD_LINE } from "./my-hr";
 
 /** 07.19 (D-01, Pitfall 9): My HR renders only `GET /hr/me`; amounts only through `formatMinor`. */
 
