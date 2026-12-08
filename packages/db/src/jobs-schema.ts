@@ -45,6 +45,11 @@ export const JOB_QUEUE_NAMES = [
   "hr.tick",
   "hr.month_build",
   "hr.notify",
+  // 07.20 (D-26, D-40, PD-20, PD-21, ADR-0055): the 15-minute time tick, one proactive time post, one time-fact change
+  // (ids only).
+  "hr.time_tick",
+  "hr.time_notify",
+  "hr.time_changed",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 
