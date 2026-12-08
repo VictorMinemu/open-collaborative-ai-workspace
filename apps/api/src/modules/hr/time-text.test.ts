@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   ABSENCE_CONFIRM_SUMMARY,
@@ -10,11 +11,14 @@ import {
   CORRECTION_WAITING_TEXT,
   correctionLines,
   dayLabel,
+  managersUnclosedText,
+  presenceText,
   rangeLabel,
   requestedByText,
   TIME_NOTICE_TEXTS,
   timeCorrectedText,
   UNCLOSED_PICK_TEXT,
+  UNCLOSED_POINTER_TEXT,
   UNCLOSED_REASON,
   unclosedDayText,
   workingDaysText,
@@ -181,5 +185,59 @@ describe("the unclosed day (07.20-12: D-26, PD-23)", () => {
     expect(TIME_NOTICE_TEXTS).toContain(UNCLOSED_PICK_TEXT);
     expect(UNCLOSED_PICK_TEXT).not.toMatch(/\d/);
     expect(UNCLOSED_REASON).not.toMatch(/\d/);
+  });
+});
+
+/** PD-22: the one sentence the workers channel ever gets. */
+const PRESENCE =
+  /^Is @[a-z0-9._-]+ around\? I have no clock-in for .+ today\. If you see them, please let them know HR is looking for them\.$/;
+
+describe("the presence template (D-05, D-27, PD-22)", () => {
+  it("asks the team whether the person is around, by handle and display name only", () => {
+    expect(presenceText("ana", "Ana Ruiz")).toBe(
+      "Is @ana around? I have no clock-in for Ana Ruiz today. If you see them, please let them know HR is looking for them.",
+    );
+  });
+
+  it("for any handle and any display name: the template, and no digit outside the handle", () => {
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[a-z0-9._-]{1,48}$/),
+        fc.string({ unit: "grapheme", maxLength: 120 }),
+        (handle, name) => {
+          const body = presenceText(handle, name);
+          expect(body).toMatch(PRESENCE);
+          expect(body.replace(`@${handle} `, "")).not.toMatch(/\d/);
+          expect(body.match(/@/g)).toHaveLength(1);
+        },
+      ),
+      { numRuns: 500 },
+    );
+  });
+
+  it("a name with hours, a date or a second mention loses them; a handle outside the directory's alphabet is refused", () => {
+    expect(presenceText("ana", "Ana 8h @ben 3/3\nlate")).toBe(
+      "Is @ana around? I have no clock-in for Ana h ben / late today. If you see them, please let them know HR is looking for them.",
+    );
+    expect(presenceText("ana", "2024 ٣")).toMatch(/for this teammate today/);
+    expect(() => presenceText("Ana Ruiz", "Ana Ruiz")).toThrow(RangeError);
+    expect(() => presenceText("", "Ana Ruiz")).toThrow(RangeError);
+  });
+});
+
+describe("the managers' notice (D-05, PD-22, PD-27)", () => {
+  it("names the person and the day only where every reader is a manager, with the workers clause when it was asked", () => {
+    expect(managersUnclosedText("Ana Ruiz", "2026-03-03", true)).toBe(
+      "Ana Ruiz hasn't fixed the clock-out of Tue 3 Mar yet. I asked in the workers channel if anyone has seen them.",
+    );
+    expect(managersUnclosedText("Ana Ruiz", "2026-03-03", false)).toBe(
+      "Ana Ruiz hasn't fixed the clock-out of Tue 3 Mar yet.",
+    );
+  });
+
+  it("the pointer elsewhere carries nothing personal", () => {
+    expect(UNCLOSED_POINTER_TEXT).toBe("A clock-out is still missing. See HR → Time.");
+    expect(TIME_NOTICE_TEXTS).toContain(UNCLOSED_POINTER_TEXT);
+    expect(UNCLOSED_POINTER_TEXT).not.toMatch(/\d/);
   });
 });

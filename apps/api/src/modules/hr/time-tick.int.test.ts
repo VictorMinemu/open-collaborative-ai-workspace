@@ -5,7 +5,14 @@ import type { TestClient } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, type HrStack, setupHr, startHrStack } from "../../testing-hr";
 import { proposedClockOut } from "./time-notify";
-import { dayLabel, UNCLOSED_REASON, unclosedDayText } from "./time-text";
+import {
+  dayLabel,
+  managersUnclosedText,
+  presenceText,
+  UNCLOSED_POINTER_TEXT,
+  UNCLOSED_REASON,
+  unclosedDayText,
+} from "./time-text";
 import { tickHrTime } from "./time-tick";
 import { localDateOf, localTimeToInstant } from "./time-zone";
 
@@ -43,6 +50,17 @@ let cy: Person;
 let dani: Person;
 let oda: Person;
 let noxId: string;
+/** 24 h later: Eli is nowhere to be seen; Fay clocked in today; Gus is online; Hal is on leave; Ivy fixed the day. */
+let eli: Person;
+let fay: Person;
+let gus: Person;
+let hal: Person;
+let ivy: Person;
+/** Open the day after: escalated a day later than the others (no workers channel, a mixed managers channel). */
+let kim: Person;
+let lee: Person;
+/** A member who is not an HR manager (and has no HR record). */
+let ben: { client: TestClient; userId: string };
 
 const core = () => stack.built.core;
 const rows = async (q: string, params: unknown[] = []) => (await su.query(q, params)).rows as Json[];
@@ -167,6 +185,17 @@ beforeAll(async () => {
   await seed(dani.personId, "clock_in", d, "09:00", MADRID);
   await seed(oda.personId, "clock_in", d, "09:00");
   await seed(noxId, "clock_in", d, "09:00");
+
+  eli = await timePerson("Eli Stone", latamId);
+  fay = await timePerson("Fay Quill", latamId);
+  gus = await timePerson("Gus Harrow", latamId);
+  hal = await timePerson("Hal Brook", latamId);
+  ivy = await timePerson("Ivy Lund", latamId);
+  kim = await timePerson("Kim Sallow", latamId);
+  lee = await timePerson("Lee Moss", latamId);
+  ben = await addMember(stack, admin, "Ben Hollow");
+  for (const p of [eli, fay, gus, hal, ivy]) await seed(p.personId, "clock_in", d, "09:00");
+  for (const p of [kim, lee]) await seed(p.personId, "clock_in", addDays(d, 1), "09:00");
 }, 240_000);
 
 afterAll(async () => {
@@ -348,6 +377,142 @@ describe("the morning after, the person is asked in their DM (D-04, D-26, PD-23)
     expect(await questionsOf(noxId)).toEqual([]);
     expect(await questionsOf(oda.personId)).toEqual([]);
     expect(await agentDmOf(oda.userId)).toBeNull();
-    expect(adminId).toBeTruthy();
+  });
+});
+
+/** The organization's workers channel (set by preset A's setup). */
+const workersOf = async (org: string): Promise<string | null> =>
+  ((await rows("select workers_conversation_id from app.hr_settings where organization_id = $1", [org]))[0]
+    ?.workers_conversation_id as string | null) ?? null;
+const agentPostsIn = async (conversationId: string) =>
+  (await messagesIn(conversationId)).filter((m) => m.author_kind === "agent");
+const escalationJobs = (questionId: string) =>
+  rows(
+    "select data->>'step' as step from pgboss.job where name = 'hr.time_notify' and data->>'questionId' = $1 and data->>'step' in ('presence', 'managers_unclosed') order by created_on",
+    [questionId],
+  );
+const handleOf = async (userId: string) =>
+  ((await rows("select email from app.org_members where user_id = $1", [userId]))[0]!.email as string).split("@")[0]!;
+
+describe("after 24 h: a presence-only question to the team and a notice to the managers (D-05, D-27, PD-22)", () => {
+  const q = async (p: Person) => (await questionsOf(p.personId))[0]!;
+  let workers: string;
+  let managersDm: string;
+
+  beforeAll(async () => {
+    workers = (await workersOf(orgId))!;
+    expect(workers).toBeTruthy();
+    // Fay clocked in this morning; Hal is on approved leave today; Ivy's day was fixed without the correction flow.
+    const today = addDays(d, 2);
+    await seed(fay.personId, "clock_in", today, "08:30");
+    await su.query(
+      `insert into app.hr_absences (organization_id, person_id, type_key, from_date, to_date, status, via, requested_by_user_id, decided_by_user_id, decided_at)
+       values ($1, $2, 'vacation', $3, $3, 'approved', 'manager', $4, $4, now())`,
+      [orgId, hal.personId, today, adminId],
+    );
+    await seed(ivy.personId, "clock_out", d, "17:00");
+  });
+
+  it("the tick escalates each open question once: presence for Eli only, the managers for the others", async () => {
+    const out = await tick(at(addDays(d, 2), "09:15"), online(gus.userId, cy.userId));
+    expect(out.failed).toBe(0);
+    for (const p of [eli, fay, gus, hal, cy]) {
+      expect((await q(p)).escalated_at, p.name).not.toBeNull();
+    }
+    expect((await escalationJobs((await q(eli)).id)).map((j) => j.step)).toEqual(["presence"]);
+    for (const p of [fay, gus, hal, cy]) {
+      expect((await escalationJobs((await q(p)).id)).map((j) => j.step), p.name).toEqual(["managers_unclosed"]);
+    }
+  });
+
+  it("a day fixed meanwhile is answered by the tick and escalates nothing", async () => {
+    const ivyQ = await q(ivy);
+    expect(ivyQ).toMatchObject({ status: "answered", escalated_at: null });
+    expect(await escalationJobs(ivyQ.id)).toEqual([]);
+  });
+
+  it("draining posts exactly the presence sentence in the workers channel, mentioning Eli, and tells the managers", async () => {
+    await drainNotify();
+    const posts = await agentPostsIn(workers);
+    const handle = await handleOf(eli.userId);
+    expect(posts.map((m) => m.body)).toEqual([
+      `Is @${handle} around? I have no clock-in for Eli Stone today. If you see them, please let them know HR is looking for them.`,
+    ]);
+    expect(posts[0]!.body).toBe(presenceText(handle, "Eli Stone"));
+    expect(posts[0]!.card_kind).toBeNull();
+    expect(JSON.stringify(posts[0]!.mentions)).toContain(eli.userId);
+    const notified = await rows("select kind from app.notifications where user_id = $1 and message_id = $2", [
+      eli.userId,
+      posts[0]!.id,
+    ]);
+    expect(notified.map((n) => n.kind)).toEqual(["mention"]);
+
+    managersDm = (await agentDmOf(adminId))!;
+    const bodies = (await agentPostsIn(managersDm)).map((m) => m.body);
+    expect(bodies).toEqual(
+      expect.arrayContaining([
+        managersUnclosedText("Eli Stone", d, true),
+        managersUnclosedText("Fay Quill", d, false),
+        managersUnclosedText("Gus Harrow", d, false),
+        managersUnclosedText("Hal Brook", d, false),
+        managersUnclosedText("Cy Marlow", addDays(d, -1), false),
+      ]),
+    );
+    expect(managersUnclosedText("Eli Stone", d, true)).toBe(
+      `Eli Stone hasn't fixed the clock-out of ${dayLabel(d)} yet. I asked in the workers channel if anyone has seen them.`,
+    );
+    expect(bodies.filter((b) => b.includes("Ivy Lund"))).toEqual([]);
+  });
+
+  it("later ticks never escalate again", async () => {
+    const before = (await agentPostsIn(managersDm)).length;
+    await tick(at(addDays(d, 2), "09:30"));
+    await tick(at(addDays(d, 2), "13:00"));
+    await drainNotify();
+    for (const p of [eli, fay, gus, hal, cy]) expect(await escalationJobs((await q(p)).id)).toHaveLength(1);
+    expect(await agentPostsIn(workers)).toHaveLength(1);
+    expect(await agentPostsIn(managersDm)).toHaveLength(before);
+  });
+
+  it("no workers channel: audited hr.time_unposted and the managers still told; a mixed managers channel gets the pointer only", async () => {
+    const ch = await admin.request("POST", "/api/v1/channels", { name: "hr-leads", visibility: "private" });
+    expect(ch.status, JSON.stringify(ch.body)).toBe(200);
+    const leads = (ch.body as Json).id as string;
+    for (const m of [
+      { kind: "agent", id: agentId },
+      { kind: "user", id: ben.userId },
+    ]) {
+      const add = await admin.request("POST", `/api/v1/channels/${leads}/members`, m);
+      expect(add.status, JSON.stringify(add.body)).toBe(200);
+    }
+    expect(
+      (await admin.request("PATCH", "/api/v1/hr/settings", { managersConversationId: leads })).status,
+    ).toBe(200);
+    await su.query("update app.hr_settings set workers_conversation_id = null where organization_id = $1", [orgId]);
+    try {
+      const kimQ = await q(kim);
+      const leeQ = await q(lee);
+      expect(kimQ).toMatchObject({ day: addDays(d, 1), status: "open", escalated_at: null });
+      await tick(at(addDays(d, 3), "09:30"), online(kim.userId));
+      expect((await escalationJobs(kimQ.id)).map((j) => j.step)).toEqual(["managers_unclosed"]);
+      expect((await escalationJobs(leeQ.id)).map((j) => j.step)).toEqual(["presence"]);
+      await drainNotify();
+
+      const unposted = await rows(
+        "select metadata from app.audit_events where organization_id = $1 and action = 'hr.time_unposted' and metadata->>'questionId' = $2",
+        [orgId, leeQ.id],
+      );
+      expect(unposted.map((a) => a.metadata)).toEqual([
+        { step: "presence", questionId: leeQ.id, code: "no_workers_channel" },
+      ]);
+      const leadPosts = (await agentPostsIn(leads)).map((m) => m.body);
+      expect(leadPosts).toEqual([UNCLOSED_POINTER_TEXT, UNCLOSED_POINTER_TEXT]);
+      expect(await agentPostsIn(workers)).toHaveLength(1);
+    } finally {
+      await su.query(
+        "update app.hr_settings set workers_conversation_id = $2, managers_conversation_id = null where organization_id = $1",
+        [orgId, workers],
+      );
+    }
   });
 });
