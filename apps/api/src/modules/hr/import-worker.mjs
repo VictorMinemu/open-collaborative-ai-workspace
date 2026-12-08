@@ -104,11 +104,55 @@ function isoDate(d) {
   return `${String(y).padStart(4, "0")}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 }
 
-function text(value) {
-  if (typeof value === "string") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
-  if (value instanceof Date) return isoDate(value);
+/** A cell's stored double in shortest round-trip form (`1180.5`, `0.3`, `1e+21`): never formatted, never rounded. */
+function numberText(n) {
+  if (!Number.isFinite(n)) return "";
+  return Object.is(n, -0) ? "0" : String(n);
+}
+
+function richText(value) {
+  if (!value || typeof value !== "object" || !Array.isArray(value.richText)) return "";
+  return value.richText.map((run) => (typeof run?.text === "string" ? run.text : "")).join("");
+}
+
+/** A formula's cached result (never the formula, never evaluated); none, or an error, is "". */
+function resultText(result) {
+  if (typeof result === "string") return result;
+  if (typeof result === "number") return numberText(result);
+  if (typeof result === "boolean") return result ? "TRUE" : "FALSE";
+  if (result instanceof Date) return isoDate(result);
   return "";
+}
+
+let ValueType;
+
+/**
+ * The text a person sees, chosen by exceljs's value type explicitly (never `String(value)` on an object): dates from
+ * UTC parts (exceljs applies the workbook's 1900 or 1904 date system when it loads), booleans `TRUE` / `FALSE`, rich
+ * text and hyperlinks as their text, a formula as its cached result. Empty cells, error cells and the other cells of a
+ * merged range (whose value exceljs reports as the top-left one's) are "".
+ */
+function text(cell) {
+  const value = cell.value;
+  switch (cell.type) {
+    case ValueType.Number:
+      return typeof value === "number" ? numberText(value) : "";
+    case ValueType.String:
+    case ValueType.SharedString:
+      return typeof value === "string" ? value : richText(value);
+    case ValueType.Date:
+      return value instanceof Date ? isoDate(value) : "";
+    case ValueType.Boolean:
+      return value === true ? "TRUE" : value === false ? "FALSE" : "";
+    case ValueType.RichText:
+      return richText(value);
+    case ValueType.Hyperlink:
+      return typeof value?.text === "string" ? value.text : richText(value?.text);
+    case ValueType.Formula:
+      return resultText(value?.result);
+    default:
+      return "";
+  }
 }
 
 /**
@@ -127,7 +171,7 @@ function readSheet(ws, budget) {
     for (let c = 1; c <= row.cellCount; c++) {
       const cell = row.findCell(c);
       if (!cell) continue;
-      const t = text(cell.value);
+      const t = text(cell);
       if (t === "") continue;
       if (t.length > limits.cellChars) throw new Refused("too_large");
       if (c > limits.columns) throw new Refused("too_many_columns");
@@ -164,6 +208,7 @@ try {
   const data = await input();
   checkZip(data);
   const ExcelJS = (await import(excelUrl)).default;
+  ValueType = ExcelJS.ValueType;
   wb = new ExcelJS.Workbook();
   await wb.xlsx.load(data);
 } catch (err) {
