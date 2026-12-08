@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Completed 07.18.1-01-PLAN.md
-last_updated: "2026-12-08T15:22:46.051Z"
+stopped_at: Completed 07.18.1-02-PLAN.md
+last_updated: "2026-12-08T15:33:21.997Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 07.18.1 execution started
-state_head: e06d221fa3aa90671133806e23189a74315f38f1
+state_head: ac4fd4eefce687bd5172e8e6b948c519496c7e56
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 511
+  completed_plans: 512
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 ## Current Position
 
 Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 2 of 17
+Plan: 3 of 17
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
@@ -62,6 +62,7 @@ Progress: [░░░░░░░░░░] 0%
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 07.18.1 P01 | 8min | 3 tasks | 13 files |
+| Phase 07.18.1 P02 | 8min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -81,6 +82,7 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-01: modelProxyBaseUrl keeps a server path prefix and is built by the daemon from its own server URL (never on the wire)
 - [Phase 07.18.1]: 07.18.1-01: runtimeAccountState is the one device-surface rule (not installed > server preview > own login); update_needed blocks Start, so plan 11 must send it only where the device cannot otherwise run
 - [Phase 07.18.1]: 07.18.1-01: NewPoolAccount.kind follows the DB kind column until plan 05's migration adds server_chatgpt
+- [Phase 07.18.1]: 07.18.1-02: fake upstream behaviours are per fake instance, keyed by the bearer's SHA-256; test upstream overrides use egress test host names (fake-anthropic / fake-openai)
 
 ### Pending Todos
 
@@ -132,6 +134,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T15:22:44.380Z
-Stopped at: Completed 07.18.1-01-PLAN.md
+Last session: 2026-12-08T15:33:20.799Z
+Stopped at: Completed 07.18.1-02-PLAN.md
 Resume file: None
