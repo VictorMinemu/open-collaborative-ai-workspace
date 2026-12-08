@@ -1,4 +1,10 @@
-import { HrChange, type HrInviteIssue, type Invitation, missingRequired } from "@ocw/contracts";
+import {
+  HrChange,
+  type HrInviteIssue,
+  type Invitation,
+  missingRequired,
+  profileValueOf,
+} from "@ocw/contracts";
 import { hrPeople, hrProposals, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { AuthContext, Core } from "../../core";
@@ -443,7 +449,7 @@ const profileAskStep: Step = async (deps, data) => {
       });
     }
     const values = await currentProfile(tx, person.id);
-    const labels = fields.filter((f) => (values[f.key] ?? "").trim() === "").map((f) => f.label);
+    const labels = fields.filter((f) => profileValueOf(values, f.key).trim() === "").map((f) => f.label);
     if (labels.length === 0) return tellProfileStatus(deps, tx, person, "profile_ask");
     await tellInDm(deps, tx, {
       personId: person.id,
