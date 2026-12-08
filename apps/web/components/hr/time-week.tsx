@@ -28,7 +28,7 @@ import {
 import { type TimeWeekQuery, useTimeWeek } from "@/lib/hr-time-queries";
 import { cn } from "@/lib/utils";
 import { DaySheet } from "./day-sheet";
-import { HrSection, NATIVE_SELECT, TOUCH } from "./hr-section";
+import { HrEmptyLine, HrSection, NATIVE_SELECT, TOUCH } from "./hr-section";
 import { DayTagBadge } from "./my-time";
 import { ManagersOnly } from "./people-directory";
 
@@ -288,9 +288,20 @@ function Filters(props: TimeWeekViewProps) {
   );
 }
 
+export const EMPTY_TEAM_WEEK_LINE = "No clock entries this week.";
+
+/** Why the grid has no row: an empty group, a filter nobody matches, or nobody employed that week. */
+function nobodyLine(groupId: string | null, only: WeekOnly): string {
+  if (only === "missing") return "Nobody with a missing clock-out this week.";
+  if (only === "anomalies") return "Nobody with an anomaly this week.";
+  if (groupId) return "Nobody in this group.";
+  return "Nobody works here this week.";
+}
+
 export function TimeWeekView(props: TimeWeekViewProps) {
-  const { data, personFiltered, stale, onShowEveryone, onOpen } = props;
+  const { data, groupId, only, personFiltered, stale, onShowEveryone, onOpen } = props;
   const label = weekOfLabel(data.start);
+  const noEntries = data.rows.every((r) => r.cells.every((c) => c.workedMinutes === null));
   return (
     <HrSection
       title="Team time"
@@ -307,72 +318,86 @@ export function TimeWeekView(props: TimeWeekViewProps) {
           </Button>
         </div>
       ) : null}
-      <div
-        className={cn("overflow-x-auto overscroll-x-contain transition-opacity", stale && "opacity-60")}
-        data-testid="hr-time-week-scroll"
-      >
-        <table className="w-max min-w-full border-separate border-spacing-0 text-sm">
-          <caption className="sr-only">
-            {label}: worked time per person and day, with the week's total against the expected hours.
-          </caption>
-          <thead>
-            <tr>
-              <th
-                scope="col"
-                className="sticky left-0 z-20 min-w-36 border-b bg-card px-4 py-2 text-left font-medium text-muted-foreground text-xs sm:pl-5"
-              >
-                Person
-              </th>
-              {data.days.map((d, i) => (
-                <th
-                  scope="col"
-                  key={d}
-                  className={cn(
-                    "min-w-24 border-b border-l px-1 py-2 text-center font-medium text-muted-foreground text-xs",
-                    isWeekend(i) && "bg-muted/40",
-                    d === data.today && "bg-primary/10 text-foreground",
-                  )}
-                >
-                  {dayShort(d)}
-                  {d === data.today ? <span className="sr-only"> (today)</span> : null}
-                </th>
-              ))}
-              <th
-                scope="col"
-                className="border-b border-l px-3 py-2 text-right font-medium text-muted-foreground text-xs"
-              >
-                Total
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.rows.map((row) => (
-              <tr key={row.personId} data-testid="hr-time-week-row">
-                <th
-                  scope="row"
-                  className="sticky left-0 z-10 max-w-44 border-b bg-card px-4 py-1.5 text-left align-middle font-medium text-sm shadow-[1px_0_0_var(--border)] sm:pl-5"
-                >
-                  <span className="block truncate">{row.displayName}</span>
-                  {row.usesClock ? null : (
-                    <span className="block font-normal text-muted-foreground text-xs">No clock</span>
-                  )}
-                </th>
-                {row.cells.map((cell, i) => (
-                  <WeekCell
-                    key={cell.date}
-                    row={row}
-                    cell={cell}
-                    today={cell.date === data.today}
-                    weekend={isWeekend(i)}
-                    onOpen={onOpen}
-                  />
+      {data.rows.length === 0 ? (
+        <HrEmptyLine testId="hr-time-week-nobody">{nobodyLine(groupId, only)}</HrEmptyLine>
+      ) : (
+        <>
+          {noEntries ? (
+            <p
+              className="border-b px-4 py-3 text-muted-foreground text-sm sm:px-5"
+              data-testid="hr-time-week-empty"
+            >
+              {EMPTY_TEAM_WEEK_LINE}
+            </p>
+          ) : null}
+          <div
+            className={cn("overflow-x-auto overscroll-x-contain transition-opacity", stale && "opacity-60")}
+            data-testid="hr-time-week-scroll"
+          >
+            <table className="w-max min-w-full border-separate border-spacing-0 text-sm">
+              <caption className="sr-only">
+                {label}: worked time per person and day, with the week's total against the expected hours.
+              </caption>
+              <thead>
+                <tr>
+                  <th
+                    scope="col"
+                    className="sticky left-0 z-20 min-w-36 border-b bg-card px-4 py-2 text-left font-medium text-muted-foreground text-xs sm:pl-5"
+                  >
+                    Person
+                  </th>
+                  {data.days.map((d, i) => (
+                    <th
+                      scope="col"
+                      key={d}
+                      className={cn(
+                        "min-w-24 border-b border-l px-1 py-2 text-center font-medium text-muted-foreground text-xs",
+                        isWeekend(i) && "bg-muted/40",
+                        d === data.today && "bg-primary/10 text-foreground",
+                      )}
+                    >
+                      {dayShort(d)}
+                      {d === data.today ? <span className="sr-only"> (today)</span> : null}
+                    </th>
+                  ))}
+                  <th
+                    scope="col"
+                    className="border-b border-l px-3 py-2 text-right font-medium text-muted-foreground text-xs"
+                  >
+                    Total
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.rows.map((row) => (
+                  <tr key={row.personId} data-testid="hr-time-week-row">
+                    <th
+                      scope="row"
+                      className="sticky left-0 z-10 max-w-44 border-b bg-card px-4 py-1.5 text-left align-middle font-medium text-sm shadow-[1px_0_0_var(--border)] sm:pl-5"
+                    >
+                      <span className="block truncate">{row.displayName}</span>
+                      {row.usesClock ? null : (
+                        <span className="block font-normal text-muted-foreground text-xs">No clock</span>
+                      )}
+                    </th>
+                    {row.cells.map((cell, i) => (
+                      <WeekCell
+                        key={cell.date}
+                        row={row}
+                        cell={cell}
+                        today={cell.date === data.today}
+                        weekend={isWeekend(i)}
+                        onOpen={onOpen}
+                      />
+                    ))}
+                    <TotalCell row={row} />
+                  </tr>
                 ))}
-                <TotalCell row={row} />
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </HrSection>
   );
 }
