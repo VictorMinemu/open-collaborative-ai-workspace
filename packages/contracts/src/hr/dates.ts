@@ -129,6 +129,32 @@ export function addDays(date: string, days: number): string {
   return format(y, m, d);
 }
 
+/** Sakamoto's month offsets (January … December). */
+const WEEKDAY_OFFSETS = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4] as const;
+
+/**
+ * Phase 07.20 (D-23): the ISO weekday of a date, 1 = Monday … 7 = Sunday, by Sakamoto's method over the parsed
+ * year/month/day (integer math, no `Date`). Pinned by a table test and a property against `Date.UTC` (1970-2100).
+ */
+export function isoWeekday(date: string): number {
+  const { y, m, d } = parseDate(date);
+  const yy = m < 3 ? y - 1 : y;
+  const offset = WEEKDAY_OFFSETS[m - 1] ?? 0;
+  const sundayBased =
+    (yy + Math.floor(yy / 4) - Math.floor(yy / 100) + Math.floor(yy / 400) + offset + d) % 7;
+  return sundayBased === 0 ? 7 : sundayBased;
+}
+
+/** The Monday on or before `date` (07.20: weeks run Monday to Sunday). */
+export function weekStart(date: string): string {
+  return addDays(date, 1 - isoWeekday(date));
+}
+
+/** The seven dates from `start` on (`weekDays(weekStart(d))` is d's week, Monday first). */
+export function weekDays(start: string): string[] {
+  return Array.from({ length: 7 }, (_, i) => addDays(start, i));
+}
+
 /** Whole calendar months from `from`'s month to `to`'s month (days ignored). */
 export function monthsBetween(from: string, to: string): number {
   const a = parseDate(from);

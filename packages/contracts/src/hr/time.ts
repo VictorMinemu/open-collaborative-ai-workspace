@@ -1,5 +1,8 @@
 import { z } from "zod";
+import { AutomationTimeZone } from "../automations";
 import { Id, IsoDateTime } from "../common";
+import { isoWeekday } from "./dates";
+import type { HrTermsBasis, HrTimePolicy } from "./schemas";
 
 /**
  * Phase 07.20 (D-20, ADR-0055): the clock and time vocabulary. The server derives the state and the day's totals from
@@ -8,8 +11,10 @@ import { Id, IsoDateTime } from "../common";
  * day. `schemas.ts` imports the time scalars from here, so this module never imports values from `schemas.ts`.
  */
 
-// Kept local: `schemas.ts` imports from this module, so importing its `IsoDate` back would be a cycle.
+// Kept local (same rules as `schemas.ts`): it imports from this module, so importing these back would be a cycle.
 const IsoDate = z.iso.date();
+const TimeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "must be a time like 09:00");
+const Name = (max: number) => z.string().trim().min(1).max(max);
 
 // ── Constants ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -95,6 +100,8 @@ export const HrClientKey = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, "must be 8-
 export type HrClientKey = z.infer<typeof HrClientKey>;
 
 const Seconds = z.number().int().min(0).max(604_800);
+const Minutes = z.number().int().min(0).max(20_160);
+const DayMinutes = z.number().int().min(0).max(2880);
 
 // ── Events and the derived day (D-20, PD-03) ───────────────────────────────────────────────────────────────────────
 
@@ -131,9 +138,9 @@ export type HrDayDerived = z.infer<typeof HrDayDerived>;
 /** The compact day the engine and the anomaly rules read (minutes floored once per day). */
 export const HrTimeDay = z.strictObject({
   date: IsoDate,
-  workedMinutes: z.number().int().min(0).max(2880),
-  breakMinutes: z.number().int().min(0).max(2880),
-  longestBreakMinutes: z.number().int().min(0).max(2880),
+  workedMinutes: DayMinutes,
+  breakMinutes: DayMinutes,
+  longestBreakMinutes: DayMinutes,
   closed: z.boolean(),
   invalid: z.boolean(),
 });
@@ -336,3 +343,208 @@ export const HrTimeEvent = z.strictObject({
   correctionId: Id.nullable(),
 });
 export type HrTimeEvent = z.infer<typeof HrTimeEvent>;
+
+// ── Schedules and anomaly rules (D-23, D-24) ───────────────────────────────────────────────────────────────────────
+
+/** D-23, PD-16: the expected working weekdays and daily minutes (a group's; no group = `HR_DEFAULT_SCHEDULE`). */
+export const HrSchedule = z.strictObject({ workDays: HrWorkDays, dailyMinutes: HrDailyMinutes });
+export type HrSchedule = z.infer<typeof HrSchedule>;
+
+/** D-24, D-25: the organization's thresholds (defaults in `HR_TIME_DEFAULTS`). */
+export const HrTimeRules = z.strictObject({
+  /** D-25: a closed day counts as worked under `deduct` from this many minutes. */
+  minWorkedMinutes: z.number().int().min(0).max(1440),
+  weeklyDeviationPercent: z.number().int().min(1).max(100),
+  longDayMinutes: z.number().int().min(60).max(1440),
+  longBreakMinutes: z.number().int().min(15).max(1440),
+});
+export type HrTimeRules = z.infer<typeof HrTimeRules>;
+
+type ScheduleLike = { readonly workDays: readonly number[]; readonly dailyMinutes: number };
+
+/**
+ * PD-16: the minutes expected on a scheduled day. Terms that set weekly minutes spread them over the schedule's work
+ * days (`round(weekly / count(workDays))`); otherwise the schedule's daily minutes.
+ */
+export function expectedDailyMinutes(schedule: ScheduleLike, weeklyMinutes: number | null): number {
+  const days = schedule.workDays.length;
+  if (weeklyMinutes === null || days === 0) return schedule.dailyMinutes;
+  return Math.round(weeklyMinutes / days);
+}
+
+/** Whether `date` is one of the schedule's working weekdays (holidays and absences are the caller's). */
+export function isScheduledDay(schedule: ScheduleLike, date: string): boolean {
+  return schedule.workDays.includes(isoWeekday(date));
+}
+
+/**
+ * D-24: a day's time anomalies, in the contract's order. `day` is null when the day has no valid event at all (the
+ * loader's job); `coveredHalves` is how much of the day an approved absence or a holiday covers (2 = the whole day,
+ * so no entry is expected). Thresholds are strict: exactly the limit is not flagged.
+ */
+export function dayAnomalies(input: {
+  day: HrTimeDay | null;
+  scheduled: boolean;
+  coveredHalves: 0 | 1 | 2;
+  rules: Pick<HrTimeRules, "longDayMinutes" | "longBreakMinutes">;
+}): HrTimeAnomalyCode[] {
+  const { day, scheduled, coveredHalves, rules } = input;
+  if (day === null) return scheduled && coveredHalves < 2 ? ["no_entry"] : [];
+  const out: HrTimeAnomalyCode[] = [];
+  if (!day.closed) out.push("unclosed_day");
+  if (day.workedMinutes > rules.longDayMinutes) out.push("long_day");
+  if (day.longestBreakMinutes > rules.longBreakMinutes) out.push("long_break");
+  if (day.invalid) out.push("invalid_sequence");
+  return out;
+}
+
+/**
+ * D-24: a week whose worked minutes deviate from the expected strictly more than the rules' percent, in integers:
+ * `|worked − expected| × 100 > expected × percent`.
+ */
+export function weekDeviation(input: {
+  workedMinutes: number;
+  expectedMinutes: number;
+  rules: Pick<HrTimeRules, "weeklyDeviationPercent">;
+}): "hours_over" | "hours_under" | null {
+  const { workedMinutes, expectedMinutes, rules } = input;
+  const diff = workedMinutes - expectedMinutes;
+  if (Math.abs(diff) * 100 <= expectedMinutes * rules.weeklyDeviationPercent) return null;
+  return diff > 0 ? "hours_over" : "hours_under";
+}
+
+/**
+ * D-42, PD-09: a self-correction needs a manager's second step when pay depends on the clock: the effective time
+ * policy is `deduct` or the terms are hourly. The SQL function `app.hr_needs_manager` states the same rule.
+ */
+export function needsManagerApproval(input: {
+  timePolicy: HrTimePolicy;
+  basis: HrTermsBasis | null;
+}): boolean {
+  return input.timePolicy === "deduct" || input.basis === "hourly";
+}
+
+// ── Corrections (D-21, PD-08 … PD-10) ──────────────────────────────────────────────────────────────────────────────
+
+/**
+ * PD-10: an event to add, as a local wall time on the corrected day (`nextDay` for a shift past midnight). The API
+ * converts it in the person's zone and refuses a future instant. `breakType` only with `break_start`.
+ */
+export const HrCorrectionEventInput = z
+  .strictObject({
+    kind: HrClockAction,
+    time: TimeOfDay,
+    nextDay: z.boolean().default(false),
+    breakType: HrBreakType.optional(),
+  })
+  .refine((e) => e.breakType === undefined || e.kind === "break_start", {
+    message: "a break type goes only with break_start",
+    path: ["breakType"],
+  });
+export type HrCorrectionEventInput = z.infer<typeof HrCorrectionEventInput>;
+
+const CorrectionReason = Name(300);
+
+const VoidIds = z
+  .array(Id)
+  .max(16)
+  .refine((ids) => new Set(ids.map((i) => i.toLowerCase())).size === ids.length, {
+    message: "void ids must be unique",
+  });
+
+/**
+ * `POST /hr/time/corrections` (D-21): add events and/or void events of one day, with the person's reason. `personId`
+ * omitted = the caller's own record. Bounded so a body can never grow a day without limit.
+ */
+export const HrCorrectionCreate = z
+  .strictObject({
+    personId: Id.optional(),
+    date: IsoDate,
+    add: z.array(HrCorrectionEventInput).max(8).default([]),
+    voidIds: VoidIds.default([]),
+    reason: CorrectionReason,
+  })
+  .refine((c) => c.add.length > 0 || c.voidIds.length > 0, {
+    message: "add or void at least one event",
+    path: ["add"],
+  });
+export type HrCorrectionCreate = z.infer<typeof HrCorrectionCreate>;
+
+/** A day as a correction card and the day sheet show it: local times, valid events only. */
+export const HrDaySummary = z.strictObject({
+  state: z.enum(["empty", "open", "closed", "invalid"]),
+  firstIn: TimeOfDay.nullable(),
+  lastOut: TimeOfDay.nullable(),
+  workedMinutes: DayMinutes,
+  breakMinutes: DayMinutes,
+  events: z
+    .array(z.strictObject({ id: Id, kind: HrClockAction, time: TimeOfDay, nextDay: z.boolean() }))
+    .max(40),
+});
+export type HrDaySummary = z.infer<typeof HrDaySummary>;
+
+/** One correction row (append-only content; PD-08 moves only `status`, `step` and the decision). */
+export const HrTimeCorrection = z.strictObject({
+  id: Id,
+  personId: Id,
+  date: IsoDate,
+  before: HrDaySummary,
+  after: HrDaySummary,
+  change: z.strictObject({ add: z.array(HrCorrectionEventInput).max(8), voidIds: VoidIds }),
+  reason: CorrectionReason,
+  via: HrCorrectionVia,
+  tainted: z.boolean(),
+  status: HrCorrectionStatus,
+  step: HrCorrectionStep.nullable(),
+  requestedBy: z.strictObject({ userId: Id.nullable(), agentId: Id.nullable(), label: Name(120) }),
+  decidedBy: z.strictObject({ userId: Id, label: Name(120) }).nullable(),
+  decidedAt: IsoDateTime.nullable(),
+  approvalId: Id.nullable(),
+  createdAt: IsoDateTime,
+});
+export type HrTimeCorrection = z.infer<typeof HrTimeCorrection>;
+
+// ── Views (D-21, D-33) ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/** `GET /hr/time/day?personId&date`: the day's punches (voided ones marked), its summary and its History. */
+export const HrTimeDayView = z.strictObject({
+  personId: Id,
+  displayName: Name(120),
+  date: IsoDate,
+  timeZone: AutomationTimeZone,
+  punches: z.array(HrTimeEvent).max(60),
+  summary: HrDaySummary,
+  corrections: z.array(HrTimeCorrection).max(50),
+  canCorrect: z.boolean(),
+  /** D-42: a self-correction of this day goes to a manager after the person. */
+  needsManager: z.boolean(),
+});
+export type HrTimeDayView = z.infer<typeof HrTimeDayView>;
+
+/** One day of My time's week (all server-derived; the browser adds nothing up). */
+export const HrMyTimeDay = z.strictObject({
+  date: IsoDate,
+  workedMinutes: DayMinutes,
+  closed: z.boolean(),
+  open: z.boolean(),
+  scheduled: z.boolean(),
+  expectedMinutes: DayMinutes,
+});
+export type HrMyTimeDay = z.infer<typeof HrMyTimeDay>;
+
+/** `GET /hr/time/mine?weekOf`: the caller's today, week (Monday first, seven days), unclosed days, entries, pending. */
+export const HrMyTime = z.strictObject({
+  personId: Id,
+  timeZone: AutomationTimeZone,
+  today: HrDaySummary.extend({ date: IsoDate }),
+  week: z.strictObject({
+    start: IsoDate,
+    days: z.array(HrMyTimeDay).length(7),
+    workedMinutes: Minutes,
+    expectedMinutes: Minutes,
+  }),
+  unclosed: z.array(IsoDate).max(7),
+  recent: z.array(HrTimeEvent).max(20),
+  pending: z.array(HrTimeCorrection).max(10),
+});
+export type HrMyTime = z.infer<typeof HrMyTime>;
