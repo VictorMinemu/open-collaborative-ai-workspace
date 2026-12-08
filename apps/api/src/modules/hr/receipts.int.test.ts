@@ -233,13 +233,18 @@ describe("a payout marked paid asks its recipient, and Yes records the receipt",
   });
 
   it("Kai has no account: marking him paid asks nothing (D-06); Omar is asked", async () => {
+    const before = await rows("select id from app.messages where organization_id = $1", [orgId]);
     const kai = await payoutOf(jan.id, ids.kai!);
     await mark(admin, kai.request_id);
-    expect(await drainReceipts()).toBe(0);
+    // The operator cannot read whether a person has an account, so the user-less job decides and posts nothing.
+    expect(await drainReceipts()).toBe(1);
     const kaiAfter = await payoutById(kai.id);
     expect(kaiAfter.status).toBe("paid");
     expect(kaiAfter.receipt_request_id).toBeNull();
     expect(await receiptRequests(kai.id)).toHaveLength(0);
+    expect(await rows("select id from app.messages where organization_id = $1", [orgId])).toHaveLength(
+      before.length,
+    );
 
     const omarPayout = await payoutOf(jan.id, ids.omar!);
     await mark(admin, omarPayout.request_id);

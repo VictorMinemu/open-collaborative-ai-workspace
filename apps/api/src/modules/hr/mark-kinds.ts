@@ -35,6 +35,7 @@ import {
  * - Nobody else decides (managers follow the progress, they do not mark), and the month moves only through
  *   `app.hr_month_progress` (paying at the first mark, closed when every payout is paid, PD-09).
  * - Audit rows carry ids, the stage and the month's status only: never a name or an amount.
+ * - 07.21 (D-04, PD-10): a payout's Paid queues `hr.receipt_notify { ask }` (the recipient's receipt question).
  */
 
 export const HR_PAYOUT_MARK_KIND = "hr.payout_mark";
@@ -87,7 +88,7 @@ const headline = (title: string): ApprovalHeadline => ({
   tags: [],
 });
 
-export function payoutMarkKind(deps: { core: Pick<Core, "audit" | "realtime"> }): ApprovalKind {
+export function payoutMarkKind(deps: { core: Pick<Core, "audit" | "realtime" | "jobs"> }): ApprovalKind {
   const { core } = deps;
   const stored = async (tx: Tx, row: ApprovalRow) => {
     const p = await readPayout(tx, row.resourceId);
@@ -159,6 +160,14 @@ export function payoutMarkKind(deps: { core: Pick<Core, "audit" | "realtime"> })
         .where(eq(hrPayouts.id, p.id));
       const status = await monthProgress(tx, p.monthId);
       await touchStepCards(tx, core, [p.cardMessageId]);
+      // 07.21 (D-04, D-06, PD-10): the recipient is asked whether the money arrived. The operator cannot read whether
+      // the person has an account (their row is the person's and the managers'), so the user-less job decides: a
+      // person without one is never asked; a rerun asks nothing new.
+      await core.jobs.sendInTx(tx, "hr.receipt_notify", {
+        organizationId: p.organizationId,
+        step: "ask",
+        payoutId: p.id,
+      });
       await core.audit.record(tx, {
         action: "hr.payout_marked",
         resourceType: "hr_payout",
