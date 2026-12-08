@@ -1667,7 +1667,8 @@ $fn$;
 -- anyone; a decided correction (applied, rejected, cancelled) never changes; a pending one moves to applied, rejected or
 -- cancelled. A user's transaction without the lens (the person) may only: apply their own at the person's step when the
 -- day needs no manager; send it to a manager when it does (confirming, `person_confirmed_at`); reject or cancel it at
--- the person's step; cancel it at the manager's step; never name someone else as the decider. A referential action
+-- the person's step; cancel it at the manager's step (a cancel only of a request of their own or a job's proposal, never a
+-- manager's, review ME-01); never name someone else as the decider. A referential action
 -- (ON DELETE SET NULL of a deleted user's id) runs nested in its RI trigger (`pg_trigger_depth() > 1`) and passes.
 CREATE OR REPLACE FUNCTION app.hr_correction_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
@@ -1695,6 +1696,11 @@ BEGIN
   END IF;
   IF NEW.decided_by_user_id IS DISTINCT FROM OLD.decided_by_user_id AND NEW.decided_by_user_id IS DISTINCT FROM v_me THEN
     RAISE EXCEPTION 'hr: a person decides only as themselves' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Review ME-01: a correction someone else asked for (a manager's, through the panel or the HR agent) is theirs to
+  -- withdraw, at either step; the person withdraws only their own requests and the job's proposals (no requester).
+  IF NEW.status = 'cancelled' AND OLD.requested_by_user_id IS NOT NULL AND OLD.requested_by_user_id <> v_me THEN
+    RAISE EXCEPTION 'hr: only the person who asked withdraws this correction' USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF OLD.step = 'manager' THEN
     IF NEW.status = 'cancelled'
