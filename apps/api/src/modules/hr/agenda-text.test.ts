@@ -103,7 +103,7 @@ describe("chaseText (D-03, D-41)", () => {
         },
       ],
     });
-    expect(text).toContain("\\[x\\](https://evil), for January 2032");
+    expect(text).toContain("\\[x\\](https:\u2060//evil), for January 2032");
     expect(text).toContain("\\*\\*Bold\\*\\* \\<b\\> — pay \\!\\[i\\](u) 1.00 EUR.");
     expect(text).toContain("R — send 1.00 EUR to \\_x\\_ \\`y\\` \\~z\\~ \\| \\#h.");
     expect(text).not.toMatch(/(^|[^\\])\[x\]/);
