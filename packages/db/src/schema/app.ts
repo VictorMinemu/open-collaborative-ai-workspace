@@ -6506,10 +6506,13 @@ export const hrQuestions = appSchema.table(
       sql`${t.kind} in ('fx_rate','missing_info','free','unclosed_day','absence_policy')`,
     ),
     hrTextCheck("hr_questions_ref_ck", t.ref, 120),
-    /** PD-23 / Pitfall 10: one unclosed-day question per person and day; one open policy question per ref. */
+    /**
+     * PD-23 / Pitfall 10: one OPEN unclosed-day question per person and day (07.20 LO-02: a day answered and opened
+     * again by a correction is asked about again); one open policy question per ref.
+     */
     uniqueIndex("hr_questions_unclosed_day_uq")
       .on(t.organizationId, t.personId, t.day)
-      .where(sql`kind = 'unclosed_day'`),
+      .where(sql`kind = 'unclosed_day' and status = 'open'`),
     uniqueIndex("hr_questions_absence_policy_uq")
       .on(t.organizationId, t.ref)
       .where(sql`kind = 'absence_policy' and status = 'open'`),

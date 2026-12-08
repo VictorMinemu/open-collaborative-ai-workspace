@@ -507,6 +507,17 @@ describe("HR time and absences storage (07.20 D-20 â€¦ D-23, D-28, D-30, PD-11 â
       });
     });
     await asMigrator(async (q) => {
+      // 07.20 LO-02: only one OPEN question per day; once answered, the day may be asked about again.
+      const unclosed =
+        "insert into app.hr_questions (organization_id, kind, person_id, target_user_id, text, day) values ($1, 'unclosed_day', $2, $3, 'Did you finish?', $4)";
+      await q(unclosed, [ORG_A, A_.pm, M, DAY]);
+      await q(
+        "update app.hr_questions set status = 'answered', closed_at = now() where kind = 'unclosed_day' and person_id = $1 and day = $2",
+        [A_.pm, DAY],
+      );
+      await q(unclosed, [ORG_A, A_.pm, M, DAY]);
+    });
+    await asMigrator(async (q) => {
       const policyQ =
         "insert into app.hr_questions (organization_id, kind, text, ref, status) values ($1, 'absence_policy', 'Set the vacation allowance', 'vacation:org', $2)";
       await q(policyQ, [ORG_A, "answered"]);
