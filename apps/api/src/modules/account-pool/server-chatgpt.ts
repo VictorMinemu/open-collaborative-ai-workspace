@@ -1,12 +1,14 @@
-import { accountPoolAccounts, type Tx } from "@ocw/db";
+import { accountPoolAccounts, type TenantCtx, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
 import {
+  discover,
   freshBundle,
   ModelUnavailableError,
   type PlanCredentialStore,
   PlanTokenUnavailableError,
   refreshPlanTokenSerialized,
+  revokeTokens,
   TokenBundle,
 } from "../model-gateway";
 import { recordTransientFailure } from "./health";
@@ -168,6 +170,92 @@ export async function serverChatgptAccessToken(core: Core, target: PoolAccountTa
   } catch (err) {
     throw poolError(err);
   }
+}
+
+// ---------------------------------------------------------------- no live grant left behind (review pool WR-02)
+
+/** Why a server-held account's grant is revoked (audited as `reason`). */
+export type PoolGrantRevokeReason = "removed" | "reconnected";
+
+/**
+ * ADR-0017's disconnect contract for a server-held ChatGPT account (review pool WR-02): once the caller's transaction
+ * commits (the account removed, or its bundle replaced by Connect again), the bundle's refresh token and then its access
+ * token are revoked at the issuer with the members' own helper (`revokeTokens`, RFC 7009), best effort. The outcome is
+ * audited `account_pool.grant_revoked` (`result` `revoked` or `failed`, ids only, as the transaction's actor) and a
+ * failure is logged by account id and code only; neither ever undoes or blocks the write. A bundle that does not open or
+ * holds no token (a dead grant was wiped) has nothing to revoke: nothing is called or audited. `raw` never leaves here.
+ */
+export function revokeServerChatgptGrantAfterCommit(
+  core: Core,
+  tx: Tx,
+  accountId: string,
+  raw: string | null,
+  reason: PoolGrantRevokeReason,
+): void {
+  const parsed = raw === null ? null : TokenBundle.safeParse(parseJson(raw));
+  if (!parsed?.success) return;
+  const bundle = parsed.data;
+  const ctx = tenantOf(tx);
+  const actor: TenantCtx = {
+    organizationId: ctx.organizationId,
+    userId: ctx.userId ?? null,
+    sessionId: ctx.sessionId ?? null,
+    clientKind: ctx.clientKind ?? null,
+  };
+  ctx.afterCommit(async () => {
+    const revoked = await revokeGrant(core, bundle);
+    if (!revoked) {
+      core.log.warn(
+        { accountId, code: "revoke_failed" },
+        "chatgpt pool grant could not be revoked at the issuer",
+      );
+    }
+    try {
+      await core.db.withTenant(actor, (atx) =>
+        core.audit.record(atx, {
+          action: "account_pool.grant_revoked",
+          resourceType: "account_pool_account",
+          resourceId: accountId,
+          ...(actor.userId ? {} : { actorKind: "system" as const }),
+          metadata: {
+            provider: "chatgpt",
+            kind: "server_chatgpt",
+            reason,
+            result: revoked ? "revoked" : "failed",
+          },
+        }),
+      );
+    } catch (err) {
+      core.log.warn(
+        { accountId, error: (err as Error | undefined)?.name },
+        "chatgpt pool grant revocation could not be audited",
+      );
+    }
+  });
+}
+
+/** Revokes the refresh token, then the access token; true only when the issuer accepted both. Never throws. */
+async function revokeGrant(core: Core, bundle: TokenBundle): Promise<boolean> {
+  let accepted = true;
+  const tracked = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    try {
+      const res = await fetch(input, init);
+      if (!res.ok) accepted = false;
+      return res;
+    } catch (err) {
+      accepted = false;
+      throw err;
+    }
+  };
+  try {
+    const d = await discover(core);
+    if (!d.revocationEndpoint) return false;
+    await revokeTokens(d, { token: bundle.refreshToken, clientId: bundle.clientId }, tracked as typeof fetch);
+    await revokeTokens(d, { token: bundle.accessToken, clientId: bundle.clientId }, tracked as typeof fetch);
+  } catch {
+    return false;
+  }
+  return accepted;
 }
 
 function parseJson(raw: string): unknown {

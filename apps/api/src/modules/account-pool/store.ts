@@ -20,7 +20,7 @@ import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { AuditService } from "../audit";
 import type { SecretsService } from "../secrets";
 import { type PoolHealthPorts, setCredentialHealth } from "./health";
-import { replacePoolToken, sealPoolToken } from "./tokens";
+import { openPoolChatgptBundle, replacePoolToken, sealPoolToken } from "./tokens";
 
 /**
  * The account pool's rows (Phase 07.18, D-01, D-10, ADR-0044): reads, the status every surface shows, the admin DTO,
@@ -274,6 +274,11 @@ export interface PoolPorts extends PoolHealthPorts {
   audit: AuditService;
   secrets: SecretsService;
   onChange?: ((tx: Tx, change: PoolChange) => Promise<void>) | undefined;
+  /**
+   * Review pool WR-02: a removed `server_chatgpt` account's sealed bundle (JSON, or null when it does not open), read
+   * before its secret is deleted, so the grant is revoked at OpenAI once the removal commits.
+   */
+  retireChatgptGrant?: ((tx: Tx, accountId: string, bundle: string | null) => void) | undefined;
 }
 
 /** Options of a token write: the lifetime the token exchange answered, when it did (`expires_in`, seconds). */
@@ -492,7 +497,8 @@ export async function updatePoolPolicy(
 
 /**
  * Soft removal (PD-25): the row keeps its id for the sessions that used it, gets `removed_at`, leaves the pool, and a
- * token's secret is deleted. A slot or a cell profile is only marked here; signing it out on its device or in the cell
+ * token's secret is deleted. A `server_chatgpt` account's grant is revoked at OpenAI after commit (`retireChatgptGrant`,
+ * review pool WR-02). A slot or a cell profile is only marked here; signing it out on its device or in the cell
  * follows from `onChange` reason `removed` (plans 13, 14). Audited `account_pool.account_removed`.
  */
 export async function removePoolAccount(
@@ -502,6 +508,9 @@ export async function removePoolAccount(
   now = new Date(),
 ): Promise<void> {
   const row = await lockLiveAccount(tx, id);
+  if (row.kind === "server_chatgpt" && ports.retireChatgptGrant) {
+    ports.retireChatgptGrant(tx, row.id, await openPoolChatgptBundle(tx, ports.secrets, row));
+  }
   const at = now.toISOString();
   const [updated] = await tx
     .update(accountPoolAccounts)

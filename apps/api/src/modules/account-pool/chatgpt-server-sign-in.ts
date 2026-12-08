@@ -27,6 +27,7 @@ import {
   validateIdToken,
 } from "../model-gateway";
 import { setCredentialHealth } from "./health";
+import { revokeServerChatgptGrantAfterCommit } from "./server-chatgpt";
 import { insertPoolAccount, type PoolAccountRow, type PoolPorts, poolDevices, toPoolAccount } from "./store";
 import { openPoolChatgptBundle, sealPoolChatgptBundle } from "./tokens";
 
@@ -292,6 +293,14 @@ export function createChatgptServerSignIns(core: Core) {
     now: Date,
   ): Promise<PoolAccount> {
     const row = await serverAccount(tx, accountId, true);
+    // Review pool WR-02: the bundle this sign-in replaces is revoked at OpenAI once the new one is committed.
+    revokeServerChatgptGrantAfterCommit(
+      core,
+      tx,
+      row.id,
+      await openPoolChatgptBundle(tx, ports.secrets, row),
+      "reconnected",
+    );
     const secretId = await sealPoolChatgptBundle(tx, ports.secrets, row.id, JSON.stringify(bundle));
     const [updated] = await tx
       .update(accountPoolAccounts)

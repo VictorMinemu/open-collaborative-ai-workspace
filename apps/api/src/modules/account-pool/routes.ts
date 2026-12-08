@@ -36,6 +36,7 @@ import { createChatgptServerSignIns } from "./chatgpt-server-sign-in";
 import { createClaudeSignIns } from "./claude-sign-in";
 import { createDeviceSignIns } from "./device-sign-ins";
 import { previewAccountSources } from "./preview";
+import { revokeServerChatgptGrantAfterCommit } from "./server-chatgpt";
 import {
   addClaudeToken,
   loadPoolView,
@@ -97,6 +98,9 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
     audit: core.audit,
     secrets: core.secrets,
     realtime: core.realtime,
+    // Review pool WR-02 (ADR-0017's disconnect contract): a removed server-held ChatGPT account leaves no live grant.
+    retireChatgptGrant: (tx, accountId, bundle) =>
+      revokeServerChatgptGrantAfterCommit(core, tx, accountId, bundle, "removed"),
     // PD-25: a removed slot is signed out on its device. The command waits in the queue while the device is offline;
     // the row is removed now either way. Then the module's own listener (the cell, plan 14).
     async onChange(tx, change) {

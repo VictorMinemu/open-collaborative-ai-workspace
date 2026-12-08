@@ -720,6 +720,98 @@ describe("the server keeps its ChatGPT pool accounts alive, never with a model c
   });
 });
 
+// ---------------------------------------------------------------- review pool WR-02: no live grant left behind
+
+/** A refresh of `bundle`'s refresh token straight at the fake issuer: its error code, or null when it still works. */
+async function refreshError(bundle: Json | null): Promise<string | null> {
+  const res = await fetch(`${siwc()}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: bundle?.refreshToken ?? "",
+      client_id: bundle?.clientId ?? "",
+      resource: "https://api.openai.com/v1",
+    }).toString(),
+  });
+  const body = (await res.json()) as Json;
+  if (res.ok) seen.tokens.push(body.access_token, body.refresh_token);
+  return res.ok ? null : (body.error as string);
+}
+
+const removeAccount = (id: string) => ok(victor.request("DELETE", `/api/v1/account-pool/accounts/${id}`));
+const grantRevocations = async (id: string) =>
+  (await auditRows(["account_pool.grant_revoked"])).filter((r) => r.resource_id === id);
+
+describe("removing or reconnecting a server-held account revokes its grant at OpenAI (review pool WR-02)", () => {
+  it("Remove revokes the refresh and the access token, then audits it with ids only", async () => {
+    const { id } = await signIn(victor, "Leaver Plus");
+    const bundle = await bundleOf(id);
+    const before = await stats();
+    await removeAccount(id);
+    const after = await stats();
+    expect(after.revokedRefreshTokens).toBe(before.revokedRefreshTokens + 1);
+    expect(after.revokedAccessTokens).toBe(before.revokedAccessTokens + 1);
+    expect(await refreshError(bundle)).toBe("invalid_grant");
+    const rows = await grantRevocations(id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.user_id).toBe(victorId);
+    expect(rows[0]?.metadata).toEqual({
+      provider: "chatgpt",
+      kind: "server_chatgpt",
+      reason: "removed",
+      result: "revoked",
+    });
+    expect((await rowOf(id))?.removed_at).not.toBeNull();
+  });
+
+  it("Connect again revokes the replaced grant and keeps the new one", async () => {
+    const { id } = await signIn(victor, "Swap Plus");
+    const old = await bundleOf(id);
+    const before = await stats();
+    const { started, location } = await begin(victor, { accountId: id });
+    await ok(complete(victor, { flowId: started.flowId, redirectUrl: location }));
+    const after = await stats();
+    expect(after.revokedRefreshTokens).toBe(before.revokedRefreshTokens + 1);
+    expect(after.revokedAccessTokens).toBe(before.revokedAccessTokens + 1);
+    expect(await refreshError(old)).toBe("invalid_grant");
+    // The new bundle still refreshes through the server.
+    await expireIn(id, 2 * 60_000);
+    expect(await tokenFor(id)).toMatch(/^fake-plan-/);
+    expect((await grantRevocations(id))[0]?.metadata).toMatchObject({
+      reason: "reconnected",
+      result: "revoked",
+    });
+    await removeAccount(id);
+  });
+
+  it("a revocation OpenAI refuses never blocks the removal: logged by code, audited failed", async () => {
+    const { id } = await signIn(victor, "Outage Plus");
+    await bundleOf(id);
+    await scenario({ revoke_unavailable: true });
+    try {
+      await removeAccount(id);
+    } finally {
+      await scenario({});
+    }
+    expect((await rowOf(id))?.removed_at).not.toBeNull();
+    expect((await grantRevocations(id))[0]?.metadata).toMatchObject({ reason: "removed", result: "failed" });
+    expect(stack.logs.some((l) => l.includes(id) && l.includes("revoke_failed"))).toBe(true);
+  });
+
+  it("an account whose grant already died (tokens wiped) is removed without calling OpenAI", async () => {
+    const { id } = await signIn(victor, "Dead Plus");
+    const bundle = await bundleOf(id);
+    await refreshError(bundle); // rotates the issued refresh token: the server's copy is now dead
+    await expireIn(id, 2 * 60_000);
+    expect(await refusal(tokenFor(id))).toBe("needs_sign_in");
+    const revokes = (await stats()).revoke;
+    await removeAccount(id);
+    expect((await stats()).revoke).toBe(revokes);
+    expect(await grantRevocations(id)).toEqual([]);
+  });
+});
+
 describe("no secret anywhere", () => {
   it("no token, code, verifier or state is persisted, published, queued or logged", async () => {
     const surface = await leakSurface();

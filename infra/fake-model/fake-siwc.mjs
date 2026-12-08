@@ -8,9 +8,10 @@
 //                                                the issued `client_id` (`oaiapp_fake_…`)
 //   POST /siwc/oauth/token                       authorization_code (single-use 5-minute codes, PKCE S256) and
 //                                                refresh_token (rotation; a rotated token → refresh_token_reused)
-//   POST /siwc/oauth/revoke                      RFC 7009, always 200
+//   POST /siwc/oauth/revoke                      RFC 7009, 200 (503 and nothing revoked under revoke_unavailable)
 //   POST /siwc/__scenario                        {deny, no_plan_scope, expires_in, token_unavailable, email,
-//                                                plan_type, sub}; each call replaces the previous scenario
+//                                                plan_type, sub, revoke_unavailable}; each call replaces the
+//                                                previous scenario
 //   GET  /siwc/__stats                           counters + sha256 hashes of issued access tokens (never a token)
 //
 // Tokens are `fake-plan-…` (the fake Responses API accepts them as plan bearers) and `fake-refresh-…`.
@@ -190,6 +191,7 @@ export function createFakeSiwc() {
   async function revoke(req, res) {
     const f = new URLSearchParams(await readText(req));
     stats.revoke += 1;
+    if (scenario.revoke_unavailable) return send(res, 503, { error: "temporarily_unavailable" });
     const t = f.get("token") ?? "";
     const rt = refreshTokens.get(t);
     if (rt && rt.state !== "revoked") {
