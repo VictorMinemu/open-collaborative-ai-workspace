@@ -70,6 +70,7 @@ import {
   personText,
   simulateText,
 } from "./text";
+import { timeCutoffFor } from "./time-load";
 
 /**
  * Phase 07.19 (D-21, D-29, D-30, D-36, PD-08, PD-17, Pitfalls 7-8; ADR-0054): what the HR agent's tools answer. The Agent
@@ -209,14 +210,17 @@ export function createHrAgentService(core: Core, perms: PermissionService): HrAg
 
   /**
    * One person's engine input for `period` (as the transaction reads it) and the snapshot's shared facts; null when
-   * the person is not in the period's pay run (not started, left before it, or onboarding).
+   * the person is not in the period's pay run (not started, left before it, or onboarding). 07.20 (D-32, PD-18): the
+   * time facts up to the organization's yesterday (bounded by the period), the cutoff a build now would take, so the
+   * agent quotes the same lines as the month.
    */
   async function personInput(
     tx: Tx,
     person: PersonRow,
     period: string,
   ): Promise<{ input: HrEngineInput; own: HrEnginePerson } | null> {
-    const input = await loadEngineInput(tx, { period });
+    const timeCutoff = timeCutoffFor(period, await timeZone(tx), new Date());
+    const input = await loadEngineInput(tx, { period, timeCutoff });
     const own = input.people.find((p) => p.personId === person.id);
     if (!own) return null;
     return { input, own };
