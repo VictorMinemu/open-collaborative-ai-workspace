@@ -26,7 +26,13 @@ import type { PermissionService } from "../organization";
 import { myAbsences, openAbsenceDecision, proposeAbsence } from "./absences";
 import { decideHr, withHrLens } from "./access";
 import { databaseNow } from "./clock";
-import { loadTimePerson, openCorrectionRequest, ownTimePerson, type TimePerson } from "./corrections";
+import {
+  isOwnPersonId,
+  loadTimePerson,
+  openCorrectionRequest,
+  ownTimePerson,
+  type TimePerson,
+} from "./corrections";
 import { hrApprovals } from "./payouts";
 import type { ProposingTurn } from "./proposals";
 import { readHrSettingsRow } from "./settings";
@@ -341,7 +347,7 @@ export function createHrTimeAgent(core: Core, perms: PermissionService): HrTimeA
   ): Promise<HrToolAnswer> {
     if (!asker.dm) return no("personal_dm_only");
     const own = await ownTimePerson(tx, asker.userId);
-    if (personId === undefined || personId === own?.id) {
+    if (personId === undefined || isOwnPersonId(personId, own)) {
       if (!own) return no("not_found");
       return ok(await read(own));
     }
@@ -382,7 +388,7 @@ export function createHrTimeAgent(core: Core, perms: PermissionService): HrTimeA
           tainted,
           card,
         });
-        if (proposal.personId === undefined || proposal.personId === own?.id) {
+        if (proposal.personId === undefined || isOwnPersonId(proposal.personId, own)) {
           if (!own) return no("not_found");
           return attempt(
             tx,
