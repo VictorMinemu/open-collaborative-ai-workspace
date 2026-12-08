@@ -3,6 +3,7 @@
 import type { MeResponse } from "@ocw/contracts";
 import { PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 import type { ReactNode } from "react";
+import { ClockControl } from "@/components/hr/clock-control";
 import { useSearchPalette } from "@/components/search/search-palette";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -29,6 +30,8 @@ export function RailContent({
       <div className={cn("px-2.5 pt-3 pb-2", collapsed && "px-2")}>
         <WorkspaceSwitcher me={me} collapsed={collapsed} />
       </div>
+      {/* 07.20 (D-02, PD-26): the clock tops the phone's menu sheet; it renders nothing for anyone without one. */}
+      {onNavigate ? <ClockControl me={me} placement="sheet" /> : null}
       <div className={cn("grid gap-1.5 px-3 py-2", collapsed && "px-2")}>
         {onNavigate ? null : <RailSearchButton collapsed={collapsed} />}
         <NavList collapsed={collapsed} onNavigate={onNavigate} />
@@ -36,6 +39,8 @@ export function RailContent({
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
       <div className={cn("grid gap-1 border-sidebar-border border-t px-3 pt-2 pb-3", collapsed && "px-2")}>
         <NavList collapsed={collapsed} secondary onNavigate={onNavigate} />
+        {/* 07.20 (D-02): the clock sits just above the user name in the desktop rail. */}
+        {onNavigate ? null : <ClockControl me={me} placement={collapsed ? "collapsed" : "rail"} />}
         <UserMenu me={me} collapsed={collapsed} />
       </div>
     </div>
