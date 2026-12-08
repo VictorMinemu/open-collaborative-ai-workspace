@@ -71,8 +71,15 @@ export interface EgressPolicy {
   requireHttps?: boolean;
   /** Default 1 MiB: reading more of the body fails with `too_large` (readCapped truncates instead). */
   maxBytes?: number;
-  /** Default 15000: connect + headers + body. */
+  /** Default 15000: connect + headers + body. Ignored under `stream`. */
   timeoutMs?: number;
+  /**
+   * For long provider streams (07.18.1 model proxy, Pitfall 1): no total deadline and no body cap. The connect and
+   * headers phases are bounded by `headersTimeoutMs`, every gap between body chunks by `idleTimeoutMs`; the caller's
+   * `signal` aborts at any time. Every address rule (pinning, platform hosts, https, no redirects) is unchanged.
+   * Both values are positive integers of at most one hour (`EGRESS_STREAM_MAX_TIMEOUT_MS`).
+   */
+  stream?: { headersTimeoutMs: number; idleTimeoutMs: number };
 }
 
 export interface Egress {
@@ -115,6 +122,8 @@ export interface CreateEgressOptions {
 
 export const EGRESS_DEFAULT_MAX_BYTES = 1024 * 1024;
 export const EGRESS_DEFAULT_TIMEOUT_MS = 15_000;
+/** Upper bound of the stream policy's headers and idle timeouts. */
+export const EGRESS_STREAM_MAX_TIMEOUT_MS = 3_600_000;
 /** How long resolved platform addresses are reused. */
 const PLATFORM_TTL_MS = 30_000;
 /** Bound on resolving one platform name (compose names may be unknown outside compose). */
@@ -222,7 +231,27 @@ function findRefusal(err: unknown): EgressRefusedError | null {
   return null;
 }
 
-const isTimeout = (err: unknown) => (err as { name?: string } | null)?.name === "TimeoutError";
+/** undici's own phase timeouts (connect, headers, body idle), which the stream policy relies on. */
+const UNDICI_TIMEOUT_CODES = new Set([
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
+/** A timeout anywhere in the cause chain: the AbortSignal deadline or one of undici's phase timeouts. */
+function isTimeout(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 6 && cur; depth++) {
+    const e = cur as { name?: string; code?: string; cause?: unknown };
+    if (e.name === "TimeoutError" || (e.code !== undefined && UNDICI_TIMEOUT_CODES.has(e.code))) return true;
+    cur = e.cause;
+  }
+  return false;
+}
+
+function validStreamTimeout(ms: number): boolean {
+  return Number.isInteger(ms) && ms > 0 && ms <= EGRESS_STREAM_MAX_TIMEOUT_MS;
+}
 
 export function createEgress(opts: CreateEgressOptions): Egress & EgressResolver {
   const testHosts = new Map<string, string>();
@@ -367,7 +396,10 @@ export function createEgress(opts: CreateEgressOptions): Egress & EgressResolver
     };
   }
 
-  /** Wraps the body: caps it at maxBytes and turns timeouts into `timeout` refusals carrying the host only. */
+  /**
+   * Wraps the body: caps it at maxBytes (`Infinity` under the stream policy) and turns timeouts into `timeout`
+   * refusals carrying the host only.
+   */
   function guardBody(res: Response, host: string, maxBytes: number): Response {
     const source = res.body;
     if (!source) return res;
@@ -429,19 +461,33 @@ export function createEgress(opts: CreateEgressOptions): Egress & EgressResolver
         ...(input.body ? { duplex: "half" } : {}),
       } as RequestInit;
     }
+    const stream = policy.stream;
+    if (
+      stream &&
+      !(validStreamTimeout(stream.headersTimeoutMs) && validStreamTimeout(stream.idleTimeoutMs))
+    ) {
+      throw new RangeError(
+        `egress stream policy: headersTimeoutMs and idleTimeoutMs must be integers in 1..${EGRESS_STREAM_MAX_TIMEOUT_MS}`,
+      );
+    }
     const { url, target, allowed } = precheck(raw, policy);
-    const timeoutMs = policy.timeoutMs ?? EGRESS_DEFAULT_TIMEOUT_MS;
-    const maxBytes = policy.maxBytes ?? EGRESS_DEFAULT_MAX_BYTES;
+    // Under the stream policy: no total deadline, no body cap; the phases are bounded by undici's own timeouts.
+    const timeoutMs = stream ? stream.headersTimeoutMs : (policy.timeoutMs ?? EGRESS_DEFAULT_TIMEOUT_MS);
+    const bodyTimeoutMs = stream ? stream.idleTimeoutMs : timeoutMs;
+    const maxBytes = stream ? Number.POSITIVE_INFINITY : (policy.maxBytes ?? EGRESS_DEFAULT_MAX_BYTES);
 
     // A literal IP is never looked up by the connector: classify it here.
     if (isIP(target.host)) await checkAddress(target, target.host, allowed);
 
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const signal = merged.signal ? AbortSignal.any([merged.signal, timeout]) : timeout;
+    const timeout = stream ? null : AbortSignal.timeout(timeoutMs);
+    const signal =
+      timeout && merged.signal
+        ? AbortSignal.any([merged.signal, timeout])
+        : (timeout ?? merged.signal ?? null);
     const agent = new Agent({
       connect: { lookup: pinnedLookup(target, allowed, timeoutMs), timeout: timeoutMs },
       headersTimeout: timeoutMs,
-      bodyTimeout: timeoutMs,
+      bodyTimeout: bodyTimeoutMs,
     });
     let res: Response;
     try {
@@ -455,8 +501,9 @@ export function createEgress(opts: CreateEgressOptions): Egress & EgressResolver
       void agent.destroy().catch(() => {});
       const refusal = findRefusal(err);
       if (refusal) throw refusal;
-      if (timeout.aborted) throw new EgressRefusedError("timeout", target.host);
+      if (timeout?.aborted) throw new EgressRefusedError("timeout", target.host);
       if (merged.signal?.aborted) throw err; // the caller's own abort
+      if (isTimeout(err)) throw new EgressRefusedError("timeout", target.host);
       throw new EgressRefusedError("network_error", target.host);
     }
     // Graceful: the agent closes once the body has been consumed, cancelled or timed out.
