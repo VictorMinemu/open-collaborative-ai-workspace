@@ -1,6 +1,6 @@
 import {
-  type HrAbsence,
   type HrCurrency,
+  type HrInputAbsence,
   type HrInputsPut,
   type HrMonthlyInputs,
   type HrQuantityEntry,
@@ -34,7 +34,7 @@ function toInputs(r: InputsRow): HrMonthlyInputs {
     days: r.days as HrQuantityEntry[],
     hours: r.hours as HrQuantityEntry[],
     units: r.units as HrQuantityEntry[],
-    absences: r.absences as HrAbsence[],
+    absences: r.absences as HrInputAbsence[],
     missedDays: r.missedDays,
     invoice:
       r.invoiceMinor === null || r.invoiceCurrency === null

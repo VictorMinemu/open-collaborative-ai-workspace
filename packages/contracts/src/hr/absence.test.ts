@@ -42,7 +42,10 @@ describe("absenceWorkingDays / absenceUnits (PD-15)", () => {
   });
 
   it("lists Mon, Tue, Thu whole and Fri half when Wednesday is a holiday and the last day is half", () => {
-    const input = { ...range("2026-03-02", "2026-03-06", { halfEnd: true }), holidays: new Set(["2026-03-04"]) };
+    const input = {
+      ...range("2026-03-02", "2026-03-06", { halfEnd: true }),
+      holidays: new Set(["2026-03-04"]),
+    };
     expect(absenceWorkingDays(input)).toEqual([
       { date: "2026-03-02", halves: 2 },
       { date: "2026-03-03", halves: 2 },
@@ -75,7 +78,12 @@ describe("absenceWorkingDays / absenceUnits (PD-15)", () => {
 });
 
 describe("absenceBalance, upfront (PD-13, PD-14)", () => {
-  const policy = { daysPerYearHalves: 44, accrual: "upfront" as const, carryOverCapHalves: 10, yearStartMonth: 1 };
+  const policy = {
+    daysPerYearHalves: 44,
+    accrual: "upfront" as const,
+    carryOverCapHalves: 10,
+    yearStartMonth: 1,
+  };
   const base = {
     typeKey: "vacation",
     year: 2026,
@@ -185,7 +193,9 @@ describe("absence types and policies (PD-12, PD-13)", () => {
       reducesMonthly: true,
     });
     expect(() => HrAbsencePolicyPut.parse({ typeKey: "vacation", daysPerYearHalves: 731 })).toThrow();
-    expect(() => HrAbsencePolicyPut.parse({ typeKey: "vacation", daysPerYearHalves: 1, yearStartMonth: 13 })).toThrow();
+    expect(() =>
+      HrAbsencePolicyPut.parse({ typeKey: "vacation", daysPerYearHalves: 1, yearStartMonth: 13 }),
+    ).toThrow();
     const policy = { ...put, id: uuid(1) };
     expect(HrAbsencePolicy.parse(policy)).toEqual(policy);
   });
@@ -244,7 +254,9 @@ describe("absence record and preview DTOs", () => {
       workingHalves: 9,
       balance: null,
       after: null,
-      overlaps: [{ absenceId: uuid(4), typeKey: "sick", from: "2026-03-05", to: "2026-03-05", status: "approved" }],
+      overlaps: [
+        { absenceId: uuid(4), typeKey: "sick", from: "2026-03-05", to: "2026-03-05", status: "approved" },
+      ],
     };
     expect(HrAbsencePreview.parse(preview)).toEqual(preview);
   });
