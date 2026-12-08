@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, addRoute, type HrStack, setupHr, startHrStack } from "../../testing-hr";
-import { type ChaseRow, chaseText } from "./agenda-text";
+import { type ChaseRow, chaseText, receiptReminderText } from "./agenda-text";
 import { tickHrTimeOrg } from "./time-tick";
 import { localTimeToInstant } from "./time-zone";
 
@@ -45,7 +45,7 @@ const drainNotify = () => core().jobs.drain("hr.time_notify");
 
 const runs = (kind: string) =>
   rows(
-    `select kind, ref, period, user_id, person_id, route_id, payout_id, rule_id, effective_on::text as effective_on
+    `select id, kind, ref, period, user_id, person_id, route_id, payout_id, rule_id, effective_on::text as effective_on
        from app.hr_agenda_runs where organization_id = $1 and kind = $2 order by created_at, ref`,
     [orgId, kind],
   );
@@ -70,12 +70,12 @@ async function agentDmOf(userId: string): Promise<string | null> {
   return (row?.id as string | undefined) ?? null;
 }
 
-/** A confirmed month as Confirm leaves it (no snapshot needed by the agenda). */
-async function confirmedMonth(period: string): Promise<string> {
+/** A confirmed month as Confirm leaves it (no snapshot needed by the agenda); `closed` once everyone is paid. */
+async function confirmedMonth(period: string, status: "confirmed" | "closed" = "confirmed"): Promise<string> {
   const [m] = await rows(
-    `insert into app.hr_months (organization_id, period, status, confirmation_seq, confirmed_at)
-     values ($1, $2, 'confirmed', 1, now()) returning id`,
-    [orgId, period],
+    `insert into app.hr_months (organization_id, period, status, confirmation_seq, confirmed_at, closed_at)
+     values ($1, $2, $3, 1, now(), case when $3 = 'closed' then now() end) returning id`,
+    [orgId, period, status],
   );
   return m!.id as string;
 }
@@ -108,13 +108,20 @@ async function payout(
   monthId: string,
   routeId: string,
   personId: string,
-  p: { label: string; operator: string; amountMinor: number; currency: string; status?: string },
+  p: {
+    label: string;
+    operator: string;
+    amountMinor: number;
+    currency: string;
+    status?: string;
+    receipt?: "received" | "problem";
+  },
 ): Promise<string> {
   const paid = p.status === "paid";
   const [row] = await rows(
     `insert into app.hr_payouts (organization_id, month_id, route_id, person_id, confirmation_seq, payee_label,
-       operator_user_id, amount_minor, currency, status, paid_at, paid_by)
-     values ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9, $10, $11) returning id`,
+       operator_user_id, amount_minor, currency, status, paid_at, paid_by, receipt_status, received_at)
+     values ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id`,
     [
       orgId,
       monthId,
@@ -127,6 +134,8 @@ async function payout(
       p.status ?? "pending",
       paid ? new Date().toISOString() : null,
       paid ? p.operator : null,
+      p.receipt ?? null,
+      p.receipt ? new Date().toISOString() : null,
     ],
   );
   return row!.id as string;
@@ -301,5 +310,228 @@ describe("the chase: one DM per responsible person listing only their unmarked r
     expect(await agendaJobs("chase")).toHaveLength(jobs);
     await drainNotify();
     expect(await agentPosts()).toHaveLength(posts);
+  });
+});
+
+// Task 2 runs in 2027, before Task 1's 2032 month (the chase reads months up to the current period only).
+const chaseRunsOf = async (period: string) =>
+  (await runs("chase")).filter((r) => r.period === period).map((r) => [r.route_id, r.user_id]);
+const sara = (operator: string) => ({ label: "Sara Llull", operator, amountMinor: 154_000, currency: "EUR" });
+const audits = (action: string) =>
+  rows(
+    "select resource_id, metadata from app.audit_events where organization_id = $1 and action = $2 order by occurred_at, id",
+    [orgId, action],
+  );
+
+describe("short months: a chase day of 31 fires on the month's last day (Pitfall 2, D-40)", () => {
+  beforeAll(async () => {
+    await su.query("update app.hr_settings set chase_day = 31 where organization_id = $1", [orgId]);
+  });
+  afterAll(async () => {
+    await su.query("update app.hr_settings set chase_day = 29 where organization_id = $1", [orgId]);
+  });
+
+  it("28 Feb 2027 chases February; 1 March chases nothing for February again", async () => {
+    const feb = await confirmedMonth("2027-02");
+    await payout(feb, ids.direct!, ids.sara!, sara(adaId));
+    await tick(at("2027-02-28", "08:59"));
+    expect(await chaseRunsOf("2027-02")).toEqual([]);
+    await tick(at("2027-02-28", "09:05"));
+    expect(await chaseRunsOf("2027-02")).toEqual([[ids.direct, adaId]]);
+    await tick(at("2027-03-01", "09:05"));
+    expect(await chaseRunsOf("2027-02")).toEqual([[ids.direct, adaId]]);
+    expect(await chaseRunsOf("2027-03")).toEqual([]);
+    await drainNotify();
+    await closeMonth(feb);
+  });
+
+  it("30 Apr 2027 chases April (a 30-day month)", async () => {
+    const apr = await confirmedMonth("2027-04");
+    await payout(apr, ids.direct!, ids.sara!, sara(adaId));
+    await tick(at("2027-04-29", "09:05"));
+    expect(await chaseRunsOf("2027-04")).toEqual([]);
+    await tick(at("2027-04-30", "09:05"));
+    expect(await chaseRunsOf("2027-04")).toEqual([[ids.direct, adaId]]);
+    await drainNotify();
+    await closeMonth(apr);
+  });
+});
+
+describe("a route's own chase day overrides the organization's (D-41, HRO-02)", () => {
+  it("Nordics (25th) is chased on the 25th, Spain direct (org's 29th) on the 29th: one message per route-chase day", async () => {
+    ids.nordics = (await addRoute(admin, { name: "Nordics", payerUserId: adaId, payByDay: 28, chaseDay: 25 }))
+      .id as string;
+    const may = await confirmedMonth("2027-05");
+    await payout(may, ids.nordics!, ids.saul!, {
+      label: "Saul Ibarra",
+      operator: adaId,
+      amountMinor: 90_000,
+      currency: "EUR",
+    });
+    await payout(may, ids.direct!, ids.sara!, sara(adaId));
+    const adaDm = await agentDmOf(adaId);
+    const count = async () => (await agentPosts()).filter((m) => m.conversation_id === adaDm).length;
+    const before = await count();
+
+    await tick(at("2027-05-25", "09:05"));
+    expect(await chaseRunsOf("2027-05")).toEqual([[ids.nordics, adaId]]);
+    await drainNotify();
+    const first = (await agentPosts()).filter((m) => m.conversation_id === adaDm).slice(before);
+    expect(first.map((m) => m.body)).toEqual([
+      chaseText({
+        name: "Ada Fernhill",
+        period: "2027-05",
+        rows: [
+          { kind: "payout", payee: "Saul Ibarra", amountMinor: 90_000, currency: "EUR", route: "Nordics" },
+        ],
+      }),
+    ]);
+
+    await tick(at("2027-05-29", "09:05"));
+    expect(await chaseRunsOf("2027-05")).toEqual(
+      expect.arrayContaining([
+        [ids.nordics, adaId],
+        [ids.direct, adaId],
+      ]),
+    );
+    expect(await chaseRunsOf("2027-05")).toHaveLength(2);
+    await drainNotify();
+    const second = (await agentPosts()).filter((m) => m.conversation_id === adaDm).slice(before + 1);
+    expect(second.map((m) => m.body)).toEqual([
+      chaseText({
+        name: "Ada Fernhill",
+        period: "2027-05",
+        rows: [
+          {
+            kind: "payout",
+            payee: "Sara Llull",
+            amountMinor: 154_000,
+            currency: "EUR",
+            route: "Spain direct",
+          },
+        ],
+      }),
+    ]);
+    expect(await count()).toBe(before + 2);
+    await closeMonth(may);
+  });
+});
+
+describe("receipt reminders: each recipient with an account and an unanswered paid payout, in their own DM (D-44)", () => {
+  let lina: string;
+
+  beforeAll(async () => {
+    ids.pauPerson = (
+      await addPerson(admin, { displayName: "Pau Vidal", startDate: "2027-01-01", userId: pauId })
+    ).id as string;
+    const jun = await confirmedMonth("2027-06", "closed");
+    await funding(jun, ids.provider!, { totalMinor: 230_000, status: "received", sent: true });
+    const paid = { operator: inesId, currency: "USD", status: "paid" };
+    lina = await payout(jun, ids.provider!, ids.lina!, { ...paid, label: "Lina Sol", amountMinor: 118_000 });
+    // Kai has no account; Pau answered one payout "received" and the other "There is a problem".
+    await payout(jun, ids.provider!, ids.kai!, { ...paid, label: "Kai Dorn", amountMinor: 95_000 });
+    await payout(jun, ids.provider!, ids.pauPerson!, {
+      ...paid,
+      label: "Pau Vidal",
+      amountMinor: 50_000,
+      receipt: "received",
+    });
+    await payout(jun, ids.direct!, ids.pauPerson!, {
+      label: "Pau Vidal",
+      operator: adaId,
+      amountMinor: 20_000,
+      currency: "EUR",
+      status: "paid",
+      receipt: "problem",
+    });
+  });
+
+  it("on the chase Lina is asked once; Kai (no account) and Pau (received, problem) are not; nobody else is told", async () => {
+    const before = new Set((await agentPosts()).map((m) => m.id as string));
+    await tick(at("2027-06-29", "09:05"));
+    const reminded = await runs("receipt_reminder");
+    expect(reminded.map((r) => [r.payout_id, r.user_id, r.person_id, r.period])).toEqual([
+      [lina, linaId, ids.lina, "2027-06"],
+    ]);
+    expect(reminded[0]!.ref).toBe(`receipt_reminder:${lina}`);
+    await drainNotify();
+    const posts = (await agentPosts()).filter((m) => !before.has(m.id));
+    const linaDm = await agentDmOf(linaId);
+    expect(posts.map((m) => [m.conversation_id, m.body])).toEqual([
+      [linaDm, receiptReminderText({ amountMinor: 118_000, currency: "USD", period: "2027-06" })],
+    ]);
+
+    await tick(at("2027-06-29", "09:20"));
+    await tick(at("2027-06-30", "09:05"));
+    await tick(at("2027-07-29", "09:05"));
+    expect(await runs("receipt_reminder")).toHaveLength(1);
+    await drainNotify();
+    expect((await agentPosts()).filter((m) => !before.has(m.id))).toHaveLength(1);
+  });
+});
+
+describe("no HR agent: nothing is posted and it is said once per period (PD-11)", () => {
+  let agent: string;
+
+  beforeAll(async () => {
+    const [s] = await rows("select agent_id from app.hr_settings where organization_id = $1", [orgId]);
+    agent = s!.agent_id as string;
+    await su.query("update app.hr_settings set agent_id = null where organization_id = $1", [orgId]);
+  });
+  afterAll(async () => {
+    await su.query("update app.hr_settings set agent_id = $2 where organization_id = $1", [orgId, agent]);
+  });
+
+  it("ticks on the chase day create no chase and audit hr.agenda_unposted { no_agent } once", async () => {
+    const aug = await confirmedMonth("2027-08");
+    await payout(aug, ids.direct!, ids.sara!, sara(adaId));
+    const posts = (await agentPosts()).length;
+    await tick(at("2027-08-29", "09:05"));
+    await tick(at("2027-08-29", "09:20"));
+    await tick(at("2027-08-30", "09:05"));
+    expect(await chaseRunsOf("2027-08")).toEqual([]);
+    expect((await runs("no_agent")).map((r) => [r.ref, r.period])).toEqual([["no_agent:2027-08", "2027-08"]]);
+    const unposted = (await audits("hr.agenda_unposted")).filter((a) => a.metadata.code === "no_agent");
+    expect(unposted.map((a) => a.metadata)).toEqual([{ step: "chase", period: "2027-08", code: "no_agent" }]);
+    await drainNotify();
+    expect(await agentPosts()).toHaveLength(posts);
+    await closeMonth(aug);
+  });
+});
+
+describe("a refused post is audited and the job succeeds (PD-11)", () => {
+  it("with the Bots module off for Pau his chase is audited hr.agenda_unposted and nothing is posted", async () => {
+    const sep = await confirmedMonth("2027-09");
+    await funding(sep, ids.provider!, { totalMinor: 100_000, status: "pending" });
+    const off = await admin.request("PUT", "/api/v1/module-access", {
+      module: "bots",
+      scopeUnitId: null,
+      subject: { kind: "user", userId: pauId },
+      enabled: false,
+    });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    try {
+      const posts = (await agentPosts()).length;
+      await tick(at("2027-09-29", "09:05"));
+      const [run] = (await runs("chase")).filter((r) => r.period === "2027-09");
+      expect(run).toMatchObject({ route_id: ids.provider, user_id: pauId });
+      await drainNotify();
+      const [job] = (await agendaJobs("chase")).filter((j) => j.data.runId === run!.id);
+      expect(job?.state).toBe("completed");
+      expect(await agentPosts()).toHaveLength(posts);
+      const unposted = (await audits("hr.agenda_unposted")).filter((a) => a.metadata.runId === run!.id);
+      expect(unposted).toHaveLength(1);
+      expect(unposted[0]!.metadata).toMatchObject({ step: "chase", runId: run!.id });
+      expect(unposted[0]!.metadata.code).toBe("bot_not_readable");
+    } finally {
+      const on = await admin.request("PUT", "/api/v1/module-access", {
+        module: "bots",
+        scopeUnitId: null,
+        subject: { kind: "user", userId: pauId },
+        enabled: true,
+      });
+      expect(on.status, JSON.stringify(on.body)).toBe(200);
+      await closeMonth(sep);
+    }
   });
 });

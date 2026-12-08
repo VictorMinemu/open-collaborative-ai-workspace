@@ -71,3 +71,14 @@ export function chaseText(p: { name: string; period: string; rows: readonly Chas
   ];
   return parts.join(p.rows.length === 1 ? " " : "\n");
 }
+
+/**
+ * D-44: the chase-day reminder to a recipient who has not answered about a paid payout (their own DM; the receipt card
+ * itself belongs to 07.21-09). Amount and month only.
+ */
+export function receiptReminderText(p: { amountMinor: number; currency: string; period: string }): string {
+  return (
+    `Did you receive ${money(p.amountMinor, p.currency)} for ${periodLabel(p.period)}? ` +
+    "Answer on the card above or in My HR › Pay."
+  );
+}

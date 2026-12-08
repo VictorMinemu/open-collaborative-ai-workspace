@@ -1,15 +1,16 @@
-import { daysInMonth, periodOf } from "@ocw/contracts";
+import { addDays, daysInMonth, periodOf } from "@ocw/contracts";
 import {
   hrAgendaRuns,
   hrFundings,
   hrMonths,
   hrPayouts,
   hrPayRoutes,
+  hrPeople,
   type hrSettings,
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, eq, inArray, isNotNull, lte } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import type { Core } from "../../core";
 import { loadDirectory } from "../chat";
 import type { ChaseRow } from "./agenda-text";
@@ -28,6 +29,10 @@ import { localNow } from "./time-zone";
  *   pay with) gets ONE `hr_agenda_runs` row per (period, route, person) and ONE `hr.time_notify { step: "chase", runId }`
  *   job. The job re-reads that person's rows when it posts and writes only to their own 1:1 DM with the HR agent:
  *   never the team, a channel, a group or anyone else (D-03 "never the team"). A row marked `problem` counts as marked.
+ * - The receipt reminders (D-44): on the same route chase date, each paid payout of the chased pay run or the one
+ *   before whose person has an account and has not answered (`receipt_status` null) gets ONE `receipt_reminder` run
+ *   (ref per payout) and ONE post in that recipient's own DM: a sentence only (07.21-09 owns the receipt request).
+ * - No live HR agent (PD-11): nothing is queued; ONE `no_agent` run per period guards ONE `hr.agenda_unposted` audit.
  *
  * Every run is inserted `ON CONFLICT DO NOTHING RETURNING` on its unique `ref`, so a later tick, another replica or a
  * re-sent job never asks twice (Pitfall 8). Runs are append-only (post-migrate.sql).
@@ -39,6 +44,8 @@ type SettingsRow = typeof hrSettings.$inferSelect;
 export interface AgendaResult {
   /** Chase runs created (one per period, route and responsible person). */
   chases: number;
+  /** Receipt reminders created (one per paid, unanswered payout of a recipient with an account). */
+  reminders: number;
   /** Every run created by this pass. */
   runs: number;
 }
@@ -182,51 +189,117 @@ async function newRun(
   return row?.id ?? null;
 }
 
-/** The chase pass (see the file comment); returns how many runs it created. */
-async function chasePass(
-  core: AgendaCore,
+/** The routes whose chase date of `period` the organization-local `local` has reached. */
+async function dueRoutes(
   tx: Tx,
   p: { settings: SettingsRow; local: { date: string; time: string }; period: string },
-): Promise<number> {
+): Promise<string[]> {
   const routes = await tx.select({ id: hrPayRoutes.id, chaseDay: hrPayRoutes.chaseDay }).from(hrPayRoutes);
-  const due = routes
+  return routes
     .filter((r) =>
       reached(p.local, effectiveChaseDate(p.period, r.chaseDay ?? p.settings.chaseDay), p.settings.chaseTime),
     )
-    .map((r) => r.id);
-  if (due.length === 0) return 0;
-  const items = await unmarkedRows(tx, { upTo: p.period, routeIds: due });
+    .map((r) => r.id)
+    .sort();
+}
+
+/** The chase groups of `due` routes: one per (route, responsible person) with a live unmarked row. */
+async function chaseGroups(
+  tx: Tx,
+  p: { period: string; due: readonly string[] },
+): Promise<Array<{ routeId: string; userId: string }>> {
+  const items = await unmarkedRows(tx, { upTo: p.period, routeIds: p.due });
   const groups = new Map<string, { routeId: string; userId: string }>();
   for (const i of items) groups.set(`${i.routeId}:${i.userId}`, { routeId: i.routeId, userId: i.userId });
-  const { organizationId } = tenantOf(tx);
-  let created = 0;
-  for (const g of [...groups.values()].sort((a, b) =>
-    `${a.routeId}:${a.userId}` < `${b.routeId}:${b.userId}` ? -1 : 1,
-  )) {
-    const runId = await newRun(tx, {
-      kind: "chase",
-      ref: `chase:${p.period}:${g.routeId}:${g.userId}`,
-      period: p.period,
-      userId: g.userId,
-      routeId: g.routeId,
-    });
-    if (!runId) continue;
-    await core.jobs.sendInTx(tx, "hr.time_notify", {
-      organizationId,
-      step: "chase",
-      questionId: null,
-      correctionId: null,
-      absenceId: null,
-      runId,
-    });
-    created++;
-  }
-  return created;
+  return [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, g]) => g);
+}
+
+/** A paid payout whose recipient (with an account) has not answered yet (D-44). */
+export interface ReceiptDue {
+  payoutId: string;
+  personId: string;
+  userId: string;
+  routeId: string;
+  period: string;
+  amountMinor: number;
+  currency: string;
+}
+
+/**
+ * D-44: paid payouts on `due` routes of the chased pay run and the one before (a run is often paid after its chase
+ * day), whose person has an account and has not answered (`receipt_status` null: `received` and `problem` are
+ * answers). Older runs are never reminded: the receipt card and My HR still ask.
+ */
+export async function receiptsDue(
+  tx: Tx,
+  p: { period: string; due?: readonly string[]; payoutId?: string },
+): Promise<ReceiptDue[]> {
+  if (p.due && p.due.length === 0) return [];
+  const previous = periodOf(addDays(`${p.period}-01`, -1));
+  const found = await tx
+    .select({
+      payoutId: hrPayouts.id,
+      personId: hrPayouts.personId,
+      userId: hrPeople.userId,
+      routeId: hrPayouts.routeId,
+      period: hrMonths.period,
+      amountMinor: hrPayouts.amountMinor,
+      currency: hrPayouts.currency,
+    })
+    .from(hrPayouts)
+    .innerJoin(hrMonths, eq(hrMonths.id, hrPayouts.monthId))
+    .innerJoin(hrPeople, eq(hrPeople.id, hrPayouts.personId))
+    .where(
+      and(
+        eq(hrPayouts.status, "paid"),
+        isNull(hrPayouts.receiptStatus),
+        isNotNull(hrPeople.userId),
+        inArray(hrMonths.period, [previous, p.period]),
+        p.due ? inArray(hrPayouts.routeId, [...p.due]) : undefined,
+        p.payoutId ? eq(hrPayouts.id, p.payoutId) : undefined,
+      ),
+    )
+    .orderBy(asc(hrPayouts.id));
+  return found.flatMap((r) => (r.userId ? [{ ...r, userId: r.userId }] : []));
+}
+
+/** Queues one `hr.time_notify` agenda step for a new run. */
+async function queueStep(
+  core: AgendaCore,
+  tx: Tx,
+  step: "chase" | "receipt_reminder" | "raise_due",
+  runId: string,
+) {
+  await core.jobs.sendInTx(tx, "hr.time_notify", {
+    organizationId: tenantOf(tx).organizationId,
+    step,
+    questionId: null,
+    correctionId: null,
+    absenceId: null,
+    runId,
+  });
+}
+
+/**
+ * PD-11: without a live HR agent nothing is posted; ONE `no_agent` run per period guards ONE
+ * `hr.agenda_unposted { step: "chase", period, code: "no_agent" }` audit, however many ticks find work to do.
+ */
+async function noAgent(core: AgendaCore, tx: Tx, period: string): Promise<number> {
+  const runId = await newRun(tx, { kind: "no_agent", ref: `no_agent:${period}`, period });
+  if (!runId) return 0;
+  await core.audit.record(tx, {
+    action: "hr.agenda_unposted",
+    resourceType: "hr_agenda_run",
+    resourceId: runId,
+    result: "error",
+    metadata: { step: "chase", period, code: "no_agent" },
+  });
+  return 1;
 }
 
 /**
  * The agenda of one organization's quarter hour (see the file comment). `agentId` is the live HR agent (null when
- * there is none).
+ * there is none: the work is found, nothing is queued, and the period's `no_agent` run says so once).
  */
 export async function agendaPass(
   core: AgendaCore,
@@ -235,9 +308,44 @@ export async function agendaPass(
 ): Promise<AgendaResult> {
   const local = localNow(p.settings.timeZone, p.now);
   const period = periodOf(local.date);
-  if (!p.agentId) return { chases: 0, runs: 0 };
-  const chases = await chasePass(core, tx, { settings: p.settings, local, period });
-  return { chases, runs: chases };
+  const due = await dueRoutes(tx, { settings: p.settings, local, period });
+  const groups = due.length ? await chaseGroups(tx, { period, due }) : [];
+  const receipts = due.length ? await receiptsDue(tx, { period, due }) : [];
+  if (!p.agentId) {
+    const work = groups.length + receipts.length;
+    return { chases: 0, reminders: 0, runs: work > 0 ? await noAgent(core, tx, period) : 0 };
+  }
+
+  let chases = 0;
+  for (const g of groups) {
+    const runId = await newRun(tx, {
+      kind: "chase",
+      ref: `chase:${period}:${g.routeId}:${g.userId}`,
+      period,
+      userId: g.userId,
+      routeId: g.routeId,
+    });
+    if (!runId) continue;
+    await queueStep(core, tx, "chase", runId);
+    chases++;
+  }
+  // D-44: the recipients' reminders, once per payout (a payout belongs to one pay run).
+  let reminders = 0;
+  for (const r of receipts) {
+    const runId = await newRun(tx, {
+      kind: "receipt_reminder",
+      ref: `receipt_reminder:${r.payoutId}`,
+      period: r.period,
+      userId: r.userId,
+      personId: r.personId,
+      routeId: r.routeId,
+      payoutId: r.payoutId,
+    });
+    if (!runId) continue;
+    await queueStep(core, tx, "receipt_reminder", runId);
+    reminders++;
+  }
+  return { chases, reminders, runs: chases + reminders };
 }
 
 /** An agenda run by id and kind (null when gone or of another kind). */
