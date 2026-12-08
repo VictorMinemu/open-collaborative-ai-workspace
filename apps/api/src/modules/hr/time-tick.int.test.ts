@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { addDays, isoWeekday } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
-import { setupAdmin } from "../../testing-dictation";
+import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, type HrStack, setupHr, startHrStack } from "../../testing-hr";
 import { proposedClockOut } from "./time-notify";
 import {
@@ -521,5 +522,190 @@ describe("after 24 h: a presence-only question to the team and a notice to the m
         [orgId, workers],
       );
     }
+  });
+});
+
+/** Another organization with HR set up by its own admin (preset A: groups, calendars and a workers channel). */
+async function hrOrg(label: string): Promise<{ org: string; agentId: string }> {
+  const { client, userId } = await addMember(stack, admin, `${label} Admin`);
+  const org = await moveToNewOrganization(su, userId, "admin");
+  await setupHr(client, "A");
+  const [s] = await rows("select agent_id from app.hr_settings where organization_id = $1", [org]);
+  return { org, agentId: s!.agent_id as string };
+}
+
+/** `n` members of `org` linked to active HR people in `tz`, written as the superuser (fictional names and emails). */
+async function seededPeople(
+  org: string,
+  prefix: string,
+  n: number,
+  tz = BOGOTA,
+): Promise<{ userId: string; personId: string }[]> {
+  const out: { userId: string; personId: string }[] = [];
+  for (let i = 0; i < n; i++) {
+    const userId = randomUUID();
+    const name = `${prefix} ${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`;
+    const email = `${prefix.toLowerCase()}.${i}.${org.slice(0, 8)}@example.test`;
+    await su.query("insert into auth.user (id, name, email, email_verified) values ($1, $2, $3, true)", [
+      userId,
+      name,
+      email,
+    ]);
+    await su.query("insert into auth.member (organization_id, user_id, role) values ($1, $2, 'member')", [
+      org,
+      userId,
+    ]);
+    await su.query(
+      "insert into app.org_members (organization_id, user_id, display_name, role, email) values ($1, $2, $3, 'standard', $4)",
+      [org, userId, name, email],
+    );
+    const [p] = await rows(
+      "insert into app.hr_people (organization_id, user_id, display_name, start_date, time_zone) values ($1, $2, $3, '2025-01-01', $4) returning id",
+      [org, userId, name, tz],
+    );
+    out.push({ userId, personId: p!.id as string });
+  }
+  return out;
+}
+
+describe("two organizations in one run, 50 people, a removed agent (T-07.20-12-03, T-07.20-12-05)", () => {
+  let b: { org: string; agentId: string };
+  let c: { org: string; agentId: string };
+  let crew: { userId: string; personId: string }[];
+  let lone: { userId: string; personId: string };
+  const dmOf = async (agent: string, userId: string) =>
+    (
+      await rows(
+        `select c.id from app.conversations c
+           join app.conversation_members u on u.conversation_id = c.id and u.member_kind = 'user' and u.member_id = $1
+           join app.conversation_members a on a.conversation_id = c.id and a.member_kind = 'agent' and a.member_id = $2
+          where c.kind = 'dm'`,
+        [userId, agent],
+      )
+    )[0]?.id as string | undefined;
+
+  beforeAll(async () => {
+    b = await hrOrg("Bram");
+    c = await hrOrg("Cato");
+    crew = await seededPeople(b.org, "Crew", 50);
+    lone = (await seededPeople(c.org, "Lone", 1))[0]!;
+    for (const p of [...crew, lone]) await seed(p.personId, "clock_in", addDays(d, 2), "09:00");
+    // Organization C's HR agent was removed after setup: its posts are refused, B's are not.
+    await su.query("update app.agents set deleted_at = now() where id = $1", [c.agentId]);
+  }, 300_000);
+
+  it("one tick asks all 50 in B and the one in C; B's posts go out, C's refusal is audited and blocks nothing", async () => {
+    const out = await tick(at(addDays(d, 3), "09:45"));
+    expect(out.failed).toBe(0);
+    for (const p of crew) expect(await questionsOf(p.personId)).toHaveLength(1);
+    const [cq] = await questionsOf(lone.personId);
+    expect(cq).toMatchObject({ status: "open", asked_by_agent_id: null });
+
+    await drainNotify();
+    for (const p of crew) {
+      const dm = await dmOf(b.agentId, p.userId);
+      expect(dm).toBeTruthy();
+      const msgs = await messagesIn(dm!);
+      expect(msgs.map((m) => m.card_kind ?? null)).toEqual([null, "hr"]);
+      expect(msgs[0]!.body).toMatch(
+        /^Good morning, Crew\. Your clock is still running since .+, 09:00\. When did you finish\?$/,
+      );
+      expect(await correctionsOf(p.personId, addDays(d, 2))).toHaveLength(1);
+    }
+    expect(
+      (
+        await rows(
+          "select metadata from app.audit_events where organization_id = $1 and action = 'hr.time_unposted'",
+          [c.org],
+        )
+      ).map((a) => a.metadata),
+    ).toEqual([{ step: "unclosed_day", questionId: cq!.id, code: "no_agent" }]);
+    expect(await dmOf(c.agentId, lone.userId)).toBeUndefined();
+  });
+
+  it("a second tick and a second drain add no question and no post", async () => {
+    await tick(at(addDays(d, 3), "10:00"));
+    await tick(at(addDays(d, 3), "10:15"));
+    await drainNotify();
+    for (const p of crew) {
+      expect(await questionsOf(p.personId)).toHaveLength(1);
+      expect(await messagesIn((await dmOf(b.agentId, p.userId))!)).toHaveLength(2);
+    }
+    expect(await questionsOf(lone.personId)).toHaveLength(1);
+  });
+
+  it("DST: a person in Madrid is checked once, at 09:00 local on the spring-forward morning", async () => {
+    // Sunday 29 Mar 2026: 02:00 CET → 03:00 CEST, so 09:00 local is 07:00Z (it was 08:00Z the day before).
+    const [mia] = await seededPeople(b.org, "Mia", 1, MADRID);
+    await seed(mia!.personId, "clock_in", "2026-03-28", "09:00", MADRID);
+    await tick(new Date("2026-03-29T06:45:00.000Z"));
+    expect(await questionsOf(mia!.personId)).toEqual([]);
+    await tick(new Date("2026-03-29T07:00:00.000Z"));
+    await tick(new Date("2026-03-29T07:15:00.000Z"));
+    await tick(new Date("2026-03-29T08:00:00.000Z"));
+    const qs = await questionsOf(mia!.personId);
+    expect(qs).toHaveLength(1);
+    expect(qs[0]).toMatchObject({ day: "2026-03-28", status: "open" });
+    expect(new Date(qs[0]!.created_at).toISOString()).toBe("2026-03-29T07:00:00.000Z");
+    expect(await notifyJobs("unclosed_day", qs[0]!.id)).toHaveLength(1);
+  });
+});
+
+/** PD-22: the one sentence the workers channel ever gets. */
+const PRESENCE =
+  /^Is @[a-z0-9._-]+ around\? I have no clock-in for .+ today\. If you see them, please let them know HR is looking for them\.$/;
+
+describe("privacy of the follow-up (D-27, PD-22, PD-27, T-07.20-12-01)", () => {
+  it("every message the HR agent posted in any workers channel matches the presence template", async () => {
+    const posts = await rows(
+      `select m.body, m.author_kind, c.message_id as card from app.hr_settings s
+         join app.messages m on m.conversation_id = s.workers_conversation_id
+         left join app.message_cards c on c.message_id = m.id
+        where m.author_kind = 'agent'`,
+    );
+    expect(posts.length).toBeGreaterThan(0);
+    for (const p of posts) {
+      expect(p.body).toMatch(PRESENCE);
+      expect(p.card).toBeNull();
+    }
+  });
+
+  it("a member reading the workers channel sees no question text, no card, no time and no reason", async () => {
+    const workers = (await workersOf(orgId))!;
+    const res = await ben.client.request("GET", `/api/v1/conversations/${workers}/messages`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const messages = (res.body as Json).messages as Json[];
+    const fromAgent = messages.filter((m) => m.author?.kind === "agent" || m.authorKind === "agent");
+    expect(fromAgent.length).toBeGreaterThan(0);
+    for (const m of messages) {
+      expect(m.card ?? null).toBeNull();
+      const body = m.body as string;
+      expect(body).not.toMatch(
+        /Good morning|clock is still running|clock-out|finished|reason|\d{1,2}:\d{2}/i,
+      );
+      if (fromAgent.includes(m)) expect(body).toMatch(PRESENCE);
+    }
+  });
+
+  it("the unclosed_day card is only in Ana's DM and only Ana reads it", async () => {
+    const [c] = await correctionsOf(ana.personId, d);
+    const [req] = await requestsFor(c!.id);
+    const [card] = await rows("select conversation_id from app.messages where id = $1", [
+      req!.card_message_id,
+    ]);
+    const dm = (await agentDmOf(ana.userId))!;
+    expect(card!.conversation_id).toBe(dm);
+    const members = await rows(
+      "select member_kind, member_id from app.conversation_members where conversation_id = $1 order by member_kind",
+      [dm],
+    );
+    expect(members).toEqual([
+      { member_kind: "agent", member_id: agentId },
+      { member_kind: "user", member_id: ana.userId },
+    ]);
+    expect((await ben.client.request("GET", `/api/v1/conversations/${dm}/messages`)).status).toBe(404);
+    const mine = await ana.client.request("GET", `/api/v1/conversations/${dm}/messages`);
+    expect(mine.status).toBe(200);
+    expect(((mine.body as Json).messages as Json[]).some((m) => m.id === req!.card_message_id)).toBe(true);
   });
 });
