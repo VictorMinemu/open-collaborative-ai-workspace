@@ -25,12 +25,22 @@ describe("HR in the nav", () => {
 });
 
 describe("hrTabsFor", () => {
-  it("managers: Month, People, Settings, My HR", () => {
+  it("managers: Month, People, Time, Absences, Settings, My HR", () => {
     expect(hrTabsFor({ ...none, manager: true }).map((t) => t.label)).toEqual([
       "Month",
       "People",
+      "Time",
+      "Absences",
       "Settings",
       "My HR",
+    ]);
+    expect(hrTabsFor({ ...none, manager: true }).map((t) => t.href)).toEqual([
+      "/hr/month",
+      "/hr/people",
+      "/hr/time",
+      "/hr/absences",
+      "/hr/settings",
+      "/hr/me",
     ]);
   });
 
@@ -42,6 +52,8 @@ describe("hrTabsFor", () => {
     expect(hrTabsFor({ manager: true, operator: true }).map((t) => t.id)).toEqual([
       "month",
       "people",
+      "time",
+      "absences",
       "settings",
       "payouts",
       "me",
@@ -71,7 +83,7 @@ describe("HrTabs", () => {
     const html = renderToStaticMarkup(<HrTabs access={{ ...none, manager: true }} pathname="/hr/settings" />);
     expect(html).toMatch(/^<nav[^>]*aria-label="HR sections"/);
     const all = links(html);
-    expect(all.map(text)).toEqual(["Month", "People", "Settings", "My HR"]);
+    expect(all.map(text)).toEqual(["Month", "People", "Time", "Absences", "Settings", "My HR"]);
     expect(all.filter((a) => a.includes('aria-current="page"')).map(text)).toEqual(["Settings"]);
     expect(all[0]).toContain('href="/hr/month"');
     // 44 px targets; the row scrolls on its own, never the page.
@@ -85,6 +97,17 @@ describe("HrTabs", () => {
     );
     const current = links(html).filter((a) => a.includes('aria-current="page"'));
     expect(current.map(text)).toEqual(["People"]);
+  });
+
+  it("marks Time and Absences as current on their pages", () => {
+    for (const [pathname, label] of [
+      ["/hr/time", "Time"],
+      ["/hr/absences", "Absences"],
+    ] as const) {
+      const html = renderToStaticMarkup(<HrTabs access={{ ...none, manager: true }} pathname={pathname} />);
+      const current = links(html).filter((a) => a.includes('aria-current="page"'));
+      expect(current.map(text)).toEqual([label]);
+    }
   });
 
   it("shows only My HR to someone without other access", () => {
