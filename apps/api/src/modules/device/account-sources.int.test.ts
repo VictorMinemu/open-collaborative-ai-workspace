@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { FakeDevice } from "../../testing-device";
+import { FakeDevice, sleep } from "../../testing-device";
 import { pairDevice } from "../../testing-workzone";
+import { previewAccountSourcesForDevices } from "../account-pool";
 import { poolTokenAad } from "../account-pool/tokens";
+import { DeviceHub } from "./hub";
 
 /**
  * Phase 07.18.1-11 (D-02, D-12, D-13; PROXY-08) on a real PostgreSQL + Redis and the full API: one server answer says,
@@ -25,6 +27,7 @@ const logs: string[] = [];
 let su: pg.Client;
 let victor: TestClient; // admin of org A
 let sam: TestClient; // developer of org A, owner of the devices
+let samId = "";
 let eve: TestClient; // admin of org B
 let orgA = "";
 let orgB = "";
@@ -139,7 +142,7 @@ beforeAll(async () => {
     const me = await ok(client.request("GET", "/api/v1/me"));
     return { client, userId: me.user.id as string };
   };
-  ({ client: sam } = await join("sam@example.test", "Sam", "developer"));
+  ({ client: sam, userId: samId } = await join("sam@example.test", "Sam", "developer"));
   const joined = await join("eve@example.test", "Eve", "admin");
   eve = joined.client;
   // Org B: Eve moves into her own organization as its admin.
@@ -284,5 +287,157 @@ describe("tracer: GET /devices says what serves each runtime (D-12, D-13)", () =
     expect((await listDevices(eve)).byId.has(d1.deviceId)).toBe(false);
     expect((await listDevices(sam)).byId.has(e1.deviceId)).toBe(false);
     expect(orgB).not.toBe(orgA);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------- Task 2: the frame
+
+/** Every catalog credential a device received in this file (scanned against storage and logs). */
+const SEEN_CATALOG: string[] = [];
+
+type Frame = Record<string, unknown>;
+const isSources = (f: Frame) => f.type === "account.sources";
+
+/** Drop the `account.sources` frames a device holds so far. */
+function drainSources(dev: Dev): void {
+  for (let i = dev.device.frames.length - 1; i >= 0; i--) {
+    if (isSources(dev.device.frames[i]!)) dev.device.frames.splice(i, 1);
+  }
+}
+
+/** The catalog credential of a frame, verified by the identity service; remembered for the final scan. */
+async function catalogClaims(frame: Json) {
+  const token = frame.catalog?.token as string;
+  expect(typeof token).toBe("string");
+  SEEN_CATALOG.push(token);
+  const claims = await stack.built.core.identity.verifyModelProxyToken(token);
+  expect(claims).not.toBeNull();
+  return claims!;
+}
+
+describe("account.sources: a proxy device knows what serves it (D-12, discretion item)", () => {
+  it("after welcome: the device list's answer and a catalog credential bound to the device", async () => {
+    await seedOwnerCase();
+    const fresh = await connectDevice(sam, "Fresh Proxy Mac", "fresh-proxy-repo", {
+      accountPool: 1,
+      modelProxy: 1,
+      claudeLoggedIn: false,
+      codexLoggedIn: false,
+    });
+    try {
+      const frame = (await fresh.device.next(isSources)) as Json;
+      expect(Object.keys(frame).sort()).toEqual(["catalog", "runtimes", "type"]);
+      expect(frame.runtimes).toEqual({ "claude-code": POOL_ONE, codex: POOL_ONE });
+      expect(frame.runtimes).toEqual(await sourcesOf(fresh));
+      expect(Date.parse(frame.catalog.expiresAt as string)).toBeGreaterThan(Date.now() + 11 * 3_600_000);
+      const claims = await catalogClaims(frame);
+      expect(claims).toMatchObject({
+        use: "catalog",
+        sub: fresh.deviceId,
+        dev: fresh.deviceId,
+        org: orgA,
+        typ: "model_proxy",
+      });
+      // No label, account id or token of the pool in the frame.
+      for (const s of [TA, "Ana Claude", "Gus ChatGPT"]) expect(JSON.stringify(frame)).not.toContain(s);
+    } finally {
+      await fresh.device.close();
+    }
+  });
+
+  it("an older app (07.18 or pre-07.18) never receives the frame", async () => {
+    await seedOwnerCase();
+    await addToken(victor, "Bo Claude", TE);
+    await sleep(500);
+    for (const d of [d2, d2s, d3, d4]) expect(d.device.frames.filter(isSources)).toEqual([]);
+  });
+
+  it("a pool change pushes a new frame to the organization's proxy devices only", async () => {
+    drainSources(d1);
+    drainSources(e1);
+    const started = Date.now();
+    await addToken(victor, "Ana Claude", TA);
+    const frame = (await d1.device.next(isSources, 2_000)) as Json;
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(frame.runtimes["claude-code"]).toEqual(POOL_ONE);
+    await catalogClaims(frame);
+    // A policy change pushes too.
+    await setPolicy("claude", { strategy: "round_robin" });
+    const next = (await d1.device.next(isSources, 2_000)) as Json;
+    expect(next.runtimes["claude-code"]).toEqual({ source: "pool", strategy: "round_robin", ready: 1 });
+    await catalogClaims(next);
+    // Org B's proxy device heard nothing of org A's pool.
+    await sleep(300);
+    expect(e1.device.frames.filter(isSources)).toEqual([]);
+    for (const d of [d2, d2s, d3, d4]) expect(d.device.frames.filter(isSources)).toEqual([]);
+  });
+
+  it("the refresh timer re-sends to every local proxy link with a fresh catalog jti, until closeAll", async () => {
+    await seedOwnerCase();
+    const paired = await pairDevice(stack, sam, "Refresh Mac");
+    const core = stack.built.core;
+    const hub = new DeviceHub({
+      db: core.db,
+      bus: core.bus,
+      realtime: core.realtime,
+      audit: core.audit,
+      log: core.log,
+      proxyTokens: core.identity,
+      accountSourcesRefreshMs: 200,
+    });
+    hub.setAccountSourcesProvider(previewAccountSourcesForDevices);
+    const sent: Json[] = [];
+    const socket = {
+      OPEN: 1,
+      readyState: 1,
+      send: (data: string) => void sent.push(JSON.parse(data) as Json),
+      close: () => {},
+    };
+    try {
+      await hub.attach(
+        { deviceId: paired.deviceId, organizationId: orgA, ownerUserId: samId },
+        socket as never,
+        {
+          type: "hello",
+          protocolVersion: 1,
+          device: { name: "Refresh Mac", platform: "darwin", daemonVersion: "0.0.0-test" },
+          runtimes: [
+            { id: "claude-code", installed: true, version: "2.1.287", loggedIn: false },
+            { id: "codex", installed: true, version: "0.160.0", loggedIn: false },
+          ],
+          accountPool: 1,
+          modelProxy: 1,
+        } as never,
+      );
+      const until = Date.now() + 5_000;
+      while (sent.filter(isSources).length < 4 && Date.now() < until) await sleep(50);
+      const frames = sent.filter(isSources);
+      expect(frames.length).toBeGreaterThanOrEqual(4);
+      const jtis = new Set<string>();
+      for (const f of frames) {
+        expect(f.runtimes).toEqual({ "claude-code": POOL_ONE, codex: POOL_ONE });
+        jtis.add((await catalogClaims(f)).jti);
+      }
+      expect(jtis.size).toBe(frames.length);
+    } finally {
+      await hub.closeAll();
+    }
+    const count = sent.filter(isSources).length;
+    await sleep(600);
+    expect(sent.filter(isSources).length).toBe(count);
+  });
+
+  it("never queued in device_commands; no log line carries a catalog credential", async () => {
+    expect(SEEN_CATALOG.length).toBeGreaterThan(0);
+    const queued = await su.query(
+      "select count(*)::int as n from app.device_commands where kind::text = 'account.sources' or payload::text like '%account.sources%'",
+    );
+    expect(queued.rows[0].n).toBe(0);
+    const stored = await su.query("select payload::text as text from app.device_commands");
+    expect(logs.length).toBeGreaterThan(0);
+    for (const token of SEEN_CATALOG) {
+      for (const row of stored.rows) expect(row.text).not.toContain(token);
+      for (const line of logs) expect(line).not.toContain(token);
+    }
   });
 });

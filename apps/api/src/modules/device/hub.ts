@@ -1,6 +1,7 @@
 import {
   type AccountLoginFrame,
   type AccountPoolPreview,
+  AccountSourcesFrame,
   type AccountsSyncFrame,
   type AccountUsageFrame,
   type AckFrame,
@@ -16,8 +17,10 @@ import {
   type EventFrame,
   EventTypes,
   type HelloFrame,
+  type ModelProxyCredential,
   RUNTIME_COMPATIBILITY_MANIFEST,
   type RuntimeCompatibilityManifest,
+  type RuntimeId,
   type RuntimeMaintenanceFrame,
   type RuntimeUpdateRunFrame,
   type RuntimeUpdatesLevel,
@@ -31,7 +34,7 @@ import {
   type TitleResultFrame,
 } from "@ocw/contracts";
 import { deviceCommands, devices, type TenantDb, type Tx, tenantOf } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import type { WebSocket } from "ws";
 import type { RedisBus } from "../../lib/redis";
@@ -252,12 +255,14 @@ export interface FileAckWaiter {
 /**
  * `config` (07.11, PD-03): re-send `runtime.config` to the device (the org's runtime updates level changed).
  * `browser` (07.13, PD-12): forward one ephemeral browser frame to the device's socket (`sendBrowserFrame`).
+ * `sources` (07.18.1, D-12): re-send `account.sources` to a proxy device (its organization's pool changed).
  */
 type ControlMessage =
   | { op: "flush" }
   | { op: "close"; code: number; reason: string }
   | { op: "config" }
-  | { op: "browser"; frame: BrowserServerFrame };
+  | { op: "browser"; frame: BrowserServerFrame }
+  | { op: "sources" };
 
 /**
  * What `sendBrowserFrame` did: sent on this instance's link (or refused there: `closed`, `too_large`, `unsupported`
@@ -279,6 +284,20 @@ export type AccountSourcesProvider = (
   deviceIds: readonly string[],
   now: Date,
 ) => Promise<Map<string, AccountPoolPreview>>;
+
+/** 07.18.1: how often every local proxy link gets a fresh `account.sources` (and catalog credential): 30 minutes. */
+export const ACCOUNT_SOURCES_REFRESH_MS = 30 * 60_000;
+
+/** Signs the device-scoped catalog credential of `account.sources` (the identity service, ADR-0055 D-04). */
+export interface CatalogCredentialSigner {
+  signModelProxyToken(input: {
+    use: "catalog";
+    subject: string;
+    deviceId: string;
+    organizationId: string;
+    runtime: RuntimeId;
+  }): Promise<ModelProxyCredential>;
+}
 
 export interface DeviceHubOptions {
   db: TenantDb;
@@ -304,6 +323,10 @@ export interface DeviceHubOptions {
    * workspace serves. Absent → `servedRuntime()` is null.
    */
   runtimeDist?: { served(): Promise<{ version: string; build: string } | null> };
+  /** 07.18.1 (D-04): signs the catalog credential of `account.sources`; absent → the frame carries `catalog: null`. */
+  proxyTokens?: CatalogCredentialSigner;
+  /** How often `account.sources` is re-sent to every local proxy link (default ACCOUNT_SOURCES_REFRESH_MS). Tests only. */
+  accountSourcesRefreshMs?: number;
 }
 
 /**
@@ -343,6 +366,7 @@ export class DeviceHub {
   private policySource: RuntimePolicySource | null = null;
   private sourcesProvider: AccountSourcesProvider | null = null;
   private readonly maintenance: MaintenanceDeps;
+  private readonly sourcesTimer: NodeJS.Timeout;
 
   constructor(private readonly opts: DeviceHubOptions) {
     this.offlineGraceMs = opts.offlineGraceMs ?? 10_000;
@@ -353,6 +377,11 @@ export class DeviceHub {
       realtime: opts.realtime,
       runtimePolicy: (tx) => this.runtimePolicy(tx),
     };
+    // 07.18.1: the catalog credential lasts 12 h; a proxy device always holds a fresh one and the current answer.
+    this.sourcesTimer = setInterval(() => {
+      for (const link of this.links.values()) void this.sendAccountSources(link);
+    }, opts.accountSourcesRefreshMs ?? ACCOUNT_SOURCES_REFRESH_MS);
+    this.sourcesTimer.unref();
   }
 
   /**
@@ -652,6 +681,7 @@ export class DeviceHub {
       if (control.op === "flush") void this.flush(device.deviceId, false);
       else if (control.op === "close") socket.close(control.code, control.reason);
       else if (control.op === "config") void this.sendRuntimeConfig(link);
+      else if (control.op === "sources") void this.sendAccountSources(link);
       else if (control.op === "browser") {
         // Re-checked here: only a well-formed browser frame, and only to a device that announced a browser (PD-20).
         const frame = BrowserServerFrame.safeParse(control.frame);
@@ -702,6 +732,8 @@ export class DeviceHub {
     this.send(socket, { type: "welcome", deviceId: device.deviceId, organizationId: device.organizationId });
     // 07.11 (PD-03, D-10): the org's level and the manifest, so the device never stays at its `notify` fallback here.
     await this.sendRuntimeConfig(link);
+    // 07.18.1 (D-12): what serves each runtime here, and a catalog credential (a proxy device only).
+    await this.sendAccountSources(link);
     await this.handler?.onHello(device, hello);
     // 07.13 review MD-01: the device's browser pages, reconciled with what this hello says it holds. A failure leaves
     // the rows as they were (the next hello reconciles them again); logged by its error name only.
@@ -798,6 +830,22 @@ export class DeviceHub {
         .where(and(eq(devices.status, "online"), isNull(devices.revokedAt))),
     );
     for (const { id } of online) await this.publishControl(id, { op: "config" });
+  }
+
+  /**
+   * 07.18.1 (D-12): the organization's pool changed; every online device of it that announced the model proxy (listed
+   * inside its tenant) gets a fresh `account.sources` from whichever API instance holds its socket.
+   */
+  async pushAccountSources(organizationId: string): Promise<void> {
+    const online = await this.opts.db.withTenant({ organizationId, userId: null }, (tx) =>
+      tx
+        .select({ id: devices.id })
+        .from(devices)
+        .where(
+          and(eq(devices.status, "online"), isNull(devices.revokedAt), isNotNull(devices.modelProxyVersion)),
+        ),
+    );
+    for (const { id } of online) await this.publishControl(id, { op: "sources" });
   }
 
   /** 07.11 (PD-03, PD-06): the device's maintenance snapshot; written only from its authenticated socket. */
@@ -901,6 +949,7 @@ export class DeviceHub {
   }
 
   async closeAll(): Promise<void> {
+    clearInterval(this.sourcesTimer);
     for (const t of this.offlineTimers.values()) clearTimeout(t);
     this.offlineTimers.clear();
     for (const link of this.links.values()) {
@@ -947,6 +996,41 @@ export class DeviceHub {
       this.send(socket, { type: "runtime.config", policy, manifest: this.runtimeManifest });
     } catch (err) {
       this.opts.log.error({ err, deviceId: device.deviceId }, "runtime config could not be sent");
+    }
+  }
+
+  /**
+   * 07.18.1 (D-12, D-04): `account.sources` to one local link, only when its hello carried `modelProxy` (an older daemon
+   * would fail to parse it): the preview read in the device's tenant and a catalog credential (`use: catalog`, `sub` =
+   * the device; one credential serves both providers' `GET /v1/models`, the runtime is checked only for session
+   * credentials). Ephemeral: never queued, latest wins. A failure is logged by its error name only (never the frame).
+   */
+  private async sendAccountSources(link: LocalLink): Promise<void> {
+    if (!link.modelProxy || !this.sourcesProvider) return;
+    const { device, socket } = link;
+    try {
+      const provider = this.sourcesProvider;
+      const sources = await this.opts.db.withTenant(
+        { organizationId: device.organizationId, userId: null },
+        (tx) => provider(tx, [device.deviceId], new Date()),
+      );
+      const runtimes = sources.get(device.deviceId);
+      if (!runtimes || this.links.get(device.deviceId) !== link) return;
+      const catalog =
+        (await this.opts.proxyTokens?.signModelProxyToken({
+          use: "catalog",
+          subject: device.deviceId,
+          deviceId: device.deviceId,
+          organizationId: device.organizationId,
+          runtime: "claude-code",
+        })) ?? null;
+      if (this.links.get(device.deviceId) !== link) return;
+      this.send(socket, AccountSourcesFrame.parse({ type: "account.sources", runtimes, catalog }));
+    } catch (err) {
+      this.opts.log.warn(
+        { deviceId: device.deviceId, error: (err as Error | undefined)?.name },
+        "account sources could not be sent",
+      );
     }
   }
 

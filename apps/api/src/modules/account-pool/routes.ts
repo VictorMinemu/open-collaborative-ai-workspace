@@ -22,7 +22,7 @@ import {
   UpdatePoolAccountRequest,
   UpdatePoolPolicyRequest,
 } from "@ocw/contracts";
-import { devices, type Tx } from "@ocw/db";
+import { devices, type Tx, tenantOf } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -91,6 +91,8 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
   const admin = { config: { authz: "user" as const }, preValidation: auth };
   /** The routes whose body may carry a setup-token. */
   const adminWithToken = { ...admin, preValidation: [...auth, refuseApiKey] };
+  /** The transactions that already scheduled their `account.sources` push. */
+  const pushed = new WeakSet<object>();
   const ports: PoolPorts = {
     audit: core.audit,
     secrets: core.secrets,
@@ -110,6 +112,20 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
         });
       }
       await deps.onChange?.(tx, change);
+      // 07.18.1 (D-12): once the change committed, the organization's proxy devices hear what serves them now (one
+      // push per transaction, fire-and-forget; a failure is logged by its error name only).
+      const ctx = tenantOf(tx);
+      if (deps.hub && !pushed.has(ctx.root)) {
+        pushed.add(ctx.root);
+        const hub = deps.hub;
+        ctx.afterCommit(() => {
+          void hub
+            .pushAccountSources(ctx.organizationId)
+            .catch((err: unknown) =>
+              core.log.warn({ error: (err as Error | undefined)?.name }, "account sources push failed"),
+            );
+        });
+      }
     },
   };
   const signIns = createDeviceSignIns(core, deps.hub);
