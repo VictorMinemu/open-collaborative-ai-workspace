@@ -450,7 +450,7 @@ every device surface says "Org account pool", or "Update OCW on this device to u
 **Requirements**: PROXY-01, PROXY-02, PROXY-03, PROXY-04, PROXY-05, PROXY-06, PROXY-07, PROXY-08, DAEMON, TERMS
 (phase-local, defined in 07.18.1-VALIDATION.md)
 **Depends on:** Phase 07.18
-**Plans:** 3/17 plans executed
+**Plans:** 4/17 plans executed
 
 Plans:
 **Wave 1**
@@ -458,7 +458,7 @@ Plans:
 - [x] 07.18.1-01-PLAN.md — contracts (hello.modelProxy, proxy session account, account.sources, claims, server_chatgpt, update_needed, copy) + phase hub
 - [x] 07.18.1-02-PLAN.md — fake Anthropic/OpenAI upstreams per bearer, test-only upstream overrides, proxy test harness
 - [x] 07.18.1-03-PLAN.md — egress stream policy (idle/headers timeouts, no cap) and Semgrep guards for the proxy
-- [ ] 07.18.1-04-PLAN.md — ADR-0055 (supersedes ADR-0044 in part, terms risk accepted), AGENTS.md row, PRD § 55
+- [x] 07.18.1-04-PLAN.md — ADR-0055 (supersedes ADR-0044 in part, terms risk accepted), AGENTS.md row, PRD § 55
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
