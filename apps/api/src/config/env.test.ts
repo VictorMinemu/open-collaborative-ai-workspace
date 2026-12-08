@@ -774,3 +774,49 @@ describe("HR FX source URLs (07.19-09, D-07)", () => {
     },
   );
 });
+
+describe("model proxy upstream overrides (07.18.1-02, D-01)", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+  const fake = {
+    OCW_MODEL_PROXY_ANTHROPIC_BASE_URL: "http://fake-anthropic:1234",
+    OCW_MODEL_PROXY_OPENAI_BASE_URL: "http://fake-openai:1234/v1",
+  } as const;
+
+  it("unset or empty means the fixed provider hosts (null)", () => {
+    const env = loadEnv(base);
+    expect(env.OCW_MODEL_PROXY_ANTHROPIC_BASE_URL).toBeNull();
+    expect(env.OCW_MODEL_PROXY_OPENAI_BASE_URL).toBeNull();
+    const empty = loadEnv({
+      ...base,
+      OCW_MODEL_PROXY_ANTHROPIC_BASE_URL: "",
+      OCW_MODEL_PROXY_OPENAI_BASE_URL: "",
+    });
+    expect(empty.OCW_MODEL_PROXY_ANTHROPIC_BASE_URL).toBeNull();
+    expect(empty.OCW_MODEL_PROXY_OPENAI_BASE_URL).toBeNull();
+  });
+
+  it("a test may point both upstreams at the fake", () => {
+    const env = loadEnv({ ...base, NODE_ENV: "test", ...fake });
+    expect(env.OCW_MODEL_PROXY_ANTHROPIC_BASE_URL).toBe(fake.OCW_MODEL_PROXY_ANTHROPIC_BASE_URL);
+    expect(env.OCW_MODEL_PROXY_OPENAI_BASE_URL).toBe(fake.OCW_MODEL_PROXY_OPENAI_BASE_URL);
+    expect(() => loadEnv({ ...base, OCW_MODEL_PROXY_OPENAI_BASE_URL: "not a url" })).toThrow(
+      /OCW_MODEL_PROXY_OPENAI_BASE_URL/,
+    );
+  });
+
+  it.each(["OCW_MODEL_PROXY_ANTHROPIC_BASE_URL", "OCW_MODEL_PROXY_OPENAI_BASE_URL"] as const)(
+    "%s is test-only: refused when NODE_ENV is production",
+    (name) => {
+      expect(() => loadEnv({ ...base, NODE_ENV: "production", [name]: fake[name] })).toThrow(
+        new RegExp(`${name}: is test-only and refused when NODE_ENV is production`),
+      );
+    },
+  );
+});
