@@ -13,9 +13,10 @@ import { ZodError } from "zod";
 import type { Core } from "../../core";
 import { currentPeriod } from "./build";
 import { loadClockDays } from "./clock";
+import { loadTimeSnapshot } from "./load";
 import { readHrSettingsRow } from "./settings";
 import { rebuildProposedMonths } from "./stale";
-import { loadTimeFacts, orgYesterday, personTimeKeys } from "./time-load";
+import { orgYesterday } from "./time-load";
 
 /**
  * Phase 07.20 (D-40, PD-20, PD-23, spec principle 5, research Pattern 7; ADR-0055): `hr.time_changed`, the user-less
@@ -31,7 +32,8 @@ import { loadTimeFacts, orgYesterday, personTimeKeys } from "./time-load";
  *    snapshot's and min(month end, the organization's yesterday)) against the confirmed snapshot's person, and the
  *    difference per (route, currency), minus earlier `source = 'time'` agreed rows citing the month, is written as one
  *    `agreed` row each in the first period from now (after the month) whose month is absent, draft or proposed. A month
- *    without a cutoff (confirmed before 07.20 or before anyone started counting) paid no time facts: skipped.
+ *    without a cutoff (built before 07.20) paid no time facts: skipped. A month built before anyone started counting
+ *    carries a cutoff but no `timeRules`: only its absences and holidays are reconciled (review HI-03).
  *
  * Idempotent by construction (a re-run finds a zero difference); a month past `proposed` is never written. Audited
  * `hr.time_reconciled { monthId, personId, rows }` (ids and a count only).
@@ -141,21 +143,22 @@ async function reconcileMonth(
   const yesterday = orgYesterday(timeZone, now);
   const live = yesterday < last ? yesterday : last;
   const cutoff = live > snapshot.timeCutoff ? live : snapshot.timeCutoff;
-  const facts = await loadTimeFacts(tx, {
+  // Review HI-03: a snapshot counts the clock when it carries `timeRules`; one that did not (built before a manager
+  // started counting) reconciles absences and holidays only, so a later `clock_from` never reopens it.
+  const counting = snapshot.timeRules !== undefined;
+  const loaded = await loadTimeSnapshot(tx, {
     personIds: [personId],
-    from: first,
-    to: last,
+    period: month.period,
     cutoff,
-    clockFrom: snapshot.timeFrom ?? null,
+    clockFrom: counting ? (snapshot.timeFrom ?? first) : null,
     terms: new Map([[personId, person.terms]]),
   });
   const { time: _time, absenceDays: _absences, calendarId: _calendar, ...facts0719 } = person;
-  const keys = personTimeKeys(facts.people.get(personId), snapshot.timeFrom ?? first);
-  const fresh: HrEnginePerson = { ...facts0719, ...keys };
+  const fresh: HrEnginePerson = { ...facts0719, ...loaded.keys.get(personId) };
   const calendars: HrEngineCalendar[] = (snapshot.calendars ?? []).filter(
     (c) => c.calendarId !== fresh.calendarId,
   );
-  const dates = fresh.calendarId ? (facts.holidays.get(fresh.calendarId) ?? []) : [];
+  const dates = fresh.calendarId ? (loaded.facts.holidays.get(fresh.calendarId) ?? []) : [];
   if (fresh.calendarId && dates.length > 0) calendars.push({ calendarId: fresh.calendarId, dates });
   calendars.sort((a, b) => (a.calendarId < b.calendarId ? -1 : a.calendarId > b.calendarId ? 1 : 0));
 

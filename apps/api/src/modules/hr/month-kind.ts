@@ -299,8 +299,13 @@ const SHORT_MONTHS = MONTHS.map((m) => m.slice(0, 3));
  * started, after it ended or without time facts reads as in 07.19.
  */
 function cutoffText(month: MonthRow): string | null {
-  const cutoff = (month.snapshot as { timeCutoff?: unknown } | null)?.timeCutoff;
+  const snapshot = month.snapshot as { timeCutoff?: unknown; people?: unknown } | null;
+  const cutoff = snapshot?.timeCutoff;
   if (typeof cutoff !== "string") return null;
+  // Review HI-03: a month whose clock does not count carries a cutoff too (for later absence decisions); no day of it
+  // is "counted as worked", so the card says nothing.
+  const people = Array.isArray(snapshot?.people) ? (snapshot.people as { time?: unknown }[]) : [];
+  if (!people.some((p) => p.time !== undefined)) return null;
   const { first, last } = periodBounds(month.period);
   if (cutoff < first || cutoff >= last) return null;
   const label = `${Number(cutoff.slice(8, 10))} ${SHORT_MONTHS[Number(cutoff.slice(5, 7)) - 1] ?? ""}`;

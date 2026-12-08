@@ -742,7 +742,10 @@ class PersonMonth {
    * than asking for it unpaid. The 07.19 calendar-day formula stays only for the manual `missedDays` input.
    */
   private derivedMissedLine(): void {
-    const segments = new Map<string, { value: DayValue & { amount: number }; qty: bigint; dates: string[] }>();
+    const segments = new Map<
+      string,
+      { value: DayValue & { amount: number }; qty: bigint; dates: string[] }
+    >();
     for (const value of this.timeline) {
       if (value.basis !== "monthly" || value.amount === null) continue;
       if (this.policyOf(value.row) !== "deduct") continue;
@@ -1010,7 +1013,7 @@ class PersonMonth {
       const key = `${value.currency}|${value.routeId ?? ""}`;
       const line = lines.get(key) ?? { currency: value.currency, routeId: value.routeId, parts: new Map() };
       lines.set(key, line);
-      const partKey = `${part.order}|${part.rate}`;
+      const partKey = `${part.order}|${part.rate}|${part.minutes ? "m" : ""}`;
       const existing = line.parts.get(partKey);
       if (existing) existing.qty += qty;
       else line.parts.set(partKey, { ...part, qty, firstDate: date });
@@ -1063,19 +1066,43 @@ class PersonMonth {
       out.anomaly("input_missing", p.personId, firstCovered.routeId);
       return;
     }
+    // Review HI-03: approved paid absences and the calendar's paid holidays reach entered days and hours too (a person
+    // whose clock does not count, or whose manager typed the month), each date once: a manual absence wins on its own
+    // date. Daily terms add days; hourly terms add the scheduled minutes (D-43). 07.19 snapshots carry neither.
+    if (spec.basis === "daily" || spec.basis === "hourly") {
+      for (const value of covered.values()) {
+        if (this.manualAbsences.has(value.date)) continue;
+        const cover = this.cover(value);
+        if (!cover?.paid) continue;
+        const rate = value.amount ?? 0;
+        const labels = COVER_INPUT_LABELS[cover.label];
+        if (spec.basis === "daily") {
+          add(value, { order: labels.order, ...labels.days, rate }, BigInt(cover.halves) * HALF, value.date);
+        } else {
+          const daily = expectedDailyMinutes(this.schedule, value.row.weeklyMinutes ?? null);
+          const minutes = BigInt(Math.round((daily * cover.halves) / 2));
+          add(value, { order: labels.order, ...labels.hours, rate, minutes: true }, minutes, value.date);
+        }
+      }
+    }
     for (const line of lines.values()) {
       const parts = [...line.parts.values()].sort(
         (a, b) => a.order - b.order || cmp(a.firstDate, b.firstDate) || a.rate - b.rate,
       );
+      // Entered quantities are hundredths; scheduled minutes (hourly paid absences) join over one exact divisor.
+      const withMinutes = parts.some((part) => part.minutes);
       let sum = 0n;
-      for (const part of parts) sum += part.qty * BigInt(part.rate);
+      for (const part of parts) {
+        const weight = withMinutes ? (part.minutes ? CENTI : 60n) : 1n;
+        sum += part.qty * BigInt(part.rate) * weight;
+      }
       const text = parts
         .map(
           (part) =>
-            `${quantityText(part.qty, part.singular, part.plural)} × ${formatMinorPlain(part.rate, line.currency)}`,
+            `${part.minutes ? `${formatMinutes(Number(part.qty))}${part.singular}` : quantityText(part.qty, part.singular, part.plural)} × ${formatMinorPlain(part.rate, line.currency)}`,
         )
         .join(" + ");
-      const amount = roundRational(sum, CENTI);
+      const amount = roundRational(sum, withMinutes ? CENTI * 60n : CENTI);
       out.personLine(
         p.personId,
         line.routeId,
@@ -1193,7 +1220,35 @@ interface QuantityPart {
   rate: number;
   qty: bigint;
   firstDate: string;
+  /** Review HI-03: `qty` is minutes (an hourly paid absence at scheduled hours), `singular` the label's suffix. */
+  minutes?: true;
 }
+
+/** Review HI-03: the labels of an approved absence or a holiday added to entered days or hours (07.19's orders). */
+const COVER_INPUT_LABELS: Record<
+  Cover["label"],
+  {
+    order: number;
+    days: Pick<QuantityPart, "singular" | "plural">;
+    hours: Pick<QuantityPart, "singular" | "plural">;
+  }
+> = {
+  vacation: {
+    order: 2,
+    days: { singular: "paid vacation day", plural: "paid vacation days" },
+    hours: { singular: " paid vacation", plural: " paid vacation" },
+  },
+  holiday: {
+    order: 3,
+    days: { singular: "paid holiday day", plural: "paid holiday days" },
+    hours: { singular: " paid holiday", plural: " paid holiday" },
+  },
+  absence: {
+    order: 4,
+    days: { singular: "paid absence day", plural: "paid absence days" },
+    hours: { singular: " paid absence", plural: " paid absence" },
+  },
+};
 
 interface QuantityLine {
   currency: HrCurrency;

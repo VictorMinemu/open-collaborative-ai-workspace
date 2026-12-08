@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { addDays, isoWeekday, periodBounds } from "@ocw/contracts";
+import { addDays, computeMonth, isoWeekday, periodBounds } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { canonicalHash } from "../../lib/canonical-json";
@@ -33,7 +33,7 @@ type Json = Record<string, any>;
 
 const MADRID = "Europe/Madrid";
 const MARCH = "2031-03";
-/** Built while `clock_from` is still null: stands for a month built before 07.20. */
+/** Built while `clock_from` is still null: the clock counts nothing in it. */
 const MAY = "2031-05";
 /** Monday 24 March 2031, 09:00 in Madrid (UTC+1 before the 30 March switch). */
 const BUILD_NOW = "2031-03-24T08:00:00.000Z";
@@ -189,16 +189,15 @@ afterAll(async () => {
   await stack?.stop();
 });
 
-describe("while clock_from is null nothing changes (PD-31, PD-02)", () => {
-  it("a build adds no time key anywhere and equals the 07.19 loader for the same facts", async () => {
+describe("while clock_from is null the clock changes nothing (PD-31, PD-02, review HI-03)", () => {
+  it("a build carries its cutoff but no clock key, and pays exactly what the 07.19 loader pays", async () => {
     const m = await build(MAY);
-    for (const key of ["timeCutoff", "timeFrom", "timeRules", "calendars"])
-      expect(m.snapshot).not.toHaveProperty(key);
+    // Review HI-03: the cutoff is kept so absences decided later reconcile; nothing marks the clock as counting.
+    expect(typeof m.snapshot.timeCutoff).toBe("string");
+    for (const key of ["timeFrom", "timeRules", "calendars"]) expect(m.snapshot).not.toHaveProperty(key);
     for (const p of m.snapshot.people as Json[]) {
       for (const key of ["time", "absenceDays", "calendarId"]) expect(p).not.toHaveProperty(key);
     }
-    for (const g of m.snapshot.groups as Json[]) expect(g).not.toHaveProperty("schedule");
-    const { last } = periodBounds(MAY);
     const [plain, withCutoff] = await stack.built.core.db.withTenant(
       { organizationId: orgId, userId: null },
       async (tx) => [
@@ -211,12 +210,27 @@ describe("while clock_from is null nothing changes (PD-31, PD-02)", () => {
           period: MAY,
           quotes: m.snapshot.quotes,
           routeIssues: m.snapshot.routeIssues,
-          timeCutoff: last,
+          timeCutoff: m.snapshot.timeCutoff,
         }),
       ],
     );
-    expect(canonicalHash(plain)).toBe(m.snapshot_hash);
+    // Without a cutoff (a month built before 07.20) the loader is the 07.19 one: no time key at all.
+    for (const key of ["timeCutoff", "timeFrom", "timeRules", "calendars"])
+      expect(plain).not.toHaveProperty(key);
+    for (const g of plain.groups) expect(g).not.toHaveProperty("schedule");
     expect(canonicalHash(withCutoff)).toBe(m.snapshot_hash);
+    expect(computeMonth(plain).lines).toEqual(m.output.lines);
+  });
+
+  it("confirms with its hash unchanged while clock_from is still null (its own cutoff reloads it)", async () => {
+    const before = await monthOf(MAY);
+    const res = await decide(admin, before.approval_request_id);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((res.body as Json).status).toBe("applied");
+    const after = await monthOf(MAY);
+    // Nobody had anything to pay in May (no inputs, no clock counted), so the Confirm closes it at once (WR-07).
+    expect(["confirmed", "closed"]).toContain(after.status);
+    expect(after.snapshot_hash).toBe(before.snapshot_hash);
   });
 });
 
@@ -314,18 +328,6 @@ describe("a missed deduct day reaches the month card; today's taps never stale C
         source: "time",
       },
     ]);
-  });
-
-  it("a month built before 07.20 (no cutoff in its snapshot) confirms with its hash unchanged", async () => {
-    const before = await monthOf(MAY);
-    expect(before.snapshot).not.toHaveProperty("timeCutoff");
-    const res = await decide(admin, before.approval_request_id);
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect((res.body as Json).status).toBe("applied");
-    const after = await monthOf(MAY);
-    // Nobody had anything to pay in May (no inputs, no clock counted), so the Confirm closes it at once (WR-07).
-    expect(["confirmed", "closed"]).toContain(after.status);
-    expect(after.snapshot_hash).toBe(before.snapshot_hash);
   });
 });
 
