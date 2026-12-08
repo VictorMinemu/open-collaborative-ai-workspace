@@ -165,6 +165,11 @@ request. This record states the terms so that the decision is on record; it does
 
 - `hello.modelProxy = 1` (`DEVICE_MODEL_PROXY_VERSION`), stored as `devices.model_proxy_version`. The protocol version
   stays 1: every addition is optional.
+- The daemon announces it only when every installed CLI meets the version the proxy path was verified on
+  (`MODEL_PROXY_MIN_CLI`: Claude Code 2.1.331, Codex 0.172.0); an older CLI may ignore the switches the path relies on
+  (the subprocess scrub, the provider keys). Until it updates, the whole device keeps the 07.18 path, and a proxy
+  account that still reaches an older CLI is refused with "Update <CLI> on this device to <version> or later to use the
+  account pool." (review clients WR-06).
 - `SessionAccount` gains `{ kind: "proxy", accountId, label, provider, token, expiresAt }`. The proxy URL is never sent:
   the daemon builds it from its own configured server URL (`modelProxyBaseUrl`), the origin it already trusts.
 - `account.sources` (server → device) carries the per-runtime account source and, for a pool-only runtime, the catalog

@@ -72,6 +72,7 @@ import {
   startDistStub,
 } from "./maintenance/self-update-harness.js";
 import type { SelfUpdateOptions } from "./maintenance/self-update-job.js";
+import { MODEL_PROXY_MIN_CLI } from "./model-proxy-cli.js";
 import type {
   AgentRuntime,
   EventSink,
@@ -100,6 +101,8 @@ class FakeRuntime implements AgentRuntime {
       ],
       supportsImages: this.supportsImages,
       supportsAccounts: this.supportsAccounts,
+      // Review clients WR-06: declared like the real Claude Code adapter.
+      modelProxyMinCli: MODEL_PROXY_MIN_CLI["claude-code"],
     };
   }
   /** 06.1-03: whether this stub says it can take images (the daemon refuses image prompts otherwise). */
@@ -220,8 +223,15 @@ class FakeRuntime implements AgentRuntime {
     this.catalogCredential = cred;
     this.poolServesCalls.push(poolServes === true);
   }
+  /** Review clients WR-06: the CLI version the fake reports. */
+  version: string | null = "9.9.9";
   detect(): Promise<RuntimeInfo> {
-    return Promise.resolve({ id: "claude-code", installed: true, version: "9.9.9", loggedIn: this.loggedIn });
+    return Promise.resolve({
+      id: "claude-code",
+      installed: true,
+      version: this.version,
+      loggedIn: this.loggedIn,
+    });
   }
   async start(o: StartSessionOptions, sink: EventSink): Promise<void> {
     this.started.push(o);
@@ -3982,6 +3992,33 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
   it("announces modelProxy in the hello, beside accountPool", async () => {
     await daemon.start();
     expect(await server.frame("hello")).toMatchObject({ accountPool: 1, modelProxy: 1 });
+  });
+
+  it("review clients WR-06: no modelProxy in the hello while an installed CLI is older than the proxy needs", async () => {
+    runtime.version = "2.1.330";
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello).toMatchObject({ accountPool: 1 });
+    expect(hello).not.toHaveProperty("modelProxy");
+  });
+
+  it("review clients WR-06: the verified minimums (Claude Code 2.1.331, Codex 0.172.0) and newer announce it", async () => {
+    runtime.version = "2.1.331";
+    await daemon.start();
+    expect(await server.frame("hello")).toMatchObject({ modelProxy: 1 });
+  });
+
+  it("review clients WR-06: a proxy account for a CLI older than the minimum is refused before the adapter sees it", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    runtime.version = "2.1.300";
+    const { id } = await startWith(proxyAccount());
+    const ack = await server.frame("ack", (f) => f.commandId === id);
+    expect(ack).toMatchObject({
+      ok: false,
+      error: "Update Claude Code on this device to 2.1.331 or later to use the account pool.",
+    });
+    expect(runtime.started).toEqual([]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
   });
 
   it("a proxy account reaches the adapter with the base URL built from the daemon's own server URL", async () => {

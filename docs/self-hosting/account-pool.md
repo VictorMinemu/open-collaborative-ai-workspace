@@ -249,6 +249,8 @@ account B: A is no longer available").
 - A turn that runs longer than its session credential's remaining time can fail mid-turn (the credential lasts
   12 hours and is renewed between turns, so this is rare).
 - Fast mode is off for pool sessions (above).
+- A device whose Claude Code is older than 2.1.331, or whose Codex is older than 0.172.0, keeps the older path (the
+  setup-token sent to the device, Codex accounts signed in on it) until that CLI is updated and the device reconnects.
 - A switch is a full prompt-cache miss: the turn after a switch costs more and is slower.
 - Not in the pool: AI chats (each member's own plan), API keys (they stay on **Settings › Models** as metered models),
   and bots through the model proxy (bots still use their own accounts in the bots runtime).

@@ -64,6 +64,7 @@ import type { SessionBrowserTools } from "../browser/manager.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
 import { errorMessage, type Logger, silentLogger } from "../logger.js";
+import { MODEL_PROXY_MIN_CLI } from "../model-proxy-cli.js";
 import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
   type AccountSignal,
@@ -388,6 +389,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       ],
       supportsImages: true,
       supportsAccounts: ["token", "proxy"],
+      modelProxyMinCli: MODEL_PROXY_MIN_CLI["claude-code"],
     };
   }
 

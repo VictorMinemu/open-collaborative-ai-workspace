@@ -168,6 +168,7 @@ import {
 } from "./maintenance/self-update-boot.js";
 import { SelfUpdate, type SelfUpdateOptions } from "./maintenance/self-update-job.js";
 import { isSupervised, runningBuild } from "./maintenance/supervision.js";
+import { meetsModelProxyMinimum, modelProxyCliTooOldMessage } from "./model-proxy-cli.js";
 import type { AccountSignal, AgentRuntime, ProxyCredential, RuntimeAccount } from "./runtime.js";
 import { sanitizeEvent, sanitizeString, sanitizeValue } from "./sanitize.js";
 import {
@@ -1316,7 +1317,28 @@ export class Daemon {
     if (this.isConnected) this.send(frame);
   }
 
+  /**
+   * Review clients WR-06: a proxy account for a CLI older than the version the proxy path was verified on (one
+   * installed or downgraded after the hello) is refused before the adapter sees it, naming the update.
+   */
+  private async refuseOldCliForProxy(runtime: AgentRuntime, account: RuntimeAccount): Promise<void> {
+    if (account.kind !== "proxy") return;
+    const info = (await this.detectRuntimes()).find((r) => r.id === runtime.id);
+    if (!meetsModelProxyMinimum(info?.version ?? null, runtime.capabilities.modelProxyMinCli)) {
+      throw new Error(modelProxyCliTooOldMessage(runtime.id));
+    }
+  }
+
+  /** Review clients WR-06: every installed CLI meets its adapter's model proxy minimum (the hello may announce it). */
+  private runtimesReadyForModelProxy(infos: readonly RuntimeInfo[]): boolean {
+    return infos.every((info) => {
+      const min = this.runtimes.get(info.id)?.capabilities.modelProxyMinCli;
+      return !info.installed || meetsModelProxyMinimum(info.version, min);
+    });
+  }
+
   private async handshakeFrames(): Promise<DeviceToServerFrame[]> {
+    const runtimes = await this.detectRuntimes();
     const hello: DeviceToServerFrame = {
       type: "hello",
       protocolVersion: DEVICE_LINK_PROTOCOL_VERSION,
@@ -1329,7 +1351,7 @@ export class Daemon {
         ...(this.appVersion ? { appVersion: this.appVersion } : {}),
         ...(this.hostKind ? { host: this.hostKind } : {}),
       },
-      runtimes: await this.detectRuntimes(),
+      runtimes,
       sessions: [...this.sessions.keys()],
       // ADR-0012 / P-12: the device owner's local opt-in, reported as is; the server never sets it.
       fullAccessOptIn: this.gate.optIn,
@@ -1337,8 +1359,10 @@ export class Daemon {
       isolatedServer: this.reportedIsolated,
       // 07.18 (PD-04): this daemon can run a session on a pool account.
       accountPool: DEVICE_ACCOUNT_POOL_VERSION,
-      // 07.18.1 (D-02, ADR-0055): and through the API's model proxy (a `proxy` account, `account.sources`).
-      modelProxy: DEVICE_MODEL_PROXY_VERSION,
+      // 07.18.1 (D-02, ADR-0055): and through the API's model proxy (a `proxy` account, `account.sources`). Review
+      // clients WR-06: only when every installed CLI meets the version the proxy path was verified on; until then the
+      // server keeps the 07.18 path for this device.
+      ...(this.runtimesReadyForModelProxy(runtimes) ? { modelProxy: DEVICE_MODEL_PROXY_VERSION } : {}),
       // 07.13 (D-19, PD-20): this daemon can run a Work Zone browser, and the owner's local opt-in as it is now.
       browser: this.browserReport,
       // 07.13 review MD-01: the pages open now and whether a sign-in is loaded in each; the API reconciles its rows.
@@ -2078,6 +2102,7 @@ export class Daemon {
       const kind = account?.kind ?? null;
       if (ref !== s.accountRef || kind !== s.accountKind || kind === "proxy") {
         if (account) refuseAccountKind(s.runtime, account);
+        if (account) await this.refuseOldCliForProxy(s.runtime, account);
         if (!s.runtime.useAccount)
           throw new Error(`${s.runtime.id} cannot change accounts in a live session`);
         await s.runtime.useAccount(cmd.sessionId, account);
@@ -2231,6 +2256,7 @@ export class Daemon {
       runtime.id,
     );
     if (account) refuseAccountKind(runtime, account);
+    if (account) await this.refuseOldCliForProxy(runtime, account);
 
     let cwd = project.path;
     let worktreeBranch: string | null = null;

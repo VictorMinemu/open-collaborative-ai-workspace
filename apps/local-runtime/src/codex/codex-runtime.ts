@@ -70,6 +70,7 @@ import { commandTouchesSecrets, isSecretPath } from "../claude/tool-policy.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
 import { errorMessage, type Logger, silentLogger } from "../logger.js";
+import { MODEL_PROXY_MIN_CLI } from "../model-proxy-cli.js";
 import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
   type AccountSignal,
@@ -536,6 +537,7 @@ export class CodexRuntime implements AgentRuntime {
       supportsImages: true,
       // 07.18 (D-02): ChatGPT account slots; 07.18.1 (D-07): the model proxy. A Claude token never reaches Codex.
       supportsAccounts: ["device_slot", "proxy"],
+      modelProxyMinCli: MODEL_PROXY_MIN_CLI.codex,
     };
   }
 

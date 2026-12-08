@@ -61,6 +61,12 @@ export interface RuntimeCapabilities {
    * a start or prompt naming an account of another kind before the adapter sees it.
    */
   supportsAccounts?: readonly ("token" | "device_slot" | "proxy")[];
+  /**
+   * 07.18.1 review clients WR-06: the oldest CLI version a `proxy` account runs on (`MODEL_PROXY_MIN_CLI`). Absent = no
+   * minimum (a runtime that drives no CLI, as the fake one). Below it the daemon does not announce `hello.modelProxy`
+   * and refuses a proxy account.
+   */
+  modelProxyMinCli?: string;
 }
 
 /**
