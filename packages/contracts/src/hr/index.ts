@@ -5,5 +5,6 @@ export * from "./engine";
 export * from "./fx";
 export * from "./money";
 export * from "./presets";
+export * from "./profile";
 export * from "./schemas";
 export * from "./time";
