@@ -55,8 +55,9 @@
 //     authentication is currently not supported."; `x-api-key` requests are unchanged.
 //   `POST /v1/messages/count_tokens` answers `{ input_tokens }`; `GET /v1/models` with an `anthropic-version` header
 //     answers Anthropic's list shape (kind `anthropic_models`; a `fake-plan-…` bearer still gets the plan catalog).
-//   `/v1/messages` and `/v1/messages/count_tokens` report `rawBodySha256`, the SHA-256 of the exact bytes received
-//     (every other report carries `rawBodySha256: null`), so a test proves a body was forwarded byte-identical.
+//   `/v1/messages`, `/v1/messages/count_tokens` and `/v1/responses` report `rawBodySha256`, the SHA-256 of the exact
+//     bytes received (every other report carries `rawBodySha256: null`), so a test proves a body was forwarded
+//     byte-identical; they and the plan catalog (`GET /v1/models` with a `fake-plan-…` bearer) report `query`.
 //   Control route `POST /__fake/upstream-behaviour` `{ provider: "anthropic" | "openai", bearer, behaviour, times? }`
 //     (204; 400 for an unknown provider or behaviour) and `DELETE /__fake/upstream-behaviour` (clear all). The
 //     behaviour applies to the next `times` requests of that bearer (absent = until cleared), before any streaming:
@@ -947,7 +948,7 @@ export function createFakeModelServer(opts = {}) {
       }
       if (req.method === "GET" && url.pathname === "/v1/models") {
         if (fakeResponses?.isPlanBearer(req.headers)) {
-          report("models", req, url.pathname, null);
+          report("models", req, url.pathname, null, { query: url.search });
           return sendJson(res, 200, fakeResponses.planCatalog());
         }
         if (req.headers["anthropic-version"]) {
@@ -972,8 +973,12 @@ export function createFakeModelServer(opts = {}) {
         return fakeSearch(res, url);
       }
       if (req.method === "POST" && url.pathname === "/v1/responses" && fakeResponses) {
-        const body = await readBody(req);
-        const entry = report("responses", req, url.pathname, body);
+        const raw = await readRawBody(req);
+        const body = parseJson(raw);
+        const entry = report("responses", req, url.pathname, body, {
+          rawBodySha256: createHash("sha256").update(raw).digest("hex"),
+          query: url.search,
+        });
         return await fakeResponses.handleResponses(req, res, body, {
           behaviours,
           onAborted: () => {

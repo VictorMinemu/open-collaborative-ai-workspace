@@ -51,6 +51,8 @@ export function createFakeSiwc() {
     authorize: 0,
     codeExchanges: 0,
     refresh: 0,
+    /** Refresh grants answered `refresh_token_reused` (a rotated token presented again: two refreshers raced). */
+    refreshTokenReused: 0,
     revoke: 0,
     revokedRefreshTokens: 0,
     revokedAccessTokens: 0,
@@ -172,7 +174,10 @@ export function createFakeSiwc() {
       stats.refresh += 1;
       const rt = refreshTokens.get(f.get("refresh_token") ?? "");
       if (!rt || rt.state === "revoked") return err("invalid_grant");
-      if (rt.state === "rotated") return err("refresh_token_reused");
+      if (rt.state === "rotated") {
+        stats.refreshTokenReused += 1;
+        return err("refresh_token_reused");
+      }
       if (f.get("client_id") !== rt.clientId) return err("invalid_client", 401);
       if (f.get("resource") !== "https://api.openai.com/v1") return err("invalid_grant");
       rt.state = "rotated";

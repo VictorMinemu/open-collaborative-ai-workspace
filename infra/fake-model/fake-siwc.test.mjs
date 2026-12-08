@@ -268,6 +268,7 @@ describe("fake SIWC: token endpoint", () => {
     const reused = await refresh(tokens.refresh_token);
     assert.equal(reused.status, 400);
     assert.equal((await reused.json()).error, "refresh_token_reused");
+    assert.equal((await stats()).refreshTokenReused, before.refreshTokenReused + 1);
 
     const unknown = await refresh("fake-refresh-never-issued");
     assert.equal((await unknown.json()).error, "invalid_grant");

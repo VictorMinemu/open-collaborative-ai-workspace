@@ -22,9 +22,15 @@ export interface FakeModelRequest {
   headers: IncomingHttpHeaders;
   // biome-ignore lint/suspicious/noExplicitAny: request bodies are loose JSON so tests can inspect any field
   body: Record<string, any> | null;
-  /** SHA-256 (hex) of the exact body bytes received, on `/v1/messages` and `/v1/messages/count_tokens`; else null. */
+  /**
+   * SHA-256 (hex) of the exact body bytes received, on `/v1/messages`, `/v1/messages/count_tokens` and `/v1/responses`;
+   * else null.
+   */
   rawBodySha256?: string | null;
-  /** The query string with its `?` ("" for none), on the Anthropic routes (07.18.1-10); else absent. */
+  /**
+   * The query string with its `?` ("" for none), on the Anthropic routes (07.18.1-10), `/v1/responses` and the plan
+   * catalog (07.18.1-12); else absent.
+   */
   query?: string;
   /** Set on a `hold_open` request: false while it is held, true once its client disconnected. */
   aborted?: boolean;

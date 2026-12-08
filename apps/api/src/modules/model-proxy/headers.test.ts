@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { anthropicUpstreamHeaders, OAUTH_BETA, passBackHeaders } from "./headers";
+import { anthropicUpstreamHeaders, OAUTH_BETA, openaiUpstreamHeaders, passBackHeaders } from "./headers";
 
 /**
  * Phase 07.18.1-10 (D-06, ADR-0055): the pure header rules of the Anthropic proxy. Upstream headers are rebuilt from
@@ -105,6 +105,98 @@ describe("passBackHeaders", () => {
       "x-request-id": "req_2",
       "anthropic-ratelimit-unified-status": "rejected",
       "anthropic-ratelimit-unified-reset": "1700000000",
+    });
+  });
+});
+
+/**
+ * Phase 07.18.1-12 (D-06, D-07, T-07.18.1-12-03/05): the OpenAI side. Codex's headers pass upstream minus the same drop
+ * set plus the headers that would retarget billing (`openai-organization`, `openai-project`, `chatgpt-account-id`);
+ * the server-held ChatGPT access token is the bearer.
+ */
+describe("openaiUpstreamHeaders", () => {
+  const incoming = {
+    authorization: "Bearer jwt",
+    "x-codex-turn-state": "t",
+    "x-codex-beta-features": "f",
+    session_id: "s",
+    originator: "codex",
+    version: "0.172.0",
+    "openai-organization": "o",
+    "openai-project": "p",
+    "chatgpt-account-id": "acc",
+    cookie: "c",
+    "x-forwarded-for": "x",
+    forwarded: "for=x",
+    "x-api-key": "k",
+    host: "api.example.test",
+    "content-length": "42",
+    connection: "keep-alive",
+    "accept-encoding": "br",
+    "content-type": "application/json",
+    accept: "text/event-stream",
+  };
+
+  it("puts the access token as the bearer and keeps Codex's own headers", () => {
+    const out = openaiUpstreamHeaders(incoming, "AT");
+    expect(out.get("authorization")).toBe("Bearer AT");
+    expect(out.get("x-codex-turn-state")).toBe("t");
+    expect(out.get("x-codex-beta-features")).toBe("f");
+    expect(out.get("session_id")).toBe("s");
+    expect(out.get("originator")).toBe("codex");
+    expect(out.get("version")).toBe("0.172.0");
+    expect(out.get("content-type")).toBe("application/json");
+    expect(out.get("accept")).toBe("text/event-stream");
+    expect(out.get("accept-encoding")).toBe("identity");
+  });
+
+  it("drops billing-target, credential, cookie, forwarding and hop-by-hop headers", () => {
+    const out = openaiUpstreamHeaders(incoming, "AT");
+    for (const name of [
+      "openai-organization",
+      "openai-project",
+      "chatgpt-account-id",
+      "cookie",
+      "x-forwarded-for",
+      "forwarded",
+      "x-api-key",
+      "host",
+      "content-length",
+      "connection",
+    ]) {
+      expect(out.has(name), name).toBe(false);
+    }
+    expect([...out.values()].join("\n")).not.toContain("jwt");
+    // Never an Anthropic beta on an OpenAI request.
+    expect(out.has("anthropic-beta")).toBe(false);
+  });
+});
+
+describe("passBackHeaders (openai)", () => {
+  it("passes back Codex's retry, limit and request-id headers and nothing else", () => {
+    const upstream = new Headers({
+      "content-type": "text/event-stream",
+      "retry-after": "30",
+      "x-request-id": "req_1",
+      "openai-processing-ms": "12",
+      "openai-version": "2020-10-01",
+      "x-ratelimit-limit-requests": "100",
+      "x-ratelimit-remaining-tokens": "9",
+      "set-cookie": "s=1",
+      authorization: "Bearer AT",
+      "www-authenticate": "Bearer",
+      "openai-organization": "org-x",
+      "content-encoding": "gzip",
+      "cf-ray": "x",
+    });
+    expect(passBackHeaders(upstream, "openai")).toEqual({
+      "content-type": "text/event-stream",
+      "retry-after": "30",
+      "x-request-id": "req_1",
+      "openai-processing-ms": "12",
+      "openai-version": "2020-10-01",
+      "x-ratelimit-limit-requests": "100",
+      "x-ratelimit-remaining-tokens": "9",
     });
   });
 });
