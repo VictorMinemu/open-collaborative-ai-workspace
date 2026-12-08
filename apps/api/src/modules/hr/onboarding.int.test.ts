@@ -93,6 +93,13 @@ describe("tracer: hire → card → Confirm → active person → invitation →
     const linked = await personNamed("Lina Sol");
     expect(linked).toMatchObject({ id: personId, user_id: joined.userId });
     expect(linked!.clock_start).not.toBeNull();
+    // 07.21-07: the link enqueues the welcome step (`profile_ask`, onboarding-dm.int.test.ts) in the same transaction.
+    const steps = await rows(
+      "select data->>'step' as step from pgboss.job where name = 'hr.onboarding_notify' and data->>'personId' = $1 order by created_on",
+      [personId],
+    );
+    expect(steps.map((j) => j.step)).toEqual(["invite", "profile_ask"]);
+    expect(await core().jobs.drain("hr.onboarding_notify")).toBe(1);
 
     // Audit: ids, flags and codes only (PD-17); the email never enters an HR row.
     expect((await audits("hr.person_hired")).map((a) => a.metadata)).toEqual([{ personId, invite: true }]);

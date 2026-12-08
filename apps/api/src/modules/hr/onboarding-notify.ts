@@ -1,4 +1,4 @@
-import { HrChange, type HrInviteIssue, type Invitation } from "@ocw/contracts";
+import { HrChange, type HrInviteIssue, type Invitation, missingRequired } from "@ocw/contracts";
 import { hrPeople, hrProposals, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { AuthContext, Core } from "../../core";
@@ -8,15 +8,29 @@ import { ensureAgentDm } from "../chat";
 import type { InvitationService } from "../identity";
 import { invitationResource, type PermissionService } from "../organization";
 import { liveHrAgentId } from "./access";
+import { managersConversation } from "./build";
+import { summaryAudience } from "./month-kind";
 import { uniqueViolationOn } from "./onboarding";
+import {
+  firstNameOf,
+  inert,
+  joinedNoFieldsText,
+  MY_PROFILE_PATH,
+  PROFILE_POINTER_TEXT,
+  profileStatusText,
+  welcomeText,
+} from "./onboarding-text";
 import { findPerson, type PersonRow } from "./people";
+import { currentProfile, latestConfirmed, profileFields, valuesOf } from "./profile";
 import { readHrSettingsRow } from "./settings";
 import { dayName } from "./text";
 
 /**
  * Phase 07.21-03 (D-20, D-43, PD-02 … PD-05, PD-09, PD-17; ADR-0056): the `hr.onboarding_notify` job, one step per
- * proactive onboarding post, dispatched through a step table (03: `invite`; 07 adds `profile_ask` and
- * `profile_status`). Ids only in the payload; every step re-reads inside the tenant.
+ * proactive onboarding post, dispatched through a step table (03: `invite`; 07: `profile_ask`, the welcome in a linked
+ * member's DM, and `profile_status`, the managers' notice after the person's own confirmation; see each step). Ids only
+ * in the payload; every step re-reads inside the tenant. Personal profile values never enter these posts: the welcome
+ * names field labels, the managers read "complete" or the missing labels, or a fixed pointer where anyone else reads.
  *
  * The `invite` step (enqueued by `applyHire` in the Confirm's transaction), outside any HR transaction:
  * 1. a user-less read of the person and the applied hire proposal's email (the email never leaves the payload and
@@ -56,9 +70,6 @@ type Step = (deps: OnboardingNotifyDeps, data: OnboardingNotifyData, ctx?: JobCo
 const sameId = (a: string | null | undefined, b: string | null | undefined) =>
   !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
-/** Markdown-inert text: a stored name never becomes a link, an image or emphasis in the agent's message. */
-const inert = (v: string) => v.replace(/[\\`*_[\]()<>~|!#]/g, (c) => `\\${c}`);
-
 /** PD-05: the invited notice: the person, the expiry day and their panel page, never the link or the email. */
 export function inviteSentText(name: string, expiresOn: string, personId: string): string {
   return (
@@ -86,41 +97,33 @@ function localDay(instant: string, timeZone: string): string {
   return dayName(iso);
 }
 
-/** Tells the deciding manager `body` in their 1:1 DM with the HR agent (see the file comment). */
-async function tellInviter(
+type StepName = OnboardingNotifyData["step"];
+
+/** A refused onboarding post: audited `hr.onboarding_unposted { personId, step, code }`, never failing the job. */
+async function unposted(
   deps: OnboardingNotifyDeps,
   tx: Tx,
-  p: { personId: string; inviterId: string; body: string; idempotencyKey: string },
+  p: { personId: string; step: StepName; code: string },
 ): Promise<void> {
-  const unposted = (code: string) =>
-    deps.core.audit.record(tx, {
-      action: "hr.onboarding_unposted",
-      resourceType: "hr_person",
-      resourceId: p.personId,
-      result: "error",
-      metadata: { personId: p.personId, step: "invite", code: code.slice(0, 64) },
-    });
-  const settings = await readHrSettingsRow(tx);
-  const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
-  if (!agentId) return unposted("no_agent");
-  const posted = await withSavepoint(
+  await deps.core.audit.record(tx, {
+    action: "hr.onboarding_unposted",
+    resourceType: "hr_person",
+    resourceId: p.personId,
+    result: "error",
+    metadata: { personId: p.personId, step: p.step, code: p.code.slice(0, 64) },
+  });
+}
+
+/** Runs one chat write in a savepoint: a refusal rolls back only that and becomes its code. */
+async function tryPost<T>(
+  tx: Tx,
+  fn: (sp: Tx) => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false; code: string }> {
+  return withSavepoint(
     tx,
     async (sp) => {
       try {
-        const dm = await ensureAgentDm(
-          sp,
-          { audit: deps.core.audit, realtime: deps.core.realtime, perms: deps.perms },
-          { agentId, userId: p.inviterId },
-        );
-        await deps.core.chatAgent.postAgentMessageIn(sp, {
-          agentId,
-          conversationId: dm.conversationId,
-          threadRootId: null,
-          body: p.body,
-          idempotencyKey: p.idempotencyKey,
-          onBehalfOfUserId: p.inviterId,
-        });
-        return { ok: true as const };
+        return { ok: true as const, value: await fn(sp) };
       } catch (err) {
         if (err instanceof HttpError) return { ok: false as const, code: err.code };
         throw err;
@@ -128,7 +131,77 @@ async function tellInviter(
     },
     (r) => r.ok,
   );
-  if (!posted.ok) await unposted(posted.code);
+}
+
+/** Tells `userId` `body` in their 1:1 DM with the HR agent, as the agent with no model turn (see the file comment). */
+async function tellInDm(
+  deps: OnboardingNotifyDeps,
+  tx: Tx,
+  p: { personId: string; step: StepName; userId: string; body: string; idempotencyKey: string },
+): Promise<void> {
+  const settings = await readHrSettingsRow(tx);
+  const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+  if (!agentId) return unposted(deps, tx, { personId: p.personId, step: p.step, code: "no_agent" });
+  const posted = await tryPost(tx, async (sp) => {
+    const dm = await ensureAgentDm(
+      sp,
+      { audit: deps.core.audit, realtime: deps.core.realtime, perms: deps.perms },
+      { agentId, userId: p.userId },
+    );
+    await deps.core.chatAgent.postAgentMessageIn(sp, {
+      agentId,
+      conversationId: dm.conversationId,
+      threadRootId: null,
+      body: p.body,
+      idempotencyKey: p.idempotencyKey,
+      onBehalfOfUserId: p.userId,
+    });
+  });
+  if (!posted.ok) await unposted(deps, tx, { personId: p.personId, step: p.step, code: posted.code });
+}
+
+/** Tells the deciding manager `body` in their 1:1 DM with the HR agent (the `invite` step's notices). */
+function tellInviter(
+  deps: OnboardingNotifyDeps,
+  tx: Tx,
+  p: { personId: string; inviterId: string; body: string; idempotencyKey: string },
+): Promise<void> {
+  return tellInDm(deps, tx, {
+    personId: p.personId,
+    step: "invite",
+    userId: p.inviterId,
+    body: p.body,
+    idempotencyKey: p.idempotencyKey,
+  });
+}
+
+/**
+ * D-22, PD-08: tells the managers `body` where they read (`managersConversation`) when every human reader there holds
+ * `hr.manage` (`summaryAudience`); a conversation anyone else reads gets only `PROFILE_POINTER_TEXT` (no name, no label).
+ */
+async function tellManagers(
+  deps: OnboardingNotifyDeps,
+  tx: Tx,
+  p: { personId: string; step: StepName; body: string; idempotencyKey: string },
+): Promise<void> {
+  const settings = await readHrSettingsRow(tx);
+  const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+  if (!agentId) return unposted(deps, tx, { personId: p.personId, step: p.step, code: "no_agent" });
+  const posted = await tryPost(tx, async (sp) => {
+    const target = await managersConversation(deps.core, deps.perms, sp, { agentId });
+    if ("code" in target) return target.code;
+    const audience = await summaryAudience(sp, deps.perms, target.conversationId);
+    await deps.core.chatAgent.postAgentMessageIn(sp, {
+      agentId,
+      conversationId: target.conversationId,
+      threadRootId: null,
+      body: audience === "anyone" ? PROFILE_POINTER_TEXT : p.body,
+      idempotencyKey: p.idempotencyKey,
+    });
+    return null;
+  });
+  const code = posted.ok ? posted.value : posted.code;
+  if (code) await unposted(deps, tx, { personId: p.personId, step: p.step, code });
 }
 
 /** What the invite step reads in the tenant: the person and the hire's email. Null = nothing to send. */
@@ -297,13 +370,85 @@ const inviteStep: Step = async (deps, data, ctx) => {
   if (taken) await recordIssue(deps, data, "failed", "invitation_taken");
 };
 
-/** 07.21-07 ships the profile steps with their producers (PD-09); until then they post nothing. */
-const notYet: Step = async () => {};
+/**
+ * The managers' notice about the person's current profile (D-22, PD-08): complete or the missing labels, keyed by the
+ * latest confirmed version (`hr:profile_status:<versionId>`), so a rerun, or two jobs for one save, post once. Nothing
+ * when no version is confirmed or no field is configured.
+ */
+async function tellProfileStatus(
+  deps: OnboardingNotifyDeps,
+  tx: Tx,
+  person: PersonRow,
+  step: StepName,
+): Promise<void> {
+  const fields = await profileFields(tx);
+  const latest = await latestConfirmed(tx, person.id);
+  if (fields.length === 0 || !latest) return;
+  await tellManagers(deps, tx, {
+    personId: person.id,
+    step,
+    body: profileStatusText({ name: person.displayName, missing: missingRequired(fields, valuesOf(latest)) }),
+    idempotencyKey: `hr:profile_status:${latest.id}`,
+  });
+}
 
-const STEPS: Record<OnboardingNotifyData["step"], Step> = {
+/**
+ * The `profile_ask` step (D-01, D-06, D-22, PD-09), enqueued by `runOnboardingStart` in the link's transaction: ONE
+ * welcome in the linked member's 1:1 DM with the HR agent naming the fields still without a value (labels only) and My
+ * HR › Profile as the private way (`hr:profile_ask:<personId>`). Only for the account the accept named, on a person
+ * still linked to it (an external never has one). No field configured → no welcome; the managers are told the person
+ * joined. Every field already filled (a manager's edit before the sign-up) → the managers get the profile's status.
+ */
+const profileAskStep: Step = async (deps, data) => {
+  await deps.core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
+    const person = await findPerson(tx, data.personId);
+    if (
+      !person ||
+      person.userId === null ||
+      person.status === "left" ||
+      !sameId(person.userId, data.userId)
+    ) {
+      return;
+    }
+    const fields = await profileFields(tx);
+    if (fields.length === 0) {
+      return tellManagers(deps, tx, {
+        personId: person.id,
+        step: "profile_ask",
+        body: joinedNoFieldsText(person.displayName),
+        idempotencyKey: `hr:profile_status:joined:${person.id}`,
+      });
+    }
+    const values = await currentProfile(tx, person.id);
+    const labels = fields.filter((f) => (values[f.key] ?? "").trim() === "").map((f) => f.label);
+    if (labels.length === 0) return tellProfileStatus(deps, tx, person, "profile_ask");
+    await tellInDm(deps, tx, {
+      personId: person.id,
+      step: "profile_ask",
+      userId: person.userId,
+      body: welcomeText({ firstName: firstNameOf(person.displayName), labels, profilePath: MY_PROFILE_PATH }),
+      idempotencyKey: `hr:profile_ask:${person.id}`,
+    });
+  });
+};
+
+/**
+ * The `profile_status` step (D-22, PD-08, PD-09), enqueued in the transaction of the person's own confirmation (their
+ * panel save, or their Confirm on the agent's summary; never a manager's edit): the managers learn what is complete or
+ * still missing.
+ */
+const profileStatusStep: Step = async (deps, data) => {
+  await deps.core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
+    const person = await findPerson(tx, data.personId);
+    if (!person) return;
+    await tellProfileStatus(deps, tx, person, "profile_status");
+  });
+};
+
+const STEPS: Record<StepName, Step> = {
   invite: inviteStep,
-  profile_ask: notYet,
-  profile_status: notYet,
+  profile_ask: profileAskStep,
+  profile_status: profileStatusStep,
 };
 
 /** The `hr.onboarding_notify` job (see the file comment). */

@@ -20,7 +20,8 @@ import { appendTerms } from "./terms";
  *   `invitation_id` is the accepted invitation's id and who has no account yet (`UPDATE … RETURNING`). Never by email
  *   or name: an invitation no person holds links nothing. The 07.20 trigger sets `clock_start`. A user already linked to
  *   another person hits `hr_people_user_idx`: audited `hr.person_link_failed { code: already_linked }` (managers link
- *   by hand), never thrown.
+ *   by hand), never thrown. 07.21-07: a successful link enqueues `hr.onboarding_notify { step: profile_ask }` in the
+ *   same transaction (the welcome in the member's DM, `onboarding-notify.ts`).
  */
 
 type Hire = Extract<HrChange, { kind: "person.hire" }>;
@@ -84,7 +85,7 @@ export function uniqueViolationOn(err: unknown): string | null {
 
 /** The accept hook's link (see the file comment). */
 export async function runOnboardingStart(
-  core: Pick<Core, "db" | "audit">,
+  core: Pick<Core, "db" | "audit" | "jobs">,
   data: JobData<"hr.onboarding_start">,
 ): Promise<void> {
   await core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
@@ -114,6 +115,15 @@ export async function runOnboardingStart(
         resourceType: "hr_person",
         resourceId: linked.personId,
         metadata: { personId: linked.personId, via: "invitation" },
+      });
+      // 07.21-07 (D-01, D-22, PD-09): the welcome in the new member's DM, posted by its own job step after this
+      // commits. Only a linked person reaches here: an external never has an account (D-06).
+      await core.jobs.sendInTx(tx, "hr.onboarding_notify", {
+        organizationId: data.organizationId,
+        step: "profile_ask",
+        personId: linked.personId,
+        proposalId: null,
+        userId: data.userId,
       });
       return;
     }

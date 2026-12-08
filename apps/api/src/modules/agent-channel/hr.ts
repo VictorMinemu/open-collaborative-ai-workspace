@@ -214,6 +214,12 @@ export function registerHrRoutes(scope: App, core: Core, hr: HrAgentService): vo
   // counted in the per-turn HR bound like every other read.
   serve("ocw_hr_time", (tx, asker, body) => hr.time(tx, asker, body));
   serve("ocw_hr_absences", (tx, asker, body) => hr.absences(tx, asker, body));
+  // 07.21-07 (D-22, D-27, PD-08): a profile read, or a summary card the asker confirms (nothing changes until they
+  // do), only in the asker's 1:1 DM; claimed with ids only and counted in the per-turn HR bound like every read. The
+  // proposal records the turn (`eventId`), so a turn that read outside content warns on its card.
+  serve("ocw_hr_profile", (tx, asker, body, turn) =>
+    hr.profile(tx, asker, body, { agentId: turn.agentId, eventId: turn.eventId }),
+  );
 
   // 07.19-17 (D-06, D-26, D-39, PD-18): a proposal a manager confirms on its card. Not side-effecting (nothing changes
   // until a person decides), so its claim is the uncapped one above, counted in the HR bound. The file an invoice
