@@ -865,6 +865,7 @@ export function createFakeModelServer(opts = {}) {
     const raw = await readRawBody(req);
     const entry = report(kind, req, url.pathname, parseJson(raw), {
       rawBodySha256: createHash("sha256").update(raw).digest("hex"),
+      query: url.search,
     });
     if (setupTokenWithoutBeta(req.headers)) {
       sendJson(
@@ -950,7 +951,7 @@ export function createFakeModelServer(opts = {}) {
           return sendJson(res, 200, fakeResponses.planCatalog());
         }
         if (req.headers["anthropic-version"]) {
-          report("anthropic_models", req, url.pathname, null);
+          report("anthropic_models", req, url.pathname, null, { query: url.search });
           if (setupTokenWithoutBeta(req.headers)) {
             return sendJson(
               res,

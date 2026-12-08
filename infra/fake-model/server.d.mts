@@ -24,6 +24,8 @@ export interface FakeModelRequest {
   body: Record<string, any> | null;
   /** SHA-256 (hex) of the exact body bytes received, on `/v1/messages` and `/v1/messages/count_tokens`; else null. */
   rawBodySha256?: string | null;
+  /** The query string with its `?` ("" for none), on the Anthropic routes (07.18.1-10); else absent. */
+  query?: string;
   /** Set on a `hold_open` request: false while it is held, true once its client disconnected. */
   aborted?: boolean;
 }
