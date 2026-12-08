@@ -169,6 +169,30 @@ describe("My payouts", () => {
     );
   });
 
+  it("07.21-15: a paid payout says what its recipient answered, with their note on a problem", () => {
+    const paidAt = "2026-12-27T09:00:00.000Z";
+    const rows = myStepRows(
+      step({
+        payouts: [
+          payout(7, { status: "paid", paidAt, receiptStatus: "received", receivedAt: paidAt }),
+          payout(8, { status: "paid", paidAt, receiptStatus: "problem", receiptNote: "Only part arrived" }),
+          payout(9, { status: "paid", paidAt, receiptStatus: "problem", receiptNote: null }),
+          payout(10, { status: "paid", paidAt, receiptStatus: null }),
+          payout(11, { status: "paid", paidAt }),
+        ],
+      }),
+      TZ,
+    );
+    expect(rows.map((r) => r.statusText)).toEqual([
+      "Paid ✓ 27 Dec · Received ✓",
+      "Paid ✓ 27 Dec · Problem reported: “Only part arrived”",
+      "Paid ✓ 27 Dec · Problem reported",
+      "Paid ✓ 27 Dec",
+      "Paid ✓ 27 Dec",
+    ]);
+    expect(rows.every((r) => r.status === "done")).toBe(true);
+  });
+
   it("newest month first, as the API orders them", () => {
     const html = render({
       steps: [

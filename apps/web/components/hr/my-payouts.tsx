@@ -68,6 +68,17 @@ function fundingRow(step: Step, f: HrFundingProgress, timeZone: string | undefin
   return { ...base, status: "waiting" };
 }
 
+/**
+ * 07.21-15 (D-24): what the recipient answered about a paid payout, with their note on a problem (the API gives the
+ * note only to the payout's operator and the managers); "" while unanswered or on an 07.20 answer.
+ */
+function receiptOf(p: Step["payouts"][number]): string {
+  if (p.receiptStatus === "received") return " · Received ✓";
+  if (p.receiptStatus === "problem")
+    return ` · Problem reported${p.receiptNote ? `: “${p.receiptNote}”` : ""}`;
+  return "";
+}
+
 /** The step's rows: its funding (when the route has one), then each payout, with the API's open marks. */
 export function myStepRows(step: Step, timeZone: string | undefined): HrShownRow[] {
   const rows: HrShownRow[] = step.funding ? [fundingRow(step, step.funding, timeZone)] : [];
@@ -80,7 +91,7 @@ export function myStepRows(step: Step, timeZone: string | undefined): HrShownRow
       ...refOf(step, "payout", p.id),
     };
     if (p.status === "paid")
-      rows.push({ ...base, status: "done", statusText: `Paid ✓${dayOf(p.paidAt, timeZone)}` });
+      rows.push({ ...base, status: "done", statusText: `Paid ✓${dayOf(p.paidAt, timeZone)}${receiptOf(p)}` });
     else if (p.status === "problem")
       rows.push({ ...base, status: "problem", statusText: `Problem: ${p.problemNote ?? "reported"}` });
     else rows.push({ ...base, status: p.status });
