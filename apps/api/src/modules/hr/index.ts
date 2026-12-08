@@ -1,5 +1,6 @@
 import type { ApiModule, App, Core } from "../../core";
 import type { ApprovalService } from "../approval";
+import type { ObjectStorage } from "../artifact";
 import type { InvitationService } from "../identity";
 import { createPermissionService } from "../organization";
 import type { OnlineSet } from "../realtime";
@@ -8,6 +9,7 @@ import { createHrAgentService, type HrAgentService } from "./agent-service";
 import { registerHrDecisions } from "./decisions";
 import { registerHrJobs } from "./jobs";
 import { registerHrMonthRoutes } from "./month-routes";
+import { registerHrReceiptRoutes } from "./receipts";
 import { registerHrRoutes } from "./routes";
 import { registerHrTimeRoutes } from "./time-routes";
 
@@ -35,6 +37,11 @@ export interface HrModuleDeps {
    * invite step creates a confirmed hire's invitation through it, as the deciding manager, outside any HR transaction.
    */
   invitations: Pick<InvitationService, "createInvitation" | "findPending" | "getInvitation">;
+  /**
+   * 07.21-09 (D-24, PD-10): the attachments' object storage (null when not configured): the receipt image route
+   * streams the recipient's own upload from it (503 `attachments_disabled` without it), never a copy.
+   */
+  storage: ObjectStorage | null;
 }
 
 export interface HrModule {
@@ -69,6 +76,8 @@ export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
         registerHrTimeRoutes(app, core, perms, deps.approvals);
         // 07.20-09 (D-28 … D-30): time off, policies and holiday calendars.
         registerHrAbsenceRoutes(app, core, perms, { approvals: deps.approvals });
+        // 07.21-09 (D-04, D-24, PD-10): the recipient's receipt answer and the receipt image.
+        registerHrReceiptRoutes(app, core, perms, { approvals: deps.approvals, storage: deps.storage });
       },
     },
   };

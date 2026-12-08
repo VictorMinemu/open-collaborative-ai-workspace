@@ -298,7 +298,7 @@ describe("a problem asks the operator and tells the managers; the panel answers 
     p = await payoutOf(feb.id, ids.lina!);
     const early = await answer(lina, p.id, { outcome: "received" });
     expect(early.status, JSON.stringify(early.body)).toBe(409);
-    expect((early.body as Json).code).toBe("not_paid");
+    expect((early.body as Json).error.code).toBe("not_paid");
     await mark(admin, p.request_id);
     expect(await drainReceipts()).toBe(1);
     p = await payoutById(p.id);
@@ -375,7 +375,7 @@ describe("a problem asks the operator and tells the managers; the panel answers 
     for (const attachmentId of [text, adaImage, "00000000-0000-4000-8000-000000000000"]) {
       const bad = await answer(lina, p.id, { outcome: "problem", note: "See the image", attachmentId });
       expect(bad.status, JSON.stringify(bad.body)).toBe(400);
-      expect((bad.body as Json).code).toBe("bad_attachment");
+      expect((bad.body as Json).error.code).toBe("bad_attachment");
     }
     const ok = await answer(lina, p.id, { outcome: "problem", note: "See the image", attachmentId: imageId });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
@@ -419,9 +419,9 @@ describe("a problem asks the operator and tells the managers; the panel answers 
     expect(q!.closed_at).not.toBeNull();
     const again = await answer(lina, p.id, { outcome: "received" });
     expect(again.status).toBe(409);
-    expect((again.body as Json).code).toBe("already_received");
+    expect((again.body as Json).error.code).toBe("already_received");
     const problem = await answer(lina, p.id, { outcome: "problem" });
-    expect((problem.body as Json).code).toBe("already_received");
+    expect((problem.body as Json).error.code).toBe("already_received");
   });
 
   it("the panel decides the same open card request: Omar's Yes there applies it", async () => {
