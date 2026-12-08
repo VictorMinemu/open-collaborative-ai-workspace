@@ -1,4 +1,5 @@
 import {
+  addDays,
   addMonthsClamped,
   computeMonth,
   deriveDay,
@@ -7,8 +8,8 @@ import {
   type HrEnginePerson,
   periodBounds,
 } from "@ocw/contracts";
-import { hrLedger, hrMonths, hrQuestions, type Tx, tenantOf } from "@ocw/db";
-import { and, between, eq, sql } from "drizzle-orm";
+import { hrLedger, hrMonths, hrPeople, hrQuestions, type Tx, tenantOf } from "@ocw/db";
+import { and, asc, between, eq, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import { ZodError } from "zod";
 import type { Core } from "../../core";
 import { currentPeriod } from "./build";
@@ -255,4 +256,78 @@ async function firstOpenPeriod(tx: Tx, start: string): Promise<{ period: string;
     period = nextPeriod(period);
   }
   throw new Error("hr reconcile: no open period within two years");
+}
+
+/** How many months one organization's sweep handles per tick (the rest wait for the next quarter hour). */
+const TAIL_BATCH = 24;
+
+/** The parts of a stored snapshot the sweep reads (the snapshot is never parsed whole here). */
+interface TailSnapshot {
+  timeCutoff?: unknown;
+  timeRules?: unknown;
+  people?: { personId?: unknown; time?: unknown }[];
+}
+
+/**
+ * Review CR-01 (D-40, PD-18): the days after a confirmed month's time cutoff were counted as worked ("any difference
+ * settles next month"); once the month is over (its last day is the organization's yesterday or earlier) they are
+ * settled here, without waiting for a correction or an absence to touch the person. For every `confirmed`, `paying` or
+ * `closed` month with a `timeCutoff` and no `tail_reconciled_at`: when the clock counted in it (`timeRules`) and the
+ * cutoff is before its last day, ONE `hr.time_changed` per person who carried `time` or now has an account (they may
+ * have been linked after the build, HI-01), over the days after the cutoff; then `tail_reconciled_at` is set in the same
+ * transaction, so the month is swept once. Later changes reach it through their own `hr.time_changed`; the worker is
+ * idempotent, so a person queued twice writes once. Called by the quarter-hour time tick, user-less, under the settings
+ * row lock. Returns how many months were queued.
+ */
+export async function queueMonthTails(
+  core: Pick<Core, "jobs">,
+  tx: Tx,
+  timeZone: string,
+  now: Date,
+): Promise<number> {
+  const yesterday = orgYesterday(timeZone, now);
+  const months = await tx
+    .select({ id: hrMonths.id, period: hrMonths.period, snapshot: hrMonths.snapshot })
+    .from(hrMonths)
+    .where(
+      and(
+        inArray(hrMonths.status, ["confirmed", "paying", "closed"]),
+        isNull(hrMonths.tailReconciledAt),
+        sql`${hrMonths.snapshot} ->> 'timeCutoff' is not null`,
+        lte(hrMonths.period, yesterday.slice(0, 7)),
+      ),
+    )
+    .orderBy(asc(hrMonths.period))
+    .limit(TAIL_BATCH)
+    .for("update");
+  const { organizationId } = tenantOf(tx);
+  let queued = 0;
+  for (const month of months) {
+    const { last } = periodBounds(month.period);
+    if (last > yesterday) continue;
+    const snapshot = (month.snapshot ?? {}) as TailSnapshot;
+    const cutoff = typeof snapshot.timeCutoff === "string" ? snapshot.timeCutoff : last;
+    const people = Array.isArray(snapshot.people) ? snapshot.people : [];
+    const ids = people.map((p) => p.personId).filter((id): id is string => typeof id === "string");
+    if (snapshot.timeRules !== undefined && cutoff < last && ids.length > 0) {
+      const onClock = new Set(
+        people
+          .filter((p) => p.time !== undefined)
+          .map((p) => p.personId)
+          .filter((id): id is string => typeof id === "string"),
+      );
+      const linked = await tx
+        .select({ id: hrPeople.id })
+        .from(hrPeople)
+        .where(and(inArray(hrPeople.id, ids), isNotNull(hrPeople.userId)));
+      for (const r of linked) onClock.add(r.id);
+      const from = addDays(cutoff, 1);
+      for (const personId of [...onClock].sort()) {
+        await core.jobs.sendInTx(tx, "hr.time_changed", { organizationId, personId, from, to: last });
+      }
+      if (onClock.size > 0) queued++;
+    }
+    await tx.update(hrMonths).set({ tailReconciledAt: sql`now()` }).where(eq(hrMonths.id, month.id));
+  }
+  return queued;
 }

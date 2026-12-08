@@ -1,0 +1,1 @@
+ALTER TABLE "app"."hr_months" ADD COLUMN "tail_reconciled_at" timestamp with time zone;

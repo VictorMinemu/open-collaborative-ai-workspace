@@ -13,6 +13,7 @@ import {
   startHrStack,
 } from "../../testing-hr";
 import { runTimeChanged } from "./reconcile";
+import { tickHrTimeOrg } from "./time-tick";
 import { localTimeToInstant } from "./time-zone";
 
 /**
@@ -36,6 +37,8 @@ let admin: TestClient;
 let adminId: string;
 let orgId: string;
 let groupId: string;
+let late: string;
+let early: string;
 
 const rows = async (q: string, params: unknown[] = []) => (await su.query(q, params)).rows as Json[];
 const one = async (q: string, params: unknown[] = []) => (await rows(q, params))[0] as Json;
@@ -287,11 +290,11 @@ describe("a person's clock counts from the day they could clock (review HI-01)",
 
   it("never deducts the days before the account was linked; days after it without entry still are", async () => {
     // Linked on the 17th (no tap before): the 3rd … 14th are not missed work; the 19th has no entry and is.
-    const late = await deductPerson("Bo Varga");
+    late = await deductPerson("Bo Varga");
     await su.query("update app.hr_people set clock_start = '2031-03-17' where id = $1", [late]);
     for (const date of weekdays(MARCH, 17, 21)) if (date !== "2031-03-19") await seedDay(late, date);
     // Linked on the 17th but already tapping (recorded by a manager) since the 11th: counts from the 11th.
-    const early = await deductPerson("Cy Okafor");
+    early = await deductPerson("Cy Okafor");
     await su.query("update app.hr_people set clock_start = '2031-03-17' where id = $1", [early]);
     for (const date of weekdays(MARCH, 11, 21)) await seedDay(early, date);
 
@@ -310,5 +313,65 @@ describe("a person's clock counts from the day they could clock (review HI-01)",
     expect(linesOf(march.output, early)).toEqual([
       { kind: "base", amountMinor: 147_000, breakdown: "21 days × 70.00 EUR", source: "time" },
     ]);
+  });
+});
+
+describe("the days after a confirmed month's cutoff settle once the month is over (review CR-01)", () => {
+  /** Monday 31 March 2031, 09:00 in Madrid (UTC+2 after the 30 March switch): March is not over yet. */
+  const LAST_DAY = "2031-03-31T07:00:00.000Z";
+  /** Tuesday 1 April 2031, 09:00 in Madrid: the organization's yesterday is March's last day. */
+  const APRIL_NOW = "2031-04-01T07:00:00.000Z";
+  const deps = { online: { onlineUserIds: async () => new Set<string>() } };
+  const tick = (now: string) => tickHrTimeOrg(stack.built.core, deps, orgId, new Date(now));
+  const drainChanged = (now: string) => at(now, () => stack.built.core.jobs.drain("hr.time_changed"));
+  let march: Json;
+
+  it("confirms March on the 24th with nothing corrected afterwards", async () => {
+    march = await confirm(MARCH);
+    expect(march.status).toBe("confirmed");
+    expect(march.snapshot.timeCutoff).toBe("2031-03-23");
+    // After the cutoff Bo works the 24th … 27th and misses the 28th and the 31st; Cy never clocks again.
+    for (const date of weekdays(MARCH, 24, 27)) await seedDay(late, date);
+  });
+
+  it("waits while the month is not over", async () => {
+    expect((await tick(LAST_DAY)).tails).toBe(0);
+    expect(await drainChanged(LAST_DAY)).toBe(0);
+    expect((await monthOf(MARCH)).tail_reconciled_at).toBeNull();
+  });
+
+  it("then writes the missed tail days into the next open month, without any correction", async () => {
+    expect((await tick(APRIL_NOW)).tails).toBe(1);
+    expect(await drainChanged(APRIL_NOW)).toBeGreaterThanOrEqual(2);
+    const rowsOf = async (personId: string) =>
+      (await timeRows(march.id)).filter((r) => r.person_id === personId);
+    expect(await rowsOf(late)).toEqual([
+      {
+        period: "2031-04",
+        person_id: late,
+        kind: "deduction",
+        amount_minor: -14_000,
+        currency: "EUR",
+        reason: "Time correction for 2031-03",
+      },
+    ]);
+    expect(await rowsOf(early)).toEqual([
+      {
+        period: "2031-04",
+        person_id: early,
+        kind: "deduction",
+        amount_minor: -42_000,
+        currency: "EUR",
+        reason: "Time correction for 2031-03",
+      },
+    ]);
+    expect((await monthOf(MARCH)).tail_reconciled_at).not.toBeNull();
+  });
+
+  it("sweeps a month once: the next tick queues nothing and writes nothing", async () => {
+    const before = (await timeRows(march.id)).length;
+    expect((await tick(APRIL_NOW)).tails).toBe(0);
+    await drainChanged(APRIL_NOW);
+    expect(await timeRows(march.id)).toHaveLength(before);
   });
 });

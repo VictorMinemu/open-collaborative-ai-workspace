@@ -6171,6 +6171,11 @@ export const hrMonths = appSchema.table(
     approvalRequestId: uuid("approval_request_id"),
     cardMessageId: uuid("card_message_id"),
     conversationId: uuid("conversation_id"),
+    /**
+     * 07.20 review CR-01 (D-40): when the days after a confirmed month's time cutoff were sent to reconciliation, once
+     * the month was over (`time-tick.ts`, `queueMonthTails`); null until then, and for a month with nothing to settle.
+     */
+    tailReconciledAt: ts("tail_reconciled_at"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
