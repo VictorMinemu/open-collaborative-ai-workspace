@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type AiStack, startAiStack } from "../../testing-ai";
-import { chatgptServerSignInKey } from "./index";
+import { chatgptServerSignInKey, PoolCredentialUnavailableError, serverChatgptAccessToken } from "./index";
 
 /**
  * 07.18.1-08 (D-03, D-08, ADR-0055): the organization's server-held ChatGPT accounts. An admin signs a ChatGPT account
@@ -408,6 +408,148 @@ describe("an admin connects a ChatGPT account for the Work Zone through the serv
     const view = await ok(eve.request("GET", "/api/v1/account-pool"));
     expect(view.chatgpt.accounts.map((a: Json) => a.id)).not.toContain(accountId);
     await fails(eve.request("POST", START, { accountId }), 404, "account_not_found");
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: one serialized refresher (D-03, PROXY-02)
+
+/** Re-seals the account's bundle in place with its access token expiring `ms` from now (the refresh window is 5 min). */
+async function expireIn(id: string, ms: number, org = orgA): Promise<void> {
+  const row = await rowOf(id);
+  const bundle = await bundleOf(id, org);
+  if (!row?.secret_id || !bundle) throw new Error("no bundle");
+  const { core } = stack.built;
+  await core.db.withTenant({ organizationId: org, userId: null }, (tx) =>
+    core.secrets.replaceSealed(
+      tx,
+      row.secret_id,
+      JSON.stringify({ ...bundle, expiresAt: new Date(Date.now() + ms).toISOString() }),
+      poolAad(org, id),
+    ),
+  );
+}
+
+const tokenFor = (id: string, org = orgA) =>
+  serverChatgptAccessToken(stack.built.core, { organizationId: org, accountId: id });
+
+async function refusal(p: Promise<unknown>): Promise<string> {
+  try {
+    await p;
+  } catch (err) {
+    expect(err).toBeInstanceOf(PoolCredentialUnavailableError);
+    return (err as PoolCredentialUnavailableError).reason;
+  }
+  throw new Error("expected a PoolCredentialUnavailableError");
+}
+
+describe("serverChatgptAccessToken: the server is the only refresher, serialized (D-03, PROXY-02)", () => {
+  let id = "";
+
+  beforeAll(async () => {
+    id = (await signIn(victor, "Refresh Plus")).id;
+  });
+
+  it("a fresh access token (more than 5 minutes left) is returned without a refresh", async () => {
+    const before = (await stats()).refresh;
+    const bundle = await bundleOf(id);
+    expect(await tokenFor(id)).toBe(bundle?.accessToken);
+    expect((await stats()).refresh).toBe(before);
+  });
+
+  it("two concurrent callers near expiry cause exactly one refresh at the issuer and get the same new token", async () => {
+    await expireIn(id, 2 * 60_000);
+    const before = await rowOf(id);
+    const old = await bundleOf(id);
+    const refreshes = (await stats()).refresh;
+    const [a, b] = await Promise.all([tokenFor(id), tokenFor(id)]);
+    expect(a).toBe(b);
+    expect(a).not.toBe(old?.accessToken);
+    // One refresh grant: a second one would have presented a rotated token (refresh_token_reused).
+    expect((await stats()).refresh).toBe(refreshes + 1);
+    const after = await rowOf(id);
+    const now = await bundleOf(id);
+    expect(now?.accessToken).toBe(a);
+    expect(now?.refreshToken).not.toBe(old?.refreshToken);
+    expect(now?.clientId).toBe(old?.clientId);
+    expect(after?.credential_state).toBe("ok");
+    expect(new Date(after?.last_refresh_at).getTime()).toBeGreaterThan(
+      new Date(before?.last_refresh_at).getTime(),
+    );
+    expect(new Date(after?.credential_expires_at).getTime()).toBeGreaterThan(Date.now() + 50 * 60_000);
+    expect(after?.secret_id).not.toBe(before?.secret_id);
+    expect((await su.query("select 1 from app.secrets where id = $1", [before?.secret_id])).rowCount).toBe(0);
+    // The fresh token is served from the store from now on.
+    expect(await tokenFor(id)).toBe(a);
+    expect((await stats()).refresh).toBe(refreshes + 1);
+  });
+
+  it("org B's tenant finds nothing for org A's account (not_found), and an unknown id is not_found", async () => {
+    const refreshes = (await stats()).refresh;
+    expect(await refusal(tokenFor(id, orgB))).toBe("not_found");
+    expect(await refusal(tokenFor(randomUUID()))).toBe("not_found");
+    expect((await stats()).refresh).toBe(refreshes);
+  });
+
+  it("an issuer outage throws transient and changes nothing", async () => {
+    await expireIn(id, 2 * 60_000);
+    const before = await rowOf(id);
+    await scenario({ token_unavailable: true });
+    try {
+      expect(await refusal(tokenFor(id))).toBe("transient");
+    } finally {
+      await scenario({});
+    }
+    const after = await rowOf(id);
+    expect(after).toMatchObject({
+      credential_state: "ok",
+      secret_id: before?.secret_id,
+      refresh_failures: before?.refresh_failures,
+    });
+    expect(after?.needs_sign_in_reason).toBeNull();
+  });
+
+  it("a dead grant takes the account out of rotation: needs_sign_in (refresh_failed), secret removed, audited, admins alerted", async () => {
+    await expireIn(id, 2 * 60_000);
+    const before = await rowOf(id);
+    const bundle = await bundleOf(id);
+    // The grant dies at the issuer (revoked elsewhere): the next refresh is invalid_grant.
+    await fetch(`${siwc()}/oauth/revoke`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        token: bundle?.refreshToken ?? "",
+        client_id: bundle?.clientId ?? "",
+      }).toString(),
+    });
+    await su.query("delete from app.stream_events where type = 'account_pool.alert'");
+    expect(await refusal(tokenFor(id))).toBe("needs_sign_in");
+    const after = await rowOf(id);
+    expect(after).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "refresh_failed",
+      secret_id: null,
+    });
+    expect((await su.query("select 1 from app.secrets where id = $1", [before?.secret_id])).rowCount).toBe(0);
+    const limited = (await auditRows(["account_pool.limited"])).filter((r) => r.resource_id === id);
+    expect(limited).toHaveLength(1);
+    expect(limited[0]?.metadata).toMatchObject({
+      provider: "chatgpt",
+      kind: "server_chatgpt",
+      reason: "auth_failed",
+    });
+    const alerts = (
+      await su.query("select stream_id, payload from app.stream_events where type = 'account_pool.alert'")
+    ).rows as Json[];
+    expect(alerts.map((a) => a.payload)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ accountId: id, reason: "needs_sign_in" })]),
+    );
+    expect(alerts.length).toBeGreaterThanOrEqual(2); // Víctor and Ada
+    const view = await ok(victor.request("GET", "/api/v1/account-pool"));
+    expect(view.chatgpt.accounts.find((a: Json) => a.id === id)?.status).toBe("needs_sign_in");
+    // Dead stays dead without asking the issuer again.
+    const refreshes = (await stats()).refresh;
+    expect(await refusal(tokenFor(id))).toBe("needs_sign_in");
+    expect((await stats()).refresh).toBe(refreshes);
   });
 });
 
