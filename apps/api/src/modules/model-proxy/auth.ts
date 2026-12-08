@@ -26,6 +26,7 @@ import {
 import { bearerValue } from "../device";
 import type { PermissionService } from "../organization";
 import type { ModelProxySessionPort, ProxySession } from "../work-session";
+import type { AccountVerdict } from "./limits";
 
 /**
  * Per-request authentication of the model proxy (07.18.1, D-04, D-05, PROXY-04; ADR-0055). Every request, in the
@@ -415,25 +416,104 @@ export async function authenticateProxyRequest(
     logRefusal(req, outcome.reason, claims);
     return outcome.refusal;
   }
-  let { identity, row, credential } = outcome;
-  if (credential === null) {
-    // The tenant transaction above has committed: the ChatGPT token is had (and refreshed) outside it.
-    const opened = await openServerChatgpt(deps, identity, row);
-    if ("refusal" in opened) {
-      logRefusal(req, opened.reason, claims);
-      return opened.refusal;
-    }
-    if (opened.row.id !== row.id && identity.session) {
-      identity = {
-        ...identity,
-        session: { ...identity.session, poolAccountId: opened.row.id, account: opened.row, usable: true },
-      };
-    }
-    ({ row, credential } = opened);
+  const { identity, row, credential } = outcome;
+  if (credential !== null) return callerOn(identity, row, credential);
+  // The tenant transaction above has committed: the ChatGPT token is had (and refreshed) outside it.
+  const opened = await openCredential(deps, identity, provider, row);
+  if ("refusal" in opened) {
+    logRefusal(req, opened.reason, claims);
+    return opened.refusal;
   }
+  return opened;
+}
+
+/** The caller on `row` with its opened credential (the session, if any, now runs on `row`). */
+function callerOn(identity: ProxyIdentity, row: PoolAccountRow, credential: string): ProxyCaller {
+  const session =
+    identity.session && identity.session.poolAccountId !== row.id
+      ? { ...identity.session, poolAccountId: row.id, account: row, usable: true }
+      : identity.session;
   return {
-    ...identity,
+    claims: identity.claims,
+    session,
     account: { id: row.id, label: row.label, provider: row.provider },
     credential,
   };
+}
+
+/**
+ * The credential of `row` for an already authenticated caller, with no transaction held by the caller (07.18.1-16):
+ * Anthropic's setup-token opened in its own short tenant transaction; a server-held ChatGPT account's access token
+ * through `openServerChatgpt` (its refresh takes its own lock and transactions, D-03). The credential lives in memory
+ * for the one upstream request only.
+ */
+export async function openCredential(
+  deps: ProxyAuthDeps,
+  identity: ProxyIdentity,
+  provider: ModelProxyProvider,
+  row: PoolAccountRow,
+): Promise<ProxyCaller | Refused> {
+  if (provider === "openai") {
+    const opened = await openServerChatgpt(deps, identity, row);
+    if ("refusal" in opened) return opened;
+    return callerOn(identity, opened.row, opened.credential);
+  }
+  const credential = await deps.core.db.withTenant(
+    { organizationId: identity.claims.org, userId: null },
+    (tx) => openPoolToken(tx, deps.core.secrets, row),
+  );
+  if (!credential) {
+    return {
+      reason: "credential_unavailable",
+      refusal: proxyRefusal(provider, 429, "rate_limit_error", noAccountSentence(null)),
+    };
+  }
+  return callerOn(identity, row, credential);
+}
+
+/**
+ * The upstream said the caller's account reached its plan limit or holds a dead credential (07.18.1-16, D-09,
+ * PROXY-05): the session port cools or retires it in one short tenant transaction (the server-side
+ * `onAccountLimited`: `markLimited` / `markNeedsSignIn`, then with `move` the one account rule, `ensureAccount`, with
+ * its switch line and audit), committed before the next account's credential is opened. The answer is the caller on the
+ * session's next account, or null: a catalog credential, `move` false (the switch cap), no account left, or one whose
+ * credential would not open; the upstream answer then passes through. Logs ids, the verdict and the reason only.
+ */
+export async function failOverProxyCaller(
+  deps: ProxyAuthDeps,
+  req: FastifyRequest,
+  provider: ModelProxyProvider,
+  caller: ProxyCaller,
+  verdict: AccountVerdict,
+  move: boolean,
+): Promise<ProxyCaller | null> {
+  const session = caller.session;
+  if (!session) return null;
+  const result = await deps.core.db.withTenant({ organizationId: caller.claims.org, userId: null }, (tx) =>
+    deps.sessions.limited(tx, {
+      sessionId: session.sessionId,
+      accountId: caller.account.id,
+      verdict,
+      now: new Date(),
+      move,
+    }),
+  );
+  const nextId = "row" in result ? result.row.id : null;
+  req.log.info(
+    {
+      sessionId: session.sessionId,
+      accountId: caller.account.id,
+      verdict: verdict.kind,
+      reason: verdict.kind === "limited" ? verdict.reason : null,
+      nextAccountId: move ? nextId : null,
+    },
+    "model proxy account limited",
+  );
+  if (!move || nextId === null || nextId === caller.account.id || !("row" in result)) return null;
+  const next = await openCredential(deps, caller, provider, result.row);
+  if ("refusal" in next) {
+    logRefusal(req, next.reason, caller.claims);
+    return null;
+  }
+  return next;
 }

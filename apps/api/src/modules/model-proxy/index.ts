@@ -6,7 +6,9 @@ import { registerOpenaiProxyRoutes } from "./route-openai";
 
 export {
   authenticateProxyRequest,
+  failOverProxyCaller,
   identifyProxyCaller,
+  openCredential,
   type ProxyAuthDeps,
   type ProxyCaller,
   type ProxyIdentity,
@@ -15,8 +17,22 @@ export {
   proxyRefusal,
   refusalOfError,
 } from "./auth";
-export { forwardUpstream, MODEL_PROXY_STREAM_POLICY, type StreamObserver } from "./forward";
+export {
+  type ForwardFailover,
+  forwardUpstream,
+  MAX_ERROR_BODY_BYTES,
+  MODEL_PROXY_STREAM_POLICY,
+  type StreamObserver,
+} from "./forward";
 export { anthropicUpstreamHeaders, OAUTH_BETA, openaiUpstreamHeaders, passBackHeaders } from "./headers";
+export {
+  type AccountVerdict,
+  cappedRetryAfter,
+  classifyStreamEvent,
+  classifyUpstream,
+  MAX_RETRY_AFTER_SECONDS,
+  type UpstreamVerdict,
+} from "./limits";
 export { ANTHROPIC_UPSTREAM } from "./route-anthropic";
 export { OPENAI_UPSTREAM } from "./route-openai";
 export { MODEL_PROXY_BODY_LIMIT } from "./scope";

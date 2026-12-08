@@ -1,14 +1,22 @@
-import { type ModelProxyTokenClaims, POOL_PROVIDER_OF_RUNTIME, type RuntimeId } from "@ocw/contracts";
+import {
+  type ModelProxyTokenClaims,
+  POOL_PROVIDER_OF_RUNTIME,
+  type PoolLimitReason,
+  type RuntimeId,
+} from "@ocw/contracts";
 import { devices, type Tx, workPrompts, workSessions } from "@ocw/db";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   type AccountPoolPort,
+  markLimited,
+  markNeedsSignIn,
   noAccountSentence,
   type PoolAccountRow,
+  type PoolHealthPorts,
   storedSessionAccount,
   usableFor,
 } from "../account-pool";
-import type { WorkSessionService } from "./service";
+import type { SessionRow, WorkSessionService } from "./service";
 import { ACTIVE_STATES } from "./states";
 
 /**
@@ -36,6 +44,21 @@ export interface ProxySession {
 /** `ensure`'s answer: the account the session runs on now, or why none can serve it (a sentence for the CLI). */
 export type ProxyEnsureResult = { row: PoolAccountRow } | { none: true; message: string };
 
+/** What an upstream answer said about the account a proxied request ran on (the model proxy's `AccountVerdict`). */
+export type ProxyAccountVerdict =
+  | { kind: "limited"; reason: PoolLimitReason; resetsAt: Date | null }
+  | { kind: "auth_failed" };
+
+export interface ProxyLimitedInput {
+  sessionId: string;
+  /** The pool account the upstream request ran on. */
+  accountId: string;
+  verdict: ProxyAccountVerdict;
+  now: Date;
+  /** Move the session on (`ensureAccount`); false = only cool or retire the account (the switch cap was reached). */
+  move: boolean;
+}
+
 /**
  * The work-session side of the model proxy (07.18.1, D-05, D-09, D-11; ADR-0055). The proxy calls these inside its own
  * short tenant transaction (`withTenant({ organizationId: claims.org, userId: null })`), commits, and only then makes
@@ -49,13 +72,24 @@ export type ProxyEnsureResult = { row: PoolAccountRow } | { none: true; message:
  *   login (fallback, D-11) is committed and answered as "none": that CLI is configured for the proxy until the next
  *   prompt frame relaunches it on its login.
  *
- * Plan 16 extends this port (renewal and limit reporting); keep each member's contract as documented here.
+ * Plan 16 added `limited` (the proxy's limit and dead-credential reports); keep each member's contract as documented here.
  */
 export interface ModelProxySessionPort {
   resolve(tx: Tx, claims: ModelProxyTokenClaims): Promise<ProxySession | null>;
   ensure(tx: Tx, sessionId: string): Promise<ProxyEnsureResult>;
   /** The person a proxied request of the session is attributed to (D-10): see `requesterOf`. */
   requesterOf(tx: Tx, sessionId: string): Promise<string | null>;
+  /**
+   * 07.18.1-16 (D-09, PROXY-05): the upstream said the account a request of the session ran on reached its plan limit
+   * (`markLimited`: cools until the reset, else 5 minutes) or holds a dead credential (`markNeedsSignIn`). The proxy
+   * is authoritative for proxied sessions (Pitfall 4), so this is the server-side `onAccountLimited`: it locks the
+   * session and acts only while the session still runs on `accountId` (a concurrent request may have moved it already;
+   * the account is then left as that request left it). With `move`, `ensureAccount` then switches the session exactly
+   * as a dispatch would (the `account.switched` line on `ws:<id>`, `account_pool.switched` audit, reason `limit` or
+   * `unavailable`) and the answer is the account to re-send to (the session's current one when it had already moved),
+   * or why none can serve. No prompt is re-queued: the CLI never saw a failure, or saw it and retries on its own.
+   */
+  limited(tx: Tx, input: ProxyLimitedInput): Promise<ProxyEnsureResult>;
 }
 
 /**
@@ -84,6 +118,8 @@ export async function requesterOf(tx: Tx, sessionId: string): Promise<string | n
   return session?.createdBy ?? null;
 }
 
+const SESSION_NOT_ACTIVE = "This session is no longer active.";
+
 /** The sentence a proxied request gets when its session moved to the device's own login (D-11). */
 export const MOVED_TO_DEVICE_LOGIN =
   "The pool account is no longer available for this session; its next turn runs on this device's own sign-in.";
@@ -91,7 +127,21 @@ export const MOVED_TO_DEVICE_LOGIN =
 export function createModelProxySessionPort(
   svc: Pick<WorkSessionService, "lock" | "ensureAccount">,
   pool: AccountPoolPort,
+  ports: PoolHealthPorts,
 ): ModelProxySessionPort {
+  /** The one account rule on a LOCKED session: the account it runs on now, or why none can serve it. */
+  const ensureOn = async (tx: Tx, s: SessionRow): Promise<ProxyEnsureResult> => {
+    const check = await svc.ensureAccount(tx, s);
+    if (!check.ok) return { none: true, message: check.message };
+    if (check.account === null) return { none: true, message: MOVED_TO_DEVICE_LOGIN };
+    if (check.account === undefined || check.account.kind !== "proxy") {
+      return { none: true, message: noAccountSentence(null) };
+    }
+    const row = await pool.get(tx, check.account.accountId);
+    if (!row) return { none: true, message: noAccountSentence(null) };
+    return { row };
+  };
+
   return {
     async resolve(tx, claims) {
       if (claims.use !== "session") return null;
@@ -147,20 +197,32 @@ export function createModelProxySessionPort(
 
     async ensure(tx, sessionId) {
       const s = await svc.lock(tx, sessionId);
-      if (!s || !ACTIVE_STATES.includes(s.status)) {
-        return { none: true, message: "This session is no longer active." };
-      }
-      const check = await svc.ensureAccount(tx, s);
-      if (!check.ok) return { none: true, message: check.message };
-      if (check.account === null) return { none: true, message: MOVED_TO_DEVICE_LOGIN };
-      if (check.account === undefined || check.account.kind !== "proxy") {
-        return { none: true, message: noAccountSentence(null) };
-      }
-      const row = await pool.get(tx, check.account.accountId);
-      if (!row) return { none: true, message: noAccountSentence(null) };
-      return { row };
+      if (!s || !ACTIVE_STATES.includes(s.status)) return { none: true, message: SESSION_NOT_ACTIVE };
+      return ensureOn(tx, s);
     },
 
     requesterOf,
+
+    async limited(tx, input) {
+      const s = await svc.lock(tx, input.sessionId);
+      if (!s || !ACTIVE_STATES.includes(s.status)) return { none: true, message: SESSION_NOT_ACTIVE };
+      if (s.poolAccountId === input.accountId) {
+        const account = await pool.get(tx, input.accountId);
+        if (account && account.provider === POOL_PROVIDER_OF_RUNTIME[s.runtime]) {
+          const report = { account, now: input.now, deviceId: s.deviceId, sessionId: s.id };
+          if (input.verdict.kind === "auth_failed") {
+            await markNeedsSignIn(tx, ports, report);
+          } else {
+            await markLimited(tx, ports.audit, {
+              ...report,
+              reason: input.verdict.reason,
+              resetsAt: input.verdict.resetsAt,
+            });
+          }
+        }
+      }
+      if (!input.move) return { none: true, message: noAccountSentence(null) };
+      return ensureOn(tx, s);
+    },
   };
 }

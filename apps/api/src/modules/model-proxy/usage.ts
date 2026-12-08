@@ -76,8 +76,8 @@ export async function recordProxyUsage(core: Pick<Core, "db">, input: ProxyUsage
 
 /**
  * The usage sink of one generation request (`POST /v1/messages`, `POST /v1/responses`) on a session credential: a new
- * subject id for this upstream request, the account it runs on and the requester read when it arrived. None for a
- * catalog credential (it never generates).
+ * subject id for this request, the requester read when it arrived, and the account that answered (named by the forward
+ * at the end: after a failover, the last account, D-10). None for a catalog credential (it never generates).
  */
 export function proxyUsageSink(
   core: Pick<Core, "db">,
@@ -89,11 +89,11 @@ export function proxyUsageSink(
   const requestId = randomUUID();
   return {
     sessionId: session.sessionId,
-    record: (usage) =>
+    record: (usage, accountId) =>
       recordProxyUsage(core, {
         organizationId: caller.claims.org,
         sessionId: session.sessionId,
-        accountId: caller.account.id,
+        accountId,
         provider,
         requestId,
         usage,

@@ -1,10 +1,11 @@
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
-import type { ModelProxyProvider } from "@ocw/contracts";
+import { type ModelProxyProvider, POOL_LIMITS } from "@ocw/contracts";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { type Egress, type EgressPolicy, EgressRefusedError } from "../../lib/egress";
 import { type ProxyCaller, proxyRefusal, sendRefusal } from "./auth";
 import { passBackHeaders } from "./headers";
+import { type AccountVerdict, cappedRetryAfter, classifyStreamEvent, classifyUpstream } from "./limits";
 import { createSseUsageParser, MAX_JSON_USAGE_BYTES, type ProxyUsage, usageFromJsonBody } from "./sse-usage";
 
 /**
@@ -22,7 +23,18 @@ import { createSseUsageParser, MAX_JSON_USAGE_BYTES, type ProxyUsage, usageFromJ
  * - Nothing here logs a body, a header map, an SSE line or a credential; only ids, a status and an egress code.
  * - A generation route (`usage`) tees a 2xx answer into the usage parser (D-10, plan 13): every chunk passes to the
  *   client unchanged and unawaited; the usage is handed to `usage.record` once, after the body ended, was cut or failed.
+ * - Limits and failover (D-09, plan 16; Pitfalls 5, 7): only the upstream status and headers (and, for a non-2xx answer,
+ *   its error body up to `MAX_ERROR_BODY_BYTES`) are read before the reply is committed. A plan limit or a dead
+ *   credential then (`classifyUpstream`) cools or retires the account through `failover.next` in its own short
+ *   transaction and, while fewer than `POOL_LIMITS.switchesPerTurn` switches were made, re-sends the same request bytes
+ *   on the session's next account: the CLI sees one answer. Otherwise the upstream answer passes through unchanged,
+ *   with a `retry-after` capped at 60 seconds. A limit signalled inside a stream already partly sent
+ *   (`classifyStreamEvent`) is never retried: the account cools and the session moves on once the stream ended.
+ *   A transient answer cools nothing.
  */
+
+/** The largest non-2xx answer body read before it is passed through (an error envelope is a few hundred bytes). */
+export const MAX_ERROR_BODY_BYTES = 65_536;
 
 /** The stream policy every model-proxy upstream call uses. */
 export const MODEL_PROXY_STREAM_POLICY: EgressPolicy = {
@@ -43,6 +55,16 @@ export interface StreamObserver {
   onEnd?(outcome: "completed" | "failed"): void;
 }
 
+/**
+ * The pool side of a failover (plan 16; `failOverProxyCaller`). `next` cools (a plan limit) or retires (a dead
+ * credential) the caller's account in its own short transaction and, with `move`, switches the session (the 07.18
+ * line and audit); it answers the caller on the session's next account with its credential opened, or null when the
+ * request cannot move (no account left, the cap, a catalog credential). Never throws for a pool reason.
+ */
+export interface ForwardFailover {
+  next(caller: ProxyCaller, verdict: AccountVerdict, move: boolean): Promise<ProxyCaller | null>;
+}
+
 export interface ForwardInput {
   /** The egress guard of this API (`egressFor(core.env)`). */
   egress: Egress;
@@ -51,8 +73,8 @@ export interface ForwardInput {
   /** The upstream URL: the provider's fixed host + a documented path (built by the route, never from the request). */
   url: string;
   method: "GET" | "POST";
-  /** The upstream request headers (`anthropicUpstreamHeaders`). */
-  headers: Headers;
+  /** The upstream request headers for a credential (`anthropicUpstreamHeaders`, `openaiUpstreamHeaders`). */
+  headers: (credential: string) => Headers;
   /** The client's exact body bytes (POST); never rewritten. */
   body?: Buffer;
   req: FastifyRequest;
@@ -60,12 +82,17 @@ export interface ForwardInput {
   observer?: StreamObserver;
   /** A generation route's usage sink (`/v1/messages`, `/v1/responses` on a session credential); absent elsewhere. */
   usage?: ForwardUsage;
+  /** The account pool's failover (a session credential); absent = the upstream answer always passes through. */
+  failover?: ForwardFailover;
 }
 
-/** Where a generation's usage goes (`recordProxyUsage`); called at most once per request, after the body ended. */
+/**
+ * Where a generation's usage goes (`recordProxyUsage`); called at most once per request, after the body ended, with the
+ * pool account that answered (after a failover, the last one).
+ */
 export interface ForwardUsage {
   sessionId: string;
-  record(usage: ProxyUsage | null): Promise<unknown>;
+  record(usage: ProxyUsage | null, accountId: string): Promise<unknown>;
 }
 
 /**
@@ -78,7 +105,10 @@ function usageObserver(
   provider: ModelProxyProvider,
   headers: Headers,
   sink: ForwardUsage,
+  accountId: string,
   req: FastifyRequest,
+  /** Each usage-bearing SSE event (the limit signals of a stream already partly sent). */
+  onEvent?: (type: string, json: Record<string, unknown>) => void,
 ): StreamObserver | null {
   const type = (headers.get("content-type") ?? "").toLowerCase();
   let recorded = false;
@@ -91,7 +121,7 @@ function usageObserver(
     } catch {
       usage = null;
     }
-    sink.record(usage).catch((err: unknown) => {
+    sink.record(usage, accountId).catch((err: unknown) => {
       req.log.warn(
         { sessionId: sink.sessionId, code: (err as { code?: unknown } | null)?.code ?? null },
         "model proxy usage not recorded",
@@ -99,7 +129,7 @@ function usageObserver(
     });
   };
   if (type.startsWith("text/event-stream")) {
-    const parser = createSseUsageParser(provider);
+    const parser = createSseUsageParser(provider, onEvent);
     let broken = false;
     return {
       onChunk(chunk) {
@@ -161,61 +191,201 @@ function bothObservers(a: StreamObserver | undefined, b: StreamObserver | null):
   };
 }
 
+/** What was read of a non-2xx answer before deciding: its first bytes, their JSON, and the rest still to stream. */
+interface PeekedBody {
+  head: Uint8Array[];
+  size: number;
+  json: unknown;
+  /** The body past `MAX_ERROR_BODY_BYTES` (not classified, streamed after the head), or null (all read). */
+  rest: ReadableStream<Uint8Array> | null;
+}
+
+/** Reads a non-2xx answer's body up to `max` bytes; a larger one keeps its remainder as a stream. Never throws. */
+async function peekBody(body: ReadableStream<Uint8Array> | null, max: number): Promise<PeekedBody> {
+  const head: Uint8Array[] = [];
+  let size = 0;
+  if (!body) return { head, size, json: null, rest: null };
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      head.push(value);
+      size += value.length;
+      if (size > max) {
+        const rest = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const next = await reader.read();
+            if (next.done) controller.close();
+            else controller.enqueue(next.value);
+          },
+          cancel: (reason) => reader.cancel(reason),
+        });
+        return { head, size, json: null, rest };
+      }
+    }
+  } catch {
+    // The upstream failed mid-body (or the client went away): what was read passes through, unclassified.
+    return { head, size, json: null, rest: null };
+  }
+  let json: unknown = null;
+  try {
+    json = JSON.parse(new TextDecoder().decode(Buffer.concat(head, size)));
+  } catch {
+    json = null;
+  }
+  return { head, size, json, rest: null };
+}
+
+/** The peeked head again, then whatever followed it. */
+function replay(peeked: PeekedBody): ReadableStream<Uint8Array> {
+  const head = [...peeked.head];
+  const rest = peeked.rest?.getReader() ?? null;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const chunk = head.shift();
+      if (chunk) return controller.enqueue(chunk);
+      if (!rest) return controller.close();
+      const next = await rest.read();
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
+    },
+    cancel: (reason) => rest?.cancel(reason),
+  });
+}
+
+const isAccountVerdict = (v: { kind: string }): v is AccountVerdict =>
+  v.kind === "limited" || v.kind === "auth_failed";
+
 /**
  * Makes the upstream request and streams its answer back. Resolves with the reply once it was handed to Fastify
  * (the stream continues after that). An egress refusal before the upstream answered → 502 in the provider's envelope.
+ * A plan limit or a dead credential before the first byte moves the request to the session's next account (at most
+ * `POOL_LIMITS.switchesPerTurn` times); nothing is ever retried once a byte of an answer went downstream.
  */
 export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply> {
-  const { req, reply, provider, caller } = input;
+  const { req, reply, provider } = input;
+  let caller = input.caller;
   const abort = new AbortController();
   const onClose = () => {
     if (!reply.raw.writableFinished) abort.abort();
   };
   reply.raw.on("close", onClose);
   let upstream: Response;
-  try {
-    upstream = await input.egress.fetch(
-      input.url,
-      {
-        method: input.method,
-        headers: input.headers,
-        ...(input.body ? { body: input.body } : {}),
-        signal: abort.signal,
-      },
-      MODEL_PROXY_STREAM_POLICY,
-    );
-  } catch (err) {
-    reply.raw.off("close", onClose);
-    const code =
-      err instanceof EgressRefusedError ? err.code : abort.signal.aborted ? "client_closed" : "error";
-    req.log.warn(
-      { code, sessionId: caller.session?.sessionId ?? null, accountId: caller.account.id },
-      "model proxy upstream request failed",
-    );
-    return sendRefusal(
-      reply,
-      proxyRefusal(provider, 502, "api_error", "The model provider could not be reached. Try again."),
-    );
+  let peeked: PeekedBody | null = null;
+  for (let switches = 0; ; ) {
+    try {
+      upstream = await input.egress.fetch(
+        input.url,
+        {
+          method: input.method,
+          headers: input.headers(caller.credential),
+          ...(input.body ? { body: input.body } : {}),
+          signal: abort.signal,
+        },
+        MODEL_PROXY_STREAM_POLICY,
+      );
+    } catch (err) {
+      reply.raw.off("close", onClose);
+      const code =
+        err instanceof EgressRefusedError ? err.code : abort.signal.aborted ? "client_closed" : "error";
+      req.log.warn(
+        { code, sessionId: caller.session?.sessionId ?? null, accountId: caller.account.id },
+        "model proxy upstream request failed",
+      );
+      return sendRefusal(
+        reply,
+        proxyRefusal(provider, 502, "api_error", "The model provider could not be reached. Try again."),
+      );
+    }
+    peeked = null;
+    if (upstream.status >= 200 && upstream.status < 300) break;
+    peeked = await peekBody(upstream.body, MAX_ERROR_BODY_BYTES);
+    const verdict = classifyUpstream(provider, upstream.status, upstream.headers, peeked.json);
+    // Pitfall 7: a transient answer (a throttle, an overload, a bad request) passes through and cools nothing.
+    if (!isAccountVerdict(verdict) || !input.failover || !caller.session) break;
+    // Pitfall 5: nothing of this answer went downstream yet; a client that left gets nothing more.
+    if (reply.sent || abort.signal.aborted) break;
+    const move = switches < POOL_LIMITS.switchesPerTurn;
+    let next: ProxyCaller | null = null;
+    try {
+      next = await input.failover.next(caller, verdict, move);
+    } catch (err) {
+      req.log.warn(
+        {
+          sessionId: caller.session.sessionId,
+          accountId: caller.account.id,
+          code: (err as { code?: unknown } | null)?.code ?? null,
+        },
+        "model proxy failover failed",
+      );
+      next = null;
+    }
+    if (!next || abort.signal.aborted) break;
+    await peeked.rest?.cancel().catch(() => {});
+    switches++;
+    caller = next;
   }
   const ok = upstream.status >= 200 && upstream.status < 300;
+  /** A limit or dead credential signalled inside a stream already partly sent (never retried, Pitfall 5). */
+  let late: AccountVerdict | null = null;
+  const onEvent = (_type: string, json: Record<string, unknown>) => {
+    if (late) return;
+    const verdict = classifyStreamEvent(provider, json);
+    if (isAccountVerdict(verdict)) late = verdict;
+  };
+  const answered = caller;
+  const failover = input.failover;
+  const lateObserver: StreamObserver | null =
+    ok && failover && answered.session
+      ? {
+          onEnd() {
+            const verdict = late;
+            if (!verdict) return;
+            // The CLI saw the failure; the account cools and the session's next request goes to the next account.
+            failover.next(answered, verdict, true).catch((err: unknown) => {
+              req.log.warn(
+                {
+                  sessionId: answered.session?.sessionId ?? null,
+                  accountId: answered.account.id,
+                  code: (err as { code?: unknown } | null)?.code ?? null,
+                },
+                "model proxy failover failed",
+              );
+            });
+          },
+        }
+      : null;
   const observer = bothObservers(
-    input.observer,
-    ok && input.usage ? usageObserver(provider, upstream.headers, input.usage, req) : null,
+    bothObservers(
+      input.observer,
+      ok && input.usage
+        ? usageObserver(provider, upstream.headers, input.usage, answered.account.id, req, onEvent)
+        : null,
+    ),
+    lateObserver,
   );
   observer?.onResponse?.(upstream.status, upstream.headers);
   reply.status(upstream.status);
   for (const [name, value] of Object.entries(passBackHeaders(upstream.headers, provider))) {
+    if (name === "retry-after") {
+      // Claude Code stops waiting above 60 s, so its own retry lands on the session's next account.
+      const capped = cappedRetryAfter(value);
+      if (capped !== null) reply.header(name, capped);
+      continue;
+    }
     reply.header(name, value);
   }
   reply.header("cache-control", "no-store, no-transform");
   reply.header("x-accel-buffering", "no");
-  if (!upstream.body) {
+  const source = peeked ? (peeked.size > 0 || peeked.rest ? replay(peeked) : null) : upstream.body;
+  if (!source) {
     reply.raw.off("close", onClose);
     observer?.onEnd?.("completed");
     return reply.send();
   }
   let ended = false;
-  let body = upstream.body;
+  let body = source;
   if (observer && (observer.onChunk || observer.onEnd)) {
     body = body.pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({

@@ -97,7 +97,9 @@ export {
   createModelProxySessionPort,
   MOVED_TO_DEVICE_LOGIN,
   type ModelProxySessionPort,
+  type ProxyAccountVerdict,
   type ProxyEnsureResult,
+  type ProxyLimitedInput,
   type ProxySession,
 } from "./proxy-port";
 export { revokeCauseOf } from "./revoke-cause";
@@ -322,7 +324,7 @@ export function createWorkSessionModule(
     bots,
     botRead: (tx, p) => readBotWorkSession(tx, { core, perms }, p),
     botFiles,
-    proxyPort: createModelProxySessionPort(service, pool),
+    proxyPort: createModelProxySessionPort(service, pool, { audit: core.audit, realtime: core.realtime }),
     // Shutdown (07.9 fan-out): the background queue drains for a bounded time, then what still waits is dropped.
     close: () => service.close(),
   };

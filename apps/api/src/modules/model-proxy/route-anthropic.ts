@@ -4,6 +4,7 @@ import type { App, Core } from "../../core";
 import { egressFor } from "../../lib/egress";
 import {
   authenticateProxyRequest,
+  failOverProxyCaller,
   identifyProxyCaller,
   type ProxyAuthDeps,
   ProxyRefusal,
@@ -78,11 +79,15 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
         caller,
         url: `${base}${path}`,
         method,
-        headers: anthropicUpstreamHeaders(req.headers, caller.credential),
+        headers: (credential) => anthropicUpstreamHeaders(req.headers, credential),
         ...(Buffer.isBuffer(body) ? { body } : {}),
         req,
         reply,
         ...(usage ? { usage } : {}),
+        // D-09 (plan 16): a plan limit or a dead credential before the first byte moves to the session's next account.
+        failover: {
+          next: (from, verdict, move) => failOverProxyCaller(deps, req, "anthropic", from, verdict, move),
+        },
       });
     };
 

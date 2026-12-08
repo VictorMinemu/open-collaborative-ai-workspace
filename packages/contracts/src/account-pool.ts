@@ -78,6 +78,30 @@ export const PoolLimitReason = z.enum([
 ]);
 export type PoolLimitReason = z.infer<typeof PoolLimitReason>;
 
+/**
+ * The account limit a Claude subscription window names (07.18-19 R1.1, R1.2; 07.18.1 D-09): the one mapping the daemon
+ * (an SDK `rate_limit_event`'s `rateLimitType`) and the model proxy (`anthropic-ratelimit-unified-representative-claim`)
+ * share. Only the shared 5-hour / 7-day windows (and a per-model weekly one) take an account out; `overage` (the overage
+ * pot) and `seven_day_overage_included` (a model's included allowance) are model or credit refusals, never an account
+ * limit (null). A window this build does not know is `unknown`.
+ */
+export function poolLimitReasonOfWindow(type: unknown): PoolLimitReason | null {
+  switch (type) {
+    case "five_hour":
+      return "five_hour";
+    case "seven_day":
+      return "seven_day";
+    case "seven_day_opus":
+    case "seven_day_sonnet":
+      return "weekly_model";
+    case "overage":
+    case "seven_day_overage_included":
+      return null;
+    default:
+      return "unknown";
+  }
+}
+
 /** Why a device or cell sign-in ended without an account. */
 export const PoolSignInErrorCode = z.enum([
   "expired",

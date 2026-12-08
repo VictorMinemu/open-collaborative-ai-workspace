@@ -128,7 +128,14 @@ type LineKind = "pending" | "event" | "data" | "other";
  * An incremental SSE usage parser for one provider's answer. Events are split on blank lines across chunk boundaries,
  * with `\n`, `\r\n` or `\r` line endings.
  */
-export function createSseUsageParser(provider: ModelProxyProvider): SseUsageParser {
+export function createSseUsageParser(
+  provider: ModelProxyProvider,
+  /**
+   * Each usage-bearing event, parsed once (07.18.1-16: the limit signals of a stream already partly sent, e.g. a
+   * Responses `response.failed`). Must not keep the object beyond the call; a throw is swallowed.
+   */
+  onEvent?: (type: string, json: Record<string, unknown>) => void,
+): SseUsageParser {
   const wanted = USAGE_EVENTS[provider];
   const anthropic: AnthropicState = {
     model: null,
@@ -205,6 +212,13 @@ export function createSseUsageParser(provider: ModelProxyProvider): SseUsagePars
     if (!json) return;
     const type = eventName ?? (typeof json.type === "string" ? json.type : "");
     if (!wanted.has(type)) return;
+    if (onEvent) {
+      try {
+        onEvent(type, json);
+      } catch {
+        // An observer's failure never touches the stream or the usage.
+      }
+    }
     if (provider === "anthropic") {
       if (type === "message_start") {
         const message = record(json.message);
