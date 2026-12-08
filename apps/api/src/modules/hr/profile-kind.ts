@@ -1,10 +1,12 @@
 import { AGENT_CARD_FIELDS_MAX, type AgentCardField, type ApprovalHeadline } from "@ocw/contracts";
-import type { Tx } from "@ocw/db";
+import { agentTurns, type Tx } from "@ocw/db";
+import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
 import type { PermissionService } from "../organization";
 import { attempt } from "./absence-kind";
+import { TAINTED_WARNING } from "./change-kind";
 import {
   confirmProposed,
   HR_PROFILE_CONFIRM_KIND,
@@ -65,6 +67,21 @@ export function profileConfirmKind(deps: { core: Core; perms: PermissionService 
     return r;
   }
 
+  /**
+   * 07.21-07 (D-22, 07.19 D-39): the HR agent's turn that proposed it had read outside content (an attachment, the web,
+   * a session's output). Taint is sticky on the turn, so the card only ever gains the warning; it is not part of the
+   * hash (the values are what the person confirms).
+   */
+  async function fromTaintedTurn(tx: Tx, req: ApprovalRow): Promise<boolean> {
+    if (!req.eventId) return false;
+    const [turn] = await tx
+      .select({ tainted: agentTurns.tainted, sessionOutputRead: agentTurns.sessionOutputRead })
+      .from(agentTurns)
+      .where(eq(agentTurns.eventId, req.eventId))
+      .limit(1);
+    return turn !== undefined && (turn.tainted || turn.sessionOutputRead);
+  }
+
   async function wordsOf(tx: Tx, req: ApprovalRow) {
     const r = await readProposal(tx, perms, req.resourceId);
     if (!r) return null;
@@ -72,6 +89,7 @@ export function profileConfirmKind(deps: { core: Core; perms: PermissionService 
     return {
       read: r,
       own,
+      tainted: await fromTaintedTurn(tx, req),
       fields: await fieldsOf(tx, valuesOf(r.version)),
       headline: clip(`Profile · ${r.person.displayName}`, 200),
     };
@@ -113,7 +131,12 @@ export function profileConfirmKind(deps: { core: Core; perms: PermissionService 
     async headline(tx, req): Promise<ApprovalHeadline> {
       const w = await wordsOf(tx, req);
       if (!w) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
-      return { title: w.headline, context: "HR", requester: "HR", tags: [] };
+      return {
+        title: w.headline,
+        context: "HR",
+        requester: "HR",
+        tags: w.tainted ? [{ label: "Outside content", tone: "warning" }] : [],
+      };
     },
 
     async card(tx, req) {
@@ -135,6 +158,7 @@ export function profileConfirmKind(deps: { core: Core; perms: PermissionService 
           ],
           summary: w.own ? SUMMARY_OWN : SUMMARY_OTHER,
         },
+        ...(w.tainted ? { warnings: [TAINTED_WARNING] } : {}),
         labels: { approve: "Confirm", deny: "Something's wrong", open: "Open in panel" },
       };
     },
