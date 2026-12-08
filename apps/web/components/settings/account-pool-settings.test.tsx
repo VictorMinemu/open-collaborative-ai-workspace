@@ -585,14 +585,20 @@ describe("the Claude terms sentence and the Work Zone line (07.18.1-15, D-14, D-
 
   it("shows with or without Claude accounts, and blocks nothing", () => {
     const empty = render(<PoolSections view={view({ claude: [] })} />);
-    expect(tagsOf(empty, "claude-pool-terms")).toHaveLength(1);
-    for (const html of [empty, render(<PoolSections view={view({ claude: THREE })} />)]) {
-      for (const button of tagsOf(html, "pool-add-claude")) expect(button).not.toContain("disabled");
-      expect(html).not.toMatch(/type="checkbox"/);
-    }
-    // The same switches as before: one per account, none for the sentence.
     const three = render(<PoolSections view={view({ claude: THREE })} />);
-    expect(occurrences(sectionOf(three, "claude"), 'role="switch"')).toBe(THREE.length);
+    for (const html of [empty, three]) {
+      expect(tagsOf(html, "claude-pool-terms")).toHaveLength(1);
+      // The sentence is text only: no control inside it.
+      const inside = from(html, "claude-pool-terms");
+      expect(inside.slice(0, inside.indexOf("</p>"))).not.toContain("<");
+      // Add stays enabled.
+      for (const button of tagsOf(html, "pool-add-claude")) expect(button).not.toContain(` disabled=""`);
+    }
+    // The rows' controls are unchanged: one on/off switch per account, none of them disabled.
+    for (const a of THREE) {
+      expect(named(three, `Use ${a.label}`)).not.toBe("");
+      expect(named(three, `Use ${a.label}`)).not.toContain(` disabled=""`);
+    }
   });
 
   it("the ChatGPT section says what an account for the Work Zone does, in one line", () => {
