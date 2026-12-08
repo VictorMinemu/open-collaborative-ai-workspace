@@ -1,4 +1,5 @@
 import {
+  addDays,
   type FxQuote,
   HR_ENGINE_VERSION,
   type HrAdjustment,
@@ -9,6 +10,8 @@ import {
   type HrMonthlyInputs,
   type HrRaiseRule,
   type HrRouteIssue,
+  type HrTerms,
+  type HrTimeRules,
   periodBounds,
 } from "@ocw/contracts";
 import {
@@ -42,13 +45,15 @@ import { loadTimeFacts, type PersonTimeKeys, personTimeKeys, type TimeFacts } fr
  *   07.19-11), passed in by the build; none by default.
  *
  * Phase 07.20 (D-25, D-31, D-40, PD-02, PD-16 … PD-19, PD-31; ADR-0055): with a `timeCutoff` (the build's min(period
- * end, organization yesterday); Confirm passes the snapshot's own, the agent the asker's yesterday) AND
- * `hr_settings.clock_from` set on or before the period's last day, the time facts join the snapshot (`time-load.ts`):
- * `timeCutoff`, `timeFrom` (when counting starts inside the period), `timeRules`, the calendars people name, each
- * group's `schedule`, and per person `time` (people who use the clock), `absenceDays` (when any) and `calendarId` (when
- * one applies to such a person). Never a `null` and never an empty list, so a person without time facts, a month built
- * without a cutoff (every 07.19 snapshot) and an organization that has not started counting snapshot exactly as in
- * 07.19, and the Confirm of such a month still matches its hash.
+ * end, organization yesterday); Confirm passes the snapshot's own, the agent the asker's yesterday) the time facts join
+ * the snapshot (`loadTimeSnapshot`): `timeCutoff`, each group's `schedule`, the calendars people name, and per person
+ * `absenceDays` (when any) and `calendarId` (when it matters). Review HI-03: approved absences and holidays are not
+ * clock data, so they reach pay whether or not the clock counts; only once `hr_settings.clock_from` is set on or before
+ * the period's last day do `timeRules`, `timeFrom` (when counting starts inside the period) and per person `time` (people
+ * who use the clock, with their own start, HI-01) join. Never a `null` and never an empty list, so a month built
+ * without a cutoff (every 07.19 snapshot) snapshots exactly as in 07.19 and the Confirm of such a month still matches
+ * its hash; a month built with a cutoff can later be reconciled (an absence decided after the build, the tail after
+ * the cutoff, CR-01).
  */
 export async function loadEngineInput(
   tx: Tx,
@@ -157,33 +162,21 @@ export async function loadEngineInput(
     .where(isNull(hrPayRoutes.archivedAt))
     .orderBy(asc(hrPayRoutes.id));
 
-  // 07.20 (PD-18, PD-31): time facts only with a cutoff, and only once a manager started counting.
-  let time: { cutoff: string; clockFrom: string; facts: TimeFacts } | null = null;
+  // 07.20 (PD-18, PD-31): time facts only with a cutoff. Review HI-03: approved absences and holidays join whenever
+  // there is one; only clock days wait until a manager started counting (`clock_from` on or before the last day).
+  let time: (TimeSnapshot & { cutoff: string }) | null = null;
   if (p.timeCutoff !== undefined) {
     const [settings] = await tx.select({ clockFrom: hrSettings.clockFrom }).from(hrSettings).limit(1);
     const clockFrom = settings?.clockFrom ?? null;
-    if (clockFrom !== null && clockFrom <= last) {
-      const facts = await loadTimeFacts(tx, {
-        personIds: ids,
-        from: first,
-        to: last,
-        cutoff: p.timeCutoff,
-        clockFrom,
-        terms: termsOf,
-      });
-      time = { cutoff: p.timeCutoff, clockFrom, facts };
-    }
+    const snapshot = await loadTimeSnapshot(tx, {
+      personIds: ids,
+      period: p.period,
+      cutoff: p.timeCutoff,
+      clockFrom: clockFrom !== null && clockFrom <= last ? clockFrom : null,
+      terms: termsOf,
+    });
+    time = { ...snapshot, cutoff: p.timeCutoff };
   }
-  const timeKeys = new Map<string, PersonTimeKeys>();
-  for (const id of ids) {
-    const keys = personTimeKeys(time?.facts.people.get(id), time && time.clockFrom > first ? time.clockFrom : first);
-    if (keys) timeKeys.set(id, keys);
-  }
-  const named = new Set([...timeKeys.values()].map((k) => k.calendarId).filter((c): c is string => !!c));
-  const calendars: HrEngineCalendar[] = [...(time?.facts.holidays ?? [])]
-    .filter(([calendarId, dates]) => named.has(calendarId) && dates.length > 0)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([calendarId, dates]) => ({ calendarId, dates: [...dates] }));
 
   return HrEngineInput.parse({
     engineVersion: HR_ENGINE_VERSION,
@@ -203,7 +196,7 @@ export async function loadEngineInput(
         ),
         inputs: inputsOf.get(person.id) ?? null,
         adjustments: adjustmentsOf.get(person.id) ?? [],
-        ...timeKeys.get(person.id),
+        ...time?.keys.get(person.id),
       };
     }),
     groups: groups.map((g) => ({
@@ -234,9 +227,9 @@ export async function loadEngineInput(
     ...(time
       ? {
           timeCutoff: time.cutoff,
-          ...(time.clockFrom > first ? { timeFrom: time.clockFrom } : {}),
-          timeRules: time.facts.rules,
-          ...(calendars.length ? { calendars } : {}),
+          ...(time.timeFrom !== undefined ? { timeFrom: time.timeFrom } : {}),
+          ...(time.timeRules !== undefined ? { timeRules: time.timeRules } : {}),
+          ...(time.calendars.length ? { calendars: time.calendars } : {}),
         }
       : {}),
   });
@@ -304,5 +297,65 @@ function toAdjustment(r: typeof hrLedger.$inferSelect): HrAdjustment {
     currency: r.currency as HrCurrency,
     reason: (r.reason ?? r.breakdown).slice(0, 120),
     correctsMonthId: r.correctsMonthId,
+  };
+}
+
+/** Review HI-03: the time part of a snapshot (see `loadTimeSnapshot`). */
+export interface TimeSnapshot {
+  /** Each person's time keys (`personTimeKeys`); people without any are absent. */
+  keys: Map<string, PersonTimeKeys>;
+  /** The calendars the keys name, with their live holidays inside the period (only those with any). */
+  calendars: HrEngineCalendar[];
+  /** Present only while the clock counts (it marks a counting snapshot for the reconciliation). */
+  timeRules?: HrTimeRules;
+  /** When the clock starts counting inside the period. */
+  timeFrom?: string;
+}
+
+/**
+ * 07.20 (D-25, D-31, PD-02, PD-31), reviews HI-01 and HI-03: the time keys of `personIds` for `period`. `clockFrom` null
+ * = the organization's clock does not count for the period: approved absence days and holidays still load (they are
+ * not clock data), clock days and `time` do not. The month build passes `hr_settings.clock_from` (when on or before the
+ * period's last day); the reconciliation passes the confirmed snapshot's own start, so a later `clock_from` never
+ * reopens a month confirmed before counting started.
+ */
+export async function loadTimeSnapshot(
+  tx: Tx,
+  p: {
+    personIds: readonly string[];
+    period: string;
+    cutoff: string;
+    clockFrom: string | null;
+    terms: ReadonlyMap<string, readonly HrTerms[]>;
+  },
+): Promise<TimeSnapshot & { facts: TimeFacts }> {
+  const { first, last } = periodBounds(p.period);
+  const counting = p.clockFrom !== null;
+  const facts = await loadTimeFacts(tx, {
+    personIds: p.personIds,
+    from: first,
+    to: last,
+    // Not counting: a cutoff before the period, so no clock day is read.
+    cutoff: counting ? p.cutoff : addDays(first, -1),
+    clockFrom: p.clockFrom,
+    terms: p.terms,
+  });
+  const floor = p.clockFrom === null ? null : p.clockFrom > first ? p.clockFrom : first;
+  const keys = new Map<string, PersonTimeKeys>();
+  for (const id of p.personIds) {
+    const k = personTimeKeys(facts.people.get(id), { floor, holidays: facts.holidays });
+    if (k) keys.set(id, k);
+  }
+  const named = new Set([...keys.values()].map((k) => k.calendarId).filter((c): c is string => !!c));
+  const calendars: HrEngineCalendar[] = [...facts.holidays]
+    .filter(([calendarId, dates]) => named.has(calendarId) && dates.length > 0)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([calendarId, dates]) => ({ calendarId, dates: [...dates] }));
+  return {
+    facts,
+    keys,
+    calendars,
+    ...(counting ? { timeRules: facts.rules } : {}),
+    ...(floor !== null && floor > first ? { timeFrom: floor } : {}),
   };
 }

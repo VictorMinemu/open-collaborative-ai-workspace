@@ -131,19 +131,32 @@ export type PersonTimeKeys = Pick<HrEnginePerson, "time" | "absenceDays" | "cale
 
 /**
  * PD-02: a person's time keys in the snapshot, only those that carry information: `time` for someone who uses the
- * clock (even with no day yet), `absenceDays` when any, and `calendarId` when such a person has one. Null for everyone
- * else, who then snapshots exactly as in 07.19. Review HI-01: `time.from` is the person's own clock start when it falls
- * after `floor` (the later of the period's first day and the organization's `clock_from`).
+ * clock (even with no day yet) while the clock counts, `absenceDays` when any, and `calendarId` when the person has a
+ * calendar and it matters (they carry `time` or absences, or it has holidays inside the period). Null for everyone
+ * else, who then snapshots exactly as in 07.19.
+ *
+ * - Review HI-03: `floor` null = the organization's clock does not count for the period: no `time`, but approved
+ *   absences and holidays still reach pay (only clock-derived effects wait for `clock_from`).
+ * - Review HI-01: `time.from` is the person's own clock start when it falls after `floor` (the later of the period's
+ *   first day and the organization's `clock_from`).
  */
-export function personTimeKeys(pt: PersonTime | undefined, floor: string): PersonTimeKeys | null {
+export function personTimeKeys(
+  pt: PersonTime | undefined,
+  opts: { floor: string | null; holidays: ReadonlyMap<string, readonly string[]> },
+): PersonTimeKeys | null {
   if (!pt) return null;
+  const { floor } = opts;
   const absent = pt.absenceDays.length === 0;
-  if (!pt.usesClock && absent) return null;
-  const from = pt.clockStart !== null && pt.clockStart > floor ? { from: pt.clockStart } : {};
+  const clock = floor !== null && pt.usesClock;
+  const from =
+    floor !== null && pt.clockStart !== null && pt.clockStart > floor ? { from: pt.clockStart } : {};
+  const calendar =
+    pt.calendarId !== null && (clock || !absent || (opts.holidays.get(pt.calendarId)?.length ?? 0) > 0);
+  if (!clock && absent && !calendar) return null;
   return {
-    ...(pt.usesClock ? { time: { days: pt.days, ...from } } : {}),
+    ...(clock ? { time: { days: pt.days, ...from } } : {}),
     ...(absent ? {} : { absenceDays: pt.absenceDays }),
-    ...(pt.calendarId !== null ? { calendarId: pt.calendarId } : {}),
+    ...(calendar ? { calendarId: pt.calendarId } : {}),
   };
 }
 

@@ -172,9 +172,9 @@ beforeAll(async () => {
   ).id as string;
   await addTerms(admin, daniId, { effectiveFrom: "2026-01-01", basis: "daily", amountMinor: 7_000 });
 
-  // July is built and confirmed before anyone starts counting: no time cutoff in its snapshot.
+  // July is built and confirmed before anyone starts counting: a cutoff, but no timeRules in its snapshot.
   await build(JULY);
-  expect((await confirm(JULY)).snapshot).not.toHaveProperty("timeCutoff");
+  expect((await confirm(JULY)).snapshot).not.toHaveProperty("timeRules");
 
   await req(admin, "PATCH", "/hr/settings", { clockFrom: "2031-03-01" });
   const { first } = periodBounds(MARCH);
@@ -275,7 +275,7 @@ describe("a correction to a confirmed month settles in the next open month, once
     expect((await monthOf(MARCH)).status).toBe("confirmed");
   });
 
-  it("a month confirmed while clock_from was null (no cutoff in its snapshot) is skipped", async () => {
+  it("clock taps never reach a month confirmed while clock_from was null (no timeRules in its snapshot)", async () => {
     const july = await monthOf(JULY);
     await seedTap("clock_in", "2031-07-07", "09:00");
     await seedTap("clock_out", "2031-07-07", "17:00");

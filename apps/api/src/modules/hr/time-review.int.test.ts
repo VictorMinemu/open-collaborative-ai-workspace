@@ -12,12 +12,14 @@ import {
   setupHr,
   startHrStack,
 } from "../../testing-hr";
+import { runTimeChanged } from "./reconcile";
 import { localTimeToInstant } from "./time-zone";
 
 /**
- * 07.20 code review fixes on the month with time (HI-01; ADR-0055): a person's clock counts from the day they could
- * clock. Real PostgreSQL + pg-boss; past clock events are seeded by the superuser at fixed instants; the build's "now"
- * is a fixed instant (only `Date` is faked, only around the job). Every name and amount is fictional.
+ * 07.20 code review fixes on the month with time (HI-01, HI-03; ADR-0055): approved absences reach pay before the
+ * clock counts, and a person's clock counts from the day they could clock. Real PostgreSQL + pg-boss; past clock events
+ * are seeded by the superuser at fixed instants; the build's "now" is a fixed instant (only `Date` is faked, only
+ * around the job). Every name and amount is fictional.
  */
 
 // biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
@@ -51,6 +53,37 @@ async function at<T>(iso: string, fn: () => Promise<T>): Promise<T> {
     vi.useRealTimers();
   }
 }
+
+/** Approves the month's Confirm card as the admin; returns the month after it. */
+async function confirm(period: string): Promise<Json> {
+  const m = await monthOf(period);
+  const r = await one("select action_hash from app.approval_requests where id = $1", [m.approval_request_id]);
+  const res = await req(admin, "POST", `/approvals/${m.approval_request_id}/decision`, {
+    outcome: "approved",
+    actionHash: r.action_hash,
+  });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  expect((res.body as Json).status).toBe("applied");
+  return monthOf(period);
+}
+
+/** An approved one-day absence, as a manager's decision leaves it (seeded by the superuser). */
+async function approvedAbsence(personId: string, typeKey: string, date: string): Promise<void> {
+  await su.query(
+    `insert into app.hr_absences (organization_id, person_id, type_key, from_date, to_date, status, via,
+                                  requested_by_user_id, decided_by_user_id, decided_at)
+     values ($1, $2, $3, $4, $4, 'approved', 'manager', $5, $5, now())`,
+    [orgId, personId, typeKey, date, adminId],
+  );
+}
+
+/** The `agreed` rows the reconciliation wrote for a month. */
+const timeRows = (monthId: string) =>
+  rows(
+    `select period, person_id, kind, amount_minor::int as amount_minor, currency, reason
+       from app.hr_ledger where corrects_month_id = $1 and source = 'time' order by created_at, id`,
+    [monthId],
+  );
 
 /** Build now → the job (at `now`); returns the proposed month. */
 async function build(period: string, now: string): Promise<Json> {
@@ -143,10 +176,107 @@ afterAll(async () => {
   await stack?.stop();
 });
 
+describe("approved absences reach pay while the clock does not count yet (review HI-03)", () => {
+  /** Monday 27 January 2031, 09:00 in Madrid: the cutoff is Sunday the 26th; `clock_from` (1 March) is later. */
+  const JANUARY = "2031-01";
+  const JANUARY_NOW = "2031-01-27T08:00:00.000Z";
+  /** Monday 3 February 2031, 09:00 in Madrid: the first open period from now is February. */
+  const FEBRUARY_NOW = "2031-02-03T08:00:00.000Z";
+  let ana: string;
+  let teo: string;
+  let january: Json;
+
+  beforeAll(async () => {
+    const member = await addMember(stack, admin, "Ana Ruiz");
+    ana = (
+      await addPerson(admin, {
+        displayName: "Ana Ruiz",
+        userId: member.userId,
+        startDate: "2026-01-01",
+        groupIds: [groupId],
+      })
+    ).id as string;
+    await addTerms(admin, ana, {
+      effectiveFrom: "2026-01-01",
+      basis: "monthly",
+      amountMinor: 100_000,
+      currency: "EUR",
+    });
+    teo = (await addPerson(admin, { displayName: "Teo Dalia", startDate: "2026-01-01", groupIds: [groupId] }))
+      .id as string;
+    await addTerms(admin, teo, {
+      effectiveFrom: "2026-01-01",
+      basis: "daily",
+      amountMinor: 7_000,
+      currency: "EUR",
+      paidVacations: true,
+    });
+    const inputs = await req(admin, "PUT", `/hr/people/${teo}/inputs/${JANUARY}`, {
+      days: [{ from: "2031-01-01", to: "2031-01-31", quantity: "20" }],
+    });
+    expect(inputs.status, JSON.stringify(inputs.body)).toBe(200);
+    await approvedAbsence(ana, "unpaid", "2031-01-15");
+    await approvedAbsence(teo, "vacation", "2031-01-16");
+    january = await build(JANUARY, JANUARY_NOW);
+  }, 120_000);
+
+  it("snapshots the absences with the cutoff, but no clock key", () => {
+    expect(january.snapshot.timeCutoff).toBe("2031-01-26");
+    for (const key of ["timeRules", "timeFrom"]) expect(january.snapshot).not.toHaveProperty(key);
+    expect(personOf(january.snapshot, ana)).not.toHaveProperty("time");
+    expect(personOf(january.snapshot, ana).absenceDays).toEqual([
+      { date: "2031-01-15", typeKey: "unpaid", paid: false, half: false, reducesMonthly: true },
+    ]);
+  });
+
+  it("unpaid leave reduces monthly pay; paid vacation adds to the entered days", () => {
+    expect(linesOf(january.output, ana)).toEqual([
+      { kind: "base", amountMinor: 100_000, breakdown: "1,000.00 EUR monthly", source: "terms" },
+      {
+        kind: "deduction",
+        amountMinor: -4_348,
+        breakdown: "1 unpaid day × 1,000.00 EUR / 23 working days (15 Jan)",
+        source: "time",
+      },
+    ]);
+    expect(linesOf(january.output, teo)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 147_000,
+        breakdown: "20 days × 70.00 + 1 paid vacation day × 70.00 EUR",
+        source: "input",
+      },
+    ]);
+  });
+
+  it("unpaid leave approved after the Confirm settles in the next open month", async () => {
+    const confirmed = await confirm(JANUARY);
+    await approvedAbsence(ana, "unpaid", "2031-01-29");
+    await runTimeChanged(
+      stack.built.core,
+      { organizationId: orgId, personId: ana, from: "2031-01-29", to: "2031-01-29" },
+      new Date(FEBRUARY_NOW),
+    );
+    expect(await timeRows(confirmed.id)).toEqual([
+      {
+        period: "2031-02",
+        person_id: ana,
+        kind: "deduction",
+        amount_minor: -4_348,
+        currency: "EUR",
+        reason: "Time correction for 2031-01",
+      },
+    ]);
+  });
+});
+
 describe("a person's clock counts from the day they could clock (review HI-01)", () => {
   it("records the link day once and keeps it on a re-link", async () => {
     const id = await deductPerson("Lia Moreno");
-    const linked = await one("select user_id, clock_start::text as clock_start from app.hr_people where id = $1", [id]);
+    const linked = await one(
+      "select user_id, clock_start::text as clock_start from app.hr_people where id = $1",
+      [id],
+    );
     expect(linked.clock_start).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     await su.query("update app.hr_people set clock_start = '2031-03-10' where id = $1", [id]);
     await req(admin, "PATCH", `/hr/people/${id}`, { userId: null });

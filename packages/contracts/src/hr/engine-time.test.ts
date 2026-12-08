@@ -260,7 +260,9 @@ describe("computeMonth with time: daily terms on deduct", () => {
       },
     ]);
     // Monthly deduct and hourly terms read the same start: no missed day and scheduled minutes before it.
-    const monthlyOut = computeMonth(month([person({ terms: [monthly()], time: { days, from: "2027-03-15" } })]));
+    const monthlyOut = computeMonth(
+      month([person({ terms: [monthly()], time: { days, from: "2027-03-15" } })]),
+    );
     expect(monthlyOut.lines.filter((l) => l.kind === "deduction").map((l) => l.breakdown)).toEqual([
       "1 missed day × 1,240.00 USD / 23 working days (17 Mar)",
     ]);
@@ -270,7 +272,9 @@ describe("computeMonth with time: daily terms on deduct", () => {
     // 10 weekdays before the 15th and 6 after the cutoff at scheduled 8 h, 6 worked days of 8 h; the 17th pays nothing.
     expect(hourlyOut.lines.map((l) => l.amountMinor)).toEqual([22 * 8 * 300]);
     const allFrom15 = workedUpToCutoff().filter((d) => d.date >= "2027-03-15");
-    expect(computeMonth(month([person({ time: { days: allFrom15, from: "2027-03-15" } })])).anomalies).toEqual([]);
+    expect(
+      computeMonth(month([person({ time: { days: allFrom15, from: "2027-03-15" } })])).anomalies,
+    ).toEqual([]);
   });
 });
 
@@ -693,6 +697,75 @@ describe("computeMonth with time: manual 07.19 inputs win per field (D-25)", () 
     );
     expect(lineView(out)).toEqual([
       { kind: "base", amountMinor: 30000, breakdown: "100 h × 3.00 USD", source: "input" },
+    ]);
+  });
+
+  it("adds approved paid absences and calendar holidays to manual daily days without the clock (review HI-03)", () => {
+    const out = computeMonth(
+      month(
+        [
+          person({
+            terms: [terms({ paidVacations: true, paidHolidays: true })],
+            calendarId: CAL,
+            absenceDays: [
+              absence("2027-03-03", "vacation", true),
+              absence("2027-03-04", "unpaid", false),
+              absence("2027-03-05", "sick", true, { half: true }),
+              // The manual vacation of the 10th wins on its own date: paid once.
+              absence("2027-03-10", "vacation", true),
+            ],
+            inputs: inputs({
+              days: [{ from: "2027-03-01", to: "2027-03-31", quantity: "18" }],
+              absences: [{ date: "2027-03-10", kind: "vacation" }],
+            }),
+          }),
+        ],
+        { calendars: [{ calendarId: CAL, dates: ["2027-03-19"] }] },
+      ),
+    );
+    expect(lineView(out)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 18 * 7000 + 2 * 7000 + 7000 + 3500,
+        breakdown:
+          "18 days × 70.00 + 2 paid vacation days × 70.00 + 1 paid holiday day × 70.00 + 0.5 paid absence days × 70.00 EUR",
+        source: "input",
+      },
+    ]);
+  });
+
+  it("still asks for the manual days when only approved absences are known (review HI-03)", () => {
+    const out = computeMonth(
+      month([
+        person({
+          terms: [terms({ paidVacations: true })],
+          absenceDays: [absence("2027-03-03", "vacation", true)],
+        }),
+      ]),
+    );
+    expect(out.lines).toEqual([]);
+    expect(out.anomalies.map((a) => a.code)).toEqual(["input_missing"]);
+  });
+
+  it("adds approved paid vacation at scheduled hours to manual hours without the clock (review HI-03, D-43)", () => {
+    const out = computeMonth(
+      month([
+        person({
+          groupIds: [G_MONITOR],
+          terms: [hourly({ paidVacations: true, weeklyMinutes: 2200 })],
+          absenceDays: [absence("2027-03-03", "vacation", true)],
+          inputs: inputs({ hours: [{ from: "2027-03-01", to: "2027-03-31", quantity: "100.5" }] }),
+        }),
+      ]),
+    );
+    // 2200 weekly minutes over 5 days = 440 min (7 h 20 min) a day; 100.5 h + 7 h 20 min at 3.00 = 323.50 USD.
+    expect(lineView(out)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 32350,
+        breakdown: "100.5 h × 3.00 + 7 h 20 min paid vacation × 3.00 USD",
+        source: "input",
+      },
     ]);
   });
 
