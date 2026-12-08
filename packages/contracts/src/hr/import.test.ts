@@ -8,6 +8,9 @@ import {
   HrImportTemplate,
   type HrImportWorkbook,
   importNameKey,
+  normalizeImportAmount,
+  normalizeImportDate,
+  normalizeImportPeriod,
 } from "./import";
 
 // Fictional data only (no real names or amounts).
@@ -305,5 +308,124 @@ describe("client ids resolve only to snapshot ids (security review)", () => {
       { sheet: 1, row: 3, code: "group_unknown" },
       { sheet: 1, row: 3, code: "route_unknown" },
     ]);
+  });
+});
+
+describe("normalizers: read exactly or refuse, never guess (D-25, PD-12)", () => {
+  it.each([
+    ["1180.5", "USD", ".", { ok: true, value: 124050 }],
+    ["1.240,50", "EUR", ",", { ok: true, value: 124050 }],
+    ["1,240.50", "USD", ".", { ok: true, value: 124050 }],
+    ["1,234,567.89", "USD", ".", { ok: true, value: 123456789 }],
+    ["1.234.567", "CLP", ",", { ok: true, value: 1234567 }],
+    ["1180,5", "USD", ",", { ok: true, value: 124050 }],
+    ["-1,240.00", "USD", ".", { ok: true, value: -124000 }],
+    ["1240.505", "USD", ".", { ok: false, code: "amount_precision" }],
+    ["1180.5", "JPY", ".", { ok: false, code: "amount_precision" }],
+    ["1240.500", "USD", ".", { ok: true, value: 124050 }],
+    ["1180.0", "JPY", ".", { ok: true, value: 1180 }],
+    ["12abc", "USD", ".", { ok: false, code: "amount_invalid" }],
+    ["-50", "USD", ".", { ok: true, value: -5000 }],
+    ["", "USD", ".", { ok: false, code: "amount_missing" }],
+    ["   ", "USD", ".", { ok: false, code: "amount_missing" }],
+    ["1,18", "USD", ".", { ok: false, code: "amount_invalid" }],
+    ["1180.5", "USD", ",", { ok: false, code: "amount_invalid" }],
+    ["1,1,80", "USD", ".", { ok: false, code: "amount_invalid" }],
+    ["1.180.5", "USD", ".", { ok: false, code: "amount_invalid" }],
+    ["1e3", "USD", ".", { ok: false, code: "amount_invalid" }],
+    [".5", "USD", ".", { ok: false, code: "amount_invalid" }],
+    ["5.", "USD", ".", { ok: false, code: "amount_invalid" }],
+    ["+5", "USD", ".", { ok: false, code: "amount_invalid" }],
+    ["NaN", "USD", ".", { ok: false, code: "amount_invalid" }],
+    ["99999999999999999999", "USD", ".", { ok: false, code: "amount_invalid" }],
+    ["1180.1000000000001", "USD", ".", { ok: false, code: "amount_precision" }],
+  ] as const)("normalizeImportAmount(%j, %s, %j)", (text, currency, sep, expected) => {
+    expect(normalizeImportAmount(text, currency, sep)).toEqual(expected);
+  });
+
+  it.each([
+    ["2025-04", { ok: true, value: "2025-04" }],
+    [" 2025-04 ", { ok: true, value: "2025-04" }],
+    ["2025-04-17", { ok: true, value: "2025-04" }],
+    ["04/2025", { ok: true, value: "2025-04" }],
+    ["4/2025", { ok: true, value: "2025-04" }],
+    ["April 2025", { ok: false, code: "period_invalid" }],
+    ["2025-13", { ok: false, code: "period_invalid" }],
+    ["13/2025", { ok: false, code: "period_invalid" }],
+    ["2025-02-30", { ok: false, code: "period_invalid" }],
+    ["2025/04", { ok: false, code: "period_invalid" }],
+    ["", { ok: false, code: "period_missing" }],
+  ] as const)("normalizeImportPeriod(%j)", (text, expected) => {
+    expect(normalizeImportPeriod(text)).toEqual(expected);
+  });
+
+  it.each([
+    ["2025-03-01", { ok: true, value: "2025-03-01" }],
+    ["01/03/2025", { ok: false, code: "date_invalid" }],
+    ["2025-02-30", { ok: false, code: "date_invalid" }],
+    ["2025-3-1", { ok: false, code: "date_invalid" }],
+    ["", { ok: false, code: "date_missing" }],
+  ] as const)("normalizeImportDate(%j)", (text, expected) => {
+    expect(normalizeImportDate(text)).toEqual(expected);
+  });
+
+  it("importNameKey: one key for spacing, case and NFC vs NFD input", () => {
+    expect(importNameKey("  Lina   Sol ")).toBe(importNameKey("lina sol"));
+    const nfc = "Lína Sol".normalize("NFC");
+    const nfd = "Lína Sol".normalize("NFD");
+    expect(nfc).not.toBe(nfd);
+    expect(importNameKey(nfd)).toBe(importNameKey(nfc));
+  });
+
+  it("an unparsable monthly cell becomes a row error with sheet, row and code", () => {
+    const wb = workbook();
+    wb.sheets[1]?.rows.push(["Lina Sol", "2025-04", "Salary", "12abc"]);
+    wb.sheets[1]?.rows.push(["Lina Sol", "April 2025", "Salary", "10"]);
+    wb.sheets[1]?.rows.push(["Lina Sol", "2025-04", "Salary", "10.001"]);
+    wb.sheets[1]?.rows.push(["Lina Sol", "2025-04", "Salary", "10", "an unmapped cell"]);
+    const preview = buildImportPreview(input({ workbook: wb }));
+    expect(preview.errors).toEqual([
+      { sheet: 2, row: 4, code: "amount_invalid" },
+      { sheet: 2, row: 5, code: "period_invalid" },
+      { sheet: 2, row: 6, code: "amount_precision" },
+    ]);
+    expect(preview.counts.lines).toBe(3);
+  });
+
+  it("a people row with a day/month date or a bad currency is refused, not guessed", () => {
+    const wb = workbook();
+    const people = wb.sheets[0];
+    if (!people) throw new Error("fixture");
+    people.rows = [
+      ["Lina Sol", "01/03/2025", "LatAm", "1180", "USD"],
+      ["Omar Rey", "2025-03-01", "LatAm", "1180", "Dollars"],
+    ];
+    const preview = buildImportPreview(
+      input({
+        workbook: wb,
+        resolutions: { "lina sol": { action: "create" }, "omar rey": { action: "create" } },
+      }),
+    );
+    expect(preview.errors).toEqual([
+      { sheet: 1, row: 2, code: "date_invalid" },
+      { sheet: 1, row: 3, code: "currency_invalid" },
+    ]);
+    expect(preview.terms).toEqual([]);
+  });
+
+  it("text amounts with a decimal comma read exactly", () => {
+    const wb = workbook();
+    const monthly = wb.sheets[1];
+    if (!monthly) throw new Error("fixture");
+    monthly.rows = [["Lina Sol", "04/2025", "Salary", "1.240,50"]];
+    const people = wb.sheets[0];
+    if (!people) throw new Error("fixture");
+    people.rows = [["Lina Sol", "2025-03-01", "LatAm", "1.240,50", "USD"]];
+    const m = HrImportMapping.parse({ ...mapping(), decimalSeparator: "," });
+    const preview = buildImportPreview(input({ workbook: wb, mapping: m }));
+    expect(preview.errors).toEqual([]);
+    expect(preview.terms[0]?.amountMinor).toBe(124050);
+    expect(preview.periods[0]?.lines[0]?.amountMinor).toBe(124050);
+    expect(preview.periods[0]?.period).toBe("2025-04");
   });
 });
