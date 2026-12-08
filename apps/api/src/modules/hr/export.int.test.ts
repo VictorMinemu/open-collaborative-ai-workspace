@@ -305,7 +305,9 @@ describe("the Payouts sheet says who was paid and who confirmed receipt; funding
       "Received",
     ]);
     const body = payouts.rows.slice(1);
-    expect(body.map((r) => [r[0]!.value, r[1]!.value, r[2]!.value, r[3]!.value, r[4]!.value, r[6]!.value])).toEqual([
+    expect(
+      body.map((r) => [r[0]!.value, r[1]!.value, r[2]!.value, r[3]!.value, r[4]!.value, r[6]!.value]),
+    ).toEqual([
       ["Kai Dunn", "Provider: US/MX", 700, "USD", "Paid", "No account"],
       ["Lina Sol", "Provider: US/MX", 1180, "USD", "Paid", "Received"],
       ["Sara Llull", "Spain direct", 1540, "EUR", "Pending", null],

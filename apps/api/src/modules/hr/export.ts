@@ -1,5 +1,5 @@
 import { HR_CURRENCIES, type HrCurrency, HrEngineOutput, type HrLine, type Totals } from "@ocw/contracts";
-import { hrMonths, hrPayouts, hrPayRoutes, hrPeople, type Tx } from "@ocw/db";
+import { hrFundings, hrFxRates, hrMonths, hrPayouts, hrPayRoutes, hrPeople, type Tx } from "@ocw/db";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import ExcelJS from "exceljs";
 import { HttpError, notFound } from "../../lib/errors";
@@ -136,6 +136,33 @@ export function notBuilt(): HttpError {
   return new HttpError(409, "not_built", "This month has not been built yet; build it first");
 }
 
+/** A funding's status in the panel's words. */
+const FUNDING_STATUS: Record<FundingRow["status"], string> = {
+  awaiting_rate: "Waiting for a rate",
+  pending: "Pending",
+  sent: "Sent",
+  received: "Received",
+  problem: "Problem",
+  void: "Cancelled",
+};
+
+/** A paid payout's receipt in the panel's words (`hr-format.ts` `receiptLabel`); nothing before it is paid. */
+function receivedWord(p: PayoutRow, hasAccount: boolean): string | null {
+  if (p.status !== "paid") return null;
+  if (p.receiptStatus === "received") return "Received";
+  if (p.receiptStatus === "problem") return "Problem reported";
+  return hasAccount ? "Waiting" : "No account";
+}
+
+type PayoutRow = typeof hrPayouts.$inferSelect;
+type FundingRow = typeof hrFundings.$inferSelect;
+type RateRow = Pick<typeof hrFxRates.$inferSelect, "id" | "base" | "quote" | "rate" | "rateAt">;
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** `2026-12-24T08:00:00.000Z` → `2026-12-24 08:00` (a text, as the rate's source gave its time). */
+const utcMinute = (at: string) => new Date(at).toISOString().slice(0, 16).replace("T", " ");
+
 /** `GET /hr/months/:period/export.xlsx` (managers, under the HR lens): the month row, or 404 / 409. */
 export async function exportableMonth(tx: Tx, period: string): Promise<MonthRow> {
   const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.period, period)).limit(1);
@@ -144,7 +171,23 @@ export async function exportableMonth(tx: Tx, period: string): Promise<MonthRow>
   return month;
 }
 
-/** The workbook of one month (see the file comment): one query per table, nothing summed but by the engine. */
+/** The funding at the foot of a via route's sheet: what was sent, at which rate, and how far it got. */
+function addFundingFoot(ws: ExcelJS.Worksheet, f: FundingRow, rate: RateRow | undefined): void {
+  const amount = (minor: number | null) => (minor === null ? null : money(minor, f.currency));
+  addRow(ws, []);
+  addHeader(ws, ["Funding"]);
+  addRow(ws, ["Amount sent", amount(f.totalMinor), f.currency]);
+  addRow(ws, ["Counter-value", amount(f.counterValueMinor), f.currency]);
+  addRow(ws, ["Commission", amount(f.commissionMinor), f.currency]);
+  addRow(ws, ["Rate", rate ? `1 ${rate.base} = ${rate.rate} ${rate.quote}` : "No rate yet"]);
+  addRow(ws, ["Rate time (UTC)", rate ? utcMinute(rate.rateAt) : null]);
+  addRow(ws, ["Status", FUNDING_STATUS[f.status]]);
+}
+
+/**
+ * The workbook of one month (see the file comment). Bounded work: one query per table (payouts, fundings, rates,
+ * routes, people), whatever the headcount; nothing summed but by the engine.
+ */
 export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffer> {
   if (month.output === null) throw notBuilt();
   const output = HrEngineOutput.parse(month.output);
@@ -153,6 +196,25 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
     .select()
     .from(hrPayouts)
     .where(and(eq(hrPayouts.monthId, month.id), ne(hrPayouts.status, "void")));
+  const fundings = await tx
+    .select()
+    .from(hrFundings)
+    .where(and(eq(hrFundings.monthId, month.id), ne(hrFundings.status, "void")));
+  const rateIds = [...new Set(fundings.map((f) => f.fxRateId).filter((id): id is string => id !== null))];
+  const rates = rateIds.length
+    ? await tx
+        .select({
+          id: hrFxRates.id,
+          base: hrFxRates.base,
+          quote: hrFxRates.quote,
+          rate: hrFxRates.rate,
+          rateAt: hrFxRates.rateAt,
+        })
+        .from(hrFxRates)
+        .where(inArray(hrFxRates.id, rateIds))
+    : [];
+  const rateById = new Map(rates.map((r) => [key(r.id), r]));
+  const fundingOf = new Map(fundings.map((f) => [key(f.routeId), f]));
 
   const routeIds = [...new Set([...output.routes.map((r) => r.routeId), ...payouts.map((p) => p.routeId)])];
   const routeRows = routeIds.length
@@ -165,17 +227,21 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
   const nameOfRoute = (id: string) => routeName.get(key(id)) ?? "Route";
 
   const personIds = [
-    ...new Set(output.lines.map((l) => l.personId).filter((id): id is string => id !== null)),
+    ...new Set([
+      ...output.lines.map((l) => l.personId).filter((id): id is string => id !== null),
+      ...payouts.map((p) => p.personId),
+    ]),
   ];
   const peopleRows = personIds.length
     ? await tx
-        .select({ id: hrPeople.id, displayName: hrPeople.displayName })
+        .select({ id: hrPeople.id, displayName: hrPeople.displayName, userId: hrPeople.userId })
         .from(hrPeople)
         .where(inArray(hrPeople.id, personIds))
     : [];
-  const personName = new Map(peopleRows.map((p) => [key(p.id), p.displayName]));
+  const people = new Map(peopleRows.map((p) => [key(p.id), p]));
   const nameOfPerson = (id: string | null) =>
-    id === null ? "—" : (personName.get(key(id)) ?? "Unknown person");
+    id === null ? "—" : (people.get(key(id))?.displayName ?? "Unknown person");
+  const hasAccount = (id: string) => (people.get(key(id))?.userId ?? null) !== null;
 
   const wb = new ExcelJS.Workbook();
   wb.creator = "OCW HR";
@@ -195,13 +261,14 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
   }
   summary.columns = [{ width: 24 }, { width: 10 }, { width: 16 }];
 
-  // One sheet per route, in the engine's order, then the lines without a route.
-  const groups: Array<{ name: string; lines: HrLine[] }> = output.routes.map((r) => ({
+  // One sheet per route, in the engine's order (its funding at the foot), then the lines without a route.
+  const groups: Array<{ name: string; routeId: string | null; lines: HrLine[] }> = output.routes.map((r) => ({
     name: nameOfRoute(r.routeId),
+    routeId: r.routeId,
     lines: output.lines.filter((l) => l.routeId !== null && key(l.routeId) === key(r.routeId)),
   }));
   const unrouted = output.lines.filter((l) => l.routeId === null);
-  if (unrouted.length) groups.push({ name: "Not on a route", lines: unrouted });
+  if (unrouted.length) groups.push({ name: "Not on a route", routeId: null, lines: unrouted });
   const names = sheetNames(groups.map((g) => g.name));
   groups.forEach((group, i) => {
     const ws = wb.addWorksheet(names[i]);
@@ -215,17 +282,21 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
         l.currency,
       ]);
     }
+    const funding = group.routeId === null ? undefined : fundingOf.get(key(group.routeId));
+    if (funding) {
+      addFundingFoot(ws, funding, funding.fxRateId ? rateById.get(key(funding.fxRateId)) : undefined);
+    }
     ws.columns = [{ width: 24 }, { width: 14 }, { width: 60 }, { width: 16 }, { width: 10 }];
   });
 
-  // Payouts: who is paid what, on which route, and how far it got.
+  // Payouts: who is paid what, on which route, how far it got and whether the person confirmed receipt.
   const sheet = wb.addWorksheet("Payouts");
-  addHeader(sheet, ["Person", "Route", "Amount", "Currency", "Status", "Paid at (UTC)"]);
+  addHeader(sheet, ["Person", "Route", "Amount", "Currency", "Status", "Paid at (UTC)", "Received"]);
   const sorted = [...payouts].sort(
     (a, b) =>
-      nameOfRoute(a.routeId).localeCompare(nameOfRoute(b.routeId)) ||
-      a.payeeLabel.localeCompare(b.payeeLabel) ||
-      a.id.localeCompare(b.id),
+      cmp(nameOfRoute(a.routeId), nameOfRoute(b.routeId)) ||
+      cmp(a.payeeLabel, b.payeeLabel) ||
+      cmp(a.id, b.id),
   );
   for (const p of sorted) {
     addRow(sheet, [
@@ -235,9 +306,18 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
       p.currency,
       PAYOUT_STATUS[p.status] ?? p.status,
       p.paidAt === null ? null : { date: new Date(p.paidAt) },
+      receivedWord(p, hasAccount(p.personId)),
     ]);
   }
-  sheet.columns = [{ width: 24 }, { width: 24 }, { width: 16 }, { width: 10 }, { width: 12 }, { width: 18 }];
+  sheet.columns = [
+    { width: 24 },
+    { width: 24 },
+    { width: 16 },
+    { width: 10 },
+    { width: 12 },
+    { width: 18 },
+    { width: 18 },
+  ];
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
