@@ -3,7 +3,19 @@ import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "@/lib/api";
 import { fileToBase64, importErrorText } from "@/lib/hr-import-queries";
 import { emptyDraft, type MappingDraft } from "./import-steps";
-import { ImportFromExcelLinkView, isDmRefusal, previewBody, uploadRoute } from "./import-wizard";
+import {
+  ALREADY_IMPORTED_LINE,
+  applyOutcome,
+  applyVars,
+  DISCARD_QUESTION,
+  ImportFromExcelLinkView,
+  isDmRefusal,
+  OWN_RECORD_LINE,
+  PREVIEW_CHANGED_LINE,
+  previewBody,
+  resolutionsFor,
+  uploadRoute,
+} from "./import-wizard";
 
 /** 07.21-16 (D-25, D-42, PD-12, PD-14): the import wizard's decisions, without a browser. */
 
@@ -99,5 +111,45 @@ describe("files and errors in words", () => {
     expect(importErrorText(new ApiRequestError(429, "busy", "x"))).toBe(
       "The server is reading other files. Try again in a minute.",
     );
+  });
+});
+
+describe("Confirm applies exactly the preview", () => {
+  it("sends the shown preview's hash", () => {
+    expect(applyVars({ importId: ID(1), previewHash: "b".repeat(64) })).toEqual({
+      importId: ID(1),
+      previewHash: "b".repeat(64),
+    });
+  });
+
+  it("each refusal in words; only a changed preview offers a new one", () => {
+    expect(applyOutcome(new ApiRequestError(409, "preview_changed", "x"))).toEqual({
+      kind: "refused",
+      line: PREVIEW_CHANGED_LINE,
+      canRepreview: true,
+    });
+    expect(PREVIEW_CHANGED_LINE).toBe("Something changed since this preview. Make a new preview.");
+    expect(applyOutcome(new ApiRequestError(403, "own_record", "x"))).toEqual({
+      kind: "refused",
+      line: OWN_RECORD_LINE,
+      canRepreview: false,
+    });
+    expect(OWN_RECORD_LINE).toBe("You can't import your own pay; another HR manager has to.");
+    expect(applyOutcome(new ApiRequestError(409, "already_imported", "x"))).toMatchObject({
+      line: ALREADY_IMPORTED_LINE,
+      canRepreview: false,
+    });
+    expect(ALREADY_IMPORTED_LINE).toBe("This file was already imported.");
+    expect(DISCARD_QUESTION).toBe("Discard this import?");
+  });
+
+  it("only choices for names the API listed are sent; nothing is guessed", () => {
+    const chosen = {
+      "lina sol": { action: "existing", personId: ID(5) },
+      gone: { action: "create" },
+    } as const;
+    expect(resolutionsFor([{ key: "lina sol" }, { key: "new hire" }], chosen)).toEqual({
+      "lina sol": { action: "existing", personId: ID(5) },
+    });
   });
 });
