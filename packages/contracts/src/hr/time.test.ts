@@ -550,7 +550,9 @@ describe("HR time · the team week (D-33, 07.20-16)", () => {
       rows: [
         {
           ...row,
-          cells: row?.cells.map((c) => (c.leave ? { ...c, leave: { ...c.leave, status: "rejected" } } : c)),
+          cells: row?.cells.map((c) =>
+            c.leave ? { ...c, leave: { ...(c.leave as object), status: "rejected" } } : c,
+          ),
         },
       ],
     };

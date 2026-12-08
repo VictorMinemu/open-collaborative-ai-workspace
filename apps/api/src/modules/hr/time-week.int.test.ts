@@ -36,6 +36,7 @@ let ana: { client: TestClient; userId: string; personId: string };
 let ben: { client: TestClient; userId: string; personId: string };
 let caraId: string;
 let benFriOut: string;
+let benMonOut: string;
 
 const rows = async (q: string, params: unknown[] = []) => (await su.query(q, params)).rows as Json[];
 const week = (as: TestClient, query = "") => as.request("GET", `/api/v1/hr/time/week${query}`);
@@ -147,7 +148,8 @@ beforeAll(async () => {
   // Ben: Mon-Wed 09:00-17:00, Thu a vacation still waiting, Fri 09:00-13:00.
   for (const d of [MON, TUE, WED]) {
     await seed(ben.personId, "clock_in", d, "09:00", MADRID);
-    await seed(ben.personId, "clock_out", d, "17:00", MADRID);
+    const out = await seed(ben.personId, "clock_out", d, "17:00", MADRID);
+    if (d === MON) benMonOut = out;
   }
   await absence(ben.personId, "vacation", THU, "requested");
   await seed(ben.personId, "clock_in", FRI, "09:00", MADRID);
@@ -223,7 +225,7 @@ describe("GET /hr/time/week (D-33, D-20)", () => {
       personId: ben.personId,
       date: MON,
       add: [{ kind: "clock_out", time: "17:30" }],
-      voidIds: [],
+      voidIds: [benMonOut],
       reason: "Stayed for the release",
     });
     expect(manager.status, JSON.stringify(manager.body)).toBe(200);

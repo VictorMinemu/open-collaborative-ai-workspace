@@ -7,6 +7,7 @@ import {
   HrMyTime,
   HrTimeCorrection,
   HrTimeDayView,
+  HrTimeWeek,
   topic,
 } from "@ocw/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,7 +26,25 @@ export const hrTimeKeys = {
   mine: (weekOf: string | null) => [...hrKeys.all, "time", "mine", weekOf ?? "current"] as const,
   day: (personId: string | null, date: string) =>
     [...hrKeys.all, "time", "day", personId ?? "me", date] as const,
+  week: (q: TimeWeekQuery) =>
+    [
+      ...hrKeys.all,
+      "time",
+      "week",
+      q.start ?? "current",
+      q.groupId ?? "all",
+      q.only ?? "all",
+      q.personId ?? "all",
+    ] as const,
 };
+
+/** The team week asked for (null = the organization's current week, everyone, no filter). */
+export interface TimeWeekQuery {
+  start: string | null;
+  groupId: string | null;
+  personId: string | null;
+  only: "anomalies" | "missing" | null;
+}
 
 /** A correction as the dialog sends it (`personId` only in manager mode; `nextDay` only when true). */
 export interface CorrectionBody {
@@ -61,6 +80,29 @@ export function useTimeDay(personId: string | null, date: string | null) {
       return api.get(`/api/v1/hr/time/day?${q}`, { schema: HrTimeDayView, signal });
     },
     retry: noRetryOn4xx,
+  });
+}
+
+/**
+ * `GET /hr/time/week` (managers): the team's week as the server derives it; under `hrTimeKeys.all`, so a correction or
+ * a decision (`invalidateTime`) refetches it.
+ */
+export function useTimeWeek(q: TimeWeekQuery) {
+  return useQuery({
+    queryKey: hrTimeKeys.week(q),
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams({
+        ...(q.start ? { start: q.start } : {}),
+        ...(q.groupId ? { groupId: q.groupId } : {}),
+        ...(q.personId ? { personId: q.personId } : {}),
+        ...(q.only ? { only: q.only } : {}),
+      });
+      const query = params.size > 0 ? `?${params}` : "";
+      return api.get(`/api/v1/hr/time/week${query}`, { schema: HrTimeWeek, signal });
+    },
+    retry: noRetryOn4xx,
+    refetchOnWindowFocus: true,
+    placeholderData: (prev) => prev,
   });
 }
 

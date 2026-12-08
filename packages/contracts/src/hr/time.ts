@@ -556,3 +556,95 @@ export const HrMyTime = z.strictObject({
   pending: z.array(HrTimeCorrection).max(10),
 });
 export type HrMyTime = z.infer<typeof HrMyTime>;
+
+// ── The team week (D-33, 07.20-16) ─────────────────────────────────────────────────────────────────────────────────
+
+/** The most people `GET /hr/time/week` answers. */
+export const HR_TIME_WEEK_MAX_ROWS = 2000;
+
+const isMonday = (date: string): boolean => {
+  try {
+    return isoWeekday(date) === 1;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * `GET /hr/time/week?start&groupId&personId&only` (managers): `start` is a Monday (omitted = the organization's
+ * current week); `only` keeps the rows with an anomaly or with a missing clock-out. No duration is ever taken.
+ */
+export const HrTimeWeekQuery = z.strictObject({
+  start: IsoDate.refine(isMonday, { message: "the week starts on a Monday" }).optional(),
+  groupId: Id.optional(),
+  personId: Id.optional(),
+  only: z.enum(["anomalies", "missing"]).optional(),
+});
+export type HrTimeWeekQuery = z.infer<typeof HrTimeWeekQuery>;
+
+/**
+ * A cell's state, said in words by the panel: `missing_out` a past day left open; `no_entry` a scheduled past day with
+ * nothing recorded once the organization counts (PD-31); `leave` / `holiday` a day off for that reason; `off` nothing
+ * expected or nothing to say; `future` from today on with nothing yet; `working_now` / `on_break_now` the live session.
+ */
+export const HrTimeCellState = z.enum([
+  "worked",
+  "missing_out",
+  "no_entry",
+  "leave",
+  "holiday",
+  "off",
+  "future",
+  "working_now",
+  "on_break_now",
+]);
+export type HrTimeCellState = z.infer<typeof HrTimeCellState>;
+
+/** One person-day of the team week; every number is the server's. */
+export const HrTimeCell = z.strictObject({
+  date: IsoDate,
+  state: HrTimeCellState,
+  /** Worked minutes (a live session counted to now, a day left open to its last tap); null with no activity. */
+  workedMinutes: DayMinutes.nullable(),
+  /** What the schedule expects that day, less holidays and approved leave. */
+  expectedMinutes: DayMinutes,
+  anomalies: z.array(HrTimeAnomalyCode).max(7),
+  /** Requested or approved time off covering the day. */
+  leave: z
+    .strictObject({
+      typeKey: z.string().regex(/^[a-z][a-z0-9_]{1,31}$/),
+      label: Name(40),
+      half: z.boolean(),
+      status: z.enum(["requested", "approved"]),
+    })
+    .nullable(),
+  holiday: Name(80).nullable(),
+  /** An applied correction changed this day (Pitfall 12: visible in the grid). */
+  corrected: z.boolean(),
+  /** A correction of this day waits for a manager. */
+  review: z.boolean(),
+});
+export type HrTimeCell = z.infer<typeof HrTimeCell>;
+
+export const HrTimeWeekRow = z.strictObject({
+  personId: Id,
+  displayName: Name(120),
+  /** PD-02: the person uses the clock (an account or any event); otherwise no day ever reads `no_entry`. */
+  usesClock: z.boolean(),
+  cells: z.array(HrTimeCell).length(7),
+  totalMinutes: Minutes,
+  expectedMinutes: Minutes,
+  /** D-24: only for a finished week once the organization counts (PD-31). */
+  deviation: z.enum(["hours_over", "hours_under"]).nullable(),
+});
+export type HrTimeWeekRow = z.infer<typeof HrTimeWeekRow>;
+
+/** `GET /hr/time/week`: the week's seven days and one row per person, by name then id. */
+export const HrTimeWeek = z.strictObject({
+  start: IsoDate,
+  /** The organization's today. */
+  today: IsoDate,
+  days: z.array(IsoDate).length(7),
+  rows: z.array(HrTimeWeekRow).max(HR_TIME_WEEK_MAX_ROWS),
+});
+export type HrTimeWeek = z.infer<typeof HrTimeWeek>;
