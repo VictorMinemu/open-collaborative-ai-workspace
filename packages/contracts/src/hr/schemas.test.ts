@@ -36,6 +36,7 @@ import {
   Period,
   TimeOfDay,
 } from "./schemas";
+import { HrTimeAnomalyCode } from "./time";
 
 const ID = {
   a: "0197a1b2-0000-7000-8000-000000000001",
@@ -713,6 +714,7 @@ describe("07.20 time vocabulary and optional fields (D-24, D-31, PD-02, PD-28)",
       "hours_under",
       "invalid_sequence",
     ]);
+    expect(HrAnomalyCode.options.slice(-7)).toEqual(HrTimeAnomalyCode.options);
     expect(HrAnomalyCode.options.slice(0, 2)).toEqual(["no_terms", "no_route"]);
     expect(HrAnomalyCode.options).toHaveLength(19);
     expect(HrLineSource.options.at(-1)).toBe("time");

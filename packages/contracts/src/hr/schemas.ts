@@ -12,14 +12,7 @@ import {
   QuantityString,
   Totals,
 } from "./money";
-import {
-  HrBreakType,
-  HrDailyMinutes,
-  HrTimeAnomalyCode,
-  HrTimeRules,
-  HrWeeklyMinutes,
-  HrWorkDays,
-} from "./time";
+import { HrBreakType, HrDailyMinutes, HrTimeRules, HrWeeklyMinutes, HrWorkDays } from "./time";
 
 /**
  * Phase 07.19 (D-02 … D-08, D-20, D-22, D-24, D-26, D-27, D-39, D-40; ADR-0054): the HR vocabulary every tier shares
@@ -97,7 +90,13 @@ export const HrAnomalyCode = z.enum([
   "raise_currency_mismatch",
   "hours_span_rate_change",
   "raise_due",
-  ...HrTimeAnomalyCode.options,
+  "no_entry",
+  "unclosed_day",
+  "long_day",
+  "long_break",
+  "hours_over",
+  "hours_under",
+  "invalid_sequence",
 ]);
 export type HrAnomalyCode = z.infer<typeof HrAnomalyCode>;
 
