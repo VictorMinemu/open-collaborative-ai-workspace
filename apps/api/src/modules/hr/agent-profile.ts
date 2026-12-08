@@ -43,8 +43,19 @@ export interface HrProfileContext {
   eventId: string;
 }
 
+/**
+ * The answer and whether it carries text someone other than the asker wrote (code review CR-01): a read of another
+ * person's profile with any value given. The route then claims the call as untrusted output, so the turn is tainted
+ * (side-effecting calls such as `ocw_hr_ask` are refused and proposals warn). The asker's own profile, a proposal and a
+ * profile with nothing given yet are the platform's own text.
+ */
+export interface HrProfileAnswer {
+  answer: HrToolAnswer;
+  untrustedOutput: boolean;
+}
+
 export interface HrProfileAgent {
-  profile(tx: Tx, asker: ProfileAsker, body: HrProfileBody, ctx: HrProfileContext): Promise<HrToolAnswer>;
+  profile(tx: Tx, asker: ProfileAsker, body: HrProfileBody, ctx: HrProfileContext): Promise<HrProfileAnswer>;
 }
 
 const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
@@ -134,67 +145,86 @@ export function createHrProfileAgent(core: Core, perms: PermissionService): HrPr
     }
   }
 
+  const trusted = (answer: HrToolAnswer): HrProfileAnswer => ({ answer, untrustedOutput: false });
+
   return {
     async profile(tx, asker, body, ctx) {
-      // 07.19 D-36: personal data only in the asker's own 1:1 DM with the agent.
-      if (!asker.dm) return no("personal_dm_only");
-      const [own] = await tx
-        .select({ id: hrPeople.id, displayName: hrPeople.displayName })
-        .from(hrPeople)
-        .where(eq(hrPeople.userId, asker.userId))
-        .limit(1);
-      const subjectId = body.personId ?? own?.id ?? null;
-      if (subjectId === null) return { ok: true, text: NO_RECORD_TEXT, personal: false };
-      const isOwn = own !== undefined && sameId(own.id, subjectId);
-      // Someone else's profile is a manager's (never a hint whether that person exists).
-      if (!isOwn && !(await decideHr(tx, perms, asker.userId, "hr.manage"))) return no("manager_only");
-
-      const fields = await profileFields(tx);
-      if (fields.length === 0) return no("profile_no_fields");
-
-      if (body.propose !== undefined) {
-        const values = body.propose;
-        const out = await withSavepoint(
-          tx,
-          async (
-            sp,
-          ): Promise<{ ok: true; proposal: ProfileProposal } | { ok: false; answer: HrToolAnswer }> => {
-            try {
-              const proposal = await proposeProfile(sp, core, {
-                personId: subjectId,
-                values,
-                askerUserId: asker.userId,
-                agentId: ctx.agentId,
-                eventId: ctx.eventId,
-              });
-              return { ok: true, proposal };
-            } catch (err) {
-              const answer = refusalOf(err, fields);
-              if (!answer) throw err;
-              return { ok: false, answer };
-            }
-          },
-          (r) => r.ok,
-        );
-        if (!out.ok) return out.answer;
-        const name = isOwn ? (own?.displayName ?? "") : await nameOf(tx, asker.userId, subjectId);
-        return {
-          ...ok(proposedText({ name, own: isOwn, missing: out.proposal.missing })),
-          approvalId: out.proposal.approvalId,
-        };
-      }
-
-      const read = (isManager: boolean) =>
-        readProfileView(tx, { personId: subjectId, viewerUserId: asker.userId, isManager });
-      try {
-        const view = isOwn ? await read(false) : await withHrLens(tx, perms, asker.userId, () => read(true));
-        return ok(profileText(view, isOwn));
-      } catch (err) {
-        if (err instanceof HttpError && err.statusCode === 404) return no("not_found");
-        throw err;
-      }
+      const out = await answerOf(tx, asker, body, ctx);
+      return "untrustedOutput" in out ? out : trusted(out);
     },
   };
+
+  async function answerOf(
+    tx: Tx,
+    asker: ProfileAsker,
+    body: HrProfileBody,
+    ctx: HrProfileContext,
+  ): Promise<HrToolAnswer | HrProfileAnswer> {
+    // 07.19 D-36: personal data only in the asker's own 1:1 DM with the agent.
+    if (!asker.dm) return no("personal_dm_only");
+    const [own] = await tx
+      .select({ id: hrPeople.id, displayName: hrPeople.displayName })
+      .from(hrPeople)
+      .where(eq(hrPeople.userId, asker.userId))
+      .limit(1);
+    const subjectId = body.personId ?? own?.id ?? null;
+    if (subjectId === null) return { ok: true, text: NO_RECORD_TEXT, personal: false };
+    const isOwn = own !== undefined && sameId(own.id, subjectId);
+    // Someone else's profile is a manager's (never a hint whether that person exists).
+    if (!isOwn && !(await decideHr(tx, perms, asker.userId, "hr.manage"))) return no("manager_only");
+
+    const fields = await profileFields(tx);
+    if (fields.length === 0) return no("profile_no_fields");
+
+    if (body.propose !== undefined) {
+      const values = body.propose;
+      const out = await withSavepoint(
+        tx,
+        async (
+          sp,
+        ): Promise<{ ok: true; proposal: ProfileProposal } | { ok: false; answer: HrToolAnswer }> => {
+          try {
+            const proposal = await proposeProfile(sp, core, {
+              personId: subjectId,
+              values,
+              askerUserId: asker.userId,
+              agentId: ctx.agentId,
+              eventId: ctx.eventId,
+            });
+            return { ok: true, proposal };
+          } catch (err) {
+            const answer = refusalOf(err, fields);
+            if (!answer) throw err;
+            return { ok: false, answer };
+          }
+        },
+        (r) => r.ok,
+      );
+      if (!out.ok) return out.answer;
+      const name = isOwn ? (own?.displayName ?? "") : await nameOf(tx, asker.userId, subjectId);
+      return {
+        ok: true,
+        text: proposedText({ name, own: isOwn, missing: out.proposal.missing }).slice(
+          0,
+          HR_TOOL_LIMITS.textMaxChars,
+        ),
+        personal: true,
+        approvalId: out.proposal.approvalId,
+      } satisfies HrToolAnswer;
+    }
+
+    const read = (isManager: boolean) =>
+      readProfileView(tx, { personId: subjectId, viewerUserId: asker.userId, isManager });
+    try {
+      const view = isOwn ? await read(false) : await withHrLens(tx, perms, asker.userId, () => read(true));
+      // CR-01: another person's values are their words, not the platform's.
+      const given = Object.values(view.values).some((v) => typeof v === "string" && v.trim() !== "");
+      return { answer: ok(profileText(view, isOwn)), untrustedOutput: !isOwn && given };
+    } catch (err) {
+      if (err instanceof HttpError && err.statusCode === 404) return no("not_found");
+      throw err;
+    }
+  }
 
   /** The display name of someone else's person, under the lens (the asker is a manager here). */
   async function nameOf(tx: Tx, askerUserId: string, personId: string): Promise<string> {

@@ -38,7 +38,7 @@ import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import { decideHr, liveHrAgentId, withHrLens } from "./access";
-import { createHrProfileAgent, type HrProfileContext } from "./agent-profile";
+import { createHrProfileAgent, type HrProfileAnswer, type HrProfileContext } from "./agent-profile";
 import { createHrTimeAgent } from "./agent-time";
 import { currentPeriod } from "./build";
 import { fundsInOtherCurrency, liveRoutes, quoteLabel, refreshRate, toQuote } from "./fx-store";
@@ -166,9 +166,10 @@ export interface HrAgentService {
   /**
    * 07.21-07 (D-22, D-27, PD-08): a profile's fields, values and missing labels, or a summary card the asker confirms
    * (`propose`); own by default, anyone for an HR manager, only in the asker's 1:1 DM. `personal_dm_only`,
-   * `manager_only`, `not_found`, `profile_no_fields`, `profile_invalid` (`agent-profile.ts`).
+   * `manager_only`, `not_found`, `profile_no_fields`, `profile_invalid` (`agent-profile.ts`). CR-01: says whether the
+   * answer carries another person's words (the route then taints the turn).
    */
-  profile(tx: Tx, asker: HrAsker, body: HrProfileBody, ctx: HrProfileContext): Promise<HrToolAnswer>;
+  profile(tx: Tx, asker: HrAsker, body: HrProfileBody, ctx: HrProfileContext): Promise<HrProfileAnswer>;
 }
 
 /** What the route adds to a question: the turn's taint, its asks so far and the side-effecting claim. */

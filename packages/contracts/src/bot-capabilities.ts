@@ -803,7 +803,10 @@ export type HrToolName = (typeof HR_TOOL_NAMES)[number];
 /**
  * 07.19 (PD-19): reads (07.20's time and absences included), computations, `ocw_hr_propose` (a person decides the
  * proposal, like `ocw_memory_propose`) and 07.21's `ocw_hr_profile` (a read, or a proposal the person confirms)
- * are neither side-effecting nor untrusted output: the answers are the platform's own server-rendered text.
+ * are neither side-effecting nor untrusted output: the answers are the platform's own server-rendered text. One
+ * exception the static flag cannot express (code review CR-01): a read of SOMEONE ELSE's profile that shows any value
+ * carries words that person wrote, so the API claims that call as untrusted output and taints the turn (refusing
+ * `ocw_hr_ask` and marking proposals); the asker's own profile and proposals stay untainted.
  * `ocw_hr_ask` messages a person, so it is side-effecting (capped per turn and refused on a tainted turn). Not counted
  * in `MAX_TOOL_CALLS_PER_TURN`; the API bounds HR calls itself (`HR_TOOL_LIMITS.callsPerTurn`).
  */
