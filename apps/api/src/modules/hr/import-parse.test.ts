@@ -261,22 +261,22 @@ process.stdout.write(JSON.stringify({ ok: true, workbook: { sheets: [{ name: JSO
 
   it("answers busy at once while two parses run, and reads again once they end", async () => {
     expect(HR_PARSE_CAPS.concurrency).toBe(2);
+    const third = await workbookBytes({ sheets: [grid("People", 2, 2)] });
     const opts = { workerUrl: workers.sleep, caps: { ms: 1_000 } };
     const first = parseWorkbook(enc("x"), opts);
     const second = parseWorkbook(enc("x"), opts);
-    expect(hrParsesInFlight()).toBe(2);
-    const started = Date.now();
-    expect(await parseWorkbook(await workbookBytes({ sheets: [grid("People", 2, 2)] }))).toEqual({
-      ok: false,
-      code: "busy",
-    });
-    expect(Date.now() - started).toBeLessThan(50);
-    expect(await first).toEqual({ ok: false, code: "timeout" });
-    expect(await second).toEqual({ ok: false, code: "timeout" });
+    try {
+      expect(hrParsesInFlight()).toBe(2);
+      const started = Date.now();
+      expect(await parseWorkbook(third)).toEqual({ ok: false, code: "busy" });
+      expect(Date.now() - started).toBeLessThan(50);
+    } finally {
+      // Both slots are given back before the next test, whatever failed above.
+      expect(await first).toEqual({ ok: false, code: "timeout" });
+      expect(await second).toEqual({ ok: false, code: "timeout" });
+    }
     expect(hrParsesInFlight()).toBe(0);
-    expect(await parseWorkbook(await workbookBytes({ sheets: [grid("People", 2, 2)] }))).toMatchObject({
-      ok: true,
-    });
+    expect(await parseWorkbook(third)).toMatchObject({ ok: true });
   });
 
   it.each(["forged", "extra", "overLimit"])("a %s answer is failed (strict schema)", async (name) => {
