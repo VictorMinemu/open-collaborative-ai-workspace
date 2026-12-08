@@ -76,7 +76,11 @@ describe("HR time · deriveDay", () => {
   });
 
   it("closes a running break at the clock-out instant", () => {
-    const out = deriveDay([ev(1, "clock_in", "09:00"), ev(2, "break_start", "17:00"), ev(3, "clock_out", "17:20")]);
+    const out = deriveDay([
+      ev(1, "clock_in", "09:00"),
+      ev(2, "break_start", "17:00"),
+      ev(3, "clock_out", "17:20"),
+    ]);
     expect(out).toMatchObject({
       status: "off",
       closed: true,
@@ -92,12 +96,21 @@ describe("HR time · deriveDay", () => {
     expect(out.invalid).toBe(true);
     expect(out.workedSeconds).toBe(30_480);
     expect(out.sessions).toBe(1);
-    expect(deriveDay([ev(1, "break_end", "09:00")])).toMatchObject({ status: "off", invalid: true, sessions: 0 });
+    expect(deriveDay([ev(1, "break_end", "09:00")])).toMatchObject({
+      status: "off",
+      invalid: true,
+      sessions: 0,
+    });
   });
 
   it("removes a voided event before walking the day", () => {
     const wrongOut = ev(5, "clock_out", "17:00");
-    const out = deriveDay([...DAY.slice(0, 3), wrongOut, ev(6, "void", "19:00", { voids: wrongOut.id }), DAY[3]!]);
+    const out = deriveDay([
+      ...DAY.slice(0, 3),
+      wrongOut,
+      ev(6, "void", "19:00", { voids: wrongOut.id }),
+      DAY[3]!,
+    ]);
     expect(out.invalid).toBe(false);
     expect(out.lastOut).toBe(at("18:00"));
     expect(out.workedSeconds).toBe(30_480);
@@ -196,14 +209,19 @@ describe("HR time · transitions and DTOs", () => {
         .success,
     ).toBe(true);
     expect(
-      HrClockRequest.safeParse({ action: "clock_in", clientKey: key, clientAt: "2026-12-07T09:00:00Z" }).success,
+      HrClockRequest.safeParse({ action: "clock_in", clientKey: key, clientAt: "2026-12-07T09:00:00Z" })
+        .success,
     ).toBe(true);
-    expect(HrClockRequest.safeParse({ action: "clock_in", breakType: "Meal", clientKey: key }).success).toBe(false);
-    expect(HrClockRequest.safeParse({ action: "clock_in", clientKey: "abc" }).success).toBe(false);
-    expect(HrClockRequest.safeParse({ action: "clock_in", clientKey: key, durationSeconds: 60 }).success).toBe(
+    expect(HrClockRequest.safeParse({ action: "clock_in", breakType: "Meal", clientKey: key }).success).toBe(
       false,
     );
-    expect(HrClockRequest.safeParse({ action: "clock_in", clientKey: key, source: "agent" }).success).toBe(false);
+    expect(HrClockRequest.safeParse({ action: "clock_in", clientKey: "abc" }).success).toBe(false);
+    expect(
+      HrClockRequest.safeParse({ action: "clock_in", clientKey: key, durationSeconds: 60 }).success,
+    ).toBe(false);
+    expect(HrClockRequest.safeParse({ action: "clock_in", clientKey: key, source: "agent" }).success).toBe(
+      false,
+    );
     expect(HrClockRequest.safeParse({ action: "void", clientKey: key }).success).toBe(false);
   });
 

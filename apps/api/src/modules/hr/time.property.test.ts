@@ -70,12 +70,16 @@ function span(events: readonly HrTimeEventFact[]): number {
 describe("HR time derivation properties", () => {
   it("never throws on arbitrary event sequences", () => {
     fc.assert(
-      fc.property(eventsArb, fc.option(fc.integer({ min: 0, max: 172_800 }), { nil: undefined }), (events, now) => {
-        const out = deriveDay(events, now === undefined ? {} : { now: instant(now) });
-        expect(out.workedSeconds).toBeGreaterThanOrEqual(0);
-        expect(out.breakSeconds).toBeGreaterThanOrEqual(0);
-        expect(out.longestBreakSeconds).toBeLessThanOrEqual(out.breakSeconds);
-      }),
+      fc.property(
+        eventsArb,
+        fc.option(fc.integer({ min: 0, max: 172_800 }), { nil: undefined }),
+        (events, now) => {
+          const out = deriveDay(events, now === undefined ? {} : { now: instant(now) });
+          expect(out.workedSeconds).toBeGreaterThanOrEqual(0);
+          expect(out.breakSeconds).toBeGreaterThanOrEqual(0);
+          expect(out.longestBreakSeconds).toBeLessThanOrEqual(out.breakSeconds);
+        },
+      ),
       { numRuns: 300 },
     );
   });
@@ -83,7 +87,9 @@ describe("HR time derivation properties", () => {
   it("gives the same result for any shuffle of the same events", () => {
     fc.assert(
       fc.property(
-        eventsArb.chain((events) => fc.tuple(fc.constant(events), fc.shuffledSubarray(events, { minLength: events.length }))),
+        eventsArb.chain((events) =>
+          fc.tuple(fc.constant(events), fc.shuffledSubarray(events, { minLength: events.length })),
+        ),
         ([events, shuffled]) => {
           expect(deriveDay(shuffled)).toEqual(deriveDay(events));
         },
