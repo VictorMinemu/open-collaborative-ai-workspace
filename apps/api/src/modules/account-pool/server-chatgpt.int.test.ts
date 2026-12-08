@@ -508,7 +508,7 @@ describe("serverChatgptAccessToken: the server is the only refresher, serialized
     expect(after?.needs_sign_in_reason).toBeNull();
   });
 
-  it("a dead grant takes the account out of rotation: needs_sign_in (refresh_failed), secret removed, audited, admins alerted", async () => {
+  it("a dead grant takes the account out of rotation: needs_sign_in (refresh_failed), tokens wiped, audited, admins alerted", async () => {
     await expireIn(id, 2 * 60_000);
     const before = await rowOf(id);
     const bundle = await bundleOf(id);
@@ -527,9 +527,10 @@ describe("serverChatgptAccessToken: the server is the only refresher, serialized
     expect(after).toMatchObject({
       credential_state: "needs_sign_in",
       needs_sign_in_reason: "refresh_failed",
-      secret_id: null,
     });
-    expect((await su.query("select 1 from app.secrets where id = $1", [before?.secret_id])).rowCount).toBe(0);
+    // A live server_chatgpt row keeps its secret id (shape check), but the sealed value holds no token any more.
+    expect(after?.secret_id).toBe(before?.secret_id);
+    expect(await openWith(orgA, after?.secret_id, poolAad(orgA, id))).toEqual({});
     const limited = (await auditRows(["account_pool.limited"])).filter((r) => r.resource_id === id);
     expect(limited).toHaveLength(1);
     expect(limited[0]?.metadata).toMatchObject({

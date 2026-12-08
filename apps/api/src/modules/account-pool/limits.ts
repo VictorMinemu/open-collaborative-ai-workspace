@@ -1,4 +1,9 @@
-import type { AccountUsageSnapshot, PoolLimitReason, PoolProvider } from "@ocw/contracts";
+import type {
+  AccountUsageSnapshot,
+  PoolCredentialReason,
+  PoolLimitReason,
+  PoolProvider,
+} from "@ocw/contracts";
 import { accountPoolAccounts, type Tx, workSessions } from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { AuditService } from "../audit";
@@ -86,29 +91,37 @@ export async function markLimited(tx: Tx, audit: AuditService, input: LimitInput
  * signed in again) and is never chosen until then. No cooldown. Audited `account_pool.limited` with reason
  * `auth_failed` (unchanged for its readers). 07.13.1.1.1 (D-08): the reason is stored and every admin is told once
  * (`announcePoolAlert`). An account already marked writes, audits and announces nothing.
+ *
+ * 07.18.1 (D-03): the server's own refresh of a `server_chatgpt` account reports a dead grant here too, with no device
+ * (`deviceId: null`, audited as the system) and the stored reason `refresh_failed` (`credentialReason`); the audit's
+ * `reason` stays `auth_failed`.
  */
 export async function markNeedsSignIn(
   tx: Tx,
   ports: PoolHealthPorts,
-  input: Omit<LimitInput, "reason" | "resetsAt">,
+  input: Omit<LimitInput, "reason" | "resetsAt" | "deviceId"> & {
+    deviceId: string | null;
+    credentialReason?: Extract<PoolCredentialReason, "auth_failed" | "refresh_failed">;
+  },
 ): Promise<LimitResult> {
   const { account } = input;
   if (account.credentialState === "needs_sign_in") return { until: null, changed: false };
+  const stored = input.credentialReason ?? "auth_failed";
   const [row] = await tx
     .update(accountPoolAccounts)
-    .set({ credentialState: "needs_sign_in", needsSignInReason: "auth_failed", updatedAt: sql`now()` })
+    .set({ credentialState: "needs_sign_in", needsSignInReason: stored, updatedAt: sql`now()` })
     .where(and(eq(accountPoolAccounts.id, account.id), isNull(accountPoolAccounts.removedAt)))
     .returning({ id: accountPoolAccounts.id });
   if (!row) return { until: null, changed: false };
   account.credentialState = "needs_sign_in";
-  account.needsSignInReason = "auth_failed";
+  account.needsSignInReason = stored;
   await ports.audit.record(tx, {
     action: "account_pool.limited",
     resourceType: "account_pool_account",
     resourceId: account.id,
-    actorKind: "device",
-    actorId: input.deviceId,
-    deviceId: input.deviceId,
+    ...(input.deviceId
+      ? { actorKind: "device" as const, actorId: input.deviceId, deviceId: input.deviceId }
+      : { actorKind: "system" as const }),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     metadata: {
       provider: account.provider,

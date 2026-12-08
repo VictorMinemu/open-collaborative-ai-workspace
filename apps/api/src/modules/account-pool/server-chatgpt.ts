@@ -1,0 +1,182 @@
+import { accountPoolAccounts } from "@ocw/db";
+import { and, eq, isNull } from "drizzle-orm";
+import type { Core } from "../../core";
+import {
+  freshBundle,
+  ModelUnavailableError,
+  type PlanCredentialStore,
+  PlanTokenUnavailableError,
+  refreshPlanTokenSerialized,
+  TokenBundle,
+} from "../model-gateway";
+import { markNeedsSignIn } from "./limits";
+import type { PoolAccountRow } from "./store";
+import { openPoolChatgptBundle, poolTokenAad, sealPoolChatgptBundle, wipePoolChatgptBundle } from "./tokens";
+
+/**
+ * The organization's server-held ChatGPT accounts (07.18.1, D-03, D-08, ADR-0055). The server is the ONLY holder and
+ * refresher of a `server_chatgpt` account's Sign in with ChatGPT token bundle: Codex on every device reaches it only
+ * through the model proxy, which asks `serverChatgptAccessToken` for the access token. The refresh is the members' own
+ * serialized refresher (`refreshPlanTokenSerialized`: Redis `SET NX` + row lock, one refresher across instances), run
+ * with `poolCredentialStore`, never a copy, so two callers near expiry cause one refresh and never
+ * `refresh_token_reused`. A dead grant takes the account out of rotation (`needs_sign_in`, reason `refresh_failed`),
+ * wipes the tokens from its sealed secret, is audited `account_pool.limited` and announced to admins. No function here logs, returns to a
+ * client or audits a token: logs carry account ids and codes only.
+ */
+
+/** Why a pool account's access token cannot be had now. */
+export type PoolCredentialUnavailableReason =
+  /** No live `server_chatgpt` account with this id in this organization (RLS: another organization's is not there). */
+  | "not_found"
+  /** The account needs a new sign-in (a dead grant, or an admin has not connected it again yet). */
+  | "needs_sign_in"
+  /** The issuer could not be reached or answered an outage; nothing changed, try again later. */
+  | "transient";
+
+export class PoolCredentialUnavailableError extends Error {
+  constructor(
+    readonly reason: PoolCredentialUnavailableReason,
+    /** The issuer's code for a transient failure (never a token). */
+    readonly code: string | null = null,
+  ) {
+    super(`pool credential unavailable: ${reason}`);
+    this.name = "PoolCredentialUnavailableError";
+  }
+}
+
+/** The cross-instance refresh lock of one server-held ChatGPT account. */
+export const poolRefreshLockKey = (accountId: string) => `ocw:account-pool:siwc-refresh:${accountId}`;
+
+const usableRow = (row: PoolAccountRow) =>
+  row.kind === "server_chatgpt" &&
+  row.removedAt === null &&
+  row.credentialState === "ok" &&
+  row.secretId !== null;
+
+/**
+ * `server_chatgpt` rows of `app.account_pool_accounts` (AAD `poolTokenAad(org, accountId)`). The "last refreshed"
+ * marker is `last_refresh_at` (else `created_at`), as `app.due_server_chatgpt_accounts` reads it, so a keep-alive's
+ * forced refresh is skipped once anyone else refreshed.
+ */
+export const poolCredentialStore: PlanCredentialStore<PoolAccountRow> = {
+  provider: "chatgpt_pool",
+  lockKey: poolRefreshLockKey,
+  tenant: (ref) => ({ organizationId: ref.organizationId, userId: null }),
+  async lock(tx, accountId) {
+    const [row] = await tx
+      .select()
+      .from(accountPoolAccounts)
+      .where(
+        and(
+          eq(accountPoolAccounts.id, accountId),
+          eq(accountPoolAccounts.kind, "server_chatgpt"),
+          isNull(accountPoolAccounts.removedAt),
+        ),
+      )
+      .for("update");
+    return row ?? null;
+  },
+  usable: usableRow,
+  secretIdOf: (row) => row.secretId,
+  aad: (ref) => poolTokenAad(ref.organizationId, ref.credentialId),
+  updatedAtOf: (row) => row.lastRefreshAt ?? row.createdAt,
+  accessExpiresAtOf: (row) => row.credentialExpiresAt,
+  async storeRotated(tx, core, row, _ref, next) {
+    const secretId = await sealPoolChatgptBundle(tx, core.secrets, row.id, JSON.stringify(next));
+    const now = new Date().toISOString();
+    await tx
+      .update(accountPoolAccounts)
+      .set({
+        secretId,
+        credentialExpiresAt: next.expiresAt,
+        lastRefreshAt: now,
+        refreshFailures: 0,
+        updatedAt: now,
+      })
+      .where(eq(accountPoolAccounts.id, row.id));
+    if (row.secretId) await core.secrets.remove(tx, row.secretId);
+  },
+  async markDead(tx, core, row, code) {
+    // The row keeps its secret id (a live `server_chatgpt` row always has one: `account_pool_accounts_shape_ck`), but
+    // the sealed value no longer holds any token: Connect again seals a new bundle and deletes this secret.
+    if (row.secretId) await wipePoolChatgptBundle(tx, core.secrets, row);
+    await markNeedsSignIn(
+      tx,
+      { audit: core.audit, realtime: core.realtime },
+      {
+        account: row,
+        now: new Date(),
+        deviceId: null,
+        sessionId: null,
+        credentialReason: "refresh_failed",
+      },
+    );
+    core.log.warn({ accountId: row.id, code }, "chatgpt pool account needs a new sign-in: its grant is dead");
+  },
+};
+
+/** Maps the shared refresher's errors to the pool's own. */
+function poolError(err: unknown): unknown {
+  if (err instanceof ModelUnavailableError)
+    return new PoolCredentialUnavailableError(err.reason === "not_connected" ? "not_found" : "needs_sign_in");
+  if (err instanceof PlanTokenUnavailableError)
+    return new PoolCredentialUnavailableError("transient", err.code);
+  return err;
+}
+
+export interface PoolAccountTarget {
+  organizationId: string;
+  accountId: string;
+}
+
+/**
+ * The server-held ChatGPT account's current access token, refreshed first when it expires within 5 minutes (the
+ * shared serialized refresh). Never inside a caller's transaction: it opens its own short tenant transactions, so the
+ * proxy never holds one across the network call. Throws `PoolCredentialUnavailableError` (`not_found`,
+ * `needs_sign_in`, `transient`). Never log or return the result to a client.
+ */
+export async function serverChatgptAccessToken(core: Core, target: PoolAccountTarget): Promise<string> {
+  const { organizationId, accountId } = target;
+  const read = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(accountPoolAccounts)
+      .where(
+        and(
+          eq(accountPoolAccounts.id, accountId),
+          eq(accountPoolAccounts.kind, "server_chatgpt"),
+          isNull(accountPoolAccounts.removedAt),
+        ),
+      );
+    if (!row) return { kind: "not_found" as const };
+    if (!usableRow(row)) return { kind: "needs_sign_in" as const };
+    const raw = await openPoolChatgptBundle(tx, core.secrets, row);
+    const parsed = raw === null ? null : TokenBundle.safeParse(parseJson(raw));
+    if (parsed?.success && freshBundle(parsed.data))
+      return { kind: "token" as const, token: parsed.data.accessToken };
+    return { kind: "refresh" as const };
+  });
+  if (read.kind === "token") return read.token;
+  if (read.kind !== "refresh") throw new PoolCredentialUnavailableError(read.kind);
+  // An unreadable bundle is decided under the row lock: another caller's refresh may have rotated (and deleted) the
+  // secret this unlocked read named.
+  try {
+    return (
+      await refreshPlanTokenSerialized(core, poolCredentialStore, {
+        organizationId,
+        userId: null,
+        credentialId: accountId,
+      })
+    ).token;
+  } catch (err) {
+    throw poolError(err);
+  }
+}
+
+function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}

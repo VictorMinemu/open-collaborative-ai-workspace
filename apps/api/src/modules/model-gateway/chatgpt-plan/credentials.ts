@@ -133,6 +133,20 @@ export async function storeCredential(
   return row;
 }
 
+/** Opens a sealed token bundle with its owner's AAD; null when it does not open or does not parse. */
+async function openSealedBundle(
+  tx: Tx,
+  core: Core,
+  secretId: string,
+  aad: string,
+): Promise<TokenBundle | null> {
+  try {
+    return TokenBundle.parse(JSON.parse(await core.secrets.revealSealed(tx, secretId, aad)));
+  } catch {
+    return null;
+  }
+}
+
 async function openBundle(
   tx: Tx,
   core: Core,
@@ -140,16 +154,12 @@ async function openBundle(
   organizationId: string,
   userId: string,
 ): Promise<TokenBundle | null> {
-  try {
-    return TokenBundle.parse(
-      JSON.parse(await core.secrets.revealSealed(tx, secretId, credentialAad(organizationId, userId))),
-    );
-  } catch {
-    return null;
-  }
+  return openSealedBundle(tx, core, secretId, credentialAad(organizationId, userId));
 }
 
-const fresh = (b: TokenBundle) => Date.parse(b.expiresAt) - Date.now() > REFRESH_WINDOW_MS;
+/** Whether the bundle's access token is still good for more than the refresh window. */
+export const freshBundle = (b: TokenBundle) => Date.parse(b.expiresAt) - Date.now() > REFRESH_WINDOW_MS;
+const fresh = freshBundle;
 
 /**
  * A terminal refresh failure (the grant is dead): the member must reconnect. The sealed bundle is deleted, the row
@@ -175,97 +185,79 @@ async function markNeedsReconnect(tx: Tx, core: Core, row: CredentialRow, reason
   await core.bus.pub.del(catalogCacheKey(row.id)).catch(() => 0);
 }
 
-type RefreshOutcome =
-  | { kind: "token"; token: string; refreshed: boolean }
-  | { kind: "wait" }
-  | { kind: "refused"; reason: "not_connected" | "needs_reconnect" }
-  | { kind: "transient"; code: string };
+// ---------------------------------------------------------------- one serialized refresher (07.18.1, D-03)
 
-/**
- * A keep-alive's forced refresh (07.13.1.1.1, D-09): refresh even a fresh access token, but only while the row is still
- * the one the keep-alive read (`since` = its `updated_at`) and still due (untouched for `POOL_KEEPALIVE.idleRefreshMs`
- * or expiring within `POOL_KEEPALIVE.refreshWithinMs`). A refresh by anyone else moves `updated_at`, so a waiter never
- * refreshes a second time (a reused refresh token would log the member out).
- */
-interface ForceRefresh {
-  since: string;
-}
-
-function dueUnderLock(row: CredentialRow, force: ForceRefresh | undefined, now: number): boolean {
-  if (!force) return false;
-  const updated = new Date(row.updatedAt).getTime();
-  if (updated !== new Date(force.since).getTime()) return false;
-  const expires = row.accessExpiresAt === null ? null : new Date(row.accessExpiresAt).getTime();
-  return (
-    now - updated >= POOL_KEEPALIVE.idleRefreshMs ||
-    (expires !== null && expires - now <= POOL_KEEPALIVE.refreshWithinMs)
-  );
+/** Which credential a refresh is for: its organization, its owner (null for an organization-held one) and its id. */
+export interface PlanCredentialRef {
+  organizationId: string;
+  userId: string | null;
+  credentialId: string;
 }
 
 /**
- * One attempt, in its OWN transaction (so a `needs_reconnect` transition commits even though the caller's send
- * then fails): lock the credential row (`select … for update`), re-read the bundle, and only the holder of the Redis
- * lock calls the token endpoint; the rotated bundle and the new expiry are stored atomically.
+ * Where a Sign in with ChatGPT token bundle lives (07.18.1, D-03): one implementation per row kind, so ONE serialized
+ * refresher (`refreshPlanTokenSerialized`) serves a member's own sign-in (ADR-0017, `memberCredentialStore`) and the
+ * organization's server-held pool accounts (`account-pool/server-chatgpt.ts`). SIWC refresh tokens rotate and a reused
+ * one logs the account out, so there is never a second refresher. Every method runs in the refresher's own tenant
+ * transaction; none returns or logs a token.
  */
-async function refreshAttempt(
-  core: Core,
-  ctx: { organizationId: string; userId: string; credentialId: string },
-  holdsLock: boolean,
-  auth: () => Promise<Discovery>,
-  force?: ForceRefresh,
-): Promise<RefreshOutcome> {
-  return core.db.withTenant({ organizationId: ctx.organizationId, userId: ctx.userId }, async (tx) => {
+export interface PlanCredentialStore<Row> {
+  /** The `provider` field of the refresher's log line. */
+  readonly provider: string;
+  /** The cross-instance Redis lock (`SET NX PX`) of one credential. */
+  lockKey(credentialId: string): string;
+  /** The tenant the refresher's transactions run in (RLS: another organization's row is not there). */
+  tenant(ref: PlanCredentialRef): { organizationId: string; userId: string | null };
+  /** The credential's row, locked `for update`; null when it is not there (`not_connected`). */
+  lock(tx: Tx, credentialId: string): Promise<Row | null>;
+  /** Whether the row still holds a usable sign-in (else `needs_reconnect`, nothing asked of the issuer). */
+  usable(row: Row): boolean;
+  secretIdOf(row: Row): string | null;
+  /** The AAD its bundle is sealed with. */
+  aad(ref: PlanCredentialRef): string;
+  /** The row's "last refreshed" marker: a keep-alive's forced refresh is due only while it is unchanged. */
+  updatedAtOf(row: Row): string;
+  /** When the stored access token expires, as the row records it. */
+  accessExpiresAtOf(row: Row): string | null;
+  /** Seals the rotated bundle, points the row at it and deletes the previous secret, atomically in `tx`. */
+  storeRotated(
+    tx: Tx,
+    core: Core,
+    row: Row,
+    ref: PlanCredentialRef,
+    next: TokenBundle,
+    scopes: string[] | null,
+  ): Promise<void>;
+  /** The grant is dead (a terminal refresh error `code`): take the credential out of use, delete its secret, audit. */
+  markDead(tx: Tx, core: Core, row: Row, code: string): Promise<void>;
+}
+
+/** A member's own ChatGPT plan sign-in (`user_model_credentials`, AAD `<org>:<user>:chatgpt_plan`). */
+export const memberCredentialStore: PlanCredentialStore<CredentialRow> = {
+  provider: "chatgpt_plan",
+  lockKey: refreshLockKey,
+  tenant: (ref) => ({ organizationId: ref.organizationId, userId: ref.userId }),
+  async lock(tx, credentialId) {
     const [row] = await tx
       .select()
       .from(userModelCredentials)
-      .where(eq(userModelCredentials.id, ctx.credentialId))
+      .where(eq(userModelCredentials.id, credentialId))
       .for("update");
-    if (!row) return { kind: "refused", reason: "not_connected" };
-    if (row.status === "needs_reconnect" || !row.secretId)
-      return { kind: "refused", reason: "needs_reconnect" };
-    const bundle = await openBundle(tx, core, row.secretId, ctx.organizationId, ctx.userId);
-    if (!bundle) return { kind: "refused", reason: "needs_reconnect" };
-    if (fresh(bundle) && !dueUnderLock(row, force, Date.now()))
-      return { kind: "token", token: bundle.accessToken, refreshed: false };
-    if (!holdsLock) return { kind: "wait" };
-
-    let tokens: Awaited<ReturnType<typeof refreshTokens>>;
-    try {
-      tokens = await refreshTokens(await auth(), {
-        refreshToken: bundle.refreshToken,
-        clientId: bundle.clientId,
-      });
-    } catch (err) {
-      const e = err instanceof OAuthError ? err : null;
-      core.log.warn(
-        {
-          provider: "chatgpt_plan",
-          code: e?.code ?? "error",
-          status: e?.status ?? null,
-          terminal: !!e?.terminal,
-        },
-        "chatgpt plan token refresh failed",
-      );
-      if (e?.terminal) {
-        await markNeedsReconnect(tx, core, row, e.code);
-        return { kind: "refused", reason: "needs_reconnect" };
-      }
-      return { kind: "transient", code: e?.code ?? "unavailable" };
-    }
-    const next: TokenBundle = {
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken ?? bundle.refreshToken,
-      expiresAt: new Date(Date.now() + tokens.expiresIn * 1000).toISOString(),
-      clientId: bundle.clientId,
-    };
+    return row ?? null;
+  },
+  usable: (row) => row.status !== "needs_reconnect" && row.secretId !== null,
+  secretIdOf: (row) => row.secretId,
+  aad: (ref) => credentialAad(ref.organizationId, ref.userId ?? ""),
+  updatedAtOf: (row) => row.updatedAt,
+  accessExpiresAtOf: (row) => row.accessExpiresAt,
+  async storeRotated(tx, core, row, ref, next, scopes) {
     const secretId = await core.secrets.putSealed(tx, {
       name: "ChatGPT plan sign-in",
       kind: "user_model_credential",
       provider: "chatgpt_plan",
       value: JSON.stringify(next),
-      aad: credentialAad(ctx.organizationId, ctx.userId),
+      aad: credentialAad(ref.organizationId, ref.userId ?? ""),
     });
-    const scopes = tokens.scopes;
     await tx
       .update(userModelCredentials)
       .set({
@@ -283,31 +275,119 @@ async function refreshAttempt(
           : {}),
       })
       .where(eq(userModelCredentials.id, row.id));
-    await core.secrets.remove(tx, row.secretId);
+    if (row.secretId) await core.secrets.remove(tx, row.secretId);
+  },
+  markDead: (tx, core, row, code) => markNeedsReconnect(tx, core, row, code),
+};
+
+type RefreshOutcome =
+  | { kind: "token"; token: string; refreshed: boolean }
+  | { kind: "wait" }
+  | { kind: "refused"; reason: "not_connected" | "needs_reconnect" }
+  | { kind: "transient"; code: string };
+
+/**
+ * A keep-alive's forced refresh (07.13.1.1.1, D-09): refresh even a fresh access token, but only while the row is still
+ * the one the keep-alive read (`since` = its `updated_at`) and still due (untouched for `POOL_KEEPALIVE.idleRefreshMs`
+ * or expiring within `POOL_KEEPALIVE.refreshWithinMs`). A refresh by anyone else moves `updated_at`, so a waiter never
+ * refreshes a second time (a reused refresh token would log the member out).
+ */
+export interface ForceRefresh {
+  since: string;
+}
+
+function dueUnderLock<Row>(
+  store: PlanCredentialStore<Row>,
+  row: Row,
+  force: ForceRefresh | undefined,
+  now: number,
+): boolean {
+  if (!force) return false;
+  const updated = new Date(store.updatedAtOf(row)).getTime();
+  if (updated !== new Date(force.since).getTime()) return false;
+  const expiresAt = store.accessExpiresAtOf(row);
+  const expires = expiresAt === null ? null : new Date(expiresAt).getTime();
+  return (
+    now - updated >= POOL_KEEPALIVE.idleRefreshMs ||
+    (expires !== null && expires - now <= POOL_KEEPALIVE.refreshWithinMs)
+  );
+}
+
+/**
+ * One attempt, in its OWN transaction (so a dead-grant transition commits even though the caller's send then fails):
+ * lock the credential row (`select … for update`), re-read the bundle, and only the holder of the Redis lock calls the
+ * token endpoint; the rotated bundle and the new expiry are stored atomically.
+ */
+async function refreshAttempt<Row>(
+  core: Core,
+  store: PlanCredentialStore<Row>,
+  ref: PlanCredentialRef,
+  holdsLock: boolean,
+  auth: () => Promise<Discovery>,
+  force?: ForceRefresh,
+): Promise<RefreshOutcome> {
+  return core.db.withTenant(store.tenant(ref), async (tx) => {
+    const row = await store.lock(tx, ref.credentialId);
+    if (!row) return { kind: "refused", reason: "not_connected" };
+    const secretId = store.secretIdOf(row);
+    if (!store.usable(row) || !secretId) return { kind: "refused", reason: "needs_reconnect" };
+    const bundle = await openSealedBundle(tx, core, secretId, store.aad(ref));
+    if (!bundle) return { kind: "refused", reason: "needs_reconnect" };
+    if (fresh(bundle) && !dueUnderLock(store, row, force, Date.now()))
+      return { kind: "token", token: bundle.accessToken, refreshed: false };
+    if (!holdsLock) return { kind: "wait" };
+
+    let tokens: Awaited<ReturnType<typeof refreshTokens>>;
+    try {
+      tokens = await refreshTokens(await auth(), {
+        refreshToken: bundle.refreshToken,
+        clientId: bundle.clientId,
+      });
+    } catch (err) {
+      const e = err instanceof OAuthError ? err : null;
+      core.log.warn(
+        {
+          provider: store.provider,
+          code: e?.code ?? "error",
+          status: e?.status ?? null,
+          terminal: !!e?.terminal,
+        },
+        "chatgpt plan token refresh failed",
+      );
+      if (e?.terminal) {
+        await store.markDead(tx, core, row, e.code);
+        return { kind: "refused", reason: "needs_reconnect" };
+      }
+      return { kind: "transient", code: e?.code ?? "unavailable" };
+    }
+    const next: TokenBundle = {
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken ?? bundle.refreshToken,
+      expiresAt: new Date(Date.now() + tokens.expiresIn * 1000).toISOString(),
+      clientId: bundle.clientId,
+    };
+    await store.storeRotated(tx, core, row, ref, next, tokens.scopes);
     return { kind: "token", token: next.accessToken, refreshed: true };
   });
 }
 
 /**
- * Serialized refresh (Pitfall 2): SIWC refresh tokens rotate and a reused one logs the member out, so exactly one
- * caller across every API instance refreshes. A caller takes the Redis lock (`SET NX PX`) and the row lock; a caller
- * without the Redis lock never refreshes: it re-reads under the row lock until the new token is there.
+ * Serialized refresh (Pitfall 2; 07.18.1 D-03): SIWC refresh tokens rotate and a reused one logs the account out, so
+ * exactly one caller across every API instance refreshes. A caller takes the Redis lock (`SET NX PX`) and the row lock;
+ * a caller without the Redis lock never refreshes: it re-reads under the row lock until the new token is there.
+ * `force` = a keep-alive's forced refresh. Missing → `ModelUnavailableError("not_connected")`; unusable or a dead
+ * grant → `ModelUnavailableError("needs_reconnect")` (after `store.markDead`); an auth outage →
+ * `PlanTokenUnavailableError` (nothing cleared). Never inside a caller's transaction; never logs or returns a token
+ * to a client.
  */
-async function refreshSerialized(
+export async function refreshPlanTokenSerialized<Row>(
   core: Core,
-  ctx: { organizationId: string; userId: string; credentialId: string },
-): Promise<string> {
-  return (await refreshSerializedOutcome(core, ctx)).token;
-}
-
-/** `refreshSerialized`, also telling whether this caller refreshed; `force` = a keep-alive's forced refresh. */
-async function refreshSerializedOutcome(
-  core: Core,
-  ctx: { organizationId: string; userId: string; credentialId: string },
+  store: PlanCredentialStore<Row>,
+  ref: PlanCredentialRef,
   force?: ForceRefresh,
 ): Promise<{ token: string; refreshed: boolean }> {
   const redis = core.bus.pub;
-  const key = refreshLockKey(ctx.credentialId);
+  const key = store.lockKey(ref.credentialId);
   const me = randomUUID();
   const deadline = Date.now() + REFRESH_WAIT_MS;
   let d: Discovery | null = null;
@@ -322,7 +402,7 @@ async function refreshSerializedOutcome(
         .catch(() => null)) === "OK";
     let outcome: RefreshOutcome;
     try {
-      outcome = await refreshAttempt(core, ctx, holdsLock, auth, force);
+      outcome = await refreshAttempt(core, store, ref, holdsLock, auth, force);
     } finally {
       if (holdsLock) await redis.eval(RELEASE_LOCK, { keys: [key], arguments: [me] }).catch(() => 0);
     }
@@ -342,7 +422,7 @@ async function refreshSerializedOutcome(
 
 /**
  * The requester's current access token, refreshed first when it expires within 5 minutes (serialized, see
- * `refreshSerialized`). Missing → `not_connected`; unusable or a dead grant → `needs_reconnect`; an auth outage →
+ * `refreshPlanTokenSerialized`). Missing → `not_connected`; unusable or a dead grant → `needs_reconnect`; an auth outage →
  * `PlanTokenUnavailableError` (nothing cleared). Never log or return the result to a client.
  */
 export async function accessTokenFor(tx: Tx, core: Core, userId: string): Promise<string> {
@@ -354,7 +434,13 @@ export async function accessTokenFor(tx: Tx, core: Core, userId: string): Promis
   if (bundle && fresh(bundle)) return bundle.accessToken;
   // An unreadable bundle is decided under the row lock: another send's refresh may have rotated (and deleted) the
   // secret this unlocked read named, so only the locked re-read can tell a rotation from a dead credential.
-  return refreshSerialized(core, { organizationId, userId, credentialId: row.id });
+  return (
+    await refreshPlanTokenSerialized(core, memberCredentialStore, {
+      organizationId,
+      userId,
+      credentialId: row.id,
+    })
+  ).token;
 }
 
 // ---------------------------------------------------------------- 07.13.1.1.1 (D-09): the members' keep-alive
@@ -412,8 +498,9 @@ export async function keepAliveCredential(core: Core, target: KeepAliveTarget): 
     });
     if (!row?.secretId || (row.status !== "connected" && row.status !== "plan_usage_disabled"))
       return "skipped";
-    const res = await refreshSerializedOutcome(
+    const res = await refreshPlanTokenSerialized(
       core,
+      memberCredentialStore,
       { organizationId, userId, credentialId },
       { since: row.updatedAt },
     );

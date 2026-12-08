@@ -78,6 +78,19 @@ export async function openPoolChatgptBundle(
 }
 
 /**
+ * A dead `server_chatgpt` grant (07.18.1, D-03): the account's secret is re-sealed in place with an empty object, so no
+ * token (access, refresh or id) stays stored while the row waits for Connect again (a live row keeps its secret id).
+ */
+export async function wipePoolChatgptBundle(
+  tx: Tx,
+  secrets: SecretsService,
+  row: Pick<PoolAccountRow, "id" | "organizationId" | "kind" | "secretId">,
+): Promise<void> {
+  if (row.kind !== "server_chatgpt" || row.secretId === null) return;
+  await secrets.replaceSealed(tx, row.secretId, "{}", poolTokenAad(row.organizationId, row.id));
+}
+
+/**
  * The account's token, or null for a removed row, a row without a secret, another kind, or a seal that does not open
  * (a missing row, another account's ciphertext). Never throws a detail and never logs. Server-side only.
  */

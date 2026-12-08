@@ -76,6 +76,14 @@ export {
   storedSessionAccount,
   usableFor,
 } from "./selection";
+export {
+  type PoolAccountTarget,
+  PoolCredentialUnavailableError,
+  type PoolCredentialUnavailableReason,
+  poolCredentialStore,
+  poolRefreshLockKey,
+  serverChatgptAccessToken,
+} from "./server-chatgpt";
 export { applySlotsSync, type SlotsSyncOptions, type SlotsSyncResult } from "./slots";
 export {
   addClaudeToken,

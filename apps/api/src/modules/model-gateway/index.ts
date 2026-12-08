@@ -71,7 +71,17 @@ async function dictationModelsKeyRows(tx: Tx) {
  * 07.13.1.1.5: the dictation `TranscriptionModel` is built here too (`transcription.ts`), and only here.
  */
 
-export { credentialOf, planStatusOf, TokenBundle } from "./chatgpt-plan/credentials";
+export {
+  credentialOf,
+  type ForceRefresh,
+  freshBundle,
+  memberCredentialStore,
+  type PlanCredentialRef,
+  type PlanCredentialStore,
+  planStatusOf,
+  refreshPlanTokenSerialized,
+  TokenBundle,
+} from "./chatgpt-plan/credentials";
 /**
  * 07.18.1 (D-03, D-08): the account pool's server-held ChatGPT accounts sign in through the same Sign in with ChatGPT
  * client as a member's own sign-in (one OAuth client, one host id), never a copy.
