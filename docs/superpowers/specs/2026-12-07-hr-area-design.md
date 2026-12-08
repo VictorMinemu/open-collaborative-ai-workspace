@@ -101,14 +101,14 @@ Calendar: compute on day 24 (configurable "calc day"), pay by 28 ("pay-by day"),
    cannot answer itself go out as `hr_questions` first ("Has X agreed a different amount this month?").
 2. **Confirm month.** One audited call freezes the snapshot, writes `confirmed` ledger lines and opens the fundings
    and payouts. The panel shows the same numbers in a table per route with each line's breakdown and source.
-3. **Funding (via intermediary).** The agent tells the route's payer: "Send 7,286.39 EUR to the provider:
-   7,250.14 EUR counter-value of 7,958.12 USD at the Airwallex rate of 24 Jan 09:00 + 36.25 EUR commission". The payer
+3. **Funding (via intermediary).** The agent tells the route's payer: "Send 7,640.94 EUR to the provider:
+   7,602.93 EUR counter-value of 8,264.50 USD at the Airwallex rate of 24 Jan 09:00 + 38.01 EUR commission". The payer
    marks it sent (card button or panel).
-4. **Intermediary.** The agent tells the intermediary: "The payer sent you 7,286.39 EUR for January. Please send: A
-   1,180.00 USD, B 840.00 USD, …". The intermediary confirms what they received and marks each payout individually
+4. **Intermediary.** The agent tells the intermediary: "The payer sent you 7,640.94 EUR for January. Please send: A
+   1,240.00 USD, B 910.00 USD, …". The intermediary confirms what they received and marks each payout individually
    (card with one row per person, or the panel's "My payouts" page). Direct routes skip step 3; the payer marks each
    payout.
-5. **Recipients.** Each person with an account gets "Did you receive 1,180.00 USD for January?" **Yes / There is a
+5. **Recipients.** Each person with an account gets "Did you receive 1,240.00 USD for January?" **Yes / There is a
    problem**. ("Justificante" in the old procedure = proof of payment; here it is this confirmation, optionally with a
    receipt image attached.)
 6. **Day 29, 09:00.** The agent chases unmarked payouts and unconfirmed receipts with the responsible person only (the

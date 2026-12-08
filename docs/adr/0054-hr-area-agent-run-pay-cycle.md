@@ -130,12 +130,12 @@ kinds (one platform-only kind, § 7). No accepted ADR is edited.
   carrying `fromRaiseRuleId` / `raiseStepOn` with the engine's amount.
 - **People without terms** (PD-05) are paid only through an invoice route; otherwise they are in `withoutTerms` with a
   `no_terms` anomaly.
-- **Breakdowns are rendered from the same numbers** and are quoted, never recomputed: `"1,180.00 USD monthly"`,
+- **Breakdowns are rendered from the same numbers** and are quoted, never recomputed: `"1,240.00 USD monthly"`,
   `"10/31 days × 1,000.00 USD"`, `"22 days × 70.00 EUR"`, `"20 days × 70.00 + 2 paid vacation days × 70.00 EUR"`,
   `"54 h × 3.00 + 58 h × 5.00 USD"`, `"12 units × 25.00 + 340 km × 0.19 EUR"`, `"Invoice 1,200.00 EUR"`,
   `"2 missed days × 1,000.00 USD / 31 days"`, `"Adjustment for 2026-11: <reason>"`, the counter-value
-  `"7,958.12 USD ÷ 1.087015 (EUR/USD, <label>) = 7,321.08 EUR"` and the commission
-  `"0.5 % × 7,321.08 EUR = 36.61 EUR"`.
+  `"8,264.50 USD ÷ 1.087015 (EUR/USD, <label>) = 7,602.93 EUR"` and the commission
+  `"0.5 % × 7,602.93 EUR = 38.01 EUR"`.
 - **Tested exhaustively, not just by example** (PD-01): table tests in contracts and fast-check properties in
   `apps/api/src/modules/hr/{money,engine}.property.test.ts` (fast-check was already a devDependency of `@ocw/api`; no
   package was installed in the phase).
