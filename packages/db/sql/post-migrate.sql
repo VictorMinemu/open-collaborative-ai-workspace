@@ -1802,14 +1802,16 @@ CREATE OR REPLACE TRIGGER hr_person_clock_start BEFORE INSERT OR UPDATE OF user_
 
 -- The pre-tenant read of the `hr.time_tick` 15-minute job (D-26, PD-21): organizations with HR settings. Review CR-01:
 -- every one of them, agent or not, since the tails of confirmed months settle pay without the agent (the tick follows
--- up unclosed days and posts time notices only where an HR agent lives). Same shape as `due_hr_orgs`: SECURITY DEFINER
--- as ocw_migrator, fixed search_path, limit clamped to 1..1000, across organizations by design, organization ids only;
--- the tick re-reads each organization inside its own withTenant() transaction, where RLS applies again.
+-- up unclosed days and posts time notices only where an HR agent lives). Review ME-05: the least recently ticked first
+-- (`time_ticked_at`, set by each organization's tick; never ticked first), so past the batch limit every organization
+-- still gets its turn. Same shape as `due_hr_orgs`: SECURITY DEFINER as ocw_migrator, fixed search_path, limit clamped
+-- to 1..1000, across organizations by design, organization ids only; the tick re-reads each organization inside its own
+-- withTenant() transaction, where RLS applies again.
 CREATE OR REPLACE FUNCTION app.due_hr_time_orgs(p_limit integer)
 RETURNS TABLE (organization_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   SELECT s.organization_id FROM app.hr_settings s
-  ORDER BY s.organization_id
+  ORDER BY s.time_ticked_at ASC NULLS FIRST, s.organization_id
   LIMIT least(greatest(p_limit, 1), 1000)
 $fn$;
 REVOKE ALL ON FUNCTION app.due_hr_time_orgs(integer) FROM PUBLIC;

@@ -5762,6 +5762,11 @@ export const hrSettings = appSchema.table(
     timeDigestOn: date("time_digest_on", { mode: "string" }),
     /** PD-31: null until a manager starts counting clock data for pay and notices. */
     clockFrom: date("clock_from", { mode: "string" }),
+    /**
+     * 07.20 review ME-05: when the quarter-hour time tick last handled the organization; `app.due_hr_time_orgs` lists
+     * the least recently ticked first, so no organization waits behind the first batch forever.
+     */
+    timeTickedAt: ts("time_ticked_at"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },

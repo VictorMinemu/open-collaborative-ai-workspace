@@ -1209,6 +1209,23 @@ describe("HR time functions (07.20 D-26, D-42, PD-09, PD-21)", () => {
     expect(one).toHaveLength(1);
   });
 
+  it("app.due_hr_time_orgs lists the least recently ticked first, so a full batch never starves the rest (review ME-05)", async () => {
+    const first = (setup: string, params: unknown[]) =>
+      asMigrator(async (q) => {
+        await q(setup, params);
+        return (await q("select * from app.due_hr_time_orgs(1)")).rows;
+      });
+    const tick = "update app.hr_settings set time_ticked_at = $2 where organization_id = $1";
+    expect(await first(tick, [ORG_A, "2031-01-01T00:00:00Z"])).toEqual([{ organization_id: ORG_B }]);
+    expect(await first(tick, [ORG_B, "2031-01-01T00:00:00Z"])).toEqual([{ organization_id: ORG_A }]);
+    const both = await asMigrator(async (q) => {
+      await q(tick, [ORG_A, "2031-01-01T00:15:00Z"]);
+      await q(tick, [ORG_B, "2031-01-01T00:00:00Z"]);
+      return (await q("select * from app.due_hr_time_orgs(1)")).rows;
+    });
+    expect(both).toEqual([{ organization_id: ORG_B }]);
+  });
+
   it("both functions are SECURITY DEFINER as the migrator with a fixed search_path, executable by the app role only", async () => {
     const fns = await db.query(
       `select p.proname, p.prosecdef, pg_get_userbyid(p.proowner) as owner, p.proconfig,

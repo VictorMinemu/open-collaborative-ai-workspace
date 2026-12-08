@@ -38,7 +38,7 @@ import { localDateOf, localNow, localTimeOf, personZone } from "./time-zone";
  *    not set (D-41: asked, never guessed).
  */
 
-/** How many organizations one tick handles (the rest wait for the next quarter hour). */
+/** How many organizations one tick handles (the rest, least recently ticked first, go next quarter hour; ME-05). */
 const TICK_BATCH = 500;
 /** How many questions one organization escalates per tick (the rest wait for the next quarter hour). */
 const ESCALATE_BATCH = 500;
@@ -237,6 +237,11 @@ async function escalate(
   return escalated;
 }
 
+/** Review ME-05: the due marker `app.due_hr_time_orgs` orders by (the database clock, the same on every replica). */
+async function markTicked(tx: Tx, settingsId: string): Promise<void> {
+  await tx.update(hrSettings).set({ timeTickedAt: sql`now()` }).where(eq(hrSettings.id, settingsId));
+}
+
 /** One organization's quarter hour (see the file comment), in its own user-less tenant transaction. */
 export async function tickHrTimeOrg(
   core: TickCore,
@@ -255,6 +260,8 @@ export async function tickHrTimeOrg(
     const [settings] = await tx.select().from(hrSettings).limit(1).for("update");
     const none = { asked: 0, escalated: 0, digests: 0, policyQuestions: 0, tails: 0 };
     if (!settings) return none;
+    // Review ME-05: this organization moves to the back of `due_hr_time_orgs`.
+    await markTicked(tx, settings.id);
     // Review CR-01: pay never waits for the HR agent; the tails of confirmed months settle with or without it.
     const tails = await queueMonthTails(core, tx, settings.timeZone, now);
     if (!settings.agentId) return { ...none, tails };
@@ -413,6 +420,13 @@ export async function tickHrTime(
         { organizationId: row.organization_id, err: { name: (err as Error)?.name } },
         "hr time tick failed",
       );
+      // ME-05: a failing organization (its transaction rolled back) still moves to the back, never holding a slot.
+      await core.db
+        .withTenant({ organizationId: row.organization_id, userId: null }, async (tx) => {
+          const [s] = await tx.select({ id: hrSettings.id }).from(hrSettings).limit(1);
+          if (s) await markTicked(tx, s.id);
+        })
+        .catch(() => undefined);
     }
   }
   return out;
