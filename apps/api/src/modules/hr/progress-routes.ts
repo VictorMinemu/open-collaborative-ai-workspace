@@ -410,9 +410,10 @@ function payoutProgress(p: PayoutRow, hasAccount?: boolean): HrPayoutProgress {
     status: p.status,
     paidAt: iso(p.paidAt),
     problemNote: p.problemNote,
-    // 07.21 (D-24, PD-10): the recipient's answer; the note stays in the payout (the panel's problem dialog).
+    // 07.21 (D-24, PD-10): the recipient's answer and note (only the managers and the operator read these lists).
     receiptStatus: p.receiptStatus,
     receivedAt: iso(p.receivedAt),
+    receiptNote: p.receivedNote,
     ...(hasAccount === undefined ? {} : { hasAccount }),
     hasReceiptImage: p.receiptAttachmentId !== null,
   };
