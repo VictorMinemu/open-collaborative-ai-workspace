@@ -612,6 +612,14 @@ class PersonMonth {
   }
 
   /**
+   * Review ME-02: the one base of every derived "day not paid" line on monthly terms (a missed day on `deduct`, an
+   * approved unpaid day): the month's scheduled working days minus the holidays of the person's calendar.
+   */
+  private workingDaysOfMonth(): number {
+    return this.env.days.filter((d) => this.workingDay(d)).length;
+  }
+
+  /**
    * What covers a day besides work (D-25, PD-12). A manual 07.19 absence wins over the approved absence day of its own
    * date (review ME-06: per date, never the whole month) and keeps 07.19's paid rules (vacation by `paidVacations`, holiday by `paidHolidays`, other kinds unpaid); a holiday of the
    * person's calendar on a scheduled day is paid by `paidHolidays`; an approved absence day carries its own flags.
@@ -718,7 +726,9 @@ class PersonMonth {
    * PD-19, review HI-02: monthly terms deduct derived missed days, deciding the time policy per day (the terms row in
    * force that day, like the daily path and `app.hr_needs_manager`): a day under a `monitor` row is never deducted, a
    * day under a `deduct` row always is, whatever the last row says. One line per (amount, currency, route) segment,
-   * each day valued at its own segment's monthly amount, listing its dates.
+   * each day valued at its own segment's monthly amount, listing its dates. Review ME-02: priced over the month's
+   * working days (`workingDaysOfMonth`), the same base as an approved unpaid day, so missing a day never costs less
+   * than asking for it unpaid. The 07.19 calendar-day formula stays only for the manual `missedDays` input.
    */
   private derivedMissedLine(): void {
     const segments = new Map<string, { value: DayValue & { amount: number }; qty: bigint; dates: string[] }>();
@@ -733,10 +743,11 @@ class PersonMonth {
       segment.dates.push(value.date);
       segments.set(key, segment);
     }
-    const monthDays = this.env.days.length;
+    const workingDays = this.workingDaysOfMonth();
+    if (workingDays === 0) return;
     for (const { value, qty, dates } of segments.values()) {
-      const amount = 0 - mulDivRound(value.amount, qty, CENTI * BigInt(monthDays));
-      const breakdown = `${quantityText(qty, "missed day", "missed days")} × ${formatMinor(value.amount, value.currency)} / ${monthDays} days (${datesText(dates)})`;
+      const amount = 0 - mulDivRound(value.amount, qty, CENTI * BigInt(workingDays));
+      const breakdown = `${quantityText(qty, "missed day", "missed days")} × ${formatMinor(value.amount, value.currency)} / ${workingDays} working days (${datesText(dates)})`;
       this.out.personLine(
         this.p.personId,
         value.routeId,
@@ -774,7 +785,7 @@ class PersonMonth {
       segment.dates.push(value.date);
       segments.set(key, segment);
     }
-    const workingDays = this.env.days.filter((d) => this.workingDay(d)).length;
+    const workingDays = this.workingDaysOfMonth();
     if (workingDays === 0) return;
     for (const { value, halves, dates } of segments.values()) {
       const qty = halves * HALF;

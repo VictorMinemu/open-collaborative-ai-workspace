@@ -457,8 +457,8 @@ describe("computeMonth with time: monthly terms", () => {
       { kind: "base", amountMinor: 118000, breakdown: "1,180.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -7613,
-        breakdown: "2 missed days × 1,180.00 USD / 31 days (12 Mar, 15 Mar)",
+        amountMinor: -10261,
+        breakdown: "2 missed days × 1,180.00 USD / 23 working days (12 Mar, 15 Mar)",
         source: "time",
       },
     ]);
@@ -478,8 +478,8 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(toDeduct).filter((l) => l.kind === "deduction")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -3806,
-        breakdown: "1 missed day × 1,180.00 USD / 31 days (17 Mar)",
+        amountMinor: -5130,
+        breakdown: "1 missed day × 1,180.00 USD / 23 working days (17 Mar)",
         source: "time",
       },
     ]);
@@ -487,8 +487,8 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(toMonitor).filter((l) => l.kind === "deduction")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -3806,
-        breakdown: "1 missed day × 1,180.00 USD / 31 days (10 Mar)",
+        amountMinor: -5130,
+        breakdown: "1 missed day × 1,180.00 USD / 23 working days (10 Mar)",
         source: "time",
       },
     ]);
@@ -510,17 +510,50 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(out).filter((l) => l.kind === "deduction")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -3806,
-        breakdown: "1 missed day × 1,180.00 USD / 31 days (10 Mar)",
+        amountMinor: -5130,
+        breakdown: "1 missed day × 1,180.00 USD / 23 working days (10 Mar)",
         source: "time",
       },
       {
         kind: "deduction",
-        amountMinor: -5000,
-        breakdown: "1 missed day × 1,550.00 USD / 31 days (17 Mar)",
+        amountMinor: -6739,
+        breakdown: "1 missed day × 1,550.00 USD / 23 working days (17 Mar)",
         source: "time",
       },
     ]);
+  });
+
+  it("charges a missed day on deduct exactly what an approved unpaid day costs (review ME-02)", () => {
+    const missed = computeMonth(
+      month(
+        [person({ terms: [monthly()], calendarId: CAL, time: { days: workedUpToCutoff(["2027-03-03"]) } })],
+        { calendars: [{ calendarId: CAL, dates: ["2027-03-19"] }] },
+      ),
+    );
+    const unpaid = computeMonth(
+      month(
+        [
+          person({
+            terms: [monthly()],
+            calendarId: CAL,
+            time: { days: workedUpToCutoff(["2027-03-03"]) },
+            absenceDays: [absence("2027-03-03", "unpaid", false, { reducesMonthly: true })],
+          }),
+        ],
+        { calendars: [{ calendarId: CAL, dates: ["2027-03-19"] }] },
+      ),
+    );
+    const deduction = (out: ReturnType<typeof computeMonth>) =>
+      lineView(out).filter((l) => l.kind === "deduction");
+    expect(deduction(missed)).toEqual([
+      {
+        kind: "deduction",
+        amountMinor: -5364,
+        breakdown: "1 missed day × 1,180.00 USD / 22 working days (3 Mar)",
+        source: "time",
+      },
+    ]);
+    expect(deduction(unpaid).map((l) => l.amountMinor)).toEqual([-5364]);
   });
 
   it("reduces monthly pay by approved unpaid days over the month's working days when the policy says so (D-44)", () => {
