@@ -28,12 +28,16 @@ import {
 } from "./corrections";
 import { summaryAudience } from "./month-kind";
 import { readHrSettingsRow } from "./settings";
+import { dailyDigest } from "./time-digest";
 import { loadTimeFacts } from "./time-load";
 import {
   ABSENCE_WAITING_TEXT,
   type AbsenceOutcomeWord,
   absenceDecidedText,
   CORRECTION_WAITING_TEXT,
+  digestCountText,
+  digestLineText,
+  digestText,
   managersUnclosedText,
   presenceText,
   timeCorrectedText,
@@ -50,7 +54,7 @@ import { ensureWorkersMember, requireWorkersChannel } from "./workers-channel";
  * time posts, as the HR agent and with no model turn. Proactive posts happen only here, in a user-less transaction
  * (07.19 PD-10). One handler per step in `STEPS`; each plan adds its steps together with their only producer, so no
  * step is ever queued before its handler exists (06: `correction_review`, `time_corrected`; 09: `absence_review`,
- * `absence_decided`; 12: `unclosed_day`, `presence`, `managers_unclosed`).
+ * `absence_decided`; 12: `unclosed_day`, `presence`, `managers_unclosed`; 15: `anomaly_digest`, `absence_policy`).
  *
  * - `correction_review` / `absence_review`: a correction the person confirmed on a pay-relevant day, or a time-off
  *   request, opens ONE request for the managers (`hr.time_correct` at the manager's step, `hr.absence_decide`). Its
@@ -70,6 +74,8 @@ import { ensureWorkersMember, requireWorkersChannel } from "./workers-channel";
  *   `hr:presence:<questionId>`) and then tells the managers, saying the team was asked only when that post went out;
  *   `managers_unclosed` tells the managers alone. The managers get the person and the day only where every reader is
  *   a manager, the fixed pointer otherwise (key `hr:managers_unclosed:<questionId>`).
+ * - `anomaly_digest` (07.20-15: D-03, D-24, PD-27): the managers' ONE morning message of yesterday's time notices
+ *   (and last week's on Mondays), the count only where someone who is not a manager reads (key `hr:digest:<orgDate>`).
  *
  * A refused post (no agent, no manager can read it, chat's checks) is audited `hr.time_unposted { code }` and never
  * fails the job: the panel shows the same thing.
@@ -594,6 +600,49 @@ const managersUnclosed: StepHandler = async (deps, tx, data) => {
   });
 };
 
+// ── The managers' morning digest (07.20-15: D-03, D-24, PD-21, PD-27) ────────────────────────────────────────────
+
+/**
+ * D-03, D-24, PD-27: the day's time notices, recomputed for the day the tick marked (`time_digest_on`, at the check
+ * time), posted as ONE message where the managers read: every notice (at most 30 lines) where every reader is an HR
+ * manager, how many otherwise. Idempotency key `hr:digest:<orgDate>`: a re-sent job posts nothing new.
+ */
+const anomalyDigest: StepHandler = async (deps, tx, data) => {
+  const settings = await readHrSettingsRow(tx);
+  if (!settings?.timeDigestOn) return;
+  const orgDate = settings.timeDigestOn;
+  const resource = { type: "hr_settings", id: settings.id };
+  const digest = await dailyDigest(
+    tx,
+    settings,
+    new Date(localTimeToInstant(orgDate, settings.timeCheckTime, settings.timeZone)),
+  );
+  if (digest.items.length === 0) return;
+  const agentId = await liveHrAgentId(tx, settings.agentId);
+  if (!agentId) return unposted(deps, tx, data, resource, "no_agent");
+  const posted = await tryPost(tx, async (sp) => {
+    const target = await managersConversation(deps.core, deps.perms, sp, { agentId });
+    if ("code" in target) return target.code;
+    const audience = await summaryAudience(sp, deps.perms, target.conversationId);
+    await deps.core.chatAgent.postAgentMessageIn(sp, {
+      agentId,
+      conversationId: target.conversationId,
+      threadRootId: null,
+      body:
+        audience === "anyone"
+          ? digestCountText(digest.items.length)
+          : digestText(
+              digest.date,
+              digest.items.map((item) => digestLineText(item, digest.rules)),
+            ),
+      idempotencyKey: `hr:digest:${orgDate}`,
+    });
+    return null;
+  });
+  if (!posted.ok) return unposted(deps, tx, data, resource, `post_refused:${posted.code}`);
+  if (posted.value) return unposted(deps, tx, data, resource, posted.value);
+};
+
 /** PD-21: the handler of each step; a step without one is ignored (its producer ships with it). */
 const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   correction_review: correctionReview,
@@ -603,6 +652,7 @@ const STEPS: Partial<Record<TimeNotifyStep, StepHandler>> = {
   unclosed_day: unclosedDay,
   presence,
   managers_unclosed: managersUnclosed,
+  anomaly_digest: anomalyDigest,
 };
 
 /** The `hr.time_notify` job (see the file comment): ids only in, everything re-read inside the tenant. */

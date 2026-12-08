@@ -260,9 +260,9 @@ describe("the managers' morning digest (D-03, D-24, PD-21)", () => {
     expect(line("no_entry")).toBe("Ana Ruiz — no clock entry on a working day");
     expect(line("unclosed_day")).toBe("Ana Ruiz — no clock-out");
     expect(line("invalid_sequence")).toBe("Ana Ruiz — clock entries out of order");
-    expect(digestLineText({ displayName: "Ana Ruiz", code: "long_day" }, { ...rules, longDayMinutes: 630 })).toBe(
-      "Ana Ruiz — worked over 10 h 30 min",
-    );
+    expect(
+      digestLineText({ displayName: "Ana Ruiz", code: "long_day" }, { ...rules, longDayMinutes: 630 }),
+    ).toBe("Ana Ruiz — worked over 10 h 30 min");
   });
 
   it("says last week's over and under hours in whole hours and a rounded percent", () => {
@@ -276,12 +276,20 @@ describe("the managers' morning digest (D-03, D-24, PD-21)", () => {
       "Careful: Cleo Marsh worked 100 % less than expected last week (0 h of 40 h)",
     );
     expect(
-      digestLineText({ displayName: "Ana Ruiz", code: "hours_over", workedMinutes: 2820, expectedMinutes: 2400 }, rules),
+      digestLineText(
+        { displayName: "Ana Ruiz", code: "hours_over", workedMinutes: 2820, expectedMinutes: 2400 },
+        rules,
+      ),
     ).toBe(weekDeviationText("Ana Ruiz", 2820, 2400));
   });
 
   it("one message: the day, then one line per notice, at most 30 and a pointer for the rest", () => {
-    expect(digestText("2026-03-03", ["Ana Ruiz — worked over 12 h", "Ben Ortiz — no clock entry on a working day"])).toBe(
+    expect(
+      digestText("2026-03-03", [
+        "Ana Ruiz — worked over 12 h",
+        "Ben Ortiz — no clock entry on a working day",
+      ]),
+    ).toBe(
       "Time notices for Tue 3 Mar:\n- Ana Ruiz — worked over 12 h\n- Ben Ortiz — no clock entry on a working day",
     );
     const many = Array.from({ length: 45 }, (_, i) => `Person ${i} — no clock-out`);
