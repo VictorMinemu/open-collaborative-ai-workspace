@@ -8,6 +8,7 @@ import {
   deviceStateOf,
   failedStartText,
   liveStartBlock,
+  runtimeAccountOf,
   startBlockedText,
   WorkZoneProposalView,
 } from "./work-zone-proposal-view";
@@ -253,6 +254,63 @@ describe("Work Zone proposal review", () => {
       "billing-api belongs to a project you're not in. Ask one of its leads to add you.",
     );
     expect(failedStartText("not_in_project", v)).toBe("billing-api belongs to a project you're not in.");
+  });
+});
+
+/**
+ * 07.18.1-14 (D-12, D-13): the proposal view reads the live device through the same rule as Settings › Devices. The
+ * bug D-12 names: a runtime the org pool serves on a device without its own login said "isn't signed in".
+ */
+describe("Work Zone proposal review and the account pool (07.18.1-14)", () => {
+  const POOL = { source: "pool", strategy: "failover", ready: 1 } as const;
+  const signedOut = [{ id: "claude-code" as const, installed: true, version: null, loggedIn: false }];
+  const live = (
+    claude: { source: "pool"; strategy: "failover"; ready: number } | { source: "update_needed" },
+  ) => ({
+    status: "online" as const,
+    runtimes: signedOut,
+    accountSources: { "claude-code": claude, codex: { source: "device_login" as const } },
+  });
+
+  it("not signed in, served by the pool: online, and Start is not blocked", () => {
+    const v = view();
+    expect(deviceStateOf(v, live(POOL), true)).toBe("online");
+    expect(liveStartBlock(v, "online", true)).toBeNull();
+    expect(runtimeAccountOf(v, live(POOL))).toBe("pool");
+    const html = renderToStaticMarkup(<WorkZoneProposalView view={v} device="online" account="pool" />);
+    expect(html).toContain("Org account pool");
+    expect(html).not.toContain("signed in");
+  });
+
+  it("update needed: its own state, the update sentence, and Start blocked as runtime_unavailable", () => {
+    const v = view();
+    expect(deviceStateOf(v, live({ source: "update_needed" }), true)).toBe("update_needed");
+    expect(liveStartBlock(v, "update_needed", true)).toBe("runtime_unavailable");
+    const words = renderToStaticMarkup(<DeviceState state="update_needed" runtime="Claude Code" />);
+    expect(words).toContain("Update OCW on this device to use the account pool");
+    expect(words).toContain("text-amber-800");
+    expect(startBlockedText("runtime_unavailable", v, "update_needed")).toBe(
+      "Update OCW on this device to use the account pool",
+    );
+    const html = renderToStaticMarkup(<WorkZoneProposalView view={v} device="update_needed" />);
+    expect(html).not.toContain("isn&#x27;t signed in");
+  });
+
+  it("without accountSources on the live device the device's own login decides, as before", () => {
+    const v = view();
+    const old = { status: "online" as const, runtimes: signedOut };
+    expect(deviceStateOf(v, old, true)).toBe("signed_out");
+    expect(runtimeAccountOf(v, old)).toBe("sign_in_needed");
+    expect(startBlockedText("runtime_unavailable", v, "signed_out")).toBe(
+      "Claude Code isn't signed in on MacBook Pro.",
+    );
+    // An unknown live device keeps the server's answer.
+    expect(deviceStateOf(view({ runtime: { ...v.runtime, available: true } }), undefined, false)).toBe(
+      "online",
+    );
+    expect(runtimeAccountOf(v, null)).toBeNull();
+    // Without an account the runtime cell keeps today's words.
+    expect(renderToStaticMarkup(<WorkZoneProposalView view={v} device="online" />)).toContain("signed in");
   });
 });
 
