@@ -707,6 +707,29 @@ describe("HR time row policies as ocw_app (07.20 D-21, D-35, D-42, PD-08, PD-09,
     }
   });
 
+  it("a tap's time is measured against the statement's clock, not the transaction start (review LO-06)", async () => {
+    // The API stamps `at = clock_timestamp()` after waiting for the person's clock lock; a tap that waited behind a
+    // slow correction for over a minute is still on time. (A real 60-second wait is too slow for the suite; the
+    // guard's source pins the clock it reads.)
+    const src = (
+      await db.query(
+        "select prosrc from pg_proc where proname = 'hr_time_event_guard' and pronamespace = 'app'::regnamespace",
+      )
+    ).rows[0].prosrc as string;
+    expect(src).toContain("NEW.at < clock_timestamp() - interval '1 minute'");
+    expect(src).toContain("NEW.at > clock_timestamp() + interval '1 minute'");
+    expect(src).not.toMatch(/NEW\.at [<>] now\(\)/);
+    // Behaviour: a tap stamped with the statement's clock after a pause inside the transaction goes in.
+    const ok = await asApp(ORG_A, M, async (q) => {
+      await q("select pg_sleep(1.1)");
+      return q(
+        "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source) values ($1, $2, 'clock_in', clock_timestamp(), $3, 'panel')",
+        [ORG_A, A_.pm, TODAY],
+      );
+    });
+    expect(ok.rowCount).toBe(1);
+  });
+
   it("a member's own tap is a plain tap of today at the server's time, never a void or a correction fact in disguise", async () => {
     const tap = (q: Q, values: unknown[]) => q(EVENT, values);
     // The plain tap of today goes in.
