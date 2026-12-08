@@ -6,7 +6,10 @@ import {
   HR_BUILTIN_ABSENCE_TYPES,
   HR_DEFAULT_SCHEDULE,
   type HrAbsencePolicy,
+  type HrAbsencePolicyPut,
   type HrAbsenceType,
+  type HrAbsenceTypeCreate,
+  type HrAbsenceTypePatch,
   type HrBalance,
   type HrEmployment,
   isBuiltinAbsenceType,
@@ -19,9 +22,13 @@ import {
   hrHolidays,
   hrPeople,
   hrPersonGroups,
+  hrQuestions,
   type Tx,
+  tenantOf,
 } from "@ocw/db";
-import { and, asc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import type { Core } from "../../core";
+import { conflict, HttpError, notFound } from "../../lib/errors";
 import { databaseNow } from "./clock";
 import { readHrSettingsRow } from "./settings";
 import { localNow } from "./time-zone";
@@ -343,4 +350,161 @@ export async function balancesFor(
     if (out.length >= 12) break;
   }
   return out;
+}
+
+// ── Writes (managers, under the HR lens; PD-12, PD-13, PD-24) ──────────────────────────────────────────────────────
+
+/** `POST /hr/absence-types`: a custom type (409 `absence_type_exists` when the key is taken, archived ones included). */
+export async function createAbsenceType(
+  core: Pick<Core, "audit">,
+  tx: Tx,
+  body: HrAbsenceTypeCreate,
+): Promise<HrAbsenceType> {
+  const [taken] = await tx
+    .select({ id: hrAbsenceTypes.id })
+    .from(hrAbsenceTypes)
+    .where(eq(hrAbsenceTypes.key, body.key))
+    .limit(1);
+  if (taken) throw conflict("An absence type with that key already exists", "absence_type_exists");
+  const [row] = await tx
+    .insert(hrAbsenceTypes)
+    .values({
+      organizationId: tenantOf(tx).organizationId,
+      key: body.key,
+      label: body.label,
+      paid: body.paid,
+    })
+    .returning();
+  if (!row) throw new Error("hr absence type insert returned no row");
+  await core.audit.record(tx, {
+    action: "hr.absence_type_set",
+    resourceType: "hr_absence_type",
+    resourceId: row.id,
+    metadata: { typeKey: row.key },
+  });
+  return toAbsenceType(row);
+}
+
+/** `PATCH /hr/absence-types/:key`: label, paid, archived (400 `builtin_type` for a built-in; 404 when missing). */
+export async function patchAbsenceType(
+  core: Pick<Core, "audit">,
+  tx: Tx,
+  key: string,
+  patch: HrAbsenceTypePatch,
+): Promise<HrAbsenceType> {
+  if (isBuiltinAbsenceType(key)) {
+    throw new HttpError(400, "builtin_type", "The built-in absence types cannot be changed");
+  }
+  const [current] = await tx.select().from(hrAbsenceTypes).where(eq(hrAbsenceTypes.key, key)).limit(1);
+  if (!current) throw notFound("Absence type not found", "absence_type_not_found");
+  const [row] = await tx
+    .update(hrAbsenceTypes)
+    .set({
+      ...(patch.label !== undefined ? { label: patch.label } : {}),
+      ...(patch.paid !== undefined ? { paid: patch.paid } : {}),
+      ...(patch.archived === true && current.archivedAt === null ? { archivedAt: sql`now()` } : {}),
+      ...(patch.archived === false ? { archivedAt: null } : {}),
+    })
+    .where(eq(hrAbsenceTypes.id, current.id))
+    .returning();
+  if (!row) throw new Error("hr absence type update returned no row");
+  await core.audit.record(tx, {
+    action: "hr.absence_type_set",
+    resourceType: "hr_absence_type",
+    resourceId: row.id,
+    metadata: { typeKey: row.key },
+  });
+  return toAbsenceType(row);
+}
+
+/** `GET /hr/absence-policies`: every policy row (organization fallbacks first, then by group and type). */
+export async function listPolicies(tx: Tx): Promise<HrAbsencePolicy[]> {
+  const list = await tx
+    .select()
+    .from(hrAbsencePolicies)
+    .orderBy(asc(hrAbsencePolicies.typeKey), asc(hrAbsencePolicies.groupId), asc(hrAbsencePolicies.id))
+    .limit(1000);
+  return list.map(toPolicy);
+}
+
+/** D-41, PD-13: the `hr_questions.ref` of an open "allowance not set" question (`vacation:<groupId>` / `vacation:org`). */
+export function policyQuestionRef(typeKey: string, groupId: string | null): string {
+  return `${typeKey}:${groupId ?? "org"}`;
+}
+
+/**
+ * `PUT /hr/absence-policies` (D-41, PD-13): replaces the policy of one type × group (group null = the organization's
+ * fallback) as a whole. The type must be a live one (400 `unknown_absence_type`), the group the tenant's (400
+ * `group_not_found`). Setting an allowance answers the matching open `absence_policy` question. Audited
+ * `hr.policy_set { typeKey, groupId }` (PD-24).
+ */
+export async function putPolicy(
+  core: Pick<Core, "audit">,
+  tx: Tx,
+  userId: string,
+  body: HrAbsencePolicyPut,
+): Promise<HrAbsencePolicy> {
+  if (!(await liveAbsenceType(tx, body.typeKey))) {
+    throw new HttpError(400, "unknown_absence_type", "Choose one of your organization's absence types");
+  }
+  if (body.groupId !== null) {
+    const [group] = await tx
+      .select({ id: hrGroups.id })
+      .from(hrGroups)
+      .where(eq(hrGroups.id, body.groupId))
+      .limit(1);
+    if (!group) throw new HttpError(400, "group_not_found", "Group not found");
+  }
+  const values = {
+    daysPerYearHalves: body.daysPerYearHalves,
+    accrual: body.accrual,
+    carryOverCapHalves: body.carryOverCapHalves,
+    yearStartMonth: body.yearStartMonth,
+    reducesMonthly: body.reducesMonthly,
+    updatedBy: userId,
+    updatedAt: sql`now()`,
+  };
+  const [existing] = await tx
+    .select({ id: hrAbsencePolicies.id })
+    .from(hrAbsencePolicies)
+    .where(
+      and(
+        eq(hrAbsencePolicies.typeKey, body.typeKey),
+        body.groupId === null
+          ? isNull(hrAbsencePolicies.groupId)
+          : eq(hrAbsencePolicies.groupId, body.groupId),
+      ),
+    )
+    .limit(1);
+  const [row] = existing
+    ? await tx.update(hrAbsencePolicies).set(values).where(eq(hrAbsencePolicies.id, existing.id)).returning()
+    : await tx
+        .insert(hrAbsencePolicies)
+        .values({
+          organizationId: tenantOf(tx).organizationId,
+          typeKey: body.typeKey,
+          groupId: body.groupId,
+          ...values,
+        })
+        .returning();
+  if (!row) throw new Error("hr absence policy write returned no row");
+  if (body.daysPerYearHalves !== null) {
+    await tx
+      .update(hrQuestions)
+      .set({ status: "answered", closedAt: sql`now()` })
+      .where(
+        and(
+          eq(hrQuestions.kind, "absence_policy"),
+          eq(hrQuestions.status, "open"),
+          eq(hrQuestions.ref, policyQuestionRef(body.typeKey, body.groupId)),
+        ),
+      );
+  }
+  await core.audit.record(tx, {
+    action: "hr.policy_set",
+    resourceType: "hr_absence_policy",
+    resourceId: row.id,
+    metadata: { typeKey: row.typeKey, groupId: row.groupId },
+  });
+  return toPolicy(row);
 }
