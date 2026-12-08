@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+  ABSENCE_CONFIRM_SUMMARY,
+  ABSENCE_REVIEW_SUMMARY,
+  ABSENCE_WAITING_TEXT,
+  absenceDecidedText,
+  balanceChangeText,
   CORRECTION_CONFIRM_SUMMARY,
   CORRECTION_REVIEW_SUMMARY,
   CORRECTION_WAITING_TEXT,
   correctionLines,
   dayLabel,
+  rangeLabel,
   requestedByText,
   TIME_NOTICE_TEXTS,
   timeCorrectedText,
+  workingDaysText,
 } from "./time-text";
 
 /**
@@ -104,5 +111,51 @@ describe("requestedByText", () => {
     expect(requestedByText("Ana Ruiz", "panel")).toBe("Ana Ruiz, from the panel");
     expect(requestedByText("Ana Ruiz", "agent")).toBe("Ana Ruiz, via the HR agent");
     expect(requestedByText("HR agent", "job")).toBe("The daily check");
+  });
+});
+
+describe("time off words (07.20-09: D-28, PD-21, PD-27)", () => {
+  it("rangeLabel names one day, a range in a month, across months and across years", () => {
+    expect(rangeLabel("2031-03-03", "2031-03-03")).toBe("Mon 3 Mar 2031");
+    expect(rangeLabel("2031-03-03", "2031-03-05")).toBe("Mon 3 – Wed 5 Mar 2031");
+    expect(rangeLabel("2031-03-31", "2031-04-02")).toBe("Mon 31 Mar – Wed 2 Apr 2031");
+    expect(rangeLabel("2031-12-31", "2032-01-02")).toBe("Wed 31 Dec 2031 – Fri 2 Jan 2032");
+  });
+
+  it("working days and the balance change", () => {
+    expect(workingDaysText(6)).toBe("3 working days");
+    expect(workingDaysText(2)).toBe("1 working day");
+    expect(workingDaysText(1)).toBe("half a working day");
+    expect(workingDaysText(5)).toBe("2.5 working days");
+    expect(balanceChangeText(44, 38)).toBe("22 → 19 days");
+    expect(balanceChangeText(3, 1)).toBe("1.5 → half a day");
+    expect(balanceChangeText(2, -2)).toBe("1 → -1 day");
+  });
+
+  it("the person's DM after a decision names only the dates", () => {
+    expect(absenceDecidedText("approved", "2031-03-03", "2031-03-05")).toBe(
+      "Your time off for Mon 3 – Wed 5 Mar 2031 was approved.",
+    );
+    expect(absenceDecidedText("rejected", "2031-04-07", "2031-04-08")).toBe(
+      "Your time off for Mon 7 – Tue 8 Apr 2031 was not approved. You can ask an HR manager why.",
+    );
+    expect(absenceDecidedText("cancelled", "2031-03-03", "2031-03-03")).toBe(
+      "Your time off for Mon 3 Mar 2031 was cancelled by an HR manager. You can ask them why.",
+    );
+    expect(absenceDecidedText("recorded", "2031-03-03", "2031-03-05")).toBe(
+      "An HR manager recorded time off for you: Mon 3 – Wed 5 Mar 2031. You can see it in HR → My time off.",
+    );
+  });
+
+  it("the pointer and the card summaries carry nothing personal", () => {
+    expect(ABSENCE_WAITING_TEXT).toBe("A time-off request is waiting for an HR manager in HR → Absences.");
+    expect(ABSENCE_REVIEW_SUMMARY).toBe("Approve or reject this time-off request, or open it in HR → Absences.");
+    expect(ABSENCE_CONFIRM_SUMMARY).toBe(
+      "Confirm this time-off request to send it to an HR manager, or open it in HR → My time off.",
+    );
+    for (const text of [ABSENCE_WAITING_TEXT, ABSENCE_REVIEW_SUMMARY, ABSENCE_CONFIRM_SUMMARY]) {
+      expect(TIME_NOTICE_TEXTS).toContain(text);
+      expect(text).not.toMatch(/\d/);
+    }
   });
 });
