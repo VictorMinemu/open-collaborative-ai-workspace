@@ -89,6 +89,7 @@ import {
   poolFlagEnv,
   projectOverridesAuth,
 } from "./pool-env.js";
+import { proxyChildEnv, proxyFlagEnv } from "./proxy-env.js";
 import { generateClaudeTitle } from "./title.js";
 import { extractPaths, secretDenyReason, secretDenyRules, summarizeToolInput } from "./tool-policy.js";
 
@@ -205,13 +206,21 @@ interface SteerItem {
   withdrawal?: Promise<boolean | null>;
 }
 
-/** 07.18: the pool token account a session runs on (null = the device's own login). Memory only. */
-type SessionAccount = { ref: string; label: string; oauthToken: string };
+/**
+ * 07.18: the pool account a session runs on (null = the device's own login). Memory only. `token`: a pool setup-token
+ * (`CLAUDE_CODE_OAUTH_TOKEN`, 07.18 D-02); `proxy` (07.18.1 D-04): a model proxy credential and the proxy's base URL.
+ */
+type SessionAccount =
+  | { kind: "token"; ref: string; label: string; oauthToken: string }
+  | { kind: "proxy"; ref: string; label: string; token: string; expiresAt: string; baseUrl: string };
 
 interface Session {
   id: string;
   cwd: string;
-  /** 07.18 (D-02): the pool token this session runs on; null = the device's own login. Never logged or written. */
+  /**
+   * 07.18 (D-02): the pool token this session runs on (07.18.1: or the proxy credential); null = the device's own
+   * login. Never logged or written.
+   */
   account: SessionAccount | null;
   /** The account ref the current CLI process was launched with; differs from `account.ref` until the next turn. */
   launchedAccountRef: string | null;
@@ -371,7 +380,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         ...(this.allowFullAccess() ? (["fullAccess"] as const) : []),
       ],
       supportsImages: true,
-      supportsAccounts: ["token"],
+      supportsAccounts: ["token", "proxy"],
     };
   }
 
@@ -425,13 +434,15 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       if (!info.loggedIn && !pool) return null;
       const cwd = this.opts.catalogCwd ?? ocwHome();
       await mkdir(cwd, { recursive: true });
-      const value = await collectClaudeCatalog(this.queryFn, {
+      const collected = await collectClaudeCatalog(this.queryFn, {
         claudePath: this.claudePath,
         ...this.credentialEnv(pool),
         cwd,
         runtimeVersion: info.version,
         permissionModes: [...this.capabilities.supportsPermissionModes],
       });
+      // 07.18.1 (D-06): through the proxy, fast mode is never offered (it would spend the account's usage credits).
+      const value = pool?.kind === "proxy" ? withoutFastMode(collected) : collected;
       this.catalogCache = { at: Date.now(), value };
       for (const s of this.sessions.values()) this.syncImageInput(s);
       return value;
@@ -474,14 +485,21 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   /**
-   * The child env (and flag-settings env) of a side query (catalog, title): a pool account's exactly as its session's
-   * (`poolChildEnv` + `poolFlagEnv`), else the device's own login as before.
+   * The child env and flag-settings env of a session's process or a side query (catalog, title): a pool token's
+   * (`poolChildEnv` + `poolFlagEnv`), a proxy credential's (07.18.1: `proxyChildEnv` + `proxyFlagEnv`), else the
+   * device's own login as before (no flag env).
    */
   private credentialEnv(account: SessionAccount | null): {
     env: Record<string, string | undefined>;
     flagEnv?: Record<string, string>;
   } {
     if (!account) return { env: childEnv(process.env, this.opts.useApiKey ?? false) };
+    if (account.kind === "proxy") {
+      return {
+        env: proxyChildEnv(childEnv(process.env, false), account.token),
+        flagEnv: proxyFlagEnv(process.env, account.baseUrl),
+      };
+    }
     return {
       env: poolChildEnv(childEnv(process.env, false), account.oauthToken),
       flagEnv: poolFlagEnv(process.env),
@@ -544,8 +562,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (!existsSync(options.cwd) || !statSync(options.cwd).isDirectory()) {
       throw new RuntimeError("project directory not found on this device", "runtime_unavailable");
     }
-    const account = tokenAccountOf(options.account);
+    const account = sessionAccountOf(options.account);
     // 07.18 (E16, A-06): a project apiKeyHelper would win over the token and cannot be pinned: no pool token there.
+    // 07.18.1 (A5 not probed): the same rule for a proxy credential.
     if (account && projectOverridesAuth(options.cwd)) {
       throw new RuntimeError(POOL_REFUSED_PROJECT_CREDENTIALS, "runtime_unavailable");
     }
@@ -610,8 +629,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     // Start-time effort / fast mode / context window go through the same between-turn path (first turn).
     const initial: SessionSettingsPatch = {};
     if (options.effort !== undefined) initial.effort = options.effort;
-    // Fast mode is off unless asked for (no control request for the default).
-    if (options.fastMode === true) initial.fastMode = true;
+    // Fast mode is off unless asked for (no control request for the default). 07.18.1 (D-06): never through the proxy.
+    if (options.fastMode === true && account?.kind !== "proxy") initial.fastMode = true;
     if (options.contextWindow !== undefined) initial.contextWindow = options.contextWindow;
     if (Object.keys(initial).length > 0) session.pending = initial;
 
@@ -640,6 +659,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (bypass && !this.allowFullAccess()) {
       throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
     }
+    const credential = this.credentialEnv(s.account);
     const o: Options = {
       cwd: s.cwd,
       permissionMode: bypass ? "bypassPermissions" : sdkPermissionMode(mode),
@@ -660,11 +680,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           ? { deny: secretDenyRules() }
           : { deny: secretDenyRules(), disableBypassPermissionsMode: "disable" },
         // 07.18 (D-13, A-06): the flag layer beats project settings, so a repository cannot redirect the token.
-        ...(s.account ? { env: poolFlagEnv(process.env) } : {}),
+        // 07.18.1 (D-04): for a proxy credential it pins the proxy's base URL; the credential itself never goes here.
+        ...(credential.flagEnv ? { env: credential.flagEnv } : {}),
       },
-      env: s.account
-        ? poolChildEnv(childEnv(process.env, false), s.account.oauthToken)
-        : childEnv(process.env, this.opts.useApiKey ?? false),
+      env: credential.env,
       abortController: s.abort,
       stderr: (data: string) => this.log.debug(`[claude-code ${s.id}] ${redact(data.trimEnd())}`),
     };
@@ -742,6 +761,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.done = this.consume(s, q);
     const flags: { effortLevel?: SdkEffortLevel | null; fastMode?: boolean } = {};
     if (s.applied.effort !== null) flags.effortLevel = s.applied.effort as SdkEffortLevel;
+    // 07.18.1 (D-06): a process launched through the proxy never gets fast mode back (usage credits).
+    if (s.account?.kind === "proxy") s.configured.fastMode = s.applied.fastMode = false;
     if (s.applied.fastMode) flags.fastMode = true;
     if (Object.keys(flags).length > 0) await q.applyFlagSettings(flags);
   }
@@ -837,7 +858,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   async useAccount(sessionId: string, account: RuntimeAccount | null): Promise<void> {
     const s = this.get(sessionId);
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
-    const next = tokenAccountOf(account);
+    const next = sessionAccountOf(account);
     if (next && projectOverridesAuth(s.cwd)) {
       throw new RuntimeError(POOL_REFUSED_PROJECT_CREDENTIALS, "runtime_unavailable");
     }
@@ -1051,11 +1072,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     const flags: { effortLevel?: SdkEffortLevel | null; fastMode?: boolean } = {};
     if (patch.effort !== undefined) flags.effortLevel = patch.effort as SdkEffortLevel | null;
-    if (patch.fastMode !== undefined) flags.fastMode = patch.fastMode;
+    // 07.18.1 (D-06): a session through the proxy keeps fast mode off whatever is asked (usage credits).
+    const fastMode = patch.fastMode === true && s.account?.kind === "proxy" ? false : patch.fastMode;
+    if (fastMode !== undefined) flags.fastMode = fastMode;
     if (Object.keys(flags).length > 0) {
       await q.applyFlagSettings(flags);
       if (patch.effort !== undefined) s.configured.effort = s.applied.effort = patch.effort;
-      if (patch.fastMode !== undefined) s.configured.fastMode = s.applied.fastMode = patch.fastMode;
+      if (fastMode !== undefined) s.configured.fastMode = s.applied.fastMode = fastMode;
     }
     if (patch.permissionMode !== undefined && patch.permissionMode !== s.configured.permissionMode) {
       const previous = s.configured.permissionMode;
@@ -1762,13 +1785,40 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 }
 
-/** The token account of a start (07.18); a slot account never reaches this adapter (`supportsAccounts`). */
-function tokenAccountOf(account: RuntimeAccount | null | undefined): SessionAccount | null {
+/**
+ * The token (07.18) or proxy (07.18.1) account of a start or switch; a slot account never reaches this adapter
+ * (`supportsAccounts`).
+ */
+function sessionAccountOf(account: RuntimeAccount | null | undefined): SessionAccount | null {
   if (!account) return null;
-  if (account.kind !== "token") {
-    throw new RuntimeError("claude-code runs only on token accounts", "runtime_unavailable");
+  if (account.kind === "token") {
+    return { kind: "token", ref: account.ref, label: account.label, oauthToken: account.oauthToken };
   }
-  return { ref: account.ref, label: account.label, oauthToken: account.oauthToken };
+  if (account.kind === "proxy") {
+    return {
+      kind: "proxy",
+      ref: account.ref,
+      label: account.label,
+      token: account.token,
+      expiresAt: account.expiresAt,
+      baseUrl: account.baseUrl,
+    };
+  }
+  throw new RuntimeError("claude-code runs only on token and proxy accounts", "runtime_unavailable");
+}
+
+/** 07.18.1 (D-06): fast mode is not offered through the model proxy (it would spend usage credits). */
+const PROXY_FAST_MODE_REASON = "Off on the org account pool";
+
+function withoutFastMode(catalog: RuntimeCatalog): RuntimeCatalog {
+  return {
+    ...catalog,
+    models: catalog.models.map((m) => ({
+      ...m,
+      fastMode: { supported: false, reason: PROXY_FAST_MODE_REASON },
+    })),
+    fastModeCost: null,
+  };
 }
 
 /**

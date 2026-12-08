@@ -108,7 +108,7 @@ class FakeRuntime implements AgentRuntime {
   supportsSteer = false;
   steer?: (sessionId: string, p: PromptPayload) => Promise<void>;
   /** 07.18: the pool account kinds this stub accepts. */
-  supportsAccounts: ("token" | "device_slot")[] = ["token"];
+  supportsAccounts: ("token" | "device_slot" | "proxy")[] = ["token"];
   /** 07.18: every `useAccount` call, in order (null = the device's own login). */
   readonly accountSwitches: Array<{ sessionId: string; account: RuntimeAccount | null }> = [];
   async useAccount(sessionId: string, account: RuntimeAccount | null): Promise<void> {
@@ -3931,6 +3931,72 @@ describe("07.18 pool accounts on the device (D-02, D-07, PD-03, PD-04, PD-05)", 
     });
     // The slot's directory stays on the device.
     expect(JSON.stringify(server.allFrames)).not.toContain(store.homeOf(slot.slotId));
+  });
+});
+
+describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)", () => {
+  // A proxy-credential-shaped value joined at runtime, so no credential literal lives in the repo.
+  const PROXY_TOKEN = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", "c2lnbmF0dXJlMQ"].join(".");
+  const PROXY_TOKEN_2 = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", "c2lnbmF0dXJlMg"].join(".");
+  const ACCOUNT_A = "0f0e0d0c-0b0a-4908-8706-050403020100";
+  const ACCOUNT_B = "1f0e0d0c-0b0a-4908-8706-050403020101";
+  const EXPIRES = "2026-12-09T03:00:00.000Z";
+  const proxyAccount = (accountId = ACCOUNT_A, label = "A", token = PROXY_TOKEN) => ({
+    kind: "proxy",
+    accountId,
+    label,
+    provider: "claude",
+    token,
+    expiresAt: EXPIRES,
+  });
+  const anthropicBase = () => `${new URL(server.url).origin}/api/v1/model-proxy/anthropic`;
+
+  async function startWith(account: unknown): Promise<{ id: string; sessionId: string }> {
+    const localId = await addProject();
+    await daemon.start();
+    await server.frame("hello");
+    const id = randomUUID();
+    const sessionId = randomUUID();
+    server.send({
+      id,
+      kind: "session.start",
+      sessionId,
+      payload: { projectLocalId: localId, permissionMode: "default", account },
+    });
+    return { id, sessionId };
+  }
+
+  it("announces modelProxy in the hello, beside accountPool", async () => {
+    await daemon.start();
+    expect(await server.frame("hello")).toMatchObject({ accountPool: 1, modelProxy: 1 });
+  });
+
+  it("a proxy account reaches the adapter with the base URL built from the daemon's own server URL", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    const { id } = await startWith(proxyAccount());
+    expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+    expect(runtime.started[0]?.account).toEqual({
+      kind: "proxy",
+      ref: ACCOUNT_A,
+      label: "A",
+      provider: "claude",
+      token: PROXY_TOKEN,
+      expiresAt: EXPIRES,
+      baseUrl: anthropicBase(),
+    });
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
+  });
+
+  it("an adapter that does not list proxy refuses it before start, without echoing the credential", async () => {
+    const { id } = await startWith(proxyAccount());
+    const ack = await server.frame("ack", (f) => f.commandId === id);
+    expect(ack).toMatchObject({
+      ok: false,
+      error:
+        "This device's app cannot run sessions through the account pool server yet. Update OCW on this device.",
+    });
+    expect(runtime.started).toEqual([]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
   });
 });
 

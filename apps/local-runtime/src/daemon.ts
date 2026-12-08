@@ -48,6 +48,7 @@ import {
   DEVICE_BROWSER_VERSION,
   DEVICE_LINK_MAX_DEVICE_FRAME_BYTES,
   DEVICE_LINK_PROTOCOL_VERSION,
+  DEVICE_MODEL_PROXY_VERSION,
   DEVICE_PROMPT_FILES_VERSION,
   DEVICE_STEER_VERSION,
   DeviceAccessToken,
@@ -56,9 +57,12 @@ import {
   type DeviceToServerFrame,
   DiffRequestPayload,
   type DiffResultFrame,
+  MODEL_PROXY_PROVIDER_OF_RUNTIME,
   minMode,
+  modelProxyBaseUrl,
   OCW_RUNTIME_TARGET,
   type PermissionMode,
+  POOL_PROVIDER_OF_RUNTIME,
   PROMPT_FILE_FAILURE_PREFIX,
   type PromptFile,
   PromptPayload,
@@ -478,8 +482,8 @@ function withoutUserCode(message: string, userCode: string | null): string {
 export const ACCOUNT_SLOT_NOT_FOUND_MESSAGE = "account slot not found on this device";
 
 /**
- * 07.18.1 (D-02): a `proxy` account reaching a daemon build that does not announce `hello.modelProxy`. The API never
- * sends one to such a device; if one arrives anyway, the start or prompt is refused before an adapter sees it.
+ * 07.18.1 (D-02): a `proxy` account reaching a runtime adapter that cannot run through the model proxy (it does not list
+ * `proxy` in `supportsAccounts`). The start or prompt is refused before the adapter sees it.
  */
 export const ACCOUNT_KIND_UNSUPPORTED_MESSAGE =
   "This device's app cannot run sessions through the account pool server yet. Update OCW on this device.";
@@ -488,10 +492,14 @@ export const ACCOUNT_KIND_UNSUPPORTED_MESSAGE =
  * 07.18 (D-02, PD-03, PD-10): the wire account of a start or prompt → what the adapter gets. Absent or null = the
  * device's own login. A token is passed on in memory only; the daemon keeps just the ref. A slot account resolves to
  * that slot's `CODEX_HOME` through the store (device-local, never sent back); an unknown slot is refused.
+ * 07.18.1 (D-04): a proxy account carries its proxy credential on in memory; the base URL is built here from the
+ * daemon's own server URL and the runtime's provider (never taken from the wire).
  */
 async function runtimeAccountOf(
   wire: SessionAccount | null | undefined,
   slots: CodexSlotStore,
+  serverUrl: string,
+  runtimeId: RuntimeId,
 ): Promise<RuntimeAccount | null> {
   if (!wire) return null;
   if (wire.kind === "device_slot") {
@@ -505,13 +513,28 @@ async function runtimeAccountOf(
       codexHome: slots.homeOf(slot.slotId),
     };
   }
-  if (wire.kind === "proxy") throw new Error(ACCOUNT_KIND_UNSUPPORTED_MESSAGE);
+  if (wire.kind === "proxy") {
+    // A credential minted for another provider's runtime is never handed to this one.
+    if (wire.provider !== POOL_PROVIDER_OF_RUNTIME[runtimeId]) {
+      throw new Error(`a ${wire.provider} account cannot run a ${runtimeId} session`);
+    }
+    return {
+      kind: "proxy",
+      ref: wire.accountId,
+      label: wire.label,
+      provider: wire.provider,
+      token: wire.token,
+      expiresAt: wire.expiresAt,
+      baseUrl: modelProxyBaseUrl(serverUrl, MODEL_PROXY_PROVIDER_OF_RUNTIME[runtimeId]),
+    };
+  }
   return { kind: "token", ref: wire.accountId, label: wire.label, oauthToken: wire.oauthToken };
 }
 
 /** 07.18 (T-07.18-06-04): an account kind the adapter cannot run is refused before the adapter sees it. */
 function refuseAccountKind(runtime: AgentRuntime, account: RuntimeAccount): void {
   if (!runtime.capabilities.supportsAccounts?.includes(account.kind)) {
+    if (account.kind === "proxy") throw new Error(ACCOUNT_KIND_UNSUPPORTED_MESSAGE);
     throw new Error(`${runtime.id} cannot run a session on a ${account.kind} account`);
   }
 }
@@ -1230,6 +1253,8 @@ export class Daemon {
       isolatedServer: this.reportedIsolated,
       // 07.18 (PD-04): this daemon can run a session on a pool account.
       accountPool: DEVICE_ACCOUNT_POOL_VERSION,
+      // 07.18.1 (D-02, ADR-0055): and through the API's model proxy (a `proxy` account, `account.sources`).
+      modelProxy: DEVICE_MODEL_PROXY_VERSION,
       // 07.13 (D-19, PD-20): this daemon can run a Work Zone browser, and the owner's local opt-in as it is now.
       browser: this.browserReport,
       // 07.13 review MD-01: the pages open now and whether a sign-in is loaded in each; the API reconciles its rows.
@@ -1956,7 +1981,12 @@ export class Daemon {
     // 07.18 (PD-03): absent = keep the current account; null or an object = this turn's account, switched only when
     // the ref differs (the adapter applies it between turns). The daemon keeps the ref, never the token.
     if (prompt.account !== undefined) {
-      const account = await runtimeAccountOf(prompt.account, this.codexSlots);
+      const account = await runtimeAccountOf(
+        prompt.account,
+        this.codexSlots,
+        this.config.serverUrl,
+        s.runtime.id,
+      );
       const ref = account?.ref ?? null;
       if (ref !== s.accountRef) {
         if (account) refuseAccountKind(s.runtime, account);
@@ -2105,7 +2135,12 @@ export class Daemon {
     }
 
     // 07.18 (PD-03, PD-04): the account is mapped and checked against the adapter before anything is created.
-    const account = await runtimeAccountOf(payload.account, this.codexSlots);
+    const account = await runtimeAccountOf(
+      payload.account,
+      this.codexSlots,
+      this.config.serverUrl,
+      runtime.id,
+    );
     if (account) refuseAccountKind(runtime, account);
 
     let cwd = project.path;
