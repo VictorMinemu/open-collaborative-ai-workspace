@@ -575,7 +575,7 @@ class PersonMonth {
   private readonly schedule: HrSchedule | typeof HR_DEFAULT_SCHEDULE;
   private readonly holidays: ReadonlySet<string>;
   private readonly absenceDays: ReadonlyMap<string, HrEngineAbsenceDay>;
-  /** 07.19 manual absence days by date; when any exists they replace the approved absence days (manual wins). */
+  /** 07.19 manual absence days by date; each replaces the approved absence day of its own date (manual wins). */
   private readonly manualAbsences: ReadonlyMap<string, HrAbsenceKind>;
 
   constructor(
@@ -612,8 +612,8 @@ class PersonMonth {
   }
 
   /**
-   * What covers a day besides work (D-25, PD-12). Manual 07.19 absences win over approved absence days and keep
-   * 07.19's paid rules (vacation by `paidVacations`, holiday by `paidHolidays`, other kinds unpaid); a holiday of the
+   * What covers a day besides work (D-25, PD-12). A manual 07.19 absence wins over the approved absence day of its own
+   * date (review ME-06: per date, never the whole month) and keeps 07.19's paid rules (vacation by `paidVacations`, holiday by `paidHolidays`, other kinds unpaid); a holiday of the
    * person's calendar on a scheduled day is paid by `paidHolidays`; an approved absence day carries its own flags.
    */
   private cover(value: DayValue): Cover | null {
@@ -627,7 +627,7 @@ class PersonMonth {
     if (isScheduledDay(this.schedule, date) && this.holidays.has(date)) {
       return { label: "holiday", halves: 2, paid: row.paidHolidays, reducesMonthly: false };
     }
-    if (this.manualAbsences.size > 0 || !this.workingDay(date)) return null;
+    if (!this.workingDay(date)) return null;
     const day = this.absenceDays.get(date);
     if (!day) return null;
     return {
@@ -744,10 +744,10 @@ class PersonMonth {
   /**
    * D-44, PD-19: an approved unpaid absence on monthly terms whose policy `reducesMonthly` takes `unpaid × amount /
    * working days of the month` (schedule minus holidays), under either time policy (an absence is not clock data).
-   * Manual 07.19 absences win: with them, no derived unpaid line.
+   * A manual 07.19 absence wins on its own date only (`cover`), so the other approved unpaid days still count.
    */
   private unpaidLine(): void {
-    if (!this.p.absenceDays?.length || this.manualAbsences.size > 0) return;
+    if (!this.p.absenceDays?.length) return;
     const segments = new Map<
       string,
       { value: DayValue & { amount: number }; halves: bigint; dates: string[] }
@@ -861,10 +861,9 @@ class PersonMonth {
     this.timeAnomalies(employed, routeId);
   }
 
-  /** How much of a day an absence or a holiday covers (D-24): manual absences win over approved absence days. */
+  /** How much of a day an absence or a holiday covers (D-24): a manual absence wins on its own date (ME-06). */
   private coveredHalves(date: string): 0 | 1 | 2 {
     if (this.manualAbsences.has(date) || this.holidays.has(date)) return 2;
-    if (this.manualAbsences.size > 0) return 0;
     const day = this.absenceDays.get(date);
     if (!day) return 0;
     return day.half ? 1 : 2;
