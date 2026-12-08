@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { addDays, isoWeekday, periodBounds } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -13,6 +14,8 @@ import {
   setupHr,
   startHrStack,
 } from "../../testing-hr";
+import { createPermissionService } from "../organization";
+import { createHrAgentService } from "./agent-service";
 import { loadEngineInput } from "./load";
 import { localTimeToInstant } from "./time-zone";
 
@@ -49,8 +52,11 @@ const rows = async (q: string, params: unknown[] = []) => (await su.query(q, par
 const one = async (q: string, params: unknown[] = []) => (await rows(q, params))[0] as Json;
 const req = (as: TestClient, method: string, path: string, body?: Json) =>
   as.request(method, `/api/v1${path}`, body);
-const monthOf = (period: string) =>
-  one("select * from app.hr_months where organization_id = $1 and period = $2", [orgId, period]);
+/** An organization the helpers act in (the first one by default). */
+type Org = { admin: TestClient; orgId: string };
+const main = (): Org => ({ admin, orgId });
+const monthOf = (period: string, o: Org = main()) =>
+  one("select * from app.hr_months where organization_id = $1 and period = $2", [o.orgId, period]);
 const decide = async (as: TestClient, approvalId: string) => {
   const r = await one("select action_hash from app.approval_requests where id = $1", [approvalId]);
   return req(as, "POST", `/approvals/${approvalId}/decision`, {
@@ -70,25 +76,31 @@ async function at<T>(iso: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /** Build now → the job (at `now` when given); returns the proposed month. */
-async function build(period: string, now?: string): Promise<Json> {
-  const res = await req(admin, "POST", "/hr/months/build", { period });
+async function build(period: string, now?: string, o: Org = main()): Promise<Json> {
+  const res = await req(o.admin, "POST", "/hr/months/build", { period });
   expect(res.status, JSON.stringify(res.body)).toBe(202);
   const drain = () => stack.built.core.jobs.drain("hr.month_build");
   expect(now ? await at(now, drain) : await drain()).toBe(1);
-  const m = await monthOf(period);
+  const m = await monthOf(period, o);
   expect(m.status).toBe("proposed");
   return m;
 }
 
 /** One closed day 09:00 → 17:00 local (8 h, no break), seeded by the superuser. */
-async function seedDay(personId: string, date: string, from = "09:00", to = "17:00"): Promise<void> {
+async function seedDay(
+  personId: string,
+  date: string,
+  from = "09:00",
+  to = "17:00",
+  o: Org = main(),
+): Promise<void> {
   for (const [kind, time] of [
     ["clock_in", from],
     ["clock_out", to],
   ] as const) {
     await su.query(
       "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source) values ($1, $2, $3, $4, $5, 'sidebar')",
-      [orgId, personId, kind, localTimeToInstant(date, time, MADRID), date],
+      [o.orgId, personId, kind, localTimeToInstant(date, time, MADRID), date],
     );
   }
 }
@@ -314,5 +326,177 @@ describe("a missed deduct day reaches the month card; today's taps never stale C
     // Nobody had anything to pay in May (no inputs, no clock counted), so the Confirm closes it at once (WR-07).
     expect(["confirmed", "closed"]).toContain(after.status);
     expect(after.snapshot_hash).toBe(before.snapshot_hash);
+  });
+});
+
+describe("absences, holidays, hourly clock time and unpaid leave reach the month; the agent quotes the same (D-32, D-43, D-44)", () => {
+  /** Monday 28 April 2031, 09:00 in Madrid (UTC+2 after the 30 March switch): the cutoff is Sunday the 27th. */
+  const APRIL = "2031-04";
+  const APRIL_NOW = "2031-04-28T07:00:00.000Z";
+  let latamId: string;
+  let calendarId: string;
+  let teo: { client: TestClient; userId: string; personId: string };
+  let ana: { client: TestClient; userId: string; personId: string };
+  let hal: { client: TestClient; userId: string; personId: string };
+  let april: Json;
+
+  beforeAll(async () => {
+    // The first organization, already counting from 1 March; these people have groups of their own.
+    const eur = await addRoute(admin, { name: "Spain south direct", payerUserId: adminId });
+    const usd = await addRoute(admin, { name: "LatAm direct", payCurrency: "USD", payerUserId: adminId });
+    calendarId = (
+      await one(
+        "insert into app.hr_calendars (organization_id, name) values ($1, 'Spain south') returning id",
+        [orgId],
+      )
+    ).id;
+    await su.query(
+      "insert into app.hr_holidays (organization_id, calendar_id, date, name) values ($1, $2, '2031-04-18', 'Spring holiday')",
+      [orgId, calendarId],
+    );
+    const south = await req(admin, "POST", "/hr/groups", {
+      name: "Spain south",
+      timePolicy: "deduct",
+      currency: "EUR",
+      defaultRouteId: eur.id,
+      calendarId,
+    });
+    expect(south.status, JSON.stringify(south.body)).toBe(200);
+    const latam = await req(admin, "POST", "/hr/groups", {
+      name: "LatAm",
+      timePolicy: "monitor",
+      currency: "USD",
+      defaultRouteId: usd.id,
+    });
+    expect(latam.status, JSON.stringify(latam.body)).toBe(200);
+    latamId = (latam.body as Json).id;
+    const person = async (name: string, groupId: string, terms: Json) => {
+      const m = await addMember(stack, admin, name);
+      const p = await addPerson(admin, {
+        displayName: name,
+        userId: m.userId,
+        startDate: "2026-01-01",
+        groupIds: [groupId],
+      });
+      await addTerms(admin, p.id as string, { effectiveFrom: "2026-01-01", ...terms });
+      return { ...m, personId: p.id as string };
+    };
+    teo = await person("Teo Dalia", (south.body as Json).id, {
+      basis: "daily",
+      amountMinor: 7_000,
+      currency: "EUR",
+      paidVacations: true,
+      paidHolidays: true,
+    });
+    ana = await person("Ana Ruiz", latamId, { basis: "monthly", amountMinor: 118_000, currency: "USD" });
+    hal = await person("Hal Brisk", latamId, {
+      basis: "hourly",
+      amountMinor: 300,
+      currency: "USD",
+      paidVacations: true,
+    });
+    const absence = (personId: string, typeKey: string, date: string) =>
+      su.query(
+        `insert into app.hr_absences (organization_id, person_id, type_key, from_date, to_date, status, via,
+                                      requested_by_user_id, decided_by_user_id, decided_at)
+         values ($1, $2, $3, $4, $4, 'approved', 'manager', $5, $5, now())`,
+        [orgId, personId, typeKey, date, adminId],
+      );
+    await absence(teo.personId, "vacation", "2031-04-07");
+    await absence(teo.personId, "sick", "2031-04-08");
+    await absence(teo.personId, "unpaid", "2031-04-09");
+    await absence(ana.personId, "unpaid", "2031-04-09");
+    await absence(hal.personId, "vacation", "2031-04-29");
+    const off = new Set(["2031-04-07", "2031-04-08", "2031-04-09", "2031-04-18"]);
+    for (const date of weekdays(APRIL, 25)) {
+      if (!off.has(date)) await seedDay(teo.personId, date);
+      // Monitor: Ana clocks only a few short days; her pay never depends on it.
+      if (date <= "2031-04-04") await seedDay(ana.personId, date, "09:00", "13:00");
+      await seedDay(hal.personId, date, "09:00", "17:30");
+    }
+    april = await build(APRIL, APRIL_NOW);
+  }, 120_000);
+
+  it("snapshots the approved absence days with paid and reducesMonthly resolved, and the calendar's holidays", () => {
+    expect(april.snapshot.timeCutoff).toBe("2031-04-27");
+    const t = personOf(april.snapshot, teo.personId);
+    expect(t.absenceDays).toEqual([
+      { date: "2031-04-07", typeKey: "vacation", paid: true, half: false, reducesMonthly: false },
+      { date: "2031-04-08", typeKey: "sick", paid: true, half: false, reducesMonthly: false },
+      { date: "2031-04-09", typeKey: "unpaid", paid: false, half: false, reducesMonthly: true },
+    ]);
+    expect(t.calendarId).toBe(calendarId);
+    expect(april.snapshot.calendars).toEqual([{ calendarId, dates: ["2031-04-18"] }]);
+    expect(personOf(april.snapshot, ana.personId)).not.toHaveProperty("calendarId");
+  });
+
+  it("a deduct daily person: the base carries the paid holiday, vacation and sick parts; the unpaid day is neither", () => {
+    const lines = linesOf(april.output, teo.personId);
+    expect(lines).toHaveLength(1);
+    const [base] = lines;
+    expect(base).toMatchObject({ kind: "base", amountMinor: 147_000, source: "time" });
+    for (const part of [
+      "18 days × 70.00",
+      "1 paid holiday day × 70.00",
+      "1 paid vacation day × 70.00",
+      "1 paid absence day × 70.00",
+    ]) {
+      expect(base?.breakdown).toContain(part);
+    }
+  });
+
+  it("monthly on monitor: one unpaid day off the month, and the clock never changes the pay", () => {
+    const lines = linesOf(april.output, ana.personId);
+    expect(lines.find((l) => l.kind === "base")?.amountMinor).toBe(118_000);
+    expect(lines.filter((l) => l.source === "time")).toEqual([
+      {
+        kind: "deduction",
+        amountMinor: -5_364,
+        breakdown: "1 unpaid day × 1,180.00 USD / 22 working days (9 Apr)",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("hourly: exact clock minutes, scheduled minutes after the cutoff and the paid vacation hours", () => {
+    expect(linesOf(april.output, hal.personId)).toEqual([
+      {
+        kind: "base",
+        amountMinor: 55_650,
+        breakdown: "177 h 30 min × 3.00 + 8 h paid vacation × 3.00 USD",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("the agent's calc of a person's own month quotes the build's lines (the asker's yesterday as cutoff)", async () => {
+    const { core } = stack.built;
+    const service = createHrAgentService(core, createPermissionService(core));
+    for (const who of [teo, ana, hal]) {
+      const answer = await at(APRIL_NOW, () =>
+        core.db.withTenant({ organizationId: orgId, userId: who.userId }, (tx) =>
+          service.calc(
+            tx,
+            { userId: who.userId, dm: true },
+            { eventId: randomUUID(), agentId: randomUUID(), personId: who.personId, period: APRIL },
+          ),
+        ),
+      );
+      expect(answer.ok, JSON.stringify(answer)).toBe(true);
+      const text = (answer as { text: string }).text;
+      for (const line of linesOf(april.output, who.personId)) expect(text).toContain(line.breakdown);
+    }
+  });
+
+  it("with reducesMonthly false on the unpaid policy the monthly pay keeps the day", async () => {
+    await su.query(
+      "insert into app.hr_absence_policies (organization_id, type_key, group_id, reduces_monthly) values ($1, 'unpaid', $2, false)",
+      [orgId, latamId],
+    );
+    const rebuilt = await build(APRIL, APRIL_NOW);
+    expect(personOf(rebuilt.snapshot, ana.personId).absenceDays).toEqual([
+      { date: "2031-04-09", typeKey: "unpaid", paid: false, half: false, reducesMonthly: false },
+    ]);
+    expect(linesOf(rebuilt.output, ana.personId).filter((l) => l.source === "time")).toEqual([]);
   });
 });
