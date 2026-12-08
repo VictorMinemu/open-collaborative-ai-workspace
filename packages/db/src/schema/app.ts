@@ -5931,6 +5931,12 @@ export const hrPeople = appSchema.table(
     notes: text("notes"),
     /** Phase 07.20 (D-22): the person's IANA zone; null = the organization's HR zone. */
     timeZone: text("time_zone"),
+    /**
+     * 07.20 review HI-01: the person-local day their account was first linked, set only by the database
+     * (`app.hr_person_clock_start`); their clock counts from the earlier of it and their first tap, never before the
+     * organization's `clock_from`. Null = never linked.
+     */
+    clockStart: date("clock_start", { mode: "string" }),
     createdBy: hrUser("created_by"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),

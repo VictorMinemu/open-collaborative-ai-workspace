@@ -26,7 +26,7 @@ import {
   hrTimeEvents,
   type Tx,
 } from "@ocw/db";
-import { and, asc, between, eq, gte, inArray, isNull, lte } from "drizzle-orm";
+import { and, asc, between, eq, gte, inArray, isNull, lte, min } from "drizzle-orm";
 import { termsInForce } from "./me";
 import { localDateOf } from "./time-zone";
 
@@ -111,6 +111,11 @@ export interface PersonTime {
   timeZone: string;
   /** PD-02: an account or any event: the person carries `time` (even with no day yet). */
   usesClock: boolean;
+  /**
+   * Review HI-01: the first day the person could clock, the earlier of the day their account was first linked
+   * (`hr_people.clock_start`) and their first tap ever; null when neither exists.
+   */
+  clockStart: string | null;
   days: HrTimeDay[];
   absenceDays: HrEngineAbsenceDay[];
 }
@@ -127,20 +132,29 @@ export type PersonTimeKeys = Pick<HrEnginePerson, "time" | "absenceDays" | "cale
 /**
  * PD-02: a person's time keys in the snapshot, only those that carry information: `time` for someone who uses the
  * clock (even with no day yet), `absenceDays` when any, and `calendarId` when such a person has one. Null for everyone
- * else, who then snapshots exactly as in 07.19.
+ * else, who then snapshots exactly as in 07.19. Review HI-01: `time.from` is the person's own clock start when it falls
+ * after `floor` (the later of the period's first day and the organization's `clock_from`).
  */
-export function personTimeKeys(pt: PersonTime | undefined): PersonTimeKeys | null {
+export function personTimeKeys(pt: PersonTime | undefined, floor: string): PersonTimeKeys | null {
   if (!pt) return null;
   const absent = pt.absenceDays.length === 0;
   if (!pt.usesClock && absent) return null;
+  const from = pt.clockStart !== null && pt.clockStart > floor ? { from: pt.clockStart } : {};
   return {
-    ...(pt.usesClock ? { time: { days: pt.days } } : {}),
+    ...(pt.usesClock ? { time: { days: pt.days, ...from } } : {}),
     ...(absent ? {} : { absenceDays: pt.absenceDays }),
     ...(pt.calendarId !== null ? { calendarId: pt.calendarId } : {}),
   };
 }
 
 const BUILTIN_PAID = new Map(HR_BUILTIN_ABSENCE_TYPES.map((t) => [t.key, t.paid]));
+
+/** The earlier of two optional ISO dates. */
+function earliest(a: string | null, b: string | null): string | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return a < b ? a : b;
+}
 
 export async function loadTimeFacts(
   tx: Tx,
@@ -179,7 +193,12 @@ export async function loadTimeFacts(
   if (ids.length === 0) return { rules, people, holidays: new Map() };
 
   const personRows = await tx
-    .select({ id: hrPeople.id, userId: hrPeople.userId, timeZone: hrPeople.timeZone })
+    .select({
+      id: hrPeople.id,
+      userId: hrPeople.userId,
+      timeZone: hrPeople.timeZone,
+      clockStart: hrPeople.clockStart,
+    })
     .from(hrPeople)
     .where(inArray(hrPeople.id, ids));
   const memberships = await tx
@@ -202,13 +221,15 @@ export async function loadTimeFacts(
   const groupsOf = new Map<string, string[]>();
   for (const m of memberships) groupsOf.set(m.personId, [...(groupsOf.get(m.personId) ?? []), m.groupId]);
 
-  const withEvents = new Set(
+  // Each person's first tap ever (any event): they use the clock, and it bounds their clock start (HI-01).
+  const firstTap = new Map(
     (
       await tx
-        .selectDistinct({ personId: hrTimeEvents.personId })
+        .select({ personId: hrTimeEvents.personId, first: min(hrTimeEvents.localDate) })
         .from(hrTimeEvents)
         .where(inArray(hrTimeEvents.personId, ids))
-    ).map((r) => r.personId),
+        .groupBy(hrTimeEvents.personId)
+    ).map((r) => [r.personId, r.first]),
   );
 
   for (const row of personRows) {
@@ -225,7 +246,8 @@ export async function loadTimeFacts(
       schedule,
       calendarId,
       timeZone: row.timeZone ?? settings?.timeZone ?? "UTC",
-      usesClock: row.userId !== null || withEvents.has(row.id),
+      usesClock: row.userId !== null || firstTap.has(row.id),
+      clockStart: earliest(row.clockStart, firstTap.get(row.id) ?? null),
       days: [],
       absenceDays: [],
     });

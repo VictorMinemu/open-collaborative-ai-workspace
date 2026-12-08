@@ -106,8 +106,11 @@ export const HrEnginePerson = z
     /**
      * 07.20 (PD-02): the person's clock days up to the cutoff (only days with activity). Present for people who use
      * the clock, even with no day yet; absent for everyone else, who then computes exactly as in 07.19.
+     * Review HI-01: `from`, the person's own clock start (the day they got an account, else their first tap) when it
+     * falls after the period's first day and after `timeFrom`; days before it count as worked, like days before
+     * `timeFrom`. Absent = the person's clock counts from the organization's start.
      */
-    time: z.strictObject({ days: z.array(HrTimeDay).max(31) }).optional(),
+    time: z.strictObject({ days: z.array(HrTimeDay).max(31), from: IsoDate.optional() }).optional(),
     /** 07.20: approved absence days inside the period; absent when there are none. */
     absenceDays: z.array(HrEngineAbsenceDay).max(62).optional(),
     /** 07.20 (PD-17): the person's holiday calendar; absent when they have none. */
@@ -651,10 +654,18 @@ class PersonMonth {
     return this.workingDay(date) ? Math.max(0, 2 - (cover?.halves ?? 0)) : 0;
   }
 
-  /** PD-18, PD-31: days after the cutoff or before `timeFrom` count as worked; their clock facts are not final. */
+  /**
+   * PD-18, PD-31, review HI-01: days after the cutoff, before `timeFrom` or before the person's own clock start count
+   * as worked; their clock facts are not final (or the person could not clock yet).
+   */
   private assumed(date: string): boolean {
     const { cutoff, timeFrom } = this.env;
-    return (cutoff !== null && date > cutoff) || (timeFrom !== null && date < timeFrom);
+    const personFrom = this.p.time?.from ?? null;
+    return (
+      (cutoff !== null && date > cutoff) ||
+      (timeFrom !== null && date < timeFrom) ||
+      (personFrom !== null && date < personFrom)
+    );
   }
 
   /**

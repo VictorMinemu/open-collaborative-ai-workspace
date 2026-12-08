@@ -150,7 +150,7 @@ async function reconcileMonth(
     terms: new Map([[personId, person.terms]]),
   });
   const { time: _time, absenceDays: _absences, calendarId: _calendar, ...facts0719 } = person;
-  const keys = personTimeKeys(facts.people.get(personId));
+  const keys = personTimeKeys(facts.people.get(personId), snapshot.timeFrom ?? first);
   const fresh: HrEnginePerson = { ...facts0719, ...keys };
   const calendars: HrEngineCalendar[] = (snapshot.calendars ?? []).filter(
     (c) => c.calendarId !== fresh.calendarId,

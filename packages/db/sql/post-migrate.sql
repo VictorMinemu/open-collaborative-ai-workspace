@@ -1772,6 +1772,28 @@ CREATE OR REPLACE TRIGGER hr_correction_guard BEFORE UPDATE ON app.hr_time_corre
 CREATE OR REPLACE TRIGGER hr_absence_guard BEFORE UPDATE ON app.hr_absences
   FOR EACH ROW EXECUTE FUNCTION app.hr_absence_guard();
 
+-- A person's own clock start (07.20 review HI-01). BEFORE INSERT OR UPDATE OF user_id on `hr_people`: the first time a
+-- record gets an account, `clock_start` becomes that day in the person's zone (else the organization's HR zone, else
+-- UTC); once set a re-link keeps it (the API never writes the column). The engine counts the person's clock from the
+-- earlier of it and their first tap, never before the organization's `clock_from`, so the days before someone could
+-- clock are never missed work. SECURITY INVOKER: it reads the tenant's own settings row under the writer's policies
+-- (the lens or a user-less transaction).
+CREATE OR REPLACE FUNCTION app.hr_person_clock_start() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_zone text;
+BEGIN
+  IF NEW.user_id IS NOT NULL AND NEW.clock_start IS NULL THEN
+    SELECT s.time_zone INTO v_zone FROM app.hr_settings s WHERE s.organization_id = NEW.organization_id;
+    NEW.clock_start := (now() AT TIME ZONE coalesce(NEW.time_zone, v_zone, 'UTC'))::date;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.hr_person_clock_start() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER hr_person_clock_start BEFORE INSERT OR UPDATE OF user_id ON app.hr_people
+  FOR EACH ROW EXECUTE FUNCTION app.hr_person_clock_start();
+
 -- The pre-tenant read of the `hr.time_tick` 15-minute job (D-26, PD-21): organizations with an HR agent (only they
 -- follow up unclosed days and post time notices). Same shape as `due_hr_orgs`: SECURITY DEFINER as ocw_migrator,
 -- fixed search_path, limit clamped to 1..1000, across organizations by design, organization ids only; the tick
