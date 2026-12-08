@@ -12,6 +12,14 @@ import {
   QuantityString,
   Totals,
 } from "./money";
+import {
+  HrBreakType,
+  HrDailyMinutes,
+  HrTimeAnomalyCode,
+  HrTimeRules,
+  HrWeeklyMinutes,
+  HrWorkDays,
+} from "./time";
 
 /**
  * Phase 07.19 (D-02 … D-08, D-20, D-22, D-24, D-26, D-27, D-39, D-40; ADR-0054): the HR vocabulary every tier shares
@@ -55,8 +63,17 @@ export const HrLineKind = z.enum([
 ]);
 export type HrLineKind = z.infer<typeof HrLineKind>;
 
-/** Where an engine line comes from. */
-export const HrLineSource = z.enum(["terms", "input", "invoice", "adjustment", "raise", "fx", "commission"]);
+/** Where an engine line comes from; `time` (07.20, D-25) is a line derived from clock facts. */
+export const HrLineSource = z.enum([
+  "terms",
+  "input",
+  "invoice",
+  "adjustment",
+  "raise",
+  "fx",
+  "commission",
+  "time",
+]);
 export type HrLineSource = z.infer<typeof HrLineSource>;
 
 /** PD-07: the ledger holds `agreed` (adjustments) and `confirmed` lines; funded/paid/received are columns elsewhere. */
@@ -66,6 +83,7 @@ export type HrLedgerStage = z.infer<typeof HrLedgerStage>;
 export const HrAbsenceKind = z.enum(["vacation", "holiday", "sick", "personal", "unpaid"]);
 export type HrAbsenceKind = z.infer<typeof HrAbsenceKind>;
 
+/** 07.19's codes, then 07.20's time codes appended in `HrTimeAnomalyCode`'s order (D-24). */
 export const HrAnomalyCode = z.enum([
   "no_terms",
   "no_route",
@@ -79,6 +97,7 @@ export const HrAnomalyCode = z.enum([
   "raise_currency_mismatch",
   "hours_span_rate_change",
   "raise_due",
+  ...HrTimeAnomalyCode.options,
 ]);
 export type HrAnomalyCode = z.infer<typeof HrAnomalyCode>;
 
@@ -138,16 +157,44 @@ const settingsFields = {
   managersConversationId: Id.nullable(),
 };
 
+/**
+ * 07.20 (D-24, D-26, D-27, D-30, PD-30, PD-31): the time settings. Optional on `HrSettings` so 07.19 fixtures and
+ * stored rows parse (PD-28); the API fills them.
+ */
+const timeSettingsFields = {
+  /** D-26: the person-local morning time the unclosed-day follow-up runs. */
+  timeCheckTime: TimeOfDay,
+  /** PD-30: 1-6 labels, unique regardless of case. */
+  breakTypes: z
+    .array(HrBreakType)
+    .min(1)
+    .max(6)
+    .refine((list) => new Set(list.map((b) => b.toLowerCase())).size === list.length, {
+      message: "break types must be unique",
+    }),
+  ...HrTimeRules.shape,
+  /** PD-17: the organization's holiday calendar when a group sets none. */
+  calendarId: Id.nullable(),
+  /** D-27, PD-22: the workers channel where the only post is the fixed presence sentence. */
+  workersConversationId: Id.nullable(),
+  /** PD-31: clock data counts for pay and notices only from this day (null = not started). */
+  clockFrom: IsoDate.nullable(),
+};
+
 /** One row per organization (D-24, D-28). `agentId` is null only if the HR agent was removed after setup. */
 export const HrSettings = z.strictObject({
   agentId: Id.nullable(),
   ...settingsFields,
+  ...z.strictObject(timeSettingsFields).partial().shape,
   preset: z.literal("A").nullable(),
   nextRunAt: IsoDateTime.nullable(),
 });
 export type HrSettings = z.infer<typeof HrSettings>;
 
-export const HrSettingsPatch = z.strictObject(settingsFields).partial().refine(nonEmpty, NON_EMPTY);
+export const HrSettingsPatch = z
+  .strictObject({ ...settingsFields, ...timeSettingsFields })
+  .partial()
+  .refine(nonEmpty, NON_EMPTY);
 export type HrSettingsPatch = z.infer<typeof HrSettingsPatch>;
 
 /** `POST /hr/setup` (D-29): creates the HR agent and applies preset A when asked. */
@@ -167,7 +214,17 @@ const HrLadder = z
     message: "ladder level names must be unique",
   });
 
-/** D-04: groups drive behaviour (default route, time policy, currency, ladder). */
+/**
+ * 07.20 (D-23, PD-16, PD-17): a group's schedule and holiday calendar. Optional so 07.19 fixtures and stored rows
+ * parse (PD-28); the API fills them (the database defaults Mon–Fri, 480).
+ */
+const groupTimeFields = {
+  workDays: HrWorkDays.optional(),
+  dailyMinutes: HrDailyMinutes.optional(),
+  calendarId: Id.nullable().optional(),
+};
+
+/** D-04: groups drive behaviour (default route, time policy, currency, ladder; 07.20: schedule, calendar). */
 export const HrGroup = z.strictObject({
   id: Id,
   name: Name(80),
@@ -176,6 +233,7 @@ export const HrGroup = z.strictObject({
   currency: HrCurrency,
   ladder: HrLadder,
   archivedAt: IsoDateTime.nullable(),
+  ...groupTimeFields,
 });
 export type HrGroup = z.infer<typeof HrGroup>;
 
@@ -185,6 +243,7 @@ export const HrGroupCreate = z.strictObject({
   timePolicy: HrTimePolicy,
   currency: HrCurrency,
   ladder: HrLadder.default([]),
+  ...groupTimeFields,
 });
 export type HrGroupCreate = z.infer<typeof HrGroupCreate>;
 
@@ -196,6 +255,7 @@ export const HrGroupPatch = z
     currency: HrCurrency,
     ladder: HrLadder,
     archived: z.boolean(),
+    ...groupTimeFields,
   })
   .partial()
   .refine(nonEmpty, NON_EMPTY);
@@ -300,6 +360,12 @@ export type HrPayRoutePatch = z.infer<typeof HrPayRoutePatch>;
 
 // ── People ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * 07.20 (D-22): the person's own time zone (null = the organization's HR zone). Optional so 07.19 fixtures and stored
+ * rows parse (PD-28); the API fills it.
+ */
+const personTimeZone = AutomationTimeZone.nullable().optional();
+
 /** A person the company pays, with or without a workspace account (D-02: `userId` is nullable). */
 export const HrPerson = z.strictObject({
   id: Id,
@@ -311,6 +377,7 @@ export const HrPerson = z.strictObject({
   groupIds: z.array(Id).max(20),
   notes: Text(2000),
   createdAt: IsoDateTime,
+  timeZone: personTimeZone,
 });
 export type HrPerson = z.infer<typeof HrPerson>;
 
@@ -323,6 +390,7 @@ export const HrPersonCreate = z
     endDate: IsoDate.nullable().default(null),
     groupIds: z.array(Id).max(20).default([]),
     notes: Text(2000).default(""),
+    timeZone: personTimeZone,
   })
   .refine(datesInOrder, DATES_IN_ORDER);
 export type HrPersonCreate = z.infer<typeof HrPersonCreate>;
@@ -336,6 +404,7 @@ export const HrPersonPatch = z
     startDate: IsoDate.nullable(),
     endDate: IsoDate.nullable(),
     notes: Text(2000),
+    timeZone: AutomationTimeZone.nullable(),
   })
   .partial()
   .refine(nonEmpty, NON_EMPTY)
@@ -378,6 +447,11 @@ export const HrTerms = z.strictObject({
   createdBy: Id.nullable(),
   createdByAgentId: Id.nullable(),
   createdAt: IsoDateTime,
+  /**
+   * 07.20 (D-23, PD-16): weekly minutes overriding the schedule's daily minutes. Optional forever: `HrTerms` is part of
+   * stored engine snapshots (PD-02), so the API emits it only when set.
+   */
+  weeklyMinutes: HrWeeklyMinutes.nullable().optional(),
 });
 export type HrTerms = z.infer<typeof HrTerms>;
 
@@ -404,6 +478,8 @@ export const HrTermsCreate = z
     timePolicy: HrTimePolicy.nullable().default(null),
     reason: Text(300).default(""),
     corrects: Id.nullable().default(null),
+    /** 07.20 (PD-16, PD-28): optional, no default, so a 07.19 request parses to the same object. */
+    weeklyMinutes: HrWeeklyMinutes.nullable().optional(),
   })
   .superRefine((terms, ctx) => {
     if (terms.basis === "invoice" && terms.amountMinor !== null) {

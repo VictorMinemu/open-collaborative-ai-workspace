@@ -144,6 +144,14 @@ const ATTENTION: Record<HrAnomalyCode, [string, string]> = {
   raise_currency_mismatch: ["raise in another currency", "raises in another currency"],
   hours_span_rate_change: ["hours across a rate change", "hours across a rate change"],
   raise_due: ["raise to approve", "raises to approve"],
+  // 07.20 (D-24): the time codes. The limits are the organization's, so no threshold is named here.
+  no_entry: ["day without a clock entry", "days without a clock entry"],
+  unclosed_day: ["unclosed day", "unclosed days"],
+  long_day: ["long day", "long days"],
+  long_break: ["long break", "long breaks"],
+  hours_over: ["week over the expected hours", "weeks over the expected hours"],
+  hours_under: ["week under the expected hours", "weeks under the expected hours"],
+  invalid_sequence: ["day with clock entries out of order", "days with clock entries out of order"],
 };
 
 /**
