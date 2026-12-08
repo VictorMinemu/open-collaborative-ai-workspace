@@ -1,6 +1,7 @@
 import {
   addDays,
   formatHalves,
+  formatMinutes,
   HR_BUILTIN_ABSENCE_TYPES,
   type HrAbsenceStatus,
   type HrAbsenceType,
@@ -9,6 +10,8 @@ import {
   type HrCorrectionVia,
   type HrDaySummary,
   type HrMyTimeDay,
+  type HrTimeAnomalyCode,
+  type HrTimeCell,
   type HrTimeCorrection,
   type HrTimeEventKind,
   type HrTimeSource,
@@ -321,4 +324,79 @@ const MONTH_NAMES = [
 /** `2031-03` → `March 2031`. */
 export function monthLabel(period: string): string {
   return `${MONTH_NAMES[Number(period.slice(5, 7)) - 1] ?? period.slice(5, 7)} ${period.slice(0, 4)}`;
+}
+
+// ── The team week (07.20-16: D-33, PD-25) ──────────────────────────────────────────────────────────────────────────
+
+/** `2026-11-30` → `Week of 30 Nov 2026`. */
+export function weekOfLabel(start: string): string {
+  const { y, m, d } = parts(start);
+  return `Week of ${d} ${m} ${y}`;
+}
+
+const ANOMALY: Record<HrTimeAnomalyCode, string> = {
+  no_entry: "No entry",
+  unclosed_day: "Missing out",
+  long_day: "Long day",
+  long_break: "Long break",
+  hours_over: "Over hours",
+  hours_under: "Under hours",
+  invalid_sequence: "Taps out of order",
+};
+
+/** A time anomaly as a visible tag: `No entry`, `Long day`, `Under hours`. */
+export function anomalyLabel(code: HrTimeAnomalyCode): string {
+  return ANOMALY[code];
+}
+
+/** Anomalies a cell's state already says (`no_entry`, `missing_out`), so their tag is not repeated. */
+export const STATE_ANOMALIES: ReadonlySet<HrTimeAnomalyCode> = new Set(["no_entry", "unclosed_day"]);
+
+/** A cell's time off in words: `Vacation`, `Vacation, half day, waiting for approval`. */
+export function leaveText(leave: NonNullable<HrTimeCell["leave"]>): string {
+  return `${leave.label}${leave.half ? ", half day" : ""}${leave.status === "requested" ? ", waiting for approval" : ""}`;
+}
+
+/**
+ * A week cell's accessible name, everything its colour and tags show, in words:
+ * `Ana Ruiz, Tue 1 Dec: 4 h 12 min, missing clock-out`. Minutes are the server's.
+ */
+export function weekCellName(name: string, cell: HrTimeCell): string {
+  const hours = formatMinutes(cell.workedMinutes ?? 0);
+  const said: string[] = [];
+  switch (cell.state) {
+    case "worked":
+      said.push(hours);
+      break;
+    case "missing_out":
+      said.push(hours, "missing clock-out");
+      break;
+    case "working_now":
+      said.push(`${hours} so far`, "working now");
+      break;
+    case "on_break_now":
+      said.push(`${hours} so far`, "on a break now");
+      break;
+    case "no_entry":
+      said.push("no entry");
+      break;
+    case "leave":
+      if (cell.leave) said.push(leaveText(cell.leave));
+      break;
+    case "holiday":
+      said.push(`Holiday: ${cell.holiday ?? ""}`);
+      break;
+    case "off":
+      said.push(cell.expectedMinutes > 0 ? "nothing recorded" : "day off");
+      break;
+    case "future":
+      said.push("not yet");
+      break;
+  }
+  for (const a of cell.anomalies) if (!STATE_ANOMALIES.has(a)) said.push(ANOMALY[a].toLowerCase());
+  if (cell.leave && cell.state !== "leave") said.push(leaveText(cell.leave));
+  if (cell.holiday && cell.state !== "holiday") said.push(`Holiday: ${cell.holiday}`);
+  if (cell.corrected) said.push("corrected");
+  if (cell.review) said.push("fix waiting for review");
+  return `${name}, ${dayShort(cell.date)}: ${said.join(", ")}`;
 }
