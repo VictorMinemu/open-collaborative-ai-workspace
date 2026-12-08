@@ -812,6 +812,50 @@ describe("removing or reconnecting a server-held account revokes its grant at Op
   });
 });
 
+describe("a refresh that loses plan usage takes the account out of rotation (review pool WR-03)", () => {
+  it("needs_sign_in with reason plan_usage_disabled, admins alerted, and the caller refused", async () => {
+    const { id } = await signIn(victor, "Scope Plus");
+    await expireIn(id, 2 * 60_000);
+    await su.query("delete from app.stream_events where type = 'account_pool.alert'");
+    const refreshes = (await stats()).refresh;
+    await scenario({ no_plan_scope: true });
+    try {
+      expect(await refusal(tokenFor(id))).toBe("needs_sign_in");
+    } finally {
+      await scenario({});
+    }
+    expect((await stats()).refresh).toBe(refreshes + 1);
+    expect(await rowOf(id)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "plan_usage_disabled",
+    });
+    // The rotated bundle is kept sealed (the grant is live): Connect again replaces it and revokes it.
+    expect((await bundleOf(id))?.refreshToken).toMatch(/^fake-refresh-/);
+    const alerts = (await su.query("select payload from app.stream_events where type = 'account_pool.alert'"))
+      .rows as Json[];
+    expect(alerts.map((a) => a.payload)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ accountId: id, reason: "needs_sign_in" })]),
+    );
+    const view = await ok(victor.request("GET", "/api/v1/account-pool"));
+    expect(view.chatgpt.accounts.find((a: Json) => a.id === id)).toMatchObject({
+      status: "needs_sign_in",
+      needsSignInReason: "plan_usage_disabled",
+    });
+    // Out of rotation: no further refresh at the issuer.
+    expect(await refusal(tokenFor(id))).toBe("needs_sign_in");
+    expect((await stats()).refresh).toBe(refreshes + 1);
+    await removeAccount(id);
+  });
+
+  it("a refresh that keeps plan usage leaves the account ready", async () => {
+    const { id } = await signIn(victor, "Kept Plus");
+    await expireIn(id, 2 * 60_000);
+    expect(await tokenFor(id)).toMatch(/^fake-plan-/);
+    expect(await rowOf(id)).toMatchObject({ credential_state: "ok", needs_sign_in_reason: null });
+    await removeAccount(id);
+  });
+});
+
 describe("no secret anywhere", () => {
   it("no token, code, verifier or state is persisted, published, queued or logged", async () => {
     const surface = await leakSurface();

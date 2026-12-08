@@ -5,6 +5,7 @@ import {
   discover,
   freshBundle,
   ModelUnavailableError,
+  PLAN_SCOPE,
   type PlanCredentialStore,
   PlanTokenUnavailableError,
   refreshPlanTokenSerialized,
@@ -84,7 +85,7 @@ export const poolCredentialStore: PlanCredentialStore<PoolAccountRow> = {
   aad: (ref) => poolTokenAad(ref.organizationId, ref.credentialId),
   updatedAtOf: (row) => row.lastRefreshAt ?? row.createdAt,
   accessExpiresAtOf: (row) => row.credentialExpiresAt,
-  async storeRotated(tx, core, row, _ref, next) {
+  async storeRotated(tx, core, row, _ref, next, scopes) {
     const secretId = await sealPoolChatgptBundle(tx, core.secrets, row.id, JSON.stringify(next));
     const now = new Date().toISOString();
     await tx
@@ -98,6 +99,22 @@ export const poolCredentialStore: PlanCredentialStore<PoolAccountRow> = {
       })
       .where(eq(accountPoolAccounts.id, row.id));
     if (row.secretId) await core.secrets.remove(tx, row.secretId);
+    // Review pool WR-03: the refresh came back without plan usage (the sign-in refuses such an account). The rotated
+    // bundle stays sealed (the grant is live; Connect again replaces and revokes it), but the account leaves the
+    // rotation like a dead grant: `needs_sign_in` (`plan_usage_disabled`), audited, admins alerted.
+    if (scopes && !scopes.includes(PLAN_SCOPE)) {
+      await markNeedsSignIn(tx, core, {
+        account: row,
+        now: new Date(),
+        deviceId: null,
+        sessionId: null,
+        credentialReason: "plan_usage_disabled",
+      });
+      core.log.warn(
+        { accountId: row.id, code: "plan_usage_disabled" },
+        "chatgpt pool account lost plan usage",
+      );
+    }
   },
   async markDead(tx, core, row, code) {
     // The row keeps its secret id (a live `server_chatgpt` row always has one: `account_pool_accounts_shape_ck`), but
@@ -159,17 +176,27 @@ export async function serverChatgptAccessToken(core: Core, target: PoolAccountTa
   if (read.kind !== "refresh") throw new PoolCredentialUnavailableError(read.kind);
   // An unreadable bundle is decided under the row lock: another caller's refresh may have rotated (and deleted) the
   // secret this unlocked read named.
+  let refreshed: { token: string; refreshed: boolean };
   try {
-    return (
-      await refreshPlanTokenSerialized(core, poolCredentialStore, {
-        organizationId,
-        userId: null,
-        credentialId: accountId,
-      })
-    ).token;
+    refreshed = await refreshPlanTokenSerialized(core, poolCredentialStore, {
+      organizationId,
+      userId: null,
+      credentialId: accountId,
+    });
   } catch (err) {
     throw poolError(err);
   }
+  // Review pool WR-03: a refresh that lost plan usage stored its token but took the account out of rotation.
+  if (refreshed.refreshed) {
+    const [after] = await core.db.withTenant({ organizationId, userId: null }, (tx) =>
+      tx
+        .select({ credentialState: accountPoolAccounts.credentialState })
+        .from(accountPoolAccounts)
+        .where(eq(accountPoolAccounts.id, accountId)),
+    );
+    if (after?.credentialState !== "ok") throw new PoolCredentialUnavailableError("needs_sign_in");
+  }
+  return refreshed.token;
 }
 
 // ---------------------------------------------------------------- no live grant left behind (review pool WR-02)

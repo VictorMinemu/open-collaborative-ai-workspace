@@ -182,7 +182,8 @@ export function createFakeSiwc() {
       if (f.get("client_id") !== rt.clientId) return err("invalid_client", 401);
       if (f.get("resource") !== "https://api.openai.com/v1") return err("invalid_grant");
       rt.state = "rotated";
-      const out = issue(issuer, { clientId: rt.clientId, scope: rt.scope, nonce: null });
+      // no_plan_scope also applies to a refresh: the account lost plan usage since it signed in.
+      const out = issue(issuer, { clientId: rt.clientId, scope: grantedScope(rt.scope), nonce: null });
       return send(res, 200, out);
     }
     return err("unsupported_grant_type");

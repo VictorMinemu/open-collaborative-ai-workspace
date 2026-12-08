@@ -99,14 +99,17 @@ export async function markLimited(tx: Tx, ports: LimitPorts, input: LimitInput):
  *
  * 07.18.1 (D-03): the server's own refresh of a `server_chatgpt` account reports a dead grant here too, with no device
  * (`deviceId: null`, audited as the system) and the stored reason `refresh_failed` (`credentialReason`); the audit's
- * `reason` stays `auth_failed`.
+ * `reason` stays `auth_failed`. Review pool WR-03: a refresh that lost plan usage stores `plan_usage_disabled`.
  */
 export async function markNeedsSignIn(
   tx: Tx,
   ports: PoolHealthPorts,
   input: Omit<LimitInput, "reason" | "resetsAt" | "deviceId"> & {
     deviceId: string | null;
-    credentialReason?: Extract<PoolCredentialReason, "auth_failed" | "refresh_failed">;
+    credentialReason?: Extract<
+      PoolCredentialReason,
+      "auth_failed" | "refresh_failed" | "plan_usage_disabled"
+    >;
   },
 ): Promise<LimitResult> {
   const { account } = input;

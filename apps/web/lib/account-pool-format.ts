@@ -92,6 +92,7 @@ const REASON_TEXT: Record<PoolCredentialReason, string> = {
   refresh_failed: "Renewal failed",
   auth_failed: "The provider refused it",
   signed_out: "Signed out",
+  plan_usage_disabled: "Plan usage turned off",
 };
 
 /** Why an account needs a new sign-in; null while it is usable (or from an older API). */

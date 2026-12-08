@@ -1692,7 +1692,13 @@ const POOL_LIMIT_REASONS = [
 ] as const;
 
 /** `@ocw/contracts` `PoolCredentialReason` (07.13.1.1.1 D-08): why a pool account needs a new sign-in. */
-const POOL_CREDENTIAL_REASONS = ["auth_failed", "refresh_failed", "expired", "signed_out"] as const;
+const POOL_CREDENTIAL_REASONS = [
+  "auth_failed",
+  "refresh_failed",
+  "expired",
+  "signed_out",
+  "plan_usage_disabled",
+] as const;
 
 /** The stored shape of `@ocw/contracts` `AccountUsageSnapshot` (the contract parses it at the API boundary). */
 type StoredAccountUsage = {

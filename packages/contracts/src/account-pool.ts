@@ -218,6 +218,11 @@ export const PoolCredentialReason = z.enum([
   "expired",
   /** The holder no longer has the sign-in (the slot's or profile's credentials are gone). */
   "signed_out",
+  /**
+   * 07.18.1 review pool WR-03: a server-held ChatGPT account's refresh came back without plan usage
+   * (`chatgpt.tokens.use.direct`); it serves again only after Connect again with an account that allows it.
+   */
+  "plan_usage_disabled",
 ]);
 export type PoolCredentialReason = z.infer<typeof PoolCredentialReason>;
 
