@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, type HrStack, setupHr, startHrStack } from "../../testing-hr";
+import { openAbsenceDecision, proposeAbsence } from "./absences";
+import { TAINTED_WARNING } from "./change-kind";
 import { ABSENCE_WAITING_TEXT, absenceDecidedText } from "./time-text";
 
 /**
@@ -376,5 +378,377 @@ describe("a managers' conversation someone else reads gets a pointer only (PD-27
     await admin.request("PATCH", "/api/v1/hr/settings", { managersConversationId: null });
     // The Spain group exists for the policy cases (Task 2).
     expect(spainId).toBeTruthy();
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: balances, preview, cancel, records, proposals
+
+describe("balances per policy (D-29, D-41, PD-13, PD-14)", () => {
+  let dani: { client: TestClient; userId: string; personId: string };
+
+  beforeAll(async () => {
+    dani = await hrMember("Dani Vega", spainId);
+    await setPolicy("sick", null, 20);
+    await setPolicy("sick", spainId, 40);
+  });
+
+  it("vacation is Not set while the group's allowance is null; the group's sick policy overrides the organization's", async () => {
+    const res = await dani.client.request("GET", "/api/v1/hr/absences/mine?year=2031");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const body = res.body as Json;
+    expect((body.types as Json[]).map((t) => t.key)).toEqual(["vacation", "sick", "personal", "unpaid"]);
+    expect(body.balances).toEqual([
+      {
+        typeKey: "vacation",
+        year: 2031,
+        set: false,
+        entitlementHalves: null,
+        carryHalves: null,
+        approvedHalves: 0,
+        requestedHalves: 0,
+        remainingHalves: null,
+        afterRequestedHalves: null,
+      },
+      expect.objectContaining({ typeKey: "sick", set: true, entitlementHalves: 40 }),
+    ]);
+    const anas = (await ana.client.request("GET", "/api/v1/hr/absences/mine?year=2031")).body as Json;
+    expect((anas.balances as Json[]).map((b) => [b.typeKey, b.entitlementHalves])).toEqual([
+      ["vacation", 44],
+      ["sick", 20],
+    ]);
+  });
+
+  it("POST /hr/absences/preview answers working days, the balance before and after and writes nothing", async () => {
+    const before = await rows("select count(*)::int as n from app.hr_absences");
+    const res = await ana.client.request("POST", "/api/v1/hr/absences/preview", {
+      typeKey: "vacation",
+      from: "2031-05-05",
+      to: "2031-05-07",
+      halfEnd: true,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      workingHalves: 5,
+      balance: { set: true, remainingHalves: 38, afterRequestedHalves: 38 },
+      after: { set: true, remainingHalves: 38, requestedHalves: 5, afterRequestedHalves: 33 },
+      overlaps: [],
+    });
+    const clash = await ana.client.request("POST", "/api/v1/hr/absences/preview", {
+      typeKey: "sick",
+      from: "2031-03-04",
+      to: "2031-03-04",
+    });
+    expect(clash.status, JSON.stringify(clash.body)).toBe(200);
+    expect((clash.body as Json).overlaps).toEqual([
+      expect.objectContaining({
+        typeKey: "vacation",
+        from: "2031-03-03",
+        to: "2031-03-05",
+        status: "approved",
+      }),
+    ]);
+    expect(await rows("select count(*)::int as n from app.hr_absences")).toEqual(before);
+  });
+});
+
+describe("cancelling (PD-11)", () => {
+  it("Ana cancels her pending request: cancelled, the managers' request closes as gone, nobody told", async () => {
+    const res = await requestOff(ana.client, { typeKey: "vacation", from: "2031-05-12", to: "2031-05-13" });
+    const id = (res.body as Json).id;
+    await drainNotify();
+    expect((await ben.client.request("POST", `/api/v1/hr/absences/${id}/cancel`)).status).toBe(404);
+    const cancel = await ana.client.request("POST", `/api/v1/hr/absences/${id}/cancel`);
+    expect(cancel.status, JSON.stringify(cancel.body)).toBe(200);
+    expect(cancel.body).toMatchObject({ id, status: "cancelled", decidedBy: { userId: ana.userId } });
+    const [req] = await requestsFor(id);
+    expect(req).toMatchObject({ status: "failed", result_code: "absence_closed" });
+    expect((await notifyJobs(id)).map((j) => j.data.step)).toEqual(["absence_review"]);
+    expect((await ana.client.request("POST", `/api/v1/hr/absences/${id}/cancel`)).status).toBe(409);
+  });
+
+  it("Ana cannot cancel an approved one (403); a manager can: cancelled, the month queued, Ana told", async () => {
+    const [march] = await rows(
+      "select id from app.hr_absences where person_id = $1 and from_date = '2031-03-03' and status = 'approved'",
+      [ana.personId],
+    );
+    const mine = await ana.client.request("POST", `/api/v1/hr/absences/${march!.id}/cancel`);
+    expect(mine.status).toBe(403);
+    expect(mine.body).toMatchObject({ error: { code: "manager_only" } });
+    const res = await admin.request("POST", `/api/v1/hr/absences/${march!.id}/cancel`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ status: "cancelled", decidedBy: { userId: adminId } });
+    expect((await changedJobs(ana.personId)).map((j) => j.data.from)).toEqual(["2031-03-03", "2031-03-03"]);
+    await drainNotify();
+    const text = absenceDecidedText("cancelled", "2031-03-03", "2031-03-05");
+    const posts = (await messagesIn((await agentDmOf(ana.userId))!)).filter((m) => m.body === text);
+    expect(posts).toHaveLength(1);
+    const audits = await rows(
+      "select metadata from app.audit_events where action = 'hr.absence_cancelled' and resource_id = $1",
+      [march!.id],
+    );
+    expect(audits.map((a) => a.metadata)).toEqual([{ absenceId: march!.id, personId: ana.personId }]);
+  });
+});
+
+describe("a manager records an absence for someone (D-28, PD-11)", () => {
+  it("approved at once, via manager, Ana told; a member naming someone else is 403 manager_only", async () => {
+    const res = await requestOff(admin, {
+      personId: ana.personId,
+      typeKey: "sick",
+      from: "2031-06-09",
+      to: "2031-06-10",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      personId: ana.personId,
+      status: "approved",
+      via: "manager",
+      requestedBy: { userId: adminId },
+      decidedBy: { userId: adminId },
+      workingHalves: 4,
+    });
+    expect((await changedJobs(ana.personId)).at(-1)?.data).toMatchObject({
+      from: "2031-06-09",
+      to: "2031-06-10",
+    });
+    await drainNotify();
+    const text = absenceDecidedText("recorded", "2031-06-09", "2031-06-10");
+    expect((await messagesIn((await agentDmOf(ana.userId))!)).filter((m) => m.body === text)).toHaveLength(1);
+
+    const denied = await requestOff(ben.client, {
+      personId: ana.personId,
+      typeKey: "sick",
+      from: "2031-06-16",
+      to: "2031-06-16",
+    });
+    expect(denied.status).toBe(403);
+    expect(denied.body).toMatchObject({ error: { code: "manager_only" } });
+  });
+
+  it("nobody approves their own time off: a manager's own request is not theirs to decide", async () => {
+    const own = await addPerson(admin, {
+      displayName: "Ada Fernhill",
+      userId: adminId,
+      startDate: "2025-01-01",
+      groupIds: [latamId],
+    });
+    const res = await requestOff(admin, { typeKey: "vacation", from: "2031-09-01", to: "2031-09-01" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ personId: own.id, status: "requested", via: "panel" });
+    await drainNotify();
+    const [req] = await requestsFor((res.body as Json).id);
+    expect([403, 404]).toContain((await decide(admin, req!.id, "approved")).status);
+    const [row] = await rows("select status from app.hr_absences where id = $1", [(res.body as Json).id]);
+    expect(row!.status).toBe("requested");
+  });
+});
+
+describe("the HR agent's request: a proposal the person confirms (D-07, PD-11)", () => {
+  let proposedId: string;
+
+  it("proposeAbsence → a proposed row and an hr.absence_request card in Ana's DM with the taint warning", async () => {
+    const opened = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      proposeAbsence(stack.built.core, stack.built.approvals, tx, {
+        personId: ana.personId,
+        body: {
+          typeKey: "vacation",
+          from: "2031-07-07",
+          to: "2031-07-08",
+          halfStart: false,
+          halfEnd: false,
+          note: "Wedding",
+        },
+        requestedByAgentId: agentId,
+        requestedByUserId: ana.userId,
+        tainted: true,
+        card: {},
+      }),
+    );
+    proposedId = opened.absenceId;
+    const [row] = await rows(
+      "select status, via, tainted, approval_request_id from app.hr_absences where id = $1",
+      [proposedId],
+    );
+    expect(row).toMatchObject({
+      status: "proposed",
+      via: "agent",
+      tainted: true,
+      approval_request_id: opened.approvalId,
+    });
+    const [req] = await requestsFor(proposedId, "hr.absence_request");
+    expect(req).toMatchObject({ requested_for_user_id: ana.userId, card_warnings: [TAINTED_WARNING] });
+    const card = await cardOf(opened.cardMessageId!);
+    expect(card.conversation_id).toBe(await agentDmOf(ana.userId));
+    expect(card.fields).toEqual([
+      { label: "Type", value: "Vacation" },
+      { label: "Dates", value: "Mon 7 – Tue 8 Jul 2031" },
+      { label: "Working days", value: "2 working days" },
+      { label: "Balance after", value: "20 days" },
+      { label: "Note", value: "Wedding" },
+      { label: "Requested", value: "via the HR agent" },
+    ]);
+  });
+
+  it("only Ana decides it; her Confirm makes it requested and sends it to the managers", async () => {
+    const [req] = await requestsFor(proposedId, "hr.absence_request");
+    expect((await decide(admin, req!.id, "approved")).status).toBe(404);
+    const res = await decide(ana.client, req!.id, "approved");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const [row] = await rows("select status from app.hr_absences where id = $1", [proposedId]);
+    expect(row!.status).toBe("requested");
+    expect((await notifyJobs(proposedId)).map((j) => j.data.step)).toEqual(["absence_review"]);
+    await drainNotify();
+    expect(await requestsFor(proposedId)).toHaveLength(1);
+  });
+
+  it("openAbsenceDecision opens a second hr.absence_decide card in the manager's DM; deciding it closes the other", async () => {
+    const opened = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      openAbsenceDecision(stack.built.core, stack.built.approvals, tx, {
+        absenceId: proposedId,
+        managerUserId: adminId,
+        requestedByAgentId: agentId,
+        card: {},
+      }),
+    );
+    const reqs = await requestsFor(proposedId);
+    expect(reqs).toHaveLength(2);
+    expect(reqs[1]).toMatchObject({ id: opened.approvalId, requested_for_user_id: adminId });
+    expect((await cardOf(opened.cardMessageId!)).conversation_id).toBe(await agentDmOf(adminId));
+    expect((await decide(admin, opened.approvalId, "approved")).status).toBe(200);
+    const after = await requestsFor(proposedId);
+    expect(after.map((r) => [r.id === opened.approvalId, r.status, r.result_code])).toEqual([
+      [false, "failed", "absence_decided"],
+      [true, "applied", null],
+    ]);
+  });
+
+  it("Ana's Not now on a proposal cancels it", async () => {
+    const opened = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      proposeAbsence(stack.built.core, stack.built.approvals, tx, {
+        personId: ana.personId,
+        body: {
+          typeKey: "personal",
+          from: "2031-07-14",
+          to: "2031-07-14",
+          halfStart: false,
+          halfEnd: false,
+          note: "",
+        },
+        requestedByAgentId: agentId,
+        requestedByUserId: ana.userId,
+        tainted: false,
+        card: {},
+      }),
+    );
+    expect((await decide(ana.client, opened.approvalId, "denied")).status).toBe(200);
+    const [row] = await rows("select status, decided_by_user_id from app.hr_absences where id = $1", [
+      opened.absenceId,
+    ]);
+    expect(row).toMatchObject({ status: "cancelled", decided_by_user_id: ana.userId });
+  });
+});
+
+describe("the managers' list (PD-27)", () => {
+  it("GET /hr/absences?status=requested lists requests with the balance after and who else is away", async () => {
+    const res = await requestOff(ana.client, { typeKey: "vacation", from: "2031-06-02", to: "2031-06-03" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const list = await admin.request("GET", "/api/v1/hr/absences?status=requested");
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    const items = list.body as unknown as Json[];
+    const item = items.find((x) => x.id === (res.body as Json).id);
+    expect(item).toMatchObject({
+      displayName: "Ana Ruiz",
+      status: "requested",
+      workingHalves: 4,
+      balanceAfter: { typeKey: "vacation", set: true },
+      teamOverlap: [
+        expect.objectContaining({ personId: ben.personId, displayName: "Ben Hollow", status: "requested" }),
+      ],
+    });
+    expect(items.every((x) => x.status === "requested")).toBe(true);
+    expect((await ben.client.request("GET", "/api/v1/hr/absences")).status).toBe(403);
+  });
+});
+
+describe("absence types and policies (D-41, PD-12, PD-13)", () => {
+  it("a manager adds a type; a built-in key is 400; a member is 403; archiving hides it from requests", async () => {
+    const res = await admin.request("POST", "/api/v1/hr/absence-types", {
+      key: "moving",
+      label: "Moving day",
+      paid: true,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      key: "moving",
+      label: "Moving day",
+      paid: true,
+      builtIn: false,
+      archivedAt: null,
+    });
+    const builtIn = await admin.request("POST", "/api/v1/hr/absence-types", {
+      key: "vacation",
+      label: "V",
+      paid: true,
+    });
+    expect(builtIn.status).toBe(400);
+    const member = await ben.client.request("POST", "/api/v1/hr/absence-types", {
+      key: "gym",
+      label: "Gym",
+      paid: false,
+    });
+    expect(member.status).toBe(403);
+    const types = (await ben.client.request("GET", "/api/v1/hr/absence-types")).body as unknown as Json[];
+    expect(types.map((t) => t.key)).toEqual(["vacation", "sick", "personal", "unpaid", "moving"]);
+    const ok = await requestOff(ben.client, { typeKey: "moving", from: "2031-08-04", to: "2031-08-04" });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const archived = await admin.request("PATCH", "/api/v1/hr/absence-types/moving", { archived: true });
+    expect(archived.status, JSON.stringify(archived.body)).toBe(200);
+    expect((archived.body as Json).archivedAt).not.toBeNull();
+    const refused = await requestOff(ben.client, { typeKey: "moving", from: "2031-08-11", to: "2031-08-11" });
+    expect(refused.body).toMatchObject({ error: { code: "unknown_absence_type" } });
+    const relabel = await admin.request("PATCH", "/api/v1/hr/absence-types/vacation", { label: "Holidays" });
+    expect(relabel.status).toBe(400);
+  });
+
+  it("PUT /hr/absence-policies upserts, answers the open absence_policy question and is audited; members read only", async () => {
+    await su.query(
+      "insert into app.hr_questions (organization_id, kind, text, ref) values ($1, 'absence_policy', 'The vacation allowance for the Spain group is not set.', $2)",
+      [orgId, `vacation:${spainId}`],
+    );
+    const res = await admin.request("PUT", "/api/v1/hr/absence-policies", {
+      typeKey: "vacation",
+      groupId: spainId,
+      daysPerYearHalves: 44,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      typeKey: "vacation",
+      groupId: spainId,
+      daysPerYearHalves: 44,
+      accrual: "upfront",
+      carryOverCapHalves: null,
+      yearStartMonth: 1,
+    });
+    const policies = await rows(
+      "select id from app.hr_absence_policies where type_key = 'vacation' and group_id = $1",
+      [spainId],
+    );
+    expect(policies).toHaveLength(1);
+    const [q] = await rows("select status, closed_at from app.hr_questions where ref = $1", [
+      `vacation:${spainId}`,
+    ]);
+    expect(q!.status).toBe("answered");
+    const audits = await rows("select metadata from app.audit_events where action = 'hr.policy_set'", []);
+    expect(audits.map((a) => a.metadata)).toContainEqual({ typeKey: "vacation", groupId: spainId });
+
+    const read = await ben.client.request("GET", "/api/v1/hr/absence-policies");
+    expect(read.status, JSON.stringify(read.body)).toBe(200);
+    const list = read.body as unknown as Json[];
+    expect(list.some((p) => p.groupId === spainId && p.daysPerYearHalves === 44)).toBe(true);
+    const write = await ben.client.request("PUT", "/api/v1/hr/absence-policies", {
+      typeKey: "vacation",
+      daysPerYearHalves: 60,
+    });
+    expect(write.status).toBe(403);
   });
 });
