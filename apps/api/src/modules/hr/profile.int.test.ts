@@ -522,6 +522,51 @@ describe("an agent's proposal waits for the asker's Confirm (D-22, PD-07, PD-16)
     expect(invalid).toBe("400 profile_invalid");
     expect(await versionsOf(lina.personId)).toHaveLength(before);
   });
+
+  it("two concurrent confirmations of one proposal: the database keeps one (review IN-02)", async () => {
+    const p = await propose(xavi.userId, { phone: "+34 666 666 666" }, xavi.personId);
+    const a = new pg.Client({ connectionString: stack.db.superuserUrl });
+    const b = new pg.Client({ connectionString: stack.db.superuserUrl });
+    await a.connect();
+    await b.connect();
+    const confirm = (c: pg.Client) =>
+      c.query(
+        `insert into app.hr_person_profile (organization_id, person_id, values, state, via, confirms)
+         values ($1, $2, '{}'::jsonb, 'confirmed', 'agent', $3)`,
+        [orgId, xavi.personId, p.versionId],
+      );
+    try {
+      const bPid = (await b.query("select pg_backend_pid() as pid")).rows[0].pid as number;
+      await a.query("begin");
+      await b.query("begin");
+      await confirm(a);
+      // The guard's EXISTS cannot see A's uncommitted row; only a unique index makes B wait and then refuses it.
+      let settled = false;
+      const second = confirm(b).then(
+        () => "inserted",
+        (err: { code?: string }) => err.code ?? "error",
+      );
+      void second.finally(() => {
+        settled = true;
+      });
+      // A commits only once B finished (no index) or waits on A's row lock (the index): no timing race.
+      for (let i = 0; i < 250 && !settled; i++) {
+        const [w] = await rows("select wait_event_type from pg_stat_activity where pid = $1", [bPid]);
+        if (w?.wait_event_type === "Lock") break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await a.query("commit");
+      const outcome = await second;
+      await b.query(outcome === "inserted" ? "commit" : "rollback");
+      expect(outcome).toBe("23505");
+      expect(
+        await rows("select id from app.hr_person_profile where confirms = $1", [p.versionId]),
+      ).toHaveLength(1);
+    } finally {
+      await a.end();
+      await b.end();
+    }
+  });
 });
 
 describe("agenda settings and the preset (D-02, D-21, D-41, HRO-02, HRO-05, PD-11)", () => {
