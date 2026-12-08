@@ -1536,7 +1536,8 @@ $$;
 CREATE POLICY hr_own_insert ON app.hr_time_events AS RESTRICTIVE FOR INSERT
   WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
          OR current_setting('app.hr_lens', true) = 'manage'
-         OR (source IN ('sidebar', 'panel', 'correction')
+         OR (((source IN ('sidebar', 'panel') AND kind <> 'void' AND voids IS NULL AND correction_id IS NULL)
+              OR (source = 'correction' AND correction_id IS NOT NULL))
              AND EXISTS (SELECT 1 FROM app.hr_people p WHERE p.id = hr_time_events.person_id
                          AND p.user_id = nullif(current_setting('app.user_id', true), '')::uuid)));
 CREATE POLICY hr_own_insert ON app.hr_time_corrections AS RESTRICTIVE FOR INSERT
@@ -1607,8 +1608,12 @@ GRANT EXECUTE ON FUNCTION app.hr_needs_manager(uuid, date) TO ocw_app;
 -- included): a void names an event of the same person and day that is not itself a void; a correction's fact names a
 -- pending correction of the same person and is written on the corrected day. A user's transaction without the lens
 -- applies only a correction at the person's step on a day that needs no manager (`app.hr_needs_manager`): a deduct or
--- hourly day is applied by a manager. SECURITY INVOKER: it reads the voided event and the correction under the
--- caller's own policies, so a member never even sees another person's rows.
+-- hourly day is applied by a manager. A user's own tap (sidebar or panel, without the lens) is a plain tap: never a
+-- void or a correction fact (also the insert policy's and the checks'), recorded at the server's time (PD-03: `at`
+-- within a minute of `now()`) on today's person-local day (the server's UTC date −2 … +1 days covers every zone and a
+-- session started up to 16 h earlier, PD-04). The lens and user-less transactions (a manager's record, jobs) are free.
+-- SECURITY INVOKER: it reads the voided event and the correction under the caller's own policies, so a member never
+-- even sees another person's rows.
 CREATE OR REPLACE FUNCTION app.hr_time_event_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 DECLARE
@@ -1617,7 +1622,24 @@ DECLARE
   v_day date;
   v_status text;
   v_step text;
+  v_today date := (now() AT TIME ZONE 'UTC')::date;
+  v_self boolean := nullif(current_setting('app.user_id', true), '') IS NOT NULL
+                    AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage';
 BEGIN
+  IF v_self AND NEW.source <> 'correction' THEN
+    IF NEW.kind = 'void' OR NEW.voids IS NOT NULL OR NEW.correction_id IS NOT NULL THEN
+      RAISE EXCEPTION 'hr: a tap is never a correction' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.at < now() - interval '1 minute' OR NEW.at > now() + interval '1 minute' THEN
+      RAISE EXCEPTION 'hr: a tap is recorded at the server''s time' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.local_date < v_today - 2 OR NEW.local_date > v_today + 1 THEN
+      RAISE EXCEPTION 'hr: a tap belongs to today' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END IF;
+  IF v_self AND NEW.source = 'correction' AND NEW.correction_id IS NULL THEN
+    RAISE EXCEPTION 'hr: a correction fact names its correction' USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF NEW.voids IS NOT NULL THEN
     SELECT e.person_id, e.kind, e.local_date INTO v_person, v_kind, v_day FROM app.hr_time_events e
      WHERE e.organization_id = NEW.organization_id AND e.id = NEW.voids;
@@ -1633,9 +1655,7 @@ BEGIN
       RAISE EXCEPTION 'hr: a correction fact names a pending correction of the same person and day'
         USING ERRCODE = 'check_violation';
     END IF;
-    IF nullif(current_setting('app.user_id', true), '') IS NOT NULL
-       AND coalesce(current_setting('app.hr_lens', true), '') <> 'manage'
-       AND (v_step <> 'person' OR app.hr_needs_manager(NEW.person_id, v_day)) THEN
+    IF v_self AND (v_step <> 'person' OR app.hr_needs_manager(NEW.person_id, v_day)) THEN
       RAISE EXCEPTION 'hr: a manager applies this correction' USING ERRCODE = 'insufficient_privilege';
     END IF;
   END IF;
