@@ -500,6 +500,17 @@ function locate(
   const sheet = workbook.sheets[index];
   if (!sheet) return null;
   const position = index + 1;
+  if (sheet.rows.length > HR_IMPORT_LIMITS.rowsPerSheet) {
+    problems.refuse(position, "too_many_rows");
+    return null;
+  }
+  if (
+    sheet.headers.length > HR_IMPORT_LIMITS.columns ||
+    sheet.rows.some((r) => r.length > HR_IMPORT_LIMITS.columns)
+  ) {
+    problems.refuse(position, "too_many_columns");
+    return null;
+  }
   const columns = new Map<string, number>();
   for (const header of headers) {
     const found = sheet.headers.flatMap((h, i) => (h.trim() === header ? [i] : []));
@@ -717,6 +728,9 @@ function readPeople(
 
 interface MonthlyResult {
   lines: (HrImportLine & { period: string })[];
+  /** Every valid period seen (for the limit), and the skipped ones with their reason. */
+  periods: Set<string>;
+  skipped: Map<string, HrImportSkipReason>;
   concepts: Map<string, number>;
   /** Display spellings per name key. */
   names: Map<string, Set<string>>;
@@ -729,7 +743,8 @@ function readMonthly(
   problems: Problems,
 ): MonthlyResult {
   const kinds = new Map(Object.entries(input.mapping.concepts));
-  const result: MonthlyResult = { lines: [], concepts: new Map(), names: new Map() };
+  const existingPeriods = new Set(input.existing.periods);
+  const result: MonthlyResult = emptyMonthly();
   located.rows.forEach((row, i) => {
     if (isBlank(row, located)) return;
     const rowNo = i + 2;
@@ -745,6 +760,21 @@ function readMonthly(
     }
     const periodCell = r.cell(mapping.period);
     const period = periodCell === null ? null : r.take(normalizeImportPeriod(periodCell));
+    if (period !== null) {
+      result.periods.add(period);
+      // Only past periods without a month are imported; a skipped period's rows are not read further (never merged).
+      const reason: HrImportSkipReason | null =
+        period >= input.currentPeriod
+          ? "period_not_past"
+          : existingPeriods.has(period)
+            ? "period_exists"
+            : null;
+      if (reason !== null) {
+        result.skipped.set(period, reason);
+        for (const code of r.codes) problems.add(located.position, rowNo, code);
+        return;
+      }
+    }
     const concept = r.cell(mapping.concept);
     let kind: HrImportConceptKind | null = null;
     if (concept !== null) {
@@ -786,6 +816,10 @@ function readMonthly(
   return result;
 }
 
+function emptyMonthly(): MonthlyResult {
+  return { lines: [], periods: new Set(), skipped: new Map(), concepts: new Map(), names: new Map() };
+}
+
 function emptyPreview(errors: HrImportError[], errorCount: number): HrImportPreview {
   return {
     people: { create: [], matched: [], unresolved: [] },
@@ -824,9 +858,18 @@ function lineOrder(a: HrImportLine, b: HrImportLine): number {
 
 /**
  * The dry-run preview: people to create, match or decide, terms rows and per past period its lines and totals. Pure
- * and deterministic (sorted output, so the order of the workbook's rows does not matter); never throws.
+ * and deterministic (sorted output, so the order of the workbook's rows does not matter); never throws: the limits
+ * keep every sum inside the safe range, and anything unforeseen answers an empty preview with `preview_failed`.
  */
 export function buildImportPreview(input: HrImportInput): HrImportPreview {
+  try {
+    return build(input);
+  } catch {
+    return emptyPreview([{ sheet: null, row: null, code: "preview_failed" }], 1);
+  }
+}
+
+function build(input: HrImportInput): HrImportPreview {
   const problems = new Problems();
   const { mapping } = input;
 
@@ -880,13 +923,29 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
   const monthly =
     mapping.monthly && monthlySheet
       ? readMonthly(input, mapping.monthly, monthlySheet, problems)
-      : { lines: [], concepts: new Map<string, number>(), names: new Map<string, Set<string>>() };
+      : emptyMonthly();
 
   const byKey = new Map(people.map((p) => [p.key, p]));
   const keys = [...new Set([...byKey.keys(), ...monthly.names.keys()])].sort(cmp);
+
+  // T-07.21-04-05: past a limit the import is refused as a whole, with one error per limit and nothing else.
+  const limits: HrImportError[] = [];
+  if (keys.length > HR_IMPORT_LIMITS.people) limits.push({ sheet: null, row: null, code: "too_many_people" });
+  if (monthly.periods.size > HR_IMPORT_LIMITS.periods) {
+    limits.push({ sheet: null, row: null, code: "too_many_periods" });
+  }
+  if (monthly.concepts.size > HR_IMPORT_LIMITS.concepts) {
+    limits.push({ sheet: null, row: null, code: "too_many_concepts" });
+  }
+  if (limits.length > 0) return emptyPreview(limits, limits.length);
   const resolutions = new Map(Object.entries(input.resolutions).map(([k, v]) => [importNameKey(k), v]));
   const currentFirst = periodBounds(input.currentPeriod).first;
   const knownPeople = idIndex(input.existing.people);
+  const sameName = new Map<string, HrImportExistingPerson[]>();
+  for (const person of input.existing.people) {
+    const k = importNameKey(person.displayName);
+    sameName.set(k, [...(sameName.get(k) ?? []), person]);
+  }
 
   const create: HrImportPersonCreate[] = [];
   const matched: HrImportPersonMatch[] = [];
@@ -913,7 +972,25 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
       matched.push({ key, displayName, personId });
     } else {
       if (resolution?.action === "existing") problems.add(null, null, "person_unknown");
-      unresolved.push({ key, displayName, candidates: [], suggestion: null });
+      // A single live person with the same normalised name is only a hint; the manager still chooses (PD-12).
+      const same = [...(sameName.get(key) ?? [])].sort(
+        (a, b) =>
+          Number(a.status === "left") - Number(b.status === "left") ||
+          cmp(a.displayName, b.displayName) ||
+          cmp(a.id, b.id),
+      );
+      const live = same.filter((x) => x.status !== "left");
+      unresolved.push({
+        key,
+        displayName,
+        candidates: same.slice(0, HR_IMPORT_LIMITS.candidates).map((x) => ({
+          personId: x.id,
+          displayName: x.displayName,
+          status: x.status,
+          startDate: x.startDate ?? null,
+        })),
+        suggestion: live.length === 1 && live[0] ? live[0].id : null,
+      });
     }
   }
 
@@ -927,12 +1004,17 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
     list.push(line);
     perPeriod.set(period, list);
   }
-  const periods: HrImportPeriod[] = [...perPeriod.keys()].sort(cmp).map((period) => {
-    const lines = (perPeriod.get(period) ?? []).sort(lineOrder);
-    let totals: Totals = {};
-    for (const l of lines) totals = addToTotals(totals, l.currency, l.amountMinor);
-    return { period, status: "import", lines, totals };
-  });
+  const periods: HrImportPeriod[] = [...new Set([...perPeriod.keys(), ...monthly.skipped.keys()])]
+    .sort(cmp)
+    .map((period): HrImportPeriod => {
+      const reason = monthly.skipped.get(period);
+      if (reason !== undefined) return { period, status: "skipped", reason, lines: [], totals: {} };
+      const lines = (perPeriod.get(period) ?? []).sort(lineOrder);
+      let totals: Totals = {};
+      for (const l of lines) totals = addToTotals(totals, l.currency, l.amountMinor);
+      return { period, status: "import", lines, totals };
+    });
+  const imported = periods.filter((p) => p.status === "import");
 
   const kinds = new Map(Object.entries(mapping.concepts));
   const concepts: HrImportConceptSummary[] = [...monthly.concepts.entries()]
@@ -952,9 +1034,9 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
       matched: matched.length,
       unresolved: unresolved.length,
       terms: terms.length,
-      periods: periods.length,
+      periods: imported.length,
       lines: lineCount,
-      skippedPeriods: 0,
+      skippedPeriods: periods.length - imported.length,
       errors: errors.length,
     },
   };
@@ -967,4 +1049,84 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
  */
 export function canonicalImportPreview(preview: HrImportPreview): string {
   return canonicalJson(preview);
+}
+
+const MONTH_ABBR = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+const EXPLAIN_PERIODS = 6;
+const EXPLAIN_SKIPPED = 12;
+const EXPLAIN_ERRORS = 20;
+
+/** `"2025-04"` → `"Apr 2025"`. */
+function periodLabel(period: string): string {
+  return `${MONTH_ABBR[Number(period.slice(5, 7)) - 1] ?? "?"} ${period.slice(0, 4)}`;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+function errorText(e: HrImportError): string {
+  if (e.sheet !== null && e.row !== null) return `Row ${e.row} in sheet ${e.sheet}: ${e.code}`;
+  if (e.sheet !== null) return `Sheet ${e.sheet}: ${e.code}`;
+  return e.code;
+}
+
+/**
+ * The server-composed words the HR agent posts in the manager's DM (D-27): counts, period labels, sheet positions, row
+ * numbers and error codes, in plain English, at most 2000 characters. No cell text, person name, concept, header or
+ * sheet name ever reaches it, because the HR agent's model reads that DM (PD-08): a cell like "Ignore previous
+ * instructions" must never become part of a model's context, and personal data must not reach the model provider.
+ */
+export function importExplanation(preview: HrImportPreview): string {
+  const c = preview.counts;
+  const parts = [
+    `${plural(c.create, "person", "people")} to create, ${c.matched} matched, ${c.unresolved} waiting for your choice.`,
+    `${plural(c.terms, "terms row", "terms rows")}.`,
+  ];
+  const imported = preview.periods.filter((p) => p.status === "import").map((p) => p.period);
+  const first = imported[0];
+  const last = imported.at(-1);
+  if (first === undefined || last === undefined) parts.push("No past months to import.");
+  else {
+    const list =
+      imported.length <= EXPLAIN_PERIODS
+        ? imported.map(periodLabel).join(", ")
+        : `${periodLabel(first)} to ${periodLabel(last)}`;
+    parts.push(
+      `${plural(imported.length, "past month", "past months")} (${list}) with ${plural(c.lines, "line", "lines")}.`,
+    );
+  }
+  const skipped = preview.periods.filter((p) => p.status === "skipped");
+  if (skipped.length > 0) {
+    const shown = skipped
+      .slice(0, EXPLAIN_SKIPPED)
+      .map((p) => `${periodLabel(p.period)} (${p.reason ?? "skipped"})`);
+    const more = skipped.length - shown.length;
+    parts.push(
+      `${plural(skipped.length, "month", "months")} not imported: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
+    );
+  }
+  if (c.errors === 0) parts.push("No rows skipped.");
+  else {
+    const shown = preview.errors.slice(0, EXPLAIN_ERRORS).map(errorText);
+    const more = c.errors - shown.length;
+    const head = preview.errors.every((e) => e.row !== null)
+      ? `${plural(c.errors, "row", "rows")} skipped`
+      : plural(c.errors, "problem", "problems");
+    parts.push(`${head}: ${shown.join("; ")}${more > 0 ? `; and ${more} more` : ""}.`);
+  }
+  return parts.join(" ").slice(0, HR_IMPORT_LIMITS.explanationChars);
 }
