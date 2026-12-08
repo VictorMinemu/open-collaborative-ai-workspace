@@ -325,7 +325,164 @@ describe("tracer: a Codex Responses request streams through the proxy on a serve
   });
 });
 
-// Referenced by later tasks' tests.
+// ---------------------------------------------------------------- Task 2: the server is the only refresher (D-03)
+
+/** Re-seals the account's bundle in place with its access token expiring `ms` from now (the refresh window is 5 min). */
+async function expireIn(id: string, ms: number): Promise<Json> {
+  const row = await rowOf(id);
+  const bundle = await bundleOf(id);
+  const { core } = stack.built;
+  await core.db.withTenant({ organizationId: orgA, userId: null }, (tx) =>
+    core.secrets.replaceSealed(
+      tx,
+      row?.secret_id,
+      JSON.stringify({ ...bundle, expiresAt: new Date(Date.now() + ms).toISOString() }),
+      poolAad(id),
+    ),
+  );
+  return bundle;
+}
+
+/** Kills the account's grant at the issuer (revoked elsewhere): its next refresh answers invalid_grant. */
+async function revokeGrant(bundle: Json): Promise<void> {
+  const res = await fetch(`${siwc()}/oauth/revoke`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: bundle.refreshToken, client_id: bundle.clientId }).toString(),
+  });
+  expect(res.status).toBe(200);
+}
+
+const switchedEvents = async (id: string) =>
+  (
+    await su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'work_session.event' and payload->'event'->>'type' = 'account.switched' order by seq",
+      [`ws:${id}`],
+    )
+  ).rows.map((r) => r.payload.event as Json);
+
+const auditOf = async (action: string, sessionId: string) =>
+  (
+    await su.query(
+      "select metadata from app.audit_events where action = $1 and session_id = $2 order by occurred_at, id",
+      [action, sessionId],
+    )
+  ).rows as Array<{ metadata: Json }>;
+
+const poolAccountOf = async (sessionId: string) =>
+  (await su.query("select pool_account_id from app.work_sessions where id = $1", [sessionId])).rows[0]
+    ?.pool_account_id as string | null;
+
+/** The issuer's `refresh_token_reused` answers when the file started: none may be added (D-03). */
+let reusedAtStart = 0;
+
+describe("the server refreshes the ChatGPT token, once, under concurrent proxied requests (D-03, PROXY-02)", () => {
+  beforeAll(async () => {
+    reusedAtStart = (await siwcStats()).refreshTokenReused as number;
+  });
+
+  it("one refresh under two concurrent requests: both 200 on the new access token, no refresh_token_reused", async () => {
+    const g = await signIn("G");
+    const { jwt } = await startCodex();
+    const old = await expireIn(g, 60_000);
+    const before = await siwcStats();
+    const seenBefore = stack.fake.requests("responses").length;
+
+    const [a, b] = await Promise.all([responses(`Bearer ${jwt}`), responses(`Bearer ${jwt}`)]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect(eventNames(await a.text()).at(-1)).toBe("response.completed");
+    expect(eventNames(await b.text()).at(-1)).toBe("response.completed");
+
+    const after = await siwcStats();
+    expect(after.refresh).toBe(before.refresh + 1);
+    expect(after.refreshTokenReused).toBe(before.refreshTokenReused);
+    const fresh = await bundleOf(g);
+    expect(fresh.accessToken).not.toBe(old.accessToken);
+    expect(fresh.refreshToken).not.toBe(old.refreshToken);
+    const upstream = stack.fake.requests("responses").slice(seenBefore);
+    expect(upstream.map((r) => r.headers.authorization)).toEqual([
+      `Bearer ${fresh.accessToken}`,
+      `Bearer ${fresh.accessToken}`,
+    ]);
+    expect((await rowOf(g))?.credential_state).toBe("ok");
+  });
+
+  it("a dead grant moves the session to another server-held account (switch line and audit) and the request runs on it", async () => {
+    const g = await signIn("G");
+    const h = await signIn("H");
+    const { id, jwt, accountId } = await startCodex();
+    expect(accountId).toBe(g);
+    const tokenH = await accessTokenOf(h);
+    await revokeGrant(await expireIn(g, 60_000));
+
+    const res = await responses(`Bearer ${jwt}`);
+    expect(res.status).toBe(200);
+    expect(eventNames(await res.text()).at(-1)).toBe("response.completed");
+    expect(stack.fake.requests("responses").at(-1)!.headers.authorization).toBe(`Bearer ${tokenH}`);
+
+    expect(await rowOf(g)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "refresh_failed",
+    });
+    expect(await poolAccountOf(id)).toBe(h);
+    expect(await switchedEvents(id)).toEqual([
+      { type: "account.switched", fromLabel: "G", toLabel: "H", reason: "unavailable", until: null },
+    ]);
+    const [audit, ...more] = await auditOf("account_pool.switched", id);
+    expect(more).toHaveLength(0);
+    expect(audit!.metadata).toMatchObject({ fromAccountId: g, toAccountId: h });
+    // The next request stays on H without asking the issuer about G again.
+    const refreshes = (await siwcStats()).refresh;
+    const again = await responses(`Bearer ${jwt}`);
+    expect(again.status).toBe(200);
+    await again.text();
+    expect(stack.fake.requests("responses").at(-1)!.headers.authorization).toBe(`Bearer ${tokenH}`);
+    expect((await siwcStats()).refresh).toBe(refreshes);
+  });
+
+  it("a dead grant with no other account answers 429 in OpenAI's envelope with the no-account sentence; G needs a sign-in", async () => {
+    const g = await signIn("G");
+    const { jwt } = await startCodex();
+    await revokeGrant(await expireIn(g, 60_000));
+    const before = stack.fake.requests("responses").length;
+
+    const res = await responses(`Bearer ${jwt}`);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({
+      error: {
+        code: "rate_limit_exceeded",
+        type: "invalid_request_error",
+        message: expect.stringContaining("No account in the pool is ready"),
+      },
+    });
+    expect(stack.fake.requests("responses").length).toBe(before);
+    expect(await rowOf(g)).toMatchObject({
+      credential_state: "needs_sign_in",
+      needs_sign_in_reason: "refresh_failed",
+    });
+  });
+
+  it("an issuer outage answers 503 upstream_unavailable and changes nothing", async () => {
+    const g = await signIn("G");
+    const { jwt } = await startCodex();
+    await expireIn(g, 60_000);
+    const row = await rowOf(g);
+    const before = stack.fake.requests("responses").length;
+    await scenario({ token_unavailable: true });
+    const res = await responses(`Bearer ${jwt}`);
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as Json).error).toMatchObject({
+      code: "upstream_unavailable",
+      type: "server_error",
+    });
+    expect(stack.fake.requests("responses").length).toBe(before);
+    expect(await rowOf(g)).toMatchObject({ credential_state: "ok", secret_id: row?.secret_id });
+  });
+
+  it("refresh_token_reused never appeared in the issuer's answers during the run", async () => {
+    expect((await siwcStats()).refreshTokenReused).toBe(reusedAtStart);
+  });
+});
+
+// Referenced by Task 3's tests.
 void randomUUID;
-void bundleOf;
-void siwcStats;
