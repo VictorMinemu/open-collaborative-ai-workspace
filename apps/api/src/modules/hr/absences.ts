@@ -67,6 +67,7 @@ export const HR_ABSENCE_REQUEST_KIND = "hr.absence_request";
 const noWorkingDays = () => new HttpError(400, "no_working_days", "Those dates have no working day");
 const unknownType = () =>
   new HttpError(400, "unknown_absence_type", "Choose one of your organization's absence types");
+const ownAbsence = (message: string) => new HttpError(403, "own_absence", message);
 const overlap = () => conflict("You already have time off on some of those days", "absence_overlap");
 export const absenceClosed = () => conflict("This time-off request was already decided", "absence_closed");
 export const absenceNotFound = () => notFound("Time-off request not found", "absence_not_found");
@@ -536,8 +537,14 @@ export async function cancelAbsence(
   if (mine && (mine.status === "proposed" || mine.status === "requested")) {
     return cancelOwn(core, approvals, tx, userId, mine);
   }
-  if (!(await decideHr(tx, perms, userId, "hr.manage"))) {
-    if (mine?.status === "approved") throw managerOnly();
+  const manager = await decideHr(tx, perms, userId, "hr.manage");
+  if (mine?.status === "approved") {
+    // Cancelling approved time off changes pay (an unpaid absence stops being deducted): never one's own, managers
+    // included (security review), only another HR manager.
+    if (manager) throw ownAbsence("Another HR manager cancels your own time off");
+    throw managerOnly();
+  }
+  if (!manager) {
     if (mine) throw absenceClosed();
     throw absenceNotFound();
   }
@@ -555,6 +562,10 @@ export async function recordAbsence(
   person: TimePerson,
   body: NewAbsence,
 ): Promise<AbsenceRow> {
+  // Recording is approving: a manager never records their own time off (security review), another one does.
+  if (person.userId !== null && person.userId === managerUserId) {
+    throw ownAbsence("Another HR manager records your own time off");
+  }
   await lockPersonAbsences(tx, person.id);
   await checkNew(tx, person, body);
   const row = await insertAbsence(tx, person, body, {
