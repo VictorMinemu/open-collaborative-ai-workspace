@@ -13,6 +13,7 @@ import {
   startHrStack,
 } from "../../testing-hr";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
+import { hrApprovals } from "./payouts";
 
 /**
  * 07.21-09 (HRO-03; D-04, D-06, D-24, D-28, PD-09, PD-10, PD-17; ADR-0056): recipients confirm what they received.
@@ -434,5 +435,98 @@ describe("a problem asks the operator and tells the managers; the panel answers 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect((await payoutById(op.id)).receipt_status).toBe("received");
     expect(await request(requestId)).toMatchObject({ status: "applied", decided_by: omarId });
+  });
+});
+
+const progressOf = async (period: string): Promise<Json> => {
+  const res = await admin.request("GET", `/api/v1/hr/months/${period}/progress`);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body as Json;
+};
+const myPayment = async (who: TestClient, payoutId: string): Promise<Json> => {
+  const res = await who.request("GET", "/api/v1/hr/me");
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return ((res.body as Json).payments as Json[]).find((x) => x.payoutId === payoutId)!;
+};
+
+describe("the month and My HR say what was received", () => {
+  it("Month progress counts received of the paid payouts that can be asked, with each payout's receipt state", async () => {
+    const jan = await monthOf("2032-01");
+    const [route] = (await progressOf("2032-01")).routes as Json[];
+    expect(route).toMatchObject({ routeId: ids.route, done: 3, total: 3, received: { done: 1, total: 2 } });
+    const byLabel = new Map((route!.payouts as Json[]).map((x) => [x.payeeLabel, x]));
+    expect(byLabel.get("Kai Dunn")).toMatchObject({
+      hasAccount: false,
+      receiptStatus: null,
+      receivedAt: null,
+      hasReceiptImage: false,
+    });
+    const linaJan = await payoutOf(jan.id, ids.lina!);
+    expect(byLabel.get("Lina Sol")).toMatchObject({
+      id: linaJan.id,
+      hasAccount: true,
+      receiptStatus: "received",
+      receivedAt: new Date(linaJan.received_at).toISOString(),
+      hasReceiptImage: false,
+    });
+    expect(byLabel.get("Omar Reed")).toMatchObject({ hasAccount: true, receiptStatus: null });
+
+    const [febRoute] = (await progressOf("2032-02")).routes as Json[];
+    // Kai's February payout is still pending: only paid payouts with an account count.
+    expect(febRoute).toMatchObject({ done: 2, total: 3, received: { done: 2, total: 2 } });
+    const febLina = (febRoute!.payouts as Json[]).find((x) => x.payeeLabel === "Lina Sol");
+    expect(febLina).toMatchObject({ receiptStatus: "received", hasReceiptImage: true });
+  });
+
+  it("My HR shows each own payment's receipt state and whether it can be answered now", async () => {
+    const jan = await monthOf("2032-01");
+    const feb = await monthOf("2032-02");
+    expect(await myPayment(lina, (await payoutOf(jan.id, ids.lina!)).id)).toMatchObject({
+      receiptStatus: "received",
+      canAnswer: false,
+    });
+    expect(await myPayment(omar, (await payoutOf(jan.id, ids.omar!)).id)).toMatchObject({
+      status: "paid",
+      receiptStatus: null,
+      receivedAt: null,
+      canAnswer: true,
+    });
+    expect(await myPayment(omar, (await payoutOf(feb.id, ids.omar!)).id)).toMatchObject({
+      receiptStatus: "received",
+      canAnswer: false,
+    });
+  });
+
+  it("a month nobody answered reads received 0 of n; a problem can still be answered; a void payout's question goes", async () => {
+    const mar = await buildAndConfirm("2032-03");
+    const linaMar = await payoutOf(mar.id, ids.lina!);
+    const omarMar = await payoutOf(mar.id, ids.omar!);
+    expect(await myPayment(lina, linaMar.id)).toMatchObject({ status: "pending", canAnswer: false });
+    await mark(admin, linaMar.request_id);
+    await mark(admin, omarMar.request_id);
+    expect(await drainReceipts()).toBe(2);
+    expect(((await progressOf("2032-03")).routes as Json[])[0]).toMatchObject({
+      received: { done: 0, total: 2 },
+    });
+
+    const omarReq = (await payoutById(omarMar.id)).receipt_request_id as string;
+    const denied = await decide(omar, omarReq, "denied");
+    expect(denied.status, JSON.stringify(denied.body)).toBe(200);
+    expect(await drainReceipts()).toBe(1);
+    expect(await myPayment(omar, omarMar.id)).toMatchObject({ receiptStatus: "problem", canAnswer: true });
+    expect(((await progressOf("2032-03")).routes as Json[])[0]).toMatchObject({
+      received: { done: 0, total: 2 },
+    });
+
+    // A void payout (never through a reopen once paid, so set here) closes its open question as gone.
+    const linaReq = (await payoutById(linaMar.id)).receipt_request_id as string;
+    expect((await request(linaReq)).status).toBe("pending");
+    await su.query("update app.hr_payouts set status = 'void' where id = $1", [linaMar.id]);
+    const core = stack.built.core;
+    const closed = await core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      hrApprovals(core).closeGone(tx, { ids: [linaReq] }),
+    );
+    expect(closed).toEqual([linaReq]);
+    expect(await request(linaReq)).toMatchObject({ status: "failed", result_code: "payout_void" });
   });
 });
