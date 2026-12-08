@@ -381,6 +381,24 @@ describe("refusals (PD-10, D-35)", () => {
     expect(tapped!.time_zone).toBe(MADRID);
   });
 
+  it("a day longer than 48 h (across a DST fall-back) is 400 correction_too_long, never a month that fails to build (07.20 LO-01)", async () => {
+    const ivy = await timePerson("Ivy Lund", latamId);
+    const moved = await admin.request("PATCH", `/api/v1/hr/people/${ivy.personId}`, { timeZone: MADRID });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    // Madrid falls back on Sunday 25 October 2026: 00:00 on the 24th to 23:59 on the 25th is 48 h 59 min.
+    const res = await correct(ivy.client, {
+      date: "2026-10-24",
+      add: [
+        { kind: "clock_in", time: "00:00" },
+        { kind: "clock_out", time: "23:59", nextDay: true },
+      ],
+      reason: "Long shift",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(400);
+    expect(res.body).toMatchObject({ error: { code: "correction_too_long" } });
+    expect(await eventsOf(ivy.personId, "2026-10-24")).toEqual([]);
+  });
+
   it("an empty reason is 400 and nothing is written", async () => {
     const before = await rows("select count(*)::int as n from app.hr_time_corrections");
     const res = await correct(ana.client, {

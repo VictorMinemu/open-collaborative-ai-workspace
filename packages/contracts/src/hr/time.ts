@@ -101,7 +101,9 @@ export type HrClientKey = z.infer<typeof HrClientKey>;
 
 const Seconds = z.number().int().min(0).max(604_800);
 const Minutes = z.number().int().min(0).max(20_160);
-const DayMinutes = z.number().int().min(0).max(2880);
+/** The most minutes one clock day may hold (two calendar days); a correction past it is refused (review LO-01). */
+export const HR_DAY_MINUTES_MAX = 2880;
+const DayMinutes = z.number().int().min(0).max(HR_DAY_MINUTES_MAX);
 
 // ── Events and the derived day (D-20, PD-03) ───────────────────────────────────────────────────────────────────────
 
@@ -254,13 +256,18 @@ export function deriveDay(events: readonly HrTimeEventFact[], opts: { now?: stri
   };
 }
 
-/** The engine-facing day: minutes are `floor(seconds / 60)`, once per day (PD-03). */
+/**
+ * The engine-facing day: minutes are `floor(seconds / 60)`, once per day (PD-03). Review LO-01: capped at
+ * `HR_DAY_MINUTES_MAX`; corrections past it are refused, so only facts written around the API reach the cap, and one
+ * such day never fails a whole month's build.
+ */
 export function toTimeDay(date: string, derived: HrDayDerived): HrTimeDay {
+  const minutes = (seconds: number) => Math.min(HR_DAY_MINUTES_MAX, Math.floor(seconds / 60));
   return {
     date,
-    workedMinutes: Math.floor(derived.workedSeconds / 60),
-    breakMinutes: Math.floor(derived.breakSeconds / 60),
-    longestBreakMinutes: Math.floor(derived.longestBreakSeconds / 60),
+    workedMinutes: minutes(derived.workedSeconds),
+    breakMinutes: minutes(derived.breakSeconds),
+    longestBreakMinutes: minutes(derived.longestBreakSeconds),
     closed: derived.closed,
     invalid: derived.invalid,
   };
