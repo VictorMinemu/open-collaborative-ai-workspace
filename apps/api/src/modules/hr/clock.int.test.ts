@@ -140,10 +140,10 @@ describe("a tap is one server-timed event (D-20, D-34, PD-03)", () => {
   it("an unknown break type is 400, a tap the state does not allow is 409, Meal then Clock out ends the day", async () => {
     const nap = await tap(ana.client, { action: "break_start", breakType: "Nap", clientKey: key("nap") });
     expect(nap.status).toBe(400);
-    expect(nap.body).toMatchObject({ code: "unknown_break_type" });
+    expect(nap.body).toMatchObject({ error: { code: "unknown_break_type" } });
     const resume = await tap(ana.client, { action: "break_end", clientKey: key("resume") });
     expect(resume.status).toBe(409);
-    expect(resume.body).toMatchObject({ code: "clock_state_changed" });
+    expect(resume.body).toMatchObject({ error: { code: "clock_state_changed" } });
 
     const pause = await tap(ana.client, { action: "break_start", breakType: "Meal", clientKey: key("meal") });
     expect(pause.status, JSON.stringify(pause.body)).toBe(200);
@@ -151,8 +151,9 @@ describe("a tap is one server-timed event (D-20, D-34, PD-03)", () => {
     const out = await tap(ana.client, { action: "clock_out", clientKey: key("out") });
     expect(out.status, JSON.stringify(out.body)).toBe(200);
     expect(out.body).toMatchObject({ status: "off" });
-    expect(out.body!.day.lastOut).not.toBeNull();
-    expect(out.body!.day.breakSeconds).toBeGreaterThanOrEqual(0);
+    const day = (out.body as Json).day;
+    expect(day.lastOut).not.toBeNull();
+    expect(day.breakSeconds).toBeGreaterThanOrEqual(0);
     expect((await eventsOf(ana.personId)).map((e) => [e.kind, e.break_type])).toEqual([
       ["clock_in", null],
       ["break_start", "Meal"],
