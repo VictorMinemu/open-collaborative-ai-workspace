@@ -217,12 +217,13 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
   app.patch(
     "/hr/people/:id",
     { ...user, schema: { tags, params: IdParams, body: HrPersonPatch, response: { 200: HrPerson } } },
-    async (req) => asManager(req, (tx) => patchPerson(core, tx, req.params.id, req.body)),
+    async (req) => asManager(req, (tx) => patchPerson(core, tx, req.params.id, req.body, userOf(req))),
   );
   app.put(
     "/hr/people/:id/groups",
     { ...user, schema: { tags, params: IdParams, body: HrPersonGroupsPut, response: { 200: HrPerson } } },
-    async (req) => asManager(req, (tx) => setPersonGroups(core, tx, req.params.id, req.body.groupIds)),
+    async (req) =>
+      asManager(req, (tx) => setPersonGroups(core, tx, req.params.id, req.body.groupIds, userOf(req))),
   );
 
   // Terms (D-03): append-only; the person's member reads their own timeline.

@@ -3,6 +3,7 @@ import { hrTerms, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
+import { assertNotOwnPay } from "./own-pay";
 import { requireLiveRoute } from "./pay-routes";
 import { rebuildProposedMonths } from "./stale";
 
@@ -63,6 +64,8 @@ export async function appendTerms(
   actor: { userId: string | null; agentId?: string | null },
   raiseStep?: { ruleId: string; on: string },
 ): Promise<HrTerms> {
+  // PD-16 (code review CR-02): nobody sets their own terms, whichever route or card calls this.
+  await assertNotOwnPay(tx, personId, actor.userId);
   if (body.routeId) await requireLiveRoute(tx, body.routeId);
   if (body.corrects) {
     const [wrong] = await tx

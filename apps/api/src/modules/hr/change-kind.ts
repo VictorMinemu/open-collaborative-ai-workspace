@@ -1,5 +1,5 @@
 import { type AgentCardField, type ApprovalHeadline, HrChange } from "@ocw/contracts";
-import { hrPeople, hrProposals, type Tx, withSavepoint } from "@ocw/db";
+import { hrProposals, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
@@ -15,6 +15,7 @@ import { putInputs, readInputs } from "./inputs";
 import { termsInForce } from "./me";
 import { readAsHr } from "./month-kind";
 import { applyHire } from "./onboarding";
+import { changeIsOwnPay } from "./own-pay";
 import { createPayRoute, patchPayRoute } from "./pay-routes";
 import { createPerson, patchPerson, requirePerson } from "./people";
 import {
@@ -33,8 +34,9 @@ import { appendTerms, listTerms } from "./terms";
  * HR agent proposes (`proposals.ts`). `server_apply`, 7 days; decided by a holder of `hr.manage` (the resolver, live at
  * every read and decision), private (a decision note is audited as its length).
  *
- * - Phase 07.21 (PD-16): nobody decides a pay change (terms, raise steps, inputs, invoices, adjustments) about the
- *   person record linked to their own account (`decidesOwnPay`, ids compared case-insensitively).
+ * - Phase 07.21 (PD-16): nobody decides a pay change (terms, raise steps and rules, inputs, invoices, adjustments, a
+ *   link change of their own record) about the person record linked to their own account (`decidesOwnPay`, ids
+ *   compared case-insensitively); code review CR-02: the services refuse the same at apply (`own-pay.ts`).
  * - Hash `[proposal.id, kind, canonicalHash(payload), person_id, tainted]`, read from the stored proposal only: a
  *   payload changed since the request never applies (`approval_action_changed`).
  * - The card: a platform `hr` card in the manager's DM with Confirm / Not now / Open in panel and the fields Person,
@@ -86,34 +88,21 @@ function warningOf(p: ProposalRow): string | null {
 }
 
 /**
- * PD-16: the change kinds that set someone's pay. Nobody decides one about their own person record, whatever grains they
- * hold (as nobody approves their own time off, `absence-kind.ts`).
- */
-const PAY_KINDS: ReadonlySet<string> = new Set([
-  "terms.add",
-  "raise_step.approve",
-  "inputs.set",
-  "invoice.set",
-  "adjustment.add",
-]);
-
-/**
- * PD-16: whether proposal `proposalId` is a pay change about the person record linked to `deciderUserId` (ids compared
- * case-insensitively). Read in the caller's transaction as it may read (`readAsHr` decides the lens for a user).
+ * PD-16: whether proposal `proposalId` is about the pay of the person record linked to `deciderUserId` (`own-pay.ts`:
+ * terms, raise steps and rules, inputs, invoices, adjustments, and a link change of one's own record; ids compared
+ * case-insensitively). Nobody decides one, whatever grains they hold (as nobody approves their own time off,
+ * `absence-kind.ts`); the services refuse the same at apply. Read in the caller's transaction as it may read
+ * (`readAsHr` decides the lens for a user).
  */
 export async function decidesOwnPay(tx: Tx, proposalId: string, deciderUserId: string): Promise<boolean> {
   const [p] = await tx
-    .select({ kind: hrProposals.kind, personId: hrProposals.personId })
+    .select({ payload: hrProposals.payload })
     .from(hrProposals)
     .where(eq(hrProposals.id, proposalId))
     .limit(1);
-  if (!p?.personId || !PAY_KINDS.has(p.kind)) return false;
-  const [person] = await tx
-    .select({ userId: hrPeople.userId })
-    .from(hrPeople)
-    .where(eq(hrPeople.id, p.personId))
-    .limit(1);
-  return !!person?.userId && person.userId.toLowerCase() === deciderUserId.toLowerCase();
+  if (!p) return false;
+  const change = HrChange.safeParse(p.payload);
+  return change.success && (await changeIsOwnPay(tx, change.data, deciderUserId));
 }
 
 /** The panel page a proposal opens. */
@@ -145,7 +134,7 @@ async function applyChange(
       });
       return;
     case "person.update":
-      await patchPerson(core, tx, change.personId, change.patch);
+      await patchPerson(core, tx, change.personId, change.patch, actor.userId);
       return;
     case "group.create":
       await createGroup(core, tx, change.group);

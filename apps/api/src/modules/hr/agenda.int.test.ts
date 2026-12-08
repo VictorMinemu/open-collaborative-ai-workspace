@@ -577,8 +577,9 @@ const raiseRule = async (
   onDate: string,
   requiresApproval: boolean,
   amountMinor: number,
+  by: TestClient = admin,
 ) => {
-  const res = await admin.request("POST", "/api/v1/hr/raise-rules", {
+  const res = await by.request("POST", "/api/v1/hr/raise-rules", {
     personId,
     kind: "on_date",
     onDate,
@@ -744,7 +745,8 @@ describe("nobody decides a pay change about their own person (PD-16)", () => {
     adaPerson = (
       await addPerson(admin, { displayName: "Ada Fernhill", startDate: "2031-01-01", userId: adaId })
     ).id as string;
-    await addTerms(admin, adaPerson, {
+    // Code review CR-02: Ada's own pay is set by another HR manager, on every path.
+    await addTerms(bea, adaPerson, {
       effectiveFrom: "2031-01-01",
       amountMinor: 300_000,
       routeId: ids.direct,
@@ -752,7 +754,7 @@ describe("nobody decides a pay change about their own person (PD-16)", () => {
   });
 
   it("Ada's own scheduled raise: Ada is refused (403), Bea confirms it with the engine's amount", async () => {
-    const rule = await raiseRule(adaPerson, "2032-03-05", true, 330_000);
+    const rule = await raiseRule(adaPerson, "2032-03-05", true, 330_000, bea);
     await tick(at("2032-03-21", "09:05"));
     await drainNotify();
     const [p] = (await raiseProposals()).filter((x) => x.person_id === adaPerson);

@@ -13,6 +13,7 @@ import { HttpError } from "../../lib/errors";
 import { attachmentRowsByIds } from "../artifact";
 import { createConversationAccess } from "../chat";
 import { assertMonthOpen } from "./adjustments";
+import { assertNotOwnPay } from "./own-pay";
 import { rebuildProposedMonths } from "./stale";
 
 /**
@@ -118,6 +119,8 @@ export async function putInputs(
   body: HrInputsPut,
   updatedBy: string,
 ): Promise<HrMonthlyInputs> {
+  // PD-16 (code review CR-02): nobody enters their own month (an invoice included).
+  await assertNotOwnPay(tx, personId, updatedBy);
   assertWithinPeriod(period, body);
   await assertMonthOpen(tx, period);
   const attachmentId = body.invoice?.attachmentId ?? null;
