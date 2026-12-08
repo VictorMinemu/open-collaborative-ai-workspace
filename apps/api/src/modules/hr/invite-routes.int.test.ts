@@ -1,8 +1,9 @@
 import { HrOnboardingView } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { clearMemoryOutbox, memoryOutbox } from "../../lib/mailer";
 import type { TestClient } from "../../testing";
 import { moveToNewOrganization } from "../../testing-dictation";
-import { acceptInvite, addMember, hire } from "../../testing-hr";
+import { acceptInvite, addMember, addPerson, hire } from "../../testing-hr";
 import { type HrAgentStack, type Json, startHrAgentStack } from "../../testing-hr-agent";
 
 /**
@@ -146,5 +147,154 @@ describe("tracer: a manager opens a hire's page, sees the invitation and its lin
     );
     expect(leaks).toEqual([]);
     expect(await audits("hr.invite_created")).not.toHaveLength(0);
+  });
+});
+
+const post = (who: TestClient, path: string, body?: unknown) => who.request("POST", `/api/v1${path}`, body);
+const invite = (who: TestClient, personId: string, body: Json = {}) =>
+  post(who, `/hr/people/${personId}/invite`, body);
+const emailIt = (who: TestClient, personId: string) => post(who, `/hr/people/${personId}/invite/email`, {});
+
+/** A second admin (an HR manager by role who may invite), so each case has its own rate limit window. */
+async function anotherAdmin(name: string): Promise<TestClient> {
+  return (await addMember(s.stack, s.admin, name, "admin")).client;
+}
+
+describe("Invite, Resend and Email it, only for people who may invite (D-43, PD-03, PD-05, PD-17)", () => {
+  let rowan: string;
+
+  it("Invite with an email: one standard invitation stored on the person; Resend keeps its id and moves the expiry", async () => {
+    rowan = (await addPerson(s.admin, { displayName: "Rowan Pike", startDate: "2027-02-01" })).id as string;
+    const first = await invite(s.admin, rowan, { email: "rowan.pike@example.test" });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body).toMatchObject({ invitation: { state: "pending", issue: null }, linked: false });
+    const stored = await personNamed("Rowan Pike");
+    const inv = await rows("select id, role, status, expires_at from auth.invitation where id = $1", [
+      stored!.invitation_id,
+    ]);
+    expect(inv).toMatchObject([{ role: "standard", status: "pending" }]);
+    expect((first.body!.invitation as Json).link).toContain(`/invite/${stored!.invitation_id}`);
+
+    await new Promise((r) => setTimeout(r, 1100));
+    const again = await invite(s.admin, rowan);
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    const resent = await personNamed("Rowan Pike");
+    expect(resent!.invitation_id).toBe(stored!.invitation_id);
+    expect(Date.parse(resent!.invite_expires_at)).toBeGreaterThan(Date.parse(stored!.invite_expires_at));
+    const created = (await audits("hr.invite_created")).filter((a) => a.metadata.personId === rowan);
+    expect(created.map((a) => a.metadata)).toEqual([
+      { personId: rowan, refreshed: false },
+      { personId: rowan, refreshed: true },
+    ]);
+
+    // With an email while the invitation is pending: Resend instead.
+    const dup = await invite(s.admin, rowan, { email: "rowan.other@example.test" });
+    expect(dup.status).toBe(409);
+    expect(dup.body).toMatchObject({ error: { code: "already_invited" } });
+  });
+
+  it("Resend without any invitation asks for an email", async () => {
+    const id = (await addPerson(s.admin, { displayName: "Ivo Lark", startDate: "2027-02-01" })).id as string;
+    const res = await invite(s.admin, id);
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ error: { code: "email_required" } });
+  });
+
+  it("a delegated HR manager without invitation.create: canInvite false and 403 not_allowed", async () => {
+    const noor = await addMember(s.stack, s.admin, "Noor Vale");
+    const made = await s.admin.request("PUT", `/api/v1/hr/managers/${noor.userId}`, {});
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    const id = (await addPerson(s.admin, { displayName: "Tomas Reed", startDate: "2027-02-01" }))
+      .id as string;
+    const view = await onboarding(noor.client, id);
+    expect(view.status).toBe(200);
+    expect(view.body).toMatchObject({ canInvite: false });
+    const res = await invite(noor.client, id, { email: "tomas.reed@example.test" });
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ error: { code: "not_allowed" } });
+    expect(await personNamed("Tomas Reed")).toMatchObject({ invitation_id: null, invite_issue: null });
+    // Members are refused before anything else.
+    expect((await invite(s.xavi, id, { email: "tomas.reed@example.test" })).status).toBe(403);
+  });
+
+  it("a linked person, a person who left and an address that is a member are refused", async () => {
+    const zoe = await anotherAdmin("Zoe Admin");
+    const lina = (await personNamed("Lina Sol"))!.id as string;
+    const linked = await invite(zoe, lina, { email: "lina.again@example.test" });
+    expect(linked.status).toBe(409);
+    expect(linked.body).toMatchObject({ error: { code: "already_linked" } });
+
+    const gone = (await addPerson(s.admin, { displayName: "Pat Left", startDate: "2026-01-01" }))
+      .id as string;
+    const left = await s.admin.request("PATCH", `/api/v1/hr/people/${gone}`, {
+      status: "left",
+      endDate: "2026-06-30",
+    });
+    expect(left.status, JSON.stringify(left.body)).toBe(200);
+    const inactive = await invite(zoe, gone, { email: "pat.left@example.test" });
+    expect(inactive.status).toBe(409);
+    expect(inactive.body).toMatchObject({ error: { code: "inactive" } });
+
+    const iris = (await addPerson(s.admin, { displayName: "Iris Twin", startDate: "2027-02-01" }))
+      .id as string;
+    const member = await invite(zoe, iris, { email: "iris.relay@example.test" });
+    expect(member.status).toBe(409);
+    expect(member.body).toMatchObject({ error: { code: "already_member" } });
+    expect(await personNamed("Iris Twin")).toMatchObject({
+      invitation_id: null,
+      invite_issue: "already_member",
+    });
+    const unavailable = (await audits("hr.invite_unavailable")).filter((a) => a.metadata.personId === iris);
+    expect(unavailable.map((a) => a.metadata)).toEqual([{ personId: iris, code: "already_member" }]);
+    const view = await onboarding(zoe, iris);
+    expect(view.body).toMatchObject({ invitation: { state: "unavailable", issue: "already_member" } });
+  });
+
+  it("6 invitations in a minute: 429", async () => {
+    const kim = await anotherAdmin("Kim Burst");
+    const id = (await addPerson(s.admin, { displayName: "Burst Target", startDate: "2027-02-01" }))
+      .id as string;
+    const codes: number[] = [];
+    for (let i = 0; i < 6; i++) codes.push((await invite(kim, id)).status);
+    expect(codes.slice(0, 5)).not.toContain(429);
+    expect(codes[5]).toBe(429);
+  });
+
+  it("Email it: 409 without SMTP; with it, one mail to the invitation's own address, audited, never logged", async () => {
+    const env = core().env as { OCW_SMTP_URL?: string | undefined };
+    const unavailable = await emailIt(s.admin, rowan);
+    expect(unavailable.status).toBe(409);
+    expect(unavailable.body).toMatchObject({ error: { code: "mailer_unavailable" } });
+
+    env.OCW_SMTP_URL = "memory:";
+    try {
+      clearMemoryOutbox();
+      expect((await onboarding(s.admin, rowan)).body).toMatchObject({ mailerAvailable: true });
+      const invitationId = (await personNamed("Rowan Pike"))!.invitation_id as string;
+      const from = s.stack.logs.length;
+      const sent = await emailIt(s.admin, rowan);
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      const outbox = memoryOutbox();
+      expect(outbox).toHaveLength(1);
+      expect(outbox[0]!.to).toBe("rowan.pike@example.test");
+      expect(outbox[0]!.subject).toBe("You're invited to Fictional Works");
+      expect(outbox[0]!.text).toContain(`/invite/${invitationId}`);
+      expect(outbox[0]!.text).toMatch(/expires on \d{1,2} [A-Z][a-z]{2} \d{4}/);
+      expect((await audits("hr.invite_emailed")).map((a) => a.metadata)).toEqual([{ personId: rowan }]);
+      const logged = s.stack.logs.slice(from).join("\n");
+      expect(logged).not.toContain(invitationId);
+      expect(logged).not.toContain("rowan.pike@example.test");
+
+      // A linked person has no invitation to email.
+      const lina = (await personNamed("Lina Sol"))!.id as string;
+      expect((await emailIt(s.admin, lina)).body).toMatchObject({ error: { code: "already_linked" } });
+      // 5 a minute per user (two used above, plus the refused one).
+      const codes: number[] = [];
+      for (let i = 0; i < 4; i++) codes.push((await emailIt(s.admin, rowan)).status);
+      expect(codes).toContain(429);
+    } finally {
+      env.OCW_SMTP_URL = undefined;
+      clearMemoryOutbox();
+    }
   });
 });

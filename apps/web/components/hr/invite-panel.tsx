@@ -31,6 +31,29 @@ export const INVITE_ISSUE_LINE: Record<HrInviteIssue, string> = {
   failed: "the invitation could not be created. Invite them again.",
 };
 
+/** The API's refusals of Invite, Resend and Email it, as fixed sentences (never the server's own words). */
+const INVITE_ERROR: Record<string, string> = {
+  not_allowed: "You can't send workspace invitations. Ask an admin.",
+  already_invited: "This person already has an invitation. Use Resend.",
+  already_member: "That email already has an account here. Link it with Edit.",
+  already_linked: "This person is already linked to an account.",
+  inactive: "This person has left. Invitations are only for current people.",
+  mailer_unavailable: "Email is not set up on this server. Copy the link instead.",
+  email_required: "Type their email to send an invitation.",
+  not_pending: "There is no pending invitation to email. Resend it first.",
+  invitation_taken: "Another person already has the invitation for that email.",
+  mail_failed: "The email could not be sent. Copy the link instead.",
+};
+
+export function inviteErrorText(err: unknown): string {
+  if (!isApiError(err)) return "Something went wrong. Try again.";
+  if (err.status === 429) return "Too many tries. Wait a minute and try again.";
+  const fixed = INVITE_ERROR[err.code];
+  if (fixed) return fixed;
+  if (err.status === 400) return "Check the email address and try again.";
+  return errorMessage(err);
+}
+
 /** The invitation line: "Invited · until 8 Feb 2027", "Accepted · linked to their account", … */
 export function invitationLine(view: HrOnboardingView, timeZone?: string): string {
   const inv = view.invitation;
@@ -276,7 +299,7 @@ export function InvitePanel({ personId, timeZone }: { personId: string; timeZone
     );
   }
   const fail = (err: unknown) => {
-    setError(isApiError(err) ? errorMessage(err) : "Something went wrong. Try again.");
+    setError(inviteErrorText(err));
   };
   const run = (kind: Exclude<InviteBusy, null>, body: { email?: string }) => {
     setBusy(kind);
