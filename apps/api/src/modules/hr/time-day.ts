@@ -1,8 +1,21 @@
-import type { HrTimeCorrection, HrTimeDayView, HrTimeEvent } from "@ocw/contracts";
-import { hrTimeCorrections, hrTimeEvents, type Tx } from "@ocw/db";
-import { and, desc, eq } from "drizzle-orm";
+import {
+  addDays,
+  deriveDay,
+  expectedDailyMinutes,
+  HR_DEFAULT_SCHEDULE,
+  HR_OPEN_SESSION_MAX_HOURS,
+  type HrMyTime,
+  type HrTimeCorrection,
+  type HrTimeDayView,
+  type HrTimeEvent,
+  isScheduledDay,
+  weekDays,
+  weekStart,
+} from "@ocw/contracts";
+import { hrGroups, hrPersonGroups, hrTerms, hrTimeCorrections, hrTimeEvents, type Tx } from "@ocw/db";
+import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { loadDirectory } from "../chat";
-import { databaseNow } from "./clock";
+import { databaseNow, loadClockDays } from "./clock";
 import { type CorrectionRow, daySummary, hrNeedsManager, type TimePerson, toCorrection } from "./corrections";
 import { localDateOf } from "./time-zone";
 
@@ -101,5 +114,139 @@ export async function dayView(
     corrections: await correctionsOf(tx, corrections, person.zone),
     canCorrect: opts.canCorrect,
     needsManager: await hrNeedsManager(tx, person.id, date),
+  };
+}
+
+const MY_TIME_LOOKBACK_DAYS = 7;
+const RECENT_MAX = 20;
+const PENDING_MAX = 10;
+const OPEN_MAX_MS = HR_OPEN_SESSION_MAX_HOURS * 3_600_000;
+
+/**
+ * PD-16: a person's schedule: their first group's (by id) work days and daily minutes, else Mon–Fri 480; and the
+ * weekly minutes the terms in force on each day set (null = the schedule's daily minutes).
+ */
+async function scheduleOf(
+  tx: Tx,
+  personId: string,
+): Promise<{ workDays: number[]; dailyMinutes: number; weeklyOn: (date: string) => number | null }> {
+  const [group] = await tx
+    .select({ workDays: hrGroups.workDays, dailyMinutes: hrGroups.dailyMinutes })
+    .from(hrPersonGroups)
+    .innerJoin(
+      hrGroups,
+      and(
+        eq(hrGroups.organizationId, hrPersonGroups.organizationId),
+        eq(hrGroups.id, hrPersonGroups.groupId),
+      ),
+    )
+    .where(eq(hrPersonGroups.personId, personId))
+    .orderBy(asc(hrGroups.id))
+    .limit(1);
+  const terms = await tx
+    .select({ effectiveFrom: hrTerms.effectiveFrom, weeklyMinutes: hrTerms.weeklyMinutes })
+    .from(hrTerms)
+    .where(eq(hrTerms.personId, personId))
+    .orderBy(desc(hrTerms.effectiveFrom), desc(hrTerms.createdAt), desc(hrTerms.id));
+  return {
+    workDays: group?.workDays.length ? [...group.workDays] : [...HR_DEFAULT_SCHEDULE.workDays],
+    dailyMinutes: group?.dailyMinutes ?? HR_DEFAULT_SCHEDULE.dailyMinutes,
+    weeklyOn: (date) => terms.find((t) => t.effectiveFrom <= date)?.weeklyMinutes ?? null,
+  };
+}
+
+/**
+ * `GET /hr/time/mine` (D-23, D-33, PD-16): the caller's today (open session counted to now), the week of `weekOf`
+ * (Monday first) by day with the minutes the schedule expects (0 on a day off), the week's totals, the open past days
+ * of the last week (a session still live under PD-04 is not one), the newest entries (voided ones marked) and the
+ * pending corrections. All derived here; nothing comes from the client but the week asked for.
+ */
+export async function myTime(tx: Tx, person: TimePerson, weekOf: string | undefined): Promise<HrMyTime> {
+  const now = await databaseNow(tx);
+  const nowIso = now.toISOString();
+  const today = localDateOf(now, person.zone);
+  const start = weekStart(weekOf ?? today);
+  const days = weekDays(start);
+  const end = days[days.length - 1] ?? start;
+  // Two bounded reads (the week asked for, and the last week for today and the unclosed days), never the span between.
+  const facts = await loadClockDays(tx, person.id, start, end);
+  for (const [date, list] of await loadClockDays(
+    tx,
+    person.id,
+    addDays(today, -MY_TIME_LOOKBACK_DAYS),
+    today,
+  )) {
+    facts.set(date, list);
+  }
+  const derive = (date: string) => deriveDay(facts.get(date) ?? [], date === today ? { now: nowIso } : {});
+
+  const schedule = await scheduleOf(tx, person.id);
+  const week = days.map((date) => {
+    const d = derive(date);
+    const scheduled = isScheduledDay(schedule, date);
+    return {
+      date,
+      workedMinutes: Math.min(2880, Math.floor(d.workedSeconds / 60)),
+      closed: d.closed,
+      open: d.status !== "off",
+      scheduled,
+      expectedMinutes: scheduled ? expectedDailyMinutes(schedule, schedule.weeklyOn(date)) : 0,
+    };
+  });
+
+  const yesterday = addDays(today, -1);
+  const unclosed: string[] = [];
+  for (let i = 1; i <= MY_TIME_LOOKBACK_DAYS; i++) {
+    const date = addDays(today, -i);
+    const d = derive(date);
+    if (d.status === "off") continue;
+    const age = d.openSince === null ? Number.POSITIVE_INFINITY : now.getTime() - Date.parse(d.openSince);
+    if (date >= yesterday && age <= OPEN_MAX_MS) continue;
+    unclosed.push(date);
+  }
+
+  const recentRows = await tx
+    .select(eventColumns)
+    .from(hrTimeEvents)
+    .where(and(eq(hrTimeEvents.personId, person.id), ne(hrTimeEvents.kind, "void")))
+    .orderBy(desc(hrTimeEvents.at), desc(hrTimeEvents.id))
+    .limit(RECENT_MAX);
+  const voidRows =
+    recentRows.length === 0
+      ? []
+      : await tx
+          .select({ voids: hrTimeEvents.voids })
+          .from(hrTimeEvents)
+          .where(
+            and(
+              eq(hrTimeEvents.personId, person.id),
+              eq(hrTimeEvents.kind, "void"),
+              inArray(
+                hrTimeEvents.voids,
+                recentRows.map((r) => r.id),
+              ),
+            ),
+          );
+  const voided = new Set(voidRows.map((r) => r.voids).filter((v): v is string => v !== null));
+  const pendingRows = await tx
+    .select()
+    .from(hrTimeCorrections)
+    .where(and(eq(hrTimeCorrections.personId, person.id), eq(hrTimeCorrections.status, "pending")))
+    .orderBy(desc(hrTimeCorrections.createdAt), desc(hrTimeCorrections.id))
+    .limit(PENDING_MAX);
+
+  return {
+    personId: person.id,
+    timeZone: person.zone,
+    today: { ...daySummary(facts.get(today) ?? [], today, person.zone, nowIso), date: today },
+    week: {
+      start,
+      days: week,
+      workedMinutes: week.reduce((sum, d) => sum + d.workedMinutes, 0),
+      expectedMinutes: week.reduce((sum, d) => sum + d.expectedMinutes, 0),
+    },
+    unclosed,
+    recent: recentRows.map((r) => toTimeEvent(r, voided)),
+    pending: await correctionsOf(tx, pendingRows, person.zone),
   };
 }
