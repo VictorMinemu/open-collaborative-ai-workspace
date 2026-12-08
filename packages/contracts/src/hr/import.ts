@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { Id } from "../common";
-import { assertIsoDate, periodBounds } from "./dates";
-import { AmountMinor, addToTotals, HrCurrency, parseAmountMinor, Totals } from "./money";
+import { canonicalJson } from "../tool-approvals";
+import { assertIsoDate, periodBounds, periodOf } from "./dates";
+import { AmountMinor, addToTotals, HR_CURRENCIES, HrCurrency, parseAmountMinor, Totals } from "./money";
 import { HrPersonStatus, HrTermsBasis, IsoDate, Period } from "./schemas";
 
 /**
@@ -339,16 +340,26 @@ export type HrImportPreview = z.infer<typeof HrImportPreview>;
 
 export type HrImportResult<T> = { ok: true; value: T } | { ok: false; code: HrImportErrorCode };
 
-/** The key a name is resolved by: trimmed, inner spaces collapsed, lowercase. */
+/** The key a name is resolved by: Unicode NFC, trimmed, inner spaces collapsed, lowercase. */
 export function importNameKey(name: string): string {
   return cleanText(name).toLowerCase();
 }
 
 function cleanText(text: string): string {
-  return text.trim().replace(/\s+/g, " ");
+  return text.normalize("NFC").trim().replace(/\s+/g, " ");
 }
 
-/** An amount cell in minor units of `currency`, read exactly through `parseAmountMinor`. */
+const DIGITS_RE = /^\d+$/;
+/** The integer part with the other separator grouping digits by three (`1,234,567` / `1.234.567`). */
+const GROUPED_RE = { ",": /^\d{1,3}(?:,\d{3})+$/, ".": /^\d{1,3}(?:\.\d{3})+$/ } as const;
+
+/**
+ * An amount cell in minor units of `currency`, read exactly through `parseAmountMinor` (07.21 D-25, research Pitfall
+ * 10): `decimalSeparator` is the manager's choice; the other separator is dropped only when it groups the integer
+ * digits by three; trailing zeros after the currency's decimals are exact and dropped; any other extra decimal is
+ * `amount_precision` (never rounded); exponents, signs other than a leading `-`, and anything else are
+ * `amount_invalid`. No float conversion anywhere. Never throws.
+ */
 export function normalizeImportAmount(
   text: string,
   currency: HrCurrency,
@@ -356,26 +367,56 @@ export function normalizeImportAmount(
 ): HrImportResult<number> {
   const raw = text.trim();
   if (raw === "") return { ok: false, code: "amount_missing" };
-  const plain = decimalSeparator === "," ? raw.replace(",", ".") : raw;
+  const invalid = { ok: false, code: "amount_invalid" } as const;
+  const negative = raw.startsWith("-");
+  const parts = (negative ? raw.slice(1) : raw).split(decimalSeparator);
+  if (parts.length > 2) return invalid;
+  let whole = parts[0] ?? "";
+  const fraction = parts[1];
+  const group = decimalSeparator === "." ? "," : ".";
+  if (whole.includes(group)) {
+    if (!GROUPED_RE[group].test(whole)) return invalid;
+    whole = whole.split(group).join("");
+  }
+  if (!DIGITS_RE.test(whole) || whole.length > 20) return invalid;
+  if (fraction !== undefined && !DIGITS_RE.test(fraction)) return invalid;
+  const exact = (fraction ?? "").replace(/0+$/, "");
+  if (exact.length > HR_CURRENCIES[currency]) return { ok: false, code: "amount_precision" };
   try {
-    return { ok: true, value: parseAmountMinor(plain, currency) };
+    const value = parseAmountMinor(`${negative ? "-" : ""}${whole}${exact ? `.${exact}` : ""}`, currency);
+    return { ok: true, value: value === 0 ? 0 : value };
   } catch {
-    return { ok: false, code: "amount_invalid" };
+    return invalid;
   }
 }
 
 const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MONTH_YEAR_RE = /^(\d{1,2})\/(\d{4})$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** A period cell as `YYYY-MM`. */
+/**
+ * A period cell as `YYYY-MM`: `YYYY-MM`, a date cell (`YYYY-MM-DD`, the period it falls in) or `MM/YYYY`. Month names
+ * and any other shape are `period_invalid` (never guessed). Never throws.
+ */
 export function normalizeImportPeriod(text: string): HrImportResult<string> {
   const raw = text.trim();
   if (raw === "") return { ok: false, code: "period_missing" };
-  return PERIOD_RE.test(raw) ? { ok: true, value: raw } : { ok: false, code: "period_invalid" };
+  if (PERIOD_RE.test(raw)) return { ok: true, value: raw };
+  if (DATE_RE.test(raw)) {
+    const date = normalizeImportDate(raw);
+    return date.ok ? { ok: true, value: periodOf(date.value) } : { ok: false, code: "period_invalid" };
+  }
+  const slash = MONTH_YEAR_RE.exec(raw);
+  const month = Number(slash?.[1]);
+  if (slash && month >= 1 && month <= 12)
+    return { ok: true, value: `${slash[2]}-${String(month).padStart(2, "0")}` };
+  return { ok: false, code: "period_invalid" };
 }
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-/** A date cell as `YYYY-MM-DD` (the reader writes date cells this way; text dates must be ISO). */
+/**
+ * A date cell as `YYYY-MM-DD` (the reader writes date cells this way; text dates must be ISO, because day/month order
+ * is never guessed). Never throws.
+ */
 export function normalizeImportDate(text: string): HrImportResult<string> {
   const raw = text.trim();
   if (raw === "") return { ok: false, code: "date_missing" };
@@ -917,4 +958,13 @@ export function buildImportPreview(input: HrImportInput): HrImportPreview {
       errors: errors.length,
     },
   };
+}
+
+/**
+ * The one string that names this preview (RFC 8785): the API hashes it and Confirm is bound to that hash, so apply can
+ * never differ from what the manager saw. The builder sorts every list, so the order of the workbook's rows does not
+ * change it; any changed line does.
+ */
+export function canonicalImportPreview(preview: HrImportPreview): string {
+  return canonicalJson(preview);
 }
