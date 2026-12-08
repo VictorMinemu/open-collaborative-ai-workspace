@@ -349,6 +349,25 @@ describe("refusals (PD-11, PD-15)", () => {
     expect(res.status).toBe(404);
     expect(res.body).toMatchObject({ error: { code: "no_record" } });
   });
+
+  it("someone who has left asks for no time off, nor past their end date; the preview still reads (07.20 LO-08)", async () => {
+    const gil = await hrMember("Gil Avery", latamId);
+    await su.query("update app.hr_people set end_date = '2031-04-30' where id = $1", [gil.personId]);
+    const after = await requestOff(gil.client, { typeKey: "vacation", from: "2031-04-29", to: "2031-05-02" });
+    expect(after.status, JSON.stringify(after.body)).toBe(409);
+    expect(after.body).toMatchObject({ error: { code: "inactive" } });
+    await su.query("update app.hr_people set status = 'left' where id = $1", [gil.personId]);
+    const left = await requestOff(gil.client, { typeKey: "vacation", from: "2031-04-28", to: "2031-04-28" });
+    expect(left.status, JSON.stringify(left.body)).toBe(409);
+    expect(left.body).toMatchObject({ error: { code: "inactive" } });
+    const preview = await gil.client.request("POST", "/api/v1/hr/absences/preview", {
+      typeKey: "vacation",
+      from: "2031-04-28",
+      to: "2031-04-28",
+    });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(await rows("select id from app.hr_absences where person_id = $1", [gil.personId])).toEqual([]);
+  });
 });
 
 describe("a managers' conversation someone else reads gets a pointer only (PD-27)", () => {

@@ -42,7 +42,7 @@ import {
 } from "./absence-policies";
 import { decideHr, liveHrAgentId, managerOnly, withHrLens } from "./access";
 import { monthDays } from "./calendars";
-import { loadTimePerson, ownTimePerson, type TimePerson } from "./corrections";
+import { assertOwnWritable, loadTimePerson, ownTimePerson, type TimePerson } from "./corrections";
 import { readHrSettingsRow } from "./settings";
 
 export type { AbsenceRow } from "./absence-policies";
@@ -309,6 +309,7 @@ export async function requestAbsence(
   body: NewAbsence,
   via: "panel" | "agent" = "panel",
 ): Promise<AbsenceRow> {
+  assertOwnWritable(person, body.to);
   await lockPersonAbsences(tx, person.id);
   await checkNew(tx, person, body);
   const row = await insertAbsence(tx, person, body, {
@@ -651,6 +652,7 @@ export async function proposeAbsence(
   if (!person.userId) {
     throw new HttpError(409, "no_account", "Only a person with a workspace account confirms this");
   }
+  assertOwnWritable(person, input.body.to);
   await lockPersonAbsences(tx, person.id);
   await checkNew(tx, person, input.body);
   const row = await insertAbsence(tx, person, input.body, {
