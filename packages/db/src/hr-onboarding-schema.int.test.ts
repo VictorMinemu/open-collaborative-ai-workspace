@@ -826,6 +826,8 @@ describe("HR receipts are the recipient's alone (07.21 D-24, PD-10; 07.19 WR-08 
       ["update app.hr_payouts set currency = 'EUR' where id = $1", [A_.paid], money],
       ["update app.hr_payouts set operator_user_id = $2 where id = $1", [A_.paid, M], money],
       ["update app.hr_payouts set payee_label = 'Someone' where id = $1", [A_.paid], money],
+      // Review IN-03: the row's id is frozen too.
+      ["update app.hr_payouts set id = $2 where id = $1", [A_.paid, randomUUID()], money],
       ["update app.hr_payouts set status = 'pending' where id = $1", [A_.paid], mark],
       ["update app.hr_payouts set status = 'problem', problem_note = 'x' where id = $1", [A_.paid], mark],
       ["update app.hr_payouts set paid_by = $2 where id = $1", [A_.paid, M], mark],
