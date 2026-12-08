@@ -569,6 +569,80 @@ describe("an agent's proposal waits for the asker's Confirm (D-22, PD-07, PD-16)
   });
 });
 
+describe("no lost updates: an older proposal or a stale form never overwrites newer values (review WR-04)", () => {
+  let noa: { client: TestClient; userId: string; personId: string };
+
+  beforeAll(async () => {
+    noa = await hrMember("Noa Vega");
+    expect((await put(noa.client, "/hr/me/profile", { values: COMPLETE })).status).toBe(200);
+  });
+
+  it("a panel save after a proposal supersedes it: Confirm on the older card changes nothing", async () => {
+    const proposal = await asUser(noa.userId, (tx) =>
+      proposeProfile(tx, stack.built.core, {
+        personId: noa.personId,
+        values: { phone: "+34 677 777 777" },
+        askerUserId: noa.userId,
+        agentId,
+        eventId: null,
+      }),
+    );
+    const saved = await put(noa.client, "/hr/me/profile", {
+      values: { address: "Calle Nueva 9, Villaficticia" },
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    await decide(noa.client, proposal.approvalId, "approved");
+    expect((await requestsFor([proposal.versionId]))[0]).toMatchObject({
+      status: "failed",
+      result_code: "profile_superseded",
+    });
+    const view = (await get(noa.client, "/hr/me/profile")).body as Json;
+    expect(view.values.address).toBe("Calle Nueva 9, Villaficticia");
+    expect(view.values.phone).toBe(COMPLETE.phone);
+    expect(
+      await rows("select id from app.hr_person_profile where confirms = $1", [proposal.versionId]),
+    ).toEqual([]);
+  });
+
+  it("the view names its current version; a save from a stale form answers 409 profile_changed", async () => {
+    const view = (await get(noa.client, "/hr/me/profile")).body as Json;
+    const base = view.currentVersionId as string;
+    expect(base).toBeTruthy();
+    // A manager edits meanwhile.
+    const edit = await put(admin, `/hr/people/${noa.personId}/profile`, {
+      values: { phone: "+34 688 888 888" },
+      baseVersionId: base,
+    });
+    expect(edit.status, JSON.stringify(edit.body)).toBe(200);
+    expect((edit.body as Json).currentVersionId).not.toBe(base);
+    // Noa's tab still shows the old version: her save would erase the manager's phone.
+    const stale = await put(noa.client, "/hr/me/profile", {
+      values: { ...COMPLETE, address: "Calle Vieja 1" },
+      baseVersionId: base,
+    });
+    expect(stale.status, JSON.stringify(stale.body)).toBe(409);
+    expect((stale.body as Json).error.code).toBe("profile_changed");
+    const after = (await get(noa.client, "/hr/me/profile")).body as Json;
+    expect(after.values.phone).toBe("+34 688 888 888");
+    // The current id (any case) saves.
+    const fresh = await put(noa.client, "/hr/me/profile", {
+      values: { address: "Calle Vieja 1" },
+      baseVersionId: (after.currentVersionId as string).toUpperCase(),
+    });
+    expect(fresh.status, JSON.stringify(fresh.body)).toBe(200);
+    expect((fresh.body as Json).values).toMatchObject({ address: "Calle Vieja 1", phone: "+34 688 888 888" });
+  });
+
+  it("a first save names no version (null); a person with versions refuses null", async () => {
+    const kim = await hrMember("Kim Sol");
+    const first = await put(kim.client, "/hr/me/profile", { values: { country: "ES" }, baseVersionId: null });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    const again = await put(kim.client, "/hr/me/profile", { values: { country: "PT" }, baseVersionId: null });
+    expect(again.status).toBe(409);
+    expect((again.body as Json).error.code).toBe("profile_changed");
+  });
+});
+
 describe("agenda settings and the preset (D-02, D-21, D-41, HRO-02, HRO-05, PD-11)", () => {
   it("raiseLeadDays: 5 is stored and read back, 28 answers 400, the audit names the field only", async () => {
     expect(((await get(admin, "/hr/settings")).body as Json).raiseLeadDays).toBe(3);

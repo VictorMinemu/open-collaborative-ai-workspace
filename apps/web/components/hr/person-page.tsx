@@ -62,7 +62,7 @@ import { cn } from "@/lib/utils";
 import { HR_TABLE, HrEmptyLine, HrSection, TOUCH } from "./hr-section";
 import { InputsPanel } from "./inputs-form";
 import { InvitePanel } from "./invite-panel";
-import { ProfileFormView, type ProfileFormViewProps, pendingDecision, profileBody } from "./my-profile";
+import { ProfileFormView, type ProfileFormViewProps, pendingDecision, profilePut } from "./my-profile";
 import { ManagersOnly } from "./people-directory";
 import { PersonEditDialog } from "./person-edit-dialog";
 import { TermsDialog, type TermsDraft, weeklyHoursText } from "./terms-dialog";
@@ -296,13 +296,18 @@ export function PersonalDetails({ personId, timeZone }: { personId: string; time
   const qc = useQueryClient();
   const [base, setBase] = useState<HrProfileView | undefined>(undefined);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  /** The version the draft was loaded from (07.21 review WR-04). */
+  const [draftVersion, setDraftVersion] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [errors, setErrors] = useState<HrProfileError[]>([]);
 
-  // Newer server values replace an untouched draft; edits in progress stay.
+  // Newer server values replace an untouched draft; edits in progress stay (on the version they were loaded from).
   if (profile.data && profile.data !== base) {
     setBase(profile.data);
-    if (!dirty) setDraft({ ...profile.data.values });
+    if (!dirty) {
+      setDraft({ ...profile.data.values });
+      setDraftVersion(profile.data.currentVersionId);
+    }
   }
 
   if (profile.isPending) return <Skeleton className="h-64 rounded-2xl" />;
@@ -344,11 +349,12 @@ export function PersonalDetails({ personId, timeZone }: { personId: string; time
         setErrors((list) => list.filter((e) => e.key !== key));
       }}
       onSave={() =>
-        save.mutate(profileBody(view, draft), {
+        save.mutate(profilePut(view, draft, draftVersion), {
           onSuccess: (saved) => {
             setDirty(false);
             setErrors([]);
             setDraft({ ...saved.values });
+            setDraftVersion(saved.currentVersionId);
             // The Onboarding box and the directory read the profile's state too.
             void qc.invalidateQueries({ queryKey: hrKeys.person(personId) });
             void qc.invalidateQueries({ queryKey: hrKeys.people });

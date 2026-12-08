@@ -82,7 +82,13 @@ export function registerHrProfileRoutes(app: App, core: Core, perms: PermissionS
       return withHr(req, async (tx) => {
         const userId = userOf(req);
         const personId = await ownPersonId(tx, userId);
-        await saveProfile(tx, core, { personId, values: req.body.values, via: "panel", byUserId: userId });
+        await saveProfile(tx, core, {
+          personId,
+          values: req.body.values,
+          via: "panel",
+          byUserId: userId,
+          baseVersionId: req.body.baseVersionId,
+        });
         return readProfileView(tx, { personId, viewerUserId: userId, isManager: false });
       });
     },
@@ -115,6 +121,7 @@ export function registerHrProfileRoutes(app: App, core: Core, perms: PermissionS
           values: req.body.values,
           via: "manager",
           byUserId: userId,
+          baseVersionId: req.body.baseVersionId,
         });
         return readProfileView(tx, { personId: req.params.id, viewerUserId: userId, isManager: true });
       });

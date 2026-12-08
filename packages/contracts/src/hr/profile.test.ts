@@ -251,6 +251,7 @@ describe("profile DTOs (PD-07)", () => {
     missing: ["ID document number", "Address", "Phone", "Birth date"],
     updatedAt: AT,
     updatedVia: "panel",
+    currentVersionId: ID.c,
     pending: { approvalId: ID.b, actionHash: HASH, values: { phone: "+34 600 000 000" }, createdAt: AT },
     canEdit: true,
     versions: [
@@ -272,6 +273,7 @@ describe("profile DTOs (PD-07)", () => {
       state: "not_started",
       updatedAt: null,
       updatedVia: null,
+      currentVersionId: null,
       pending: null,
       versions: [],
     };
