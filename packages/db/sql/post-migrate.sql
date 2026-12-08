@@ -1576,7 +1576,8 @@ CREATE POLICY hr_own_update ON app.hr_absences AS RESTRICTIVE FOR UPDATE
 
 -- Whether a person's day needs a manager to apply a correction (D-42, PD-09): their effective time policy that day is
 -- `deduct`, or the terms in force that day are hourly (pay depends on the clock). Effective policy: the terms in force
--- (latest `effective_from` on or before the day, then `created_at`, then `id`) when they set one, else the person's
+-- (latest `effective_from` on or before the day, then `created_at`, then `id`, skipping a row another row corrects, as
+-- the engine does: review ME-04) when they set one, else the person's
 -- first group by id, else `monitor`. The database backstop of the correction guards and the API's authority;
 -- `needsManagerApproval` in the contracts states the same rule. Only rows of the caller's tenant
 -- (`app.organization_id`; another tenant's person, or no tenant, is `false` = nothing found). SECURITY DEFINER as
@@ -1588,6 +1589,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
     SELECT t.basis, t.time_policy FROM app.hr_terms t
      WHERE t.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
        AND t.person_id = p_person AND t.effective_from <= p_day
+       AND NOT EXISTS (SELECT 1 FROM app.hr_terms c
+                        WHERE c.organization_id = t.organization_id AND c.corrects = t.id)
      ORDER BY t.effective_from DESC, t.created_at DESC, t.id DESC
      LIMIT 1
   ), grp AS (

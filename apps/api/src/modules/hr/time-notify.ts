@@ -8,7 +8,7 @@ import {
   type Tx,
   withSavepoint,
 } from "@ocw/db";
-import { and, desc, eq, isNull, lte, ne, or } from "drizzle-orm";
+import { and, eq, isNull, ne, or } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { JobData } from "../../lib/jobs";
@@ -28,8 +28,10 @@ import {
   loadTimePerson,
   openCorrectionRequest,
 } from "./corrections";
+import { termsInForce } from "./me";
 import { summaryAudience } from "./month-kind";
 import { readHrSettingsRow } from "./settings";
+import { toTerms } from "./terms";
 import { dailyDigest } from "./time-digest";
 import { loadTimeFacts } from "./time-load";
 import {
@@ -375,12 +377,13 @@ async function expectedMinutesOn(tx: Tx, personId: string, date: string): Promis
     terms: new Map(),
   });
   const schedule = facts.people.get(personId)?.schedule ?? HR_DEFAULT_SCHEDULE;
-  const [terms] = await tx
-    .select({ weeklyMinutes: hrTerms.weeklyMinutes })
+  // Review ME-04: the engine's terms in force (`termsInForce`: corrected rows drop out).
+  const rows = await tx
+    .select()
     .from(hrTerms)
-    .where(and(eq(hrTerms.personId, personId), lte(hrTerms.effectiveFrom, date)))
-    .orderBy(desc(hrTerms.effectiveFrom), desc(hrTerms.createdAt), desc(hrTerms.id))
-    .limit(1);
+    // Every row: a correction that starts later still voids the row it corrects.
+    .where(eq(hrTerms.personId, personId));
+  const terms = termsInForce(rows.map(toTerms), date);
   return expectedDailyMinutes(schedule, terms?.weeklyMinutes ?? null);
 }
 

@@ -897,6 +897,27 @@ describe("HR time row policies as ocw_app (07.20 D-21, D-35, D-42, PD-08, PD-09,
     expect(other).toBe(false);
   });
 
+  it("a terms row another row corrects is never in force, like in the engine (review ME-04)", async () => {
+    await asMigrator(async (q) => {
+      await q("select set_config('app.organization_id', $1, true)", [ORG_A]);
+      // H is hourly from January; a monitor monthly row from the 5th is voided by a row that starts on the 20th.
+      const voided = await q(
+        "insert into app.hr_terms (organization_id, person_id, effective_from, basis, amount_minor, currency, time_policy) values ($1, $2, '2026-12-05', 'monthly', 100000, 'USD', 'monitor') returning id",
+        [ORG_A, A_.ph],
+      );
+      await q(
+        "insert into app.hr_terms (organization_id, person_id, effective_from, basis, amount_minor, currency, time_policy, corrects) values ($1, $2, '2026-12-20', 'monthly', 100000, 'USD', 'monitor', $3)",
+        [ORG_A, A_.ph, voided.rows[0].id],
+      );
+      const r = await q(
+        "select app.hr_needs_manager($1, '2026-12-10') as voided_span, app.hr_needs_manager($1, '2026-12-20') as correction",
+        [A_.ph],
+      );
+      // The 10th is still under the hourly row (pay depends on the clock); from the 20th the monitor correction.
+      expect(r.rows[0]).toEqual({ voided_span: true, correction: false });
+    });
+  });
+
   it("a void names an event of the same person and a correction fact names a pending correction of the same person, even with the lens", async () => {
     for (const lens of [false, true]) {
       // Voiding P_X's event under P_M's own correction.

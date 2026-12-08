@@ -24,6 +24,8 @@ import {
   type TimePerson,
   toCorrection,
 } from "./corrections";
+import { termsInForce } from "./me";
+import { toTerms } from "./terms";
 import { localDateOf } from "./time-zone";
 
 /**
@@ -152,15 +154,12 @@ async function scheduleOf(
     .where(eq(hrPersonGroups.personId, personId))
     .orderBy(asc(hrGroups.id))
     .limit(1);
-  const terms = await tx
-    .select({ effectiveFrom: hrTerms.effectiveFrom, weeklyMinutes: hrTerms.weeklyMinutes })
-    .from(hrTerms)
-    .where(eq(hrTerms.personId, personId))
-    .orderBy(desc(hrTerms.effectiveFrom), desc(hrTerms.createdAt), desc(hrTerms.id));
+  // Review ME-04: the engine's terms in force (`termsInForce`: corrected rows drop out), never a row it ignores.
+  const terms = (await tx.select().from(hrTerms).where(eq(hrTerms.personId, personId))).map(toTerms);
   return {
     workDays: group?.workDays.length ? [...group.workDays] : [...HR_DEFAULT_SCHEDULE.workDays],
     dailyMinutes: group?.dailyMinutes ?? HR_DEFAULT_SCHEDULE.dailyMinutes,
-    weeklyOn: (date) => terms.find((t) => t.effectiveFrom <= date)?.weeklyMinutes ?? null,
+    weeklyOn: (date) => termsInForce(terms, date)?.weeklyMinutes ?? null,
   };
 }
 
