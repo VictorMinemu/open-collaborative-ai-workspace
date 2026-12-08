@@ -387,6 +387,9 @@ const workersOf = async (org: string): Promise<string | null> =>
     ?.workers_conversation_id as string | null) ?? null;
 const agentPostsIn = async (conversationId: string) =>
   (await messagesIn(conversationId)).filter((m) => m.author_kind === "agent");
+/** 07.20-15: the managers' daily posts (the morning digest, the allowance questions) are not this follow-up's. */
+const DAILY_POST = /^Time notices for |^\d+ time notices? yesterday\. See HR → Time\.$|vacation allowance/;
+const followUp = (bodies: string[]) => bodies.filter((b) => !DAILY_POST.test(b));
 const escalationJobs = (questionId: string) =>
   rows(
     "select data->>'step' as step from pgboss.job where name = 'hr.time_notify' and data->>'questionId' = $1 and data->>'step' in ('presence', 'managers_unclosed') order by created_on",
@@ -467,7 +470,7 @@ describe("after 24 h: a presence-only question to the team and a notice to the m
     expect(managersUnclosedText("Eli Stone", d, true)).toBe(
       `Eli Stone hasn't fixed the clock-out of ${dayLabel(d)} yet. I asked in the workers channel if anyone has seen them.`,
     );
-    expect(bodies.filter((b) => b.includes("Ivy Lund"))).toEqual([]);
+    expect(followUp(bodies).filter((b) => b.includes("Ivy Lund"))).toEqual([]);
   });
 
   it("later ticks never escalate again", async () => {
@@ -513,7 +516,7 @@ describe("after 24 h: a presence-only question to the team and a notice to the m
       expect(unposted.map((a) => a.metadata)).toEqual([
         { step: "presence", questionId: leeQ.id, code: "no_workers_channel" },
       ]);
-      const leadPosts = (await agentPostsIn(leads)).map((m) => m.body);
+      const leadPosts = followUp((await agentPostsIn(leads)).map((m) => m.body));
       expect(leadPosts).toEqual([UNCLOSED_POINTER_TEXT, UNCLOSED_POINTER_TEXT]);
       expect(await agentPostsIn(workers)).toHaveLength(1);
     } finally {

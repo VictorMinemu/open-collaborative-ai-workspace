@@ -1,9 +1,12 @@
 import {
   formatHalves,
+  formatMinutes,
   type HrClockAction,
   type HrCorrectionEventInput,
   type HrCorrectionVia,
   type HrDaySummary,
+  type HrTimeAnomalyCode,
+  type HrTimeRules,
   isoWeekday,
 } from "@ocw/contracts";
 
@@ -204,6 +207,81 @@ export function managersUnclosedText(displayName: string, date: string, askedTea
 
 /** PD-27: the pointer posted instead where someone who is not an HR manager reads the managers' conversation. */
 export const UNCLOSED_POINTER_TEXT = "A clock-out is still missing. See HR → Time.";
+
+// ── The managers' morning digest (07.20-15: D-03, D-24, PD-21, PD-27) ───────────────────────────────────────────────
+
+/** PD-21: the digest lists at most this many notices; the rest are a pointer to the panel. */
+export const DIGEST_MAX_LINES = 30;
+
+/** A display name on one line (no line break can add a fake notice), clipped to 80 characters. */
+function oneLineName(displayName: string): string {
+  return displayName.replace(/\s+/g, " ").trim().slice(0, 80).trim();
+}
+
+/**
+ * D-24: last week's hours against the expected, in whole hours and the rounded percent of the difference:
+ * `Careful: Ana Ruiz worked 18 % more than expected last week (47 h of 40 h)`.
+ */
+export function weekDeviationText(
+  displayName: string,
+  workedMinutes: number,
+  expectedMinutes: number,
+): string {
+  const diff = workedMinutes - expectedMinutes;
+  const percent = expectedMinutes > 0 ? Math.round((Math.abs(diff) * 100) / expectedMinutes) : 0;
+  const hours = (m: number) => Math.round(m / 60);
+  return (
+    `Careful: ${oneLineName(displayName)} worked ${percent} % ${diff > 0 ? "more" : "less"} than expected last ` +
+    `week (${hours(workedMinutes)} h of ${hours(expectedMinutes)} h)`
+  );
+}
+
+/**
+ * D-24: one notice of the digest. A day's oddity reads `Ana Ruiz — worked over 12 h` (the thresholds are the
+ * organization's); a week's reads as `weekDeviationText`.
+ */
+export function digestLineText(
+  item: {
+    displayName: string;
+    code: HrTimeAnomalyCode;
+    workedMinutes?: number;
+    expectedMinutes?: number;
+  },
+  rules: Pick<HrTimeRules, "longDayMinutes" | "longBreakMinutes">,
+): string {
+  const name = oneLineName(item.displayName);
+  switch (item.code) {
+    case "hours_over":
+    case "hours_under":
+      return weekDeviationText(name, item.workedMinutes ?? 0, item.expectedMinutes ?? 0);
+    case "no_entry":
+      return `${name} — no clock entry on a working day`;
+    case "unclosed_day":
+      return `${name} — no clock-out`;
+    case "long_day":
+      return `${name} — worked over ${formatMinutes(rules.longDayMinutes)}`;
+    case "long_break":
+      return `${name} — break over ${formatMinutes(rules.longBreakMinutes)}`;
+    case "invalid_sequence":
+      return `${name} — clock entries out of order`;
+  }
+}
+
+/**
+ * PD-21, PD-27: the ONE morning message to a managers' conversation where every reader is a manager: the day, then
+ * one list line per notice, at most `DIGEST_MAX_LINES`, and `+n more in HR → Time` for the rest.
+ */
+export function digestText(date: string, lines: readonly string[]): string {
+  const shown = lines.slice(0, DIGEST_MAX_LINES).map((l) => `- ${l}`);
+  const more = lines.length - shown.length;
+  const tail = more > 0 ? [`+${more} more in HR → Time`] : [];
+  return [`Time notices for ${dayLabel(date)}:`, ...shown, ...tail].join("\n");
+}
+
+/** PD-27: the digest where someone who is not an HR manager reads: how many notices, never who or what. */
+export function digestCountText(count: number): string {
+  return `${count} time ${count === 1 ? "notice" : "notices"} yesterday. See HR → Time.`;
+}
 
 /** Every fixed sentence without a variable (pinned by the tests: no time, reason, amount or date). */
 export const TIME_NOTICE_TEXTS: readonly string[] = [

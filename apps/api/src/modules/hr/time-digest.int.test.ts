@@ -201,7 +201,13 @@ describe("the managers' morning digest (D-03, D-24, PD-21, PD-27)", () => {
     expect(out.failed).toBe(0);
     expect(await digestOn(orgId)).toBe("2026-03-04");
     expect((await digestJobs(orgId)).map((j) => j.data)).toEqual([
-      { organizationId: orgId, step: "anomaly_digest", questionId: null, correctionId: null, absenceId: null },
+      {
+        organizationId: orgId,
+        step: "anomaly_digest",
+        questionId: null,
+        correctionId: null,
+        absenceId: null,
+      },
     ]);
   });
 
@@ -218,13 +224,15 @@ describe("the managers' morning digest (D-03, D-24, PD-21, PD-27)", () => {
     await tick(at("2026-03-04", "09:15"));
     await tick(at("2026-03-04", "13:00"));
     expect(await digestJobs(orgId)).toHaveLength(1);
-    await core().jobs.send("hr.time_notify", {
-      organizationId: orgId,
-      step: "anomaly_digest",
-      questionId: null,
-      correctionId: null,
-      absenceId: null,
-    });
+    await core().db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      core().jobs.sendInTx(tx, "hr.time_notify", {
+        organizationId: orgId,
+        step: "anomaly_digest",
+        questionId: null,
+        correctionId: null,
+        absenceId: null,
+      }),
+    );
     await drainNotify();
     expect(await digestsIn(managersDm)).toHaveLength(1);
   });
@@ -235,7 +243,9 @@ describe("the managers' morning digest (D-03, D-24, PD-21, PD-27)", () => {
     await drainNotify();
     const digests = await digestsIn(managersDm);
     expect(digests).toHaveLength(2);
-    expect(digests[1]).toBe("Time notices for Wed 4 Mar:\n- Ana Ruiz — worked over 12 h\n- Eve Lark — no clock-out");
+    expect(digests[1]).toBe(
+      "Time notices for Wed 4 Mar:\n- Ana Ruiz — worked over 12 h\n- Eve Lark — no clock-out",
+    );
   });
 
   it("a day without anything odd posts nothing, but the day is still marked", async () => {

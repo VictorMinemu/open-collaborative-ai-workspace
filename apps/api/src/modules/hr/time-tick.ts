@@ -5,6 +5,7 @@ import type { Core } from "../../core";
 import type { OnlineSet } from "../realtime";
 import { liveHrAgentId } from "./access";
 import { loadClockDays } from "./clock";
+import { dailyDigest } from "./time-digest";
 import { loadTimeFacts } from "./time-load";
 import { unclosedDayText } from "./time-text";
 import { localDateOf, localNow, localTimeOf, personZone } from "./time-zone";
@@ -27,6 +28,9 @@ import { localDateOf, localNow, localTimeOf, personZone } from "./time-zone";
  *    zone, not a holiday of their calendar, no approved absence covers it, no clock-in today and not in the online set;
  *    that step asks the workers channel and then tells the managers), else `managers_unclosed` (the managers only). An
  *    online set that cannot be read counts as "maybe around": the team is never asked on a guess (T-07.20-12-06).
+ * 3. The daily pass (07.20-15, D-03, D-24): once per organization-local day after the check time, guarded by
+ *    `hr_settings.time_digest_on`, ONE `anomaly_digest` job when yesterday (and, on Mondays, last week) has something
+ *    to tell the managers (`time-digest.ts`).
  */
 
 /** How many organizations one tick handles (the rest wait for the next quarter hour). */
@@ -51,6 +55,8 @@ export interface HrTimeTickResult {
   asked: number;
   /** Unclosed-day questions escalated. */
   escalated: number;
+  /** Morning digests queued (07.20-15). */
+  digests: number;
   /** Organizations whose tick threw (logged, retried next quarter hour). */
   failed: number;
 }
@@ -214,7 +220,7 @@ export async function tickHrTimeOrg(
   deps: HrTimeTickDeps,
   organizationId: string,
   now: Date,
-): Promise<{ asked: number; escalated: number }> {
+): Promise<{ asked: number; escalated: number; digests: number }> {
   // Read once per organization and only when someone may be missing; unreadable = "maybe around".
   let online: Promise<Set<string> | null> | null = null;
   const onlineIds = () => {
@@ -224,7 +230,7 @@ export async function tickHrTimeOrg(
   return core.db.withTenant({ organizationId, userId: null }, async (tx) => {
     // The settings row lock serializes two ticks of one organization (several replicas, a late tick).
     const [settings] = await tx.select().from(hrSettings).limit(1).for("update");
-    if (!settings?.agentId) return { asked: 0, escalated: 0 };
+    if (!settings?.agentId) return { asked: 0, escalated: 0, digests: 0 };
     const agentId = await liveHrAgentId(tx, settings.agentId);
     const rows = await tx
       .select({
@@ -252,8 +258,39 @@ export async function tickHrTimeOrg(
     for (const person of people.values())
       asked += await checkPerson(core, tx, { person, settings, agentId, now });
     const escalated = await escalate(core, tx, { people, now, onlineIds });
-    return { asked, escalated };
+    const daily = agentId ? await dailyPass(core, tx, { settings, now }) : { digests: 0 };
+    return { asked, escalated, ...daily };
   });
+}
+
+/**
+ * 07.20-15 (D-03, D-24, PD-21, PD-27): the managers' morning digest, once per organization-local day after the check
+ * time. `time_digest_on` is set to the organization's today in the same transaction (under the settings row lock), so a
+ * later tick, a second replica or a clock running behind never sends a second one; ONE `anomaly_digest` job is queued
+ * only when the day has something to tell. Skipped while the organization has no live HR agent (nothing marked, so it
+ * runs once the agent is back).
+ */
+async function dailyPass(
+  core: TickCore,
+  tx: Tx,
+  p: { settings: SettingsRow; now: Date },
+): Promise<{ digests: number }> {
+  const { settings, now } = p;
+  const local = localNow(settings.timeZone, now);
+  if (local.time < settings.timeCheckTime) return { digests: 0 };
+  if (settings.timeDigestOn !== null && settings.timeDigestOn >= local.date) return { digests: 0 };
+  await tx.update(hrSettings).set({ timeDigestOn: local.date }).where(eq(hrSettings.id, settings.id));
+  const { organizationId } = tenantOf(tx);
+  const digest = await dailyDigest(tx, settings, now);
+  if (digest.items.length === 0) return { digests: 0 };
+  await core.jobs.sendInTx(tx, "hr.time_notify", {
+    organizationId,
+    step: "anomaly_digest",
+    questionId: null,
+    correctionId: null,
+    absenceId: null,
+  });
+  return { digests: 1 };
 }
 
 /**
@@ -270,12 +307,13 @@ export async function tickHrTime(
     "select organization_id from app.due_hr_time_orgs($1)",
     [TICK_BATCH],
   );
-  const out: HrTimeTickResult = { due: due.rows.length, asked: 0, escalated: 0, failed: 0 };
+  const out: HrTimeTickResult = { due: due.rows.length, asked: 0, escalated: 0, digests: 0, failed: 0 };
   for (const row of due.rows) {
     try {
       const r = await tickHrTimeOrg(core, deps, row.organization_id, now);
       out.asked += r.asked;
       out.escalated += r.escalated;
+      out.digests += r.digests;
     } catch (err) {
       out.failed++;
       core.log.warn(
