@@ -450,7 +450,7 @@ every device surface says "Org account pool", or "Update OCW on this device to u
 **Requirements**: PROXY-01, PROXY-02, PROXY-03, PROXY-04, PROXY-05, PROXY-06, PROXY-07, PROXY-08, DAEMON, TERMS
 (phase-local, defined in 07.18.1-VALIDATION.md)
 **Depends on:** Phase 07.18
-**Plans:** 16/17 plans executed
+**Plans:** 17/17 plans executed
 
 Plans:
 **Wave 1**
@@ -489,7 +489,7 @@ Plans:
 
 **Wave 7** *(blocked on Wave 6 completion)*
 
-- [ ] 07.18.1-17-PLAN.md — Caddy encode exclusion + gate step, admin docs, STATUS, release notes, owner UAT, pnpm verify
+- [x] 07.18.1-17-PLAN.md — Caddy encode exclusion + gate step, admin docs, STATUS, release notes, owner UAT, pnpm verify
 
 ### Phase 07.1: Board channels and record templates (INSERTED)
 
