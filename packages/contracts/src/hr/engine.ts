@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Id } from "../common";
+import { HrAbsenceTypeKey } from "./absence";
 import { addDays, addMonthsClamped, monthsBetween, periodBounds, periodDays } from "./dates";
 import {
   AmountMinor,
@@ -38,6 +39,14 @@ import {
   IsoDate,
   Period,
 } from "./schemas";
+import {
+  HR_DEFAULT_SCHEDULE,
+  HR_TIME_DEFAULTS,
+  HrSchedule,
+  HrTimeDay,
+  HrTimeRules,
+  isScheduledDay,
+} from "./time";
 
 /**
  * Phase 07.19 (D-20, D-21, D-22, D-23, D-27, ADR-0054): the pure month engine. No I/O, no clock, no randomness: the
@@ -45,6 +54,11 @@ import {
  * before use, so the same facts in any order give byte-identical output. Amounts are integer minor units; every line
  * is rounded once (half away from zero) through `hr/money.ts`; breakdown strings are rendered from the same numbers.
  * Totals are per currency and never summed across currencies or stages.
+ *
+ * Phase 07.20 (D-24, D-25, D-31, D-40, D-43, D-44, PD-02, PD-18, PD-19, PD-31): optional time facts (a cutoff, rules,
+ * holiday calendars, group schedules, clock days and approved absence days) turn into derived lines with source `time`
+ * and time anomalies. Every new field is optional and the loader emits it only when it carries information, so a
+ * snapshot without them takes exactly the 07.19 code paths (golden test) and `HR_ENGINE_VERSION` stays 1.
  */
 
 export const HR_ENGINE_VERSION = 1 as const;
@@ -54,6 +68,24 @@ export const HR_ENGINE_VERSION = 1 as const;
 function uniqueBy<T>(list: readonly T[], key: (item: T) => string): boolean {
   return new Set(list.map(key)).size === list.length;
 }
+
+/**
+ * 07.20 (D-28, PD-12, PD-13, PD-15): one approved absence day inside the period, on a working day of the person. The
+ * loader resolves `paid` (vacation by the terms' `paidVacations`, built-ins, a custom type's flag) and
+ * `reducesMonthly` (the unpaid policy, D-44); `half` when only half of the day is taken.
+ */
+export const HrEngineAbsenceDay = z.strictObject({
+  date: IsoDate,
+  typeKey: HrAbsenceTypeKey,
+  paid: z.boolean(),
+  half: z.boolean(),
+  reducesMonthly: z.boolean(),
+});
+export type HrEngineAbsenceDay = z.infer<typeof HrEngineAbsenceDay>;
+
+/** 07.20 (D-30, PD-17): a holiday calendar's dates inside the period (people name it by `calendarId`). */
+export const HrEngineCalendar = z.strictObject({ calendarId: Id, dates: z.array(IsoDate).max(60) });
+export type HrEngineCalendar = z.infer<typeof HrEngineCalendar>;
 
 /** One person's facts for the period: terms timeline, raise rules (own and their groups'), inputs, adjustments. */
 export const HrEnginePerson = z
@@ -66,6 +98,15 @@ export const HrEnginePerson = z
     rules: z.array(HrRaiseRule).max(100),
     inputs: HrMonthlyInputs.nullable(),
     adjustments: z.array(HrAdjustment).max(100),
+    /**
+     * 07.20 (PD-02): the person's clock days up to the cutoff (only days with activity). Present for people who use
+     * the clock, even with no day yet; absent for everyone else, who then computes exactly as in 07.19.
+     */
+    time: z.strictObject({ days: z.array(HrTimeDay).max(31) }).optional(),
+    /** 07.20: approved absence days inside the period; absent when there are none. */
+    absenceDays: z.array(HrEngineAbsenceDay).max(62).optional(),
+    /** 07.20 (PD-17): the person's holiday calendar; absent when they have none. */
+    calendarId: Id.nullable().optional(),
   })
   .superRefine((p, ctx) => {
     const issue = (message: string, path: (string | number)[]) =>
@@ -89,6 +130,9 @@ export const HrEnginePerson = z
     p.adjustments.forEach((a, i) => {
       if (a.personId !== p.personId) issue("adjustment belongs to another person", ["adjustments", i]);
     });
+    if (p.time && !uniqueBy(p.time.days, (d) => d.date)) issue("one clock day per date", ["time", "days"]);
+    if (p.absenceDays && !uniqueBy(p.absenceDays, (d) => d.date))
+      issue("one absence day per date", ["absenceDays"]);
   });
 export type HrEnginePerson = z.infer<typeof HrEnginePerson>;
 
@@ -96,6 +140,8 @@ export const HrEngineGroup = z.strictObject({
   groupId: Id,
   timePolicy: HrTimePolicy,
   defaultRouteId: Id.nullable(),
+  /** 07.20 (D-23, PD-16): the group's working week; absent = `HR_DEFAULT_SCHEDULE`. */
+  schedule: HrSchedule.optional(),
 });
 export type HrEngineGroup = z.infer<typeof HrEngineGroup>;
 
@@ -139,6 +185,17 @@ export const HrEngineInput = z
     quotes: z.array(FxQuote).max(50),
     /** Absent when the build found none (older snapshots never carry it). */
     routeIssues: z.array(HrRouteIssue).max(400).optional(),
+    /**
+     * 07.20 (D-40, PD-18): the last day whose clock facts are in the snapshot; later days count as worked and any
+     * difference settles in a later month. Required whenever a person carries `time`.
+     */
+    timeCutoff: IsoDate.optional(),
+    /** 07.20 (PD-31): the first day clock data counts for pay and notices; earlier days count as worked. */
+    timeFrom: IsoDate.optional(),
+    /** 07.20 (D-24, D-25): the organization's thresholds; absent = `HR_TIME_DEFAULTS`. */
+    timeRules: HrTimeRules.optional(),
+    /** 07.20 (D-30): the holiday calendars people name, with their dates inside the period. */
+    calendars: z.array(HrEngineCalendar).max(200).optional(),
   })
   .superRefine((input, ctx) => {
     const issue = (message: string, path: (string | number)[]) =>
@@ -153,11 +210,23 @@ export const HrEngineInput = z
     routeIssues.forEach((r, i) => {
       if (!routeIds.has(r.routeId)) issue("route issue for a route outside the snapshot", ["routeIssues", i]);
     });
+    if (!uniqueBy(input.calendars ?? [], (c) => c.calendarId))
+      issue("calendar ids must be unique", ["calendars"]);
+    const { first, last } = periodBounds(input.period);
+    const inPeriod = (date: string) => date >= first && date <= last;
     input.people.forEach((p, i) => {
       if (p.inputs && p.inputs.period !== input.period)
         issue("inputs of another period", ["people", i, "inputs"]);
       p.adjustments.forEach((a, j) => {
         if (a.period !== input.period) issue("adjustment of another period", ["people", i, "adjustments", j]);
+      });
+      if (p.time && input.timeCutoff === undefined)
+        issue("clock days need a time cutoff", ["people", i, "time"]);
+      p.time?.days.forEach((d, j) => {
+        if (!inPeriod(d.date)) issue("clock day outside the period", ["people", i, "time", "days", j]);
+      });
+      p.absenceDays?.forEach((d, j) => {
+        if (!inPeriod(d.date)) issue("absence day outside the period", ["people", i, "absenceDays", j]);
       });
     });
   });
@@ -227,6 +296,126 @@ function safeSum(a: number, b: number): number {
   if (!Number.isSafeInteger(sum)) throw new RangeError("amount_overflow");
   return sum;
 }
+
+// ── 07.20 time helpers ────────────────────────────────────────────────────────────────────────────────────────────
+
+const MONTH_ABBR = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+const MAX_DATES_SHOWN = 6;
+const MAX_BREAKDOWN = 500;
+const HALF = CENTI / 2n;
+
+/** `"2027-03-12"` → `"12 Mar"`. */
+function dayMonthLabel(date: string): string {
+  return `${Number(date.slice(8, 10))} ${MONTH_ABBR[Number(date.slice(5, 7)) - 1]}`;
+}
+
+/** Dates in order, six at most, then `+n more` (the breakdown stays far below its limit). */
+function datesText(dates: readonly string[]): string {
+  const sorted = [...new Set(dates)].sort(cmp);
+  const shown = sorted.slice(0, MAX_DATES_SHOWN).map(dayMonthLabel);
+  if (sorted.length > MAX_DATES_SHOWN) shown.push(`+${sorted.length - MAX_DATES_SHOWN} more`);
+  return shown.join(", ");
+}
+
+/** `HrLine.breakdown` is at most 500 characters; a derived line with many rate segments is cut, never refused. */
+function clip(text: string): string {
+  return text.length <= MAX_BREAKDOWN ? text : `${text.slice(0, MAX_BREAKDOWN - 1)}…`;
+}
+
+/** One part of a derived line: a quantity at one rate (`qty / den` units × rate). */
+interface DerivedPart {
+  order: number;
+  rate: number;
+  qty: bigint;
+  firstDate: string;
+  label: (qty: bigint) => string;
+}
+
+interface DerivedLine {
+  currency: HrCurrency;
+  routeId: string | null;
+  parts: Map<string, DerivedPart>;
+  dates: string[];
+}
+
+/**
+ * Derived lines of one person, one per currency and route (PD-19): parts are summed exactly and the line is rounded
+ * once. `den` is the quantity's unit (hundredths of a day, or minutes of an hour).
+ */
+class DerivedLines {
+  private readonly lines = new Map<string, DerivedLine>();
+
+  constructor(private readonly den: bigint) {}
+
+  add(
+    value: DayValue,
+    part: Pick<DerivedPart, "order" | "label">,
+    qty: bigint,
+    date: string,
+    dated = false,
+  ): void {
+    if (qty <= 0n) return;
+    const key = `${value.currency}|${value.routeId ?? ""}`;
+    const line = lineFor(this.lines, key, value);
+    const rate = value.amount ?? 0;
+    const partKey = `${part.order}|${rate}`;
+    const existing = line.parts.get(partKey);
+    if (existing) existing.qty += qty;
+    else line.parts.set(partKey, { ...part, rate, qty, firstDate: date });
+    if (dated) line.dates.push(date);
+  }
+
+  /** Writes every line; `sign` -1 makes a deduction, `suffix` renders after the currency (the dates). */
+  emit(
+    out: MonthBuilder,
+    personId: string,
+    kind: HrLineKind,
+    sign: 1 | -1,
+    suffix: (dates: readonly string[]) => string = () => "",
+  ): void {
+    for (const line of this.lines.values()) {
+      const parts = [...line.parts.values()].sort(
+        (a, b) => a.order - b.order || cmp(a.firstDate, b.firstDate) || a.rate - b.rate,
+      );
+      let sum = 0n;
+      for (const part of parts) sum += part.qty * BigInt(part.rate);
+      const text = parts
+        .map((part) => `${part.label(part.qty)} × ${formatMinorPlain(part.rate, line.currency)}`)
+        .join(" + ");
+      const amount = roundRational(sum, this.den);
+      const signed = sign === 1 ? amount : 0 - amount;
+      const breakdown = clip(`${text} ${line.currency}${suffix(line.dates)}`);
+      out.personLine(personId, line.routeId, kind, signed, line.currency, breakdown, "time");
+    }
+  }
+}
+
+function lineFor(map: Map<string, DerivedLine>, key: string, value: DayValue): DerivedLine {
+  const found = map.get(key);
+  if (found) return found;
+  const line: DerivedLine = { currency: value.currency, routeId: value.routeId, parts: new Map(), dates: [] };
+  map.set(key, line);
+  return line;
+}
+
+const dayParts = (singular: string, plural: string) => (qty: bigint) => quantityText(qty, singular, plural);
+const DAYS_PART = { order: 0, label: dayParts("day", "days") };
+
+/** How a day of the expected part classifies (PD-18): only `missed` is ever deducted. */
+type DayClass = "assumed" | "worked" | "held" | "missed";
 
 /** The value of one employed day: the base row in force and what it pays after non-gated raise steps. */
 interface DayValue {
@@ -334,6 +523,12 @@ interface MonthEnv {
   last: string;
   groups: ReadonlyMap<string, HrEngineGroup>;
   routes: ReadonlyMap<string, HrEngineRoute>;
+  /** 07.20 (PD-18): the last day with clock facts; null when the snapshot has none (then no one carries `time`). */
+  cutoff: string | null;
+  /** 07.20 (PD-31): days before it count as worked. */
+  timeFrom: string | null;
+  rules: HrTimeRules;
+  calendars: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 const ADJUSTMENT_LABEL = { adjustment: "Adjustment", bonus: "Bonus", deduction: "Deduction" } as const;
@@ -344,6 +539,10 @@ class PersonMonth {
   private readonly groups: HrEngineGroup[];
   private readonly events: RaiseEvent[];
   private readonly timeline: DayValue[] = [];
+  /** 07.20: the person's clock days by date; null when the person carries no time facts (07.19 paths only). */
+  private readonly clock: ReadonlyMap<string, HrTimeDay> | null;
+  private readonly schedule: HrSchedule | typeof HR_DEFAULT_SCHEDULE;
+  private readonly holidays: ReadonlySet<string>;
 
   constructor(
     private readonly out: MonthBuilder,
@@ -359,6 +558,65 @@ class PersonMonth {
     const rules = [...p.rules].sort((a, b) => cmp(a.id, b.id));
     const earliest = this.rows[0]?.effectiveFrom ?? null;
     this.events = raiseEvents(rules, p.startDate ?? earliest, earliest, env.last);
+    this.clock = p.time && env.cutoff !== null ? new Map(p.time.days.map((d) => [d.date, d])) : null;
+    // PD-16: the first group's working week (the group whose time policy applies), else Mon–Fri 8 h.
+    this.schedule = this.groups[0]?.schedule ?? HR_DEFAULT_SCHEDULE;
+    const calendarId = p.calendarId ?? null;
+    this.holidays = (calendarId !== null && env.calendars.get(calendarId)) || new Set<string>();
+  }
+
+  /** The time policy of a day's terms row: the row's override, else the first group's, else `monitor`. */
+  private policyOf(row: HrTerms): "monitor" | "deduct" {
+    return row.timePolicy ?? this.groups[0]?.timePolicy ?? "monitor";
+  }
+
+  /** A working day of the schedule that is not a holiday of the person's calendar (PD-15). */
+  private workingDay(date: string): boolean {
+    return isScheduledDay(this.schedule, date) && !this.holidays.has(date);
+  }
+
+  /** Halves of a day the person is expected to work (0, 1 or 2). */
+  private expectedHalves(date: string): number {
+    return this.workingDay(date) ? 2 : 0;
+  }
+
+  /** PD-18, PD-31: days after the cutoff or before `timeFrom` count as worked; their clock facts are not final. */
+  private assumed(date: string): boolean {
+    const { cutoff, timeFrom } = this.env;
+    return (cutoff !== null && date > cutoff) || (timeFrom !== null && date < timeFrom);
+  }
+
+  /**
+   * D-25, PD-18: worked = closed, valid and at least the minimum (half of it for a half day); an unclosed or invalid
+   * day is held (an attention item, never deducted); no entry or too little is missed.
+   */
+  private classify(date: string, halves: number): DayClass {
+    if (this.assumed(date)) return "assumed";
+    const day = this.clock?.get(date);
+    if (!day) return "missed";
+    if (!day.closed || day.invalid) return "held";
+    const minimum = Math.ceil((this.env.rules.minWorkedMinutes * halves) / 2);
+    return day.workedMinutes >= minimum ? "worked" : "missed";
+  }
+
+  /**
+   * PD-19 daily: the base pays every expected day (worked, assumed, held or missed); under `deduct` one deduction
+   * line per currency and route lists the missed dates. Under `monitor` pay never depends on the clock.
+   */
+  private derivedDailyLines(days: readonly DayValue[]): void {
+    const base = new DerivedLines(CENTI);
+    const missed = new DerivedLines(CENTI);
+    for (const value of days) {
+      const halves = this.expectedHalves(value.date);
+      if (halves === 0) continue;
+      const qty = BigInt(halves) * HALF;
+      base.add(value, DAYS_PART, qty, value.date);
+      if (this.policyOf(value.row) === "deduct" && this.classify(value.date, halves) === "missed") {
+        missed.add(value, DAYS_PART, qty, value.date, true);
+      }
+    }
+    base.emit(this.out, this.p.personId, "base", 1);
+    missed.emit(this.out, this.p.personId, "deduction", -1, (dates) => ` not worked (${datesText(dates)})`);
   }
 
   private resolveRoute(routeId: string | null): string | null {
@@ -489,6 +747,11 @@ class PersonMonth {
     const covered = new Map(this.timeline.filter((v) => v.basis === spec.basis).map((v) => [v.date, v]));
     const firstCovered = covered.values().next().value;
     if (!firstCovered) return;
+    // 07.20 (D-25, PD-19): manual inputs win per field; without them, clock facts derive the line.
+    if (this.clock !== null && spec.basis === "daily" && (p.inputs?.days.length ?? 0) === 0) {
+      this.derivedDailyLines([...covered.values()]);
+      return;
+    }
     const lines = new Map<string, QuantityLine>();
     const add = (
       value: DayValue,
@@ -808,7 +1071,22 @@ export function computeMonth(raw: HrEngineInput): HrEngineOutput {
   const groupMap = new Map(input.groups.map((g) => [g.groupId, g]));
   const days = periodDays(input.period);
   const { first, last } = periodBounds(input.period);
-  const env: MonthEnv = { days, first, last, groups: groupMap, routes: routeMap };
+  const env: MonthEnv = {
+    days,
+    first,
+    last,
+    groups: groupMap,
+    routes: routeMap,
+    cutoff: input.timeCutoff ?? null,
+    timeFrom: input.timeFrom ?? null,
+    rules: input.timeRules ?? {
+      minWorkedMinutes: HR_TIME_DEFAULTS.minWorkedMinutes,
+      weeklyDeviationPercent: HR_TIME_DEFAULTS.weeklyDeviationPercent,
+      longDayMinutes: HR_TIME_DEFAULTS.longDayMinutes,
+      longBreakMinutes: HR_TIME_DEFAULTS.longBreakMinutes,
+    },
+    calendars: new Map((input.calendars ?? []).map((c) => [c.calendarId, new Set(c.dates)])),
+  };
   const out = new MonthBuilder(routeMap);
   for (const p of [...input.people].sort((a, b) => cmp(a.personId, b.personId))) {
     new PersonMonth(out, p, env).compute();
