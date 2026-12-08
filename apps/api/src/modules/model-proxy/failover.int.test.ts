@@ -425,6 +425,29 @@ describe("after the first byte, throttles, dead credentials and the switch cap (
     for (const token of SEEN) expect(stored).not.toContain(token);
   });
 
+  it("review WR-03: a usage limit reported as an in-stream `error` event cools G and moves the session to H", async () => {
+    const g = await signIn("G");
+    const h = await signIn("H");
+    const { id, jwt, accountId } = await startProxied("codex");
+    expect(accountId).toBe(g);
+    const tg = await accessTokenOf(g);
+    const before = stack.fake.requests("responses").length;
+
+    const res = await responses(jwt, responsesBody("run out [[plan:usage_limit_event]]"));
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(eventNames(text).at(-1)).toBe("error");
+    expect(
+      stack.fake
+        .requests("responses")
+        .slice(before)
+        .map((r) => r.headers.authorization),
+    ).toEqual([`Bearer ${tg}`]);
+    await eventually(async () => (await sessionRow(id)).pool_account_id === h, 5_000);
+    expect((await accountRow(g)).limit_reason).toBe("usage_limit");
+    expect(await switchedEvents(id)).toMatchObject([{ fromLabel: "G", toLabel: "H", reason: "limit" }]);
+  });
+
   it("a transient throttle passes through with its retry-after and cools nothing (Pitfall 7)", async () => {
     const a = await addToken("A", TA);
     await addToken("B", TB);

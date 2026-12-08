@@ -10,6 +10,8 @@
 //   [[slow]]                     the echo, then counting " 1" … " 40": 40 deltas 100 ms apart (stop tests)
 //   [[slow:<N>]]                 the same 40 deltas paced over about N seconds (1–60; multiplayer queue specs)
 //   [[plan:usage_limit]]         3 deltas, then response.failed `subscription_sharing_usage_limit_exceeded`
+//   [[plan:usage_limit_event]]   3 deltas, then an in-stream `event: error` `subscription_sharing_usage_limit_exceeded`
+//                                (07.18.1 review WR-03: the Responses API's mid-stream error event, no usage)
 //   [[plan:not_eligible]]        403 `subscription_sharing_user_not_eligible` before streaming
 //   [[plan:invalid_user]]        401 `subscription_sharing_invalid_user`
 //   [[plan:unavailable]]         503 `subscription_sharing_usage_unavailable`
@@ -544,8 +546,9 @@ export async function handleResponses(req, res, body, ctx = {}) {
   const slow = (has("slow") || slowSecs >= 1) && !title;
   if (has("slow") && title) await sleep(SLOW_DELTAS * SLOW_INTERVAL_MS);
   const usageLimit = has("plan:usage_limit");
+  const usageLimitEvent = has("plan:usage_limit_event");
   const all = slow ? slowPieces(reply) : pieces(reply);
-  const deltas = usageLimit ? all.slice(0, 3) : all;
+  const deltas = usageLimit || usageLimitEvent ? all.slice(0, 3) : all;
 
   const id = `resp_fake_${++responseCounter}`;
   const itemId = `msg_fake_${responseCounter}`;
@@ -611,6 +614,14 @@ export async function handleResponses(req, res, body, ctx = {}) {
     output_tokens_details: { reasoning_tokens: 0 },
   };
   usage.total_tokens = usage.input_tokens + usage.output_tokens;
+  if (usageLimitEvent) {
+    ev("error", {
+      code: "subscription_sharing_usage_limit_exceeded",
+      message: "You have reached your ChatGPT plan usage limit",
+      param: null,
+    });
+    return res.end();
+  }
   if (usageLimit) {
     ev("response.failed", {
       response: response("failed", {

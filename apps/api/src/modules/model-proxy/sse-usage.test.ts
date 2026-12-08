@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { classifyStreamEvent } from "./limits";
 import {
   createSseUsageParser,
   MAX_JSON_USAGE_BYTES,
@@ -221,6 +222,31 @@ describe("createSseUsageParser: OpenAI Responses", () => {
   it("a stream cut before its terminal event counts nothing", () => {
     const text = responsesStream("response.completed");
     expect(parse("openai", [text.slice(0, text.indexOf("event: response.completed"))])).toBeNull();
+  });
+
+  it("review WR-03: an in-stream `error` event reaches onEvent (the limit classifier) and never counts as usage", () => {
+    const seen: Array<[string, Record<string, unknown>]> = [];
+    const p = createSseUsageParser("openai", (type, json) => void seen.push([type, json]));
+    const limit = {
+      code: "subscription_sharing_usage_limit_exceeded",
+      message: "You have reached your ChatGPT plan usage limit",
+      param: null,
+    };
+    p.push(enc.encode(ev("response.created", { response: { id: "resp_1", status: "in_progress" } })));
+    p.push(enc.encode(ev("response.output_text.delta", { delta: "secret output" })));
+    // Split across chunks, and once more without an `event:` line (typed by its JSON `type`).
+    for (const c of split(ev("error", limit), 7)) p.push(c);
+    p.push(enc.encode(`data: ${JSON.stringify({ type: "error", ...limit })}\n\n`));
+    expect(p.end()).toBeNull();
+    expect(seen.map(([type]) => type)).toEqual(["error", "error"]);
+    for (const [, json] of seen) {
+      expect(classifyStreamEvent("openai", json)).toEqual({
+        kind: "limited",
+        reason: "usage_limit",
+        resetsAt: null,
+      });
+    }
+    expect(JSON.stringify(seen)).not.toContain("secret output");
   });
 
   it("an over-large output_text delta is skipped without holding it", () => {

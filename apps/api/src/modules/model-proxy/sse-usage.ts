@@ -6,7 +6,8 @@ import type { ModelProxyProvider } from "@ocw/contracts";
  *
  * Never keeps text: the SSE parser looks at an event's `data:` only when the event is usage-bearing (Anthropic
  * `message_start`, `message_delta`, `message_stop`; Responses `response.completed`, `response.failed`,
- * `response.incomplete`), or when it has no `event:` line yet and its JSON `type` must be read. Every other event's
+ * `response.incomplete`) or a limit signal with a listener (Responses `error`), or when it has no `event:` line yet and
+ * its JSON `type` must be read. Every other event's
  * data is discarded as it streams, byte by byte, without ever being buffered or decoded. A usage-bearing event is held
  * (as bytes, at most `MAX_SSE_EVENT_BYTES`) only until its blank line, parsed once, and only its numbers and model id
  * are kept; an over-large one is dropped. Nothing here logs or throws on malformed input.
@@ -39,6 +40,16 @@ const MAX_FIELD_NAME_BYTES = 8;
 const USAGE_EVENTS: Readonly<Record<ModelProxyProvider, ReadonlySet<string>>> = {
   anthropic: new Set(["message_start", "message_delta", "message_stop"]),
   openai: new Set(["response.completed", "response.failed", "response.incomplete"]),
+};
+
+/**
+ * Events that carry a limit signal but no usage (07.18.1 review WR-03): the Responses API reports a mid-stream failure
+ * as `event: error` (`{"type":"error","code":...}`). Held and parsed like a usage-bearing event, handed to `onEvent`
+ * (the late-limit classifier) only, never counted as usage.
+ */
+const SIGNAL_EVENTS: Readonly<Record<ModelProxyProvider, ReadonlySet<string>>> = {
+  anthropic: new Set(),
+  openai: new Set(["error"]),
 };
 
 const LF = 0x0a;
@@ -131,12 +142,16 @@ type LineKind = "pending" | "event" | "data" | "other";
 export function createSseUsageParser(
   provider: ModelProxyProvider,
   /**
-   * Each usage-bearing event, parsed once (07.18.1-16: the limit signals of a stream already partly sent, e.g. a
-   * Responses `response.failed`). Must not keep the object beyond the call; a throw is swallowed.
+   * Each usage-bearing event, and each Responses `error` event (review WR-03), parsed once (07.18.1-16: the limit
+   * signals of a stream already partly sent, e.g. a Responses `response.failed` or `error`). Must not keep the object
+   * beyond the call; a throw is swallowed.
    */
   onEvent?: (type: string, json: Record<string, unknown>) => void,
 ): SseUsageParser {
-  const wanted = USAGE_EVENTS[provider];
+  const usageEvents = USAGE_EVENTS[provider];
+  const signals = onEvent ? SIGNAL_EVENTS[provider] : new Set<string>();
+  /** The events whose data is held and parsed: usage-bearing ones, and limit signals when someone listens. */
+  const wanted: ReadonlySet<string> = new Set([...usageEvents, ...signals]);
   const anthropic: AnthropicState = {
     model: null,
     started: false,
@@ -219,6 +234,7 @@ export function createSseUsageParser(
         // An observer's failure never touches the stream or the usage.
       }
     }
+    if (!usageEvents.has(type)) return;
     if (provider === "anthropic") {
       if (type === "message_start") {
         const message = record(json.message);
