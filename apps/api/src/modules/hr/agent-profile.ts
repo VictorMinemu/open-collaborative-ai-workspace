@@ -5,6 +5,7 @@ import {
   type HrProfileField,
   type HrProfileView,
   type HrToolAnswer,
+  profileValueOf,
 } from "@ocw/contracts";
 import { hrPeople, type Tx, withSavepoint } from "@ocw/db";
 import { eq } from "drizzle-orm";
@@ -94,7 +95,7 @@ export function profileText(view: HrProfileView, own: boolean): string {
   const whose = own ? "Your profile" : `${clip(view.displayName, 120)}'s profile`;
   const head = [`${whose} (${STATE_TEXT[view.state]}):`];
   const items = view.fields.map((f) => {
-    const value = (view.values[f.key] ?? "").trim();
+    const value = profileValueOf(view.values, f.key).trim();
     const shown = value ? clip(value.replace(/\s*\n\s*/g, " / "), 300) : "(not given)";
     return `- ${clip(f.label, 60)}${f.required ? "" : " (optional)"}: ${shown}`;
   });
