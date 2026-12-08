@@ -54,8 +54,7 @@ import {
 } from "../organization";
 import { createConversationAccess } from "./access";
 import { type AfterHumanPost, registerBoardRoutes } from "./board/routes";
-import { createBoard } from "./board/service";
-import { registerRecordTemplateRoutes, templateForChannel } from "./board/templates";
+import { registerRecordTemplateRoutes } from "./board/templates";
 import { registerCardActionRoutes } from "./card-actions";
 import {
   agentFactsOf,
@@ -81,6 +80,7 @@ import {
   channelFacts,
   channelRow,
   convTopic,
+  createChannel,
   ensureGeneral,
   GENERAL_SLUG,
   getChannel,
@@ -162,9 +162,12 @@ export {
   aiAccessSql,
   aiGrantMatchSql,
   type ConversationRow,
+  // Phase 07.20 (07.20-05, D-05): the HR workers channel is created with POST /channels' own rules.
+  type CreateChannelInput,
   // Phase 07.6 (07.6-05): an automation's target is decided for its creator and its bot on the channel's facts.
   channelFacts,
   convTopic,
+  createChannel,
   getMembership,
   iso,
   lockNextSeq,
@@ -824,49 +827,12 @@ export function createChatModule(core: Core): ApiModule {
             const unit = req.body.unitId
               ? await placeableUnit(tx, req.body.unitId, auth.userId, await perms.can(req, tx, "unit.manage"))
               : null;
-            // P-08: a template of the channel's unit, one of its ancestors or the organization, snapshotted below.
-            const settings = req.body.templateId
-              ? await templateForChannel(tx, req.body.templateId, unit)
-              : null;
-            const [row] = await tx
-              .insert(conversations)
-              .values({
-                organizationId: auth.organizationId,
-                kind: "channel",
-                name,
-                slug: name,
-                topic: topic || null,
-                visibility,
-                createdBy: auth.userId,
-                unitId: unit?.id ?? null,
-                layout,
-              })
-              .onConflictDoNothing()
-              .returning();
-            if (!row) throw conflict(`#${name} already exists`, "channel_exists");
-            await tx.insert(conversationMembers).values({
-              conversationId: row.id,
-              organizationId: auth.organizationId,
-              memberKind: "user",
-              memberId: auth.userId,
-              role: "owner",
-            });
-            // A board channel (D-01) is this same channel plus its board and columns, in the same transaction.
-            if (layout === "board") await createBoard(tx, row, settings);
-            await core.audit.record(tx, {
-              action: "channel.created",
-              resourceType: "conversation",
-              resourceId: row.id,
-              sessionId: auth.sessionId,
-              metadata: {
-                name,
-                visibility,
-                unitId: unit?.id ?? null,
-                layout,
-                templateId: settings?.templateId ?? null,
-              },
-            });
-            await notifyListChanged(tx, deps, row, EventTypes.conversationCreated);
+            const row = await createChannel(
+              tx,
+              deps,
+              { userId: auth.userId, sessionId: auth.sessionId },
+              { name, topic, visibility, layout, unit, templateId: req.body.templateId ?? null },
+            );
             return summaryOf(req, tx, row.id);
           }),
       );
