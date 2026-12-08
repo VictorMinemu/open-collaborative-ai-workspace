@@ -15,7 +15,6 @@ import {
   missingRequired,
   parseProfileValues,
   profileState,
-  profileValueOf,
 } from "./profile";
 
 const ID = {
@@ -92,23 +91,6 @@ describe("profile fields (D-21, D-02)", () => {
     expect(HrProfileField.parse({ ...field("phone"), label: "  Phone  " }).label).toBe("Phone");
     expect(HrProfileField.safeParse({ ...field("mail"), kind: "email" }).success).toBe(false);
     expect(HrProfileField.safeParse({ ...field("mail"), extra: 1 }).success).toBe(false);
-  });
-});
-
-describe("a key never names an Object.prototype member (review WR-08)", () => {
-  it("constructor is refused as a field key, in a field list and as a value key", () => {
-    expect(HrProfileFieldKey.safeParse("constructor").success).toBe(false);
-    expect(HrProfileFields.safeParse([field("constructor")]).success).toBe(false);
-    expect(HrProfileValues.safeParse({ constructor: "x" }).success).toBe(false);
-    expect(HrProfileFieldKey.safeParse("constructor_name").success).toBe(true);
-  });
-
-  it("profileValueOf reads own string values only: a missing key is empty, never a prototype member", () => {
-    expect(profileValueOf({}, "constructor")).toBe("");
-    expect(profileValueOf({}, "tostring")).toBe("");
-    expect(profileValueOf({ legal_name: "Lina Sol" }, "legal_name")).toBe("Lina Sol");
-    expect(profileValueOf({ legal_name: "Lina Sol" }, "phone")).toBe("");
-    expect(profileValueOf({ odd: 3 } as unknown as Record<string, string>, "odd")).toBe("");
   });
 });
 

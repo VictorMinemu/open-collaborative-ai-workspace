@@ -1,8 +1,11 @@
 import type { HrChange } from "@ocw/contracts";
 import { hrPeople, type Tx, tenantOf, withSavepoint } from "@ocw/db";
-import { and, eq, isNull } from "drizzle-orm";
-import type { Core } from "../../core";
+import { and, eq, isNull, ne } from "drizzle-orm";
+import type { AuthContext, Core } from "../../core";
+import { HttpError } from "../../lib/errors";
 import type { JobData } from "../../lib/jobs";
+import type { InvitationService } from "../identity";
+import { sameId } from "./access";
 import { createPerson } from "./people";
 import { appendTerms } from "./terms";
 
@@ -140,4 +143,55 @@ export async function runOnboardingStart(
       metadata: { ...(person ? { personId: person.id } : {}), code: "already_linked" },
     });
   });
+}
+
+/**
+ * Code review WR-07: whether a person other than `personId` holds invitation `invitationId`. Asked before identity
+ * creates or refreshes the invitation for an address (identity refreshes a pending one in place: its inviter and expiry
+ * would change for a person this request cannot store it on). Read as the caller may read (the lens, or a job).
+ */
+export async function heldByAnother(tx: Tx, invitationId: string, personId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: hrPeople.id })
+    .from(hrPeople)
+    .where(and(eq(hrPeople.invitationId, invitationId), ne(hrPeople.id, personId)))
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
+ * Code review WR-07: the person row locked for storing an invitation, and whether it is still as the request read it
+ * (no account, the same stored invitation). Two managers inviting one person at once: the second sees the first's
+ * invitation here and stores nothing (its own new invitation is then revoked by the caller).
+ */
+export async function lockForInvite(
+  tx: Tx,
+  person: { id: string; invitationId: string | null },
+): Promise<"ok" | "linked" | "changed"> {
+  const [row] = await tx
+    .select({ userId: hrPeople.userId, invitationId: hrPeople.invitationId })
+    .from(hrPeople)
+    .where(eq(hrPeople.id, person.id))
+    .for("update");
+  if (!row || row.userId !== null) return "linked";
+  const same =
+    row.invitationId === null ? person.invitationId === null : sameId(row.invitationId, person.invitationId);
+  return same ? "ok" : "changed";
+}
+
+/**
+ * Code review WR-07: revokes an invitation this request created but could not store on its person, so no live
+ * invitation is left that no person holds. Best effort: one already accepted or revoked is left as it is.
+ */
+export async function revokeUnheld(
+  invitations: Pick<InvitationService, "revokeInvitation">,
+  auth: AuthContext,
+  invitationId: string,
+): Promise<void> {
+  try {
+    await invitations.revokeInvitation(auth, invitationId);
+  } catch (err) {
+    if (err instanceof HttpError && (err.statusCode === 404 || err.statusCode === 409)) return;
+    throw err;
+  }
 }

@@ -38,7 +38,10 @@ export interface HrModuleDeps {
    * 07.21-03 (D-20, PD-03): identity's invitation service (the app builds ONE and shares it). The `hr.onboarding_notify`
    * invite step creates a confirmed hire's invitation through it, as the deciding manager, outside any HR transaction.
    */
-  invitations: Pick<InvitationService, "createInvitation" | "findPending" | "getInvitation">;
+  invitations: Pick<
+    InvitationService,
+    "createInvitation" | "findPending" | "getInvitation" | "revokeInvitation"
+  >;
   /**
    * 07.21-09 (D-24, PD-10): the attachments' object storage (null when not configured): the receipt image route
    * streams the recipient's own upload from it (503 `attachments_disabled` without it), never a copy.

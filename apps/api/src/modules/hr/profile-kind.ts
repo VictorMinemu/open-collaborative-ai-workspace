@@ -1,9 +1,4 @@
-import {
-  AGENT_CARD_FIELDS_MAX,
-  type AgentCardField,
-  type ApprovalHeadline,
-  profileValueOf,
-} from "@ocw/contracts";
+import { AGENT_CARD_FIELDS_MAX, type AgentCardField, type ApprovalHeadline } from "@ocw/contracts";
 import { agentTurns, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -56,8 +51,8 @@ export function canonicalValues(values: Readonly<Record<string, string>>): strin
 /** The card's fields: one per configured field with a value, in field order; a last "More" line past the card's cap. */
 async function fieldsOf(tx: Tx, values: Readonly<Record<string, string>>): Promise<AgentCardField[]> {
   const lines = (await profileFields(tx))
-    .filter((f) => profileValueOf(values, f.key).trim() !== "")
-    .map((f) => ({ label: clip(f.label, 60), value: clip(profileValueOf(values, f.key).trim(), 500) }));
+    .filter((f) => Object.hasOwn(values, f.key) && (values[f.key] ?? "").trim() !== "")
+    .map((f) => ({ label: clip(f.label, 60), value: clip((values[f.key] ?? "").trim(), 500) }));
   if (lines.length <= AGENT_CARD_FIELDS_MAX) return lines;
   const shown = lines.slice(0, AGENT_CARD_FIELDS_MAX - 1);
   return [...shown, { label: "More", value: `${lines.length - shown.length} more in the panel` }];
