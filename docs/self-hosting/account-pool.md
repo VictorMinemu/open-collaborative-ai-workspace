@@ -208,7 +208,7 @@ sends no usage windows on that route, so their usage comes from the server's own
 | **ChatGPT for the Work Zone** ("Sealed on the server") | The secret store, sealed for the organization per account | The API alone, for each model proxy request and to refresh it. **Never sent to any device** | The sealed tokens, label, plan, status, last use, usage records |
 | **ChatGPT on a device** ("On *device name*") | The device, in that account's Codex home (`auth.json`, written and refreshed by Codex) | Codex on that device. The runtime never reads the file | Label, plan, status, usage. No token, no e-mail, no path |
 | **ChatGPT for bots** ("Bots runtime") | The bots runtime's OpenClaw store, one profile per account | OpenClaw in the bots runtime | Label, status. No token |
-| **Model proxy session credential** (updated devices) | The device's memory only, for one session, 12 hours, renewed between turns | Claude Code or Codex for that session. Shell commands, hooks and tools started inside the session do not see it | Nothing: it is signed when sent and checked on every request |
+| **Model proxy session credential** (updated devices) | The device's memory only, for one session, 12 hours, renewed between turns | Claude Code or Codex for that session. Shell commands, hooks and tools started inside the session do not get it in their own environment, but code a session runs can still read it from the CLI's process (below) | Nothing: it is signed when sent and checked on every request |
 
 - A setup-token is never written to disk on a device, never logged and never in an event, an audit row or an error;
   the runtime's redaction also removes the token shape from anything it sends.
@@ -216,6 +216,11 @@ sends no usage windows on that route, so their usage comes from the server's own
   Anthropic on older devices), proxy and certificates for pool sessions, and starts Codex with its own provider
   settings without touching the user's `config.toml`. A project whose `.claude/settings.json` sets `apiKeyHelper`
   chooses its own credentials, so it gets no pool account (its sessions use the device's own login).
+- Code a session runs (a repository's tests or scripts, or a prompt injection that gets a command run) runs as the
+  device user and can read the session credential from the CLI's process. With it, someone can use the pool for that
+  session, from anywhere, until the session stops, the device is revoked or 12 hours pass. Each request is rate limited
+  and recorded as usage on that session, so the spend shows in Settings. Stop the session or revoke the device to cut
+  it off at once. Only open untrusted repositories in a session if your organization accepts that.
 
 ## Remove an account
 

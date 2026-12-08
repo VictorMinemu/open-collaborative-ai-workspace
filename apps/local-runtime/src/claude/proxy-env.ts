@@ -7,7 +7,15 @@
 // credential order (see `pool-env.ts`), so every variable 07.18 strips for a pool token goes here too, and the inherited
 // `CLAUDE_CODE_OAUTH_TOKEN` with them. Besides the credential, the child env turns on:
 // - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`: Bash commands, hooks and stdio MCP servers start without credentials in their
-//   environment, so repository code a turn runs cannot read the proxy credential (Pitfall 3).
+//   own environment (Pitfall 3). That narrows the exposure; it does not close it. The variable stays in the
+//   environment Claude Code itself was started with, and any process of the same OS user can read another one's
+//   environment (`/proc/<pid>/environ` on Linux, `ps eww` on macOS). So code a turn runs (a repository's tests or
+//   scripts, a prompt injection) can read the session's proxy credential and use the pool while that session is live.
+//   Accepted residual risk, bounded server-side (ADR-0055, "Residual risk"). Review clients CR-01 checked the pinned
+//   CLI (2.1.337 binary) for a way to keep the credential out of its environment: the `*_FILE_DESCRIPTOR` variables
+//   are undocumented internals (the gateway descriptor serves only `CLAUDE_CODE_USE_GATEWAY`, reads only a socket and
+//   is ignored when the CLI has an IPC channel), and an `apiKeyHelper` command can be run by that same code, so
+//   neither is used.
 // - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`: no telemetry, version checks or release notes beside the proxy.
 // - `CLAUDE_CODE_DISABLE_FAST_MODE`: subscription fast mode spends usage credits, never on an org pool account.
 //

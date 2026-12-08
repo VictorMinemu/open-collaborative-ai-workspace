@@ -10,7 +10,12 @@
 // under a variable that survives `codexChildEnv` (which drops every `OCW_*` variable and `OPENAI_API_KEY` /
 // `CODEX_API_KEY`). Codex 0.172 gives shell commands its whole environment (`shell_environment_policy.
 // ignore_default_excludes` defaults to true, so the `*TOKEN*` default exclude does not apply): the variable is excluded
-// explicitly, so a command a turn runs cannot read it (Pitfall 3). Never in a process argument, a log line or a file.
+// explicitly, so it is not in a shell command's own environment (Pitfall 3). That narrows the exposure; it does not
+// close it: the variable stays in the app-server's own environment, which any process of the same OS user can read
+// (`/proc/<pid>/environ`, `ps eww`), so code a turn runs can read the session's proxy credential while the session is
+// live. Codex reads a provider's bearer only from `env_key` or a command (`auth`), which that code could run too.
+// Accepted residual risk, bounded server-side (ADR-0055, "Residual risk"). Never in a process argument, a log line or
+// a file.
 
 import { RuntimeError } from "../runtime.js";
 import { CODEX_APP_SERVER_ARGS, codexChildEnv } from "./codex-runtime.js";

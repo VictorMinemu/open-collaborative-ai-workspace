@@ -182,8 +182,8 @@ request. This record states the terms so that the decision is on record; it does
 - The daemon starts Claude Code with `ANTHROPIC_AUTH_TOKEN` = the proxy JWT and pins `ANTHROPIC_BASE_URL` =
   `<serverUrl>/api/v1/model-proxy/anthropic` in the flag settings layer (ADR-0044's A-06 mechanism, which a project's
   settings cannot override). It strips the competing credentials, sets `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` so Bash,
-  hooks and stdio MCP children never see the JWT, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and
-  `CLAUDE_CODE_DISABLE_FAST_MODE=1`.
+  hooks and stdio MCP children do not get the JWT in their own environment, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`
+  and `CLAUDE_CODE_DISABLE_FAST_MODE=1`. The JWT stays readable in the CLI's own environment (see "Residual risk").
 - The proxy forwards every request header verbatim except a deny list: `authorization`, `x-api-key`, `cookie`,
   `forwarded`, `x-forwarded-*`, hop-by-hop headers and the client's `accept-encoding`. It appends `oauth-2025-04-20` to
   `anthropic-beta` (deduplicated, never an allow list of betas) and sets `Authorization: Bearer <setup-token>`. The
@@ -198,8 +198,9 @@ request. This record states the terms so that the decision is on record; it does
 - The daemon starts `codex app-server` with per-process `-c` overrides, never touching the user's `config.toml`:
   `model_provider="ocw_pool"`, `model_providers.ocw_pool.base_url="<serverUrl>/api/v1/model-proxy/openai/v1"`,
   `env_key` = the variable holding the proxy JWT, `wire_api="responses"`, `requires_openai_auth=false`,
-  `supports_websockets=false` (SSE only), and `shell_environment_policy` excluding the credential variable, because
-  Codex 0.172 passes the whole environment to shell commands by default. No `CODEX_HOME` slot and no Codex login.
+  `supports_websockets=false` (SSE only), and `shell_environment_policy` keeping the credential variable out of shell
+  commands' own environment, because Codex 0.172 passes the whole environment to shell commands by default. The JWT
+  stays readable in the app-server's own environment (see "Residual risk"). No `CODEX_HOME` slot and no Codex login.
 - Upstream is `https://api.openai.com/v1/responses` with the `server_chatgpt` account's SIWC access token as bearer.
   Request headers follow the same deny list as § 4. Codex "fast" / priority tier stays off (the SIWC route refuses
   service-tier overrides).
@@ -281,6 +282,37 @@ request. This record states the terms so that the decision is on record; it does
   usage from the proxy's usage records only, and a limit without a known reset cools for 5 minutes.
 - Fast mode is off on proxied Claude sessions.
 - Under a gateway credential Claude Code uses the main model for background tasks (titles), not Haiku.
+
+### Residual risk: code a session runs can read that session's proxy credential
+
+The CLI gets the proxy JWT in the environment it is started with (`ANTHROPIC_AUTH_TOKEN`, `CODEX_OCW_PROXY_TOKEN`).
+The subprocess scrub (§ 4) and the shell environment policy (§ 5) keep it out of the environment of the commands, hooks
+and MCP servers the CLI starts. They cannot keep it from them: any process of the same OS user can read another one's
+environment (`/proc/<pid>/environ` on Linux, `ps eww` on macOS), and a turn's commands run as that user. So code a
+session runs (a malicious repository's tests or install scripts, or a prompt injection that gets a command run) can read
+the session's proxy credential and send model requests to the pool with it, from anywhere, while that session is live.
+The same exposure existed in 07.18 with a real setup-token in `CLAUDE_CODE_OAUTH_TOKEN`; the proxy narrows it to a
+credential the server can bound.
+
+Neither CLI offers a supported way to keep it out of the process environment. Claude Code 2.1.337 has undocumented
+`*_FILE_DESCRIPTOR` variables (the gateway one serves only `CLAUDE_CODE_USE_GATEWAY`, reads only a socket and is
+ignored when the CLI has an IPC channel, as under the Agent SDK). An `apiKeyHelper` (Claude) or `auth` command (Codex)
+can be run by the same code that would read the environment, so it moves the credential without protecting it. Neither
+is used.
+
+**Accepted residual risk (phase review, 2026-12-08).** What bounds it:
+
+- The credential works only for its session on its device and runtime, and dies when the session stops or the device is
+  revoked: both are checked on every request (§ 2, D-05).
+- It expires after 12 h (`MODEL_PROXY_TOKEN_TTL_SECONDS`); a session renews it only between turns.
+- The proxy's rate limit is per credential (organization, device, session).
+- Every request it makes is recorded as usage on that session's account (§ 8), so the spend is visible and attributed.
+- Stopping the session (or revoking the device) cuts it off at once.
+
+The credential is valid while the session is live (including idle between turns), not only while a turn runs (review
+proxy WR-01). Binding it to a running turn would add a per-turn server state to every proxy request and would not stop
+code that runs during a turn. It is accepted under the same bounds. Claude Code's own `apiKeyHelper` with a short TTL
+and Codex's `auth` command remain the path to truly short-lived credentials if the risk needs it.
 
 ### Not in this phase
 
