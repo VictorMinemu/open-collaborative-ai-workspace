@@ -1,13 +1,30 @@
-import { HR_CURRENCIES, type HrCurrency, HrEngineOutput, type HrLine, type Totals } from "@ocw/contracts";
-import { hrFundings, hrFxRates, hrMonths, hrPayouts, hrPayRoutes, hrPeople, type Tx } from "@ocw/db";
-import { and, eq, inArray, ne } from "drizzle-orm";
+import {
+  addToTotals,
+  HR_CURRENCIES,
+  type HrCurrency,
+  HrEngineOutput,
+  type HrLine,
+  type Totals,
+} from "@ocw/contracts";
+import {
+  hrFundings,
+  hrFxRates,
+  hrLedger,
+  hrMonths,
+  hrPayouts,
+  hrPayRoutes,
+  hrPeople,
+  type Tx,
+} from "@ocw/db";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import ExcelJS from "exceljs";
 import { HttpError, notFound } from "../../lib/errors";
 import type { MonthRow } from "./month-kind";
 
 /**
  * Phase 07.21 (D-26, PD-13; ADR-0056): a month out to Excel, built in memory from STORED data only (the month's engine
- * output, its payouts), never recomputed and never re-added: the Summary's totals are the engine's per route. exceljs is
+ * output and its payouts and fundings, or an imported month's ledger lines), never recomputed: a built month's Summary
+ * totals are the engine's per route, and only an imported month's lines are summed here (PD-12). exceljs is
  * used only as `new Workbook()` + `xlsx.writeBuffer()` (Semgrep `ocw.exceljs-confined`, `ocw.exceljs-in-memory`), so
  * the file never touches the disk.
  *
@@ -163,12 +180,50 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /** `2026-12-24T08:00:00.000Z` → `2026-12-24 08:00` (a text, as the rate's source gave its time). */
 const utcMinute = (at: string) => new Date(at).toISOString().slice(0, 16).replace("T", " ");
 
+/** A line as a sheet shows it: the engine's (a built month) or the ledger's (an imported month). */
+type SheetLine = Pick<HrLine, "personId" | "routeId" | "kind" | "amountMinor" | "breakdown"> & {
+  currency: string;
+};
+
+/** One route sheet: its lines and the totals the Summary shows (null: none to show). */
+type Group = { name: string; routeId: string | null; lines: SheetLine[]; totals: Totals | null };
+
+const NO_PAYOUTS_IMPORTED = "No payouts were recorded for an imported month.";
+
 /** `GET /hr/months/:period/export.xlsx` (managers, under the HR lens): the month row, or 404 / 409. */
 export async function exportableMonth(tx: Tx, period: string): Promise<MonthRow> {
   const [month] = await tx.select().from(hrMonths).where(eq(hrMonths.period, period)).limit(1);
   if (!month) throw notFound("No pay run for that month", "month_not_found");
-  if (month.output === null) throw notBuilt();
+  if (month.output === null && month.importedAt === null) throw notBuilt();
   return month;
+}
+
+/** An imported month's history (PD-12): its confirmed ledger lines of confirmation 1, in the order they were written. */
+async function importedLines(tx: Tx, monthId: string): Promise<SheetLine[]> {
+  return tx
+    .select({
+      personId: hrLedger.personId,
+      routeId: hrLedger.routeId,
+      kind: hrLedger.kind,
+      amountMinor: hrLedger.amountMinor,
+      currency: hrLedger.currency,
+      breakdown: hrLedger.breakdown,
+    })
+    .from(hrLedger)
+    .where(
+      and(eq(hrLedger.monthId, monthId), eq(hrLedger.stage, "confirmed"), eq(hrLedger.confirmationSeq, 1)),
+    )
+    .orderBy(asc(hrLedger.createdAt), asc(hrLedger.id));
+}
+
+/**
+ * The one place the export sums money (an imported month has no engine totals): integer minor units per currency with
+ * the contracts' `addToTotals`, never across currencies.
+ */
+function totalsOfLines(lines: readonly SheetLine[]): Totals {
+  let totals: Totals = {};
+  for (const l of lines) totals = addToTotals(totals, l.currency as HrCurrency, l.amountMinor);
+  return totals;
 }
 
 /** The funding at the foot of a via route's sheet: what was sent, at which rate, and how far it got. */
@@ -185,21 +240,29 @@ function addFundingFoot(ws: ExcelJS.Worksheet, f: FundingRow, rate: RateRow | un
 }
 
 /**
- * The workbook of one month (see the file comment). Bounded work: one query per table (payouts, fundings, rates,
- * routes, people), whatever the headcount; nothing summed but by the engine.
+ * The workbook of one month (see the file comment). A built month shows its stored engine output (the Summary's
+ * totals are the engine's, never re-added); an imported month (D-25, PD-12) shows its ledger lines, summed only here.
+ * Bounded work: one query per table (payouts, fundings, rates, routes, people, or the ledger), whatever the headcount.
  */
 export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffer> {
-  if (month.output === null) throw notBuilt();
-  const output = HrEngineOutput.parse(month.output);
+  const imported = month.importedAt !== null;
+  if (!imported && month.output === null) throw notBuilt();
+  const output = imported ? null : HrEngineOutput.parse(month.output);
+  const lines: SheetLine[] = output ? output.lines : await importedLines(tx, month.id);
 
-  const payouts = await tx
-    .select()
-    .from(hrPayouts)
-    .where(and(eq(hrPayouts.monthId, month.id), ne(hrPayouts.status, "void")));
-  const fundings = await tx
-    .select()
-    .from(hrFundings)
-    .where(and(eq(hrFundings.monthId, month.id), ne(hrFundings.status, "void")));
+  // An imported month never had payouts or fundings (PD-12): nothing to read.
+  const payouts = imported
+    ? []
+    : await tx
+        .select()
+        .from(hrPayouts)
+        .where(and(eq(hrPayouts.monthId, month.id), ne(hrPayouts.status, "void")));
+  const fundings = imported
+    ? []
+    : await tx
+        .select()
+        .from(hrFundings)
+        .where(and(eq(hrFundings.monthId, month.id), ne(hrFundings.status, "void")));
   const rateIds = [...new Set(fundings.map((f) => f.fxRateId).filter((id): id is string => id !== null))];
   const rates = rateIds.length
     ? await tx
@@ -216,7 +279,16 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
   const rateById = new Map(rates.map((r) => [key(r.id), r]));
   const fundingOf = new Map(fundings.map((f) => [key(f.routeId), f]));
 
-  const routeIds = [...new Set([...output.routes.map((r) => r.routeId), ...payouts.map((p) => p.routeId)])];
+  const lineRouteIds = lines.map((l) => l.routeId).filter((id): id is string => id !== null);
+  const routeIds = [
+    ...new Set(
+      [
+        ...(output?.routes.map((r) => r.routeId) ?? []),
+        ...lineRouteIds,
+        ...payouts.map((p) => p.routeId),
+      ].map(key),
+    ),
+  ];
   const routeRows = routeIds.length
     ? await tx
         .select({ id: hrPayRoutes.id, name: hrPayRoutes.name })
@@ -227,10 +299,12 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
   const nameOfRoute = (id: string) => routeName.get(key(id)) ?? "Route";
 
   const personIds = [
-    ...new Set([
-      ...output.lines.map((l) => l.personId).filter((id): id is string => id !== null),
-      ...payouts.map((p) => p.personId),
-    ]),
+    ...new Set(
+      [
+        ...lines.map((l) => l.personId).filter((id): id is string => id !== null),
+        ...payouts.map((p) => p.personId),
+      ].map(key),
+    ),
   ];
   const peopleRows = personIds.length
     ? await tx
@@ -243,32 +317,53 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
     id === null ? "—" : (people.get(key(id))?.displayName ?? "Unknown person");
   const hasAccount = (id: string) => (people.get(key(id))?.userId ?? null) !== null;
 
+  const onRoute = (routeId: string) =>
+    lines.filter((l) => l.routeId !== null && key(l.routeId) === key(routeId));
+  const unrouted = lines.filter((l) => l.routeId === null);
+  let groups: Group[];
+  if (output) {
+    // The engine's routes in its order, with its own totals; lines without a route after them (no stored total).
+    groups = output.routes.map((r) => ({
+      name: nameOfRoute(r.routeId),
+      routeId: r.routeId,
+      lines: onRoute(r.routeId),
+      totals: r.pay,
+    }));
+    if (unrouted.length)
+      groups.push({ name: "Not on a route", routeId: null, lines: unrouted, totals: null });
+  } else {
+    // An imported month: its routes by name, then the lines without a route ("Lines").
+    const ids = [...new Set(lineRouteIds.map(key))].sort(
+      (a, b) => cmp(nameOfRoute(a), nameOfRoute(b)) || cmp(a, b),
+    );
+    groups = ids.map((id) => {
+      const own = onRoute(id);
+      return { name: nameOfRoute(id), routeId: id, lines: own, totals: totalsOfLines(own) };
+    });
+    if (unrouted.length || groups.length === 0) {
+      groups.push({ name: "Lines", routeId: null, lines: unrouted, totals: totalsOfLines(unrouted) });
+    }
+  }
+
   const wb = new ExcelJS.Workbook();
   wb.creator = "OCW HR";
 
-  // Summary: what the month is, and the engine's own totals per route and currency.
+  // Summary: what the month is, and its totals per route and currency.
   const summary = wb.addWorksheet("Summary");
   addRow(summary, ["Period", month.period]);
   addRow(summary, ["Status", MONTH_STATUS[month.status]]);
-  addRow(summary, ["Source", "Built by HR"]);
+  addRow(summary, ["Source", imported ? "Imported" : "Built by HR"]);
   addRow(summary, []);
   addHeader(summary, ["Route", "Currency", "Total"]);
-  for (const route of output.routes) {
-    for (const [currency, minor] of Object.entries(route.pay as Totals)) {
+  for (const group of groups) {
+    for (const [currency, minor] of Object.entries(group.totals ?? {})) {
       if (minor === undefined) continue;
-      addRow(summary, [nameOfRoute(route.routeId), currency, money(minor, currency)]);
+      addRow(summary, [group.name, currency, money(minor, currency)]);
     }
   }
   summary.columns = [{ width: 24 }, { width: 10 }, { width: 16 }];
 
-  // One sheet per route, in the engine's order (its funding at the foot), then the lines without a route.
-  const groups: Array<{ name: string; routeId: string | null; lines: HrLine[] }> = output.routes.map((r) => ({
-    name: nameOfRoute(r.routeId),
-    routeId: r.routeId,
-    lines: output.lines.filter((l) => l.routeId !== null && key(l.routeId) === key(r.routeId)),
-  }));
-  const unrouted = output.lines.filter((l) => l.routeId === null);
-  if (unrouted.length) groups.push({ name: "Not on a route", routeId: null, lines: unrouted });
+  // One sheet per group, a via route's funding at its foot.
   const names = sheetNames(groups.map((g) => g.name));
   groups.forEach((group, i) => {
     const ws = wb.addWorksheet(names[i]);
@@ -291,6 +386,11 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
 
   // Payouts: who is paid what, on which route, how far it got and whether the person confirmed receipt.
   const sheet = wb.addWorksheet("Payouts");
+  if (imported) {
+    addRow(sheet, [NO_PAYOUTS_IMPORTED]);
+    sheet.columns = [{ width: 50 }];
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  }
   addHeader(sheet, ["Person", "Route", "Amount", "Currency", "Status", "Paid at (UTC)", "Received"]);
   const sorted = [...payouts].sort(
     (a, b) =>
