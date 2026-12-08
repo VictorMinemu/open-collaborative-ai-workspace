@@ -561,6 +561,26 @@ describe("a manager corrects anyone's day at once and the person is told (D-21, 
   });
 });
 
+describe("a manager never corrects their own day on the manager path (security review, D-42)", () => {
+  it("refuses own_correction when the manager's own id arrives in another case", async () => {
+    const own = await addPerson(admin, {
+      displayName: "Ada Fernhill",
+      userId: adminId,
+      startDate: "2025-01-01",
+      groupIds: [latamId],
+    });
+    const res = await correct(admin, {
+      personId: (own.id as string).toUpperCase(),
+      date: addDays(today, -4),
+      add: [{ kind: "clock_out", time: "17:00" }],
+      reason: "My own day",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+    expect((res.body as Json).error).toMatchObject({ code: "own_correction" });
+    expect(await rows("select id from app.hr_time_corrections where person_id = $1", [own.id])).toEqual([]);
+  });
+});
+
 describe("the agent's and the daily check's entry point: openCorrectionRequest (D-21, D-26, CR-04)", () => {
   it("posts a card in the person's DM with before → after, the reason, who asked and the taint warning; Confirm applies", async () => {
     const day = addDays(today, -4);

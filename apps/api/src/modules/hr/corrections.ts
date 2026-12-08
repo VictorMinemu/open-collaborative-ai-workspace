@@ -517,6 +517,11 @@ export async function correctAsManager(
 ): Promise<{ row: CorrectionRow; person: TimePerson }> {
   const person = await loadTimePerson(tx, personId);
   if (!person) throw notFound("Person not found", "person_not_found");
+  // A manager's own day goes through My time like anyone's (D-42: pay-relevant days need another manager), whatever
+  // form the id arrived in.
+  if (person.userId !== null && person.userId === managerUserId) {
+    throw new HttpError(403, "own_correction", "Correct your own day from My time");
+  }
   await lockPersonClock(tx, person.id);
   const settings = await readHrSettingsRow(tx);
   const built = await buildChange(
