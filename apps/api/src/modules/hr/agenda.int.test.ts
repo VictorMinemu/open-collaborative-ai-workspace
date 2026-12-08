@@ -429,6 +429,29 @@ describe("a route's own chase day overrides the organization's (D-41, HRO-02)", 
   });
 });
 
+describe("an archived route is never chased (review IN-04)", () => {
+  it("Nordics archived: its chase day passes with no chase run; unarchived, it is chased again", async () => {
+    const oct = await confirmedMonth("2027-10");
+    await payout(oct, ids.nordics!, ids.saul!, {
+      label: "Saul Ibarra",
+      operator: adaId,
+      amountMinor: 90_000,
+      currency: "EUR",
+    });
+    await su.query("update app.hr_pay_routes set archived_at = now() where id = $1", [ids.nordics]);
+    try {
+      await tick(at("2027-10-25", "09:05"));
+      expect(await chaseRunsOf("2027-10")).toEqual([]);
+    } finally {
+      await su.query("update app.hr_pay_routes set archived_at = null where id = $1", [ids.nordics]);
+    }
+    await tick(at("2027-10-25", "09:10"));
+    expect(await chaseRunsOf("2027-10")).toEqual([[ids.nordics, adaId]]);
+    await drainNotify();
+    await closeMonth(oct);
+  });
+});
+
 describe("receipt reminders: each recipient with an account and an unanswered paid payout, in their own DM (D-44)", () => {
   let lina: string;
 

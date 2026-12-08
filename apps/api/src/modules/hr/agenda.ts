@@ -198,12 +198,18 @@ async function newRun(
   return row?.id ?? null;
 }
 
-/** The routes whose chase date of `period` the organization-local `local` has reached. */
+/**
+ * The live routes whose chase date of `period` the organization-local `local` has reached. An archived route is never
+ * chased (review IN-04); its live rows stay in the operator's My payouts.
+ */
 async function dueRoutes(
   tx: Tx,
   p: { settings: SettingsRow; local: { date: string; time: string }; period: string },
 ): Promise<string[]> {
-  const routes = await tx.select({ id: hrPayRoutes.id, chaseDay: hrPayRoutes.chaseDay }).from(hrPayRoutes);
+  const routes = await tx
+    .select({ id: hrPayRoutes.id, chaseDay: hrPayRoutes.chaseDay })
+    .from(hrPayRoutes)
+    .where(isNull(hrPayRoutes.archivedAt));
   return routes
     .filter((r) =>
       reached(p.local, effectiveChaseDate(p.period, r.chaseDay ?? p.settings.chaseDay), p.settings.chaseTime),
