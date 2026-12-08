@@ -1,6 +1,6 @@
 import { addDays, deriveDay, HR_OPEN_SESSION_MAX_HOURS, isScheduledDay } from "@ocw/contracts";
-import { hrPeople, hrQuestions, hrSettings, hrTimeEvents, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, isNotNull, isNull, like, lte, notInArray, sql } from "drizzle-orm";
+import { hrAbsences, hrPeople, hrQuestions, hrSettings, hrTimeEvents, type Tx, tenantOf } from "@ocw/db";
+import { and, eq, gte, isNotNull, isNull, like, lte, notInArray, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { OnlineSet } from "../realtime";
 import { policyQuestionRef } from "./absence-policies";
@@ -128,16 +128,17 @@ async function checkPerson(
 }
 
 /**
- * D-05, T-07.20-12-06: whether the team may be asked about `person` today: a scheduled working day of theirs that is
- * not a holiday of their calendar and no approved absence covers, with no clock-in today and not online.
+ * D-05, T-07.20-12-06: whether the team may be asked about `person` on their local day `today`: a scheduled working
+ * day of theirs that is not a holiday of their calendar and that no approved absence covers, nor a request still
+ * waiting for a manager (LO-09: asking the team would hint at it), with no clock-in that day and not online. The tick
+ * decides with it and the `presence` post decides again right before it goes out (`time-notify.ts`).
  */
-async function mayBeMissing(
+export async function mayBeMissing(
   tx: Tx,
-  person: TickPerson,
-  now: Date,
+  person: Pick<TickPerson, "id" | "userId">,
+  today: string,
   onlineIds: () => Promise<Set<string> | null>,
 ): Promise<boolean> {
-  const today = localDateOf(now, person.zone);
   const facts = await loadTimeFacts(tx, {
     personIds: [person.id],
     from: today,
@@ -149,6 +150,19 @@ async function mayBeMissing(
   if (!pt || !isScheduledDay(pt.schedule, today)) return false;
   if (pt.calendarId !== null && (facts.holidays.get(pt.calendarId) ?? []).includes(today)) return false;
   if (pt.absenceDays.length > 0) return false;
+  const [requested] = await tx
+    .select({ id: hrAbsences.id })
+    .from(hrAbsences)
+    .where(
+      and(
+        eq(hrAbsences.personId, person.id),
+        eq(hrAbsences.status, "requested"),
+        lte(hrAbsences.fromDate, today),
+        gte(hrAbsences.toDate, today),
+      ),
+    )
+    .limit(1);
+  if (requested) return false;
   const [clockIn] = await tx
     .select({ id: hrTimeEvents.id })
     .from(hrTimeEvents)
@@ -201,7 +215,7 @@ async function escalate(
         .where(eq(hrQuestions.id, q.id));
       continue;
     }
-    const presence = await mayBeMissing(tx, person, p.now, p.onlineIds);
+    const presence = await mayBeMissing(tx, person, localDateOf(p.now, person.zone), p.onlineIds);
     await tx
       .update(hrQuestions)
       .set({ escalatedAt: p.now.toISOString() })

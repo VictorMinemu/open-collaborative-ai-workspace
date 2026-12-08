@@ -15,6 +15,7 @@ import type { JobData } from "../../lib/jobs";
 import type { ApprovalService } from "../approval";
 import { ensureAgentDm, loadDirectory } from "../chat";
 import type { PermissionService } from "../organization";
+import type { OnlineSet } from "../realtime";
 import { HR_ABSENCE_DECIDE_KIND, loadAbsence } from "./absences";
 import { liveHrAgentId } from "./access";
 import { managersConversation } from "./build";
@@ -46,6 +47,7 @@ import {
   UNCLOSED_REASON,
   unclosedDayText,
 } from "./time-text";
+import { mayBeMissing } from "./time-tick";
 import { localDateOf, localTimeOf, localTimeToInstant } from "./time-zone";
 import { ensureWorkersMember, requireWorkersChannel } from "./workers-channel";
 
@@ -90,6 +92,8 @@ export interface TimeNotifyDeps {
   core: Core;
   perms: PermissionService;
   approvals: Pick<ApprovalService, "request">;
+  /** LO-09: the organization online set, read again right before a presence post (unreadable = maybe around). */
+  online: Pick<OnlineSet, "onlineUserIds">;
 }
 
 type StepHandler = (deps: TimeNotifyDeps, tx: Tx, data: TimeNotifyData) => Promise<void>;
@@ -470,6 +474,7 @@ async function escalatedQuestion(
 ): Promise<{
   id: string;
   day: string;
+  escalatedAt: string;
   person: NonNullable<Awaited<ReturnType<typeof loadTimePerson>>>;
 } | null> {
   if (!data.questionId) return null;
@@ -477,7 +482,7 @@ async function escalatedQuestion(
   if (q?.kind !== "unclosed_day" || q.status !== "open" || q.escalatedAt === null) return null;
   if (!q.personId || !q.day) return null;
   const person = await loadTimePerson(tx, q.personId);
-  return person ? { id: q.id, day: q.day, person } : null;
+  return person ? { id: q.id, day: q.day, escalatedAt: q.escalatedAt, person } : null;
 }
 
 /**
@@ -564,17 +569,27 @@ async function tellManagersUnclosed(
   if (posted.value) return unposted(deps, tx, data, resource, posted.value);
 }
 
-/** D-05: the presence question in the workers channel, then the managers' notice saying whether it went out. */
+/**
+ * D-05: the presence question in the workers channel, then the managers' notice saying whether it went out. LO-09:
+ * decided again first, for the day the tick escalated on (the person may have clocked in, come online or asked for
+ * that day off since); when they no longer may be missing only the managers are told.
+ */
 const presence: StepHandler = async (deps, tx, data) => {
   const q = await escalatedQuestion(tx, data);
   if (!q) return;
   const settings = await readHrSettingsRow(tx);
   const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+  const userId = q.person.userId;
+  const stillMissing =
+    userId !== null &&
+    (await mayBeMissing(tx, { id: q.person.id, userId }, localDateOf(q.escalatedAt, q.person.zone), () =>
+      deps.online.onlineUserIds(data.organizationId).catch(() => null),
+    ));
   const askedTeam =
-    agentId !== null && q.person.userId !== null
+    agentId !== null && userId !== null && stillMissing
       ? await askTeam(deps, tx, data, {
           questionId: q.id,
-          userId: q.person.userId,
+          userId,
           agentId,
           workersId: settings?.workersConversationId ?? null,
         })
