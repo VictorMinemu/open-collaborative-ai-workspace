@@ -259,7 +259,7 @@ describe("HR onboarding queues", () => {
     expect(schema.safeParse(noInvitation).success).toBe(false);
   });
 
-  it("hr.onboarding_notify carries ids and one of three steps", () => {
+  it("hr.onboarding_notify carries ids and one of four steps", () => {
     const schema = JOB_QUEUES["hr.onboarding_notify"];
     const data = {
       organizationId: randomUUID(),
@@ -269,7 +269,7 @@ describe("HR onboarding queues", () => {
       userId: randomUUID(),
     } as const;
     expect(schema.parse(data)).toEqual(data);
-    for (const step of ["profile_ask", "profile_status"] as const) {
+    for (const step of ["profile_ask", "profile_status", "revoke_invite"] as const) {
       expect(schema.safeParse({ ...data, step, proposalId: null, userId: null }).success, step).toBe(true);
     }
     expect(schema.safeParse({ ...data, step: "email" }).success).toBe(false);

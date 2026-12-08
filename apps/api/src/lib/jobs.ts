@@ -140,7 +140,7 @@ export const JOB_QUEUES = {
   "hr.onboarding_notify": z
     .object({
       organizationId: Id,
-      step: z.enum(["invite", "profile_ask", "profile_status"]),
+      step: z.enum(["invite", "profile_ask", "profile_status", "revoke_invite"]),
       personId: Id,
       proposalId: Id.nullable(),
       userId: Id.nullable(),

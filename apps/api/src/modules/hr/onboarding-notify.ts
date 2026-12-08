@@ -474,10 +474,62 @@ const profileStatusStep: Step = async (deps, data) => {
   });
 };
 
+/**
+ * Code review WR-10: the `revoke_invite` step, enqueued when a person with a stored invitation and no account becomes
+ * `left` (`patchPerson`). Re-read now: still left, still no account, still that invitation. A pending invitation is
+ * revoked on the auth plane as the manager who set them left (else the invitation's inviter); then the person forgets
+ * it and `hr.invite_revoked { personId, invitationId }` is audited (ids only). A person brought back before this runs
+ * keeps their invitation.
+ */
+const revokeInviteStep: Step = async (deps, data) => {
+  const tenant = { organizationId: data.organizationId, userId: null };
+  const person = await deps.core.db.withTenant(tenant, (tx) => findPerson(tx, data.personId));
+  if (person?.status !== "left" || person.userId !== null || !person.invitationId) return;
+  const invitationId = person.invitationId;
+  const auth = (userId: string): AuthContext => ({
+    organizationId: data.organizationId,
+    userId,
+    sessionId: "",
+    name: "",
+    email: "",
+    clientKind: "web",
+  });
+  let live: Invitation | null = null;
+  try {
+    live = await deps.invitations.getInvitation(auth(data.userId ?? ""), invitationId);
+  } catch (err) {
+    if (!(err instanceof HttpError && err.statusCode === 404)) throw err;
+  }
+  const actor = data.userId ?? live?.inviterId ?? null;
+  if (live?.status === "pending" && actor) await revokeUnheld(deps.invitations, auth(actor), invitationId);
+  await deps.core.db.withTenant(tenant, async (tx) => {
+    const [row] = await tx
+      .update(hrPeople)
+      .set({ invitationId: null, inviteExpiresAt: null })
+      .where(
+        and(
+          eq(hrPeople.id, person.id),
+          eq(hrPeople.invitationId, invitationId),
+          eq(hrPeople.status, "left"),
+          isNull(hrPeople.userId),
+        ),
+      )
+      .returning({ id: hrPeople.id });
+    if (!row) return;
+    await deps.core.audit.record(tx, {
+      action: "hr.invite_revoked",
+      resourceType: "hr_person",
+      resourceId: row.id,
+      metadata: { personId: row.id, invitationId },
+    });
+  });
+};
+
 const STEPS: Record<StepName, Step> = {
   invite: inviteStep,
   profile_ask: profileAskStep,
   profile_status: profileStatusStep,
+  revoke_invite: revokeInviteStep,
 };
 
 /** The `hr.onboarding_notify` job (see the file comment). */

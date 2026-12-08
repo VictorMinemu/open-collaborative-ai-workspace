@@ -337,6 +337,17 @@ export async function patchPerson(
     resourceId: row.id,
     metadata: { personId: row.id, changed: changed.sort() },
   });
+  // Code review WR-10: a person who left keeps no live invitation. The revoke runs on the auth plane, so it is its own
+  // job step after this commits (`onboarding-notify.ts`); until then the accept hook links no person who left.
+  if (updated.status === "left" && updated.userId === null && updated.invitationId !== null) {
+    await core.jobs.sendInTx(tx, "hr.onboarding_notify", {
+      organizationId: tenantOf(tx).organizationId,
+      step: "revoke_invite",
+      personId: row.id,
+      proposalId: null,
+      userId: actorUserId,
+    });
+  }
   await rebuildProposedMonths(core, tx, null);
   return toPerson(updated, (await groupIdsOf(tx, [row.id])).get(row.id) ?? []);
 }
