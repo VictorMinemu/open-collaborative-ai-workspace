@@ -1,6 +1,9 @@
-import type { HrCalendar, HrSettings } from "@ocw/contracts";
+import type { HrCalendar, HrGroup, HrSettings } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { GroupForm, scheduleBody, scheduleDraftOf, schedulePatch } from "./group-dialog";
+import { emptyPersonDraft, PersonForm, personRequest } from "./person-dialog";
+import { AddChangeForm, emptyTermsDraft, termsBody } from "./terms-dialog";
 import {
   ClockFromView,
   TimeCardView,
@@ -331,5 +334,168 @@ describe("TimeSettingsView", () => {
     expect(html).toContain('data-testid="hr-workers-channel"');
     expect(html).toContain('data-testid="hr-clock-from"');
     expect(text(html)).toContain("Workers channel");
+  });
+});
+
+// ── Task 2: working weeks, zones and weekly hours (D-22, D-23, PD-16, PD-28) ─────────────────────────────────────────
+
+const group = (p: Partial<HrGroup> = {}): HrGroup => ({
+  id: ID(40),
+  name: "Spain",
+  defaultRouteId: null,
+  timePolicy: "deduct",
+  currency: "EUR",
+  ladder: [],
+  archivedAt: null,
+  workDays: [1, 2, 3, 4, 5],
+  dailyMinutes: 480,
+  calendarId: null,
+  ...p,
+});
+
+describe("GroupForm schedule", () => {
+  const render = (g?: HrGroup) =>
+    renderToStaticMarkup(
+      <GroupForm
+        group={g}
+        routes={[]}
+        calendars={calendars}
+        saving={false}
+        error={null}
+        onSubmit={() => {}}
+      />,
+    );
+  const checked = (html: string, id: string) =>
+    new RegExp(`<input[^>]*id="${id}"[^>]*checked=""|<input[^>]*checked=""[^>]*id="${id}"`).test(html);
+
+  it("seven labelled working-day checkboxes, Mon–Fri by default", () => {
+    const html = render();
+    expect(text(html)).toContain("Working days");
+    const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    days.forEach((d, i) => {
+      expect(labelFor(html, `hr-group-day-${i + 1}`)).toBe(d);
+    });
+    expect(days.map((_, i) => checked(html, `hr-group-day-${i + 1}`))).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(text(html)).toContain("Used to spot missing days and, on 'deduct' groups, to deduct them");
+  });
+
+  it("hours per day as hours and minutes, 8 h by default", () => {
+    const html = render();
+    expect(text(html)).toContain("Hours per day");
+    expect(labelFor(html, "hr-group-daily-hours")).toBe("Hours");
+    expect(labelFor(html, "hr-group-daily-minutes")).toBe("Minutes");
+    expect(html).toMatch(/id="hr-group-daily-hours"[^>]*value="8"|value="8"[^>]*id="hr-group-daily-hours"/);
+    expect(html).toMatch(
+      /id="hr-group-daily-minutes"[^>]*value="0"|value="0"[^>]*id="hr-group-daily-minutes"/,
+    );
+  });
+
+  it("a holiday calendar select with None and the live calendars, the group's selected", () => {
+    const html = render(group({ calendarId: ID(20), workDays: [1, 2, 3, 4, 5, 6], dailyMinutes: 450 }));
+    expect(labelFor(html, "hr-group-calendar")).toBe("Holiday calendar");
+    expect(html).toContain(`<option value="${ID(20)}" selected="">Spain</option>`);
+    expect(text(html.match(/<select[^>]*id="hr-group-calendar"[\s\S]*?<\/select>/)?.[0] ?? "")).toContain(
+      "None",
+    );
+    expect(checked(html, "hr-group-day-6")).toBe(true);
+    expect(html).toMatch(/id="hr-group-daily-hours"[^>]*value="7"|value="7"[^>]*id="hr-group-daily-hours"/);
+    expect(html).toMatch(
+      /id="hr-group-daily-minutes"[^>]*value="30"|value="30"[^>]*id="hr-group-daily-minutes"/,
+    );
+  });
+
+  it("scheduleBody sends workDays ascending, dailyMinutes and calendarId; refuses in words", () => {
+    expect(scheduleBody({ workDays: [5, 1, 3], hours: "7", minutes: "30", calendarId: ID(20) })).toEqual({
+      ok: true,
+      body: { workDays: [1, 3, 5], dailyMinutes: 450, calendarId: ID(20) },
+    });
+    expect(scheduleBody({ workDays: [], hours: "8", minutes: "0", calendarId: null })).toEqual({
+      ok: false,
+      error: "Pick at least one working day.",
+    });
+    expect(scheduleBody({ workDays: [1], hours: "0", minutes: "0", calendarId: null })).toEqual({
+      ok: false,
+      error: "Hours per day must be between 1 minute and 24 hours.",
+    });
+    expect(scheduleBody({ workDays: [1], hours: "eight", minutes: "0", calendarId: null })).toEqual({
+      ok: false,
+      error: "Hours per day must be whole hours and minutes, like 8 and 0.",
+    });
+  });
+
+  it("schedulePatch sends only what changed against the stored group", () => {
+    const g = group();
+    const same = scheduleBody(scheduleDraftOf(g));
+    expect(same.ok && schedulePatch(g, same.body)).toEqual({});
+    const changed = scheduleBody({ ...scheduleDraftOf(g), workDays: [1, 2, 3, 4], calendarId: ID(21) });
+    expect(changed.ok && schedulePatch(g, changed.body)).toEqual({
+      workDays: [1, 2, 3, 4],
+      calendarId: ID(21),
+    });
+  });
+});
+
+describe("PersonForm time zone", () => {
+  it("offers the organization's zone by default, named", () => {
+    const html = renderToStaticMarkup(
+      <PersonForm
+        members={[]}
+        groups={[]}
+        routes={[]}
+        orgTimeZone="Europe/Madrid"
+        saving={false}
+        error={null}
+        onSubmit={() => {}}
+      />,
+    );
+    expect(labelFor(html, "hr-person-zone")).toBe("Time zone");
+    expect(html).toContain('<option value="" selected="">Same as the organization (Europe/Madrid)</option>');
+    expect(text(html)).toContain("morning check");
+  });
+
+  it("personRequest sends timeZone only when one is chosen", () => {
+    const base = { ...emptyPersonDraft(), displayName: "Dana Placeholder" };
+    const plain = personRequest(base);
+    expect(plain.ok && "timeZone" in plain.person).toBe(false);
+    const zoned = personRequest({ ...base, timeZone: "America/Bogota" });
+    expect(zoned.ok && zoned.person.timeZone).toBe("America/Bogota");
+  });
+});
+
+describe("Terms weekly hours", () => {
+  const draft = emptyTermsDraft({ effectiveFrom: "2027-01-01", amount: "1000" });
+
+  it("Add change has an optional, labelled Weekly hours field that says what it affects", () => {
+    const html = renderToStaticMarkup(
+      <AddChangeForm
+        routes={[]}
+        today="2026-12-07"
+        initialCurrency="EUR"
+        saving={false}
+        error={null}
+        onSubmit={() => {}}
+      />,
+    );
+    expect(labelFor(html, "hr-terms-weekly")).toBe("Weekly hours (if different from the group)");
+    expect(text(html)).toContain("Spread over the group's working days");
+  });
+
+  it("termsBody: empty sends nothing for the field; hours become minutes; a non-number is refused", () => {
+    const empty = termsBody(draft);
+    expect(empty.ok && "weeklyMinutes" in empty.body).toBe(false);
+    const set = termsBody({ ...draft, weeklyHours: "37,5" });
+    expect(set.ok && set.body.weeklyMinutes).toBe(2250);
+    expect(termsBody({ ...draft, weeklyHours: "lots" })).toEqual({
+      ok: false,
+      error: "Weekly hours must be a number of hours, like 37.5.",
+    });
   });
 });
