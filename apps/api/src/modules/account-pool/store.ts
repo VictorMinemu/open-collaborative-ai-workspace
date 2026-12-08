@@ -196,10 +196,7 @@ export interface NewPoolAccount {
   /** Set when the id must exist before the row (a token sealed to it). */
   id?: string;
   provider: PoolProvider;
-  /**
-   * The kinds the `kind` column stores today. 07.18.1: `server_chatgpt` is in the contract already; the column takes it
-   * with the phase's one migration (plan 05), and this type widens with the column.
-   */
+  /** The kinds the `kind` column stores (07.18.1's `model_proxy` migration added `server_chatgpt`). */
   kind: (typeof accountPoolAccounts.$inferInsert)["kind"];
   label: string;
   origin?: PoolAccountOrigin;

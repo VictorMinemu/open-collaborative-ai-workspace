@@ -1490,6 +1490,12 @@ export const devices = appSchema.table(
      * own hello.
      */
     promptFilesVersion: integer("prompt_files_version"),
+    /**
+     * Phase 07.18.1 (D-02, ADR-0055): the model proxy version the daemon supports (`hello.modelProxy`); null = a daemon
+     * on the 07.18 path, which never gets a proxy account or a `server_chatgpt` account. Written only from the device's
+     * own hello, never from a web route.
+     */
+    modelProxyVersion: integer("model_proxy_version"),
   },
   (t) => [
     index("devices_org_idx").on(t.organizationId),
@@ -1504,6 +1510,10 @@ export const devices = appSchema.table(
     check(
       "devices_prompt_files_version_ck",
       sql`${t.promptFilesVersion} is null or ${t.promptFilesVersion} between 1 and 100`,
+    ),
+    check(
+      "devices_model_proxy_version_ck",
+      sql`${t.modelProxyVersion} is null or ${t.modelProxyVersion} between 1 and 100`,
     ),
     modeCheck("devices_share_max_mode_ck", t.shareMaxMode),
     check("devices_host_kind_ck", sql`${t.hostKind} in ('desktop','service')`),
@@ -1696,13 +1706,16 @@ export const accountPoolAccounts = appSchema.table(
     id: id(),
     organizationId: orgId(),
     provider: text("provider", { enum: POOL_PROVIDERS }).notNull(),
-    kind: text("kind", { enum: ["token", "device_slot", "cell_profile"] }).notNull(),
+    kind: text("kind", { enum: ["token", "device_slot", "cell_profile", "server_chatgpt"] }).notNull(),
     label: text("label").notNull(),
     enabled: boolean("enabled").notNull().default(true),
     /** The admin's order (ascending); ties by `created_at`, then id (PD-07). */
     priority: integer("priority").notNull().default(0),
     weight: integer("weight").notNull().default(1),
-    /** `token` only: the sealed `pool_token` secret. Deleted with the account's removal (PD-25). */
+    /**
+     * `token` and `server_chatgpt`: the sealed `pool_token` secret; for `server_chatgpt` (07.18.1 D-03, D-08) it holds the
+     * Sign in with ChatGPT token bundle sealed with the pool AAD. Deleted with the account's removal (PD-25).
+     */
     secretId: uuid("secret_id"),
     /** `device_slot` only: the device whose Codex home holds the sign-in; deleting the device deletes the row. */
     deviceId: uuid("device_id"),
@@ -1729,10 +1742,14 @@ export const accountPoolAccounts = appSchema.table(
     // 07.13.1.1.1 (D-06, D-07, D-08; ADR-0048): the credential's real health.
     /**
      * When the credential expires. Claude token: sealing time + its lifetime; ChatGPT cell profile: OpenClaw's stored
-     * expiry as the cell reports it; device slot: null. A token row without it is read as `created_at + 365 days`.
+     * expiry as the cell reports it; server-held ChatGPT (07.18.1): the access token's expiry; device slot: null. A token
+     * row without it is read as `created_at + 365 days`.
      */
     credentialExpiresAt: ts("credential_expires_at"),
-    /** The last refresh that succeeded, as its holder (the cell, the device) reported it. */
+    /**
+     * The last refresh that succeeded, as its holder (the cell, the device) reported it; for a server-held ChatGPT
+     * account (07.18.1), the server's own last refresh.
+     */
     lastRefreshAt: ts("last_refresh_at"),
     /** Consecutive transient refresh failures; reset by any success. */
     refreshFailures: integer("refresh_failures").notNull().default(0),
@@ -1768,7 +1785,10 @@ export const accountPoolAccounts = appSchema.table(
       .where(sql`removed_at is null`),
     index("account_pool_accounts_org_provider_idx").on(t.organizationId, t.provider, t.priority),
     check("account_pool_accounts_provider_ck", sql`${t.provider} in (${sqlList(POOL_PROVIDERS)})`),
-    check("account_pool_accounts_kind_ck", sql`${t.kind} in ('token','device_slot','cell_profile')`),
+    check(
+      "account_pool_accounts_kind_ck",
+      sql`${t.kind} in ('token','device_slot','cell_profile','server_chatgpt')`,
+    ),
     check("account_pool_accounts_origin_ck", sql`${t.origin} in ('admin','device_cli','adopted')`),
     check("account_pool_accounts_credential_state_ck", sql`${t.credentialState} in ('ok','needs_sign_in')`),
     check(
@@ -1795,13 +1815,14 @@ export const accountPoolAccounts = appSchema.table(
       "account_pool_accounts_expiry_warned_days_ck",
       sql`${t.expiryWarnedDays} is null or ${t.expiryWarnedDays} in (30, 7)`,
     ),
-    // Kind ↔ provider ↔ columns. A removed token may have lost its secret (PD-25).
+    // Kind ↔ provider ↔ columns. A removed token or server-held ChatGPT account may have lost its secret (PD-25).
     check(
       "account_pool_accounts_shape_ck",
       sql`case ${t.kind}
         when 'token' then ${t.provider} = 'claude' and ${t.deviceId} is null and ${t.cellProfileId} is null and (${t.secretId} is not null or ${t.removedAt} is not null)
         when 'device_slot' then ${t.provider} = 'chatgpt' and ${t.deviceId} is not null and ${t.slotId} is not null
         when 'cell_profile' then ${t.provider} = 'chatgpt' and ${t.cellProfileId} is not null
+        when 'server_chatgpt' then ${t.provider} = 'chatgpt' and ${t.deviceId} is null and ${t.slotId} is null and ${t.cellProfileId} is null and (${t.secretId} is not null or ${t.removedAt} is not null)
         else false end`,
     ),
   ],
@@ -2721,7 +2742,12 @@ export const aiUsageRecords = appSchema.table(
      * (a Work Zone session's memory summary, paid by the session's owner) are not chat generations: they carry the
      * `subject_id` they were made for (the automation run, the work session) instead of a generation and conversation.
      */
-    kind: text("kind", { enum: ["chat", "title", "digest", "session_summary"] }).notNull(),
+    /**
+     * Phase 07.18.1 (D-10, ADR-0055): `work_zone` is one record per upstream generation of a proxied Work Zone request
+     * (recorded, not billed). Its `subject_id` is a server-minted id per upstream request, it carries the work session
+     * and the pool account it ran on, and never any content.
+     */
+    kind: text("kind", { enum: ["chat", "title", "digest", "session_summary", "work_zone"] }).notNull(),
     requesterUserId: uuid("requester_user_id").notNull(),
     /** Set for `chat` and `title`; null for the Phase 07.6 kinds. */
     conversationId: uuid("conversation_id"),
@@ -2739,6 +2765,10 @@ export const aiUsageRecords = appSchema.table(
     createdAt: createdAt(),
     /** Phase 07.6: what a `digest` / `session_summary` record was made for (an automation run, a work session). */
     subjectId: uuid("subject_id"),
+    /** Phase 07.18.1 (D-10): `work_zone` only, the work session the proxied request served (an id, no foreign key). */
+    workSessionId: uuid("work_session_id"),
+    /** Phase 07.18.1 (D-10): `work_zone` only, the pool account the upstream request ran on (an id, no foreign key). */
+    poolAccountId: uuid("pool_account_id"),
   },
   (t) => [
     uniqueIndex("ai_usage_records_generation_kind_uq").on(t.generationId, t.kind),
@@ -2748,14 +2778,18 @@ export const aiUsageRecords = appSchema.table(
       .where(sql`subject_id is not null`),
     index("ai_usage_records_org_time_idx").on(t.organizationId, t.createdAt),
     index("ai_usage_records_requester_time_idx").on(t.organizationId, t.requesterUserId, t.createdAt),
+    /** Phase 07.18.1 (D-10): a work session's proxied usage, in time order. */
+    index("ai_usage_records_work_session_idx").on(t.organizationId, t.workSessionId, t.createdAt),
     /**
      * Phase 07.6 (P-16): two shapes. Chat and title records keep their generation and conversation (unchanged); the
-     * new kinds carry a subject and no generation.
+     * new kinds carry a subject and no generation. Phase 07.18.1 (D-10): a third, `work_zone`, carries a subject and a
+     * work session and no generation or conversation.
      */
     check(
       "ai_usage_records_kind_check",
       sql`(${t.kind} in ('chat','title') and ${t.generationId} is not null and ${t.conversationId} is not null)
-        or (${t.kind} in ('digest','session_summary') and ${t.subjectId} is not null and ${t.generationId} is null)`,
+        or (${t.kind} in ('digest','session_summary') and ${t.subjectId} is not null and ${t.generationId} is null)
+        or (${t.kind} = 'work_zone' and ${t.subjectId} is not null and ${t.workSessionId} is not null and ${t.generationId} is null and ${t.conversationId} is null)`,
     ),
   ],
 );
