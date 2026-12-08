@@ -2059,11 +2059,28 @@ received, and history goes in and out as Excel.
   4. Due raise steps become proposals before the calc day
   5. Proven by real-PostgreSQL tests and a CI e2e with `0721-*` screenshots; STATUS and release notes updated
 
-**Plans:** 0 plans
+**Plans:** 18 plans (7 waves)
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.21 to break down)
+- [ ] 07.21-01-PLAN.md — W1: contracts hub: profile fields and completeness, hire/onboarding/invite, receipts, agenda settings, import-shared vocabulary
+- [ ] 07.21-02-PLAN.md — W1: the one migration: profile versions, imports, templates, agenda runs, receipt columns + recipient-only trigger, invitation columns, imported months; queues; Semgrep
+- [ ] 07.21-03-PLAN.md — W2: TRACER: hire card → Confirm → active person → standard invitation → sign-up → person linked by invitation id
+- [ ] 07.21-04-PLAN.md — W2: import contracts: mapping by header, normalizers, pure preview builder, canonical form, explanation (property-tested)
+- [ ] 07.21-05-PLAN.md — W2: profile service (versions, panel routes, `hr.profile_confirm`) and agenda settings (raise lead days, route chase day, preset A fields)
+- [ ] 07.21-06-PLAN.md — W2: `ocw_hr_profile` tool contracts + plugin (fourteen HR tools) and HR guidance for hires and profiles
+- [ ] 07.21-07-PLAN.md — W3: the onboarding conversation: welcome DM on link, `ocw_hr_profile` API, managers told complete or missing
+- [ ] 07.21-08-PLAN.md — W3: exceljs 4.4.0 (legitimacy, licence, overrides) and the bounded child-process workbook reader
+- [ ] 07.21-09-PLAN.md — W3: receipts API: `hr.payout_receipt` asked on paid, problem → question + notices, panel answer and image route, counts
+- [ ] 07.21-10-PLAN.md — W3: the agenda in the time tick: chase to payers/intermediaries only, receipt reminders, raise proposals before the calc day, no self-decisions
+- [ ] 07.21-11-PLAN.md — W3: web: My HR › Profile, Settings › Profile fields and Agenda, route chase day
+- [ ] 07.21-12-PLAN.md — W5: invitations from People end to end: onboarding view, Invite / Resend / Email it, onboarding column, manager profile edit
+- [ ] 07.21-13-PLAN.md — W4: Excel export end to end: managers-only route and the Month's Export to Excel
+- [ ] 07.21-14-PLAN.md — W4: import API: upload (DM or direct), templates, preview + hash + agent explanation, apply, imported-month guards
+- [ ] 07.21-15-PLAN.md — W4: web receipts: My HR answer and problem dialog, Month "received x of n"
+- [ ] 07.21-16-PLAN.md — W5: web: People › Import wizard (upload → match → names → preview → Confirm)
+- [ ] 07.21-17-PLAN.md — W6: CI e2e `hr-onboarding.spec.ts` with `0721-*` screenshots (390/1440, both themes) and CI wiring
+- [ ] 07.21-18-PLAN.md — W7: ADR-0056, AGENTS.md HR row, STATUS, v0.6.0 release notes draft, CODEOWNERS, VALIDATION, ticks, phase gate
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
