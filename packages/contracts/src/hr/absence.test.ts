@@ -3,16 +3,22 @@ import {
   absenceBalance,
   absenceUnits,
   absenceWorkingDays,
+  balanceYearBounds,
+  balanceYearOf,
+  entitlementHalves,
   formatHalves,
   HR_BUILTIN_ABSENCE_TYPES,
   HrAbsence,
+  HrAbsenceCalendar,
   HrAbsenceCreate,
+  HrAbsenceListItem,
   HrAbsencePolicy,
   HrAbsencePolicyPut,
   HrAbsencePreview,
   HrAbsenceTypeCreate,
   HrAbsenceTypePatch,
   HrBalance,
+  HrMyAbsences,
 } from "./absence";
 
 /**
@@ -259,5 +265,217 @@ describe("absence record and preview DTOs", () => {
       ],
     };
     expect(HrAbsencePreview.parse(preview)).toEqual(preview);
+  });
+});
+
+describe("balance years (PD-14)", () => {
+  it("labels a balance year by the year it starts in", () => {
+    expect(balanceYearOf("2027-03-15", 4)).toBe(2026);
+    expect(balanceYearOf("2027-04-01", 4)).toBe(2027);
+    expect(balanceYearOf("2027-03-15", 1)).toBe(2027);
+    expect(balanceYearOf("2027-12-31", 1)).toBe(2027);
+  });
+
+  it("bounds a balance year", () => {
+    expect(balanceYearBounds(2026, 4)).toEqual({ first: "2026-04-01", last: "2027-03-31" });
+    expect(balanceYearBounds(2026, 1)).toEqual({ first: "2026-01-01", last: "2026-12-31" });
+    expect(balanceYearBounds(2027, 3)).toEqual({ first: "2027-03-01", last: "2028-02-29" });
+  });
+});
+
+describe("entitlementHalves (PD-14)", () => {
+  const always = { startDate: null, endDate: null };
+  const base = {
+    daysPerYearHalves: 44,
+    yearStartMonth: 1,
+    year: 2026,
+    asOf: "2026-04-15",
+    employment: always,
+  };
+
+  it("accrues monthly per completed month and grants upfront at once", () => {
+    expect(entitlementHalves({ ...base, accrual: "monthly" })).toBe(Math.floor((44 * 3) / 12));
+    expect(entitlementHalves({ ...base, accrual: "monthly", asOf: "2026-03-31" })).toBe(
+      Math.floor((44 * 3) / 12),
+    );
+    expect(entitlementHalves({ ...base, accrual: "monthly", asOf: "2025-12-31" })).toBe(0);
+    expect(entitlementHalves({ ...base, accrual: "monthly", asOf: "2027-06-01" })).toBe(44);
+    expect(entitlementHalves({ ...base, accrual: "upfront" })).toBe(44);
+  });
+
+  it("counts months from the balance year's start month", () => {
+    const april = { ...base, yearStartMonth: 4, accrual: "monthly" as const };
+    expect(entitlementHalves({ ...april, asOf: "2026-07-15" })).toBe(Math.floor((44 * 3) / 12));
+  });
+
+  it("prorates joiners and leavers by months employed (a month counts when employed at least half of it)", () => {
+    const upfront = { ...base, accrual: "upfront" as const };
+    expect(entitlementHalves({ ...upfront, employment: { startDate: "2026-07-01", endDate: null } })).toBe(
+      22,
+    );
+    expect(entitlementHalves({ ...upfront, employment: { startDate: "2026-07-02", endDate: null } })).toBe(
+      22,
+    );
+    expect(entitlementHalves({ ...upfront, employment: { startDate: "2026-07-17", endDate: null } })).toBe(
+      Math.floor((44 * 5) / 12),
+    );
+    expect(entitlementHalves({ ...upfront, employment: { startDate: null, endDate: "2026-09-30" } })).toBe(
+      33,
+    );
+    expect(entitlementHalves({ ...upfront, employment: { startDate: null, endDate: "2025-12-31" } })).toBe(0);
+    expect(entitlementHalves({ ...upfront, employment: { startDate: "2027-01-01", endDate: null } })).toBe(0);
+    const monthly = { ...base, accrual: "monthly" as const, asOf: "2026-06-15" };
+    expect(entitlementHalves({ ...monthly, employment: { startDate: "2026-03-01", endDate: null } })).toBe(
+      11,
+    );
+  });
+});
+
+describe("absenceBalance: monthly, joiners and carry-over (PD-14)", () => {
+  const policy = {
+    daysPerYearHalves: 44,
+    accrual: "upfront" as const,
+    carryOverCapHalves: 10,
+    yearStartMonth: 1,
+  };
+  const noCap = { ...policy, carryOverCapHalves: null };
+  const base = {
+    typeKey: "vacation",
+    year: 2026,
+    asOf: "2026-04-15",
+    employment: { startDate: "2020-01-01", endDate: null },
+    previousApprovedHalves: 44,
+    approvedHalves: 0,
+    requestedHalves: 0,
+  };
+  const carry = (b: HrBalance) => (b.set ? b.carryHalves : null);
+
+  it("caps the carry, carries the whole unused part without a cap and nothing when overdrawn", () => {
+    expect(carry(absenceBalance({ ...base, policy, previousApprovedHalves: 10 }))).toBe(10);
+    expect(carry(absenceBalance({ ...base, policy: noCap, previousApprovedHalves: 10 }))).toBe(34);
+    expect(carry(absenceBalance({ ...base, policy, previousApprovedHalves: 60 }))).toBe(0);
+  });
+
+  it("never chains carry two years back: the previous year's own carry is not carried again", () => {
+    // 2025 had 44 plus whatever 2024 carried; 50 taken in 2025 leaves nothing of 2025's own entitlement.
+    expect(carry(absenceBalance({ ...base, policy: noCap, previousApprovedHalves: 50 }))).toBe(0);
+  });
+
+  it("uses the monthly accrual as of the date and keeps requests apart", () => {
+    const balance = absenceBalance({
+      ...base,
+      policy: { ...policy, accrual: "monthly" },
+      approvedHalves: 4,
+      requestedHalves: 2,
+    });
+    expect(balance).toMatchObject({
+      set: true,
+      entitlementHalves: 11,
+      carryHalves: 0,
+      remainingHalves: 7,
+      afterRequestedHalves: 5,
+    });
+  });
+
+  it("prorates a joiner's year and carries their prorated first year", () => {
+    const joiner = {
+      ...base,
+      employment: { startDate: "2026-07-01", endDate: null },
+      previousApprovedHalves: 0,
+    };
+    expect(absenceBalance({ ...joiner, policy })).toMatchObject({ entitlementHalves: 22, carryHalves: 0 });
+    const next = absenceBalance({ ...joiner, policy: noCap, year: 2027, asOf: "2027-02-01" });
+    expect(next).toMatchObject({ entitlementHalves: 44, carryHalves: 22, remainingHalves: 66 });
+  });
+});
+
+describe("absence views", () => {
+  const absence = {
+    id: uuid(1),
+    personId: uuid(2),
+    typeKey: "vacation",
+    from: "2026-03-02",
+    to: "2026-03-06",
+    halfStart: false,
+    halfEnd: false,
+    note: "",
+    status: "approved",
+    via: "manager",
+    tainted: false,
+    requestedBy: { userId: uuid(3), agentId: null, label: "Manager" },
+    decidedBy: { userId: uuid(3), label: "Manager" },
+    decidedAt: "2026-02-20T10:00:00.000Z",
+    workingHalves: 10,
+    approvalId: null,
+    createdAt: "2026-02-20T10:00:00.000Z",
+  };
+  const balance = absenceBalance({
+    typeKey: "vacation",
+    year: 2026,
+    asOf: "2026-02-20",
+    policy: { daysPerYearHalves: 44, accrual: "upfront", carryOverCapHalves: null, yearStartMonth: 1 },
+    employment: { startDate: null, endDate: null },
+    approvedHalves: 10,
+    requestedHalves: 0,
+    previousApprovedHalves: 44,
+  });
+
+  it("round-trips My time off", () => {
+    const mine = {
+      year: 2026,
+      types: [{ key: "vacation", label: "Vacation", paid: "terms", builtIn: true, archivedAt: null }],
+      balances: [balance],
+      absences: [absence],
+    };
+    expect(HrMyAbsences.parse(mine)).toEqual(mine);
+    expect(() => HrMyAbsences.parse({ ...mine, balances: Array(13).fill(balance) })).toThrow();
+  });
+
+  it("round-trips a list item with its balance after and team overlap", () => {
+    const item = {
+      ...absence,
+      status: "requested",
+      displayName: "Member One",
+      balanceAfter: balance,
+      teamOverlap: [
+        {
+          personId: uuid(5),
+          displayName: "Member Two",
+          from: "2026-03-04",
+          to: "2026-03-04",
+          status: "approved",
+        },
+      ],
+    };
+    expect(HrAbsenceListItem.parse(item)).toEqual(item);
+    expect(() => HrAbsenceListItem.parse({ ...item, extra: 1 })).toThrow();
+  });
+
+  it("round-trips a team calendar month", () => {
+    const calendar = {
+      month: "2026-03",
+      days: Array.from({ length: 31 }, (_, i) => `2026-03-${String(i + 1).padStart(2, "0")}`),
+      people: [
+        {
+          personId: uuid(2),
+          displayName: "Member One",
+          calendarId: uuid(9),
+          entries: [
+            {
+              absenceId: uuid(1),
+              typeKey: "vacation",
+              from: "2026-03-02",
+              to: "2026-03-06",
+              halfStart: false,
+              halfEnd: false,
+              status: "approved",
+            },
+          ],
+        },
+      ],
+      holidays: [{ calendarId: uuid(9), date: "2026-03-19", name: "Local holiday" }],
+    };
+    expect(HrAbsenceCalendar.parse(calendar)).toEqual(calendar);
+    expect(() => HrAbsenceCalendar.parse({ ...calendar, month: "2026-13" })).toThrow();
   });
 });
