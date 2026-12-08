@@ -80,8 +80,9 @@ const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 /**
  * Per-bearer behaviour registry: `set({ provider, bearer, behaviour, times? })` (returns an error message or null;
- * `times` absent = until reset), `clear()`, and `takeBehaviour(provider, headers)`, which returns the behaviour for
- * the request's bearer (`ok` when none) and uses up one of its `times`.
+ * `times` absent = until reset), `clear()`, and `takeBehaviour(provider, headers, only?)`, which returns the behaviour
+ * for the request's bearer (`ok` when none) and uses up one of its `times`; with `only`, a behaviour not listed there is
+ * neither returned nor used up (`ok`).
  */
 export function createUpstreamBehaviours() {
   const entries = new Map();
@@ -102,12 +103,13 @@ export function createUpstreamBehaviours() {
     clear() {
       entries.clear();
     },
-    takeBehaviour(provider, headers) {
+    takeBehaviour(provider, headers, only) {
       const bearer = bearerOf(headers);
       if (!bearer) return "ok";
       const key = `${provider}:${sha256(bearer)}`;
       const entry = entries.get(key);
       if (!entry) return "ok";
+      if (only && !only.includes(entry.behaviour)) return "ok";
       entry.remaining -= 1;
       if (entry.remaining <= 0) entries.delete(key);
       return entry.behaviour;

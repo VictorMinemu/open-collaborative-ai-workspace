@@ -31,6 +31,11 @@ import { createSseUsageParser, MAX_JSON_USAGE_BYTES, type ProxyUsage, usageFromJ
  *   with a `retry-after` capped at 60 seconds. A limit signalled inside a stream already partly sent
  *   (`classifyStreamEvent`) is never retried: the account cools and the session moves on once the stream ended.
  *   A transient answer cools nothing.
+ * - A dead credential (`auth_failed`) is confirmed first (review WR-05): the device chooses most of the upstream
+ *   request's headers, so before an account is retired organization-wide the server sends its own minimal probe
+ *   (`probe`: `GET /v1/models` with the account's credential and server-built headers only). Only a probe that also
+ *   answers 401 (or OpenAI's dead-sign-in codes) retires the account; otherwise the upstream answer passes through and
+ *   nothing is retired.
  */
 
 /** The largest non-2xx answer body read before it is passed through (an error envelope is a few hundred bytes). */
@@ -65,6 +70,22 @@ export interface ForwardFailover {
   next(caller: ProxyCaller, verdict: AccountVerdict, move: boolean): Promise<ProxyCaller | null>;
 }
 
+/**
+ * The server's own confirmation of a dead credential (review WR-05): a fixed URL (the provider's fixed host +
+ * `/v1/models`) and headers built only from the credential, never from the client's request.
+ */
+export interface AuthProbe {
+  url: string;
+  headers(credential: string): Headers;
+}
+
+/** The probe's egress policy: a small, bounded, non-streaming request. */
+export const MODEL_PROXY_PROBE_POLICY: EgressPolicy = {
+  requireHttps: true,
+  timeoutMs: 15_000,
+  maxBytes: MAX_ERROR_BODY_BYTES,
+};
+
 export interface ForwardInput {
   /** The egress guard of this API (`egressFor(core.env)`). */
   egress: Egress;
@@ -84,6 +105,11 @@ export interface ForwardInput {
   usage?: ForwardUsage;
   /** The account pool's failover (a session credential); absent = the upstream answer always passes through. */
   failover?: ForwardFailover;
+  /**
+   * Review WR-05: confirms an `auth_failed` verdict before the account is retired; absent = never confirmed (a dead
+   * credential report then passes through and retires nothing).
+   */
+  probe?: AuthProbe;
 }
 
 /**
@@ -258,6 +284,41 @@ const isAccountVerdict = (v: { kind: string }): v is AccountVerdict =>
   v.kind === "limited" || v.kind === "auth_failed";
 
 /**
+ * Review WR-05: whether the server's own probe confirms that `caller`'s credential is dead: a 401, or the provider's
+ * dead-credential verdict (`classifyUpstream`, e.g. OpenAI's not-eligible 403). Any other answer, a network failure or
+ * no probe at all is not a confirmation. Reads at most `MAX_ERROR_BODY_BYTES` of the answer; logs nothing of it.
+ */
+async function confirmDeadCredential(
+  input: Pick<ForwardInput, "egress" | "provider" | "probe">,
+  caller: ProxyCaller,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const probe = input.probe;
+  if (!probe) return false;
+  try {
+    const res = await input.egress.fetch(
+      probe.url,
+      { method: "GET", headers: probe.headers(caller.credential), ...(signal ? { signal } : {}) },
+      MODEL_PROXY_PROBE_POLICY,
+    );
+    const peeked = await peekBody(res.body, MAX_ERROR_BODY_BYTES);
+    await peeked.rest?.cancel().catch(() => {});
+    if (res.status === 401) return true;
+    return classifyUpstream(input.provider, res.status, res.headers, peeked.json).kind === "auth_failed";
+  } catch {
+    return false;
+  }
+}
+
+/** Logs an `auth_failed` the probe did not confirm (ids only). */
+function logUnconfirmed(req: FastifyRequest, caller: ProxyCaller): void {
+  req.log.info(
+    { sessionId: caller.session?.sessionId ?? null, accountId: caller.account.id },
+    "model proxy upstream auth failure not confirmed by the probe; passed through",
+  );
+}
+
+/**
  * Makes the upstream request and streams its answer back. Resolves with the reply once it was handed to Fastify
  * (the stream continues after that). An egress refusal before the upstream answered → 502 in the provider's envelope.
  * A plan limit or a dead credential before the first byte moves the request to the session's next account (at most
@@ -306,6 +367,12 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
     if (!isAccountVerdict(verdict) || !input.failover || !caller.session) break;
     // Pitfall 5: nothing of this answer went downstream yet; a client that left gets nothing more.
     if (reply.sent || abort.signal.aborted) break;
+    // Review WR-05: a dead credential is retired only when the server's own probe agrees.
+    if (verdict.kind === "auth_failed" && !(await confirmDeadCredential(input, caller, abort.signal))) {
+      logUnconfirmed(req, caller);
+      break;
+    }
+    if (reply.sent || abort.signal.aborted) break;
     const move = switches < POOL_LIMITS.switchesPerTurn;
     let next: ProxyCaller | null = null;
     try {
@@ -343,16 +410,27 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
             const verdict = late;
             if (!verdict) return;
             // The CLI saw the failure; the account cools and the session's next request goes to the next account.
-            failover.next(answered, verdict, true).catch((err: unknown) => {
-              req.log.warn(
-                {
-                  sessionId: answered.session?.sessionId ?? null,
-                  accountId: answered.account.id,
-                  code: (err as { code?: unknown } | null)?.code ?? null,
-                },
-                "model proxy failover failed",
-              );
-            });
+            // Review WR-05: a dead credential only once the server's own probe confirms it.
+            const confirmed =
+              verdict.kind === "auth_failed" ? confirmDeadCredential(input, answered) : Promise.resolve(true);
+            confirmed
+              .then((dead) => {
+                if (!dead) {
+                  logUnconfirmed(req, answered);
+                  return;
+                }
+                return failover.next(answered, verdict, true);
+              })
+              .catch((err: unknown) => {
+                req.log.warn(
+                  {
+                    sessionId: answered.session?.sessionId ?? null,
+                    accountId: answered.account.id,
+                    code: (err as { code?: unknown } | null)?.code ?? null,
+                  },
+                  "model proxy failover failed",
+                );
+              });
           },
         }
       : null;

@@ -18,13 +18,22 @@ export {
   refusalOfError,
 } from "./auth";
 export {
+  type AuthProbe,
   type ForwardFailover,
   forwardUpstream,
   MAX_ERROR_BODY_BYTES,
+  MODEL_PROXY_PROBE_POLICY,
   MODEL_PROXY_STREAM_POLICY,
   type StreamObserver,
 } from "./forward";
-export { anthropicUpstreamHeaders, OAUTH_BETA, openaiUpstreamHeaders, passBackHeaders } from "./headers";
+export {
+  anthropicProbeHeaders,
+  anthropicUpstreamHeaders,
+  OAUTH_BETA,
+  openaiProbeHeaders,
+  openaiUpstreamHeaders,
+  passBackHeaders,
+} from "./headers";
 export {
   type AccountVerdict,
   cappedRetryAfter,

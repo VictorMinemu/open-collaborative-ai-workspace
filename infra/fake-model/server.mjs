@@ -66,7 +66,9 @@
 //                     `-reset` (epoch s), `-representative-claim: five_hour`, `retry-after: 30`; OpenAI 429
 //                     `subscription_sharing_usage_limit_exceeded`
 //       throttle_429  a transient 429 (`retry-after: 1`, never `unified-status: rejected`)
-//       auth_401      Anthropic `authentication_error`; OpenAI `subscription_sharing_invalid_user`
+//       auth_401      Anthropic `authentication_error`; OpenAI `subscription_sharing_invalid_user`. A dead credential
+//                     is dead on `GET /v1/models` too (07.18.1 review WR-05: the proxy's confirmation probe), so that
+//                     route uses up one of its `times`; every other behaviour leaves `GET /v1/models` alone
 //       slow_stream   keep-alives (`event: ping`; OpenAI `: ping` comments) every 100 ms for 2 s before the content
 //       hold_open     keep-alives every 100 ms until the client disconnects; that request's report then has
 //                     `aborted: true` (it is `false` while held)
@@ -947,6 +949,26 @@ export function createFakeModelServer(opts = {}) {
         }
       }
       if (req.method === "GET" && url.pathname === "/v1/models") {
+        const anthropicModelsRequest = Boolean(req.headers["anthropic-version"]);
+        const dead =
+          behaviours?.takeBehaviour(anthropicModelsRequest ? "anthropic" : "openai", req.headers, [
+            "auth_401",
+          ]) === "auth_401";
+        if (dead) {
+          report(anthropicModelsRequest ? "anthropic_models" : "models", req, url.pathname, null, {
+            query: url.search,
+          });
+          return anthropicModelsRequest
+            ? sendJson(res, 401, anthropicError("authentication_error", "Invalid authentication credentials"))
+            : sendJson(res, 401, {
+                error: {
+                  code: "subscription_sharing_invalid_user",
+                  type: "invalid_request_error",
+                  param: null,
+                  message: "The ChatGPT sign-in is no longer valid",
+                },
+              });
+        }
         if (fakeResponses?.isPlanBearer(req.headers)) {
           report("models", req, url.pathname, null, { query: url.search });
           return sendJson(res, 200, fakeResponses.planCatalog());

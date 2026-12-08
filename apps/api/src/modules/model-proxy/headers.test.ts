@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { anthropicUpstreamHeaders, OAUTH_BETA, openaiUpstreamHeaders, passBackHeaders } from "./headers";
+import {
+  anthropicProbeHeaders,
+  anthropicUpstreamHeaders,
+  OAUTH_BETA,
+  openaiProbeHeaders,
+  openaiUpstreamHeaders,
+  passBackHeaders,
+} from "./headers";
 
 /**
  * Phase 07.18.1-10 (D-06, ADR-0055): the pure header rules of the Anthropic proxy. Upstream headers are rebuilt from
@@ -197,6 +204,24 @@ describe("passBackHeaders (openai)", () => {
       "openai-version": "2020-10-01",
       "x-ratelimit-limit-requests": "100",
       "x-ratelimit-remaining-tokens": "9",
+    });
+  });
+});
+
+describe("probe headers (review WR-05): built from the credential only", () => {
+  it("Anthropic: the setup-token, the API version and the OAuth beta, nothing else", () => {
+    expect(Object.fromEntries(anthropicProbeHeaders(SETUP))).toEqual({
+      authorization: `Bearer ${SETUP}`,
+      "anthropic-version": "2023-06-01",
+      "anthropic-beta": OAUTH_BETA,
+      "accept-encoding": "identity",
+    });
+  });
+
+  it("OpenAI: the access token only", () => {
+    expect(Object.fromEntries(openaiProbeHeaders("access-token-1"))).toEqual({
+      authorization: "Bearer access-token-1",
+      "accept-encoding": "identity",
     });
   });
 });

@@ -12,7 +12,7 @@ import {
   sendRefusal,
 } from "./auth";
 import { forwardUpstream } from "./forward";
-import { anthropicUpstreamHeaders } from "./headers";
+import { anthropicProbeHeaders, anthropicUpstreamHeaders } from "./headers";
 import { registerProxyScope } from "./scope";
 import { proxyUsageSink } from "./usage";
 
@@ -88,6 +88,8 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
         failover: {
           next: (from, verdict, move) => failOverProxyCaller(deps, req, "anthropic", from, verdict, move),
         },
+        // Review WR-05: a 401 retires the account only when this server-built request is refused too.
+        probe: { url: `${base}/v1/models?limit=1`, headers: anthropicProbeHeaders },
       });
     };
 

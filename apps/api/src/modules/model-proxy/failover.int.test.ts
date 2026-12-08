@@ -566,17 +566,36 @@ describe("after the first byte, throttles, dead credentials and the switch cap (
     expect(await auditOf("account_pool.limited", id)).toEqual([]);
   });
 
-  it("a 401 authentication_error marks A needs_sign_in and the same request is retried on B", async () => {
+  it("a 401 authentication_error confirmed by the server's own probe marks A needs_sign_in and the same request is retried on B", async () => {
     const a = await addToken("A", TA);
     const b = await addToken("B", TB);
     const { id, jwt } = await startProxied();
-    await stack.upstream.setBehaviour("anthropic", TA, "auth_401", 1);
+    // A dead credential: the request and the server's probe both get 401 (review WR-05).
+    await stack.upstream.setBehaviour("anthropic", TA, "auth_401", 2);
     const before = stack.fake.requests("anthropic").length;
+    const probesBefore = stack.fake.requests("anthropic_models").length;
 
-    const res = await messages(jwt);
+    const res = await fetch(anthropicUrl("/v1/messages?beta=true"), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${jwt}`,
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "device-chosen-beta",
+        "x-device-header": "device-value",
+        "content-type": "application/json",
+      },
+      body: messageBody(),
+    });
     expect(res.status).toBe(200);
     await res.text();
     expect(anthropicBearers(before)).toEqual([`Bearer ${TA}`, `Bearer ${TB}`]);
+    // The probe: GET /v1/models with A's token and only the server's own headers.
+    const probes = stack.fake.requests("anthropic_models").slice(probesBefore);
+    expect(probes).toHaveLength(1);
+    expect(probes[0]!.headers.authorization).toBe(`Bearer ${TA}`);
+    expect(probes[0]!.headers["anthropic-version"]).toBe("2023-06-01");
+    expect(probes[0]!.headers["anthropic-beta"]).toBe("oauth-2025-04-20");
+    expect(probes[0]!.headers["x-device-header"]).toBeUndefined();
     const row = await accountRow(a);
     expect(row.credential_state).toBe("needs_sign_in");
     expect(row.cooldown_until).toBeNull();
@@ -585,6 +604,67 @@ describe("after the first byte, throttles, dead credentials and the switch cap (
     expect(await auditOf("account_pool.limited", id)).toMatchObject([
       { metadata: { reason: "auth_failed" } },
     ]);
+  });
+
+  it("review WR-05: a 401 the server's probe does not confirm passes through and retires nothing", async () => {
+    const a = await addToken("A", TA);
+    await addToken("B", TB);
+    const { id, jwt } = await startProxied();
+    // Only the device's request gets 401 (e.g. a header the device chose); A's own probe answers 200.
+    await stack.upstream.setBehaviour("anthropic", TA, "auth_401", 1);
+    const before = stack.fake.requests("anthropic").length;
+    const probesBefore = stack.fake.requests("anthropic_models").length;
+
+    const res = await messages(jwt);
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as Json).error.type).toBe("authentication_error");
+    expect(anthropicBearers(before)).toEqual([`Bearer ${TA}`]);
+    expect(stack.fake.requests("anthropic_models").slice(probesBefore)).toHaveLength(1);
+    const row = await accountRow(a);
+    expect(row.credential_state).toBe("ok");
+    expect(row.cooldown_until).toBeNull();
+    expect((await sessionRow(id)).pool_account_id).toBe(a);
+    expect(await switchedEvents(id)).toEqual([]);
+    expect(await auditOf("account_pool.limited", id)).toEqual([]);
+  });
+
+  it("review WR-05: a ChatGPT dead sign-in confirmed by the probe retires G and moves the request to H", async () => {
+    const g = await signIn("G");
+    const h = await signIn("H");
+    const { id, jwt } = await startProxied("codex");
+    const [tg, th] = [await accessTokenOf(g), await accessTokenOf(h)];
+    await stack.upstream.setBehaviour("openai", tg, "auth_401", 2);
+    const before = stack.fake.requests("responses").length;
+    const probesBefore = stack.fake.requests("models").length;
+
+    const res = await responses(jwt);
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(
+      stack.fake
+        .requests("responses")
+        .slice(before)
+        .map((r) => r.headers.authorization),
+    ).toEqual([`Bearer ${tg}`, `Bearer ${th}`]);
+    const probes = stack.fake.requests("models").slice(probesBefore);
+    expect(probes.map((r) => r.headers.authorization)).toEqual([`Bearer ${tg}`]);
+    expect((await accountRow(g)).credential_state).toBe("needs_sign_in");
+    expect((await sessionRow(id)).pool_account_id).toBe(h);
+  });
+
+  it("review WR-05: a ChatGPT 401 the probe does not confirm passes through; G stays ready and the session on it", async () => {
+    const g = await signIn("G");
+    await signIn("H");
+    const { id, jwt } = await startProxied("codex");
+    const tg = await accessTokenOf(g);
+    await stack.upstream.setBehaviour("openai", tg, "auth_401", 1);
+
+    const res = await responses(jwt);
+    expect(res.status).toBe(401);
+    await res.text();
+    expect((await accountRow(g)).credential_state).toBe("ok");
+    expect((await sessionRow(id)).pool_account_id).toBe(g);
+    expect(await switchedEvents(id)).toEqual([]);
   });
 
   it("at most three switches per request: with A, B, C and D all limited the fourth answer passes through", async () => {

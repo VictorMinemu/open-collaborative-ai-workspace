@@ -83,6 +83,27 @@ export function openaiUpstreamHeaders(incoming: IncomingHeaders, accessToken: st
   return out;
 }
 
+/** The Messages API version the server's own probe sends (07.18.1 review WR-05). */
+export const ANTHROPIC_PROBE_VERSION = "2023-06-01";
+
+/**
+ * The headers of the server's own credential probe (07.18.1 review WR-05): built only on the server, never from the
+ * client's. Anthropic: the setup-token, the API version and the OAuth beta only.
+ */
+export function anthropicProbeHeaders(setupToken: string): Headers {
+  return new Headers({
+    authorization: `Bearer ${setupToken}`,
+    "anthropic-version": ANTHROPIC_PROBE_VERSION,
+    "anthropic-beta": OAUTH_BETA,
+    "accept-encoding": "identity",
+  });
+}
+
+/** OpenAI's probe headers (review WR-05): the server-held ChatGPT access token only. */
+export function openaiProbeHeaders(accessToken: string): Headers {
+  return new Headers({ authorization: `Bearer ${accessToken}`, "accept-encoding": "identity" });
+}
+
 /** Response headers the CLI reads (retry logic, limits, request ids), by provider. */
 const PASS_BACK: Readonly<Record<ModelProxyProvider, { names: ReadonlySet<string>; prefixes: string[] }>> = {
   anthropic: {

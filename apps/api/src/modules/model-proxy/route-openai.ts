@@ -11,7 +11,7 @@ import {
   sendRefusal,
 } from "./auth";
 import { forwardUpstream } from "./forward";
-import { openaiUpstreamHeaders } from "./headers";
+import { openaiProbeHeaders, openaiUpstreamHeaders } from "./headers";
 import { registerProxyScope } from "./scope";
 import { proxyUsageSink } from "./usage";
 
@@ -85,6 +85,8 @@ export function registerOpenaiProxyRoutes(app: App, core: Core, deps: ProxyAuthD
         failover: {
           next: (from, verdict, move) => failOverProxyCaller(deps, req, "openai", from, verdict, move),
         },
+        // Review WR-05: a dead sign-in retires the account only when this server-built request is refused too.
+        probe: { url: `${base}/models`, headers: openaiProbeHeaders },
       });
     };
 
