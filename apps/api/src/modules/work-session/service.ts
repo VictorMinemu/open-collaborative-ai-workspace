@@ -2396,6 +2396,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (s.poolAccountId !== null) {
         from = await pool.get(tx, s.poolAccountId);
         if (!from || from.provider !== provider) return;
+        // 07.18.1 Pitfall 4 (D-02, D-09, T-07.18.1-16-03): a proxied session's limits are the model proxy's alone (it
+        // reads them from the upstream answer, cools and switches server-side); a device's frame for one is inert, so
+        // a turn is never re-queued while its CLI goes on and a device cannot rotate the pool by forging limits.
+        if (state.modelProxy && storedSessionAccount(from, { modelProxy: true })?.kind === "proxy") return;
         const report = { account: from, now, deviceId: device.deviceId, sessionId: s.id };
         until = authFailed
           ? (await markNeedsSignIn(tx, { audit: this.deps.audit, realtime: this.deps.realtime }, report))
