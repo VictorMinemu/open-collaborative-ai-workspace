@@ -12,6 +12,7 @@ import {
   HrDaySummary,
   type HrTimeCorrection,
   type HrTimeEventFact,
+  mayWithdrawCorrection,
 } from "@ocw/contracts";
 import { approvalRequests, hrPeople, hrTimeCorrections, hrTimeEvents, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
@@ -566,7 +567,8 @@ async function pendingRequestsOf(tx: Tx, correctionId: string): Promise<string[]
 
 /**
  * `POST /hr/time/corrections/:id/cancel` (PD-08): the person withdraws their own pending correction (at either step).
- * 404 unless it is theirs (RLS and the person check), 409 `correction_closed` once decided. Audited
+ * 404 unless it is of their day (RLS and the person check), 403 `not_your_request` when someone else asked for it (a
+ * manager's correction of their day, `mayWithdrawCorrection`), 409 `correction_closed` once decided. Audited
  * `hr.correction_cancelled`; every pending request of it closes as gone (`correction_closed`).
  */
 export async function cancelCorrection(
@@ -583,6 +585,10 @@ export async function cancelCorrection(
   await lockPersonClock(tx, person.id);
   const c = await loadCorrection(tx, correctionId);
   if (c?.status !== "pending") throw conflict("This correction was already decided", "correction_closed");
+  // ME-01: a manager's correction of this day is the manager's to withdraw, never the person's.
+  if (!mayWithdrawCorrection(c.requestedByUserId, userId)) {
+    throw new HttpError(403, "not_your_request", "Only the person who asked can withdraw this");
+  }
   const [cancelled] = await tx
     .update(hrTimeCorrections)
     .set({ status: "cancelled", step: null, decidedByUserId: userId, decidedAt: sql`now()` })

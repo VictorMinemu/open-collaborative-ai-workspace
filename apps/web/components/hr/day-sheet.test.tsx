@@ -41,6 +41,7 @@ const base = (p: Partial<DaySheetViewProps> = {}): DaySheetViewProps => ({
   onCorrect: noop,
   onCancel: noop,
   cancelling: null,
+  viewerId: TID(2),
   decision: () => <DecisionButtonsView state={ready} />,
   ...p,
 });
@@ -93,6 +94,20 @@ describe("DaySheetView", () => {
     expect(t).toContain("Waiting for an HR manager");
     expect(buttonLabels(m)).toContain("Cancel request");
     expect(buttonLabels(m)).not.toContain("Approve");
+  });
+
+  it("own mode: a manager's pending correction of the day has no Cancel request (07.20 ME-01)", () => {
+    const view = {
+      ...pendingDay,
+      corrections: pendingDay.corrections.map((c) =>
+        c.status === "pending"
+          ? { ...c, requestedBy: { userId: TID(9), agentId: null, label: "Ada Fernhill" } }
+          : c,
+      ),
+    };
+    const m = render({ view });
+    expect(text(m)).toContain("Waiting for an HR manager");
+    expect(buttonLabels(m)).not.toContain("Cancel request");
   });
 
   it("manager mode offers Correct and, on a fix waiting for a manager, Approve and Reject", () => {

@@ -427,6 +427,15 @@ export function needsManagerApproval(input: {
 // ── Corrections (D-21, PD-08 … PD-10) ──────────────────────────────────────────────────────────────────────────────
 
 /**
+ * PD-08 (07.20 review ME-01): who may withdraw a pending correction of their own day: the person who asked for it,
+ * or anyone's for a proposal no person asked for (the daily check's). A manager's correction of someone's day is never
+ * the person's to withdraw. The API decides with it; My time and the day sheet show Cancel only where it holds.
+ */
+export function mayWithdrawCorrection(requestedByUserId: string | null, userId: string): boolean {
+  return requestedByUserId === null || requestedByUserId === userId;
+}
+
+/**
  * PD-10: an event to add, as a local wall time on the corrected day (`nextDay` for a shift past midnight). The API
  * converts it in the person's zone and refuses a future instant. `breakType` only with `break_start`.
  */
