@@ -9,6 +9,7 @@ import { ensureAgentDm } from "../chat";
 import type { PermissionService } from "../organization";
 import { liveHrAgentId } from "./access";
 import { managersConversation } from "./build";
+import { safeText } from "./inert";
 import { periodLabel, summaryAudience } from "./month-kind";
 import { HR_PAYOUT_RECEIPT_KIND } from "./receipt-kind";
 import { payoutPeriod, readPayoutRow } from "./receipts";
@@ -120,7 +121,10 @@ const ask: StepHandler = async (deps, tx, data) => {
   if (code) await receiptUnposted(deps, tx, { payoutId: p.id, step: "ask", code });
 };
 
-/** What the operator and the managers read about a problem (no note, ever). */
+/**
+ * What the operator and the managers read about a problem (no note, ever). The stored payee name (it may come from an
+ * imported workbook) is clipped and markdown-inert (PD-09, `safeText`).
+ */
 export function receiptProblemText(p: {
   name: string;
   period: string | null;
@@ -129,7 +133,7 @@ export function receiptProblemText(p: {
 }): string {
   const amount = formatMinor(p.amountMinor, p.currency as HrCurrency);
   const run = p.period ? `the ${periodLabel(p.period)} payment` : "a payment";
-  return `${p.name} reports a problem with ${run} (${amount}). Open My payouts to see it.`;
+  return `${safeText(p.name)} reports a problem with ${run} (${amount}). Open My payouts to see it.`;
 }
 
 /** What a conversation anyone but managers reads gets instead (no name, no amount). */
