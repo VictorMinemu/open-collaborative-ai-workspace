@@ -49,7 +49,7 @@ import { cn } from "@/lib/utils";
 import { HR_TABLE, HrEmptyLine, HrSection, TOUCH } from "./hr-section";
 import { InputsPanel } from "./inputs-form";
 import { ManagersOnly } from "./people-directory";
-import { TermsDialog, type TermsDraft } from "./terms-dialog";
+import { TermsDialog, type TermsDraft, weeklyHoursText } from "./terms-dialog";
 import { RaiseRulesList, TermsTimeline, timelineRows } from "./terms-timeline";
 
 export type PersonTab = "profile" | "terms" | "payments" | "log" | "inputs";
@@ -354,6 +354,8 @@ function draftFrom(row: HrTerms | null): Partial<TermsDraft> | undefined {
     routeId: row.routeId,
     paidVacations: row.paidVacations,
     paidHolidays: row.paidHolidays,
+    // 07.20: a new row without the weekly hours would drop the current override, so it carries over.
+    ...(row.weeklyMinutes != null ? { weeklyHours: weeklyHoursText(row.weeklyMinutes) } : {}),
   };
 }
 
