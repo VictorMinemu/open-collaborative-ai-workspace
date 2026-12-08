@@ -14,7 +14,7 @@ import {
   HrMyTime,
   HrSchedule,
   HrTimeCorrection,
-  type HrTimeDay,
+  HrTimeDay,
   HrTimeDayView,
   type HrTimeEventFact,
   HrTimeRules,
@@ -161,6 +161,16 @@ describe("HR time · deriveDay", () => {
       closed: true,
       invalid: false,
     });
+  });
+
+  it("caps a day written around the API at 48 h, so one bad day never fails a month (review LO-01)", () => {
+    const long = deriveDay([
+      ev(1, "clock_in", "00:00"),
+      { ...ev(2, "clock_out", "00:00"), at: "2026-12-09T00:59:00Z" },
+    ]);
+    expect(long.workedSeconds).toBe(48 * 3600 + 59 * 60);
+    expect(toTimeDay("2026-12-07", long).workedMinutes).toBe(2880);
+    expect(HrTimeDay.safeParse(toTimeDay("2026-12-07", long)).success).toBe(true);
   });
 
   it("answers an empty day without throwing", () => {

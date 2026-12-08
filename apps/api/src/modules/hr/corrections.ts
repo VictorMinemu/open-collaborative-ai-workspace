@@ -3,6 +3,7 @@ import {
   addDays,
   deriveDay,
   EventTypes,
+  HR_DAY_MINUTES_MAX,
   HR_TIME_DEFAULTS,
   type HrClockAction,
   type HrClockStatus,
@@ -291,8 +292,15 @@ export async function buildChange(
       voids: id,
     })),
   ];
-  if (deriveDay(after).invalid) {
+  const derivedAfter = deriveDay(after);
+  if (derivedAfter.invalid) {
     throw new HttpError(400, "correction_invalid", "That change would leave the day out of order");
+  }
+  // LO-01: a day holds at most 48 h of work or breaks (two calendar days; more only across a DST fall-back), the most
+  // a month's facts accept. Refused here, where it is typed, never failing everyone's month build later.
+  const cap = HR_DAY_MINUTES_MAX * 60;
+  if (derivedAfter.workedSeconds > cap || derivedAfter.breakSeconds > cap) {
+    throw new HttpError(400, "correction_too_long", "A day cannot hold more than 48 hours");
   }
   // ME-03: a day's sessions never overlap the day before's or the day after's (the same hour counted twice).
   const neighbours = await loadClockDays(tx, person.id, addDays(body.date, -1), addDays(body.date, 1));
