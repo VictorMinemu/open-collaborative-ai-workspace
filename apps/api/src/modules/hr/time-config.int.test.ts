@@ -59,7 +59,11 @@ beforeAll(async () => {
   const outsider = await addMember(stack, admin, "Bea Other");
   otherOrgId = await moveToNewOrganization(su, outsider.userId, "admin");
 
-  const group = await send(admin, "POST", "/hr/groups", { name: "Warehouse", timePolicy: "deduct", currency: "EUR" });
+  const group = await send(admin, "POST", "/hr/groups", {
+    name: "Warehouse",
+    timePolicy: "deduct",
+    currency: "EUR",
+  });
   expect(group.status, JSON.stringify(group.body)).toBe(200);
   groupId = (group.body as Json).id;
   person = await addPerson(admin, { displayName: "Milo Brand", userId: memberId, startDate: "2024-01-01" });
@@ -145,7 +149,9 @@ describe("a person's time zone (D-22)", () => {
     const [audit] = (await audits("hr.person_updated")).slice(-1);
     expect(audit!.metadata).toEqual({ personId: person.id, changed: ["timeZone"] });
 
-    expect((await send(admin, "PATCH", `/hr/people/${person.id}`, { timeZone: "Mars/Base" })).status).toBe(400);
+    expect((await send(admin, "PATCH", `/hr/people/${person.id}`, { timeZone: "Mars/Base" })).status).toBe(
+      400,
+    );
     const cleared = await send(admin, "PATCH", `/hr/people/${person.id}`, { timeZone: null });
     expect(cleared.status).toBe(200);
     expect(cleared.body).toMatchObject({ timeZone: null });
