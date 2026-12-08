@@ -3513,6 +3513,10 @@ export const HrToolRefusal = z.enum([
   "invalid",
   "no_account",
   "month_closed",
+  "correction_invalid",
+  "future_time",
+  "absence_overlap",
+  "not_pending",
 ]);
 export type HrToolRefusal = z.infer<typeof HrToolRefusal>;
 
@@ -3535,6 +3539,10 @@ export const HR_TOOL_SENTENCES: Readonly<Record<HrToolRefusal, string>> = {
   invalid: "That request is not valid. Check the arguments and try again.",
   no_account: "That person has no account in this workspace, so I cannot message them.",
   month_closed: "That month is closed and cannot change. Propose an adjustment in a later month instead.",
+  correction_invalid: "That change would leave the day out of order. Check the times with the person.",
+  future_time: "That time is in the future. Ask the person when they really finished.",
+  absence_overlap: "The person already has time off on some of those days.",
+  not_pending: "That request was already decided or cancelled.",
 };
 
 /** Contracts `HrToolAnswer`: server-rendered text (relayed verbatim) or a refusal with its sentence. */
