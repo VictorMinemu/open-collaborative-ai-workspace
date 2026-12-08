@@ -2,8 +2,8 @@ import type { HrDaySummary } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
-  type CorrectDialogViewProps,
   CorrectDialogView,
+  type CorrectDialogViewProps,
   type CorrectionDraft,
   correctionBody,
   initialDraft,
@@ -52,7 +52,8 @@ const base = (p: Partial<CorrectDialogViewProps> = {}): CorrectDialogViewProps =
   ...p,
 });
 
-const render = (p: Partial<CorrectDialogViewProps> = {}) => renderToStaticMarkup(<CorrectDialogView {...base(p)} />);
+const render = (p: Partial<CorrectDialogViewProps> = {}) =>
+  renderToStaticMarkup(<CorrectDialogView {...base(p)} />);
 
 const submit = (m: string) => /<button[^>]*type="submit"[^>]*>/.exec(m)?.[0] ?? "";
 
@@ -121,7 +122,9 @@ describe("CorrectDialogView", () => {
     expect(t).toContain("In");
     expect(m).toMatch(/<label[^>]*for="([^"]+)"[^>]*>Add clock-out<\/label>/);
     const id = /<label[^>]*for="([^"]+)"[^>]*>Add clock-out/.exec(m)?.[1];
-    expect(m).toMatch(new RegExp(`<input[^>]*type="time"[^>]*id="${id}"|<input[^>]*id="${id}"[^>]*type="time"`));
+    expect(m).toMatch(
+      new RegExp(`<input[^>]*type="time"[^>]*id="${id}"|<input[^>]*id="${id}"[^>]*type="time"`),
+    );
     expect(m).toContain('value="18:00"');
     expect(t).toContain("Out: none → 18:00");
   });
@@ -144,7 +147,9 @@ describe("CorrectDialogView", () => {
   });
 
   it("on a pay-relevant day, says a manager reviews it before it counts", () => {
-    expect(text(render({ needsManager: true }))).toContain("An HR manager will review this before it counts.");
+    expect(text(render({ needsManager: true }))).toContain(
+      "An HR manager will review this before it counts.",
+    );
     expect(text(render())).toContain("This applies as soon as you send it.");
   });
 
