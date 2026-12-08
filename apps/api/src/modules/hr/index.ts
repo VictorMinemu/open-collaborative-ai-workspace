@@ -6,6 +6,7 @@ import { registerHrDecisions } from "./decisions";
 import { registerHrJobs } from "./jobs";
 import { registerHrMonthRoutes } from "./month-routes";
 import { registerHrRoutes } from "./routes";
+import { registerHrTimeRoutes } from "./time-routes";
 
 export {
   decideHr,
@@ -46,6 +47,8 @@ export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
       register(app: App) {
         registerHrRoutes(app, core, perms);
         registerHrMonthRoutes(app, core, perms);
+        // 07.20 (D-34): the clock.
+        registerHrTimeRoutes(app, core, perms);
       },
     },
   };
