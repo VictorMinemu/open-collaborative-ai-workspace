@@ -1,5 +1,6 @@
 import {
   type AgentCardInput,
+  type ChannelLayout,
   type ChannelMember,
   type ChannelSummary,
   type ChannelUnit,
@@ -11,6 +12,7 @@ import {
   type MessageMention,
   type ThreadUpdatedEvent,
   UNREAD_CAP,
+  type Visibility,
 } from "@ocw/contracts";
 import {
   conversationMembers,
@@ -24,12 +26,14 @@ import {
 import { and, asc, desc, eq, gt, inArray, isNull, lt, type SQL, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
-import { badRequest, notFound } from "../../lib/errors";
+import { badRequest, conflict, notFound } from "../../lib/errors";
 import { attachmentsForMessages, linkAttachments } from "../artifact";
 import type { AuditService } from "../audit";
 import type { ChannelFacts } from "../organization";
 import type { RealtimeService } from "../realtime";
 import { withActivity } from "./activity";
+import { createBoard } from "./board/service";
+import { templateForChannel } from "./board/templates";
 import { cardOf, insertCard, withCards } from "./card-actions";
 import { withConsults } from "./consults";
 import { authorOf, type Directory } from "./directory";
@@ -484,6 +488,76 @@ export async function notifyListChanged(
     const ids = new Set([...rows.map((r) => r.id), ...extraUserIds]);
     for (const uid of ids) await deps.realtime.appendEvent(tx, `user:${uid}`, type, payload);
   }
+}
+
+/** What `createChannel` needs: the request's fields, with the unit already placed by the caller (CHAT-02). */
+export interface CreateChannelInput {
+  name: string;
+  topic?: string | null;
+  visibility: Visibility;
+  layout: ChannelLayout;
+  /** The department, team or project the caller may place the channel in (`placeableUnit`), or the organization. */
+  unit: { id: string; path: readonly string[] } | null;
+  templateId?: string | null;
+}
+
+/**
+ * `POST /channels` (CHAT-02, D-01, P-08) as a service, so other modules create channels with the same rules: the
+ * channel row (409 `channel_exists` on a taken name), the creator as its owner, a board channel's board and columns
+ * from a template of its unit (snapshotted), the `channel.created` audit and `conversation.created` on the list topics.
+ * The caller has already decided `channel.create` for `actor` and placed the unit; runs in the caller's tenant
+ * transaction. 07.20-05 (D-05): the HR workers channel is created through here.
+ */
+export async function createChannel(
+  tx: Tx,
+  deps: ChatDeps,
+  actor: { userId: string; sessionId: string | null },
+  input: CreateChannelInput,
+): Promise<ConversationRow> {
+  const { name, topic, visibility, layout, unit } = input;
+  const { organizationId } = tenantOf(tx);
+  // P-08: a template of the channel's unit, one of its ancestors or the organization, snapshotted below.
+  const settings = input.templateId ? await templateForChannel(tx, input.templateId, unit) : null;
+  const [row] = await tx
+    .insert(conversations)
+    .values({
+      organizationId,
+      kind: "channel",
+      name,
+      slug: name,
+      topic: topic || null,
+      visibility,
+      createdBy: actor.userId,
+      unitId: unit?.id ?? null,
+      layout,
+    })
+    .onConflictDoNothing()
+    .returning();
+  if (!row) throw conflict(`#${name} already exists`, "channel_exists");
+  await tx.insert(conversationMembers).values({
+    conversationId: row.id,
+    organizationId,
+    memberKind: "user",
+    memberId: actor.userId,
+    role: "owner",
+  });
+  // A board channel (D-01) is this same channel plus its board and columns, in the same transaction.
+  if (layout === "board") await createBoard(tx, row, settings);
+  await deps.audit.record(tx, {
+    action: "channel.created",
+    resourceType: "conversation",
+    resourceId: row.id,
+    sessionId: actor.sessionId,
+    metadata: {
+      name,
+      visibility,
+      unitId: unit?.id ?? null,
+      layout,
+      templateId: settings?.templateId ?? null,
+    },
+  });
+  await notifyListChanged(tx, deps, row, EventTypes.conversationCreated);
+  return row;
 }
 
 // ---------------------------------------------------------------- members

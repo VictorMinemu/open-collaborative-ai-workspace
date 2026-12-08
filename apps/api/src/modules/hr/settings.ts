@@ -1,16 +1,21 @@
-import { type HrSettings, type HrSettingsPatch, isKnownTimeZone } from "@ocw/contracts";
+import { HR_TIME_DEFAULTS, type HrSettings, type HrSettingsPatch, isKnownTimeZone } from "@ocw/contracts";
 import { conversations, hrSettings, type Tx } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { liveHrAgentId } from "./access";
+import { requireLiveCalendar } from "./groups";
 import { nextHrRunAt } from "./schedule";
+import { requireWorkersChannel, setWorkersChannel } from "./workers-channel";
 
 /**
  * Phase 07.19 (D-24, D-28; ADR-0054): the organization's HR settings, one row per organization (RLS keeps it to the
  * tenant; every member may read it, only the HR lens or a user-less job writes it). No row = HR is not set up.
  * Every write that touches the schedule (calc day, calc time or time zone) stores `next_run_at`, the next calc instant
  * in the organization's zone (07.19-12, D-28); setup stores it too (`storeNextRun`). The minute tick reads it.
+ * 07.20 (D-24, D-27, D-30, PD-22, PD-28, PD-30, PD-31): the view also answers the time settings (the column defaults
+ * when never set) and a patch writes them; the default calendar must be a live calendar of the tenant, the workers
+ * channel a live public channel (the HR agent joins it), and `clockFrom` is only ever set by a manager here.
  */
 
 export type HrSettingsRow = typeof hrSettings.$inferSelect;
@@ -27,6 +32,11 @@ const DEFAULTS: HrSettings = {
   managersConversationId: null,
   preset: null,
   nextRunAt: null,
+  ...HR_TIME_DEFAULTS,
+  breakTypes: [...HR_TIME_DEFAULTS.breakTypes],
+  calendarId: null,
+  workersConversationId: null,
+  clockFrom: null,
 };
 
 export async function readHrSettingsRow(tx: Tx): Promise<HrSettingsRow | null> {
@@ -47,6 +57,15 @@ export async function toSettingsView(tx: Tx, row: HrSettingsRow | null): Promise
     managersConversationId: row.managersConversationId,
     preset: row.preset === "A" ? "A" : null,
     nextRunAt: row.nextRunAt === null ? null : new Date(row.nextRunAt).toISOString(),
+    timeCheckTime: row.timeCheckTime,
+    breakTypes: row.breakTypes as string[],
+    minWorkedMinutes: row.minWorkedMinutes,
+    weeklyDeviationPercent: row.weeklyDeviationPercent,
+    longDayMinutes: row.longDayMinutes,
+    longBreakMinutes: row.longBreakMinutes,
+    calendarId: row.calendarId,
+    workersConversationId: row.workersConversationId,
+    clockFrom: row.clockFrom,
   };
 }
 
@@ -79,15 +98,32 @@ const FIELDS = [
   "chaseTime",
   "fxDeviationPercent",
   "managersConversationId",
+  "timeCheckTime",
+  "breakTypes",
+  "minWorkedMinutes",
+  "weeklyDeviationPercent",
+  "longDayMinutes",
+  "longBreakMinutes",
+  "calendarId",
+  "workersConversationId",
+  "clockFrom",
 ] as const;
+
+/** Whether a patched value differs from the stored one (break types are a JSON array, compared by value). */
+function differs(next: unknown, stored: unknown): boolean {
+  if (Array.isArray(next)) return JSON.stringify(next) !== JSON.stringify(stored);
+  return next !== stored;
+}
 
 /**
  * Applies a manager's patch (the caller holds the HR lens). 409 `not_set_up` before setup; 400 for an unknown time zone
  * or a managers conversation the caller cannot see. A change to the calc day, calc time or time zone recomputes
  * `next_run_at` from `now`. Audited `hr.settings_updated { changed }` (field names only) when something changed.
+ * 07.20: 400 `calendar_not_found` for a calendar that is not live; 400 `not_a_channel` for a workers channel that is
+ * not a live public channel; a new workers channel gets the HR agent and `hr.workers_channel_set { conversationId }`.
  */
 export async function writeHrSettings(
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "realtime">,
   tx: Tx,
   patch: HrSettingsPatch,
   now: Date = new Date(),
@@ -109,8 +145,13 @@ export async function writeHrSettings(
       throw new HttpError(400, "not_a_channel", "Choose a channel for the HR managers' posts");
     }
   }
-  const changed = FIELDS.filter((k) => patch[k] !== undefined && patch[k] !== row[k]);
+  const changed = FIELDS.filter((k) => patch[k] !== undefined && differs(patch[k], row[k]));
   if (changed.length === 0) return toSettingsView(tx, row);
+  if (changed.includes("calendarId") && patch.calendarId) await requireLiveCalendar(tx, patch.calendarId);
+  const workers =
+    changed.includes("workersConversationId") && patch.workersConversationId
+      ? await requireWorkersChannel(tx, patch.workersConversationId)
+      : null;
   const values: Partial<HrSettingsRow> = {};
   for (const k of changed) Object.assign(values, { [k]: patch[k] });
   if (changed.some((k) => (SCHEDULE_FIELDS as readonly string[]).includes(k))) {
@@ -133,5 +174,6 @@ export async function writeHrSettings(
     resourceId: row.id,
     metadata: { changed: [...changed] },
   });
-  return toSettingsView(tx, updated);
+  if (workers) await setWorkersChannel(tx, core, row.id, row.agentId, workers);
+  return toSettingsView(tx, (await readHrSettingsRow(tx)) ?? updated);
 }

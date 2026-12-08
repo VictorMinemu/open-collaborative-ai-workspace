@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ActionHash, ApprovalRequestStatus } from "../approvals";
 import { AutomationTimeZone } from "../automations";
+import { ChannelSlug } from "../chat";
 import { Id, IsoDateTime } from "../common";
 import {
   AmountMinor,
@@ -195,6 +196,16 @@ export const HrSettingsPatch = z
   .partial()
   .refine(nonEmpty, NON_EMPTY);
 export type HrSettingsPatch = z.infer<typeof HrSettingsPatch>;
+
+/**
+ * `POST /hr/workers-channel` (07.20 D-05, D-27, PD-22): a new public channel named like `POST /channels` names one
+ * (lowercase letters, digits, - and _), with the HR agent in it, stored as the workers channel.
+ */
+export const HrWorkersChannelCreate = z.strictObject({ name: ChannelSlug });
+export type HrWorkersChannelCreate = z.infer<typeof HrWorkersChannelCreate>;
+
+export const HrWorkersChannelCreated = z.strictObject({ conversationId: Id });
+export type HrWorkersChannelCreated = z.infer<typeof HrWorkersChannelCreated>;
 
 /** `POST /hr/setup` (D-29): creates the HR agent and applies preset A when asked. */
 export const HrSetupRequest = z.strictObject({ preset: z.literal("A").optional() });
