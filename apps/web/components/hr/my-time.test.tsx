@@ -87,7 +87,10 @@ describe("MyTimeView", () => {
 
   it("never offers a next week past the current one", () => {
     const m = render();
-    expect(m).toMatch(/<button[^>]*aria-label="Next week"[^>]*disabled=""/);
-    expect(m).toMatch(/<button[^>]*aria-label="Previous week"/);
+    const tag = (label: string) => new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`).exec(m)?.[0] ?? "";
+    expect(tag("Next week")).toMatch(/ disabled=""/);
+    expect(tag("Previous week")).not.toMatch(/ disabled=""/);
+    const earlier = render({ data: { ...myTime, week: { ...myTime.week, start: "2026-11-23" } } });
+    expect(/<button[^>]*aria-label="Next week"[^>]*>/.exec(earlier)?.[0]).not.toMatch(/ disabled=""/);
   });
 });
