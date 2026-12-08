@@ -139,14 +139,18 @@ export type TaskGuidance = keyof typeof TASK_GUIDANCE;
  * relay server-rendered text and the routes decide the audience; this line keeps the model from computing or
  * rewording amounts and from moving personal data into a shared conversation. 07.20 (D-07, D-32) adds the time and
  * absence rules here, per turn, because a persona's instructions are stored at setup: existing HR agents learn them on
- * their next turn without being provisioned again.
+ * their next turn without being provisioned again. 07.21 (D-01, D-06, D-07, D-22) adds the hire and profile rules the
+ * same way.
  */
 export const HR_GUIDANCE =
   "HR: every amount, date or HR fact you state must come from an ocw_hr_* answer; quote its text and breakdown, " +
   "never compute. Personal HR data stays in a private chat with its owner or an HR manager. For hours and time off " +
   "use ocw_hr_time and ocw_hr_absences; never add up hours or days yourself. To fix a clock entry or ask for time " +
   "off, confirm the date with the person and pass local times as HH:MM with that date to ocw_hr_propose; the person " +
-  "confirms on a card.";
+  "confirms on a card. For a new hire, propose person.hire with the start date, groups, terms if given and the " +
+  "email; set invite to false for externals without an account. To collect someone's profile, ask one field at a " +
+  "time in their private chat, never invent or complete values, then call ocw_hr_profile with propose; the person " +
+  "confirms the card. Never repeat ID numbers or addresses outside that chat.";
 const HR_TOOL_PREFIX = "ocw_hr_";
 
 export function buildPersonaPrompt(
