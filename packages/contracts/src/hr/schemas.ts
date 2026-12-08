@@ -1103,6 +1103,8 @@ export const HrPayoutProgress = z.strictObject({
   hasAccount: z.boolean().optional(),
   /** 07.21 (PD-10): the recipient attached an image to a problem (read through the HR route, never copied). */
   hasReceiptImage: z.boolean().optional(),
+  /** 07.21 (D-24): the recipient's problem note, for the managers and the payout's operator only (never My HR). */
+  receiptNote: z.string().max(500).nullable().optional(),
 });
 export type HrPayoutProgress = z.infer<typeof HrPayoutProgress>;
 
