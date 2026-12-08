@@ -636,6 +636,46 @@ describe("only /v1/responses and /v1/models are proxied for OpenAI (API coverage
   });
 });
 
+describe("usage: one work_zone row per proxied Codex generation (D-10, PROXY-06; plan 13)", () => {
+  it("a Responses stream writes one pool_chatgpt row with response.completed's counts, for the session's owner", async () => {
+    const g = await signIn("G");
+    const { id, jwt } = await startCodex();
+    const res = await responses(`Bearer ${jwt}`);
+    expect(res.status).toBe(200);
+    const completed = (await res.text())
+      .split("\n")
+      .filter((l) => l.startsWith("data: "))
+      .map((l) => JSON.parse(l.slice("data: ".length)) as Json)
+      .find((e) => e.type === "response.completed")!;
+    const usage = completed.response.usage as Json;
+    const samId = (await su.query("select created_by from app.work_sessions where id = $1", [id])).rows[0]
+      .created_by as string;
+    const rowsOf = async () =>
+      (
+        await su.query(
+          "select * from app.ai_usage_records where kind = 'work_zone' and work_session_id = $1",
+          [id],
+        )
+      ).rows;
+    await eventually(async () => (await rowsOf()).length === 1, 5_000);
+    const rows = await rowsOf();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      backend: "pool_chatgpt",
+      provider: "openai",
+      model_id: completed.response.model,
+      input_tokens: usage.input_tokens,
+      cached_input_tokens: usage.input_tokens_details.cached_tokens,
+      output_tokens: usage.output_tokens,
+      reasoning_tokens: usage.output_tokens_details.reasoning_tokens,
+      estimated: false,
+      pool_account_id: g,
+      requester_user_id: samId,
+    });
+    expect(JSON.stringify(rows)).not.toContain(MARKER);
+  });
+});
+
 describe("no content in logs (D-10)", () => {
   it("no request body, proxy credential or ChatGPT token reached a log line", () => {
     const logs = stack.logs.join("\n");

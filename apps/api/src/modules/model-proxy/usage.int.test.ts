@@ -280,3 +280,100 @@ describe("tracer: a proxied Claude generation writes exactly one numeric usage r
     });
   });
 });
+
+const allUsageRows = async (): Promise<Json[]> =>
+  (await su.query("select * from app.ai_usage_records where kind = 'work_zone'")).rows;
+
+describe("cut streams, refusals and throttles (D-10, T-07.18.1-13-04)", () => {
+  it("aborted stream records one estimated row with message_start's input tokens", async () => {
+    await addToken("A", TA);
+    const { id, jwt } = await startProxied();
+    const controller = new AbortController();
+    // `[[slow]]`: 40 deltas 100 ms apart after message_start, so the client cuts mid-generation.
+    const res = await messages(jwt, messageBody(`cut me ${MARKER} [[slow]]`), { signal: controller.signal });
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes("event: content_block_delta")) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    expect(text).toContain("event: message_start");
+    controller.abort();
+    const rows = await rowsOf(id, 1);
+    await settle();
+    expect(await usageRows(id)).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "work_zone",
+      backend: "pool_claude",
+      input_tokens: 100,
+      output_tokens: 0,
+      estimated: true,
+      requester_user_id: samId,
+    });
+  });
+
+  it("a 401 refusal by the proxy and a 429 from upstream write no row", async () => {
+    await addToken("A", TA);
+    const { id, jwt } = await startProxied();
+    const before = (await allUsageRows()).length;
+
+    const refused = await messages(`${jwt.slice(0, -4)}AAAA`);
+    expect(refused.status).toBe(401);
+    await refused.text();
+
+    await stack.upstream.setBehaviour("anthropic", TA, "throttle_429", 1);
+    const throttled = await messages(jwt);
+    expect(throttled.status).toBe(429);
+    await throttled.text();
+
+    await settle();
+    expect(await usageRows(id)).toHaveLength(0);
+    expect((await allUsageRows()).length).toBe(before);
+  });
+});
+
+describe("no content anywhere (D-10, T-07.18.1-13-01)", () => {
+  it("usage rows hold ids, enums and integers only; no row, audit row or log line carries a body or an SSE line", async () => {
+    const rows = await allUsageRows();
+    expect(rows.length).toBeGreaterThan(0);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const ids = [
+      "id",
+      "organization_id",
+      "requester_user_id",
+      "subject_id",
+      "work_session_id",
+      "pool_account_id",
+    ];
+    for (const row of rows) {
+      for (const [column, value] of Object.entries(row)) {
+        if (value === null || typeof value === "number" || typeof value === "boolean") continue;
+        if (value instanceof Date) continue;
+        if (ids.includes(column)) {
+          expect(value, column).toMatch(uuid);
+          continue;
+        }
+        if (column === "kind") expect(value).toBe("work_zone");
+        else if (column === "backend") expect(value).toBe("pool_claude");
+        else if (column === "provider") expect(value).toBe("anthropic");
+        else if (column === "model_id") expect(value).toBe("claude-opus-5-5");
+        else if (column === "cost_micros_usd") expect(value).toBeNull();
+        else throw new Error(`unexpected text column ${column}`);
+      }
+    }
+    const stored = [
+      JSON.stringify(rows),
+      JSON.stringify((await su.query("select * from app.audit_events")).rows),
+    ].join("\n");
+    for (const text of [stored, ...stack.logs]) {
+      expect(text).not.toContain(MARKER);
+      expect(text).not.toContain("data: ");
+      expect(text).not.toContain("content_block_delta");
+      expect(text).not.toContain("text_delta");
+      expect(text).not.toContain(TA);
+    }
+  });
+});
