@@ -12,7 +12,7 @@ import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { PermissionService } from "../organization";
-import { decideHr, withHrLens } from "./access";
+import { decideHr, sameId, withHrLens } from "./access";
 import { no } from "./agent-time";
 import { type ProfileProposal, profileFields, proposeProfile, readProfileView } from "./profile";
 import { fitText, NO_RECORD_TEXT } from "./text";
@@ -58,9 +58,6 @@ export interface HrProfileAnswer {
 export interface HrProfileAgent {
   profile(tx: Tx, asker: ProfileAsker, body: HrProfileBody, ctx: HrProfileContext): Promise<HrProfileAnswer>;
 }
-
-const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 const clip = (v: string, max: number): string => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
 

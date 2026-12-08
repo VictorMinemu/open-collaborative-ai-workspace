@@ -5,6 +5,7 @@ import type { Core } from "../../core";
 import { conflict, HttpError } from "../../lib/errors";
 import { type ApplyResult, type ApprovalKind, type ApprovalRow, actionHash } from "../approval";
 import { attempt } from "./absence-kind";
+import { sameId } from "./access";
 import type { PayoutRow } from "./hr-cards";
 import { periodLabel } from "./month-kind";
 import { payoutPeriod, readPayoutRow, recordReceipt } from "./receipts";
@@ -32,9 +33,6 @@ export const RECEIPT_LABELS = { approve: "Yes", deny: "There is a problem", open
 const SUMMARY =
   "Choose Yes once the money is in your account. If something is wrong, choose There is a problem and say what " +
   "happened: HR and the person who paid you will look into it.";
-
-const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 /** The stored action of a receipt question: a changed amount, a reopen or another person never applies it. */
 export const receiptAtoms = (p: PayoutRow) =>
