@@ -558,6 +558,30 @@ export function monthConfirmKind(deps: {
             fundings: payouts.fundings,
           },
         });
+        // 07.20 (D-40, PD-20): a month confirmed again after a reopen already has time rows citing it; their people are
+        // reconciled against this confirmation, so the earlier rows and the new snapshot net out.
+        const cited = await tx
+          .selectDistinct({ personId: hrLedger.personId })
+          .from(hrLedger)
+          .where(
+            and(
+              eq(hrLedger.correctsMonthId, month.id),
+              eq(hrLedger.source, "time"),
+              eq(hrLedger.stage, "agreed"),
+            ),
+          );
+        const { first, last } = periodBounds(month.period);
+        for (const personId of cited
+          .map((c) => c.personId)
+          .filter((id): id is string => id !== null)
+          .sort()) {
+          await core.jobs.sendInTx(tx, "hr.time_changed", {
+            organizationId: month.organizationId,
+            personId,
+            from: first,
+            to: last,
+          });
+        }
         return { ok: true };
       });
     },

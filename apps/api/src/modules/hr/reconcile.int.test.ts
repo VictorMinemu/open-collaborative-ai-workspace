@@ -116,10 +116,25 @@ async function seedTap(kind: string, date: string, time: string): Promise<string
   ).id;
 }
 
-async function voidTap(id: string, date: string): Promise<void> {
+/** A manager's correction voiding `ids` on `date`, as the facts the correction path writes (PD-08). */
+async function voidTaps(ids: readonly string[], date: string): Promise<void> {
+  const correction = await one(
+    `insert into app.hr_time_corrections (organization_id, person_id, local_date, before, void_ids, reason,
+                                          requested_by_user_id, via, status, step)
+     values ($1, $2, $3, '{}'::jsonb, $4::uuid[], 'Was not at work that day', $5, 'panel', 'pending', 'manager')
+     returning id`,
+    [orgId, daniId, date, ids, adminId],
+  );
+  for (const id of ids) {
+    await su.query(
+      `insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source, voids, correction_id)
+       values ($1, $2, 'void', now(), $3, 'correction', $4, $5)`,
+      [orgId, daniId, date, id, correction.id],
+    );
+  }
   await su.query(
-    "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source, voids) values ($1, $2, 'void', now(), $3, 'panel', $4)",
-    [orgId, daniId, date, id],
+    "update app.hr_time_corrections set status = 'applied', step = null, decided_by_user_id = $2, decided_at = now() where id = $1",
+    [correction.id, adminId],
   );
 }
 
@@ -220,12 +235,15 @@ describe("a correction to a confirmed month settles in the next open month, once
 
   it("running it again, directly or through the queue, writes nothing", async () => {
     await reconcile("2031-03-14", "2031-03-14", APRIL_NOW);
-    await stack.built.core.jobs.send("hr.time_changed", {
-      organizationId: orgId,
-      personId: daniId,
-      from: "2031-03-14",
-      to: "2031-03-14",
-    });
+    const { core } = stack.built;
+    await core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      core.jobs.sendInTx(tx, "hr.time_changed", {
+        organizationId: orgId,
+        personId: daniId,
+        from: "2031-03-14",
+        to: "2031-03-14",
+      }),
+    );
     expect(await stack.built.core.jobs.drain("hr.time_changed")).toBeGreaterThanOrEqual(1);
     expect(await timeRows(march.id)).toHaveLength(1);
   });
@@ -241,8 +259,7 @@ describe("a correction to a confirmed month settles in the next open month, once
   });
 
   it("a later change that reverses it writes the opposite row and queues April's rebuild", async () => {
-    await voidTap(inId, "2031-03-14");
-    await voidTap(outId, "2031-03-14");
+    await voidTaps([inId, outId], "2031-03-14");
     await reconcile("2031-03-14", "2031-03-14", APRIL_NOW);
     const written = await timeRows(march.id);
     expect(written.map((r) => [r.period, r.kind, r.amount_minor])).toEqual([
@@ -309,7 +326,10 @@ describe("Confirm re-queues the people with rows citing the month, so a reopened
       "select id from app.hr_time_events where person_id = $1 and local_date = '2031-03-14' and kind <> 'void' and id not in (select voids from app.hr_time_events where voids is not null)",
       [daniId],
     );
-    for (const e of day) await voidTap(e.id, "2031-03-14");
+    await voidTaps(
+      day.map((e) => e.id as string),
+      "2031-03-14",
+    );
     await reconcile("2031-03-14", "2031-03-14", APRIL_NOW);
     expect((await timeRows(march.id)).at(-1)).toMatchObject({
       period: "2031-04",

@@ -5,6 +5,7 @@ import {
   HR_BUILTIN_ABSENCE_TYPES,
   HR_DEFAULT_SCHEDULE,
   type HrEngineAbsenceDay,
+  type HrEnginePerson,
   type HrSchedule,
   type HrTerms,
   type HrTimeDay,
@@ -119,6 +120,24 @@ export interface TimeFacts {
   people: Map<string, PersonTime>;
   /** Live holidays inside the range, per calendar the people name. */
   holidays: Map<string, string[]>;
+}
+
+export type PersonTimeKeys = Pick<HrEnginePerson, "time" | "absenceDays" | "calendarId">;
+
+/**
+ * PD-02: a person's time keys in the snapshot, only those that carry information: `time` for someone who uses the
+ * clock (even with no day yet), `absenceDays` when any, and `calendarId` when such a person has one. Null for everyone
+ * else, who then snapshots exactly as in 07.19.
+ */
+export function personTimeKeys(pt: PersonTime | undefined): PersonTimeKeys | null {
+  if (!pt) return null;
+  const absent = pt.absenceDays.length === 0;
+  if (!pt.usesClock && absent) return null;
+  return {
+    ...(pt.usesClock ? { time: { days: pt.days } } : {}),
+    ...(absent ? {} : { absenceDays: pt.absenceDays }),
+    ...(pt.calendarId !== null ? { calendarId: pt.calendarId } : {}),
+  };
 }
 
 const BUILTIN_PAID = new Map(HR_BUILTIN_ABSENCE_TYPES.map((t) => [t.key, t.paid]));
