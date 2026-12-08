@@ -296,6 +296,31 @@ describe("Work Zone proposal review and the account pool (07.18.1-14)", () => {
     expect(html).not.toContain("isn&#x27;t signed in");
   });
 
+  it("review clients WR-05: no pool account ready: the Settings › Devices sentence everywhere, never 'isn't signed in'", () => {
+    const v = view();
+    // The device owner is signed in, but the policy allows no fallback and no pool account is ready (`none`).
+    const noAccount = {
+      status: "online" as const,
+      runtimes: [{ id: "claude-code" as const, installed: true, version: null, loggedIn: true }],
+      accountSources: {
+        "claude-code": { source: "none" as const, resetsAt: null },
+        codex: { source: "device_login" as const },
+      },
+    };
+    expect(runtimeAccountOf(v, noAccount)).toBe("no_account");
+    expect(deviceStateOf(v, noAccount, true)).toBe("no_account");
+    expect(liveStartBlock(v, "no_account", true)).toBe("runtime_unavailable");
+    expect(startBlockedText("runtime_unavailable", v, "no_account")).toBe("No pool account is ready");
+    const words = renderToStaticMarkup(<DeviceState state="no_account" runtime="Claude Code" />);
+    expect(words).toContain("No pool account is ready");
+    expect(words).toContain("text-amber-800");
+    const html = renderToStaticMarkup(
+      <WorkZoneProposalView view={v} device="no_account" account="no_account" />,
+    );
+    expect(html).toContain("No pool account is ready");
+    expect(html).not.toContain("signed in");
+  });
+
   it("without accountSources on the live device the device's own login decides, as before", () => {
     const v = view();
     const old = { status: "online" as const, runtimes: signedOut };
