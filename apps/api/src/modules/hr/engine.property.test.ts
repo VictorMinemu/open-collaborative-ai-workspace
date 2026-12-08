@@ -623,6 +623,37 @@ describe("HR engine properties: time facts (D-24, D-25)", () => {
     );
   });
 
+  it("decides the policy per day: clock days under a monitor terms row never change pay (review HI-02)", () => {
+    const policyArb = fc.constantFrom("monitor" as const, "deduct" as const, null);
+    fc.assert(
+      fc.property(
+        timeInputArb("deduct", ["monthly", "daily"]),
+        policyArb,
+        policyArb,
+        (base, first, second) => {
+          const input: HrEngineInput = {
+            ...base,
+            people: base.people.map((p) => ({
+              ...p,
+              terms: p.terms.map((t, i) => ({ ...t, timePolicy: i === 0 ? first : second })),
+            })),
+          };
+          const rows = [...(input.people[0]?.terms ?? [])].sort((a, b) =>
+            a.effectiveFrom < b.effectiveFrom ? -1 : a.effectiveFrom > b.effectiveFrom ? 1 : 0,
+          );
+          const policyOn = (date: string) => {
+            const row = rows.filter((t) => t.effectiveFrom <= date).at(-1);
+            return row?.timePolicy ?? "deduct";
+          };
+          const withoutMonitorDays = withDays(input, (days) =>
+            days.filter((d) => policyOn(d.date) !== "monitor"),
+          );
+          expect(computeMonth(withoutMonitorDays).lines).toEqual(computeMonth(input).lines);
+        },
+      ),
+    );
+  });
+
   it("on deduct, adding a closed worked day never increases the deduction", () => {
     fc.assert(
       fc.property(
