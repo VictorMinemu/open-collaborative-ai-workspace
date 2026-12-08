@@ -17,12 +17,14 @@ import {
   type HrImportResolution,
   type HrImportSheetSummary,
   type HrImportSkipReason,
+  type HrImportTemplate,
   type HrImportUnresolved,
 } from "@ocw/contracts";
 import { CircleAlert, CircleCheck, Info } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { dateLabel, periodLabel, totalsParts } from "@/lib/hr-format";
@@ -553,6 +555,10 @@ function FieldSelect({
             </option>
           ),
         )}
+        {pick && "column" in pick && !headers.includes(pick.column) ? (
+          // A template's column this file lacks: shown as chosen, never silently dropped (the check says so too).
+          <option value={colValue(pick.column)}>{`${pick.column} (not in this file)`}</option>
+        ) : null}
         {pick && "fixed" in pick ? (
           <option value={FIXED}>Same for everyone (from the template)</option>
         ) : null}
@@ -590,6 +596,9 @@ function SheetSelect({
             {s.name}
           </option>
         ))}
+        {value !== null && !sheets.some((s) => s.name === value) ? (
+          <option value={colValue(value)}>{`${value} (not in this file)`}</option>
+        ) : null}
       </select>
     </div>
   );
@@ -895,6 +904,180 @@ export function MapColumnsView({
         ) : null}
       </div>
     </StepCard>
+  );
+}
+
+// ── Templates ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Saved mappings (D-25): the one the API suggests for this file is offered by name and applied only on a tap; any other
+ * can be used from a list; the current choices can be saved under a name; deleting asks first, inline.
+ */
+export function TemplatesView({
+  templates,
+  suggested,
+  selectedId,
+  name,
+  canSave,
+  saving,
+  error,
+  savedLine,
+  confirmDeleteId,
+  onSelect,
+  onApply,
+  onDismiss,
+  onName,
+  onSave,
+  onAskDelete,
+  onCancelDelete,
+  onDelete,
+}: {
+  templates: readonly HrImportTemplate[];
+  suggested: HrImportTemplate | null;
+  selectedId: string | null;
+  name: string;
+  /** The current choices make a complete mapping. */
+  canSave: boolean;
+  saving: boolean;
+  error: string | null;
+  savedLine: string | null;
+  confirmDeleteId: string | null;
+  onSelect: (id: string | null) => void;
+  onApply: (template: HrImportTemplate) => void;
+  onDismiss: () => void;
+  onName: (name: string) => void;
+  onSave: () => void;
+  onAskDelete: (id: string) => void;
+  onCancelDelete: () => void;
+  onDelete: (id: string) => void;
+}) {
+  const selected = templates.find((t) => t.id === selectedId) ?? null;
+  return (
+    <div className="grid min-w-0 gap-3 rounded-lg border p-3 sm:p-4" data-testid="hr-import-templates">
+      {suggested ? (
+        <Notice tone="info" testId="hr-import-suggested">
+          <p>{`Use the saved mapping “${suggested.name}”?`}</p>
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+            <Button type="button" size="sm" className={TOUCH} onClick={() => onApply(suggested)}>
+              Apply
+            </Button>
+            <Button type="button" size="sm" variant="outline" className={TOUCH} onClick={onDismiss}>
+              Not now
+            </Button>
+          </div>
+        </Notice>
+      ) : null}
+      <h3 className="font-medium text-sm">Saved mappings</h3>
+      {templates.length > 0 ? (
+        <>
+          <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+            <div className="grid min-w-0 gap-2">
+              <Label htmlFor="hr-import-template">Use a template</Label>
+              <select
+                id="hr-import-template"
+                className={NATIVE_SELECT}
+                value={selectedId ?? ""}
+                onChange={(e) => onSelect(e.target.value === "" ? null : e.target.value)}
+              >
+                <option value="">Choose a template</option>
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              className={TOUCH}
+              disabled={selected === null}
+              onClick={() => selected && onApply(selected)}
+            >
+              Use template
+            </Button>
+          </div>
+          <ul className="grid divide-y rounded-md border text-sm">
+            {templates.map((t) => (
+              <li key={t.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+                {confirmDeleteId === t.id ? (
+                  <>
+                    <span className="min-w-0 break-words">{`Delete “${t.name}”?`}</span>
+                    <span className="flex gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        className={TOUCH}
+                        onClick={() => onDelete(t.id)}
+                      >
+                        Delete
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className={TOUCH}
+                        onClick={onCancelDelete}
+                      >
+                        Keep
+                      </Button>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="min-w-0 break-words">{t.name}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className={cn(TOUCH, "text-destructive hover:text-destructive")}
+                      onClick={() => onAskDelete(t.id)}
+                    >
+                      Delete<span className="sr-only">{` ${t.name}`}</span>
+                    </Button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="text-[13px] text-muted-foreground">No saved mappings yet.</p>
+      )}
+      <div className="grid gap-2 border-t pt-3">
+        <p className="font-medium text-sm">Save these choices as a template</p>
+        <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+          <div className="grid min-w-0 gap-2">
+            <Label htmlFor="hr-import-template-name">Template name</Label>
+            <Input
+              id="hr-import-template-name"
+              value={name}
+              maxLength={60}
+              autoComplete="off"
+              placeholder="For example: Old payroll"
+              onChange={(e) => onName(e.target.value)}
+              className={TOUCH}
+            />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            className={TOUCH}
+            disabled={!canSave || name.trim() === "" || saving}
+            onClick={onSave}
+          >
+            {saving ? <Spinner /> : null}
+            Save template
+          </Button>
+        </div>
+        {!canSave ? (
+          <p className="text-[13px] text-muted-foreground">Choose a sheet and its required columns first.</p>
+        ) : null}
+        {error ? <Notice tone="error">{error}</Notice> : null}
+        {savedLine ? <Notice tone="ok">{savedLine}</Notice> : null}
+      </div>
+    </div>
   );
 }
 
