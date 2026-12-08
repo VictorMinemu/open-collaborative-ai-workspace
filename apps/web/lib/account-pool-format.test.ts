@@ -87,6 +87,7 @@ describe("accountLocationText", () => {
     );
     expect(accountLocationText(account({ kind: "device_slot", device: null }))).toBe("On a device");
     expect(accountLocationText(account({ kind: "cell_profile" }))).toBe("Bots runtime");
+    expect(accountLocationText({ kind: "server_chatgpt", device: null })).toBe("Sealed on the server");
   });
 });
 

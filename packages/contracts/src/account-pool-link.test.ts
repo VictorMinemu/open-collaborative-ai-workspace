@@ -187,6 +187,15 @@ describe("account.sources frame", () => {
     expect(ServerToDeviceFrame.safeParse(withCatalog).success).toBe(true);
   });
 
+  it("carries the update_needed preview (D-13)", () => {
+    const frame = {
+      type: "account.sources",
+      runtimes: { ...runtimes, codex: { source: "update_needed" } },
+      catalog: null,
+    };
+    expect(ServerToDeviceFrame.parse(frame)).toEqual(frame);
+  });
+
   it("is strict: an extra key, a missing catalog or a missing runtime fails", () => {
     expect(
       ServerToDeviceFrame.safeParse({ type: "account.sources", runtimes, catalog: null, labels: ["A"] })

@@ -76,6 +76,8 @@ export function accountLocationText(a: Pick<PoolAccount, "kind" | "device">): st
       return a.device.online ? `On ${a.device.name}` : `On ${a.device.name} · offline`;
     case "cell_profile":
       return "Bots runtime";
+    case "server_chatgpt":
+      return "Sealed on the server";
   }
 }
 

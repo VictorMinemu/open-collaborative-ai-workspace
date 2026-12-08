@@ -10,13 +10,18 @@ import {
   BOTS_WEIGHTED_NOTE,
   BotPoolSignIn,
   CELL_CLAUDE_TOKENS,
+  CLAUDE_POOL_TERMS_NOTE,
+  CompleteServerChatgptSignInRequest,
   DeviceSignIn,
+  NO_POOL_ACCOUNT_TEXT,
   normalizeStrategy,
+  ORG_ACCOUNT_POOL_TEXT,
   POOL_KEEPALIVE,
   POOL_LIMITS,
   POOL_PROVIDER_OF_RUNTIME,
   POOL_STRATEGY_TEXT,
   PoolAccount,
+  PoolAccountKind,
   PoolAlert,
   PoolAlertEvent,
   PoolAlertList,
@@ -26,11 +31,19 @@ import {
   PoolStrategy,
   PoolStrategyChoice,
   ReorderPoolRequest,
+  runtimeAccountState,
+  runtimeAccountStateText,
+  runtimeCanStart,
+  SERVER_CHATGPT_SIGN_IN_TTL_S,
+  ServerChatgptSignInStart,
   SessionPoolAccountRef,
   StartDeviceSignInRequest,
+  StartServerChatgptSignInRequest,
+  UPDATE_FOR_POOL_TEXT,
   UpdatePoolAccountRequest,
   UpdatePoolPolicyRequest,
 } from "./account-pool";
+import { Device } from "./device";
 import { CodexSlotReport } from "./device-link";
 import { SERVER_ONLY_SESSION_EVENTS, SessionEvent } from "./session-events";
 import { WorkSession } from "./work-session";
@@ -279,6 +292,142 @@ describe("account source previews", () => {
     );
     expect(accountSourceLabel({ source: "device_login" })).toBe("This device's login");
     expect(accountSourceLabel({ source: "none", resetsAt: null })).toBe("No pool account is ready");
+  });
+});
+
+describe("model proxy pool vocabulary (07.18.1 D-08, D-12, D-13, D-14)", () => {
+  const pool = { source: "pool", strategy: "failover", ready: 1 } as const;
+  const installed = (loggedIn: boolean) => ({ installed: true, loggedIn });
+
+  it("adds the server-held ChatGPT kind and keeps the 07.18 kinds", () => {
+    expect(PoolAccountKind.parse("server_chatgpt")).toBe("server_chatgpt");
+    expect(PoolAccountKind.options).toEqual(["token", "device_slot", "cell_profile", "server_chatgpt"]);
+    expect(PoolAccount.safeParse({ ...tokenRow, kind: "server_chatgpt", provider: "chatgpt" }).success).toBe(
+      true,
+    );
+  });
+
+  it("adds the update_needed preview and labels it with the D-13 sentence", () => {
+    expect(AccountSourcePreview.parse({ source: "update_needed" })).toEqual({ source: "update_needed" });
+    expect(
+      AccountPoolPreview.safeParse({ "claude-code": pool, codex: { source: "update_needed" } }).success,
+    ).toBe(true);
+    expect(accountSourceLabel({ source: "update_needed" })).toBe(
+      "Update OCW on this device to use the account pool",
+    );
+    expect(UPDATE_FOR_POOL_TEXT).toBe("Update OCW on this device to use the account pool");
+    expect(ORG_ACCOUNT_POOL_TEXT).toBe("Org account pool");
+    expect(accountSourceLabel({ source: "none", resetsAt: null })).toBe(NO_POOL_ACCOUNT_TEXT);
+  });
+
+  it("decides one runtime state from the device's report and the server's preview", () => {
+    expect(runtimeAccountState(undefined, undefined)).toBe("not_installed");
+    expect(runtimeAccountState(installed(false), pool)).toBe("pool");
+    expect(runtimeAccountState(installed(true), pool)).toBe("pool");
+    expect(runtimeAccountState(installed(true), { source: "update_needed" })).toBe("update_needed");
+    expect(runtimeAccountState(installed(false), { source: "update_needed" })).toBe("update_needed");
+    expect(runtimeAccountState(installed(true), { source: "device_login" })).toBe("own_login");
+    expect(runtimeAccountState(installed(true), undefined)).toBe("own_login");
+    expect(runtimeAccountState(installed(false), undefined)).toBe("sign_in_needed");
+    expect(runtimeAccountState(installed(false), { source: "device_login" })).toBe("sign_in_needed");
+    expect(runtimeAccountState(installed(true), { source: "none", resetsAt: null })).toBe("no_account");
+    expect(runtimeAccountState(installed(false), { source: "none", resetsAt: UNTIL })).toBe("no_account");
+    expect(runtimeAccountState({ installed: false, loggedIn: false }, pool)).toBe("not_installed");
+    expect(runtimeAccountState({ installed: false, loggedIn: true }, undefined)).toBe("not_installed");
+  });
+
+  it("words each state and starts only on the pool or the device's own login", () => {
+    expect(runtimeAccountStateText("pool")).toBe("Org account pool");
+    expect(runtimeAccountStateText("update_needed")).toBe(
+      "Update OCW on this device to use the account pool",
+    );
+    expect(runtimeAccountStateText("sign_in_needed")).toBe("sign in needed");
+    expect(runtimeAccountStateText("not_installed")).toBe("not installed");
+    expect(runtimeAccountStateText("no_account")).toBe(NO_POOL_ACCOUNT_TEXT);
+    expect(typeof runtimeAccountStateText("own_login")).toBe("string");
+    const states = [
+      "not_installed",
+      "pool",
+      "own_login",
+      "update_needed",
+      "sign_in_needed",
+      "no_account",
+    ] as const;
+    expect(states.filter(runtimeCanStart)).toEqual(["pool", "own_login"]);
+  });
+
+  it("states the Claude terms risk in one plain sentence", () => {
+    expect(CLAUDE_POOL_TERMS_NOTE).toBe(
+      "Anthropic's terms don't allow Claude subscriptions to be shared through a server like this one, so Anthropic may suspend these accounts without notice; your organization accepts that risk.",
+    );
+  });
+
+  it("parses the server ChatGPT sign-in requests strictly", () => {
+    expect(StartServerChatgptSignInRequest.safeParse({}).success).toBe(true);
+    expect(
+      StartServerChatgptSignInRequest.safeParse({ accountId: uuid(1), redirectPort: 1455 }).success,
+    ).toBe(true);
+    expect(StartServerChatgptSignInRequest.safeParse({ redirectPort: 80 }).success).toBe(false);
+    expect(StartServerChatgptSignInRequest.safeParse({ extra: 1 }).success).toBe(false);
+    expect(
+      ServerChatgptSignInStart.safeParse({
+        flowId: uuid(2),
+        authorizeUrl: "https://auth.openai.com/oauth/authorize?x=1",
+        expiresAt: AT,
+      }).success,
+    ).toBe(true);
+    const complete = { flowId: uuid(2), redirectUrl: "http://localhost:1455/auth/callback?code=c&state=s" };
+    expect(CompleteServerChatgptSignInRequest.safeParse(complete).success).toBe(true);
+    expect(CompleteServerChatgptSignInRequest.safeParse({ ...complete, label: "Ops Plus" }).success).toBe(
+      true,
+    );
+    expect(CompleteServerChatgptSignInRequest.safeParse({ ...complete, token: TOKEN }).success).toBe(false);
+    expect(
+      CompleteServerChatgptSignInRequest.safeParse({ ...complete, redirectUrl: "x".repeat(4097) }).success,
+    ).toBe(false);
+    expect(CompleteServerChatgptSignInRequest.safeParse({ ...complete, redirectUrl: "" }).success).toBe(
+      false,
+    );
+    expect(SERVER_CHATGPT_SIGN_IN_TTL_S).toBe(600);
+  });
+
+  it("lists the server ChatGPT sign-in error codes", () => {
+    for (const code of [
+      "signin_cancelled",
+      "invalid_redirect",
+      "plan_usage_disabled",
+      "chatgpt_unavailable",
+    ]) {
+      expect(AccountPoolErrorCode.options).toContain(code);
+    }
+  });
+
+  it("Device parses without the new fields and with them", () => {
+    const device = {
+      id: uuid(10),
+      ownerUserId: uuid(11),
+      ownerName: "Ana",
+      name: "Mac",
+      platform: "darwin",
+      status: "online",
+      shared: false,
+      fullAccessOptIn: false,
+      shareMaxMode: "default",
+      lastSeenAt: AT,
+      runtimes: [{ id: "claude-code", installed: true, version: "2.1.290", loggedIn: false }],
+      daemonVersion: "0.9.0",
+      projectCount: 1,
+      revokedAt: null,
+      createdAt: AT,
+    } as const;
+    const old = Device.parse(device);
+    expect(old.accountSources).toBeUndefined();
+    expect(old.modelProxy).toBeUndefined();
+    const accountSources = { "claude-code": pool, codex: { source: "update_needed" } } as const;
+    const next = Device.parse({ ...device, accountSources, modelProxy: true });
+    expect(next.accountSources).toEqual(accountSources);
+    expect(next.modelProxy).toBe(true);
+    expect(JSON.stringify(next)).not.toMatch(/token|label/i);
   });
 });
 
