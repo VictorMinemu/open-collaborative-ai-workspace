@@ -531,8 +531,15 @@ describe("keep-alive and health (07.13.1.1.1 D-06, D-07, D-08)", () => {
     expect(PoolAccount.safeParse({ ...cellRow, expiresAt: "tomorrow" }).success).toBe(false);
   });
 
-  it("names the four credential reasons and the three alert reasons", () => {
-    expect(PoolCredentialReason.options).toEqual(["auth_failed", "refresh_failed", "expired", "signed_out"]);
+  it("names the five credential reasons and the three alert reasons", () => {
+    // 07.18.1 review pool WR-03 added `plan_usage_disabled` (a refresh that lost plan usage).
+    expect(PoolCredentialReason.options).toEqual([
+      "auth_failed",
+      "refresh_failed",
+      "expired",
+      "signed_out",
+      "plan_usage_disabled",
+    ]);
     expect(PoolAlertReason.options).toEqual(["needs_sign_in", "expires_soon", "expired"]);
   });
 
