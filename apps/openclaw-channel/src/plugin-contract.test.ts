@@ -4992,6 +4992,17 @@ describe("07.19 hr mirror parity", () => {
         change: { kind: "absence.request", typeKey: "vacation", from: "2031-03-03", to: "2031-03-05" },
       },
       { ...base, change: { kind: "absence.decide", absenceId: U(41) } },
+      // 07.21 (D-01, PD-18): a hire travels in the same opaque body; the plugin never inspects its keys.
+      {
+        ...base,
+        change: {
+          kind: "person.hire",
+          person: { displayName: "Lina Sol", startDate: "2031-04-01", groupIds: [U(31)], nickname: "L" },
+          email: "lina@example.test",
+          invite: false,
+          terms: null,
+        },
+      },
       { ...base, change: { kind: "inputs.set", inputs: { days: [] } }, note: " From the invoice " },
     ],
     ocw_hr_ask: [{ ...base, personId: PERSON, question: "How many days did you work in January?" }],
@@ -5142,6 +5153,22 @@ describe("07.19 hr mirror parity", () => {
     }
   });
 
+  it("07.21 (D-01, PD-18): the mirror passes a person.hire change through unchanged, whatever its keys", async () => {
+    const { m } = await load();
+    const change = {
+      kind: "person.hire",
+      person: { displayName: "Lina Sol", startDate: "2031-04-01", groupIds: [] },
+      email: null,
+      invite: false,
+      unknownKey: { nested: [1, null] },
+    };
+    const parsed = m.HrToolBody.ocw_hr_propose.parse({ ...base, change });
+    expect(parsed.change).toEqual(change);
+    expect(m.HR_TOOL_SENTENCES.profile_no_fields).toBe(
+      "Your organization has not set up any profile fields yet. Ask an HR manager.",
+    );
+  });
+
   it("the answer: server text, a refusal with its sentence, or neither", async () => {
     const { hr, m } = await load();
     const ok = { ok: true, text: "1,180.00 USD monthly", personal: true };
@@ -5157,6 +5184,9 @@ describe("07.19 hr mirror parity", () => {
       { ok: false, code: "future_time", sentence: m.HR_TOOL_SENTENCES.future_time },
       { ok: false, code: "absence_overlap", sentence: m.HR_TOOL_SENTENCES.absence_overlap },
       { ok: false, code: "not_pending", sentence: m.HR_TOOL_SENTENCES.not_pending },
+      // 07.21 (D-22, D-27): the profile refusals.
+      { ok: false, code: "profile_invalid", sentence: m.HR_TOOL_SENTENCES.profile_invalid },
+      { ok: false, code: "profile_no_fields", sentence: m.HR_TOOL_SENTENCES.profile_no_fields },
       { ...ok, text: "x".repeat(4001) },
       { ...ok, text: "" },
       { ok: true, text: "x" },

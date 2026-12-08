@@ -275,7 +275,8 @@ export type HrToolBody<K extends HrToolName = HrToolName> = z.infer<(typeof HrTo
  * `HrChange`, or a bad argument); `no_account` (the person has no member to ask); `month_closed`. 07.20 (PD-10, PD-11):
  * `correction_invalid` (the corrected day would derive `invalid`); `future_time` (a proposed time after now);
  * `absence_overlap` (the person already has time off on those days); `not_pending` (a request already decided or
- * cancelled).
+ * cancelled). 07.21 (D-22, D-27): `profile_invalid` (`ocw_hr_profile.propose` values that fail the organization's
+ * fields); `profile_no_fields` (the organization has no profile fields to propose).
  */
 export const HrToolRefusal = z.enum([
   "unknown_turn",
@@ -296,6 +297,8 @@ export const HrToolRefusal = z.enum([
   "future_time",
   "absence_overlap",
   "not_pending",
+  "profile_invalid",
+  "profile_no_fields",
 ]);
 export type HrToolRefusal = z.infer<typeof HrToolRefusal>;
 
@@ -322,6 +325,8 @@ export const HR_TOOL_SENTENCES: Readonly<Record<HrToolRefusal, string>> = {
   future_time: "That time is in the future. Ask the person when they really finished.",
   absence_overlap: "The person already has time off on some of those days.",
   not_pending: "That request was already decided or cancelled.",
+  profile_invalid: "Some answers are not in the right format. Ask again for the fields the tool named.",
+  profile_no_fields: "Your organization has not set up any profile fields yet. Ask an HR manager.",
 };
 
 /** An answered call: server-rendered text, whether it carries personal data, and the approval a proposal opened. */

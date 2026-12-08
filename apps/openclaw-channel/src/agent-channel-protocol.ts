@@ -3543,6 +3543,8 @@ export const HrToolRefusal = z.enum([
   "future_time",
   "absence_overlap",
   "not_pending",
+  "profile_invalid",
+  "profile_no_fields",
 ]);
 export type HrToolRefusal = z.infer<typeof HrToolRefusal>;
 
@@ -3569,6 +3571,8 @@ export const HR_TOOL_SENTENCES: Readonly<Record<HrToolRefusal, string>> = {
   future_time: "That time is in the future. Ask the person when they really finished.",
   absence_overlap: "The person already has time off on some of those days.",
   not_pending: "That request was already decided or cancelled.",
+  profile_invalid: "Some answers are not in the right format. Ask again for the fields the tool named.",
+  profile_no_fields: "Your organization has not set up any profile fields yet. Ask an HR manager.",
 };
 
 /** Contracts `HrToolAnswer`: server-rendered text (relayed verbatim) or a refusal with its sentence. */
