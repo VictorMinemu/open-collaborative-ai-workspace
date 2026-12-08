@@ -1,6 +1,7 @@
 import {
   HR_ABSENCE_LIST_MAX,
   type HrAbsence,
+  type HrAbsenceCalendar,
   type HrAbsenceCreate,
   type HrAbsenceListItem,
   type HrAbsenceListQuery,
@@ -11,8 +12,16 @@ import {
   type HrBalance,
   type HrMyAbsences,
 } from "@ocw/contracts";
-import { approvalRequests, hrAbsences, hrPeople, hrPersonGroups, type Tx, tenantOf } from "@ocw/db";
-import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
+import {
+  approvalRequests,
+  hrAbsences,
+  hrHolidays,
+  hrPeople,
+  hrPersonGroups,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
@@ -32,6 +41,7 @@ import {
   personDaysOf,
 } from "./absence-policies";
 import { decideHr, liveHrAgentId, managerOnly, withHrLens } from "./access";
+import { monthDays } from "./calendars";
 import { loadTimePerson, ownTimePerson, type TimePerson } from "./corrections";
 import { readHrSettingsRow } from "./settings";
 
@@ -796,4 +806,86 @@ export async function listAbsences(tx: Tx, q: HrAbsenceListQuery): Promise<HrAbs
     });
   }
   return out;
+}
+
+/**
+ * `GET /hr/absences/calendar?month&groupId` (D-30, D-33; managers, the caller holds the HR lens): the month's days,
+ * the active people (of the group, or all; by name, at most 500) with their calendar and their requested or approved
+ * absences touching the month, and the month's live holidays of those calendars.
+ */
+export async function absenceCalendar(tx: Tx, month: string, groupId?: string): Promise<HrAbsenceCalendar> {
+  const days = monthDays(month);
+  const first = days[0] ?? `${month}-01`;
+  const last = days.at(-1) ?? first;
+  const members = groupId
+    ? (
+        await tx
+          .select({ id: hrPersonGroups.personId })
+          .from(hrPersonGroups)
+          .where(eq(hrPersonGroups.groupId, groupId))
+      ).map((m) => m.id)
+    : null;
+  if (members !== null && members.length === 0) return { month, days, people: [], holidays: [] };
+  const people = await tx
+    .select({ id: hrPeople.id, displayName: hrPeople.displayName })
+    .from(hrPeople)
+    .where(and(ne(hrPeople.status, "left"), members ? inArray(hrPeople.id, members) : undefined))
+    .orderBy(asc(hrPeople.displayName), asc(hrPeople.id))
+    .limit(500);
+  const ids = people.map((p) => p.id);
+  const absences =
+    ids.length === 0
+      ? []
+      : await tx
+          .select()
+          .from(hrAbsences)
+          .where(
+            and(
+              inArray(hrAbsences.personId, ids),
+              inArray(hrAbsences.status, ["requested", "approved"]),
+              lte(hrAbsences.fromDate, last),
+              gte(hrAbsences.toDate, first),
+            ),
+          )
+          .orderBy(asc(hrAbsences.fromDate), asc(hrAbsences.id));
+  const calendars = new Set<string>();
+  const rows: HrAbsenceCalendar["people"] = [];
+  for (const p of people) {
+    const calendarId = (await personDaysOf(tx, p.id))?.calendarId ?? null;
+    if (calendarId) calendars.add(calendarId);
+    rows.push({
+      personId: p.id,
+      displayName: p.displayName.slice(0, 120),
+      calendarId,
+      entries: absences
+        .filter((a) => a.personId === p.id)
+        .slice(0, 31)
+        .map((a) => ({
+          absenceId: a.id,
+          typeKey: a.typeKey,
+          from: a.fromDate,
+          to: a.toDate,
+          halfStart: a.halfStart,
+          halfEnd: a.halfEnd,
+          status: a.status,
+        })),
+    });
+  }
+  const holidays =
+    calendars.size === 0
+      ? []
+      : await tx
+          .select({ calendarId: hrHolidays.calendarId, date: hrHolidays.date, name: hrHolidays.name })
+          .from(hrHolidays)
+          .where(
+            and(
+              inArray(hrHolidays.calendarId, [...calendars]),
+              isNull(hrHolidays.removedAt),
+              gte(hrHolidays.date, first),
+              lte(hrHolidays.date, last),
+            ),
+          )
+          .orderBy(asc(hrHolidays.date), asc(hrHolidays.calendarId))
+          .limit(200);
+  return { month, days, people: rows, holidays };
 }

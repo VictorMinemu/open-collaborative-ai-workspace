@@ -70,6 +70,18 @@ export const HrHolidayPasteResult = z.strictObject({
 });
 export type HrHolidayPasteResult = z.infer<typeof HrHolidayPasteResult>;
 
+/** `GET /hr/calendars` (07.20-09). */
+export const HrCalendarList = z.array(HrCalendar).max(200);
+export type HrCalendarList = z.infer<typeof HrCalendarList>;
+
+/** `GET /hr/calendars/:id/holidays`: the live holidays, by date. */
+export const HrHolidayList = z.array(HrHoliday).max(2000);
+export type HrHolidayList = z.infer<typeof HrHolidayList>;
+
+/** `DELETE /hr/calendars/:id/holidays/:holidayId`. */
+export const HrHolidayParams = z.strictObject({ id: Id, holidayId: Id });
+export type HrHolidayParams = z.infer<typeof HrHolidayParams>;
+
 const LINE_RE = /^([^\s;,]+)[\s;,]*(.*)$/;
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DMY_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
