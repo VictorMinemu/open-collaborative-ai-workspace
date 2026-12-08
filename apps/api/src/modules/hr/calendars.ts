@@ -234,8 +234,10 @@ export async function addHoliday(
       name: body.name,
       createdBy: userId,
     })
+    // LO-05: a concurrent add of the same date (the live partial unique index) is the same 409, never a 500.
+    .onConflictDoNothing()
     .returning();
-  if (!row) throw new Error("hr holiday insert returned no row");
+  if (!row) throw conflict("That day is already a holiday on this calendar", "holiday_exists");
   await queueHolidayChanges(core, tx, calendarId, [row.date]);
   await auditCalendar(core, tx, calendarId);
   return toHoliday(row);
@@ -243,7 +245,7 @@ export async function addHoliday(
 
 /**
  * `POST /hr/calendars/:id/holidays/paste` (manager, D-30): every parsed line whose date is not live yet is added (the
- * others are counted as skipped), every refused line reported by its number. Queues the people on the calendar for
+ * others, and a date added concurrently, are counted as skipped), every refused line reported by its number. Queues the people on the calendar for
  * the added dates.
  */
 export async function pasteHolidays(
@@ -257,22 +259,25 @@ export async function pasteHolidays(
   const parsed = parseHolidayPaste(text);
   const live = await liveDates(tx, calendarId);
   const fresh = parsed.holidays.filter((h) => !live.has(h.date));
+  let added: string[] = [];
   if (fresh.length > 0) {
     const { organizationId } = tenantOf(tx);
-    await tx
-      .insert(hrHolidays)
-      .values(
-        fresh.map((h) => ({ organizationId, calendarId, date: h.date, name: h.name, createdBy: userId })),
-      );
-    await queueHolidayChanges(
-      core,
-      tx,
-      calendarId,
-      fresh.map((h) => h.date),
-    );
+    // LO-05: a date someone else added meanwhile is skipped like one already live, never a 500 for the whole paste.
+    added = (
+      await tx
+        .insert(hrHolidays)
+        .values(
+          fresh.map((h) => ({ organizationId, calendarId, date: h.date, name: h.name, createdBy: userId })),
+        )
+        .onConflictDoNothing()
+        .returning({ date: hrHolidays.date })
+    ).map((r) => r.date);
+  }
+  if (added.length > 0) {
+    await queueHolidayChanges(core, tx, calendarId, added);
     await auditCalendar(core, tx, calendarId);
   }
-  return { added: fresh.length, skipped: parsed.holidays.length - fresh.length, errors: parsed.errors };
+  return { added: added.length, skipped: parsed.holidays.length - added.length, errors: parsed.errors };
 }
 
 /**
