@@ -6,6 +6,7 @@ import type {
   HrImportPreviewRequest,
   HrImportPreviewResult,
   HrImportResolution,
+  HrImportTemplate,
   HrImportUnresolved,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
@@ -35,8 +36,11 @@ import {
   useApplyImport,
   useCreateDirectImport,
   useCreateImport,
+  useDeleteImportTemplate,
   useDiscardImport,
+  useImportTemplates,
   usePreviewImport,
+  useSaveImportTemplate,
 } from "@/lib/hr-import-queries";
 import { useHrAccess } from "@/lib/hr-queries";
 import type { ModuleStatus } from "@/lib/modules";
@@ -53,9 +57,11 @@ import {
   type ImportStepIndex,
   MapColumnsView,
   type MappingDraft,
+  mappingToDraft,
   Notice,
   PreviewView,
   ResolveNamesView,
+  TemplatesView,
   UploadStepView,
 } from "./import-steps";
 import { ManagersOnly, PeopleSkeleton } from "./people-directory";
@@ -148,6 +154,15 @@ export function applyOutcome(err: unknown): ApplyOutcome {
   return { kind: "refused", line: importErrorText(err), canRepreview: false };
 }
 
+/** The saved mapping the API suggests for this file (`suggestedTemplateId`), when it is still in the list. */
+export function suggestedTemplate(
+  parsed: Pick<HrImportParsed, "suggestedTemplateId">,
+  templates: readonly HrImportTemplate[],
+): HrImportTemplate | null {
+  if (parsed.suggestedTemplateId === null) return null;
+  return templates.find((t) => t.id === parsed.suggestedTemplateId) ?? null;
+}
+
 interface CheckResult {
   key: string;
   concepts: HrImportPreviewResult["preview"]["concepts"];
@@ -167,6 +182,9 @@ export function ImportWizard() {
   const preview = usePreviewImport();
   const apply = useApplyImport();
   const discard = useDiscardImport();
+  const templates = useImportTemplates(manager);
+  const saveTemplate = useSaveImportTemplate();
+  const deleteTemplate = useDeleteImportTemplate();
 
   const [step, setStep] = useState<ImportStepIndex>(0);
   const [file, setFile] = useState<File | null>(null);
@@ -188,6 +206,12 @@ export function ImportWizard() {
   const [confirming, setConfirming] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [discardError, setDiscardError] = useState<string | null>(null);
+  const [templateId, setTemplateId] = useState<string | null>(null);
+  const [templateName, setTemplateName] = useState("");
+  const [templateError, setTemplateError] = useState<string | null>(null);
+  const [templateSaved, setTemplateSaved] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [suggestionDismissed, setSuggestionDismissed] = useState(false);
   const uploadRef = useRef<UploadHandle | null>(null);
 
   useEffect(() => () => uploadRef.current?.abort(), []);
@@ -207,6 +231,11 @@ export function ImportWizard() {
     setResult(null);
     setPreviewError(null);
     setOutcome(null);
+    setTemplateId(null);
+    setTemplateError(null);
+    setTemplateSaved(null);
+    setConfirmDeleteId(null);
+    setSuggestionDismissed(false);
   };
 
   const upload = async () => {
@@ -392,6 +421,56 @@ export function ImportWizard() {
         }}
         onBack={() => setStep(0)}
         discard={discardButton}
+        templates={
+          <TemplatesView
+            templates={templates.data ?? []}
+            suggested={suggestionDismissed ? null : suggestedTemplate(parsed, templates.data ?? [])}
+            selectedId={templateId}
+            name={templateName}
+            canSave={draftToMapping(draft) !== null}
+            saving={saveTemplate.isPending}
+            error={templateError}
+            savedLine={templateSaved}
+            confirmDeleteId={confirmDeleteId}
+            onSelect={setTemplateId}
+            onApply={(t) => {
+              setDraft(mappingToDraft(t.mapping));
+              setSuggestionDismissed(true);
+            }}
+            onDismiss={() => setSuggestionDismissed(true)}
+            onName={(n) => {
+              setTemplateName(n);
+              setTemplateSaved(null);
+            }}
+            onSave={() => {
+              const mapping = draftToMapping(draft);
+              if (!mapping) return;
+              setTemplateError(null);
+              saveTemplate.mutate(
+                { name: templateName.trim(), mapping },
+                {
+                  onSuccess: (t) => {
+                    setTemplateSaved(`Saved as “${t.name}”.`);
+                    setTemplateName("");
+                  },
+                  onError: (err) => setTemplateError(importErrorText(err)),
+                },
+              );
+            }}
+            onAskDelete={setConfirmDeleteId}
+            onCancelDelete={() => setConfirmDeleteId(null)}
+            onDelete={(id) => {
+              setTemplateError(null);
+              deleteTemplate.mutate(id, {
+                onSuccess: () => {
+                  setConfirmDeleteId(null);
+                  if (templateId === id) setTemplateId(null);
+                },
+                onError: (err) => setTemplateError(importErrorText(err)),
+              });
+            }}
+          />
+        }
       />
     );
   } else if (step === 2) {
