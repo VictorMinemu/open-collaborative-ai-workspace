@@ -17,7 +17,7 @@ import {
   nextClockStatus,
 } from "@ocw/contracts";
 import { approvalRequests, hrPeople, hrTimeCorrections, hrTimeEvents, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { conflict, HttpError, notFound } from "../../lib/errors";
@@ -116,6 +116,30 @@ export async function hrNeedsManager(tx: Tx, personId: string, date: string): Pr
   return (res.rows[0] as { needs: boolean } | undefined)?.needs === true;
 }
 
+/**
+ * ME-07: the zone a person-local day was recorded in (its earliest event's `time_zone`), so a later change of the
+ * person's or the organization's zone never reinterprets it; a day with nothing recorded is the person's zone now.
+ */
+export async function dayZone(
+  tx: Tx,
+  person: Pick<TimePerson, "id" | "zone">,
+  date: string,
+): Promise<string> {
+  const [row] = await tx
+    .select({ timeZone: hrTimeEvents.timeZone })
+    .from(hrTimeEvents)
+    .where(
+      and(
+        eq(hrTimeEvents.personId, person.id),
+        eq(hrTimeEvents.localDate, date),
+        isNotNull(hrTimeEvents.timeZone),
+      ),
+    )
+    .orderBy(hrTimeEvents.at, hrTimeEvents.id)
+    .limit(1);
+  return row?.timeZone ?? person.zone;
+}
+
 /** The raw facts of one person-local day (every event of that `local_date`, void markers included). */
 export async function loadDayFacts(tx: Tx, personId: string, date: string): Promise<HrTimeEventFact[]> {
   return (await loadClockDays(tx, personId, date, date)).get(date) ?? [];
@@ -211,10 +235,13 @@ export interface BuiltChange {
   voidIds: string[];
   /** The events to append, at their instants. */
   adds: Array<{ kind: HrClockAction; at: string; breakType: string | null }>;
+  /** ME-07: the zone the day was recorded in, the typed times were read in and the new facts keep. */
+  zone: string;
 }
 
 /**
- * PD-10: converts each added local time in the person's zone (`localTimeToInstant`: a DST gap moves one hour later,
+ * PD-10: converts each added local time in the zone the day was recorded in (`dayZone`, ME-07; a day with nothing
+ * recorded: the person's zone) (`localTimeToInstant`: a DST gap moves one hour later,
  * an overlap takes the first) and refuses a future instant (`future_time`); refuses a void of an event that is not a
  * live tap of that day (`not_on_day`); derives the day after the change and refuses one out of order
  * (`correction_invalid`). `breakTypes` (null at apply: the stored type stands) checks a break start's type.
@@ -227,6 +254,7 @@ export async function buildChange(
   breakTypes: readonly string[] | null,
 ): Promise<BuiltChange> {
   const facts = await loadDayFacts(tx, person.id, body.date);
+  const zone = await dayZone(tx, person, body.date);
   const add: HrCorrectionEventInput[] = [];
   const adds: BuiltChange["adds"] = [];
   for (const raw of body.add) {
@@ -238,7 +266,7 @@ export async function buildChange(
         throw new HttpError(400, "unknown_break_type", "Choose one of your organization's break types");
       }
     }
-    const at = instantOf(body.date, { time: raw.time, nextDay }, person.zone);
+    const at = instantOf(body.date, { time: raw.time, nextDay }, zone);
     if (Date.parse(at) > now.getTime()) {
       throw new HttpError(400, "future_time", "A correction cannot add a time that has not happened yet");
     }
@@ -278,7 +306,7 @@ export async function buildChange(
       "That change would overlap the time of the day before or after",
     );
   }
-  return { before: daySummary(facts, body.date, person.zone), add, voidIds, adds };
+  return { before: daySummary(facts, body.date, zone), add, voidIds, adds, zone };
 }
 
 /**
@@ -402,6 +430,7 @@ export async function applyCorrection(
     localDate: c.localDate,
     source: "correction" as const,
     correctionId: c.id,
+    timeZone: built.zone,
     createdBy: decider.userId,
   };
   const facts = [

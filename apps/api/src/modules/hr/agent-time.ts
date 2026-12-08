@@ -206,7 +206,7 @@ async function dayText(tx: Tx, person: TimePerson, date: string): Promise<string
   const view = await dayView(tx, person, date, { canCorrect: false });
   const today = localDateOf(await databaseNow(tx), person.zone);
   const lines = [
-    `Clock of ${person.displayName} (${person.zone}):`,
+    `Clock of ${person.displayName} (${view.timeZone}):`,
     dayLineText(date, view.summary, date === today),
   ];
   if (view.summary.events.length > 0) {

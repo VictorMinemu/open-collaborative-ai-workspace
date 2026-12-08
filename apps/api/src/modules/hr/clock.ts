@@ -237,6 +237,8 @@ export async function recordClock(
     source: body.source ?? "sidebar",
     clientAt: body.clientAt ?? null,
     clientKey: body.clientKey,
+    // ME-07: the zone this tap's local day was read in.
+    timeZone: owner.zone,
     createdBy: owner.userId,
   });
   const event: HrClockUpdatedEvent = { personId: owner.personId };
