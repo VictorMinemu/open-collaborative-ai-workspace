@@ -8,15 +8,18 @@ import {
 } from "@ocw/contracts";
 import { devices, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
-import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
+import { HttpError } from "../../lib/errors";
 import {
   listPoolAccounts,
   loadPoolPolicy,
   noAccountSentence,
   openPoolToken,
   type PoolAccountRow,
+  PoolCredentialUnavailableError,
+  serverChatgptAccessToken,
   storedSessionAccount,
   usableFor,
 } from "../account-pool";
@@ -36,7 +39,9 @@ import type { ModelProxySessionPort, ProxySession } from "../work-session";
  * 3. `use: "session"`: the session is live, on that device and runtime, on a pool account (`sessions.resolve`); its
  *    sticky account serves while it is usable, else `sessions.ensure` switches it (or answers why none can);
  *    `use: "catalog"`: the first usable account for the device in the admin's order, read-only (no rotation moved);
- * 4. the account's credential is opened inside the same short transaction, which commits before any upstream call.
+ * 4. the account's credential: Anthropic's setup-token is opened inside the same short transaction; a server-held
+ *    ChatGPT account's access token is asked of `serverChatgptAccessToken` only after that transaction committed (it
+ *    refreshes under its own lock and transactions, D-03). Either way no transaction is open across the upstream call.
  *
  * Any failure is a `ProxyRefusal` in the provider's own error envelope, before any upstream request. A refusal is
  * logged at `info` with a reason and ids only; the credential, the bearer and the headers never reach a log line.
@@ -50,7 +55,7 @@ export type ProxyRefusalKind =
   | "invalid_request_error"
   | "api_error";
 
-/** OpenAI's `error.code` for each refusal (plan 12 serves the OpenAI routes). */
+/** OpenAI's `error.code` for each refusal (unless the refusal names its own). */
 const OPENAI_CODE: Readonly<Record<ProxyRefusalKind, string>> = {
   authentication_error: "invalid_api_key",
   rate_limit_error: "rate_limit_exceeded",
@@ -69,6 +74,8 @@ export class ProxyRefusal extends Error {
     readonly statusCode: number,
     readonly kind: ProxyRefusalKind,
     message: string,
+    /** OpenAI's `error.code` when it is not the kind's own (e.g. `upstream_unavailable`). */
+    readonly openaiCode: string | null = null,
   ) {
     super(message);
   }
@@ -82,7 +89,7 @@ export class ProxyRefusal extends Error {
       error: {
         message: this.message,
         type: this.kind === "api_error" ? "server_error" : "invalid_request_error",
-        code: OPENAI_CODE[this.kind],
+        code: this.openaiCode ?? OPENAI_CODE[this.kind],
       },
     };
   }
@@ -93,8 +100,28 @@ export function proxyRefusal(
   status: number,
   kind: ProxyRefusalKind,
   message: string,
+  openaiCode: string | null = null,
 ): ProxyRefusal {
-  return new ProxyRefusal(provider, status, kind, message);
+  return new ProxyRefusal(provider, status, kind, message, openaiCode);
+}
+
+/** The sentence of a 429 from the proxy's own per-credential rate limit. */
+export const PROXY_RATE_LIMITED = "Too many requests to the model proxy. Try again shortly.";
+
+/**
+ * The refusal a 4xx/5xx thrown inside a provider scope becomes (body limit, rate limit, unknown path, a bug): the
+ * provider's own envelope, never the API's `{ error: { code } }`.
+ */
+export function refusalOfError(provider: ModelProxyProvider, err: FastifyError | Error): ProxyRefusal {
+  if (err instanceof ProxyRefusal) return err;
+  const status = err instanceof HttpError ? err.statusCode : ((err as FastifyError).statusCode ?? 500);
+  if (status === 413) {
+    return proxyRefusal(provider, 413, "request_too_large", "The request is larger than 32 MB.");
+  }
+  if (status === 429) return proxyRefusal(provider, 429, "rate_limit_error", PROXY_RATE_LIMITED);
+  if (status === 404) return proxyRefusal(provider, 404, "not_found_error", "Not found.");
+  if (status < 500) return proxyRefusal(provider, status, "invalid_request_error", "Invalid request.");
+  return proxyRefusal(provider, 500, "api_error", "Internal error in the model proxy.");
 }
 
 /** Sends a refusal as the provider would answer it (never cached). */
@@ -123,7 +150,8 @@ export interface ProxyCaller extends ProxyIdentity {
 }
 
 export interface ProxyAuthDeps {
-  core: Pick<Core, "db" | "identity" | "secrets">;
+  /** The whole core: a server-held ChatGPT account's refresh uses its Redis lock, audit and realtime (D-03). */
+  core: Core;
   perms: PermissionService;
   sessions: ModelProxySessionPort;
 }
@@ -197,6 +225,10 @@ async function checkCaller(
   }
   const session = await deps.sessions.resolve(tx, claims);
   if (!session) return refuse(provider, "session_not_live");
+  // A session on a device's own sign-in slot (a 07.18 Codex session) or a cell profile never runs through the proxy.
+  if (session.account && storedSessionAccount(session.account, { modelProxy: true })?.kind !== "proxy") {
+    return refuse(provider, "account_not_proxied");
+  }
   return { ok: true, identity: { claims, session } };
 }
 
@@ -220,18 +252,66 @@ async function catalogAccount(tx: Tx, claims: ModelProxyTokenClaims): Promise<Po
   );
 }
 
-/** The account's upstream credential, opened server-side; null = it does not open. Plan 12 adds `openai`. */
-async function openCredential(
-  core: ProxyAuthDeps["core"],
-  tx: Tx,
-  provider: ModelProxyProvider,
-  row: PoolAccountRow,
-): Promise<string | null> {
-  switch (provider) {
-    case "anthropic":
-      return openPoolToken(tx, core.secrets, row);
-    case "openai":
-      return null;
+type Refused = { reason: string; refusal: ProxyRefusal };
+
+/** The ChatGPT sign-in service was unreachable: Codex retries a 503 as a passing outage. */
+const CHATGPT_UNAVAILABLE = "The ChatGPT sign-in service could not be reached. Try again shortly.";
+
+/**
+ * A server-held ChatGPT account's access token (D-03, D-09), asked of `serverChatgptAccessToken` after the proxy's
+ * tenant transaction committed (never inside it: the refresh takes its own lock and transactions). The server is the
+ * only refresher, so concurrent requests near expiry cause one refresh. An account that needs a new sign-in (its grant
+ * died just now) moves the session on once through `sessions.ensure` (switch, line and audit as a turn's dispatch), or
+ * a catalog credential to the next usable account; an issuer outage is a 503 and changes nothing; an account that is
+ * not there is an authentication refusal.
+ */
+async function openServerChatgpt(
+  deps: ProxyAuthDeps,
+  identity: ProxyIdentity,
+  first: PoolAccountRow,
+): Promise<{ row: PoolAccountRow; credential: string } | Refused> {
+  const { claims, session } = identity;
+  const noAccount = (message: string = noAccountSentence(null)): Refused => ({
+    reason: "no_account",
+    refusal: proxyRefusal("openai", 429, "rate_limit_error", message),
+  });
+  let row = first;
+  for (let attempt = 0; ; attempt++) {
+    if (row.kind !== "server_chatgpt") return noAccount();
+    try {
+      const credential = await serverChatgptAccessToken(deps.core, {
+        organizationId: claims.org,
+        accountId: row.id,
+      });
+      return { row, credential };
+    } catch (err) {
+      if (!(err instanceof PoolCredentialUnavailableError)) throw err;
+      if (err.reason === "transient") {
+        return {
+          reason: "credential_transient",
+          refusal: proxyRefusal("openai", 503, "api_error", CHATGPT_UNAVAILABLE, "upstream_unavailable"),
+        };
+      }
+      if (err.reason === "not_found") {
+        return {
+          reason: "account_not_found",
+          refusal: proxyRefusal("openai", 401, "authentication_error", NOT_AUTHORIZED),
+        };
+      }
+      // needs_sign_in: the one account rule, once (another usable account, or why none can serve).
+      if (attempt > 0) return noAccount();
+      const next = await deps.core.db.withTenant(
+        { organizationId: claims.org, userId: null },
+        async (tx): Promise<PoolAccountRow | Refused> => {
+          if (!session) return (await catalogAccount(tx, claims)) ?? noAccount();
+          const ensured = await deps.sessions.ensure(tx, session.sessionId);
+          return "none" in ensured ? noAccount(ensured.message) : ensured.row;
+        },
+      );
+      if ("refusal" in next) return next;
+      if (next.id === row.id) return noAccount();
+      row = next;
+    }
   }
 }
 
@@ -290,7 +370,9 @@ export async function authenticateProxyRequest(
   const { claims } = verified;
   const outcome = await deps.core.db.withTenant(
     { organizationId: claims.org, userId: null },
-    async (tx): Promise<{ caller: ProxyCaller } | { reason: string; refusal: ProxyRefusal }> => {
+    async (
+      tx,
+    ): Promise<{ identity: ProxyIdentity; row: PoolAccountRow; credential: string | null } | Refused> => {
       const check = await checkCaller(deps, tx, req, provider, claims);
       if (!check.ok) return check;
       const { session } = check.identity;
@@ -318,23 +400,40 @@ export async function authenticateProxyRequest(
           refusal: proxyRefusal(provider, 429, "rate_limit_error", noAccountSentence(null)),
         };
       }
-      const credential = await openCredential(deps.core, tx, provider, row);
+      if (provider === "openai") return { identity: check.identity, row, credential: null };
+      const credential = await openPoolToken(tx, deps.core.secrets, row);
       if (!credential) {
         return {
           reason: "credential_unavailable",
           refusal: proxyRefusal(provider, 429, "rate_limit_error", noAccountSentence(null)),
         };
       }
-      return {
-        caller: {
-          ...check.identity,
-          account: { id: row.id, label: row.label, provider: row.provider },
-          credential,
-        },
-      };
+      return { identity: check.identity, row, credential };
     },
   );
-  if ("caller" in outcome) return outcome.caller;
-  logRefusal(req, outcome.reason, claims);
-  return outcome.refusal;
+  if ("refusal" in outcome) {
+    logRefusal(req, outcome.reason, claims);
+    return outcome.refusal;
+  }
+  let { identity, row, credential } = outcome;
+  if (credential === null) {
+    // The tenant transaction above has committed: the ChatGPT token is had (and refreshed) outside it.
+    const opened = await openServerChatgpt(deps, identity, row);
+    if ("refusal" in opened) {
+      logRefusal(req, opened.reason, claims);
+      return opened.refusal;
+    }
+    if (opened.row.id !== row.id && identity.session) {
+      identity = {
+        ...identity,
+        session: { ...identity.session, poolAccountId: opened.row.id, account: opened.row, usable: true },
+      };
+    }
+    ({ row, credential } = opened);
+  }
+  return {
+    ...identity,
+    account: { id: row.id, label: row.label, provider: row.provider },
+    credential,
+  };
 }

@@ -1,12 +1,16 @@
 import type { ModelProxyProvider } from "@ocw/contracts";
 
 /**
- * The model proxy's header rules (07.18.1, D-06; RESEARCH §1, Code Example 1). Pure; unit-tested in `headers.test.ts`.
+ * The model proxy's header rules (07.18.1, D-06; RESEARCH §1-2, Code Example 1). Pure; unit-tested in `headers.test.ts`.
  *
- * Upstream: the client's headers minus a drop set (its own credential, cookies, forwarding and hop-by-hop headers),
- * every `anthropic-*` header verbatim (Claude Code's gateway protocol: "forward as open lists"), the pool credential as
- * the bearer, the OAuth capability appended to `anthropic-beta`, and `accept-encoding: identity` so the stream can be
- * observed. The body is never touched here or anywhere in the proxy.
+ * Upstream: the client's headers minus a drop set (its own credential, cookies, forwarding and hop-by-hop headers), the
+ * pool credential as the bearer and `accept-encoding: identity` so the stream can be observed.
+ * - Anthropic: every `anthropic-*` header verbatim (Claude Code's gateway protocol: "forward as open lists") and the
+ *   OAuth capability appended to `anthropic-beta`.
+ * - OpenAI: Codex's own headers (`x-codex-*`, `session_id`, `originator`, `version`, …) verbatim, minus the headers that
+ *   would retarget the request to another organization, project or ChatGPT workspace. A deny list, not an allow list:
+ *   the exact header set Codex sends to a custom provider is not documented (RESEARCH A6).
+ * The body is never touched here or anywhere in the proxy.
  *
  * Downstream: an allow list only, so no upstream credential, cookie or `www-authenticate` reaches the device.
  */
@@ -58,15 +62,36 @@ export function anthropicUpstreamHeaders(incoming: IncomingHeaders, setupToken: 
   return out;
 }
 
-/** Response headers the CLI reads (retry logic, limits, request ids), by provider. Plan 12 adds the OpenAI list. */
+/**
+ * Never forwarded to OpenAI on top of `DROP`: the client's choice of billing organization, project or ChatGPT workspace
+ * (the server-held account decides those; T-07.18.1-12-05).
+ */
+const OPENAI_DROP = new Set(["openai-organization", "openai-project", "chatgpt-account-id"]);
+
+/** The upstream request headers for OpenAI, rebuilt from Codex's with the server-held ChatGPT access token as the bearer. */
+export function openaiUpstreamHeaders(incoming: IncomingHeaders, accessToken: string): Headers {
+  const out = new Headers();
+  for (const [key, value] of Object.entries(incoming)) {
+    const name = key.toLowerCase();
+    if (value === undefined || DROP.has(name) || OPENAI_DROP.has(name) || name.startsWith("x-forwarded-")) {
+      continue;
+    }
+    out.set(name, Array.isArray(value) ? value.join(",") : value);
+  }
+  out.set("authorization", `Bearer ${accessToken}`);
+  out.set("accept-encoding", "identity");
+  return out;
+}
+
+/** Response headers the CLI reads (retry logic, limits, request ids), by provider. */
 const PASS_BACK: Readonly<Record<ModelProxyProvider, { names: ReadonlySet<string>; prefixes: string[] }>> = {
   anthropic: {
     names: new Set(["content-type", "retry-after", "x-should-retry", "request-id", "x-request-id"]),
     prefixes: ["anthropic-ratelimit-"],
   },
   openai: {
-    names: new Set(["content-type", "retry-after", "x-request-id"]),
-    prefixes: [],
+    names: new Set(["content-type", "retry-after", "x-request-id", "openai-processing-ms", "openai-version"]),
+    prefixes: ["x-ratelimit-"],
   },
 };
 
