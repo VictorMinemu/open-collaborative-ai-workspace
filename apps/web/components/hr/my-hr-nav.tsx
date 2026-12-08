@@ -9,10 +9,11 @@ const LINKS = [
   { href: "/hr/me", label: "Pay", testId: "hr-me-nav-pay" },
   { href: "/hr/me/time", label: "My time", testId: "hr-me-nav-time" },
   { href: "/hr/me/time-off", label: "My time off", testId: "hr-me-nav-time-off" },
+  { href: "/hr/me/profile", label: "Profile", testId: "hr-me-nav-profile" },
 ] as const;
 
 /**
- * 07.20-11, 07.20-13 (D-33): My HR's own sections (Pay · My time · My time off) as plain links (separate pages, so
+ * 07.20-11, 07.20-13, 07.21-11 (D-28, D-33): My HR's own sections (Pay · My time · My time off · Profile) as plain links (separate pages, so
  * `aria-current="page"`, like `HrTabs`). A segmented control rather than a second underline row, so it reads as a level below the HR tabs; 44 px on phones.
  * Only for people with an HR record: everyone else keeps the single My HR page exactly as before.
  */
