@@ -1001,9 +1001,11 @@ export class DeviceHub {
 
   /**
    * 07.18.1 (D-12, D-04): `account.sources` to one local link, only when its hello carried `modelProxy` (an older daemon
-   * would fail to parse it): the preview read in the device's tenant and a catalog credential (`use: catalog`, `sub` =
-   * the device; one credential serves both providers' `GET /v1/models`, the runtime is checked only for session
-   * credentials). Ephemeral: never queued, latest wins. A failure is logged by its error name only (never the frame).
+   * would fail to parse it): the preview read in the device's tenant and one catalog credential per runtime (`use:
+   * catalog`, `sub` = the device). Review pool CR-01: the proxy checks the runtime of every credential, catalog ones
+   * included, against the route's provider (and picks the catalog account from it), so Codex's catalog needs its own
+   * `rt: "codex"` credential; `catalog` stays Claude Code's for a daemon that reads only that field. Ephemeral: never
+   * queued, latest wins. A failure is logged by its error name only (never the frame).
    */
   private async sendAccountSources(link: LocalLink): Promise<void> {
     if (!link.modelProxy || !this.sourcesProvider) return;
@@ -1016,16 +1018,28 @@ export class DeviceHub {
       );
       const runtimes = sources.get(device.deviceId);
       if (!runtimes || this.links.get(device.deviceId) !== link) return;
-      const catalog =
-        (await this.opts.proxyTokens?.signModelProxyToken({
+      const tokens = this.opts.proxyTokens;
+      const sign = (runtime: RuntimeId) =>
+        tokens!.signModelProxyToken({
           use: "catalog",
           subject: device.deviceId,
           deviceId: device.deviceId,
           organizationId: device.organizationId,
-          runtime: "claude-code",
-        })) ?? null;
+          runtime,
+        });
+      const catalogs = tokens
+        ? { "claude-code": await sign("claude-code"), codex: await sign("codex") }
+        : null;
       if (this.links.get(device.deviceId) !== link) return;
-      this.send(socket, AccountSourcesFrame.parse({ type: "account.sources", runtimes, catalog }));
+      this.send(
+        socket,
+        AccountSourcesFrame.parse({
+          type: "account.sources",
+          runtimes,
+          catalog: catalogs?.["claude-code"] ?? null,
+          catalogs,
+        }),
+      );
     } catch (err) {
       this.opts.log.warn(
         { deviceId: device.deviceId, error: (err as Error | undefined)?.name },

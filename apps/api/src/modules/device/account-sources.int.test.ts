@@ -327,7 +327,7 @@ describe("account.sources: a proxy device knows what serves it (D-12, discretion
     });
     try {
       const frame = (await fresh.device.next(isSources)) as Json;
-      expect(Object.keys(frame).sort()).toEqual(["catalog", "runtimes", "type"]);
+      expect(Object.keys(frame).sort()).toEqual(["catalog", "catalogs", "runtimes", "type"]);
       expect(frame.runtimes).toEqual({ "claude-code": POOL_ONE, codex: POOL_ONE });
       expect(frame.runtimes).toEqual(await sourcesOf(fresh));
       expect(Date.parse(frame.catalog.expiresAt as string)).toBeGreaterThan(Date.now() + 11 * 3_600_000);
@@ -338,7 +338,20 @@ describe("account.sources: a proxy device knows what serves it (D-12, discretion
         dev: fresh.deviceId,
         org: orgA,
         typ: "model_proxy",
+        rt: "claude-code",
       });
+      // Review pool CR-01: one credential per runtime; `catalog` stays Claude Code's.
+      expect(frame.catalogs["claude-code"]).toEqual(frame.catalog);
+      SEEN_CATALOG.push(frame.catalogs.codex.token as string);
+      expect(await stack.built.core.identity.verifyModelProxyToken(frame.catalogs.codex.token)).toMatchObject(
+        {
+          use: "catalog",
+          sub: fresh.deviceId,
+          dev: fresh.deviceId,
+          org: orgA,
+          rt: "codex",
+        },
+      );
       // No label, account id or token of the pool in the frame.
       for (const s of [TA, "Ana Claude", "Gus ChatGPT"]) expect(JSON.stringify(frame)).not.toContain(s);
     } finally {

@@ -9,7 +9,7 @@ import { RuntimeId } from "./session-events";
  *
  * Imports only `zod`, `common` and `session-events`. This file defines no schema that goes to a browser, the audit log
  * or a log line: `ModelProxyCredential` travels only inside server → device frames (`SessionAccount.proxy`,
- * `AccountSourcesFrame.catalog` in `device-link.ts`).
+ * `AccountSourcesFrame.catalog` / `.catalogs` in `device-link.ts`).
  */
 
 /** The proxy credential's JWT audience; distinct from the user and device audiences, so it never verifies as either. */

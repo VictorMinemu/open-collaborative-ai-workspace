@@ -4110,6 +4110,48 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
     expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
   });
 
+  it("review pool CR-01: Codex gets its own catalog credential with the OpenAI base URL, never Claude Code's", async () => {
+    await daemon.stop();
+    const codexCredentials: Array<{ token: string; expiresAt: string; baseUrl: string } | null> = [];
+    const codex = Object.assign(new ScriptedRuntime("codex", 1), {
+      setCatalogCredential: (cred: { token: string; expiresAt: string; baseUrl: string } | null) =>
+        void codexCredentials.push(cred),
+    });
+    daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex-default") },
+      token: "device-token-123",
+      config: { serverUrl: server.url },
+      runtimes: [runtime, codex],
+      logger: silentLogger,
+      controlSocket: socketPath(),
+      link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+    });
+    await daemon.start();
+    await server.frame("hello");
+    const claude = { token: PROXY_TOKEN, expiresAt: EXPIRES };
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL, POOL),
+      catalog: claude,
+      catalogs: { "claude-code": claude, codex: { token: PROXY_TOKEN_2, expiresAt: EXPIRES } },
+    } as ServerToDeviceFrame);
+    await eventually(() => (codexCredentials.length > 0 ? true : undefined));
+    const openaiBase = `${new URL(server.url).origin}/api/v1/model-proxy/openai/v1`;
+    expect(codexCredentials).toEqual([{ token: PROXY_TOKEN_2, expiresAt: EXPIRES, baseUrl: openaiBase }]);
+    expect(runtime.catalogCredentials).toEqual([{ ...claude, baseUrl: anthropicBase() }]);
+    // A frame with only the Claude Code credential (`catalog`) gives Codex none: that one is refused by OpenAI's route.
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL, POOL),
+      catalog: claude,
+    } as ServerToDeviceFrame);
+    await eventually(() => (codexCredentials.length > 1 ? true : undefined));
+    expect(codexCredentials[1]).toBeNull();
+    expect(runtime.catalogCredentials[1]).toEqual({ ...claude, baseUrl: anthropicBase() });
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN_2);
+  });
+
   it("without a catalog credential (or once the pool stops serving it) the adapter holds none", async () => {
     runtime.loggedIn = false;
     await daemon.start();

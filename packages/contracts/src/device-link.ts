@@ -588,15 +588,31 @@ export const RuntimeConfigFrame = z.object({
 export type RuntimeConfigFrame = z.infer<typeof RuntimeConfigFrame>;
 
 /**
+ * 07.18.1 review (pool CR-01): one device-scoped catalog credential per runtime. The proxy checks a credential's
+ * runtime against the route's provider for catalog credentials too, so Claude Code's never reads OpenAI's catalog and
+ * Codex's never reads Anthropic's.
+ */
+export const AccountSourcesCatalogs = z.strictObject({
+  "claude-code": ModelProxyCredential,
+  codex: ModelProxyCredential,
+});
+export type AccountSourcesCatalogs = z.infer<typeof AccountSourcesCatalogs>;
+
+/**
  * 07.18.1 (D-12, D-13): where each runtime on this device gets its account (the same answer `GET /devices` gives every
- * device surface), and an optional device-scoped catalog credential (`use: "catalog"`, `GET /v1/models` through the
- * proxy only, never inference). Ephemeral like `runtime.config`: sent after `welcome` and when the pool changes, never
- * queued in `device_commands`, latest wins; only to a device whose hello carried `modelProxy`.
+ * device surface), and optional device-scoped catalog credentials (`use: "catalog"`, `GET /v1/models` through the proxy
+ * only, never inference). Ephemeral like `runtime.config`: sent after `welcome` and when the pool changes, never queued
+ * in `device_commands`, latest wins; only to a device whose hello carried `modelProxy`.
+ *
+ * `catalogs` (review pool CR-01) holds one credential per runtime; `catalog` stays Claude Code's (the same credential as
+ * `catalogs["claude-code"]`), so a daemon that reads only `catalog` keeps its Claude catalog. A daemon uses
+ * `catalogs[runtime]` when present and falls back to `catalog` for Claude Code only.
  */
 export const AccountSourcesFrame = z.strictObject({
   type: z.literal("account.sources"),
   runtimes: AccountPoolPreview,
   catalog: ModelProxyCredential.nullable(),
+  catalogs: AccountSourcesCatalogs.nullable().optional(),
 });
 export type AccountSourcesFrame = z.infer<typeof AccountSourcesFrame>;
 

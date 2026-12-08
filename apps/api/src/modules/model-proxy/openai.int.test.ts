@@ -310,6 +310,32 @@ describe("tracer: a Codex Responses request streams through the proxy on a serve
     expect(upstream.headers.authorization).toBe(`Bearer ${token}`);
   });
 
+  it("review pool CR-01: the hub's own Codex catalog credential (account.sources) reads the OpenAI catalog", async () => {
+    for (let i = fresh.device.frames.length - 1; i >= 0; i--) {
+      if (fresh.device.frames[i]!.type === "account.sources") fresh.device.frames.splice(i, 1);
+    }
+    const g = await signIn("G");
+    const token = await accessTokenOf(g);
+    const frame = (await fresh.device.next(
+      (f) => f.type === "account.sources" && (f.runtimes as Json).codex?.source === "pool",
+    )) as Json;
+    const codex = frame.catalogs?.codex?.token as string;
+    expect(typeof codex).toBe("string");
+    SEEN.push(codex, frame.catalog.token as string);
+    expect(await stack.built.core.identity.verifyModelProxyToken(codex)).toMatchObject({
+      use: "catalog",
+      rt: "codex",
+      sub: fresh.deviceId,
+      dev: fresh.deviceId,
+    });
+    // The 07.18.1 field stays the Claude Code credential (an older proxy daemon reads it).
+    expect(frame.catalogs["claude-code"].token).toBe(frame.catalog.token);
+    const res = await fetch(proxyUrl("/v1/models"), { headers: { authorization: `Bearer ${codex}` } });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as Json).models).toBeDefined();
+    expect(stack.fake.requests("models").at(-1)!.headers.authorization).toBe(`Bearer ${token}`);
+  });
+
   it("the session keeps its sticky server_chatgpt account on every request (D-09)", async () => {
     const g = await signIn("G");
     const h = await signIn("H");

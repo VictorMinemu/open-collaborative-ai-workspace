@@ -643,8 +643,11 @@ export class Daemon {
    * disconnect (latest wins); null until one arrived. `status()` reports it, never the catalog credential.
    */
   private accountSources: AccountPoolPreview | null = null;
-  /** 07.18.1 (D-12): the pool's device-scoped catalog credential from that frame. Memory only, never logged or sent. */
-  private catalogCredential: ModelProxyCredential | null = null;
+  /**
+   * 07.18.1 (D-12): the pool's device-scoped catalog credentials from that frame, one per runtime (review pool CR-01:
+   * Codex's is its own). Memory only, never logged or sent.
+   */
+  private catalogCredentials: Partial<Record<RuntimeId, ModelProxyCredential>> = {};
   private started = false;
   /** The current device JWT (never logged). */
   private accessToken: { token: string; expiresAtMs: number } | null = null;
@@ -1062,21 +1065,31 @@ export class Daemon {
    */
   private onAccountSources(frame: AccountSourcesFrame): void {
     const before = this.accountSources;
-    const hadCatalog = this.catalogCredential !== null;
+    const hadCatalogs = this.catalogCredentials;
     this.accountSources = frame.runtimes;
-    this.catalogCredential = frame.catalog;
+    // Review pool CR-01: each runtime's own credential (`catalogs`); a server that sends only `catalog` has Claude
+    // Code's alone (Codex's catalog through the proxy needs an `rt: "codex"` credential).
+    const next: Partial<Record<RuntimeId, ModelProxyCredential>> = {};
+    const claude = frame.catalogs?.["claude-code"] ?? frame.catalog;
+    if (claude) next["claude-code"] = claude;
+    if (frame.catalogs?.codex) next.codex = frame.catalogs.codex;
+    this.catalogCredentials = next;
     let collectAgain = false;
     for (const runtime of this.runtimes.values()) {
       const pool = frame.runtimes[runtime.id].source === "pool";
-      if (pool && (before?.[runtime.id].source !== "pool" || (!hadCatalog && frame.catalog !== null))) {
+      const catalog = next[runtime.id] ?? null;
+      if (
+        pool &&
+        (before?.[runtime.id].source !== "pool" || (!hadCatalogs[runtime.id] && catalog !== null))
+      ) {
         collectAgain = true;
       }
       if (!runtime.setCatalogCredential) continue;
       let cred: ProxyCredential | null = null;
-      if (pool && frame.catalog) {
+      if (pool && catalog) {
         try {
           const provider = MODEL_PROXY_PROVIDER_OF_RUNTIME[runtime.id];
-          cred = { ...frame.catalog, baseUrl: modelProxyBaseUrl(this.config.serverUrl, provider) };
+          cred = { ...catalog, baseUrl: modelProxyBaseUrl(this.config.serverUrl, provider) };
         } catch {
           cred = null; // a server URL the proxy cannot be reached at: no catalog through it
         }
@@ -1282,7 +1295,7 @@ export class Daemon {
   private async catalogWithoutOwnLogin(r: AgentRuntime): Promise<boolean> {
     if (
       r.setCatalogCredential &&
-      this.catalogCredential !== null &&
+      this.catalogCredentials[r.id] !== undefined &&
       this.accountSources?.[r.id].source === "pool"
     ) {
       return true;
