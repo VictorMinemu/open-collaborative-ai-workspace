@@ -1,5 +1,9 @@
 import {
   addDays,
+  formatHalves,
+  HR_BUILTIN_ABSENCE_TYPES,
+  type HrAbsenceStatus,
+  type HrAbsenceType,
   type HrClockAction,
   type HrCorrectionEventInput,
   type HrCorrectionVia,
@@ -215,4 +219,106 @@ export function correctionStatusText(c: HrTimeCorrection, mode: "own" | "manager
     case "cancelled":
       return "Cancelled";
   }
+}
+
+// ── Time off (07.20-13: D-28, D-29, D-33, D-41, PD-25) ─────────────────────────────────────────────────────────────
+
+/**
+ * A range of calendar days in the API's words (`time-text.ts`): `Mon 3 Mar 2031`, `Mon 3 – Wed 5 Mar 2031`,
+ * `Mon 31 Mar – Wed 2 Apr 2031`, `Wed 31 Dec 2031 – Fri 2 Jan 2032`.
+ */
+export function rangeLabel(from: string, to: string): string {
+  const year = (d: string) => d.slice(0, 4);
+  if (from === to) return `${dayShort(from)} ${year(from)}`;
+  if (year(from) !== year(to)) return `${dayShort(from)} ${year(from)} – ${dayShort(to)} ${year(to)}`;
+  if (from.slice(5, 7) !== to.slice(5, 7)) return `${dayShort(from)} – ${dayShort(to)} ${year(to)}`;
+  const [weekday, day] = dayShort(from).split(" ");
+  return `${weekday} ${day} – ${dayShort(to)} ${year(to)}`;
+}
+
+/** A range without the year: `Tue 4 Mar`, `Tue 4 Mar – Thu 6 Mar`. */
+export function shortRangeLabel(from: string, to: string): string {
+  return from === to ? dayShort(from) : `${dayShort(from)} – ${dayShort(to)}`;
+}
+
+/** The server's half days as working days: `3 working days`, `1 working day`, `half a working day`. */
+export function workingDaysText(halves: number): string {
+  if (halves === 1) return "half a working day";
+  return `${halves / 2} working ${Math.abs(halves) === 2 ? "day" : "days"}`;
+}
+
+/** A balance's remaining half days in words: `22 days left`, `half a day left`, `2 days over the allowance`. */
+export function leftText(halves: number): string {
+  if (halves < 0) return `${formatHalves(-halves)} over the allowance`;
+  return `${formatHalves(halves)} left`;
+}
+
+/** The dialog's summary after the request (the server's number): `19 left after this`. */
+export function leftAfterText(halves: number): string {
+  if (halves === 1) return "half a day left after this";
+  if (halves < 0) return `${formatHalves(-halves)} over your allowance after this`;
+  return `${halves / 2} left after this`;
+}
+
+const ABSENCE_STATUS: Record<HrAbsenceStatus, string> = {
+  proposed: "Waiting for you to confirm",
+  requested: "Waiting for approval",
+  approved: "Approved",
+  rejected: "Not approved",
+  cancelled: "Cancelled",
+};
+
+/** Where a time-off request stands, in words (never colour only). */
+export function absenceStatusText(status: HrAbsenceStatus): string {
+  return ABSENCE_STATUS[status];
+}
+
+/** A type's label: the organization's live list first, then the built-ins, else the key itself. */
+export function absenceTypeLabel(
+  key: string,
+  types: readonly Pick<HrAbsenceType, "key" | "label">[],
+): string {
+  return (
+    types.find((t) => t.key === key)?.label ??
+    HR_BUILTIN_ABSENCE_TYPES.find((t) => t.key === key)?.label ??
+    key
+  );
+}
+
+const ABSENCE_ERRORS: Record<string, string> = {
+  absence_overlap:
+    "You already have time off on some of those days. Change the dates or cancel the other request.",
+  no_working_days: "Those dates have no working day for you. Pick days you normally work.",
+  unknown_absence_type: "That type of time off is no longer available. Choose another one.",
+  absence_closed: "This request was already decided.",
+  absence_pending: "This request is still waiting. Reject it instead of cancelling it.",
+  manager_only: "Only an HR manager can do this. Ask one of them.",
+  own_absence: "Another HR manager has to decide your own time off.",
+  no_record: "You don't have an HR record yet. Ask an HR manager.",
+  absence_not_found: "This request no longer exists. Reload the page.",
+};
+
+/** The API's refusal of a time-off action in words (the server's message for anything else). */
+export function absenceErrorText(code: string, fallback: string): string {
+  return ABSENCE_ERRORS[code] ?? fallback;
+}
+
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+/** `2031-03` → `March 2031`. */
+export function monthLabel(period: string): string {
+  return `${MONTH_NAMES[Number(period.slice(5, 7)) - 1] ?? period.slice(5, 7)} ${period.slice(0, 4)}`;
 }

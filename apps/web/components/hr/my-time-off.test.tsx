@@ -97,7 +97,8 @@ const base: MyTimeOffViewProps = {
   cancelling: null,
 };
 
-const render = (p: Partial<MyTimeOffViewProps> = {}) => renderToStaticMarkup(<MyTimeOffView {...base} {...p} />);
+const render = (p: Partial<MyTimeOffViewProps> = {}) =>
+  renderToStaticMarkup(<MyTimeOffView {...base} {...p} />);
 
 describe("absence words", () => {
   it("writes ranges like the API's cards", () => {
@@ -159,7 +160,13 @@ describe("MyTimeOffView", () => {
         data: mine({
           absences: [
             absence({ id: ID(11), status: "approved" }),
-            absence({ id: ID(12), from: "2031-04-07", to: "2031-04-07", workingHalves: 2, status: "rejected" }),
+            absence({
+              id: ID(12),
+              from: "2031-04-07",
+              to: "2031-04-07",
+              workingHalves: 2,
+              status: "rejected",
+            }),
           ],
         }),
       }),
@@ -228,7 +235,15 @@ describe("RequestTimeOffDialogView", () => {
   it("warns about the person's own time off on the same days and blocks Submit", () => {
     const m = dialog({
       preview: preview({
-        overlaps: [{ absenceId: ID(40), typeKey: "vacation", from: "2031-03-04", to: "2031-03-04", status: "approved" }],
+        overlaps: [
+          {
+            absenceId: ID(40),
+            typeKey: "vacation",
+            from: "2031-03-04",
+            to: "2031-03-04",
+            status: "approved",
+          },
+        ],
       }),
     });
     expect(text(m)).toContain("You already have time off on Tue 4 Mar.");
