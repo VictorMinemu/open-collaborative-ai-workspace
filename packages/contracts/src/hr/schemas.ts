@@ -567,8 +567,12 @@ export const HrQuantityEntry = z
   .refine((entry) => entry.to >= entry.from, { message: "to must not precede from", path: ["to"] });
 export type HrQuantityEntry = z.infer<typeof HrQuantityEntry>;
 
-export const HrAbsence = z.strictObject({ date: IsoDate, kind: HrAbsenceKind });
-export type HrAbsence = z.infer<typeof HrAbsence>;
+/**
+ * A manual absence day of the monthly inputs (07.19). Named apart from 07.20's absence record (`HrAbsence` in
+ * `absence.ts`), which is a requested and approved date range.
+ */
+export const HrInputAbsence = z.strictObject({ date: IsoDate, kind: HrAbsenceKind });
+export type HrInputAbsence = z.infer<typeof HrInputAbsence>;
 
 /** D-06: an invoice external's month line is the invoice amount, entered by a manager or proposed by the agent. */
 export const HrInvoiceInput = z.strictObject({
@@ -585,7 +589,7 @@ export const HrInputsPut = z.strictObject({
   hours: z.array(HrQuantityEntry).max(62).default([]),
   units: z.array(HrQuantityEntry).max(62).default([]),
   absences: z
-    .array(HrAbsence)
+    .array(HrInputAbsence)
     .max(31)
     .refine((list) => new Set(list.map((a) => a.date)).size === list.length, {
       message: "one absence per day",
