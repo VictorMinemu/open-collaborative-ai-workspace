@@ -442,14 +442,35 @@ Plans:
 
 ### Phase 07.18.1: Model proxy for the account pool: Codex and Claude Code on any device run on the organization pool with no sign-in, through a server-side model proxy that holds and refreshes every account (supersedes ADR-0044 never-a-proxy) (INSERTED)
 
-**Goal:** [Urgent work - to be planned]
-**Requirements**: TBD
+**Goal:** A member installs OCW on any computer, pairs it, and starts a Work Zone session with Claude Code or Codex
+without signing in to either CLI there: the CLIs talk to a model proxy in the API that picks the organization's pool
+account, attaches its credential server-side (the server is the only holder and refresher) and streams the answer back;
+every device surface says "Org account pool", or "Update OCW on this device to use the account pool" for an older app
+(CONTEXT D-01 … D-14, ADR-0055)
+**Requirements**: PROXY-01, PROXY-02, PROXY-03, PROXY-04, PROXY-05, PROXY-06, PROXY-07, PROXY-08, DAEMON, TERMS
+(phase-local, defined in 07.18.1-VALIDATION.md)
 **Depends on:** Phase 07.18
-**Plans:** 0 plans
+**Plans:** 17 plans
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.18.1 to break down)
+- [ ] 07.18.1-01-PLAN.md — contracts (hello.modelProxy, proxy session account, account.sources, claims, server_chatgpt, update_needed, copy) + phase hub
+- [ ] 07.18.1-02-PLAN.md — fake Anthropic/OpenAI upstreams per bearer, test-only upstream overrides, proxy test harness
+- [ ] 07.18.1-03-PLAN.md — egress stream policy (idle/headers timeouts, no cap) and Semgrep guards for the proxy
+- [ ] 07.18.1-04-PLAN.md — ADR-0055 (supersedes ADR-0044 in part, terms risk accepted), AGENTS.md row, PRD § 55
+- [ ] 07.18.1-05-PLAN.md — the one migration (server_chatgpt, devices.model_proxy_version, work_zone usage) + servesConsumer
+- [ ] 07.18.1-06-PLAN.md — daemon: hello.modelProxy, Claude Code through the proxy, renewal between turns, account.sources
+- [ ] 07.18.1-07-PLAN.md — API: proxy JWT minted at send time; proxy devices never get an account credential; 07.18 regression
+- [ ] 07.18.1-08-PLAN.md — API: server-held ChatGPT pool accounts (admin sign-in, one serialized refresher, keep-alive)
+- [ ] 07.18.1-09-PLAN.md — daemon: Codex through the proxy (SIWC provider config, shell env exclude, renewal, catalog)
+- [ ] 07.18.1-10-PLAN.md — API model-proxy module: Claude routes, per-request re-check, header rewrite, streaming forward
+- [ ] 07.18.1-11-PLAN.md — API device truth: GET /devices accountSources, account.sources frames, update_needed starts
+- [ ] 07.18.1-12-PLAN.md — API: Codex Responses through the proxy on server-held ChatGPT accounts
+- [ ] 07.18.1-13-PLAN.md — API: one numeric usage record per upstream generation
+- [ ] 07.18.1-14-PLAN.md — web and desktop: every device surface says "Org account pool" / "Update OCW…"
+- [ ] 07.18.1-15-PLAN.md — web: ChatGPT "For the Work Zone" sign-in, Connect again, the D-14 terms sentence
+- [ ] 07.18.1-16-PLAN.md — API: limits and failover in the proxy (before first byte ≤ 3, after first byte cools)
+- [ ] 07.18.1-17-PLAN.md — Caddy encode exclusion + gate step, admin docs, STATUS, release notes, owner UAT, pnpm verify
 
 ### Phase 07.1: Board channels and record templates (INSERTED)
 
