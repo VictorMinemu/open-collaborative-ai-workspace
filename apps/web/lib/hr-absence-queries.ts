@@ -160,9 +160,10 @@ export function useHolidays(calendarId: string | null) {
 }
 
 /** `GET /hr/absences?status` (managers): requests with the balance after approval and who else is away then. */
-export function useAbsenceList(status: HrAbsenceStatus | null) {
+export function useAbsenceList(status: HrAbsenceStatus | null, enabled = true) {
   return useQuery({
     queryKey: hrAbsenceKeys.list(status ?? "all"),
+    enabled,
     queryFn: ({ signal }) =>
       api.get(`/api/v1/hr/absences${status ? `?${new URLSearchParams({ status })}` : ""}`, {
         schema: HrAbsenceList,
@@ -174,9 +175,10 @@ export function useAbsenceList(status: HrAbsenceStatus | null) {
 }
 
 /** `GET /hr/absences/calendar?month&groupId` (managers): people × requested and approved absences, and holidays. */
-export function useAbsenceCalendar(month: string, groupId: string | null) {
+export function useAbsenceCalendar(month: string, groupId: string | null, enabled = true) {
   return useQuery({
     queryKey: hrAbsenceKeys.calendar(month, groupId),
+    enabled,
     queryFn: ({ signal }) => {
       const q = new URLSearchParams({ month, ...(groupId ? { groupId } : {}) });
       return api.get(`/api/v1/hr/absences/calendar?${q}`, { schema: HrAbsenceCalendar, signal });
