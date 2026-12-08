@@ -10,7 +10,6 @@ import { devices, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import type { Core } from "../../core";
-import { sha256Hex } from "../../lib/crypto";
 import { HttpError } from "../../lib/errors";
 import {
   listPoolAccounts,
@@ -27,6 +26,16 @@ import { bearerValue } from "../device";
 import type { PermissionService } from "../organization";
 import type { ModelProxySessionPort, ProxySession } from "../work-session";
 import type { AccountVerdict } from "./limits";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    /**
+     * The verified model-proxy claims of this request, set only by the proxy scope's `onRequest` hook
+     * (`proxyCredentialHook`) before the body is read; absent everywhere else.
+     */
+    modelProxyClaims?: ModelProxyTokenClaims;
+  }
+}
 
 /**
  * Per-request authentication of the model proxy (07.18.1, D-04, D-05, PROXY-04; ADR-0055). Every request, in the
@@ -165,10 +174,15 @@ export function proxyBearer(req: Pick<FastifyRequest, "headers">): string {
   return typeof key === "string" ? key.trim() : "";
 }
 
-/** The rate-limit bucket of a request: a hash of its credential (never the credential), else the caller's address. */
+/**
+ * The rate-limit bucket of a request (review CR-01): the verified claims' organization, device and subject (the
+ * session, or the device for a catalog credential), so every credential minted for one session shares one bucket and
+ * an unverified bearer never gets a bucket of its own; the caller's address only if no claims were verified (the
+ * scope's `onRequest` hook refuses those before the limiter runs).
+ */
 export function proxyRateKey(req: FastifyRequest): string {
-  const bearer = proxyBearer(req);
-  return bearer ? `model-proxy:${sha256Hex(bearer).slice(0, 32)}` : `model-proxy:ip:${req.ip}`;
+  const c = req.modelProxyClaims;
+  return c ? `model-proxy:${c.org}:${c.dev}:${c.sub}` : `model-proxy:ip:${req.ip}`;
 }
 
 type Check = { ok: true; identity: ProxyIdentity } | { ok: false; reason: string; refusal: ProxyRefusal };
@@ -181,18 +195,56 @@ function refuse(provider: ModelProxyProvider, reason: string): Check {
   };
 }
 
-/** Steps 1-3 before the transaction: the JWT itself. */
+/**
+ * Step 1 alone, no database: the bearer verifies as a model-proxy JWT (signature against the in-process JWKS copy,
+ * audience, `typ`, expiry, strict claims).
+ */
+async function verifyProxyCredential(
+  core: Pick<Core, "identity">,
+  req: FastifyRequest,
+): Promise<{ claims: ModelProxyTokenClaims } | { reason: string }> {
+  const bearer = proxyBearer(req);
+  if (!bearer) return { reason: "missing_credential" };
+  if (bearer.length > 4096) return { reason: "invalid_credential" };
+  const claims = await core.identity.verifyModelProxyToken(bearer);
+  return claims ? { claims } : { reason: "invalid_credential" };
+}
+
+/**
+ * The proxy scope's `onRequest` hook (review CR-01): runs before the route's rate limit and before Fastify reads the
+ * body, so a caller without a valid server-signed credential gets the provider's 401 without the API ever buffering
+ * its (up to 32 MiB) body or holding a rate-limit bucket for it. The verified claims are kept on the request for the
+ * rate-limit key and the handler (`verifyBearer`); the full per-request check (device, resolver, session, D-05) still
+ * runs in the handler.
+ */
+export function proxyCredentialHook(
+  core: Pick<Core, "identity">,
+  provider: ModelProxyProvider,
+): (req: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply | undefined> {
+  return async (req, reply) => {
+    const verified = await verifyProxyCredential(core, req);
+    if ("reason" in verified) {
+      logRefusal(req, verified.reason, null);
+      return sendRefusal(reply, proxyRefusal(provider, 401, "authentication_error", NOT_AUTHORIZED));
+    }
+    req.modelProxyClaims = verified.claims;
+    return undefined;
+  };
+}
+
+/** Steps 1-3 before the transaction: the JWT itself (already verified by the scope's hook), its use and provider. */
 async function verifyBearer(
   deps: ProxyAuthDeps,
   req: FastifyRequest,
   provider: ModelProxyProvider,
   uses: readonly ModelProxyUse[],
 ): Promise<{ claims: ModelProxyTokenClaims } | { reason: string }> {
-  const bearer = proxyBearer(req);
-  if (!bearer) return { reason: "missing_credential" };
-  if (bearer.length > 4096) return { reason: "invalid_credential" };
-  const claims = await deps.core.identity.verifyModelProxyToken(bearer);
-  if (!claims) return { reason: "invalid_credential" };
+  let claims = req.modelProxyClaims;
+  if (!claims) {
+    const verified = await verifyProxyCredential(deps.core, req);
+    if ("reason" in verified) return verified;
+    claims = verified.claims;
+  }
   if (!uses.includes(claims.use)) return { reason: "wrong_use" };
   if (MODEL_PROXY_PROVIDER_OF_RUNTIME[claims.rt] !== provider) return { reason: "wrong_provider" };
   return { claims };

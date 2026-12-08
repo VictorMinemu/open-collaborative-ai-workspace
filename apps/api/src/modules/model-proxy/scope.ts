@@ -1,7 +1,14 @@
 import type { ModelProxyProvider } from "@ocw/contracts";
 import type { FastifyError } from "fastify";
 import type { App, Core } from "../../core";
-import { PROXY_RATE_LIMITED, proxyRateKey, proxyRefusal, refusalOfError, sendRefusal } from "./auth";
+import {
+  PROXY_RATE_LIMITED,
+  proxyCredentialHook,
+  proxyRateKey,
+  proxyRefusal,
+  refusalOfError,
+  sendRefusal,
+} from "./auth";
 
 /** 32 MiB: Anthropic's own request limit; the API's global 2 MiB would refuse long contexts and images. */
 export const MODEL_PROXY_BODY_LIMIT = 32 * 1024 * 1024;
@@ -30,9 +37,13 @@ export type ProxyRouteOptions = () => {
  * - any 4xx/5xx thrown in the scope answers in the provider's own error envelope (`refusalOfError`); a 5xx logs the
  *   error's code only (a database error's detail can quote the failing row);
  * - any other path or method under the prefix answers the provider's 404 and never reaches upstream (API coverage);
+ * - every request's bearer is verified as a model-proxy JWT first (`proxyCredentialHook`, a scope `onRequest` hook, no
+ *   database): without one the answer is the provider's 401 before the body is read or a rate-limit bucket is used
+ *   (review CR-01);
  * - every route is `authz: "device"` (the per-request check in `auth.ts` has the resolver decide `device.link`) with a
- *   per-credential rate limit (`OCW_MODEL_PROXY_RATE_PER_MINUTE`, keyed by a hash of the bearer, never the bearer, in
- *   Redis across replicas, counted before the body is read) and is hidden from the OpenAPI document.
+ *   per-session rate limit (`OCW_MODEL_PROXY_RATE_PER_MINUTE`, keyed by the verified claims' organization, device and
+ *   subject, never the bearer, in Redis across replicas, counted before the body is read) and is hidden from the
+ *   OpenAPI document.
  */
 export function registerProxyScope(
   app: App,
@@ -43,6 +54,8 @@ export function registerProxyScope(
   app.register(
     async (raw) => {
       const scope = raw as App;
+      // Before the route-level rate limit (also `onRequest`) and before any body byte is read (review CR-01).
+      scope.addHook("onRequest", proxyCredentialHook(core, provider));
       scope.removeAllContentTypeParsers();
       scope.addContentTypeParser(
         "application/json",

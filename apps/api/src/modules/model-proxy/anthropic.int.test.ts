@@ -384,6 +384,66 @@ describe("resource limits: abort, body size, rate, connections (Security Domain,
     expect(lastFirstPing).toBeLessThan(firstEnd);
     expect(lastFirstPing - started).toBeLessThan(5_000);
   }, 60_000);
+
+  it("review CR-01: a request without a valid credential is refused before its body is read", async () => {
+    const before = stack.fake.requests().length;
+    // 30 MiB declared (under the scope's 32 MiB), only the first bytes sent: an unauthenticated caller never gets the
+    // API to wait for (and buffer) the rest.
+    const answered = await Promise.race([
+      rawPost("not-a-jwt", "/v1/messages?beta=true", 30 * 1024 * 1024, messageBody()),
+      new Promise<null>((r) => setTimeout(() => r(null), 3_000)),
+    ]);
+    expect(answered).not.toBeNull();
+    expect(answered!.status).toBe(401);
+    expect(JSON.parse(answered!.text)).toMatchObject({
+      type: "error",
+      error: { type: "authentication_error" },
+    });
+    expect(stack.fake.requests().length).toBe(before);
+  });
+
+  it("review CR-01: the rate limit is keyed on the verified session, not on the bearer string", async () => {
+    await addToken("A", TA);
+    const { jwt } = await startProxied();
+    const claims = await stack.built.core.identity.verifyModelProxyToken(jwt);
+    expect(claims).not.toBeNull();
+    // A second credential of the same session (every prompt frame mints one): it shares the session's bucket.
+    const again = (
+      await stack.built.core.identity.signModelProxyToken({
+        use: "session",
+        subject: claims!.sub,
+        deviceId: claims!.dev,
+        organizationId: claims!.org,
+        runtime: claims!.rt,
+      })
+    ).token;
+    SEEN_JWTS.push(again);
+    expect(again).not.toBe(jwt);
+    const count = (bearer: string) =>
+      fetch(proxyUrl("/v1/messages/count_tokens?beta=true"), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${bearer}`,
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+        },
+        body: messageBody({ stream: false }),
+      });
+    for (const bearer of [jwt, again, jwt, again, jwt]) {
+      const res = await count(bearer);
+      expect(res.status).toBe(200);
+      await res.text();
+    }
+    const limited = await count(again);
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as Json).error.type).toBe("rate_limit_error");
+    // Random bearers are refused as unauthenticated (never a 429 bucket of their own).
+    for (let i = 0; i < 7; i++) {
+      const res = await count(`random-${i}-${"x".repeat(40)}`);
+      expect(res.status).toBe(401);
+      await res.text();
+    }
+  });
 });
 
 describe("no content in logs (D-10, T-07.18.1-10-05)", () => {
