@@ -1,4 +1,10 @@
-import { HR_PRESET_A, type HrSettings, type HrSetupRequest, type ModelProviderKind } from "@ocw/contracts";
+import {
+  HR_PRESET_A,
+  HR_PROFILE_PRESET_A,
+  type HrSettings,
+  type HrSetupRequest,
+  type ModelProviderKind,
+} from "@ocw/contracts";
 import {
   hrAbsencePolicies,
   hrCalendars,
@@ -38,6 +44,10 @@ import { createWorkersChannel, mayCreateChannels } from "./workers-channel";
  * (`applyPresetATime`): one empty calendar per preset group, the vacation policy slots with no allowance, the break
  * types and the morning check time and, when the resolver allows the caller `channel.create`, the workers channel.
  * Never a holiday date or an allowance number; never `clock_from` (PD-31).
+ *
+ * 07.21 (D-02, D-21, PD-07): applying preset A also stores its seven profile fields (`HR_PROFILE_PRESET_A`, no bank
+ * field) when the list is empty. Organizations set up on preset A before 07.21 got them from the migration; a list a
+ * manager changed afterwards (emptied included) is never overwritten by a later setup.
  */
 
 const HR_MODEL = { provider: "anthropic", modelId: "claude-opus-5-5" } as const;
@@ -91,9 +101,14 @@ async function applyPresetA(tx: Tx, settingsId: string): Promise<void> {
       ladder: group.ladder.map((level) => ({ name: level.name, requiresApproval: level.requiresApproval })),
     });
   }
+  // 07.21 (D-21, PD-07): the preset's profile fields, only into an empty list (never over a manager's choice).
+  const [current] = await tx.select().from(hrSettings).where(eq(hrSettings.id, settingsId)).limit(1);
+  const stored: unknown = current?.profileFields;
+  const profileFields =
+    Array.isArray(stored) && stored.length === 0 ? { profileFields: HR_PROFILE_PRESET_A } : {};
   await tx
     .update(hrSettings)
-    .set({ ...HR_PRESET_A.settings, preset: "A", updatedAt: sql`now()` })
+    .set({ ...HR_PRESET_A.settings, ...profileFields, preset: "A", updatedAt: sql`now()` })
     .where(eq(hrSettings.id, settingsId));
 }
 
