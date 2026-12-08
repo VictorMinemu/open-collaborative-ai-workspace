@@ -1,10 +1,12 @@
-import { addDays } from "@ocw/contracts";
+import { addDays, needsManagerApproval } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, type HrStack, setupHr, startHrStack } from "../../testing-hr";
-import { correctionLines, requestedByText } from "./time-text";
+import { TAINTED_WARNING } from "./change-kind";
+import { hrNeedsManager, openCorrectionRequest } from "./corrections";
+import { CORRECTION_WAITING_TEXT, correctionLines, requestedByText, timeCorrectedText } from "./time-text";
 import { localDateOf, localTimeToInstant } from "./time-zone";
 
 /**
@@ -261,5 +263,406 @@ describe("refusals (PD-10, D-35)", () => {
     });
     expect(res.status).toBe(400);
     expect(await rows("select count(*)::int as n from app.hr_time_corrections")).toEqual(before);
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: managers (D-21, D-42, PD-09, PD-21, PD-27)
+
+const MADRID = "Europe/Madrid";
+
+const notifyJobs = (correctionId: string) =>
+  rows("select data from pgboss.job where name = 'hr.time_notify' and data->>'correctionId' = $1", [
+    correctionId,
+  ]);
+const requestsFor = (correctionId: string) =>
+  rows(
+    "select id, status, result_code, card_message_id, requested_for_user_id, card_warnings from app.approval_requests where kind = 'hr.time_correct' and resource_id = $1 order by created_at, id",
+    [correctionId],
+  );
+const drainNotify = () => stack.built.core.jobs.drain("hr.time_notify");
+const resend = (data: Json) =>
+  stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+    stack.built.core.jobs.sendInTx(tx, "hr.time_notify", data as never),
+  );
+async function decide(as: TestClient, approvalId: string, outcome: "approved" | "denied") {
+  const [a] = await rows("select action_hash from app.approval_requests where id = $1", [approvalId]);
+  return as.request("POST", `/api/v1/approvals/${approvalId}/decision`, {
+    outcome,
+    actionHash: a!.action_hash,
+  });
+}
+const cardOf = async (messageId: string) =>
+  (
+    await rows(
+      `select m.id, m.conversation_id, m.author_kind, m.author_id, m.body, c.kind as card_kind, c.title, c.fields, c.actions
+         from app.messages m left join app.message_cards c on c.message_id = m.id where m.id = $1`,
+      [messageId],
+    )
+  )[0]!;
+/** The person's 1:1 DM with the HR agent (null when there is none yet). */
+async function agentDmOf(userId: string): Promise<string | null> {
+  const [row] = await rows(
+    `select c.id from app.conversations c
+       join app.conversation_members u on u.conversation_id = c.id and u.member_kind = 'user' and u.member_id = $1
+       join app.conversation_members a on a.conversation_id = c.id and a.member_kind = 'agent' and a.member_id = $2
+      where c.kind = 'dm'`,
+    [userId, agentId],
+  );
+  return (row?.id as string | undefined) ?? null;
+}
+const messagesIn = (conversationId: string) =>
+  rows("select id, author_kind, author_id, body from app.messages where conversation_id = $1 order by seq", [
+    conversationId,
+  ]);
+
+let adminId: string;
+let agentId: string;
+let spainId: string;
+let dani: { client: TestClient; userId: string; personId: string };
+let hana: { client: TestClient; userId: string; personId: string };
+
+describe("a pay-relevant self-correction waits for a manager (D-42, PD-09)", () => {
+  let first: string;
+  let approvalId: string;
+  let day3: string;
+
+  beforeAll(async () => {
+    const [owner] = await rows(
+      "select user_id from app.org_members where organization_id = $1 and role = 'admin' limit 1",
+      [orgId],
+    );
+    adminId = owner!.user_id;
+    const settings = (await admin.request("GET", "/api/v1/hr/settings")).body as Json;
+    agentId = settings.agentId;
+    const groups = (await admin.request("GET", "/api/v1/hr/groups")).body as unknown as Json[];
+    spainId = groups.find((g) => g.name === "Spain")!.id;
+    dani = await timePerson("Dani Vega", spainId, MADRID);
+    hana = await timePerson("Hana Lowe", latamId);
+    const terms = await admin.request("POST", `/api/v1/hr/people/${hana.personId}/terms`, {
+      effectiveFrom: "2025-01-01",
+      basis: "hourly",
+      amountMinor: 1500,
+      currency: "EUR",
+    });
+    expect(terms.status, JSON.stringify(terms.body)).toBe(200);
+    day3 = addDays(today, -3);
+  });
+
+  it("Dani (deduct) confirms by submitting: pending at the manager's step, audited, one correction_review queued", async () => {
+    await seed(dani.personId, "clock_in", day3, "09:00", MADRID);
+    const res = await correct(dani.client, {
+      date: day3,
+      add: [{ kind: "clock_out", time: "17:00" }],
+      reason: "Forgot to clock out",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    first = (res.body as Json).id;
+    expect(res.body).toMatchObject({ status: "pending", step: "manager", decidedBy: null, via: "panel" });
+    const [row] = await rows("select person_confirmed_at from app.hr_time_corrections where id = $1", [
+      first,
+    ]);
+    expect(row!.person_confirmed_at).not.toBeNull();
+    expect((await eventsOf(dani.personId, day3)).filter((e) => e.source === "correction")).toEqual([]);
+    const audits = await rows(
+      "select metadata from app.audit_events where action = 'hr.correction_confirmed' and resource_id = $1",
+      [first],
+    );
+    expect(audits.map((a) => a.metadata)).toEqual([
+      { correctionId: first, personId: dani.personId, via: "panel" },
+    ]);
+    expect((await notifyJobs(first)).map((j) => j.data)).toEqual([
+      {
+        organizationId: orgId,
+        step: "correction_review",
+        questionId: null,
+        correctionId: first,
+        absenceId: null,
+      },
+    ]);
+  });
+
+  it("draining it opens one hr.time_correct request with its card where the managers read; a rerun opens nothing", async () => {
+    expect(await drainNotify()).toBeGreaterThanOrEqual(1);
+    const reqs = await requestsFor(first);
+    expect(reqs).toHaveLength(1);
+    approvalId = reqs[0]!.id;
+    expect(reqs[0]).toMatchObject({ status: "pending", requested_for_user_id: null });
+    const [c] = await rows("select approval_request_id from app.hr_time_corrections where id = $1", [first]);
+    expect(c!.approval_request_id).toBe(approvalId);
+
+    const card = await cardOf(reqs[0]!.card_message_id);
+    expect(card.conversation_id).toBe(await agentDmOf(adminId));
+    expect(card).toMatchObject({ author_kind: "agent", author_id: agentId, card_kind: "hr" });
+    expect(card.fields).toEqual([
+      { label: "Person", value: "Dani Vega" },
+      { label: "Day", value: expect.stringMatching(/^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}$/) },
+      { label: "Change", value: "Out: none → 17:00" },
+      { label: "Reason", value: "Forgot to clock out" },
+      { label: "Requested by", value: "Dani Vega, from the panel" },
+    ]);
+
+    await resend({
+      organizationId: orgId,
+      step: "correction_review",
+      questionId: null,
+      correctionId: first,
+      absenceId: null,
+    });
+    await drainNotify();
+    expect(await requestsFor(first)).toHaveLength(1);
+  });
+
+  it("the person cannot decide the manager's step; a manager approves once and it applies", async () => {
+    expect((await decide(dani.client, approvalId, "approved")).status).toBe(404);
+    const res = await decide(admin, approvalId, "approved");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const [a] = await rows("select status from app.approval_requests where id = $1", [approvalId]);
+    expect(a!.status).toBe("applied");
+    const [c] = await rows(
+      "select status, step, decided_by_user_id from app.hr_time_corrections where id = $1",
+      [first],
+    );
+    expect(c).toMatchObject({ status: "applied", step: null, decided_by_user_id: adminId });
+    expect((await eventsOf(dani.personId, day3)).map((e) => [e.kind, e.source])).toEqual([
+      ["clock_in", "sidebar"],
+      ["clock_out", "correction"],
+    ]);
+    expect((await decide(admin, approvalId, "approved")).status).toBe(409);
+  });
+
+  it("a manager rejects instead: rejected, no event", async () => {
+    const day = addDays(today, -4);
+    await seed(dani.personId, "clock_in", day, "08:00", MADRID);
+    const res = await correct(dani.client, {
+      date: day,
+      add: [{ kind: "clock_out", time: "16:00" }],
+      reason: "Left at four",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const id = (res.body as Json).id;
+    await drainNotify();
+    const [req] = await requestsFor(id);
+    expect((await decide(admin, req!.id, "denied")).status).toBe(200);
+    const [c] = await rows(
+      "select status, step, decided_by_user_id from app.hr_time_corrections where id = $1",
+      [id],
+    );
+    expect(c).toMatchObject({ status: "rejected", step: null, decided_by_user_id: adminId });
+    expect(await rows("select id from app.hr_time_events where correction_id = $1", [id])).toEqual([]);
+  });
+
+  it("Dani cancels a pending correction: cancelled, the pending request closes as gone; nobody else may cancel it", async () => {
+    const day = addDays(today, -5);
+    await seed(dani.personId, "clock_in", day, "08:30", MADRID);
+    const res = await correct(dani.client, {
+      date: day,
+      add: [{ kind: "clock_out", time: "16:30" }],
+      reason: "Left early",
+    });
+    const id = (res.body as Json).id;
+    await drainNotify();
+    expect((await admin.request("POST", `/api/v1/hr/time/corrections/${id}/cancel`)).status).toBe(404);
+    expect((await ana.client.request("POST", `/api/v1/hr/time/corrections/${id}/cancel`)).status).toBe(404);
+    const cancel = await dani.client.request("POST", `/api/v1/hr/time/corrections/${id}/cancel`);
+    expect(cancel.status, JSON.stringify(cancel.body)).toBe(200);
+    expect(cancel.body).toMatchObject({ id, status: "cancelled", step: null });
+    const [req] = await requestsFor(id);
+    expect(req).toMatchObject({ status: "failed", result_code: "correction_closed" });
+    expect((await dani.client.request("POST", `/api/v1/hr/time/corrections/${id}/cancel`)).status).toBe(409);
+  });
+
+  it("hourly terms on a monitor group need the manager too", async () => {
+    const day = addDays(today, -3);
+    await seed(hana.personId, "clock_in", day, "09:00");
+    const res = await correct(hana.client, {
+      date: day,
+      add: [{ kind: "clock_out", time: "13:00" }],
+      reason: "Half day",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ status: "pending", step: "manager" });
+  });
+
+  it("for the four policy × basis combinations the database's decision equals needsManagerApproval (PD-09)", async () => {
+    const combos = [
+      { timePolicy: "monitor", basis: "monthly", group: latamId },
+      { timePolicy: "monitor", basis: "hourly", group: latamId },
+      { timePolicy: "deduct", basis: "monthly", group: spainId },
+      { timePolicy: "deduct", basis: "hourly", group: spainId },
+    ] as const;
+    for (const [i, c] of combos.entries()) {
+      const p = await addPerson(admin, {
+        displayName: `Combo Person ${i}`,
+        startDate: "2025-01-01",
+        groupIds: [c.group],
+      });
+      const t = await admin.request("POST", `/api/v1/hr/people/${p.id}/terms`, {
+        effectiveFrom: "2025-01-01",
+        basis: c.basis,
+        amountMinor: 100_000,
+        currency: "EUR",
+      });
+      expect(t.status, JSON.stringify(t.body)).toBe(200);
+      const needs = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+        hrNeedsManager(tx, p.id as string, yesterday),
+      );
+      expect(needs, `${c.timePolicy} × ${c.basis}`).toBe(
+        needsManagerApproval({ timePolicy: c.timePolicy, basis: c.basis }),
+      );
+    }
+  });
+});
+
+describe("a manager corrects anyone's day at once and the person is told (D-21, PD-09)", () => {
+  let id: string;
+  let day: string;
+
+  it("applies at once, via the panel, requested and decided by the manager; time_corrected queued", async () => {
+    day = addDays(today, -3);
+    await seed(ana.personId, "clock_in", day, "09:00");
+    const res = await correct(admin, {
+      personId: ana.personId,
+      date: day,
+      add: [{ kind: "clock_out", time: "17:30" }],
+      reason: "Confirmed with Ana",
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    id = (res.body as Json).id;
+    expect(res.body).toMatchObject({
+      personId: ana.personId,
+      status: "applied",
+      via: "panel",
+      requestedBy: { userId: adminId, label: "Ada Fernhill" },
+      decidedBy: { userId: adminId, label: "Ada Fernhill" },
+    });
+    expect((await notifyJobs(id)).map((j) => j.data)).toEqual([
+      { organizationId: orgId, step: "time_corrected", questionId: null, correctionId: id, absenceId: null },
+    ]);
+    const read = await dayOf(admin, day, ana.personId);
+    expect(read.status, JSON.stringify(read.body)).toBe(200);
+    expect(read.body).toMatchObject({ summary: { state: "closed", lastOut: "17:30" } });
+  });
+
+  it("draining posts the fixed sentence in Ana's DM with the HR agent, once", async () => {
+    await drainNotify();
+    await resend({
+      organizationId: orgId,
+      step: "time_corrected",
+      questionId: null,
+      correctionId: id,
+      absenceId: null,
+    });
+    await drainNotify();
+    const dm = await agentDmOf(ana.userId);
+    expect(dm).not.toBeNull();
+    const posts = (await messagesIn(dm!)).filter((m) => m.body === timeCorrectedText(day));
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ author_kind: "agent", author_id: agentId });
+  });
+});
+
+describe("the agent's and the daily check's entry point: openCorrectionRequest (D-21, D-26, CR-04)", () => {
+  it("posts a card in the person's DM with before → after, the reason, who asked and the taint warning; Confirm applies", async () => {
+    const day = addDays(today, -4);
+    await seed(ana.personId, "clock_in", day, "09:10");
+    const opened = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      openCorrectionRequest(stack.built.core, stack.built.approvals, tx, {
+        personId: ana.personId,
+        date: day,
+        change: { add: [{ kind: "clock_out", time: "18:10", nextDay: false }], voidIds: [] },
+        reason: "Said they left at ten past six",
+        via: "agent",
+        step: "person",
+        requestedByAgentId: agentId,
+        requestedByUserId: ana.userId,
+        tainted: true,
+        card: {},
+      }),
+    );
+    expect(opened.cardMessageId).not.toBeNull();
+    const card = await cardOf(opened.cardMessageId!);
+    expect(card.conversation_id).toBe(await agentDmOf(ana.userId));
+    expect(card.fields).toEqual([
+      { label: "Person", value: "Ana Ruiz" },
+      { label: "Day", value: expect.any(String) },
+      { label: "Change", value: "Out: none → 18:10" },
+      { label: "Reason", value: "Said they left at ten past six" },
+      { label: "Requested by", value: "Ana Ruiz, via the HR agent" },
+    ]);
+    const [req] = await requestsFor(opened.correctionId);
+    expect(req).toMatchObject({ requested_for_user_id: ana.userId, card_warnings: [TAINTED_WARNING] });
+    expect((await decide(admin, req!.id, "approved")).status).toBe(404);
+    const res = await decide(ana.client, req!.id, "approved");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const [c] = await rows("select status, decided_by_user_id from app.hr_time_corrections where id = $1", [
+      opened.correctionId,
+    ]);
+    expect(c).toMatchObject({ status: "applied", decided_by_user_id: ana.userId });
+  });
+
+  it("on a deduct day the person's Confirm moves it to a manager and queues correction_review", async () => {
+    const day = addDays(today, -6);
+    await seed(dani.personId, "clock_in", day, "09:00", MADRID);
+    const opened = await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      openCorrectionRequest(stack.built.core, stack.built.approvals, tx, {
+        personId: dani.personId,
+        date: day,
+        change: { add: [{ kind: "clock_out", time: "17:00", nextDay: false }], voidIds: [] },
+        reason: "No clock-out",
+        via: "job",
+        step: "person",
+        requestedByAgentId: agentId,
+        requestedByUserId: null,
+        tainted: false,
+        card: {},
+      }),
+    );
+    const [req] = await requestsFor(opened.correctionId);
+    expect((await cardOf(req!.card_message_id)).fields).toContainEqual({
+      label: "Requested by",
+      value: "The daily check",
+    });
+    const res = await decide(dani.client, req!.id, "approved");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const [c] = await rows(
+      "select status, step, person_confirmed_at from app.hr_time_corrections where id = $1",
+      [opened.correctionId],
+    );
+    expect(c).toMatchObject({ status: "pending", step: "manager" });
+    expect(c!.person_confirmed_at).not.toBeNull();
+    expect((await notifyJobs(opened.correctionId)).map((j) => j.data.step)).toEqual(["correction_review"]);
+    await drainNotify();
+    expect(await requestsFor(opened.correctionId)).toHaveLength(2);
+  });
+});
+
+describe("a managers' conversation someone else reads gets a pointer only (PD-27)", () => {
+  it("opens the request without a card and posts the fixed sentence", async () => {
+    const ch = await admin.request("POST", "/api/v1/channels", { name: "hr-leads", visibility: "private" });
+    expect(ch.status, JSON.stringify(ch.body)).toBe(200);
+    const channelId = (ch.body as Json).id as string;
+    for (const m of [
+      { kind: "agent", id: agentId },
+      { kind: "user", id: ben.userId },
+    ]) {
+      const add = await admin.request("POST", `/api/v1/channels/${channelId}/members`, m);
+      expect(add.status, JSON.stringify(add.body)).toBe(200);
+    }
+    const set = await admin.request("PATCH", "/api/v1/hr/settings", { managersConversationId: channelId });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+
+    const day = addDays(today, -7);
+    await seed(dani.personId, "clock_in", day, "09:00", MADRID);
+    const res = await correct(dani.client, {
+      date: day,
+      add: [{ kind: "clock_out", time: "15:00" }],
+      reason: "Doctor",
+    });
+    const id = (res.body as Json).id;
+    await drainNotify();
+    const [req] = await requestsFor(id);
+    expect(req).toMatchObject({ status: "pending", card_message_id: null });
+    const posts = await messagesIn(channelId);
+    expect(posts.map((m) => [m.author_kind, m.body])).toEqual([["agent", CORRECTION_WAITING_TEXT]]);
   });
 });
