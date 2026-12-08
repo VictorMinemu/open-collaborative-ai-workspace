@@ -7,7 +7,7 @@ import {
   type Page,
   test,
 } from "@playwright/test";
-import type { HrClockView } from "../../packages/contracts/src/hr/time.ts";
+import type { HrClockView, HrMyTime } from "../../packages/contracts/src/hr/time.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import {
@@ -15,11 +15,15 @@ import {
   ensureClockGroup,
   ensureClockPerson,
   ensureHrSetUp,
+  ensureOtherPerson,
   hrZone,
   lastWorkday,
+  localDate,
   seedClosedDay,
   seedOpenDay,
+  timeWeek,
   waitFor,
+  weekStartOf,
 } from "../support/hr-time";
 import {
   captureReview,
@@ -56,13 +60,19 @@ import { ADMIN } from "./env";
  */
 test.describe.configure({ mode: "serial" });
 
+/** What the person types as the missing clock-out and why. */
+const FIX_OUT = "17:30";
+const FIX_REASON = "Forgot to clock out";
+
 let admin: APIRequestContext;
 let person: APIRequestContext;
 let personActor: Actor;
 let mobile = false;
 let tag: "1440" | "390" = "1440";
 let zone = "UTC";
+let groupId = "";
 let personId = "";
+let otherPersonId = "";
 /** The day left open (two working days ago, person-local). */
 let openDay = "";
 const contexts: BrowserContext[] = [];
@@ -128,6 +138,7 @@ test.beforeAll(async () => {
   await ensureHrSetUp(admin);
   zone = await hrZone(admin);
   const group = await ensureClockGroup(admin, tag);
+  groupId = group.id;
 
   // A fresh member per run: one HR record per member, and a retry never inherits a clocked-in day or a request.
   personActor = mobile
@@ -136,6 +147,7 @@ test.beforeAll(async () => {
   const userId = await ensureMember(admin, personActor, "developer");
   person = await apiAs(personActor);
   personId = await ensureClockPerson(admin, personActor, userId, group);
+  otherPersonId = await ensureOtherPerson(admin, `Iris Cole ${tag}`, group);
 
   // Two working days ago the person clocked in at 09:00 and never out; the working day before, a full 8 h day.
   openDay = lastWorkday(zone, 2);
@@ -232,4 +244,109 @@ test("a person clocks in above their name, takes a meal break, and their other t
     await page.getByRole("button", { name: "Expand sidebar" }).click();
     await expect(page.locator(clockRoot())).toBeVisible({ timeout: 15_000 });
   }
+});
+
+test("the manager's Time tab shows the person's missing clock-out", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const start = weekStartOf(openDay);
+  const today = localDate(new Date(), zone);
+  const week = await timeWeek(admin, start, groupId);
+  const row = week.rows.find((r) => r.personId === personId);
+  expect(row?.cells.find((c) => c.date === openDay)?.state, "the open day is a missing clock-out").toBe(
+    "missing_out",
+  );
+
+  // ---- The week of the open day, the group's people only: "Missing out" (and today "Working now", same week)
+  const page = await open(browser, ADMIN);
+  await page.goto(`${BASE_URL}/hr/time?start=${start}&group=${groupId}`);
+  await expect(page.getByTestId("hr-tab-time")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("hr-time-week-grid")).toBeVisible({ timeout: 30_000 });
+  const openCell = page.getByTestId(`hr-week-cell-${personId}-${openDay}`);
+  await expect(openCell).toHaveAttribute("aria-label", /missing clock-out/, { timeout: 30_000 });
+  await expect(openCell).toContainText("Missing out");
+  if (weekStartOf(today) === start) {
+    const todayCell = page.getByTestId(`hr-week-cell-${personId}-${today}`);
+    await expect(todayCell).toHaveAttribute("aria-label", /working now/, { timeout: 15_000 });
+    await expect(todayCell).toContainText("Working now");
+  }
+  await openCell.scrollIntoViewIfNeeded();
+  await pageChecks(page, '[data-testid="hr-time-week-grid"]', "hr time week");
+  await captureReview(page, `0720-time-week-${tag}`);
+});
+
+test("the person follows Fix it, adds the clock-out with a reason and the day closes", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  // ---- From the clock's banner to My time's "Fix a day" for that date
+  const page = await open(browser, personActor);
+  const clock = await openClock(page);
+  await clock.getByRole("link", { name: "Fix it" }).click();
+  await expect(page).toHaveURL(/\/hr\/me\/time/, { timeout: 30_000 });
+  if (mobile) await expect(page.locator("[data-mobile-nav]")).toBeHidden({ timeout: 15_000 });
+  const dialog = page.getByTestId("hr-correct-dialog");
+  await expect(dialog).toBeVisible({ timeout: 30_000 });
+
+  // ---- The 17:30 clock-out, the live before → after line, and the required reason
+  const out = dialog.getByLabel("Add clock-out", { exact: true });
+  await expect(out).toBeVisible({ timeout: 30_000 });
+  await out.fill(FIX_OUT);
+  await expect(dialog.getByTestId("hr-correct-preview")).toContainText(`Out: none → ${FIX_OUT}`, {
+    timeout: 15_000,
+  });
+  await dialog.getByLabel("Why?", { exact: true }).fill(FIX_REASON);
+  await expect(dialog.getByTestId("hr-correct-notice")).toContainText("This applies as soon as you send it");
+  await expect(dialog.getByTestId("hr-correct-submit")).toBeEnabled();
+  await pageChecks(page, '[data-testid="hr-correct-dialog"]', "fix a day", [
+    '[data-testid="hr-correct-form"]',
+  ]);
+  await captureReview(page, `0720-fix-day-${tag}`);
+  await dialog.getByTestId("hr-correct-submit").click();
+  await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+
+  // ---- My time: the day is closed (no Fix left for it), as the server says
+  await waitFor<HrMyTime, true>(
+    person,
+    "/hr/time/mine",
+    (t) => (t.unclosed.includes(openDay) ? undefined : true),
+    "the fixed day is no longer unclosed",
+    30_000,
+  );
+  await expect(page.getByTestId("hr-my-time")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId(`hr-time-fix-${openDay}`)).toHaveCount(0, { timeout: 30_000 });
+  await pageChecks(page, '[data-testid="hr-my-time"]', "my time");
+  await captureReview(page, `0720-my-time-${tag}`);
+});
+
+test("the manager's grid reads Corrected and the day's History says who, when, how and why", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const page = await open(browser, ADMIN);
+  await page.goto(`${BASE_URL}/hr/time?start=${weekStartOf(openDay)}&group=${groupId}`);
+  const cell = page.getByTestId(`hr-week-cell-${personId}-${openDay}`);
+  await expect(cell).toHaveAttribute("aria-label", /8 h 30 min.*corrected/, { timeout: 30_000 });
+  await expect(cell).toContainText("Corrected");
+  await expect(cell).toContainText("8 h 30 min");
+  await cell.scrollIntoViewIfNeeded();
+  await cell.click();
+  const sheet = page.getByTestId("hr-day-sheet");
+  await expect(sheet).toBeVisible({ timeout: 30_000 });
+  await sheet.getByRole("tab", { name: /History/ }).click();
+  const history = sheet.getByTestId("hr-day-history");
+  await expect(history).toContainText(`Out: none → ${FIX_OUT}`, { timeout: 30_000 });
+  await expect(history).toContainText(personActor.name);
+  await expect(history).toContainText("from the panel");
+  await expect(history).toContainText(FIX_REASON);
+  await pageChecks(page, '[data-testid="hr-day-sheet"]', "day history");
+  await captureReview(page, `0720-day-history-${tag}`);
+
+  // ---- Privacy (D-33, PD-27): the team week is managers only; another person's day is not found
+  expect((await person.get("/api/v1/hr/time/week")).status(), "a member may not read the team week").toBe(
+    403,
+  );
+  expect(
+    (await person.get(`/api/v1/hr/time/day?personId=${otherPersonId}&date=${openDay}`)).status(),
+    "another person's day is hidden",
+  ).toBe(404);
 });
