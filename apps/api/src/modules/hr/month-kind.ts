@@ -196,7 +196,7 @@ function frozenQuotes(month: MonthRow): Map<string, FxQuote> {
   return out;
 }
 
-/** D-08: ` · fund 2,482.56 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)`: the funding total and the frozen rate. */
+/** D-08: ` · fund 7,640.94 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)`: the funding total and the frozen rate. */
 function fundingText(funding: HrRouteFunding | null, quotes: Map<string, FxQuote>): string {
   if (!funding) return "";
   const quote = funding.quoteId ? quotes.get(funding.quoteId) : undefined;

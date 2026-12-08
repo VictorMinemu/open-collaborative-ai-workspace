@@ -17,7 +17,7 @@ import { HR_TABLE, HrSection, TOUCH } from "./hr-section";
 
 export const FUNDING_ROW_TEST_ID = "hr-month-funding";
 
-/** "2,470.39 EUR counter-value + 45.50 EUR commission = 2,482.56 EUR" (the API's three numbers, formatted). */
+/** "7,602.93 EUR counter-value + 38.01 EUR commission = 7,640.94 EUR" (the API's three numbers, formatted). */
 export function fundingSentence(funding: HrRouteFunding | null): string {
   if (!funding) return "";
   const counter = formatMinor(funding.counterValueMinor, funding.currency);

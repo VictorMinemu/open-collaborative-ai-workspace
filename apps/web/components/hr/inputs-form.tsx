@@ -195,7 +195,7 @@ export function inputsBody(d: InputsDraft, kind: InputsKind, loaded: HrMonthlyIn
         minor = 0;
       }
       if (minor <= 0) {
-        const example = HR_CURRENCIES[d.invoice.currency] === 0 ? "1180" : "1240.00";
+        const example = HR_CURRENCIES[d.invoice.currency] === 0 ? "1240" : "1240.00";
         return { ok: false, error: `Amount must be an amount like ${example} ${d.invoice.currency}.` };
       }
       body.invoice = {
@@ -538,7 +538,7 @@ export function InputsForm({
                     id="hr-in-invoice-amount"
                     inputMode="decimal"
                     autoComplete="off"
-                    placeholder={HR_CURRENCIES[draft.invoice.currency] === 0 ? "1180" : "1240.00"}
+                    placeholder={HR_CURRENCIES[draft.invoice.currency] === 0 ? "1240" : "1240.00"}
                     value={draft.invoice.amount}
                     onChange={(e) => setInvoice({ amount: e.target.value })}
                     className={cn(TOUCH, "tabular-nums")}

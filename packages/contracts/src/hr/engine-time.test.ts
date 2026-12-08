@@ -487,7 +487,7 @@ describe("computeMonth with time: monthly terms", () => {
       { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -10261,
+        amountMinor: -10783,
         breakdown: "2 missed days × 1,240.00 USD / 23 working days (12 Mar, 15 Mar)",
         source: "time",
       },
@@ -508,7 +508,7 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(toDeduct).filter((l) => l.kind === "deduction")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5130,
+        amountMinor: -5391,
         breakdown: "1 missed day × 1,240.00 USD / 23 working days (17 Mar)",
         source: "time",
       },
@@ -517,7 +517,7 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(toMonitor).filter((l) => l.kind === "deduction")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5130,
+        amountMinor: -5391,
         breakdown: "1 missed day × 1,240.00 USD / 23 working days (10 Mar)",
         source: "time",
       },
@@ -540,7 +540,7 @@ describe("computeMonth with time: monthly terms", () => {
     expect(lineView(out).filter((l) => l.kind === "deduction")).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5130,
+        amountMinor: -5391,
         breakdown: "1 missed day × 1,240.00 USD / 23 working days (10 Mar)",
         source: "time",
       },
@@ -578,12 +578,12 @@ describe("computeMonth with time: monthly terms", () => {
     expect(deduction(missed)).toEqual([
       {
         kind: "deduction",
-        amountMinor: -5364,
+        amountMinor: -5636,
         breakdown: "1 missed day × 1,240.00 USD / 22 working days (3 Mar)",
         source: "time",
       },
     ]);
-    expect(deduction(unpaid).map((l) => l.amountMinor)).toEqual([-5364]);
+    expect(deduction(unpaid).map((l) => l.amountMinor)).toEqual([-5636]);
   });
 
   it("reduces monthly pay by approved unpaid days over the month's working days when the policy says so (D-44)", () => {
@@ -605,7 +605,7 @@ describe("computeMonth with time: monthly terms", () => {
       { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -7696,
+        amountMinor: -8087,
         breakdown: "1.5 unpaid days × 1,240.00 USD / 23 working days (3 Mar, 4 Mar)",
         source: "time",
       },
@@ -631,7 +631,7 @@ describe("computeMonth with time: monthly terms", () => {
       { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -5364,
+        amountMinor: -5636,
         breakdown: "1 unpaid day × 1,240.00 USD / 22 working days (3 Mar)",
         source: "time",
       },
@@ -677,7 +677,7 @@ describe("computeMonth with time: manual 07.19 inputs win per field (D-25)", () 
       { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -7613,
+        amountMinor: -8000,
         breakdown: "2 missed days × 1,240.00 USD / 31 days",
         source: "input",
       },
@@ -810,7 +810,7 @@ describe("computeMonth with time: manual 07.19 inputs win per field (D-25)", () 
       { kind: "base", amountMinor: 124000, breakdown: "1,240.00 USD monthly", source: "terms" },
       {
         kind: "deduction",
-        amountMinor: -5130,
+        amountMinor: -5391,
         breakdown: "1 unpaid day × 1,240.00 USD / 23 working days (3 Mar)",
         source: "time",
       },

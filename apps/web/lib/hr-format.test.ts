@@ -124,8 +124,8 @@ describe("hr-format · month", () => {
   });
 
   it("subtracts last month per currency with integers only", () => {
-    expect(deltaMinor({ USD: 124000 }, { USD: 100000 })).toEqual({ USD: 18000 });
-    expect(deltaMinor({ USD: 100000 }, { USD: 124000 })).toEqual({ USD: -18000 });
+    expect(deltaMinor({ USD: 124000 }, { USD: 100000 })).toEqual({ USD: 24000 });
+    expect(deltaMinor({ USD: 100000 }, { USD: 124000 })).toEqual({ USD: -24000 });
     expect(deltaMinor({ EUR: 5000 }, { USD: 3000 })).toEqual({ EUR: 5000, USD: -3000 });
     expect(deltaMinor({ USD: 1 }, null)).toBeNull();
   });
@@ -133,7 +133,7 @@ describe("hr-format · month", () => {
   it("highlights a change over 10 % of last month (|Δ| × 100 > previous × 10)", () => {
     expect(DELTA_HIGHLIGHT_PERCENT).toBe(10);
     expect(deltaItems({ USD: 124000 }, { USD: 100000 })).toEqual([
-      { currency: "USD", text: "+180.00 USD", highlight: true },
+      { currency: "USD", text: "+240.00 USD", highlight: true },
     ]);
     expect(deltaItems({ USD: 103000 }, { USD: 100000 })).toEqual([
       { currency: "USD", text: "+30.00 USD", highlight: false },

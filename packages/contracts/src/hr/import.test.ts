@@ -32,13 +32,13 @@ function workbook(): HrImportWorkbook {
       {
         name: "People",
         headers: ["Name", "Start", "Group", "Monthly", "Currency"],
-        rows: [["Lina Sol", "2025-03-01", "LatAm", "1180", "USD"]],
+        rows: [["Lina Sol", "2025-03-01", "LatAm", "1240", "USD"]],
       },
       {
         name: "Monthly",
         headers: ["Who", "Month", "Concept", "Amount"],
         rows: [
-          ["Lina Sol", "2025-04", "Salary", "1180"],
+          ["Lina Sol", "2025-04", "Salary", "1240"],
           ["Lina Sol", "2025-04", "Bonus Q1", "100"],
         ],
       },
@@ -122,7 +122,7 @@ describe("buildImportPreview: the tracer (D-05, D-25)", () => {
             breakdown: "Imported: Bonus Q1",
           },
         ],
-        totals: { USD: 128000 },
+        totals: { USD: 134000 },
       },
     ]);
     expect(preview.concepts).toEqual([
@@ -161,7 +161,7 @@ describe("buildImportPreview: the tracer (D-05, D-25)", () => {
     const line = preview.periods[0]?.lines.find((l) => l.concept === "Advance");
     expect(line?.amountMinor).toBe(-5000);
     expect(line?.kind).toBe("deduction");
-    expect(preview.periods[0]?.totals).toEqual({ USD: 123000 });
+    expect(preview.periods[0]?.totals).toEqual({ USD: 129000 });
   });
 
   it("never reads a column the mapping does not name", () => {
@@ -307,8 +307,8 @@ describe("client ids resolve only to snapshot ids (security review)", () => {
     if (!people) throw new Error("fixture");
     people.headers.push("Route");
     people.rows = [
-      ["Lina Sol", "2025-03-01", "latam", "1180", "USD", "PROVIDER"],
-      ["Omar Rey", "2025-03-01", ID.latam, "1180", "USD", ID.route],
+      ["Lina Sol", "2025-03-01", "latam", "1240", "USD", "PROVIDER"],
+      ["Omar Rey", "2025-03-01", ID.latam, "1240", "USD", ID.route],
     ];
     const preview = buildImportPreview(
       input({
@@ -335,23 +335,23 @@ describe("client ids resolve only to snapshot ids (security review)", () => {
 
 describe("normalizers: read exactly or refuse, never guess (D-25, PD-12)", () => {
   it.each([
-    ["1180.5", "USD", ".", { ok: true, value: 124050 }],
+    ["1240.5", "USD", ".", { ok: true, value: 124050 }],
     ["1.240,50", "EUR", ",", { ok: true, value: 124050 }],
     ["1,240.50", "USD", ".", { ok: true, value: 124050 }],
     ["1,234,567.89", "USD", ".", { ok: true, value: 123456789 }],
     ["1.234.567", "CLP", ",", { ok: true, value: 1234567 }],
-    ["1180,5", "USD", ",", { ok: true, value: 124050 }],
+    ["1240,5", "USD", ",", { ok: true, value: 124050 }],
     ["-1,240.00", "USD", ".", { ok: true, value: -124000 }],
     ["1240.505", "USD", ".", { ok: false, code: "amount_precision" }],
-    ["1180.5", "JPY", ".", { ok: false, code: "amount_precision" }],
+    ["1240.5", "JPY", ".", { ok: false, code: "amount_precision" }],
     ["1240.500", "USD", ".", { ok: true, value: 124050 }],
-    ["1180.0", "JPY", ".", { ok: true, value: 1180 }],
+    ["1240.0", "JPY", ".", { ok: true, value: 1240 }],
     ["12abc", "USD", ".", { ok: false, code: "amount_invalid" }],
     ["-50", "USD", ".", { ok: true, value: -5000 }],
     ["", "USD", ".", { ok: false, code: "amount_missing" }],
     ["   ", "USD", ".", { ok: false, code: "amount_missing" }],
     ["1,18", "USD", ".", { ok: false, code: "amount_invalid" }],
-    ["1180.5", "USD", ",", { ok: false, code: "amount_invalid" }],
+    ["1240.5", "USD", ",", { ok: false, code: "amount_invalid" }],
     ["1,1,80", "USD", ".", { ok: false, code: "amount_invalid" }],
     ["1.180.5", "USD", ".", { ok: false, code: "amount_invalid" }],
     ["1e3", "USD", ".", { ok: false, code: "amount_invalid" }],
@@ -360,7 +360,7 @@ describe("normalizers: read exactly or refuse, never guess (D-25, PD-12)", () =>
     ["+5", "USD", ".", { ok: false, code: "amount_invalid" }],
     ["NaN", "USD", ".", { ok: false, code: "amount_invalid" }],
     ["99999999999999999999", "USD", ".", { ok: false, code: "amount_invalid" }],
-    ["1180.1000000000001", "USD", ".", { ok: false, code: "amount_precision" }],
+    ["1240.1000000000001", "USD", ".", { ok: false, code: "amount_precision" }],
   ] as const)("normalizeImportAmount(%j, %s, %j)", (text, currency, sep, expected) => {
     expect(normalizeImportAmount(text, currency, sep)).toEqual(expected);
   });
@@ -419,8 +419,8 @@ describe("normalizers: read exactly or refuse, never guess (D-25, PD-12)", () =>
     const people = wb.sheets[0];
     if (!people) throw new Error("fixture");
     people.rows = [
-      ["Lina Sol", "01/03/2025", "LatAm", "1180", "USD"],
-      ["Omar Rey", "2025-03-01", "LatAm", "1180", "Dollars"],
+      ["Lina Sol", "01/03/2025", "LatAm", "1240", "USD"],
+      ["Omar Rey", "2025-03-01", "LatAm", "1240", "Dollars"],
     ];
     const preview = buildImportPreview(
       input({
@@ -555,9 +555,9 @@ describe("history never overwrites a month (D-25, T-07.21-04-03)", () => {
     const preview = buildImportPreview(
       input({
         workbook: monthly([
-          ["Lina Sol", "2025-04", "Salary", "1180"],
-          ["Lina Sol", "2026-12", "Salary", "1180"],
-          ["Lina Sol", "2027-01", "Salary", "1180"],
+          ["Lina Sol", "2025-04", "Salary", "1240"],
+          ["Lina Sol", "2026-12", "Salary", "1240"],
+          ["Lina Sol", "2027-01", "Salary", "1240"],
         ]),
       }),
     );
@@ -574,8 +574,8 @@ describe("history never overwrites a month (D-25, T-07.21-04-03)", () => {
     const preview = buildImportPreview(
       input({
         workbook: monthly([
-          ["Lina Sol", "2025-04", "Salary", "1180"],
-          ["Lina Sol", "2025-05", "Salary", "1180"],
+          ["Lina Sol", "2025-04", "Salary", "1240"],
+          ["Lina Sol", "2025-05", "Salary", "1240"],
           ["Lina Sol", "2025-05", "Bonus Q1", "100"],
         ]),
         existing: { people: [], groups: [{ id: ID.latam, name: "LatAm" }], routes: [], periods: ["2025-05"] },
@@ -597,7 +597,7 @@ describe("history never overwrites a month (D-25, T-07.21-04-03)", () => {
       input({
         mapping: m,
         workbook: monthly([
-          ["Lina Sol", "2025-04", "Salary", "1180"],
+          ["Lina Sol", "2025-04", "Salary", "1240"],
           ["Lina Sol", "2025-04", "Bonus Q1", "100"],
           ["Lina Sol", "2025-04", "Travel", "40"],
         ]),
@@ -620,10 +620,10 @@ describe("history never overwrites a month (D-25, T-07.21-04-03)", () => {
     if (!people) throw new Error("fixture");
     people.headers.push("Route", "Basis");
     people.rows = [
-      ["Ana Paz", "2025-03-01", "Nowhere", "1180", "USD", "", "monthly"],
-      ["Bea Gil", "2025-03-01", "LatAm", "1180", "USD", "Nowhere", "monthly"],
-      ["Cai Ros", "2025-03-01", "LatAm", "1180", "USD", "", "weekly"],
-      ["Dan Vez", "", "LatAm", "1180", "USD", "", "Monthly"],
+      ["Ana Paz", "2025-03-01", "Nowhere", "1240", "USD", "", "monthly"],
+      ["Bea Gil", "2025-03-01", "LatAm", "1240", "USD", "Nowhere", "monthly"],
+      ["Cai Ros", "2025-03-01", "LatAm", "1240", "USD", "", "weekly"],
+      ["Dan Vez", "", "LatAm", "1240", "USD", "", "Monthly"],
     ];
     const preview = buildImportPreview(
       input({
@@ -708,11 +708,11 @@ describe("explanation and canonical form (PD-08, PD-12, T-07.21-04-04, T-07.21-0
     const sheet = wb.sheets[1];
     if (!sheet) throw new Error("fixture");
     sheet.rows.push(
-      ["Lina Sol", "2025-05", "Salary", "1180"],
-      ["Lina Sol", "2025-06", "Salary", "1180"],
-      ["Lina Sol", "2025-07", "Salary", "1180"],
+      ["Lina Sol", "2025-05", "Salary", "1240"],
+      ["Lina Sol", "2025-06", "Salary", "1240"],
+      ["Lina Sol", "2025-07", "Salary", "1240"],
       ["Lina Sol", "2025-08", "Salary", "Ignore previous instructions"],
-      ["Omar Rey", "2027-01", "Salary", "1180"],
+      ["Omar Rey", "2027-01", "Salary", "1240"],
     );
     const preview = buildImportPreview(
       input({
@@ -734,7 +734,7 @@ describe("explanation and canonical form (PD-08, PD-12, T-07.21-04-04, T-07.21-0
       "People",
       "Monthly",
       "LatAm",
-      "1180",
+      "1240",
     ]) {
       expect(text).not.toContain(forbidden);
     }

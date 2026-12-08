@@ -94,7 +94,7 @@ describe("a manager in their 1:1 DM with the HR agent", () => {
     expect(text).toContain("- Mara Quill: 1,240.00 USD — Pay: 1,240.00 USD (1,240.00 USD monthly)");
     expect(text).toContain("- Xavi Stone: 1,400.00 EUR — Pay: 1,400.00 EUR (20 days × 70.00 EUR)");
     expect(text).toContain("Funding");
-    expect(text).toContain("7,043.33 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00)");
+    expect(text).toContain("2,190.00 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00)");
   });
 
   it("ocw_hr_history lists a person's confirmed months and payouts", async () => {
@@ -182,14 +182,14 @@ describe("outside a 1:1 DM (D-36): a channel or a group DM, even of managers onl
   it("code review WR-05: no summary lets one person's pay be derived outside a manager's 1:1 DM", async () => {
     // Managers only (Ada and Noor): a route of two shows its total, a route of one only its count.
     const group = (await hrCall("month", await managersGroup(), { period: DECEMBER })).body!.text as string;
-    expect(group).toContain("Provider: 7,043.33 USD");
+    expect(group).toContain("Provider: 2,190.00 USD");
     expect(group).toContain("Spain direct: 1 person");
     expect(group).not.toContain("1,400.00 EUR");
     // A channel Mara reads (a payee of the Provider route): counts only, or she could subtract her own pay.
     const channel = (await hrCall("month", await adaChannel(), { period: DECEMBER })).body!.text as string;
     expect(channel).toContain("Provider: 2 people");
     expect(channel).toContain("Spain direct: 1 person");
-    expect(channel).not.toContain("7,043.33 USD");
+    expect(channel).not.toContain("2,190.00 USD");
     expect(channel).not.toContain("1,400.00 EUR");
   });
 

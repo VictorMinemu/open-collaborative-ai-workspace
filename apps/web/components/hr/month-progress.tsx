@@ -61,7 +61,7 @@ export function canReopen(progress: HrMonthProgress): boolean {
 const amountOf = (f: HrFundingProgress) =>
   f.totalMinor === null ? null : formatMinor(f.totalMinor, f.currency);
 
-/** The funding's steps in words, with the API's amount and days ("Sent ✓ 2,482.56 EUR on 26 Dec"). */
+/** The funding's steps in words, with the API's amount and days ("Sent ✓ 7,640.94 EUR on 26 Dec"). */
 export function fundingLines(f: HrFundingProgress, timeZone: string | undefined): string[] {
   const amount = amountOf(f);
   const sent = `Sent ✓${amount ? ` ${amount}` : ""}${f.sentAt ? ` on ${instantDayMonthLabel(f.sentAt, timeZone)}` : ""}`;

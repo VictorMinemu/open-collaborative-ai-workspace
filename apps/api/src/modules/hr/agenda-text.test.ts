@@ -44,7 +44,7 @@ describe("chaseText (D-03, D-41)", () => {
           {
             kind: "funding_receive",
             counterpart: "Pau Vidal",
-            amountMinor: 760293,
+            amountMinor: 764094,
             currency: "EUR",
             route: "Provider",
           },
@@ -54,7 +54,7 @@ describe("chaseText (D-03, D-41)", () => {
     ).toBe(
       [
         "Ines, for January 2032 you still have to mark:",
-        "Provider — confirm what arrived from Pau Vidal (7,602.93 EUR).",
+        "Provider — confirm what arrived from Pau Vidal (7,640.94 EUR).",
         "Provider — pay Lina Sol 1,240.00 USD.",
         "Open My payouts: /hr/payouts",
       ].join("\n"),
@@ -66,11 +66,11 @@ describe("chaseText (D-03, D-41)", () => {
       chaseRowText({
         kind: "funding_send",
         counterpart: "Ines Mar",
-        amountMinor: 760293,
+        amountMinor: 764094,
         currency: "EUR",
         route: "Provider",
       }),
-    ).toBe("Provider — send 7,602.93 EUR to Ines Mar.");
+    ).toBe("Provider — send 7,640.94 EUR to Ines Mar.");
     expect(
       chaseRowText({
         kind: "funding_send",

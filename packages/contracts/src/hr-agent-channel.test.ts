@@ -54,7 +54,7 @@ const VALID: Record<(typeof HR_TOOL_NAMES)[number], unknown[]> = {
   ],
   ocw_hr_convert: [
     { ...base, amount: "1240.00", from: "USD", to: "EUR" },
-    { ...base, amount: "1180", from: "USD", to: "EUR", period: "2031-01" },
+    { ...base, amount: "1240", from: "USD", to: "EUR", period: "2031-01" },
   ],
   ocw_hr_fx_rate: [
     { ...base, from: "EUR", to: "USD" },

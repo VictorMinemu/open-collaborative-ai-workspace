@@ -29,13 +29,13 @@ const RATE_DATE = Date.parse("2026-12-24T08:00:00Z");
 
 /**
  * Hand-checked funding of the provider route (plan-04 method, exact rationals, rounded once half away from zero):
- *   pay total  = 4,000.00 + 100.00 (L1's bonus) + 4,689.07 (L2) = 9,389.07 USD = 938,907 cents
- *   counter    = 938,907 ÷ 1.087015 = 210,432.082… → 210,432 cents = 2,104.32 EUR
- *   commission = 0.5 % × 210,432 = 4,235.848 → 3,707 cents = 42.32 EUR
- *   total      = 210,432 + 3,707 = 218,301 cents = 2,183.01 EUR
+ *   pay total  = 4,000.00 + 100.00 (L1's bonus) + 4,264.50 (L2) = 8,364.50 USD = 836,450 cents
+ *   counter    = 836,450 ÷ 1.087015 = 769,492.601… → 769,493 cents = 7,694.93 EUR
+ *   commission = 0.5 % × 769,493 = 3,847.465 → 3,847 cents = 38.47 EUR
+ *   total      = 769,493 + 3,847 = 773,340 cents = 7,733.40 EUR
  * Spain direct: S1 daily 70.00 EUR × (20 worked + 2 paid vacation days) = 1,540.00 EUR. Invoice route: K's 1,200.00 EUR.
  */
-const FUND = { counter: 210_432, commission: 4_232, total: 218_301 };
+const FUND = { counter: 769_493, commission: 3_847, total: 773_340 };
 
 let stack: HrStack;
 let su: pg.Client;
@@ -108,7 +108,7 @@ beforeAll(async () => {
 
   const monthly = { effectiveFrom: "2026-01-01", basis: "monthly", currency: "USD", routeId: ids.provider };
   await addTerms(admin, ids.l1!, { ...monthly, amountMinor: 400_000 });
-  await addTerms(admin, ids.l2!, { ...monthly, amountMinor: 468_907 });
+  await addTerms(admin, ids.l2!, { ...monthly, amountMinor: 426_450 });
   await addTerms(admin, ids.s1!, {
     effectiveFrom: "2026-01-01",
     basis: "daily",
@@ -172,7 +172,7 @@ describe("a preset-A month, end to end", () => {
       ...[
         {
           id: ids.provider,
-          value: "9,389.07 USD · fund 2,183.01 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)",
+          value: "8,364.50 USD · fund 7,733.40 EUR (1.087015, Airwallex, 24 Dec 2026 09:00)",
         },
         { id: ids.spain, value: "1,540.00 EUR" },
         { id: ids.invoice, value: "1,200.00 EUR" },
@@ -196,7 +196,7 @@ describe("a preset-A month, end to end", () => {
     expect(view.headcount).toBe(5);
     const routes = new Map((view.routes as Json[]).map((r) => [r.routeId, r]));
     const provider = routes.get(ids.provider)!;
-    expect(provider.pay).toEqual({ USD: 938_907 });
+    expect(provider.pay).toEqual({ USD: 836_450 });
     expect(provider.fundingStatus).toBe("ok");
     expect(provider.funding).toMatchObject({
       currency: "EUR",
@@ -205,8 +205,8 @@ describe("a preset-A month, end to end", () => {
       totalMinor: FUND.total,
     });
     expect(provider.funding.breakdown).toEqual([
-      "9,389.07 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 2,104.32 EUR",
-      "0.5 % × 2,104.32 EUR = 42.32 EUR",
+      "8,364.50 USD ÷ 1.087015 (EUR/USD, Airwallex, 24 Dec 2026 09:00) = 7,694.93 EUR",
+      "0.5 % × 7,694.93 EUR = 38.47 EUR",
     ]);
     expect(routes.get(ids.spain)!.pay).toEqual({ EUR: 154_000 });
     expect(routes.get(ids.invoice)!.pay).toEqual({ EUR: 120_000 });
@@ -220,7 +220,7 @@ describe("a preset-A month, end to end", () => {
     ]);
     // L2's raise needs approval: no Expert split, the base stays.
     expect(personRow(ids.l2!).lines.map((l: Json) => [l.kind, l.amountMinor, l.breakdown])).toEqual([
-      ["base", 468_907, expect.not.stringContaining("Expert")],
+      ["base", 426_450, expect.not.stringContaining("Expert")],
     ]);
     expect(personRow(ids.s1!).lines.map((l: Json) => [l.amountMinor, l.breakdown])).toEqual([
       [154_000, "20 days × 70.00 + 2 paid vacation days × 70.00 EUR"],

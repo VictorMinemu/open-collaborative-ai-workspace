@@ -125,9 +125,9 @@ describe("progress, my payouts and reopen", () => {
       funding: {
         status: "pending",
         currency: "EUR",
-        counterValueMinor: 039_881,
-        commissionMinor: 543,
-        totalMinor: 036_362,
+        counterValueMinor: 114_074,
+        commissionMinor: 570,
+        totalMinor: 114_644,
         sentAt: null,
         receivedAt: null,
       },
@@ -171,7 +171,7 @@ describe("progress, my payouts and reopen", () => {
       role: "payer",
       // 07.19-19: the other side of the funding, so My payouts reads "Send … to Iris Relay".
       counterpartLabel: "Iris Relay",
-      funding: { id: funding.id, status: "pending", totalMinor: 036_362 },
+      funding: { id: funding.id, status: "pending", totalMinor: 114_644 },
       payouts: [],
       approvals: [
         {

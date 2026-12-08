@@ -386,7 +386,7 @@ describe("ocw_hr_*: bodies", () => {
       ["ocw_hr_month", { period: "2026-13" }],
       ["ocw_hr_history", { months: 13 }],
       ["ocw_hr_history", { months: 2.5 }],
-      ["ocw_hr_simulate", { personId: PERSON, terms: { basis: "monthly", amount: 1180, currency: "USD" } }],
+      ["ocw_hr_simulate", { personId: PERSON, terms: { basis: "monthly", amount: 1240, currency: "USD" } }],
       ["ocw_hr_convert", { amount: "1,240.00", from: "USD", to: "EUR" }],
       ["ocw_hr_fx_rate", { from: "usd", to: "EUR" }],
       ["ocw_hr_propose", { change: { personId: PERSON } }],

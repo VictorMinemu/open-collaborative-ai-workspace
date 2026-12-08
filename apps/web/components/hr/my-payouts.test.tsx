@@ -20,9 +20,9 @@ const funding = (f: Partial<HrFundingProgress> = {}): HrFundingProgress => ({
   id: ID(1),
   status: "pending",
   currency: "EUR",
-  counterValueMinor: 247039,
-  commissionMinor: 3661,
-  totalMinor: 248256,
+  counterValueMinor: 760293,
+  commissionMinor: 3801,
+  totalMinor: 764094,
   sentAt: null,
   receivedAt: null,
   problemNote: null,
@@ -85,10 +85,10 @@ describe("My payouts", () => {
     });
     expect(stepTitle(step({}))).toBe("December 2026 · Provider");
     expect(text(html)).toContain("December 2026 · Provider");
-    expect(text(html)).toContain("Send 2,482.56 EUR to Iris Relay");
+    expect(text(html)).toContain("Send 7,640.94 EUR to Iris Relay");
     const row = rowOf(html, f.id);
     expect(row).toContain("Funding to Iris Relay");
-    expect(row).toContain("2,482.56 EUR");
+    expect(row).toContain("7,640.94 EUR");
     expect(buttonTexts(row)).toEqual(["Sent", "There is a problem"]);
     expect(html).not.toContain('data-testid="hr-payouts"');
     expect(html).not.toContain(NOTHING_TO_PAY_LINE);

@@ -95,7 +95,7 @@ export function mulDivRound(a: number, num: bigint, den: bigint): number {
   return roundRational(BigInt(a) * num, den);
 }
 
-/** Parses a typed amount (`"1180"`, `"1240.50"`, `"-25.00"`) into minor units; no grouping, no more decimals than the currency has. */
+/** Parses a typed amount (`"1240"`, `"1240.50"`, `"-25.00"`) into minor units; no grouping, no more decimals than the currency has. */
 export function parseAmountMinor(text: string, currency: HrCurrency): number {
   const match = AMOUNT_RE.exec(text);
   if (!match) throw new RangeError("invalid_amount");

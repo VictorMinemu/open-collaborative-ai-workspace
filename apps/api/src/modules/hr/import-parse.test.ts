@@ -28,7 +28,7 @@ describe("parseWorkbook", () => {
           name: "People",
           rows: [
             ["Name", "Start", "Monthly"],
-            ["Lina Sol", new Date(Date.UTC(2025, 2, 1)), 1180.5],
+            ["Lina Sol", new Date(Date.UTC(2025, 2, 1)), 1240.5],
           ],
         },
       ],
@@ -40,7 +40,7 @@ describe("parseWorkbook", () => {
           {
             name: "People",
             headers: ["Name", "Start", "Monthly"],
-            rows: [["Lina Sol", "2025-03-01", "1180.5"]],
+            rows: [["Lina Sol", "2025-03-01", "1240.5"]],
           },
         ],
       },
@@ -79,12 +79,12 @@ describe("parseWorkbook cells: the text a person sees, formulas never run (D-25,
   });
 
   it("numbers read in shortest round-trip form with a dot, never formatted and never rounded", async () => {
-    expect(await readRow([1180.5, 0.3, 1e21, -42, { number: 1180.5, numFmt: "#,##0.00 €" }])).toEqual([
-      "1180.5",
+    expect(await readRow([1240.5, 0.3, 1e21, -42, { number: 1240.5, numFmt: "#,##0.00 €" }])).toEqual([
+      "1240.5",
       "0.3",
       "1e+21",
       "-42",
-      "1180.5",
+      "1240.5",
     ]);
     // An exponent is refused by the amount normalizer (never rounded into a number).
     expect(normalizeImportAmount("1e+21", "EUR", ".")).toEqual({ ok: false, code: "amount_invalid" });

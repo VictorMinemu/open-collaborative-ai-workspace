@@ -95,7 +95,7 @@ const MAPPING = {
 };
 
 /** A history of one person paid in one past month (base + bonus). */
-const onePerson = (name: string, period: string, base = 1180, bonus = 50) =>
+const onePerson = (name: string, period: string, base = 1240, bonus = 50) =>
   history(
     [[name, "2019-01-01", "monthly", base, "USD"]],
     [
@@ -178,7 +178,7 @@ describe("a manager's workbook becomes a preview, and Confirm brings the people 
         {
           name: "People",
           headers: ["Full name", "Start", "Basis", "Amount", "Currency"],
-          sample: [["Lina Sol", "2019-01-01", "monthly", "1180", "USD"]],
+          sample: [["Lina Sol", "2019-01-01", "monthly", "1240", "USD"]],
           rowCount: 1,
         },
         {
@@ -216,7 +216,7 @@ describe("a manager's workbook becomes a preview, and Confirm brings the people 
     });
     expect(body.preview.people.create[0]).toMatchObject({ displayName: "Lina Sol", status: "active" });
     expect(body.preview.periods).toEqual([
-      expect.objectContaining({ period: "2019-04", status: "import", totals: { USD: 123_000 } }),
+      expect.objectContaining({ period: "2019-04", status: "import", totals: { USD: 129_000 } }),
     ]);
     expect(body.explanation).toBe(
       "1 person to create, 0 matched, 0 waiting for your choice. 1 terms row. 1 past month (Apr 2019) with 2 lines. No rows skipped.",
@@ -255,7 +255,7 @@ describe("a manager's workbook becomes a preview, and Confirm brings the people 
       status: "closed",
       imported: true,
       headcount: 1,
-      totals: { USD: 123_000 },
+      totals: { USD: 129_000 },
     });
     const month = await one("select * from app.hr_months where organization_id = $1 and period = '2019-04'", [
       orgId,
@@ -280,7 +280,7 @@ describe("a manager's workbook becomes a preview, and Confirm brings the people 
     expect(view.unrouted[0]).toMatchObject({
       personId: linaId,
       displayName: "Lina Sol",
-      totals: { USD: 123_000 },
+      totals: { USD: 129_000 },
     });
     expect(view.unrouted[0].lines).toHaveLength(2);
 
@@ -480,7 +480,7 @@ describe("imports never guess, never repeat, never overwrite, and imported month
   });
 
   it("files: not a workbook 400, over 5 MiB 413, a zip bomb 422, a parse while two run 429", async () => {
-    const text = new TextEncoder().encode("name,amount\nLina Sol,1180\n");
+    const text = new TextEncoder().encode("name,amount\nLina Sol,1240\n");
     const attachmentId = await uploadAttachment(ada, adaDm, {
       name: "history.xlsx",
       type: XLSX_TYPE,
@@ -710,7 +710,7 @@ describe("the agent explains the preview, templates remember the mapping, and th
       "Salario",
       "Prima",
       "history.xlsx",
-      "1180",
+      "1240",
       "124000",
     ]) {
       expect(text).not.toContain(leak);

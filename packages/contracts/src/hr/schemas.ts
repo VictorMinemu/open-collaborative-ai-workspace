@@ -1157,7 +1157,7 @@ export const HrMyPayouts = z.strictObject({
         role: z.enum(["payer", "intermediary"]),
         /**
          * 07.19-19 (D-05): the other side of the funding, the intermediary for its payer and the payer for its
-         * intermediary ("Send 2,482.56 EUR to <name>"); null without a funding. Optional: absent on older answers.
+         * intermediary ("Send 7,640.94 EUR to <name>"); null without a funding. Optional: absent on older answers.
          */
         counterpartLabel: Name(160).nullable().optional(),
         funding: HrFundingProgress.nullable(),

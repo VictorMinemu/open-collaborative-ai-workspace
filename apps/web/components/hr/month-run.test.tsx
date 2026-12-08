@@ -65,7 +65,7 @@ describe("MonthRunView", () => {
     expect(kpi).toContain("3 people");
     expect(kpi).toContain("8,264.50 USD");
     expect(kpi).toContain("1,540.00 EUR");
-    expect(kpi).toContain("Funding 2,482.56 EUR");
+    expect(kpi).toContain("Funding 7,640.94 EUR");
   });
 
   it("renders one table per route, in the view's order", () => {
