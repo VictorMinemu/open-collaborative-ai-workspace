@@ -429,6 +429,10 @@ export const HrOnboardingSummary = z.strictObject({
   invitation: HrInvitationState,
   linked: z.boolean(),
   profile: HrProfileState,
+  /** 07.21-12: why no invitation exists (`invitation: unavailable`), so the directory can say it in words. */
+  issue: HrInviteIssue.nullable().optional(),
+  /** 07.21-12: how many required fields are still empty (the directory's "N missing"), never which values. */
+  missingCount: z.number().int().min(0).max(20).optional(),
 });
 export type HrOnboardingSummary = z.infer<typeof HrOnboardingSummary>;
 

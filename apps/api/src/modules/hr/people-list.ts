@@ -2,7 +2,7 @@ import type { HrPersonListItem, HrTerms } from "@ocw/contracts";
 import { hrTerms, type Tx } from "@ocw/db";
 import { asc } from "drizzle-orm";
 import { termsInForce } from "./me";
-import { hrToday, listPeople } from "./people";
+import { hrToday, listPeople, onboardingSummaries } from "./people";
 import { toTerms } from "./terms";
 
 /**
@@ -32,8 +32,19 @@ export async function listPeopleWithTerms(tx: Tx): Promise<HrPersonListItem[]> {
     else byPerson.set(r.personId, [toTerms(r)]);
   }
   const today = await hrToday(tx);
+  // 07.21-12 (PD-06): the managers' onboarding column (this list is the managers' route only).
+  const onboarding = await onboardingSummaries(
+    tx,
+    people.map((p) => p.id),
+  );
   return people.map((p) => {
     const terms = byPerson.get(p.id) ?? [];
-    return { ...p, currentTerms: termsInForce(terms, today), nextTerms: termsNext(terms, today) };
+    const summary = onboarding.get(p.id);
+    return {
+      ...p,
+      currentTerms: termsInForce(terms, today),
+      nextTerms: termsNext(terms, today),
+      ...(summary ? { onboarding: summary } : {}),
+    };
   });
 }
