@@ -387,7 +387,8 @@ export async function buildApp(
   });
   // Phase 07.19 (ADR-0054): HR people, pay routes, terms and the HR agent; built before the Agent Channel, which later
   // serves the HR agent's tools (07.19-15), and its approval kinds register on `approvals` (07.19-08, -14, -17).
-  const hr = createHrModule(core, { approvals: approvals.service });
+  // 07.20-12 (D-05): the time tick reads the online set before asking the team whether someone is around.
+  const hr = createHrModule(core, { approvals: approvals.service, online });
   const modules: ApiModule[] = [
     createIdentityModule({
       identity,

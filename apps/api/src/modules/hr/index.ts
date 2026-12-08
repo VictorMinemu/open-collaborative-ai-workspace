@@ -1,6 +1,7 @@
 import type { ApiModule, App, Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import { createPermissionService } from "../organization";
+import type { OnlineSet } from "../realtime";
 import { registerHrAbsenceRoutes } from "./absence-routes";
 import { createHrAgentService, type HrAgentService } from "./agent-service";
 import { registerHrDecisions } from "./decisions";
@@ -23,6 +24,11 @@ export { createHrAgentService, type HrAgentService, type HrAsker } from "./agent
 export interface HrModuleDeps {
   /** The approve-and-apply primitive: `hr.month_confirm` (08); later plans add the marks (14) and `hr.change` (17). */
   approvals: ApprovalService;
+  /**
+   * 07.20-12 (D-05, PD-22): the organization online set the realtime gateway keeps; the time tick asks the team about
+   * someone's presence only when they are not online.
+   */
+  online: Pick<OnlineSet, "onlineUserIds">;
 }
 
 export interface HrModule {
@@ -40,7 +46,7 @@ export interface HrModule {
 export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
   const perms = createPermissionService(core);
   registerHrDecisions(core, deps.approvals, { perms });
-  registerHrJobs(core, { approvals: deps.approvals, perms });
+  registerHrJobs(core, { approvals: deps.approvals, perms, online: deps.online });
   return {
     agent: createHrAgentService(core, perms),
     module: {

@@ -56,14 +56,14 @@ const drainChanged = () => core().jobs.drain("hr.time_changed");
 
 const questionsOf = (personId: string) =>
   rows(
-    "select * from app.hr_questions where kind = 'unclosed_day' and person_id = $1 order by day, created_at, id",
+    "select q.*, q.day::text as day from app.hr_questions q where kind = 'unclosed_day' and person_id = $1 order by q.day, q.created_at, q.id",
     [personId],
   );
 const notifyJobs = (step: string, questionId: string) =>
-  rows("select data from pgboss.job where name = 'hr.time_notify' and data->>'step' = $1 and data->>'questionId' = $2", [
-    step,
-    questionId,
-  ]);
+  rows(
+    "select data from pgboss.job where name = 'hr.time_notify' and data->>'step' = $1 and data->>'questionId' = $2",
+    [step, questionId],
+  );
 const messagesIn = (conversationId: string) =>
   rows(
     `select m.id, m.author_kind, m.author_id, m.body, m.mentions, c.kind as card_kind, c.fields
@@ -114,7 +114,13 @@ async function timePerson(name: string, groupId: string, tz = BOGOTA): Promise<P
 }
 
 /** Seeds one past tap at a local wall time as the superuser; returns its id. */
-async function seed(personId: string, kind: string, date: string, time: string, tz = BOGOTA): Promise<string> {
+async function seed(
+  personId: string,
+  kind: string,
+  date: string,
+  time: string,
+  tz = BOGOTA,
+): Promise<string> {
   const [row] = await rows(
     "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source, break_type) values ((select organization_id from app.hr_people where id = $1), $1, $2, $3, $4, 'sidebar', $5) returning id",
     [personId, kind, localTimeToInstant(date, time, tz), date, kind === "break_start" ? "Break" : null],
@@ -263,37 +269,44 @@ describe("the morning after, the person is asked in their DM (D-04, D-26, PD-23)
   });
 
   it("a proposal that would be in the future is not proposed", () => {
-    const now = new Date("2026-03-04T15:00:00.000Z");
-    // In at 09:00 Bogota (14:00Z) today: 8 h later is still to come.
+    // 15:00 in Bogota on Wed 4 Mar.
+    const now = new Date("2026-03-04T20:00:00.000Z");
+    const base = { zone: BOGOTA, now, breakMinutes: 0 };
+    // In at 09:00 today: 8 h later is still to come.
     expect(
       proposedClockOut({
+        ...base,
         date: "2026-03-04",
         openSince: "2026-03-04T14:00:00.000Z",
         expectedMinutes: 480,
-        breakMinutes: 0,
-        zone: BOGOTA,
-        now,
       }),
     ).toBeNull();
     // Capped at 23:59 of a day that has not ended yet.
     expect(
       proposedClockOut({
+        ...base,
         date: "2026-03-04",
-        openSince: "2026-03-04T01:00:00.000Z",
-        expectedMinutes: 480,
-        breakMinutes: 30,
-        zone: BOGOTA,
-        now,
+        openSince: "2026-03-04T15:00:00.000Z",
+        expectedMinutes: 900,
       }),
     ).toBeNull();
+    // Yesterday: 09:02 + 8 h + 30 min, and 20:00 + 8 h 30 min capped at 23:59.
     expect(
       proposedClockOut({
+        ...base,
+        date: "2026-03-03",
+        openSince: "2026-03-03T14:02:00.000Z",
+        expectedMinutes: 480,
+        breakMinutes: 30,
+      }),
+    ).toEqual({ time: "17:32" });
+    expect(
+      proposedClockOut({
+        ...base,
         date: "2026-03-03",
         openSince: "2026-03-04T01:00:00.000Z",
         expectedMinutes: 480,
         breakMinutes: 30,
-        zone: BOGOTA,
-        now,
       }),
     ).toEqual({ time: "23:59" });
   });

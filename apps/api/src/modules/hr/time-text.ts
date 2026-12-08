@@ -143,6 +143,67 @@ export const ABSENCE_REVIEW_SUMMARY = "Approve or reject this time-off request, 
 export const ABSENCE_CONFIRM_SUMMARY =
   "Confirm this time-off request to send it to an HR manager, or open it in HR → My time off.";
 
+// ── The unclosed day (07.20-12: D-26, D-27, PD-22, PD-23, PD-27) ──────────────────────────────────────────────────
+
+/** The first word of a display name (`Ana Ruiz` → `Ana`). */
+function firstNameOf(displayName: string): string {
+  return displayName.trim().split(/\s+/)[0] ?? "";
+}
+
+/**
+ * PD-23: the morning sentence in the person's own DM with the HR agent. Only there may a day and a time appear: the
+ * day whose clock is still running and its clock-in, in the person's zone.
+ */
+export function unclosedDayText(p: { displayName: string; date: string; clockIn: string }): string {
+  return (
+    `Good morning, ${firstNameOf(p.displayName)}. Your clock is still running since ${dayLabel(p.date)}, ` +
+    `${p.clockIn}. When did you finish?`
+  );
+}
+
+/** PD-23: appended to the morning sentence when no clock-out can be proposed (no card then). */
+export const UNCLOSED_PICK_TEXT = "Pick the time you finished in HR → My time.";
+
+/** The reason the daily check's correction carries (the card shows it; never a time). */
+export const UNCLOSED_REASON = "The clock was still running the next morning";
+
+/**
+ * D-05, D-27, PD-22: the ONE sentence the HR agent ever posts in the workers channel. Its only variables are the
+ * person's directory handle and display name, both resolved from the stable user id; nothing else (no time, date,
+ * hours, pay, absence or reason) can reach that shared channel. D-26's first draft ("@X, are you around? I have no
+ * clock-in for you today.") became this third-person form so the team is asked, not the absent person.
+ *
+ * The handle is checked against the directory's alphabet and the name is flattened to one line with no digit and no
+ * `@`, so neither can smuggle a number or a second mention into the post.
+ */
+export function presenceText(handle: string, displayName: string): string {
+  if (!/^[a-z0-9._-]{1,48}$/.test(handle)) throw new RangeError("invalid_handle");
+  const name =
+    displayName
+      .replace(/[0-9@]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80)
+      .trim() || handle;
+  return (
+    `Is @${handle} around? I have no clock-in for ${name} today. ` +
+    "If you see them, please let them know HR is looking for them."
+  );
+}
+
+/**
+ * PD-22, PD-27: the managers' notice when an unclosed day went unanswered for a day, only where every reader is an HR
+ * manager (`summaryAudience`). `askedTeam` adds that the workers channel was asked (true only when that post went
+ * out).
+ */
+export function managersUnclosedText(displayName: string, date: string, askedTeam: boolean): string {
+  const first = `${displayName} hasn't fixed the clock-out of ${dayLabel(date)} yet.`;
+  return askedTeam ? `${first} I asked in the workers channel if anyone has seen them.` : first;
+}
+
+/** PD-27: the pointer posted instead where someone who is not an HR manager reads the managers' conversation. */
+export const UNCLOSED_POINTER_TEXT = "A clock-out is still missing. See HR → Time.";
+
 /** Every fixed sentence without a variable (pinned by the tests: no time, reason, amount or date). */
 export const TIME_NOTICE_TEXTS: readonly string[] = [
   CORRECTION_WAITING_TEXT,
@@ -151,4 +212,6 @@ export const TIME_NOTICE_TEXTS: readonly string[] = [
   ABSENCE_WAITING_TEXT,
   ABSENCE_REVIEW_SUMMARY,
   ABSENCE_CONFIRM_SUMMARY,
+  UNCLOSED_PICK_TEXT,
+  UNCLOSED_POINTER_TEXT,
 ];
