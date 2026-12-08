@@ -253,7 +253,8 @@ function withDetails(w: Omit<ChangeWords, "details">, details: string | null): C
 async function describeDetails(tx: Tx, c: HrChange): Promise<string | null> {
   switch (c.kind) {
     case "person.hire": {
-      // 07.21-03 (D-20, PD-02): who is invited where. The email is shown to the managers who decide the card (the
+      // 07.21-03 (D-20, PD-02): who is invited where, e.g. "Groups: LatAm · Email: … · Invitation: yes" (an external:
+      // "Invitation: no — no account (external)"). The email is shown to the managers who decide the card (the
       // proposal is theirs only); it never enters audit or the person's row.
       const groups: string[] = [];
       for (const id of c.person.groupIds) groups.push((await groupName(tx, id)) ?? "Unknown group");

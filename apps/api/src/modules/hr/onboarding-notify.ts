@@ -39,9 +39,9 @@ import { dayName } from "./text";
  * The deciding manager is told in their 1:1 DM with the HR agent, as the agent with no model turn (PD-09), in a fixed
  * sentence naming the person, with the person's panel page as the only link (PD-05): the invitation link never enters
  * a chat message (the agent's model reads the DM) and neither does the email; managers copy or email the link from
- * HR › People (plan 12). Idempotency keys make a rerun the same message (`hr:invite:<person>:<invitation>:<expiry>`,
- * `hr:invite_issue:<person>:<code>`). A refused post (no agent, the Bots module off, …) is audited
- * `hr.onboarding_unposted { personId, step, code }` and never fails the job.
+ * HR › People (plan 12). Idempotency keys make a rerun the same message (the invited notice's names the person, the
+ * invitation and its expiry; an issue's names the person and the code). A refused post (no agent, the Bots module
+ * off, …) is audited `hr.onboarding_unposted { personId, step, code }` and never fails the job.
  */
 
 export interface OnboardingNotifyDeps {
