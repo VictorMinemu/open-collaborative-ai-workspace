@@ -242,3 +242,49 @@ export const ENCRYPTED_WORKBOOK: Uint8Array = new Uint8Array([
   0xe1,
   ...Array.from({ length: 504 }, (_, i) => (i * 37) & 0xff),
 ]);
+
+/** One cell read back by `readWorkbook`: its exceljs value type, value and number format (07.21-13, PD-13). */
+export interface ReadCell {
+  type: "null" | "number" | "string" | "date" | "formula" | "other";
+  value: string | number | Date | null;
+  numFmt: string | undefined;
+}
+
+export interface ReadSheet {
+  name: string;
+  /** Row by row, column by column (0-based), rectangular up to the sheet's last used row and column. */
+  rows: ReadCell[][];
+}
+
+const READ_TYPES: Partial<Record<number, ReadCell["type"]>> = {
+  [ExcelJS.ValueType.Null]: "null",
+  [ExcelJS.ValueType.Number]: "number",
+  [ExcelJS.ValueType.String]: "string",
+  [ExcelJS.ValueType.SharedString]: "string",
+  [ExcelJS.ValueType.Date]: "date",
+  [ExcelJS.ValueType.Formula]: "formula",
+};
+
+/**
+ * An exported workbook read back in memory (07.21-13 tests): every cell's exceljs type, so a test can prove a text
+ * stayed a string and no cell is a formula. Never used on untrusted files (those go through `parseWorkbook`).
+ */
+export async function readWorkbook(bytes: Uint8Array): Promise<ReadSheet[]> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(bytes) as unknown as ExcelJS.Buffer);
+  return wb.worksheets.map((ws) => {
+    const rows: ReadCell[][] = [];
+    for (let r = 1; r <= ws.rowCount; r++) {
+      const row: ReadCell[] = [];
+      for (let c = 1; c <= ws.columnCount; c++) {
+        const cell = ws.getCell(r, c);
+        const type = READ_TYPES[cell.type] ?? "other";
+        const value =
+          type === "formula" || type === "other" ? cell.text : (cell.value as string | number | Date | null);
+        row.push({ type, value, numFmt: cell.numFmt || undefined });
+      }
+      rows.push(row);
+    }
+    return { name: ws.name, rows };
+  });
+}
