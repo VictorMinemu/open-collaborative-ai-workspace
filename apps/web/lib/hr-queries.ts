@@ -32,6 +32,7 @@ import {
   HrPerson,
   type HrPersonCreate,
   HrPersonListItem,
+  type HrPersonPatch,
   HrRaiseRule,
   HrSettings,
   type HrSettingsPatch,
@@ -303,6 +304,26 @@ export function useCreatePerson() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: HrPersonCreate) => api.post("/api/v1/hr/people", { body, schema: HrPerson }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.people }),
+  });
+}
+
+/** `PATCH /hr/people/:id` (managers): only the changed fields; the directory and every person view refresh. */
+export function usePatchPerson() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ personId, patch }: { personId: string; patch: HrPersonPatch }) =>
+      api.patch(`/api/v1/hr/people/${personId}`, { body: patch, schema: HrPerson }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.people }),
+  });
+}
+
+/** `PUT /hr/people/:id/groups` (managers): the person's whole set of groups, replacing the previous one (D-04). */
+export function useSetPersonGroups() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ personId, groupIds }: { personId: string; groupIds: string[] }) =>
+      api.put(`/api/v1/hr/people/${personId}/groups`, { body: { groupIds }, schema: HrPerson }),
     onSuccess: () => qc.invalidateQueries({ queryKey: hrKeys.people }),
   });
 }

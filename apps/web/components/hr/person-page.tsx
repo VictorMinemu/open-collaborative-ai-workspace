@@ -9,7 +9,7 @@ import {
   type HrPerson,
   type HrTerms,
 } from "@ocw/contracts";
-import { ArrowLeft, Plus, UserX } from "lucide-react";
+import { ArrowLeft, Pencil, Plus, UserX } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useState } from "react";
 import { EmptyState } from "@/components/common/empty-state";
@@ -42,6 +42,7 @@ import {
   useHrPerson,
   useHrRaiseRules,
   useHrRoutes,
+  useHrSettings,
   useHrTerms,
 } from "@/lib/hr-queries";
 import { useMembers } from "@/lib/queries";
@@ -49,6 +50,7 @@ import { cn } from "@/lib/utils";
 import { HR_TABLE, HrEmptyLine, HrSection, TOUCH } from "./hr-section";
 import { InputsPanel } from "./inputs-form";
 import { ManagersOnly } from "./people-directory";
+import { PersonEditDialog } from "./person-edit-dialog";
 import { TermsDialog, type TermsDraft, weeklyHoursText } from "./terms-dialog";
 import { RaiseRulesList, TermsTimeline, timelineRows } from "./terms-timeline";
 
@@ -113,16 +115,21 @@ const STATUS_VARIANT: Record<HrPerson["status"], "success" | "warning" | "outlin
   left: "outline",
 };
 
-/** Name, account ("No account" or the member), groups as chips and the status (Hibob/BambooHR profile header). */
+/**
+ * Name, account ("No account" or the member), groups as chips and the status (Hibob/BambooHR profile header), with
+ * Edit when the page gives an edit action (managers).
+ */
 export function PersonHeader({
   person,
   account,
   groupNames,
+  onEdit,
 }: {
   person: HrPerson;
   /** The linked member's name; null when the person has no workspace account. */
   account: string | null;
   groupNames: readonly string[];
+  onEdit?: () => void;
 }) {
   return (
     <header
@@ -143,9 +150,22 @@ export function PersonHeader({
             {person.userId === null ? "No account" : `Workspace account: ${account ?? "a former member"}`}
           </p>
         </div>
-        <Badge variant={STATUS_VARIANT[person.status]} className="w-fit">
-          {personStatusLabel(person.status)}
-        </Badge>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <Badge variant={STATUS_VARIANT[person.status]} className="w-fit">
+            {personStatusLabel(person.status)}
+          </Badge>
+          {onEdit ? (
+            <Button
+              variant="outline"
+              className={cn(TOUCH, "w-full sm:w-auto")}
+              onClick={onEdit}
+              data-testid="hr-person-edit"
+            >
+              <Pencil />
+              Edit
+            </Button>
+          ) : null}
+        </div>
       </div>
       {groupNames.length > 0 ? (
         <ul className="flex flex-wrap gap-1.5" aria-label="Groups">
@@ -175,12 +195,15 @@ export function ProfileDetails({
   account,
   groupNames,
   currentPay = null,
+  orgTimeZone,
 }: {
   person: HrPerson;
   account: string | null;
   groupNames: readonly string[];
   /** The terms in force today in words ("1,240.00 USD a month"), or null while unknown or without terms. */
   currentPay?: string | null;
+  /** The organization's HR zone, named when the person has none of their own (07.20 D-22). */
+  orgTimeZone?: string | undefined;
 }) {
   return (
     <HrSection title="Profile" testId="hr-person-profile">
@@ -194,6 +217,10 @@ export function ProfileDetails({
         <Detail term="Start date">{person.startDate ? dateLabel(person.startDate) : "—"}</Detail>
         <Detail term="End date">{person.endDate ? dateLabel(person.endDate) : "—"}</Detail>
         <Detail term="Groups">{groupNames.join(", ") || "—"}</Detail>
+        <Detail term="Time zone">
+          {person.timeZone ??
+            (orgTimeZone ? `Same as the organization (${orgTimeZone})` : "Same as the organization")}
+        </Detail>
         <Detail term="Notes">{person.notes || "—"}</Detail>
       </dl>
     </HrSection>
@@ -372,6 +399,8 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
   const routes = useHrRoutes(manager);
   const members = useMembers();
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const settings = useHrSettings(manager);
   const today = todayIso();
   const start = startingPoint(terms.data ?? [], today);
   const routeId = routeIdOf(start, person.data?.groupIds ?? [], groups.data ?? []);
@@ -430,10 +459,16 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
 
   return (
     <div className="grid gap-4" data-testid="hr-person">
-      <PersonHeader person={p} account={account} groupNames={groupNames} />
+      <PersonHeader person={p} account={account} groupNames={groupNames} onEdit={() => setEditing(true)} />
       <PersonTabsNav personId={personId} current={tab} showInputs={showInputs} />
       {tab === "profile" ? (
-        <ProfileDetails person={p} account={account} groupNames={groupNames} currentPay={currentPay} />
+        <ProfileDetails
+          person={p}
+          account={account}
+          groupNames={groupNames}
+          currentPay={currentPay}
+          orgTimeZone={settings.data?.timeZone}
+        />
       ) : null}
       {tab === "terms" ? (
         <HrSection
@@ -504,6 +539,13 @@ export function PersonPage({ personId, tab: rawTab }: { personId: string; tab: s
           <Skeleton className="h-64 rounded-2xl" />
         )
       ) : null}
+      <PersonEditDialog
+        open={editing}
+        onOpenChange={setEditing}
+        person={p}
+        members={members.data?.members ?? []}
+        groups={groups.data ?? []}
+      />
       <TermsDialog
         open={adding}
         onOpenChange={setAdding}
