@@ -1,0 +1,297 @@
+import { addDays, isoWeekday, periodBounds } from "@ocw/contracts";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { canonicalHash } from "../../lib/canonical-json";
+import type { TestClient } from "../../testing";
+import { setupAdmin } from "../../testing-dictation";
+import { addMember, addPerson, addRoute, addTerms, type HrStack, setupHr, startHrStack } from "../../testing-hr";
+import { loadEngineInput } from "./load";
+import { localTimeToInstant } from "./time-zone";
+
+/**
+ * 07.20-10 (HRT-04, HRT-05; D-25, D-31, D-40, PD-02, PD-16 … PD-19, PD-31, research Pitfalls 1, 7, 9; ADR-0055): the
+ * month with time. Build now snapshots `timeCutoff` = the organization's yesterday and loads clock days up to it; a
+ * missed deduct day becomes a deduction line and the card says days after the cutoff count as worked; today's taps never
+ * stale Confirm (the snapshot's cutoff is reused); a 07.19 organization (no `clock_from`) and a month built before
+ * 07.20 see no change. Real PostgreSQL + pg-boss; past clock events are seeded by the superuser at fixed instants; the
+ * build's "now" is a fixed instant (only `Date` is faked, only around the job). Every name and amount is fictional.
+ */
+
+// biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
+type Json = Record<string, any>;
+
+const MADRID = "Europe/Madrid";
+const MARCH = "2031-03";
+/** Built while `clock_from` is still null: stands for a month built before 07.20. */
+const MAY = "2031-05";
+/** Monday 24 March 2031, 09:00 in Madrid (UTC+1 before the 30 March switch). */
+const BUILD_NOW = "2031-03-24T08:00:00.000Z";
+
+let stack: HrStack;
+let su: pg.Client;
+let admin: TestClient;
+let adminId: string;
+let orgId: string;
+let spainId: string;
+let dani: { client: TestClient; userId: string; personId: string };
+let kimId: string;
+let ivoId: string;
+
+const rows = async (q: string, params: unknown[] = []) => (await su.query(q, params)).rows as Json[];
+const one = async (q: string, params: unknown[] = []) => (await rows(q, params))[0] as Json;
+const req = (as: TestClient, method: string, path: string, body?: Json) =>
+  as.request(method, `/api/v1${path}`, body);
+const monthOf = (period: string) =>
+  one("select * from app.hr_months where organization_id = $1 and period = $2", [orgId, period]);
+const decide = async (as: TestClient, approvalId: string) => {
+  const r = await one("select action_hash from app.approval_requests where id = $1", [approvalId]);
+  return req(as, "POST", `/approvals/${approvalId}/decision`, { outcome: "approved", actionHash: r.action_hash });
+};
+
+/** Runs `fn` with only `Date` faked to `iso` (the build job's "now"); timers and the network stay real. */
+async function at<T>(iso: string, fn: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(iso) });
+  try {
+    return await fn();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+/** Build now → the job (at `now` when given); returns the proposed month. */
+async function build(period: string, now?: string): Promise<Json> {
+  const res = await req(admin, "POST", "/hr/months/build", { period });
+  expect(res.status, JSON.stringify(res.body)).toBe(202);
+  const drain = () => stack.built.core.jobs.drain("hr.month_build");
+  expect(now ? await at(now, drain) : await drain()).toBe(1);
+  const m = await monthOf(period);
+  expect(m.status).toBe("proposed");
+  return m;
+}
+
+/** One closed day 09:00 → 17:00 local (8 h, no break), seeded by the superuser. */
+async function seedDay(personId: string, date: string, from = "09:00", to = "17:00"): Promise<void> {
+  for (const [kind, time] of [
+    ["clock_in", from],
+    ["clock_out", to],
+  ] as const) {
+    await su.query(
+      "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source) values ($1, $2, $3, $4, $5, 'sidebar')",
+      [orgId, personId, kind, localTimeToInstant(date, time, MADRID), date],
+    );
+  }
+}
+
+/** The weekdays of `period` up to day `upTo`, as dates. */
+function weekdays(period: string, upTo: number): string[] {
+  const { first } = periodBounds(period);
+  const out: string[] = [];
+  for (let d = first; Number(d.slice(8, 10)) <= upTo && d.startsWith(period); d = addDays(d, 1)) {
+    if (isoWeekday(d) <= 5) out.push(d);
+  }
+  return out;
+}
+
+const personOf = (snapshot: Json, personId: string) =>
+  (snapshot.people as Json[]).find((p) => p.personId === personId) as Json;
+const linesOf = (output: Json, personId: string) =>
+  (output.lines as Json[])
+    .filter((l) => l.personId === personId)
+    .map((l) => ({ kind: l.kind, amountMinor: l.amountMinor, breakdown: l.breakdown, source: l.source }));
+
+beforeAll(async () => {
+  stack = await startHrStack();
+  su = new pg.Client({ connectionString: stack.db.superuserUrl });
+  await su.connect();
+  ({
+    client: admin,
+    organizationId: orgId,
+    userId: adminId,
+  } = await setupAdmin(stack, {
+    name: "Ada Fernhill",
+    email: "ada.fernhill@example.test",
+    orgName: "Fictional Works",
+  }));
+  await setupHr(admin);
+  await req(admin, "PATCH", "/hr/settings", { timeZone: MADRID });
+  const route = await addRoute(admin, { name: "Spain direct", payerUserId: adminId });
+  const group = await req(admin, "POST", "/hr/groups", {
+    name: "Spain",
+    timePolicy: "deduct",
+    currency: "EUR",
+    defaultRouteId: route.id,
+  });
+  expect(group.status, JSON.stringify(group.body)).toBe(200);
+  spainId = (group.body as Json).id;
+
+  const member = await addMember(stack, admin, "Dani Vela");
+  const daniPerson = await addPerson(admin, {
+    displayName: "Dani Vela",
+    userId: member.userId,
+    startDate: "2026-01-01",
+    groupIds: [spainId],
+  });
+  dani = { ...member, personId: daniPerson.id as string };
+  await addTerms(admin, dani.personId, {
+    effectiveFrom: "2026-01-01",
+    basis: "daily",
+    amountMinor: 7_000,
+    currency: "EUR",
+    paidVacations: true,
+    paidHolidays: true,
+  });
+  // Kim has no account but uses the clock (seeded taps); the manager typed her March days (manual wins).
+  kimId = (await addPerson(admin, { displayName: "Kim Ostra", startDate: "2026-01-01", groupIds: [spainId] }))
+    .id as string;
+  await addTerms(admin, kimId, { effectiveFrom: "2026-01-01", basis: "daily", amountMinor: 7_000 });
+  const kimInputs = await req(admin, "PUT", `/hr/people/${kimId}/inputs/${MARCH}`, {
+    days: [{ from: "2031-03-01", to: "2031-03-31", quantity: "20" }],
+  });
+  expect(kimInputs.status, JSON.stringify(kimInputs.body)).toBe(200);
+  // Ivo invoices: no account, no clock.
+  ivoId = (await addPerson(admin, { displayName: "Ivo Marsh", startDate: "2026-01-01", groupIds: [spainId] }))
+    .id as string;
+  await addTerms(admin, ivoId, { effectiveFrom: "2026-01-01", basis: "invoice", amountMinor: null });
+
+  // Every scheduled day up to the 21st, except Friday the 14th for Dani; every one for Kim.
+  for (const date of weekdays(MARCH, 21)) {
+    if (date !== "2031-03-14") await seedDay(dani.personId, date);
+    await seedDay(kimId, date);
+  }
+}, 180_000);
+
+afterAll(async () => {
+  vi.useRealTimers();
+  await su?.end();
+  await stack?.stop();
+});
+
+describe("while clock_from is null nothing changes (PD-31, PD-02)", () => {
+  it("a build adds no time key anywhere and equals the 07.19 loader for the same facts", async () => {
+    const m = await build(MAY);
+    for (const key of ["timeCutoff", "timeFrom", "timeRules", "calendars"]) expect(m.snapshot).not.toHaveProperty(key);
+    for (const p of m.snapshot.people as Json[]) {
+      for (const key of ["time", "absenceDays", "calendarId"]) expect(p).not.toHaveProperty(key);
+    }
+    for (const g of m.snapshot.groups as Json[]) expect(g).not.toHaveProperty("schedule");
+    const { last } = periodBounds(MAY);
+    const [plain, withCutoff] = await stack.built.core.db.withTenant(
+      { organizationId: orgId, userId: null },
+      async (tx) => [
+        await loadEngineInput(tx, { period: MAY, quotes: m.snapshot.quotes, routeIssues: m.snapshot.routeIssues }),
+        await loadEngineInput(tx, {
+          period: MAY,
+          quotes: m.snapshot.quotes,
+          routeIssues: m.snapshot.routeIssues,
+          timeCutoff: last,
+        }),
+      ],
+    );
+    expect(canonicalHash(plain)).toBe(m.snapshot_hash);
+    expect(canonicalHash(withCutoff)).toBe(m.snapshot_hash);
+  });
+});
+
+describe("a missed deduct day reaches the month card; today's taps never stale Confirm (D-25, D-40, PD-18)", () => {
+  let march: Json;
+
+  it("Build now on the 24th snapshots yesterday as the cutoff and the clock days up to it", async () => {
+    const patched = await req(admin, "PATCH", "/hr/settings", { clockFrom: "2031-03-01" });
+    expect(patched.status, JSON.stringify(patched.body)).toBe(200);
+    march = await build(MARCH, BUILD_NOW);
+    expect(march.snapshot.timeCutoff).toBe("2031-03-23");
+    expect(march.snapshot).not.toHaveProperty("timeFrom");
+    expect(march.snapshot.timeRules).toEqual({
+      minWorkedMinutes: 240,
+      weeklyDeviationPercent: 15,
+      longDayMinutes: 720,
+      longBreakMinutes: 120,
+    });
+    const spain = (march.snapshot.groups as Json[]).find((g) => g.groupId === spainId);
+    expect(spain?.schedule).toEqual({ workDays: [1, 2, 3, 4, 5], dailyMinutes: 480 });
+    const d = personOf(march.snapshot, dani.personId);
+    expect(d.time.days).toHaveLength(14);
+    expect(d.time.days[0]).toEqual({
+      date: "2031-03-03",
+      workedMinutes: 480,
+      breakMinutes: 0,
+      longestBreakMinutes: 0,
+      closed: true,
+      invalid: false,
+    });
+    expect((d.time.days as Json[]).map((x) => x.date)).not.toContain("2031-03-14");
+    expect(d).not.toHaveProperty("absenceDays");
+    expect(d).not.toHaveProperty("calendarId");
+  });
+
+  it("Dani's lines: base for the expected days and one deduction for the 14th, both from the clock", () => {
+    expect(linesOf(march.output, dani.personId)).toEqual([
+      { kind: "base", amountMinor: 147_000, breakdown: "21 days × 70.00 EUR", source: "time" },
+      {
+        kind: "deduction",
+        amountMinor: -7_000,
+        breakdown: "1 day × 70.00 EUR not worked (14 Mar)",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("an invoice external without account or events snapshots without time keys; manual days still win", () => {
+    const ivo = personOf(march.snapshot, ivoId);
+    for (const key of ["time", "absenceDays", "calendarId"]) expect(ivo).not.toHaveProperty(key);
+    const kim = personOf(march.snapshot, kimId);
+    expect(kim.time.days).toHaveLength(15);
+    expect(linesOf(march.output, kimId)).toEqual([
+      { kind: "base", amountMinor: 140_000, breakdown: "20 days × 70.00 EUR", source: "input" },
+    ]);
+  });
+
+  it("the card counts the missing entry and says days after the cutoff count as worked", async () => {
+    const [card] = await rows("select fields, summary from app.message_cards where message_id = $1", [
+      march.card_message_id,
+    ]);
+    const attention = (card!.fields as Json[]).find((f) => f.label === "Needs attention")?.value as string;
+    expect(attention).toContain("1 day without a clock entry");
+    expect(attention).toContain("Days after 23 Mar are counted as worked; any difference settles next month.");
+  });
+
+  it("Dani clocks in today after the build; Confirm still applies with the deduction in the ledger", async () => {
+    const tap = await req(dani.client, "POST", "/hr/clock", { action: "clock_in", clientKey: "tap-after-build" });
+    expect(tap.status, JSON.stringify(tap.body)).toBe(200);
+    // The build's own "today" (24 Mar) gets a tap too: past the snapshot's cutoff, so it never stales the month.
+    await su.query(
+      "insert into app.hr_time_events (organization_id, person_id, kind, at, local_date, source) values ($1, $2, 'clock_in', $3, '2031-03-24', 'sidebar')",
+      [orgId, dani.personId, BUILD_NOW],
+    );
+    const res = await decide(admin, march.approval_request_id);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((res.body as Json).status).toBe("applied");
+    const m = await monthOf(MARCH);
+    expect(m.status).toBe("confirmed");
+    const ledger = await rows(
+      "select kind, amount_minor, breakdown, source from app.hr_ledger where month_id = $1 and person_id = $2 and stage = 'confirmed' order by kind",
+      [m.id, dani.personId],
+    );
+    expect(ledger).toEqual([
+      { kind: "base", amount_minor: 147_000, breakdown: "21 days × 70.00 EUR", source: "time" },
+      {
+        kind: "deduction",
+        amount_minor: -7_000,
+        breakdown: "1 day × 70.00 EUR not worked (14 Mar)",
+        source: "time",
+      },
+    ]);
+  });
+
+  it("a month built before 07.20 (no cutoff in its snapshot) confirms with its hash unchanged", async () => {
+    const before = await monthOf(MAY);
+    expect(before.snapshot).not.toHaveProperty("timeCutoff");
+    const res = await decide(admin, before.approval_request_id);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((res.body as Json).status).toBe("applied");
+    const after = await monthOf(MAY);
+    // Nobody had anything to pay in May (no inputs, no clock counted), so the Confirm closes it at once (WR-07).
+    expect(["confirmed", "closed"]).toContain(after.status);
+    expect(after.snapshot_hash).toBe(before.snapshot_hash);
+  });
+});
