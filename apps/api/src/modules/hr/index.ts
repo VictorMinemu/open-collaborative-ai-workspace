@@ -48,7 +48,7 @@ export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
         registerHrRoutes(app, core, perms);
         registerHrMonthRoutes(app, core, perms);
         // 07.20 (D-34): the clock.
-        registerHrTimeRoutes(app, core, perms);
+        registerHrTimeRoutes(app, core, perms, deps.approvals);
       },
     },
   };

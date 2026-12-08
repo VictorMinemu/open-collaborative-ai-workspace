@@ -5,15 +5,25 @@ import {
   HrTimeCorrection,
   HrTimeDayQuery,
   HrTimeDayView,
+  IdParams,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { type App, type Core, tenant } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
+import type { ApprovalService } from "../approval";
 import { orgResource, type PermissionService } from "../organization";
 import { decideHr, managerOnly, userOf, withHrLens } from "./access";
 import { clockView, databaseNow, ownClockPerson, recordClock } from "./clock";
-import { correctOwnDay, loadTimePerson, ownTimePerson, type TimePerson, toCorrection } from "./corrections";
+import {
+  cancelCorrection,
+  correctAsManager,
+  correctOwnDay,
+  loadTimePerson,
+  ownTimePerson,
+  type TimePerson,
+  toCorrection,
+} from "./corrections";
 import { dayView } from "./time-day";
 
 /** PD-07: taps a member may make in a minute. */
@@ -32,7 +42,12 @@ const personNotFound = () => notFound("Person not found", "person_not_found");
  * rather than 404 for anyone without a clock, so the rail stays silent (PD-26). `POST /hr/clock` is one tap, limited
  * to 30 a minute per user (PD-07), serialized and idempotent in `clock.ts` (PD-05, PD-06).
  */
-export function registerHrTimeRoutes(app: App, core: Core, perms: PermissionService): void {
+export function registerHrTimeRoutes(
+  app: App,
+  core: Core,
+  perms: PermissionService,
+  approvals: Pick<ApprovalService, "closeGone">,
+): void {
   const tags = ["hr"];
   const user = {
     config: { authz: "user" as const },
@@ -118,7 +133,28 @@ export function registerHrTimeRoutes(app: App, core: Core, perms: PermissionServ
           const row = await correctOwnDay(core, tx, own, userId, body);
           return toCorrection(tx, row, own.zone);
         }
-        throw managerOnly();
+        if (!(await decideHr(tx, perms, userId, "hr.manage"))) throw managerOnly();
+        return withHrLens(tx, perms, userId, async () => {
+          const { row, person } = await correctAsManager(core, tx, userId, personId, body);
+          return toCorrection(tx, row, person.zone);
+        });
+      });
+    },
+  );
+
+  // PD-08: the person withdraws their own pending correction; its open request closes as gone.
+  app.post(
+    "/hr/time/corrections/:id/cancel",
+    {
+      ...user,
+      preHandler: correctLimit,
+      schema: { tags, params: IdParams, response: { 200: HrTimeCorrection } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return withHr(req, async (tx) => {
+        const { row, person } = await cancelCorrection(core, approvals, tx, userOf(req), req.params.id);
+        return toCorrection(tx, row, person.zone);
       });
     },
   );

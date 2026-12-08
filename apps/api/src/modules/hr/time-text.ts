@@ -73,3 +73,24 @@ export function requestedByText(label: string, via: HrCorrectionVia): string {
   if (via === "job") return "The daily check";
   return via === "agent" ? `${label}, via the HR agent` : `${label}, from the panel`;
 }
+
+/** PD-21: the person's DM after a manager corrected their clock (only the day; never a time or the reason). */
+export function timeCorrectedText(date: string): string {
+  return `An HR manager corrected your clock for ${dayLabel(date)}. You can see what changed in HR → My time.`;
+}
+
+/** PD-27: the pointer posted where someone who is not an HR manager reads the managers' conversation. */
+export const CORRECTION_WAITING_TEXT = "A time correction is waiting for an HR manager in HR → Time.";
+
+/** The summary of the card the person confirms. */
+export const CORRECTION_CONFIRM_SUMMARY = "Confirm this change to your clock, or open it in HR → My time.";
+
+/** The summary of the card a manager approves. */
+export const CORRECTION_REVIEW_SUMMARY = "Approve or reject this time correction, or open it in HR → Time.";
+
+/** Every fixed sentence without a variable (pinned by the tests: no time, reason, amount or date). */
+export const TIME_NOTICE_TEXTS: readonly string[] = [
+  CORRECTION_WAITING_TEXT,
+  CORRECTION_CONFIRM_SUMMARY,
+  CORRECTION_REVIEW_SUMMARY,
+];
