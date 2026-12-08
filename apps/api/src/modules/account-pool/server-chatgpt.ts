@@ -129,6 +129,23 @@ export const poolCredentialStore: PlanCredentialStore<PoolAccountRow> = {
     });
     core.log.warn({ accountId: row.id, code }, "chatgpt pool account needs a new sign-in: its grant is dead");
   },
+  async markUnreadable(tx, core, row) {
+    // Review pool WR-04: a sealed bundle that does not open or parse can never serve; out of rotation, admins told.
+    // Nothing to wipe: whatever the secret holds is not readable as a token bundle.
+    const res = await markNeedsSignIn(tx, core, {
+      account: row,
+      now: new Date(),
+      deviceId: null,
+      sessionId: null,
+      credentialReason: "refresh_failed",
+    });
+    if (res.changed) {
+      core.log.warn(
+        { accountId: row.id, code: "bundle_unreadable" },
+        "chatgpt pool account needs a new sign-in: its sealed bundle is unreadable",
+      );
+    }
+  },
 };
 
 /** Maps the shared refresher's errors to the pool's own. */

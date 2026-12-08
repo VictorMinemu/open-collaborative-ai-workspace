@@ -230,6 +230,12 @@ export interface PlanCredentialStore<Row> {
   ): Promise<void>;
   /** The grant is dead (a terminal refresh error `code`): take the credential out of use, delete its secret, audit. */
   markDead(tx: Tx, core: Core, row: Row, code: string): Promise<void>;
+  /**
+   * 07.18.1 review pool WR-04: the usable row's sealed bundle does not open or parse under the row lock (a secret-store
+   * key change, an AAD mismatch, a stray "{}"). A shared pool account must leave the rotation (and alert its admins);
+   * absent = nothing to record (a member's status is re-derived at the next send).
+   */
+  markUnreadable?(tx: Tx, core: Core, row: Row): Promise<void>;
 }
 
 /** A member's own ChatGPT plan sign-in (`user_model_credentials`, AAD `<org>:<user>:chatgpt_plan`). */
@@ -332,7 +338,10 @@ async function refreshAttempt<Row>(
     const secretId = store.secretIdOf(row);
     if (!store.usable(row) || !secretId) return { kind: "refused", reason: "needs_reconnect" };
     const bundle = await openSealedBundle(tx, core, secretId, store.aad(ref));
-    if (!bundle) return { kind: "refused", reason: "needs_reconnect" };
+    if (!bundle) {
+      await store.markUnreadable?.(tx, core, row);
+      return { kind: "refused", reason: "needs_reconnect" };
+    }
     if (fresh(bundle) && !dueUnderLock(store, row, force, Date.now()))
       return { kind: "token", token: bundle.accessToken, refreshed: false };
     if (!holdsLock) return { kind: "wait" };

@@ -856,6 +856,68 @@ describe("a refresh that loses plan usage takes the account out of rotation (rev
   });
 });
 
+describe("an unreadable sealed bundle takes the account out of rotation (review pool WR-04)", () => {
+  /** Re-seals the account's secret in place with `value` under `aad` (a key change, an AAD mismatch, a stray "{}"). */
+  async function corrupt(id: string, value: string, aad: string): Promise<void> {
+    const row = await rowOf(id);
+    const { core } = stack.built;
+    await core.db.withTenant({ organizationId: orgA, userId: null }, (tx) =>
+      core.secrets.replaceSealed(tx, row?.secret_id, value, aad),
+    );
+  }
+
+  for (const [what, value, aadOf] of [
+    ["holds no token", "{}", (id: string) => poolAad(orgA, id)],
+    [
+      "does not open (sealed for another account)",
+      JSON.stringify({ x: 1 }),
+      () => poolAad(orgA, randomUUID()),
+    ],
+  ] as const) {
+    it(`a bundle that ${what}: needs_sign_in (refresh_failed), admins alerted, refused without the issuer`, async () => {
+      const { id } = await signIn(victor, `Broken ${what.slice(0, 12)}`);
+      await bundleOf(id);
+      await corrupt(id, value, aadOf(id));
+      await su.query("delete from app.stream_events where type = 'account_pool.alert'");
+      const refreshes = (await stats()).refresh;
+      expect(await refusal(tokenFor(id))).toBe("needs_sign_in");
+      expect((await stats()).refresh).toBe(refreshes);
+      expect(await rowOf(id)).toMatchObject({
+        credential_state: "needs_sign_in",
+        needs_sign_in_reason: "refresh_failed",
+      });
+      const alerts = (
+        await su.query("select payload from app.stream_events where type = 'account_pool.alert'")
+      ).rows as Json[];
+      expect(alerts.map((a) => a.payload)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ accountId: id, reason: "needs_sign_in" })]),
+      );
+      const limited = (await auditRows(["account_pool.limited"])).filter((r) => r.resource_id === id);
+      expect(limited).toHaveLength(1);
+      // Out of rotation: the keep-alive skips it from now on.
+      expect(await keepAliveServerChatgpt(stack.built.core, { organizationId: orgA, accountId: id })).toBe(
+        "skipped",
+      );
+      await removeAccount(id);
+    });
+  }
+
+  it("the keep-alive marks an unreadable bundle too (it no longer only logs it)", async () => {
+    const { id } = await signIn(victor, "Broken keep");
+    await bundleOf(id);
+    await corrupt(id, "{}", poolAad(orgA, id));
+    await su.query(
+      "update app.account_pool_accounts set last_refresh_at = now() - interval '4 days' where id = $1",
+      [id],
+    );
+    expect(await keepAliveServerChatgpt(stack.built.core, { organizationId: orgA, accountId: id })).toBe(
+      "needs_sign_in",
+    );
+    expect(await rowOf(id)).toMatchObject({ credential_state: "needs_sign_in" });
+    await removeAccount(id);
+  });
+});
+
 describe("no secret anywhere", () => {
   it("no token, code, verifier or state is persisted, published, queued or logged", async () => {
     const surface = await leakSurface();
