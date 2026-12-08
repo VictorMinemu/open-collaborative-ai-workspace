@@ -30,6 +30,7 @@ import {
   PoolPolicy,
   PoolStrategy,
   PoolStrategyChoice,
+  poolLimitReasonOfWindow,
   ReorderPoolRequest,
   runtimeAccountState,
   runtimeAccountStateText,
@@ -428,6 +429,26 @@ describe("model proxy pool vocabulary (07.18.1 D-08, D-12, D-13, D-14)", () => {
     expect(next.accountSources).toEqual(accountSources);
     expect(next.modelProxy).toBe(true);
     expect(JSON.stringify(next)).not.toMatch(/token|label/i);
+  });
+});
+
+describe("poolLimitReasonOfWindow (07.18.1-16: one mapping for the daemon and the model proxy)", () => {
+  it("maps the subscription windows to their limit reasons", () => {
+    expect(poolLimitReasonOfWindow("five_hour")).toBe("five_hour");
+    expect(poolLimitReasonOfWindow("seven_day")).toBe("seven_day");
+    expect(poolLimitReasonOfWindow("seven_day_opus")).toBe("weekly_model");
+    expect(poolLimitReasonOfWindow("seven_day_sonnet")).toBe("weekly_model");
+  });
+
+  it("an overage or included-allowance refusal is never an account limit", () => {
+    expect(poolLimitReasonOfWindow("overage")).toBeNull();
+    expect(poolLimitReasonOfWindow("seven_day_overage_included")).toBeNull();
+  });
+
+  it("a window this build does not know is unknown", () => {
+    for (const other of ["ten_day", "", null, undefined, 5, { type: "five_hour" }]) {
+      expect(poolLimitReasonOfWindow(other)).toBe("unknown");
+    }
   });
 });
 
