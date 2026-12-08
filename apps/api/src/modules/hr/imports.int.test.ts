@@ -1,11 +1,18 @@
 import { createHash } from "node:crypto";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, type HrStack, setupHr, startHrStack } from "../../testing-hr";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
-import { workbookBytes, type XlsxCell } from "../../testing-xlsx";
+import { workbookBytes, type XlsxCell, zipBombBytes } from "../../testing-xlsx";
+import { hrParsesInFlight, parseWorkbook } from "./import-parse";
+import { tickHrOrg } from "./tick";
+import { tickHrTimeOrg } from "./time-tick";
 
 /**
  * 07.21-14 (HRO-04; D-05, D-06, D-25, D-42, PD-08, PD-09, PD-12, PD-16, PD-17; ADR-0056): history in from Excel. A
@@ -26,6 +33,13 @@ let orgId: string;
 let agentId: string;
 let adaDm: string;
 let adaPersonId: string;
+let bea: TestClient;
+let beaId: string;
+let xavi: TestClient;
+let tom: TestClient;
+/** Ada's first history file (exceljs stamps a time into every workbook, so the bytes are kept, never rebuilt). */
+let linaBytes: Uint8Array;
+let linaId: string;
 
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -128,6 +142,13 @@ beforeAll(async () => {
   adaPersonId = (
     await addPerson(ada, { displayName: "Ada Fernhill", startDate: "2018-01-01", userId: adaId })
   ).id as string;
+  // Bea: another HR manager (a standard member made manager); Xavi: a member; Tom: another organization's admin.
+  ({ client: bea, userId: beaId } = await addMember(stack, ada, "Bea Lund"));
+  expectOk(await ada.request("PUT", `/api/v1/hr/managers/${beaId}`, {}));
+  ({ client: xavi } = await addMember(stack, ada, "Xavi Mont"));
+  const outsider = await addMember(stack, ada, "Tom Other");
+  tom = outsider.client;
+  await moveToNewOrganization(su, outsider.userId, "admin");
 }, 240_000);
 
 afterAll(async () => {
@@ -140,10 +161,10 @@ describe("a manager's workbook becomes a preview, and Confirm brings the people 
   let importId: string;
   let attachmentId: string;
   let previewHash: string;
-  let linaId: string;
 
   it("POST /hr/imports answers the sheets (headers, at most 5 sample rows, row counts) and stores no cell", async () => {
     const bytes = await onePerson("Lina Sol", "2019-04");
+    linaBytes = bytes;
     const parsed = await importAs(ada, adaDm, bytes);
     importId = parsed.importId;
     attachmentId = parsed.attachmentId;
@@ -273,5 +294,187 @@ describe("a manager's workbook becomes a preview, and Confirm brings the people 
     // The stored workbook is deleted once the history is in.
     const file = await one("select purged_at from app.attachments where id = $1", [attachmentId]);
     expect(file.purged_at).toBeTruthy();
+  });
+});
+
+describe("imports never guess, never repeat, never overwrite, and imported months stay closed", () => {
+  it("an unresolved name refuses Confirm; a hash that is not the stored one (or a stale one) refuses it", async () => {
+    const { importId } = await importAs(ada, adaDm, await onePerson("Mo Rain", "2019-05"));
+    const first = expectOk(await preview(ada, importId));
+    expect(first.preview.counts).toMatchObject({ unresolved: 1, create: 0 });
+    const unresolved = await post(ada, `/hr/imports/${importId}/apply`, { previewHash: first.previewHash });
+    expect(unresolved.status).toBe(409);
+    expect(errorCode(unresolved)).toBe("unresolved_people");
+
+    const second = expectOk(await preview(ada, importId, { "Mo Rain": { action: "create" } }));
+    expect(second.previewHash).not.toBe(first.previewHash);
+    for (const previewHash of ["f".repeat(64), first.previewHash]) {
+      const wrong = await post(ada, `/hr/imports/${importId}/apply`, { previewHash });
+      expect(wrong.status).toBe(409);
+      expect(errorCode(wrong)).toBe("preview_changed");
+    }
+
+    // Bea starts the 2019-05 month between the preview and Confirm: the import never merges into it.
+    expectOk(await post(bea, "/hr/months/build", { period: "2019-05" }), 202);
+    const raced = await post(ada, `/hr/imports/${importId}/apply`, { previewHash: second.previewHash });
+    expect(raced.status).toBe(409);
+    expect(errorCode(raced)).toBe("preview_changed");
+    expect(await rows("select id from app.hr_people where display_name = 'Mo Rain'")).toHaveLength(0);
+    expect((await importRow(importId)).status).toBe("previewed");
+  });
+
+  it("the same file is applied once: a second import of it is refused; a discarded one does not block", async () => {
+    const again = await importAs(ada, adaDm, linaBytes);
+    const p = expectOk(
+      await preview(ada, again.importId, { "lina sol": { action: "existing", personId: linaId } }),
+    );
+    expect(p.preview.counts).toMatchObject({ matched: 1, terms: 1, periods: 0, skippedPeriods: 1 });
+    const refused = await post(ada, `/hr/imports/${again.importId}/apply`, { previewHash: p.previewHash });
+    expect(refused.status).toBe(409);
+    expect(errorCode(refused)).toBe("already_imported");
+    expect(await rows("select id from app.hr_terms where person_id = $1", [linaId])).toHaveLength(1);
+
+    const noa = await onePerson("Noa Pell", "2019-06");
+    const dropped = await importAs(ada, adaDm, noa);
+    expect(expectOk(await post(ada, `/hr/imports/${dropped.importId}/discard`))).toEqual({
+      importId: dropped.importId,
+      status: "discarded",
+    });
+    const row = await importRow(dropped.importId);
+    expect(row.status).toBe("discarded");
+    expect(row.discarded_at).toBeTruthy();
+    const later = await preview(ada, dropped.importId);
+    expect(later.status).toBe(409);
+    expect(errorCode(later)).toBe("import_discarded");
+
+    const kept = await importAs(ada, adaDm, noa);
+    const pk = expectOk(await preview(ada, kept.importId, { "noa pell": { action: "create" } }));
+    expect(
+      expectOk(await post(ada, `/hr/imports/${kept.importId}/apply`, { previewHash: pk.previewHash })),
+    ).toEqual({ importId: kept.importId, people: 1, periods: 1, lines: 2 });
+  });
+
+  it("a manager's own record is never theirs to import: preview and Confirm refuse it, another manager applies it", async () => {
+    const own = await importAs(ada, adaDm, await onePerson("Ada Fernhill", "2019-07"));
+    // The id in another case is the same person (07.20: ids compare case-insensitively).
+    const mine = { "ada fernhill": { action: "existing", personId: adaPersonId.toUpperCase() } };
+    const refused = await preview(ada, own.importId, mine);
+    expect(refused.status).toBe(403);
+    expect(errorCode(refused)).toBe("own_record");
+    expect((await importRow(own.importId)).preview).toBeNull();
+
+    // Bea previews it (Ada is not her own record); Ada still may not Confirm Bea's preview.
+    const byBea = expectOk(await preview(bea, own.importId, mine));
+    expect(byBea.preview.people.matched).toEqual([
+      { key: "ada fernhill", displayName: "Ada Fernhill", personId: adaPersonId },
+    ]);
+    const adaApply = await post(ada, `/hr/imports/${own.importId}/apply`, { previewHash: byBea.previewHash });
+    expect(adaApply.status).toBe(403);
+    expect(errorCode(adaApply)).toBe("own_record");
+    expect(
+      await rows("select id from app.hr_months where organization_id = $1 and period = '2019-07'", [orgId]),
+    ).toHaveLength(0);
+    expect(await rows("select id from app.hr_terms where person_id = $1", [adaPersonId])).toHaveLength(0);
+
+    expect(
+      expectOk(await post(bea, `/hr/imports/${own.importId}/apply`, { previewHash: byBea.previewHash })),
+    ).toEqual({ importId: own.importId, people: 0, periods: 1, lines: 2 });
+  });
+
+  it("reopen and Build now refuse an imported month; reconciliation and the ticks leave it as it was", async () => {
+    const month = await one("select * from app.hr_months where organization_id = $1 and period = '2019-04'", [
+      orgId,
+    ]);
+    const reopen = await post(ada, `/hr/months/${month.id}/reopen`);
+    expect(reopen.status).toBe(409);
+    expect(errorCode(reopen)).toBe("month_imported");
+    const build = await post(ada, "/hr/months/build", { period: "2019-04" });
+    expect(build.status).toBe(409);
+    expect(errorCode(build)).toBe("month_imported");
+
+    const lines = async () =>
+      (await one("select count(*)::int as n from app.hr_ledger where month_id = $1", [month.id])).n as number;
+    const before = await lines();
+    const core = stack.built.core;
+    await core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      core.jobs.sendInTx(tx, "hr.time_changed", {
+        organizationId: orgId,
+        personId: linaId,
+        from: "2019-04-01",
+        to: "2019-04-30",
+      }),
+    );
+    await core.jobs.drain("hr.time_changed");
+    await tickHrOrg(core, orgId, new Date());
+    await tickHrTimeOrg(
+      core,
+      { online: { onlineUserIds: async () => new Set<string>() } },
+      orgId,
+      new Date(),
+    );
+    expect(await one("select * from app.hr_months where id = $1", [month.id])).toEqual(month);
+    expect(await lines()).toBe(before);
+  });
+
+  it("files: not a workbook 400, over 5 MiB 413, a zip bomb 422, a parse while two run 429", async () => {
+    const text = new TextEncoder().encode("name,amount\nLina Sol,1180\n");
+    const attachmentId = await uploadAttachment(ada, adaDm, {
+      name: "history.xlsx",
+      type: XLSX_TYPE,
+      bytes: text,
+    });
+    const notXlsx = await post(ada, "/hr/imports", { attachmentId });
+    expect(notXlsx.status).toBe(400);
+    expect(errorCode(notXlsx)).toBe("not_xlsx");
+
+    const tooLarge = await post(bea, "/hr/imports/direct", {
+      fileBase64: base64(new Uint8Array(5 * 1024 * 1024 + 1)),
+    });
+    expect(tooLarge.status).toBe(413);
+    expect(errorCode(tooLarge)).toBe("too_large");
+
+    const bomb = await zipBombBytes(256 * 1024 * 1024, { lieAboutSize: false });
+    const bombed = await post(bea, "/hr/imports/direct", { fileBase64: base64(bomb) });
+    expect(bombed.status).toBe(422);
+    expect(errorCode(bombed)).toBe("too_large");
+
+    // Two slow reads hold both reader slots: a third answers busy at once.
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), "ocw-import-test-"));
+    const sleeper = join(dir, "sleep.mjs");
+    writeFileSync(sleeper, "for await (const _ of process.stdin) {}\nsetInterval(() => undefined, 1000);\n");
+    const opts = { workerUrl: pathToFileURL(sleeper), caps: { ms: 3_000 } };
+    const slow = [parseWorkbook(text, opts), parseWorkbook(text, opts)];
+    try {
+      expect(hrParsesInFlight()).toBe(2);
+      const small = await onePerson("Uma Grey", "2019-08");
+      const busy = await post(bea, "/hr/imports/direct", { fileBase64: base64(small) });
+      expect(busy.status).toBe(429);
+      expect(errorCode(busy)).toBe("busy");
+    } finally {
+      await Promise.all(slow);
+    }
+    expect(JSON.stringify([notXlsx.body, tooLarge.body, bombed.body])).not.toContain("Lina");
+  });
+
+  it("a member gets 403 on every import route; another organization's manager gets 404", async () => {
+    const { importId } = await importAs(ada, adaDm, await onePerson("Ivo Hart", "2019-09"));
+    const p = expectOk(await preview(ada, importId, { "ivo hart": { action: "create" } }));
+    const calls = (as: TestClient) => [
+      post(as, "/hr/imports", { attachmentId: importId }),
+      post(as, "/hr/imports/direct", { fileBase64: base64(linaBytes) }),
+      preview(as, importId),
+      post(as, `/hr/imports/${importId}/apply`, { previewHash: p.previewHash }),
+      post(as, `/hr/imports/${importId}/discard`),
+    ];
+    for (const res of await Promise.all(calls(xavi))) {
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(errorCode(res)).toBe("manager_only");
+    }
+    const foreign = await Promise.all(calls(tom).slice(2));
+    for (const res of foreign) {
+      expect(res.status, JSON.stringify(res.body)).toBe(404);
+      expect(errorCode(res)).toBe("import_not_found");
+    }
+    expect((await importRow(importId)).status).toBe("previewed");
   });
 });
