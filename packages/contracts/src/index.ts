@@ -22,6 +22,8 @@ export * from "./device-link";
 export * from "./device-pairing";
 export * from "./dictation";
 export * from "./health";
+export * from "./hr/index";
+export * from "./hr-agent-channel";
 export * from "./identity";
 export * from "./keychain";
 export * from "./marketplace";

@@ -535,3 +535,48 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   fallback fails the turn with "This conversation could not continue on the next account. Start a new session.");
   bots treat weighted as round-robin; a device with only pool accounts starts Claude sessions on the default model and
   generates no automatic session title yet; AI chats stay per member (ADR-0044, docs/self-hosting/account-pool.md).
+- **07.19 HR core and the month (Phase 07.19):** an internal HR area run by an HR agent pays the organization's people
+  each month. It is not a payroll or compliance product: no tax, no social security, no bank integration, no payment
+  execution; it says how much each person gets, through which route, and records who paid whom and when.
+  - **Where:** `packages/contracts/src/hr/` (money, schemas, the pure engine `computeMonth`, FX parsers, preset A) and
+    `hr-agent-channel.ts` (the eleven tools); fifteen `app.hr_*` tables in one additive migration (`hr_core`) with
+    restrictive policies, append-only terms / raise rules / ledger / FX rates, `app.due_hr_orgs` and
+    `app.hr_month_progress`; queues `hr.tick`, `hr.month_build`, `hr.notify`; the `hr` API module (`/api/v1/hr/*`) and
+    `agent-channel/hr.ts`; the `/hr` web area; CODEOWNERS on the HR paths.
+  - **Access:** grains `hr.read` (every member, own record) and `hr.manage` (the panel; admins, delegable by rule; the
+    HR managers list is edited by admins only); module `hr`; the HR lens is set only in `hr/access.ts` after the
+    resolver allows `hr.manage`; route payers and intermediaries see only their routes' fundings and payouts.
+  - **Data:** people with or without accounts, groups, pay routes (direct, via an intermediary, invoice), effective-dated
+    terms (monthly, daily, hourly, per unit, invoice), raise rules and ladders (gated steps need a manager), monthly
+    inputs entered by managers (07.20 replaces them with clock data), adjustments, and a ledger that never changes.
+  - **Engine:** integer minor units, BigInt only inside the rate math, one half-away-from-zero rounding per line,
+    breakdowns rendered from the same numbers ("22 days × 70.00 EUR", "7,958.12 USD ÷ 1.087015 (EUR/USD, …) = 7,321.08
+    EUR"), never summed across currencies; table and fast-check property tests.
+  - **FX:** per route Airwallex's public live rate or the ECB daily XML through `lib/egress.ts` only, or a manual rate
+    with an https evidence link (agent-entered = a proposal); frozen per route and month; a jump past the deviation
+    threshold (5 %) is refused; a missing rate is asked from the payer, never guessed; tests use a fake FX server.
+  - **The month:** on the calc day (preset A: 24, 09:00 Europe/Madrid) or Build now, a job builds the month, stores
+    its snapshot and sha256, and the HR agent posts ONE card to the HR managers with totals per route and Confirm month
+    (also in the panel). Confirm writes the confirmed ledger lines and opens fundings and payouts; Reopen is allowed
+    only before any mark. The payer is told exactly what to send (counter-value, rate, source and time, the 0.5 %
+    commission apart); the intermediary gets the funding and the payouts as separate lists; each payout is marked by
+    its operator on an `hr` card or in My payouts; the month reads Paid when every payout is paid.
+  - **HR agent:** created by Set up HR (Opus 5.5 when allowed, else the default bot model); internet, memory, sandbox,
+    browser and long tasks off; tools `ocw_hr_me`, `_people`, `_person`, `_month`, `_history`, `_calc`, `_simulate`,
+    `_convert`, `_fx_rate`, `_propose` (an `hr.change` card a manager confirms) and `_ask`, offered only to the
+    organization's HR agent, decided as the turn's human; personal data only in a 1:1 DM with its owner or a manager.
+  - **Web (`/hr`):** Month (stepper, KPI strip, one table per route with breakdowns, attention items, one Confirm
+    month, funding and payouts progress, manual rate), People (directory, person page with terms timeline, inputs,
+    payments and log), Settings (one-click setup with preset A, routes, groups, days, HR managers), My HR and My
+    payouts; plain tables, 44 px targets, both themes, no sideways scroll at 390 px.
+  - **Tests:** contracts and property tests; schema, RLS isolation and the upgrade on real PostgreSQL; HR module and
+    agent-channel integration suites (lens, audience, marks, races, FX, tick, proposals); the plugin parity test; web
+    unit tests; and the CI-only `hr-month.spec.ts` (preset A, Build, one card, Confirm, the payer's instruction, the
+    intermediary's card, marks, Paid, My HR, another person's record refused) at 390 and 1440 px in both themes, with
+    review screenshots `0719-hr-*`.
+
+  Limits: one FX rate per currency pair per month (two routes on one pair share the later rate); the Airwallex
+  endpoint is undocumented (the failure path asks the payer); a step card lists 60 rows (the panel lists all); the HR
+  DM needs the Bots module. **07.20 adds** clock-in, corrections, absences, calendars and clock data feeding the
+  engine; **07.21 adds** onboarding invitations, the chase on day 29 to payers and intermediaries only, recipient
+  confirmations and Excel import/export (ADR-0054).

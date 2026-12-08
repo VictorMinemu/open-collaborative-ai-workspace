@@ -551,6 +551,37 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [ ] **PKA-10**: Proven test-first and offline: fakes for OpenClaw's SDK and commands, the fake Codex app-server for `account/read`, integration tests on real ephemeral PostgreSQL for health, alerts, failover, the jobs and cross-tenant isolation, the pinned-image cell smoke and an e2e with review screenshots at 390 px and 1440 px in light and dark in CI only; never real accounts or tokens, no paid API
 - [ ] **PKA-11**: Documented in ADR-0048 (extends ADR-0044 §7 without editing it: usage still never polled, token keep-alive explicit, bounded and quota-free), the AGENTS.md "Subscription account pool" and "OpenClaw bots" rows edited in place (≤ 200 lines), `docs/INSTALL.md`, `docs/SERVER.md`, `docs/STATUS.md` and the v0.5.4 release notes; the Local Runtime is version 0.5.4
 
+### HR Core and the Month (HRC) — added 2026-12-07 by the owner
+
+- [x] **HRC-01**: People the organization pays, with or without a workspace account (stable id, never matched by name), with status, start/end, group(s) and notes; groups with defaults (route, time policy, currency, ladder); managers hold the delegable grain `hr.manage` (team surface, in ADMIN only), everyone holds `hr.read` for their own record; module `hr` in the catalog
+- [x] **HRC-02**: Payment routes: `direct` (the payer pays each person), `via_intermediary` (the payer funds one aggregate to an intermediary member who pays each person) and `invoice` (amount from the person's invoice, no calculation); per route: payer member, optional intermediary member, pay and funding currencies, FX source, commission (percent and/or fixed), pay-by day
+- [x] **HRC-03**: Effective-dated pay terms (optional per person): basis monthly / daily / hourly / per unit / invoice, amount and currency, what is paid (vacations, holidays), time policy override; raise rules per person or group (after N months → amount, every N months + amount, on a date → amount) with `requires_approval`; never updated in place
+- [x] **HRC-04**: A pure engine in contracts: integer minor units, one half-up rounding per line, proration of mid-month changes (calendar days by default), raise steps per day (gated ones flagged, not applied), invoice lines, FX conversion with a frozen rate and the commission as its own line, never summing currencies or stages; every line carries a breakdown string; property and table tests
+- [x] **HRC-05**: FX: `airwallex` (server fetch of the public live-rate JSON through egress, pair normalized), `ecb` (daily reference) and `manual` (with evidence; agent-entered = proposal); payload, source and rate time stored; a failed source makes the agent ask the payer, never guess
+- [x] **HRC-06**: The month: a per-organization schedule (calc day and time in the org timezone, preset A day 24 09:00 Europe/Madrid) builds the month (engine, FX, commission, anomalies, people without terms, due raise steps) and the HR agent posts ONE message to the managers with totals per route, attention items and a single Confirm; Confirm (one audited server-side call) freezes the snapshot + hash, writes confirmed ledger lines and opens fundings and payouts; adjustments after close go to the next month citing the month they correct
+- [x] **HRC-07**: Fundings and payouts: the agent tells a via-intermediary route's payer what to send (counter-value + commission, rate and time); the payer marks it sent; the intermediary is told what arrived and each person's amount, confirms the amount received and marks each payout individually; direct routes: the payer marks each payout; cards and panel both work; every mark audited
+- [x] **HRC-08**: The HR agent: provisioned per organization on first set-up (default `claude-opus-5-5` when allowed, else the org default), a normal agent with identity and audit; `ocw_hr_*` tools (read, calc, simulate, convert, fx, propose, ask, notify) offered only to it; personal HR data only in a 1:1 DM with the data's owner or with a manager, enforced server-side; it never computes amounts itself (tool results quoted with their breakdown)
+- [x] **HRC-09**: Panel `/hr` (patterns of Gusto/Deel pay runs, BambooHR/Hibob profiles): Month (stepper Draft → In review → Confirmed → Paid, KPI strip, table per route with subtotals and expandable breakdown, sticky footer Confirm with a dialog naming period/headcount/total), People (directory with filters + profile tabs with an effective-dated terms timeline), Settings (groups, routes, days, FX), My payouts (route operators), My HR (everyone: own terms and payments); 44 px targets on phones, axe clean, both themes
+- [x] **HRC-10**: Proof and docs: real-PostgreSQL tests for RLS (manager / own / operator / cross-tenant), approval kinds and month build; agent-channel route tests; a CI e2e `hr-month.spec.ts` with `0719-*` screenshots at 390 and 1440 px in both themes; ADR-0054; STATUS; preset A seeds only configuration (no real names or amounts in the repo)
+
+### HR Time and Absences (HRT) — added 2026-12-07 by the owner
+
+- [ ] **HRT-01**: Clock control above the user name in the sidebar (and in the mobile menu sheet): Clock in, Pause with break type (only when 2+ types), Resume, Clock out, live time and `In · Breaks · Out` line; server-authoritative state across devices
+- [ ] **HRT-02**: Time entries plus an append-only corrections log (before, after, reason, who, via panel/agent); the person confirms their own corrections; managers correct anyone's, always visible to the person
+- [ ] **HRT-03**: Unclosed day: the next morning the agent asks the person in a DM; no answer in 24 h → presence-only question in the workers channel and a notice to managers
+- [ ] **HRT-04**: Time policies: `monitor` (anomalies only: over/under expected hours, unclosed days, empty days) and `deduct` (missed working days deducted) feeding the engine
+- [ ] **HRT-05**: Absences (vacation, sick, personal, unpaid) requested by the person (agent or panel) and approved by a manager; balances per policy; holiday calendars per group; paid per terms in the engine
+- [ ] **HRT-06**: Panel: team week grid (Jibble pattern) with missing-out / anomaly / leave cells, day sheet with Punches / History, team absence calendar, My time and My time off
+- [ ] **HRT-07**: Proof: real-PostgreSQL and unit tests, CI e2e with `0720-*` screenshots, STATUS
+
+### HR Onboarding and Agenda (HRO) — added 2026-12-07 by the owner
+
+- [ ] **HRO-01**: A hire told to the agent becomes a person proposal; on confirm, a workspace invitation link; on sign-up the account is linked and the agent collects the configured profile fields in a DM, the person confirms a summary, managers are notified of what is complete or missing
+- [ ] **HRO-02**: Agenda: pay-by and chase days per route; the chase reminds only the payer or intermediary of unmarked payouts
+- [ ] **HRO-03**: Recipients confirm receipt (Yes / There is a problem, optional image); problems open a question to the managers
+- [ ] **HRO-04**: Excel import (people, terms, past months) through a preview explained by the agent, and Excel export of any month
+- [ ] **HRO-05**: Due raise steps become proposals before the calc day; proof with real-PostgreSQL tests and a CI e2e with `0721-*` screenshots; STATUS and release notes
+
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
 - **OPS-BL-01**: Organization groups — several organizations per user with a switcher, and consolidated aggregate reporting computed per organization under its own tenant context (needs an identity/tenancy ADR)
@@ -940,6 +971,28 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | WZUI-08 | Phase 11 | Pending | Image attachments delivered by WZ-IMG-01 (Phase 06.1); no @file mentions |
 | WZUI-09 | Phase 11 | Partial | Tokens per turn only (SLICE-15) |
 | WZUI-10 | Phase 1 | Delivered | `work-zone.spec.ts`: the web drives the whole session (beyond read-only) under the same server checks |
+| HRC-01 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRC-02 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRC-03 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRC-04 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRC-05 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRC-06 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRC-07 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRC-08 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRC-09 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRC-10 | Phase 07.19 | Delivered | New (owner, 2026-12-07) |
+| HRT-01 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
+| HRT-02 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
+| HRT-03 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
+| HRT-04 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
+| HRT-05 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
+| HRT-06 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
+| HRT-07 | Phase 07.20 | Pending | New (owner, 2026-12-07) |
+| HRO-01 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
+| HRO-02 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
+| HRO-03 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
+| HRO-04 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
+| HRO-05 | Phase 07.21 | Pending | New (owner, 2026-12-07) |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |

@@ -22,6 +22,7 @@ import {
   SquareTerminal,
   TriangleAlert,
   UserPlus,
+  Wallet,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -68,6 +69,8 @@ const MODULE_ICONS: Record<ModuleId, LucideIcon> = {
   browser: MonitorPlay,
   // Phase 07.13.1.1.5 (D-04).
   dictation: Mic,
+  // Phase 07.19 (D-25).
+  hr: Wallet,
 };
 
 /** D-12, P-02: Sandbox and Browser run only while the organization switch in Settings › Sandbox & Browser is on. */

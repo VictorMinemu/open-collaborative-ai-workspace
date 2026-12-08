@@ -4,8 +4,9 @@
  * proposal tools only on turns whose human holds `work_session.create` (07.5-08), the two 07.6 tools and the 07.7 consult
  * tool only where their own rules hold (below), the 07.16 Work Zone session tools only to a bot with an active Work Zone
  * profile, the 07.17 open tool only on a fan-out automation's run turns, the 07.17.1.1.2 task tools only where the
- * bot may start or control its own long task, so `GET /cell` (the bot's tools in
- * any conversation, for no human) never lists them, while OpenClaw can only run a tool the bot's entry configures
+ * bot may start or control its own long task, the 07.19 HR tools only to the organization's HR agent, so `GET /cell`
+ * (the bot's tools in any conversation, for no human) never lists them, while OpenClaw can only run a tool the bot's
+ * entry configures
  * (`alsoAllow`) and a turn may only narrow that list (`toolsAllow`).
  *
  * The plugin therefore configures them for every bot the API serves delivered-turn tools to (a non-disabled bot: its
@@ -73,6 +74,24 @@ export const TASK_START_TOOL = "ocw_task_start";
 export const TASK_CONTINUE_TOOL = "ocw_task_continue";
 export const TASK_FINISH_TOOL = "ocw_task_finish";
 export const TASK_TOOL_NAMES = [TASK_START_TOOL, TASK_CONTINUE_TOOL, TASK_FINISH_TOOL] as const;
+/**
+ * 07.19 (D-30, PD-19): the HR agent's eleven tools. The API offers them only on the turns of the organization's HR
+ * agent (and every route re-decides that, the asker and the audience); never in `GET /cell`. Same values and order as
+ * the mirror's `HR_TOOL_NAMES` (agent-channel-protocol.ts), declared here without imports for the gate's sets.
+ */
+export const HR_TOOL_NAMES = [
+  "ocw_hr_me",
+  "ocw_hr_people",
+  "ocw_hr_person",
+  "ocw_hr_month",
+  "ocw_hr_history",
+  "ocw_hr_calc",
+  "ocw_hr_simulate",
+  "ocw_hr_convert",
+  "ocw_hr_fx_rate",
+  "ocw_hr_propose",
+  "ocw_hr_ask",
+] as const;
 const DELIVERED_TURN_TOOL = "ocw_agent_card";
 
 /** The bot's snapshot tools plus the turn-scoped ones it may be offered (only for a bot that is offered any tool). */
@@ -88,6 +107,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     ...WORK_SESSION_TOOL_NAMES,
     CONVERSATION_OPEN_TOOL,
     ...TASK_TOOL_NAMES,
+    ...HR_TOOL_NAMES,
   ]) {
     if (!list.includes(name)) list.push(name);
   }

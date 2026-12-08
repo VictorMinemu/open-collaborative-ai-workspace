@@ -446,6 +446,7 @@ test("Settings › Modules: Sandbox and Browser after Memory with the D-12 hint;
       "sandbox",
       "browser",
       "dictation",
+      "hr",
     ]);
     const sandbox = page.locator('[data-testid="module-row"][data-module="sandbox"]');
     const browserRow = page.locator('[data-testid="module-row"][data-module="browser"]');

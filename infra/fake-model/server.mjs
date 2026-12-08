@@ -68,6 +68,9 @@
 // `FAKE:SILENCE`, `FAKE:DUR=<seconds>`, `FAKE:SLOW=<seconds>`. Reported as kind `transcription` (fields, file name,
 // type and size; never the audio).
 //
+// Fake FX sources (fake-fx.mjs, 07.19-09 D-07): `GET /fx/airwallex/liveRate?sellCcy&buyCcy` (Airwallex's live-rate
+// JSON), `GET /fx/ecb/eurofxref-daily.xml` (the ECB daily file) and `/fx/__control` (set the rates, fail a source).
+//
 // Fake ERP MCP server (fake-erp-mcp.mjs, 07.6-04): streamable HTTP at `/erp-mcp` behind its own bearer
 // (OCW_FAKE_ERP_TOKEN, default `e2e-erp-token`), tools get_record / update_record (expectedUpdatedAt) / add_note /
 // list_records and the test hook __mutate (a sales order changed "elsewhere").
@@ -142,6 +145,14 @@ try {
 } catch (error) {
   if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
   console.warn("fake-model: fake-transcription.mjs not found, /v1/audio/transcriptions disabled");
+}
+// And the fake FX sources (07.19-09).
+let createFakeFx = null;
+try {
+  ({ createFakeFx } = await import("./fake-fx.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  console.warn("fake-model: fake-fx.mjs not found, /fx routes disabled");
 }
 // And the fake Responses API (Phase 5).
 let fakeResponses = null;
@@ -769,6 +780,7 @@ export function createFakeModelServer(opts = {}) {
       ? createFakeSandboxd({ token: sandboxToken, namespace: "ocw-e2e-fake" })
       : null;
   const transcription = createFakeTranscription?.({ report }) ?? null;
+  const fx = createFakeFx?.() ?? null;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -782,6 +794,7 @@ export function createFakeModelServer(opts = {}) {
       if (mcp?.(req, res, url)) return;
       if (clawhub?.(req, res, url)) return;
       if (siwc?.(req, res, url)) return;
+      if (fx?.(req, res, url)) return;
       if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/healthz"))
         return sendJson(res, 200, { ok: true });
       if (req.method === "GET" && url.pathname === "/v1/models") {

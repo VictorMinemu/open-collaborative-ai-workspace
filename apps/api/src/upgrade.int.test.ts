@@ -156,6 +156,7 @@ const HEAD_ONLY = [
   "20261202162741_work_zone_user_preferences",
   "20261203183531_work_prompt_steered_into",
   "20261203225848_dictation",
+  "20261207174939_hr_core",
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -979,6 +980,53 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       const queues = await pgbossQueues();
       expect(queues).toContain("bot_task.continue");
       expect(queues).toContain("bot_task.tick");
+    });
+
+    it("applies the HR migration last, opens fifteen empty HR tables under their policies, keeps the settings and accepts an hr card (Phase 07.19, D-24, D-26, D-28)", async () => {
+      expect(localMigrations().at(-1)?.name).toBe("20261207174939_hr_core");
+      expect(HEAD_ONLY.at(-1)).toBe("20261207174939_hr_core");
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const tables = await c.query(
+          `select c.relname as tbl, c.relforcerowsecurity as force,
+                  (select count(*)::int from pg_policy p where p.polrelid = c.oid) as policies
+             from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'app' and c.relkind = 'r' and c.relname like 'hr\\_%' order by 1`,
+        );
+        expect(tables.rows).toHaveLength(15);
+        for (const t of tables.rows) {
+          expect(t.force, t.tbl).toBe(true);
+          expect(t.policies, t.tbl).toBeGreaterThan(1);
+          const n = await c.query(`select count(*)::int as n from app.${t.tbl}`);
+          expect(n.rows[0].n, t.tbl).toBe(0);
+        }
+        // No organization is due for HR until someone sets it up.
+        const due = await c.query("select * from app.due_hr_orgs(10, now())");
+        expect(due.rows).toEqual([]);
+        // The earlier rows the migration touches keep their values: the restored agents and messages are counted by
+        // "keeps every seeded row"; the widened kind check takes a platform-owned hr card on an existing message
+        // (rolled back: the row counts the other cases read stay the dump's).
+        const msg = await c.query(
+          "select m.id, m.conversation_id from app.messages m where m.organization_id = $1 and not exists (select 1 from app.message_cards k where k.message_id = m.id) order by m.id limit 1",
+          [ORG_A],
+        );
+        expect(msg.rows).toHaveLength(1);
+        await c.query("begin");
+        try {
+          const card = await c.query(
+            "insert into app.message_cards (message_id, organization_id, conversation_id, agent_id, kind, title, status, platform_owned) values ($1, $2, $3, $4, 'hr', 'Route R1 payouts', 'pending', true)",
+            [msg.rows[0].id, ORG_A, msg.rows[0].conversation_id, HELPER_BOT],
+          );
+          expect(card.rowCount).toBe(1);
+        } finally {
+          await c.query("rollback");
+        }
+      } finally {
+        await c.end();
+      }
+      const queues = await pgbossQueues();
+      for (const q of ["hr.tick", "hr.month_build", "hr.notify"]) expect(queues).toContain(q);
     });
 
     it("keeps every existing device, session and prompt as it was, on no pool account, opens an empty pool and accepts a pool token (Phase 07.18, D-01, D-03, PD-04, PD-15, PD-21)", async () => {

@@ -85,6 +85,10 @@ import {
   type BrowserToolName,
   type BrowserToolResponses,
   CellSnapshot,
+  HR_TOOL_LIMITS,
+  HrToolAnswer,
+  type HrToolBody,
+  type HrToolName,
   SANDBOX_TIMEOUTS_MS,
   SANDBOX_TOOL_RESPONSES,
   SANDBOX_TOOL_ROUTES,
@@ -259,6 +263,30 @@ export const CONVERSATION_OPEN_REQUEST_TIMEOUT_MS = 30_000;
 export const TASK_REQUEST_TIMEOUT_MS = 10_000;
 
 /**
+ * 07.19 (D-30, PD-19): one attempt of an `ocw_hr_*` call. Each route claims a call on the turn (bounded by the API), so
+ * there is no retry; 20 s covers a month computed with an exchange rate the API may fetch first, still under OpenClaw's
+ * per-tool budget.
+ */
+export const HR_REQUEST_TIMEOUT_MS = 20_000;
+
+/** The route verb of an HR tool: its name without `ocw_hr_` (`/agent-channel/v1/hr/<verb>`). */
+export type HrToolVerb = HrToolName extends `ocw_hr_${infer V}` ? V : never;
+
+/**
+ * An HR answer with its `text` cut at `HR_TOOL_LIMITS.textMaxChars` (never between a surrogate pair), so a longer
+ * server text still reaches the model bounded; everything else is left for the mirror's strict parse.
+ */
+function boundHrText(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const t = (raw as { text?: unknown }).text;
+  if (typeof t !== "string" || t.length <= HR_TOOL_LIMITS.textMaxChars) return raw;
+  let cut = t.slice(0, HR_TOOL_LIMITS.textMaxChars);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return { ...(raw as Record<string, unknown>), text: cut };
+}
+
+/**
  * 07.8: per-call budgets of the confined tools, each longer than the API's deadline of that call, so the model reads
  * what the API answered, never "the workspace could not be reached" while the call completes anyway. A sandbox call
  * waits 85 s (contracts `SANDBOX_TIMEOUTS_MS`, CI p142/p164/p178: any first call may start the bot's shell, and a cold
@@ -346,6 +374,17 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     } catch (error) {
       const answer = error instanceof AgentChannelHttpError ? error.answer : undefined;
       // The task answers bound the sentence at 300 characters (the generic refusal body allows 500).
+      if (answer?.code) return { ok: false, code: answer.code, sentence: answer.sentence.slice(0, 300) };
+      throw error;
+    }
+  }
+
+  /** An HR route's raw answer: a refusal carried by a 4xx body is the refusal (the task rule). */
+  async function hrRequest(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+    try {
+      return await request("POST", path, body, signal, 1, HR_REQUEST_TIMEOUT_MS);
+    } catch (error) {
+      const answer = error instanceof AgentChannelHttpError ? error.answer : undefined;
       if (answer?.code) return { ok: false, code: answer.code, sentence: answer.sentence.slice(0, 300) };
       throw error;
     }
@@ -874,6 +913,15 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       signal?: AbortSignal,
     ): Promise<AgentChannelTaskFinishResponse> {
       return AgentChannelTaskFinishResponse.parse(await taskRequest("/tasks/finish", body, signal));
+    },
+    /**
+     * `ocw_hr_*` (07.19 D-30, PD-18): the turn's ids and the model's own fields, posted once to `/hr/<verb>`; the API
+     * takes the asker, the audience and every amount from the stored turn and its own records, and answers
+     * server-rendered text (relayed verbatim, bounded here) or `{ok: false, code, sentence}` (a 4xx carrying that body
+     * resolves to it too); an ended turn throws (404 `unknown_turn`). Never logs a body or an answer.
+     */
+    async hr(verb: HrToolVerb, body: HrToolBody, signal?: AbortSignal): Promise<HrToolAnswer> {
+      return HrToolAnswer.parse(boundHrText(await hrRequest(`/hr/${verb}`, body, signal)));
     },
     /**
      * A marketplace install / uninstall outcome (D-14). Three attempts at most: the API applies a report only to the

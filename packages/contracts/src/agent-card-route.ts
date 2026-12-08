@@ -20,6 +20,8 @@ export const AGENT_CARD_ROUTE_PREFIXES = [
   "/memory",
   // Phase 07.5: the action and Work Zone approvals inbox and review (`/approvals/<id>`).
   "/approvals",
+  // Phase 07.19: the HR panel (`/hr/month`, `/hr/payouts`).
+  "/hr",
 ] as const;
 
 function hasControlCharacter(v: string): boolean {

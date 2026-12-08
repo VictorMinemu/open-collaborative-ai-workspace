@@ -156,6 +156,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
     "dictation.use": true,
+    // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
+    "hr.read": true,
+    "hr.manage": false,
   },
   developer: {
     "org.read": true,
@@ -238,6 +241,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
     "dictation.use": true,
+    // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
+    "hr.read": true,
+    "hr.manage": false,
   },
   lead: {
     "org.read": true,
@@ -320,6 +326,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
     "dictation.use": true,
+    // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
+    "hr.read": true,
+    "hr.manage": false,
   },
   admin: {
     "org.read": true,
@@ -402,6 +411,9 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.7 (ADR-0027): the human side of a consult; agents need an explicit allow rule.
     "agent.message": true,
     "dictation.use": true,
+    // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
+    "hr.read": true,
+    "hr.manage": true,
   },
 };
 
@@ -706,6 +718,37 @@ describe("unit leads and explicit rules", () => {
   const T = "team-T";
   const P = "proj-P";
   const OTHER = "dept-X";
+
+  it("07.19 WR-09: hr.manage comes only from an organization-wide allow; a unit-scoped one (any subject) grants nothing", () => {
+    const member = user("standard", { memberUnitPaths: [[D, T]] });
+    for (const r of [
+      rule({
+        permission: "hr.manage",
+        effect: "allow",
+        scopeUnitId: T,
+        subjectKind: "user",
+        subjectId: "u-1",
+      }),
+      rule({ permission: "hr.manage", effect: "allow", scopeUnitId: D }),
+      rule({
+        permission: "hr.*",
+        effect: "allow",
+        scopeUnitId: D,
+        subjectKind: "role",
+        subjectId: "standard",
+      }),
+    ]) {
+      expect(allowed(member, orgResource(), "hr.manage", [r]), JSON.stringify(r)).toBe(false);
+    }
+    // The same rule at organization scope grants it, and a unit-scoped deny still takes it away.
+    const orgWide = rule({ permission: "hr.manage", effect: "allow", subjectKind: "user", subjectId: "u-1" });
+    expect(allowed(member, orgResource(), "hr.manage", [orgWide])).toBe(true);
+    const unitDeny = rule({ id: "rule-2", permission: "hr.manage", effect: "deny", scopeUnitId: T });
+    expect(allowed(member, orgResource(), "hr.manage", [orgWide, unitDeny])).toBe(false);
+    // Other grains keep their unit-scoped allows.
+    const unitAllow = rule({ permission: "bot.configure", effect: "allow", scopeUnitId: T });
+    expect(allowed(member, unitResource({ id: T, path: [D, T] }), "bot.configure", [unitAllow])).toBe(true);
+  });
 
   it("a lead of T manages members of T and its descendants, not of D", () => {
     const lead = user("developer", { memberUnitPaths: [[D, T]], leadOfUnitIds: new Set([T]) });

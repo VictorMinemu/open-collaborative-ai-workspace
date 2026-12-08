@@ -62,6 +62,22 @@ export const JOB_QUEUES = {
   "account_pool.daily": Empty,
   "chatgpt_plan.keepalive_tick": Empty,
   "chatgpt_plan.keepalive": z.object({ organizationId: Id, userId: Id, credentialId: Id }).strict(),
+  // Phase 07.19 (D-28, PD-10, PD-11; ADR-0054): the minute tick reading `app.due_hr_orgs`, one month build (Build now
+  // and the tick both enqueue it; the job is the only builder) and one proactive HR post (the payer's funding
+  // instructions, the intermediary's, a direct route's payouts, or an agent question). Ids and closed enums only; the
+  // workers and the schedule are registered by the HR module (plans 08, 12, 14).
+  "hr.tick": Empty,
+  "hr.month_build": z.object({ organizationId: Id, monthId: Id }).strict(),
+  "hr.notify": z
+    .object({
+      organizationId: Id,
+      // 07.19-17: a manager's question (`step: "question"`) belongs to no month.
+      monthId: Id.nullable(),
+      routeId: Id.nullable(),
+      step: z.enum(["funding_send", "intermediary", "payouts_direct", "question"]),
+      questionId: Id.nullable(),
+    })
+    .strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -93,7 +109,8 @@ export type TickQueue =
   | "bot_task.tick"
   | "account_pool.keepalive_tick"
   | "account_pool.daily"
-  | "chatgpt_plan.keepalive_tick";
+  | "chatgpt_plan.keepalive_tick"
+  | "hr.tick";
 
 export interface JobContext {
   /** Aborted when pg-boss gives up on the job (expiry or shutdown past the grace period). */

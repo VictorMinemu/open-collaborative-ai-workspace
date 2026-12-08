@@ -22,6 +22,8 @@ import {
   DANGEROUS_TOOL_NAMES,
   DEFAULT_BOT_POLICY,
   DEFAULT_CAPABILITIES,
+  HR_TOOL_FLAGS,
+  HR_TOOL_NAMES,
   isApprovableTool,
   isConnectorLogicalTool,
   isDangerousToolName,
@@ -1119,5 +1121,67 @@ describe("07.17.1.1.2 tasks: the three task tools, the turn's task and agent.tas
     const asMention = AgentMentionEvent.safeParse(event);
     expect(asMention.success).toBe(false);
     expect(asMention.error?.issues.map((i) => i.path.join("."))).toEqual(["type"]);
+  });
+});
+
+describe("07.19 hr: the eleven HR agent tools (D-30, PD-19)", () => {
+  it("are built-ins in D-30's order", () => {
+    expect([...HR_TOOL_NAMES]).toEqual([
+      "ocw_hr_me",
+      "ocw_hr_people",
+      "ocw_hr_person",
+      "ocw_hr_month",
+      "ocw_hr_history",
+      "ocw_hr_calc",
+      "ocw_hr_simulate",
+      "ocw_hr_convert",
+      "ocw_hr_fx_rate",
+      "ocw_hr_propose",
+      "ocw_hr_ask",
+    ]);
+    expect([...HR_TOOL_NAMES]).toEqual([
+      BUILTIN_TOOLS.hrMe,
+      BUILTIN_TOOLS.hrPeople,
+      BUILTIN_TOOLS.hrPerson,
+      BUILTIN_TOOLS.hrMonth,
+      BUILTIN_TOOLS.hrHistory,
+      BUILTIN_TOOLS.hrCalc,
+      BUILTIN_TOOLS.hrSimulate,
+      BUILTIN_TOOLS.hrConvert,
+      BUILTIN_TOOLS.hrFxRate,
+      BUILTIN_TOOLS.hrPropose,
+      BUILTIN_TOOLS.hrAsk,
+    ]);
+  });
+
+  it("reads, computations and propose are neither side-effecting nor untrusted; ask is side-effecting", () => {
+    const quiet = { untrustedOutput: false, sideEffecting: false };
+    expect(HR_TOOL_FLAGS).toEqual({
+      ocw_hr_me: quiet,
+      ocw_hr_people: quiet,
+      ocw_hr_person: quiet,
+      ocw_hr_month: quiet,
+      ocw_hr_history: quiet,
+      ocw_hr_calc: quiet,
+      ocw_hr_simulate: quiet,
+      ocw_hr_convert: quiet,
+      ocw_hr_fx_rate: quiet,
+      ocw_hr_propose: quiet,
+      ocw_hr_ask: { untrustedOutput: false, sideEffecting: true },
+    });
+  });
+
+  it("are never approvable and never a dangerous name, on either host", () => {
+    for (const name of HR_TOOL_NAMES) {
+      expect(isApprovableTool(name), name).toBe(false);
+      expect(ToolPattern.safeParse(name).success, name).toBe(false);
+      expect(isDangerousToolName(name), name).toBe(false);
+      expect(isDangerousToolName(name, "sandbox"), name).toBe(false);
+    }
+  });
+
+  it("do not shrink any bot's catalog: the platform reserve and the caps are unchanged", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(27);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(101);
   });
 });

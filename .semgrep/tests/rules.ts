@@ -175,3 +175,29 @@ async function auditTaskRefused(tx: Tx, core: Core, p: Refusal) {
   // ok: ocw.bot-task-text-in-audit
   await core.audit.record(tx, { action: "bot.task_refused", metadata: { taskId: p.task?.id ?? null, code: p.code } });
 }
+
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.terms_added", metadata: { personId, amountMinor: body.amountMinor } });
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { metadata: { personId: row.id, displayName }, action: "hr.person_created" });
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, {
+  action: "hr.route_created",
+  resourceType: "hr_pay_route",
+  metadata: { routeId: row.id, name: row.name },
+});
+// ruleid: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.question_asked", metadata: { questionId, question: body.question } });
+// ok: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.terms_added", metadata: { personId, termsId: row.id, basis: row.basis } });
+// ok: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "hr.settings_updated", metadata: { changed: ["calcDay"] } });
+// ok: ocw.hr-amounts-in-audit
+await core.audit.record(tx, { action: "agent.created", metadata: { username, name: body.name } });
+
+// ruleid: ocw.hr-lens-outside-access
+await tx.execute(sql`select set_config('app.hr_lens', 'manage', true)`);
+// ruleid: ocw.hr-lens-outside-access
+const lensSetting = "app.hr_lens";
+// ok: ocw.hr-lens-outside-access
+await withHrLens(tx, perms, userId, () => listPeople(tx));

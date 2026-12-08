@@ -1913,6 +1913,158 @@ Plans:
 
 - [ ] 07.15-11-PLAN.md — Wave 5: Phase gate: full gate, smoke, `gate:compose` (unpdf and the worker in the image), ADR-0037, README limitation removed, DEMO owner check, STATUS, AGENTS, CODEOWNERS, signed VALIDATION
 
+### Phase 07.19: HR core and the month: people, groups, payment routes, effective-dated terms and raise rules, a deterministic pay engine, Airwallex FX, one-card month confirmation, fundings and payouts, the HR agent and its panel (INSERTED)
+
+**Goal**: An HR agent (Opus) runs the monthly pay cycle of the organization: it knows each person's terms (with or
+without a workspace account), computes the month only through deterministic tools, posts one message with a single
+Confirm, tells each payer and intermediary exactly what to send (FX from Airwallex, commission apart) and records every
+payout; HR managers see and confirm the same in a panel built on the patterns of the leading HR products.
+
+- **Data:** people, groups, payment routes (direct, via intermediary, invoice), effective-dated terms, raise rules,
+  append-only ledger with stages, months with frozen snapshots, FX rates, fundings, payouts; RLS: managers all, people
+  their own, route operators their route's payouts.
+- **Engine:** pure, integer minor units, monthly / daily / hourly / per unit / invoice, mid-month proration, raise
+  steps (approval-gated), FX conversion and commission as separate lines, breakdown per line.
+- **Agent and panel:** `ocw_hr_*` tools for the HR persona only; one-card month confirm on the calc day; funding and
+  payout cards; `/hr` Month, People, Settings, My payouts, My HR; preset A.
+
+**Requirements**: HRC-01, HRC-02, HRC-03, HRC-04, HRC-05, HRC-06, HRC-07, HRC-08, HRC-09, HRC-10
+**Depends on:** Phase 07.15 (attachments), Phase 07.17 (schedules)
+**ADR:** 0054
+**Spec:** `docs/superpowers/specs/2026-12-07-hr-area-design.md`
+**Success Criteria** (what must be TRUE):
+
+  1. A manager (grain `hr.manage`, delegable) creates people (with or without accounts), groups, routes and terms in the
+     panel or by talking to the HR agent; every agent change is a proposal card decided by one audited call
+  2. The engine returns the same month bit-for-bit from the stored snapshot; monthly, daily, hourly, per unit and invoice
+     pay, mid-month changes and raise steps are proven by unit tests with the breakdown text
+  3. On the calc day the agent posts one message with totals per route, attention items and a single Confirm; Confirm
+     freezes the month and opens fundings and payouts; the panel shows the same table per route
+  4. A via-intermediary route converts with the stored Airwallex rate (manual fallback), adds the commission apart,
+     tells the payer what to send, tells the intermediary each person's amount and records each payout individually
+  5. A person sees only their own HR data (API, RLS, agent audience); route operators only their route's payouts;
+     cross-tenant access fails; proven by real-PostgreSQL tests, a CI e2e with `0719-*` screenshots at 390 and 1440 px in
+     both themes, ADR-0054 and STATUS
+
+**Plans:** 21 plans
+
+Plans:
+**Wave 1**
+
+- [x] 07.19-01-PLAN.md — Wave 1: Contracts: money primitives (integer minor units, exact rounding, FX conversion), the HR vocabulary and preset A (configuration only); the phase hub (plan map, shared files, cross-plan names, PD-01…PD-27, source audit)
+- [x] 07.19-02-PLAN.md — Wave 1: Grains `hr.read`/`hr.manage`, module `hr`, the platform `hr` card kind with funding/payout rows, the `/hr` card route; plugin mirror and web maps
+- [x] 07.19-03-PLAN.md — Wave 1: The one migration: 15 `app.hr_*` tables, RESTRICTIVE own/operator/lens policies, append-only revokes, `due_hr_orgs`, `hr_month_progress`, queues, RLS fixtures
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
+- [x] 07.19-04-PLAN.md — Wave 2: The pure pay engine (monthly/daily/hourly/per unit/invoice, proration, raise steps, adjustments, FX counter-value and commission) with hand-checked tables and properties
+- [x] 07.19-05-PLAN.md — Wave 2: The eleven `ocw_hr_*` tool contracts (names, flags, bodies, answers, refusals) and the plugin protocol mirror
+- [x] 07.19-06-PLAN.md — Wave 2: HR module foundation: setup with the HR agent (Opus when allowed) and preset A, access and the manager lens, settings, pay routes, people, append-only terms
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
+- [x] 07.19-07-PLAN.md — Wave 3: Config API: groups, route/person edits, raise rules, monthly inputs, adjustments, history/log, My HR, HR managers via permission rules
+- [x] 07.19-08-PLAN.md — Wave 3: Phase API tracer: Build now → job → engine → snapshot + hash → ONE Confirm card to the managers → confirmed ledger and payouts; month view; rebuild and race safety
+- [x] 07.19-09-PLAN.md — Wave 3: FX sources: Airwallex and ECB parsers, egress-guarded fetch, test-only URLs, the fake FX server
+- [x] 07.19-10-PLAN.md — Wave 3: OpenClaw plugin: the HR tools relaying server text, guard, turn-scoping, manifest, pinned lists, smoke, e2e fake cell
+
+**Wave 4** *(blocked on Wave 3 completion)*
+
+- [x] 07.19-11-PLAN.md — Wave 4: FX in the month: stored and frozen rates, deviation check, the payer asked on failure, manual rates, funding on the card; full preset-A month
+- [x] 07.19-12-PLAN.md — Wave 4: Schedule: next calc instant in the org timezone, the `hr.tick` that builds the month once
+- [x] 07.19-13-PLAN.md — Wave 4: Web: HR nav and tabs by access, My HR, Settings (setup, calendar, groups, routes, HR managers)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+
+- [x] 07.19-14-PLAN.md — Wave 5: Fundings and payouts: marks by payer/intermediary, server-composed instructions on `hr` cards, problems, progress, close, reopen
+- [x] 07.19-15-PLAN.md — Wave 5: Agent API reads: offer only to the HR agent, the audience rule, me/people/person/month/history/calc/simulate/convert/fx_rate
+- [x] 07.19-16-PLAN.md — Wave 5: Web: People directory, person page with the effective-dated terms timeline, month inputs
+
+**Wave 6** *(blocked on Wave 5 completion)*
+
+- [x] 07.19-17-PLAN.md — Wave 6: Agent API writes: `ocw_hr_propose` (`hr.change` proposals confirmed by a manager) and `ocw_hr_ask`
+- [x] 07.19-18-PLAN.md — Wave 6: Web: Month pay run (stepper, KPI strip, tables per route, breakdowns, Confirm dialog, attention, manual rate, progress, reopen)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+
+- [x] 07.19-19-PLAN.md — Wave 7: Web: the `hr` card in chat with per-row marks, and My payouts
+
+**Wave 8** *(blocked on Wave 7 completion)*
+
+- [x] 07.19-20-PLAN.md — Wave 8: CI e2e `hr-month.spec.ts` (`0719-*` at 390/1440, light and dark, axe) and CI/Woodpecker/isolated wiring
+
+**Wave 9** *(blocked on Wave 8 completion)*
+
+- [x] 07.19-21-PLAN.md — Wave 9: ADR-0054, AGENTS.md row, STATUS, CODEOWNERS, VALIDATION, phase gate (`pnpm verify`, CI e2e, compose gate)
+
+### Phase 07.20: HR time and absences: clock-in with breaks above the user name, a corrections log, unclosed days followed up by the HR agent, vacations and holidays feeding the engine, self-service answers (INSERTED)
+
+**Goal**: Everyone clocks in from the sidebar; the HR agent follows up unclosed days and anomalies (in a DM, and for
+presence only in the workers channel), every correction is a logged row, absences and holiday calendars feed the
+month, and each person asks the agent about their own pay, hours and vacations.
+
+**Requirements**: HRT-01, HRT-02, HRT-03, HRT-04, HRT-05, HRT-06, HRT-07
+**Depends on:** Phase 07.19
+**Success Criteria** (what must be TRUE):
+
+  1. The clock control (Clock in, Pause with type, Resume, Clock out, today's time) sits above the user name on desktop
+     and in the mobile menu; state survives reloads and devices
+  2. Every change to time data is an append-only correction row (before, after, reason, who, via) visible to the person
+     and managers; the original entry stays
+  3. An unclosed day is asked about in a DM the next morning; after 24 h without answer the agent asks for presence in
+     the workers channel (no personal data) and tells managers
+  4. Monitor groups get anomaly notices only; deduct groups get missed days deducted; approved absences and holidays
+     are paid per terms; balances per policy
+  5. Proven by real-PostgreSQL and unit tests and a CI e2e with `0720-*` screenshots; STATUS updated
+
+**Plans:** 19 plans (8 waves)
+
+Plans:
+
+- [ ] 07.20-01-PLAN.md — W1: contracts: clock and time core (deriveDay, schedules, anomaly rules, correction and view shapes) + phase hub
+- [ ] 07.20-02-PLAN.md — W1: the one migration: time events, corrections, absences, policies, calendars; own-person RLS, guards, queues
+- [ ] 07.20-03-PLAN.md — W2: contracts: absences, balances in half days, holiday calendars and paste parser
+- [ ] 07.20-04-PLAN.md — W2: TRACER: clock tap → server event → derived state → other device; control above the user name (rail, sheet)
+- [ ] 07.20-05-PLAN.md — W2: schedules, person time zone, weekly hours, time settings, workers channel, preset A time structure
+- [ ] 07.20-06-PLAN.md — W3: corrections log (panel, manager, two-step on deduct/hourly, `hr.time_correct`), day and My time reads
+- [ ] 07.20-07-PLAN.md — W3: the engine with time (pure, backward compatible: golden 07.19 recompute, deduct/monitor, absences, holidays)
+- [ ] 07.20-08-PLAN.md — W3: agent tool contracts + plugin (`ocw_hr_time`, `ocw_hr_absences`, three propose kinds, guidance)
+- [ ] 07.20-09-PLAN.md — W4: absences API (request, `hr.absence_decide`, balances, policies, types) and holiday calendars
+- [ ] 07.20-10-PLAN.md — W4: the month with time (loader, snapshot cutoff, Confirm, `clock_from`) and reconciliation into the next open month
+- [ ] 07.20-11-PLAN.md — W4: web: My time, day sheet (Punches · History), correction dialog, My HR sub-nav
+- [ ] 07.20-12-PLAN.md — W5: unclosed day: morning DM + card, 24 h presence-only workers-channel question, managers' notice
+- [ ] 07.20-13-PLAN.md — W5: web: Absences tab (requests, team calendar) and My time off
+- [ ] 07.20-14-PLAN.md — W5: agent API: own hours and time off, propose corrections and absence requests as cards
+- [ ] 07.20-15-PLAN.md — W6: daily anomaly digest to managers and absence-policy questions
+- [ ] 07.20-16-PLAN.md — W6: team week grid end to end (API + Time tab) and the HR tabs
+- [ ] 07.20-17-PLAN.md — W6: web Settings: time rules, break types, workers channel, schedules, zones, holidays, time-off policies
+- [ ] 07.20-18-PLAN.md — W7: CI e2e `hr-time.spec.ts` with `0720-*` screenshots (390/1440, both themes) and CI wiring
+- [ ] 07.20-19-PLAN.md — W8: ADR-0055, AGENTS.md HR row, STATUS, VALIDATION, REQUIREMENTS/ROADMAP ticks, phase gate
+
+### Phase 07.21: HR onboarding and agenda: a hire becomes an invitation and a profile the HR agent collects, the monthly agenda (calc, pay-by, chase), recipients confirm receipt, Excel import and export (INSERTED)
+
+**Goal**: A manager tells the agent about a hire and the rest runs by itself: invitation, profile collected in a DM,
+managers told what is complete; the month's agenda chases the responsible people on time, recipients confirm what they
+received, and history goes in and out as Excel.
+
+**Requirements**: HRO-01, HRO-02, HRO-03, HRO-04, HRO-05
+**Depends on:** Phase 07.20
+**Success Criteria** (what must be TRUE):
+
+  1. "X joins on 1 Feb in group G" becomes a confirmed person, an invitation link and, on sign-up, a DM that collects the
+     configured profile fields with a summary the person confirms; managers are notified
+  2. The chase day reminds only the payer or intermediary of unmarked payouts; recipients get Yes / There is a problem
+  3. A manager imports history (people, terms, past months) from Excel through a preview the agent explains, and exports
+     any month to Excel
+  4. Due raise steps become proposals before the calc day
+  5. Proven by real-PostgreSQL tests and a CI e2e with `0721-*` screenshots; STATUS and release notes updated
+
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.21 to break down)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed

@@ -56,7 +56,8 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
   });
 
   it("is exactly the agreed catalog (P-03)", () => {
-    // Phase 07.8 (07.8-30, D-09): Sandbox and Browser appended after Memory; 07.13.1.1.5 (D-04): Dictation last.
+    // Phase 07.8 (07.8-30, D-09): Sandbox and Browser appended after Memory; 07.13.1.1.5 (D-04): Dictation;
+    // 07.19 (D-25): HR last.
     expect(ModuleId.options).toEqual([
       "work_zone",
       "ai_chats",
@@ -65,7 +66,19 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
       "sandbox",
       "browser",
       "dictation",
+      "hr",
     ]);
+    // Phase 07.19 (D-25, ADR-0054): HR off hides My HR and the panel; one deny row for `hr.*`.
+    expect(MODULE_CATALOG.hr).toEqual({
+      label: "HR",
+      description: "Pay terms, the monthly pay run and payouts",
+      entry: "hr.read",
+      patterns: ["hr.*"],
+    });
+    expect(modulesMatching("hr.read")).toEqual(["hr"]);
+    expect(modulesMatching("hr.manage")).toEqual(["hr"]);
+    expect(modulePatternOf("hr.*")).toBe("hr");
+    expect(modulePatternOf("hr.read")).toBeNull();
     expect(MODULE_CATALOG.dictation).toEqual({
       label: "Dictation",
       description: "Speak instead of typing in every message box",

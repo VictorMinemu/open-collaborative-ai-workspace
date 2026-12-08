@@ -45,6 +45,7 @@ import {
   Timer,
   TriangleAlert,
   Users,
+  Wallet,
   X,
   Zap,
 } from "lucide-react";
@@ -92,6 +93,7 @@ import { decideCard, followCard, refreshCard, useAgentCard } from "@/lib/card-qu
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
+import { HrCard } from "./hr-card";
 import { TaskCard } from "./task-card";
 import { WorkSessionCard, WorkSessionCardHeading, workSessionStatusWord } from "./work-session-card";
 
@@ -116,6 +118,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   browser: { label: "Sign-in", icon: LogIn },
   // Phase 07.17.1.1.2 (D-05): the platform-owned task card (body: `TaskCard`, 07.17.1.1.2-10).
   task: { label: "Task", icon: ListChecks },
+  // Phase 07.19 (D-39): the platform-owned pay-run card (body: `HrCard`, 07.19-19).
+  hr: { label: "HR", icon: Wallet },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
@@ -477,6 +481,17 @@ function failedReason(code: string | null | undefined, bot: string): string {
       return `${bot.charAt(0).toUpperCase()}${bot.slice(1)} was deleted. Nothing was changed.`;
     case "bot_disabled":
       return `${bot.charAt(0).toUpperCase()}${bot.slice(1)} is turned off. Nothing was changed.`;
+    // HR (07.19): the month or change was refused when applied; nothing was confirmed.
+    case "month_stale":
+      return "The pay run's data changed since it was built. It is being rebuilt; confirm the new card.";
+    case "unrouted_lines":
+      return "Some people have pay but no route. Give them a route, then build again.";
+    case "currency_mismatch":
+      return "A line is in another currency than its route pays. Fix it, then build again.";
+    case "negative_payout":
+      return "A payout would be negative. Check the adjustments, then build again.";
+    case "month_closed":
+      return "That month is already confirmed. The change goes to next month instead.";
     default:
       return "Couldn't apply this change.";
   }
@@ -545,6 +560,11 @@ function LinkedDecisionButtons({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const approving = asking === "approved";
+  // The approval names its own buttons (an HR month: Confirm month / Not now); memory proposals keep Approve / Deny.
+  const approveAction = card.actions.find((a) => a.kind === "approve");
+  const approveLabel = approveAction?.kind === "approve" ? approveAction.label : "Approve";
+  const denyLabel = approveAction?.kind === "approve" ? (approveAction.denyLabel ?? "Deny") : "Deny";
+  const hr = card.kind === "hr";
   const ask = (outcome: "approved" | "denied") => {
     setNote("");
     setAsking(outcome);
@@ -579,7 +599,7 @@ function LinkedDecisionButtons({
         onClick={() => ask("approved")}
       >
         <Check />
-        Approve
+        {approveLabel}
       </Button>
       <Button
         size="sm"
@@ -589,7 +609,7 @@ function LinkedDecisionButtons({
         onClick={() => ask("denied")}
       >
         <X />
-        Deny
+        {denyLabel}
       </Button>
       <Dialog open={asking !== null} onOpenChange={(o) => !busy && !o && setAsking(null)}>
         <DialogContent
@@ -598,11 +618,21 @@ function LinkedDecisionButtons({
           initialFocus={cancelRef}
         >
           <DialogHeader>
-            <DialogTitle>{approving ? "Approve and apply?" : "Deny this proposal?"}</DialogTitle>
+            <DialogTitle>
+              {hr
+                ? `${approving ? approveLabel : denyLabel}?`
+                : approving
+                  ? "Approve and apply?"
+                  : "Deny this proposal?"}
+            </DialogTitle>
             <DialogDescription>
-              {approving
-                ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
-                : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
+              {hr
+                ? approving
+                  ? `“${card.title}” is applied once and recorded in the HR log.`
+                  : `Nothing changes. Everyone in this conversation sees that you chose “${denyLabel}”.`
+                : approving
+                  ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
+                  : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
@@ -647,7 +677,7 @@ function LinkedDecisionButtons({
               onClick={() => void confirm()}
             >
               {busy ? <Spinner /> : approving ? <Check /> : <X />}
-              {approving ? "Approve and apply" : "Deny"}
+              {hr ? (approving ? approveLabel : denyLabel) : approving ? "Approve and apply" : "Deny"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1994,6 +2024,9 @@ export function AgentCardView({
   // 07.17.1.1.2-10 (D-05, PD-20): a platform task card with its server-composed task renders as `TaskCard` inside this
   // shell, its pill from the task itself; a task card without `card.task` (an older API) stays a generic card (PD-21).
   const task = platform && card.kind === "task" && !link && !signIn && !live ? (card.task ?? null) : null;
+  // 07.19-19 (D-39, PD-23): a platform `hr` step card with its server-composed rows renders as `HrCard`; the month card
+  // (an approval link, no rows) keeps its approval footer, and an `hr` card without `card.hr` stays generic.
+  const hr = platform && card.kind === "hr" && !link && !signIn && !live && !task ? (card.hr ?? null) : null;
   const pillStatus = task ? taskCardStatus(task.status) : card.status;
   const statusLabel = platform
     ? live
@@ -2021,7 +2054,7 @@ export function AgentCardView({
         className={
           signIn
             ? "grid gap-2.5 px-3.5 pt-3"
-            : linkedKind || live || task
+            : linkedKind || live || task || hr
               ? "grid gap-2.5 px-3.5 pt-3 pb-3"
               : "grid gap-2.5 px-3.5 pt-3 pb-3.5"
         }
@@ -2084,7 +2117,7 @@ export function AgentCardView({
             </span>
           </p>
         ) : null}
-        {card.fields.length > 0 && !linkedKind && !signIn && !live && !task ? (
+        {card.fields.length > 0 && !linkedKind && !signIn && !live && !task && !hr ? (
           <dl
             data-testid="agent-card-fields"
             className="grid grid-cols-1 gap-x-4 gap-y-2 @[26rem]:grid-cols-2"
@@ -2137,6 +2170,8 @@ export function AgentCardView({
         <WorkSessionCard messageId={messageId} card={card} />
       ) : task ? (
         <TaskCard messageId={messageId} card={card} task={task} />
+      ) : hr ? (
+        <HrCard messageId={messageId} card={card} hr={hr} summary={summary} />
       ) : hasActions || card.decision ? (
         <div
           data-testid="agent-card-actions"

@@ -12,6 +12,8 @@ import {
   CONVERSATION_OPEN_FLAGS,
   type ConfinedToolName,
   type ConsultTarget,
+  HR_TOOL_FLAGS,
+  HR_TOOL_NAMES,
   isConnectorLogicalTool,
   isPerMemberMode,
   MAX_SANDBOX_CALLS_PER_TURN,
@@ -77,6 +79,7 @@ import {
   taskPolicyFor,
 } from "./capabilities";
 import { loadAllGrants, loadCatalog, loadGrants } from "./catalog";
+import { HR_AGENT_TOOLS, isOrganizationHrAgent } from "./hr-lock";
 import { stickyMemberData } from "./member-data";
 import { loadTurnMemory } from "./memory";
 import { internetConfigured, loadPolicy, type SearchEnv } from "./policy";
@@ -1128,6 +1131,13 @@ export async function turnPolicy(
      * what it was before the phase (P5).
      */
     task?: TurnTaskOffer | null;
+    /**
+     * Phase 07.19 (D-30, research Pattern 2): the HR offer, computed by the caller (the hr module's `offerFor`;
+     * bot-capabilities never imports hr): non-null only on a person's turn of the organization's HR agent. Present = the
+     * eleven `ocw_hr_*` tools, all or none, after the task tools. Absent or null = the turn is exactly what it was before
+     * the phase (every other bot).
+     */
+    hr?: { manager: boolean } | null;
   },
   opts: {
     /** AI chat deliveries only (06-10): the chat's readers, for scoped tools and `turn.withheld`. */
@@ -1175,12 +1185,27 @@ export async function turnPolicy(
     };
   }
 
+  // 07.19 code review WR-10 (hr-lock.ts): the organization's HR agent keeps only its own tools, a card and the turn's
+  // files, whatever its switches, grants, keys, Work Zone profile or consult rules say; everything else is withheld
+  // `hr_agent`, and no memory, consult, Work Zone, conversation-open or task offer is added below.
+  const hrLocked = await isOrganizationHrAgent(tx, p.agentId);
+  if (hrLocked) {
+    const outside = computed.tools.filter((name) => !HR_AGENT_TOOLS.has(name));
+    computed.tools = computed.tools.filter((name) => HR_AGENT_TOOLS.has(name));
+    for (const name of outside) {
+      delete computed.toolFlags[name];
+      if (computed.withheld.length < MAX_TURN_TOOLS)
+        computed.withheld.push({ tool: name, reason: "hr_agent" });
+    }
+    computed.sandboxOffered = false;
+  }
+
   // Memory (D-10, D-06, MULTI-06, 07.2-11), only while memory is effective (the decision that offers the memory tools):
   // the private `MEMORY.md` and its notes only in this human's one-person DM with the bot; the bot's notebook where every
   // reader may read it. AI chats carry none (ADR-0019: no memory once shared).
   let memory: TurnContext["memory"] = [];
   let memoryFiles: TurnMemoryFile[] = [];
-  if (computed.effective.memory.effective && opts.memory && p.conversationKind !== "ai_chat") {
+  if (computed.effective.memory.effective && opts.memory && p.conversationKind !== "ai_chat" && !hrLocked) {
     const loaded = await loadTurnMemory(tx, opts.memory.service, {
       agentId: p.agentId,
       humanUserId: p.humanUserId,
@@ -1197,6 +1222,7 @@ export async function turnPolicy(
   const depth = p.chain?.depth ?? 0;
   const consultTargetsHere = p.consultTargets ?? [];
   const consult =
+    !hrLocked &&
     consultTargetsHere.length > 0 &&
     depth < A2A_MAX_DEPTH &&
     p.taintedAtStart !== true &&
@@ -1226,7 +1252,8 @@ export async function turnPolicy(
     computed.tools.filter((name) => !proposalTools.includes(name)),
     computed.connectorTools,
   );
-  const workZone = p.workZone && kept + WORK_SESSION_TOOL_NAMES.length <= MAX_TURN_TOOLS ? p.workZone : null;
+  const workZone =
+    !hrLocked && p.workZone && kept + WORK_SESSION_TOOL_NAMES.length <= MAX_TURN_TOOLS ? p.workZone : null;
   if (workZone) {
     for (const name of proposalTools) {
       const at = computed.tools.indexOf(name);
@@ -1246,8 +1273,9 @@ export async function turnPolicy(
   // lock). Code review WR-07: it is the run turn's primary tool, so its slot is reserved: on a full turn the
   // lowest-priority tool (the last organization MCP tool offered, never a platform tool) gives its place. Only when no
   // such tool exists is the turn delivered without it (the run delivery audits `automation.fan_out_unavailable`).
+  const conversationOpen = hrLocked ? null : (p.conversationOpen ?? null);
   if (
-    p.conversationOpen &&
+    conversationOpen &&
     !computed.toolFlags[BUILTIN_TOOLS.conversationOpen] &&
     slotsOf(computed) >= MAX_TURN_TOOLS
   ) {
@@ -1258,7 +1286,7 @@ export async function turnPolicy(
     }
   }
   if (
-    p.conversationOpen &&
+    conversationOpen &&
     !computed.toolFlags[BUILTIN_TOOLS.conversationOpen] &&
     slotsOf(computed) < MAX_TURN_TOOLS
   ) {
@@ -1272,7 +1300,7 @@ export async function turnPolicy(
   // says why the start is missing (`turn_full`). A turn of a running task (control) makes room for continue and
   // finish, as the conversation-open rule does: the last non-platform tools give their places, each listed as
   // withheld `turn_full`, so the persona knows a granted tool is missing.
-  const offered = computed.longTasks ? (p.task ?? null) : null;
+  const offered = computed.longTasks && !hrLocked ? (p.task ?? null) : null;
   // Code review IN-02: no start where no task may run (`maxRunning` 0).
   const task = offered?.offer === "start" && !computed.longTaskStarts ? null : offered;
   if (task) {
@@ -1296,6 +1324,29 @@ export async function turnPolicy(
       }
     } else if (missing.length > 0 && task.offer === "start") {
       computed.withheld.push({ tool: BUILTIN_TOOLS.taskStart, reason: "turn_full" });
+    }
+  }
+
+  // Phase 07.19 (D-30, PD-19): the HR tools come after everything else, all eleven or none. Like the control task offer,
+  // a full turn makes room: the last non-platform tools give their places, each listed as withheld `turn_full`. Every
+  // HR route re-decides the agent, the human and the audience; the offer itself is not a trust boundary.
+  if (p.hr) {
+    const missing = HR_TOOL_NAMES.filter((name) => !computed.toolFlags[name]);
+    const evictableCount = computed.tools.filter(evictable(computed)).length;
+    const fits = slotsOf(computed) - evictableCount + missing.length <= MAX_TURN_TOOLS;
+    if (missing.length > 0 && fits) {
+      while (slotsOf(computed) + missing.length > MAX_TURN_TOOLS) {
+        const evict = computed.tools.findLastIndex(evictable(computed));
+        const [name] = computed.tools.splice(evict, 1);
+        if (name) {
+          delete computed.toolFlags[name];
+          computed.withheld.push({ tool: name, reason: "turn_full" });
+        }
+      }
+      for (const name of missing) {
+        computed.tools.push(name);
+        computed.toolFlags[name] = HR_TOOL_FLAGS[name];
+      }
     }
   }
 

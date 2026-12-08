@@ -134,9 +134,19 @@ export const TASK_GUIDANCE = {
 } as const;
 export type TaskGuidance = keyof typeof TASK_GUIDANCE;
 
+/**
+ * 07.19 (D-29, D-30, spec §2): what the HR agent is told once on a turn that carries any `ocw_hr_*` tool. The tools
+ * relay server-rendered text and the routes decide the audience; this line keeps the model from computing or
+ * rewording amounts and from moving personal data into a shared conversation.
+ */
+export const HR_GUIDANCE =
+  "HR: every amount, date or HR fact you state must come from an ocw_hr_* answer; quote its text and breakdown, " +
+  "never compute. Personal HR data stays in a private chat with its owner or an HR manager.";
+const HR_TOOL_PREFIX = "ocw_hr_";
+
 export function buildPersonaPrompt(
   bot: Pick<CellAgent, "displayName" | "handle" | "instructions"> & { description?: string | null },
-  opts: { direct?: boolean; aiChat?: boolean; tasks?: TaskGuidance | null } = {},
+  opts: { direct?: boolean; aiChat?: boolean; tasks?: TaskGuidance | null; hr?: boolean } = {},
 ): string {
   const lines = [
     `You are ${sanitizeName(bot.displayName)} (@${bot.handle}), an AI agent that is a member of this team workspace.`,
@@ -152,6 +162,8 @@ export function buildPersonaPrompt(
   // 07.17.1.1.2 (PD-16, PD-26): one separate block at the end of the fixed part, before the configured instructions;
   // no other line changes (without `tasks` the prompt is byte-identical to before).
   if (opts.tasks) lines.push("", TASK_GUIDANCE[opts.tasks]);
+  // 07.19 (D-30): one line on a turn that carries HR tools; without them the prompt is unchanged.
+  if (opts.hr) lines.push("", HR_GUIDANCE);
   const instructions = bot.instructions?.trim();
   if (instructions) lines.push("", "Instructions from the person who configured you:", instructions);
   return lines.join("\n");
@@ -299,6 +311,9 @@ function withheldReason(w: TurnWithheld, askerName: string, conversation: Withhe
     // place to a running task's continue and finish).
     case "turn_full":
       return "this turn already carries the most tools one turn can have";
+    // 07.19 code review WR-10: the organization's HR agent reads people's pay, so it never uses outside tools.
+    case "hr_agent":
+      return "the HR agent never uses outside tools, because it reads people's pay";
     default:
       return "not available in this conversation";
   }
@@ -869,6 +884,7 @@ export function mapMention(
         direct,
         aiChat,
         tasks: taskGuidanceFor(turn, allowedTools, opts.taskTurn === true, chainHuman?.id ?? author.id),
+        hr: allowedTools.some((t) => t.startsWith(HR_TOOL_PREFIX)),
       },
     ),
     turn,

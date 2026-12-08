@@ -291,6 +291,19 @@ describe("AgentCardView: a platform-owned card that mirrors an approval (07.2-17
     expect(hrefs(html)).toEqual([`/memory/proposals/${APPROVAL_ID}`]);
   });
 
+  it("an HR month card names its own buttons: Confirm month and Not now", () => {
+    const month = memoryCard({
+      kind: "hr",
+      title: "December 2026 pay run",
+      actions: [
+        { kind: "approve", label: "Confirm month", denyLabel: "Not now" },
+        { kind: "open", label: "Open in panel", target: "/hr/month?period=2026-12" },
+      ],
+    });
+    const html = render(month, "", { me: ME });
+    expect(buttons(html)).toEqual(["Confirm month", "Not now"]);
+  });
+
   it("a requester who may decide a shared scope (an admin's organization proposal) gets Review changes, Approve and Deny", () => {
     // Owner decision 2026-10-13: the decision right, not who asked, decides who approves.
     const org = memoryCard({
@@ -363,6 +376,8 @@ describe("AgentCardView: a platform-owned card that mirrors an approval (07.2-17
     ["too_large", "The file would be over 256 KB."],
     ["bot_deleted", "The bot was deleted. Nothing was changed."],
     ["bot_disabled", "The bot is turned off. Nothing was changed."],
+    ["unrouted_lines", "Some people have pay but no route. Give them a route, then build again."],
+    ["month_closed", "That month is already confirmed. The change goes to next month instead."],
     ["apply_failed", "Couldn't apply this change."],
     [null, "Couldn't apply this change."],
   ])("failed reason %s", (resultCode, copy) => {

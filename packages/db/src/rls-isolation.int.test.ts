@@ -824,7 +824,94 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.automation_conversations (organization_id, automation_id, run_id, external_key_hash, conversation_id, root_message_id) values ($1, $2, $3, $4, $5, $6)",
     [org, fanOut, fanOutRun, "c".repeat(64), conv, msg],
   );
+
+  // Phase 07.19 (D-24, PD-07, PD-14): HR: the settings (the team bot as HR agent), a via-intermediary route paid and
+  // received by the member, a group, a person with the member's account, their terms, a group raise rule, their
+  // November inputs, a confirmed month with its confirmed line, a rate, the route's funding, the person's payout, a
+  // question and a proposal. Fictional names and amounts only.
+  const hrRoute = randomUUID();
+  const hrGroup = randomUUID();
+  const hrPerson = randomUUID();
+  const hrMonth = randomUUID();
+  const hrRate = randomUUID();
+  await q("insert into app.hr_settings (organization_id, agent_id) values ($1, $2)", [org, agent]);
+  await q(
+    "insert into app.hr_pay_routes (id, organization_id, name, kind, payer_user_id, intermediary_user_id, pay_currency, funding_currency, fx_source) values ($1, $2, 'Route R1', 'via_intermediary', $3, $3, 'USD', 'EUR', 'ecb')",
+    [hrRoute, org, user],
+  );
+  await q(
+    "insert into app.hr_groups (id, organization_id, name, default_route_id) values ($1, $2, 'Group G1', $3)",
+    [hrGroup, org, hrRoute],
+  );
+  await q(
+    "insert into app.hr_people (id, organization_id, user_id, display_name, start_date) values ($1, $2, $3, 'Person A1', '2026-01-01')",
+    [hrPerson, org, user],
+  );
+  await q("insert into app.hr_person_groups (organization_id, person_id, group_id) values ($1, $2, $3)", [
+    org,
+    hrPerson,
+    hrGroup,
+  ]);
+  await q(
+    "insert into app.hr_terms (organization_id, person_id, effective_from, basis, amount_minor, currency, route_id) values ($1, $2, '2026-01-01', 'monthly', 100000, 'USD', $3)",
+    [org, hrPerson, hrRoute],
+  );
+  await q(
+    "insert into app.hr_raise_rules (organization_id, group_id, kind, months, delta_minor, currency) values ($1, $2, 'every_months', 12, 5000, 'USD')",
+    [org, hrGroup],
+  );
+  await q(
+    "insert into app.hr_monthly_inputs (organization_id, person_id, period) values ($1, $2, '2026-11')",
+    [org, hrPerson],
+  );
+  await q(
+    "insert into app.hr_months (id, organization_id, period, status, confirmation_seq) values ($1, $2, '2026-11', 'confirmed', 1)",
+    [hrMonth, org],
+  );
+  await q(
+    "insert into app.hr_ledger (organization_id, month_id, period, person_id, route_id, kind, stage, amount_minor, currency, breakdown, source, confirmation_seq) values ($1, $2, '2026-11', $3, $4, 'base', 'confirmed', 100000, 'USD', '1,000.00 USD monthly', 'terms', 1)",
+    [org, hrMonth, hrPerson, hrRoute],
+  );
+  await q(
+    "insert into app.hr_fx_rates (id, organization_id, base, quote, rate, source, rate_at) values ($1, $2, 'EUR', 'USD', '1.087015', 'ecb', now())",
+    [hrRate, org],
+  );
+  await q(
+    "insert into app.hr_fundings (organization_id, month_id, route_id, confirmation_seq, payer_user_id, intermediary_user_id, currency, counter_value_minor, commission_minor, total_minor, fx_rate_id) values ($1, $2, $3, 1, $4, $4, 'EUR', 91995, 0, 91995, $5)",
+    [org, hrMonth, hrRoute, user, hrRate],
+  );
+  await q(
+    "insert into app.hr_payouts (organization_id, month_id, route_id, person_id, confirmation_seq, payee_label, operator_user_id, amount_minor, currency) values ($1, $2, $3, $4, 1, 'Person A1', $5, 100000, 'USD')",
+    [org, hrMonth, hrRoute, hrPerson, user],
+  );
+  await q(
+    "insert into app.hr_questions (organization_id, kind, person_id, target_user_id, month_id, text) values ($1, 'missing_info', $2, $3, $4, 'How many days did you work?')",
+    [org, hrPerson, user, hrMonth],
+  );
+  await q(
+    `insert into app.hr_proposals (organization_id, kind, payload, person_id, requested_by_agent_id, requested_for_user_id) values ($1, 'terms.add', '{"reason":"Annual review"}', $2, $3, $4)`,
+    [org, hrPerson, agent, user],
+  );
 }
+
+/** Phase 07.19 (D-24): the fifteen HR tables (person, operator and lens policies on top of the tenant's). */
+const HR_TABLES = [
+  "app.hr_settings",
+  "app.hr_groups",
+  "app.hr_pay_routes",
+  "app.hr_people",
+  "app.hr_person_groups",
+  "app.hr_terms",
+  "app.hr_raise_rules",
+  "app.hr_monthly_inputs",
+  "app.hr_months",
+  "app.hr_ledger",
+  "app.hr_fx_rates",
+  "app.hr_fundings",
+  "app.hr_payouts",
+  "app.hr_questions",
+  "app.hr_proposals",
+] as const;
 
 /** Phase 07.16: the bot Work Zone profile, its projects, the device consents and the bot side of a session. */
 const BOT_WORK_ZONE_TABLES = [
@@ -3327,6 +3414,76 @@ describe("tenant isolation (RLS)", () => {
         `truncate ${tbl}`,
       ).rejects.toThrow(/permission denied/);
     }
+  });
+
+  it("Phase 07.19: the HR tables are org-scoped, forced, seeded, invisible and unwritable across tenants with or without the HR lens, and never truncated (D-24, D-40)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    const lens = () => app.query("select set_config('app.hr_lens', 'manage', true)");
+    const memberOf = async (org: string) =>
+      (await migrator.query("select user_id from app.hr_people where organization_id = $1", [org])).rows[0]
+        .user_id as string;
+    const userA = await memberOf(A);
+    const userB = await memberOf(B);
+    for (const tbl of HR_TABLES) {
+      // The tenant policy plus at least one RESTRICTIVE HR policy.
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true });
+      expect(scoped.get(tbl)?.policies, tbl).toBeGreaterThan(1);
+      for (const org of [A, B]) {
+        const own = await inTenant(org, () => app.query(`select count(*)::int as n from ${tbl}`));
+        expect(own.rows[0].n, `${tbl} seeded for ${org}`).toBeGreaterThan(0);
+      }
+      // Another tenant reads none of A's rows: user-less, and as its own manager through the lens.
+      const crossUserless = await inTenant(B, () =>
+        app.query(`select count(*)::int as n from ${tbl} where organization_id = $1`, [A]),
+      );
+      expect(crossUserless.rows[0].n, `${tbl} cross-tenant select (user-less)`).toBe(0);
+      const crossLens = await inTenant(
+        B,
+        async () => {
+          await lens();
+          return app.query(`select count(*)::int as n from ${tbl} where organization_id = $1`, [A]);
+        },
+        userB,
+      );
+      expect(crossLens.rows[0].n, `${tbl} cross-tenant select (lens)`).toBe(0);
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl}`)),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
+    // Writing with A's organization id from B fails even through the lens.
+    await expect(
+      inTenant(
+        B,
+        async () => {
+          await lens();
+          return app.query(
+            "insert into app.hr_people (organization_id, display_name, start_date) values ($1, 'Person B9', '2026-01-01')",
+            [A],
+          );
+        },
+        userB,
+      ),
+    ).rejects.toThrow(/row-level security/);
+    // In its own tenant the seeded member reads their person but no month without the lens; with it, every month.
+    const own = await inTenant(
+      A,
+      async () => ({
+        people: (await app.query("select count(*)::int as n from app.hr_people")).rows[0].n,
+        months: (await app.query("select count(*)::int as n from app.hr_months")).rows[0].n,
+      }),
+      userA,
+    );
+    expect(own).toEqual({ people: 1, months: 0 });
+    const managed = await inTenant(
+      A,
+      async () => {
+        await lens();
+        return (await app.query("select count(*)::int as n from app.hr_months")).rows[0].n;
+      },
+      userA,
+    );
+    expect(managed).toBe(1);
   });
 
   it("Phase 07.11 schema constraints: the update history is org-scoped and checked, the policy level too (D-02, D-06, PD-04)", async () => {

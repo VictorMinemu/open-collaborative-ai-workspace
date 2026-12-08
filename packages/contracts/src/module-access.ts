@@ -16,6 +16,7 @@ export const ModuleId = z.enum([
   "sandbox",
   "browser",
   "dictation",
+  "hr",
 ]);
 export type ModuleId = z.infer<typeof ModuleId>;
 
@@ -95,6 +96,13 @@ export const MODULE_CATALOG: Record<ModuleId, ModuleDefinition> = {
     description: "Speak instead of typing in every message box",
     entry: "dictation.use",
     patterns: ["dictation.*"],
+  },
+  // Phase 07.19 (D-25, ADR-0054): HR off hides My HR and the panel; new HR grains keep the `hr.` prefix.
+  hr: {
+    label: "HR",
+    description: "Pay terms, the monthly pay run and payouts",
+    entry: "hr.read",
+    patterns: ["hr.*"],
   },
 };
 

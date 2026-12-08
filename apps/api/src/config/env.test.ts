@@ -1,12 +1,14 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FX_SOURCE_URLS } from "@ocw/contracts";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { platformHostsFromEnv } from "../lib/egress";
 import type { OpenBaoConfig, OpenBaoReference } from "../lib/openbao";
 import { OpenBaoError } from "../lib/openbao";
 import { createEnvFileSecretStore, MissingSecretError, type SecretStore } from "../lib/secret-store";
 import { createObjectStorage } from "../modules/artifact/storage";
+import { fxSourceUrls } from "../modules/hr/fx";
 import {
   EnvError,
   fastifyTrustProxy,
@@ -727,4 +729,48 @@ describe("OCW_BUNDLED_PLUGINS (D-06, D-09)", () => {
     expect(bundled("duckduckgo")).toEqual(["duckduckgo"]);
     expect(bundled(" SearXNG , ")).toEqual(["searxng"]);
   });
+});
+
+describe("HR FX source URLs (07.19-09, D-07)", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+  const fake = {
+    OCW_HR_FX_AIRWALLEX_URL: "http://fake-fx:4291/fx/airwallex/liveRate",
+    OCW_HR_FX_ECB_URL: "http://fake-fx:4291/fx/ecb/eurofxref-daily.xml",
+  };
+
+  it("unset or empty: null, and the module reads the real public sources", () => {
+    for (const env of [
+      loadEnv(base),
+      loadEnv({ ...base, OCW_HR_FX_AIRWALLEX_URL: "", OCW_HR_FX_ECB_URL: "" }),
+    ]) {
+      expect(env.OCW_HR_FX_AIRWALLEX_URL).toBeNull();
+      expect(env.OCW_HR_FX_ECB_URL).toBeNull();
+      expect(fxSourceUrls(env)).toEqual(FX_SOURCE_URLS);
+    }
+  });
+
+  it("test overrides parse as URLs and replace the sources", () => {
+    const env = loadEnv({ ...base, ...fake });
+    expect(fxSourceUrls(env)).toEqual({
+      airwallex: fake.OCW_HR_FX_AIRWALLEX_URL,
+      ecb: fake.OCW_HR_FX_ECB_URL,
+    });
+    expect(() => loadEnv({ ...base, OCW_HR_FX_ECB_URL: "not a url" })).toThrow(/OCW_HR_FX_ECB_URL/);
+  });
+
+  it.each(["OCW_HR_FX_AIRWALLEX_URL", "OCW_HR_FX_ECB_URL"] as const)(
+    "%s is test-only: refused when NODE_ENV is production",
+    (name) => {
+      expect(() => loadEnv({ ...base, NODE_ENV: "production", [name]: fake[name] })).toThrow(
+        new RegExp(`${name}: is test-only and refused when NODE_ENV is production`),
+      );
+    },
+  );
 });

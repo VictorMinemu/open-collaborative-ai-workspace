@@ -41,6 +41,7 @@ import {
   readCapabilities,
 } from "./capabilities";
 import { loadCatalog, loadGrants, replaceGrants } from "./catalog";
+import { HR_LOCKED_SWITCHES, isOrganizationHrAgent } from "./hr-lock";
 import { clearMemories, listMemories } from "./memory";
 import { availableSearchProviders, internetConfigured, loadPolicy, savePolicy } from "./policy";
 import { toolsOverLimit } from "./turn-policy";
@@ -314,6 +315,16 @@ export function registerBotCapabilityRoutes(
         const body = req.body;
         const policy = await loadPolicy(tx);
 
+        // 07.19 code review WR-10: the organization's HR agent never gets an outside channel (hr-lock.ts).
+        if (
+          (HR_LOCKED_SWITCHES.some((key) => body[key] === true) || (body.tools?.length ?? 0) > 0) &&
+          (await isOrganizationHrAgent(tx, row.id))
+        ) {
+          throw badRequest(
+            "The HR agent reads people's pay, so it never uses the internet, memory, a sandbox, a browser, long tasks or other tools",
+            "hr_agent_locked",
+          );
+        }
         if (row.scope === "personal" && body.replyMode === "all") {
           throw badRequest("A personal bot only lives in its owner's DM", "dm_only");
         }
