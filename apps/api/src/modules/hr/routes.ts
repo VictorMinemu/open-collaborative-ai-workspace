@@ -130,7 +130,10 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
     async (req) =>
       asManager(req, (tx) => {
         const auth = authOf(req);
-        return setupHr(core, tx, { userId: auth.userId, sessionId: auth.sessionId }, req.body);
+        return setupHr(core, tx, { userId: auth.userId, sessionId: auth.sessionId }, req.body, {
+          perms,
+          req,
+        });
       }),
   );
 
