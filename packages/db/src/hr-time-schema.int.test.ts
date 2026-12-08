@@ -587,3 +587,530 @@ describe("HR time and absences storage (07.20 D-20 … D-23, D-28, D-30, PD-11 �
     });
   });
 });
+
+const ids = async (q: Q, sqlText: string, values?: unknown[]) =>
+  (await q(sqlText, values)).rows.map((r) => r.id as string).sort();
+const count = async (q: Q, tbl: string) =>
+  (await q(`select count(*)::int as n from app.${tbl}`)).rows[0].n as number;
+/** Org A's row count of `tbl` as the migrator (no RLS): what the lens and a user-less transaction must see. */
+async function seeded(tbl: string): Promise<number> {
+  return (await db.query(`select count(*)::int as n from app.${tbl} where organization_id = $1`, [ORG_A]))
+    .rows[0].n;
+}
+
+/** Inserts a correction as `q` and returns its id. */
+async function newCorrection(
+  q: Q,
+  person: string,
+  by: string | null,
+  step: "person" | "manager" = "person",
+): Promise<string> {
+  const r = await q(`${CORRECTION} returning id`, [
+    ORG_A,
+    person,
+    DAY,
+    "Forgot to clock out",
+    by,
+    "pending",
+    step,
+  ]);
+  return r.rows[0].id;
+}
+/** Inserts an absence as `q` and returns its id. */
+async function newAbsence(q: Q, person: string, by: string | null, status: string): Promise<string> {
+  const r = await q(`${ABSENCE} returning id`, [
+    ORG_A,
+    person,
+    "vacation",
+    "2026-12-21",
+    "2026-12-22",
+    status,
+    by,
+  ]);
+  return r.rows[0].id;
+}
+
+describe("HR time row policies as ocw_app (07.20 D-21, D-35, D-42, PD-08, PD-09, PD-11)", () => {
+  it("a member clocks and reads only their own events, corrections and absences; the lens and user-less read all", async () => {
+    await asApp(ORG_A, M, async (q) => {
+      const mine = await q(`${EVENT} returning id`, [
+        ORG_A,
+        A_.pm,
+        "clock_out",
+        DAY,
+        "sidebar",
+        null,
+        null,
+        null,
+        null,
+      ]);
+      expect(await ids(q, "select id from app.hr_time_events")).toEqual([A_.em, mine.rows[0].id].sort());
+      expect(await count(q, "hr_time_corrections")).toBe(2);
+      expect(await ids(q, "select distinct person_id as id from app.hr_time_corrections")).toEqual([A_.pm]);
+      expect(await count(q, "hr_absences")).toBe(0);
+    });
+    await expect(
+      asApp(ORG_A, M, (q) => q(EVENT, [ORG_A, A_.px, "clock_in", DAY, "sidebar", null, null, null, null])),
+    ).rejects.toThrow(/row-level security/);
+    // The agent never taps for a person: its clock facts are corrections.
+    await expect(
+      asApp(ORG_A, M, (q) => q(EVENT, [ORG_A, A_.pm, "clock_in", DAY, "agent", null, null, null, null])),
+    ).rejects.toThrow(/row-level security/);
+    for (const tbl of ["hr_time_events", "hr_time_corrections", "hr_absences"]) {
+      const want = await seeded(tbl);
+      expect(await asApp(ORG_A, M, (q) => count(q, tbl), { lens: true }), `${tbl} lens`).toBe(want);
+      expect(await asApp(ORG_A, null, (q) => count(q, tbl)), `${tbl} user-less`).toBe(want);
+    }
+    // The lens and a user-less transaction write anyone's events (an agent fact, a manager's record).
+    for (const [user, lens] of [
+      [G, true],
+      [null, false],
+    ] as const) {
+      const r = await asApp(
+        ORG_A,
+        user,
+        (q) => q(EVENT, [ORG_A, A_.px, "clock_in", "2026-12-02", "agent", null, null, null, null]),
+        { lens },
+      );
+      expect(r.rowCount).toBe(1);
+    }
+  });
+
+  it("a member requests only their own correction (pending, undecided) and absence (proposed or requested)", async () => {
+    await asApp(ORG_A, M, async (q) => {
+      await newCorrection(q, A_.pm, M);
+      await newAbsence(q, A_.pm, M, "requested");
+      await newAbsence(q, A_.pm, M, "proposed");
+      expect(await count(q, "hr_absences")).toBe(2);
+    });
+    const refusals: [string, (q: Q) => Promise<unknown>][] = [
+      ["another person's correction", (q) => newCorrection(q, A_.px, M)],
+      ["a correction requested as someone else", (q) => newCorrection(q, A_.pm, X)],
+      ["an applied correction", (q) => q(CORRECTION, [ORG_A, A_.pm, DAY, "Late", M, "applied", null])],
+      [
+        "a decided correction",
+        (q) =>
+          q(
+            "insert into app.hr_time_corrections (organization_id, person_id, local_date, before, reason, requested_by_user_id, via, step, decided_by_user_id) values ($1, $2, $3, '{}', 'Late', $4, 'panel', 'person', $4)",
+            [ORG_A, A_.pm, DAY, M],
+          ),
+      ],
+      ["an approved absence", (q) => newAbsence(q, A_.pm, M, "approved")],
+      ["another person's absence", (q) => newAbsence(q, A_.px, M, "requested")],
+      [
+        "a decided absence",
+        (q) =>
+          q(
+            "insert into app.hr_absences (organization_id, person_id, type_key, from_date, to_date, status, via, requested_by_user_id, decided_by_user_id) values ($1, $2, 'vacation', '2026-12-21', '2026-12-21', 'requested', 'panel', $3, $3)",
+            [ORG_A, A_.pm, M],
+          ),
+      ],
+    ];
+    for (const [label, fn] of refusals) {
+      await expect(asApp(ORG_A, M, fn), label).rejects.toThrow(/row-level security/);
+    }
+    // A manager records an approved absence for anyone.
+    expect(await asApp(ORG_A, G, (q) => newAbsence(q, A_.px, G, "approved"), { lens: true })).toBeTruthy();
+  });
+
+  it("a monitor person applies their own correction; on a deduct or hourly day a manager must (hr_needs_manager)", async () => {
+    await asApp(ORG_A, M, async (q) => {
+      const c = await newCorrection(q, A_.pm, M);
+      await q(EVENT, [ORG_A, A_.pm, "void", DAY, "correction", null, null, A_.em, c]);
+      await q(EVENT, [ORG_A, A_.pm, "clock_in", DAY, "correction", null, null, null, c]);
+      await q(EVENT, [ORG_A, A_.pm, "clock_out", DAY, "correction", null, null, null, c]);
+      const done = await q(
+        "update app.hr_time_corrections set status = 'applied', step = null, decided_by_user_id = $2, decided_at = now() where id = $1",
+        [c, M],
+      );
+      expect(done.rowCount).toBe(1);
+    });
+    const needs = await asApp(ORG_A, M, async (q) => {
+      const r = await q(
+        "select app.hr_needs_manager($1, $4) as m, app.hr_needs_manager($2, $4) as d, app.hr_needs_manager($3, $4) as h",
+        [A_.pm, A_.pd, A_.ph, DAY],
+      );
+      return r.rows[0];
+    });
+    expect(needs).toEqual({ m: false, d: true, h: true });
+    for (const [user, person] of [
+      [D, A_.pd],
+      [H, A_.ph],
+    ] as const) {
+      await expect(
+        asApp(ORG_A, user, async (q) => {
+          const c = await newCorrection(q, person, user);
+          await q(EVENT, [ORG_A, person, "clock_out", DAY, "correction", null, null, null, c]);
+        }),
+        person,
+      ).rejects.toThrow("hr: a manager applies this correction");
+      // Confirming moves it to a manager; applying it themselves is refused.
+      await asApp(ORG_A, user, async (q) => {
+        const c = await newCorrection(q, person, user);
+        await expect(
+          q("update app.hr_time_corrections set status = 'applied', step = null where id = $1", [c]),
+        ).rejects.toThrow("hr: a manager applies this correction");
+      });
+      await asApp(ORG_A, user, async (q) => {
+        const c = await newCorrection(q, person, user);
+        const moved = await q(
+          "update app.hr_time_corrections set step = 'manager', person_confirmed_at = now() where id = $1",
+          [c],
+        );
+        expect(moved.rowCount).toBe(1);
+      });
+      // With the lens the correction's events go in.
+      await asApp(
+        ORG_A,
+        G,
+        async (q) => {
+          const c = await newCorrection(q, person, user, "manager");
+          await q(EVENT, [ORG_A, person, "clock_out", DAY, "correction", null, null, null, c]);
+          await q("update app.hr_time_corrections set status = 'applied', step = null where id = $1", [c]);
+        },
+        { lens: true },
+      );
+    }
+    // A monitor person cannot send their own correction to a manager.
+    await expect(
+      asApp(ORG_A, M, async (q) => {
+        const c = await newCorrection(q, A_.pm, M);
+        await q(
+          "update app.hr_time_corrections set step = 'manager', person_confirmed_at = now() where id = $1",
+          [c],
+        );
+      }),
+    ).rejects.toThrow(/^hr: /);
+  });
+
+  it("the deduct policy of the terms in force wins over the group's; with neither it is monitor", async () => {
+    await asMigrator(async (q) => {
+      await q("select set_config('app.organization_id', $1, true)", [ORG_A]);
+      await q(
+        "insert into app.hr_terms (organization_id, person_id, effective_from, basis, amount_minor, currency, time_policy) values ($1, $2, '2026-12-15', 'monthly', 100000, 'USD', 'deduct')",
+        [ORG_A, A_.pm],
+      );
+      const r = await q(
+        "select app.hr_needs_manager($1, '2026-12-14') as before, app.hr_needs_manager($1, '2026-12-15') as after, app.hr_needs_manager($2, '2026-12-15') as none",
+        [A_.pm, randomUUID()],
+      );
+      expect(r.rows[0]).toEqual({ before: false, after: true, none: false });
+    });
+    // Another tenant's person is unknown here: monitor.
+    const other = await asApp(ORG_B, null, (q) =>
+      q("select app.hr_needs_manager($1, $2) as m", [A_.pd, DAY]).then((r) => r.rows[0].m),
+    );
+    expect(other).toBe(false);
+  });
+
+  it("a void names an event of the same person and a correction fact names a pending correction of the same person, even with the lens", async () => {
+    for (const lens of [false, true]) {
+      // Voiding P_X's event under P_M's own correction.
+      await expect(
+        asApp(
+          ORG_A,
+          M,
+          async (q) => {
+            const c = await newCorrection(q, A_.pm, M);
+            await q(EVENT, [ORG_A, A_.pm, "void", DAY, "correction", null, null, A_.ex, c]);
+          },
+          { lens },
+        ),
+        `void lens=${lens}`,
+      ).rejects.toThrow(/^hr: /);
+      // P_M's fact under P_X's correction.
+      await expect(
+        asApp(
+          ORG_A,
+          M,
+          (q) => q(EVENT, [ORG_A, A_.pm, "clock_out", DAY, "correction", null, null, null, A_.cx]),
+          {
+            lens,
+          },
+        ),
+        `foreign correction lens=${lens}`,
+      ).rejects.toThrow(/^hr: /);
+    }
+    // A decided correction takes no more facts, and a void never voids a void.
+    await expect(
+      asApp(ORG_A, null, (q) =>
+        q(EVENT, [ORG_A, A_.pm, "clock_out", DAY, "correction", null, null, null, A_.cmApplied]),
+      ),
+    ).rejects.toThrow(/^hr: /);
+    await expect(
+      asApp(ORG_A, null, async (q) => {
+        const c = await newCorrection(q, A_.pm, M);
+        const v = await q(`${EVENT} returning id`, [
+          ORG_A,
+          A_.pm,
+          "void",
+          DAY,
+          "correction",
+          null,
+          null,
+          A_.em,
+          c,
+        ]);
+        await q(EVENT, [ORG_A, A_.pm, "void", DAY, "correction", null, null, v.rows[0].id, c]);
+      }),
+    ).rejects.toThrow(/^hr: /);
+    // A correction fact belongs to the corrected day.
+    await expect(
+      asApp(ORG_A, null, async (q) => {
+        const c = await newCorrection(q, A_.pm, M);
+        await q(EVENT, [ORG_A, A_.pm, "clock_out", "2026-12-02", "correction", null, null, null, c]);
+      }),
+    ).rejects.toThrow(/^hr: /);
+  });
+
+  it("a correction's content never changes, a decided one never moves, a person cancels their own and only a manager applies a manager step", async () => {
+    for (const [col, value] of [
+      ["reason", "Changed"],
+      ["add", '[{"kind":"clock_out"}]'],
+      ["local_date", "2026-12-02"],
+    ] as const) {
+      for (const [user, lens] of [
+        [M, false],
+        [G, true],
+        [null, false],
+      ] as const) {
+        await expect(
+          asApp(
+            ORG_A,
+            user,
+            (q) => q(`update app.hr_time_corrections set ${col} = $2 where id = $1`, [A_.cmManager, value]),
+            {
+              lens,
+            },
+          ),
+          `${col} ${user} ${lens}`,
+        ).rejects.toThrow("hr: a correction's content never changes");
+      }
+    }
+    await expect(
+      asApp(ORG_A, M, (q) =>
+        q("update app.hr_time_corrections set status = 'applied', step = null where id = $1", [A_.cmManager]),
+      ),
+    ).rejects.toThrow("hr: a manager applies this correction");
+    const cancelled = await asApp(ORG_A, M, (q) =>
+      q("update app.hr_time_corrections set status = 'cancelled', step = null where id = $1", [A_.cmManager]),
+    );
+    expect(cancelled.rowCount).toBe(1);
+    for (const [user, lens] of [
+      [M, false],
+      [G, true],
+      [null, false],
+    ] as const) {
+      await expect(
+        asApp(
+          ORG_A,
+          user,
+          (q) =>
+            q("update app.hr_time_corrections set status = 'pending', step = 'person' where id = $1", [
+              A_.cmApplied,
+            ]),
+          { lens },
+        ),
+      ).rejects.toThrow("hr: a decided correction never changes");
+    }
+    // A member cannot update another person's correction (RLS: zero rows).
+    const other = await asApp(ORG_A, M, (q) =>
+      q("update app.hr_time_corrections set status = 'cancelled', step = null where id = $1", [A_.cx]),
+    );
+    expect(other.rowCount).toBe(0);
+    // Nobody but a manager or the person records themselves as the decider.
+    await expect(
+      asApp(ORG_A, M, async (q) => {
+        const c = await newCorrection(q, A_.pm, M);
+        await q(
+          "update app.hr_time_corrections set status = 'rejected', step = null, decided_by_user_id = $2 where id = $1",
+          [c, G],
+        );
+      }),
+    ).rejects.toThrow(/^hr: /);
+  });
+
+  it("an absence moves proposed → requested → approved | rejected | cancelled; a person never approves and its content never changes", async () => {
+    await asApp(ORG_A, M, async (q) => {
+      const a = await newAbsence(q, A_.pm, M, "proposed");
+      expect((await q("update app.hr_absences set status = 'requested' where id = $1", [a])).rowCount).toBe(
+        1,
+      );
+      expect((await q("update app.hr_absences set status = 'cancelled' where id = $1", [a])).rowCount).toBe(
+        1,
+      );
+      await expect(q("update app.hr_absences set status = 'requested' where id = $1", [a])).rejects.toThrow(
+        "hr: a decided absence never changes",
+      );
+    });
+    await expect(
+      asApp(ORG_A, M, async (q) => {
+        const a = await newAbsence(q, A_.pm, M, "requested");
+        await q("update app.hr_absences set status = 'approved' where id = $1", [a]);
+      }),
+    ).rejects.toThrow("hr: a manager decides this absence");
+    await asApp(
+      ORG_A,
+      G,
+      async (q) => {
+        const decided = await q(
+          "update app.hr_absences set status = 'approved', decided_by_user_id = $2, decided_at = now() where id = $1",
+          [A_.ax, G],
+        );
+        expect(decided.rowCount).toBe(1);
+        expect(
+          (await q("update app.hr_absences set status = 'cancelled' where id = $1", [A_.ax])).rowCount,
+        ).toBe(1);
+      },
+      { lens: true },
+    );
+    // A person cancels nothing approved, and an approved absence never goes back to requested.
+    await expect(
+      asApp(ORG_A, M, async (q) => {
+        await q("select set_config('app.hr_lens', 'manage', true)");
+        const a = await newAbsence(q, A_.pm, G, "approved");
+        await q("select set_config('app.hr_lens', '', true)");
+        await q("update app.hr_absences set status = 'cancelled' where id = $1", [a]);
+      }),
+    ).rejects.toThrow("hr: a manager decides this absence");
+    await expect(
+      asApp(
+        ORG_A,
+        G,
+        async (q) => {
+          const a = await newAbsence(q, A_.pm, G, "approved");
+          await q("update app.hr_absences set status = 'requested' where id = $1", [a]);
+        },
+        { lens: true },
+      ),
+    ).rejects.toThrow("hr: this absence cannot move there");
+    for (const [user, lens] of [
+      [X, false],
+      [G, true],
+      [null, false],
+    ] as const) {
+      await expect(
+        asApp(
+          ORG_A,
+          user,
+          (q) => q("update app.hr_absences set to_date = '2026-12-19' where id = $1", [A_.ax]),
+          {
+            lens,
+          },
+        ),
+        `${user} ${lens}`,
+      ).rejects.toThrow("hr: an absence's content never changes");
+    }
+  });
+
+  it("clock events are never updated or deleted; corrections, absences and holidays never deleted; no time table truncated", async () => {
+    const stmts = [
+      "update app.hr_time_events set local_date = local_date",
+      "delete from app.hr_time_events",
+      "delete from app.hr_time_corrections",
+      "delete from app.hr_absences",
+      "delete from app.hr_holidays",
+    ];
+    for (const stmt of stmts) {
+      for (const [user, lens] of [
+        [M, false],
+        [G, true],
+        [null, false],
+      ] as const) {
+        await expect(
+          asApp(ORG_A, user, (q) => q(stmt), { lens }),
+          `${stmt} ${lens}`,
+        ).rejects.toThrow(/permission denied/);
+      }
+    }
+    for (const tbl of TIME_TABLES) {
+      await expect(
+        asApp(ORG_A, null, (q) => q(`truncate app.${tbl}`)),
+        tbl,
+      ).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  it("absence types, policies, calendars and holidays: every member reads them; only the lens or user-less writes them", async () => {
+    const config = ["hr_absence_types", "hr_absence_policies", "hr_calendars", "hr_holidays"];
+    for (const tbl of config) {
+      expect(await asApp(ORG_A, M, (q) => count(q, tbl)), tbl).toBe(await seeded(tbl));
+    }
+    const writes: [string, unknown[]][] = [
+      [
+        "insert into app.hr_absence_types (organization_id, key, label, paid) values ($1, 'moving', 'Moving day', false)",
+        [ORG_A],
+      ],
+      ["insert into app.hr_absence_policies (organization_id, type_key) values ($1, 'sick')", [ORG_A]],
+      ["insert into app.hr_calendars (organization_id, name) values ($1, 'Calendar C3')", [ORG_A]],
+      [
+        "insert into app.hr_holidays (organization_id, calendar_id, date, name) values ($1, $2, '2026-12-31', 'Holiday H3')",
+        [ORG_A, A_.calendar],
+      ],
+    ];
+    for (const [stmt, values] of writes) {
+      await expect(
+        asApp(ORG_A, M, (q) => q(stmt, values)),
+        stmt,
+      ).rejects.toThrow(/row-level security/);
+      expect((await asApp(ORG_A, G, (q) => q(stmt, values), { lens: true })).rowCount, stmt).toBe(1);
+      expect((await asApp(ORG_A, null, (q) => q(stmt, values))).rowCount, stmt).toBe(1);
+    }
+    const updates = [
+      "update app.hr_absence_types set label = 'Study days'",
+      "update app.hr_absence_policies set days_per_year_halves = 46",
+      "update app.hr_calendars set name = 'Calendar C1b'",
+      "update app.hr_holidays set removed_at = now()",
+    ];
+    for (const stmt of updates) {
+      expect((await asApp(ORG_A, M, (q) => q(stmt))).rowCount, `${stmt} member`).toBe(0);
+      expect(
+        (await asApp(ORG_A, G, (q) => q(stmt), { lens: true })).rowCount,
+        `${stmt} lens`,
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it("every 07.20 policy is RESTRICTIVE and ANDs with the tenant policy", async () => {
+    const res = await db.query(
+      `select tablename, policyname, permissive from pg_policies
+        where schemaname = 'app' and tablename = any($1) and policyname <> 'tenant_isolation' order by 1, 2`,
+      [[...TIME_TABLES]],
+    );
+    expect(new Set(res.rows.map((r) => r.tablename))).toEqual(new Set(TIME_TABLES));
+    for (const r of res.rows) expect(r.permissive, `${r.tablename}.${r.policyname}`).toBe("RESTRICTIVE");
+  });
+});
+
+describe("HR time functions (07.20 D-26, D-42, PD-09, PD-21)", () => {
+  it("app.due_hr_time_orgs lists organizations with an HR agent, ids only", async () => {
+    const due = await asApp(ORG_B, null, (q) =>
+      q("select * from app.due_hr_time_orgs(10)").then((r) => r.rows),
+    );
+    expect(due).toEqual([{ organization_id: ORG_A }]);
+    const none = await asApp(ORG_B, null, (q) =>
+      q("select * from app.due_hr_time_orgs(0)").then((r) => r.rows),
+    );
+    expect(none).toEqual([{ organization_id: ORG_A }]);
+  });
+
+  it("both functions are SECURITY DEFINER as the migrator with a fixed search_path, executable by the app role only", async () => {
+    const fns = await db.query(
+      `select p.proname, p.prosecdef, pg_get_userbyid(p.proowner) as owner, p.proconfig,
+              has_function_privilege('ocw_app', p.oid, 'EXECUTE') as app,
+              has_function_privilege('ocw_auth', p.oid, 'EXECUTE') as auth
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'app' and p.proname in ('due_hr_time_orgs', 'hr_needs_manager') order by 1`,
+    );
+    expect(fns.rows).toEqual(
+      ["due_hr_time_orgs", "hr_needs_manager"].map((proname) => ({
+        proname,
+        prosecdef: true,
+        owner: "ocw_migrator",
+        proconfig: ["search_path=pg_catalog, pg_temp"],
+        app: true,
+        auth: false,
+      })),
+    );
+  });
+});
