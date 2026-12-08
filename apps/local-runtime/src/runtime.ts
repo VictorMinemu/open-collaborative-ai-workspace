@@ -81,7 +81,7 @@ export type RuntimeAccount = { ref: string; label: string } & (
 );
 
 /**
- * 07.18.1 (D-04, ADR-0055): a model proxy credential as an adapter gets it: the credential the API minted for this
+ * 07.18.1 (D-04, ADR-0057): a model proxy credential as an adapter gets it: the credential the API minted for this
  * session (or, for `setCatalogCredential`, this device's catalog), never an account credential, and `baseUrl` =
  * `modelProxyBaseUrl(<the daemon's server URL>, <the runtime's provider>)`. Memory only: never logged, written to a
  * file, put in an event, an error, a frame, the flag settings or a process argument.

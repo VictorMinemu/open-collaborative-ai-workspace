@@ -165,7 +165,7 @@ nginx, Traefik, HAProxy, a cloud load balancer and others all work if they follo
    reach.
 9. **Serve HTTPS**. Plain HTTP public URLs give non-`Secure` cookies and `ws://` sockets.
 10. **Do not compress or buffer `/api/v1/model-proxy/`.** Claude Code and Codex on Work Zone devices reach the
-    organization's account pool through it ([account-pool.md](account-pool.md), ADR-0055). Answers are server-sent
+    organization's account pool through it ([account-pool.md](account-pool.md), ADR-0057). Answers are server-sent
     events that must reach the CLI as they are written, a turn can stream for many minutes, and a request body can be
     up to 32 MiB (a long conversation). The API answers with `cache-control: no-store, no-transform` and
     `x-accel-buffering: no`; do not rely on your proxy honouring them. The bundled Caddy excludes the path from

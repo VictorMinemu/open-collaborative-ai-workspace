@@ -29,7 +29,7 @@ export type ProxyRouteOptions = () => {
 };
 
 /**
- * One provider's encapsulated scope of the model proxy (07.18.1, D-05, D-06; ADR-0055) under
+ * One provider's encapsulated scope of the model proxy (07.18.1, D-05, D-06; ADR-0057) under
  * `/model-proxy/<provider>`, the same for Anthropic and OpenAI:
  *
  * - bodies are read as raw bytes (`application/json` only, up to `MODEL_PROXY_BODY_LIMIT`) and forwarded unchanged

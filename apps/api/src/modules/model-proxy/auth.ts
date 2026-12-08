@@ -38,7 +38,7 @@ declare module "fastify" {
 }
 
 /**
- * Per-request authentication of the model proxy (07.18.1, D-04, D-05, PROXY-04; ADR-0055). Every request, in the
+ * Per-request authentication of the model proxy (07.18.1, D-04, D-05, PROXY-04; ADR-0057). Every request, in the
  * credential's own organization (`withTenant({ organizationId: claims.org, userId: null })`, so RLS hides every other
  * tenant's rows):
  *

@@ -315,7 +315,7 @@ export interface WorkSessionDeps {
    */
   poolHealth?: PoolHealthEvents | undefined;
   /**
-   * Phase 07.18.1 (D-02, D-04, ADR-0055): mints the per-session model-proxy credential a proxy account carries in the
+   * Phase 07.18.1 (D-02, D-04, ADR-0057): mints the per-session model-proxy credential a proxy account carries in the
    * frame sent to its device (never stored). Null with a proxy account = the command fails `account_unavailable`; an
    * account credential is never sent instead.
    */

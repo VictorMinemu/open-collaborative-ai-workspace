@@ -5,7 +5,7 @@ account reaches its usage limit. Admins manage it in **Settings › Account pool
 admin adds accounts, **every Work Zone session and every bot uses them automatically: members do nothing**, and nothing
 in the pool asks for an API key. The decisions behind this page are in
 [ADR-0044](../adr/0044-subscription-account-pool.md) (the pool),
-[ADR-0055](../adr/0055-model-proxy-for-the-account-pool.md) (the Work Zone reaches it through the server's model
+[ADR-0057](../adr/0057-model-proxy-for-the-account-pool.md) (the Work Zone reaches it through the server's model
 proxy) and [ADR-0006](../adr/0006-subscription-sign-in-inside-the-cell.md) (bots signed in inside their runtime).
 
 | Who uses the pool | Claude accounts | ChatGPT accounts |
@@ -264,8 +264,8 @@ Read them before adding accounts. Settings › Account pool shows this sentence 
 
 The model proxy is exactly what those terms describe: the server holds the setup-tokens and sends several members'
 requests with them. The owner decided to build it anyway and to state the risk plainly
-([ADR-0055](../adr/0055-model-proxy-for-the-account-pool.md), decision D-14). Nothing is blocked and nothing asks for a
-confirmation. Quoted from ADR-0044 and ADR-0055:
+([ADR-0057](../adr/0057-model-proxy-for-the-account-pool.md), decision D-14). Nothing is blocked and nothing asks for a
+confirmation. Quoted from ADR-0044 and ADR-0057:
 
 - Anthropic (code.claude.com/docs/en/legal-and-compliance): "Anthropic does not permit third-party developers to offer
   Claude.ai login into their own applications, or to route requests through Free, Pro, Max, or Ultra plan credentials

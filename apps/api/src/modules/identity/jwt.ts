@@ -41,7 +41,7 @@ export interface TokenService {
   signDeviceToken(input: { deviceId: string; organizationId: string }): Promise<DeviceAccessToken>;
   verifyDeviceToken(token: string): Promise<{ deviceId: string; organizationId: string } | null>;
   /**
-   * 07.18.1 (D-04, D-05, ADR-0055): a 12-hour model-proxy JWT (aud `ocw:model-proxy`, `typ: "model_proxy"`) for one
+   * 07.18.1 (D-04, D-05, ADR-0057): a 12-hour model-proxy JWT (aud `ocw:model-proxy`, `typ: "model_proxy"`) for one
    * session (`use: "session"`, `subject` = the session id) or one device's catalog (`use: "catalog"`, `subject` = the
    * device id), bound to the device it is sent to, its organization and the runtime it serves. Minted at send time for
    * the frame actually sent; never stored, never logged, never an account credential.

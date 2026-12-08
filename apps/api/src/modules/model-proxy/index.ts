@@ -52,7 +52,7 @@ export interface ModelProxyDeps {
 }
 
 /**
- * model-proxy module (Phase 07.18.1, D-01, D-04 … D-06, D-09, D-10; ADR-0055): the API's model proxy for the account
+ * model-proxy module (Phase 07.18.1, D-01, D-04 … D-06, D-09, D-10; ADR-0057): the API's model proxy for the account
  * pool. A proxy device's CLI (Claude Code or Codex) sends its model requests to the API with a
  * per-session model-proxy JWT; the proxy re-checks the credential, the device and the session on every request, picks
  * the session's sticky pool account, attaches that account's credential server-side and forwards to the provider's

@@ -60,7 +60,7 @@ export interface ProxyLimitedInput {
 }
 
 /**
- * The work-session side of the model proxy (07.18.1, D-05, D-09, D-11; ADR-0055). The proxy calls these inside its own
+ * The work-session side of the model proxy (07.18.1, D-05, D-09, D-11; ADR-0057). The proxy calls these inside its own
  * short tenant transaction (`withTenant({ organizationId: claims.org, userId: null })`), commits, and only then makes
  * the upstream call: no transaction is ever held across a stream.
  *

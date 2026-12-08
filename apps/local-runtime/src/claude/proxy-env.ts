@@ -1,4 +1,4 @@
-// 07.18.1 (D-04, D-06, ADR-0055): the environment a Claude Code process gets when its session runs through the API's
+// 07.18.1 (D-04, D-06, ADR-0057): the environment a Claude Code process gets when its session runs through the API's
 // model proxy. The account's own credential never reaches the device: the CLI runs in its gateway mode
 // (`ANTHROPIC_BASE_URL` = `<server>/api/v1/model-proxy/anthropic`, `ANTHROPIC_AUTH_TOKEN` = a per-session proxy
 // credential), and the proxy attaches the pool account's credential server-side.
@@ -11,7 +11,7 @@
 //   environment Claude Code itself was started with, and any process of the same OS user can read another one's
 //   environment (`/proc/<pid>/environ` on Linux, `ps eww` on macOS). So code a turn runs (a repository's tests or
 //   scripts, a prompt injection) can read the session's proxy credential and use the pool while that session is live.
-//   Accepted residual risk, bounded server-side (ADR-0055, "Residual risk"). Review clients CR-01 checked the pinned
+//   Accepted residual risk, bounded server-side (ADR-0057, "Residual risk"). Review clients CR-01 checked the pinned
 //   CLI (2.1.337 binary) for a way to keep the credential out of its environment: the `*_FILE_DESCRIPTOR` variables
 //   are undocumented internals (the gateway descriptor serves only `CLAUDE_CODE_USE_GATEWAY`, reads only a socket and
 //   is ignored when the CLI has an IPC channel), and an `apiKeyHelper` command can be run by that same code, so

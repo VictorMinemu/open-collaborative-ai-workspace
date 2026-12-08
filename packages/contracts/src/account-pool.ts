@@ -200,7 +200,7 @@ export type PoolScope = z.infer<typeof PoolScope>;
  *
  * `server_chatgpt` (07.18.1, D-03, D-08): a ChatGPT account signed in through the server's Sign in with ChatGPT flow,
  * sealed for the organization. The server is its only holder and refresher; it serves the Work Zone only through the
- * model proxy (ADR-0055).
+ * model proxy (ADR-0057).
  */
 export const PoolAccountKind = z.enum(["token", "device_slot", "cell_profile", "server_chatgpt"]);
 export type PoolAccountKind = z.infer<typeof PoolAccountKind>;
@@ -508,7 +508,7 @@ export const NO_POOL_ACCOUNT_TEXT = "No pool account is ready";
 const DEVICE_LOGIN_TEXT = "This device's login";
 
 /**
- * 07.18.1 (D-14, ADR-0055): the one sentence an admin sees next to the Claude pool in Settings › Account pool. It only
+ * 07.18.1 (D-14, ADR-0057): the one sentence an admin sees next to the Claude pool in Settings › Account pool. It only
  * informs: it never blocks, gates or toggles anything.
  */
 export const CLAUDE_POOL_TERMS_NOTE =

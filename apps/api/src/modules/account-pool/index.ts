@@ -149,7 +149,7 @@ export {
  * to the admin and the organization), the exchange through the egress guard, the token sealed by `addClaudeToken` or
  * `updatePoolAccount`. R3.2: a device sign-in also runs on a laptop the admin may use (`device.use`).
  *
- * 07.18.1 (D-03, D-08, ADR-0055): POST `/account-pool/chatgpt/server-sign-ins` and
+ * 07.18.1 (D-03, D-08, ADR-0057): POST `/account-pool/chatgpt/server-sign-ins` and
  * `/account-pool/chatgpt/server-sign-ins/complete` ("Connect a ChatGPT account for the Work Zone",
  * `chatgpt-server-sign-in.ts`) run the server's own Sign in with ChatGPT (the members' client, ADR-0017) for a
  * `server_chatgpt` account: the flow in Redis (10 min, GETDEL, bound to the admin and the organization), plan usage

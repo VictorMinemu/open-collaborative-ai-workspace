@@ -116,7 +116,7 @@ export class IdentityService {
   }
 
   /**
-   * 07.18.1 (D-04, ADR-0055): a 12-hour model-proxy credential for one session or one device's catalog, minted for the
+   * 07.18.1 (D-04, ADR-0057): a 12-hour model-proxy credential for one session or one device's catalog, minted for the
    * frame actually sent (never stored, never logged). A separate credential class from user and device tokens.
    */
   signModelProxyToken(input: ModelProxyTokenInput): Promise<ModelProxyCredential> {

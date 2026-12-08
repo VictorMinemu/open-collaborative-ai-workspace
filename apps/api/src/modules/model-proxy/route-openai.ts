@@ -34,7 +34,7 @@ function clientVersionQuery(req: FastifyRequest): string {
 }
 
 /**
- * The OpenAI side of the model proxy (07.18.1, D-03, D-05, D-07, D-09; ADR-0055), mounted at
+ * The OpenAI side of the model proxy (07.18.1, D-03, D-05, D-07, D-09; ADR-0057), mounted at
  * `/api/v1/model-proxy/openai` + `/v1` = Codex's custom-provider `base_url` on a proxy device. Requests run on the
  * session's server-held ChatGPT account, whose access token the server alone holds and refreshes (`auth.ts`). Only the
  * paths Codex uses for a turn exist here; anything else (`/v1/chat/completions`, `/v1/files`, `/v1/realtime`, other

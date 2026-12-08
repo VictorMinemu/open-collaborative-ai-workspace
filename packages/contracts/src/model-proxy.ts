@@ -3,7 +3,7 @@ import { Id, IsoDateTime } from "./common";
 import { RuntimeId } from "./session-events";
 
 /**
- * Phase 07.18.1 (D-01, D-04, ADR-0055): the model proxy's vocabulary. The API holds every account-pool credential and
+ * Phase 07.18.1 (D-01, D-04, ADR-0057): the model proxy's vocabulary. The API holds every account-pool credential and
  * attaches it server-side; a device reaches the provider only through `<server>/api/v1/model-proxy/<provider>` with a
  * per-session proxy credential minted at send time.
  *

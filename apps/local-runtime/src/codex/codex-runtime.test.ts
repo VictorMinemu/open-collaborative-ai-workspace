@@ -2937,7 +2937,7 @@ describe("CodexRuntime — the recorded browser-mcp turns replay through the ada
 });
 
 // ------------------------------------------------------------------------------------------------
-// 07.18.1 (D-04, D-07, ADR-0055): a session on a `proxy` account runs `codex app-server` against the API's model proxy
+// 07.18.1 (D-04, D-07, ADR-0057): a session on a `proxy` account runs `codex app-server` against the API's model proxy
 // with OpenAI's documented SIWC provider overrides (only `base_url` changed); no ChatGPT login and no slot.
 
 // A proxy-credential-shaped value joined at runtime, so no credential literal lives in the repo.

@@ -32,7 +32,7 @@ import { insertPoolAccount, type PoolAccountRow, type PoolPorts, poolDevices, to
 import { openPoolChatgptBundle, sealPoolChatgptBundle } from "./tokens";
 
 /**
- * "Connect a ChatGPT account for the Work Zone" (07.18.1, D-03, D-08, ADR-0055): an admin signs a ChatGPT account in
+ * "Connect a ChatGPT account for the Work Zone" (07.18.1, D-03, D-08, ADR-0057): an admin signs a ChatGPT account in
  * once, through the server's own Sign in with ChatGPT client (the one members use for AI chats, ADR-0017: same OAuth
  * helpers, same host id, same loopback paste), and the token bundle is sealed for the organization as a
  * `server_chatgpt` pool account (`pool_token`, AAD `poolTokenAad(org, accountId)` = `<orgId>:account_pool:<accountId>`,

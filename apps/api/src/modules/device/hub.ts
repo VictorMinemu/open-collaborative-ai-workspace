@@ -288,7 +288,7 @@ export type AccountSourcesProvider = (
 /** 07.18.1: how often every local proxy link gets a fresh `account.sources` (and catalog credential): 30 minutes. */
 export const ACCOUNT_SOURCES_REFRESH_MS = 30 * 60_000;
 
-/** Signs the device-scoped catalog credential of `account.sources` (the identity service, ADR-0055 D-04). */
+/** Signs the device-scoped catalog credential of `account.sources` (the identity service, ADR-0057 D-04). */
 export interface CatalogCredentialSigner {
   signModelProxyToken(input: {
     use: "catalog";
@@ -712,7 +712,7 @@ export class DeviceHub {
           // 07.18 (PD-04): written only from the device's own hello; a daemon without pool support stores null and
           // never gets a pool account.
           accountPoolVersion: hello.accountPool ?? null,
-          // 07.18.1 (D-02, ADR-0055): written only from the device's own hello; null (an older daemon) keeps the 07.18
+          // 07.18.1 (D-02, ADR-0057): written only from the device's own hello; null (an older daemon) keeps the 07.18
           // path, so that device never gets a proxy account or a `server_chatgpt` one.
           modelProxyVersion: hello.modelProxy ?? null,
           // 07.13 (D-19, PD-20): from the device's own hello only; absent (an older daemon) = no browser, and the API

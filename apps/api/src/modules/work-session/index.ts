@@ -92,7 +92,7 @@ export type { OrgQueueOptions, OrgTask } from "./org-queue";
 export { loadWorkZonePolicy } from "./policy";
 export { projectFacts } from "./projects";
 export { WORK_ZONE_PROPOSAL_RESOURCE, type WorkZoneProposalService } from "./proposals";
-// 07.18.1-10 (D-05, D-09, ADR-0055): what the model proxy asks about a proxied session, inside its own transaction.
+// 07.18.1-10 (D-05, D-09, ADR-0057): what the model proxy asks about a proxied session, inside its own transaction.
 export {
   createModelProxySessionPort,
   MOVED_TO_DEVICE_LOGIN,
@@ -155,7 +155,7 @@ export interface WorkSessionModule extends ApiModule {
    */
   botFiles: BotFiles;
   /**
-   * 07.18.1-10 (D-05, D-09, D-11; ADR-0055): the model proxy's view of a proxied session (`resolve`, read-only) and the
+   * 07.18.1-10 (D-05, D-09, D-11; ADR-0057): the model proxy's view of a proxied session (`resolve`, read-only) and the
    * one account rule when its sticky account cannot serve (`ensure`, the service's `ensureAccount` under the row lock).
    */
   proxyPort: ModelProxySessionPort;

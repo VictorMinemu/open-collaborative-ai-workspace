@@ -262,7 +262,7 @@ rules:
     severity: ERROR
     message: >-
       The model proxy, and the server code that holds a pool account's ChatGPT bundle, never log a request or response
-      body, a header map, an SSE chunk or a credential (07.18.1 D-10, ADR-0055). Log ids, status codes and error names
+      body, a header map, an SSE chunk or a credential (07.18.1 D-10, ADR-0057). Log ids, status codes and error names
       only.
     patterns:
       - pattern-inside: $LOG.$LEVEL(...)

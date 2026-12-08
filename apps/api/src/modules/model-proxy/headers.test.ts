@@ -9,7 +9,7 @@ import {
 } from "./headers";
 
 /**
- * Phase 07.18.1-10 (D-06, ADR-0055): the pure header rules of the Anthropic proxy. Upstream headers are rebuilt from
+ * Phase 07.18.1-10 (D-06, ADR-0057): the pure header rules of the Anthropic proxy. Upstream headers are rebuilt from
  * the client's minus a drop set, with the pool setup-token as the bearer and the OAuth beta appended; the answer passes
  * back an allow list only, so no upstream credential or cookie ever reaches the device.
  */

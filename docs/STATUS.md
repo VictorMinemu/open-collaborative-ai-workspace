@@ -678,7 +678,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
 
 - **07.18.1 Model proxy for the account pool (Phase 07.18.1):** a device with Claude Code and Codex installed and
   neither signed in runs Work Zone sessions on the organization's pool accounts. The CLIs talk to the API's model proxy,
-  which holds every account and attaches the session's account per request (ADR-0055, which supersedes six statements
+  which holds every account and attaches the session's account per request (ADR-0057, which supersedes six statements
   of ADR-0044 without editing it).
   - **Where:** the `model-proxy` API module (`/api/v1/model-proxy/anthropic/v1/messages`, `…/messages/count_tokens`,
     `…/v1/models`, `HEAD …/api/hello`; `/api/v1/model-proxy/openai/v1/responses`, `…/v1/models`; any other path a 404

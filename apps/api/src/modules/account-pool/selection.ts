@@ -179,7 +179,7 @@ export async function getPoolAccount(tx: Tx, id: string): Promise<PoolAccountRow
 }
 
 /**
- * The account as a stored command names it (PD-02): never the token. 07.18.1 (D-02, ADR-0055): a device that announced
+ * The account as a stored command names it (PD-02): never the token. 07.18.1 (D-02, ADR-0057): a device that announced
  * the model proxy gets the `proxy` form; its credential (a model-proxy JWT) is minted when the frame is sent and added
  * to that sent copy only.
  */

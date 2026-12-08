@@ -8,7 +8,7 @@ import { invite, pairDevice } from "../../testing-workzone";
 import { serverChatgptAccessToken } from "../account-pool";
 
 /**
- * Phase 07.18.1-12 (D-03, D-05, D-07, D-09, PROXY-02, PROXY-04; ADR-0055) on a real PostgreSQL + Redis, the full API,
+ * Phase 07.18.1-12 (D-03, D-05, D-07, D-09, PROXY-02, PROXY-04; ADR-0057) on a real PostgreSQL + Redis, the full API,
  * the fake Sign in with ChatGPT issuer and the fake OpenAI Responses upstream: a not-signed-in proxy device's Codex
  * request reaches `https://api.openai.com/v1/responses` (the fake) through the API's model proxy on the organization's
  * server-held ChatGPT account, byte-identical, and streams back in order. The server is the account's only holder and

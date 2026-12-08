@@ -16,7 +16,7 @@
 //   slot's tokens stay in its `auth.json`, written and refreshed by Codex only; this adapter never reads it.
 //   OPENAI_API_KEY / CODEX_API_KEY are stripped from the child environment unless `useApiKey` is set, and always for a
 //   slot session (subscriptions first). OCW_* never reaches Codex.
-// - the model proxy (07.18.1 D-04, D-07, ADR-0055): a session on a `proxy` account runs its app-server with the SIWC
+// - the model proxy (07.18.1 D-04, D-07, ADR-0057): a session on a `proxy` account runs its app-server with the SIWC
 //   provider overrides of `proxy-args.ts` (only `base_url` changed to the API's proxy) and the per-session proxy
 //   credential in the child env only: no ChatGPT login, no `CODEX_HOME` slot, no websockets, never a service tier,
 //   no rate-limit read and no limit or usage signal (the proxy owns them, Pitfall 4). A fresh credential is applied

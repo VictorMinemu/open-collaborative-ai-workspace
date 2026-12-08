@@ -9,7 +9,7 @@ import { invite, pairDevice } from "../../testing-workzone";
 import { createTokenService } from "../identity/jwt";
 
 /**
- * Phase 07.18.1-10 (D-04, D-05, D-11, PROXY-04; ADR-0055) on a real PostgreSQL + Redis, the full API and the fake
+ * Phase 07.18.1-10 (D-04, D-05, D-11, PROXY-04; ADR-0057) on a real PostgreSQL + Redis, the full API and the fake
  * Anthropic upstream: every stale, foreign or misused credential is refused before any upstream call, in the shape
  * Claude Code shows as an error (Anthropic's envelope), and only the documented upstream paths exist.
  */

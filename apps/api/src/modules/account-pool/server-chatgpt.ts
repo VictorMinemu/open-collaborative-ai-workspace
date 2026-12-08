@@ -18,7 +18,7 @@ import type { PoolAccountRow } from "./store";
 import { openPoolChatgptBundle, poolTokenAad, sealPoolChatgptBundle, wipePoolChatgptBundle } from "./tokens";
 
 /**
- * The organization's server-held ChatGPT accounts (07.18.1, D-03, D-08, ADR-0055). The server is the ONLY holder and
+ * The organization's server-held ChatGPT accounts (07.18.1, D-03, D-08, ADR-0057). The server is the ONLY holder and
  * refresher of a `server_chatgpt` account's Sign in with ChatGPT token bundle: Codex on every device reaches it only
  * through the model proxy, which asks `serverChatgptAccessToken` for the access token. The refresh is the members' own
  * serialized refresher (`refreshPlanTokenSerialized`: Redis `SET NX` + row lock, one refresher across instances), run

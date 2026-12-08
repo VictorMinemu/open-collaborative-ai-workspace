@@ -6,7 +6,7 @@ import { type ModelProxyStack, startModelProxyStack } from "../../testing-model-
 import { invite, pairDevice } from "../../testing-workzone";
 
 /**
- * Phase 07.18.1-13 (D-10, PROXY-06; ADR-0018's rule, ADR-0055) on a real PostgreSQL + Redis, the full API and the
+ * Phase 07.18.1-13 (D-10, PROXY-06; ADR-0018's rule, ADR-0057) on a real PostgreSQL + Redis, the full API and the
  * in-process fake Anthropic upstream: every generation the model proxy forwards writes exactly one `ai_usage_records`
  * row of kind `work_zone`, attributed to the session and the person whose prompt is running, with ids and numbers only.
  */

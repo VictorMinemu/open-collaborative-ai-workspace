@@ -31,7 +31,7 @@ export interface ProxyUsageInput {
 
 /**
  * One `ai_usage_records` row of kind `work_zone` per upstream generation of a proxied Work Zone session (07.18.1, D-10;
- * ADR-0018's rule, ADR-0055): the session, the pool account, the requester, the model id and the counts the stream
+ * ADR-0018's rule, ADR-0057): the session, the pool account, the requester, the model id and the counts the stream
  * reported; `estimated` when the stream ended before the provider said it finished (a cut stream). Ids, enums and
  * integers only: never a prompt, an output, a tool argument or a header. Written in its own short tenant transaction
  * after the stream ended (no transaction is ever held across a stream), idempotent on `(subject_id, kind)`. No cost and

@@ -38,7 +38,7 @@ function limitQuery(req: FastifyRequest): string {
 }
 
 /**
- * The Anthropic side of the model proxy (07.18.1, D-01, D-05, D-06; ADR-0055), mounted at
+ * The Anthropic side of the model proxy (07.18.1, D-01, D-05, D-06; ADR-0057), mounted at
  * `/api/v1/model-proxy/anthropic` = Claude Code's `ANTHROPIC_BASE_URL` on a proxy device. Only the upstream paths Claude
  * Code uses exist here; anything else answers 404 `not_found_error` and never reaches upstream:
  *

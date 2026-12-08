@@ -69,7 +69,7 @@ export const DEVICE_LINK_PROTOCOL_VERSION = 1;
 export const DEVICE_ACCOUNT_POOL_VERSION = 1;
 
 /**
- * Phase 07.18.1 (D-02, D-04, ADR-0055): the model proxy version a daemon announces in `hello.modelProxy`. The API sends
+ * Phase 07.18.1 (D-02, D-04, ADR-0057): the model proxy version a daemon announces in `hello.modelProxy`. The API sends
  * a `proxy` session account or an `account.sources` frame only to a device whose hello carried it; an older daemon
  * keeps the 07.18 path (its own login, a setup-token or a device slot).
  */
@@ -255,7 +255,7 @@ export const HelloFrame = z.object({
    */
   promptFiles: z.literal(DEVICE_PROMPT_FILES_VERSION).optional(),
   /**
-   * 07.18.1 (D-02, ADR-0055): `DEVICE_MODEL_PROXY_VERSION` when the daemon can run a session through the API's model
+   * 07.18.1 (D-02, ADR-0057): `DEVICE_MODEL_PROXY_VERSION` when the daemon can run a session through the API's model
    * proxy. Optional so every 07.18 hello still parses (absent = the API never sends that device a `proxy` account or an
    * `account.sources` frame).
    */

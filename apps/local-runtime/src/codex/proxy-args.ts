@@ -1,4 +1,4 @@
-// 07.18.1 (D-04, D-07, ADR-0055): how a Codex session runs through the API's model proxy. The arguments are OpenAI's
+// 07.18.1 (D-04, D-07, ADR-0057): how a Codex session runs through the API's model proxy. The arguments are OpenAI's
 // documented Sign in with ChatGPT configuration for `codex app-server`
 // (developers.openai.com/siwc/token-sharing-open-source/codex-app-server) with only `base_url` changed to the proxy's
 // (`<server>/api/v1/model-proxy/openai/v1`): a custom provider on the Responses wire API that reads its bearer from
@@ -18,7 +18,7 @@
 // close it: the variable stays in the app-server's own environment, which any process of the same OS user can read
 // (`/proc/<pid>/environ`, `ps eww`), so code a turn runs can read the session's proxy credential while the session is
 // live. Codex reads a provider's bearer only from `env_key` or a command (`auth`), which that code could run too.
-// Accepted residual risk, bounded server-side (ADR-0055, "Residual risk"). Never in a process argument, a log line or
+// Accepted residual risk, bounded server-side (ADR-0057, "Residual risk"). Never in a process argument, a log line or
 // a file.
 
 import { RuntimeError } from "../runtime.js";

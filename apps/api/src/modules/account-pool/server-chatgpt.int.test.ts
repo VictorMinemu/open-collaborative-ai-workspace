@@ -14,7 +14,7 @@ import {
 } from "./index";
 
 /**
- * 07.18.1-08 (D-03, D-08, ADR-0055): the organization's server-held ChatGPT accounts. An admin signs a ChatGPT account
+ * 07.18.1-08 (D-03, D-08, ADR-0057): the organization's server-held ChatGPT accounts. An admin signs a ChatGPT account
  * in once through the server's Sign in with ChatGPT flow (the same OAuth client as a member's own sign-in, ADR-0017);
  * the token bundle is sealed for the organization (`<org>:account_pool:<accountId>`) and listed as a `server_chatgpt`
  * pool account. Real PostgreSQL + Redis and the in-process fake SIWC server; no real OpenAI endpoint is ever reached,

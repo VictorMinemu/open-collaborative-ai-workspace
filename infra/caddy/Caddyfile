@@ -25,7 +25,7 @@
 {$OCW_SITE_ADDRESS:localhost} {
 	import tls-{$OCW_PROXY_TLS:auto}
 
-	# Compression for everything except the model proxy (07.18.1, ADR-0055, Pitfall 2): Claude Code and Codex stream
+	# Compression for everything except the model proxy (07.18.1, ADR-0057, Pitfall 2): Claude Code and Codex stream
 	# their turns from /api/v1/model-proxy/* as SSE, and every event must reach the CLI as it is written. Excluding the
 	# path is deterministic (it does not rely on Caddy honouring the API's `cache-control: no-transform`); reverse_proxy
 	# itself flushes `text/event-stream` immediately. The release gate's `model-proxy-route` step checks both.

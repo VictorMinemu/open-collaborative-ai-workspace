@@ -7,7 +7,7 @@ import { invite, pairDevice } from "../../testing-workzone";
 import { poolTokenAad } from "../account-pool/tokens";
 
 /**
- * Phase 07.18.1-07 (D-02, D-04, D-05, D-08, D-09, D-11; ADR-0055) on a real PostgreSQL + Redis and the full API: a
+ * Phase 07.18.1-07 (D-02, D-04, D-05, D-08, D-09, D-11; ADR-0057) on a real PostgreSQL + Redis and the full API: a
  * device that announced the model proxy starts pool sessions holding only a per-session model-proxy JWT, minted for the
  * frame actually sent and never stored; every device without the announcement keeps the exact 07.18 frames.
  */

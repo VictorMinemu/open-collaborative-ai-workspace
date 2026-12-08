@@ -8,7 +8,7 @@ import { type ModelProxyStack, startModelProxyStack } from "../../testing-model-
 import { invite, pairDevice } from "../../testing-workzone";
 
 /**
- * Phase 07.18.1-10 (D-01, D-05, D-06, D-09, D-10; ADR-0055) on a real PostgreSQL + Redis, the full API and the
+ * Phase 07.18.1-10 (D-01, D-05, D-06, D-09, D-10; ADR-0057) on a real PostgreSQL + Redis, the full API and the
  * in-process fake Anthropic upstream: a not-signed-in proxy device's Claude Code request reaches Anthropic through the
  * API's model proxy on the session's pool setup-token, byte-identical, and streams back unbuffered.
  */

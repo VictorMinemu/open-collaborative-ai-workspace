@@ -1105,7 +1105,7 @@ GRANT EXECUTE ON FUNCTION app.due_bot_tasks(integer, timestamptz) TO ocw_app;
 -- - `due_chatgpt_plan_credentials`: members' own ChatGPT sign-ins (ADR-0017) still usable (`connected` or
 --   `plan_usage_disabled`) with a sealed secret, untouched for 3 days or whose access token expires within 24 hours,
 --   oldest first (the `chatgpt_plan.keepalive_tick` sends one job per credential; the refresh stays serialized).
--- - `due_server_chatgpt_accounts` (07.18.1 D-03, D-08; ADR-0055): live, enabled `server_chatgpt` pool accounts still
+-- - `due_server_chatgpt_accounts` (07.18.1 D-03, D-08; ADR-0057): live, enabled `server_chatgpt` pool accounts still
 --   `ok` whose last refresh (else `created_at`) is 3 days old or whose access token expires within 24 hours, oldest
 --   first (the server refreshes the sealed token bundle itself, one job per account; never a model call).
 CREATE OR REPLACE FUNCTION app.pool_keepalive_orgs(p_limit integer, p_now timestamptz)

@@ -1491,7 +1491,7 @@ export const devices = appSchema.table(
      */
     promptFilesVersion: integer("prompt_files_version"),
     /**
-     * Phase 07.18.1 (D-02, ADR-0055): the model proxy version the daemon supports (`hello.modelProxy`); null = a daemon
+     * Phase 07.18.1 (D-02, ADR-0057): the model proxy version the daemon supports (`hello.modelProxy`); null = a daemon
      * on the 07.18 path, which never gets a proxy account or a `server_chatgpt` account. Written only from the device's
      * own hello, never from a web route.
      */
@@ -2749,7 +2749,7 @@ export const aiUsageRecords = appSchema.table(
      * `subject_id` they were made for (the automation run, the work session) instead of a generation and conversation.
      */
     /**
-     * Phase 07.18.1 (D-10, ADR-0055): `work_zone` is one record per upstream generation of a proxied Work Zone request
+     * Phase 07.18.1 (D-10, ADR-0057): `work_zone` is one record per upstream generation of a proxied Work Zone request
      * (recorded, not billed). Its `subject_id` is a server-minted id per upstream request, it carries the work session
      * and the pool account it ran on, and never any content.
      */

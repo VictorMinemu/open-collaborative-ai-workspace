@@ -1359,7 +1359,7 @@ export class Daemon {
       isolatedServer: this.reportedIsolated,
       // 07.18 (PD-04): this daemon can run a session on a pool account.
       accountPool: DEVICE_ACCOUNT_POOL_VERSION,
-      // 07.18.1 (D-02, ADR-0055): and through the API's model proxy (a `proxy` account, `account.sources`). Review
+      // 07.18.1 (D-02, ADR-0057): and through the API's model proxy (a `proxy` account, `account.sources`). Review
       // clients WR-06: only when every installed CLI meets the version the proxy path was verified on; until then the
       // server keeps the 07.18 path for this device.
       ...(this.runtimesReadyForModelProxy(runtimes) ? { modelProxy: DEVICE_MODEL_PROXY_VERSION } : {}),

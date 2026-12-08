@@ -100,7 +100,7 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-02: fake upstream behaviours are per fake instance, keyed by the bearer's SHA-256; test upstream overrides use egress test host names (fake-anthropic / fake-openai)
 - [Phase 07.18.1]: 07.18.1-03: egress stream policy (headers + idle timeouts, no deadline, no cap); invalid policy is RangeError; undici phase timeouts map to timeout
 - [Phase 07.18.1]: 07.18.1-03: Semgrep identifier checks use a value-position pattern-regex, never bare identifier patterns (prefilter, rules.sql)
-- [Phase 07.18.1]: ADR-0055 supersedes six named ADR-0044 statements (never a proxy, Codex on the device, setup-token to proxy-capable devices); ADR-0044 untouched
+- [Phase 07.18.1]: ADR-0057 supersedes six named ADR-0044 statements (never a proxy, Codex on the device, setup-token to proxy-capable devices); ADR-0044 untouched
 - [Phase 07.18.1]: D-14 on record: the organization running the pool accepts Anthropic's suspension-without-notice risk; CLAUDE_POOL_TERMS_NOTE, no blocking, no toggle
 - [Phase 07.18.1]: 07.18.1-05: due_server_chatgpt_accounts uses coalesce(last_refresh_at, created_at) for the 3-day idle rule
 - [Phase 07.18.1]: 07.18.1-05: AI chat usage report excludes work_zone rows in SQL; Work Zone pool usage is recorded, not billed

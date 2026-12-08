@@ -30,7 +30,7 @@ import { AddClaudeAccountDialog } from "./add-claude-account-dialog";
 
 /**
  * Per provider: the section's title, what kind of subscription it holds, one line under it, and its empty state.
- * Claude's line is the contract's D-14 sentence (ADR-0055): it informs only, never blocks or toggles anything.
+ * Claude's line is the contract's D-14 sentence (ADR-0057): it informs only, never blocks or toggles anything.
  */
 const PROVIDER_COPY: Record<
   PoolProvider,

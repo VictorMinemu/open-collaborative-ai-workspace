@@ -466,7 +466,7 @@ export async function buildApp(
       onChange: (tx, change) => notifyCellOfPoolChange(core, tx, change),
     }),
     workSession, // B3 (built above)
-    // Phase 07.18.1 (ADR-0055, D-01, D-05): the model proxy a proxy device's CLIs reach the providers through, on the
+    // Phase 07.18.1 (ADR-0057, D-01, D-05): the model proxy a proxy device's CLIs reach the providers through, on the
     // session's pool account; the work-session module answers whether a proxied session is live and on which account.
     createModelProxyModule(core, { sessions: workSession.proxyPort }),
     workBrowser.module, // Phase 07.13: the Work Zone browser (built above)

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestDatabase, type TestDatabase } from "./testing";
 
 /**
- * Phase 07.18.1 (D-02, D-03, D-08, D-10; ADR-0055): the storage of the model proxy. The additive `model_proxy`
+ * Phase 07.18.1 (D-02, D-03, D-08, D-10; ADR-0057): the storage of the model proxy. The additive `model_proxy`
  * migration adds the `server_chatgpt` pool kind (a ChatGPT sign-in the server holds, sealed like a pool token),
  * `app.devices.model_proxy_version` (the device's proxy capability) and the `work_zone` usage shape on
  * `app.ai_usage_records` (one append-only row per upstream generation of a proxied Work Zone request). Seeded and checked
