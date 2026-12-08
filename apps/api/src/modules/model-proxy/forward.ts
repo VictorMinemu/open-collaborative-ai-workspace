@@ -5,6 +5,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { type Egress, type EgressPolicy, EgressRefusedError } from "../../lib/egress";
 import { type ProxyCaller, proxyRefusal, sendRefusal } from "./auth";
 import { passBackHeaders } from "./headers";
+import { createSseUsageParser, MAX_JSON_USAGE_BYTES, type ProxyUsage, usageFromJsonBody } from "./sse-usage";
 
 /**
  * The model proxy's upstream call (07.18.1, D-01, D-06; RESEARCH §4, Code Example 2).
@@ -19,6 +20,8 @@ import { passBackHeaders } from "./headers";
  *   compresses or buffers SSE.
  * - No database transaction is open here: the caller authenticated and committed first.
  * - Nothing here logs a body, a header map, an SSE line or a credential; only ids, a status and an egress code.
+ * - A generation route (`usage`) tees a 2xx answer into the usage parser (D-10, plan 13): every chunk passes to the
+ *   client unchanged and unawaited; the usage is handed to `usage.record` once, after the body ended, was cut or failed.
  */
 
 /** The stream policy every model-proxy upstream call uses. */
@@ -28,8 +31,8 @@ export const MODEL_PROXY_STREAM_POLICY: EgressPolicy = {
 };
 
 /**
- * A hook on the upstream answer, for plan 13 (usage records and limit signals). Today no route passes one. Its methods
- * see bytes and the upstream status only; they must never log or store them (D-10), and must not throw.
+ * A hook on the upstream answer (limit signals, plan 16; usage is the `usage` input's tee). Its methods see bytes and
+ * the upstream status only; they must never log or store them (D-10), and must not throw.
  */
 export interface StreamObserver {
   /** The upstream answered (before any byte reached the client). */
@@ -55,6 +58,107 @@ export interface ForwardInput {
   req: FastifyRequest;
   reply: FastifyReply;
   observer?: StreamObserver;
+  /** A generation route's usage sink (`/v1/messages`, `/v1/responses` on a session credential); absent elsewhere. */
+  usage?: ForwardUsage;
+}
+
+/** Where a generation's usage goes (`recordProxyUsage`); called at most once per request, after the body ended. */
+export interface ForwardUsage {
+  sessionId: string;
+  record(usage: ProxyUsage | null): Promise<unknown>;
+}
+
+/**
+ * The usage tee of one 2xx answer: an SSE answer feeds the incremental parser, a JSON answer is collected up to
+ * `MAX_JSON_USAGE_BYTES` (a larger one is not counted, and stops being collected), anything else is not counted. The
+ * end, a cut and a failure each hand the usage over exactly once (`recorded`); a failed write logs the session id and
+ * an error code only. Never throws into the response stream.
+ */
+function usageObserver(
+  provider: ModelProxyProvider,
+  headers: Headers,
+  sink: ForwardUsage,
+  req: FastifyRequest,
+): StreamObserver | null {
+  const type = (headers.get("content-type") ?? "").toLowerCase();
+  let recorded = false;
+  const finish = (read: () => ProxyUsage | null) => {
+    if (recorded) return;
+    recorded = true;
+    let usage: ProxyUsage | null = null;
+    try {
+      usage = read();
+    } catch {
+      usage = null;
+    }
+    sink.record(usage).catch((err: unknown) => {
+      req.log.warn(
+        { sessionId: sink.sessionId, code: (err as { code?: unknown } | null)?.code ?? null },
+        "model proxy usage not recorded",
+      );
+    });
+  };
+  if (type.startsWith("text/event-stream")) {
+    const parser = createSseUsageParser(provider);
+    let broken = false;
+    return {
+      onChunk(chunk) {
+        if (broken) return;
+        try {
+          parser.push(chunk);
+        } catch {
+          broken = true;
+        }
+      },
+      onEnd() {
+        finish(() => (broken ? null : parser.end()));
+      },
+    };
+  }
+  if (type.startsWith("application/json")) {
+    let parts: Uint8Array[] = [];
+    let size = 0;
+    let over = false;
+    return {
+      onChunk(chunk) {
+        if (over) return;
+        size += chunk.length;
+        if (size > MAX_JSON_USAGE_BYTES) {
+          over = true;
+          parts = [];
+          return;
+        }
+        parts.push(chunk);
+      },
+      onEnd(outcome) {
+        finish(() =>
+          over || outcome !== "completed" ? null : usageFromJsonBody(provider, Buffer.concat(parts, size)),
+        );
+        parts = [];
+      },
+    };
+  }
+  return null;
+}
+
+/** Both hooks, the route's first; each method runs only when one of them has it. */
+function bothObservers(a: StreamObserver | undefined, b: StreamObserver | null): StreamObserver | undefined {
+  if (!b) return a;
+  if (!a) return b;
+  return {
+    onResponse(status, headers) {
+      a.onResponse?.(status, headers);
+      b.onResponse?.(status, headers);
+    },
+    onChunk(chunk) {
+      a.onChunk?.(chunk);
+      b.onChunk?.(chunk);
+    },
+    onEnd(outcome) {
+      a.onEnd?.(outcome);
+      b.onEnd?.(outcome);
+    },
+  };
 }
 
 /**
@@ -62,7 +166,7 @@ export interface ForwardInput {
  * (the stream continues after that). An egress refusal before the upstream answered → 502 in the provider's envelope.
  */
 export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply> {
-  const { req, reply, provider, caller, observer } = input;
+  const { req, reply, provider, caller } = input;
   const abort = new AbortController();
   const onClose = () => {
     if (!reply.raw.writableFinished) abort.abort();
@@ -93,6 +197,11 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
       proxyRefusal(provider, 502, "api_error", "The model provider could not be reached. Try again."),
     );
   }
+  const ok = upstream.status >= 200 && upstream.status < 300;
+  const observer = bothObservers(
+    input.observer,
+    ok && input.usage ? usageObserver(provider, upstream.headers, input.usage, req) : null,
+  );
   observer?.onResponse?.(upstream.status, upstream.headers);
   reply.status(upstream.status);
   for (const [name, value] of Object.entries(passBackHeaders(upstream.headers, provider))) {
@@ -107,7 +216,7 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
   }
   let ended = false;
   let body = upstream.body;
-  if (observer?.onChunk || observer?.onEnd) {
+  if (observer && (observer.onChunk || observer.onEnd)) {
     body = body.pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, controller) {

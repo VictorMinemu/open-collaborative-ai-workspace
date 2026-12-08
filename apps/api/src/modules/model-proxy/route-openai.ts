@@ -12,6 +12,7 @@ import {
 import { forwardUpstream } from "./forward";
 import { openaiUpstreamHeaders } from "./headers";
 import { registerProxyScope } from "./scope";
+import { proxyUsageSink } from "./usage";
 
 /**
  * The fixed OpenAI base (D-07, upstream (a)): the official Sign in with ChatGPT route for plan usage, never the ChatGPT
@@ -55,6 +56,8 @@ export function registerOpenaiProxyRoutes(app: App, core: Core, deps: ProxyAuthD
       uses: readonly ModelProxyUse[],
       method: "GET" | "POST",
       path: string,
+      /** A generation route: its usage is recorded (D-10). */
+      generation = false,
     ) => {
       const caller = await authenticateProxyRequest(deps, req, "openai", uses);
       if (caller instanceof ProxyRefusal) return sendRefusal(reply, caller);
@@ -65,6 +68,7 @@ export function registerOpenaiProxyRoutes(app: App, core: Core, deps: ProxyAuthD
           proxyRefusal("openai", 400, "invalid_request_error", "The request body must be JSON."),
         );
       }
+      const usage = generation ? proxyUsageSink(core, caller, "openai") : undefined;
       return forwardUpstream({
         egress,
         provider: "openai",
@@ -75,11 +79,12 @@ export function registerOpenaiProxyRoutes(app: App, core: Core, deps: ProxyAuthD
         ...(Buffer.isBuffer(body) ? { body } : {}),
         req,
         reply,
+        ...(usage ? { usage } : {}),
       });
     };
 
     scope.post("/v1/responses", routeOptions(), (req, reply) =>
-      forward(req, reply, SESSION, "POST", "/responses"),
+      forward(req, reply, SESSION, "POST", "/responses", true),
     );
     scope.get("/v1/models", { ...routeOptions(), exposeHeadRoute: false }, (req, reply) =>
       forward(req, reply, SESSION_OR_CATALOG, "GET", `/models${clientVersionQuery(req)}`),

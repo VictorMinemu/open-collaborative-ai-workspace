@@ -1,6 +1,6 @@
 import { type ModelProxyTokenClaims, POOL_PROVIDER_OF_RUNTIME, type RuntimeId } from "@ocw/contracts";
-import { devices, type Tx, workSessions } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { devices, type Tx, workPrompts, workSessions } from "@ocw/db";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   type AccountPoolPort,
   noAccountSentence,
@@ -21,8 +21,13 @@ export interface ProxySession {
   sessionId: string;
   deviceId: string;
   runtime: RuntimeId;
-  /** The session's owner (usage attribution, plan 13). */
+  /** The session's owner. */
   createdBy: string;
+  /**
+   * Whom this request's usage is attributed to (D-10, plan 13), read when the request arrived: the author of the
+   * session's running prompt, else the owner (`requesterOf`).
+   */
+  requesterUserId: string;
   poolAccountId: string;
   account: PoolAccountRow | null;
   usable: boolean;
@@ -49,6 +54,34 @@ export type ProxyEnsureResult = { row: PoolAccountRow } | { none: true; message:
 export interface ModelProxySessionPort {
   resolve(tx: Tx, claims: ModelProxyTokenClaims): Promise<ProxySession | null>;
   ensure(tx: Tx, sessionId: string): Promise<ProxyEnsureResult>;
+  /** The person a proxied request of the session is attributed to (D-10): see `requesterOf`. */
+  requesterOf(tx: Tx, sessionId: string): Promise<string | null>;
+}
+
+/**
+ * The person a proxied model request of a session is done for (D-10, ADR-0018's "the asker pays" rule, recorded here):
+ * the author of the session's newest prompt that is `dispatched` or `running` (a member's prompt in a shared session
+ * is theirs), else the session's owner (`created_by`). Null only when the session is not visible in this tenant.
+ */
+export async function requesterOf(tx: Tx, sessionId: string): Promise<string | null> {
+  const [prompt] = await tx
+    .select({ authorUserId: workPrompts.authorUserId })
+    .from(workPrompts)
+    .where(
+      and(eq(workPrompts.workSessionId, sessionId), inArray(workPrompts.status, ["dispatched", "running"])),
+    )
+    .orderBy(
+      desc(sql`coalesce(${workPrompts.dispatchedAt}, ${workPrompts.createdAt})`),
+      desc(workPrompts.position),
+    )
+    .limit(1);
+  if (prompt) return prompt.authorUserId;
+  const [session] = await tx
+    .select({ createdBy: workSessions.createdBy })
+    .from(workSessions)
+    .where(eq(workSessions.id, sessionId))
+    .limit(1);
+  return session?.createdBy ?? null;
 }
 
 /** The sentence a proxied request gets when its session moved to the device's own login (D-11). */
@@ -105,6 +138,7 @@ export function createModelProxySessionPort(
         deviceId: row.deviceId,
         runtime: row.runtime,
         createdBy: row.createdBy,
+        requesterUserId: (await requesterOf(tx, row.id)) ?? row.createdBy,
         poolAccountId: row.poolAccountId,
         account,
         usable,
@@ -126,5 +160,7 @@ export function createModelProxySessionPort(
       if (!row) return { none: true, message: noAccountSentence(null) };
       return { row };
     },
+
+    requesterOf,
   };
 }

@@ -13,6 +13,7 @@ import {
 import { forwardUpstream } from "./forward";
 import { anthropicUpstreamHeaders } from "./headers";
 import { registerProxyScope } from "./scope";
+import { proxyUsageSink } from "./usage";
 
 export { MODEL_PROXY_BODY_LIMIT } from "./scope";
 
@@ -58,6 +59,8 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
       uses: readonly ModelProxyUse[],
       method: "GET" | "POST",
       path: string,
+      /** A generation route: its usage is recorded (D-10). */
+      generation = false,
     ) => {
       const caller = await authenticateProxyRequest(deps, req, "anthropic", uses);
       if (caller instanceof ProxyRefusal) return sendRefusal(reply, caller);
@@ -68,6 +71,7 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
           proxyRefusal("anthropic", 400, "invalid_request_error", "The request body must be JSON."),
         );
       }
+      const usage = generation ? proxyUsageSink(core, caller, "anthropic") : undefined;
       return forwardUpstream({
         egress,
         provider: "anthropic",
@@ -78,11 +82,12 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
         ...(Buffer.isBuffer(body) ? { body } : {}),
         req,
         reply,
+        ...(usage ? { usage } : {}),
       });
     };
 
     scope.post("/v1/messages", routeOptions(), (req, reply) =>
-      forward(req, reply, SESSION, "POST", `/v1/messages${betaQuery(req)}`),
+      forward(req, reply, SESSION, "POST", `/v1/messages${betaQuery(req)}`, true),
     );
     scope.post("/v1/messages/count_tokens", routeOptions(), (req, reply) =>
       forward(req, reply, SESSION, "POST", `/v1/messages/count_tokens${betaQuery(req)}`),
