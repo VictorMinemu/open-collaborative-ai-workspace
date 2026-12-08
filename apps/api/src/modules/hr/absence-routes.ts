@@ -66,6 +66,12 @@ import { loadTimePerson, ownTimePerson, type TimePerson } from "./corrections";
 /** PD-07: absence writes a member may make in a minute. */
 export const HR_ABSENCE_WRITES_PER_MINUTE = 20;
 
+/**
+ * LO-07: previews a member may ask for in a minute. The form previews on every date or type change, so the preview has
+ * its own, larger budget and never uses up the one Send needs.
+ */
+export const HR_ABSENCE_PREVIEWS_PER_MINUTE = 120;
+
 const noRecord = () => notFound("You have no HR record in this workspace", "no_record");
 const personNotFound = () => notFound("Person not found", "person_not_found");
 
@@ -136,6 +142,13 @@ export function registerHrAbsenceRoutes(
     keyGenerator: (req: FastifyRequest) => `hr-absence:${req.auth?.userId ?? req.ip}`,
   });
 
+  // LO-07: the preview writes nothing and has its own key.
+  const previewLimit = app.rateLimit({
+    max: HR_ABSENCE_PREVIEWS_PER_MINUTE,
+    timeWindow: "1 minute",
+    keyGenerator: (req: FastifyRequest) => `hr-absence-preview:${req.auth?.userId ?? req.ip}`,
+  });
+
   // D-29, D-33: the caller's own balances and time off of a balance year.
   app.get(
     "/hr/absences/mine",
@@ -190,7 +203,7 @@ export function registerHrAbsenceRoutes(
     "/hr/absences/preview",
     {
       ...user,
-      preHandler: writeLimit,
+      preHandler: previewLimit,
       schema: { tags, body: HrAbsenceCreate, response: { 200: HrAbsencePreview } },
     },
     async (req, reply) => {

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
 import { addMember, addPerson, type HrStack, setupHr, startHrStack } from "../../testing-hr";
+import { HR_ABSENCE_WRITES_PER_MINUTE } from "./absence-routes";
 import { openAbsenceDecision, proposeAbsence } from "./absences";
 import { TAINTED_WARNING } from "./change-kind";
 import { ABSENCE_WAITING_TEXT, absenceDecidedText } from "./time-text";
@@ -448,6 +449,20 @@ describe("balances per policy (D-29, D-41, PD-13, PD-14)", () => {
       }),
     ]);
     expect(await rows("select count(*)::int as n from app.hr_absences")).toEqual(before);
+  });
+
+  it("trying dates in the preview never uses up the budget Send needs (07.20 LO-07)", async () => {
+    const lia = await hrMember("Lia Thorne", latamId);
+    const body = { typeKey: "vacation", from: "2031-06-02", to: "2031-06-03" };
+    for (let i = 0; i < HR_ABSENCE_WRITES_PER_MINUTE + 5; i++) {
+      const res = await lia.client.request("POST", "/api/v1/hr/absences/preview", body);
+      expect(res.status, `preview ${i}: ${JSON.stringify(res.body)}`).toBe(200);
+    }
+    const sent = await requestOff(lia.client, body);
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    // Withdrawn again, so the managers' list below stays Ana's.
+    const id = (sent.body as Json).id as string;
+    expect((await lia.client.request("POST", `/api/v1/hr/absences/${id}/cancel`)).status).toBe(200);
   });
 });
 
