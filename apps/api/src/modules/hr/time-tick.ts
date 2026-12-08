@@ -6,6 +6,7 @@ import type { OnlineSet } from "../realtime";
 import { policyQuestionRef } from "./absence-policies";
 import { liveHrAgentId } from "./access";
 import { loadClockDays } from "./clock";
+import { queueMonthTails } from "./reconcile";
 import { dailyDigest, unsetVacationPolicies } from "./time-digest";
 import { loadTimeFacts } from "./time-load";
 import { absencePolicyText, unclosedDayText } from "./time-text";
@@ -13,10 +14,12 @@ import { localDateOf, localNow, localTimeOf, personZone } from "./time-zone";
 
 /**
  * Phase 07.20 (D-04, D-05, D-26, D-27, PD-04, PD-21 … PD-23; ADR-0055): `hr.time_tick`, every 15 minutes (once across
- * replicas). It reads the organizations with an HR agent through `app.due_hr_time_orgs` (SECURITY DEFINER, ids only)
+ * replicas). It reads the organizations with HR settings through `app.due_hr_time_orgs` (SECURITY DEFINER, ids only)
  * and handles each in its own user-less tenant transaction; one organization's failure is logged with the error name
- * only and never stops the others. Two passes per organization:
+ * only and never stops the others. Per organization:
  *
+ * 0. Review CR-01: the tails of confirmed months whose cutoff fell before their last day are sent to reconciliation
+ *    once the month is over (`queueMonthTails`), with or without an HR agent. The passes below need a live agent.
  * 1. The morning check: for every active person with an account whose local time (their zone, else the
  *    organization's) has reached the organization's `time_check_time`, each day of the last week up to their yesterday
  *    whose session is still open (PD-04: a session of yesterday under 16 h old is still live, a night shift) becomes
@@ -61,6 +64,8 @@ export interface HrTimeTickResult {
   digests: number;
   /** Missing-allowance questions opened (07.20-15). */
   policyQuestions: number;
+  /** Confirmed months whose days after the cutoff were sent to reconciliation (review CR-01). */
+  tails: number;
   /** Organizations whose tick threw (logged, retried next quarter hour). */
   failed: number;
 }
@@ -238,7 +243,7 @@ export async function tickHrTimeOrg(
   deps: HrTimeTickDeps,
   organizationId: string,
   now: Date,
-): Promise<{ asked: number; escalated: number; digests: number; policyQuestions: number }> {
+): Promise<{ asked: number; escalated: number; digests: number; policyQuestions: number; tails: number }> {
   // Read once per organization and only when someone may be missing; unreadable = "maybe around".
   let online: Promise<Set<string> | null> | null = null;
   const onlineIds = () => {
@@ -248,7 +253,11 @@ export async function tickHrTimeOrg(
   return core.db.withTenant({ organizationId, userId: null }, async (tx) => {
     // The settings row lock serializes two ticks of one organization (several replicas, a late tick).
     const [settings] = await tx.select().from(hrSettings).limit(1).for("update");
-    if (!settings?.agentId) return { asked: 0, escalated: 0, digests: 0, policyQuestions: 0 };
+    const none = { asked: 0, escalated: 0, digests: 0, policyQuestions: 0, tails: 0 };
+    if (!settings) return none;
+    // Review CR-01: pay never waits for the HR agent; the tails of confirmed months settle with or without it.
+    const tails = await queueMonthTails(core, tx, settings.timeZone, now);
+    if (!settings.agentId) return { ...none, tails };
     const agentId = await liveHrAgentId(tx, settings.agentId);
     const rows = await tx
       .select({
@@ -279,7 +288,7 @@ export async function tickHrTimeOrg(
     const daily = agentId
       ? await dailyPass(core, tx, { settings, agentId, now })
       : { digests: 0, policyQuestions: 0 };
-    return { asked, escalated, ...daily };
+    return { asked, escalated, ...daily, tails };
   });
 }
 
@@ -387,6 +396,7 @@ export async function tickHrTime(
     escalated: 0,
     digests: 0,
     policyQuestions: 0,
+    tails: 0,
     failed: 0,
   };
   for (const row of due.rows) {
@@ -396,6 +406,7 @@ export async function tickHrTime(
       out.escalated += r.escalated;
       out.digests += r.digests;
       out.policyQuestions += r.policyQuestions;
+      out.tails += r.tails;
     } catch (err) {
       out.failed++;
       core.log.warn(

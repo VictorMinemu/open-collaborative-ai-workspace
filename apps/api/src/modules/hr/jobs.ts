@@ -37,6 +37,6 @@ export function registerHrJobs(
   core.jobs.schedule("hr.time_tick", "*/15 * * * *");
   core.jobs.work("hr.time_tick", async () => {
     const out = await tickHrTime(core, { online });
-    if (out.asked > 0 || out.failed > 0) core.log.info(out, "hr time tick");
+    if (out.asked > 0 || out.tails > 0 || out.failed > 0) core.log.info(out, "hr time tick");
   });
 }
