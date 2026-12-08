@@ -4,10 +4,14 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import type { AuthContext, Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { type JobContext, type JobData, lastAttempt } from "../../lib/jobs";
+import { ensureAgentDm } from "../chat";
 import type { InvitationService } from "../identity";
 import { invitationResource, type PermissionService } from "../organization";
+import { liveHrAgentId } from "./access";
 import { uniqueViolationOn } from "./onboarding";
 import { findPerson, type PersonRow } from "./people";
+import { readHrSettingsRow } from "./settings";
+import { dayName } from "./text";
 
 /**
  * Phase 07.21-03 (D-20, D-43, PD-02 … PD-05, PD-09, PD-17; ADR-0056): the `hr.onboarding_notify` job, one step per
@@ -31,6 +35,13 @@ import { findPerson, type PersonRow } from "./people";
  * person's page, plan 12); `already_member` when identity answers that the email is a member (the manager links the
  * member through the 07.19 person edit); any other failure is thrown so the job retries, and on its last attempt
  * becomes `failed` (never the error's text). Audit rows carry ids and codes only, never the email (PD-17).
+ *
+ * The deciding manager is told in their 1:1 DM with the HR agent, as the agent with no model turn (PD-09), in a fixed
+ * sentence naming the person, with the person's panel page as the only link (PD-05): the invitation link never enters
+ * a chat message (the agent's model reads the DM) and neither does the email; managers copy or email the link from
+ * HR › People (plan 12). Idempotency keys make a rerun the same message (`hr:invite:<person>:<invitation>:<expiry>`,
+ * `hr:invite_issue:<person>:<code>`). A refused post (no agent, the Bots module off, …) is audited
+ * `hr.onboarding_unposted { personId, step, code }` and never fails the job.
  */
 
 export interface OnboardingNotifyDeps {
@@ -44,6 +55,81 @@ type Step = (deps: OnboardingNotifyDeps, data: OnboardingNotifyData, ctx?: JobCo
 
 const sameId = (a: string | null | undefined, b: string | null | undefined) =>
   !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+/** Markdown-inert text: a stored name never becomes a link, an image or emphasis in the agent's message. */
+const inert = (v: string) => v.replace(/[\\`*_[\]()<>~|!#]/g, (c) => `\\${c}`);
+
+/** PD-05: the invited notice: the person, the expiry day and their panel page, never the link or the email. */
+export function inviteSentText(name: string, expiresOn: string, personId: string): string {
+  return (
+    `${inert(name)} is invited. The invitation expires on ${expiresOn}. ` +
+    `Copy the link or email it from [HR › People › ${inert(name)}](/hr/people/${personId}).`
+  );
+}
+
+/** D-43: what the deciding manager reads when no invitation could be sent (the person's name only). */
+export const INVITE_ISSUE_TEXT: Partial<Record<HrInviteIssue, (name: string) => string>> = {
+  not_allowed: (name) =>
+    `You can't send workspace invitations. ${inert(name)} was added without one; someone who can invite will see ` +
+    "Invite on their page.",
+  already_member: (name) => `${inert(name)} already has an account here. Link it from their page.`,
+};
+
+/** `2026-12-15T10:00:00.000Z` → `15 Dec 2026`, the day in the organization's HR time zone. */
+function localDay(instant: string, timeZone: string): string {
+  const iso = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(instant));
+  return dayName(iso);
+}
+
+/** Tells the deciding manager `body` in their 1:1 DM with the HR agent (see the file comment). */
+async function tellInviter(
+  deps: OnboardingNotifyDeps,
+  tx: Tx,
+  p: { personId: string; inviterId: string; body: string; idempotencyKey: string },
+): Promise<void> {
+  const unposted = (code: string) =>
+    deps.core.audit.record(tx, {
+      action: "hr.onboarding_unposted",
+      resourceType: "hr_person",
+      resourceId: p.personId,
+      result: "error",
+      metadata: { personId: p.personId, step: "invite", code: code.slice(0, 64) },
+    });
+  const settings = await readHrSettingsRow(tx);
+  const agentId = await liveHrAgentId(tx, settings?.agentId ?? null);
+  if (!agentId) return unposted("no_agent");
+  const posted = await withSavepoint(
+    tx,
+    async (sp) => {
+      try {
+        const dm = await ensureAgentDm(
+          sp,
+          { audit: deps.core.audit, realtime: deps.core.realtime, perms: deps.perms },
+          { agentId, userId: p.inviterId },
+        );
+        await deps.core.chatAgent.postAgentMessageIn(sp, {
+          agentId,
+          conversationId: dm.conversationId,
+          threadRootId: null,
+          body: p.body,
+          idempotencyKey: p.idempotencyKey,
+          onBehalfOfUserId: p.inviterId,
+        });
+        return { ok: true as const };
+      } catch (err) {
+        if (err instanceof HttpError) return { ok: false as const, code: err.code };
+        throw err;
+      }
+    },
+    (r) => r.ok,
+  );
+  if (!posted.ok) await unposted(posted.code);
+}
 
 /** What the invite step reads in the tenant: the person and the hire's email. Null = nothing to send. */
 async function readHire(
@@ -109,19 +195,28 @@ async function recordIssue(
   auditCode: string = issue,
 ): Promise<void> {
   await deps.core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
-    const rows = await tx
+    const [row] = await tx
       .update(hrPeople)
       .set({ inviteIssue: issue })
       .where(and(eq(hrPeople.id, data.personId), isNull(hrPeople.userId)))
-      .returning({ id: hrPeople.id });
-    if (rows.length === 0) return;
+      .returning({ id: hrPeople.id, displayName: hrPeople.displayName });
+    if (!row) return;
     await deps.core.audit.record(tx, {
       action: "hr.invite_unavailable",
       resourceType: "hr_person",
-      resourceId: data.personId,
+      resourceId: row.id,
       result: "error",
-      metadata: { personId: data.personId, code: auditCode },
+      metadata: { personId: row.id, code: auditCode },
     });
+    const text = INVITE_ISSUE_TEXT[issue];
+    if (text && data.userId) {
+      await tellInviter(deps, tx, {
+        personId: row.id,
+        inviterId: data.userId,
+        body: text(row.displayName),
+        idempotencyKey: `hr:invite_issue:${row.id}:${issue}`,
+      });
+    }
   });
 }
 
@@ -189,6 +284,13 @@ const inviteStep: Step = async (deps, data, ctx) => {
       resourceType: "hr_person",
       resourceId: person.id,
       metadata: { personId: person.id, refreshed: sameId(person.invitationId, invitation.id) },
+    });
+    const zone = (await readHrSettingsRow(tx))?.timeZone ?? "UTC";
+    await tellInviter(deps, tx, {
+      personId: person.id,
+      inviterId,
+      body: inviteSentText(person.displayName, localDay(invitation.expiresAt, zone), person.id),
+      idempotencyKey: `hr:invite:${person.id}:${invitation.id}:${invitation.expiresAt}`,
     });
     return false;
   });
