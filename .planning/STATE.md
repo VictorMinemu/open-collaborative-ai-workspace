@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 07.18.1
 current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 status: executing
-stopped_at: Completed 07.18.1-12-PLAN.md
-last_updated: "2026-12-08T18:22:32.216Z"
+stopped_at: Completed 07.18.1-13-PLAN.md
+last_updated: "2026-12-08T18:33:43.335Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 07.18.1 execution started
-state_head: 907b5bed11e4bdf56faa1ab8911fb043503299f6
+state_head: 063c932ea79428b69952154a678bd1d9e3998920
 progress:
   total_phases: 12
   completed_phases: 8
   total_plans: 546
-  completed_plans: 523
+  completed_plans: 524
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-10-02)
 ## Current Position
 
 Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
-Plan: 14 of 17
+Plan: 15 of 17
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
@@ -74,6 +74,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 07.18.1 P11 | 35min | 3 tasks | 11 files |
 | Phase 07.18.1 P15 | 12min | 3 tasks | 6 files |
 | Phase 07.18.1 P12 | 14min | 3 tasks | 12 files |
+| Phase 07.18.1 P13 | 12min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -113,6 +114,9 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-15: For the Work Zone is the first and default option in Add ChatGPT account; the existing Reconnect button serves server_chatgpt (one word across the pool)
 - [Phase 07.18.1]: 07.18.1-12: the ChatGPT access token is fetched after the proxy's tenant tx commits; needs_sign_in runs sessions.ensure once and retries; transient = 503 upstream_unavailable; device_slot sessions refused 401
 - [Phase 07.18.1]: 07.18.1-12: registerProxyScope (scope.ts) is the one encapsulated scope builder for both model-proxy providers
+- [Phase 07.18.1]: 07.18.1-13: work_zone usage rows count input as total (cache reads included, cached a subset) per ADR-0018; Anthropic input = input + cache_creation + cache_read
+- [Phase 07.18.1]: 07.18.1-13: the proxied request's requester is read in sessions.resolve when it arrives (running prompt's author, else owner) and carried on ProxySession, not at row-write time
+- [Phase 07.18.1]: 07.18.1-13: work_zone rows have no cost and add nothing to ai_usage_daily (subscription pool, recorded not billed)
 
 ### Pending Todos
 
@@ -164,6 +168,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T18:22:31.041Z
-Stopped at: Completed 07.18.1-12-PLAN.md
+Last session: 2026-12-08T18:33:42.343Z
+Stopped at: Completed 07.18.1-13-PLAN.md
 Resume file: None

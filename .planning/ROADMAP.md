@@ -450,7 +450,7 @@ every device surface says "Org account pool", or "Update OCW on this device to u
 **Requirements**: PROXY-01, PROXY-02, PROXY-03, PROXY-04, PROXY-05, PROXY-06, PROXY-07, PROXY-08, DAEMON, TERMS
 (phase-local, defined in 07.18.1-VALIDATION.md)
 **Depends on:** Phase 07.18
-**Plans:** 13/17 plans executed
+**Plans:** 14/17 plans executed
 
 Plans:
 **Wave 1**
@@ -480,7 +480,7 @@ Plans:
 **Wave 5** *(blocked on Wave 4 completion)*
 
 - [x] 07.18.1-12-PLAN.md — API: Codex Responses through the proxy on server-held ChatGPT accounts
-- [ ] 07.18.1-13-PLAN.md — API: one numeric usage record per upstream generation
+- [x] 07.18.1-13-PLAN.md — API: one numeric usage record per upstream generation
 - [ ] 07.18.1-14-PLAN.md — web and desktop: every device surface says "Org account pool" / "Update OCW…"
 
 **Wave 6** *(blocked on Wave 5 completion)*
