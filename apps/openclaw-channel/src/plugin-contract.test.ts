@@ -4974,6 +4974,22 @@ describe("07.19 hr mirror parity", () => {
     ocw_hr_fx_rate: [{ ...base, from: "EUR", to: "CLP", refresh: false }],
     ocw_hr_propose: [
       { ...base, change: { kind: "terms.add", personId: PERSON, amountMinor: 130000 } },
+      // 07.20 (D-32, RD-08): the time and absence kinds travel in the same opaque body.
+      {
+        ...base,
+        change: {
+          kind: "time.correct",
+          date: "2031-03-04",
+          add: [{ kind: "clock_out", time: "18:00" }],
+          voidIds: [],
+          reason: "Left at six",
+        },
+      },
+      {
+        ...base,
+        change: { kind: "absence.request", typeKey: "vacation", from: "2031-03-03", to: "2031-03-05" },
+      },
+      { ...base, change: { kind: "absence.decide", absenceId: U(41) } },
       { ...base, change: { kind: "inputs.set", inputs: { days: [] } }, note: " From the invoice " },
     ],
     ocw_hr_ask: [{ ...base, personId: PERSON, question: "How many days did you work in January?" }],
@@ -5113,6 +5129,11 @@ describe("07.19 hr mirror parity", () => {
       { ...ok, text: "x".repeat(4000) },
       { ok: false, code: "personal_dm_only", sentence: m.HR_PERSONAL_DM_SENTENCE },
       { ok: false, code: "fx_unavailable", sentence: m.HR_TOOL_SENTENCES.fx_unavailable },
+      // 07.20 (PD-10, PD-11): the time and absence refusals.
+      { ok: false, code: "correction_invalid", sentence: m.HR_TOOL_SENTENCES.correction_invalid },
+      { ok: false, code: "future_time", sentence: m.HR_TOOL_SENTENCES.future_time },
+      { ok: false, code: "absence_overlap", sentence: m.HR_TOOL_SENTENCES.absence_overlap },
+      { ok: false, code: "not_pending", sentence: m.HR_TOOL_SENTENCES.not_pending },
       { ...ok, text: "x".repeat(4001) },
       { ...ok, text: "" },
       { ok: true, text: "x" },

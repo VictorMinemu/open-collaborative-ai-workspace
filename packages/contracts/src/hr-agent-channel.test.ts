@@ -17,6 +17,7 @@ import {
   HrProposeBody,
   HrSimulateBody,
   HrTimeBody,
+  HrTimeProposal,
   HrToolAnswer,
   HrToolBody,
   HrToolRefusal,
@@ -224,6 +225,10 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
       "invalid",
       "no_account",
       "month_closed",
+      "correction_invalid",
+      "future_time",
+      "absence_overlap",
+      "not_pending",
     ]);
     expect(Object.keys(HR_TOOL_SENTENCES).sort()).toEqual([...HrToolRefusal.options].sort());
     for (const code of HrToolRefusal.options) {
@@ -239,5 +244,101 @@ describe("07.19 HR agent channel: bodies, answers and refusals (D-30, D-36, PD-1
     expect(HR_TOOL_SENTENCES.personal_dm_only).toBe(HR_PERSONAL_DM_SENTENCE);
     expect(HR_TOOL_SENTENCES.not_hr_agent).toBe("Only the organization's HR agent can use HR tools.");
     expect(HR_TOOL_SENTENCES.manager_only).toBe("Only an HR manager can see that.");
+    // 07.20 (PD-10, PD-11): the time and absence refusals.
+    expect(HR_TOOL_SENTENCES.correction_invalid).toBe(
+      "That change would leave the day out of order. Check the times with the person.",
+    );
+    expect(HR_TOOL_SENTENCES.future_time).toBe(
+      "That time is in the future. Ask the person when they really finished.",
+    );
+    expect(HR_TOOL_SENTENCES.absence_overlap).toBe("The person already has time off on some of those days.");
+    expect(HR_TOOL_SENTENCES.not_pending).toBe("That request was already decided or cancelled.");
+  });
+
+  describe("07.20 HrTimeProposal (D-32, RD-08, PD-10, PD-11): the time and absence kinds of ocw_hr_propose.change", () => {
+    const correct = {
+      kind: "time.correct",
+      date: "2031-03-04",
+      add: [{ kind: "clock_out", time: "18:00" }],
+      voidIds: [],
+      reason: "Left at six",
+    };
+
+    it("time.correct: local wall times with a reason, own or a named person", () => {
+      const own = HrTimeProposal.safeParse(correct);
+      expect(own.success).toBe(true);
+      expect(own.data).toEqual({ ...correct, add: [{ kind: "clock_out", time: "18:00", nextDay: false }] });
+      expect(HrTimeProposal.safeParse({ ...correct, personId: PERSON }).success).toBe(true);
+      expect(
+        HrTimeProposal.safeParse({
+          ...correct,
+          add: [{ kind: "clock_out", time: "01:30", nextDay: true }],
+          voidIds: [APPROVAL],
+        }).success,
+      ).toBe(true);
+      expect(
+        HrTimeProposal.safeParse({
+          kind: "time.correct",
+          date: "2031-03-04",
+          voidIds: [APPROVAL],
+          reason: "x",
+        }).data,
+      ).toMatchObject({ add: [] });
+    });
+
+    it("time.correct refuses a bad time, a long or empty reason, no change, too many events and unknown keys", () => {
+      const bad = (over: Record<string, unknown>) =>
+        HrTimeProposal.safeParse({ ...correct, ...over }).success;
+      expect(bad({ add: [{ kind: "clock_out", time: "18:60" }] })).toBe(false);
+      expect(bad({ add: [{ kind: "clock_out", time: "6pm" }] })).toBe(false);
+      expect(bad({ add: [{ kind: "lunch", time: "13:00" }] })).toBe(false);
+      expect(bad({ reason: "r".repeat(300) })).toBe(true);
+      expect(bad({ reason: "r".repeat(301) })).toBe(false);
+      expect(bad({ reason: "" })).toBe(false);
+      expect(bad({ add: [], voidIds: [] })).toBe(false);
+      expect(bad({ add: Array(9).fill({ kind: "clock_in", time: "09:00" }) })).toBe(false);
+      expect(bad({ voidIds: [APPROVAL, APPROVAL] })).toBe(false);
+      expect(bad({ date: "2031-02-30" })).toBe(false);
+      expect(bad({ personId: "ana" })).toBe(false);
+      expect(bad({ minutes: 480 })).toBe(false);
+    });
+
+    it("absence.request: own time off, half flags default false; no personId", () => {
+      const req = { kind: "absence.request", typeKey: "vacation", from: "2031-03-03", to: "2031-03-05" };
+      const r = HrTimeProposal.safeParse(req);
+      expect(r.success).toBe(true);
+      expect(r.data).toMatchObject({ halfStart: false, halfEnd: false });
+      expect(HrTimeProposal.safeParse({ ...req, halfEnd: true, note: "Family trip" }).success).toBe(true);
+      expect(HrTimeProposal.safeParse({ ...req, personId: PERSON }).success).toBe(false);
+      expect(HrTimeProposal.safeParse({ ...req, to: "2031-03-01" }).success).toBe(false);
+      expect(HrTimeProposal.safeParse({ ...req, typeKey: "Vacation days" }).success).toBe(false);
+      expect(HrTimeProposal.safeParse({ ...req, to: "2032-12-31" }).success).toBe(false);
+      expect(HrTimeProposal.safeParse({ ...req, to: req.from, halfStart: true, halfEnd: true }).success).toBe(
+        false,
+      );
+    });
+
+    it("absence.decide names the request only; the card carries the decision", () => {
+      expect(HrTimeProposal.safeParse({ kind: "absence.decide", absenceId: APPROVAL }).success).toBe(true);
+      expect(HrTimeProposal.safeParse({ kind: "absence.decide", absenceId: "a1" }).success).toBe(false);
+      expect(
+        HrTimeProposal.safeParse({ kind: "absence.decide", absenceId: APPROVAL, outcome: "approved" })
+          .success,
+      ).toBe(false);
+    });
+
+    it("any other kind is not a time proposal (the API falls through to HrChange), and the wire body stays opaque", () => {
+      expect(HrTimeProposal.safeParse({ kind: "terms.add", personId: PERSON }).success).toBe(false);
+      expect(HrTimeProposal.safeParse({ kind: "inputs.set" }).success).toBe(false);
+      expect(HrTimeProposal.safeParse({}).success).toBe(false);
+      // Every time proposal is also a valid opaque propose body (PD-18): the plugin never parses it.
+      for (const change of [
+        correct,
+        { kind: "absence.request", typeKey: "sick", from: "2031-03-03", to: "2031-03-03" },
+        { kind: "absence.decide", absenceId: APPROVAL },
+      ]) {
+        expect(HrProposeBody.safeParse({ ...base, change }).success).toBe(true);
+      }
+    });
   });
 });
