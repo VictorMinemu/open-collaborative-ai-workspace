@@ -40,6 +40,9 @@ export const HR_PROFILE_CONFIRM_KIND = "hr.profile_confirm";
 /** The most versions a view lists (the contract's bound). */
 const VERSIONS_MAX = 20;
 
+const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
 export type ProfileVersionRow = typeof hrPersonProfile.$inferSelect;
 
 /** The values of a stored version (the column is a JSON object of strings; anything else reads as nothing). */
@@ -187,7 +190,7 @@ export async function auditSaved(
  */
 export async function saveProfile(
   tx: Tx,
-  core: Pick<Core, "audit">,
+  core: Pick<Core, "audit" | "jobs">,
   input: { personId: string; values: Record<string, string>; via: HrProfileVia; byUserId: string | null },
 ): Promise<ProfileVersionRow> {
   const person = await findPerson(tx, input.personId);
@@ -202,7 +205,31 @@ export async function saveProfile(
     createdBy: input.byUserId,
   });
   await auditSaved(core, tx, row, profileState(fields, merged));
+  // 07.21-07 (D-22, PD-09): the person's own save is their confirmation; the managers are told (a manager's edit or
+  // an import is not).
+  if (input.via === "panel" && sameId(person.userId, input.byUserId)) {
+    await tellManagersLater(core, tx, person.id, input.byUserId);
+  }
   return row;
+}
+
+/**
+ * 07.21-07 (D-22, PD-09): enqueues `hr.onboarding_notify { step: profile_status }` in the transaction of the person's
+ * own confirmation; the job tells the managers what is complete or missing (labels only, `onboarding-notify.ts`).
+ */
+async function tellManagersLater(
+  core: Pick<Core, "jobs">,
+  tx: Tx,
+  personId: string,
+  userId: string | null,
+): Promise<void> {
+  await core.jobs.sendInTx(tx, "hr.onboarding_notify", {
+    organizationId: tenantOf(tx).organizationId,
+    step: "profile_status",
+    personId,
+    proposalId: null,
+    userId,
+  });
 }
 
 /** Who wrote a version, in words (the directory's names; an agent's name for an agent-only row). */
@@ -306,9 +333,6 @@ export async function readProfileView(
 }
 
 // ── The agent's proposals (D-22, PD-07, PD-16) ─────────────────────────────────────────────────────────────────────
-
-const sameId = (a: string | null | undefined, b: string | null | undefined): boolean =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 /**
  * Runs `fn` with `personId`'s row as `userId` may act on it: their own person as themselves (their row policies), anyone
@@ -535,6 +559,11 @@ export async function confirmProposed(
       approvalRequestId: input.approvalRequestId,
     });
     await auditSaved(core, tx, row, profileState(fields, parsed.values));
+    // 07.21-07 (D-22, PD-09): the person's own Confirm tells the managers; a manager confirming their own summary
+    // about someone does not (like their panel edit).
+    if (sameId(person.userId, input.deciderUserId)) {
+      await tellManagersLater(core, tx, person.id, input.deciderUserId);
+    }
     return row;
   });
 }
