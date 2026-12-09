@@ -17,6 +17,7 @@ import {
   useAgentChat,
   useAgentChatRows,
   useAgentChatsLive,
+  useForgetReportedReadOnHold,
   usePersonalAgents,
 } from "@/lib/agent-queries";
 import { isApiError } from "@/lib/api";
@@ -192,6 +193,7 @@ function AgentChatColumn({
 }) {
   const qc = useQueryClient();
   const markRead = useCallback((seq: number) => markAgentChatRead(qc, chatId, seq), [qc, chatId]);
+  useForgetReportedReadOnHold(chatId);
   const linkFor = useCallback(
     (m: { id: string }) => `${agentChatPath(agent.id, chatId)}?m=${encodeURIComponent(m.id)}`,
     [agent.id, chatId],

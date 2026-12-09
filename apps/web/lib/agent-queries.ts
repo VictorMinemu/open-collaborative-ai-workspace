@@ -28,9 +28,9 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { api, isApiError } from "./api";
-import { applyMessage, badgeRowOf, markConversationRead } from "./chat-queries";
+import { applyMessage, badgeRowOf, markConversationRead, useReadHold } from "./chat-queries";
 import { queryKeys, useMe } from "./queries";
 import { useTopic } from "./realtime";
 
@@ -321,6 +321,17 @@ export function markAgentChatRead(qc: QueryClient, chatId: string, seq: number):
     return;
   }
   if (cachedAgentChat(qc, chatId)?.unread) patchCachedChat(qc, chatId, (c) => ({ ...c, unread: false }));
+}
+
+/**
+ * Marking an agent chat unread (a message's "Mark unread") moves the server cursor back and holds it: the next read of
+ * the same message must be reported again, so the hold clears what this tab remembered as reported.
+ */
+export function useForgetReportedReadOnHold(chatId: string): void {
+  const hold = useReadHold(chatId);
+  useEffect(() => {
+    if (hold !== null) reportedRead.delete(chatId);
+  }, [hold, chatId]);
 }
 
 // ---------------------------------------------------------------- search (R15), stop (R7), origins (R8)
