@@ -1,5 +1,8 @@
 import {
+  type AddUnitMemberOutcome,
   AddUnitMemberRequest,
+  AddUnitMembersRequest,
+  AddUnitMembersResult,
   ALLOWED_PARENT_KINDS,
   CreateUnitRequest,
   EventTypes,
@@ -14,10 +17,13 @@ import {
   OrgUnitList,
   type Permission,
   RenameUnitRequest,
+  UNIT_LEAD_PREVIEW_MAX,
+  UNIT_MEMBER_PREVIEW_MAX,
   type UnitKind,
   UnitMember,
   UnitMemberList,
   UnitMemberParams,
+  type UnitPersonPreview,
   UnitRole,
   UpdateUnitMemberRequest,
 } from "@ocw/contracts";
@@ -41,11 +47,12 @@ import {
 } from "@ocw/db";
 import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
+import { z } from "zod";
 import { type App, type Core, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { OrganizationDeps } from "./index";
 import { orgResource, unitResource } from "./permissions/policy";
-import type { PermissionService } from "./permissions/service";
+import { type PermissionService, principalOf } from "./permissions/service";
 
 /**
  * Organization hierarchy (ORG-01): departments, teams and hierarchy projects in `app.org_units` (adjacency +
@@ -232,11 +239,110 @@ async function unitReach(
   );
 }
 
+/** Phase 07.22 (R7, R13): the viewer's direct membership of a unit and who its Teams row shows. */
+export interface UnitPeople {
+  viewerIsMember: boolean;
+  viewerIsLead: boolean;
+  leadPreview: UnitPersonPreview[];
+  memberPreview: UnitPersonPreview[];
+}
+
+const NO_PEOPLE: UnitPeople = {
+  viewerIsMember: false,
+  viewerIsLead: false,
+  leadPreview: [],
+  memberPreview: [],
+};
+
+/**
+ * Phase 07.22 (R7, R13): per unit, in ONE query whatever the number of units (no N+1): whether the viewer is a direct
+ * member or lead (never through the subtree), the first leads (≤ `UNIT_LEAD_PREVIEW_MAX`) and the first people of any
+ * role (≤ `UNIT_MEMBER_PREVIEW_MAX`), active members only, by case-insensitive name (user id breaks ties). Id, name and
+ * avatar only: never an email. Tenant RLS filters both tables; the organization join keeps a planted row of another
+ * organization out. A unit absent from the map has nobody.
+ */
+async function unitPeople(
+  tx: Tx,
+  viewerUserId: string | null,
+  unitIds?: readonly string[],
+): Promise<Map<string, UnitPeople>> {
+  const res = await tx.execute(sql`
+    select unit_id, user_id, role, display_name, avatar_url, member_rank, lead_rank
+      from (
+        select m.unit_id, m.user_id, m.role, om.display_name, om.avatar_url,
+               row_number() over (partition by m.unit_id order by lower(om.display_name), m.user_id) as member_rank,
+               row_number() over (
+                 partition by m.unit_id, m.role = 'lead' order by lower(om.display_name), m.user_id
+               ) as lead_rank
+          from app.unit_memberships m
+          join app.org_members om
+            on om.organization_id = m.organization_id and om.user_id = m.user_id and om.deactivated_at is null
+         ${unitIds ? sql`where m.unit_id = any(${uuidArray(unitIds)})` : sql``}
+      ) ranked
+     where member_rank <= ${UNIT_MEMBER_PREVIEW_MAX}
+        or (role = 'lead' and lead_rank <= ${UNIT_LEAD_PREVIEW_MAX})
+        or user_id = ${viewerUserId}::uuid
+     order by unit_id, member_rank`);
+  const rows = res.rows as Array<{
+    unit_id: string;
+    user_id: string;
+    role: string;
+    display_name: string;
+    avatar_url: string | null;
+    member_rank: number | string;
+    lead_rank: number | string;
+  }>;
+  const out = new Map<string, UnitPeople>();
+  for (const r of rows) {
+    const unitId = String(r.unit_id);
+    let people = out.get(unitId);
+    if (!people) {
+      people = { viewerIsMember: false, viewerIsLead: false, leadPreview: [], memberPreview: [] };
+      out.set(unitId, people);
+    }
+    const isLead = r.role === UnitRole.enum.lead;
+    const person = { userId: String(r.user_id), displayName: r.display_name, avatarUrl: r.avatar_url };
+    if (viewerUserId !== null && person.userId === viewerUserId) {
+      people.viewerIsMember = true;
+      people.viewerIsLead = isLead;
+    }
+    if (Number(r.member_rank) <= UNIT_MEMBER_PREVIEW_MAX) people.memberPreview.push(person);
+    if (isLead && Number(r.lead_rank) <= UNIT_LEAD_PREVIEW_MAX) people.leadPreview.push(person);
+  }
+  // Rows arrive by member rank, and the lead rank follows the same order within the leads.
+  return out;
+}
+
+/**
+ * The unit as a resource for the request's principal with the creator facts (Phase 07.22, D-15): the resolver adds
+ * `project_creator` only on a project whose `createdBy` is the principal and who is still a direct member.
+ */
+function viewerUnitResource(req: FastifyRequest, row: UnitRow, viewerIsMember: boolean) {
+  return unitResource({ ...row, viewerIsMember }, req.auth?.userId ?? null);
+}
+
+/** Whether `userId` holds a direct membership (any role) of `unitId`. */
+async function isDirectMember(tx: Tx, unitId: string, userId: string | null): Promise<boolean> {
+  if (!userId) return false;
+  const [row] = await tx
+    .select({ userId: unitMemberships.userId })
+    .from(unitMemberships)
+    .where(and(eq(unitMemberships.unitId, unitId), eq(unitMemberships.userId, userId)))
+    .limit(1);
+  return row !== undefined;
+}
+
+/** The resource `unit.members.manage` is decided on: the unit with the request principal's creator facts (D-15). */
+async function membersResource(req: FastifyRequest, tx: Tx, unit: UnitRow) {
+  return viewerUnitResource(req, unit, await isDirectMember(tx, unit.id, req.auth?.userId ?? null));
+}
+
 function toOrgUnit(
   row: UnitRow,
   counts: { members: number; leads: number } | undefined,
   viewerCan: Permission[],
   reach: UnitReach | undefined,
+  people: UnitPeople = NO_PEOPLE,
 ) {
   return OrgUnit.parse({
     id: row.id,
@@ -250,6 +356,10 @@ function toOrgUnit(
     handle: row.handle,
     reach: reach?.reach ?? 0,
     viewerInReach: reach?.viewerInReach ?? false,
+    viewerIsMember: people.viewerIsMember,
+    viewerIsLead: people.viewerIsLead,
+    leadPreview: people.leadPreview,
+    memberPreview: people.memberPreview,
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
   });
@@ -257,14 +367,26 @@ function toOrgUnit(
 
 /** One unit as the API returns it, decided for the request's principal. */
 export async function unitView(req: FastifyRequest, tx: Tx, perms: PermissionService, row: UnitRow) {
+  const viewerId = req.auth?.userId ?? null;
   const counts = await unitCounts(tx, row.id);
-  const reach = await unitReach(tx, req.auth?.userId ?? null, [row.id]);
-  const viewerCan = await perms.viewerCan(req, tx, unitResource(row), UNIT_VIEWER_PERMISSIONS);
-  return toOrgUnit(row, counts.get(row.id), viewerCan, reach.get(row.id));
+  const reach = await unitReach(tx, viewerId, [row.id]);
+  const people = (await unitPeople(tx, viewerId, [row.id])).get(row.id) ?? NO_PEOPLE;
+  const viewerCan = await perms.viewerCan(
+    req,
+    tx,
+    viewerUnitResource(req, row, people.viewerIsMember),
+    UNIT_VIEWER_PERMISSIONS,
+  );
+  return toOrgUnit(row, counts.get(row.id), viewerCan, reach.get(row.id), people);
 }
 
 /** Durable `units.updated` on `org:<id>` (the web refetches the tree and `/me/permissions`). */
-export async function unitsChanged(core: Core, tx: Tx, unitId: string, action: string): Promise<void> {
+export async function unitsChanged(
+  core: Pick<Core, "realtime">,
+  tx: Tx,
+  unitId: string,
+  action: string,
+): Promise<void> {
   await core.realtime.appendEvent(tx, orgTopic(tenantOf(tx).organizationId), EventTypes.unitsUpdated, {
     unitId,
     action,
@@ -379,12 +501,20 @@ export function registerUnitRoutes(
         // Seq first: a change committed after this read is replayed, never missed.
         const lastSeq = await core.realtime.lastSeq(tx, orgTopic(tenantOf(tx).organizationId));
         const rows = await tx.select().from(orgUnits).orderBy(asc(orgUnits.createdAt), asc(orgUnits.id));
+        const viewerId = req.auth?.userId ?? null;
         const counts = await unitCounts(tx);
-        const reach = await unitReach(tx, req.auth?.userId ?? null);
+        const reach = await unitReach(tx, viewerId);
+        const people = await unitPeople(tx, viewerId);
         const units = [];
         for (const row of rows) {
-          const viewerCan = await perms.viewerCan(req, tx, unitResource(row), UNIT_VIEWER_PERMISSIONS);
-          units.push(toOrgUnit(row, counts.get(row.id), viewerCan, reach.get(row.id)));
+          const mine = people.get(row.id) ?? NO_PEOPLE;
+          const viewerCan = await perms.viewerCan(
+            req,
+            tx,
+            viewerUnitResource(req, row, mine.viewerIsMember),
+            UNIT_VIEWER_PERMISSIONS,
+          );
+          units.push(toOrgUnit(row, counts.get(row.id), viewerCan, reach.get(row.id), mine));
         }
         return { units, lastSeq };
       }),
@@ -707,43 +837,37 @@ export function registerUnitRoutes(
     {
       config: { authz: "user" },
       preHandler: requireUser,
-      schema: { tags, params: IdParams, body: AddUnitMemberRequest, response: { 200: UnitMember } },
+      schema: {
+        tags,
+        params: IdParams,
+        body: AddUnitMembersRouteBody,
+        response: { 200: z.union([UnitMember, AddUnitMembersResult]) },
+      },
     },
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
         const unit = await requireUnit(tx, req.params.id);
-        await perms.assertCan(req, tx, "unit.members.manage", unitResource(unit));
-        const { userId, role } = req.body;
-        const target = await activeMember(tx, userId);
-        if (isLeadMembership(role)) await assertCanAppointLead(req, tx, perms, unit, target.role);
-        const [row] = await tx
-          .insert(unitMemberships)
-          .values({
-            organizationId: tenantOf(tx).organizationId,
-            unitId: unit.id,
-            userId,
-            role,
-            addedBy: req.auth?.userId ?? null,
-          })
-          .onConflictDoNothing()
-          .returning();
-        if (!row) throw conflict("Already a member of this unit", "already_member");
-        await core.audit.record(tx, {
-          action: "unit_membership.added",
-          resourceType: "org_unit",
-          resourceId: unit.id,
-          metadata: { unitId: unit.id, userId, role },
+        // Decided once for the unit (D-15: a project's creator who still belongs to it holds it too).
+        await perms.assertCan(req, tx, "unit.members.manage", await membersResource(req, tx, unit));
+        const body = req.body;
+        if ("members" in body) {
+          // 07.22 (R10): each person decided, inserted and audited exactly like the single call; one event.
+          const leadGate = lazyLeadGate(core, req, tx, perms, unit);
+          const results: AddUnitMemberOutcome[] = [];
+          for (const entry of body.members) {
+            const outcome = await addOneMember(core, req, tx, unit, entry, leadGate);
+            results.push(outcome.ok ? { userId: entry.userId, ok: true } : outcome);
+          }
+          if (results.some((r) => r.ok)) await unitsChanged(core, tx, unit.id, "members");
+          return { results };
+        }
+        const outcome = await addOneMember(core, req, tx, unit, body, async (targetOrgRole) => {
+          await assertCanAppointLead(req, tx, perms, unit, targetOrgRole);
+          return null;
         });
+        if (!outcome.ok) throw singleAddError(outcome.code);
         await unitsChanged(core, tx, unit.id, "members");
-        return toUnitMember({
-          userId,
-          role: row.role,
-          addedAt: row.createdAt,
-          displayName: target.displayName,
-          avatarUrl: target.avatarUrl,
-          orgRole: target.role,
-          deactivatedAt: target.deactivatedAt,
-        });
+        return outcome.member;
       }),
   );
 
@@ -804,7 +928,7 @@ export function registerUnitRoutes(
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
         const unit = await requireUnit(tx, req.params.id);
-        await perms.assertCan(req, tx, "unit.members.manage", unitResource(unit));
+        await perms.assertCan(req, tx, "unit.members.manage", await membersResource(req, tx, unit));
         const { userId } = req.params;
         const membership = await loadUnitMembership(tx, unit.id, userId);
         // Removing a lead takes away lead authority: the same decision as appointing one (T-02-06-03).
@@ -873,6 +997,128 @@ async function assertCanManageUnit(
 // ---------------------------------------------------------------- membership helpers
 
 /**
+ * 07.22 (R10): the single-person body or a batch. A batch is read first, so a body carrying both `userId` and `members`
+ * adds the list and never silently drops it (non-strict on purpose, the duplicate and 1..50 rules kept).
+ */
+const AddUnitMembersRouteBody = z.union([AddUnitMembersRequest.loose(), AddUnitMemberRequest]);
+
+/** Why one person of a batch was not added (`AddUnitMemberOutcome.code`). */
+type AddRefusal = "already_member" | "not_a_member" | "forbidden_lead" | "lead_requires_role";
+
+/**
+ * The lead-appointment decision for one target: resolves to null when the caller may appoint them, to a refusal code
+ * otherwise; the single path throws instead (403 `unit.manage` / 400 `lead_requires_role`, unchanged).
+ */
+type LeadGate = (targetOrgRole: OrgRole, targetUserId: string) => Promise<AddRefusal | null>;
+
+/**
+ * The batch's lead gate: `unit.manage` on the unit is decided once, on the first lead entry (it does not depend on the
+ * target); each refused appointment is audited as `authz.denied` in the request's transaction (which commits, unlike a
+ * refused single call), naming the person. The role eligibility (D-06) is checked per person.
+ */
+function lazyLeadGate(
+  core: Core,
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  unit: UnitRow,
+): LeadGate {
+  let decision: Promise<Awaited<ReturnType<PermissionService["decide"]>>> | undefined;
+  return async (targetOrgRole, targetUserId) => {
+    decision ??= perms.decide(tx, principalOf(req), "unit.manage", unitResource(unit));
+    const { allowed, denial } = await decision;
+    if (!allowed) {
+      await core.audit.record(tx, {
+        action: "authz.denied",
+        resourceType: "org_unit",
+        resourceId: unit.id,
+        result: "denied",
+        metadata: {
+          permission: "unit.manage",
+          layer: denial?.layer ?? "role",
+          reason: denial?.reason ?? "missing_permission",
+          ruleId: denial?.ruleId ?? null,
+          unitId: unit.id,
+          targetUserId,
+          method: req.method,
+        },
+      });
+      return "forbidden_lead";
+    }
+    return LEAD_ORG_ROLES.includes(targetOrgRole) ? null : "lead_requires_role";
+  };
+}
+
+/**
+ * Adds one person to `unit` (the caller already holds `unit.members.manage` on it): an active member of this
+ * organization (RLS scopes the read, so another organization's person is `not_a_member`), the lead gate for a lead
+ * role, the insert and its `unit_membership.added` audit. Returns a refusal instead of throwing; the event is the
+ * caller's (one per request).
+ */
+async function addOneMember(
+  core: Core,
+  req: FastifyRequest,
+  tx: Tx,
+  unit: UnitRow,
+  input: AddUnitMemberRequest,
+  leadGate: LeadGate,
+): Promise<{ ok: true; member: UnitMember } | { ok: false; userId: string; code: AddRefusal }> {
+  const { userId, role } = input;
+  const refuse = (code: AddRefusal) => ({ ok: false as const, userId, code });
+  const target = await memberRow(tx, userId);
+  if (!target || target.deactivatedAt !== null) return refuse("not_a_member");
+  if (isLeadMembership(role)) {
+    const refusal = await leadGate(target.role, userId);
+    if (refusal) return refuse(refusal);
+  }
+  const [row] = await tx
+    .insert(unitMemberships)
+    .values({
+      organizationId: tenantOf(tx).organizationId,
+      unitId: unit.id,
+      userId,
+      role,
+      addedBy: req.auth?.userId ?? null,
+    })
+    .onConflictDoNothing()
+    .returning();
+  if (!row) return refuse("already_member");
+  await core.audit.record(tx, {
+    action: "unit_membership.added",
+    resourceType: "org_unit",
+    resourceId: unit.id,
+    metadata: { unitId: unit.id, userId, role },
+  });
+  return {
+    ok: true,
+    member: toUnitMember({
+      userId,
+      role: row.role,
+      addedAt: row.createdAt,
+      displayName: target.displayName,
+      avatarUrl: target.avatarUrl,
+      orgRole: target.role,
+      deactivatedAt: target.deactivatedAt,
+    }),
+  };
+}
+
+/** The single-person call's errors, unchanged from before the batch existed. */
+function singleAddError(code: AddRefusal): Error {
+  switch (code) {
+    case "already_member":
+      return conflict("Already a member of this unit", "already_member");
+    case "not_a_member":
+      return badRequest("Not an active member of this organization", "unknown_member");
+    case "lead_requires_role":
+      return badRequest("Only members whose role is Lead or Admin can lead a unit", "lead_requires_role");
+    case "forbidden_lead":
+      // Unreachable: the single path's gate throws the resolver's own 403 (audited) instead of returning this.
+      return new Error("the single-person lead gate refuses by throwing");
+  }
+}
+
+/**
  * A unit-membership role value (data), not an authorization check: the decision itself is always the
  * resolver's (`assertCanAppointLead`, `unit.manage`).
  */
@@ -884,15 +1130,6 @@ export const LEAD_ORG_ROLES: readonly OrgRole[] = ["lead", "admin"];
 async function memberRow(tx: Tx, userId: string) {
   const [row] = await tx.select().from(orgMembers).where(eq(orgMembers.userId, userId)).limit(1);
   return row ?? null;
-}
-
-/** 400 `unknown_member` unless `userId` is an active member of this organization (RLS scopes the read). */
-async function activeMember(tx: Tx, userId: string) {
-  const row = await memberRow(tx, userId);
-  if (!row || row.deactivatedAt !== null) {
-    throw badRequest("Not an active member of this organization", "unknown_member");
-  }
-  return row;
 }
 
 async function loadUnitMembership(tx: Tx, unitId: string, userId: string) {
