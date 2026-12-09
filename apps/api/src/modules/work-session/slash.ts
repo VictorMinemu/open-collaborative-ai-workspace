@@ -48,21 +48,20 @@ const NEXT_TURN = "applies to the next turn";
 /** The command name as stored and returned (bounded, `SessionCommandResult.command`). */
 const nameOf = (name: string) => name.slice(0, 64);
 
-/** One-line notice of an applied settings command. */
-function settingsNotice(
+/**
+ * One-line notice of an applied settings command. `modelName` turns a model id into the name the runtime catalog
+ * shows. 07.22 D-11: effort reads "How hard to think", the words of the web Model picker.
+ */
+export function settingsNotice(
   patch: SessionSettingsPatch,
-  s: SessionRow,
-  ctx: ControlsContext,
   changed: boolean,
+  modelName: (id: string) => string,
 ): string {
   const suffix = changed ? ` — ${NEXT_TURN}` : " (unchanged)";
-  if (patch.model !== undefined) {
-    const model = buildRuntimeControls(s.runtime, ctx, patch.model).models.find((m) => m.id === patch.model);
-    return `Model set to ${model?.displayName ?? patch.model}${suffix}`;
-  }
+  if (patch.model !== undefined) return `Model set to ${modelName(patch.model)}${suffix}`;
   if (patch.effort !== undefined) {
     const label = patch.effort === null ? "Default" : (EFFORT_LABELS[patch.effort] ?? patch.effort);
-    return `Reasoning set to ${label}${suffix}`;
+    return `How hard to think: ${label}${suffix}`;
   }
   if (patch.fastMode !== undefined) return `Fast mode ${patch.fastMode ? "on" : "off"}${suffix}`;
   if (patch.permissionMode !== undefined) {
@@ -93,7 +92,12 @@ export async function runSessionCommand(
     return {
       kind: "settings",
       command,
-      notice: settingsNotice(parsed.patch, s, applied.ctx, applied.changed),
+      notice: settingsNotice(
+        parsed.patch,
+        applied.changed,
+        (id) =>
+          buildRuntimeControls(s.runtime, applied.ctx, id).models.find((m) => m.id === id)?.displayName ?? id,
+      ),
       session: applied.session,
     };
   }

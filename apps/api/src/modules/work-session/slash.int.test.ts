@@ -128,7 +128,7 @@ describe("settings commands go through the settings path (Task 1, D-13, WZC-01)"
     expect(body).toMatchObject({
       kind: "settings",
       command: "effort",
-      notice: "Reasoning set to High — applies to the next turn",
+      notice: "How hard to think: High — applies to the next turn",
     });
     expect(body.session?.settings.requested.effort).toBe("high");
     const cmd = await device.command("session.configure", sessionId);
