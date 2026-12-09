@@ -24,7 +24,7 @@ import type { ProjectCreatePayload } from "@ocw/contracts";
 import type { EgressDecision } from "@ocw/egress-policy";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectRegistry } from "./config.js";
-import { type CloneDeps, cloneIntoTemp, gitVersionSupportsClone } from "./project-clone.js";
+import { type CloneDeps, cloneIntoTemp } from "./project-clone.js";
 import { createProjectFolder, ProjectCreateError } from "./project-create.js";
 
 const dirs: string[] = [];
@@ -503,19 +503,5 @@ describe("redirects, missing and private repositories, size and time end with fi
     expect(r.ms).toBeGreaterThanOrEqual(1_900);
     expect(r.ms).toBeLessThan(10_000);
     expect(existsSync(r.tmp)).toBe(false);
-  });
-});
-
-describe("gitVersionSupportsClone (Pitfall 6)", () => {
-  it("needs git 2.45.1 or newer", () => {
-    expect(gitVersionSupportsClone("git version 2.45.1")).toBe(true);
-    expect(gitVersionSupportsClone("git version 2.44.0")).toBe(false);
-    expect(gitVersionSupportsClone("git version 2.45.0")).toBe(false);
-    expect(gitVersionSupportsClone("git version 2.54.0 (Apple Git-157)")).toBe(true);
-    expect(gitVersionSupportsClone("git version 3.0.0")).toBe(true);
-    expect(gitVersionSupportsClone("git version 2.100.0.windows.1")).toBe(true);
-    expect(gitVersionSupportsClone("garbage")).toBe(false);
-    expect(gitVersionSupportsClone("")).toBe(false);
-    expect(gitVersionSupportsClone(null)).toBe(false);
   });
 });

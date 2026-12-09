@@ -26,20 +26,42 @@ import type { Logger } from "./logger.js";
 import { hermeticGitEnv, NULL_DEVICE, ProjectCreateError } from "./project-create.js";
 import { sanitizeString } from "./sanitize.js";
 
-/** The oldest git that copies (Pitfall 6): CVE-2024-32002 and its siblings fixed; the resolve override (2.37) present. */
-export const MIN_CLONE_GIT_VERSION = [2, 45, 1] as const;
+/**
+ * The first release of each maintained git line with the November 2026 fixes (CVE-2026-111760, CVE-2026-113408). A
+ * plain, non-recursive clone reaches CVE-2026-111760 and no configuration neutralises it, so a device copies only with
+ * one of these or anything newer; lines before 2.50 never got the fix. The other clone CVEs since 2.39 are neutralised
+ * by the hermetic settings below and are fixed in these releases anyway. Per-CVE reasoning:
+ * .planning/phases/07.22-work-zone-for-everyone-and-teams-in-view/07.22-CLONE-GIT-VERSION.md (ADR-0057).
+ */
+export const CLONE_GIT_FIXED_RELEASES = [
+  [2, 50, 2],
+  [2, 51, 3],
+  [2, 52, 1],
+  [2, 53, 1],
+  [2, 54, 1],
+  [2, 55, 1],
+  [2, 56, 1],
+] as const;
 
-/** Whether `git --version` output names a git new enough to copy (`git version 2.45.1`, `… (Apple Git-157)`). */
+/** The release the doctor names: the newest line's fixed release. */
+export const MIN_CLONE_GIT_VERSION = CLONE_GIT_FIXED_RELEASES[
+  CLONE_GIT_FIXED_RELEASES.length - 1
+] as readonly [number, number, number];
+
+/**
+ * Whether `git --version` output names a git that may copy (`git version 2.56.1`, `… (Apple Git-157)`,
+ * `….windows.1`): a fixed release of its line or later, or a line newer than every listed one. Distro builds with
+ * backported fixes keep their old version string and stay off; the version is all a device can check.
+ */
 export function gitVersionSupportsClone(versionText: string | null | undefined): boolean {
   const m = /^git version (\d+)\.(\d+)\.(\d+)/.exec((versionText ?? "").trim());
   if (!m) return false;
-  const have = [Number(m[1]), Number(m[2]), Number(m[3])];
-  for (let i = 0; i < 3; i++) {
-    const a = have[i] ?? 0;
-    const b = MIN_CLONE_GIT_VERSION[i] ?? 0;
-    if (a !== b) return a > b;
-  }
-  return true;
+  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const [lastMajor, lastMinor] = MIN_CLONE_GIT_VERSION;
+  if (major !== lastMajor) return major > lastMajor;
+  if (minor > lastMinor) return true;
+  const line = CLONE_GIT_FIXED_RELEASES.find(([, min]) => min === minor);
+  return line !== undefined && patch >= line[2];
 }
 
 /** `git --version` of the git on `env`'s PATH (C locale, nothing else inherited), or null when git does not run. */
@@ -183,8 +205,8 @@ async function validatedTarget(
   return { host, port: shape.port, address: normalizeHost((answers[0] as LookupAnswer).address) };
 }
 
-/** git's argv for one pinned, hermetic, shallow copy into `tmpDir`. */
-function cloneArgs(
+/** git's argv for one pinned, hermetic, shallow copy into `tmpDir` (exported for its unit test). */
+export function cloneArgs(
   target: { host: string; port: number; address: string },
   url: string,
   tmpDir: string,
@@ -199,6 +221,9 @@ function cloneArgs(
     ["protocol.file.allow", "never"],
     ["http.followRedirects", "false"],
     ["transfer.fsckObjects", "true"],
+    ["fetch.fsckObjects", "true"],
+    // CVE-2025-48385: never fetch bundles a server advertises (off by default; pinned so no config can turn it on).
+    ["transfer.bundleURI", "false"],
     ["submodule.recurse", "false"],
     ["core.hooksPath", NULL_DEVICE],
     ["http.curloptResolve", resolveEntry(target.host, target.port, target.address)],
