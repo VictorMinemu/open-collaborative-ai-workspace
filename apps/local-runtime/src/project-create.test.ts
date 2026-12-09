@@ -13,12 +13,14 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { ProjectCreatePayload } from "@ocw/contracts";
+import { join, sep } from "node:path";
+import { FolderSlug, folderSlug, type ProjectCreatePayload } from "@ocw/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectRegistry } from "./config.js";
 import {
@@ -27,7 +29,9 @@ import {
   hermeticGitEnv,
   ProjectCreateError,
   projectCreateResultFor,
+  sweepStaleCreating,
 } from "./project-create.js";
+import { ensureProjectsRoot } from "./projects-root.js";
 
 const dirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -247,5 +251,131 @@ describe("refusals: nothing is written outside the root, nothing temporary is le
     const team = join(root, "marketing");
     expect(readdirSync(team).filter((n) => n.startsWith(".ocw-creating-"))).toEqual([]);
     expect(registry.list()).toEqual([]);
+  });
+});
+
+describe("07.22-13 containment against hostile input (Pitfall 5, D-04)", () => {
+  const codeOf = (err: unknown) => (err instanceof ProjectCreateError ? err.code : String(err));
+
+  it("uses only the API-derived slug: every hostile name lands at <realRoot>/<team>/<grammar slug>", async () => {
+    const names = ["../x", "/etc", "C:\\x", "con", "Ｓpring", "éé", "🎉", ".git", "a".repeat(300)];
+    for (const name of names) {
+      const slug = folderSlug(name);
+      expect(FolderSlug.safeParse(slug).success, name).toBe(true);
+      const result = await create(payload({ name: name.slice(0, 120), slug }));
+      expect(result.folder, name).toMatch(new RegExp(`^marketing/${slug}(-\\d+)?$`));
+      const created = join(root, result.folder);
+      expect(realpathSync(created), name).toBe(created);
+      expect(created.startsWith(`${root}${sep}marketing${sep}`), name).toBe(true);
+    }
+    expect(readdirSync(root)).toEqual(["marketing"]);
+    // Hostile team names become a grammar folder too.
+    for (const teamName of ["../..", "/", "NUL", "Ｍarketing ✨"]) {
+      const result = await create(payload({ unitId: randomUUID(), teamName }));
+      const team = result.folder.split("/")[0] ?? "";
+      expect(FolderSlug.safeParse(team).success, teamName).toBe(true);
+      expect(realpathSync(join(root, team))).toBe(join(root, team));
+    }
+  });
+
+  it("refuses a payload slug outside the grammar as invalid and writes nothing", async () => {
+    for (const slug of ["con", "..", "a".repeat(65), "Ｓpring", "spring/../x"]) {
+      const err = await create(payload({ slug }) as ProjectCreatePayload).catch((e: unknown) => e);
+      expect(codeOf(err), slug).toBe("invalid");
+    }
+    expect(readdirSync(root)).toEqual([]);
+    expect(registry.teamFolderNames()).toEqual([]);
+  });
+
+  it("a symlinked root is used through its real path; the link itself is refused before anything is written", async () => {
+    const target = tempDir("ocw-pctarget-");
+    const linkParent = tempDir("ocw-pclink-");
+    const link = join(linkParent, "projects");
+    symlinkSync(target, link);
+    const checked = await ensureProjectsRoot(link, tempDir("ocw-pcuserhome-"));
+    expect(checked).toEqual({ ok: true, realRoot: target });
+    const result = await createProjectFolder({
+      realRoot: target,
+      registry,
+      payload: payload(),
+      creationId: randomUUID(),
+    });
+    expect(realpathSync(join(link, result.folder))).toBe(join(target, "marketing", "spring-campaign"));
+    // Handing the link (not its real path) is refused: containment compares real paths.
+    const other = randomUUID();
+    const err = await createProjectFolder({
+      realRoot: link,
+      registry,
+      payload: payload({ unitId: other }),
+      creationId: randomUUID(),
+    }).catch((e: unknown) => e);
+    expect(codeOf(err)).toBe("create_failed");
+    expect(readdirSync(target)).toEqual(["marketing"]);
+    expect(registry.teamFolder(other)).toBeUndefined();
+  });
+
+  it("caps the folders per team (D-19): the next one is team_folder_full, another team is unaffected", async () => {
+    const capped = (p: ProjectCreatePayload) =>
+      createProjectFolder({ realRoot: root, registry, payload: p, creationId: randomUUID(), maxPerTeam: 2 });
+    await capped(payload());
+    await capped(payload());
+    const err = await capped(payload()).catch((e: unknown) => e);
+    expect(codeOf(err)).toBe("team_folder_full");
+    expect(readdirSync(join(root, "marketing")).sort()).toEqual(["spring-campaign", "spring-campaign-2"]);
+    const other = await capped(payload({ unitId: randomUUID(), teamName: "Sales" }));
+    expect(other.folder).toBe("sales/spring-campaign");
+  });
+
+  it("refuses a command whose deadline passed before it ran (expired), creating nothing", async () => {
+    const err = await createProjectFolder({
+      realRoot: root,
+      registry,
+      payload: payload(),
+      creationId: randomUUID(),
+      deadlineAt: Date.now() - 1,
+    }).catch((e: unknown) => e);
+    expect(codeOf(err)).toBe("expired");
+    expect(readdirSync(root)).toEqual([]);
+    expect(registry.list()).toEqual([]);
+  });
+});
+
+describe("sweepStaleCreating: temporary folders a crash left behind (Pattern 4)", () => {
+  it("removes only .ocw-creating-<uuid>-* folders older than the start, directly under registered team folders", async () => {
+    await create(payload());
+    const team = join(root, "marketing");
+    const stale = join(team, `.ocw-creating-${randomUUID()}-AbC123`);
+    const fresh = join(team, `.ocw-creating-${randomUUID()}-XyZ789`);
+    const notUuid = join(team, ".ocw-creating-notauuid-AbC123");
+    const plainFile = join(team, `.ocw-creating-${randomUUID()}-file`);
+    for (const d of [stale, fresh, notUuid]) mkdirSync(d);
+    writeFileSync(join(stale, "pack"), "x");
+    writeFileSync(plainFile, "a file, not a folder");
+    // An unregistered folder of the root with a matching name is not ours: untouched.
+    const foreign = join(root, "elsewhere", `.ocw-creating-${randomUUID()}-AbC123`);
+    mkdirSync(foreign, { recursive: true });
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    for (const d of [stale, notUuid, foreign, plainFile]) utimesSync(d, hourAgo, hourAgo);
+    const startedAt = Date.now() - 60_000;
+    utimesSync(fresh, new Date(), new Date());
+
+    expect(await sweepStaleCreating(registry, root, startedAt)).toBe(1);
+    expect(existsSync(stale)).toBe(false);
+    for (const kept of [fresh, notUuid, plainFile, foreign, join(team, "spring-campaign")]) {
+      expect(existsSync(kept), kept).toBe(true);
+    }
+    expect(statSync(join(team, "spring-campaign")).isDirectory()).toBe(true);
+  });
+
+  it("never walks through a team folder replaced by a symlink", async () => {
+    await allocateTeamFolder(registry, root, MARKETING, "Marketing");
+    const outside = tempDir("ocw-pcout-");
+    const planted = join(outside, `.ocw-creating-${randomUUID()}-AbC123`);
+    mkdirSync(planted);
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    utimesSync(planted, hourAgo, hourAgo);
+    symlinkSync(outside, join(root, "marketing"));
+    expect(await sweepStaleCreating(registry, root, Date.now())).toBe(0);
+    expect(existsSync(planted)).toBe(true);
   });
 });

@@ -7,13 +7,14 @@
 // codes on the wire; details go to the local log, sanitised.
 
 import { execFile } from "node:child_process";
-import { lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   type DeviceProjectAnnouncement,
   FolderSlug,
   folderSlug,
+  folderSlugBase,
   type ProjectCreateErrorCode,
   type ProjectCreatePayload,
   RelativeFolder,
@@ -21,6 +22,8 @@ import {
 } from "@ocw/contracts";
 import type { LocalProject, ProjectRegistry } from "./config.js";
 import type { Logger } from "./logger.js";
+import { type CloneDeps, cloneIntoTemp } from "./project-clone.js";
+import { PROJECTS_DEFAULTS } from "./projects-root.js";
 import { sanitizeString } from "./sanitize.js";
 
 /** A project creation that failed, with the fixed code the ack carries (never a path or git's output). */
@@ -35,7 +38,7 @@ export class ProjectCreateError extends Error {
 const COMMIT_IDENTITY = { name: "OCW", email: "ocw@localhost.invalid" } as const;
 
 /** The platform's null device: an empty global git config and a hooks folder that holds nothing. */
-const NULL_DEVICE = process.platform === "win32" ? "NUL" : "/dev/null";
+export const NULL_DEVICE = process.platform === "win32" ? "NUL" : "/dev/null";
 
 /** Proxy variables a server behind a proxy needs to reach a Git host (copied only when set). */
 const PROXY_VARS = [
@@ -181,20 +184,69 @@ export interface CreateProjectFolderParams {
   creationId: string;
   /** Where failure details go, sanitised (never the wire). */
   log?: Logger;
+  /** The most folders this device creates for one team (`projects.maxPerTeam`, D-19, default 200). */
+  maxPerTeam?: number;
+  /** The most bytes a copy may take (`projects.cloneMaxBytes`, default 1 GiB). */
+  cloneMaxBytes?: number;
+  /** When the command's deadline ends (epoch ms, measured from receipt); default: `payload.deadlineMs` from now. */
+  deadlineAt?: number;
+  /** A copy's resolver, watchdog and log (test-only parameters inside, never environment variables). */
+  clone?: CloneDeps;
+}
+
+/** One empty repository with a README committed by the fixed identity, in `tmp`. */
+async function initIntoTemp(tmp: string, name: string, scratch: string): Promise<void> {
+  const env = hermeticGitEnv(scratch);
+  await runGit(["init", "-q", "-b", "main", "--template=", tmp], env, scratch);
+  await writeFile(join(tmp, "README.md"), `# ${name}\n`, { mode: 0o644 });
+  await runGit(["-C", tmp, "add", "README.md"], env, scratch);
+  await runGit(
+    [
+      "-C",
+      tmp,
+      "-c",
+      `user.name=${COMMIT_IDENTITY.name}`,
+      "-c",
+      `user.email=${COMMIT_IDENTITY.email}`,
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      `core.hooksPath=${NULL_DEVICE}`,
+      "commit",
+      "-q",
+      "--no-verify",
+      "-m",
+      `Create ${name}`,
+    ],
+    env,
+    scratch,
+  );
 }
 
 /**
- * Creates the folder of an empty project (`source.kind === "empty"`) under `realRoot` and registers it with its creation
- * id. Throws `ProjectCreateError` with a fixed code; nothing temporary is left behind.
+ * Creates the folder of a project under `realRoot` and registers it with its creation id: an empty repository
+ * (`source.kind === "empty"`) or a copy of an allowed Git repository (`"clone"`, `cloneIntoTemp`), both built in a
+ * temporary folder and renamed into place by the same contained path. Throws `ProjectCreateError` with a fixed code;
+ * nothing temporary is left behind.
  */
 export async function createProjectFolder(p: CreateProjectFolderParams): Promise<ProjectCreateOutcome> {
   const { realRoot, registry, payload, creationId, log } = p;
-  // The device trusts the payload's grammar, never its name (Pitfall 5).
-  if (!FolderSlug.safeParse(payload.slug).success) throw new ProjectCreateError("invalid");
-  if (payload.source.kind !== "empty") throw new ProjectCreateError("invalid");
+  // The device trusts the payload's grammar, never its name (Pitfall 5); a bare Windows device name (`con`) is never a
+  // folder either (`folderSlug` adds `-1` to it, so only a forged payload carries one).
+  if (!FolderSlug.safeParse(payload.slug).success || folderSlugBase(payload.slug) !== payload.slug)
+    throw new ProjectCreateError("invalid");
+  const deadlineAt = p.deadlineAt ?? Date.now() + payload.deadlineMs;
+  // Pitfall 1: a command that waited past its deadline (measured from receipt) creates nothing; the API gave up on it.
+  if (Date.now() >= deadlineAt) throw new ProjectCreateError("expired");
+  // D-19: the folders this device created for the team, counted from the registry before anything is written.
+  const maxPerTeam = p.maxPerTeam ?? PROJECTS_DEFAULTS.maxPerTeam;
+  if (registry.list().filter((e) => e.unitId === payload.unitId).length >= maxPerTeam)
+    throw new ProjectCreateError("team_folder_full");
   let tmp: string | null = null;
   let scratch: string | null = null;
   try {
+    // The root handed in must be its own real path (resolved once by the caller), or nothing is written through it.
+    if ((await realpath(realRoot)) !== realRoot) throw new ProjectCreateError("create_failed");
     const team = await allocateTeamFolder(registry, realRoot, payload.unitId, payload.teamName);
     const teamDir = join(realRoot, team);
     await mkdir(teamDir, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
@@ -207,32 +259,23 @@ export async function createProjectFolder(p: CreateProjectFolderParams): Promise
     if ((await realpath(teamDir)) !== teamDir) throw new ProjectCreateError("create_failed");
 
     tmp = await mkdtemp(join(teamDir, `.ocw-creating-${creationId}-`));
-    scratch = await mkdtemp(join(tmpdir(), "ocw-git-home-"));
-    const env = hermeticGitEnv(scratch);
-    await runGit(["init", "-q", "-b", "main", "--template=", tmp], env, scratch);
-    await writeFile(join(tmp, "README.md"), `# ${payload.name}\n`, { mode: 0o644 });
-    await runGit(["-C", tmp, "add", "README.md"], env, scratch);
-    await runGit(
-      [
-        "-C",
-        tmp,
-        "-c",
-        `user.name=${COMMIT_IDENTITY.name}`,
-        "-c",
-        `user.email=${COMMIT_IDENTITY.email}`,
-        "-c",
-        "commit.gpgsign=false",
-        "-c",
-        `core.hooksPath=${NULL_DEVICE}`,
-        "commit",
-        "-q",
-        "--no-verify",
-        "-m",
-        `Create ${payload.name}`,
-      ],
-      env,
-      scratch,
-    );
+    if (payload.source.kind === "clone") {
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 0) throw new ProjectCreateError("expired");
+      await cloneIntoTemp(
+        {
+          url: payload.source.url,
+          allowedHosts: payload.source.allowedHosts,
+          tmpDir: tmp,
+          deadlineMs: remaining,
+          maxBytes: p.cloneMaxBytes ?? PROJECTS_DEFAULTS.cloneMaxBytes,
+        },
+        { ...p.clone, ...(log ? { log } : {}) },
+      );
+    } else {
+      scratch = await mkdtemp(join(tmpdir(), "ocw-git-home-"));
+      await initIntoTemp(tmp, payload.name, scratch);
+    }
 
     // The first free name: the slug, then `-2`, `-3`… (a folder already there, ours or not, is skipped).
     let finalSlug: string | null = null;
@@ -278,4 +321,41 @@ export async function createProjectFolder(p: CreateProjectFolderParams): Promise
     if (tmp !== null) await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     if (scratch !== null) await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/** A temporary creation folder: `.ocw-creating-<creation uuid>-<mkdtemp suffix>`. */
+const CREATING_DIR =
+  /^\.ocw-creating-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[A-Za-z0-9]+$/i;
+
+/**
+ * Removes the temporary creation folders a crash left behind (Pattern 4): only `.ocw-creating-<uuid>-*` folders (never a
+ * link or a file) directly under the team folders this device allocated, last changed before `startedAtMs`. A team
+ * folder that is not a real folder under `realRoot` is skipped. Returns how many were removed. Never throws.
+ */
+export async function sweepStaleCreating(
+  registry: ProjectRegistry,
+  realRoot: string,
+  startedAtMs: number,
+): Promise<number> {
+  let removed = 0;
+  for (const team of new Set(registry.teamFolderNames())) {
+    if (!FolderSlug.safeParse(team).success) continue;
+    const teamDir = join(realRoot, team);
+    try {
+      const entry = await entryAt(teamDir);
+      if (!entry?.isDirectory() || entry.isSymbolicLink()) continue;
+      if ((await realpath(teamDir)) !== teamDir) continue;
+      for (const name of await readdir(teamDir)) {
+        if (!CREATING_DIR.test(name)) continue;
+        const dir = join(teamDir, name);
+        const st = await entryAt(dir);
+        if (!st?.isDirectory() || st.isSymbolicLink() || st.mtimeMs >= startedAtMs) continue;
+        await rm(dir, { recursive: true, force: true });
+        removed++;
+      }
+    } catch {
+      // A team folder that cannot be read is left as it is; the next start tries again.
+    }
+  }
+  return removed;
 }

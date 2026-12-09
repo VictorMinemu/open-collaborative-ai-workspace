@@ -53,6 +53,7 @@ import { isGitRepo } from "./git.js";
 import { installedBundlePath, type RuntimeInstallInfo, readInstallInfo } from "./install-info.js";
 import { errorMessage } from "./logger.js";
 import { readSelfUpdateMarker, type SelfUpdateMarker } from "./maintenance/self-update.js";
+import { gitVersionSupportsClone } from "./project-clone.js";
 import {
   PROJECTS_ROOT_REFUSAL_SENTENCES,
   type ProjectsRootState,
@@ -218,7 +219,7 @@ const NETWORK_TIMEOUT_MS = 5_000;
 
 type Finding = { status: DoctorStatus; summary: string; fix: string | null };
 
-const ok = (summary: string): Finding => ({ status: "ok", summary, fix: null });
+const ok = (summary: string, fix: string | null = null): Finding => ({ status: "ok", summary, fix });
 const warn = (summary: string, fix: string): Finding => ({ status: "warn", summary, fix });
 const fail = (summary: string, fix: string): Finding => ({ status: "fail", summary, fix });
 
@@ -731,7 +732,13 @@ async function checkGit(ctx: Context): Promise<Finding> {
       "Install git with your package manager (apt, dnf, brew), then re-run `ocw-runtime doctor`",
     );
   }
-  return ok(`git ${version}`);
+  // 07.22-13 (Pitfall 6): copying a repository from the web needs a git with the clone fixes; creating an empty
+  // project does not, so an older git stays ok and names the update.
+  if (gitVersionSupportsClone(`git version ${version}`)) return ok(`git ${version} · Git copies: available`);
+  return ok(
+    `git ${version} · Git copies are off: git 2.45.1 or newer is needed`,
+    "Update git to 2.45.1 or newer, then restart the runtime, to let members copy repositories",
+  );
 }
 
 async function checkProjects(ctx: Context): Promise<Finding> {

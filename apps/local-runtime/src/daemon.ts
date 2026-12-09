@@ -164,8 +164,20 @@ import {
 } from "./maintenance/self-update-boot.js";
 import { SelfUpdate, type SelfUpdateOptions } from "./maintenance/self-update-job.js";
 import { isSupervised, runningBuild } from "./maintenance/supervision.js";
-import { createProjectFolder, ProjectCreateError, projectCreateResultFor } from "./project-create.js";
-import { ensureProjectsRoot, projectsRootStatus, resolveProjectsRoot } from "./projects-root.js";
+import { gitVersionSupportsClone, gitVersionText } from "./project-clone.js";
+import {
+  createProjectFolder,
+  ProjectCreateError,
+  projectCreateResultFor,
+  sweepStaleCreating,
+} from "./project-create.js";
+import {
+  checkProjectsRoot,
+  ensureProjectsRoot,
+  PROJECTS_DEFAULTS,
+  projectsRootStatus,
+  resolveProjectsRoot,
+} from "./projects-root.js";
 import type { AccountSignal, AgentRuntime, RuntimeAccount } from "./runtime.js";
 import { sanitizeEvent, sanitizeString, sanitizeValue } from "./sanitize.js";
 import {
@@ -412,6 +424,11 @@ export interface DaemonOptions {
   >;
   /** Tests only (07.13.1.1): a shorter wait for the API's answer to a rename (default `SESSION_RENAME_TIMEOUT_MS`). */
   sessionTools?: { timeoutMs?: number };
+  /**
+   * Tests only (07.22-13): project creation's seams: the `git --version` probe run once at start (default: git on the
+   * daemon's PATH) and when a `project.create` counts as received (default `Date.now()`). Every rule stays the daemon's.
+   */
+  projects?: { gitVersion?: () => Promise<string | null>; receivedAt?: () => number };
 }
 
 /** Where runtime update maintenance may run (PD-19), or null: never against a real install from a test or a demo. */
@@ -614,10 +631,25 @@ export class Daemon {
   /** 07.16 (PD-18): how this daemon runs, resolved once at start (`resolveHostKind`). */
   private hostKind: DeviceHostKind | null = null;
   /**
-   * 07.22 (D-04): this device's managed projects root (device-local only, never sent) and whether it is set up, both
-   * resolved at start; the root is checked again (and a desktop default created) on every creation.
+   * 07.22 (D-04): this device's managed projects root (device-local only, never sent), whether it is set up, and its
+   * real path, resolved at start and on `reloadConfig` (07.22-13, Pitfall 5): a link moved in between is refused until
+   * the owner reloads. The root is checked again (and a desktop default created) on every creation; `realRoot` is null
+   * until the folder exists.
    */
-  private projectsRoot: { root: string | null; ready: boolean } = { root: null, ready: false };
+  private projectsRoot: { root: string | null; ready: boolean; realRoot: string | null } = {
+    root: null,
+    ready: false,
+    realRoot: null,
+  };
+  /** 07.22-13 (D-19): the per-team cap and the copy size cap, from runtime.json (re-read on `reloadConfig`). */
+  private projectsLimits: { maxPerTeam: number; cloneMaxBytes: number } = {
+    maxPerTeam: PROJECTS_DEFAULTS.maxPerTeam,
+    cloneMaxBytes: PROJECTS_DEFAULTS.cloneMaxBytes,
+  };
+  /** 07.22-13 (Pitfall 6): this device's git can copy safely (2.45.1 or newer), probed once at start. */
+  private gitCloneSupported = false;
+  /** 07.22-13 (Pitfall 1): when each queued `project.create` was received; its deadline counts from then. */
+  private readonly projectReceivedAt = new Map<string, number>();
   /** 07.22 (D-07): project creations run one at a time (suffix choice never races), in arrival order. */
   private projectChain: Promise<void> = Promise.resolve();
   /** 07.22: `project.create` commands queued or running now; a redelivered copy is not run or answered twice. */
@@ -752,14 +784,20 @@ export class Daemon {
     daemon.hostKind = await resolveHostKind({ env, home, entry: process.argv[1] });
     daemon.isolated = resolveIsolatedServer(config, env);
     // 07.22 (D-04): where this device creates project folders, and whether it can (announced, never the path).
-    const projectsInput = { config, env, host: daemon.hostKind, home: homedir() };
-    daemon.projectsRoot = {
-      root: resolveProjectsRoot(projectsInput).root,
-      ready: (await projectsRootStatus({ ...projectsInput, ocwHome: home })).state === "set_up",
-    };
+    const startedAt = Date.now();
+    await daemon.resolveProjects(config);
+    // 07.22-13 (Pitfall 6): copies only with a git that has the clone fixes; probed once.
+    daemon.gitCloneSupported = gitVersionSupportsClone(
+      await (opts.projects?.gitVersion ?? (() => gitVersionText(env)))().catch(() => null),
+    );
     if (daemon.reportedIsolated)
       log.warn("This device is marked as an isolated server", { source: daemon.isolated.source });
     await daemon.registry.load();
+    // 07.22-13 (Pattern 4): the temporary creation folders a crash left behind.
+    if (daemon.projectsRoot.realRoot !== null) {
+      const swept = await sweepStaleCreating(daemon.registry, daemon.projectsRoot.realRoot, startedAt);
+      if (swept > 0) log.info("removed unfinished project folders left by a previous run", { count: swept });
+    }
     const scope = maintenanceScope(opts, env, fake && opts.runtimes === undefined);
     if (scope) {
       daemon.maintenance = daemon.buildMaintenance(scope);
@@ -1303,9 +1341,32 @@ export class Daemon {
     };
   }
 
-  /** 07.22 (R1): what hello and capabilities say about project creation (copying from Git comes later). */
+  /** 07.22 (R1): what hello and capabilities say about project creation; `clone` needs git 2.45.1 (07.22-13). */
   private get projectCreateReport(): ProjectCreateCapability {
-    return { version: DEVICE_PROJECT_CREATE_VERSION, root: this.projectsRoot.ready, clone: false };
+    return {
+      version: DEVICE_PROJECT_CREATE_VERSION,
+      root: this.projectsRoot.ready,
+      clone: this.gitCloneSupported,
+    };
+  }
+
+  /**
+   * 07.22 (D-04, D-19): resolves the managed root (where, whether it is set up, its real path once) and the limits from
+   * `config`. At start and on `reloadConfig`; true when what hello/capabilities say about it changed.
+   */
+  private async resolveProjects(config: RuntimeConfig): Promise<boolean> {
+    const before = this.projectsRoot.ready;
+    const input = { config, env: this.env, host: this.hostKind, home: homedir() };
+    const root = resolveProjectsRoot(input).root;
+    const ready = (await projectsRootStatus({ ...input, ocwHome: this.home })).state === "set_up";
+    const checked =
+      root === null ? null : await checkProjectsRoot(root, homedir(), { forbidden: [this.home] });
+    this.projectsRoot = { root, ready, realRoot: checked?.ok ? checked.realRoot : null };
+    this.projectsLimits = {
+      maxPerTeam: config.projects?.maxPerTeam ?? PROJECTS_DEFAULTS.maxPerTeam,
+      cloneMaxBytes: config.projects?.cloneMaxBytes ?? PROJECTS_DEFAULTS.cloneMaxBytes,
+    };
+    return before !== ready;
   }
 
   /** 07.13 (PD-20): what hello and capabilities say about the browser. */
@@ -1530,12 +1591,16 @@ export class Daemon {
   private handleProjectCreate(cmd: CommandFrame): Promise<void> {
     if (this.projectCreatesInFlight.has(cmd.id)) return Promise.resolve();
     this.projectCreatesInFlight.add(cmd.id);
+    this.projectReceivedAt.set(cmd.id, (this.opts.projects?.receivedAt ?? Date.now)());
     const run = this.projectChain.then(() => this.execute(cmd));
     this.projectChain = run.then(
       () => undefined,
       () => undefined,
     );
-    return run.finally(() => this.projectCreatesInFlight.delete(cmd.id));
+    return run.finally(() => {
+      this.projectCreatesInFlight.delete(cmd.id);
+      this.projectReceivedAt.delete(cmd.id);
+    });
   }
 
   async handleCommand(cmd: CommandFrame): Promise<void> {
@@ -1597,6 +1662,8 @@ export class Daemon {
       });
       m.setLocalLevel(updates.level, updates.source);
     }
+    // 07.22-13 (D-04): the projects folder and its limits; a change of what is announced reaches the server at once.
+    const projectsChanged = await this.resolveProjects(merged);
     // 07.16 (D-19): the isolated-server mark; a change of what is reported reaches the server at once.
     const wasIsolated = this.reportedIsolated;
     this.isolated = resolveIsolatedServer(merged, this.env);
@@ -1649,7 +1716,7 @@ export class Daemon {
       // the update ends (the adapters refuse its fullAccess turns meanwhile); the reload answers now rather than then.
       const lowering = Promise.all(full.map((s) => this.leaveFullAccess(s).catch(() => undefined)));
       if (full.every((s) => this.gates.get(s.runtime.id)?.isOpen !== false)) await lowering;
-    } else if ((isolatedChanged || browserChanged) && this.isConnected) {
+    } else if ((isolatedChanged || browserChanged || projectsChanged) && this.isConnected) {
       this.send(await this.capabilitiesFrame());
     }
     return {
@@ -1828,17 +1895,29 @@ export class Daemon {
     const payload = parsed.data;
     let outcome = projectCreateResultFor(this.registry, cmd.id, payload);
     if (!outcome) {
+      // Pitfall 1: the deadline counts from receipt, so a command that waited behind others past it creates nothing.
+      const deadlineAt = (this.projectReceivedAt.get(cmd.id) ?? Date.now()) + payload.deadlineMs;
+      if (Date.now() >= deadlineAt) throw new ProjectCreateError("expired");
+      if (payload.source.kind === "clone" && !this.gitCloneSupported)
+        throw new ProjectCreateError("git_too_old");
       const root = this.projectsRoot.root;
       if (root === null) throw new ProjectCreateError("root_unavailable");
       // Checked again on every use (a desktop default is created on first need, 0700, never a folder above it).
       const checked = await ensureProjectsRoot(root, homedir(), { forbidden: [this.home] });
       if (!checked.ok) throw new ProjectCreateError("root_unavailable");
+      // Pitfall 5: the real path resolved at start (or at the first creation) holds until `reloadConfig`.
+      if (this.projectsRoot.realRoot === null) this.projectsRoot.realRoot = checked.realRoot;
+      else if (checked.realRoot !== this.projectsRoot.realRoot)
+        throw new ProjectCreateError("root_unavailable");
       outcome = await createProjectFolder({
         realRoot: checked.realRoot,
         registry: this.registry,
         payload,
         creationId: cmd.id,
         log: this.log,
+        deadlineAt,
+        maxPerTeam: this.projectsLimits.maxPerTeam,
+        cloneMaxBytes: this.projectsLimits.cloneMaxBytes,
       });
     }
     this.send({

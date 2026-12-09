@@ -593,6 +593,21 @@ describe("ocw-runtime doctor: every other check with its fix line (07.12, D-05, 
     expect(doctorExitCode(report)).toBe(1);
   });
 
+  it("git: the version line and whether members can copy repositories from Git (07.22-13, Pitfall 6)", async () => {
+    const recent = check(await runDoctor(deps({ git: async () => "2.47.0" })), "git");
+    expect(recent).toMatchObject({ status: "ok", summary: "git 2.47.0 · Git copies: available", fix: null });
+    const exact = check(await runDoctor(deps({ git: async () => "2.45.1" })), "git");
+    expect(exact.summary).toBe("git 2.45.1 · Git copies: available");
+    const old = check(await runDoctor(deps({ git: async () => "2.44.0" })), "git");
+    expect(old.status).toBe("ok");
+    expect(old.summary).toBe("git 2.44.0 · Git copies are off: git 2.45.1 or newer is needed");
+    expect(old.fix).toBe(
+      "Update git to 2.45.1 or newer, then restart the runtime, to let members copy repositories",
+    );
+    const unknown = check(await runDoctor(deps({ git: async () => "(unknown version)" })), "git");
+    expect(unknown.summary).toBe("git (unknown version) · Git copies are off: git 2.45.1 or newer is needed");
+  });
+
   it("git, projects, updates and service-env", async () => {
     const git = check(await runDoctor(deps({ git: async () => null })), "git");
     expect(git.status).toBe("fail");
