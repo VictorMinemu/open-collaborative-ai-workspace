@@ -29,6 +29,7 @@ import { channelResource, type PermissionService } from "../organization";
 import { authorOf, type Directory, loadDirectory } from "./directory";
 import type { ChatRouteCtx } from "./index";
 import { type ResolveMentionOptions, resolveMentions } from "./mentions";
+import { AGENT_POSTABLE_KINDS } from "./readable-kinds";
 import {
   type ChatDeps,
   channelFacts,
@@ -50,8 +51,11 @@ import {
 
 export type CardRow = typeof messageCards.$inferSelect;
 
-/** Kinds a card may live in: wherever an agent may post (P-10), agent chats included (07.23 D-02). */
-const CARD_KINDS = ["channel", "dm", "group", "ai_chat", "agent_chat"] as const;
+/**
+ * Kinds a card may live in: wherever an agent may post (P-10), channels and the flat kinds (`isFlatKind`), agent chats
+ * included (07.23 D-02: their owner follows and decides there as in the DM).
+ */
+const CARD_KINDS = AGENT_POSTABLE_KINDS;
 
 /**
  * The resolver used for the viewer's `decide` capability in snapshots. Set when the chat module registers its routes

@@ -2,6 +2,7 @@ import {
   EditMessageRequest,
   EventTypes,
   IdParams,
+  isPrivateBotChat,
   Message,
   type MessageDeletedEvent,
   type MessageMention,
@@ -25,6 +26,7 @@ import { channelResource, type PermissionService } from "../organization";
 import type { ConversationAccess } from "./access";
 import { type Directory, loadDirectory } from "./directory";
 import { type ResolveMentionOptions, resolveMentions, unitMentionGate } from "./mentions";
+import { MESSAGE_ACTION_KINDS } from "./readable-kinds";
 import {
   type ChatDeps,
   convTopic,
@@ -258,6 +260,7 @@ export function registerMessageActionRoutes(app: App, ctx: MessageActionsContext
         const auth = authOf(req);
         const message = await lockMessage(tx, req.params.id);
         const { conv } = await access.readable(req, tx, message.conversationId, {
+          kinds: MESSAGE_ACTION_KINDS,
           notFoundMessage: NOT_FOUND,
         });
         if (conv.archivedAt) throw gone("This conversation is archived", "channel_archived");
@@ -286,11 +289,12 @@ export function registerMessageActionRoutes(app: App, ctx: MessageActionsContext
         });
         const dto = await dtoOf(tx, row, dir);
         // Observers (notifications) in the edit transaction: only people the edit newly mentions are notified,
-        // never @channel/@here and never a bot (Pitfall 8).
+        // never @channel/@here and never a bot (Pitfall 8). The kind they see is the one a new message reports
+        // (`messageKindOf`): an agent chat is its owner's private bot chat (`isPrivateBotChat`), a `dm` (07.23 D-02).
         await core.chatEvents.messageEdited(tx, {
           conv: {
             id: conv.id,
-            kind: conv.kind === "dm" || conv.kind === "group" ? conv.kind : "channel",
+            kind: conv.kind === "group" ? "group" : isPrivateBotChat(conv.kind) ? "dm" : "channel",
             organizationId: conv.organizationId,
           },
           message: dto,
@@ -313,7 +317,10 @@ export function registerMessageActionRoutes(app: App, ctx: MessageActionsContext
         const auth = authOf(req);
         // Readable first: an admin never learns about (or moderates) a conversation hidden from them (D-01).
         const target = await peekMessage(tx, req.params.id);
+        // An agent chat (07.23 D-02) is a direct conversation (facts state `dm`): its owner deletes their own messages,
+        // and `message.delete_any` never reaches the agent's (D-01).
         const { conv, facts } = await access.readable(req, tx, target.conversationId, {
+          kinds: MESSAGE_ACTION_KINDS,
           notFoundMessage: NOT_FOUND,
         });
         // A board card's root is also written by the board under the conversation's stream lock, which takes the

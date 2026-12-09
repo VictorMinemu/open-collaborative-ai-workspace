@@ -2211,7 +2211,7 @@ Plans:
 - [x] 07.23-05-PLAN.md — W2: TRACER: create an agent chat and deliver it exactly like the DM (API → agent-channel → plugin session per chat), owner-only on every chat route (evidence: `07.23-05-SUMMARY.md`, merged `3f4c425f`)
 - [x] 07.23-06-PLAN.md — W2: plugin Stop: per-turn AbortController, fast-path stop frame, stopped never failed, done for every turn, typing `eventId` (evidence: `07.23-06-SUMMARY.md`, merged `6cd4f2d3`)
 - [ ] 07.23-07-PLAN.md — W3: kind sweep: long tasks per chat, Work Zone wakes, shared memory (DM parity)
-- [ ] 07.23-08-PLAN.md — W3: kind sweep: notifications, attachments, digest, message/card actions, pins, saves
+- [x] 07.23-08-PLAN.md — W3: kind sweep: notifications, attachments, digest, message/card actions, pins, saves (evidence: `07.23-08-SUMMARY.md`, merged `0ef96289`)
 - [ ] 07.23-09-PLAN.md — W3: kind sweep: live turns, cards, connectors/HTTP keys, approvals, sandbox and browser
 - [ ] 07.23-10-PLAN.md — W3: agent chat list API (DM first chat, pinned, pages, unread, running), rename/emoji/pin/archive, mark all read, done for every turn
 - [ ] 07.23-11-PLAN.md — W3: personal agents API + `/me.personalAgents`, colour on DTOs and updates, bot delete/disable keep agent chats
