@@ -1,4 +1,10 @@
-import type { AutomationTarget, Permission } from "@ocw/contracts";
+import type {
+  AutomationActionKind,
+  AutomationDmDelivery,
+  AutomationTarget,
+  AutomationTargetKind,
+  Permission,
+} from "@ocw/contracts";
 import { agents, boardColumns, conversations, messages, orgUnits, type Tx } from "@ocw/db";
 import { and, asc, eq, isNull, ne, or } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -114,7 +120,14 @@ export type TargetCode =
   | "bot_not_readable"
   | "agent_unavailable";
 
-export type TargetDecision = { ok: true; conversationId: string | null } | { ok: false; code: TargetCode };
+export type TargetDecision =
+  | {
+      ok: true;
+      conversationId: string | null;
+      /** The bot is a personal agent (its owner is the creator): its DM target may open a new chat each run. */
+      personal: boolean;
+    }
+  | { ok: false; code: TargetCode };
 
 /**
  * Whether the bot may deliver to `conv` for `userId` (both sides, in this order so nothing about a conversation the
@@ -174,7 +187,8 @@ export async function decideTarget(
     if (a.target.kind !== "dm") return { ok: false, code: "personal_bot_target" };
   }
   const target = a.target;
-  if (target.kind === "dm") return { ok: true, conversationId: null };
+  const personal = bot.agent.scope === "personal";
+  if (target.kind === "dm") return { ok: true, conversationId: null, personal };
 
   const [conv] = await tx
     .select()
@@ -210,5 +224,50 @@ export async function decideTarget(
       .limit(1);
     if (!root) return { ok: false, code: "target_not_postable" };
   }
-  return { ok: true, conversationId: conv.id };
+  return { ok: true, conversationId: conv.id, personal };
+}
+
+/**
+ * Phase 07.23 (D-03, D-15, R12): where a `dm` target's runs land, decided at create and update. "A new chat each run"
+ * (`new_chat`) exists only for an agent turn of a personal agent delivering to its owner's DM: agent chats are a
+ * personal agent's, and a digest posts its own message. Asked for anywhere else, the choice is refused
+ * (`delivery_needs_dm`), and `same` with a target that is not a DM too (the choice travels only with a DM target). Not
+ * asked: a new personal agent's DM automation opens a chat each run, anything else keeps the DM; an update keeps the
+ * stored choice while the automation stays eligible and falls back to `same` when it no longer is (another target or
+ * bot), as the database check requires.
+ */
+export function dmDeliveryFor(p: {
+  requested: AutomationDmDelivery | undefined;
+  /** The stored choice (an update); absent on create. */
+  stored?: AutomationDmDelivery;
+  targetKind: AutomationTargetKind;
+  personal: boolean;
+  actionKind: AutomationActionKind;
+}): { ok: true; dmDelivery: AutomationDmDelivery } | { ok: false; code: "delivery_needs_dm" } {
+  const eligible = p.targetKind === "dm" && p.personal && p.actionKind === "agent_turn";
+  if (p.requested !== undefined) {
+    if (p.targetKind !== "dm" || (p.requested === "new_chat" && !eligible)) {
+      return { ok: false, code: "delivery_needs_dm" };
+    }
+    return { ok: true, dmDelivery: p.requested };
+  }
+  if (!eligible) return { ok: true, dmDelivery: "same" };
+  return { ok: true, dmDelivery: p.stored ?? "new_chat" };
+}
+
+/**
+ * The label of a `dm` target (07.23 D-03, D-15; UI-SPEC § 9.5): a personal agent delivers into its owner's agent chats
+ * ("Your chats with {Agent}" for a new chat each run, "Your first chat with {Agent}" for the DM, which the Agent section
+ * shows as the first chat); a team bot into the person's DM as before. `whose` = the run-as person's name when someone
+ * else (a manager) reads it.
+ */
+export function dmTargetLabel(p: {
+  personal: boolean;
+  dmDelivery: AutomationDmDelivery;
+  bot: string;
+  whose: string | null;
+}): string {
+  const owner = p.whose === null ? "Your" : `${p.whose}'s`;
+  if (!p.personal) return `${owner} DM with ${p.bot}`;
+  return p.dmDelivery === "new_chat" ? `${owner} chats with ${p.bot}` : `${owner} first chat with ${p.bot}`;
 }

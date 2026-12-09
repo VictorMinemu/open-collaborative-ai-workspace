@@ -579,7 +579,9 @@ describe("targets are decided for the creator and the bot (Task 4, P-08)", () =>
       201,
     );
     expect(dm.automation.target.kind).toBe("dm");
-    expect(dm.automation.target.label).toMatch(/^Your DM with /);
+    // 07.23 (D-03, D-15): a new personal automation opens a chat each run, in the agent's chats.
+    expect(dm.automation.dmDelivery).toBe("new_chat");
+    expect(dm.automation.target.label).toMatch(/^Your chats with /);
     expect(dm.automation.agent.personal).toBe(true);
   });
 
