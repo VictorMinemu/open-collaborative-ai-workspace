@@ -5444,7 +5444,7 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
   });
 
   /** The 07.22-07 cases pin an older git (no copies), so they read the same on every machine. */
-  const OLD_GIT = { projects: { gitVersion: async () => "git version 2.44.0" } };
+  const OLD_GIT = { projects: { gitVersion: async () => "git version 2.56.0" } };
   const projectDaemon = (env: NodeJS.ProcessEnv, extra: Partial<DaemonOptions> = {}) =>
     gatedDaemon(env, { ...OLD_GIT, ...extra });
 
@@ -5578,7 +5578,7 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
 
   // ---------------------------------------------------------------- 07.22-13
 
-  it("07.22-13: announces clone only with git 2.45.1 or newer (probed once at start)", async () => {
+  it("07.22-13: announces clone only with a git that has the CVE-2026-111760 fix (probed once at start)", async () => {
     let probes = 0;
     await gatedDaemon(
       { OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" },
@@ -5586,7 +5586,7 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
         projects: {
           gitVersion: async () => {
             probes++;
-            return "git version 2.45.1";
+            return "git version 2.56.1";
           },
         },
       },

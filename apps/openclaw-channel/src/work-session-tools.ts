@@ -339,8 +339,7 @@ function startTool(deps: Deps, ctx: WorkSessionToolContext): OpenClawAgentTool {
         permissionMode: {
           type: "string",
           enum: [...WorkZonePermissionMode.options],
-          description:
-            "default (Supervised), acceptEdits, plan, auto or fullAccess; at most this turn's maximum mode. Omit it for the profile's default.",
+          description: `default (${MODE_LABELS.default}), acceptEdits (${MODE_LABELS.acceptEdits}), plan (${MODE_LABELS.plan}), auto (${MODE_LABELS.auto}) or fullAccess (${MODE_LABELS.fullAccess}); at most this turn's maximum mode. Omit it for the profile's default.`,
         },
       },
       required: ["projectId", "prompt"],

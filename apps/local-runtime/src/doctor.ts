@@ -53,7 +53,7 @@ import { isGitRepo } from "./git.js";
 import { installedBundlePath, type RuntimeInstallInfo, readInstallInfo } from "./install-info.js";
 import { errorMessage } from "./logger.js";
 import { readSelfUpdateMarker, type SelfUpdateMarker } from "./maintenance/self-update.js";
-import { gitVersionSupportsClone } from "./project-clone.js";
+import { CLONE_GIT_FIXED_RELEASES, gitVersionSupportsClone, MIN_CLONE_GIT_VERSION } from "./project-clone.js";
 import {
   PROJECTS_ROOT_REFUSAL_SENTENCES,
   type ProjectsRootState,
@@ -732,12 +732,15 @@ async function checkGit(ctx: Context): Promise<Finding> {
       "Install git with your package manager (apt, dnf, brew), then re-run `ocw-runtime doctor`",
     );
   }
-  // 07.22-13 (Pitfall 6): copying a repository from the web needs a git with the clone fixes; creating an empty
-  // project does not, so an older git stays ok and names the update.
+  // 07.22-13 (Pitfall 6) and the 07.22 fix-ups (07.22-CLONE-GIT-VERSION.md): copying a repository from the web needs
+  // a git with the CVE-2026-111760 fix; creating an empty project does not, so an older git stays ok and names the
+  // update.
   if (gitVersionSupportsClone(`git version ${version}`)) return ok(`git ${version} · Git copies: available`);
+  const newest = MIN_CLONE_GIT_VERSION.join(".");
+  const lines = CLONE_GIT_FIXED_RELEASES.slice(0, -1).map((v) => v.join("."));
   return ok(
-    `git ${version} · Git copies are off: git 2.45.1 or newer is needed`,
-    "Update git to 2.45.1 or newer, then restart the runtime, to let members copy repositories",
+    `git ${version} · Git copies are off: git ${newest} or newer is needed`,
+    `Update git to ${newest} or newer (or ${lines.slice(0, -1).join(", ")} or ${lines.at(-1)} on those lines), then restart the runtime, to let members copy repositories`,
   );
 }
 

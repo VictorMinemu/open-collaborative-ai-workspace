@@ -594,18 +594,23 @@ describe("ocw-runtime doctor: every other check with its fix line (07.12, D-05, 
   });
 
   it("git: the version line and whether members can copy repositories from Git (07.22-13, Pitfall 6)", async () => {
-    const recent = check(await runDoctor(deps({ git: async () => "2.47.0" })), "git");
-    expect(recent).toMatchObject({ status: "ok", summary: "git 2.47.0 · Git copies: available", fix: null });
-    const exact = check(await runDoctor(deps({ git: async () => "2.45.1" })), "git");
-    expect(exact.summary).toBe("git 2.45.1 · Git copies: available");
-    const old = check(await runDoctor(deps({ git: async () => "2.44.0" })), "git");
+    const recent = check(await runDoctor(deps({ git: async () => "2.57.0" })), "git");
+    expect(recent).toMatchObject({ status: "ok", summary: "git 2.57.0 · Git copies: available", fix: null });
+    const exact = check(await runDoctor(deps({ git: async () => "2.56.1" })), "git");
+    expect(exact.summary).toBe("git 2.56.1 · Git copies: available");
+    // An older line's fixed release copies too (CVE-2026-111760 backports).
+    const line = check(await runDoctor(deps({ git: async () => "2.50.2" })), "git");
+    expect(line.summary).toBe("git 2.50.2 · Git copies: available");
+    const old = check(await runDoctor(deps({ git: async () => "2.54.0" })), "git");
     expect(old.status).toBe("ok");
-    expect(old.summary).toBe("git 2.44.0 · Git copies are off: git 2.45.1 or newer is needed");
+    expect(old.summary).toBe("git 2.54.0 · Git copies are off: git 2.56.1 or newer is needed");
     expect(old.fix).toBe(
-      "Update git to 2.45.1 or newer, then restart the runtime, to let members copy repositories",
+      "Update git to 2.56.1 or newer (or 2.50.2, 2.51.3, 2.52.1, 2.53.1, 2.54.1 or 2.55.1 on those lines), then restart the runtime, to let members copy repositories",
     );
+    const distro = check(await runDoctor(deps({ git: async () => "2.43.0" })), "git");
+    expect(distro.summary).toBe("git 2.43.0 · Git copies are off: git 2.56.1 or newer is needed");
     const unknown = check(await runDoctor(deps({ git: async () => "(unknown version)" })), "git");
-    expect(unknown.summary).toBe("git (unknown version) · Git copies are off: git 2.45.1 or newer is needed");
+    expect(unknown.summary).toBe("git (unknown version) · Git copies are off: git 2.56.1 or newer is needed");
   });
 
   it("git, projects, updates and service-env", async () => {

@@ -646,7 +646,7 @@ export class Daemon {
     maxPerTeam: PROJECTS_DEFAULTS.maxPerTeam,
     cloneMaxBytes: PROJECTS_DEFAULTS.cloneMaxBytes,
   };
-  /** 07.22-13 (Pitfall 6): this device's git can copy safely (2.45.1 or newer), probed once at start. */
+  /** 07.22-13 (Pitfall 6): this device's git can copy safely (a CVE-2026-111760 fixed release), probed once at start. */
   private gitCloneSupported = false;
   /** 07.22-13 (Pitfall 1): when each queued `project.create` was received; its deadline counts from then. */
   private readonly projectReceivedAt = new Map<string, number>();
@@ -1341,7 +1341,7 @@ export class Daemon {
     };
   }
 
-  /** 07.22 (R1): what hello and capabilities say about project creation; `clone` needs git 2.45.1 (07.22-13). */
+  /** 07.22 (R1): what hello and capabilities say about project creation; `clone` needs a fixed git (07.22-13, gitVersionSupportsClone). */
   private get projectCreateReport(): ProjectCreateCapability {
     return {
       version: DEVICE_PROJECT_CREATE_VERSION,

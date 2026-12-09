@@ -1,6 +1,11 @@
 "use client";
 
-import { CloneHostEntry, DEFAULT_CLONE_HOSTS, type WorkZonePolicyView } from "@ocw/contracts";
+import {
+  CloneHostEntry,
+  DEFAULT_CLONE_HOSTS,
+  WORK_PROJECT_LIMITS,
+  type WorkZonePolicyView,
+} from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
@@ -25,6 +30,7 @@ export const CLONE_HOSTS_COPY = {
   pathError: "Enter a site like git.example.com, without a path.",
   duplicate: (host: string) => `${host} is already on the list.`,
   privateError: "Private and local addresses can't be added.",
+  tooMany: `You can list up to ${WORK_PROJECT_LIMITS.cloneHostsMax} sites.`,
   empty: "No sites allowed. Members can only create empty projects.",
   restore: "Restore the defaults",
   restored: "Defaults restored",
@@ -37,8 +43,8 @@ export type NormalizedCloneHost = { ok: true; host: string } | { ok: false; erro
 
 /**
  * What the admin typed, tidied: trimmed, lowercased, a leading `https://` and trailing `/` stripped. Then the fixed
- * errors: a path or anything that is not a site name, a local name or address, a site already listed. This is a
- * convenience only; the API checks every entry against the egress rules and decides (T-07.22-19-02). An empty field
+ * errors: a path or anything that is not a site name, a local name or address, a site already listed, a list already
+ * at `WORK_PROJECT_LIMITS.cloneHostsMax`. This is a convenience only; the API checks every entry against the egress rules and decides (T-07.22-19-02). An empty field
  * is no change (`error: null`).
  */
 export function normalizeCloneHostInput(raw: string, existing: readonly string[]): NormalizedCloneHost {
@@ -55,15 +61,34 @@ export function normalizeCloneHostInput(raw: string, existing: readonly string[]
   }
   if (!CloneHostEntry.safeParse(host).success) return { ok: false, error: CLONE_HOSTS_COPY.pathError };
   if (existing.includes(host)) return { ok: false, error: CLONE_HOSTS_COPY.duplicate(host) };
+  if (existing.length >= WORK_PROJECT_LIMITS.cloneHostsMax)
+    return { ok: false, error: CLONE_HOSTS_COPY.tooMany };
   return { ok: true, host };
 }
 
+/** The contract refused the list itself as too long (`CloneHostList` max: a `too_big` issue on the array, not an entry). */
+function isListTooLong(details: unknown): boolean {
+  return (
+    Array.isArray(details) &&
+    details.some(
+      (d: unknown) =>
+        typeof d === "object" &&
+        d !== null &&
+        (d as { keyword?: unknown }).keyword === "too_big" &&
+        (d as { instancePath?: unknown }).instancePath === "/allowedCloneHosts",
+    )
+  );
+}
+
 /**
- * The API's refusal of a site in plain words. Both the egress check (`clone_host_refused`) and the contract grammar
- * (`validation_error`, which refuses local names and address literals before the handler runs) are the private
- * sentence; anything else is the fixed retry sentence.
+ * The API's refusal of a site in plain words. A list longer than the cap is the cap sentence; otherwise both the egress
+ * check (`clone_host_refused`) and the contract grammar (`validation_error`, which refuses local names and address
+ * literals before the handler runs) are the private sentence; anything else is the fixed retry sentence.
  */
 export function cloneHostSaveError(err: unknown): string {
+  if (isApiError(err, 400) && err.code === "validation_error" && isListTooLong(err.details)) {
+    return CLONE_HOSTS_COPY.tooMany;
+  }
   if (isApiError(err, 400) && (err.code === "clone_host_refused" || err.code === "validation_error")) {
     return CLONE_HOSTS_COPY.privateError;
   }

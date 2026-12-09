@@ -164,7 +164,11 @@ export const PersonalRepo = z.object({
 });
 export type PersonalRepo = z.infer<typeof PersonalRepo>;
 
-/** `GET /api/v1/work-projects`. `viewerCan.create`: `work_project.manage` on some team or department (resolver). */
+/**
+ * `GET /api/v1/work-projects`. `viewerCan.create`: the caller may create a team project under some team or department
+ * (07.22-14 parents rule, D-01/D-16: `work_project.create` decided by the resolver on each unit: direct memberships, the
+ * subtree a lead leads, every unit for an admin; Work Zone off on a unit takes it out).
+ */
 export const WorkProjectIndex = z.object({
   teamProjects: z.array(WorkProjectSummary),
   personalRepos: z.array(PersonalRepo),
@@ -617,7 +621,7 @@ export const WorkProjectCreationTarget = z.object({
 });
 export type WorkProjectCreationTarget = z.infer<typeof WorkProjectCreationTarget>;
 
-/** `GET /api/v1/work-projects/creations/targets`: where the viewer may create, and the organization's Git sites. */
+/** `GET /api/v1/work-projects/creation-targets`: where the viewer may create, and the organization's Git sites. */
 export const WorkProjectCreationTargets = z.object({
   devices: z.array(WorkProjectCreationTarget),
   cloneHosts: z.array(HostName).max(WORK_PROJECT_LIMITS.cloneHostsMax),
@@ -628,6 +632,10 @@ export type WorkProjectCreationTargets = z.infer<typeof WorkProjectCreationTarge
 export const WorkProjectCreationEvent = z.object({ creationId: Id });
 export type WorkProjectCreationEvent = z.infer<typeof WorkProjectCreationEvent>;
 
-/** Durable `work_project.created` on `org:<id>`: a team project was created with its folder (ids only). */
+/**
+ * Durable `work_project.created` on each notified lead's own `user:<id>` stream (07.22-12, D-01: the active leads of the
+ * parent, else of the nearest ancestor with leads; never the creator): a team project was created with its folder (ids
+ * only). The organization hears only `work_project.updated` on `org:<id>`.
+ */
 export const WorkProjectCreatedEvent = z.object({ unitId: Id, parentId: Id, actorId: Id });
 export type WorkProjectCreatedEvent = z.infer<typeof WorkProjectCreatedEvent>;
