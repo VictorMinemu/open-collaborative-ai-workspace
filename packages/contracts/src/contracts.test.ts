@@ -677,6 +677,21 @@ describe("Phase 07.9 realtime event types (07.9-01, D-04, D-08)", () => {
   });
 });
 
+describe("Phase 07.22 work project creation event types (07.22-03, D-13)", () => {
+  it("adds work_project.creation and work_project.created; existing names hold and values stay unique", () => {
+    expect(EventTypes.workProjectCreation).toBe("work_project.creation");
+    expect(EventTypes.workProjectCreated).toBe("work_project.created");
+    expect(EventTypes).toMatchObject({
+      workProjectUpdated: "work_project.updated",
+      workSessionUpdated: "work_session.updated",
+      unitsUpdated: "units.updated",
+    });
+    for (const values of [Object.values(EventTypes), Object.values(EphemeralTypes)]) {
+      expect(new Set(values).size).toBe(values.length);
+    }
+  });
+});
+
 describe("Phase 07.20 clock event type (07.20-04, D-34)", () => {
   it("adds hr.clock_updated (ids only, HrClockUpdatedEvent); values stay unique", () => {
     expect(EventTypes.hrClockUpdated).toBe("hr.clock_updated");

@@ -50,6 +50,8 @@ export type InvitationStatus = z.infer<typeof InvitationStatus>;
 export const CreateInvitationRequest = z.object({
   email: Email,
   role: OrgRole.default("developer"),
+  /** 07.22 D-14: the person joins this unit as a member on acceptance, if the inviter may still staff it. */
+  unitId: Id.optional(),
 });
 export type CreateInvitationRequest = z.infer<typeof CreateInvitationRequest>;
 
@@ -66,6 +68,8 @@ export const Invitation = z.object({
   inviterId: Id.nullable(),
   /** What the viewer may do with this invitation (02-07 fills it; the web shows Revoke only when allowed). */
   viewerCan: z.array(Permission).optional(),
+  /** 07.22 D-14: the unit the person joins on acceptance (null or absent = none). */
+  unit: z.object({ id: Id, name: z.string() }).nullable().optional(),
 });
 export type Invitation = z.infer<typeof Invitation>;
 
