@@ -1,6 +1,7 @@
-import type { Permission } from "@ocw/contracts";
+import type { MeResponse, Permission } from "@ocw/contracts";
 import {
   Bot,
+  BotMessageSquare,
   Hand,
   type LucideIcon,
   MessagesSquare,
@@ -28,15 +29,38 @@ export interface NavItem {
   /** Other path prefixes that belong to this section (e.g. a shared AI chat reads inside Chat). */
   also?: readonly `/${string}`[];
   /**
-   * A live count shown with the label, only on items that declare it. The two counts are disjoint (07.5 UI-SPEC R1):
-   * `pendingMemoryProposals` counts `memory.write` (07.2-13), `pendingActionApprovals` counts `tool.call` and
-   * `work_zone.start`, so no request is counted twice in the nav.
+   * A live count shown with the label, only on items that declare it. The two approval counts are disjoint (07.5
+   * UI-SPEC R1): `pendingMemoryProposals` counts `memory.write` (07.2-13), `pendingActionApprovals` counts `tool.call`
+   * and `work_zone.start`, so no request is counted twice in the nav. `agentUnreadChats` counts the person's agent
+   * chats with something unread (07.23 U-9: the unread signal the personal-bot DM had in the Chat sidebar).
    */
-  badge?: "pendingMemoryProposals" | "pendingActionApprovals";
+  badge?: "pendingMemoryProposals" | "pendingActionApprovals" | "agentUnreadChats";
+  /**
+   * Shown only when this answers true for the signed-in member (decided from `/me` on the first paint, so the entry
+   * never flashes in or out). The rail, the drawer and the top-bar title filter by it.
+   */
+  visible?: (me: MeResponse) => boolean;
 }
+
+/**
+ * The Agent entry is hidden exactly when the organization allows no personal agents and the person has none (07.23
+ * D-01, R1). Without the summary (an older API) it shows: the section explains itself.
+ */
+const hasOrMayHaveAgent = (me: MeResponse) =>
+  !me.personalAgents || me.personalAgents.max > 0 || me.personalAgents.count > 0;
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { id: "chat", label: "Chat", href: "/chat", icon: MessagesSquare, also: ["/share/ai"] },
+  // Phase 07.23 (D-01): the member's personal agents and their chats, right after Chat; no permission (the API decides
+  // what each route answers), hidden by `visible` only.
+  {
+    id: "agent",
+    label: "Agent",
+    href: "/agent",
+    icon: BotMessageSquare,
+    badge: "agentUnreadChats",
+    visible: hasOrMayHaveAgent,
+  },
   // Phase 07.22 (D-13): every member sees who works with whom and who leads each team; no permission.
   { id: "teams", label: "Teams", href: "/teams", icon: UsersRound },
   { id: "bots", label: "Bots", href: "/bots", icon: Bot, permission: "bot.read" },
@@ -76,4 +100,15 @@ export function isActive(item: NavItem, pathname: string): boolean {
 
 export function activeItem(pathname: string): NavItem | undefined {
   return NAV_ITEMS.find((i) => isActive(i, pathname));
+}
+
+/** Whether the member sees this entry (its `visible` rule; entries without one always show). */
+export function isVisible(item: NavItem, me: MeResponse): boolean {
+  return item.visible ? item.visible(me) : true;
+}
+
+/** "Agent, 3 unread chats" · "Agent, 1 unread chat" (07.23 UI-SPEC § Accessibility, nav entry); 99+ like the badge. */
+export function agentUnreadLabel(label: string, n: number): string {
+  if (n <= 0) return label;
+  return `${label}, ${n > 99 ? "99+" : String(n)} unread ${n === 1 ? "chat" : "chats"}`;
 }
