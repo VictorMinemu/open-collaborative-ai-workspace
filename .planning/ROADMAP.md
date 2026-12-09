@@ -2221,7 +2221,7 @@ Plans:
 - [ ] 07.23-15-PLAN.md — W8: the kind-switch guard test with a reasoned allowlist (D-16)
 - [x] 07.23-16-PLAN.md — W4: origin per turn and per bot message (every trigger, run anchors) (evidence: `07.23-16-SUMMARY.md`, merged `75b232ac`)
 - [x] 07.23-17-PLAN.md — W4: automatic title + emoji after the first exchange via `runOneShot`, metered to the owner, owner wins (evidence: `07.23-17-SUMMARY.md`, merged `28548dab`)
-- [ ] 07.23-18-PLAN.md — W4: WEB TRACER: nav entry, `/agent` routes, section layout and states, `PrivateBotChatView`, New chat, query layer, first e2e
+- [x] 07.23-18-PLAN.md — W4: WEB TRACER: nav entry, `/agent` routes, section layout and states, `PrivateBotChatView`, New chat, query layer, first e2e (evidence: `07.23-18-SUMMARY.md`, merged `ce62c01a`)
 - [ ] 07.23-19-PLAN.md — W5: Stop API: route, who may stop, `stopped_at` refusals in claim/liveTurn/findTurn, typing/activity cleared, task/chain stopped, audit
 - [ ] 07.23-20-PLAN.md — W5: origin names per viewer through the owning modules (`core.originNames`), `GET /origins`
 - [ ] 07.23-21-PLAN.md — W5: web chat list: pinned, date groups, dots, times, paging, live, fixed-entries slot
