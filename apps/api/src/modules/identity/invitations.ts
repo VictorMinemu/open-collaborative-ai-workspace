@@ -19,7 +19,15 @@ import { authOf, tenant } from "../../core";
 import { conflict, gone, notFound } from "../../lib/errors";
 import type { Jobs } from "../../lib/jobs";
 import type { AuditService } from "../audit";
-import { createPermissionService, invitationResource } from "../organization";
+import {
+  createPermissionService,
+  type InvitationUnit,
+  invitationResource,
+  invitationUnitTarget,
+  invitedUnitsOf,
+  joinInvitedUnit,
+  recordInvitationUnit,
+} from "../organization";
 import type { RealtimeService } from "../realtime";
 import { INVITATION_TTL_SECONDS } from "./auth";
 import { headersForAuth } from "./client-ip";
@@ -149,7 +157,12 @@ export function createInvitationService(identity: IdentityService) {
           action: "invitation.created",
           resourceType: "invitation",
           resourceId: row.id,
-          metadata: { email, role: input.role, ...(pending ? { refreshed: true } : {}) },
+          metadata: {
+            email,
+            role: input.role,
+            ...(pending ? { refreshed: true } : {}),
+            ...(input.unitId ? { unitId: input.unitId } : {}),
+          },
         });
         return toInvitation(row);
       });
@@ -324,7 +337,11 @@ export type InvitationService = ReturnType<typeof createInvitationService>;
  *
  * Every authenticated route is decided by the permission resolver. The auth plane cannot open withTenant, so
  * each decision runs first in a short `db.withTenant`, then the auth-plane transaction writes the rows.
- * Invitations target the organization only (D-05): units are assigned after the person joins.
+ * Phase 07.22 (D-14, R11): an invitation may carry one unit (`unitId`, sent from a team page). Inviting with it also
+ * needs `unit.members.manage` on that unit; on acceptance the person joins it as a member only if the inviter may still
+ * staff it, decided for the inviter (`joinInvitedUnit`), otherwise the join is skipped and audited. Without `unitId`
+ * (Settings › Members) the invitation targets the organization only, as before. The unit rows belong to the
+ * organization module, reached only through its public interface.
  */
 export function registerInvitationRoutes(
   app: App,
@@ -357,12 +374,16 @@ export function registerInvitationRoutes(
       const list = await invitations.listInvitations(auth);
       // One transaction for the whole list; facts load once and each item is decided in memory.
       const withViewerCan = await db.withTenant(tenant(req), async (tx) => {
+        const units = await invitedUnitsOf(
+          tx,
+          list.map((inv) => inv.id),
+        );
         const out: Invitation[] = [];
         for (const inv of list) {
           const viewerCan = await perms.viewerCan(req, tx, resourceOf(inv, auth.userId), [
             "invitation.revoke",
           ]);
-          out.push({ ...inv, viewerCan });
+          out.push({ ...inv, viewerCan, unit: units.get(inv.id) ?? null });
         }
         return out;
       });
@@ -380,7 +401,8 @@ export function registerInvitationRoutes(
     async (req) => {
       const auth = authOf(req);
       const pending = await invitations.findPending(auth, req.body.email);
-      await db.withTenant(tenant(req), async (tx) => {
+      const { unitId } = req.body;
+      const unit = await db.withTenant(tenant(req), async (tx): Promise<InvitationUnit | null> => {
         // Role ceiling (INVITABLE_ROLES) is the invitation.create precondition in policy.ts.
         await perms.assertCan(
           req,
@@ -390,8 +412,24 @@ export function registerInvitationRoutes(
         );
         // Refreshing someone else's pending invitation replaces it: that needs revoke rights on it too.
         if (pending) await perms.assertCan(req, tx, "invitation.revoke", resourceOf(pending, auth.userId));
+        if (!unitId) return null;
+        // 07.22 (D-14): the inviter must be able to staff the unit (404 for a unit outside the tenant).
+        const target = await invitationUnitTarget(tx, unitId, auth.userId);
+        await perms.assertCan(req, tx, "unit.members.manage", target.resource);
+        return target.unit;
       });
-      return invitations.createInvitation(auth, req.body);
+      const created = await invitations.createInvitation(auth, req.body);
+      // A refresh without a unit drops the one the pending invitation carried (the refresher chose the terms).
+      if (unit || pending) {
+        await db.withTenant(tenant(req), (tx) =>
+          recordInvitationUnit(tx, {
+            invitationId: created.id,
+            unitId: unit?.id ?? null,
+            createdBy: auth.userId,
+          }),
+        );
+      }
+      return { ...created, unit };
     },
   );
 
@@ -446,6 +484,12 @@ export function registerInvitationRoutes(
           displayName: me.user.name,
           role: me.organization.role,
         });
+        // 07.22 (D-14): the unit the invitation carried, joined only if the inviter may still staff it (audited).
+        await joinInvitedUnit(
+          tx,
+          { perms, audit: deps.audit, realtime: deps.realtime },
+          { invitationId: req.params.id, userId: me.user.id },
+        );
         // 07.21-03 (D-20, PD-04): in the same transaction, so the job exists only if the join committed. HR's handler
         // links the person whose stored invitation id is this one (never by email or name); identity reads no HR
         // table, and an invitation no HR person holds is a no-op there.

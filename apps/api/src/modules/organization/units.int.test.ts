@@ -86,12 +86,15 @@ describe("units: build and rearrange the hierarchy", () => {
     );
     it_ = itUnit.id;
     expect(itUnit).toMatchObject({ kind: "department", name: "IT", parentId: null, path: [it_] });
-    // ADR-0024: the Modules card shows from `unit.modules.manage` in viewerCan (07.3-02).
+    // ADR-0024: the Modules card shows from `unit.modules.manage` in viewerCan (07.3-02). Phase 07.22 (D-03, D-16, UI-SPEC
+    // R8): the list deliberately widened with the sub-team and project-creation grains.
     expect(itUnit.viewerCan).toEqual([
       "unit.read",
       "unit.manage",
       "unit.members.manage",
       "unit.modules.manage",
+      "unit.subunits.manage",
+      "work_project.create",
     ]);
 
     const be = await ok(
@@ -338,9 +341,17 @@ describe("units: rename, delete, concurrency and memberships with leads", () => 
   it("a lead manages members of their own subtree only and cannot appoint leads", async () => {
     const view = await ok(lead.request("GET", "/api/v1/units"));
     const byId = new Map(view.units.map((u: { id: string; viewerCan: string[] }) => [u.id, u.viewerCan]));
-    // ADR-0024: a lead also manages modules on the units they lead (07.3-02).
-    expect(byId.get(eng)).toEqual(["unit.read", "unit.members.manage", "unit.modules.manage"]);
-    expect(byId.get(core)).toEqual(["unit.read", "unit.members.manage", "unit.modules.manage"]);
+    // ADR-0024: a lead also manages modules on the units they lead (07.3-02). Phase 07.22 (D-03, D-16): and creates
+    // sub-teams and projects there, never above or beside.
+    const ledGrains = [
+      "unit.read",
+      "unit.members.manage",
+      "unit.modules.manage",
+      "unit.subunits.manage",
+      "work_project.create",
+    ];
+    expect(byId.get(eng)).toEqual(ledGrains);
+    expect(byId.get(core)).toEqual(ledGrains);
     expect(byId.get(sales)).toEqual(["unit.read"]);
 
     await ok(lead.request("POST", `/api/v1/units/${core}/members`, { userId: samId }));
@@ -374,7 +385,20 @@ describe("units: rename, delete, concurrency and memberships with leads", () => 
     );
     expect(appoint.details).toMatchObject({ permission: "unit.manage" });
     await fails(lead.request("PATCH", `/api/v1/units/${core}/members/${devId}`, { role: "member" }), 403);
-    await fails(lead.request("POST", "/api/v1/units", { kind: "team", name: "Lena's", parentId: eng }), 403);
+    // Phase 07.22 (D-03): a lead creates teams below the unit they lead (units-teams.int.test.ts), but never a project
+    // that way, never at the top level and never beside it.
+    await fails(
+      lead.request("POST", "/api/v1/units", { kind: "project", name: "Lena's", parentId: eng }),
+      403,
+    );
+    await fails(
+      lead.request("POST", "/api/v1/units", { kind: "department", name: "Lena's", parentId: null }),
+      403,
+    );
+    await fails(
+      lead.request("POST", "/api/v1/units", { kind: "team", name: "Lena's", parentId: sales }),
+      403,
+    );
     // A lead cannot strip lead authority either (the same decision as appointing).
     await fails(lead.request("DELETE", `/api/v1/units/${eng}/members/${leadId}`), 403);
     // A plain member manages nobody.
