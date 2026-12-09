@@ -5,7 +5,7 @@ import { Check, Laptop, Server } from "lucide-react";
 import { useState } from "react";
 import { ControlChip, ControlSurface, SurfaceOption } from "../control-surface";
 import { OnlineDot } from "../meta";
-import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail } from "./folder-chip";
+import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail, openOnArrowDown } from "./folder-chip";
 import { deviceLabel, type WhereOption, whereCaption, whereOptions, whereSingleNote } from "./model";
 
 type DeviceRef = Pick<Device, "id" | "ownerUserId" | "hostKind" | "lastSeenAt">;
@@ -94,7 +94,12 @@ export function WhereChip({
       onOpenChange={setOpen}
       className="w-[20rem] max-w-[calc(100vw-1.5rem)]"
       trigger={
-        <ControlChip data-testid="chip-where" aria-haspopup="dialog" className={CHIP_CLASS}>
+        <ControlChip
+          data-testid="chip-where"
+          aria-haspopup="dialog"
+          className={CHIP_CLASS}
+          onKeyDown={openOnArrowDown(open, setOpen)}
+        >
           <Icon aria-hidden className="size-3.5 shrink-0" />
           <span className={CHIP_LABEL_CLASS}>
             <span className="sr-only">Where it runs: </span>

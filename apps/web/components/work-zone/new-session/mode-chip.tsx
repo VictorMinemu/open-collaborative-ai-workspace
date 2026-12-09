@@ -6,7 +6,7 @@ import { type KeyboardEvent, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ControlChip, ControlSurface, SurfaceOption } from "../control-surface";
 import { PERMISSION_MODES } from "../meta";
-import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail } from "./folder-chip";
+import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail, openOnArrowDown } from "./folder-chip";
 import { type ModeOption, nextFocus } from "./model";
 
 /**
@@ -121,6 +121,7 @@ export function ModeChip({
           aria-haspopup="dialog"
           tone={warning ? "warning" : undefined}
           className={CHIP_CLASS}
+          onKeyDown={openOnArrowDown(open, setOpen)}
         >
           {Icon ? <Icon aria-hidden className="size-3.5 shrink-0" /> : null}
           <span className={CHIP_LABEL_CLASS}>

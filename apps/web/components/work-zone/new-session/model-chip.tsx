@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ControlChip, ControlSurface, SurfaceOption, SurfaceSection } from "../control-surface";
 import { RUNTIMES, RuntimeLogo, RuntimeMark } from "../meta";
-import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail } from "./folder-chip";
+import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail, openOnArrowDown } from "./folder-chip";
 import { afterModelPick, effortOptions, type ModelGroup, modelChipLabel } from "./model";
 
 /** More models than this in total and the Model surface shows its search. */
@@ -28,6 +28,15 @@ export function chosenModelOf(
   if (model === "default") return null;
   const g = groups.find((x) => x.runtime === runtime);
   return [...(g?.models ?? []), ...(g?.legacy ?? [])].find((m) => m.id === model) ?? null;
+}
+
+/**
+ * The model the agent runs when left on Default: the catalog row the device marks as its default (07.22 polish, so the
+ * chip reads "Sonnet 5" rather than only the agent's name). Null while the catalog is loading or names none.
+ */
+export function defaultModelOf(groups: readonly ModelGroup[], runtime: RuntimeId): ModelControl | null {
+  const g = groups.find((x) => x.runtime === runtime);
+  return [...(g?.models ?? []), ...(g?.legacy ?? [])].find((m) => m.isDefault) ?? null;
 }
 
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -240,11 +249,16 @@ export function ModelChip({
       onOpenChange={setOpen}
       className="w-[24rem] max-w-[calc(100vw-1.5rem)]"
       trigger={
-        <ControlChip data-testid="chip-model" aria-haspopup="dialog" className={CHIP_CLASS}>
+        <ControlChip
+          data-testid="chip-model"
+          aria-haspopup="dialog"
+          className={CHIP_CLASS}
+          onKeyDown={openOnArrowDown(open, setOpen)}
+        >
           <RuntimeLogo runtime={runtime} className="size-4 rounded-[4px]" />
           <span className={CHIP_LABEL_CLASS}>
             <span className="sr-only">Model: </span>
-            {modelChipLabel(runtime, chosen, effort)}
+            {modelChipLabel(runtime, chosen ?? defaultModelOf(groups, runtime), chosen ? effort : "default")}
           </span>
           <span className="sr-only">, {RUNTIMES[runtime].label}</span>
           <ChipTail error={error} />
