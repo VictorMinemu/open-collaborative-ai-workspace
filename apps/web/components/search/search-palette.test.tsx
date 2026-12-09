@@ -1,3 +1,4 @@
+import { Dialog } from "@base-ui/react/dialog";
 import type { AgentChatSummary, SearchMessageHit, SearchOverview } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -63,7 +64,10 @@ function render(overview: SearchOverview, q = "acme"): string {
   qc.setQueryData(searchKeys.overview(q), overview);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
-      <PaletteBody initialQuery={q} onClose={() => undefined} />
+      {/* The body's Cancel button is a dialog part: it needs the palette's dialog around it. */}
+      <Dialog.Root open>
+        <PaletteBody initialQuery={q} onClose={() => undefined} />
+      </Dialog.Root>
     </QueryClientProvider>,
   );
 }
