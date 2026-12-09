@@ -272,8 +272,10 @@ test("a bot proposes a session and Sam starts it from the Approvals inbox", asyn
     await expect(view.getByTestId("device-state")).toHaveText("Online");
     await expect(view.getByTestId("work-zone-fact-runtime")).toContainText("Claude Code");
     await expect(view.getByTestId("work-zone-fact-runtime")).toContainText("signed in");
-    await expect(view.getByTestId("work-zone-fact-mode")).toContainText("Supervised");
-    await expect(view.getByTestId("work-zone-fact-mode")).toContainText("asks before edits and commands");
+    await expect(view.getByTestId("work-zone-fact-mode")).toContainText("Ask first");
+    await expect(view.getByTestId("work-zone-fact-mode")).toContainText(
+      "asks before it changes files or runs commands",
+    );
     await expect(view.getByTestId("work-zone-prompt")).toHaveText(PROMPT);
     await expect(view).toContainText(
       `Written by ${bot.name}. Read it before starting: it runs on your device, as you.`,
@@ -298,7 +300,7 @@ test("a bot proposes a session and Sam starts it from the Approvals inbox", asyn
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("Start this session?");
     await expect(dialog).toContainText(
-      `Claude Code runs ${bot.name}'s prompt in ${PROJECT} on ${DEVICE}, as you. It starts in Supervised mode: it asks before edits and commands.`,
+      `Claude Code runs ${bot.name}'s prompt in ${PROJECT} on ${DEVICE}, as you. It starts on Ask first: it asks before it changes files or runs commands.`,
     );
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
     await dialog.getByTestId("approval-confirm-submit").click();

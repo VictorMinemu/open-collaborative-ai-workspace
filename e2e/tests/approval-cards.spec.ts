@@ -823,11 +823,11 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
     await expect(card.getByTestId("agent-card-wz-device")).toContainText(DEVICE);
     await expect(card.getByTestId("agent-card-wz-device").getByTestId("device-state")).toHaveText("Online");
     await expect(card.getByTestId("agent-card-wz-runtime")).toHaveText("Claude Code");
-    await expect(card.getByTestId("agent-card-wz-mode")).toHaveText("Supervised");
+    await expect(card.getByTestId("agent-card-wz-mode")).toHaveText("Ask first");
     await expect(card.getByTestId("agent-card-wz-for")).toHaveText(`Sam Lee · proposed by ${BOT}`);
     await expect(card.getByTestId("agent-card-wz-prompt")).toContainText("Fix the rounding error");
     await expect(card.getByTestId("agent-card-wz-mode-line")).toHaveText(
-      "Asks before edits and commands. Bots never choose Full access.",
+      "Asks before it changes files or runs commands. Bots never choose Full access.",
     );
     await expect(card).not.toContainText("Full access is");
     await expect(card.getByTestId("agent-card-open")).toBeVisible();
@@ -851,7 +851,7 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
     const dialog = sam.page.getByTestId("agent-card-confirm");
     await expect(dialog).toContainText("Start this session?");
     await expect(dialog).toContainText(
-      `Claude Code runs ${BOT}'s prompt in ${PROJECT} on ${DEVICE}, as you. It starts in Supervised mode: it asks before edits and commands.`,
+      `Claude Code runs ${BOT}'s prompt in ${PROJECT} on ${DEVICE}, as you. It starts on Ask first: it asks before it changes files or runs commands.`,
     );
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
     await expect(dialog.getByTestId("agent-card-note-input")).toHaveCount(0);
@@ -877,7 +877,7 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
     expect(await visibleText(meta)).toContain(`Sam Lee · proposed by ${BOT}`);
     expect(await spokenText(meta)).toContain(`Sam Lee, proposed by ${BOT}`);
 
-    // The runtime asks before writing (Supervised), so the bot's prompt is still running when Sam adds one.
+    // The runtime asks before writing (Ask first), so the bot's prompt is still running when Sam adds one.
     await sam.page.getByTestId("composer").fill("Also add a CHANGELOG entry");
     await sam.page.getByTestId("send-prompt").click();
     await sam.page.getByTestId(mobile ? "open-queue" : "tab-queue").click();

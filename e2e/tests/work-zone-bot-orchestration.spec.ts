@@ -53,7 +53,7 @@ import { ADMIN, API_URL } from "./env";
  *      deterministically; Open session shows "Back to #<channel>", which returns to the thread with the card
  *      highlighted; the file releases the turn; the card turns "Turn 1 done"; the bot is woken, reads the output and
  *      replies mentioning @Ana; her Mentions count rises.
- *   3. A second session in Supervised mode asks for an approval; the card shows "Approval"; the bot names the sponsor as
+ *   3. A second session on Ask first asks for an approval; the card shows "Approval"; the bot names the sponsor as
  *      the approver and never approves (the session still waits).
  *   4. A turn that read an attachment (outside content) asks to start: a proposal card with the outside-content notice;
  *      Ana presses Start; the session's first prompt carries "After outside content".
@@ -857,7 +857,7 @@ test("a 2 MB file with Atlas at 1 MB is refused before it moves: the sentence na
 
 // ---------------------------------------------------------------- approvals go to people (D-10)
 
-test("a Supervised session asks for an approval: the card says Approval and the bot names the sponsor, never approving", async ({
+test("an Ask first session asks for an approval: the card says Approval and the bot names the sponsor, never approving", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -949,12 +949,12 @@ test("after reading an attachment the bot only proposes: the notice on the card,
     await checkScreen(page, "0716-proposal", THREAD, [proposal]);
     await captureReview(page, `0716-proposal-${w}`);
 
-    // Ana reviews and starts it: Supervised, in her name; its first prompt carries the outside-content chip.
+    // Ana reviews and starts it: Ask first, in her name; its first prompt carries the outside-content chip.
     await page.goto(`${BASE_URL}/approvals/${approvalId}`);
     const view = page.getByTestId("work-zone-proposal-view");
     await expect(view).toBeVisible({ timeout: 15_000 });
     await expect(view.getByTestId("work-zone-prompt")).toHaveText(TAINTED_PROMPT);
-    await expect(view.getByTestId("work-zone-fact-mode")).toContainText("Supervised");
+    await expect(view.getByTestId("work-zone-fact-mode")).toContainText("Ask first");
     await expect(view.getByTestId("work-zone-start")).not.toHaveAttribute("aria-disabled", "true", {
       timeout: 15_000,
     });
@@ -1014,7 +1014,7 @@ test("a bot without a profile still proposes with ocw_start_work_zone, reviewed 
     await expect(view).toBeVisible({ timeout: 15_000 });
     await expect(view.getByTestId("approval-title")).toHaveText(`Start a session in scout-${w}`);
     await expect(view.getByTestId("approval-status")).toHaveText("Proposed");
-    await expect(view.getByTestId("work-zone-fact-mode")).toContainText("Supervised");
+    await expect(view.getByTestId("work-zone-fact-mode")).toContainText("Ask first");
     await expect(view.getByTestId("work-zone-prompt")).toHaveText(PROMPT);
     await expect(view).toContainText(
       "Bots never choose Full access. You can change the mode after the session starts.",
