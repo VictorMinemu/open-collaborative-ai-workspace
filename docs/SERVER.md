@@ -67,7 +67,8 @@ ocw-runtime setup
 
 1. **Server.** `--server <url>`, else the one the installer used.
 2. **Pairing.** It prints a link and a code, and waits (see below). Skipped when the machine is already paired.
-3. **Repositories.** `--project <dir>`, repeatable. Clone them first with your own git credentials.
+3. **Repositories.** `--project <dir>`, repeatable. Clone them first with your own git credentials. Then the
+   **projects folder** (`--projects-root <dir>`, see [Projects folder](#projects-folder-project-creation-from-the-web)).
 4. **Service.** `--service user|system|none` (see [Run it as a service](#run-it-as-a-service)).
 5. **Doctor.** It prints the checks (see [Troubleshooting](#troubleshooting-with-the-doctor)). A failing check does
    not fail setup.
@@ -86,7 +87,8 @@ ocw-runtime setup --yes --name build-01 --project ~/src/app --project ~/src/api 
 | `--project <dir>` | Register a repository (repeatable; already registered ones are skipped) |
 | `--service user\|system\|none` | How to keep it running. `system` needs `--user-name` |
 | `--user-name <account>` | The account a system unit runs as |
-| `--yes` | Do not ask. Without `--service`, installs the user service when a service manager exists, else none |
+| `--projects-root <dir>` | The folder members' new projects are created in ([Projects folder](#projects-folder-project-creation-from-the-web)) |
+| `--yes` | Do not ask. Without `--service`, installs the user service when a service manager exists, else none. Without `--projects-root`, on a service install, uses `~/ocw-projects` |
 
 Exit codes: `0` done, `1` a step failed, `2` a missing or wrong flag (or a value it cannot ask for without a terminal),
 `130` cancelled.
@@ -97,6 +99,33 @@ instead). Setup warns when the server URL is plain `http://` to another host.
 
 Repositories later: `ocw-runtime add-project <dir>`, `ocw-runtime remove-project <dir|name>`, `ocw-runtime projects`.
 A folder without git works too: sessions run in it; the Changes view says "No git" and isolated worktrees are off.
+
+## Projects folder (project creation from the web)
+
+Members create projects from the web (**New project**: a name, a team and where). This server makes each one as a
+folder inside its **projects folder**, one subfolder per team: `<projects folder>/<team>/<project>` (a `-2`, `-3` …
+suffix when the name is taken). Nobody types or browses a path in the web.
+
+```bash
+ocw-runtime projects-root ~/ocw-projects   # creates it (0700) when its parent exists, checks it, writes runtime.json
+ocw-runtime projects-root                  # "Project creation: set up" or "Project creation is off: …"
+ocw-runtime projects-root off              # members can no longer create projects here
+```
+
+- **At install:** `ocw-runtime setup --projects-root <dir>`. `setup --yes` on a service install without the flag uses
+  `~/ocw-projects`.
+- **`OCW_PROJECTS_ROOT=<dir>`** in the runtime's environment (for example in `~/.ocw/service.env`) overrides
+  `runtime.json`; `projects-root` says "set by OCW_PROJECTS_ROOT".
+- **Refused folders:** your home folder or one containing it, system folders, anything inside `~/.ocw` or `~/Library`,
+  a file, a folder the runtime's account cannot write to, or a symlink to any of those. Use a dedicated folder.
+- **Per-team cap:** at most 200 folders per team on this server (`projects.maxPerTeam` in `~/.ocw/runtime.json`, 1 to
+  10000).
+- **The path never leaves the server.** It lives in `~/.ocw/runtime.json` only; the workspace learns just whether
+  project creation is set up. The doctor's `project-creation` line says the same, without the path.
+- **Members can create projects here** is a per-device switch in Settings › Devices; it needs the projects folder.
+- `ocw-runtime add-project <dir>` still registers any existing folder, as before.
+- The desktop app needs none of this: it uses `~/OCW Projects` unless you choose another folder in its menu,
+  **Runtime › Projects folder…**.
 
 ## Pairing
 
@@ -465,6 +494,7 @@ token, no service.env value and no path outside the home, so you can paste it in
 | `browser` | The Work Zone browser: off (ok), on and not yet downloaded (warn), or on and ready; a fail names the one line that fixes it ([Browser](#browser-for-work-zone-sessions)) |
 | `git` | git is installed |
 | `projects` | Each registered repository exists and is a git repository |
+| `project-creation` | A usable projects folder is set up (warn when off, with `ocw-runtime projects-root <dir>`); never prints the path |
 | `updates` | The runtime CLI updates level of the running runtime |
 | `service-env` | `~/.ocw/service.env`: absent, loaded (names), or refused |
 
