@@ -402,7 +402,7 @@ describe("NewProjectDialog", () => {
   it("has no Top level option (D-13) and the UI-SPEC copy", () => {
     const source = readFileSync(join(import.meta.dirname, "new-project-dialog.tsx"), "utf8");
     expect(source).not.toMatch(/Top level/i);
-    expect(NEW_PROJECT_COPY.placeholder).toBe("e.g. Customer portal");
+    expect(NEW_PROJECT_COPY.placeholder).toBe("e.g. Spring campaign");
     expect(NEW_PROJECT_COPY.nameMissing).toBe("Enter a name");
     expect(NEW_PROJECT_COPY.created("Customer portal")).toBe("Customer portal created");
     expect(NEW_PROJECT_COPY.submit).toBe("Create project");
