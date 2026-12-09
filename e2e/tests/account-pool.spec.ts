@@ -9,11 +9,19 @@ import {
   poolRow,
   resetPool,
 } from "../support/account-pool";
-import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { apiAs, ensureMember, openAs, SAM } from "../support/actors";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { startFakeDeviceAuthServer } from "../support/fake-device-auth-server";
 import { captureReview, expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
+import {
+  openNewSession,
+  pickAgentModel,
+  pickFolder,
+  pickMode,
+  startSession,
+  typeFirstPrompt,
+} from "../support/new-session";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { shareDevice } from "../support/work-zone-projects";
 import { ADMIN, API_URL } from "./env";
@@ -23,15 +31,17 @@ import { ADMIN, API_URL } from "./env";
  * daemon in fake-runtime mode and a FAKE OpenClaw cell: no model, no real account, fake setup-tokens and a fake
  * device-code server only.
  * - Claude: an admin adds two accounts in Settings › Account pool ("limited-a", then "b"). Sam, a member, opens the
- *   new-session dialog for a device he may use: it says "Account: pool (failover)" and asks him nothing (D-15). The
- *   device runs with `OCW_RUNTIME_FAKE_LIMIT_PREFIX=limited-`, so the first turn on limited-a hits a five-hour limit
- *   (as a Claude subscription does); the platform cools it and re-runs the same turn on b: the timeline says "Switched
- *   to account b: limited-a reached its limit until <time>", the answer comes from b, the header reads "Account: b",
- *   and Settings shows limited-a cooling.
+ *   New session dialog for a device he may use: with a ready pool it says nothing about accounts and asks him nothing
+ *   (D-15; 07.22 D-11: the account line shows only on a problem). The device runs with
+ *   `OCW_RUNTIME_FAKE_LIMIT_PREFIX=limited-`, so the first turn on limited-a hits a five-hour limit (as a Claude
+ *   subscription does); the platform cools it and re-runs the same turn on b: the timeline says "Switched to account b:
+ *   limited-a reached its limit until <time>", the answer comes from b, the header reads "Account: b", and Settings
+ *   shows limited-a cooling. With b turned off and no fallback to the device's login, nothing is free: the dialog's
+ *   account line says so in plain words, with limited-a's reset time.
  * - ChatGPT for bots: the organization's existing ChatGPT sign-in (Settings › Models) is the pool's first account
  *   (adopted, E14), also after the cell restarts and lists the profiles it holds; the admin adds "bots-2" for bots with
  *   the device code; removing it signs out only its profile in the cell, and the adopted one stays (E15).
- * Every screen (Settings with accounts, both add dialogs, the new-session dialog, the session after the switch) passes
+ * Every screen (Settings with accounts, both add dialogs, the New session dialog, the session after the switch) passes
  * axe in light and dark, never scrolls sideways and has 44 px targets on a phone, with review captures `0718-*` in both
  * themes at 1440 and 390 (owner rule: visual quality is part of done).
  * Every account is removed again in `finally`, so later specs on the stack run on the device's own login.
@@ -63,6 +73,29 @@ async function axeBothThemes(page: Page, selector: string): Promise<void> {
   await page.emulateMedia({ colorScheme: "light" });
 }
 
+/**
+ * Every `GET /account-pool/preview` answer the page receives, with its device: proof that the New session dialog had
+ * the API's answer before the spec asserts what it shows (or doesn't) for it.
+ */
+function previewsSeen(page: Page): Array<{ deviceId: string | null; preview: unknown }> {
+  const seen: Array<{ deviceId: string | null; preview: unknown }> = [];
+  page.on("response", (res) => {
+    const url = new URL(res.url());
+    if (url.pathname !== "/api/v1/account-pool/preview" || !res.ok()) return;
+    void res
+      .json()
+      .then((preview: unknown) => seen.push({ deviceId: url.searchParams.get("deviceId"), preview }))
+      .catch(() => undefined);
+  });
+  return seen;
+}
+
+/** D-06: whether a session with no usable pool account falls back to the device's own login (the default). */
+async function setFallback(api: APIRequestContext, on: boolean): Promise<void> {
+  const res = await api.put("/api/v1/account-pool/claude/policy", { data: { fallbackToDeviceLogin: on } });
+  expect(res.ok(), `fallback ${on}: ${res.status()} ${await res.text()}`).toBe(true);
+}
+
 /** No focus ring or hover left from the last click in a review capture. */
 async function blur(page: Page): Promise<void> {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -84,10 +117,13 @@ test("Claude pool: a member's session moves to the next account when the first o
   const samId = await ensureMember(adminApi, SAM, "developer");
   let device: FakeDeviceHandle | null = null;
   let sam: Awaited<ReturnType<typeof openAs>> | null = null;
+  let fallbackChanged = false;
   const tokens = [fakeSetupToken(1), fakeSetupToken(2)];
 
   try {
     await resetPool(adminApi);
+    // Re-runnable: the default (fall back to the device's login), whatever a stopped run left.
+    await setFallback(adminApi, true);
     device = await startFakeDevice(adminApi, {
       name: `E2E Pool ${tag}`,
       projectName: `pool-${tag}`,
@@ -130,32 +166,29 @@ test("Claude pool: a member's session moves to the next account when the first o
       expect(await page.content()).not.toContain(t);
     }
 
-    // ---- Sam starts a session: the dialog only says which account it will use (D-11, D-15)
+    // ---- Sam starts a session: a ready pool needs nothing from him, so the dialog says nothing about accounts
+    // (D-11, D-15; 07.22 D-11: the account line shows only on a problem)
     sam = await openAs(browser, SAM, info.project.name);
     const s = sam.page;
-    await s.goto(`${BASE_URL}/work-zone`);
-    await s.getByTestId("new-session").click();
-    const dialog = s.getByTestId("new-session-dialog");
-    await expect(dialog).toBeVisible();
-    await dialog.getByTestId("project-option").filter({ hasText: device.projectName }).click();
-    await dialog.getByTestId("runtime-claude-code").click();
-    await expect(dialog.getByTestId("new-session-account")).toHaveText("Account: pool (failover)", {
-      timeout: 15_000,
-    });
+    const previews = previewsSeen(s);
+    const dialog = await openNewSession(s);
+    await pickFolder(s, device.projectName);
+    await pickAgentModel(s, "claude-code");
+    // The dialog has the API's answer for this device (the pool, two accounts ready) and shows no line for it.
+    await expect
+      .poll(() => previews.find((p) => p.deviceId === device?.deviceId)?.preview, { timeout: 15_000 })
+      .toMatchObject({ "claude-code": { source: "pool", strategy: "failover", ready: 2 } });
+    await expect(dialog.getByTestId("new-session-account")).toHaveCount(0);
+    await expect(dialog).not.toContainText("Account:");
     await axeBothThemes(s, '[data-testid="new-session-dialog"]');
-    await expectNoSidewaysScroll(s, "new-session dialog");
+    await expectNoSidewaysScroll(s, "New session dialog");
     if (mobile) await expectTouchTargets(s, '[data-testid="new-session-dialog"]');
-    await dialog.getByTestId("new-session-account").scrollIntoViewIfNeeded();
     await blur(s);
     await captureReview(s, `0718-new-session-${tag}`);
-    // Plan mode: the fake answers without asking to write a file, so the turn runs straight through.
-    await dialog.getByTestId("new-session-settings-toggle").click();
-    await dialog.getByTestId("mode-plan").click();
-    await expect(dialog.getByTestId("mode-plan")).toHaveAttribute("aria-checked", "true");
-    await dialog.getByTestId("new-session-settings-toggle").click();
-    await dialog.getByTestId("first-prompt").fill("Summarise the README for a new teammate");
-    await dialog.getByTestId("start-session").click();
-    await expect(s).toHaveURL(/\/work-zone\/[0-9a-f-]{36}$/, { timeout: 15_000 });
+    // Plan only: the fake answers without asking to write a file, so the turn runs straight through.
+    await pickMode(s, "Plan only");
+    await typeFirstPrompt(s, "Summarise the README for a new teammate");
+    await startSession(s);
 
     // ---- limited-a reaches its limit on the first turn; the same turn finishes on b (D-07, D-08)
     const switchLine = s.getByTestId("account-switch-line");
@@ -195,7 +228,38 @@ test("Claude pool: a member's session moves to the next account when the first o
     expect(limited.limitReason).toBe("five_hour");
     expect(Date.parse(limited.cooldownUntil ?? "")).toBeGreaterThan(Date.now());
     expect((await poolAccount(adminApi, "claude", NEXT)).status).toBe("ready");
+
+    // ---- nothing free: b turned off, limited-a cooling, no fallback to the device's login → the dialog's one line
+    // says so plainly, with limited-a's reset in Sam's clock (07.22 D-11, UI-SPEC § 1.6)
+    await setFallback(adminApi, false);
+    fallbackChanged = true;
+    const off = await adminApi.patch(
+      `/api/v1/account-pool/accounts/${(await poolAccount(adminApi, "claude", NEXT)).id}`,
+      {
+        data: { enabled: false },
+      },
+    );
+    expect(off.ok(), `turn ${NEXT} off: ${off.status()} ${await off.text()}`).toBe(true);
+    previews.length = 0;
+    const again = await openNewSession(s);
+    await pickFolder(s, device.projectName);
+    await pickAgentModel(s, "claude-code");
+    await expect
+      .poll(() => previews.find((p) => p.deviceId === device?.deviceId)?.preview, { timeout: 15_000 })
+      .toMatchObject({ "claude-code": { source: "none" } });
+    const problem = again.getByTestId("new-session-account");
+    await expect(problem).toHaveText(
+      /^No shared Claude Code account is free right now · resets at \d{2}:\d{2}\. Try the other agent or wait\.$/,
+      { timeout: 15_000 },
+    );
+    await axeBothThemes(s, '[data-testid="new-session-dialog"]');
+    await expectNoSidewaysScroll(s, "New session dialog, no account free");
+    if (mobile) await expectTouchTargets(s, '[data-testid="new-session-dialog"]');
+    await problem.scrollIntoViewIfNeeded();
+    await blur(s);
+    await captureReview(s, `0722-new-session-account-problem-${tag}`);
   } finally {
+    if (fallbackChanged) await setFallback(adminApi, true).catch(() => undefined);
     await sam?.context.close().catch(() => undefined);
     await resetPool(adminApi).catch(() => undefined);
     await device?.stop().catch(() => undefined);

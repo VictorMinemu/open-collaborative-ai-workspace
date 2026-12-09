@@ -16,6 +16,14 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { expectNoSidewaysScroll, expectTouchTargets, unnamedControls } from "../support/layout";
 import {
+  closeSurface,
+  newSessionChip,
+  openNewSession,
+  openSurface,
+  pickAgentModel,
+  pickFolder,
+} from "../support/new-session";
+import {
   type CliHome,
   deviceAs,
   deviceEnv,
@@ -34,7 +42,7 @@ import { ADMIN, shot } from "./env";
  * - the owner: Settings › Devices › Runtime updates says Claude Code is behind, "Update now" shows it updating, then up
  *   to date, and the history names the owner;
  * - a member (D-04, D-06): on a shared device reporting Claude Code 2.1.200 the chip says "· older than supported", there
- *   is no runtime updates block, and the new-session dialog keeps the runtime usable with the warning;
+ *   is no runtime updates block, and the New session dialog keeps the agent usable with the warning;
  * - an admin (D-02): Settings › Work Zone policy › Runtime updates, saved with the existing Save;
  * - a held turn (D-03): a prompt sent while Claude Code updates shows "Updating Claude Code…", then the new version.
  * - the OCW runtime row (07.17.1-11, D-01, D-04, PD-17): the checkout device's real row (`unmanaged`: not installed
@@ -258,7 +266,7 @@ test("the owner sees Claude Code behind, presses Update now, watches it update a
   );
 });
 
-test("a member sees the compatibility flag on a shared device with an old Claude Code, and the new-session dialog warns", async ({
+test("a member sees the compatibility flag on a shared device with an old Claude Code, and the New session dialog warns", async ({
   browser,
 }, info) => {
   test.setTimeout(240_000);
@@ -313,27 +321,24 @@ test("a member sees the compatibility flag on a shared device with an old Claude
       await checkState(page, '[data-testid="device-card"]');
       await bothThemes(page, `devices-member-flag-${tag}`);
 
-      // ---- the new-session dialog on that device: usable, with the warning (D-04, PD-13)
-      await page.goto(`${BASE_URL}/work-zone`);
-      await page.getByTestId("new-session").click();
-      const dialog = page.getByTestId("new-session-dialog");
-      await expect(dialog).toBeVisible();
-      await dialog.getByTestId("project-option").filter({ hasText: device.projectName }).click();
-      const claude = dialog.getByTestId("runtime-claude-code");
-      await expect(claude.getByTestId("runtime-compat-note")).toHaveText(
-        `2.1.200 is older than supported · ask ${ADMIN.name} to update`,
-      );
-      await expect(claude).toBeEnabled();
-      await claude.click();
-      await expect(claude).toHaveAttribute("aria-checked", "true");
-      await expect(dialog.getByTestId("start-session")).toBeEnabled();
-      await claude.scrollIntoViewIfNeeded();
-      await checkState(
-        page,
-        '[data-testid="new-session-dialog"]',
-        '[data-testid="new-session-dialog"] [role="radiogroup"][aria-label="Agent"]',
-      );
+      // ---- the New session dialog on that device: usable, with the warning (D-04, PD-13). Since 07.22 (D-11) the
+      // agent is chosen inside the Model chip, and the note sits on the Claude Code group of its surface.
+      const dialog = await openNewSession(page);
+      await pickFolder(page, device.projectName);
+      const surface = await openSurface(page, "model");
+      const claude = surface.getByRole("group", { name: "Claude Code", exact: true });
+      await expect(claude).toContainText(`2.1.200 is older than supported · ask ${ADMIN.name} to update`, {
+        timeout: 15_000,
+      });
+      const claudeDefault = claude.locator('[data-testid="model-option"][data-value="default"]');
+      await expect(claudeDefault).toHaveAttribute("aria-disabled", "false");
+      await checkState(page, '[data-testid="surface-model"]');
       await bothThemes(page, `new-session-unsupported-${tag}`);
+      await closeSurface(page, "model");
+      await pickAgentModel(page, "claude-code");
+      await expect(newSessionChip(page, "model")).toContainText("Claude Code");
+      await expect(dialog.getByTestId("start-session")).toBeEnabled();
+      await checkState(page, '[data-testid="new-session-dialog"]');
     },
   );
 });
