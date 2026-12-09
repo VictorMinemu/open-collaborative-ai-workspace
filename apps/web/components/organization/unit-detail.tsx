@@ -140,11 +140,7 @@ export function UnitDetail({
         </div>
       </header>
 
-      <dl className="grid grid-cols-3 divide-x rounded-xl border bg-card shadow-xs">
-        <Stat label="Members" value={unit.memberCount} />
-        <Stat label="Leads" value={unit.leadCount} />
-        <Stat label="Inside" value={unit.children.length} />
-      </dl>
+      <UnitStats unit={unit} insideLabel="Inside" insideCount={unit.children.length} />
 
       {unit.children.length > 0 || (canManageUnit(unit) && createKinds.length > 0) ? (
         <ChildrenSection unit={unit} createKinds={createKinds} onSelect={onSelect} />
@@ -214,10 +210,29 @@ function ProjectUnitSections({ unit }: { unit: UnitNode }) {
   );
 }
 
+/** The Stat strip: members, leads and what the unit holds (Settings: "Inside"; the team page: "Sub-teams"). */
+export function UnitStats({
+  unit,
+  insideLabel,
+  insideCount,
+}: {
+  unit: UnitNode;
+  insideLabel: string;
+  insideCount: number;
+}) {
+  return (
+    <dl className="grid grid-cols-3 divide-x rounded-xl border bg-card shadow-xs">
+      <Stat label="Members" value={unit.memberCount} />
+      <Stat label="Leads" value={unit.leadCount} />
+      <Stat label={insideLabel} value={insideCount} />
+    </dl>
+  );
+}
+
 function Stat({ label, value }: { label: string; value: number }) {
   return (
-    <div className="px-4 py-3">
-      <dt className="text-muted-foreground text-xs">{label}</dt>
+    <div className="min-w-0 px-4 py-3 max-sm:px-3">
+      <dt className="truncate text-muted-foreground text-xs">{label}</dt>
       <dd className="mt-0.5 font-semibold text-lg tabular-nums tracking-tight">{value}</dd>
     </div>
   );
@@ -334,7 +349,11 @@ function AddChildMenu({ unit, kinds }: { unit: UnitNode; kinds: ReturnType<typeo
   );
 }
 
-export function MembersSection({ unit }: { unit: UnitNode }) {
+/**
+ * `readOnlyHint` (07.22 P5) replaces the section description for viewers without `unit.members.manage`, naming whom
+ * to ask ("Ask Ana Ruiz to add people."); Settings › Organization passes none and keeps the description.
+ */
+export function MembersSection({ unit, readOnlyHint }: { unit: UnitNode; readOnlyHint?: string }) {
   const members = useUnitMembers(unit.id);
   const me = useMe({ enabled: false });
   const [adding, setAdding] = useState(false);
@@ -348,7 +367,11 @@ export function MembersSection({ unit }: { unit: UnitNode }) {
       <SectionHeader
         title="People"
         count={members.data ? list.length : undefined}
-        description={`Direct members of this ${KIND_META[unit.kind].label.toLowerCase()} and who leads it.`}
+        description={
+          !staff && readOnlyHint
+            ? readOnlyHint
+            : `Direct members of this ${KIND_META[unit.kind].label.toLowerCase()} and who leads it.`
+        }
         action={
           staff ? (
             <Button
