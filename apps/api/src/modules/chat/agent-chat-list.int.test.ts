@@ -170,7 +170,7 @@ async function seedChats(agentId: string, n: number): Promise<string[]> {
       [id, orgId, agentId, samId, `Seeded ${i}`, Math.floor(i / 2)],
     );
     await su.query(
-      `insert into app.conversation_members (conversation_id, organization_id, member_kind, member_id, role, joined_at)
+      `insert into app.conversation_members (conversation_id, organization_id, member_kind, member_id, role, created_at)
        values ($1, $2, 'user', $3, 'owner', now()), ($1, $2, 'agent', $4, 'member', now() + interval '1 microsecond')`,
       [id, orgId, samId, agentId],
     );
