@@ -2405,6 +2405,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_work_session_upload",
         "ocw_work_session_download",
         "ocw_conversation_open",
+        "ocw_chat_open",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",

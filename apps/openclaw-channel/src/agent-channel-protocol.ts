@@ -1542,6 +1542,99 @@ export function fanOutLabel(opened: number): string {
   return opened === 1 ? "Opened 1 conversation" : `Opened ${opened} conversations`;
 }
 
+// ---------------------------------------------------------------- agent chats (Phase 07.23)
+
+/**
+ * Phase 07.23 (D-03, D-12, D-14): mirror of the contracts' `agent-chats.ts` (`AgentChannelChatOpen`,
+ * `AgentChannelChatOpenResponse`, `CHAT_OPEN_SENTENCES`, the title limit, the daily cap and the emoji keys) and
+ * `bot-capabilities.ts` (`BUILTIN_TOOLS.chatOpen`, `CHAT_OPEN_FLAGS`, `CHAT_OPEN_TOOL_DESCRIPTION`); parity:
+ * chat-open-tool.test.ts. A personal bot opens a new chat with its owner through `ocw_chat_open`; the bot names only
+ * the title, the emoji and the first message, never a person or a conversation (the API takes the owner from the
+ * stored turn and decides everything).
+ */
+/** Contracts `AGENT_CHAT_TITLE_MAX`: a chat title, in characters after trimming. */
+export const AGENT_CHAT_TITLE_MAX = 80;
+/** Contracts `AGENT_CHAT_OPEN_DAILY_CAP`: chats one agent may open per day (the API counts them). */
+export const AGENT_CHAT_OPEN_DAILY_CAP = 20;
+/** Contracts `MessageBody` (chat.ts): the first message, like any agent message (1 … 20 000 after trimming). */
+export const CHAT_OPEN_MESSAGE_MAX = 20_000;
+/** Contracts `AGENT_CHAT_EMOJI` keys, in display order: chats store and send the key, never a glyph. */
+export const AGENT_CHAT_EMOJI_KEYS = [
+  "chat",
+  "sparkles",
+  "calendar",
+  "alarm",
+  "target",
+  "laptop",
+  "bell",
+  "rocket",
+  "idea",
+  "memo",
+  "books",
+  "check",
+  "chart",
+  "money",
+  "email",
+  "search",
+  "wrench",
+  "bug",
+  "globe",
+  "people",
+  "handshake",
+  "package",
+  "brain",
+  "art",
+] as const;
+export const AgentChatEmojiKey = z.enum(AGENT_CHAT_EMOJI_KEYS);
+export type AgentChatEmojiKey = z.infer<typeof AgentChatEmojiKey>;
+
+/** Contracts `BUILTIN_TOOLS.chatOpen`: offered only on a personal bot's turns run for its owner. */
+export const CHAT_OPEN_TOOL = "ocw_chat_open";
+/** Contracts `CHAT_OPEN_FLAGS`: it posts a message the owner reads; the answer is the platform's own chat id. */
+export const CHAT_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `CHAT_OPEN_TOOL_DESCRIPTION`: what the model is told about the tool. */
+export const CHAT_OPEN_TOOL_DESCRIPTION =
+  "Open a new chat with your owner for a new piece of work: give it a short title, optionally an emoji key, and the first message. Returns the chat id. Use it for new work, not to continue this chat.";
+
+/** `POST /chats/open`: strict, the turn's event and bot, the bot's key for this chat, and the chat's own fields. */
+export const AgentChannelChatOpen = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  /** The bot's own key for this chat within the turn (the API is idempotent per turn and key). */
+  key: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "1-64 letters, digits, - or _"),
+  title: z.string().trim().min(1).max(AGENT_CHAT_TITLE_MAX),
+  emoji: AgentChatEmojiKey.optional(),
+  message: z.string().trim().min(1).max(CHAT_OPEN_MESSAGE_MAX),
+});
+export type AgentChannelChatOpen = z.infer<typeof AgentChannelChatOpen>;
+
+/** The contracts' refusal codes, in their order. */
+export const ChatOpenRefusal = z.enum([
+  "not_personal",
+  "not_owner_turn",
+  "not_in_turn",
+  "cap_reached",
+  "agent_off",
+]);
+export type ChatOpenRefusal = z.infer<typeof ChatOpenRefusal>;
+
+/** The contracts' one fixed sentence per refusal; the tool shows these, never the API's own text, for a known code. */
+export const CHAT_OPEN_SENTENCES: Readonly<Record<ChatOpenRefusal, string>> = {
+  not_personal: "Only a personal agent can open a new chat. Reply in this conversation instead.",
+  not_owner_turn:
+    "You can open a new chat only while working for your owner. Reply in this conversation instead.",
+  not_in_turn: "Opening a chat is not available on this turn.",
+  cap_reached: `You already opened ${AGENT_CHAT_OPEN_DAILY_CAP} chats today. Continue in this chat instead.`,
+  agent_off: "This agent is turned off, so it can't open a new chat now.",
+};
+
+/** A refusal code from a newer API stays a string here, so its answer (and one-line sentence) still reaches the model. */
+export const AgentChannelChatOpenResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), conversationId: Id, created: z.boolean() }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelChatOpenResponse = z.infer<typeof AgentChannelChatOpenResponse>;
+
 /**
  * Phase 07.6 (D-03, C-01): the outside content that started a run (a webhook payload or a mail), composed by the API.
  * Untrusted: the mapper puts it in its own `external` block, never in the message text or the standing order. A
