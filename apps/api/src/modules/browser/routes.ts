@@ -6,6 +6,8 @@ import {
   BrowserTabView,
   IdParams,
   isAgentCardRoute,
+  isDirectKind,
+  isPrivateBotChat,
 } from "@ocw/contracts";
 import {
   botSandboxes,
@@ -22,7 +24,7 @@ import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { notFound } from "../../lib/errors";
-import { agentFactsOf, type ConversationAccess, loadDirectory } from "../chat";
+import { agentChatOf, agentFactsOf, BOT_TURN_KINDS, type ConversationAccess, loadDirectory } from "../chat";
 import { agentResource, browserContextResource, type PermissionService } from "../organization";
 import type { SandboxdClient } from "../sandbox";
 import { auditClosed, closeContext } from "./contexts";
@@ -60,18 +62,29 @@ type Conv = typeof conversations.$inferSelect;
 
 /**
  * The conversation as the tab names it for this viewer (07.8-27): "# ops", "Thread in # ops", "DM with you" (a DM the
- * viewer is in), "DM with {member}" (a DM the bot's owner sees but does not read), "Group chat", an AI chat's title; with
- * the app route the web opens (an internal card route only).
+ * viewer is in), "DM with {member}" (a DM the bot's owner sees but does not read), "Group chat", an AI chat's title, an
+ * agent chat's title for its owner (07.23: shown as a DM); with the app route the web opens (an internal card route only).
  */
-function conversationOf(conv: Conv, parent: Conv | null, viewer: { reads: boolean; requester: string }) {
+function conversationOf(
+  conv: Conv,
+  parent: Conv | null,
+  viewer: { reads: boolean; requester: string },
+  chatTitle: string | null = null,
+) {
+  // 07.23 (D-02, D-16): an agent chat is one of the person's private chats with the bot, shown as a DM; its reader (the
+  // owner) sees it by its title (`chatTitle`), and the DM permalink opens it (the web sends it on, plan 07.23-25).
   const kind: BrowserConversationKind =
-    conv.kind === "thread" ? "thread" : (conv.kind as BrowserConversationKind);
+    conv.kind === "thread"
+      ? "thread"
+      : isPrivateBotChat(conv.kind)
+        ? "dm"
+        : (conv.kind as BrowserConversationKind);
   const route =
     conv.kind === "channel"
       ? `/chat/${conv.id}`
       : conv.kind === "thread" && parent && conv.rootMessageId
         ? `/chat/${parent.id}?thread=${conv.rootMessageId}`
-        : conv.kind === "dm" || conv.kind === "group"
+        : isDirectKind(conv.kind)
           ? `/chat/dm/${conv.id}`
           : conv.kind === "ai_chat"
             ? `/chat/ai/${conv.id}`
@@ -84,7 +97,7 @@ function conversationOf(conv: Conv, parent: Conv | null, viewer: { reads: boolea
         ? `Thread in # ${channel}`
         : kind === "dm"
           ? viewer.reads
-            ? "DM with you"
+            ? (chatTitle ?? "DM with you")
             : `DM with ${viewer.requester}`
           : kind === "group"
             ? conv.name || "Group chat"
@@ -187,7 +200,7 @@ export function registerBrowserRoutes(app: App, deps: BrowserRouteDeps): void {
     });
     const owner = bot.ownerUserId === viewerId;
 
-    const convCache = new Map<string, { conv: Conv; parent: Conv | null } | null>();
+    const convCache = new Map<string, { conv: Conv; parent: Conv | null; title: string | null } | null>();
     const convOf = async (id: string) => {
       if (convCache.has(id)) return convCache.get(id) ?? null;
       const [conv] = await tx.select().from(conversations).where(eq(conversations.id, id)).limit(1);
@@ -199,7 +212,9 @@ export function registerBrowserRoutes(app: App, deps: BrowserRouteDeps): void {
               .where(eq(conversations.id, conv.parentConversationId))
               .limit(1)
           : [];
-      const v = conv ? { conv, parent: parent ?? null } : null;
+      // An agent chat's title (07.23): its row is its owner's alone (RLS), so only the owner ever gets it here.
+      const title = conv?.kind === "agent_chat" ? ((await agentChatOf(tx, conv.id))?.title ?? null) : null;
+      const v = conv ? { conv, parent: parent ?? null, title } : null;
       convCache.set(id, v);
       return v;
     };
@@ -210,9 +225,7 @@ export function registerBrowserRoutes(app: App, deps: BrowserRouteDeps): void {
       // A thread is read through its channel or DM (single-level threads), as the bots' turns are judged.
       const c = await convOf(conversationId);
       const judged = c?.conv.kind === "thread" ? (c.parent?.id ?? null) : (c?.conv.id ?? null);
-      const v =
-        judged !== null &&
-        (await access.isReadable(tx, viewerId, judged, { kinds: ["channel", "dm", "group", "ai_chat"] }));
+      const v = judged !== null && (await access.isReadable(tx, viewerId, judged, { kinds: BOT_TURN_KINDS }));
       readable.set(conversationId, v);
       return v;
     };
@@ -264,10 +277,12 @@ export function registerBrowserRoutes(app: App, deps: BrowserRouteDeps): void {
         host: page.host,
         secure: page.secure,
         state: privateFor ? "private" : page.pausedFor ? "paused" : page.state === "idle" ? "idle" : "live",
-        conversation: conversationOf(c.conv, c.parent, {
-          reads: reader,
-          requester: names.get(page.requestedForUserId) ?? "a former member",
-        }),
+        conversation: conversationOf(
+          c.conv,
+          c.parent,
+          { reads: reader, requester: names.get(page.requestedForUserId) ?? "a former member" },
+          c.title,
+        ),
         openedAt: new Date(String(page.openedAt)).toISOString(),
         viewerCan: { watch: watch.allowed && !privateFor, control: control.allowed && !privateFor },
         privateFor: privateFor ? privateFor.slice(0, 200) : null,
@@ -343,10 +358,12 @@ export function registerBrowserRoutes(app: App, deps: BrowserRouteDeps): void {
       const c = await convOf(e.conversationId);
       if (!c) continue;
       // Activity is only ever from conversations the viewer reads.
-      const { route: _route, ...conversation } = conversationOf(c.conv, c.parent, {
-        reads: true,
-        requester: "",
-      });
+      const { route: _route, ...conversation } = conversationOf(
+        c.conv,
+        c.parent,
+        { reads: true, requester: "" },
+        c.title,
+      );
       activity.push({
         kind: e.kind,
         host: e.host,

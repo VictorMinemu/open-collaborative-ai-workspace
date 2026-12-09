@@ -2,7 +2,7 @@ import { type ConversationBrowserItem, ConversationBrowserList, IdParams } from 
 import { browserContexts, conversations } from "@ocw/db";
 import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { type App, authOf, type Core, tenant } from "../../core";
-import { type ConversationAccess, loadDirectory } from "../chat";
+import { BOT_TURN_KINDS, type ConversationAccess, loadDirectory } from "../chat";
 import { browserContextResource, type PermissionService } from "../organization";
 
 /**
@@ -18,7 +18,8 @@ import { browserContextResource, type PermissionService } from "../organization"
 
 const tags = ["browser"];
 const MAX = 50;
-const READABLE = ["channel", "dm", "group", "ai_chat"] as const;
+/** Every kind a bot's turn opens a page in, agent chats included (07.23 D-02). */
+const READABLE = BOT_TURN_KINDS;
 
 export function registerConversationBrowsers(
   app: App,
