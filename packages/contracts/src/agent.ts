@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AgentColor, defaultAgentColor } from "./agent-colors";
 import { Id, IsoDateTime, isReservedHandle } from "./common";
 import { Permission, UnitKind } from "./permissions";
 
@@ -118,8 +119,19 @@ export const Agent = z.object({
    * `bot.manage`). Lists and details carry it; realtime payloads omit it (the client keeps its last value).
    */
   viewerCan: z.array(Permission).optional(),
+  /**
+   * 07.23 (D-08, R11): the agent's colour, a key of `AGENT_COLORS`. Servers from 07.23 always send the stored key or
+   * the one derived from the id (plan 07.23-11); optional so older payloads and existing fixtures parse. Read it with
+   * `agentColorOf`.
+   */
+  color: AgentColor.optional(),
 });
 export type Agent = z.infer<typeof Agent>;
+
+/** An agent's colour: the stored key, else the one derived from its id. The one place a missing colour is derived. */
+export function agentColorOf(agent: { id: string; color?: AgentColor | null | undefined }): AgentColor {
+  return agent.color ?? defaultAgentColor(agent.id);
+}
 
 export const AgentList = z.object({
   agents: z.array(Agent),
@@ -185,6 +197,8 @@ export const UpdateAgentRequest = z.object({
   unitId: Id.nullable().optional(),
   /** Reassign (or clear, null) the accountable owner of a shared persona; an active member. */
   ownerUserId: Id.nullable().optional(),
+  /** 07.23 (D-08, R11): the agent's colour, one of `AGENT_COLORS` (needs `bot.configure`). */
+  color: AgentColor.optional(),
 });
 export type UpdateAgentRequest = z.infer<typeof UpdateAgentRequest>;
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AgentChatSummary } from "./agent-chats";
 import { AiChatSummary } from "./ai-chat";
 import { ConversationRef, MessageAuthor, Visibility } from "./chat";
 import { Id, IsoDateTime, MemberKind } from "./common";
@@ -89,12 +90,21 @@ export const SearchChannel = z.object({
 });
 export type SearchChannel = z.infer<typeof SearchChannel>;
 
+/** One agent chat in the ⌘K overview: the chat and the name of its agent (the caller's personal agent). */
+export const SearchAgentChat = z.object({ chat: AgentChatSummary, agentName: z.string() });
+export type SearchAgentChat = z.infer<typeof SearchAgentChat>;
+
 export const SearchOverview = z.object({
   messages: z.array(SearchMessageHit).max(8),
   people: z.array(SearchPerson).max(8),
   channels: z.array(SearchChannel).max(8),
   /** The caller's own AI chats whose title matches (05-10, AICHAT-04): owner only, archived ones flagged. */
   aiChats: z.array(AiChatSummary).max(8).optional(),
+  /**
+   * 07.23 (D-05, R15): the caller's own agent chats whose title matches, with the agent's name (owner only, archived
+   * ones flagged). Absent from older servers.
+   */
+  agentChats: z.array(SearchAgentChat).max(8).optional(),
 });
 export type SearchOverview = z.infer<typeof SearchOverview>;
 

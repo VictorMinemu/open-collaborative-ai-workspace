@@ -124,6 +124,39 @@ export const ReactionSummary = z.object({
 });
 export type ReactionSummary = z.infer<typeof ReactionSummary>;
 
+/**
+ * Why a bot turn ran (07.23 D-07), recorded on `agent_turns.origin_kind`: `mention` and `reply_mode` (a person asked
+ * here), `automation` / `automation_item` (an automation's run or one fan-out item), `consult` (another agent asked,
+ * ADR-0027), `work_session` (a Work Zone session the bot started woke it), `task` (a long task's next turn, ADR-0042),
+ * `chat_open` (reserved for a turn in a chat the agent opened; the opening turn's own origin is shown instead).
+ */
+export const TurnOriginKind = z.enum([
+  "mention",
+  "reply_mode",
+  "automation",
+  "automation_item",
+  "consult",
+  "work_session",
+  "task",
+  "chat_open",
+]);
+export type TurnOriginKind = z.infer<typeof TurnOriginKind>;
+
+/**
+ * Where a bot message came from (07.23 D-07, R8): the origin of the turn that posted it, by stable id (`refId`: the
+ * automation, task, consult chain or bot work session; null when there is none). `trigger` says how an automation ran.
+ * Kind, `refId` and `trigger` are viewer-agnostic and travel on `message.created` / `message.updated`; `name` is a
+ * viewer-specific REST field, set only by the per-viewer read (and `GET /api/v1/origins`) when the viewer reads the
+ * source, never on a realtime frame (Pitfall 10).
+ */
+export const MessageOrigin = z.object({
+  kind: TurnOriginKind,
+  refId: Id.nullable(),
+  trigger: z.enum(["schedule", "webhook", "mail"]).optional(),
+  name: z.string().optional(),
+});
+export type MessageOrigin = z.infer<typeof MessageOrigin>;
+
 export const Message = z.object({
   id: Id,
   organizationId: Id,
@@ -166,6 +199,11 @@ export const Message = z.object({
    * `message.created` / `message.updated`.
    */
   consult: MessageConsult.nullable().optional(),
+  /**
+   * Bot messages (07.23 D-07): the origin of the turn that posted it, for the origin chip. `origin.name` only on REST
+   * snapshots for a viewer who reads the source; realtime frames carry kind, `refId` and `trigger` only.
+   */
+  origin: MessageOrigin.nullable().optional(),
 });
 export type Message = z.infer<typeof Message>;
 
@@ -620,8 +658,27 @@ export const AgentTypingEvent = z.object({
   displayName: z.string(),
   avatarUrl: z.string().nullable(),
   threadRootId: Id.nullable(),
+  /**
+   * 07.23 (D-09, R7): the running turn (its delivery event id), so a client can offer Stop and drop the typer on
+   * `agent.turn_stopped`. Absent from older servers.
+   */
+  eventId: Id.optional(),
+  /** 07.23 (R7): the person whose message started the turn (absent when no person did), for `canStopTurn`. */
+  requesterUserId: Id.optional(),
 });
 export type AgentTypingEvent = z.infer<typeof AgentTypingEvent>;
+
+/**
+ * Ephemeral `agent.turn_stopped` on `conv:<id>` (07.23 D-09, R7): a bot turn was stopped; clients clear its typing and
+ * activity at once. Ids only (Pitfall 10): never the stopper, a body or a reason.
+ */
+export const AgentTurnStoppedEvent = z.object({
+  eventId: Id,
+  agentId: Id,
+  conversationId: Id,
+  threadRootId: Id.nullable(),
+});
+export type AgentTurnStoppedEvent = z.infer<typeof AgentTurnStoppedEvent>;
 
 /** Ephemeral `user.typing` (client-originated; the server injects `userId`). */
 export const UserTypingEvent = z.object({ userId: Id, threadRootId: Id.nullable().optional() });

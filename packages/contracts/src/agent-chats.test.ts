@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Agent, agentColorOf, UpdateAgentRequest } from "./agent";
 import {
   AGENT_CHAT_EMOJI,
   AGENT_CHAT_OPEN_DAILY_CAP,
@@ -30,8 +31,14 @@ import {
   PersonalAgentsSummary,
   UpdateAgentChatRequest,
 } from "./agent-chats";
-import { Agent, agentColorOf, UpdateAgentRequest } from "./agent";
-import { AgentTurnStoppedEvent, AgentTypingEvent, Message, MessageBody, MessageOrigin, TurnOriginKind } from "./chat";
+import {
+  AgentTurnStoppedEvent,
+  AgentTypingEvent,
+  Message,
+  MessageBody,
+  MessageOrigin,
+  TurnOriginKind,
+} from "./chat";
 import { MeResponse } from "./identity";
 import { EphemeralTypes, EventTypes } from "./realtime";
 import { SearchOverview } from "./search";
@@ -419,7 +426,9 @@ describe("additive fields on existing contracts (07.23 R1, R7, R8, R11, R15)", (
       refId: A,
       trigger: "schedule",
     });
-    expect(MessageOrigin.parse({ kind: "task", refId: A, name: "Draft the plan" }).name).toBe("Draft the plan");
+    expect(MessageOrigin.parse({ kind: "task", refId: A, name: "Draft the plan" }).name).toBe(
+      "Draft the plan",
+    );
     expect(MessageOrigin.parse({ kind: "mention", refId: null })).toEqual({ kind: "mention", refId: null });
     expect(MessageOrigin.safeParse({ kind: "automation", refId: A, trigger: "cron" }).success).toBe(false);
     expect(MessageOrigin.safeParse({ kind: "webhook", refId: A }).success).toBe(false);
@@ -446,7 +455,9 @@ describe("additive fields on existing contracts (07.23 R1, R7, R8, R11, R15)", (
     const stopped = { eventId: E, agentId: A, conversationId: C, threadRootId: null };
     expect(AgentTurnStoppedEvent.parse(stopped)).toEqual(stopped);
     expect(AgentTurnStoppedEvent.parse({ ...stopped, body: "secret" })).toEqual(stopped);
-    expect(AgentTurnStoppedEvent.safeParse({ eventId: E, agentId: A, conversationId: C }).success).toBe(false);
+    expect(AgentTurnStoppedEvent.safeParse({ eventId: E, agentId: A, conversationId: C }).success).toBe(
+      false,
+    );
   });
 
   it("gives every agent a colour, stored or derived", () => {
