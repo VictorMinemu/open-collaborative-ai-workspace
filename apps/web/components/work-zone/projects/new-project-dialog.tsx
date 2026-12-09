@@ -2,8 +2,9 @@
 
 import { WORK_PROJECT_LIMITS, type WorkProjectCreationTargets, type WorkProjectParent } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "next/navigation";
-import { type FormEvent, useEffect, useState } from "react";
+import { CircleAlert } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { KindIcon } from "@/components/organization/unit-meta";
 import { Button } from "@/components/ui/button";
@@ -34,18 +35,31 @@ import {
   useWorkProjectParents,
 } from "@/lib/work-project-queries";
 import { projectHref } from "@/lib/work-zone-routes";
+import { useWorkZone } from "../work-zone-context";
+import { CreatedPanel } from "./new-project/created-panel";
 import { CreationPreview } from "./new-project/creation-preview";
+import { CreationProgress } from "./new-project/creation-progress";
 import { GitUrlDisclosure, gitTogglePatch } from "./new-project/git-url-disclosure";
 import {
   buildCreationRequest,
   type CloneUrlFieldError,
+  CREATION_FAILED,
+  type CreatedView,
+  type CreationErrorContext,
+  cloneUnsupportedHint,
   cloneUrlFieldError,
+  createdView,
+  creationErrorCode,
+  creationErrorPatch,
+  creationErrorText,
   defaultWhere,
+  deviceCanClone,
   NAME_MISSING,
   NAME_NO_SLUG,
   nameAfterUrlBlur,
   nameFieldError,
   ownTeam,
+  type ProgressPhase,
   readNewProjectPrefs,
   validCloneUrl,
   whereRows,
@@ -68,7 +82,9 @@ export const NEW_PROJECT_COPY = {
   /** "Create without a folder" (U-4) keeps today's toast and opens the project's Settings tab. */
   created: (name: string) => `${name} created`,
   ready: (name: string) => `${name} is ready`,
-  failed: "Couldn't create the project. Try again.",
+  failed: CREATION_FAILED,
+  /** The toast when a creation the person closed the dialog on failed (U-8); the error sentence is its description. */
+  failedNamed: (name: string) => `Couldn't create ${name}`,
   targetsFailed: "Couldn't load the computers that can create projects. Close and try again.",
 } as const;
 
@@ -101,7 +117,17 @@ export type NewProjectDraft = {
   gitOpen: boolean;
   url: string;
   nameError?: string | undefined;
+  /** A server refusal of the team (no longer allowed there, UI-SPEC § 2.5). */
+  teamError?: string | undefined;
   urlError?: CloneUrlFieldError | undefined;
+};
+
+/** What the footer's live line shows while a creation runs (UI-SPEC § 2.4). */
+export type CreationProgressState = {
+  phase: ProgressPhase;
+  where: string;
+  host: string | null;
+  startedAt: number;
 };
 
 export const EMPTY_DRAFT: NewProjectDraft = {
@@ -132,6 +158,7 @@ export function NewProjectForm({
   onDraftChange,
   canManageWorkZone,
   pending,
+  progress,
   formError,
   onSubmit,
   onCancel,
@@ -151,6 +178,8 @@ export function NewProjectForm({
   onDraftChange: (patch: Partial<NewProjectDraft>) => void;
   canManageWorkZone: boolean;
   pending: boolean;
+  /** The live line while creating; without it a pending form shows only the button's "Creating…". */
+  progress?: CreationProgressState | undefined;
   formError: string | undefined;
   onSubmit: (e: FormEvent) => void;
   onCancel: () => void;
@@ -161,7 +190,10 @@ export function NewProjectForm({
   const where = rows.find((r) => r.deviceId === deviceId) ?? null;
   const busy = pending || creatingWithoutFolder;
   const hosts = targets?.cloneHosts ?? [];
-  const clone = draft.gitOpen ? validCloneUrl(draft.url, hosts) : null;
+  // A computer whose Git can't copy (`projectCreate.clone` false) never gets the disclosure, nor a "Copies…" preview.
+  const canClone = deviceCanClone(targets?.devices ?? [], deviceId);
+  const gitOpen = draft.gitOpen && canClone;
+  const clone = gitOpen ? validCloneUrl(draft.url, hosts) : null;
   const preview =
     parent && where ? (
       <CreationPreview
@@ -172,9 +204,14 @@ export function NewProjectForm({
         repo={clone?.ownerRepo}
       />
     ) : null;
-  // No site allowed (members can only create empty projects) or no computer to copy onto: no disclosure.
+  // No site allowed (members can only create empty projects) or no computer to copy onto: no disclosure. A chosen
+  // computer that can't copy says why instead (its Git needs updating; never a path or a version).
   const git =
-    hosts.length > 0 && rows.length > 0 ? (
+    hosts.length === 0 || rows.length === 0 || !where ? null : !canClone ? (
+      <p data-testid="new-project-git-unsupported" className="text-[12px] text-muted-foreground">
+        {cloneUnsupportedHint(where.deviceName)}
+      </p>
+    ) : (
       <GitUrlDisclosure
         open={draft.gitOpen}
         url={draft.url}
@@ -192,7 +229,7 @@ export function NewProjectForm({
           })
         }
       />
-    ) : null;
+    );
 
   return (
     <form onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
@@ -214,14 +251,15 @@ export function NewProjectForm({
             className="max-sm:h-11 max-sm:text-base"
           />
         </FormField>
-        <FormField id="project-parent" label={NEW_PROJECT_COPY.team}>
+        <FormField id="project-parent" label={NEW_PROJECT_COPY.team} error={draft.teamError}>
           <ParentSelect
             id="project-parent"
             parents={parents}
             value={parent?.id ?? null}
             loading={parentsLoading}
             disabled={busy}
-            onChange={(parentId) => onDraftChange({ parentId })}
+            invalid={!!draft.teamError}
+            onChange={(parentId) => onDraftChange({ parentId, teamError: undefined })}
           />
         </FormField>
         <div className="grid gap-2">
@@ -259,7 +297,7 @@ export function NewProjectForm({
             />
           )}
         </div>
-        {draft.gitOpen ? (
+        {gitOpen ? (
           <div className="grid gap-3">
             {git}
             {preview}
@@ -272,13 +310,21 @@ export function NewProjectForm({
         )}
       </DialogBody>
       <DialogFooter className="max-sm:grid max-sm:grid-cols-[auto_1fr] max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        {formError ? (
+        {pending && progress ? (
+          <CreationProgress
+            phase={progress.phase}
+            where={progress.where}
+            host={progress.host}
+            startedAt={progress.startedAt}
+          />
+        ) : formError ? (
           <p
             role="alert"
             data-testid="new-project-error"
-            className="text-[13px] font-medium text-destructive max-sm:col-span-2 sm:mr-auto sm:self-center"
+            className="flex items-start gap-1.5 text-[13px] font-medium text-destructive max-sm:col-span-2 sm:mr-auto sm:self-center"
           >
-            {formError}
+            <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0">{formError}</span>
           </p>
         ) : null}
         <Button type="button" variant="outline" className="max-sm:h-11" onClick={onCancel}>
@@ -301,7 +347,9 @@ export function NewProjectForm({
 /**
  * `NewProjectDialog` (07.22 D-04…D-07, UI-SPEC § 2): a name, the team it belongs to and where its folder is created, from
  * the units and devices the API says the viewer may use. Create is one server call; the creation is then read until the
- * device reported the folder, and `onCreated` gets the new project and folder (New session chooses it).
+ * device reported the folder, with the live line in the footer (§ 2.4). A failure reads one fixed sentence under its
+ * field or in the form (§ 2.5). Success shows the ready panel (§ 2.6), or, with `onCreated` (New session), closes and
+ * hands the folder back. Closing mid-creation never cancels it: a toast reports the result (U-8).
  */
 export function NewProjectDialog({
   open,
@@ -317,7 +365,11 @@ export function NewProjectDialog({
   onCreated?: ((created: { unitId: string; folderId: string; name: string }) => void) | undefined;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const qc = useQueryClient();
+  const workZone = useWorkZone();
+  // The Work Zone shell (every /work-zone page) hosts New session; elsewhere (a team page) the project page offers it.
+  const inWorkZone = /^\/work-zone(\/|$)/.test(pathname ?? "");
   const parents = useWorkProjectParents(open);
   const targets = useCreationTargets(open);
   const create = useCreateWorkProject();
@@ -327,7 +379,15 @@ export function NewProjectDialog({
   const [stored] = useState(() => readNewProjectPrefs().deviceId ?? null);
   const [formError, setFormError] = useState<string | undefined>();
   const [creationId, setCreationId] = useState<string | null>(null);
+  const [created, setCreated] = useState<CreatedView | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  // What the running creation was sent with: its sentences and panel never depend on lists that changed meanwhile.
+  const [sent, setSent] = useState<(CreationErrorContext & { mine: boolean; startedAt: number }) | null>(
+    null,
+  );
   const creation = useWorkProjectCreation(creationId);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   const list = parents.data ?? [];
   const parent = chosenParent(list, draft.parentId, defaultParentId);
@@ -336,6 +396,7 @@ export function NewProjectDialog({
   const deviceId = rows.some((r) => r.deviceId === draft.deviceId && !r.disabled)
     ? draft.deviceId
     : defaultWhere(devices, stored);
+  const canClone = deviceCanClone(devices, deviceId);
   const pending = create.isPending || creationId !== null;
 
   const patch = (p: Partial<NewProjectDraft>) => {
@@ -345,53 +406,110 @@ export function NewProjectDialog({
   const reset = () => {
     setDraft(EMPTY_DRAFT);
     setFormError(undefined);
+    setCreated(null);
+    setSent(null);
+  };
+  const close = () => {
+    onOpenChange(false);
+    reset();
   };
 
-  // The creation settled: done closes with the toast and hands the folder back; failed re-enables the form.
+  // After an error the focus goes to the first field with one, else to Create project (once it is enabled again).
+  useEffect(() => {
+    if (!focusId || pending) return;
+    const el =
+      document.getElementById(focusId) ?? document.querySelector<HTMLElement>(`[data-testid="${focusId}"]`);
+    el?.focus();
+    setFocusId(null);
+  }, [focusId, pending]);
+
+  const fail = (code: ReturnType<typeof creationErrorCode>, ctx: CreationErrorContext) => {
+    const p = creationErrorPatch(code, { ...ctx, canManageWorkZone }, draft.gitOpen && canClone);
+    setDraft((d) => ({ ...d, nameError: p.nameError, teamError: p.teamError, urlError: p.urlError }));
+    setFormError(p.formError);
+    if (openRef.current) {
+      setFocusId(p.focus);
+      return;
+    }
+    // Closed mid-creation (U-8): the toast reports it; the form keeps its values and the error for the next open.
+    toast.error(NEW_PROJECT_COPY.failedNamed(ctx.name), { description: creationErrorText(code, ctx) });
+  };
+
+  // The creation settled: done shows the panel (or hands the folder to New session); failed re-enables the form.
   const settled = creation.data && creation.data.state !== "pending" ? creation.data : null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per settled creation, keyed by its id and state
   useEffect(() => {
     if (!settled) return;
     setCreationId(null);
-    if (settled.state === "done" && settled.unitId && settled.folderId) {
-      const { unitId, folderId, name } = settled;
+    const ctx = sent ?? {
+      device: "",
+      team: "",
+      name: settled.name,
+      host: settled.cloneHost,
+      mine: false,
+      startedAt: 0,
+    };
+    const view = createdView(settled, { team: ctx.team, device: ctx.device, mine: ctx.mine });
+    if (view) {
+      const { unitId, folderId, name } = view;
       refreshAfterCreation(qc);
-      toast.success(NEW_PROJECT_COPY.ready(name), {
-        action: { label: "Open project", onClick: () => router.push(projectHref(unitId)) },
-      });
-      reset();
-      onOpenChange(false);
-      onCreated?.({ unitId, folderId, name });
+      const openProject = () => router.push(projectHref(unitId));
+      if (onCreated || !openRef.current) {
+        toast.success(NEW_PROJECT_COPY.ready(name), {
+          action: { label: "Open project", onClick: openProject },
+        });
+        reset();
+        if (onCreated) {
+          onOpenChange(false);
+          onCreated({ unitId, folderId, name });
+        }
+        return;
+      }
+      setCreated(view);
       return;
     }
-    setFormError(NEW_PROJECT_COPY.failed);
+    fail(settled.error, { ...ctx, host: settled.cloneHost ?? ctx.host });
   }, [settled?.id, settled?.state]);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (pending || !parent || !deviceId) return;
     const hosts = targets.data?.cloneHosts ?? [];
+    const gitOpen = draft.gitOpen && canClone;
     const request = buildCreationRequest({
       name: draft.name,
       parentId: parent.id,
       deviceId,
-      gitOpen: draft.gitOpen,
+      gitOpen,
       url: draft.url,
       hosts,
     });
     const nameError = nameFieldError(request.name) ?? undefined;
-    const urlError = draft.gitOpen ? (cloneUrlFieldError(draft.url, hosts) ?? undefined) : undefined;
+    const urlError = gitOpen ? (cloneUrlFieldError(draft.url, hosts) ?? undefined) : undefined;
     if (nameError || urlError) {
       setDraft((d) => ({ ...d, nameError, urlError }));
       document.getElementById(nameError ? "project-name" : "project-git-url")?.focus();
       return;
     }
+    const where = rows.find((r) => r.deviceId === deviceId);
+    const clone = gitOpen ? validCloneUrl(draft.url, hosts) : null;
+    const ctx = {
+      device: where?.deviceName ?? "",
+      team: parent.name,
+      name: request.name,
+      host: clone ? new URL(clone.url).hostname : null,
+      mine: where?.kind === "mine",
+      startedAt: Date.now(),
+    };
+    setSent(ctx);
+    setDraft((d) => ({ ...d, nameError: undefined, teamError: undefined, urlError: undefined }));
+    setFormError(undefined);
     create.mutate(request, {
       onSuccess: (started) => {
         writeNewProjectPrefs({ deviceId });
         setCreationId(started.id);
       },
-      onError: () => setFormError(NEW_PROJECT_COPY.failed),
+      onError: (err) => fail(creationErrorCode(err), ctx),
     });
   };
 
@@ -424,6 +542,15 @@ export function NewProjectDialog({
     );
   };
 
+  const progress: CreationProgressState | undefined = sent
+    ? {
+        phase: creationId === null ? "saving" : creation.data?.phase === "cloning" ? "cloning" : "creating",
+        where: sent.mine ? "your computer" : sent.device,
+        host: sent.host,
+        startedAt: sent.startedAt,
+      }
+    : undefined;
+
   return (
     <Dialog
       open={open}
@@ -437,28 +564,48 @@ export function NewProjectDialog({
         data-testid="new-project-dialog"
         className="max-sm:max-h-[calc(100dvh-0.75rem)] sm:max-w-lg"
       >
-        <DialogHeader>
-          <DialogTitle>{NEW_PROJECT_COPY.title}</DialogTitle>
-          <DialogDescription>{NEW_PROJECT_COPY.description}</DialogDescription>
-        </DialogHeader>
-        <NewProjectForm
-          parents={list}
-          parentsLoading={parents.isLoading}
-          parent={parent}
-          targets={targets.data}
-          targetsLoading={targets.isLoading}
-          targetsFailed={targets.isError}
-          deviceId={deviceId}
-          draft={draft}
-          onDraftChange={patch}
-          canManageWorkZone={canManageWorkZone}
-          pending={pending}
-          formError={formError}
-          onSubmit={submit}
-          onCancel={() => onOpenChange(false)}
-          onCreateWithoutFolder={submitWithoutFolder}
-          creatingWithoutFolder={createWithoutFolder.isPending}
-        />
+        {created ? (
+          <CreatedPanel
+            created={created}
+            Title={DialogTitle}
+            Description={DialogDescription}
+            onOpenProject={() => {
+              close();
+              router.push(projectHref(created.unitId));
+            }}
+            onStartSession={() => {
+              close();
+              if (inWorkZone) workZone.openNewSession(created.folderId);
+              else router.push(projectHref(created.unitId));
+            }}
+          />
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>{NEW_PROJECT_COPY.title}</DialogTitle>
+              <DialogDescription>{NEW_PROJECT_COPY.description}</DialogDescription>
+            </DialogHeader>
+            <NewProjectForm
+              parents={list}
+              parentsLoading={parents.isLoading}
+              parent={parent}
+              targets={targets.data}
+              targetsLoading={targets.isLoading}
+              targetsFailed={targets.isError}
+              deviceId={deviceId}
+              draft={draft}
+              onDraftChange={patch}
+              canManageWorkZone={canManageWorkZone}
+              pending={pending}
+              progress={progress}
+              formError={formError}
+              onSubmit={submit}
+              onCancel={() => onOpenChange(false)}
+              onCreateWithoutFolder={submitWithoutFolder}
+              creatingWithoutFolder={createWithoutFolder.isPending}
+            />
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -471,6 +618,7 @@ export function ParentSelect({
   value,
   loading,
   disabled = false,
+  invalid = false,
   onChange,
 }: {
   id: string;
@@ -478,6 +626,8 @@ export function ParentSelect({
   value: string | null;
   loading: boolean;
   disabled?: boolean;
+  /** A server error sits under the field (`project-parent-error`, FormField). */
+  invalid?: boolean;
   onChange: (id: string) => void;
 }) {
   const items = parents.map((p) => ({ value: p.id, label: parentLabel(p) }));
@@ -487,6 +637,8 @@ export function ParentSelect({
         id={id}
         data-testid="new-project-parent"
         aria-label={NEW_PROJECT_COPY.team}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy(id, invalid ? "error" : undefined)}
         placeholder={loading ? "Loading…" : "Choose a team or department"}
         disabled={disabled || loading || parents.length === 0}
         className="max-sm:h-11"

@@ -19,7 +19,7 @@ export function gitTogglePatch(open: boolean): { gitOpen: boolean; url?: string;
 /**
  * "Start from a Git URL" (D-05, D-06, UI-SPEC § 2.3): closed by default; open, a public https address on one of the
  * organization's sites. The client check runs on blur and on submit; the API and the device decide again. `error` also
- * carries a server field error (plan 32); `errorKind: "host"` adds the admins' way to the list.
+ * carries a server field error (plan 32); `errorKind: "host"` / `"server_host"` add the admins' way to the list.
  */
 export function GitUrlDisclosure({
   open,
@@ -99,14 +99,14 @@ export function GitUrlDisclosure({
           {error ? (
             <p id={errorId} role="alert" className="text-[13px] text-destructive">
               {error}
-              {errorKind === "host" && canManageWorkZone ? (
+              {(errorKind === "host" || errorKind === "server_host") && canManageWorkZone ? (
                 <>
                   {" "}
                   <Link
                     href="/settings/work-zone-policy#clone-hosts"
                     className="underline underline-offset-4 outline-none hover:no-underline focus-visible:ring-[3px] focus-visible:ring-ring/40"
                   >
-                    Edit the list
+                    {errorKind === "host" ? "Edit the list" : "Add it in Settings › Work Zone policy."}
                   </Link>
                 </>
               ) : null}
