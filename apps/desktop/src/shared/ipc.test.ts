@@ -10,6 +10,7 @@ import {
   EnrollArgs,
   FinishArgs,
   NoArgs,
+  OpenChatWindowArgs,
   parseArgs,
   SetBadgeCountArgs,
   toPublicProject,
@@ -50,6 +51,42 @@ describe("IPC argument validation", () => {
     expect(() => parseArgs(CheckServerArgs, { webUrl: 42 })).toThrow();
     expect(parseArgs(FinishArgs, { skipPairing: true })).toEqual({ skipPairing: true });
     expect(() => parseArgs(FinishArgs, {})).toThrow();
+  });
+});
+
+describe("openChatWindow (07.23 D-18, T-07.23-04-01)", () => {
+  const id = "0b6f2a4e-6a1d-4c7e-9a2b-3f1e5d7c9a10";
+
+  it("accepts a conversation id in either letter case", () => {
+    expect(parseArgs(OpenChatWindowArgs, id)).toBe(id);
+    expect(parseArgs(OpenChatWindowArgs, id.toUpperCase())).toBe(id.toUpperCase());
+  });
+
+  it("refuses paths, URLs, a UUID with a query string and anything that is not a string", () => {
+    for (const bad of [
+      "",
+      "../x",
+      "https://evil.example/agent/c/1",
+      `${id}?window=0`,
+      `/agent/c/${id}`,
+      ` ${id}`,
+      42,
+      { conversationId: id },
+      [id],
+      null,
+      undefined,
+    ]) {
+      expect(() => parseArgs(OpenChatWindowArgs, bad)).toThrow();
+    }
+  });
+
+  it("errors never echo the payload", () => {
+    try {
+      parseArgs(OpenChatWindowArgs, "https://evil.example/secret-token-123");
+      expect.unreachable();
+    } catch (err) {
+      expect((err as Error).message).not.toContain("secret");
+    }
   });
 });
 
