@@ -88,8 +88,11 @@ const messageRow = async (id: string) =>
 
 const messageCount = async (conversationId: string) =>
   Number(
-    (await s.su.query("select count(*)::int as n from app.messages where conversation_id = $1", [conversationId]))
-      .rows[0].n,
+    (
+      await s.su.query("select count(*)::int as n from app.messages where conversation_id = $1", [
+        conversationId,
+      ])
+    ).rows[0].n,
   );
 
 /** The cell's reply to a delivered run, like the real plugin: flat in a private bot chat, on the anchor. */
@@ -240,7 +243,9 @@ describe("a personal agent's scheduled task opens its own chat each run (D-03, D
   });
 
   it("only Víctor reads the run's chat: Sam and an admin of another organization get 404", async () => {
-    expect((await s.victor.request("GET", `/api/v1/conversations/${first.chatId}/messages`)).status).toBe(200);
+    expect((await s.victor.request("GET", `/api/v1/conversations/${first.chatId}/messages`)).status).toBe(
+      200,
+    );
     expect((await s.sam.request("GET", `/api/v1/conversations/${first.chatId}/messages`)).status).toBe(404);
     expect((await s.eve.request("GET", `/api/v1/conversations/${first.chatId}/messages`)).status).toBe(404);
   });
@@ -314,7 +319,11 @@ describe("the delivery choice exists only for a personal agent's DM target (D-15
     expect(dm.automation.dmDelivery).toBe("same");
     expect(dm.automation.target.label).toBe("Your DM with Scout");
     const channel = await ok(
-      create({ name: "Scout sales", agentId: s.scoutId, target: { kind: "channel", conversationId: salesId } }),
+      create({
+        name: "Scout sales",
+        agentId: s.scoutId,
+        target: { kind: "channel", conversationId: salesId },
+      }),
       201,
     );
     expect(channel.automation.dmDelivery).toBe("same");
@@ -323,7 +332,11 @@ describe("the delivery choice exists only for a personal agent's DM target (D-15
 
   it("an update asking for `new_chat` off a personal agent's DM is 400 delivery_needs_dm and changes nothing", async () => {
     const channel = await ok(
-      create({ name: "Scout weekly", agentId: s.scoutId, target: { kind: "channel", conversationId: salesId } }),
+      create({
+        name: "Scout weekly",
+        agentId: s.scoutId,
+        target: { kind: "channel", conversationId: salesId },
+      }),
       201,
     );
     const onChannel = await update(channel.automation.id, {
