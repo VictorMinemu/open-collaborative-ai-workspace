@@ -126,7 +126,7 @@ export function TeamPageContent({
 
 function TeamView({ unit, tree }: { unit: UnitNode; tree: UnitTreeModel }) {
   const me = useMe({ enabled: false });
-  const isAdmin = useCan("unit.manage");
+  const canManageUnits = useCan("unit.manage");
   const perms = usePermissions();
   // The Settings › Members rule: invitation.create and a non-empty role ceiling (the API decides each invitation).
   const inviteRoles = perms.data ? INVITABLE_ROLES[perms.data.role] : [];
@@ -193,7 +193,7 @@ function TeamView({ unit, tree }: { unit: UnitNode; tree: UnitTreeModel }) {
           <MembersSection unit={unit} readOnlyHint={peopleHint(lead, canInvite)} />
           <SubTeamsSection unit={unit} subTeams={subTeams} />
           <TeamProjectsSection unit={unit} />
-          {isAdmin ? (
+          {canManageUnits ? (
             <Link
               href={`/settings/organization?unit=${unit.id}`}
               data-testid="team-org-settings"
