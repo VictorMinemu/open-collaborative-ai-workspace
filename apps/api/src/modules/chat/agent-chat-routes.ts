@@ -6,14 +6,22 @@ import {
   CreateAgentChatResponse,
   IdParams,
   type Message,
+  Ok,
   type PostMessageRequest,
+  UpdateAgentChatRequest,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import { AuthzDeniedError, agentResource, type ChannelFacts, type PermissionService } from "../organization";
-import { getAgentChat, listAgentChats } from "./agent-chat-list";
+import {
+  getAgentChat,
+  listAgentChats,
+  type MoveReadCursor,
+  readAllAgentChats,
+  updateAgentChat,
+} from "./agent-chat-list";
 import { agentChatOf, agentChatSummary, createAgentChat, heuristicChatTitle } from "./agent-chats";
 import { agentFactsOf, type DirectoryEntry, loadDirectory } from "./directory";
 import type { ChatRouteCtx } from "./index";
@@ -83,12 +91,14 @@ async function ownPersonalAgent(
  *   gets the message exactly like a DM message. The caller's own agent switched off → 409 `agent_off`.
  * - `GET /agents/:id/chats?archived=&cursor=` lists the caller's chats with that agent, the DM as its first chat.
  * - `GET /agent-chats/:id` answers one chat as its list row (with its agent).
+ * - `PATCH /agent-chats/:id { title?, emoji?, pinned?, archived? }` renames, re-emojis, pins and archives it.
+ * - `POST /agents/:id/chats/read-all` marks every chat with that agent read.
  */
 export function registerAgentChatRoutes(
   app: App,
-  ctx: ChatRouteCtx & { postHumanMessageIn: PostHumanMessageIn },
+  ctx: ChatRouteCtx & { postHumanMessageIn: PostHumanMessageIn; moveReadCursor: MoveReadCursor },
 ): void {
-  const { core, deps, access, perms, postHumanMessageIn } = ctx;
+  const { core, deps, access, perms, postHumanMessageIn, moveReadCursor } = ctx;
   const tags = ["chat"];
 
   app.post(
@@ -172,6 +182,42 @@ export function registerAgentChatRoutes(
           notFoundMessage: "Chat not found",
         });
         return getAgentChat(tx, req.params.id, authOf(req).userId);
+      }),
+  );
+
+  app.patch(
+    "/agent-chats/:id",
+    {
+      config: { authz: "user" },
+      preHandler: core.identity.requireUser,
+      schema: { tags, params: IdParams, body: UpdateAgentChatRequest, response: { 200: AgentChatSummary } },
+    },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        await access.readable(req, tx, req.params.id, {
+          kinds: CHAT_KINDS,
+          notFoundMessage: "Chat not found",
+        });
+        return updateAgentChat(tx, deps, req.params.id, authOf(req).userId, req.body);
+      }),
+  );
+
+  app.post(
+    "/agents/:id/chats/read-all",
+    {
+      config: { authz: "user" },
+      preHandler: core.identity.requireUser,
+      schema: { tags, params: IdParams, response: { 200: Ok } },
+    },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        const bot = await ownPersonalAgent(req, tx, perms, req.params.id);
+        await readAllAgentChats(
+          tx,
+          { realtime: deps.realtime, access, moveReadCursor },
+          { agentId: bot.id, ownerUserId: authOf(req).userId },
+        );
+        return { ok: true as const };
       }),
   );
 }

@@ -1425,7 +1425,7 @@ export function createChatModule(core: Core): ApiModule {
       // ---------------------------------------------------------------- record templates (Phase 07.1, BOARD-06)
       registerRecordTemplateRoutes(app, routeCtx);
       // ---------------------------------------------------------------- agent chats (Phase 07.23, D-02)
-      registerAgentChatRoutes(app, { ...routeCtx, postHumanMessageIn });
+      registerAgentChatRoutes(app, { ...routeCtx, postHumanMessageIn, moveReadCursor });
 
       if (core.env.NODE_ENV === "test") registerChatTestRoutes(app, core);
     },

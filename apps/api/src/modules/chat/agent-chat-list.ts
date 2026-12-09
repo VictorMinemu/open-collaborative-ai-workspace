@@ -1,10 +1,30 @@
-import { AGENT_CHAT_PAGE_SIZE, type AgentChatListResponse, type AgentChatSummary } from "@ocw/contracts";
+import {
+  AGENT_CHAT_PAGE_SIZE,
+  type AgentChatListResponse,
+  type AgentChatSummary,
+  type AgentChatUpdatedEvent,
+  EventTypes,
+  type UpdateAgentChatRequest,
+} from "@ocw/contracts";
 import { agentChats, agents, conversationMembers, type Tx } from "@ocw/db";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { badRequest, notFound } from "../../lib/errors";
 import type { ConversationAccess, ReadableKind } from "./access";
 import { type AgentChatRow, agentChatSummary } from "./agent-chats";
+import type { ChatDeps } from "./service";
+
+/**
+ * The chat module's read-cursor move (`moveReadCursor` in chat/index.ts): `forward` keeps the highest cursor, clears the
+ * notifications it covers and tells the reader's other tabs and devices (`conversation.read`), exactly as reading one
+ * conversation does. False when the user has no membership row.
+ */
+export type MoveReadCursor = (
+  tx: Tx,
+  userId: string,
+  conversationId: string,
+  to: { forward: number } | { exact: number },
+) => Promise<boolean>;
 
 /**
  * Phase 07.23 (D-02, D-04, D-05, R3, R6, R9, R16; AGS-03, AGS-04): the chat list of a person's personal agent and its
@@ -189,4 +209,130 @@ export async function getAgentChat(
   const [summary] = await agentChatSummaries(tx, ownerUserId, [row]);
   if (!summary) throw notFound("Chat not found");
   return summary;
+}
+
+/** Tells the owner's other tabs and devices that one of their chats changed (ids only, Pitfall 10). */
+async function announce(tx: Tx, deps: Pick<ChatDeps, "realtime">, row: AgentChatRow): Promise<void> {
+  const ev: AgentChatUpdatedEvent = { conversationId: row.conversationId, agentId: row.agentId };
+  await deps.realtime.appendEvent(tx, `user:${row.ownerUserId}`, EventTypes.agentChatUpdated, ev);
+}
+
+/**
+ * `PATCH /agent-chats/:id` (D-04, D-05, T-07.23-10-02/-03): the owner changes one of their chats, the DM first chat
+ * included. The caller has decided `channel.read` (the resolver); anyone but the owner gets 404 and nothing changes.
+ *
+ * - `title`: trimmed (the contract caps it at 80) and whitespace folded; `title_source` becomes `user`, which no
+ *   automatic title overwrites (every automatic write is conditional on `pending`).
+ * - `emoji`: a key of the closed list (the contract refuses anything else); the title source is left alone.
+ * - `pinned`: the owner's own `conversation_members.pinned_at` (per member); pinning again keeps the first pin's time.
+ * - `archived`: the owner's archive `agent_chats.archived_at`, never the conversation's own archive (the system's lock
+ *   on posting): the owner can still post, and a new message brings the chat back (`touchAgentChat`).
+ *
+ * One `agent_chat.updated` per call.
+ */
+export async function updateAgentChat(
+  tx: Tx,
+  deps: Pick<ChatDeps, "realtime">,
+  conversationId: string,
+  ownerUserId: string,
+  body: UpdateAgentChatRequest,
+): Promise<AgentChatSummary> {
+  const row = await ownedChat(tx, conversationId, ownerUserId);
+  const mine = and(
+    eq(agentChats.conversationId, row.conversationId),
+    eq(agentChats.ownerUserId, ownerUserId),
+  );
+  if (body.title !== undefined) {
+    const title = body.title.replace(/\s+/gu, " ").trim();
+    if (!title) throw badRequest("A chat needs a title", "invalid_title");
+    await tx.update(agentChats).set({ title, titleSource: "user" }).where(mine);
+  }
+  if (body.emoji !== undefined) {
+    await tx.update(agentChats).set({ emoji: body.emoji }).where(mine);
+  }
+  if (body.archived !== undefined) {
+    await tx
+      .update(agentChats)
+      .set({ archivedAt: body.archived ? sql`coalesce(${agentChats.archivedAt}, now())` : null })
+      .where(mine);
+  }
+  if (body.pinned !== undefined) {
+    await tx
+      .update(conversationMembers)
+      .set({ pinnedAt: body.pinned ? sql`coalesce(${conversationMembers.pinnedAt}, now())` : null })
+      .where(
+        and(
+          eq(conversationMembers.conversationId, row.conversationId),
+          eq(conversationMembers.memberKind, "user"),
+          eq(conversationMembers.memberId, ownerUserId),
+        ),
+      );
+  }
+  await announce(tx, deps, row);
+  return getAgentChat(tx, row.conversationId, ownerUserId);
+}
+
+/**
+ * `POST /agents/:id/chats/read-all` (R16): the owner's read cursor moves to the end of every chat they have with their
+ * personal agent `agentId` (the caller decided that the agent is theirs), the DM and archived chats included, in the
+ * caller's one transaction. Each cursor moves through the chat module's own read-cursor helper, so it does exactly what
+ * reading that chat does (notifications covered, `conversation.read` to the owner's other tabs). Chats are taken in id
+ * order (one lock order for concurrent calls); only the resolver's readable chats are candidates. One
+ * `agent_chat.updated` per chat that was unread (its list row changes); a cursor that only passes the owner's own
+ * messages moves silently, and a second call changes and announces nothing. Answers how many chats were unread.
+ */
+export async function readAllAgentChats(
+  tx: Tx,
+  deps: Pick<ChatDeps, "realtime"> & { access: ConversationAccess; moveReadCursor: MoveReadCursor },
+  p: { agentId: string; ownerUserId: string },
+): Promise<number> {
+  const readable = await deps.access.readableIds(tx, p.ownerUserId, {
+    kinds: CHAT_KINDS,
+    includeArchived: true,
+  });
+  if (readable.length === 0) return 0;
+  const me = conversationMembers;
+  const rows = await tx
+    .select({
+      chat: agentChats,
+      lastReadSeq: me.lastReadSeq,
+      latest:
+        sql<number>`(select coalesce(max(m.seq), 0) from app.messages m where m.organization_id = ${agentChats.organizationId} and m.conversation_id = ${agentChats.conversationId} and m.thread_id is null)`.mapWith(
+          Number,
+        ),
+      // The list row's unread rule (`agentChatSummaries`).
+      unread: sql<boolean>`exists (
+        select 1 from app.messages m
+        where m.organization_id = ${me.organizationId} and m.conversation_id = ${me.conversationId}
+          and m.thread_id is null and m.deleted_at is null and m.seq > ${me.lastReadSeq}
+          and not (m.author_kind = 'user' and m.author_id = ${p.ownerUserId}::uuid)
+          and m.author_kind <> 'system'
+      )`.mapWith(Boolean),
+    })
+    .from(agentChats)
+    .innerJoin(
+      me,
+      and(
+        eq(me.conversationId, agentChats.conversationId),
+        eq(me.memberKind, "user"),
+        eq(me.memberId, p.ownerUserId),
+      ),
+    )
+    .where(
+      and(
+        eq(agentChats.agentId, p.agentId),
+        eq(agentChats.ownerUserId, p.ownerUserId),
+        inArray(agentChats.conversationId, readable),
+      ),
+    )
+    .orderBy(agentChats.conversationId);
+  let cleared = 0;
+  for (const r of rows) {
+    if (r.latest <= Number(r.lastReadSeq)) continue;
+    await deps.moveReadCursor(tx, p.ownerUserId, r.chat.conversationId, { forward: r.latest });
+    if (!r.unread) continue;
+    await announce(tx, deps, r.chat);
+    cleared++;
+  }
+  return cleared;
 }
