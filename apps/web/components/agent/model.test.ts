@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { ApiRequestError } from "@/lib/api";
 import {
   agentChatPath,
+  agentEmptyCase,
   agentPath,
   chatTitle,
+  createRefusal,
   LAST_AGENT_KEY,
   newAgentChatPath,
   newestChat,
@@ -157,5 +160,36 @@ describe("last agent (ocw.agent.last)", () => {
     expect(readLastAgent(broken)).toBeNull();
     expect(() => writeLastAgent(BOT, broken)).not.toThrow();
     expect(readLastAgent(undefined)).toBeNull();
+  });
+});
+
+/** UI-SPEC § 2.1: which "no agent" state the section shows. */
+describe("agentEmptyCase", () => {
+  it("is off when the organization allows no personal agents (a typed URL; the nav entry is hidden)", () => {
+    expect(agentEmptyCase({ max: 0, permitted: true, refused: null })).toBe("off");
+    expect(agentEmptyCase({ max: 0, permitted: false, refused: "denied" })).toBe("off");
+  });
+
+  it("is denied when bot.create_personal is denied for the person, or the API refused for that", () => {
+    expect(agentEmptyCase({ max: 3, permitted: false, refused: null })).toBe("denied");
+    expect(agentEmptyCase({ max: 3, permitted: true, refused: "denied" })).toBe("denied");
+  });
+
+  it("is cap when the create call answered the personal-agent limit", () => {
+    expect(agentEmptyCase({ max: 3, permitted: true, refused: "cap" })).toBe("cap");
+  });
+
+  it("else create", () => {
+    expect(agentEmptyCase({ max: 3, permitted: true, refused: null })).toBe("create");
+  });
+});
+
+describe("createRefusal", () => {
+  it("maps the API's cap and permission answers, and nothing else", () => {
+    expect(createRefusal(new ApiRequestError(409, "personal_bot_limit", "limit"))).toBe("cap");
+    expect(createRefusal(new ApiRequestError(400, "personal_bot_limit", "limit"))).toBe("cap");
+    expect(createRefusal(new ApiRequestError(403, "forbidden", "no"))).toBe("denied");
+    expect(createRefusal(new ApiRequestError(500, "internal", "boom"))).toBeNull();
+    expect(createRefusal(new Error("network"))).toBeNull();
   });
 });
