@@ -1,4 +1,5 @@
 import { Id } from "@ocw/contracts";
+import { ApiRequestError } from "@/lib/api";
 
 /**
  * Pure helpers of the Agent section (07.23, D-01, UI-SPEC § Routes). The route segments come from the URL, so they are
@@ -137,6 +138,37 @@ export function agentColorVar(color: string, tone: "solid" | "soft" = "solid"): 
   return tone === "soft"
     ? `var(--agent-${color}-soft, var(--muted))`
     : `var(--agent-${color}, var(--muted-foreground))`;
+}
+
+/** The section's state with no personal agent (UI-SPEC § 2.1). */
+export type AgentEmptyCase = "create" | "cap" | "denied" | "off";
+
+/** Why the API refused to create an agent, as the empty state needs it. */
+export type CreateRefusal = "cap" | "denied";
+
+/**
+ * Which "no agent" state shows (UI-SPEC § 2.1): `off` when the organization allows none (only a typed URL gets here, the
+ * nav entry is hidden); `denied` when `bot.create_personal` is denied for the person (the resolver's answer, or the
+ * API's 403 on create); `cap` when the create call answered the personal-agent limit; else `create`. The web only
+ * chooses the words: the API decides every create again.
+ */
+export function agentEmptyCase(input: {
+  max: number;
+  permitted: boolean;
+  refused: CreateRefusal | null;
+}): AgentEmptyCase {
+  if (input.max === 0) return "off";
+  if (!input.permitted || input.refused === "denied") return "denied";
+  if (input.refused === "cap") return "cap";
+  return "create";
+}
+
+/** The create call's refusal: the cap (`personal_bot_limit`) or a permission denial (403); anything else is retryable. */
+export function createRefusal(err: unknown): CreateRefusal | null {
+  if (!(err instanceof ApiRequestError)) return null;
+  if (err.code === "personal_bot_limit") return "cap";
+  if (err.status === 403) return "denied";
+  return null;
 }
 
 /** The agent the section opened last in this browser (UI-SPEC § Routes). */

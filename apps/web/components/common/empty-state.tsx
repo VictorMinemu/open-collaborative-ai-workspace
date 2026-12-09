@@ -11,7 +11,8 @@ export function EmptyState({
 }: {
   icon: LucideIcon;
   title: string;
-  description: ReactNode;
+  /** The sentence under the title; leave it out when the title says everything (N2). */
+  description?: ReactNode;
   /** Actions (buttons). */
   children?: ReactNode;
   className?: string;
@@ -25,7 +26,9 @@ export function EmptyState({
         </div>
       </div>
       <h2 className="font-semibold text-lg tracking-tight">{title}</h2>
-      <p className="mt-1.5 max-w-sm text-balance text-muted-foreground text-sm">{description}</p>
+      {description ? (
+        <p className="mt-1.5 max-w-sm text-balance text-muted-foreground text-sm">{description}</p>
+      ) : null}
       {children ? (
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2">{children}</div>
       ) : null}

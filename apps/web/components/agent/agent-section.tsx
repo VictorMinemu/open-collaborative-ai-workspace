@@ -2,12 +2,12 @@
 
 import type { AgentChatSummary, PersonalAgent } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { BotMessageSquare, Lock } from "lucide-react";
-import Link from "next/link";
+import { Lock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useEffect } from "react";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
 import { EmptyState } from "@/components/common/empty-state";
+import { ModuleOff, useModule } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsDesktop } from "@/hooks/use-media-query";
@@ -22,6 +22,7 @@ import {
 import { isApiError } from "@/lib/api";
 import { AgentChatHeader } from "./agent-chat-header";
 import { AgentChatList } from "./agent-chat-list";
+import { AgentEmptyState, AgentLoadError, AgentUnavailable, SectionSkeleton } from "./agent-empty-state";
 import { AgentListHeader } from "./agent-list-header";
 import {
   type AgentRoute,
@@ -61,8 +62,9 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
       : route.kind === "chatById"
         ? (chat.data?.agentId ?? null)
         : null;
-  const bots = agents.data?.bots ?? [];
-  const agent = botId ? (bots.find((b) => b.id === botId) ?? null) : null;
+  const bots = useModule("bots");
+  const mine = agents.data?.bots ?? [];
+  const agent = botId ? (mine.find((b) => b.id === botId) ?? null) : null;
 
   // Opening an agent (or one of its chats) makes it the one `/agent` opens next time.
   useEffect(() => {
@@ -76,20 +78,29 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
   }, [home, router]);
 
   const body = (() => {
-    if (route.kind === "unknown") return <AgentUnavailable />;
-    if (agents.isPending || (route.kind === "chatById" && chat.isPending)) return <SectionLoading />;
-    if (agents.isError) {
-      return (
-        <EmptyState icon={BotMessageSquare} title="Couldn't load your agent." description="">
-          <Button variant="outline" className="max-lg:h-11" onClick={() => void agents.refetch()}>
-            Try again
-          </Button>
-        </EmptyState>
+    if (route.kind === "unknown") return <AgentUnavailable kind="agent" />;
+    // Personal agents live in the Bots module (07.3): with it off the section says so, like a bot DM does.
+    if (bots === "off") return <ModuleOff module="bots" />;
+    if (agents.isPending || bots === "loading" || (route.kind === "chatById" && chat.isPending)) {
+      return <SectionSkeleton wide={isDesktop} />;
+    }
+    if (agents.isError) return <AgentLoadError onRetry={() => void agents.refetch()} />;
+    if (route.kind === "home") {
+      return mine.length === 0 ? (
+        <AgentEmptyState max={agents.data.max} />
+      ) : (
+        <SectionSkeleton wide={isDesktop} />
       );
     }
-    if (route.kind === "home") return bots.length === 0 ? <NoAgentYet /> : <SectionLoading />;
-    if (route.kind === "chatById" && (chat.isError || !agent)) return <ChatUnavailable />;
-    if (!agent) return <AgentUnavailable />;
+    if (route.kind === "chatById" && (chat.isError || !agent)) return <AgentUnavailable kind="chat" />;
+    if (!agent) {
+      // A typed `/agent/<id>` with no agent at all reads as the empty state, never as someone else's agent.
+      return mine.length === 0 ? (
+        <AgentEmptyState max={agents.data.max} />
+      ) : (
+        <AgentUnavailable kind="agent" />
+      );
+    }
     return <AgentWorkspace agent={agent} route={route} chat={chat} isDesktop={isDesktop} />;
   })();
 
@@ -193,14 +204,18 @@ function AgentChatColumn({
   if (chat.isPending) return <ChatLoading />;
   // Unknown, foreign or another agent's chat: one identical state (T-07.23-18-01).
   if (chat.isError || !chat.data || chat.data.agentId !== agent.id) {
-    return isApiError(chat.error) && chat.error.status >= 500 ? (
-      <EmptyState icon={Lock} title="Couldn't load this chat" description="">
-        <Button variant="outline" className="max-lg:h-11" onClick={() => void chat.refetch()}>
-          Try again
-        </Button>
-      </EmptyState>
+    // A server or network failure can be retried; every 4xx is the one "isn't available" state.
+    const retryable = chat.isError && !(isApiError(chat.error) && chat.error.status < 500);
+    return retryable ? (
+      <div className="flex min-w-0 flex-1 flex-col" data-testid="agent-chat-error">
+        <EmptyState icon={Lock} title="Couldn't load this chat">
+          <Button variant="outline" className="max-lg:h-11" onClick={() => void chat.refetch()}>
+            Try again
+          </Button>
+        </EmptyState>
+      </div>
     ) : (
-      <ChatUnavailable />
+      <AgentUnavailable kind="chat" />
     );
   }
   const row: AgentChatSummary = chat.data;
@@ -215,63 +230,18 @@ function AgentChatColumn({
       linkFor={linkFor}
       markRead={markRead}
       onLost={onLost}
-      unavailable={<ChatUnavailable />}
+      unavailable={<AgentUnavailable kind="chat" />}
       autoFocus={isDesktop}
       rootProps={{ "data-testid": "agent-chat", "data-chat-id": chatId }}
     />
   );
 }
 
-function SectionLoading() {
-  return (
-    <div className="flex flex-1 items-center justify-center text-muted-foreground">
-      <Spinner />
-    </div>
-  );
-}
-
+/** The chat column while the open chat's row loads (UI-SPEC § 1.3: a centred spinner). */
 function ChatLoading() {
   return (
     <div className="flex flex-1 items-center justify-center text-muted-foreground" aria-busy>
       <Spinner />
     </div>
-  );
-}
-
-function NoAgentYet() {
-  return (
-    <EmptyState
-      icon={BotMessageSquare}
-      title="No agent yet"
-      description="Create your personal agent to start chatting with it here."
-    />
-  );
-}
-
-function AgentUnavailable() {
-  return (
-    <EmptyState
-      icon={Lock}
-      title="This agent isn't available"
-      description="It may have been deleted, or the link belongs to someone else."
-    >
-      <Button variant="outline" className="max-lg:h-11" render={<Link href="/agent" />}>
-        Back to Agent
-      </Button>
-    </EmptyState>
-  );
-}
-
-function ChatUnavailable() {
-  return (
-    <EmptyState
-      icon={Lock}
-      title="This chat isn't available"
-      description="It may have been archived by a system change, or the link belongs to someone else's agent."
-    >
-      <Button variant="outline" className="max-lg:h-11" render={<Link href="/agent" />}>
-        Back to Agent
-      </Button>
-    </EmptyState>
   );
 }

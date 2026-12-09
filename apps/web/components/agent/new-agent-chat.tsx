@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Composer } from "@/components/chat/composer";
 import { MessageList, type PendingMessage } from "@/components/chat/message-list";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { InactiveLine } from "@/components/chat/private-bot-chat-view";
 import { useCreateAgentChat } from "@/lib/agent-queries";
 import { errorMessage } from "@/lib/api";
 import { useMe } from "@/lib/queries";
@@ -28,7 +29,7 @@ export function NewAgentChat({
   header,
   autoFocus,
 }: {
-  agent: Pick<PersonalAgent, "id" | "name" | "avatarUrl" | "color">;
+  agent: Pick<PersonalAgent, "id" | "name" | "avatarUrl" | "color" | "status">;
   header: ReactNode;
   autoFocus: boolean;
 }) {
@@ -109,19 +110,23 @@ export function NewAgentChat({
         )}
       </div>
       <div className="shrink-0 px-4 pb-[max(env(safe-area-inset-bottom),12px)] sm:px-5">
-        <Composer
-          placeholder={`What should ${agent.name} work on?`}
-          candidates={[]}
-          onSend={(body) => send(body)}
-          disabled={create.isPending}
-          autoFocus={autoFocus}
-          footer={
-            <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
-              <kbd className="font-sans font-medium">Enter</kbd> to send ·{" "}
-              <kbd className="font-sans font-medium">Shift + Enter</kbd> for a new line
-            </p>
-          }
-        />
+        {agent.status === "disabled" ? (
+          <InactiveLine kind="agent">{`${agent.name} is turned off. Its chats stay readable here.`}</InactiveLine>
+        ) : (
+          <Composer
+            placeholder={`What should ${agent.name} work on?`}
+            candidates={[]}
+            onSend={(body) => send(body)}
+            disabled={create.isPending}
+            autoFocus={autoFocus}
+            footer={
+              <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
+                <kbd className="font-sans font-medium">Enter</kbd> to send ·{" "}
+                <kbd className="font-sans font-medium">Shift + Enter</kbd> for a new line
+              </p>
+            }
+          />
+        )}
       </div>
     </div>
   );
