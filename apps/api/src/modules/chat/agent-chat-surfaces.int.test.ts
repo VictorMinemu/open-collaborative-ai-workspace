@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
 import { startTestStorage, type TestStorage } from "../../testing-storage";
 import { unreadMentions } from "../digest/queries";
 import { createConversationAccess } from "./access";
@@ -78,6 +78,52 @@ async function events(userId: string, type: string): Promise<Json[]> {
     [`user:${userId}`, type],
   );
   return res.rows.map((r) => r.payload as Json);
+}
+
+/** Sam posts in `conversationId` (the daily usage is cleared first: the suite delivers many turns). */
+async function samSays(conversationId: string, body: Json): Promise<Json> {
+  await su.query("delete from app.agent_usage_daily");
+  return ok(sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, body));
+}
+
+/** A 1×1 PNG. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+/** presign + PUT + complete as `client` in `conversationId`; returns the attachment id. */
+async function upload(client: TestClient, conversationId: string): Promise<string> {
+  const p = await ok(
+    client.request("POST", `/api/v1/conversations/${conversationId}/attachments`, {
+      filename: "plan.png",
+      contentType: "image/png",
+      size: PNG.length,
+    }),
+  );
+  const put = await fetch(p.upload.url, { method: "PUT", headers: p.upload.headers, body: PNG });
+  expect(put.status).toBe(200);
+  await ok(client.request("POST", `/api/v1/attachments/${p.attachment.id}/complete`));
+  return p.attachment.id as string;
+}
+
+/** A request that does not follow redirects (attachment routes answer 302). */
+const raw = (client: TestClient, path: string) =>
+  fetch(`${stack.baseUrl}${path}`, {
+    redirect: "manual",
+    headers: { origin: WEB_ORIGIN, cookie: client.cookieHeader },
+  });
+
+/** The one `agent.mention.v1` delivered to the agent for `messageId`. */
+async function deliveredFor(messageId: string): Promise<Json> {
+  const rows = (
+    await su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2",
+      [`cell:${orgId}`, messageId],
+    )
+  ).rows as Array<{ payload: Json }>;
+  expect(rows).toHaveLength(1);
+  return rows[0]?.payload as Json;
 }
 
 /** The `notification.created` Sam received for one message. */
@@ -215,5 +261,180 @@ describe("notifications: the owner is notified about an agent chat like about th
       unreadMentions(tx, { access }, alexId, started),
     );
     expect(JSON.stringify(theirs)).not.toContain(chatId);
+  });
+});
+
+describe("files: the owner attaches and downloads them; the agent's turn lists them (D-02; T-07.23-08-02)", () => {
+  let fileId: string;
+
+  it("the owner uploads a file into the chat, posts it, and downloads it", async () => {
+    fileId = await upload(sam, chatId);
+    const msg = await samSays(chatId, { body: "the plan as a picture", attachmentIds: [fileId] });
+    expect(msg.attachments.map((a: Json) => a.id)).toEqual([fileId]);
+    const page = await ok(sam.request("GET", `/api/v1/conversations/${chatId}/messages`));
+    expect(page.messages.find((m: Json) => m.id === msg.id).attachments[0]).toMatchObject({
+      id: fileId,
+      conversationId: chatId,
+      status: "ready",
+    });
+    expect((await raw(sam, `/api/v1/attachments/${fileId}/download`)).status).toBe(302);
+    expect((await raw(sam, `/api/v1/attachments/${fileId}/preview`)).status).toBe(302);
+
+    // The agent's turn for that message lists the file (the chat's own files, the DM's rule).
+    const mention = await deliveredFor(msg.id);
+    expect(mention.conversation).toMatchObject({ id: chatId, kind: "agent_chat" });
+    expect((mention.turn.attachments as Json[]).map((a) => a.id)).toContain(fileId);
+  });
+
+  it("another member and the admin get 404 on the file and cannot upload into the chat", async () => {
+    for (const as of [alex, admin]) {
+      for (const part of ["download", "preview", "large"]) {
+        expect((await raw(as, `/api/v1/attachments/${fileId}/${part}`)).status).toBe(404);
+      }
+      const presign = await as.request("POST", `/api/v1/conversations/${chatId}/attachments`, {
+        filename: "x.png",
+        contentType: "image/png",
+        size: PNG.length,
+      });
+      expect(presign.status).toBe(404);
+    }
+  });
+});
+
+describe("message actions, pins and saves work in an agent chat as in the DM (D-02; T-07.23-08-03)", () => {
+  let mine: string;
+  let theirs: string;
+
+  beforeAll(async () => {
+    mine = (await samSays(chatId, { body: "draft one" })).id as string;
+    theirs = await botSays(chatId, "Here is draft two.");
+  });
+
+  it("the owner edits their own message and reacts to the agent's", async () => {
+    const edited = await ok(sam.request("PATCH", `/api/v1/messages/${mine}`, { body: "draft one, revised" }));
+    expect(edited).toMatchObject({ id: mine, body: "draft one, revised" });
+    await ok(sam.request("PUT", `/api/v1/messages/${theirs}/reactions/${encodeURIComponent("👀")}`));
+    const page = await ok(sam.request("GET", `/api/v1/conversations/${chatId}/messages`));
+    expect(page.messages.find((m: Json) => m.id === theirs).reactions).toEqual([
+      expect.objectContaining({ emoji: "👀", count: 1, mine: true }),
+    ]);
+    await ok(sam.request("DELETE", `/api/v1/messages/${theirs}/reactions/${encodeURIComponent("👀")}`));
+  });
+
+  it("the owner pins a message, lists the chat's pins and unpins it", async () => {
+    await ok(sam.request("PUT", `/api/v1/conversations/${chatId}/pins/${theirs}`));
+    const pins = await ok(sam.request("GET", `/api/v1/conversations/${chatId}/pins`));
+    expect(pins.pins.map((p: Json) => p.message.id)).toEqual([theirs]);
+    await ok(sam.request("DELETE", `/api/v1/conversations/${chatId}/pins/${theirs}`));
+    expect((await ok(sam.request("GET", `/api/v1/conversations/${chatId}/pins`))).pins).toEqual([]);
+  });
+
+  it("the owner saves a message and finds it in saved items, named by the chat's title; the Chat section's other lists stay without it", async () => {
+    await ok(sam.request("PUT", `/api/v1/messages/${theirs}/save`));
+    const saved = await ok(sam.request("GET", "/api/v1/saved"));
+    expect(saved.items.find((i: Json) => i.message.id === theirs)).toMatchObject({
+      message: { id: theirs, saved: true },
+      conversation: { id: chatId, kind: "agent_chat", label: await chatTitle() },
+    });
+    const dms = (await ok(sam.request("GET", "/api/v1/dms"))).dms as Json[];
+    expect(dms.some((d) => d.id === chatId)).toBe(false);
+    expect(JSON.stringify(await ok(sam.request("GET", "/api/v1/threads")))).not.toContain(chatId);
+    await ok(sam.request("DELETE", `/api/v1/messages/${theirs}/save`));
+    expect(JSON.stringify(await ok(sam.request("GET", "/api/v1/saved")))).not.toContain(theirs);
+  });
+
+  it("the owner deletes their own message but never the agent's (the DM rule: no moderation in a direct chat)", async () => {
+    const refused = await sam.request("DELETE", `/api/v1/messages/${theirs}`);
+    expect(refused.status).toBe(403);
+    expect(
+      (await su.query("select deleted_at from app.messages where id = $1", [theirs])).rows[0].deleted_at,
+    ).toBeNull();
+    await ok(sam.request("DELETE", `/api/v1/messages/${mine}`));
+    expect(
+      (await su.query("select deleted_at from app.messages where id = $1", [mine])).rows[0].deleted_at,
+    ).not.toBeNull();
+  });
+
+  it("another member and the admin get 404 on every one of these actions and change nothing", async () => {
+    const eyes = encodeURIComponent("👀");
+    for (const as of [alex, admin]) {
+      for (const [method, path, body] of [
+        ["PATCH", `/api/v1/messages/${theirs}`, { body: "x" }],
+        ["DELETE", `/api/v1/messages/${theirs}`, undefined],
+        ["PUT", `/api/v1/messages/${theirs}/reactions/${eyes}`, undefined],
+        ["GET", `/api/v1/conversations/${chatId}/pins`, undefined],
+        ["PUT", `/api/v1/conversations/${chatId}/pins/${theirs}`, undefined],
+        ["PUT", `/api/v1/messages/${theirs}/save`, undefined],
+      ] as const) {
+        const res = await as.request(method, path, body);
+        expect(res.status, `${method} ${path}`).toBe(404);
+      }
+      expect(JSON.stringify(await ok(as.request("GET", "/api/v1/saved")))).not.toContain(chatId);
+    }
+    for (const table of ["message_reactions", "message_pins", "message_saves"]) {
+      const n = (
+        await su.query(`select count(*)::int as n from app.${table} where message_id = $1`, [theirs])
+      ).rows[0].n;
+      expect(n, table).toBe(0);
+    }
+  });
+});
+
+describe("Agent Cards in an agent chat are followed and decided by the owner as in the DM (D-02)", () => {
+  let cardId: string;
+
+  beforeAll(async () => {
+    const posted = await stack.built.core.chatAgent.postAgentMessage(
+      { organizationId: orgId, userId: null },
+      {
+        agentId: botId,
+        conversationId: chatId,
+        threadRootId: null,
+        body: "Publish the Q1 plan",
+        idempotencyKey: `card:${randomUUID()}`,
+        card: {
+          kind: "deployment",
+          title: "Publish the Q1 plan",
+          summary: "Publish the Q1 plan",
+          status: "pending",
+          fields: [],
+          actions: [
+            { kind: "follow", label: "Follow" },
+            { kind: "approve", label: "Approve" },
+          ],
+        },
+      },
+    );
+    cardId = posted.messageId;
+  });
+
+  it("another member and the admin get 404 on the card, its follow and its decision", async () => {
+    for (const as of [alex, admin]) {
+      expect((await as.request("GET", `/api/v1/cards/${cardId}`)).status).toBe(404);
+      expect((await as.request("POST", `/api/v1/cards/${cardId}/follow`)).status).toBe(404);
+      const decision = await as.request("POST", `/api/v1/cards/${cardId}/decision`, { outcome: "approved" });
+      expect(decision.status).toBe(404);
+    }
+    const card = (await su.query("select decision from app.message_cards where message_id = $1", [cardId]))
+      .rows[0];
+    expect(card.decision).toBeNull();
+  });
+
+  it("the owner reads the card, follows it and decides it once", async () => {
+    expect(await ok(sam.request("GET", `/api/v1/cards/${cardId}`))).toMatchObject({
+      title: "Publish the Q1 plan",
+      viewerCan: expect.arrayContaining(["decide"]),
+    });
+    expect((await sam.request("POST", `/api/v1/cards/${cardId}/follow`)).status).toBe(204);
+    const decided = await ok(
+      sam.request("POST", `/api/v1/cards/${cardId}/decision`, { outcome: "approved" }),
+    );
+    expect(decided).toMatchObject({ decision: { outcome: "approved" } });
+    const again = await sam.request("POST", `/api/v1/cards/${cardId}/decision`, { outcome: "denied" });
+    expect(again.status).toBe(409);
+    const row = (
+      await su.query("select decision, decided_by from app.message_cards where message_id = $1", [cardId])
+    ).rows[0];
+    expect(row).toEqual({ decision: "approved", decided_by: samId });
   });
 });
