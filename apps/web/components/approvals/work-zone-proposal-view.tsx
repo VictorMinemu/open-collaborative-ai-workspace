@@ -1,23 +1,48 @@
 "use client";
 
-import type { Device, WorkZoneProposalView as WorkZoneProposal, WorkZoneStartBlock } from "@ocw/contracts";
-import { FolderGit2, FolderX, Info, Laptop, type LucideIcon, Sparkles } from "lucide-react";
+import {
+  type Device,
+  PERMISSION_MODE_HINTS,
+  PERMISSION_MODE_LABELS,
+  type WorkZoneProposalView as WorkZoneProposal,
+  type WorkZoneStartBlock,
+} from "@ocw/contracts";
+import { FolderGit2, FolderX, Info, Laptop, Lock, type LucideIcon, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
-import { permissionModeMeta } from "@/components/work-zone/meta";
 import { cn } from "@/lib/utils";
 import { UntrustedText } from "./untrusted-text";
 
 /**
  * The body of a Work Zone proposal review (Phase 07.5, D-03, APPROVE-03, UI-SPEC Surface 2 "Work Zone proposal
  * review", R8, R9): a fact strip that says in seconds what runs where and as whom (project, device with its live
- * state, runtime, and the mode, always Supervised), then the bot's full prompt as plain text and the two notes. The
+ * state, runtime, and the mode, always Ask first), then the bot's full prompt as plain text and the two notes. The
  * decision footer and dialogs live in `approval-review.tsx`. Every value comes from the API's view for this viewer;
  * the device state is live from `useDevices()` (device presence on the org stream), falling back to the view.
  */
 
-/** The only mode a proposal starts in (UI-SPEC R8): the product's own name for `default`, never "Default". */
-export const PROPOSAL_MODE = permissionModeMeta("default");
-const MODE_HINT = "asks before edits and commands";
+/**
+ * The only mode a proposal starts in (UI-SPEC R8): the product's own name for `default`, never "Default", read from the
+ * one contracts map (07.22 D-11). Lock is the mode's glyph everywhere it is shown.
+ */
+export const PROPOSAL_MODE = {
+  value: "default",
+  label: PERMISSION_MODE_LABELS.default,
+  hint: PERMISSION_MODE_HINTS.default,
+  icon: Lock,
+} as const;
+
+/** The hint as a continuation: "asks before it changes files or runs commands" (no capital, no full stop). */
+const MODE_HINT = `${PROPOSAL_MODE.hint.charAt(0).toLowerCase()}${PROPOSAL_MODE.hint.slice(1).replace(/\.$/, "")}`;
+
+/** The Start confirmation, one sentence for the review page and the card (07.22 D-11: "starts on Ask first"). */
+export function proposalStartText(p: {
+  runtime: string;
+  bot: string;
+  project: string;
+  device: string;
+}): string {
+  return `${p.runtime} runs ${p.bot}'s prompt in ${p.project} on ${p.device}, as you. It starts on ${PROPOSAL_MODE.label}: it ${MODE_HINT}.`;
+}
 
 /** What the device cell says right now (UI-SPEC "Device cell"). */
 export type DeviceStateKind = "online" | "offline" | "signed_out" | "not_shared";
@@ -194,7 +219,6 @@ const SECTION_TITLE = "font-semibold text-muted-foreground text-xs uppercase tra
  */
 export function WorkZoneProposalView({ view, device }: { view: WorkZoneProposal; device: DeviceStateKind }) {
   const bot = view.agent.displayName;
-  const Mode = PROPOSAL_MODE?.icon;
   return (
     <div data-testid="work-zone-proposal-body" className="@container grid min-w-0 gap-6">
       <dl
@@ -238,9 +262,9 @@ export function WorkZoneProposalView({ view, device }: { view: WorkZoneProposal;
         />
         <FactCell
           testId="work-zone-fact-mode"
-          icon={Mode ?? Info}
+          icon={PROPOSAL_MODE.icon}
           term="Mode"
-          value={PROPOSAL_MODE?.label ?? "Supervised"}
+          value={PROPOSAL_MODE.label}
           detail={MODE_HINT}
         />
       </dl>

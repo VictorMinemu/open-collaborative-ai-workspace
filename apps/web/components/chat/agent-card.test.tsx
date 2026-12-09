@@ -748,7 +748,7 @@ function wzCard(over: Partial<AgentCard> = {}, link: Partial<AgentCardApprovalLi
       { label: "Project", value: "billing-api" },
       { label: "Device", value: "MacBook Pro · Online" },
       { label: "Runtime", value: "Claude Code" },
-      { label: "Mode", value: "Supervised" },
+      { label: "Mode", value: "Ask first" },
       { label: "For", value: "Ana Pérez · proposed by Scout" },
       { label: "Prompt", value: "Fix the rounding error in invoice totals." },
     ],
@@ -791,16 +791,27 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     expect(textOf(html, "agent-card-wz-project")).toBe("billing-api");
     expect(html).toContain("MacBook Pro");
     expect(textOf(html, "agent-card-wz-runtime")).toBe("Claude Code");
-    expect(textOf(html, "agent-card-wz-mode")).toBe("Supervised");
+    expect(textOf(html, "agent-card-wz-mode")).toBe("Ask first");
     expect(textOf(html, "agent-card-wz-for")).toBe("Ana Pérez · proposed by Scout");
     expect(html).toContain("Fix the rounding error in invoice totals.");
     expect(textOf(html, "agent-card-wz-mode-line")).toBe(
-      "Asks before edits and commands. Bots never choose Full access.",
+      "Asks before it changes files or runs commands. Bots never choose Full access.",
     );
     expect(html).not.toContain("Full access</");
     expect(buttons(html)).toEqual(["Start session", "Dismiss"]);
     expect(hrefs(html)).toEqual([`/approvals/${APPROVAL_ID}`]);
     expect(html).not.toContain("agent-card-preview");
+  });
+
+  it("a proposal posted with the old stored word still renders, and its Mode cell names the start mode plainly (07.22 D-11)", () => {
+    const old = wzCard({
+      fields: wzCard().fields.map((f) => (f.label === "Mode" ? { ...f, value: "Supervised" } : f)),
+    });
+    const html = renderWz(old);
+    // The cell states the mode the session starts on (always the platform's default), not a stored field.
+    expect(textOf(html, "agent-card-wz-mode")).toBe("Ask first");
+    expect(textOf(html, "agent-card-wz-project")).toBe("billing-api");
+    expect(buttons(html)).toEqual(["Start session", "Dismiss"]);
   });
 
   it("everyone else reads that only the requester can start it, with no buttons and no Review", () => {
