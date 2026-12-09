@@ -1,0 +1,172 @@
+import { expect, test } from "@playwright/test";
+import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { freshPersonalAgent } from "../support/agent-section";
+import { ADMIN } from "./env";
+
+/**
+ * The open agent chat's header (07.23-23, D-04, D-05, AGS-03, AGS-04; UI-SPEC § 5.1, § 5.2, § 6). The owner renames the
+ * chat in place (Escape cancels, the title persists), picks its emoji from the closed grid with the keyboard (focus
+ * starts on the current emoji, arrows by 1 and 6, Home/End, Enter picks and returns focus to the tile, Escape changes
+ * nothing), pins it from the chat menu, opens the picker from the menu, and archives it: the chat moves away, the toast
+ * offers Undo, and Undo brings it back. On a phone the picker is a bottom sheet titled "Choose an emoji" with 44 px
+ * options. No messages are needed: the agent's first chat (its DM) has the same menu.
+ */
+
+test.describe.configure({ mode: "serial" });
+
+async function samWithFreshAgent() {
+  const admin = await apiAs(ADMIN);
+  const samId = await ensureMember(admin, SAM, "developer");
+  await admin.dispose();
+  return freshPersonalAgent(SAM, samId);
+}
+
+test("the owner renames in place, picks an emoji with the keyboard, pins, and archives with Undo (1440)", async ({
+  browser,
+}, info) => {
+  test.skip(info.project.name !== "desktop", "the phone picker has its own test below");
+  test.setTimeout(120_000);
+  const agent = await samWithFreshAgent();
+  const sam = await openAs(browser, SAM, info.project.name);
+  try {
+    const { page } = sam;
+    await page.goto(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
+    const title = page.getByTestId("agent-chat-title");
+    const tile = page.getByTestId("agent-chat-emoji");
+    const row = page.locator(`[data-testid="agent-chat-row"][data-chat-id="${agent.dmId}"]`);
+    await expect(title).toHaveText("First chat");
+    await expect(page.getByTestId("agent-chat-header").getByRole("heading", { level: 1 })).toHaveText(
+      "First chat",
+    );
+
+    // ---- Rename in place: Enter saves, Escape cancels
+    await title.click();
+    const input = page.getByTestId("agent-chat-title-input");
+    await expect(input).toBeFocused();
+    await input.fill("Supplier contract");
+    await input.press("Enter");
+    await expect(title).toHaveText("Supplier contract");
+    await expect(row).toContainText("Supplier contract");
+    await title.click();
+    await input.fill("Not this");
+    await input.press("Escape");
+    await expect(title).toHaveText("Supplier contract");
+
+    // ---- The emoji grid with the keyboard
+    await expect(tile).toHaveAccessibleName("Change emoji");
+    await tile.click();
+    const picker = page.getByTestId("agent-emoji-picker");
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole("listbox", { name: "Emoji" })).toBeVisible();
+    await expect(picker.getByRole("option")).toHaveCount(24);
+    const option = (key: string) => picker.locator(`[data-testid="agent-emoji-option"][data-key="${key}"]`);
+    await expect(option("chat")).toBeFocused();
+    await expect(option("chat")).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowRight");
+    await expect(option("sparkles")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(option("rocket")).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(option("art")).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(option("chat")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeHidden();
+    await expect(tile).toHaveText("💬");
+
+    await tile.click();
+    await expect(option("chat")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(option("bell")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(option("rocket")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(picker).toBeHidden();
+    await expect(tile).toHaveText("🚀");
+    await expect(tile).toBeFocused();
+    await expect(row).toContainText("🚀");
+
+    // ---- Both survive a reload (the owner's choice is stored)
+    await page.reload();
+    await expect(title).toHaveText("Supplier contract");
+    await expect(tile).toHaveText("🚀");
+
+    // ---- The chat menu: the contract's items in order; Pin to top
+    const menuButton = page.getByTestId("agent-chat-menu-button");
+    await expect(menuButton).toHaveAccessibleName("Chat options");
+    await menuButton.click();
+    const menu = page.getByTestId("agent-chat-menu");
+    await expect(menu.getByRole("menuitem")).toHaveText([
+      "Pin to top",
+      "Rename",
+      "Change emoji",
+      "Mark as unread",
+      "Archive",
+      "Agent settings",
+    ]);
+    await page.getByTestId("agent-chat-pin").click();
+    await expect(row).toHaveAttribute("data-pinned", "true");
+    await menuButton.click();
+    await expect(page.getByTestId("agent-chat-pin")).toHaveText("Unpin from top");
+
+    // ---- Change emoji from the menu opens the picker on the current emoji
+    await page.getByTestId("agent-chat-emoji-item").click();
+    await expect(picker).toBeVisible();
+    await expect(option("rocket")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeHidden();
+
+    // ---- Archive: the chat moves away (no other chat: New chat), Undo brings it back
+    await menuButton.click();
+    await page.getByTestId("agent-chat-archive").click();
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/new`);
+    await expect(page.getByText("Chat archived")).toBeVisible();
+    await expect(row).toHaveCount(0);
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
+    await expect(row).toBeVisible();
+    await expect(page.getByTestId("agent-chat-archived-badge")).toHaveCount(0);
+  } finally {
+    await sam.context.close();
+  }
+});
+
+test("on a phone the picker is a bottom sheet with 44 px options, and a tap picks (390)", async ({
+  browser,
+}, info) => {
+  test.skip(info.project.name !== "mobile", "the desktop picker is covered above");
+  test.setTimeout(90_000);
+  const agent = await samWithFreshAgent();
+  const sam = await openAs(browser, SAM, info.project.name);
+  try {
+    const { page } = sam;
+    await page.goto(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
+    const tile = page.getByTestId("agent-chat-emoji");
+    await expect(page.getByTestId("agent-back")).toBeVisible();
+    const tileBox = await tile.boundingBox();
+    expect(tileBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+
+    await tile.click();
+    const picker = page.getByTestId("agent-emoji-picker");
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole("heading", { name: "Choose an emoji" })).toBeVisible();
+    for (const box of await Promise.all(
+      (await picker.getByRole("option").all()).map((o) => o.boundingBox()),
+    )) {
+      expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+    await picker.getByRole("option", { name: "Rocket" }).click();
+    await expect(picker).toBeHidden();
+    await expect(tile).toHaveText("🚀");
+
+    // The chat menu is a sheet titled with the chat.
+    await page.getByTestId("agent-chat-menu-button").click();
+    const menu = page.getByTestId("agent-chat-menu");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("heading", { name: "First chat" })).toBeVisible();
+    await expect(page.getByTestId("agent-chat-archive")).toBeVisible();
+  } finally {
+    await sam.context.close();
+  }
+});
