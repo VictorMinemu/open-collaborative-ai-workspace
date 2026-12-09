@@ -4,6 +4,8 @@ import { ApiRequestError } from "./api";
 import {
   type FirstPromptDraft,
   handOverFirstPrompt,
+  RESTORED_FIRST_PROMPT_NOTICE,
+  restoreDraft,
   takeFirstPromptDraft,
   useFirstPromptDraft,
 } from "./first-prompt-draft";
@@ -183,5 +185,39 @@ describe("first prompt draft store", () => {
   it("omits the reason when none was given", () => {
     handOverFirstPrompt({ sessionId: SESSION, body: "Hello", files: [] });
     expect(takeFirstPromptDraft(SESSION)).toEqual({ body: "Hello", files: [] });
+  });
+});
+
+describe("restoreDraft (the session composer's one-time restore)", () => {
+  const sinks = () => ({ setText: vi.fn(), queueFiles: vi.fn(), toast: vi.fn() });
+
+  it("puts the text in the editor, queues every file and says so once", () => {
+    const a = file("a.txt");
+    const b = file("b.txt");
+    const s = sinks();
+    restoreDraft({ body: "Read these", files: [a, b], reason: "Upload failed" }, s);
+    expect(s.setText).toHaveBeenCalledExactlyOnceWith("Read these");
+    expect(s.queueFiles).toHaveBeenCalledExactlyOnceWith([a, b]);
+    expect(s.toast).toHaveBeenCalledExactlyOnceWith(RESTORED_FIRST_PROMPT_NOTICE, "Upload failed");
+    expect(RESTORED_FIRST_PROMPT_NOTICE).toBe("Your files didn't upload. They're back in the message box.");
+  });
+
+  it("does nothing without a draft", () => {
+    const s = sinks();
+    restoreDraft(undefined, s);
+    expect(s.setText).not.toHaveBeenCalled();
+    expect(s.queueFiles).not.toHaveBeenCalled();
+    expect(s.toast).not.toHaveBeenCalled();
+  });
+
+  it("restores a handed-over draft exactly once through the store", () => {
+    const a = file("a.txt");
+    handOverFirstPrompt({ sessionId: SESSION, body: "Hello", files: [a] });
+    const s = sinks();
+    restoreDraft(takeFirstPromptDraft(SESSION), s);
+    restoreDraft(takeFirstPromptDraft(SESSION), s);
+    expect(s.setText).toHaveBeenCalledTimes(1);
+    expect(s.queueFiles).toHaveBeenCalledTimes(1);
+    expect(s.toast).toHaveBeenCalledExactlyOnceWith(RESTORED_FIRST_PROMPT_NOTICE, undefined);
   });
 });

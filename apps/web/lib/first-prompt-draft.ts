@@ -43,3 +43,24 @@ export function takeFirstPromptDraft(sessionId: string): FirstPromptDraft | unde
   });
   return draft;
 }
+
+/** UI-SPEC R2: what the session composer says when it puts a handed-over first prompt back. */
+export const RESTORED_FIRST_PROMPT_NOTICE = "Your files didn't upload. They're back in the message box.";
+
+/**
+ * Puts a taken draft back into the session composer: the text in the editor, every file in its attachment queue (which
+ * uploads them as it always does), and one notice with the reason. No draft: nothing happens.
+ */
+export function restoreDraft(
+  draft: FirstPromptDraft | undefined,
+  sinks: {
+    setText: (text: string) => void;
+    queueFiles: (files: File[]) => void;
+    toast: (message: string, reason: string | undefined) => void;
+  },
+): void {
+  if (!draft) return;
+  sinks.setText(draft.body);
+  if (draft.files.length > 0) sinks.queueFiles(draft.files);
+  sinks.toast(RESTORED_FIRST_PROMPT_NOTICE, draft.reason);
+}
