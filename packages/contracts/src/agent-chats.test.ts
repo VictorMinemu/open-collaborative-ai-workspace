@@ -30,7 +30,11 @@ import {
   PersonalAgentsSummary,
   UpdateAgentChatRequest,
 } from "./agent-chats";
-import { MessageBody } from "./chat";
+import { Agent, agentColorOf, UpdateAgentRequest } from "./agent";
+import { AgentTurnStoppedEvent, AgentTypingEvent, Message, MessageBody, MessageOrigin, TurnOriginKind } from "./chat";
+import { MeResponse } from "./identity";
+import { EphemeralTypes, EventTypes } from "./realtime";
+import { SearchOverview } from "./search";
 
 const A = "0f0e0d0c-0b0a-4908-8706-050403020100";
 const B = "1f0e0d0c-0b0a-4908-8706-050403020101";
@@ -395,5 +399,111 @@ describe("ocw_chat_open (07.23 D-03, D-12)", () => {
     expect(AgentChannelChatOpenResponse.safeParse({ ok: false, code: "nope", sentence: "x" }).success).toBe(
       false,
     );
+  });
+});
+
+describe("additive fields on existing contracts (07.23 R1, R7, R8, R11, R15)", () => {
+  it("records why a bot turn ran, as a message origin", () => {
+    expect(TurnOriginKind.options).toEqual([
+      "mention",
+      "reply_mode",
+      "automation",
+      "automation_item",
+      "consult",
+      "work_session",
+      "task",
+      "chat_open",
+    ]);
+    expect(MessageOrigin.parse({ kind: "automation", refId: A, trigger: "schedule" })).toEqual({
+      kind: "automation",
+      refId: A,
+      trigger: "schedule",
+    });
+    expect(MessageOrigin.parse({ kind: "task", refId: A, name: "Draft the plan" }).name).toBe("Draft the plan");
+    expect(MessageOrigin.parse({ kind: "mention", refId: null })).toEqual({ kind: "mention", refId: null });
+    expect(MessageOrigin.safeParse({ kind: "automation", refId: A, trigger: "cron" }).success).toBe(false);
+    expect(MessageOrigin.safeParse({ kind: "webhook", refId: A }).success).toBe(false);
+    expect(MessageOrigin.safeParse({ kind: "task", refId: "nope" }).success).toBe(false);
+  });
+
+  it("parses a message with and without an origin", () => {
+    expect(Message.parse(message).origin).toBeUndefined();
+    expect(Message.parse({ ...message, origin: null }).origin).toBeNull();
+    expect(
+      Message.parse({ ...message, authorKind: "agent", origin: { kind: "work_session", refId: C } }).origin,
+    ).toEqual({ kind: "work_session", refId: C });
+  });
+
+  it("carries the turn ids on agent typing, and announces a stopped turn by ids only", () => {
+    const typing = { agentId: A, displayName: "Ada", avatarUrl: null, threadRootId: null };
+    expect(AgentTypingEvent.parse(typing)).toEqual(typing);
+    expect(AgentTypingEvent.parse({ ...typing, eventId: E, requesterUserId: B })).toEqual({
+      ...typing,
+      eventId: E,
+      requesterUserId: B,
+    });
+    expect(AgentTypingEvent.safeParse({ ...typing, eventId: "nope" }).success).toBe(false);
+    const stopped = { eventId: E, agentId: A, conversationId: C, threadRootId: null };
+    expect(AgentTurnStoppedEvent.parse(stopped)).toEqual(stopped);
+    expect(AgentTurnStoppedEvent.parse({ ...stopped, body: "secret" })).toEqual(stopped);
+    expect(AgentTurnStoppedEvent.safeParse({ eventId: E, agentId: A, conversationId: C }).success).toBe(false);
+  });
+
+  it("gives every agent a colour, stored or derived", () => {
+    const agent = {
+      id: A,
+      organizationId: B,
+      name: "Ada",
+      username: "ada",
+      avatarUrl: null,
+      description: null,
+      instructions: "Help.",
+      modelProvider: "mock",
+      modelId: "mock-1",
+      runtime: "openclaw",
+      status: "ready",
+      statusMessage: null,
+      createdBy: B,
+      createdAt: NOW,
+      updatedAt: NOW,
+      scope: "personal",
+      ownerUserId: B,
+    };
+    expect(Agent.parse(agent).color).toBeUndefined();
+    expect(Agent.parse({ ...agent, color: "rose" }).color).toBe("rose");
+    expect(Agent.safeParse({ ...agent, color: "pink" }).success).toBe(false);
+    expect(agentColorOf({ id: A, color: null })).toBe(defaultAgentColor(A));
+    expect(agentColorOf({ id: A })).toBe(defaultAgentColor(A));
+    expect(agentColorOf({ id: A, color: "rose" })).toBe("rose");
+    expect(UpdateAgentRequest.parse({ color: "rose" })).toEqual({ color: "rose" });
+    expect(UpdateAgentRequest.safeParse({ color: "pink" }).success).toBe(false);
+  });
+
+  it("parses old and new me payloads", () => {
+    const old = {
+      user: { id: B, name: "Sam", email: "sam@example.com", image: null },
+      organization: { id: C, name: "Acme", slug: "acme", role: "developer" },
+      sessionId: "s1",
+    };
+    const parsedOld = MeResponse.parse(old);
+    expect(parsedOld.personalAgents).toBeUndefined();
+    const personalAgents = { count: 1, max: 3, canCreate: true, unreadChats: 2 };
+    expect(MeResponse.parse({ ...old, personalAgents }).personalAgents).toEqual(personalAgents);
+    expect(MeResponse.safeParse({ ...old, personalAgents: { count: 1 } }).success).toBe(false);
+  });
+
+  it("parses a search overview with agent chats, and one from an older server without them", () => {
+    const base = { messages: [], people: [], channels: [] };
+    expect(SearchOverview.parse(base).agentChats).toBeUndefined();
+    expect(SearchOverview.parse({ ...base, agentChats: [] }).agentChats).toEqual([]);
+    const hit = { chat: summary, agentName: "Ada" };
+    expect(SearchOverview.parse({ ...base, agentChats: [hit] }).agentChats).toEqual([hit]);
+    expect(SearchOverview.safeParse({ ...base, agentChats: [{ chat: summary }] }).success).toBe(false);
+  });
+
+  it("names the realtime events", () => {
+    expect(EventTypes.agentChatUpdated).toBe("agent_chat.updated");
+    expect(EventTypes.agentTurnStopped).toBe("agent.turn_stopped");
+    expect(EphemeralTypes.agentTurnStopped).toBe("agent.turn_stopped");
   });
 });
