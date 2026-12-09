@@ -1,30 +1,147 @@
 "use client";
 
 import type { WorkSession } from "@ocw/contracts";
-import { ArrowRight, FolderGit2, Laptop, Plus, ShieldCheck, SquareTerminal, Users } from "lucide-react";
+import {
+  ArrowRight,
+  FolderKanban,
+  FolderPlus,
+  Laptop,
+  Plus,
+  Server,
+  ShieldCheck,
+  SquareTerminal,
+  Users,
+} from "lucide-react";
 import Link from "next/link";
 import { EmptyState } from "@/components/common/empty-state";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useCan } from "@/lib/permissions";
 import { useMe } from "@/lib/queries";
 import { cn, relativeTime } from "@/lib/utils";
+import { useWorkProjects } from "@/lib/work-project-queries";
 import { useDevices, useProjects, useWorkSessions } from "@/lib/workzone-queries";
 import { OnlineDot, RuntimeLogo, StatusChip } from "./meta";
 import { VisibilityMarker, VisibilitySrSuffix } from "./visibility/visibility-marker";
 import { useWorkZone } from "./work-zone-context";
 
+/** What the Work Zone home shows (UI-SPEC § 9). */
+export type HomeState =
+  | "connect"
+  | "no-computer"
+  | "create-first"
+  | "no-folders"
+  | "first-session"
+  | "sessions";
+
+/**
+ * No device: pairing for viewers who may pair, else "No computer is ready yet" (D-02 standard members). Devices but no
+ * folder: "Create your first project" for every member who may create (D-01, D-12), else who to ask.
+ */
+export function homeState(v: {
+  hasDevice: boolean;
+  hasProject: boolean;
+  hasSessions: boolean;
+  canCreate: boolean;
+  canPair: boolean;
+}): HomeState {
+  if (!v.hasDevice) return v.canPair ? "connect" : "no-computer";
+  if (!v.hasProject) return v.canCreate ? "create-first" : "no-folders";
+  return v.hasSessions ? "sessions" : "first-session";
+}
+
+/** The home's empty states; never a console command (D-12, T-07.22-32-02). */
+export function WorkZoneHomeEmpty({
+  state,
+  onCreateProject,
+  onNewSession,
+}: {
+  state: Exclude<HomeState, "sessions">;
+  onCreateProject: () => void;
+  onNewSession: () => void;
+}) {
+  switch (state) {
+    case "connect":
+      return (
+        <EmptyState
+          icon={Laptop}
+          title="Connect your computer"
+          description="Pair a device to run Claude Code or Codex on your repositories, with your own subscription. Your team follows, prompts and approves from here."
+        >
+          <Link href="/settings/devices?add=1" className={buttonVariants()} data-testid="connect-device">
+            <Laptop /> Add a device
+          </Link>
+        </EmptyState>
+      );
+    case "no-computer":
+      return (
+        <EmptyState
+          icon={Server}
+          title="No computer is ready yet"
+          description="Ask an admin to connect a server for your team."
+        />
+      );
+    case "create-first":
+      return (
+        <EmptyState
+          icon={FolderPlus}
+          title="Create your first project"
+          description="A project is a shared folder for your team's work. We set it up on a computer for you."
+        >
+          <Button onClick={onCreateProject} className="max-md:h-11" data-testid="create-first-project">
+            <FolderPlus /> Create project
+          </Button>
+        </EmptyState>
+      );
+    case "no-folders":
+      return (
+        <EmptyState
+          icon={FolderKanban}
+          title="No folders yet"
+          description="Ask your team lead to add you to a project."
+        />
+      );
+    case "first-session":
+      return (
+        <EmptyState
+          icon={SquareTerminal}
+          title="Start your first session"
+          description="Pick a project, an agent and who can see it. People who can see a session queue prompts together."
+        >
+          <Button onClick={onNewSession} data-testid="new-session-empty">
+            <Plus /> New session
+          </Button>
+        </EmptyState>
+      );
+  }
+}
+
 export function WorkZoneHome() {
   const devices = useDevices();
   const projects = useProjects();
   const sessions = useWorkSessions();
-  const { openNewSession } = useWorkZone();
+  const index = useWorkProjects();
+  const canPair = useCan("device.pair");
+  const { openNewSession, openNewProject } = useWorkZone();
   const viewerId = useMe().data?.user.id ?? null;
 
-  const loading = devices.isLoading || projects.isLoading || sessions.isLoading;
   const hasDevice = (devices.data?.length ?? 0) > 0;
   const hasProject = (projects.data ?? []).some((p) => p.available);
   const list = sessions.data ?? [];
+  // The index (who may create) matters only while there is a device and no folder yet.
+  const loading =
+    devices.isLoading ||
+    projects.isLoading ||
+    sessions.isLoading ||
+    (hasDevice && !hasProject && index.isLoading);
+  const state = homeState({
+    hasDevice,
+    hasProject,
+    hasSessions: list.length > 0,
+    canCreate: index.data?.viewerCan.create === true,
+    canPair,
+  });
 
   return (
     <>
@@ -46,44 +163,12 @@ export function WorkZoneHome() {
             <Skeleton className="h-24" />
             <Skeleton className="h-24" />
           </div>
-        ) : !hasDevice ? (
-          <EmptyState
-            icon={Laptop}
-            title="Connect your computer"
-            description="Pair a device to run Claude Code or Codex on your repositories, with your own subscription. Your team follows, prompts and approves from here."
-          >
-            <Link href="/settings/devices?add=1" className={buttonVariants()} data-testid="connect-device">
-              <Laptop /> Add a device
-            </Link>
-          </EmptyState>
-        ) : !hasProject ? (
-          <EmptyState
-            icon={FolderGit2}
-            title="Add a project"
-            description={
-              <>
-                Open the desktop app and choose <strong>Add project</strong>, or run{" "}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-[12px]">
-                  ocw-runtime add-project .
-                </code>{" "}
-                inside a repository. Only its name is shared, never its path.
-              </>
-            }
-          >
-            <Link href="/settings/devices" className={buttonVariants({ variant: "outline" })}>
-              <Laptop /> Manage devices
-            </Link>
-          </EmptyState>
-        ) : list.length === 0 ? (
-          <EmptyState
-            icon={SquareTerminal}
-            title="Start your first session"
-            description="Pick a project, an agent and who can see it. People who can see a session queue prompts together."
-          >
-            <Button onClick={() => openNewSession()} data-testid="new-session-empty">
-              <Plus /> New session
-            </Button>
-          </EmptyState>
+        ) : state !== "sessions" ? (
+          <WorkZoneHomeEmpty
+            state={state}
+            onCreateProject={() => openNewProject()}
+            onNewSession={() => openNewSession()}
+          />
         ) : (
           <div className="mx-auto grid w-full max-w-4xl gap-6 px-4 py-6 sm:px-6">
             <div className="grid gap-2 sm:grid-cols-3 sm:gap-3">

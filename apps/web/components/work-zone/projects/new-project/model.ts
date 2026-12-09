@@ -2,9 +2,12 @@ import {
   checkCloneUrlShape,
   folderSlug,
   folderSlugBase,
+  type WorkProjectCreation,
+  WorkProjectCreationError,
   type WorkProjectCreationRequest,
   type WorkProjectCreationTarget,
 } from "@ocw/contracts";
+import { isApiError } from "@/lib/api";
 
 /**
  * The New project dialog's pure rules (07.22 D-04…D-07, UI-SPEC § 2.3). The browser only arranges what the API returns
@@ -164,7 +167,14 @@ export function hostAllowed(host: string, port: number, hosts: readonly string[]
   });
 }
 
-export type CloneUrlFieldError = { kind: "https" | "host" | "credentials" | "invalid"; text: string };
+/**
+ * A Git URL error under the field. `host` is the browser's own check (admins get "Edit the list"); `server_host` is the
+ * API's refusal of the site (admins get "Add it in Settings › Work Zone policy.", UI-SPEC § 2.5).
+ */
+export type CloneUrlFieldError = {
+  kind: "https" | "host" | "server_host" | "credentials" | "invalid";
+  text: string;
+};
 
 export const CLONE_HTTPS_ONLY = "Use an address that starts with https://";
 export const CLONE_CREDENTIALS =
@@ -291,4 +301,248 @@ export function folderCallback(
   onProjectCreated: ((folderId: string) => void) | undefined,
 ): (created: { unitId: string; folderId: string; name: string }) => void {
   return (created) => onProjectCreated?.(created.folderId);
+}
+
+// ---------------------------------------------------------------- Git on the chosen device
+
+/** The chosen device can copy from Git (`projectCreate.clone`: a git with the clone fixes, 07.22-CLONE-GIT-VERSION). */
+export function deviceCanClone(
+  targets: readonly WorkProjectCreationTarget[],
+  deviceId: string | null | undefined,
+): boolean {
+  return deviceId != null && targets.some((t) => t.deviceId === deviceId && t.clone);
+}
+
+/** In place of "Start from a Git URL" when the chosen computer can't copy (never a path or a version). */
+export const cloneUnsupportedHint = (device: string) =>
+  `${device} can't start from a Git URL until its Git is updated.`;
+
+// ---------------------------------------------------------------- progress (UI-SPEC § 2.4, R9)
+
+/** `saving` until the API answered 202; then the creation's own phase. */
+export type ProgressPhase = "saving" | "creating" | "cloning";
+
+export type ProgressInput = {
+  phase: ProgressPhase;
+  /** The device's name, or "your computer". */
+  where?: string | undefined;
+  /** The Git site being copied from. */
+  host?: string | null | undefined;
+  /** Time since Create was pressed. */
+  elapsedMs?: number | undefined;
+};
+
+/** The timer shows once a copy runs longer than this. */
+export const PROGRESS_TIMER_AFTER_MS = 10_000;
+
+/** "0:12", "1:15": whole elapsed seconds as m:ss. */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/** The step without the timer. */
+export function progressStep(input: ProgressInput): string {
+  switch (input.phase) {
+    case "saving":
+      return "Saving the project…";
+    case "creating":
+      return `Creating the folder on ${input.where ?? "the computer"}…`;
+    case "cloning":
+      return `Copying from ${input.host ?? "the site"}…`;
+  }
+}
+
+/** The elapsed m:ss of a copy past 10 s, else null. */
+export function progressTimer(input: ProgressInput): string | null {
+  return input.phase === "cloning" && (input.elapsedMs ?? 0) > PROGRESS_TIMER_AFTER_MS
+    ? formatElapsed(input.elapsedMs ?? 0)
+    : null;
+}
+
+/** The live line: "Saving the project…", "Creating the folder on {where}…", "Copying from {host}… 0:12". */
+export function progressLine(input: ProgressInput): string {
+  const timer = progressTimer(input);
+  return timer ? `${progressStep(input)} ${timer}` : progressStep(input);
+}
+
+// ---------------------------------------------------------------- errors (UI-SPEC § 2.5, T-07.22-32-01)
+
+export const CREATION_FAILED = "Couldn't create the project. Try again.";
+
+export type CreationErrorContext = {
+  /** The chosen device's name. */
+  device: string;
+  team: string;
+  /** The project's name as sent. */
+  name: string;
+  /** The Git site, for a copy. */
+  host: string | null;
+  canManageWorkZone?: boolean | undefined;
+};
+
+/**
+ * The fixed sentence of each creation error code (never the server's own words, a path or the URL). Exhaustive: a new
+ * code in `WorkProjectCreationError` fails the typecheck here until it has its own sentence.
+ */
+export function creationErrorText(code: WorkProjectCreationError | null, ctx: CreationErrorContext): string {
+  if (code === null) return CREATION_FAILED;
+  const { device, team, name } = ctx;
+  const host = ctx.host ?? "the site";
+  switch (code) {
+    case "not_allowed":
+    case "no_longer_allowed":
+      return `You can't create projects in ${team} anymore. Choose another team.`;
+    case "name_taken":
+      return `${team} already has a project called ${name}. Choose another name.`;
+    case "device_not_usable":
+      return `You can't create projects on ${device} anymore. Choose another computer.`;
+    case "device_offline":
+      return `${device} went offline. Choose another computer or try again in a moment.`;
+    case "device_not_accepting":
+    case "root_unavailable":
+      return `${device} doesn't accept new projects anymore. Choose another computer.`;
+    case "clone_unsupported":
+    case "git_too_old":
+      return `${device} can't copy from a Git URL until its Git is updated. Start with an empty project or choose another computer.`;
+    case "git_missing":
+      return `${device} needs Git installed before it can create projects. Choose another computer.`;
+    case "clone_url_invalid":
+      return CLONE_INVALID;
+    case "clone_host_not_allowed":
+      return ctx.canManageWorkZone
+        ? cloneHostRefused(host)
+        : `${cloneHostRefused(host)} Ask an admin to add it.`;
+    case "clone_address_refused":
+      return "This address can't be reached from your organization's computers. Use a public repository.";
+    case "clone_refused":
+    case "clone_redirect":
+    case "clone_auth_required":
+    case "clone_not_found":
+    case "clone_failed":
+      return `Couldn't copy from ${host}. Check the address and that the repository is public.`;
+    case "clone_too_large":
+    case "clone_timeout":
+      return "The repository is too large or took too long to copy. Try a smaller one.";
+    case "too_many_pending":
+      return "You already have several projects being created. Wait for one to finish, then try again.";
+    case "team_folder_full":
+      return `${device} already keeps as many projects for ${team} as it allows. Choose another computer.`;
+    case "runtime_too_old":
+      return `${device} needs an update before it can create projects. Choose another computer.`;
+    case "undeliverable":
+      return `Couldn't reach ${device}. Check that it's online, then try again.`;
+    case "expired":
+      return `${device} didn't answer in time. Try again in a moment.`;
+    case "parent_invalid":
+    case "create_failed":
+    case "invalid":
+      return CREATION_FAILED;
+  }
+}
+
+export type CreationErrorPlace = "name" | "team" | "url" | "form";
+
+/** Where the sentence goes: under Name, Team or the Git URL, else in the form's status line. */
+export function creationErrorPlace(code: WorkProjectCreationError | null): CreationErrorPlace {
+  switch (code) {
+    case "name_taken":
+      return "name";
+    case "not_allowed":
+    case "no_longer_allowed":
+      return "team";
+    case "clone_host_not_allowed":
+    case "clone_address_refused":
+    case "clone_url_invalid":
+      return "url";
+    default:
+      return "form";
+  }
+}
+
+/**
+ * The code of a refused `POST /work-projects/creations`: the API's own code when it is one of the fixed ones, a resolver
+ * denial (403) as `not_allowed`, any 429 as `too_many_pending`; anything else (validation, network) is null.
+ */
+export function creationErrorCode(err: unknown): WorkProjectCreationError | null {
+  if (!isApiError(err)) return null;
+  const parsed = WorkProjectCreationError.safeParse(err.code);
+  if (parsed.success) return parsed.data;
+  if (err.status === 403) return "not_allowed";
+  if (err.status === 429) return "too_many_pending";
+  return null;
+}
+
+/** The ids the focus goes to after an error (UI-SPEC Interaction: the first field with an error, else Create project). */
+const FOCUS: Record<CreationErrorPlace, string> = {
+  name: "project-name",
+  team: "project-parent",
+  url: "project-git-url",
+  form: "new-project-submit",
+};
+
+export type CreationErrorPatch = {
+  nameError?: string;
+  teamError?: string;
+  urlError?: CloneUrlFieldError;
+  formError?: string;
+  /** The element id (or the submit's test id) to focus. */
+  focus: string;
+};
+
+/** A failed creation as the form shows it: one sentence in one place. A URL error needs the field shown (`gitOpen`). */
+export function creationErrorPatch(
+  code: WorkProjectCreationError | null,
+  ctx: CreationErrorContext,
+  gitOpen: boolean,
+): CreationErrorPatch {
+  const text = creationErrorText(code, ctx);
+  const place = creationErrorPlace(code);
+  switch (place) {
+    case "name":
+      return { nameError: text, focus: FOCUS.name };
+    case "team":
+      return { teamError: text, focus: FOCUS.team };
+    case "url":
+      if (gitOpen) {
+        return {
+          urlError: { kind: code === "clone_host_not_allowed" ? "server_host" : "invalid", text },
+          focus: FOCUS.url,
+        };
+      }
+      return { formError: text, focus: FOCUS.form };
+    case "form":
+      return { formError: text, focus: FOCUS.form };
+  }
+}
+
+// ---------------------------------------------------------------- success (UI-SPEC § 2.6)
+
+export type CreatedView = {
+  unitId: string;
+  folderId: string;
+  name: string;
+  team: string;
+  /** The folder's own name (the last segment of the root-relative folder), suffixed when the name was taken. */
+  folder: string;
+  /** The device's name, or "your computer". */
+  where: string;
+  suffixed: boolean;
+};
+
+/** A done creation as the success panel reads it; null for anything not done. */
+export function createdView(
+  creation: WorkProjectCreation,
+  ctx: { team: string; device: string; mine: boolean },
+): CreatedView | null {
+  if (creation.state !== "done" || !creation.unitId || !creation.folderId || !creation.folder) return null;
+  return {
+    unitId: creation.unitId,
+    folderId: creation.folderId,
+    name: creation.name,
+    team: ctx.team,
+    folder: creation.folder.split("/").pop() ?? creation.folder,
+    where: ctx.mine ? "your computer" : ctx.device,
+    suffixed: creation.suffixed,
+  };
 }
