@@ -427,7 +427,7 @@ describe("targets (D-07, R2): disabled options keep their reason in their text",
       expect(card, kind).toContain("disabled");
       expect(text(card), kind).toContain("Personal agents deliver only to their chats.");
     }
-    const dm = /data-testid="target-kind-dm"[\s\S]*?<\/label>/.exec(html)?.[0] ?? "";
+    const dm = /<label[^>]*data-testid="target-kind-dm"[\s\S]*?<\/label>/.exec(html)?.[0] ?? "";
     expect(dm).not.toMatch(/<input[^>]*disabled/);
     expect(text(dm)).toBe("Agent chats");
     expect(text(html)).not.toContain("Direct message");
@@ -445,7 +445,7 @@ describe("targets (D-07, R2): disabled options keep their reason in their text",
         onDmDeliveryChange={() => undefined}
       />,
     );
-    const dm = /data-testid="target-kind-dm"[\s\S]*?<\/label>/.exec(html)?.[0] ?? "";
+    const dm = /<label[^>]*data-testid="target-kind-dm"[\s\S]*?<\/label>/.exec(html)?.[0] ?? "";
     expect(text(dm)).toBe("Direct message");
     expect(html).not.toContain("target-dm-delivery");
     expect(html).toContain('data-testid="target-dm"');
@@ -489,7 +489,9 @@ describe("where a personal agent's runs go (07.23 D-03, D-15, R12, UI-SPEC § 9.
     const html = picker({ dmDelivery: "new_chat", automationName: "Morning summary" });
     expect(html).not.toContain('data-testid="target-dm"');
     const g = group(html);
-    expect(g).toContain('role="radiogroup"');
+    // A native radio group: one fieldset with its legend, radios sharing one name.
+    expect(g).toContain("<legend");
+    expect(new Set([...g.matchAll(/name="([^"]+)"/g)].map((m) => m[1])).size).toBe(1);
     expect(text(g)).toMatch(/^Where each run goes A new chat each run/);
     expect([...g.matchAll(/data-value="([a-z_]+)"/g)].map((m) => m[1])).toEqual(["new_chat", "same"]);
     const fresh = option(html, "new_chat");

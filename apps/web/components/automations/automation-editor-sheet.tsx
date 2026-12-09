@@ -3,6 +3,7 @@
 import {
   AUTOMATION_LIMITS,
   type Automation,
+  type AutomationDmDelivery,
   type AutomationFanOutInput,
   type AutomationOptions,
   type AutomationTarget,
@@ -108,6 +109,8 @@ interface Values {
   triggerKind: AutomationTriggerKind;
   schedule: ScheduleValue;
   target: TargetValue;
+  /** 07.23 (D-03, D-15): where a personal agent's runs go; offered and sent only for its `dm` target of a bot turn. */
+  dmDelivery: AutomationDmDelivery;
   maxRunsPerDay: string;
   /** Webhook and mail triggers (07.6-18): What happens + mapping, and the mailbox. */
   inbound: InboundValue;
@@ -142,6 +145,32 @@ function targetValueOf(t: Automation["target"]): TargetValue {
   };
 }
 
+/**
+ * The form's delivery choice (07.23 D-15, UI-SPEC § 9.5): a stored automation's own (absent from an older server reads
+ * `same`, as the API stores every pre-07.23 row), else A new chat each run for a new one.
+ */
+export function dmDeliveryOf(a: { dmDelivery?: AutomationDmDelivery } | null): AutomationDmDelivery {
+  return a ? (a.dmDelivery ?? "same") : "new_chat";
+}
+
+/**
+ * The `dmDelivery` a save sends (R12, T-07.23-24-01): only for a personal agent's `dm` target of a bot turn, where the
+ * API offers the choice (any other case is refused with `delivery_needs_dm`). A create sends it whenever it applies; an
+ * update only when it changed or the bot or target did (the API keeps the stored choice otherwise).
+ */
+export function dmDeliveryForSave(p: {
+  personal: boolean;
+  agentTurn: boolean;
+  targetKind: TargetValue["kind"];
+  value: AutomationDmDelivery;
+  /** An update's stored choice and whether its bot or target changes; null on create. */
+  stored: { dmDelivery: AutomationDmDelivery; retargeted: boolean } | null;
+}): AutomationDmDelivery | undefined {
+  if (!p.personal || !p.agentTurn || p.targetKind !== "dm") return undefined;
+  if (p.stored && !p.stored.retargeted && p.stored.dmDelivery === p.value) return undefined;
+  return p.value;
+}
+
 function valuesOf(a: Automation): Values {
   const zone = a.trigger.schedule?.timeZone;
   return {
@@ -151,6 +180,7 @@ function valuesOf(a: Automation): Values {
     triggerKind: a.trigger.kind,
     schedule: a.trigger.schedule ? cronToSchedule(a.trigger.schedule.cron, zone ?? "UTC") : defaultSchedule(),
     target: targetValueOf(a.target),
+    dmDelivery: dmDeliveryOf(a),
     maxRunsPerDay: String(a.maxRunsPerDay),
     inbound: inboundValueOf(a.inbound),
     mailbox: mailboxValueOf(a.trigger.mailbox),
@@ -162,6 +192,7 @@ function valuesOf(a: Automation): Values {
 function valuesOfDraft(d: AutomationDraftDefaults): Values {
   return {
     ...d,
+    dmDelivery: dmDeliveryOf(null),
     triggerKind: "schedule",
     inbound: EMPTY_INBOUND,
     mailbox: EMPTY_MAILBOX,
@@ -193,6 +224,7 @@ function blank(): Values {
     triggerKind: "schedule",
     schedule: defaultSchedule(),
     target: EMPTY_TARGET,
+    dmDelivery: dmDeliveryOf(null),
     maxRunsPerDay: String(AUTOMATION_LIMITS.maxRunsPerDayDefault),
     inbound: EMPTY_INBOUND,
     mailbox: EMPTY_MAILBOX,
@@ -393,7 +425,9 @@ export function AutomationEditorSheet({
       : values.target.kind === "dm"
         ? EMPTY_TARGET
         : { ...EMPTY_TARGET, kind: values.target.kind === "thread" ? "channel" : values.target.kind };
-    set({ agentId, target });
+    // A team bot's automation moved to a personal agent starts like a new one: a new chat each run (D-15).
+    const dmDelivery = next?.personal && !bot?.personal ? dmDeliveryOf(null) : values.dmDelivery;
+    set({ agentId, target, dmDelivery });
   }
 
   function requestClose() {
@@ -513,6 +547,14 @@ export function AutomationEditorSheet({
           ...(ok.fanOut ? { fanOut: ok.fanOut } : {}),
           ...(ok.escalation ? { escalation: ok.escalation } : {}),
         };
+        const dmDelivery = dmDeliveryForSave({
+          personal: !!bot?.personal,
+          agentTurn,
+          targetKind: ok.target.kind,
+          value: values.dmDelivery,
+          stored: null,
+        });
+        if (dmDelivery) body.dmDelivery = dmDelivery;
         const res = await save.mutateAsync({ body });
         // A webhook's secret leaves the mutation cache at once (07.6-18): it lives only in this sheet's state.
         if (res.webhookSecret) save.reset();
@@ -562,6 +604,14 @@ export function AutomationEditorSheet({
       if (values.maxRunsPerDay.trim() !== initial.maxRunsPerDay.trim()) body.maxRunsPerDay = ok.runs;
       if (ok.fanOut) body.fanOut = ok.fanOut;
       if (ok.escalation) body.escalation = ok.escalation;
+      const dmDelivery = dmDeliveryForSave({
+        personal: !!bot?.personal,
+        agentTurn,
+        targetKind: ok.target.kind,
+        value: values.dmDelivery,
+        stored: { dmDelivery: initial.dmDelivery, retargeted: !!body.agentId || !!body.target },
+      });
+      if (dmDelivery) body.dmDelivery = dmDelivery;
       const res = await save.mutateAsync({ id: automation.id, body });
       if (res.webhookSecret) save.reset();
       setLastSave(res);
@@ -912,6 +962,13 @@ export function AutomationEditorSheet({
                     onChange={(target) => set({ target })}
                     errors={errors.target ?? {}}
                     disabled={readonly}
+                    automationName={values.name}
+                    {...(agentTurn
+                      ? {
+                          dmDelivery: values.dmDelivery,
+                          onDmDeliveryChange: (dmDelivery: AutomationDmDelivery) => set({ dmDelivery }),
+                        }
+                      : {})}
                   />
                 </SheetSection>
 

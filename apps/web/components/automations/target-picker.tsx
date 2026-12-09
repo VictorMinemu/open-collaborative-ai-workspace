@@ -1,6 +1,6 @@
 "use client";
 
-import type { AutomationTargetOptions } from "@ocw/contracts";
+import type { AutomationDmDelivery, AutomationTargetOptions } from "@ocw/contracts";
 import { Hash, MessageSquare, SquareKanban } from "lucide-react";
 import { CategoryIcon } from "@/components/chat/board/column-header";
 import { describedBy, FormField } from "@/components/ui/form-field";
@@ -47,11 +47,20 @@ const KINDS = [
 
 const TOUCH = "max-md:h-11";
 
+/** The kind and delivery cards share the 07.4 Transport markup (UI-SPEC § 9.5). */
+const CARD =
+  "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11";
+const CARD_SELECTED = "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30";
+const CARD_OFF = "cursor-not-allowed opacity-60";
+const CARD_FOCUS = "has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-ring/40";
+
 /**
  * Deliver to (07.6-15, D-07, R2, UI-SPEC Surface 2): Channel · Board · Direct message as radio cards (the 07.4
  * Transport markup). Channels and boards come from the API's target options for the chosen bot, where an option the
- * bot or the person cannot use stays listed, disabled, with its reason in its text. A personal bot delivers only to the
- * person's DM, so Channel and Board are disabled and say why.
+ * bot or the person cannot use stays listed, disabled, with its reason in its text. A personal agent delivers only to the
+ * person's chats with it, so Channel and Board are disabled and say why, and its "Agent chats" card asks where each run
+ * goes (07.23 D-03, D-15, UI-SPEC § 9.5): a new chat titled after the automation, or always the first chat. The choice
+ * is offered only when the editor passes `dmDelivery` and `onDmDeliveryChange` (a bot turn, not a digest).
  */
 export function TargetPicker({
   agent,
@@ -59,12 +68,19 @@ export function TargetPicker({
   onChange,
   errors,
   disabled,
+  automationName = "",
+  dmDelivery,
+  onDmDeliveryChange,
 }: {
   agent: { id: string; displayName: string; personal: boolean } | null;
   value: TargetValue;
   onChange: (next: TargetValue) => void;
   errors: TargetErrors;
   disabled?: boolean;
+  /** The automation's name as typed, for the "A new chat each run" hint. */
+  automationName?: string;
+  dmDelivery?: AutomationDmDelivery;
+  onDmDeliveryChange?: (next: AutomationDmDelivery) => void;
 }) {
   const options = useTargetOptions(disabled ? null : (agent?.id ?? null));
   const bot = agent?.displayName ?? "The bot";
@@ -92,7 +108,8 @@ export function TargetPicker({
         <div className="grid gap-2 sm:grid-cols-3">
           {KINDS.map((k) => {
             const selected = selectedKind === k.kind;
-            const personalBlocked = !!agent?.personal && k.kind !== "dm";
+            const personal = !!agent?.personal;
+            const personalBlocked = personal && k.kind !== "dm";
             const off = disabled || personalBlocked;
             const Icon = k.icon;
             return (
@@ -100,10 +117,11 @@ export function TargetPicker({
                 key={k.kind}
                 data-testid={`target-kind-${k.kind}`}
                 className={cn(
-                  "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
-                  selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
-                  off && "cursor-not-allowed opacity-60",
-                  "has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-ring/40",
+                  CARD,
+                  "sm:flex-col sm:gap-1",
+                  selected && CARD_SELECTED,
+                  off && CARD_OFF,
+                  CARD_FOCUS,
                 )}
               >
                 <input
@@ -118,11 +136,11 @@ export function TargetPicker({
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5 font-medium text-[13px]">
                     <Icon className="size-3.5 text-muted-foreground" aria-hidden />
-                    {k.label}
+                    {personal && k.kind === "dm" ? "Agent chats" : k.label}
                   </span>
                   {personalBlocked ? (
                     <span className="block text-[11.5px] text-muted-foreground leading-snug">
-                      Personal bots deliver only to your DMs.
+                      Personal agents deliver only to their chats.
                     </span>
                   ) : null}
                 </span>
@@ -221,12 +239,84 @@ export function TargetPicker({
         </>
       ) : null}
 
-      {selectedKind === "dm" ? (
+      {selectedKind === "dm" && agent?.personal && dmDelivery && onDmDeliveryChange ? (
+        <DmDeliveryChoice
+          agent={bot}
+          automationName={automationName}
+          value={dmDelivery}
+          onChange={onDmDeliveryChange}
+          disabled={disabled}
+        />
+      ) : selectedKind === "dm" ? (
         <p className="text-[13px] text-muted-foreground" data-testid="target-dm">
           Delivered in your direct messages with {bot}.
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** "Where each run goes" for a personal agent (UI-SPEC § 9.5): native radios in the kind-card markup. */
+function DmDeliveryChoice({
+  agent,
+  automationName,
+  value,
+  onChange,
+  disabled,
+}: {
+  agent: string;
+  automationName: string;
+  value: AutomationDmDelivery;
+  onChange: (next: AutomationDmDelivery) => void;
+  disabled?: boolean;
+}) {
+  const name = automationName.trim();
+  const options: { value: AutomationDmDelivery; label: string; hint: string }[] = [
+    {
+      value: "new_chat",
+      label: "A new chat each run",
+      hint: name
+        ? `Each run opens its own chat in Agent, titled «${name}».`
+        : "Each run opens its own chat in Agent, titled with this automation's name.",
+    },
+    {
+      value: "same",
+      label: "Always the same chat",
+      hint: `Every run goes to your first chat with ${agent}.`,
+    },
+  ];
+  return (
+    <fieldset className="grid gap-2" data-testid="target-dm-delivery">
+      <legend className="mb-2 font-medium text-[13px]">Where each run goes</legend>
+      {options.map((o) => {
+        const selected = value === o.value;
+        const hintId = `automation-dm-delivery-${o.value}-hint`;
+        return (
+          <label
+            key={o.value}
+            data-value={o.value}
+            className={cn(CARD, selected && CARD_SELECTED, disabled && CARD_OFF, CARD_FOCUS)}
+          >
+            <input
+              type="radio"
+              name="automation-dm-delivery"
+              value={o.value}
+              checked={selected}
+              disabled={disabled}
+              onChange={() => onChange(o.value)}
+              aria-describedby={hintId}
+              className="mt-0.5 size-4 shrink-0 accent-primary"
+            />
+            <span className="min-w-0">
+              <span className="block font-medium text-[13px]">{o.label}</span>
+              <span id={hintId} className="block text-[12px] text-muted-foreground leading-snug">
+                {o.hint}
+              </span>
+            </span>
+          </label>
+        );
+      })}
+    </fieldset>
   );
 }
 
