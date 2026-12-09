@@ -21,6 +21,9 @@
 //   Runtime menu (and the onboarding window), never in the web app. The install starts only from Electron's `quit`
 //   event, after `before-quit` stopped the daemon. Where the app cannot update itself (.deb, a Mac from the disk image
 //   or an unwritable folder, other builds) the daily 07.13 GitHub notice links the release page instead.
+// - Agent chat windows (07.23, D-06, D-18): the main window asks `openChatWindow(conversationId)`; this process checks
+//   the id, builds the same-origin `/agent/c/<id>?window=1` URL itself and opens (or focuses) one window per chat. The
+//   global `window.open` deny stays as it is.
 
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, statSync, truncateSync } from "node:fs";
@@ -56,6 +59,7 @@ import {
   LocalProject,
   NoArgs,
   type OnboardingStatus,
+  OpenChatWindowArgs,
   type PublicProject,
   parseArgs,
   SetBadgeCountArgs,
@@ -77,6 +81,7 @@ import {
   onboardingUpdateView,
 } from "./app-update";
 import { RELEASE_BUILD } from "./build-flags";
+import { CHAT_WINDOW_OPTIONS, createChatWindows } from "./chat-window";
 import {
   awaitChatgptCallback,
   cancelAllChatgptLoopbacks,
@@ -811,6 +816,31 @@ function openMain(): void {
   void win.loadURL(url);
 }
 
+/**
+ * 07.23 (D-06, D-18): one window per agent chat, on the web origin only. The URL is built in chat-window.ts from the
+ * configured origin and a checked conversation id; the window is hardened and navigation-pinned like the main one, and
+ * the global guard keeps its `window.open` denied. It reuses the main preload on purpose: every privileged call from
+ * it fails closed, because `fromWeb` trusts only `mainWindow`'s top frame (no second badge, notification or project
+ * writer).
+ */
+const chatWindows = createChatWindows({
+  origin: webOrigin,
+  create: (url) => {
+    const win = new BrowserWindow({
+      ...CHAT_WINDOW_OPTIONS,
+      title: "OCW",
+      ...windowIcon(),
+      backgroundColor: BG,
+      show: false,
+      webPreferences: hardenedPreferences(join(DIST, "preload", "main.cjs")),
+    });
+    restrictNavigation(win.webContents, webOrigin);
+    win.once("ready-to-show", () => win.show());
+    void win.loadURL(url);
+    return win;
+  },
+});
+
 // ---- IPC ------------------------------------------------------------------------------------
 
 function handle(
@@ -859,6 +889,9 @@ function registerIpc(): void {
   handle(Channels.chatgptLoopbackCancel, fromWeb, (arg) => {
     cancelChatgptLoopback(parseArgs(ChatgptLoopbackCancelArgs, arg).flowToken);
   });
+  // 07.23 (D-18, T-07.23-04-01/02): trusted web sender only (a chat window or a subframe is refused), a conversation id
+  // only; the URL is built here, never taken from the renderer.
+  handle(Channels.openChatWindow, fromWeb, (arg) => chatWindows.open(parseArgs(OpenChatWindowArgs, arg)));
 
   // window.ocwOnboarding
   handle(Channels.onboardingDefaults, fromOnboarding, (arg) => {
@@ -1358,6 +1391,7 @@ async function main(): Promise<void> {
   });
   app.on("before-quit", (event) => {
     cancelAllChatgptLoopbacks();
+    chatWindows.closeAll();
     if (cleanedUp) return;
     event.preventDefault();
     if (quitting) return;

@@ -34,6 +34,14 @@ const api = Object.freeze({
     typeof flowToken === "string"
       ? ipcRenderer.invoke(Channels.chatgptLoopbackCancel, { flowToken })
       : Promise.resolve(),
+  /**
+   * 07.23 (D-18): open (or focus) the desktop window for one agent chat. Only the conversation id crosses; the main
+   * process checks it and builds the same-origin URL itself.
+   */
+  openChatWindow: (conversationId: unknown): Promise<unknown> =>
+    typeof conversationId === "string"
+      ? ipcRenderer.invoke(Channels.openChatWindow, conversationId)
+      : Promise.reject(new TypeError("openChatWindow expects a conversation id")),
   /** Subscribe to status changes; returns an unsubscribe function. */
   onStatus: (callback: Listener): (() => void) => {
     if (typeof callback !== "function") throw new TypeError("onStatus expects a function");

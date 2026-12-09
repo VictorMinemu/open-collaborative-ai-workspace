@@ -4,6 +4,7 @@ import type {
   ChatgptLoopbackPrepared,
   ChatgptLoopbackResult,
   DesktopStatus,
+  OpenChatWindowResult,
   PublicProject,
 } from "./ipc";
 
@@ -20,4 +21,9 @@ export interface OcwDesktopApi {
   chatgptLoopbackPrepare?(): Promise<ChatgptLoopbackPrepared>;
   chatgptLoopbackAwait?(flowToken: string, authorizeUrl: string): Promise<ChatgptLoopbackResult>;
   chatgptLoopbackCancel?(flowToken: string): Promise<void>;
+  /**
+   * Open (or focus) this chat's own window (07.23, D-18); the main process builds the URL. Absent in desktop builds
+   * before 07.23.
+   */
+  openChatWindow?(conversationId: string): Promise<OpenChatWindowResult>;
 }

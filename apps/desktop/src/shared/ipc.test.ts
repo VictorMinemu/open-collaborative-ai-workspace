@@ -191,7 +191,7 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
     expect(deriveStatus({ ...base, report: null, localFullAccess: true }).fullAccessOptIn).toBe(true);
   });
 
-  it("the web origin's preload API has no Full access setter: only the badge count (04-11) and the ChatGPT loopback (05-07) were added", async () => {
+  it("the web origin's preload API has no Full access setter: only the badge count (04-11), the ChatGPT loopback (05-07) and the agent chat window (07.23) were added", async () => {
     let exposed: Record<string, unknown> | null = null;
     const invoke = vi.fn(async () => undefined);
     vi.doMock("electron", () => ({
@@ -213,6 +213,7 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
       "isDesktop",
       "listProjects",
       "onStatus",
+      "openChatWindow",
       "platform",
       "setBadgeCount",
       "status",
@@ -226,6 +227,17 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
     await setBadgeCount("3");
     await setBadgeCount(1.5);
     await setBadgeCount({ n: 1 });
+    expect(invoke).not.toHaveBeenCalled();
+    // openChatWindow (07.23 D-18) forwards only a string on its own channel; anything else is refused before IPC.
+    const openChatWindow = (exposed as unknown as { openChatWindow(id: unknown): Promise<unknown> })
+      .openChatWindow;
+    const id = "0b6f2a4e-6a1d-4c7e-9a2b-3f1e5d7c9a10";
+    await openChatWindow(id);
+    expect(invoke).toHaveBeenLastCalledWith("ocw:open-chat-window", id);
+    invoke.mockClear();
+    for (const bad of [42, { url: "https://evil.example" }, [id], null, undefined]) {
+      await expect(openChatWindow(bad)).rejects.toThrow(TypeError);
+    }
     expect(invoke).not.toHaveBeenCalled();
   });
 });
