@@ -38,7 +38,12 @@ const {
 } = await import("@/lib/work-project-creation-queries");
 const { NewProjectForm, chosenParent, EMPTY_DRAFT } = await import("../new-project-dialog");
 const {
+  buildCreationRequest,
+  cloneUrlFieldError,
   defaultWhere,
+  folderCallback,
+  gitHostsHint,
+  nameAfterUrlBlur,
   nameFieldError,
   ownTeam,
   previewLine,
@@ -48,6 +53,7 @@ const {
 } = await import("./model");
 const { CreationPreview } = await import("./creation-preview");
 const { WhereList } = await import("./where-list");
+const { GitUrlDisclosure, gitTogglePatch } = await import("./git-url-disclosure");
 
 /**
  * The New project dialog (07.22-20, D-05, D-07, D-20, UI-SPEC § 2.1-2.3), rendered to static markup: the presentational
@@ -356,5 +362,142 @@ describe("creation queries (D-07)", () => {
     onCreationFrame(qc, { op: "ev", type: EventTypes.workProjectUpdated, data: { unitId: id("d1") } });
     onCreationFrame(qc, { op: "ev", type: EventTypes.workProjectCreation, data: { creationId: "nope" } });
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("Start from a Git URL (D-05, D-06)", () => {
+  const URL = "https://github.com/acme/site";
+
+  it("gitHostsHint: up to four sites joined with or, more folded into a count", () => {
+    expect(gitHostsHint(HOSTS)).toBe(
+      "Public repositories from github.com, gitlab.com, bitbucket.org or codeberg.org.",
+    );
+    expect(gitHostsHint([...HOSTS, "git.acme.dev", "*.example.com"])).toBe(
+      "Public repositories from github.com, gitlab.com, bitbucket.org and 3 more allowed sites.",
+    );
+    expect(gitHostsHint(["github.com"])).toBe("Public repositories from github.com.");
+    expect(gitHostsHint(["github.com", "gitlab.com"])).toBe(
+      "Public repositories from github.com or gitlab.com.",
+    );
+  });
+
+  it("cloneUrlFieldError: https only, allowed sites, no sign-in details or query", () => {
+    expect(cloneUrlFieldError(URL, HOSTS)).toBeNull();
+    expect(cloneUrlFieldError("", HOSTS)).toBeNull();
+    expect(cloneUrlFieldError("http://github.com/acme/site", HOSTS)?.text).toBe(
+      "Use an address that starts with https://",
+    );
+    expect(cloneUrlFieldError("github.com/acme/site", HOSTS)?.text).toBe(
+      "Use an address that starts with https://",
+    );
+    expect(cloneUrlFieldError("https://git.evil.dev/acme/site", HOSTS)).toEqual({
+      kind: "host",
+      text: "git.evil.dev isn't on your organization's list of allowed sites.",
+    });
+    expect(cloneUrlFieldError("https://github.com:8443/acme/site", HOSTS)?.kind).toBe("host");
+    expect(cloneUrlFieldError("https://git.acme.dev/a/b", ["*.acme.dev"])).toBeNull();
+    expect(cloneUrlFieldError("https://acme.dev/a/b", ["*.acme.dev"])?.kind).toBe("host");
+    const signIn = "Remove the sign-in details from the address. Only public repositories can be copied.";
+    expect(cloneUrlFieldError("https://u@github.com/acme/site", HOSTS)?.text).toBe(signIn);
+    expect(cloneUrlFieldError("https://u:token@github.com/acme/site", HOSTS)?.text).toBe(signIn);
+    expect(cloneUrlFieldError("https://github.com/acme/site?x", HOSTS)?.text).toBe(signIn);
+    expect(cloneUrlFieldError("https://github.com/acme", HOSTS)?.kind).toBe("invalid");
+  });
+
+  it("an empty Name becomes the repository name on blur, never overwriting a typed one", () => {
+    expect(nameAfterUrlBlur("", false, URL, HOSTS)).toBe("site");
+    expect(nameAfterUrlBlur("", false, "https://github.com/acme/site.git", HOSTS)).toBe("site");
+    expect(nameAfterUrlBlur("Spring campaign", true, URL, HOSTS)).toBe("Spring campaign");
+    expect(nameAfterUrlBlur("", true, URL, HOSTS)).toBe("");
+    expect(nameAfterUrlBlur("", false, "http://github.com/acme/site", HOSTS)).toBe("");
+  });
+
+  it("the request copies from Git only with the disclosure open and a valid URL", () => {
+    const base = { name: "", parentId: MARKETING, deviceId: SERVER, url: URL, hosts: HOSTS };
+    expect(buildCreationRequest({ ...base, gitOpen: true })).toEqual({
+      name: "site",
+      parentId: MARKETING,
+      deviceId: SERVER,
+      source: { kind: "clone", url: URL },
+    });
+    expect(buildCreationRequest({ ...base, name: "Spring campaign", gitOpen: false }).source).toEqual({
+      kind: "empty",
+    });
+  });
+
+  it("closing the disclosure clears the URL", () => {
+    expect(gitTogglePatch(false)).toEqual({ gitOpen: true });
+    expect(gitTogglePatch(true)).toEqual({ gitOpen: false, url: "", urlError: undefined });
+  });
+
+  it("closed by default: the toggle only, with aria-expanded and aria-controls", () => {
+    const out = form();
+    expect(out).toContain('data-testid="new-project-git-toggle"');
+    expect(out).toContain('aria-expanded="false"');
+    expect(out).toContain('aria-controls="new-project-git"');
+    expect(text(out)).toContain("Start from a Git URL");
+    expect(out).not.toContain('data-testid="new-project-git-url"');
+    expect(form({ targets: { devices: targets, cloneHosts: [] } })).not.toContain("new-project-git-toggle");
+  });
+
+  it("open with a valid URL: the field, the hint and the Copies line", () => {
+    const out = form({ draft: { ...EMPTY_DRAFT, gitOpen: true, url: URL } });
+    expect(out).toContain('aria-expanded="true"');
+    expect(out).toContain('id="new-project-git"');
+    expect(out).toContain('data-testid="new-project-git-url"');
+    expect(out).toContain('inputMode="url"');
+    expect(text(out)).toContain(
+      "Public repositories from github.com, gitlab.com, bitbucket.org or codeberg.org.",
+    );
+    expect(text(out)).toContain("Copies acme/site into «Marketing / site» on Company server");
+    const typed = form({
+      draft: { ...EMPTY_DRAFT, name: "Spring campaign", nameTyped: true, gitOpen: true, url: URL },
+    });
+    expect(text(typed)).toContain("Copies acme/site into «Marketing / spring-campaign» on Company server");
+    const bad = form({ draft: { ...EMPTY_DRAFT, gitOpen: true, url: "http://github.com/acme/site" } });
+    expect(text(bad)).toContain("Creates «Marketing / …» on Company server");
+  });
+
+  it("a host error links admins to the list; a server field error shows under the field", () => {
+    const host = "https://git.evil.dev/acme/site";
+    const err = cloneUrlFieldError(host, HOSTS)?.text;
+    const member = renderToStaticMarkup(
+      <GitUrlDisclosure
+        open
+        url={host}
+        hosts={HOSTS}
+        error={err}
+        errorKind="host"
+        canManageWorkZone={false}
+        onToggle={noop}
+        onUrlChange={noop}
+        onUrlBlur={noop}
+      />,
+    );
+    expect(text(member)).toContain("git.evil.dev isn't on your organization's list of allowed sites.");
+    expect(member).not.toContain("Edit the list");
+    const admin = renderToStaticMarkup(
+      <GitUrlDisclosure
+        open
+        url={host}
+        hosts={HOSTS}
+        error={err}
+        errorKind="host"
+        canManageWorkZone
+        onToggle={noop}
+        onUrlChange={noop}
+        onUrlBlur={noop}
+      />,
+    );
+    expect(admin).toContain('href="/settings/work-zone-policy#clone-hosts"');
+    expect(text(admin)).toContain("Edit the list");
+    expect(admin).toContain('aria-invalid="true"');
+  });
+
+  it("from New session, a created project hands its folder back (onProjectCreated)", () => {
+    const got: string[] = [];
+    folderCallback((folderId) => got.push(folderId))({ unitId: id("e1"), folderId: id("e2"), name: "x" });
+    folderCallback(undefined)({ unitId: id("e1"), folderId: id("e3"), name: "x" });
+    expect(got).toEqual([id("e2")]);
   });
 });

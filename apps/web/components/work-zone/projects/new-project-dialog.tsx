@@ -35,14 +35,19 @@ import {
 } from "@/lib/work-project-queries";
 import { projectHref } from "@/lib/work-zone-routes";
 import { CreationPreview } from "./new-project/creation-preview";
+import { GitUrlDisclosure, gitTogglePatch } from "./new-project/git-url-disclosure";
 import {
   buildCreationRequest,
+  type CloneUrlFieldError,
+  cloneUrlFieldError,
   defaultWhere,
   NAME_MISSING,
   NAME_NO_SLUG,
+  nameAfterUrlBlur,
   nameFieldError,
   ownTeam,
   readNewProjectPrefs,
+  validCloneUrl,
   whereRows,
   writeNewProjectPrefs,
 } from "./new-project/model";
@@ -96,7 +101,7 @@ export type NewProjectDraft = {
   gitOpen: boolean;
   url: string;
   nameError?: string | undefined;
-  urlError?: string | undefined;
+  urlError?: CloneUrlFieldError | undefined;
 };
 
 export const EMPTY_DRAFT: NewProjectDraft = {
@@ -155,6 +160,39 @@ export function NewProjectForm({
   const rows = whereRows(targets?.devices ?? []);
   const where = rows.find((r) => r.deviceId === deviceId) ?? null;
   const busy = pending || creatingWithoutFolder;
+  const hosts = targets?.cloneHosts ?? [];
+  const clone = draft.gitOpen ? validCloneUrl(draft.url, hosts) : null;
+  const preview =
+    parent && where ? (
+      <CreationPreview
+        team={parent.name}
+        name={draft.name.trim() || clone?.repoName || ""}
+        where={where.deviceName}
+        mine={where.kind === "mine"}
+        repo={clone?.ownerRepo}
+      />
+    ) : null;
+  // No site allowed: members can only create empty projects, so the disclosure is not offered.
+  const git =
+    hosts.length > 0 ? (
+      <GitUrlDisclosure
+        open={draft.gitOpen}
+        url={draft.url}
+        hosts={hosts}
+        error={draft.urlError?.text}
+        errorKind={draft.urlError?.kind}
+        canManageWorkZone={canManageWorkZone}
+        disabled={busy}
+        onToggle={() => onDraftChange(gitTogglePatch(draft.gitOpen))}
+        onUrlChange={(url) => onDraftChange({ url, urlError: undefined })}
+        onUrlBlur={() =>
+          onDraftChange({
+            urlError: cloneUrlFieldError(draft.url, hosts) ?? undefined,
+            name: nameAfterUrlBlur(draft.name, draft.nameTyped, draft.url, hosts),
+          })
+        }
+      />
+    ) : null;
 
   return (
     <form onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
@@ -221,14 +259,17 @@ export function NewProjectForm({
             />
           )}
         </div>
-        {parent && where ? (
-          <CreationPreview
-            team={parent.name}
-            name={draft.name}
-            where={where.deviceName}
-            mine={where.kind === "mine"}
-          />
-        ) : null}
+        {draft.gitOpen ? (
+          <div className="grid gap-3">
+            {git}
+            {preview}
+          </div>
+        ) : (
+          <div className="grid gap-3">
+            {preview}
+            {git}
+          </div>
+        )}
       </DialogBody>
       <DialogFooter className="max-sm:grid max-sm:grid-cols-[auto_1fr] max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         {formError ? (
@@ -329,18 +370,20 @@ export function NewProjectDialog({
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (pending || !parent || !deviceId) return;
+    const hosts = targets.data?.cloneHosts ?? [];
     const request = buildCreationRequest({
       name: draft.name,
       parentId: parent.id,
       deviceId,
       gitOpen: draft.gitOpen,
       url: draft.url,
-      hosts: targets.data?.cloneHosts ?? [],
+      hosts,
     });
     const nameError = nameFieldError(request.name) ?? undefined;
-    if (nameError) {
-      setDraft((d) => ({ ...d, nameError }));
-      document.getElementById("project-name")?.focus();
+    const urlError = draft.gitOpen ? (cloneUrlFieldError(draft.url, hosts) ?? undefined) : undefined;
+    if (nameError || urlError) {
+      setDraft((d) => ({ ...d, nameError, urlError }));
+      document.getElementById(nameError ? "project-name" : "project-git-url")?.focus();
       return;
     }
     create.mutate(request, {

@@ -283,3 +283,12 @@ export function writeNewProjectPrefs(
     // Storage full or blocked: the dialog opens on its default next time.
   }
 }
+
+// ---------------------------------------------------------------- back to New session (UI-SPEC § 2.6)
+
+/** The dialog's `onCreated` for New session: hands the new folder to `onProjectCreated` (plan 16), which chooses it. */
+export function folderCallback(
+  onProjectCreated: ((folderId: string) => void) | undefined,
+): (created: { unitId: string; folderId: string; name: string }) => void {
+  return (created) => onProjectCreated?.(created.folderId);
+}

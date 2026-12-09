@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { TOUCH } from "../new-session-sections";
+import { folderCallback } from "../projects/new-project/model";
 import { NewProjectDialog } from "../projects/new-project-dialog";
 import type { NoFolderCase } from "./model";
 
@@ -27,19 +28,20 @@ function bodyText(kind: NoFolderCase, canPair: boolean): string {
 
 /**
  * What New session shows with no folder to start on (UI-SPEC § 1.8, D-12), in place of the prompt and the chips: create
- * a first project (the existing New project dialog), no computer ready for projects yet (the way to pair for those who
+ * a first project (the New project dialog, whose new folder comes back chosen), no computer ready for projects yet (the way to pair for those who
  * may), or no right to create anywhere. Never a console command.
  */
 export function NoFolderState({
   case: kind,
   canPair,
   onNavigate,
+  onProjectCreated,
 }: {
   case: NoFolderCase;
   canPair: boolean;
   /** A link leaves the dialog: close it first. */
   onNavigate?: (() => void) | undefined;
-  /** The folder of a project created from here; plan 20 wires the New project dialog's success into it. */
+  /** The folder of a project created from here: New session returns to its normal layout with it chosen (§ 1.8). */
   onProjectCreated?: ((folderId: string) => void) | undefined;
 }) {
   // Mounted on first use only: the dialog fetches the units the viewer may create in when it opens.
@@ -79,7 +81,11 @@ export function NoFolderState({
         </Link>
       ) : null}
       {kind === "create" && creating !== null ? (
-        <NewProjectDialog open={creating} onOpenChange={(o) => setCreating(o)} />
+        <NewProjectDialog
+          open={creating}
+          onOpenChange={(o) => setCreating(o)}
+          onCreated={folderCallback(onProjectCreated)}
+        />
       ) : null}
     </div>
   );
