@@ -1,7 +1,8 @@
 "use client";
 
 import {
-  type AddUnitMemberRequest,
+  type AddUnitMembersRequest,
+  AddUnitMembersResult,
   type CreateUnitRequest,
   EventTypes,
   Ok,
@@ -104,11 +105,17 @@ export function useDeleteUnit() {
   });
 }
 
-export function useAddUnitMember(unitId: string) {
+/** `POST /units/:id/members` with several people (07.22 R10): one outcome per person, so a partial failure shows. */
+export function addUnitMembersRequest(unitId: string, userIds: readonly string[]) {
+  const body: AddUnitMembersRequest = { members: userIds.map((userId) => ({ userId, role: "member" })) };
+  return api.post(`/api/v1/units/${unitId}/members`, { body, schema: AddUnitMembersResult });
+}
+
+/** Adds several people as members in one request; refreshes the tree and member lists like the single call. */
+export function useAddUnitMembers(unitId: string) {
   const invalidate = useInvalidateUnits();
   return useMutation({
-    mutationFn: (body: AddUnitMemberRequest) =>
-      api.post(`/api/v1/units/${unitId}/members`, { body, schema: UnitMember }),
+    mutationFn: (userIds: readonly string[]) => addUnitMembersRequest(unitId, userIds),
     onSuccess: invalidate,
   });
 }
