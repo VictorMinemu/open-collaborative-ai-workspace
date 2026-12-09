@@ -88,7 +88,7 @@ describe("runEventStream control fast path (07.23 D-17, Pitfall 3)", () => {
 
     await api.waitFor(() => controls.length === 1, 2_000);
     expect(controls[0]).toMatchObject({ type: STOP, seq: 10 });
-    expect((controls[0]?.data as { eventId?: unknown }).eventId).toBe("evt-3");
+    expect((controls[0]?.data as { eventId?: unknown } | undefined)?.eventId).toBe("evt-3");
     expect(started).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     // Seqs 1-9 are still open: the cursor cannot pass them yet.
     expect(cursor.current()).toBe(0);

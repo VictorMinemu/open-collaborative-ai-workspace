@@ -517,7 +517,9 @@ describe("Task 3 (D-17, Pitfall 3): the stop frame reaches the running turn, onl
     await t2;
 
     expect(logs).toContain(`seq=50: ${STOP} for unknown agent agent-nobody; ignored`);
-    const invalid = logs.filter((l) => l.startsWith("seq=54:") || l.startsWith("seq=55:") || l.startsWith("seq=56:"));
+    const invalid = logs.filter(
+      (l) => l.startsWith("seq=54:") || l.startsWith("seq=55:") || l.startsWith("seq=56:"),
+    );
     expect(invalid).toHaveLength(3);
     expect(invalid.every((l) => l.includes(`invalid ${STOP} payload; skipped`))).toBe(true);
     expect(logs.join("\n")).not.toContain("SECRET");

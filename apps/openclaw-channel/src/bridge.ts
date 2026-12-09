@@ -15,6 +15,7 @@ import {
   type AgentMentionEvent as AgentMentionEventType,
   AgentTaskEvent,
   type AgentTaskEvent as AgentTaskEventType,
+  AgentTurnStopEvent,
   AgentWorkSessionEvent,
   type AgentWorkSessionEvent as AgentWorkSessionEventType,
   type CellAgent,
@@ -1261,6 +1262,40 @@ export function createBridge(opts: BridgeOptions) {
     );
   }
 
+  /**
+   * 07.23 (D-17, Pitfall 3): the frames the stream hands to `handleControl` on its fast path (never queued behind the
+   * running turns).
+   */
+  const controlTypes: ReadonlySet<string> = new Set([AgentChannelEventTypes.turnStop]);
+
+  /**
+   * 07.23 (D-09, D-17): a control frame. `agent.turn_stop.v1` aborts that turn's dispatch, only when its bot is one of
+   * this cell's (an unknown bot is logged by id and ignored) and only when the turn runs for that bot here (abortTurn).
+   * Untrusted until parsed; logs name the seq, the type and ids only. Never throws.
+   */
+  async function handleControl(frame: DurableFrame): Promise<void> {
+    if (frame.type !== AgentChannelEventTypes.turnStop) {
+      log.info?.(`seq=${frame.seq}: ignoring unknown control type ${frame.type}`);
+      return;
+    }
+    const parsed = AgentTurnStopEvent.safeParse(frame.data);
+    if (!parsed.success) {
+      log.warn?.(
+        `seq=${frame.seq}: invalid ${frame.type} payload; skipped (${parsed.error.issues[0]?.path.join(".") || "?"})`,
+      );
+      return;
+    }
+    const { eventId, agentId } = parsed.data;
+    if (!agents.has(agentId)) {
+      log.warn?.(
+        `seq=${frame.seq}: ${frame.type} for unknown agent ${readableId(agentId) ? agentId : "?"}; ignored`,
+      );
+      return;
+    }
+    if (abortTurn(eventId, agentId))
+      log.info?.(`seq=${frame.seq}: stopping turn ${eventId} of bot ${agentId}`);
+  }
+
   /** The stream's entry: a turn event already re-run after the restart is skipped. */
   async function handleFrame(frame: DurableFrame): Promise<void> {
     if (replayedEventIds.size > 0 && TURN_EVENT_TYPES.has(frame.type)) {
@@ -1370,6 +1405,10 @@ export function createBridge(opts: BridgeOptions) {
         await handleTask(parsed.data);
         return;
       }
+      case AgentChannelEventTypes.turnStop:
+        // 07.23 (D-17): normally handed over on the stream's fast path; handled the same when it comes as an event.
+        await handleControl(frame);
+        return;
       case AgentChannelEventTypes.configChanged:
         await refreshCell();
         return;
@@ -1481,6 +1520,9 @@ export function createBridge(opts: BridgeOptions) {
   return {
     refreshCell,
     handleFrame,
+    /** 07.23 (D-17): pass both to `runEventStream` (`controlTypes`, `onControl`). */
+    controlTypes,
+    handleControl,
     replayAfterHeal,
     handleMention,
     handleCardAction,
