@@ -705,15 +705,33 @@ export async function mayStopTask(
   task: Pick<BotTaskRow, "requesterUserId" | "conversationId" | "agentId">,
   userId: string,
 ): Promise<boolean> {
-  if (task.requesterUserId === userId) return true;
+  return mayStopBotWork(tx, perms, task, userId, { includeManagers: true });
+}
+
+/**
+ * The shared rule of who may stop a bot's work in a conversation (a long task, PD-12; a running turn, 07.23 D-09): the
+ * person it runs for (`requesterUserId`); a moderator of its channel (`message.delete_any` on the channel's facts: a
+ * thread is judged on its channel, never in a direct conversation or an AI chat); and, with `includeManagers`, the bot's
+ * manager (`bot.configure` for a personal bot's owner, `bot.manage` or `bot.manage_unit` for a team bot). Every decision
+ * is the resolver's. Reading the conversation is the caller's check (a reader who may not stop is 403, a non-reader 404).
+ */
+export async function mayStopBotWork(
+  tx: Tx,
+  perms: PermissionService,
+  work: { requesterUserId: string; conversationId: string; agentId: string },
+  userId: string,
+  opts: { includeManagers: boolean },
+): Promise<boolean> {
+  if (work.requesterUserId === userId) return true;
   const principal = { kind: "user", userId } as const;
-  const judgedId = await judgedConversationId(tx, task.conversationId);
+  const judgedId = await judgedConversationId(tx, work.conversationId);
   const [conv] = await tx.select().from(conversations).where(eq(conversations.id, judgedId)).limit(1);
   if (conv?.kind === "channel") {
     const channel = channelResource(await channelFacts(tx, conv, { kind: "user", id: userId }));
     if ((await perms.decide(tx, principal, "message.delete_any", channel)).allowed) return true;
   }
-  const agent = await findAgent(tx, task.agentId);
+  if (!opts.includeManagers) return false;
+  const agent = await findAgent(tx, work.agentId);
   if (!agent) return false;
   const unit = await loadAgentUnit(tx, agent.unitId);
   const bot = agentResource(agentFacts(agent, unit?.path ?? []), userId);

@@ -13,9 +13,10 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
-import { announceAgentChat, BOT_TURN_KINDS, convTopic, createConversationAccess } from "../chat";
+import { agentChatOf, announceAgentChat, BOT_TURN_KINDS, convTopic, createConversationAccess } from "../chat";
 import type { PermissionService } from "../organization";
 import type { AgentTurnRow } from "./claim";
+import { mayStopBotWork } from "./tasks";
 import { judgedConversationId } from "./work-session-calls";
 
 /**
@@ -42,16 +43,22 @@ export const TURN_RUNNING_MINUTES = 30;
 const turnNotFound = () => notFound(NOT_FOUND, "turn_not_found");
 
 /**
- * Who may stop a bot turn (D-09): the person whose message started it (`agent_turns.user_id`). The caller has already
- * checked that `userId` reads the turn's conversation.
+ * Who may stop a bot turn (D-09), exactly three people: the person whose message started it (`agent_turns.user_id`); a
+ * moderator of its channel (`message.delete_any`, a thread judged on its channel; `mayStopBotWork`, the task Stop's rule
+ * without the bot's managers); or the owner of the personal agent's chat it runs in (an agent chat or the agent's DM,
+ * `agent_chats.owner_user_id`). Never an admin as such, never the bot's manager, never an AI chat's owner. The caller has
+ * already checked that `userId` reads the turn's conversation (404 otherwise); the server decides on every click.
  */
 export async function mayStopTurn(
-  _tx: Tx,
-  _perms: PermissionService,
+  tx: Tx,
+  perms: PermissionService,
   turn: Pick<AgentTurnRow, "userId" | "conversationId" | "agentId">,
   userId: string,
 ): Promise<boolean> {
-  return turn.userId === userId;
+  const work = { requesterUserId: turn.userId, conversationId: turn.conversationId, agentId: turn.agentId };
+  if (await mayStopBotWork(tx, perms, work, userId, { includeManagers: false })) return true;
+  const chat = await agentChatOf(tx, await judgedConversationId(tx, turn.conversationId));
+  return chat !== null && chat.ownerUserId === userId && chat.agentId === turn.agentId;
 }
 
 /** The single-level thread a turn runs in (its trigger message's thread root), or null at the conversation's root. */
