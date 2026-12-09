@@ -46,9 +46,9 @@ describe("permission vocabulary", () => {
       "Create, rename and delete teams inside the units you lead",
     );
     const holders = (p: Permission) => OrgRole.options.filter((role) => ROLE_PERMISSIONS[role].includes(p));
-    // The standard role joins with the Work Zone surface in plan 29 (D-02); the resolver binds the grain to the units
-    // the member belongs to directly (D-16).
-    expect(holders("work_project.create")).toEqual(["developer", "lead", "admin"]);
+    // Every role holds it since plan 29 (D-02); the resolver binds the grain to the units the member belongs to
+    // directly (D-16).
+    expect(holders("work_project.create")).toEqual(["standard", "developer", "lead", "admin"]);
     // Sub-teams: admins by role, leads on the subtree they lead (decided on the parent unit by the units routes, D-03).
     expect(holders("unit.subunits.manage")).toEqual(["admin"]);
     expect(LEAD_PERMISSIONS).toContain("unit.subunits.manage");
@@ -495,9 +495,9 @@ describe("permission vocabulary", () => {
       "device.full_access": "workzone",
       "work_zone.manage": "admin",
     });
-    expect(ROLE_PERMISSIONS.developer).toContain("work_session.configure");
-    expect(ROLE_PERMISSIONS.standard).not.toContain("work_session.configure");
+    // Phase 07.22 (D-02): every role configures its sessions; the module rows take it away per unit (ADR-0024).
     for (const role of OrgRole.options) {
+      expect(ROLE_PERMISSIONS[role], role).toContain("work_session.configure");
       if (role === "admin") expect(ROLE_PERMISSIONS[role]).toContain("work_zone.manage");
       else expect(ROLE_PERMISSIONS[role], role).not.toContain("work_zone.manage");
       // Relation-only: full access always comes from the person's own grain on one device.
@@ -607,7 +607,88 @@ describe("permission vocabulary", () => {
     expect(ROLE_PERMISSIONS.developer).toEqual(
       expect.arrayContaining(["device.pair", "work_session.create", "work_session.prompt"]),
     );
-    expect(ROLE_PERMISSIONS.standard).not.toContain("work_session.create");
+  });
+
+  it("Phase 07.22 (D-02, ADR-0057): Work Zone is on for the standard role; pairing a machine stays developer and up", () => {
+    expect(ROLE_SURFACES.standard).toEqual(["account", "chat", "bots", "workzone"]);
+    const workZone = [
+      "device.read",
+      "work_session.read",
+      "work_session.create",
+      "work_session.prompt",
+      "work_session.interrupt",
+      "work_session.configure",
+      "work_project.create",
+    ] as const;
+    expect(ROLE_PERMISSIONS.standard).toEqual(expect.arrayContaining([...workZone]));
+    expect(ROLE_PERMISSIONS.standard).not.toContain("device.pair");
+    // Relation-scoped and governance grains stay where they were: owners and creators by relation, admins by role.
+    for (const p of [
+      "device.use",
+      "device.update",
+      "device.revoke",
+      "device.maintain",
+      "device.full_access",
+      "work_session.approve",
+      "work_session.archive",
+      "work_session.visibility",
+      "work_zone.manage",
+    ] as const) {
+      expect(ROLE_PERMISSIONS.standard, p).not.toContain(p);
+    }
+    // DEVELOPER is exactly STANDARD + device.pair.
+    expect([...ROLE_PERMISSIONS.developer].sort()).toEqual(
+      [...ROLE_PERMISSIONS.standard, "device.pair"].sort(),
+    );
+    expect(new Set(ROLE_PERMISSIONS.developer).size).toBe(ROLE_PERMISSIONS.developer.length);
+    // No developer grain is removed: the developer role before Phase 07.22, pinned by hand.
+    const developerBefore0722: readonly Permission[] = [
+      "org.read",
+      "member.read",
+      "unit.read",
+      "channel.create",
+      "channel.read",
+      "channel.post",
+      "channel.members.add",
+      "bot.read",
+      "bot.create_personal",
+      "bot.internet",
+      "bot.tool.use",
+      "channel.mention_all",
+      "attachment.upload",
+      "ai_chat.use",
+      "ai_chat.web",
+      "ai_chat.share",
+      "ai_chat.share.read",
+      "ai_chat.manage",
+      "agent_card.approve",
+      "ai_chat.read",
+      "memory.read",
+      "connector.connect",
+      "vault.use",
+      "sandbox.use",
+      "sandbox.files",
+      "browser.use",
+      "browser.watch",
+      "browser.control",
+      "automation.create",
+      "record.watch",
+      "agent.message",
+      "dictation.use",
+      "hr.read",
+      "device.read",
+      "device.pair",
+      "work_session.read",
+      "work_session.create",
+      "work_session.prompt",
+      "work_session.interrupt",
+      "work_session.configure",
+    ];
+    for (const p of developerBefore0722) expect(ROLE_PERMISSIONS.developer, p).toContain(p);
+    for (const role of ["lead", "admin"] as const) {
+      for (const p of ROLE_PERMISSIONS.developer)
+        expect(ROLE_PERMISSIONS[role], `${role}: ${p}`).toContain(p);
+    }
   });
 
   it("every permission has a surface and a description", () => {

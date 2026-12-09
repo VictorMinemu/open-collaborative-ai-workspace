@@ -715,9 +715,11 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
 });
 
 describe("the projects index, the creatable parents and Project.teamProject (D-01, D-13 start rule, R5, R6)", () => {
+  let sam: TestClient;
   let billing = "";
 
   beforeAll(async () => {
+    ({ client: sam } = await invite(stack, victor, "sam@example.test", "Sam Standard", "standard"));
     billing = (await su.query("select id from app.org_units where name = 'Billing'")).rows[0].id as string;
     await ok(
       lena.request("POST", `/api/v1/work-projects/${billing}/repos`, { projectId: lenaMac.repo.docs }),
@@ -797,6 +799,11 @@ describe("the projects index, the creatable parents and Project.teamProject (D-0
       expect(on.status, JSON.stringify(on.body)).toBe(200);
     }
     await ok(dana.request("GET", "/api/v1/work-projects"));
+    // Phase 07.22 (D-02): a standard member has Work Zone: Sam (in no unit) sees what Dana sees outside a team.
+    const standard = await ok(sam.request("GET", "/api/v1/work-projects"));
+    expect(standard.teamProjects).toEqual([]);
+    expect(names(standard.personalRepos)).toEqual(["web-app"]);
+    expect(standard.viewerCan).toEqual({ create: false });
     expect(
       (await ok(eve.request("GET", "/api/v1/work-projects"))).teamProjects.map((p: { id: string }) => p.id),
     ).not.toContain(billing);

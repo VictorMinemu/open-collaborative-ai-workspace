@@ -291,8 +291,15 @@ describe("refused and passthrough commands (Task 2, D-13)", () => {
       "standard",
     );
     // Explicit access (07.9-03, D-06): Stan sees the session as a fellow member of a team project its repo is linked
-    // to, so his role (no work_session.prompt), not a missing audience, is what refuses him. Sam (a grantee above)
-    // joins too and keeps his grant.
+    // to, so an explicit deny on work_session.prompt (since 07.22 D-02 the standard role holds the grain), not a
+    // missing audience, is what refuses him. Sam (a grantee above) joins too and keeps his grant.
+    const deny = await admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: stanId,
+      permission: "work_session.prompt",
+      effect: "deny",
+    });
+    expect(deny.status, JSON.stringify(deny.body)).toBe(200);
     const adminId = (await su.query("select id from auth.user where email = $1", [ADMIN.email])).rows[0]
       .id as string;
     const { unitId } = await createTeamProject(stack, admin, {

@@ -900,10 +900,27 @@ describe("every inactive reason, in PD-05's order (D-02, D-16, Pitfall 10)", () 
     }
   });
 
-  it("sponsor_not_allowed (a role without work_session.create)", async () => {
-    await su.query("update app.org_members set role = 'standard' where user_id = $1", [samId]);
+  it("sponsor_not_allowed (the sponsor is denied work_session.create)", async () => {
+    // Phase 07.22 (D-02): every role holds the grain, so the refusal comes from an explicit deny on exactly it.
+    const deny = await ok(
+      victor.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: samId,
+        permission: "work_session.create",
+        effect: "deny",
+      }),
+    );
     try {
       expect(await statusOf(scoutId)).toEqual({ active: false, reason: "sponsor_not_allowed" });
+    } finally {
+      await ok(victor.request("DELETE", `/api/v1/permission-rules/${deny.id as string}`));
+    }
+  });
+
+  it("a sponsor demoted to standard keeps the profile active (D-02: demotion no longer revokes Work Zone)", async () => {
+    await su.query("update app.org_members set role = 'standard' where user_id = $1", [samId]);
+    try {
+      expect((await statusOf(scoutId)).active).toBe(true);
     } finally {
       await su.query("update app.org_members set role = 'developer' where user_id = $1", [samId]);
     }
