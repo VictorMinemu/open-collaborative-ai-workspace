@@ -2,6 +2,15 @@ import type { OrgUnit, UnitPersonPreview } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
+  CreateKindChoice,
+  createKindChoices,
+  createMenuKinds,
+  parentChoiceItems,
+  UnitActionsMenu,
+  UnitDialogsProvider,
+} from "../organization/unit-dialogs";
+import { buildTree, canCreateInside } from "../organization/unit-meta";
+import {
   groupTeams,
   leadLabel,
   matchesTeam,
@@ -12,8 +21,9 @@ import {
   teamCaption,
   teamRowLabel,
 } from "./model";
+import { newTeamTarget } from "./new-team-dialog";
 import { TeamRow } from "./team-row";
-import { TeamsBody } from "./teams-page";
+import { NewTeamButton, TeamsBody } from "./teams-page";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: unknown } & Record<string, unknown>) => (
@@ -261,5 +271,95 @@ describe("TeamsBody (UI-SPEC § 3.1, § 3.3)", () => {
     const failed = body({ units: undefined, isError: true });
     expect(failed).toContain('data-testid="server-unreachable"');
     expect(text(failed)).toContain("Couldn't load teams.");
+  });
+});
+
+describe("creating a team (D-03, D-13, R8)", () => {
+  const lead = (u: OrgUnit): OrgUnit => ({ ...u, viewerCan: [...u.viewerCan, "unit.subunits.manage"] });
+  const admin = (u: OrgUnit): OrgUnit => ({ ...u, viewerCan: [...u.viewerCan, "unit.manage"] });
+
+  it("canCreateInside: unit.manage or unit.subunits.manage on a team or department", () => {
+    expect(canCreateInside(web)).toBe(false);
+    expect(canCreateInside(lead(web))).toBe(true);
+    expect(canCreateInside(admin(engineering))).toBe(true);
+    expect(canCreateInside(lead(portal))).toBe(false);
+    expect(canCreateInside(admin(portal))).toBe(false);
+  });
+
+  it("offers the kinds the parent may hold: a team holds teams, a department or the top level departments", () => {
+    expect(createKindChoices(web)).toEqual(["team"]);
+    expect(createKindChoices(engineering)).toEqual(["team", "department"]);
+    expect(createKindChoices(null)).toEqual(["department"]);
+  });
+
+  it("lists the units the viewer may create in, plus the top level only for org-level unit.manage", () => {
+    const units = [lead(web), engineering, lead(sales), marketing];
+    const tree = buildTree(units);
+    const choices = units.filter(canCreateInside);
+    const items = parentChoiceItems({ units: choices, topLevel: false }, "Acme", tree.byId);
+    expect(items.map((i) => i.label)).toEqual(["Sales & Marketing", "Web"]);
+    expect(items.find((i) => i.label === "Web")?.trail).toBe("Engineering");
+    const withTop = parentChoiceItems({ units: choices, topLevel: true }, "Acme", tree.byId);
+    expect(withTop[0]).toMatchObject({ value: null, label: "Top level of Acme" });
+  });
+
+  it("renders the Team / Department choice with the parent's allowed kinds", () => {
+    const both = html(<CreateKindChoice value="team" allowed={["team", "department"]} onChange={() => {}} />);
+    expect(both).toContain('role="radiogroup"');
+    expect(text(both)).toContain("Team — People who work together.");
+    expect(text(both)).toContain("Department — A group of teams.");
+    expect(both).toMatch(/aria-checked="true"[^>]*data-kind="team"|data-kind="team"[^>]*aria-checked="true"/);
+    const teamOnly = html(<CreateKindChoice value="team" allowed={["team"]} onChange={() => {}} />);
+    expect(teamOnly).toMatch(/data-kind="department"[^>]*disabled=""|disabled=""[^>]*data-kind="department"/);
+  });
+
+  it("UnitActionsMenu: subunits.manage alone offers create inside only; unit.manage is unchanged", () => {
+    expect(createMenuKinds(lead(engineering), ["department", "team", "project"])).toEqual({
+      create: ["department", "team"],
+      manage: false,
+    });
+    expect(createMenuKinds(admin(engineering), ["department", "team", "project"])).toEqual({
+      create: ["department", "team", "project"],
+      manage: true,
+    });
+    expect(createMenuKinds(engineering, ["department", "team", "project"])).toEqual({
+      create: [],
+      manage: false,
+    });
+
+    const render = (u: OrgUnit) => {
+      const tree = buildTree([u]);
+      const node = tree.byId.get(u.id);
+      if (!node) throw new Error("no node");
+      return html(
+        <UnitDialogsProvider tree={tree} onCreated={() => {}} onMoved={() => {}} onDeleted={() => {}}>
+          <UnitActionsMenu unit={node} createKinds={["team"]} />
+        </UnitDialogsProvider>,
+      );
+    };
+    expect(render(web)).not.toContain('data-testid="unit-menu"');
+    expect(render(lead(web))).toContain('data-testid="unit-menu"');
+  });
+
+  it("New team shows when the viewer may create somewhere, preferring a unit they lead", () => {
+    expect(newTeamTarget([web, engineering], false)).toBeNull();
+    const asAdmin = newTeamTarget([], true);
+    expect(asAdmin).toMatchObject({ parent: null, kind: "department", parentChoices: { topLevel: true } });
+    const ledWeb = { ...lead(web), viewerIsLead: true };
+    const asLead = newTeamTarget([engineering, ledWeb, lead(support)], false);
+    expect(asLead?.parent?.id).toBe(web.id);
+    expect(asLead?.kind).toBe("team");
+    expect(asLead?.parentChoices.units.map((u) => u.name)).toEqual(["Support", "Web"]);
+    expect(asLead?.parentChoices.topLevel).toBe(false);
+    const adminWithUnits = newTeamTarget([admin(engineering), web], true);
+    expect(adminWithUnits?.parent?.id).toBe(engineering.id);
+    expect(adminWithUnits?.kind).toBe("team");
+  });
+
+  it("the header button keeps its name as a 44 px icon button on phones", () => {
+    const out = html(<NewTeamButton onClick={() => {}} />);
+    expect(out).toContain('data-testid="new-team"');
+    expect(out).toContain('aria-label="New team"');
+    expect(out).toContain("max-sm:size-11");
   });
 });

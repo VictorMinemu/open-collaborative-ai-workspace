@@ -141,3 +141,15 @@ export function ancestorsOf(unit: OrgUnit, byId: Map<string, OrgUnit>): OrgUnit[
 
 export const canManageUnit = (u: OrgUnit) => u.viewerCan.includes("unit.manage");
 export const canStaffUnit = (u: OrgUnit) => u.viewerCan.includes("unit.members.manage");
+
+/**
+ * The viewer may create a team or department inside `u` (07.22 D-03, R8): `unit.manage` (admins), or
+ * `unit.subunits.manage` (leads on the units they lead and below). Only teams and departments hold sub-teams; the API
+ * decides every create again.
+ */
+export function canCreateInside(u: OrgUnit): boolean {
+  return (
+    (u.kind === "team" || u.kind === "department") &&
+    (u.viewerCan.includes("unit.manage") || u.viewerCan.includes("unit.subunits.manage"))
+  );
+}

@@ -10,7 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useUnits, useUnitsLive } from "@/lib/org-queries";
+import { useCan } from "@/lib/permissions";
 import { groupTeams, matchesTeam, SEARCH_THRESHOLD, TEAMS_COPY, type TeamItem, teamsCount } from "./model";
+import { NewTeamProvider, newTeamTarget, useNewTeam } from "./new-team-dialog";
 import { TeamRow } from "./team-row";
 
 /**
@@ -20,19 +22,55 @@ import { TeamRow } from "./team-row";
 export function TeamsPage() {
   const units = useUnits();
   useUnitsLive();
+  const list = units.data?.units ?? NO_UNITS;
+  return (
+    <NewTeamProvider units={list}>
+      <TeamsPageContent
+        units={units.data?.units}
+        isError={units.isError}
+        retrying={units.isFetching}
+        onRetry={() => void units.refetch()}
+      />
+    </NewTeamProvider>
+  );
+}
+
+const NO_UNITS: readonly OrgUnit[] = [];
+
+function TeamsPageContent({
+  units,
+  isError,
+  retrying,
+  onRetry,
+}: {
+  units: readonly OrgUnit[] | undefined;
+  isError: boolean;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  const canCreateTop = useCan("unit.manage");
+  const target = useMemo(() => newTeamTarget(units ?? NO_UNITS, canCreateTop), [units, canCreateTop]);
+  const newTeam = useNewTeam(target);
   const [query, setQuery] = useState("");
+  const hasTeams = units?.some((u) => u.kind !== "project") ?? false;
 
   return (
     <div data-testid="teams-page" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <PageHeader title={TEAMS_COPY.title} icon={<UsersRound />} description={TEAMS_COPY.description} />
+      <PageHeader
+        title={TEAMS_COPY.title}
+        icon={<UsersRound />}
+        description={TEAMS_COPY.description}
+        // The empty organization shows the primary New team in its place.
+        actions={newTeam && hasTeams ? <NewTeamButton onClick={newTeam} /> : null}
+      />
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <TeamsBody
-          units={units.data?.units}
-          isError={units.isError}
-          retrying={units.isFetching}
-          onRetry={() => void units.refetch()}
-          canCreate={false}
-          onNewTeam={() => {}}
+          units={units}
+          isError={isError}
+          retrying={retrying}
+          onRetry={onRetry}
+          canCreate={newTeam !== null}
+          onNewTeam={newTeam ?? (() => {})}
           query={query}
           onQueryChange={setQuery}
         />
