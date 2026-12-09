@@ -208,8 +208,6 @@ export function createWorkSessionModule(
   // team project is created only on the device's success.
   const projectHandler = createDeviceProjectHandler({ core, perms, hub });
   hub.setProjectHandler(projectHandler);
-  // 07.22-12 (D-21, Pitfall 1): a creation its device never answered ends `expired` at its expiry, its command closed.
-  core.jobs.work("work_project.creation_expire", (data) => projectHandler.expireCreation(data));
   // 07.11 (D-02, PD-03): the org's runtime updates level reaches the device module only through this source.
   hub.setRuntimePolicySource(async (tx) => (await loadWorkZonePolicy(tx)).runtimeUpdates);
 
@@ -312,6 +310,9 @@ export function createWorkSessionModule(
       registerWorkSessionRoutes(app, core, hub, service);
       registerProjectRoutes(app, core, perms);
       // 07.22 (D-07): `POST /work-projects/creations`, a creation's state, and where the viewer may create.
+      // 07.22-12 (D-21, Pitfall 1): a creation its device never answered ends `expired` at its expiry, its command
+      // closed. Registered with the routes (once per app), not when a module object is built.
+      core.jobs.work("work_project.creation_expire", (data) => projectHandler.expireCreation(data));
       registerProjectCreationRoutes(
         app,
         core,
