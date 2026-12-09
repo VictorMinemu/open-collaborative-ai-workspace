@@ -276,3 +276,84 @@ describe("GET /api/v1/agents/personal: the caller's agents, colours, unread chat
     for (const a of gallery.agents as Json[]) expect(a.color).toBe(defaultAgentColor(a.id));
   });
 });
+
+describe("/api/v1/me tells the navigation whether to show Agent (D-01, R1)", () => {
+  it("Sam: two agents, the default cap, may create, two chats with something unread; every other field intact", async () => {
+    const me = await ok(sam.request("GET", "/api/v1/me"));
+    expect(me.personalAgents).toEqual({ count: 2, max: 3, canCreate: true, unreadChats: 2 });
+    expect(me.user).toMatchObject({ id: samId, email: "sam@example.test" });
+    expect(me.organization).toMatchObject({ id: orgId });
+    // Nobody else's agents count: the admin and Mo have none.
+    expect((await ok(admin.request("GET", "/api/v1/me"))).personalAgents).toEqual({
+      count: 0,
+      max: 3,
+      canCreate: true,
+      unreadChats: 0,
+    });
+  });
+
+  it("a cap of 0 and no agent → the entry is hidden ({ count 0, max 0 }); Sam keeps his agents", async () => {
+    await su.query(
+      `insert into app.bot_policies (organization_id, max_personal_bots_per_user) values ($1, 0)
+       on conflict (organization_id) do update set max_personal_bots_per_user = 0`,
+      [orgId],
+    );
+    try {
+      expect((await ok(mo.request("GET", "/api/v1/me"))).personalAgents).toEqual({
+        count: 0,
+        max: 0,
+        canCreate: false,
+        unreadChats: 0,
+      });
+      expect((await ok(sam.request("GET", "/api/v1/me"))).personalAgents).toMatchObject({
+        count: 2,
+        max: 0,
+        canCreate: false,
+      });
+    } finally {
+      await su.query("delete from app.bot_policies where organization_id = $1", [orgId]);
+    }
+  });
+});
+
+describe("the owner picks the agent's colour (D-08, R11; T-07.23-11-03)", () => {
+  const storedColor = async (id: string) =>
+    (await su.query("select color from app.agents where id = $1", [id])).rows[0].color as string | null;
+
+  it("Sam sets Nova's colour: the DTO, the switcher and the row carry the key; the audit names the field", async () => {
+    const picked = defaultAgentColor(novaId) === "rose" ? "sky" : "rose";
+    const dto = await ok(sam.request("PATCH", `/api/v1/agents/${novaId}`, { color: picked }));
+    expect(dto.color).toBe(picked);
+    expect(await storedColor(novaId)).toBe(picked);
+    expect((await personalOf(sam)).bots.find((b: Json) => b.id === novaId).color).toBe(picked);
+    expect((await ok(sam.request("GET", `/api/v1/agents/${novaId}`))).color).toBe(picked);
+    const [audit] = (
+      await su.query(
+        "select metadata from app.audit_events where action = 'agent.updated' and resource_id = $1 order by occurred_at desc limit 1",
+        [novaId],
+      )
+    ).rows;
+    expect(audit.metadata.changed).toEqual(["color"]);
+  });
+
+  it("an unknown key or null is 400 and changes nothing", async () => {
+    const before = await storedColor(novaId);
+    expect((await sam.request("PATCH", `/api/v1/agents/${novaId}`, { color: "pink" })).status).toBe(400);
+    expect((await sam.request("PATCH", `/api/v1/agents/${novaId}`, { color: null })).status).toBe(400);
+    expect(await storedColor(novaId)).toBe(before);
+  });
+
+  it("someone else never changes it: another member 404, an admin (governance) 403", async () => {
+    const before = await storedColor(novaId);
+    const other = before === "amber" ? "emerald" : "amber";
+    expect((await val.request("PATCH", `/api/v1/agents/${novaId}`, { color: other })).status).toBe(404);
+    expect((await admin.request("PATCH", `/api/v1/agents/${novaId}`, { color: other })).status).toBe(403);
+    expect(await storedColor(novaId)).toBe(before);
+    // A team bot's colour follows bot.configure: the admin may, a developer may not.
+    expect((await ok(admin.request("PATCH", `/api/v1/agents/${teamBotId}`, { color: other }))).color).toBe(
+      other,
+    );
+    expect((await val.request("PATCH", `/api/v1/agents/${teamBotId}`, { color: "slate" })).status).toBe(403);
+    expect(await storedColor(teamBotId)).toBe(other);
+  });
+});
