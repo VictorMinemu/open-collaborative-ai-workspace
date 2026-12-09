@@ -797,6 +797,16 @@ function parseTime(value: string | undefined): number | undefined {
 /** The AI chat conversation kind (06-10, P-10): flat like a DM, several participants like a channel. */
 const AI_CHAT = "ai_chat";
 
+/**
+ * A person's private chat with the bot, mapped as a direct conversation (D-04; 07.23 D-02, Pitfall 1): flat, the
+ * conversation history, and one OpenClaw session per conversation id. `dm` is the bot's DM; `agent_chat` one of the
+ * owner's other chats with it, each its own session (its own context). A mirror of `PRIVATE_BOT_CHAT_KINDS` in
+ * `packages/contracts/src/conversation-kinds.ts` (the plugin does not import `@ocw/contracts`); a group DM keeps its
+ * channel-like mapping.
+ */
+const DIRECT_KINDS: ReadonlySet<string> = new Set(["dm", "agent_chat"]);
+const AGENT_CHAT = "agent_chat";
+
 export function mapMention(
   event: AgentMentionEvent,
   bot: CellAgent | undefined,
@@ -810,7 +820,8 @@ export function mapMention(
     taskTurn?: boolean;
   } = {},
 ): MappedMention {
-  const direct = event.conversation.kind === "dm";
+  const direct = DIRECT_KINDS.has(event.conversation.kind);
+  const agentChat = event.conversation.kind === AGENT_CHAT;
   const aiChat = event.conversation.kind === AI_CHAT;
   // In a DM or an AI chat `thread.rootMessageId` is the message itself (schema unchanged); the reply is flat.
   const threadRootId = direct || aiChat ? null : event.thread.rootMessageId;
@@ -830,15 +841,19 @@ export function mapMention(
   const chainHuman = opts.onBehalfOf ?? event.origin?.onBehalfOf;
   const requester = chainHuman ? sanitizeName(chainHuman.displayName) : undefined;
   const askerName = requester ?? sanitizeName(author.displayName);
-  const conversationLabel = direct
-    ? `Direct chat with ${sanitizeName(author.displayName)}`
-    : aiChat
-      ? event.conversation.name
-        ? `AI chat “${sanitizeName(event.conversation.name).replace(/[“”"]/gu, "")}”`
-        : "AI chat"
-      : event.conversation.name
-        ? `#${sanitizeName(event.conversation.name)}`
-        : event.conversation.id;
+  const conversationLabel = agentChat
+    ? event.conversation.name
+      ? `Agent chat “${sanitizeName(event.conversation.name).replace(/[“”"]/gu, "")}”`
+      : "Agent chat"
+    : direct
+      ? `Direct chat with ${sanitizeName(author.displayName)}`
+      : aiChat
+        ? event.conversation.name
+          ? `AI chat “${sanitizeName(event.conversation.name).replace(/[“”"]/gu, "")}”`
+          : "AI chat"
+        : event.conversation.name
+          ? `#${sanitizeName(event.conversation.name)}`
+          : event.conversation.id;
   const filesOf = attachmentNamesByMessage(turn);
   const history = event.threadHistory.map((line) => ({
     id: line.id,
