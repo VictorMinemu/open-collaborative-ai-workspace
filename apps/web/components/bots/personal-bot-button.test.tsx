@@ -52,7 +52,7 @@ describe("openCreatedPersonalAgent (07.23, D-01)", () => {
   it("encodes the ids as path segments", async () => {
     const navigate = vi.fn();
     await openCreatedPersonalAgent(new QueryClient(), navigate, {
-      agent: { id: "a/b", name: "X" },
+      agent: { id: "a/b" },
       dmId: "c?d",
     });
     expect(navigate).toHaveBeenCalledWith("/agent/a%2Fb/c/c%3Fd");
