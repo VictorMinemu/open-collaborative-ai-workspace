@@ -2217,7 +2217,7 @@ Plans:
 - [ ] 07.23-11-PLAN.md — W3: personal agents API + `/me.personalAgents`, colour on DTOs and updates, bot delete/disable keep agent chats
 - [ ] 07.23-12-PLAN.md — W4: search over agent chats (titles, content, archived) and the ⌘K overview section
 - [ ] 07.23-13-PLAN.md — W3: automations "A new chat each run" (`dm_delivery`), default for new personal automations, inbound/escalation/approval sweep
-- [ ] 07.23-14-PLAN.md — W3: plugin `ocw_chat_open` tool (thin caller, guard, registration)
+- [x] 07.23-14-PLAN.md — W3: plugin `ocw_chat_open` tool (thin caller, guard, registration) (evidence: `07.23-14-SUMMARY.md`, merged `93126e2d`)
 - [ ] 07.23-15-PLAN.md — W8: the kind-switch guard test with a reasoned allowlist (D-16)
 - [ ] 07.23-16-PLAN.md — W4: origin per turn and per bot message (every trigger, run anchors)
 - [ ] 07.23-17-PLAN.md — W4: automatic title + emoji after the first exchange via `runOneShot`, metered to the owner, owner wins
