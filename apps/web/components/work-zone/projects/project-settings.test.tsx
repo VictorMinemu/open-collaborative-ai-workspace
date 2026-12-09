@@ -18,7 +18,7 @@ import {
 } from "./project-naming-rule";
 import { ProjectReposBody, REPOS_COPY, unlinkConsequence } from "./project-repos-section";
 import { ProjectSessionsBody, SESSIONS_COPY } from "./project-sessions";
-import { ProjectSettingsLayout, readOnlySettings, SETTINGS_COPY } from "./project-settings";
+import { ProjectSettingsLayout, projectLeadName, readOnlySettings, SETTINGS_COPY } from "./project-settings";
 import { ProjectTeamsBody, TEAMS_COPY } from "./project-teams-section";
 import { ListError } from "./settings-list";
 
@@ -55,6 +55,8 @@ const DESIGN = "01a11635-d6e7-7c87-9f17-0000000000e2";
 const REPO = "01a11635-d6e7-7c87-9f17-0000000000b1";
 const REPO2 = "01a11635-d6e7-7c87-9f17-0000000000b2";
 const DEVICE = "01a11635-d6e7-7c87-9f17-0000000000c1";
+const ANA = "01a11635-d6e7-7c87-9f17-0000000000a1";
+const LEA = "01a11635-d6e7-7c87-9f17-0000000000a2";
 
 const EDITOR = { manage: true, assignTeams: true, members: true, open: true };
 const READER = { manage: false, assignTeams: false, members: false, open: true };
@@ -113,8 +115,18 @@ describe("the Settings tab sections (UI-SPEC § 4.3)", () => {
     const layout = html(
       <ProjectSettingsLayout project={reader} defaultSwitch={null} people={null} teams={null} repos={null} />,
     );
-    expect(text(layout)).toContain(SETTINGS_COPY.readOnly);
-    expect(SETTINGS_COPY.readOnly).toBe("Only project leads and admins change these settings.");
+    // P5: the line names whom to ask; without a lead it names admins only.
+    expect(text(layout)).toContain("Only admins change these settings.");
+    const named = html(
+      <ProjectSettingsLayout
+        project={{ ...reader, leads: [{ userId: ANA, displayName: "Ana Ruiz" }] }}
+        defaultSwitch={null}
+        people={null}
+        teams={null}
+        repos={null}
+      />,
+    );
+    expect(text(named)).toContain("Only Ana Ruiz and admins change these settings.");
     // A project lead may not assign teams (that is the parent's) but changes the rest: not read-only.
     expect(readOnlySettings(detail({ viewerCan: { ...EDITOR, assignTeams: false } }))).toBe(false);
     expect(
@@ -129,7 +141,49 @@ describe("the Settings tab sections (UI-SPEC § 4.3)", () => {
           />,
         ),
       ),
-    ).not.toContain(SETTINGS_COPY.readOnly);
+    ).not.toContain("change these settings");
+  });
+
+  it("names the first lead who is not the viewer, and tells read-only viewers whom to ask (P5)", () => {
+    const leads = [
+      { userId: ANA, displayName: "Ana Ruiz" },
+      { userId: LEA, displayName: "Lea Park" },
+    ];
+    expect(projectLeadName({ leads }, null)).toBe("Ana Ruiz");
+    expect(projectLeadName({ leads }, ANA)).toBe("Lea Park");
+    expect(projectLeadName({ leads: [] }, null)).toBeNull();
+    expect(projectLeadName({}, null)).toBeNull();
+    expect(SETTINGS_COPY.readOnly("Ana Ruiz")).toBe("Only Ana Ruiz and admins change these settings.");
+    expect(SETTINGS_COPY.readOnly(null)).toBe("Only admins change these settings.");
+    expect(SETTINGS_COPY.askPeople("Ana Ruiz")).toBe("Ask Ana Ruiz to add people.");
+    expect(SETTINGS_COPY.askPeople(null)).toBe("Ask an admin to add people.");
+    expect(SETTINGS_COPY.askTeam("Ana Ruiz")).toBe("Ask Ana Ruiz to add a team.");
+    expect(SETTINGS_COPY.askTeam(null)).toBe("Ask an admin to add a team.");
+
+    const reader = detail({ viewerCan: READER });
+    const teams = text(
+      html(
+        <ProjectTeamsBody
+          project={reader}
+          readOnlyHint={SETTINGS_COPY.askTeam("Ana Ruiz")}
+          onAssign={noop}
+          onRemove={noop}
+        />,
+      ),
+    );
+    expect(teams).toContain("Ask Ana Ruiz to add a team.");
+    expect(teams).not.toContain(TEAMS_COPY.description(reader.name));
+    // Whoever may add teams keeps the description and gets the action, never the hint.
+    const editor = html(
+      <ProjectTeamsBody
+        project={detail()}
+        readOnlyHint={SETTINGS_COPY.askTeam("Ana Ruiz")}
+        onAssign={noop}
+        onRemove={noop}
+      />,
+    );
+    expect(text(editor)).not.toContain("Ask Ana Ruiz");
+    expect(text(editor)).toContain("Add team");
   });
 
   it("orders Access, New sessions, People, Teams, Repositories", () => {
@@ -199,14 +253,13 @@ describe("the Settings tab sections (UI-SPEC § 4.3)", () => {
   it("empty lists say what to do (editors) or only the fact (others)", () => {
     const empty = detail({ teams: [], repos: [] });
     const markup = text(sections(empty));
-    expect(markup).toContain(
-      "No teams assigned. Assign one so its people join without being added one by one.",
-    );
+    expect(markup).toContain("No teams yet. Add one so its people join without being added one by one.");
     expect(markup).toContain("No repositories linked. Link one from a device you can use.");
     const other = text(sections({ ...empty, viewerCan: READER }));
     expect(other).toContain(TEAMS_COPY.emptyOther);
     expect(other).toContain(REPOS_COPY.emptyOther);
-    expect(other).not.toContain("Assign one");
+    expect(other).not.toContain("Add one");
+    expect(other).toContain("No teams yet.");
   });
 
   it("repository rows read '{device} ● Online · ⑂ {branch}' with the branch in mono, and never a path", () => {
@@ -283,7 +336,8 @@ describe("the dialogs (UI-SPEC § 4.4)", () => {
     expect(unlinkConsequence(0, "Ana's MacBook")).toBe("It has no sessions.");
   });
 
-  it("assign: units with their counts, 'No team matches' for a miss, 'Every team is already assigned' otherwise", () => {
+  it("add teams: units with their counts, 'No team matches' for a miss, 'Every team is already in it' otherwise", () => {
+    expect(ASSIGN_COPY.title("Portal")).toBe("Add teams to Portal");
     const teams = detail().teams;
     const rows = html(
       <AssignableList
@@ -297,7 +351,9 @@ describe("the dialogs (UI-SPEC § 4.4)", () => {
       />,
     );
     expect(rows).toContain(`data-testid="assign-team-option-${WEB}"`);
-    expect(rows).toContain('aria-label="Assign Web, Team · 8 people"');
+    expect(rows).toContain('aria-label="Add Web, Team · 8 people"');
+    // Each row's action reads "Add" (UI-SPEC § 8).
+    expect(rows.match(/>Add</g)).toHaveLength(teams.length);
     const miss = text(
       html(
         <AssignableList
@@ -326,6 +382,18 @@ describe("the dialogs (UI-SPEC § 4.4)", () => {
       ),
     );
     expect(all).toBe(ASSIGN_COPY.allAssigned);
+    expect(ASSIGN_COPY.allAssigned).toBe("Every team you can add is already in this project.");
+    // UI-SPEC § 8, P3: "assign" never reaches a member-facing surface.
+    expect(
+      Object.values(ASSIGN_COPY)
+        .map((v) => (typeof v === "function" ? v("X", "Y") : v))
+        .join(" "),
+    ).not.toMatch(/assign/i);
+    expect(
+      Object.values(TEAMS_COPY)
+        .map((v) => (typeof v === "function" ? v("X", "Y") : v))
+        .join(" "),
+    ).not.toMatch(/assign/i);
   });
 
   it("link: grouped by device, names only; a repository in another project is shown where it is and disabled", () => {

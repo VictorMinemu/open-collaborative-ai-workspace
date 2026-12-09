@@ -5,7 +5,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { chosenParent, NEW_PROJECT_COPY, parentLabel } from "./new-project-dialog";
 import { repoCount, teamCaption, trailText } from "./project-labels";
-import { NO_ACCESS_COPY, ProjectNoAccess } from "./project-page";
+import {
+  addActionsLabel,
+  NO_ACCESS_COPY,
+  PROJECT_ACTIONS_COPY,
+  ProjectHeaderActions,
+  ProjectNoAccess,
+} from "./project-page";
 import {
   NewSessionAction,
   newSessionTarget,
@@ -387,7 +393,60 @@ describe("New session on a project", () => {
   });
 });
 
+describe("the project header: Add people and Add team (D-15, UI-SPEC § 5.1)", () => {
+  const ALL = { manage: true, assignTeams: true, members: true };
+  const header = (viewerCan: WorkProjectDetail["viewerCan"]) =>
+    html(
+      <ProjectHeaderActions
+        project={detail({ viewerCan })}
+        onAddPeople={noop}
+        onAddTeam={noop}
+        newSession={<button type="button" data-testid="project-new-session" />}
+      />,
+    );
+
+  it("with both rights: Add people, Add team, then New session last; one phone button for both", () => {
+    const out = header(ALL);
+    expect(out).toContain('data-testid="project-add-people"');
+    expect(out).toContain('data-testid="project-add-team"');
+    const order = ["project-add-people", "project-add-team", "project-new-session"].map((id) =>
+      out.indexOf(`data-testid="${id}"`),
+    );
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(out.indexOf('data-testid="project-add-menu"')).toBeLessThan(
+      out.indexOf('data-testid="project-new-session"'),
+    );
+    expect(out).toMatch(
+      /data-testid="project-add-menu"[^>]*aria-label="Add people or teams"|aria-label="Add people or teams"[^>]*data-testid="project-add-menu"/,
+    );
+    expect(text(out)).toContain("Add people");
+    expect(text(out)).toContain("Add team");
+  });
+
+  it("names the phone button after the one action the viewer has", () => {
+    expect(addActionsLabel({ members: true, assignTeams: true })).toBe(PROJECT_ACTIONS_COPY.both);
+    expect(addActionsLabel({ members: true, assignTeams: false })).toBe("Add people");
+    expect(addActionsLabel({ members: false, assignTeams: true })).toBe("Add team");
+    expect(addActionsLabel({ members: false, assignTeams: false })).toBeNull();
+    const people = header({ ...ALL, assignTeams: false });
+    expect(people).toContain('data-testid="project-add-people"');
+    expect(people).not.toContain('data-testid="project-add-team"');
+    expect(people).toMatch(/aria-label="Add people"/);
+    expect(people).not.toContain("Add people or teams");
+  });
+
+  it("without either right: only New session (the API decides, never a role check)", () => {
+    const out = header({ manage: true, assignTeams: false, members: false });
+    for (const id of ["project-add-people", "project-add-team", "project-add-menu"]) {
+      expect(out).not.toContain(`data-testid="${id}"`);
+    }
+    expect(out).toContain('data-testid="project-new-session"');
+  });
+});
+
 describe("no access", () => {
+  // U-6, T-07.9-11-01: this page answers outsiders and unknown ids alike, so it names nobody (naming a lead would
+  // reveal that the project exists). Everyone who may add people opens the full page instead (D-15).
   it("is one state for forbidden and unknown ids, with Back to projects", () => {
     const out = html(<ProjectNoAccess />);
     expect(text(out)).toContain(NO_ACCESS_COPY.title);

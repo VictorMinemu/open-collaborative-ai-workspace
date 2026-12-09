@@ -24,18 +24,20 @@ import { teamRowCaption } from "./project-labels";
 import { ListError, ListSkeleton } from "./settings-list";
 
 export const ASSIGN_COPY = {
-  title: (project: string) => `Assign teams to ${project}`,
+  title: (project: string) => `Add teams to ${project}`,
   description: "Their people get access to the project and to sessions visible to the project.",
   search: "Search teams and departments",
   noMatch: (q: string) => `No team matches “${q}”`,
-  allAssigned: "Every team is already assigned",
+  allAssigned: "Every team you can add is already in this project.",
   error: "Couldn't load teams.",
   done: "Done",
-  assigned: (team: string, project: string) => `${team} assigned to ${project}`,
+  added: (team: string, project: string) => `${team} added to ${project}`,
+  rowLabel: (team: string, caption: string) => `Add ${team}, ${caption}`,
+  add: "Add",
 } as const;
 
 /**
- * Assign teams and departments to a project (UI-SPEC § 4.4, the `AddGrantDialog` look). The list is the API's: the
+ * Add teams and departments to a project (UI-SPEC § 4.4 and § 8, the `AddGrantDialog` look). The list is the API's: the
  * units the viewer may assign and that are not assigned yet (D-14), never projects. One click assigns with a toast and
  * the dialog stays open for more; Done closes it.
  */
@@ -92,7 +94,7 @@ export function AssignTeamsDialog({
             onAssign={(team) => {
               setPendingId(team.id);
               assign.mutate(team.id, {
-                onSuccess: (p) => toast.success(ASSIGN_COPY.assigned(team.name, p.name)),
+                onSuccess: (p) => toast.success(ASSIGN_COPY.added(team.name, p.name)),
                 onError: (err) => toast.error(errorMessage(err)),
                 onSettled: () => setPendingId(null),
               });
@@ -146,7 +148,7 @@ export function AssignableList({
             type="button"
             disabled={pendingId !== null}
             data-testid={`assign-team-option-${t.id}`}
-            aria-label={`Assign ${t.name}, ${teamRowCaption(t)}`}
+            aria-label={ASSIGN_COPY.rowLabel(t.name, teamRowCaption(t))}
             className="flex min-h-12 w-full items-center gap-3 rounded-lg px-2 py-2 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:cursor-wait max-md:min-h-14"
             onClick={() => onAssign(t)}
           >
@@ -157,7 +159,13 @@ export function AssignableList({
               </span>
               <span className="truncate text-muted-foreground text-xs">{teamRowCaption(t)}</span>
             </span>
-            {pendingId === t.id ? <Spinner className="shrink-0 text-muted-foreground" /> : null}
+            {pendingId === t.id ? (
+              <Spinner className="shrink-0 text-muted-foreground" />
+            ) : (
+              <span aria-hidden className="shrink-0 font-medium text-primary text-sm">
+                {ASSIGN_COPY.add}
+              </span>
+            )}
           </button>
         </li>
       ))}
