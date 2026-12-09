@@ -2220,7 +2220,7 @@ Plans:
 - [x] 07.23-14-PLAN.md — W3: plugin `ocw_chat_open` tool (thin caller, guard, registration) (evidence: `07.23-14-SUMMARY.md`, merged `93126e2d`)
 - [ ] 07.23-15-PLAN.md — W8: the kind-switch guard test with a reasoned allowlist (D-16)
 - [ ] 07.23-16-PLAN.md — W4: origin per turn and per bot message (every trigger, run anchors)
-- [ ] 07.23-17-PLAN.md — W4: automatic title + emoji after the first exchange via `runOneShot`, metered to the owner, owner wins
+- [x] 07.23-17-PLAN.md — W4: automatic title + emoji after the first exchange via `runOneShot`, metered to the owner, owner wins (evidence: `07.23-17-SUMMARY.md`, merged `28548dab`)
 - [ ] 07.23-18-PLAN.md — W4: WEB TRACER: nav entry, `/agent` routes, section layout and states, `PrivateBotChatView`, New chat, query layer, first e2e
 - [ ] 07.23-19-PLAN.md — W5: Stop API: route, who may stop, `stopped_at` refusals in claim/liveTurn/findTurn, typing/activity cleared, task/chain stopped, audit
 - [ ] 07.23-20-PLAN.md — W5: origin names per viewer through the owning modules (`core.originNames`), `GET /origins`
