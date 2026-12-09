@@ -79,6 +79,7 @@ import { createRecordWrites, createWatchedModule } from "./modules/watched";
 import { createWorkBrowserModule, type WorkBrowserModule } from "./modules/work-browser";
 import { createWorkMemoryModule } from "./modules/work-memory";
 import {
+  type CloneLookup,
   createWorkSessionAttachmentScope,
   createWorkSessionModule,
   type WorkSessionModule,
@@ -135,6 +136,8 @@ export async function buildApp(
     botFileDeadlineMs?: (bytes: number) => number;
     /** Test hook: a shorter idle cut for a bot file transfer stream (07.17.1.1 review WR-01); never from the env. */
     botFileTransferIdleMs?: number;
+    /** Test hook: how a Git site's host resolves for clone checks (07.22-12, D-18); never from the environment. */
+    cloneLookup?: CloneLookup;
   } = {},
 ): Promise<BuiltApp> {
   const app = Fastify({
@@ -361,6 +364,7 @@ export async function buildApp(
     approvals: approvals.service,
     ...(opts.botFileDeadlineMs ? { botFileDeadlineMs: opts.botFileDeadlineMs } : {}),
     ...(opts.botFileTransferIdleMs ? { botFileTransferIdleMs: opts.botFileTransferIdleMs } : {}),
+    ...(opts.cloneLookup ? { cloneLookup: opts.cloneLookup } : {}),
   });
   // Phase 07.18 (D-09, PD-09): the device's account frames (usage readings now; Codex slots and sign-ins in 07.18-13)
   // go to the account-pool module, next to the work-session handler the hub already has.

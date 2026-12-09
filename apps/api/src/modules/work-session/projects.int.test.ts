@@ -684,8 +684,9 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
             deviceId,
             source: { kind: "empty" },
           });
-        expect((await fails(create(web, eveBox.deviceId), 400)).code).toBe("parent_invalid");
-        expect((await fails(create(eveUnit, lenaMac.deviceId), 403)).code).toBe("device_not_usable");
+        // 07.22-12: unknown and foreign ids answer the same 404 as POST /work-projects.
+        expect(await notFound(create(web, eveBox.deviceId))).toBe("unit_not_found");
+        expect(await notFound(create(eveUnit, lenaMac.deviceId))).toBe("device_not_found");
       },
       "GET /api/v1/work-projects/creations/:id": async () =>
         expect(await notFound(eve.request("GET", `/api/v1/work-projects/creations/${aCreation}`))).toBe(

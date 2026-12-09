@@ -221,13 +221,14 @@ const CASES: Record<string, Case> = {
         deviceId: a.deviceId,
         source: { kind: "empty" },
       });
+    // 07.22-12: unknown and foreign ids answer the same 404 as POST /work-projects.
     const inA = await create(a.dept);
-    expect(inA.status, key).toBe(400);
-    expect((inA.body as { error: { code: string } }).error.code).toBe("parent_invalid");
+    expect(inA.status, key).toBe(404);
+    expect((inA.body as { error: { code: string } }).error.code).toBe("unit_not_found");
     expectNoLeak(key, inA);
     const onA = await create(bDept);
-    expect(onA.status, key).toBe(403);
-    expect((onA.body as { error: { code: string } }).error.code).toBe("device_not_usable");
+    expect(onA.status, key).toBe(404);
+    expect((onA.body as { error: { code: string } }).error.code).toBe("device_not_found");
     expectNoLeak(key, onA);
   },
   "GET /api/v1/work-projects/creations/:id": notFound(
