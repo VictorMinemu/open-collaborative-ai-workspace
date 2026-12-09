@@ -1,6 +1,13 @@
 import { MODULE_CATALOG, ModuleId, type Permission } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { grainStatus, moduleNames, moduleStatus, permissionsFailed, withoutBotDms } from "./modules";
+import {
+  grainStatus,
+  moduleNames,
+  moduleStatus,
+  permissionsFailed,
+  withoutBotDms,
+  withoutPersonalAgentDms,
+} from "./modules";
 
 const perms = (...permissions: Permission[]) => ({ permissions });
 const everyEntry = perms(...ModuleId.options.map((m) => MODULE_CATALOG[m].entry));
@@ -84,6 +91,35 @@ describe("withoutBotDms", () => {
   it("hides the bot DM once Bots is decided off", () => {
     const off = withoutBotDms(dms, moduleStatus(perms("ai_chat.read"), false, "bots") !== "off");
     expect(off.map((d) => d.id)).toEqual(["person", "group"]);
+  });
+});
+
+describe("withoutPersonalAgentDms (07.23, D-01: personal agents live in the Agent section)", () => {
+  type ScopedDm = {
+    id: string;
+    counterpart: { kind: "user" | "group" } | { kind: "agent"; scope: "team" | "personal" };
+  };
+  const list: ScopedDm[] = [
+    { id: "personal", counterpart: { kind: "agent", scope: "personal" } },
+    { id: "team-bot", counterpart: { kind: "agent", scope: "team" } },
+    { id: "person", counterpart: { kind: "user" } },
+    { id: "group", counterpart: { kind: "group" } },
+  ];
+
+  it("drops only the personal agent's DMs, keeping team bots, people, groups and their order", () => {
+    expect(withoutPersonalAgentDms(list).map((d) => d.id)).toEqual(["team-bot", "person", "group"]);
+  });
+
+  it("keeps every DM when none is a personal agent's, and never mutates its input", () => {
+    const others = list.slice(1);
+    const out = withoutPersonalAgentDms(others);
+    expect(out.map((d) => d.id)).toEqual(["team-bot", "person", "group"]);
+    expect(out).not.toBe(others);
+    expect(list).toHaveLength(4);
+  });
+
+  it("composes with withoutBotDms (Bots off leaves people and groups only)", () => {
+    expect(withoutPersonalAgentDms(withoutBotDms(list, false)).map((d) => d.id)).toEqual(["person", "group"]);
   });
 });
 
