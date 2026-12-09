@@ -955,6 +955,22 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.invitation_units (organization_id, invitation_id, unit_id, created_by) values ($1, $2, $3, $4)",
     [org, randomUUID(), team, user],
   );
+
+  // Phase 07.23 (D-02): the member's agent chat with their personal agent (an `agent_chat` conversation, its chat row,
+  // and its two fixed members: the owner and the agent).
+  const agentChat = randomUUID();
+  await q(
+    "insert into app.conversations (id, organization_id, kind, visibility, created_by) values ($1, $2, 'agent_chat', 'private', $3)",
+    [agentChat, org, user],
+  );
+  await q(
+    "insert into app.agent_chats (conversation_id, organization_id, agent_id, owner_user_id, title, title_source, emoji, origin_kind) values ($1, $2, $3, $4, 'Q1 plan', 'pending', 'target', 'human')",
+    [agentChat, org, personal, user],
+  );
+  await q(
+    "insert into app.conversation_members (conversation_id, organization_id, member_kind, member_id, role) values ($1, $2, 'user', $3, 'owner'), ($1, $2, 'agent', $4, 'member')",
+    [agentChat, org, user, personal],
+  );
 }
 
 /**
@@ -1064,6 +1080,9 @@ const WORK_ZONE_VISIBILITY_TABLES = [
 
 /** Phase 07.22: project creations (requester-only on top of the tenant's) and the unit an invitation joins. */
 const WORK_ZONE_EVERYONE_TABLES = ["app.work_project_creations", "app.invitation_units"] as const;
+
+/** Phase 07.23: a person's chats with their personal agent (owner-only on top of the tenant's). */
+const AGENT_SECTION_TABLES = ["app.agent_chats"] as const;
 
 const AI_CHAT_TABLES = [
   "app.ai_chats",
@@ -1772,10 +1791,11 @@ describe("tenant isolation (RLS)", () => {
         template: "Case file",
       },
     ]);
-    // The seed's four pre-board conversations default to `text`; only the board channel is a board.
+    // The seed's five other conversations (07.23's agent chat included) default to `text`; only the board channel is a
+    // board.
     expect(own.layouts).toEqual([
       { layout: "board", n: 1 },
-      { layout: "text", n: 4 },
+      { layout: "text", n: 5 },
     ]);
     const cross = await read(B);
     expect(cross.rows).toEqual([]);
@@ -3526,6 +3546,70 @@ describe("tenant isolation (RLS)", () => {
     expect(other.rows[0].n).toBe(0);
   });
 
+  it("Phase 07.23: agent chats are org-scoped, forced, seeded, invisible across tenants with or without a user, their owner's alone (row and conversation), and never truncated (D-02)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    const chatOf = async (org: string) =>
+      (
+        await migrator.query(
+          "select conversation_id, owner_user_id from app.agent_chats where organization_id = $1",
+          [org],
+        )
+      ).rows[0] as { conversation_id: string; owner_user_id: string };
+    const chatA = await chatOf(A);
+    const chatB = await chatOf(B);
+    for (const tbl of AGENT_SECTION_TABLES) {
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: 2 });
+      for (const [org, user] of [
+        [A, chatA.owner_user_id],
+        [B, chatB.owner_user_id],
+      ] as const) {
+        for (const as of [null, user]) {
+          const own = await inTenant(org, () => app.query(`select count(*)::int as n from ${tbl}`), as);
+          expect(own.rows[0].n, `${tbl} seeded for ${org} as ${as ?? "user-less"}`).toBe(1);
+        }
+      }
+      for (const as of [null, chatB.owner_user_id]) {
+        const cross = await inTenant(
+          B,
+          () => app.query(`select count(*)::int as n from ${tbl} where organization_id = $1`, [A]),
+          as,
+        );
+        expect(cross.rows[0].n, `${tbl} cross-tenant select as ${as ?? "user-less"}`).toBe(0);
+      }
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl}`)),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
+    // Another member (or an admin) of tenant A reads neither the owner's chat row nor its conversation; the owner and a
+    // user-less transaction read both.
+    const read = (as: string | null) =>
+      inTenant(
+        A,
+        async () => ({
+          chats: (await app.query("select count(*)::int as n from app.agent_chats")).rows[0].n,
+          conversation: (
+            await app.query("select count(*)::int as n from app.conversations where id = $1", [
+              chatA.conversation_id,
+            ])
+          ).rows[0].n,
+        }),
+        as,
+      );
+    expect(await read(randomUUID())).toEqual({ chats: 0, conversation: 0 });
+    expect(await read(chatA.owner_user_id)).toEqual({ chats: 1, conversation: 1 });
+    expect(await read(null)).toEqual({ chats: 1, conversation: 1 });
+    // Its members are fixed: nobody else joins, user-less included.
+    await expect(
+      inTenant(A, () =>
+        app.query(
+          "insert into app.conversation_members (conversation_id, organization_id, member_kind, member_id) values ($1, $2, 'user', $3)",
+          [chatA.conversation_id, A, randomUUID()],
+        ),
+      ),
+    ).rejects.toThrow(/agent_chat_members_fixed/);
+  });
+
   it("Phase 07.18: the account pool tables are org-scoped, forced, seeded, invisible across tenants and never truncated by the app role (D-03, D-13)", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     for (const tbl of ACCOUNT_POOL_TABLES) {
@@ -3879,7 +3963,8 @@ describe("tenant isolation (RLS)", () => {
         const r = await tx.execute("select count(*)::int as n from app.conversations");
         return (r.rows[0] as { n: number }).n;
       });
-      expect(n).toBe(5); // channel + work-session conversation + the 3.1 DM + the Phase 6 AI chat + the 07.1 board
+      // channel + work-session conversation + the 3.1 DM + the Phase 6 AI chat + the 07.1 board + the 07.23 agent chat
+      expect(n).toBe(6);
     } finally {
       await db.close();
     }
@@ -3911,7 +3996,8 @@ describe("tenant isolation (RLS)", () => {
         const r = await tx.execute("select count(*)::int as n from app.conversations");
         return (r.rows[0] as { n: number }).n;
       });
-      expect(n).toBe(5); // channel + work-session conversation + the 3.1 DM + the Phase 6 AI chat + the 07.1 board
+      // channel + work-session conversation + the 3.1 DM + the Phase 6 AI chat + the 07.1 board + the 07.23 agent chat
+      expect(n).toBe(6);
     } finally {
       process.off("uncaughtException", onUncaught);
       await db.close();
@@ -3925,7 +4011,8 @@ describe("tenant isolation (RLS)", () => {
         const r = await tx.execute("select count(*)::int as n from app.conversations");
         return (r.rows[0] as { n: number }).n;
       });
-      expect(n).toBe(5); // channel + work-session conversation + the 3.1 DM + the Phase 6 AI chat + the 07.1 board
+      // channel + work-session conversation + the 3.1 DM + the Phase 6 AI chat + the 07.1 board + the 07.23 agent chat
+      expect(n).toBe(6);
       // Same single pooled connection, no tenant context now.
       const after = await db.pool.query("select count(*)::int as n from app.conversations");
       expect(after.rows[0].n).toBe(0);
