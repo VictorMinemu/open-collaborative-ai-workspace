@@ -30,6 +30,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ApiRequestError, errorMessage } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
+import { handOverFirstPrompt, restoreDraft, takeFirstPromptDraft } from "@/lib/first-prompt-draft";
 import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 import {
@@ -211,6 +212,34 @@ export function Composer({
   // 07.13.1.1.4 (D-08): while a turn runs on a device that steers, Steer sits beside Queue (Queue stays Enter's action).
   const steerMode = composerSteer({ session, canPrompt, text, trayCount: tray.items.length });
   const steerShortcut = steerShortcutLabel();
+
+  // 07.22 (D-10, UI-SPEC R2): a first prompt whose files did not reach the new session comes back here once — the text
+  // in the editor, the files in the tray (which uploads them as usual). It waits for the attachment settings and the
+  // controls so the files are screened by the same rules as any other. The restore runs a tick later and an effect
+  // cleaned up before it (an unmount, React's dev double effect, whose tray reset would drop the files) hands the
+  // draft back, so it is applied exactly once and never lost.
+  const draftReady = !filesConfig.isPending && !controls.isPending;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per session, when its settings have loaded
+  useEffect(() => {
+    if (!draftReady) return;
+    const draft = takeFirstPromptDraft(session.id);
+    if (!draft) return;
+    let applied = false;
+    const timer = setTimeout(() => {
+      applied = true;
+      restoreDraft(draft, {
+        setText,
+        queueFiles: (files) => {
+          if (canAttach) tray.add(files);
+        },
+        toast: (message, reason) => toast.warning(message, reason ? { description: reason } : undefined),
+      });
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      if (!applied) handOverFirstPrompt({ sessionId: session.id, ...draft });
+    };
+  }, [session.id, draftReady]);
 
   useEffect(() => {
     const el = ref.current;
