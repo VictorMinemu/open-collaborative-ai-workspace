@@ -7,6 +7,7 @@ import {
   type ConversationRef,
   type MessageAuthor,
   ModelRef,
+  type SearchAgentChat,
   type SearchChannel,
   type SearchMessageHit,
   type SearchMessagesResult,
@@ -14,7 +15,7 @@ import {
   SNIPPET_MARK_END,
   SNIPPET_MARK_START,
 } from "@ocw/contracts";
-import { agentChats, type Tx } from "@ocw/db";
+import { agentChats, agents, type Tx } from "@ocw/db";
 import { and, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { badRequest } from "../../lib/errors";
@@ -94,6 +95,11 @@ const iso = (v: unknown) => new Date(v as string).toISOString();
 /**
  * `ConversationRef`s for the given conversations as `viewerId` sees them: "#name" for channels, the other
  * members' names for DMs and group DMs (a group's own name wins). Archived ones are flagged.
+ *
+ * Phase 07.23 (D-05, UI-SPEC § 9.3): an agent chat is named by its `agent_chats.title` and flagged archived when its
+ * owner archived it (`agent_chats.archived_at`), as the chat module's refs name it; its kind stays `agent_chat`, so the
+ * web opens it in the Agent section. The agent's first chat (its DM) keeps the DM's name. Only the owner can read an
+ * agent chat (the resolver; the row's owner backstop), so nobody else ever gets here with one.
  */
 export async function conversationRefs(
   tx: Tx,
@@ -106,13 +112,19 @@ export async function conversationRefs(
   if (unique.length === 0) return out;
   const convs = (
     await tx.execute(sql`
-      select id, kind, name, visibility, archived_at from app.conversations where id = any(${uuidArray(unique)})`)
+      select c.id, c.kind, c.name, c.visibility, c.archived_at,
+             ac.title as agent_chat_title, ac.archived_at as agent_chat_archived_at
+      from app.conversations c
+      left join app.agent_chats ac on ac.conversation_id = c.id and c.kind = 'agent_chat'
+      where c.id = any(${uuidArray(unique)})`)
   ).rows as Array<{
     id: string;
     kind: ConversationRef["kind"];
     name: string | null;
     visibility: ConversationRef["visibility"];
     archived_at: unknown;
+    agent_chat_title: string | null;
+    agent_chat_archived_at: unknown;
   }>;
   const direct = convs.filter((c) => c.kind !== "channel").map((c) => c.id);
   const members = new Map<string, Array<{ kind: "user" | "agent"; id: string }>>();
@@ -131,6 +143,7 @@ export async function conversationRefs(
   for (const c of convs) {
     let label: string;
     if (c.kind === "channel") label = `#${c.name ?? ""}`;
+    else if (c.agent_chat_title !== null) label = c.agent_chat_title;
     else if (c.name) label = c.name;
     else {
       const all = members.get(c.id) ?? [];
@@ -147,7 +160,7 @@ export async function conversationRefs(
       name: c.name,
       label,
       visibility: c.visibility,
-      archived: c.archived_at !== null,
+      archived: c.archived_at !== null || (c.agent_chat_archived_at ?? null) !== null,
     });
   }
   return out;
@@ -632,4 +645,36 @@ export async function searchAgentChats(
     createdAt: h.createdAt,
   }));
   return { chats, messages };
+}
+
+/**
+ * The ⌘K overview's agent chats (D-05, UI-SPEC § 9.3): `viewerId`'s chats with any of their live personal agents whose
+ * title matches `q` (the agent's DM included as its first chat), archived ones included and flagged, newest activity
+ * first, at most `limit`, each with its agent's name. The candidates are the resolver's readable set (`readableIds`),
+ * narrowed to the viewer's own rows; a deleted agent's chats are left out (they no longer open).
+ */
+export async function searchAgentChatTitles(
+  tx: Tx,
+  input: { readableIds: string[]; viewerId: string; q: string; limit: number },
+): Promise<SearchAgentChat[]> {
+  if (input.readableIds.length === 0 || !likeEscaped(input.q)) return [];
+  const rows = await tx
+    .select({ chat: agentChats, agentName: agents.name })
+    .from(agentChats)
+    .innerJoin(agents, and(eq(agents.id, agentChats.agentId), isNull(agents.deletedAt)))
+    .where(
+      and(
+        eq(agentChats.ownerUserId, input.viewerId),
+        inArray(agentChats.conversationId, input.readableIds),
+        titleMatches(sql`${agentChats.title}`, input.q),
+      ),
+    )
+    .orderBy(desc(agentChats.lastActivityAt), desc(agentChats.conversationId))
+    .limit(input.limit);
+  const chats = await agentChatSummaries(
+    tx,
+    input.viewerId,
+    rows.map((r) => r.chat),
+  );
+  return chats.map((chat, i) => ({ chat, agentName: rows[i]?.agentName ?? "" }));
 }

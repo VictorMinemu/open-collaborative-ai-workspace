@@ -20,6 +20,7 @@ import {
   type ModelLabelOf,
   type PersonCandidate,
   searchAgentChats,
+  searchAgentChatTitles,
   searchAiChats,
   searchChannels,
   searchMessages,
@@ -30,6 +31,7 @@ export {
   conversationRefs,
   type ModelLabelOf,
   searchAgentChats,
+  searchAgentChatTitles,
   searchAiChats,
   searchChannels,
   searchMessages,
@@ -39,9 +41,10 @@ export {
 
 /**
  * Every kind a member can search (P-03): AI chats join the readable set here; the resolver keeps each one to its
- * owner and grantees (admins included in the hidden rule), SQL only narrows.
+ * owner and grantees (admins included in the hidden rule), SQL only narrows. Phase 07.23 (D-05): agent chats too, which
+ * the resolver keeps to their owner alone (no admin, no other member).
  */
-const SEARCH_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
+const SEARCH_KINDS = ["channel", "dm", "group", "ai_chat", "agent_chat"] as const;
 
 /** The conversations a person's chats with one personal agent live in: its DM (the first chat) and the agent chats. */
 const AGENT_CHAT_SEARCH_KINDS = ["dm", "agent_chat"] as const;
@@ -159,7 +162,13 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
               labelOf,
               dir,
             });
-            return { messages: messages.hits, people, channels, aiChats };
+            const agentChats = await searchAgentChatTitles(tx, {
+              readableIds,
+              viewerId: me,
+              q,
+              limit: OVERVIEW_LIMIT,
+            });
+            return { messages: messages.hits, people, channels, aiChats, agentChats };
           }),
       );
 
