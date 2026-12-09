@@ -1,10 +1,27 @@
 import { randomUUID } from "node:crypto";
+import {
+  AgentChannelEventTypes,
+  AgentChannelWorkSessionStartResponse,
+  AgentWorkSessionEvent,
+  ApprovalDetail,
+  type BotWorkZoneProfileInput,
+  WorkSessionDetail,
+} from "@ocw/contracts";
 import { agentTurns } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { invite } from "../../testing-workzone";
+import { eventually, type FakeDevice } from "../../testing-device";
+import {
+  CLAUDE_CATALOG,
+  CODEX_CATALOG,
+  connectWithProject,
+  createBotProfile,
+  grantBotConsent,
+  invite,
+  pairDevice,
+} from "../../testing-workzone";
 
 /**
  * 07.23-07 (D-02, D-16, AGS-02; research Q1 rows 16, 18-20, Q3): what makes a personal agent useful behaves in every
@@ -55,6 +72,10 @@ let dmId: string;
 /** Sam's two agent chats with Nova. */
 let c1: string;
 let c2: string;
+/** Sam's laptop and its one project (Work Zone, Task 2). */
+let device: FakeDevice;
+let deviceId: string;
+let projectId: string;
 
 const core = () => stack.built.core;
 
@@ -126,6 +147,48 @@ async function drainTaskJobs(): Promise<number> {
 
 const historyTexts = (event: Json) => (event.threadHistory as Json[]).map((h) => h.text as string);
 
+/** Every queued Work Zone wake now (the 3 s debounce is the job's `startAfter`; tests do not wait it out). */
+async function drainWakes(): Promise<number> {
+  await su.query(
+    "update pgboss.job set start_after = now() where name = 'work_session.bot_sync' and state in ('created', 'retry')",
+  );
+  return core().jobs.drain("work_session.bot_sync");
+}
+
+/** The `agent.work_session.v1` events of one session, oldest first. */
+const wakesOf = async (workSessionId: string) =>
+  (
+    await rowsOf(
+      `select payload from app.stream_events where stream_id = $1 and type = $2
+        and payload->'workSession'->>'workSessionId' = $3 order by seq`,
+      [`cell:${orgId}`, AgentChannelEventTypes.workSession, workSessionId],
+    )
+  ).map((r) => r.payload as Json);
+
+const statusOf = async (workSessionId: string) =>
+  (await rowsOf("select status from app.work_sessions where id = $1", [workSessionId]))[0]?.status as string;
+
+/** Nova's Work Zone profile on Sam's laptop (Sam, its owner, is the sponsor). */
+const novaProfile = (): BotWorkZoneProfileInput => ({
+  deviceId,
+  runtime: "claude-code",
+  projectIds: [projectId],
+  defaultModel: "opus",
+  allowedModels: [],
+  defaultEffort: null,
+  allowedEfforts: [],
+  defaultContextWindow: null,
+  allowedContextWindows: [],
+  fastMode: "off",
+  defaultMode: "default",
+  maxMode: "acceptEdits",
+  worktree: true,
+  maxConcurrent: 10,
+  promptsPerHour: 120,
+  wakesPerSessionDay: 20,
+  actOnOutsideContent: false,
+});
+
 /** Polls `read` until it returns a non-empty list (after-commit posts), at most 5 s. */
 async function settledRows(read: () => Promise<Json[]>): Promise<Json[]> {
   for (let i = 0; i < 50; i++) {
@@ -163,9 +226,22 @@ beforeAll(async () => {
     .id;
   await su.query("delete from app.agent_usage_daily");
   c2 = (await ok(sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "Weekend ideas" }))).chat.id;
+
+  const paired = await pairDevice(stack, sam, "Sam's laptop");
+  deviceId = paired.deviceId;
+  ({ device, projectId } = await connectWithProject(stack, sam, paired.token, {
+    localId: "lp_notes",
+    name: "notes-api",
+  }));
+  device.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], false);
+  await eventually(async () => {
+    const r = await su.query("select runtime_catalog from app.devices where id = $1", [deviceId]);
+    return (r.rows[0].runtime_catalog as unknown[]).length === 2;
+  });
 }, 180_000);
 
 afterAll(async () => {
+  await device?.close().catch(() => {});
   await su?.end();
   await stack?.stop();
 });
@@ -312,5 +388,121 @@ describe("long tasks run per agent chat, exactly as in the DM (D-02, ADR-0042, r
       [novaId],
     );
     expect(left.map((t) => t.conversation_id)).toEqual([dmId]);
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: Work Zone from an agent chat
+
+describe("a Work Zone session started from an agent chat reports back into that chat (D-02, research Q1 row 20)", () => {
+  it("without a profile Nova proposes from C1: the card is top-level in C1, its origin reads as the DM's, only Sam may start it", async () => {
+    const ev = await turnIn(c1, "please start a session on notes-api");
+    expect(ev.turn.tools).toContain("ocw_start_work_zone");
+    const r = await cell("/work-zone/proposals", {
+      eventId: ev.eventId,
+      agentId: novaId,
+      projectId,
+      deviceId,
+      prompt: "Fix the failing notes test",
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const approvalId = r.body?.approvalId as string;
+    const [request] = await rowsOf(
+      "select requested_for_user_id, card_message_id from app.approval_requests where id = $1",
+      [approvalId],
+    );
+    expect(request?.requested_for_user_id).toBe(samId);
+    const [card] = await rowsOf("select conversation_id, thread_id from app.messages where id = $1", [
+      request?.card_message_id,
+    ]);
+    expect(card).toEqual({ conversation_id: c1, thread_id: null });
+
+    // Sam reviews it as he would from his DM: the origin is his private chat with the bot (named like the DM's).
+    const detail = ApprovalDetail.parse(await ok(sam.request("GET", `/api/v1/approvals/${approvalId}`)));
+    expect(detail.view).toMatchObject({ type: "work_zone_proposal", origin: { kind: "dm", name: null } });
+    // Nobody else sees it or starts it.
+    expect((await ana.request("GET", `/api/v1/approvals/${approvalId}`)).status).toBe(404);
+    const byAna = await ana.request("POST", `/api/v1/approvals/${approvalId}/decision`, {
+      outcome: "approved",
+      actionHash: detail.actionHash,
+    });
+    expect(byAna.status).toBe(404);
+    const [proposal] = await rowsOf(
+      "select work_session_id from app.work_zone_proposals where event_id = $1",
+      [ev.eventId],
+    );
+    expect(proposal).toEqual({ work_session_id: null });
+  });
+
+  it("with a profile Nova starts it from C1: card top-level in C1, the wake delivered in C1 as dm, the origin read as the DM's", async () => {
+    await createBotProfile(sam, novaId, novaProfile());
+    await grantBotConsent(sam, deviceId, novaId, { allowFullAccess: false });
+
+    const ev = await turnIn(c1, "run the notes tests in a session");
+    expect(ev.turn.tools).toContain("ocw_work_session_start");
+    const r = await cell("/work-sessions/start", {
+      eventId: ev.eventId,
+      agentId: novaId,
+      projectId,
+      prompt: "Run the notes tests",
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const body = AgentChannelWorkSessionStartResponse.parse(r.body);
+    if (body.kind !== "started") throw new Error(`not started: ${JSON.stringify(body)}`);
+    const id = body.workSessionId;
+    const [bot] = await rowsOf(
+      "select origin_conversation_id, card_message_id from app.bot_work_sessions where work_session_id = $1",
+      [id],
+    );
+    expect(bot).toEqual({ origin_conversation_id: c1, card_message_id: body.cardMessageId });
+    const [card] = await rowsOf("select conversation_id, thread_id from app.messages where id = $1", [
+      body.cardMessageId,
+    ]);
+    expect(card).toEqual({ conversation_id: c1, thread_id: null });
+
+    // The device runs it: started, idle, the start's own prompt, then that turn completes.
+    const start = await device.command("session.start", id);
+    device.ack(start.id);
+    device.event(id, {
+      type: "session.started",
+      runtime: "claude-code",
+      runtimeSessionId: `rt-${id}`,
+      model: "opus",
+      permissionMode: "default",
+    });
+    device.event(id, { type: "session.state", status: "idle" });
+    const first = await device.command("prompt", id);
+    device.ack(first.id);
+    await eventually(async () => (await statusOf(id)) === "running");
+    await drainWakes();
+    expect(await wakesOf(id)).toEqual([]);
+    device.emitTurn(id, { promptId: first.payload.promptId as string, text: "tests pass" });
+    await eventually(async () => (await statusOf(id)) === "idle");
+    await drainWakes();
+
+    const wakes = await wakesOf(id);
+    expect(wakes).toHaveLength(1);
+    const wake = AgentWorkSessionEvent.parse({ ...wakes[0], seq: 1 });
+    expect(wake.conversation).toMatchObject({ id: c1, kind: "agent_chat" });
+    // Flat, like the DM: the wake names the card itself.
+    expect(wake.thread.rootMessageId).toBe(body.cardMessageId);
+    expect(wake.message.id).toBe(body.cardMessageId);
+    expect(wake.message.author).toMatchObject({ kind: "user", id: samId });
+    expect(wake.workSession).toMatchObject({ workSessionId: id, transition: "turn_done", status: "idle" });
+    const [turn] = await rowsOf(
+      "select conversation_id, conversation_kind, user_id from app.agent_turns where event_id = $1",
+      [wake.eventId],
+    );
+    expect(turn).toEqual({ conversation_id: c1, conversation_kind: "agent_chat", user_id: samId });
+
+    // Sam's way back from the session: his chat, named by its title, linked like the DM (the web opens an agent
+    // chat's DM permalink in the Agent section, plan 25).
+    const [chat] = await rowsOf("select title from app.agent_chats where conversation_id = $1", [c1]);
+    const detail = WorkSessionDetail.parse(await ok(sam.request("GET", `/api/v1/work-sessions/${id}`)));
+    expect(detail.origin).toMatchObject({
+      conversationId: c1,
+      kind: "dm",
+      name: chat?.title,
+      messageId: body.cardMessageId,
+    });
   });
 });
