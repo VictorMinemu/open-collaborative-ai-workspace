@@ -19,6 +19,9 @@ import { browserEnv, deviceBrowsersRoot } from "./work-zone-browser";
  * isolated-server mark on with the device's own CLI (`ocw-runtime isolated-server on`, D-19).
  * 07.13-22: `browser: true` turns the Work Zone browser on for the daemon (the owner's opt-in, `OCW_ALLOW_BROWSER`)
  * with a browsers root of its own that links the pinned build pre-seeded in the shared cache (`work-zone-browser.ts`).
+ * 07.22-24: `projectsRoot` gives the daemon a projects folder (`OCW_PROJECTS_ROOT`, project creation, D-04) and `host`
+ * says how it runs (`OCW_RUNTIME_HOST`: a `service` server or the `desktop` app); both pass through as given (a spec may
+ * point `projectsRoot` at something that is not a folder) and the caller removes any folder it made.
  */
 
 const RUNTIME_BIN = join(import.meta.dirname, "..", "..", "apps", "local-runtime", "bin", "ocw-runtime");
@@ -53,15 +56,48 @@ export interface FakeDeviceHandle {
   stop(): Promise<void>;
 }
 
+/** What decides the daemon's environment (see `fakeDeviceEnv`). */
+export interface FakeDeviceEnvOptions {
+  env?: Record<string, string>;
+  /** 07.13-22: the real local browser (the pinned headless shell) for this device's sessions. */
+  browser?: boolean;
+  /** 07.22-24: the device's projects folder (`OCW_PROJECTS_ROOT`); unset = project creation not set up. */
+  projectsRoot?: string;
+  /** 07.22-24: how the daemon runs (`OCW_RUNTIME_HOST`); unset = as the daemon decides by itself. */
+  host?: "service" | "desktop";
+}
+
+/**
+ * The spawned daemon's environment: `base` (the runner's), the fake runtime, runtime CLI updates off and the browser
+ * opt-in, then the spec's own `env`, then the named options (`projectsRoot`, `host`), which win. Without options it is
+ * exactly what every spec had before 07.22-24.
+ */
+export function fakeDeviceEnv(
+  base: NodeJS.ProcessEnv,
+  home: string,
+  opts: FakeDeviceEnvOptions,
+): NodeJS.ProcessEnv {
+  return {
+    ...base,
+    OCW_HOME: home,
+    OCW_RUNTIME_FAKE: "1",
+    OCW_RUNTIME_FAKE_DELAY_MS: "120",
+    // 07.11 (PD-19): runtime CLI updates off unless the spec overrides it (before `...opts.env`).
+    OCW_RUNTIME_UPDATES: "off",
+    // 07.13-22: the owner's browser opt-in and a browsers root of the device's own (before `...opts.env`).
+    ...(opts.browser ? browserEnv(deviceBrowsersRoot(home)) : {}),
+    ...opts.env,
+    ...(opts.projectsRoot !== undefined ? { OCW_PROJECTS_ROOT: opts.projectsRoot } : {}),
+    ...(opts.host !== undefined ? { OCW_RUNTIME_HOST: opts.host } : {}),
+  };
+}
+
 export async function startFakeDevice(
   adminApi: APIRequestContext,
-  opts: {
+  opts: FakeDeviceEnvOptions & {
     name: string;
     projectName: string;
     extraProjects?: string[];
-    env?: Record<string, string>;
-    /** 07.13-22: the real local browser (the pinned headless shell) for this device's sessions. */
-    browser?: boolean;
   },
 ): Promise<FakeDeviceHandle> {
   const enrollment = await adminApi.post("/api/v1/devices/enrollments", { data: {} });
@@ -83,17 +119,7 @@ export async function startFakeDevice(
   const repo = scratchRepo(opts.projectName);
   const extraRepos = (opts.extraProjects ?? []).map((name) => ({ name, dir: scratchRepo(name) }));
 
-  const env = {
-    ...process.env,
-    OCW_HOME: home,
-    OCW_RUNTIME_FAKE: "1",
-    OCW_RUNTIME_FAKE_DELAY_MS: "120",
-    // 07.11 (PD-19): runtime CLI updates off unless the spec overrides it (before `...opts.env`).
-    OCW_RUNTIME_UPDATES: "off",
-    // 07.13-22: the owner's browser opt-in and a browsers root of the device's own (before `...opts.env`).
-    ...(opts.browser ? browserEnv(deviceBrowsersRoot(home)) : {}),
-    ...opts.env,
-  };
+  const env = fakeDeviceEnv(process.env, home, opts);
   let daemon: ChildProcess | null = null;
   const found: { deviceId?: string; projectId?: string; extra: Record<string, string> } = { extra: {} };
   const cleanup = async () => {
