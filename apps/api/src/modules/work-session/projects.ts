@@ -9,6 +9,7 @@ import {
   RepoUnlinkImpact,
   UpdateWorkProjectRequest,
   WORK_PROJECT_LIMITS,
+  type WorkProjectArchived,
   WorkProjectDetail,
   WorkProjectIndex,
   type WorkProjectLead,
@@ -472,6 +473,40 @@ export async function defaultVisibilityOf(tx: Tx, unitId: string): Promise<"proj
 }
 
 /**
+ * Phase 07.22 (D-17): when and by whom the project was archived, or null while it is active (no settings row, or
+ * restored). A person who has since left the organization is named "A former member".
+ */
+export async function projectArchiveOf(tx: Tx, unitId: string): Promise<WorkProjectArchived | null> {
+  const res = await tx.execute(sql`
+    select s.archived_at, s.archived_by, m.display_name
+      from app.work_project_settings s
+      left join app.org_members m on m.user_id = s.archived_by
+     where s.unit_id = ${unitId}::uuid and s.archived_at is not null`);
+  const row = res.rows[0] as
+    | { archived_at: Date | string; archived_by: string | null; display_name: string | null }
+    | undefined;
+  if (!row || row.archived_by === null) return null;
+  return {
+    at: new Date(row.archived_at).toISOString(),
+    byUserId: row.archived_by,
+    byName: row.display_name ?? "A former member",
+  };
+}
+
+/** Phase 07.22 (D-17): an archived project takes no new session and no new folder. */
+export async function isProjectArchived(tx: Tx, unitId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ at: workProjectSettings.archivedAt })
+    .from(workProjectSettings)
+    .where(eq(workProjectSettings.unitId, unitId))
+    .limit(1);
+  return row?.at != null;
+}
+
+/** 409 `project_archived`: what a new session or a new folder on an archived project is told (D-17). */
+export const PROJECT_ARCHIVED_MESSAGE = "This project is archived. Ask one of its leads to restore it.";
+
+/**
  * 07.13.1.1 (D-08, PD-16): the project's naming rule for its sessions' titles, or null (no settings row, or none set).
  * Untrusted wording data: returned as plain text, never logged or audited.
  */
@@ -547,8 +582,10 @@ async function projectDetail(
     access: { count: people.length, people: people.slice(0, WORK_PROJECT_LIMITS.accessPeople) },
     teams: await assignedTeams(tx, unit.id),
     repos: await linkedRepos(tx, unit.id),
-    viewerCan: { manage, assignTeams, members, open },
+    // D-17: archiving is `work_project.manage` on the project (its leads, leads above it, admins; not its creator).
+    viewerCan: { manage, assignTeams, members, open, archive: manage },
     leads: await projectLeads(tx, unit.id),
+    archived: await projectArchiveOf(tx, unit.id),
   });
 }
 
@@ -582,7 +619,9 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
             access: sql<string | null>`app.work_project_access(${orgUnits.id}, ${userId}::uuid)`,
           })
           .from(orgUnits)
-          .where(eq(orgUnits.kind, "project"))
+          // Phase 07.22 (D-17): an archived project leaves the lists (its page still opens by its id).
+          .leftJoin(workProjectSettings, eq(workProjectSettings.unitId, orgUnits.id))
+          .where(and(eq(orgUnits.kind, "project"), isNull(workProjectSettings.archivedAt)))
           .orderBy(asc(sql`lower(${orgUnits.name})`), asc(orgUnits.id));
         // Only the projects the caller can open (D-02) or manage (D-14: a lead of the parent opens its page): the
         // others are absent, never named (T-07.9-04-03).
@@ -817,6 +856,56 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
       }),
   );
 
+  // ---------------------------------------------------------------- archive (Phase 07.22, D-17)
+
+  /**
+   * D-17: archive or restore a team project. `work_project.manage` on the project (its leads, leads above it, admins;
+   * never its creator alone, A7). Only `archived_at` / `archived_by` change: no unit, membership, team, folder link or
+   * session is deleted or unlinked. A repeat changes nothing and records nothing; a change is audited and announced.
+   */
+  const setArchived = (archive: boolean) => async (req: FastifyRequest<{ Params: { unitId: string } }>) =>
+    core.db.withTenant(tenant(req), async (tx) => {
+      const { userId } = authOf(req);
+      const project = await projectFor(req, tx, perms, req.params.unitId, "work_project.manage", "project");
+      if ((await isProjectArchived(tx, project.unit.id)) !== archive) {
+        const set = archive
+          ? { archivedAt: sql`now()`, archivedBy: userId }
+          : { archivedAt: null, archivedBy: null };
+        await tx
+          .insert(workProjectSettings)
+          .values({
+            organizationId: tenantOf(tx).organizationId,
+            unitId: project.unit.id,
+            updatedBy: userId,
+            ...set,
+          })
+          .onConflictDoUpdate({
+            target: workProjectSettings.unitId,
+            set: { ...set, updatedBy: userId, updatedAt: sql`now()` },
+          });
+        await core.audit.record(tx, {
+          action: archive ? "work_project.archived" : "work_project.restored",
+          resourceType: "org_unit",
+          resourceId: project.unit.id,
+          metadata: { unitId: project.unit.id },
+        });
+        await projectChanged(core, tx, project.unit.id);
+      }
+      return projectDetail(req, tx, perms, project);
+    });
+
+  app.post(
+    "/work-projects/:unitId/archive",
+    { ...user, schema: { tags, params: ProjectParams, response: { 200: WorkProjectDetail } } },
+    setArchived(true),
+  );
+
+  app.post(
+    "/work-projects/:unitId/restore",
+    { ...user, schema: { tags, params: ProjectParams, response: { 200: WorkProjectDetail } } },
+    setArchived(false),
+  );
+
   // ---------------------------------------------------------------- assigned teams (D-01, D-10)
 
   app.get(
@@ -1031,6 +1120,10 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
       core.db.withTenant(tenant(req), async (tx) => {
         const { userId } = authOf(req);
         const project = await projectFor(req, tx, perms, req.params.unitId, "work_project.manage", "project");
+        // Phase 07.22 (D-17): an archived project takes no new folder until it is restored.
+        if (await isProjectArchived(tx, project.unit.id)) {
+          throw conflict(PROJECT_ARCHIVED_MESSAGE, "project_archived");
+        }
         const [repo] = await tx
           .select({ p: projects, d: devices })
           .from(projects)

@@ -147,7 +147,7 @@ async function snapshotOfA(): Promise<string> {
       "select unit_id, user_id, role from app.unit_memberships where organization_id = $1 order by unit_id, user_id",
     ),
     settings: await rows(
-      "select unit_id, default_visibility from app.work_project_settings where organization_id = $1",
+      "select unit_id, default_visibility, archived_at, archived_by from app.work_project_settings where organization_id = $1",
     ),
     teams: await rows(
       "select project_unit_id, team_unit_id from app.work_project_teams where organization_id = $1 order by team_unit_id",
@@ -303,6 +303,15 @@ const CASES: Record<string, Case> = {
     await notFound("DELETE", () => `/api/v1/work-projects/${a.project}/repos/${a.repo}`)(key);
     await notFound("DELETE", () => `/api/v1/work-projects/${bProject}/repos/${a.repo}`)(key);
   },
+  // ---- archive (07.22, D-17)
+  "POST /api/v1/work-projects/:unitId/archive": notFound(
+    "POST",
+    () => `/api/v1/work-projects/${a.project}/archive`,
+  ),
+  "POST /api/v1/work-projects/:unitId/restore": notFound(
+    "POST",
+    () => `/api/v1/work-projects/${a.project}/restore`,
+  ),
   // ---- session audiences (07.9-06)
   "GET /api/v1/work-sessions/:id/visibility": notFound(
     "GET",

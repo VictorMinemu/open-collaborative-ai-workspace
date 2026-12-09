@@ -675,6 +675,9 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
         notFound(eve.request("GET", `${P}/repos/${repo}/impact`)),
       "DELETE /api/v1/work-projects/:unitId/repos/:projectId": async () =>
         notFound(eve.request("DELETE", `${P}/repos/${repo}`)),
+      // 07.22 (D-17): archiving or restoring A's project (the settings snapshot below proves nothing changed).
+      "POST /api/v1/work-projects/:unitId/archive": async () => notFound(eve.request("POST", `${P}/archive`)),
+      "POST /api/v1/work-projects/:unitId/restore": async () => notFound(eve.request("POST", `${P}/restore`)),
       // 07.22-07 (D-07): creating in A's team or on A's device, reading A's creation or listing A's devices.
       "POST /api/v1/work-projects/creations": async () => {
         const create = (parentId: string, deviceId: string) =>
@@ -1344,17 +1347,20 @@ describe("Phase 07.22: the project's creator adds people and their own teams; th
   });
 
   it("the creator manages the project's people and may add teams; a plain member may do neither", async () => {
+    // D-17 (A7): the creator does not archive; that stays the managers' (`work_project.manage`).
     expect((await detail(cy)).viewerCan).toEqual({
       manage: false,
       assignTeams: true,
       members: true,
       open: true,
+      archive: false,
     });
     expect((await detail(mo)).viewerCan).toEqual({
       manage: false,
       assignTeams: false,
       members: false,
       open: true,
+      archive: false,
     });
     // Mo opens the project (403, not 404) but assigns nothing and lists nothing to assign.
     expect(

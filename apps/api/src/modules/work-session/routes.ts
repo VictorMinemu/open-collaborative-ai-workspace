@@ -966,6 +966,7 @@ function startError(r: WorkSessionStartFailure): HttpError {
     case "device_offline":
     case "runtime_unavailable":
     case "no_account":
+    case "project_archived":
       return conflict(r.message, r.code);
     case "settings_denied":
       return settingsDenied(r.field, r.reason);

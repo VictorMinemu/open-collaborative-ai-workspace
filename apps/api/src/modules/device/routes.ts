@@ -29,7 +29,7 @@ import {
   workProjectRepos,
   workProjectSettings,
 } from "@ocw/db";
-import { asc, count, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
@@ -443,7 +443,8 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
           .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
           .leftJoin(orgUnits, eq(orgUnits.id, workProjectRepos.unitId))
           .leftJoin(workProjectSettings, eq(workProjectSettings.unitId, workProjectRepos.unitId))
-          .where(isNull(devices.revokedAt))
+          // Phase 07.22 (D-17): the folders of an archived team project leave New session (no new session there).
+          .where(and(isNull(devices.revokedAt), isNull(workProjectSettings.archivedAt)))
           .orderBy(asc(projects.name));
         // Projects on devices the caller may use: their own, shared with everyone, or granted (device.use).
         const access = await loadDeviceAccess(tx, userId);

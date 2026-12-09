@@ -346,6 +346,8 @@ function refusalOf(f: WorkSessionStartFailure): BotWorkSessionRefused {
       return refusedAnswer("not_allowed");
     case "project_not_found":
     case "not_in_project":
+    // Phase 07.22 (D-17): an archived project reads to the bot as a project it may not start in.
+    case "project_archived":
       return refusedAnswer("project_not_allowed");
     case "device_offline":
       return refusedAnswer("device_offline");
