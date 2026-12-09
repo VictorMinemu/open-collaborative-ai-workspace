@@ -23,6 +23,8 @@ let rexId: string;
 let opsId: string;
 let floorId: string;
 let engId: string;
+/** The long task Task 2 started (its platform card is checked in Task 3). */
+let startedTaskId: string;
 
 /** A team bot of organization A, ready. */
 async function teamBot(name: string): Promise<string> {
@@ -370,6 +372,7 @@ describe("a consult: the question turn and the return turn are `consult` + the c
 describe("a long task's continuation is `task` + the task id, and so is its reply (D-07)", () => {
   it("Scout's continuation turn and its reply carry the task", async () => {
     const { taskId, event: start } = await startTaskFor(s, { who: s.victor, conversationId: engId });
+    startedTaskId = taskId;
     // The turn that started the task is the person's mention.
     expect(await turnRow(start.eventId)).toMatchObject({ origin_kind: "mention", origin_ref: null });
     const c = await continueAs(s, start);
@@ -386,6 +389,119 @@ describe("a long task's continuation is `task` + the task id, and so is its repl
       origin_kind: "task",
       origin_ref: taskId,
       turn_event_id: next.eventId,
+    });
+  });
+});
+
+// ---------------------------------------------------------------- Task 3: the run's own card
+
+const drainInbound = () => core().jobs.drain("automation.inbound", { max: 50 });
+
+const publicId = () =>
+  Array.from({ length: 26 }, () => "0123456789abcdefghjkmnpqrstvwxyz"[Math.floor(Math.random() * 32)]).join(
+    "",
+  );
+
+/** The conversation's first message (lowest seq). */
+const firstMessageOf = async (conversationId: string) =>
+  (
+    await s.su.query(
+      "select id from app.messages where conversation_id = $1 and thread_id is null order by seq limit 1",
+      [conversationId],
+    )
+  ).rows[0]?.id as string | undefined;
+
+describe("a run's own card is the first message of its chat and carries its automation (D-07)", () => {
+  it("a scheduled run's card: `automation` + the automation id, no turn; it opens the run's new chat", async () => {
+    const automationId = (
+      await ok(
+        s.victor.request("POST", "/api/v1/automations", {
+          name: "Evening wrap-up",
+          instructions: "Tell me what is left for tomorrow.",
+          trigger: { kind: "schedule", schedule: { cron: "0 19 * * *", timeZone: "Europe/Madrid" } },
+          target: { kind: "dm" },
+          dmDelivery: "new_chat",
+          maxRunsPerDay: 24,
+          agentId: personalId,
+        }) as Promise<Res>,
+        201,
+      )
+    ).automation.id as string;
+    const runId = (
+      await ok(s.victor.request("POST", `/api/v1/automations/${automationId}/run`) as Promise<Res>, 202)
+    ).runId as string;
+    expect(await drain()).toBe(1);
+    const anchorId = (
+      await s.su.query("select anchor_message_id from app.automation_runs where id = $1", [runId])
+    ).rows[0].anchor_message_id as string;
+    const stored = await messageOrigin(anchorId);
+    expect(stored).toMatchObject({
+      origin_kind: "automation",
+      origin_ref: automationId,
+      turn_event_id: null,
+    });
+    expect(await firstMessageOf(stored?.conversation_id as string)).toBe(anchorId);
+    expect((await restMessage(stored?.conversation_id as string, anchorId)).origin).toEqual({
+      kind: "automation",
+      refId: automationId,
+    });
+    expect((await createdFrame(stored?.conversation_id as string, anchorId)).origin).toEqual({
+      kind: "automation",
+      refId: automationId,
+    });
+  });
+
+  it("an inbound item's card carries `automation` + the automation id too", async () => {
+    const automationId = (
+      await s.su.query(
+        `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, instructions,
+           trigger_kind, target_kind, inbound_action, inbound_ask_bot, inbound_config, dm_delivery)
+         values ($1, 'Shop orders', $2, $3, $3, 'Read new orders and tell me what needs doing today.', 'webhook',
+           'dm', 'post', true, '{}'::jsonb, 'new_chat') returning id`,
+        [s.orgA, personalId, s.victorId],
+      )
+    ).rows[0].id as string;
+    const endpointId = (
+      await s.su.query(
+        `insert into app.webhook_endpoints (organization_id, automation_id, public_id)
+         values ($1, $2, $3) returning id`,
+        [s.orgA, automationId, publicId()],
+      )
+    ).rows[0].id as string;
+    const eventId = (
+      await s.su.query(
+        `insert into app.automation_events (organization_id, source, webhook_endpoint_id, external_id, subject, sender,
+           body_text, result)
+         values ($1, 'webhook', $2, $3, 'Order #2001', 'orders@shop.example', 'Two boxes of paper.', 'accepted')
+         returning id`,
+        [s.orgA, endpointId, `msg_${randomUUID()}`],
+      )
+    ).rows[0].id as string;
+    await core().db.withTenant({ organizationId: s.orgA }, (tx) =>
+      core().jobs.sendInTx(tx, "automation.inbound", { organizationId: s.orgA, eventId }),
+    );
+    await drainInbound();
+    const cardId = (await s.su.query("select message_id from app.automation_events where id = $1", [eventId]))
+      .rows[0].message_id as string;
+    expect(cardId).toEqual(expect.any(String));
+    const stored = await messageOrigin(cardId);
+    expect(stored).toMatchObject({
+      origin_kind: "automation",
+      origin_ref: automationId,
+      turn_event_id: null,
+    });
+    expect(await firstMessageOf(stored?.conversation_id as string)).toBe(cardId);
+  });
+
+  it("a platform task card stays without origin (the card already names its task)", async () => {
+    const cardId = (
+      await s.su.query("select card_message_id from app.bot_tasks where id = $1", [startedTaskId])
+    ).rows[0].card_message_id as string;
+    expect(cardId).toEqual(expect.any(String));
+    expect(await messageOrigin(cardId)).toMatchObject({
+      origin_kind: null,
+      origin_ref: null,
+      turn_event_id: null,
     });
   });
 });
