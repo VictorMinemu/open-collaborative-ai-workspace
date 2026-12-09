@@ -41,7 +41,10 @@ let halfProject: string;
 /** A developer in the team project the Mac's repo is linked to, with a device grant as each case writes it. */
 let sam: TestClient;
 let samId: string;
-/** A `standard` member of that team project: reads its sessions, may not prompt them. */
+/**
+ * A `standard` member of that team project denied `work_session.prompt` by an explicit user rule: what refuses him is
+ * that rule, whichever grains his role holds (D-02 gives the standard role Work Zone).
+ */
 let stan: TestClient;
 /** A developer outside the team project (outside the session's audience). */
 let ana: TestClient;
@@ -236,6 +239,13 @@ beforeAll(async () => {
   ({ client: sam, userId: samId } = await invite(stack, admin, "sam@example.test", "Sam", "developer"));
   const invitedStan = await invite(stack, admin, "stan@example.test", "Stan", "standard");
   stan = invitedStan.client;
+  const denyPrompt = await admin.request("POST", "/api/v1/permission-rules", {
+    subjectKind: "user",
+    subjectId: invitedStan.userId,
+    permission: "work_session.prompt",
+    effect: "deny",
+  });
+  expect(denyPrompt.status, JSON.stringify(denyPrompt.body)).toBe(200);
   ({ client: ana } = await invite(stack, admin, "ana@example.test", "Ana", "developer"));
   const invitedEve = await invite(stack, admin, "eve@example.test", "Eve", "developer");
   eve = invitedEve.client;
@@ -401,7 +411,7 @@ describe("every refusal leaves the prompt queued (D-01, D-02)", () => {
 });
 
 describe("who may steer (D-01, T-07.13.1.1.4-02-05)", () => {
-  it("403 without work_session.prompt; 404 outside the audience, in another organization, for an unknown prompt", async () => {
+  it("403 for a member denied work_session.prompt; 404 outside the audience, in another organization, for an unknown prompt", async () => {
     const { s } = await running(mac, macProject, "Guarded");
     const p2 = await prompt(admin, s, "Queued");
     expect((await steer(stan, s, p2)).status).toBe(403);

@@ -436,8 +436,9 @@ describe("access: only the session's controllers upload, only its readers see (D
   let unsent: Json;
 
   beforeAll(async () => {
-    // Riley: a standard member (no Work Zone access at all). Pat: a developer who reads sessions but is denied
-    // `work_session.prompt` by a user rule. Eve: the admin of another organization.
+    // Riley: a standard member of a unit with Work Zone off (a module deny, ADR-0024): no Work Zone access at all,
+    // whichever grains her role holds (D-02 gives the standard role Work Zone). Pat: a developer who reads sessions but
+    // is denied `work_session.prompt` by a user rule. Eve: the admin of another organization.
     let rileyId: string;
     ({ client: riley, userId: rileyId } = await invite(
       stack,
@@ -448,14 +449,26 @@ describe("access: only the session's controllers upload, only its readers see (D
     ));
     let patId: string;
     ({ client: pat, userId: patId } = await invite(stack, admin, "pat@example.test", "Pat Doe", "developer"));
-    // Explicit access (07.9-03, D-06): Pat reads the admin's session, and Riley's role (not a missing audience) is
-    // what refuses her, as fellow members of a team project the `ocw` repo is linked to. Dana keeps her device grant
+    // Explicit access (07.9-03, D-06): Pat reads the admin's session, and Riley's module deny (not a missing audience)
+    // is what refuses her, as fellow members of a team project the `ocw` repo is linked to. Dana keeps her device grant
     // and joins the project too, so linking the repo leaves her a reader.
     const { unitId } = await createTeamProject(stack, admin, {
       name: "OCW",
       members: [{ userId: adminId }, { userId: danaId }, { userId: patId }, { userId: rileyId }],
     });
     await linkRepo(stack, { organizationId: orgId, unitId, projectId, deviceId, linkedBy: adminId });
+    const support = await ok(
+      admin.request("POST", "/api/v1/units", { kind: "department", name: "Support", parentId: null }),
+    );
+    await ok(admin.request("POST", `/api/v1/units/${support.id as string}/members`, { userId: rileyId }));
+    await ok(
+      admin.request("PUT", "/api/v1/module-access", {
+        module: "work_zone",
+        scopeUnitId: support.id,
+        subject: { kind: "everyone" },
+        enabled: false,
+      }),
+    );
     await ok(
       admin.request("POST", "/api/v1/permission-rules", {
         subjectKind: "user",
@@ -480,7 +493,7 @@ describe("access: only the session's controllers upload, only its readers see (D
     unsent = await upload(admin, sessionConv, "unsent.jpg", "image/jpeg", jpeg);
   });
 
-  it("presign: another tenant's admin and a member without Work Zone access get 404", async () => {
+  it("presign: another tenant's admin and a member with Work Zone off for her unit get 404", async () => {
     for (const client of [eve, riley]) {
       const res = await presign(client, sessionConv, "x.jpg", "image/jpeg", jpeg.length);
       expect(res.status, JSON.stringify(res.body)).toBe(404);
@@ -508,7 +521,7 @@ describe("access: only the session's controllers upload, only its readers see (D
     expect((await presign(admin, general, "spec.pdf", "application/pdf", 1000)).status).toBe(200);
   });
 
-  it("previews, large and download of a sent image are 404 for a non-reader and for another tenant", async () => {
+  it("previews, large and download of a sent image are 404 for a member with Work Zone off and for another tenant", async () => {
     for (const path of ["preview", "large", "download"]) {
       expect((await raw(admin, `/api/v1/attachments/${sent.id}/${path}`)).status, path).toBe(302);
       expect((await raw(dana, `/api/v1/attachments/${sent.id}/${path}`)).status, path).toBe(302);
