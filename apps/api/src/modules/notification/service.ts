@@ -24,10 +24,10 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, count, eq, inArray, isNull, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { ConversationReadInput, MessageEditedInput, MessagePostedInput } from "../../lib/chat-events";
-import { authorOf, type ConversationAccess, conversationRefs, loadDirectory } from "../chat";
+import { agentChatOf, authorOf, type ConversationAccess, conversationRefs, loadDirectory } from "../chat";
 import { READABLE_KINDS, type ReadableKind } from "../chat/readable-kinds";
 import type { OnlineSet } from "../realtime";
 import { computeRecipients } from "./recipients";
@@ -71,6 +71,29 @@ export const NOTIFIABLE_KINDS: readonly ReadableKind[] = READABLE_KINDS;
 function ruleKindOf(kind: string): MessagePostedInput["conv"]["kind"] {
   if (isPrivateBotChat(kind)) return "dm";
   return kind === "channel" || kind === "group" || kind === "ai_chat" ? kind : "dm";
+}
+
+/**
+ * Phase 07.23 (D-13): `messageId` is the first message of an agent chat its agent opened, by `ocw_chat_open` or for an
+ * automation run. Only direct-rule conversations are looked at (an agent chat posts as `dm`); the agent's DM (its first
+ * chat, `dm` origin) and a person-started chat never qualify. One chat-row read, then the conversation's first message
+ * by `seq` (indexed).
+ */
+async function openedChatFirst(
+  tx: Tx,
+  conv: MessagePostedInput["conv"],
+  messageId: string,
+): Promise<boolean> {
+  if (conv.kind !== "dm") return false;
+  const chat = await agentChatOf(tx, conv.id);
+  if (!chat || (chat.originKind !== "chat_open" && chat.originKind !== "automation")) return false;
+  const [first] = await tx
+    .select({ id: messages.id })
+    .from(messages)
+    .where(eq(messages.conversationId, conv.id))
+    .orderBy(asc(messages.seq))
+    .limit(1);
+  return first?.id === messageId;
 }
 
 /** What the notification writers need outside the module's own service (`notifyUsers`, 06-08). */
@@ -476,6 +499,16 @@ export function createNotificationService(
         isThreadReply: threadRootId !== null,
         teamMentions,
       });
+      // Phase 07.23 (D-13, U-6): the agent reaching out with a chat it opened. The first message of an agent chat the
+      // agent opened (`ocw_chat_open`) or an automation opened for a run ("a new chat each run") is `agent_chat_opened`
+      // for its owner instead of `dm`, so it pops at the default level; every later message follows the DM rules.
+      if (
+        input.author.kind === "agent" &&
+        threadRootId === null &&
+        (await openedChatFirst(tx, conv, message.id))
+      ) {
+        for (const [id, kind] of recipients) if (kind === "dm") recipients.set(id, "agent_chat_opened");
+      }
       const actor = message.author ?? authorOf(dir, input.author.kind, input.author.id);
       if (recipients.size > 0) {
         await deliver(tx, nd, {
