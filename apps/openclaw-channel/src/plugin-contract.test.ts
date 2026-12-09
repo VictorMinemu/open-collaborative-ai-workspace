@@ -248,11 +248,13 @@ describe("mention → dispatch → reply", () => {
     expect(port.dispatched[0]?.groupMembers).toBe("Víctor <u-victor>, Alex <u-alex>");
     expect(port.dispatched[0]?.body).toBe("@archie question 1");
     await api.waitFor(() => api.typing.some((t) => t.typing === false));
+    // 07.23 (D-09, R7): every typing ping names its turn.
     expect(api.typing[0]).toEqual({
       agentId: ARCHIE.id,
       conversationId: "conv-1",
       threadRootMessageId: "root-1",
       typing: true,
+      eventId: "evt-1",
     });
     expect(api.typing.at(-1)?.typing).toBe(false);
   });
@@ -297,6 +299,7 @@ describe("mention → dispatch → reply", () => {
       conversationId: "dm-1",
       threadRootMessageId: null,
       typing: true,
+      eventId: "evt-2",
     });
   });
 
@@ -1984,14 +1987,18 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
     ]);
   });
 
-  it("a turn not offered the tool and without origin sends no done (unchanged); a disabled or unknown bot's chain turn is skipped but reports failed (CR-C-03)", async () => {
+  it("a turn not offered the tool and without origin reports done too (07.23 R7); a disabled or unknown bot's turn is skipped but reports failed (CR-C-03)", async () => {
     const bridge = await directBridge();
     await bridge.handleFrame(
       frame(72, { ...mention(72), turn: consultTurn({ tools: ["ocw_agent_card"], consult: undefined }) }),
     );
     await bridge.handleFrame(frame(73, { ...mention(73) }));
     expect(api.messages).toHaveLength(2);
-    expect(api.turnsDone).toEqual([]);
+    expect(api.turnsDone).toEqual([
+      { eventId: "evt-72", agentId: ARCHIE.id, outcome: "replied", status: 204 },
+      { eventId: "evt-73", agentId: ARCHIE.id, outcome: "replied", status: 204 },
+    ]);
+    api.turnsDone.length = 0;
     api.agents = [{ ...structuredClone(ARCHIE), status: "disabled" }];
     await bridge.refreshCell();
     await bridge.handleFrame(frame(74, { ...mention(74), turn: consultTurn() }));
@@ -2002,7 +2009,7 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
         turn: consultTurn(),
       }),
     );
-    // A skipped turn outside any chain still reports nothing.
+    // 07.23 (R7): a skipped turn outside any chain reports failed too (the API stops counting it as running).
     await bridge.handleFrame(frame(76, { ...mention(76) }));
     expect(port.dispatched).toHaveLength(2);
     expect(api.messages).toHaveLength(2);
@@ -2010,6 +2017,7 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
     expect(api.turnsDone).toEqual([
       { eventId: "evt-74", agentId: ARCHIE.id, outcome: "failed", status: 204 },
       { eventId: "evt-75", agentId: "agent-nobody", outcome: "failed", status: 204 },
+      { eventId: "evt-76", agentId: ARCHIE.id, outcome: "failed", status: 204 },
     ]);
   });
 
@@ -2030,7 +2038,8 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
     await bridge.handleFrame(
       frame(92, { ...mention(92), turn: consultTurn(), thread: { rootMessageId: 42 } }),
     );
-    // Not a chain turn (no origin, not offered the tool, not a reply), or no readable ids: nothing is reported.
+    // Not a chain turn (no origin, not offered the tool, not a reply): reported failed too (07.23 R7); no readable ids:
+    // nothing is reported.
     await bridge.handleFrame(frame(93, { ...mention(93), thread: { rootMessageId: 42 } }));
     await bridge.handleFrame(
       frame(94, { ...mention(94), eventId: 7, origin: { chainId: "chain-9" } }, "agent.mention.v1"),
@@ -2040,6 +2049,7 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
       { eventId: "evt-90", agentId: ARCHIE.id, outcome: "failed", status: 204 },
       { eventId: "evt-91", agentId: ARCHIE.id, outcome: "failed", status: 204 },
       { eventId: "evt-92", agentId: ARCHIE.id, outcome: "failed", status: 204 },
+      { eventId: "evt-93", agentId: ARCHIE.id, outcome: "failed", status: 204 },
     ]);
     expect(logs.join("\n")).not.toContain("SECRET");
     // Stopping (a successor replays the event): nothing is reported for a skipped turn either.
@@ -2060,7 +2070,7 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
         ),
       )
       .catch(() => undefined);
-    expect(api.turnsDone.map((d) => d.eventId)).toEqual(["evt-90", "evt-91", "evt-92"]);
+    expect(api.turnsDone.map((d) => d.eventId)).toEqual(["evt-90", "evt-91", "evt-92", "evt-93"]);
   });
 
   it("a failing done (API 500) neither fails the turn nor retries it: one dispatch, one reply, no error body in the logs", async () => {
@@ -2178,10 +2188,15 @@ describe("consult (07.7 A2A-01, D-01, D-04, D-08): ocw_consult_agent, the protoc
     expect(port.dispatched).toHaveLength(2);
     expect(api.messages.map((m) => m.idempotencyKey)).toEqual(["evt:evt-81", "evt:evt-83"]);
     expect(api.turnsDone.map((d) => d.eventId)).toEqual(["evt-81", "evt-82", "evt-83"]);
-    // An older path is unaffected: a mention without the new fields runs and reports nothing.
+    // An older path is unaffected: a mention without the new fields runs (and, from 07.23 R7, reports done too).
     await bridge.handleFrame(frame(84, { ...mention(84) }));
     expect(port.dispatched[2]?.contextBlocks.some((b) => b.type.startsWith("consult"))).toBe(false);
-    expect(api.turnsDone).toHaveLength(3);
+    expect(api.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([
+      ["evt-81", "replied"],
+      ["evt-82", "failed"],
+      ["evt-83", "replied"],
+      ["evt-84", "replied"],
+    ]);
   });
 
   it("D-09: a consult reply delivered tainted starts tainted in the real port: the model's consult reaches neither /consultations nor /tool-calls, the reply says it was refused, and the turn still reports done", async () => {
