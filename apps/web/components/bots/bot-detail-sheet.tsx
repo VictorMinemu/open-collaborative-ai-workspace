@@ -24,6 +24,8 @@ import {
   BotForm,
   type BotFormErrors,
   type BotFormValues,
+  colorChange,
+  formColor,
   modelKey,
   PlacementFields,
   type PlacementValues,
@@ -44,6 +46,7 @@ function toPlacement(a: Agent): PlacementValues {
 }
 
 function toValues(a: Agent): BotFormValues {
+  const color = formColor(a);
   return {
     name: a.name,
     username: a.username,
@@ -51,6 +54,8 @@ function toValues(a: Agent): BotFormValues {
     description: a.description ?? "",
     instructions: a.instructions,
     model: modelKey(a.modelProvider, a.modelId),
+    // 07.23 D-08: personal agents only; a team bot's form has no colour (no field, never sent).
+    ...(color ? { color } : {}),
   };
 }
 
@@ -169,6 +174,8 @@ export function BotDetailSheet({
       // Only what changed: a move needs rights on both places, an owner change `bot.configure`.
       ...(!personal && unitMoved ? { unitId: place.unitId || null } : {}),
       ...(!personal && ownerChanged ? { ownerUserId: place.ownerUserId || null } : {}),
+      // 07.23 D-08: a personal agent's colour, only when the owner changed it.
+      ...(personal ? colorChange(values, original) : {}),
     } as Record<string, unknown>);
     if (result.errors) {
       const e = result.errors as Record<string, string>;

@@ -51,6 +51,29 @@
   --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
   --sidebar-border: oklch(0.92 0.004 286.32);
   --sidebar-ring: oklch(0.52 0.22 277);
+
+  /*
+   * 07.23 D-08 agent identity colours: categorical, never text. One per personal agent (UI-SPEC § 3.3), only on its
+   * dot, emoji tile, dock/window top border, unread/working dots and Colour swatches, always beside the agent's name.
+   * Each solid measures ≥ 4.5:1 on --background, --card and --sidebar and under a white check mark; the same values
+   * live in lib/agent-colors.ts, whose test proves it. The -soft mix is the emoji tile's background.
+   */
+  --agent-indigo: oklch(0.511 0.262 276.97);
+  --agent-violet: oklch(0.541 0.281 293.01);
+  --agent-fuchsia: oklch(0.518 0.253 323.95);
+  --agent-rose: oklch(0.514 0.222 16.94);
+  --agent-amber: oklch(0.555 0.163 49);
+  --agent-emerald: oklch(0.508 0.118 165.61);
+  --agent-sky: oklch(0.5 0.134 242.75);
+  --agent-slate: oklch(0.446 0.043 257.28);
+  --agent-indigo-soft: color-mix(in oklch, var(--agent-indigo) 14%, transparent);
+  --agent-violet-soft: color-mix(in oklch, var(--agent-violet) 14%, transparent);
+  --agent-fuchsia-soft: color-mix(in oklch, var(--agent-fuchsia) 14%, transparent);
+  --agent-rose-soft: color-mix(in oklch, var(--agent-rose) 14%, transparent);
+  --agent-amber-soft: color-mix(in oklch, var(--agent-amber) 14%, transparent);
+  --agent-emerald-soft: color-mix(in oklch, var(--agent-emerald) 14%, transparent);
+  --agent-sky-soft: color-mix(in oklch, var(--agent-sky) 14%, transparent);
+  --agent-slate-soft: color-mix(in oklch, var(--agent-slate) 14%, transparent);
 }
 
 .dark {
@@ -100,6 +123,27 @@
   --sidebar-accent-foreground: oklch(0.97 0.002 286);
   --sidebar-border: oklch(1 0 0 / 7%);
   --sidebar-ring: oklch(0.64 0.19 278);
+
+  /*
+   * 07.23 D-08 agent identity colours: categorical, never text. The 400 tones: each measures ≥ 4.5:1 on the dark
+   * --background, --card and --sidebar, and the swatch check mark uses --background on them (lib/agent-colors.test.ts).
+   */
+  --agent-indigo: oklch(0.673 0.182 276.94);
+  --agent-violet: oklch(0.702 0.183 293.54);
+  --agent-fuchsia: oklch(0.74 0.238 322.16);
+  --agent-rose: oklch(0.712 0.194 13.43);
+  --agent-amber: oklch(0.828 0.189 84.43);
+  --agent-emerald: oklch(0.765 0.177 163.22);
+  --agent-sky: oklch(0.746 0.16 232.66);
+  --agent-slate: oklch(0.704 0.04 256.79);
+  --agent-indigo-soft: color-mix(in oklch, var(--agent-indigo) 22%, transparent);
+  --agent-violet-soft: color-mix(in oklch, var(--agent-violet) 22%, transparent);
+  --agent-fuchsia-soft: color-mix(in oklch, var(--agent-fuchsia) 22%, transparent);
+  --agent-rose-soft: color-mix(in oklch, var(--agent-rose) 22%, transparent);
+  --agent-amber-soft: color-mix(in oklch, var(--agent-amber) 22%, transparent);
+  --agent-emerald-soft: color-mix(in oklch, var(--agent-emerald) 22%, transparent);
+  --agent-sky-soft: color-mix(in oklch, var(--agent-sky) 22%, transparent);
+  --agent-slate-soft: color-mix(in oklch, var(--agent-slate) 22%, transparent);
 }
 
 @theme inline {
@@ -150,6 +194,23 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  /* 07.23 D-08 agent identity colours (`bg-agent-rose`, `bg-agent-rose-soft`): marks only, never text. */
+  --color-agent-indigo: var(--agent-indigo);
+  --color-agent-violet: var(--agent-violet);
+  --color-agent-fuchsia: var(--agent-fuchsia);
+  --color-agent-rose: var(--agent-rose);
+  --color-agent-amber: var(--agent-amber);
+  --color-agent-emerald: var(--agent-emerald);
+  --color-agent-sky: var(--agent-sky);
+  --color-agent-slate: var(--agent-slate);
+  --color-agent-indigo-soft: var(--agent-indigo-soft);
+  --color-agent-violet-soft: var(--agent-violet-soft);
+  --color-agent-fuchsia-soft: var(--agent-fuchsia-soft);
+  --color-agent-rose-soft: var(--agent-rose-soft);
+  --color-agent-amber-soft: var(--agent-amber-soft);
+  --color-agent-emerald-soft: var(--agent-emerald-soft);
+  --color-agent-sky-soft: var(--agent-sky-soft);
+  --color-agent-slate-soft: var(--agent-slate-soft);
 }
 
 @layer base {
