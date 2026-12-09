@@ -103,6 +103,23 @@ const UNKNOWN: Outcome = { status: 404, code: "unknown_turn" };
 const NO_TRIGGER: Outcome = { status: 403, code: "no_trigger" };
 
 /**
+ * The routes that read the turn themselves (memory, memory files, boards) say why in their refusal's audit row:
+ * `turn_stopped`, with ids only (the answer stays the route's own "no live turn").
+ */
+const auditedStopped = (action: string) => async (t: StoppedTurn) => {
+  const rows = (
+    await s.su.query(
+      "select result, agent_id, metadata from app.audit_events where action = $1 and agent_id = $2 order by occurred_at desc limit 1",
+      [action, t.agentId],
+    )
+  ).rows as Json[];
+  expect(rows, `${action} audited`).toHaveLength(1);
+  expect(rows[0]?.result).toBe("denied");
+  expect(rows[0]?.metadata.reason).toBe("turn_stopped");
+  if ("eventId" in (rows[0]?.metadata ?? {})) expect(rows[0]?.metadata.eventId).toBe(t.eventId);
+};
+
+/**
  * One fixture per cell route that takes an `eventId` (key = `<METHOD> <path>` as registered, below the Agent Channel
  * prefix). The coverage test below fails when the app registers such a route without a fixture here.
  */
@@ -219,11 +236,17 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   "POST /memories": {
     body: (t) => ({ ...turn(t), text: "Sam prefers short answers" }),
     expected: UNKNOWN,
+    after: auditedStopped("agent.memory_saved"),
   },
-  "POST /memory/list": { body: (t) => ({ ...turn(t) }), expected: NO_TRIGGER },
+  "POST /memory/list": {
+    body: (t) => ({ ...turn(t) }),
+    expected: NO_TRIGGER,
+    after: auditedStopped("memory.agent_refused"),
+  },
   "POST /memory/read": {
     body: (t) => ({ ...turn(t), scope: "personal", path: "MEMORY.md" }),
     expected: NO_TRIGGER,
+    after: auditedStopped("memory.agent_refused"),
   },
   "POST /memory/write": {
     body: (t) => ({
@@ -234,24 +257,33 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
       content: "Q1 launch.",
     }),
     expected: NO_TRIGGER,
+    after: auditedStopped("memory.agent_refused"),
   },
   "POST /memory/propose": {
     body: (t) => ({ ...turn(t), scope: "agent", path: "launch.md", op: "create", content: "Q1 launch." }),
     expected: NO_TRIGGER,
+    after: auditedStopped("memory.agent_refused"),
   },
 
   // ---------------------------------------------------------------- boards (a card of #ops)
-  "POST /board/read": { setup: "board", body: (t) => ({ ...turn(t) }), expected: NO_TRIGGER },
+  "POST /board/read": {
+    setup: "board",
+    body: (t) => ({ ...turn(t) }),
+    expected: NO_TRIGGER,
+    after: auditedStopped("agent.board.refused"),
+  },
   "POST /board/cards": {
     setup: "board",
     body: (t) => ({ ...turn(t), idempotencyKey: `${t.eventId}:board:1`, description: "Order spare valve" }),
     expected: NO_TRIGGER,
+    after: auditedStopped("agent.board.refused"),
   },
   "PATCH /board/cards/:messageId": {
     setup: "board",
     path: (t) => `/board/cards/${t.ev.message.id}`,
     body: (t) => ({ ...turn(t), expectedVersion: 1, waitingOn: "customer" }),
     expected: NO_TRIGGER,
+    after: auditedStopped("agent.board.refused"),
   },
 
   // ---------------------------------------------------------------- Work Zone

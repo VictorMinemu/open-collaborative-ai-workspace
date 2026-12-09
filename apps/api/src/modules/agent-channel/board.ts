@@ -17,7 +17,7 @@ import {
   messages,
   type Tx,
 } from "@ocw/db";
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { badRequest, forbidden, HttpError } from "../../lib/errors";
@@ -58,10 +58,18 @@ const cellRoute = { config: { authz: "cell" as const } };
 const BoardCardParams = z.object({ messageId: Id });
 
 type BoardRoute = "read" | "create" | "update";
-export type BoardTurnRefusal = "no_trigger" | "not_in_turn" | "not_a_board" | "tainted" | "cap_reached";
+export type BoardTurnRefusal =
+  | "no_trigger"
+  | "turn_stopped"
+  | "not_in_turn"
+  | "not_a_board"
+  | "tainted"
+  | "cap_reached";
 
 const REFUSED: Record<BoardTurnRefusal, () => HttpError> = {
   no_trigger: noTrigger,
+  // 07.23 (D-09): a stopped turn is no longer live, so it answers like every live-turn route (audited `turn_stopped`).
+  turn_stopped: noTrigger,
   not_in_turn: () => new HttpError(403, "not_in_turn", "The board tool was not offered on this turn"),
   not_a_board: () => badRequest("This turn's conversation is not a board", "not_a_board"),
   tainted: () =>
@@ -195,6 +203,8 @@ async function gateTurn(
 
   // Unknown, another organization's (RLS hides it) or another agent's delivery: this call answers no turn of it.
   if (!known || !turn) return refuse("no_trigger");
+  // 07.23 (D-09): a person stopped this turn; the counting statement below re-checks it race-free.
+  if (known.stoppedAt) return refuse("turn_stopped");
   if (!known.tools.includes(BUILTIN_TOOLS.boardCard)) return refuse("not_in_turn");
   const [conv] = await tx
     .select({ kind: conversations.kind, layout: conversations.layout })
@@ -225,9 +235,14 @@ async function gateTurn(
     .set({ toolCalls: sql`${agentTurns.toolCalls} + 1` })
     .where(
       exempt
-        ? and(eq(agentTurns.eventId, known.eventId), lt(agentTurns.toolCalls, MAX_TOOL_CALLS_PER_TURN))
+        ? and(
+            eq(agentTurns.eventId, known.eventId),
+            isNull(agentTurns.stoppedAt),
+            lt(agentTurns.toolCalls, MAX_TOOL_CALLS_PER_TURN),
+          )
         : and(
             eq(agentTurns.eventId, known.eventId),
+            isNull(agentTurns.stoppedAt),
             eq(agentTurns.tainted, false),
             // 07.16 D-20 (PD-15): after a Work Zone session read the turn changes nothing else (the claim's rule).
             eq(agentTurns.sessionOutputRead, false),
@@ -237,11 +252,17 @@ async function gateTurn(
     .returning({ tainted: agentTurns.tainted, sessionOutputRead: agentTurns.sessionOutputRead });
   const [count] = counted;
   if (!count) {
-    if (exempt) return refuse("cap_reached");
+    // Nothing counted: say why from a fresh read (a Stop that committed since the read above comes first).
     const [after] = await tx
-      .select({ tainted: agentTurns.tainted, sessionOutputRead: agentTurns.sessionOutputRead })
+      .select({
+        tainted: agentTurns.tainted,
+        sessionOutputRead: agentTurns.sessionOutputRead,
+        stoppedAt: agentTurns.stoppedAt,
+      })
       .from(agentTurns)
       .where(eq(agentTurns.eventId, known.eventId));
+    if (after?.stoppedAt) return refuse("turn_stopped");
+    if (exempt) return refuse("cap_reached");
     return refuse(after?.tainted || after?.sessionOutputRead ? "tainted" : "cap_reached");
   }
   // The marks as the counting statement saw them (one set concurrently is still recorded).
