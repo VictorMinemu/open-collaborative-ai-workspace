@@ -122,18 +122,26 @@ export function splitPinned<T extends { id: string; pinnedAt: string | null }>(
 }
 
 /**
- * A row link's accessible name (UI-SPEC § 4.3, N5): "{title}{, unread | , working}{, pinned}, {full time}". Like the
- * row's one dot, working wins over unread; the title is the one the row shows ("New chat" while it waits for its
- * automatic title).
+ * A row link's accessible name (UI-SPEC § 4.3, N5): "{title}{, unread | , working}{, pinned}{, archived}, {full
+ * time}". Like the row's one dot, working wins over unread; the title is the one the row shows ("New chat" while it
+ * waits for its automatic title); "archived" only where an archived chat shows (search, the Archived group).
  */
 export function rowAccessibleName(
-  row: { title: string; titleSource: string; unread: boolean; running: boolean; pinnedAt: string | null },
+  row: {
+    title: string;
+    titleSource: string;
+    unread: boolean;
+    running: boolean;
+    pinnedAt: string | null;
+    archived?: boolean;
+  },
   full: string,
 ): string {
   const parts = [chatTitle(row)];
   if (row.running) parts.push("working");
   else if (row.unread) parts.push("unread");
   if (row.pinnedAt) parts.push("pinned");
+  if (row.archived) parts.push("archived");
   parts.push(full);
   return parts.join(", ");
 }
