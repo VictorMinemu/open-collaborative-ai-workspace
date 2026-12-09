@@ -363,3 +363,28 @@ describe("creating a team (D-03, D-13, R8)", () => {
     expect(out).toContain("max-sm:size-11");
   });
 });
+
+describe("TeamRow visual contract (UI-SPEC § 3.1-3.2, Spacing)", () => {
+  const [m] = groupTeams(ALL).mine;
+  if (!m) throw new Error("no team");
+  const row = html(<TeamRow team={m} />);
+
+  it("folds the lead into a phone caption '{lead} leads · {n} people', shown only below 768 px", () => {
+    expect(row).toMatch(/class="[^"]*md:hidden[^"]*"[^>]*>Ana Ruiz \+1 leads · 8 people</);
+    expect(row).toMatch(/class="[^"]*max-md:hidden[^"]*"[^>]*>Team · Sales &amp; Marketing</);
+  });
+
+  it("is 56 px tall on desktop and 64 px on phones, with the desktop grid from 768 px", () => {
+    expect(row).toContain("min-h-14");
+    expect(row).toContain("max-md:min-h-16");
+    expect(row).toContain("md:grid-cols-[minmax(0,1fr)_12rem_10rem_1rem]");
+  });
+
+  it("shows three avatars on desktop and two on phones", () => {
+    expect(row.match(/data-testid="avatar-stack"/g)).toHaveLength(2);
+    expect(row).toMatch(/data-testid="avatar-stack"[^>]*class="[^"]*max-md:hidden/);
+    // 8 people: 3 avatars + "+5" from 768 px, 2 avatars + "+6" below.
+    expect(text(row)).toContain("+5");
+    expect(text(row)).toContain("+6");
+  });
+});

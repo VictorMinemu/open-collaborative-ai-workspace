@@ -22,18 +22,14 @@ export function AvatarStack({
   const rest = total - shown.length;
   if (total <= 0) return null;
   return (
-    <span
-      aria-hidden="true"
-      data-testid="avatar-stack"
-      className={cn("flex shrink-0 -space-x-1.5", className)}
-    >
+    <span aria-hidden="true" data-testid="avatar-stack" className={cn("flex shrink-0 -space-x-1", className)}>
       {shown.map((p) => (
         <UserAvatar
           key={p.userId}
           name={p.displayName}
           src={p.avatarUrl}
           seed={p.userId}
-          className="size-6 text-[11px] ring-2 ring-card"
+          className="size-6 bg-card ring-2 ring-card *:text-[10px]"
         />
       ))}
       {rest > 0 ? (
