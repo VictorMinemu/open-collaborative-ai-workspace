@@ -1,0 +1,322 @@
+import { randomUUID } from "node:crypto";
+import { AgentCardActionEvent } from "@ocw/contracts";
+import { tenantOf } from "@ocw/db";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  assertNoGlobalFetch,
+  type ConnectorsStack,
+  connectOAuth,
+  type Json,
+  ok,
+  type Res,
+  registerConnector,
+  startConnectorsStack,
+} from "../../testing-connectors";
+
+/**
+ * 07.23-09 (D-02, D-16; AGS-02; research Q1 rows 21-23): the bot's tools in an agent chat, with the DM's privacy rules.
+ * An agent chat is one of several chats between a person and their personal agent: every cell route sees its turns as
+ * live, its cards are flat and decided as in the DM, the owner's own connector accounts and keys are offered there
+ * because only the owner reads it, its approval cards are the exact "alone" kind, and the bot's sandbox and browser
+ * work there with sign-ins and live frames for the owner only. Consult and board stay channel-only.
+ *
+ * Real PostgreSQL + Redis. The fake OAuth-protected MCP server (and its key-protected `/kc/whoami`) runs in-process and
+ * is reached only through the egress guard; the in-memory sandboxd backs the browser and sandbox block.
+ *
+ * Cast: Víctor (admin, W), Sam (standard, U: owns the personal agent Nova), Alex (standard, V: another member). C is
+ * Sam's agent chat with Nova, D their DM (the first chat).
+ */
+
+const CELL_TOKEN = "ocw-test-cell-token-agent-chat-tools-0123456789ab";
+const KC_TOKEN = "kc-agent-chat-tools-token-0123456789";
+
+const codeOf = (r: Res): unknown => (r.body?.error as Json | undefined)?.code;
+
+// ================================================================ connectors, keys, approvals and cards
+
+describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
+  let s: ConnectorsStack;
+  let novaId = "";
+  let scoutId = "";
+  /** Sam's DM with Nova (its first chat) and an agent chat with it. */
+  let dm = "";
+  let chat = "";
+  let server: Json;
+  let safe = "";
+
+  async function cell(path: string, body: unknown, method: "POST" | "PATCH" = "POST"): Promise<Res> {
+    const res = await fetch(`${s.stack.baseUrl}/agent-channel/v1${path}`, {
+      method,
+      headers: { authorization: `Bearer ${CELL_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? (JSON.parse(text) as Json) : null };
+  }
+
+  /** The one `agent.mention.v1` delivered to `agentId` for `messageId`. */
+  async function mentionFor(messageId: string, agentId = novaId): Promise<Json> {
+    const rows = (
+      await s.su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2 and payload->'agent'->>'id' = $3",
+        [`cell:${s.orgA}`, messageId, agentId],
+      )
+    ).rows;
+    expect(rows).toHaveLength(1);
+    return rows[0].payload as Json;
+  }
+
+  /** Sam writes in `conversationId`; returns Nova's delivered turn (the personal agent's daily usage cleared first). */
+  async function turnIn(conversationId: string, text = `please look ${randomUUID().slice(0, 6)}`) {
+    await s.su.query("delete from app.agent_usage_daily");
+    const msg = await ok(
+      s.sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body: text }),
+    );
+    return mentionFor(msg.id as string);
+  }
+
+  /** Every `agent.card_action.v1` the API appended for one card (the cell stream is the delivery ledger). */
+  const cardActionsOf = async (messageId: string) =>
+    (
+      await s.su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'agent.card_action.v1' and payload->'cardAction'->>'messageId' = $2 order by seq",
+        [`cell:${s.orgA}`, messageId],
+      )
+    ).rows.map((r) => r.payload as Json);
+
+  const messageRow = async (id: string) =>
+    (
+      await s.su.query(
+        "select conversation_id, thread_id, author_id, author_kind from app.messages where id = $1",
+        [id],
+      )
+    ).rows[0] as Json;
+
+  beforeAll(async () => {
+    s = await startConnectorsStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN }, fake: { kcToken: KC_TOKEN } });
+    const created = await ok(s.sam.request("POST", "/api/v1/agents/personal", {}));
+    novaId = created.agent.id as string;
+    dm = created.dmId as string;
+    await s.su.query("delete from app.agent_usage_daily");
+    const opened = await ok(
+      s.sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "Plan the Q1 launch" }),
+    );
+    chat = opened.chat.id as string;
+    scoutId = (
+      await ok(
+        s.victor.request("POST", "/api/v1/agents", {
+          name: "Scout",
+          username: "scout",
+          instructions: "You are Scout.",
+          modelProvider: "mock",
+          modelId: "mock-1",
+        }),
+      )
+    ).id as string;
+    // Personal bots may use it (the source's `personalAllowed`, as an admin allows it in Settings).
+    server = await registerConnector(s, { name: "Acme CRM", personalAllowed: true });
+    safe = server.safeName as string;
+    // Víctor connects first: the API-side probe fills the catalog (whoami, create_record, echo_auth).
+    expect((await connectOAuth(s, s.victor, server.id)).status).toBe(302);
+    await ok(
+      s.sam.request("PATCH", `/api/v1/agents/${novaId}/capabilities`, {
+        tools: ["whoami", "create_record"].map((t) => ({
+          sourceKind: "mcp",
+          sourceId: server.id,
+          tool: `${safe}__${t}`,
+        })),
+      }),
+    );
+  }, 240_000);
+
+  afterEach(() => {
+    assertNoGlobalFetch(s);
+  });
+
+  afterAll(async () => {
+    await s?.stop();
+  });
+
+  // -------------------------------------------------------------- Task 1
+
+  describe("Task 1: a turn in an agent chat is live for every cell route, and its cards are flat", () => {
+    it("the chat is an agent chat of Sam's personal agent, and its turn is delivered as one", async () => {
+      const kind = (await s.su.query("select kind from app.conversations where id = $1", [chat])).rows[0];
+      expect(kind).toEqual({ kind: "agent_chat" });
+      const ev = await turnIn(chat);
+      expect(ev.conversation).toMatchObject({ id: chat, kind: "agent_chat" });
+    });
+
+    it("a cell route claims the agent chat turn as it claims the DM's (`liveTurn`): never 403 no_trigger", async () => {
+      for (const conversationId of [dm, chat]) {
+        const ev = await turnIn(conversationId);
+        const listed = await cell("/connectors/list", { eventId: ev.eventId, agentId: novaId });
+        expect(listed.status, JSON.stringify(listed.body)).toBe(200);
+      }
+    });
+
+    it("a card posted with the turn's event lands top-level in the chat; its agent patches it; another bot cannot", async () => {
+      const ev = await turnIn(chat);
+      const posted = await cell("/cards", {
+        agentId: novaId,
+        conversationId: chat,
+        threadRootId: ev.message.id,
+        inReplyToMessageId: ev.message.id,
+        eventId: ev.eventId,
+        idempotencyKey: `${ev.eventId}:card:0`,
+        card: {
+          kind: "deployment",
+          title: "Launch checklist",
+          fields: [{ label: "Owner", value: "Sam" }],
+          status: "running",
+          actions: [{ kind: "follow", label: "Follow" }],
+          summary: "Working on the launch checklist",
+        },
+      });
+      expect(posted.status, JSON.stringify(posted.body)).toBe(201);
+      const messageId = posted.body?.messageId as string;
+      expect(await messageRow(messageId)).toEqual({
+        conversation_id: chat,
+        thread_id: null,
+        author_id: novaId,
+        author_kind: "agent",
+      });
+      const patched = await cell(
+        `/cards/${messageId}`,
+        { agentId: novaId, patch: { status: "succeeded", expectedVersion: 1 } },
+        "PATCH",
+      );
+      expect(patched.status, JSON.stringify(patched.body)).toBe(200);
+      const refused = await cell(
+        `/cards/${messageId}`,
+        { agentId: scoutId, patch: { status: "failed", expectedVersion: 2 } },
+        "PATCH",
+      );
+      expect(refused.status).toBe(403);
+      expect(codeOf(refused)).toBe("not_card_author");
+      // The owner reads the patched card; nobody else does.
+      const shown = await ok(s.sam.request("GET", `/api/v1/cards/${messageId}`));
+      expect(shown).toMatchObject({ kind: "deployment", status: "succeeded", version: 2 });
+      for (const who of [s.alex, s.victor]) {
+        expect((await who.request("GET", `/api/v1/cards/${messageId}`)).status).toBe(404);
+      }
+    });
+
+    it("a decision on a card in the chat reaches the agent as a flat turn there for the owner, as in the DM", async () => {
+      const { core } = s.stack.built;
+      for (const conversationId of [dm, chat]) {
+        const ev = await turnIn(conversationId);
+        const posted = await cell("/cards", {
+          agentId: novaId,
+          conversationId,
+          threadRootId: null,
+          inReplyToMessageId: ev.message.id,
+          eventId: ev.eventId,
+          idempotencyKey: `${ev.eventId}:card:approval`,
+          card: {
+            kind: "approval",
+            title: "Publish the plan",
+            fields: [{ label: "Where", value: "Wiki" }],
+            status: "pending",
+            actions: [{ kind: "approve", label: "Approve", denyLabel: "Deny" }],
+            summary: "Publish the plan?",
+          },
+        });
+        expect(posted.status, JSON.stringify(posted.body)).toBe(201);
+        const cardId = posted.body?.messageId as string;
+        expect((await messageRow(cardId)).thread_id).toBeNull();
+        // Another member and the admin do not see it, so they cannot decide it.
+        for (const who of [s.alex, s.victor]) {
+          const r = await who.request("POST", `/api/v1/cards/${cardId}/decision`, { outcome: "approved" });
+          expect(r.status).toBe(404);
+        }
+        // The decision's delivery (`emitCardAction`) as chat's decision routes call it inside their transaction (the
+        // owner's own card routes in an agent chat are plan 07.23-08's; Task 2 decides through the approvals inbox).
+        await s.su.query("delete from app.agent_usage_daily");
+        await core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
+          core.chatAgent.emitCardAction(
+            tx,
+            { messageId: cardId, outcome: "approved", actorUserId: s.samId },
+            tenantOf(tx).afterCommit,
+          ),
+        );
+        const actions = await cardActionsOf(cardId);
+        expect(actions).toHaveLength(1);
+        const action = AgentCardActionEvent.parse({ ...actions[0], seq: 1 });
+        expect(action.conversation).toMatchObject({
+          id: conversationId,
+          kind: conversationId === chat ? "agent_chat" : "dm",
+        });
+        // Flat: the decision turn is rooted at the card itself, never in a thread.
+        expect(action.thread.rootMessageId).toBe(cardId);
+        expect(action.message.text).toBe("Sam Lee approved “Publish the plan”");
+        expect(action.message.author).toEqual({ kind: "user", id: s.samId, displayName: "Sam Lee" });
+        const turn = (
+          await s.su.query(
+            "select user_id, conversation_id, conversation_kind from app.agent_turns where event_id = $1",
+            [action.eventId],
+          )
+        ).rows[0];
+        expect(turn).toEqual({
+          user_id: s.samId,
+          conversation_id: conversationId,
+          conversation_kind: conversationId === chat ? "agent_chat" : "dm",
+        });
+      }
+    });
+
+    it("a connector the owner has not connected: the connect card lands in the chat, linking back to it, for Sam only", async () => {
+      const ev = await turnIn(chat);
+      expect(ev.turn.tools).toEqual(expect.arrayContaining([`${safe}__whoami`, "ocw_connector_call"]));
+      const r = await cell("/connectors/call", {
+        eventId: ev.eventId,
+        agentId: novaId,
+        connector: safe,
+        tool: "whoami",
+        arguments: {},
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(409);
+      expect(codeOf(r)).toBe("not_connected");
+      const cards = (
+        await s.su.query(
+          "select m.id, m.thread_id, c.platform_owned from app.messages m join app.message_cards c on c.message_id = m.id where m.conversation_id = $1 and m.body like 'Nova needs your%'",
+          [chat],
+        )
+      ).rows as Json[];
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toMatchObject({ thread_id: null, platform_owned: true });
+      const card = (
+        await s.su.query("select title, actions from app.message_cards where message_id = $1", [cards[0]?.id])
+      ).rows[0] as Json;
+      expect(card.title).toBe("Connect your Acme CRM account");
+      const open = (card.actions as Json[]).find((a) => a.kind === "open") as Json;
+      const target = new URL(open.target as string, "http://app.test");
+      expect(target.pathname).toBe("/settings/connections");
+      expect(target.searchParams.get("connector")).toBe(server.id);
+      // The way back is the chat's own permalink (the web resolves an agent chat id from /chat/dm, plan 07.23-25).
+      expect(target.searchParams.get("return")).toBe(`/chat/dm/${chat}?m=${ev.message.id}`);
+      for (const who of [s.alex, s.victor]) {
+        expect((await who.request("GET", `/api/v1/cards/${cards[0]?.id}`)).status).toBe(404);
+      }
+    });
+
+    it("a chain stop on the chat answers 404 for everyone: consult chains live only in channels", async () => {
+      const ev = await turnIn(chat);
+      const chainId = (
+        await s.su.query(
+          `insert into app.agent_chains (organization_id, conversation_id, thread_root_id, root_event_id, root_agent_id, human_user_id)
+           values ($1, $2, $3, $4, $5, $6) returning id`,
+          [s.orgA, chat, ev.message.id, ev.eventId, novaId, s.samId],
+        )
+      ).rows[0].id as string;
+      for (const who of [s.alex, s.victor, s.sam]) {
+        const r = (await who.request("POST", `/api/v1/agent-chains/${chainId}/cancel`)) as Res;
+        expect(r.status).toBe(404);
+        expect(codeOf(r)).toBe("chain_not_found");
+      }
+      const row = (await s.su.query("select status from app.agent_chains where id = $1", [chainId])).rows[0];
+      expect(row).toEqual({ status: "active" });
+      await s.su.query("delete from app.agent_chains where id = $1", [chainId]);
+    });
+  });
+});
