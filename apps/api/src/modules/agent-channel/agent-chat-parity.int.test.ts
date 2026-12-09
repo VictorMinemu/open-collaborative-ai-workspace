@@ -7,10 +7,8 @@ import {
   type BotWorkZoneProfileInput,
   WorkSessionDetail,
 } from "@ocw/contracts";
-import { agentTurns } from "@ocw/db";
-import { eq } from "drizzle-orm";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, type FakeDevice } from "../../testing-device";
 import {
