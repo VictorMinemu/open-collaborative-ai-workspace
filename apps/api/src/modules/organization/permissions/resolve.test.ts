@@ -159,6 +159,10 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
     "hr.read": true,
     "hr.manage": false,
+    // Phase 07.22 (D-16): project creation is decided on a unit the person belongs to, never on the organization root.
+    "work_project.create": false,
+    // Phase 07.22 (D-03): sub-teams; admins by role, leads on the subtree they lead.
+    "unit.subunits.manage": false,
   },
   developer: {
     "org.read": true,
@@ -244,6 +248,10 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
     "hr.read": true,
     "hr.manage": false,
+    // Phase 07.22 (D-16): project creation is decided on a unit the person belongs to, never on the organization root.
+    "work_project.create": false,
+    // Phase 07.22 (D-03): sub-teams; admins by role, leads on the subtree they lead.
+    "unit.subunits.manage": false,
   },
   lead: {
     "org.read": true,
@@ -329,6 +337,10 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
     "hr.read": true,
     "hr.manage": false,
+    // Phase 07.22 (D-16): project creation is decided on a unit the person belongs to, never on the organization root.
+    "work_project.create": false,
+    // Phase 07.22 (D-03): sub-teams; admins by role, leads on the subtree they lead.
+    "unit.subunits.manage": false,
   },
   admin: {
     "org.read": true,
@@ -414,6 +426,10 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     // Phase 07.19 (D-25, ADR-0054): every member reads their own HR record; the HR panel is an admin default.
     "hr.read": true,
     "hr.manage": true,
+    // Phase 07.22 (D-16): project creation is decided on a unit the person belongs to, never on the organization root.
+    "work_project.create": false,
+    // Phase 07.22 (D-03): sub-teams; admins by role, leads on the subtree they lead.
+    "unit.subunits.manage": true,
   },
 };
 
@@ -2948,6 +2964,102 @@ describe("team projects: who opens one and who manages it (Phase 07.9, D-02, D-1
     const parentLead = user("lead", { memberUnitPaths: [[D, T]], leadOfUnitIds: new Set([T]) });
     const deny = rule({ id: "deny-pm", scopeUnitId: T, permission: "work_project.manage", effect: "deny" });
     expect(allowed(parentLead, project(null), "work_project.manage", [deny])).toBe(false);
+  });
+});
+
+describe("project creation: direct members, leads on the path, admins (Phase 07.22, D-01, D-16)", () => {
+  const D = "dept-D";
+  const T = "team-T";
+  const S = "team-S";
+  const unitD = unitResource({ id: D, path: [D] });
+  const unitT = unitResource({ id: T, path: [D, T] });
+  const unitS = unitResource({ id: S, path: [D, S] });
+  const memberOfT = user("developer", { memberUnitPaths: [[D, T]] });
+
+  it("a direct member of team T creates in T, never in T's parent, a sibling or the organization root", () => {
+    expect(allowed(memberOfT, unitT, "work_project.create")).toBe(true);
+    // D-16: membership of T is not membership of D, although T sits under D.
+    expect(decide(memberOfT, unitD, [], "work_project.create")).toEqual({
+      allowed: false,
+      denial: { permission: "work_project.create", layer: "resource", reason: "not_in_unit" },
+    });
+    expect(decide(memberOfT, unitS, [], "work_project.create").denial).toMatchObject({
+      reason: "not_in_unit",
+    });
+    expect(decide(memberOfT, orgResource(), [], "work_project.create")).toEqual({
+      allowed: false,
+      denial: { permission: "work_project.create", layer: "resource", reason: "not_in_unit" },
+    });
+  });
+
+  it("a lead creates in the unit they lead and anywhere below it, never above it", () => {
+    const leadOfD = user("developer", { memberUnitPaths: [[D]], leadOfUnitIds: new Set([D]) });
+    expect(allowed(leadOfD, unitD, "work_project.create")).toBe(true);
+    expect(allowed(leadOfD, unitT, "work_project.create")).toBe(true);
+    expect(allowed(leadOfD, unitS, "work_project.create")).toBe(true);
+    const leadOfT = user("lead", { memberUnitPaths: [[D, T]], leadOfUnitIds: new Set([T]) });
+    expect(allowed(leadOfT, unitT, "work_project.create")).toBe(true);
+    expect(allowed(leadOfT, unitD, "work_project.create")).toBe(false);
+    expect(allowed(leadOfT, unitS, "work_project.create")).toBe(false);
+  });
+
+  it("an admin creates in any unit and still never at the organization root", () => {
+    const admin = user("admin");
+    for (const r of [unitD, unitT, unitS]) expect(allowed(admin, r, "work_project.create")).toBe(true);
+    expect(decide(admin, orgResource(), [], "work_project.create").denial).toMatchObject({
+      layer: "resource",
+      reason: "not_in_unit",
+    });
+  });
+
+  it("a role without the grain (standard, until plan 29) is refused by the role layer, even in its own team", () => {
+    const standard = user("standard", { memberUnitPaths: [[D, T]] });
+    expect(decide(standard, unitT, [], "work_project.create").denial).toMatchObject({ layer: "role" });
+  });
+
+  it("an explicit deny for the member on T beats the grant (principle 6)", () => {
+    const deny = rule({
+      id: "deny-create",
+      scopeUnitId: T,
+      subjectKind: "user",
+      subjectId: "u-1",
+      permission: "work_project.create",
+      effect: "deny",
+    });
+    expect(decide(memberOfT, unitT, [deny], "work_project.create")).toEqual({
+      allowed: false,
+      denial: {
+        permission: "work_project.create",
+        layer: "user",
+        reason: "denied_by_rule",
+        ruleId: "deny-create",
+        unitId: T,
+      },
+    });
+    // The rule names one person: another admin keeps creating in T.
+    expect(allowed(user("admin", { id: "u-admin" }), unitT, "work_project.create", [deny])).toBe(true);
+    expect(allowed(user("admin"), unitT, "work_project.create", [deny])).toBe(false);
+  });
+
+  it("an agent principal never creates a project, not even with an allow rule naming it", () => {
+    const agent: PrincipalFacts = {
+      kind: "agent",
+      id: "agent-1",
+      orgRole: null,
+      deactivated: false,
+      memberUnitPaths: [],
+      leadOfUnitIds: new Set(),
+    };
+    expect(allowed(agent, unitT, "work_project.create")).toBe(false);
+    const allowAgent = rule({
+      subjectKind: "agent",
+      subjectId: "agent-1",
+      permission: "work_project.create",
+      effect: "allow",
+    });
+    expect(decide(agent, unitT, [allowAgent], "work_project.create").denial).toMatchObject({
+      reason: "not_in_unit",
+    });
   });
 });
 

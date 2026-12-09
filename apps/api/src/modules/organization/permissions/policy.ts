@@ -220,6 +220,26 @@ function workProjectPrecondition(p: PrincipalFacts, r: ResourceFacts): Denial | 
   return { layer: "resource", reason: "not_in_project" };
 }
 
+/**
+ * Creating a team project (Phase 07.22, D-01, D-16), judged on every resource: the grain only means something on a
+ * `unit` (the project's future parent), so the organization root and any other resource are `not_in_unit`. On a unit:
+ * direct memberships only (a member of team T creates in T, never in T's parent department); leads in the subtree they
+ * lead (a lead of any unit on the path); admins anywhere. Deliberately NOT `inUnitAudience`: that rule also admits the
+ * members of units below, which would let a member of T create in T's parent. Principals other than people never hold a
+ * membership or a lead, so they fall through to `not_in_unit` whatever rule allows them. Grants still come from the
+ * role and allow rules and an explicit deny still wins, admins included; this only takes away. This is the only copy
+ * of the rule: routes ask the resolver, never re-implement it.
+ */
+function workProjectCreatePrecondition(p: PrincipalFacts, r: ResourceFacts): Denial | null {
+  const notInUnit: Denial = { layer: "resource", reason: "not_in_unit" };
+  const unitId = r.unitPath.at(-1);
+  if (r.type !== "unit" || unitId === undefined) return notInUnit;
+  if (p.kind === "user" && p.orgRole === "admin") return null;
+  if (p.memberUnitPaths.some((path) => path.at(-1) === unitId)) return null;
+  if (r.unitPath.some((u) => p.leadOfUnitIds.has(u))) return null;
+  return notInUnit;
+}
+
 /** What a creator who left the team project still does with their session (D-12). */
 const CREATOR_LEFT_KEEPS = new Set<Permission>(["work_session.read", "work_session.archive"]);
 
@@ -362,6 +382,10 @@ export const PRECONDITIONS: readonly Precondition[] = [
   {
     applies: (perm) => perm !== "work_project.manage",
     check: workProjectPrecondition,
+  },
+  {
+    applies: (perm) => perm === "work_project.create",
+    check: workProjectCreatePrecondition,
   },
   {
     // Direct conversations (D-03): two fixed members; nobody adds, removes or archives.

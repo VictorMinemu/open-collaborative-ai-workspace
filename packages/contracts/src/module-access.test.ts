@@ -86,9 +86,10 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
       patterns: ["dictation.*"],
     });
     expect(modulesMatching("dictation.use")).toEqual(["dictation"]);
+    // Phase 07.22 (07.22-01, D-01, ADR-0057): Work Zone off for a unit also stops creating projects there.
     expect(MODULE_CATALOG.work_zone).toMatchObject({
       entry: "work_session.read",
-      patterns: ["work_session.*", "device.pair", "device.use", "device.full_access"],
+      patterns: ["work_session.*", "device.pair", "device.use", "device.full_access", "work_project.create"],
     });
     expect(MODULE_CATALOG.ai_chats).toMatchObject({ entry: "ai_chat.read", patterns: ["ai_chat.*"] });
     // Phase 07.4 (07.4-01): Bots off also hides member connections and keychain use.
@@ -194,6 +195,8 @@ describe("Sandbox and Browser modules (Phase 07.8, D-09, D-12, P-05)", () => {
       "device.pair",
       "device.use",
       "device.full_access",
+      // Phase 07.22 (07.22-01): project creation, not a sandbox or browser grain.
+      "work_project.create",
     ]);
     expect(MODULE_CATALOG.ai_chats.patterns).toEqual(["ai_chat.*"]);
     expect(MODULE_CATALOG.bots.patterns).toEqual([
