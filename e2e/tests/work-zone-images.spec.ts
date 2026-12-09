@@ -235,7 +235,7 @@ test("Work Zone files: drop or pick any file, a key refused in place, queued thu
     }
   });
   try {
-    // Supervised: the fake asks before writing, so a turn waits on the approval while the next prompt is queued.
+    // Ask first: the fake asks before writing, so a turn waits on the approval while the next prompt is queued.
     await openSession(page, browser, info.project.name, s, {
       name: `img-queue-${tag}`,
       runtime: "claude-code",
