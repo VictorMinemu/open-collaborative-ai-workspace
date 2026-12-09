@@ -2082,6 +2082,32 @@ Plans:
 - [ ] 07.21-17-PLAN.md — W6: CI e2e `hr-onboarding.spec.ts` with `0721-*` screenshots (390/1440, both themes) and CI wiring
 - [ ] 07.21-18-PLAN.md — W7: ADR-0056, AGENTS.md HR row, STATUS, v0.6.0 release notes draft, CODEOWNERS, VALIDATION, ticks, phase gate
 
+### Phase 07.22: Work Zone for everyone and teams in view: a project and its folder in one step (also on a server, under a managed root), a plain-language New session, Work Zone for the standard role, a visible Teams page (INSERTED)
+
+**Goal**: A non-technical member creates a project with its folder on the company server or their computer without
+calling IT, starts a session by typing, understands every word on the screen, and finds and manages teams in plain
+sight (owner request 2026-12-08, report items K1–K4, K7, K8; K5 and K6 follow in the agents wave 2)
+**Requirements**: WZE-01, WZE-02, WZE-03, WZE-04, WZE-05, WZE-06
+**Depends on:** Phase 07.21
+**Success Criteria** (what must be TRUE):
+
+  1. A member with the standard role opens Work Zone, creates "Spring campaign" for their team on the server device and
+     gets a folder under that device's managed root (git-initialised, or cloned from an allowed Git URL) linked to the
+     team project, without a console; the lead is notified; the audit has the creation and no absolute path
+  2. New session is a "What are we working on?" box with one prefilled summary line; attachments and dictation work in
+     the first prompt; no "repository", "worktree", "Supervised" or "Reasoning effort" left on the screen
+  3. A Teams page in the main navigation lists teams with people and lead; New team, add several people, invite link;
+     a lead creates a sub-team inside their unit; the project page has Add people and Add team
+  4. Cross-tenant and permission tests prove a member cannot create outside their units, a path cannot escape the
+     managed root, and module access still switches Work Zone off per unit
+  5. Proven by real-PostgreSQL and daemon tests and a CI e2e with `0722-*` screenshots; ADR, STATUS updated
+
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.22 to break down)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
