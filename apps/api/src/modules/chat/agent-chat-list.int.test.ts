@@ -514,3 +514,89 @@ describe("Task 2: the owner renames, picks an emoji, pins, archives and marks ev
     expect((await patch(sam, randomUUID(), { pinned: true })).status).toBe(404);
   });
 });
+
+describe("Task 3: the list knows which chats are working because every turn's end is recorded (D-05, D-09, R3)", () => {
+  /** Every earlier turn of `agentId` taken as finished, so each case starts from a quiet list. */
+  const settleTurns = (agentId: string) =>
+    su.query("update app.agent_turns set done_at = now() where agent_id = $1 and done_at is null", [agentId]);
+
+  const turnOf = async (messageId: string) =>
+    (await su.query("select event_id, done_at from app.agent_turns where message_id = $1", [messageId]))
+      .rows[0] as { event_id: string; done_at: Date | null } | undefined;
+
+  const reportDone = (eventId: string, outcome: "replied" | "failed" | "stopped" = "replied") =>
+    plugin.request<Json>("POST", `/turns/${eventId}/done`, { agentId: botB, outcome });
+
+  it("a post starts a running turn; the cell's done report (outside any chain or task) ends it and tells the owner once", async () => {
+    await settleTurns(botB);
+    expect((await rowsOf(botB)).filter((c) => c.running)).toEqual([]);
+    const messageId = await post(c3, "Draft the launch email");
+    const turn = await turnOf(messageId);
+    expect(turn?.done_at).toBeNull();
+    expect((await rowOf(botB, c3))?.running).toBe(true);
+    expect((await ok(sam.request("GET", `/api/v1/agent-chats/${c3}`))).running).toBe(true);
+    // Only that chat is working.
+    expect((await rowsOf(botB)).filter((c) => c.running).map((c) => c.id)).toEqual([c3]);
+
+    const before = (await updatesOf(samId)).length;
+    const done = await reportDone(turn?.event_id as string);
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    const after = await turnOf(messageId);
+    expect(after?.done_at).not.toBeNull();
+    expect((await rowOf(botB, c3))?.running).toBe(false);
+    const updates = (await updatesOf(samId)).slice(before);
+    expect(updates).toEqual([{ conversationId: c3, agentId: botB }]);
+
+    // A second report changes nothing and announces nothing (idempotent).
+    expect((await reportDone(turn?.event_id as string)).status).toBe(200);
+    expect((await turnOf(messageId))?.done_at).toEqual(after?.done_at);
+    expect((await updatesOf(samId)).length).toBe(before + 1);
+  });
+
+  it("a DM turn is marked done too; a stopped report ends it like any other", async () => {
+    await settleTurns(botB);
+    const messageId = await post(dmB, "Remind me tomorrow");
+    expect((await rowOf(botB, dmB))?.running).toBe(true);
+    const before = (await updatesOf(samId)).length;
+    expect((await reportDone((await turnOf(messageId))?.event_id as string, "stopped")).status).toBe(200);
+    expect((await turnOf(messageId))?.done_at).not.toBeNull();
+    expect((await rowOf(botB, dmB))?.running).toBe(false);
+    expect((await updatesOf(samId)).slice(before)).toEqual([{ conversationId: dmB, agentId: botB }]);
+  });
+
+  it("a turn older than 30 minutes without a done is lost, not running; a stopped turn is not running", async () => {
+    await settleTurns(botB);
+    const lost = await post(c2, "Are you there?");
+    await su.query(
+      "update app.agent_turns set created_at = now() - interval '31 minutes' where message_id = $1",
+      [lost],
+    );
+    expect((await rowOf(botB, c2))?.running).toBe(false);
+    const stopped = await post(c1, "Never mind");
+    expect((await rowOf(botB, c1))?.running).toBe(true);
+    await su.query("update app.agent_turns set stopped_at = now() where message_id = $1", [stopped]);
+    expect((await rowOf(botB, c1))?.running).toBe(false);
+  });
+
+  it("a done report for another bot's turn or an unknown turn is refused and marks nothing", async () => {
+    await settleTurns(botB);
+    const messageId = await post(c3, "One more");
+    const eventId = (await turnOf(messageId))?.event_id as string;
+    const foreign = await plugin.request<Json>("POST", `/turns/${eventId}/done`, {
+      agentId: botC,
+      outcome: "replied",
+    });
+    expect(foreign.status).toBe(404);
+    expect(
+      (
+        await plugin.request<Json>("POST", `/turns/${randomUUID()}/done`, {
+          agentId: botB,
+          outcome: "replied",
+        })
+      ).status,
+    ).toBe(404);
+    expect((await turnOf(messageId))?.done_at).toBeNull();
+    expect((await rowOf(botB, c3))?.running).toBe(true);
+    await reportDone(eventId);
+  });
+});
