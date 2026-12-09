@@ -2224,7 +2224,7 @@ Plans:
 - [x] 07.23-18-PLAN.md — W4: WEB TRACER: nav entry, `/agent` routes, section layout and states, `PrivateBotChatView`, New chat, query layer, first e2e (evidence: `07.23-18-SUMMARY.md`, merged `ce62c01a`)
 - [ ] 07.23-19-PLAN.md — W5: Stop API: route, who may stop, `stopped_at` refusals in claim/liveTurn/findTurn, typing/activity cleared, task/chain stopped, audit
 - [ ] 07.23-20-PLAN.md — W5: origin names per viewer through the owning modules (`core.originNames`), `GET /origins`
-- [ ] 07.23-21-PLAN.md — W5: web chat list: pinned, date groups, dots, times, paging, live, fixed-entries slot
+- [x] 07.23-21-PLAN.md — W5: web chat list: pinned, date groups, dots, times, paging, live, fixed-entries slot (evidence: `07.23-21-SUMMARY.md`, merged `3872ccc2a`)
 - [ ] 07.23-22-PLAN.md — W5: web agent colours (tokens, contrast test), switcher, colour field, mark all as read
 - [ ] 07.23-23-PLAN.md — W5: web chat header: inline rename, emoji picker, chat menu, intro/archived/agent-off states
 - [x] 07.23-24-PLAN.md — W5: web automation delivery choice and "Message" → Agent section (evidence: `07.23-24-SUMMARY.md`, merged `839262aa`)
