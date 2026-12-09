@@ -6,8 +6,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentChatHeader } from "@/components/agent/agent-chat-header";
 import { agentChatMenuItems, agentChatMenuTestId } from "@/components/agent/agent-chat-menu";
 import { agentKeys } from "@/lib/agent-queries";
-import { DEFAULT_DOCK_PREFS, type DockItem } from "@/lib/right-dock";
-import { dockActions, RightDock, RightDockProvider } from "./right-dock";
+import { DEFAULT_DOCK_PREFS, type DockItem, dockOnLoad } from "@/lib/right-dock";
+import {
+  applyDockSeparatorKey,
+  dockActions,
+  PinnedChatButton,
+  RightDock,
+  RightDockProvider,
+} from "./right-dock";
 import { mergeShellPrefs, useShellPrefs } from "./shell-context";
 
 /**
@@ -84,7 +90,13 @@ function render(
     pathname = "/chat",
     agents = AGENTS,
     chat = chatRow(),
-  }: { pathname?: string; agents?: PersonalAgentsResponse; chat?: AgentChatSummary | null } = {},
+    viewport = 1440,
+  }: {
+    pathname?: string;
+    agents?: PersonalAgentsResponse;
+    chat?: AgentChatSummary | null;
+    viewport?: number;
+  } = {},
 ) {
   path.current = pathname;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -92,7 +104,7 @@ function render(
   if (chat) qc.setQueryData(agentKeys.chat(CHAT), chat);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
-      <RightDockProvider>{node}</RightDockProvider>
+      <RightDockProvider serverViewport={viewport}>{node}</RightDockProvider>
     </QueryClientProvider>,
   );
 }
@@ -269,5 +281,137 @@ describe("pin, close and remember (§ 7.5)", () => {
     );
     expect(mergeShellPrefs("garbage", current).dock).toEqual(DEFAULT_DOCK_PREFS);
     expect(mergeShellPrefs(undefined, current).railCollapsed).toBe(current.railCollapsed);
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: resize, collapse, overlay, sheet
+
+describe("the separator (§ 7.4, WAI-ARIA window splitter)", () => {
+  it("is a focusable vertical separator valued by the dock's width", () => {
+    pin();
+    const html = render(<RightDock />);
+    const sep = html.match(/<div[^>]*role="separator"[^>]*>/)?.[0] ?? "";
+    expect(sep).toContain('aria-orientation="vertical"');
+    expect(sep).toContain('aria-controls="right-dock"');
+    expect(sep).toContain('aria-label="Resize pinned chat"');
+    expect(sep).toContain('aria-valuenow="400"');
+    expect(sep).toContain('aria-valuemin="320"');
+    expect(sep).toContain('aria-valuemax="720"');
+    expect(sep).toContain('aria-valuetext="400 pixels wide"');
+    expect(sep).toContain('tabindex="0"');
+    expect(sep).toContain('data-testid="dock-separator"');
+    expect(sep).toContain("cursor-col-resize");
+    // The separator comes before the region (moving it left widens the dock).
+    expect(html.indexOf('role="separator"')).toBeLessThan(html.indexOf('id="right-dock"'));
+  });
+
+  it("ArrowLeft three times widens to 448 and saves; End is the maximum; Home the minimum", () => {
+    pin();
+    const key = (k: string, shift = false) => {
+      const { width, collapsed } = useShellPrefs.getState().dock;
+      return applyDockSeparatorKey(k, shift, { width, collapsed, viewport: 1440 });
+    };
+    expect(key("ArrowLeft")).toBe(true);
+    key("ArrowLeft");
+    key("ArrowLeft");
+    expect(useShellPrefs.getState().dock.width).toBe(448);
+    expect(render(<RightDock />)).toContain('aria-valuetext="448 pixels wide"');
+    key("End");
+    expect(useShellPrefs.getState().dock.width).toBe(720);
+    key("ArrowRight", true);
+    expect(useShellPrefs.getState().dock.width).toBe(656);
+    key("Home");
+    expect(useShellPrefs.getState().dock.width).toBe(320);
+  });
+
+  it("Enter collapses the dock to its strip; other keys are left to the page", () => {
+    pin();
+    expect(applyDockSeparatorKey("Enter", false, { width: 400, collapsed: false, viewport: 1440 })).toBe(
+      true,
+    );
+    expect(useShellPrefs.getState().dock.collapsed).toBe(true);
+    expect(useShellPrefs.getState().dock.autoCollapsed).toBe(false);
+    expect(applyDockSeparatorKey("Tab", false, { width: 400, collapsed: true, viewport: 1440 })).toBe(false);
+    expect(applyDockSeparatorKey("ArrowUp", false, { width: 400, collapsed: true, viewport: 1440 })).toBe(
+      false,
+    );
+  });
+});
+
+describe("the collapsed strip (§ 7.4)", () => {
+  it("shows the chat's tile to expand it and Close, without the region", () => {
+    pin({ collapsed: true });
+    const html = render(<RightDock />);
+    expect(html).toContain('data-testid="dock-collapsed"');
+    expect(html).toMatch(
+      /aria-label="Show pinned chat: Morning summary"[^>]*aria-expanded="false"[^>]*data-testid="dock-expand"/,
+    );
+    expect(html).toMatch(/aria-label="Close pinned chat"[^>]*data-testid="dock-close"/);
+    expect(html).toContain("📅");
+    expect(html).not.toContain('data-testid="right-dock"');
+    expect(html).not.toContain('role="separator"');
+    expect(html).not.toContain("dock-unread");
+  });
+
+  it("an 8 px agent-colour dot tells of new messages while collapsed", () => {
+    pin({ collapsed: true });
+    const html = render(<RightDock />, { chat: chatRow({ unread: true }) });
+    expect(html).toMatch(/aria-label="Show pinned chat: Morning summary \(new messages\)"/);
+    expect(html).toMatch(/data-testid="dock-unread"[^>]*style="background-color:var\(--agent-violet/);
+  });
+
+  it("an automatic collapse (thread panel) shows the same strip", () => {
+    pin({ collapsed: true, autoCollapsed: true });
+    expect(render(<RightDock />)).toContain('data-testid="dock-collapsed"');
+  });
+});
+
+describe("768-1279: an overlay of the page's right edge (§ 7.2, U-3)", () => {
+  it("overlays without reflowing the page", () => {
+    pin();
+    const html = render(<RightDock />, { viewport: 1024 });
+    expect(html).toContain('data-mode="overlay"');
+    expect(html).toMatch(/class="absolute inset-y-0 right-0 z-30 flex shadow-xl"/);
+    expect(html).toContain('aria-valuemax="512"');
+  });
+
+  it("its strip overlays the right edge too", () => {
+    pin({ collapsed: true });
+    expect(render(<RightDock />, { viewport: 1024 })).toMatch(
+      /data-testid="dock-collapsed"[^>]*class="[^"]*absolute/,
+    );
+  });
+
+  it("starts collapsed on load; push and the sheet keep their state", () => {
+    const open = { ...DEFAULT_DOCK_PREFS, item: ITEM };
+    expect(dockOnLoad(open, "overlay")).toEqual({ ...open, collapsed: true });
+    expect(dockOnLoad(open, "push")).toBe(open);
+    expect(dockOnLoad(open, "sheet")).toBe(open);
+    expect(dockOnLoad(DEFAULT_DOCK_PREFS, "overlay")).toBe(DEFAULT_DOCK_PREFS);
+  });
+});
+
+describe("below 768: the pinned chat button and the sheet (§ 7.8)", () => {
+  it("the top bar's button opens the pinned chat, with the agent-colour dot", () => {
+    pin();
+    const html = render(<PinnedChatButton />, { viewport: 390 });
+    expect(html).toMatch(
+      /aria-label="Open pinned chat: Morning summary"[^>]*data-testid="pinned-chat-button"/,
+    );
+    expect(html).toContain("size-10");
+    expect(html).toContain("background-color:var(--agent-violet");
+  });
+
+  it("is absent without a pinned chat and while the Agent section shows that chat", () => {
+    expect(render(<PinnedChatButton />, { viewport: 390 })).toBe("");
+    pin();
+    expect(render(<PinnedChatButton />, { viewport: 390, pathname: `/agent/${BOT}/c/${CHAT}` })).toBe("");
+  });
+
+  it("the dock itself is the closed sheet (nothing beside the page)", () => {
+    pin();
+    const html = render(<RightDock />, { viewport: 390 });
+    expect(html).not.toContain('data-testid="dock-separator"');
+    expect(html).not.toContain('data-testid="dock-collapsed"');
   });
 });
