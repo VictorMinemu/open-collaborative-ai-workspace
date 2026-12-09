@@ -123,7 +123,12 @@ describe("the grid's keys (roving focus)", () => {
   });
 
   it("other keys pass through", () => {
-    expect(press("a", "laptop")).toMatchObject({ handled: false, movedTo: null, picked: undefined, closed: 0 });
+    expect(press("a", "laptop")).toMatchObject({
+      handled: false,
+      movedTo: null,
+      picked: undefined,
+      closed: 0,
+    });
     expect(press("Tab", "laptop").handled).toBe(false);
   });
 });
@@ -179,7 +184,12 @@ describe("AgentEmojiTile", () => {
 
   it("the header button is named Change emoji, tinted, 44 px below 1024", () => {
     const html = renderToStaticMarkup(
-      <AgentEmojiTileButton emoji="target" color="amber" aria-label="Change emoji" data-testid="agent-chat-emoji" />,
+      <AgentEmojiTileButton
+        emoji="target"
+        color="amber"
+        aria-label="Change emoji"
+        data-testid="agent-chat-emoji"
+      />,
     );
     expect(html).toMatch(/^<button\b/);
     expect(html).toContain('type="button"');
