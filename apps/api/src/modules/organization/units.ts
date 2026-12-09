@@ -123,7 +123,17 @@ const UNIT_VIEWER_PERMISSIONS: readonly Permission[] = [
   "unit.manage",
   "unit.members.manage",
   "unit.modules.manage",
+  // Phase 07.22 (D-03, UI-SPEC R8): "New sub-team" shows where the viewer may create below the unit; "New project" where
+  // they may create a project in it (D-16: direct members, leads on the path, admins). Both decided by the resolver.
+  "unit.subunits.manage",
+  "work_project.create",
 ];
+
+/**
+ * Phase 07.22 (D-03): the kinds a lead creates below a unit they lead with `unit.subunits.manage`. A project is never one
+ * of them: projects are created through the project-creation flow or with `unit.manage` (admins).
+ */
+const SUBUNIT_KINDS: readonly UnitKind[] = ["team", "department"];
 
 export const orgTopic = (organizationId: string) => `org:${organizationId}`;
 
@@ -392,7 +402,7 @@ export function registerUnitRoutes(
         const { kind, name, parentId } = req.body;
         await lockUnits(tx);
         const parent = parentId ? await requireUnit(tx, parentId) : null;
-        await perms.assertCan(req, tx, "unit.manage", parent ? unitResource(parent) : orgResource());
+        await assertCanCreateBelow(req, tx, perms, parent, kind);
         const row = await createUnit(core, tx, { kind, name, parentId, createdBy: req.auth?.userId ?? null });
         return unitView(req, tx, perms, row);
       }),
@@ -460,7 +470,7 @@ export function registerUnitRoutes(
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
         const unit = await requireUnit(tx, req.params.id);
-        await perms.assertCan(req, tx, "unit.manage", unitResource(unit));
+        await assertCanManageUnit(req, tx, perms, unit);
         const { name } = req.body;
         if (name === unit.name) return unitView(req, tx, perms, unit);
         let row: UnitRow | undefined;
@@ -497,7 +507,7 @@ export function registerUnitRoutes(
       core.db.withTenant(tenant(req), async (tx) => {
         await lockUnits(tx);
         const unit = await requireUnit(tx, req.params.id);
-        await perms.assertCan(req, tx, "unit.manage", unitResource(unit));
+        await assertCanManageUnit(req, tx, perms, unit);
         // The unit row is locked before the checks below: a row that references it (a rule, a key, a template) and is
         // being inserted holds a KEY SHARE lock on it until its transaction ends, so the checks then see it committed
         // and answer 409 instead of a cascade without its audit or a foreign-key 500 (07.5, WINDOWS #207).
@@ -814,6 +824,50 @@ export function registerUnitRoutes(
         return { ok: true as const };
       }),
   );
+}
+
+// ---------------------------------------------------------------- structural decisions (Phase 07.22, D-03)
+
+/**
+ * Who may create a unit of `kind` under `parent` (null = top level): `unit.manage` on the parent (or the organization),
+ * as before; otherwise, for a team or department under a parent, `unit.subunits.manage` on that parent, the grain a lead
+ * holds on the unit they lead and below (never on its parent or a sibling). The refusal names the narrower grain when it
+ * applied, `unit.manage` otherwise (top level, or a project).
+ */
+async function assertCanCreateBelow(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  parent: UnitRow | null,
+  kind: UnitKind,
+): Promise<void> {
+  const target = parent ? unitResource(parent) : orgResource();
+  if (await perms.can(req, tx, "unit.manage", target)) return;
+  if (parent && SUBUNIT_KINDS.includes(kind)) {
+    await perms.assertCan(req, tx, "unit.subunits.manage", unitResource(parent));
+    return;
+  }
+  await perms.assertCan(req, tx, "unit.manage", target);
+}
+
+/**
+ * Who may rename or delete `unit`: `unit.manage` on it, as before; otherwise `unit.subunits.manage` on its parent, so a
+ * lead manages what sits below the unit they lead and never that unit itself. A top-level unit has no parent: only
+ * `unit.manage` decides it. Moves stay `unit.manage` (they change who governs the subtree).
+ */
+async function assertCanManageUnit(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  unit: UnitRow,
+): Promise<void> {
+  if (await perms.can(req, tx, "unit.manage", unitResource(unit))) return;
+  const parent = unit.parentId ? await requireUnit(tx, unit.parentId) : null;
+  if (!parent) {
+    await perms.assertCan(req, tx, "unit.manage", unitResource(unit));
+    return;
+  }
+  await perms.assertCan(req, tx, "unit.subunits.manage", unitResource(parent));
 }
 
 // ---------------------------------------------------------------- membership helpers
