@@ -43,8 +43,17 @@ export function moveSurfaceFocus(e: KeyboardEvent<HTMLElement>) {
 }
 
 /**
+ * Where the desktop popover sits relative to its chip. Above by default (the composer sits at the bottom of the
+ * screen); the New session chips ask for below so the surface never covers the prompt (07.22 UI-SPEC R3).
+ */
+export function surfacePositioning(side: "top" | "bottom" = "top", align: "start" | "center" = "start") {
+  return { side, align, sideOffset: 8, collisionPadding: 12 } as const;
+}
+
+/**
  * The one container for the composer's model, reasoning and permission menus: a popover above its chip on a
- * desktop, a bottom sheet with the same content on a phone (D-16). Controlled by the caller so a pick can close it.
+ * desktop (or below it with `side="bottom"`), a bottom sheet with the same content on a phone (D-16). Controlled by
+ * the caller so a pick can close it.
  */
 export function ControlSurface({
   trigger,
@@ -54,6 +63,7 @@ export function ControlSurface({
   open,
   onOpenChange,
   align = "start",
+  side = "top",
   className,
   sheetClassName,
   initialFocus,
@@ -66,6 +76,8 @@ export function ControlSurface({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   align?: "start" | "center";
+  /** Which side of the chip the desktop popover opens on (default above). The phone sheet ignores it. */
+  side?: "top" | "bottom";
   /** Popover popup (desktop). */
   className?: string;
   /** Sheet body (phone). */
@@ -103,13 +115,7 @@ export function ControlSurface({
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger render={trigger} />
       <Popover.Portal>
-        <Popover.Positioner
-          side="top"
-          align={align}
-          sideOffset={8}
-          collisionPadding={12}
-          className="z-50 outline-none"
-        >
+        <Popover.Positioner {...surfacePositioning(side, align)} className="z-50 outline-none">
           <Popover.Popup
             data-testid={testId}
             data-surface="popover"
