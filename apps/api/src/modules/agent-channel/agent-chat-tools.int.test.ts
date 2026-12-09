@@ -13,6 +13,15 @@ import {
   registerConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import {
+  type LiveStack,
+  lastState,
+  liveSocket,
+  sleep,
+  startLiveStack,
+  waitFor,
+} from "../browser/live-testing";
+import { keepForSite, sealSession } from "../browser/sessions";
 
 /**
  * 07.23-09 (D-02, D-16; AGS-02; research Q1 rows 21-23): the bot's tools in an agent chat, with the DM's privacy rules.
@@ -497,3 +506,233 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
     });
   });
 });
+
+// ================================================================ Task 3: the sandbox and the browser
+
+describe("Task 3: the bot's sandbox and browser work in an agent chat, with sign-ins and live frames for the owner only", () => {
+  const HOST = "panel.fake.test";
+  let l: LiveStack;
+  let novaId = "";
+  let dm = "";
+  let chat = "";
+  let title = "";
+
+  /** Sam writes in `conversationId`; returns Nova's delivered turn (the personal agent's daily usage cleared first). */
+  async function turnIn(conversationId: string): Promise<Json> {
+    await l.s.su.query("delete from app.agent_usage_daily");
+    return l.s.turnOf(l.s.sam, conversationId, novaId);
+  }
+
+  const nova = (name: string, ev: Json, body: Json = {}) =>
+    l.s.cell(`/${name}`, { eventId: ev.eventId, agentId: novaId, ...body });
+
+  /** Nova opens `url` in a fresh page of the turn's (bot, conversation, member); returns the open answer. */
+  async function open(ev: Json, url = `https://${HOST}/login`): Promise<Json> {
+    const closed = await nova("browser/close", ev);
+    expect([200, 404]).toContain(closed.status);
+    return ok(nova("browser/open", ev, { url }));
+  }
+
+  const listed = (who: TestClientLike, conversationId: string) =>
+    who.request("GET", `/api/v1/conversations/${conversationId}/browsers`) as Promise<Res>;
+
+  beforeAll(async () => {
+    l = await startLiveStack();
+    const created = await ok(
+      l.s.sam.request("POST", "/api/v1/agents/personal", {
+        name: "Nova",
+        instructions: "Answer briefly.",
+        modelProvider: "mock",
+        modelId: "mock-1",
+      }) as Promise<Res>,
+    );
+    novaId = created.agent.id as string;
+    dm = created.dmId as string;
+    await l.s.su.query(
+      'update app.agents set capabilities = capabilities || \'{"sandbox": true, "browser": true}\'::jsonb where id = $1',
+      [novaId],
+    );
+    await l.s.su.query("delete from app.agent_usage_daily");
+    chat = (
+      await ok(
+        l.s.sam.request("POST", `/api/v1/agents/${novaId}/chats`, {
+          body: "Check the orders panel",
+        }) as Promise<Res>,
+      )
+    ).chat.id as string;
+    title = (await l.s.su.query("select title from app.agent_chats where conversation_id = $1", [chat]))
+      .rows[0].title as string;
+  }, 240_000);
+
+  afterAll(async () => {
+    await l?.stop();
+  });
+
+  it("a chat turn offers the DM turn's sandbox and browser tools, and an exec runs as from the DM, counted the same", async () => {
+    const inDm = await turnIn(dm);
+    const inChat = await turnIn(chat);
+    const confined = (ev: Json) =>
+      (ev.turn.tools as string[])
+        .filter((t) => t.startsWith("ocw_sandbox_") || t.startsWith("ocw_browser_"))
+        .sort();
+    expect(confined(inChat)).toContain("ocw_sandbox_exec");
+    expect(confined(inChat)).toContain("ocw_browser_signin");
+    expect(confined(inChat)).toEqual(confined(inDm));
+    expect(inChat.turn.maxSandboxCalls).toBe(inDm.turn.maxSandboxCalls);
+
+    for (const ev of [inDm, inChat]) {
+      const r = await nova("sandbox/exec", ev, { argv: ["sh", "-c", "echo hi"] });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(r.body).toMatchObject({ status: "exited", exitCode: 0, stdout: "hi\n" });
+      const turn = (
+        await l.s.su.query("select sandbox_calls, tainted from app.agent_turns where event_id = $1", [
+          ev.eventId,
+        ])
+      ).rows[0];
+      expect(turn).toEqual({ sandbox_calls: 1, tainted: true });
+    }
+  });
+
+  it("a page opened from the chat is listed for Sam in the chat; another member and the admin get 404", async () => {
+    const ev = await turnIn(chat);
+    const opened = await open(ev);
+    const items = (await ok(listed(l.s.sam, chat))).items as Json[];
+    expect(items).toEqual([
+      {
+        contextId: opened.contextId,
+        host: HOST,
+        secure: true,
+        bot: { id: novaId, displayName: "Nova", avatarUrl: null },
+        threadRootId: null,
+      },
+    ]);
+    for (const who of [l.s.alex, l.s.victor]) {
+      const r = await listed(who, chat);
+      expect(r.status).toBe(404);
+      expect(JSON.stringify(r.body)).not.toContain(opened.contextId);
+    }
+    await ok(nova("browser/close", ev));
+  });
+
+  it("Nova's Browser tab names the chat like a DM, by its title, and links it through the DM permalink", async () => {
+    const inChat = await turnIn(chat);
+    const inDm = await turnIn(dm);
+    const fromChat = await open(inChat);
+    const fromDm = await open(inDm);
+    const tab = await ok(l.s.sam.request("GET", `/api/v1/agents/${novaId}/browser`) as Promise<Res>);
+    const row = (contextId: string) => (tab.open as Json[]).find((r) => r.contextId === contextId);
+    expect(row(fromChat.contextId)?.conversation).toEqual({
+      kind: "dm",
+      name: title,
+      route: `/chat/dm/${chat}`,
+    });
+    expect(row(fromDm.contextId)?.conversation).toEqual({
+      kind: "dm",
+      name: "DM with you",
+      route: `/chat/dm/${dm}`,
+    });
+    const activity = (tab.activity as Json[]).filter((a) => a.kind === "opened" && a.host === HOST);
+    expect(activity.map((a) => a.conversation)).toEqual(
+      expect.arrayContaining([
+        { kind: "dm", name: title },
+        { kind: "dm", name: "DM with you" },
+      ]),
+    );
+    // Nothing of the chat reaches another member's or the admin's view of the bot.
+    for (const who of [l.s.alex, l.s.victor]) {
+      const r = (await who.request("GET", `/api/v1/agents/${novaId}/browser`)) as Res;
+      expect(JSON.stringify(r.body ?? {})).not.toContain(title);
+      expect(JSON.stringify(r.body ?? {})).not.toContain(chat);
+    }
+    await ok(nova("browser/close", inChat));
+    await ok(nova("browser/close", inDm));
+  });
+
+  it("live frames go to Sam alone: he watches and may take control; Alex and the admin get no_permission and no frame", async () => {
+    const ev = await turnIn(chat);
+    const { contextId } = await open(ev);
+    const sam = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
+    try {
+      await waitFor(() => sam.json.length >= 2);
+      expect(sam.json[0]).toEqual({ type: "viewerCan", watch: true, control: true });
+      expect(sam.json[1]).toMatchObject({ type: "state", state: "live", host: HOST });
+      await waitFor(() => sam.binary.length >= 1);
+    } finally {
+      sam.close();
+    }
+    await sam.closed;
+    for (const who of [l.s.alex, l.s.victor]) {
+      const socket = await liveSocket(l.s.stack.baseUrl, await who.token(), contextId);
+      const { code } = await socket.closed;
+      expect(code).toBe(4403);
+      expect(socket.json[0]).toEqual({ type: "viewerCan", watch: false, control: false });
+      expect(lastState(socket)).toMatchObject({ state: "no_permission", host: null });
+      await sleep(200);
+      expect(socket.binary).toHaveLength(0);
+    }
+    await ok(nova("browser/close", ev));
+  });
+
+  it("Sam's sealed sign-in is loaded for a page opened from the chat, as in the DM", async () => {
+    const kept = keepForSite(
+      JSON.stringify({
+        cookies: [{ name: "fake_session", value: "v", domain: HOST, path: "/", expires: 2_000_000_000 }],
+        origins: [],
+      }),
+      HOST,
+    );
+    if (!kept) throw new Error("no state");
+    const core = l.s.stack.built.core;
+    const { sessionId } = await core.db.withTenant({ organizationId: l.s.orgA, userId: l.s.samId }, (tx) =>
+      sealSession(tx, core, { userId: l.s.samId, agentId: novaId, siteKey: HOST, kept, contextId: null }),
+    );
+    try {
+      for (const conversationId of [dm, chat]) {
+        const ev = await turnIn(conversationId);
+        const opened = await open(ev, `https://${HOST}/orders`);
+        expect(opened).toMatchObject({ host: HOST, signedIn: true });
+        const row = (
+          await l.s.su.query("select session_id, conversation_id from app.browser_contexts where id = $1", [
+            opened.contextId,
+          ])
+        ).rows[0];
+        expect(row).toEqual({ session_id: sessionId, conversation_id: conversationId });
+        await ok(nova("browser/close", ev));
+      }
+    } finally {
+      await l.s.su.query("update app.browser_contexts set session_id = null where session_id = $1", [
+        sessionId,
+      ]);
+      await l.s.su.query("delete from app.browser_sessions where id = $1", [sessionId]);
+    }
+  });
+
+  it("the bot asks Sam to sign in from the chat: one platform card in the chat that only Sam can act on", async () => {
+    const ev = await turnIn(chat);
+    const { contextId } = await open(ev);
+    const r = await nova("browser/signin", ev, { reason: "I need the orders dashboard" });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body).toEqual({ posted: true, host: HOST });
+    const req = (
+      await l.s.su.query(
+        "select conversation_id, requester_user_id, status, card_message_id from app.browser_signin_requests where context_id = $1",
+        [contextId],
+      )
+    ).rows[0] as Json;
+    expect(req).toMatchObject({ conversation_id: chat, requester_user_id: l.s.samId, status: "waiting" });
+    const msg = (
+      await l.s.su.query("select conversation_id, thread_id from app.messages where id = $1", [
+        req.card_message_id,
+      ])
+    ).rows[0];
+    expect(msg).toEqual({ conversation_id: chat, thread_id: null });
+    const card = await ok(l.s.sam.request("GET", `/api/v1/cards/${req.card_message_id}`) as Promise<Res>);
+    expect(card).toMatchObject({ kind: "browser", title: `Sign in to ${HOST}`, platformOwned: true });
+    expect(card.viewerCan).toContain("sign_in");
+    for (const who of [l.s.alex, l.s.victor]) {
+      expect((await who.request("GET", `/api/v1/cards/${req.card_message_id}`)).status).toBe(404);
+    }
+  });
+});
+
+type TestClientLike = LiveStack["s"]["sam"];
