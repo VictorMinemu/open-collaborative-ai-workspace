@@ -227,7 +227,7 @@ describe("tracer: a bot proposes, the person who asked starts it (APPROVE-03)", 
       { label: "Project", value: "billing-api" },
       { label: "Device", value: "MacBook Pro · Online" },
       { label: "Runtime", value: "Claude Code" },
-      { label: "Mode", value: "Supervised" },
+      { label: "Mode", value: "Ask first" },
       { label: "For", value: `Sam Lee · proposed by ${samBotName}` },
       { label: "Prompt", value: PROMPT },
     ]);

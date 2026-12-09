@@ -24,7 +24,7 @@ export const UpdateWorkZoneUserPreferencesRequest = z
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: "nothing to update" });
 export type UpdateWorkZoneUserPreferencesRequest = z.infer<typeof UpdateWorkZoneUserPreferencesRequest>;
 
-/** What a member without a saved row gets: Supervised, remember the last mode, none used yet. */
+/** What a member without a saved row gets: Ask first (`default`), remember the last mode, none used yet. */
 export const DEFAULT_WORK_ZONE_USER_PREFERENCES: Readonly<WorkZoneUserPreferences> = {
   defaultPermissionMode: "default",
   rememberLastMode: true,
