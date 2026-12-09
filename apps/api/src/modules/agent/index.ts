@@ -14,6 +14,7 @@ import {
   Ok,
   OpenDmResponse,
   type Permission,
+  PersonalAgentsResponse,
   ProviderParams,
   UpdateAgentRequest,
   UpsertModelProviderRequest,
@@ -42,7 +43,7 @@ import {
   unitResource,
 } from "../organization";
 import { createTeamAgent } from "./create";
-import { createPersonalBot, personalModels } from "./personal";
+import { createPersonalBot, listPersonalAgents, personalModels } from "./personal";
 import { keyHint } from "./providers";
 import {
   type AgentUnit,
@@ -63,7 +64,13 @@ import { POOL_OF_SUBSCRIPTION, revokeSubscriptionInCell } from "./subscription";
 import { registerTemplateRoutes } from "./templates-routes";
 
 export { createTeamAgent, type TeamAgentInput } from "./create";
-export { createPersonalBot, DEFAULT_MAX_PERSONAL_BOTS, type PersonalBotInput } from "./personal";
+export {
+  createPersonalBot,
+  DEFAULT_MAX_PERSONAL_BOTS,
+  listPersonalAgents,
+  type PersonalBotInput,
+  personalAgentsSummary,
+} from "./personal";
 export {
   agentDirectory,
   agentFacts,
@@ -528,6 +535,14 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
             throw err;
           }
         },
+      );
+
+      // 07.23 (D-01, D-08, R2): the caller's own personal agents for the Agent section's switcher, with the
+      // organization's cap and whether one more fits. Owner-filtered: an admin never sees someone else's here.
+      app.get(
+        "/agents/personal",
+        { ...allow["bot.read"], schema: { tags: ["agent"], response: { 200: PersonalAgentsResponse } } },
+        async (req) => core.db.withTenant(tenant(req), (tx) => listPersonalAgents(tx, perms, authOf(req))),
       );
 
       // 07.4-08: agent templates (D-05); a started agent is a personal bot made by createPersonalBot.

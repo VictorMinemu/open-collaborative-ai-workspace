@@ -2,6 +2,7 @@ import {
   type Agent,
   AgentChannelEventTypes,
   type AllowedModel,
+  agentColorOf,
   CELL_CLAUDE_TOKENS,
   type CellAgent,
   type CellConfigChangedEvent,
@@ -84,6 +85,8 @@ export function toAgentDto(r: AgentRow, unit: AgentUnit | null = null): Agent {
     ownerUserId: r.ownerUserId,
     unitId: r.unitId,
     unit: unit && unit.id === r.unitId ? { id: unit.id, name: unit.name, kind: unit.kind } : null,
+    // 07.23 (D-08, R11): the stored key, else the one derived from the id.
+    color: agentColorOf(r),
   };
 }
 
