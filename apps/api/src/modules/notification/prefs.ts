@@ -16,6 +16,7 @@ import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict } from "../../lib/errors";
 import type { ConversationAccess } from "../chat";
+import { MESSAGE_ACTION_KINDS } from "../chat/readable-kinds";
 
 /**
  * Notification preferences (CHAT-10, D-02). Global prefs (do not disturb, default channel level, desktop and web
@@ -115,8 +116,9 @@ export function registerPrefsRoutes(app: App, ctx: { core: Core; access: Convers
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
         const me = authOf(req).userId;
-        // Hidden = missing = 404 (the resolver decides, P-03); then only the caller's own membership changes.
-        const { conv } = await access.readable(req, tx, req.params.id);
+        // Hidden = missing = 404 (the resolver decides, P-03); then only the caller's own membership changes. An agent
+        // chat (07.23 D-02, D-05) has its owner's level and mute like the DM.
+        const { conv } = await access.readable(req, tx, req.params.id, { kinds: MESSAGE_ACTION_KINDS });
         const patch: Partial<{ notifyLevel: ConversationNotificationSettings["level"]; muted: boolean }> = {};
         if (req.body.level !== undefined) patch.notifyLevel = req.body.level;
         if (req.body.muted !== undefined) patch.muted = req.body.muted;

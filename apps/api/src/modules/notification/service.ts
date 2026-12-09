@@ -5,6 +5,7 @@ import {
   decideNotify,
   EphemeralTypes,
   EventTypes,
+  isPrivateBotChat,
   type MessageAuthor,
   type MessageNotifyEvent,
   NOTIFICATION_KIND_RANK,
@@ -27,6 +28,7 @@ import { and, count, eq, inArray, isNull, ne, or, type SQL, sql } from "drizzle-
 import type { Core } from "../../core";
 import type { ConversationReadInput, MessageEditedInput, MessagePostedInput } from "../../lib/chat-events";
 import { authorOf, type ConversationAccess, conversationRefs, loadDirectory } from "../chat";
+import { READABLE_KINDS, type ReadableKind } from "../chat/readable-kinds";
 import type { OnlineSet } from "../realtime";
 import { computeRecipients } from "./recipients";
 import { snippetOf } from "./snippet";
@@ -54,10 +56,22 @@ export const MENTIONS_FILTER_KINDS = [
 ] as const satisfies readonly NotificationKind[];
 
 /**
- * Conversation kinds whose notifications exist (06-08: AI chats too). The inbox, its unread count and every
- * recipient check use the readable set with these kinds, so an AI chat's notifications show only while it is readable.
+ * Conversation kinds whose notifications exist: every kind the readable set serves (06-08: AI chats; 07.23 D-02, D-05:
+ * agent chats, whose one human member, their owner, is their only recipient). The inbox, its unread count, the digest
+ * and every recipient check use the readable set with these kinds, so a conversation's notifications show only while
+ * it is readable. The Chat section's other lists keep the default kinds (07.23 Pitfall 11).
  */
-export const NOTIFIABLE_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
+export const NOTIFIABLE_KINDS: readonly ReadableKind[] = READABLE_KINDS;
+
+/**
+ * The kind the notification rules see for a stored conversation kind, as chat's `messageKindOf` reports a posted
+ * message: a person's private chat with their bot (`isPrivateBotChat`: the DM and, 07.23 D-02, an agent chat) follows
+ * the DM's rules, `decideNotify`'s bot-DM popup rule included; a channel, a group and an AI chat are themselves.
+ */
+function ruleKindOf(kind: string): MessagePostedInput["conv"]["kind"] {
+  if (isPrivateBotChat(kind)) return "dm";
+  return kind === "channel" || kind === "group" || kind === "ai_chat" ? kind : "dm";
+}
 
 /** What the notification writers need outside the module's own service (`notifyUsers`, 06-08). */
 export interface NotificationDeps {
@@ -193,7 +207,8 @@ async function deliver(tx: Tx, deps: NotificationDeps, t: Target): Promise<void>
   );
   const dir = await loadDirectory(tx);
   // A channel's label (and an AI chat's title) is the same for everyone; a DM's or group's names the others, so it
-  // is per recipient.
+  // is per recipient. An agent chat (07.23 D-02) is labelled with its title and keeps its real kind `agent_chat`, so the
+  // web opens the chat; it reaches its owner alone (`eligible`), so the title never leaves them.
   let channelRef: ConversationRef | undefined;
   const refFor = async (userId: string): Promise<ConversationRef | undefined> => {
     if (t.conv.kind === "channel" || t.conv.kind === "ai_chat") {
@@ -282,7 +297,7 @@ export async function notifyUsers(
   await deliver(tx, deps, {
     conv: {
       id: n.conversationId,
-      kind: row.kind === "ai_chat" || row.kind === "channel" || row.kind === "group" ? row.kind : "dm",
+      kind: ruleKindOf(row.kind),
       organizationId: row.organizationId,
     },
     messageId: n.messageId,

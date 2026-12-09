@@ -7,7 +7,7 @@ import {
   SavedList,
   type SaveUpdatedEvent,
 } from "@ocw/contracts";
-import { conversationMembers, conversations, messageSaves, messages, type Tx } from "@ocw/db";
+import { agentChats, conversationMembers, conversations, messageSaves, messages, type Tx } from "@ocw/db";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -51,7 +51,12 @@ function decodeCursor(raw: string): z.infer<typeof Cursor> {
   }
 }
 
-/** "#name" for channels; the other participants' names for direct conversations ("Ada, Sam and Claude"). */
+/**
+ * "#name" for channels; the other participants' names for direct conversations ("Ada, Sam and Claude"); an AI chat's
+ * and an agent chat's title. Phase 07.23 (D-02): an agent chat is named by its `agent_chats.title` (its owner reads it;
+ * the row's owner backstop hides it from anyone else, who then sees the DM-style name), and its kind stays `agent_chat`
+ * so the web opens it in the Agent section. The agent's first chat (its DM) keeps the DM's name.
+ */
 export async function conversationRefs(
   tx: Tx,
   ids: string[],
@@ -75,9 +80,22 @@ export async function conversationRefs(
           .from(conversationMembers)
           .where(inArray(conversationMembers.conversationId, direct))
           .orderBy(conversationMembers.joinedAt);
+  const agentChatIds = convs.filter((c) => c.kind === "agent_chat").map((c) => c.id);
+  const titles = new Map(
+    agentChatIds.length === 0
+      ? []
+      : (
+          await tx
+            .select({ id: agentChats.conversationId, title: agentChats.title })
+            .from(agentChats)
+            .where(inArray(agentChats.conversationId, agentChatIds))
+        ).map((r) => [r.id, r.title]),
+  );
   for (const c of convs) {
     let label = `#${c.name ?? "channel"}`;
+    const title = titles.get(c.id);
     if (c.kind === "ai_chat") label = c.name ?? "New chat";
+    else if (title !== undefined) label = title;
     else if (c.kind !== "channel") {
       const names = members
         .filter((m) => m.conversationId === c.id && !(m.kind === "user" && m.id === me))

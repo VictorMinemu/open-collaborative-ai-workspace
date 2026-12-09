@@ -4,6 +4,10 @@ import { NOTIFICATION_KIND_RANK, type NotificationKind } from "@ocw/contracts";
 export interface RecipientsInput {
   /** The human author, or null when a bot wrote the message. */
   authorUserId: string | null;
+  /**
+   * The kind the rules see (chat's `messageKindOf`): a DM and, 07.23 D-02, an agent chat (`isPrivateBotChat`) are both
+   * `dm`, so an agent chat offers `dm` to its human members (its owner alone, the database keeps it so) like the DM.
+   */
   convKind: "channel" | "dm" | "group";
   /** Human members of the conversation (agents are not listed). */
   humanMemberIds: string[];
