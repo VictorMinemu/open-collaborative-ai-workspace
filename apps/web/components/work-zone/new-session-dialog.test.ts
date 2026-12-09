@@ -585,12 +585,18 @@ describe("PromptBox (UI-SPEC § 1.3)", () => {
     );
     expect(html).toMatch(/id="first-prompt-hint"[^>]*>Enter to start · Shift \+ Enter for a new line</);
     expect(html).toContain('data-testid="first-prompt-dictate"');
-    // 16 px below 768 (no iOS zoom), 14 px above; 120–320 px tall on desktop, filling the sheet on a phone.
+    // 16 px below 768 (no iOS zoom), 14 px above; 120–320 px tall on desktop.
     expect(html).toMatch(/text-base/);
     expect(html).toMatch(/md:text-\[14px\]/);
     expect(html).toMatch(/sm:min-h-\[120px\]/);
     expect(html).toMatch(/sm:max-h-\[320px\]/);
-    expect(html).toMatch(/min-h-40/);
+    // 07.22 polish: on a phone the box no longer fills the sheet (the chips would sit under the keyboard). Its
+    // min-height is capped and it grows with the text up to 40 % of the screen.
+    expect(html).toMatch(/max-sm:min-h-\[min\(8rem,22dvh\)\]/);
+    expect(html).toMatch(/max-sm:field-sizing-content/);
+    expect(html).toMatch(/max-sm:max-h-\[40dvh\]/);
+    expect(html).not.toMatch(/max-sm:flex-1/);
+    expect(html).not.toMatch(/(^|\s)min-h-40(\s|")/);
     // The composer card look.
     expect(html).toContain("rounded-[22px]");
   });

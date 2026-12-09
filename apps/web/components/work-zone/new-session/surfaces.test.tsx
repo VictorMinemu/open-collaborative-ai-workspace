@@ -1,7 +1,7 @@
 import type { Device, ModelControl, Project, RuntimeControls } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { FolderChip, FolderSurfaceBody } from "./folder-chip";
+import { describe, expect, it, vi } from "vitest";
+import { FolderChip, FolderSurfaceBody, openOnArrowDown } from "./folder-chip";
 import { ModeChip, ModeSurfaceBody } from "./mode-chip";
 import { type ModelGroup, modelGroups, modeOptions, whereOptions } from "./model";
 import { ModelChip, ModelSurfaceBody } from "./model-chip";
@@ -501,6 +501,89 @@ describe("ModelSurfaceBody and ModelChip (UI-SPEC § 1.4 Model)", () => {
       />,
     );
     expect(plain).toContain("Model: </span>Codex");
+  });
+});
+
+describe("Model chip names the model the agent will use (07.22 polish)", () => {
+  const base = {
+    description: null,
+    resolvedModel: null,
+    legacy: false,
+    badge: null,
+    efforts: [],
+    defaultEffort: null,
+    contextWindows: [],
+    defaultContextWindow: null,
+    fastMode: { supported: false, available: false, reason: null, detail: null },
+    supportsAutoMode: true,
+    available: true,
+    reason: null,
+    detail: null,
+  };
+  const sonnet: ModelControl = { ...base, id: "sonnet", displayName: "Sonnet 5", isDefault: true };
+  const opus: ModelControl = { ...base, id: "opus", displayName: "Opus 5", isDefault: false };
+  const ready = { ready: true, note: null, tone: "muted" as const };
+  const groups = modelGroups({
+    controls: { "claude-code": rc({ models: [opus, sonnet] }), codex: undefined },
+    readiness: { "claude-code": ready, codex: { ready: false, note: "Not signed in", tone: "muted" } },
+    device: "Company server",
+  });
+  const chip = (model: string, runtime: "claude-code" | "codex" = "claude-code") =>
+    renderToStaticMarkup(
+      <ModelChip
+        groups={groups}
+        runtime={runtime}
+        model={model}
+        effort="default"
+        onPickModel={noop}
+        onPickEffort={noop}
+      />,
+    );
+
+  it("shows the catalog's default model for the agent's default, the agent kept in the name and logo", () => {
+    const html = chip("default");
+    expect(html).toContain("Model: </span>Sonnet 5");
+    expect(html).toContain(", Claude Code");
+  });
+
+  it("keeps the agent's name while its catalog names no default", () => {
+    expect(chip("default", "codex")).toContain("Model: </span>Codex");
+  });
+});
+
+describe("openOnArrowDown (UI-SPEC Interaction Contract: ArrowDown on a chip opens its surface)", () => {
+  const key = (
+    k: string,
+    mods: Partial<Record<"altKey" | "ctrlKey" | "metaKey" | "shiftKey", boolean>> = {},
+  ) => ({
+    key: k,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    ...mods,
+    preventDefault: vi.fn(),
+  });
+
+  it("opens a closed chip on ArrowDown and keeps the page from scrolling", () => {
+    const open = vi.fn();
+    const e = key("ArrowDown");
+    openOnArrowDown(false, open)(e as never);
+    expect(open).toHaveBeenCalledWith(true);
+    expect(e.preventDefault).toHaveBeenCalled();
+  });
+
+  it("leaves other keys, modified arrows and an open chip alone", () => {
+    const open = vi.fn();
+    for (const e of [
+      key("ArrowUp"),
+      key("Enter"),
+      key("ArrowDown", { altKey: true }),
+      key("ArrowDown", { metaKey: true }),
+    ])
+      openOnArrowDown(false, open)(e as never);
+    openOnArrowDown(true, open)(key("ArrowDown") as never);
+    expect(open).not.toHaveBeenCalled();
   });
 });
 

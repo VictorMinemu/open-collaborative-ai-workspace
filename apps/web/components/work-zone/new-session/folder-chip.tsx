@@ -13,7 +13,7 @@ import {
   Plus,
   Search,
 } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { groupRepos, isStartable } from "@/lib/new-session-groups";
@@ -36,6 +36,23 @@ type DeviceRef = Pick<Device, "id" | "ownerUserId" | "hostKind" | "lastSeenAt">;
 /** The chip look every New session chip shares (UI-SPEC § 1.4): 32 px, 44 px below 768, a truncating label. */
 export const CHIP_CLASS = "max-md:h-11 max-w-full";
 export const CHIP_LABEL_CLASS = "min-w-0 truncate max-w-[14rem] max-md:max-w-full";
+
+/**
+ * ArrowDown on a focused chip opens its surface (UI-SPEC Interaction Contract, New session keys); Enter and Space stay
+ * with the button itself. A modified arrow and an open chip are left alone, and the page does not scroll.
+ */
+export function openOnArrowDown(isOpen: boolean, open: (next: boolean) => void) {
+  return (
+    e: Pick<
+      KeyboardEvent<HTMLElement>,
+      "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "preventDefault"
+    >,
+  ) => {
+    if (isOpen || e.key !== "ArrowDown" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    open(true);
+  };
+}
 
 /** The trailing marks of a chip: the error mark with why it can't start, then the chevron. */
 export function ChipTail({ error }: { error?: string | null | undefined }) {
@@ -280,7 +297,12 @@ export function FolderChip({
         onOpenChange={onOpenChange}
         className="w-[24rem] max-w-[calc(100vw-1.5rem)]"
         trigger={
-          <ControlChip data-testid="chip-folder" aria-haspopup="dialog" className={CHIP_CLASS}>
+          <ControlChip
+            data-testid="chip-folder"
+            aria-haspopup="dialog"
+            className={CHIP_CLASS}
+            onKeyDown={openOnArrowDown(open, onOpenChange)}
+          >
             <Icon aria-hidden className="size-3.5 shrink-0" />
             <span className={CHIP_LABEL_CLASS}>
               <span className="sr-only">Folder: </span>

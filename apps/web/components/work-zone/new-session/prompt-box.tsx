@@ -276,7 +276,7 @@ export function PromptBox({
       {...dropHandlers}
       data-dragging={dragging || undefined}
       className={cn(
-        "relative flex min-h-0 flex-col rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-12px_rgb(0_0_0/0.12)] transition-[border-color,box-shadow,background-color] focus-within:border-ring/50 max-sm:flex-1 dark:shadow-none",
+        "relative flex min-h-0 flex-col rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-12px_rgb(0_0_0/0.12)] transition-[border-color,box-shadow,background-color] focus-within:border-ring/50 dark:shadow-none",
         dragging && "border-primary/50 bg-brand-soft/30",
       )}
     >
@@ -296,7 +296,9 @@ export function PromptBox({
         placeholder={PROMPT_PLACEHOLDER}
         aria-label={PROMPT_LABEL}
         aria-describedby="first-prompt-hint"
-        className="block min-h-40 w-full flex-1 resize-none bg-transparent px-4 pt-3.5 pb-1 text-base outline-none placeholder:text-muted-foreground/70 sm:min-h-[120px] sm:max-h-[320px] sm:flex-none md:text-[14px]"
+        // Phone (07.22 polish): a capped min-height and growth with the text, never filling the sheet, so the four chips
+        // stay in view above the on-screen keyboard. Desktop unchanged: 120–320 px.
+        className="block w-full flex-1 resize-none bg-transparent px-4 pt-3.5 pb-1 text-base outline-none placeholder:text-muted-foreground/70 max-sm:min-h-[min(8rem,22dvh)] max-sm:max-h-[40dvh] max-sm:field-sizing-content sm:min-h-[120px] sm:max-h-[320px] sm:flex-none md:text-[14px]"
       />
       {dragging ? (
         <p
