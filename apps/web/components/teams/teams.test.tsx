@@ -16,6 +16,9 @@ import {
   matchesTeam,
   peopleLabel,
   phoneCaption,
+  RECENT_DAYS,
+  RECENT_MAX,
+  recentProjects,
   SEARCH_THRESHOLD,
   TEAMS_COPY,
   teamCaption,
@@ -386,5 +389,85 @@ describe("TeamRow visual contract (UI-SPEC § 3.1-3.2, Spacing)", () => {
     // 8 people: 3 avatars + "+5" from 768 px, 2 avatars + "+6" below.
     expect(text(row)).toContain("+5");
     expect(text(row)).toContain("+6");
+  });
+});
+
+describe("New in your teams (07.22 D-01, offline leads)", () => {
+  const now = Date.parse(NOW);
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
+  const project = (parent: OrgUnit, name: string, createdAt: string, over: Partial<OrgUnit> = {}) =>
+    child(parent, { name, kind: "project", createdAt, updatedAt: createdAt, ...over });
+
+  // The viewer leads Sales & Marketing (`sales`); Marketing is inside it; Web is not led by the viewer.
+  const spring = project(marketing, "Spring campaign", ago(2 * HOUR));
+  const launch = project(sales, "Launch kit", ago(3 * DAY));
+  const stale = project(marketing, "Old brief", ago(RECENT_DAYS * DAY + HOUR));
+  const elsewhere = project(web, "Web revamp", ago(HOUR));
+
+  it("lists projects created in the last 7 days under units the viewer leads, newest first, with the team", () => {
+    const out = recentProjects([sales, marketing, web, spring, launch, stale, elsewhere, portal], now);
+    expect(out.map((p) => p.name)).toEqual(["Spring campaign", "Launch kit"]);
+    expect(out[0]?.team).toBe("Marketing");
+    expect(out[1]?.team).toBe("Sales & Marketing");
+  });
+
+  it("keeps at most 5 and is empty when the viewer leads nothing", () => {
+    const many = Array.from({ length: RECENT_MAX + 2 }, (_, i) =>
+      project(marketing, `P${i}`, ago((i + 1) * HOUR)),
+    );
+    const out = recentProjects([sales, marketing, ...many], now);
+    expect(RECENT_MAX).toBe(5);
+    expect(out.map((p) => p.name)).toEqual(["P0", "P1", "P2", "P3", "P4"]);
+    const notLead = { ...sales, viewerIsLead: false };
+    expect(recentProjects([notLead, marketing, spring], now)).toEqual([]);
+  });
+
+  it("does not count a lead role on the project itself (the creator leads their own project)", () => {
+    const own = project(web, "My own", ago(HOUR), { viewerIsLead: true });
+    expect(recentProjects([web, own], now)).toEqual([]);
+  });
+
+  it("renders the section above Your teams, each row linking to the project page", () => {
+    const out = html(
+      <TeamsBody
+        units={[...ALL, spring]}
+        now={now}
+        isError={false}
+        retrying={false}
+        onRetry={() => {}}
+        canCreate={false}
+        onNewTeam={() => {}}
+        query=""
+        onQueryChange={() => {}}
+      />,
+    );
+    expect(out).toContain('data-testid="team-group-recent"');
+    expect(out).toMatch(/<h2[^>]*id="teams-recent"[^>]*>New in your teams<\/h2>/);
+    expect(out.indexOf("New in your teams")).toBeLessThan(out.indexOf("Your teams<"));
+    expect(out).toContain(`href="/work-zone/projects/${spring.id}"`);
+    expect(text(out)).toContain("Spring campaign · Marketing · 2 hours ago");
+    expect(out).toContain('data-testid="recent-project-row"');
+    // A long project name truncates inside the card instead of widening it past a 390 px screen.
+    expect(out).toMatch(/data-testid="team-group-recent"[^>]*class="[^"]*grid-cols-\[minmax\(0,1fr\)\]/);
+  });
+
+  it("is absent when nothing is recent", () => {
+    const out = html(
+      <TeamsBody
+        units={ALL}
+        now={now}
+        isError={false}
+        retrying={false}
+        onRetry={() => {}}
+        canCreate={false}
+        onNewTeam={() => {}}
+        query=""
+        onQueryChange={() => {}}
+      />,
+    );
+    expect(out).not.toContain("team-group-recent");
+    expect(out).not.toContain("New in your teams");
   });
 });

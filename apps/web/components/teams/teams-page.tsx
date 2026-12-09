@@ -1,17 +1,29 @@
 "use client";
 
 import type { OrgUnit } from "@ocw/contracts";
-import { Plus, Search, UsersRound } from "lucide-react";
+import { ChevronRight, Plus, Search, UsersRound } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
+import { KindIcon } from "@/components/organization/unit-meta";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useUnits, useUnitsLive } from "@/lib/org-queries";
 import { useCan } from "@/lib/permissions";
-import { groupTeams, matchesTeam, SEARCH_THRESHOLD, TEAMS_COPY, type TeamItem, teamsCount } from "./model";
+import { cn, relativeTime } from "@/lib/utils";
+import {
+  groupTeams,
+  matchesTeam,
+  type RecentProject,
+  recentProjects,
+  SEARCH_THRESHOLD,
+  TEAMS_COPY,
+  type TeamItem,
+  teamsCount,
+} from "./model";
 import { NewTeamProvider, newTeamTarget, useNewTeam } from "./new-team-dialog";
 import { TeamRow } from "./team-row";
 
@@ -114,6 +126,7 @@ export function TeamsBody({
   onNewTeam,
   query,
   onQueryChange,
+  now,
 }: {
   units: readonly OrgUnit[] | undefined;
   isError: boolean;
@@ -124,8 +137,12 @@ export function TeamsBody({
   onNewTeam: () => void;
   query: string;
   onQueryChange: (q: string) => void;
+  /** The clock for "New in your teams" (tests pin it); now by default. */
+  now?: number;
 }) {
   const groups = useMemo(() => groupTeams(units ?? []), [units]);
+  const clock = now ?? Date.now();
+  const recent = recentProjects(units ?? [], clock);
 
   if (!units) {
     return isError ? (
@@ -177,6 +194,8 @@ export function TeamsBody({
           <SearchCount count={shown} />
         </div>
       ) : null}
+
+      {recent.length > 0 && !q ? <RecentProjects projects={recent} now={clock} /> : null}
 
       {q && shown === 0 ? (
         <p className="py-8 text-center text-[13px] text-muted-foreground">No team matches “{q.trim()}”.</p>
@@ -234,6 +253,69 @@ function TeamGroup({
         ))}
       </ul>
     </section>
+  );
+}
+
+/**
+ * "New in your teams" (07.22 D-01): projects created in the last 7 days under units the viewer leads, above Your teams,
+ * in the team rows' look (project icon, no avatar stack), each linking to its project page, where Archive lives.
+ */
+function RecentProjects({ projects, now }: { projects: readonly RecentProject[]; now: number }) {
+  return (
+    <section
+      aria-labelledby="teams-recent"
+      data-testid="team-group-recent"
+      className="grid grid-cols-[minmax(0,1fr)] gap-2"
+    >
+      <h2 id="teams-recent" className="font-semibold text-muted-foreground text-xs uppercase tracking-wider">
+        {TEAMS_COPY.recent}
+      </h2>
+      <ul className="divide-y rounded-xl border bg-card shadow-xs">
+        {projects.map((p) => (
+          <li key={p.id}>
+            <RecentProjectRow project={p} now={now} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** "Spring campaign · Marketing · 2 hours ago" on one line from 768 px; name over "Marketing · 2 hours ago" below. */
+function RecentProjectRow({ project, now }: { project: RecentProject; now: number }) {
+  const when = relativeTime(project.createdAt, now);
+  const label = [
+    project.name,
+    project.team ? `project in ${project.team}` : "project",
+    `created ${when}`,
+  ].join(", ");
+  return (
+    <Link
+      href={`/work-zone/projects/${project.id}`}
+      data-testid="recent-project-row"
+      data-unit-id={project.id}
+      aria-label={label}
+      className={cn(
+        "flex min-h-14 items-center gap-3 px-4 py-3 outline-none transition-colors max-md:min-h-16",
+        "hover:bg-accent/50 focus-visible:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset",
+        "first:rounded-t-xl last:rounded-b-xl",
+      )}
+    >
+      <KindIcon kind="project" size="md" />
+      <span className="flex min-w-0 flex-1 flex-col md:flex-row md:items-baseline md:gap-1">
+        <span className="truncate font-medium text-sm" title={project.name}>
+          {project.name}
+        </span>
+        <span className="truncate text-muted-foreground text-xs md:text-[13px]">
+          <span aria-hidden className="max-md:hidden">
+            ·{" "}
+          </span>
+          {project.team ? `${project.team} · ` : null}
+          <time dateTime={project.createdAt}>{when}</time>
+        </span>
+      </span>
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+    </Link>
   );
 }
 
