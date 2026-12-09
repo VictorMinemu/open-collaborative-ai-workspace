@@ -2,9 +2,11 @@
 
 import { type AgentChatSummary, agentChatEmojiGlyph, type PersonalAgent } from "@ocw/contracts";
 import Link from "next/link";
-import { useState } from "react";
+import { type Ref, type RefObject, useEffect, useRef, useState } from "react";
+import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
 import { useSheetSurface } from "@/components/work-zone/control-surface";
 import { useLongPress } from "@/hooks/use-long-press";
+import { useUpdateAgentChat } from "@/lib/agent-queries";
 import { cn } from "@/lib/utils";
 import { AgentChatRowMenu } from "./agent-chat-row-menu";
 import { agentChatPath, agentColorVar, chatTitle, rowAccessibleName, rowTime } from "./model";
@@ -24,12 +26,26 @@ export function agentRowClass(active: boolean): string {
   );
 }
 
+/** The row's emoji, untinted (U-7); the emoji picker opens under it. */
+function RowEmoji({ emoji, ref }: { emoji: string; ref: Ref<HTMLSpanElement> }) {
+  return (
+    <span
+      ref={ref}
+      aria-hidden
+      className="flex size-6 shrink-0 items-center justify-center rounded-md text-[15px] leading-none"
+    >
+      {agentChatEmojiGlyph(emoji)}
+    </span>
+  );
+}
+
 /**
  * One chat in the list (UI-SPEC § 4.3, D-05): the emoji (untinted, U-7), the title (600 while unread), one dot (pulsing
  * in the agent's colour while a turn runs, else the unread dot), the time, then the row's options button (§ 4.4). The
  * link's name says all of it in words (N5: "{title}{, working | , unread}{, pinned}, {full time}"), so no state is
  * colour or weight alone. The title is a text node, never markup (T-07.23-21-01). On a phone a 500 ms press on the row
- * opens the same menu as a sheet, and the click that follows the press does not open the chat.
+ * opens the same menu as a sheet, and the click that follows the press does not open the chat. Rename swaps the link
+ * for the title field in place (D-04); when it closes with focus nowhere (Enter, Escape), the link takes focus back.
  */
 export function AgentChatRow({
   row,
@@ -44,7 +60,11 @@ export function AgentChatRow({
 }) {
   const sheet = useSheetSurface();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const emojiRef = useRef<HTMLSpanElement>(null);
+  const linkRef = useRef<HTMLAnchorElement>(null);
   const press = useLongPress(sheet, () => setMenuOpen(true));
+  useFocusAfterRename(editing, linkRef);
   const time = rowTime(row.lastActivityAt, now);
   const dot = row.running ? "working" : row.unread ? "unread" : null;
   return (
@@ -54,57 +74,104 @@ export function AgentChatRow({
       data-unread={row.unread ? "true" : "false"}
       data-pinned={row.pinnedAt ? "true" : "false"}
       data-running={row.running ? "true" : "false"}
-      className={cn(agentRowClass(active), !active && "has-[[data-popup-open]]:bg-sidebar-accent/60")}
+      className={cn(
+        agentRowClass(active),
+        !active && "has-[[data-popup-open]]:bg-sidebar-accent/60",
+        !active && editing && "bg-sidebar-accent/60",
+      )}
     >
-      <Link
-        href={agentChatPath(row.agentId, row.id)}
-        aria-current={active ? "page" : undefined}
-        aria-label={rowAccessibleName(row, time.full)}
-        className={cn(AGENT_ROW_LINK_CLASS, "max-sm:select-none max-sm:[-webkit-touch-callout:none]")}
-        {...press}
-      >
-        <span
-          aria-hidden
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-[15px] leading-none"
+      {editing ? (
+        <AgentChatRowRename row={row} onDone={() => setEditing(false)} emojiRef={emojiRef} />
+      ) : (
+        <Link
+          ref={linkRef}
+          href={agentChatPath(row.agentId, row.id)}
+          aria-current={active ? "page" : undefined}
+          aria-label={rowAccessibleName(row, time.full)}
+          className={cn(AGENT_ROW_LINK_CLASS, "max-sm:select-none max-sm:[-webkit-touch-callout:none]")}
+          {...press}
         >
-          {agentChatEmojiGlyph(row.emoji)}
-        </span>
-        <span
-          className={cn(
-            "min-w-0 flex-1 truncate text-[14px] leading-5",
-            row.unread ? "font-semibold text-foreground" : "text-foreground/90",
-          )}
-        >
-          {chatTitle(row)}
-        </span>
-        {dot ? (
+          <RowEmoji emoji={row.emoji} ref={emojiRef} />
           <span
-            aria-hidden
-            data-dot={dot}
             className={cn(
-              "size-2 shrink-0 rounded-full",
-              dot === "working" && "animate-pulse motion-reduce:animate-none",
+              "min-w-0 flex-1 truncate text-[14px] leading-5",
+              row.unread ? "font-semibold text-foreground" : "text-foreground/90",
             )}
-            style={{ backgroundColor: agentColorVar(agent.color) }}
-          />
-        ) : null}
-        <time
-          aria-hidden
-          dateTime={row.lastActivityAt}
-          title={time.full}
-          className="shrink-0 text-[12px] text-muted-foreground tabular-nums"
-        >
-          {time.short}
-        </time>
-      </Link>
+          >
+            {chatTitle(row)}
+          </span>
+          {dot ? (
+            <span
+              aria-hidden
+              data-dot={dot}
+              className={cn(
+                "size-2 shrink-0 rounded-full",
+                dot === "working" && "animate-pulse motion-reduce:animate-none",
+              )}
+              style={{ backgroundColor: agentColorVar(agent.color) }}
+            />
+          ) : null}
+          <time
+            aria-hidden
+            dateTime={row.lastActivityAt}
+            title={time.full}
+            className="shrink-0 text-[12px] text-muted-foreground tabular-nums"
+          >
+            {time.short}
+          </time>
+        </Link>
+      )}
       <AgentChatRowMenu
         chat={row}
         active={active}
         open={menuOpen}
         onOpenChange={setMenuOpen}
-        onRename={() => {}}
-        onEmoji={() => {}}
+        onRename={() => setEditing(true)}
+        emojiAnchor={emojiRef}
+        hidden={editing}
       />
     </div>
   );
+}
+
+/**
+ * The row renaming in place (UI-SPEC § 4.3, D-04): the emoji stays, the title becomes `AiChatTitleInput`
+ * (`agent-chat-row-title-input`, focused and selected, 80 characters). Enter or blur saves the owner's title, which wins
+ * for good (`titleSource` user) and shows at once; a refusal restores it and toasts "Couldn't rename the chat"; Escape
+ * cancels. A pending title edits from an empty field, never from the "New chat" placeholder.
+ */
+export function AgentChatRowRename({
+  row,
+  onDone,
+  emojiRef,
+}: {
+  row: AgentChatSummary;
+  onDone: () => void;
+  emojiRef: Ref<HTMLSpanElement>;
+}) {
+  const { mutateAsync } = useUpdateAgentChat();
+  return (
+    <div className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2.5 max-lg:min-h-11 max-md:min-h-14">
+      <RowEmoji emoji={row.emoji} ref={emojiRef} />
+      <AiChatTitleInput
+        chat={{ id: row.id, title: row.titleSource === "pending" ? "" : row.title }}
+        onDone={onDone}
+        onSave={(title) => mutateAsync({ chatId: row.id, agentId: row.agentId, patch: { title } })}
+        testId="agent-chat-row-title-input"
+        className="-ml-1.5 h-7 px-1.5 sm:text-[14px] max-lg:h-9"
+      />
+    </div>
+  );
+}
+
+/** After a rename that left focus nowhere (Enter or Escape unmounted the field), the row's link takes it back. */
+function useFocusAfterRename(editing: boolean, linkRef: RefObject<HTMLAnchorElement | null>) {
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !editing) {
+      const focused = document.activeElement;
+      if (!focused || focused === document.body) linkRef.current?.focus({ preventScroll: true });
+    }
+    wasEditing.current = editing;
+  }, [editing, linkRef]);
 }

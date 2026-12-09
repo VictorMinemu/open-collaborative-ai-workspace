@@ -4,7 +4,7 @@ import type { AgentChatSummary } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ellipsis } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useRef } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { buttonVariants } from "@/components/ui/button";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,7 @@ import {
   nextChatAfterArchive,
   useAgentChatMenuItems,
 } from "./agent-chat-menu";
+import { AgentEmojiPicker } from "./agent-emoji-picker";
 import { agentChatPath, chatTitle } from "./model";
 
 /**
@@ -34,6 +35,9 @@ export const AGENT_ROW_MENU_BUTTON_CLASS = cn(
  * toasts (T-07.23-28-01); archiving the open chat moves to the newest other chat (≥ 768, New chat when none is left) or
  * to the list (< 768), and Undo returns to it only while the person is still where archiving took them. A row that is
  * not open only leaves the list.
+ *
+ * Change emoji opens the picker under the row's emoji (a sheet on phones, § 6, D-04), and closing it returns focus to
+ * this button. Rename hands over to the row, which swaps its link for the title field.
  */
 export function AgentChatRowMenu({
   chat,
@@ -41,7 +45,7 @@ export function AgentChatRowMenu({
   open,
   onOpenChange,
   onRename,
-  onEmoji,
+  emojiAnchor,
   hidden = false,
 }: {
   chat: AgentChatSummary;
@@ -50,19 +54,23 @@ export function AgentChatRowMenu({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onRename: () => void;
-  onEmoji: () => void;
+  /** The row's emoji: the picker opens under it. */
+  emojiAnchor: RefObject<Element | null>;
   /** While the row renames in place, the button steps aside. */
   hidden?: boolean;
 }) {
   const qc = useQueryClient();
   const router = useRouter();
   const desktop = useIsDesktop();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   // Where archiving the open chat took the person (Undo returns only from there).
   const archivedTo = useRef<string | null>(null);
 
-  const { items } = useAgentChatMenuItems(chat, {
+  const { items, actions } = useAgentChatMenuItems(chat, {
     onRename,
-    onEmoji,
+    // After the menu closed and returned focus to this button, so the picker keeps focus.
+    onEmoji: () => requestAnimationFrame(() => setPickerOpen(true)),
     onArchived: () => {
       if (!active) return;
       const { pinned, chats } = cachedActiveChats(qc, chat.agentId);
@@ -82,23 +90,34 @@ export function AgentChatRowMenu({
   });
 
   return (
-    <AgentChatMenu
-      chat={chat}
-      items={items}
-      open={open}
-      onOpenChange={onOpenChange}
-      prefix="agent-row"
-      testId="agent-chat-row-menu"
-      trigger={
-        <button
-          type="button"
-          aria-label={`Options for ${chatTitle(chat)}`}
-          data-testid="agent-chat-row-menu-button"
-          className={cn(AGENT_ROW_MENU_BUTTON_CLASS, hidden && "hidden")}
-        >
-          <Ellipsis />
-        </button>
-      }
-    />
+    <>
+      <AgentChatMenu
+        chat={chat}
+        items={items}
+        open={open}
+        onOpenChange={onOpenChange}
+        prefix="agent-row"
+        testId="agent-chat-row-menu"
+        trigger={
+          <button
+            ref={buttonRef}
+            type="button"
+            aria-label={`Options for ${chatTitle(chat)}`}
+            data-testid="agent-chat-row-menu-button"
+            className={cn(AGENT_ROW_MENU_BUTTON_CLASS, hidden && "hidden")}
+          >
+            <Ellipsis />
+          </button>
+        }
+      />
+      <AgentEmojiPicker
+        value={chat.emoji}
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        onPick={(key) => void actions.setEmoji(key)}
+        anchor={emojiAnchor}
+        finalFocus={buttonRef}
+      />
+    </>
   );
 }
