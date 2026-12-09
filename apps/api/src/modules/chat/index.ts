@@ -123,6 +123,7 @@ export {
   type AgentChatRow,
   agentChatOf,
   agentChatSummary,
+  announceAgentChat,
   type CreateAgentChatInput,
   createAgentChat,
   touchAgentChat,

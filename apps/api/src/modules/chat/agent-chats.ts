@@ -231,6 +231,24 @@ export async function touchAgentChat(
 }
 
 /**
+ * Something about the chat of `conversationId` changed that its list row shows (a turn of its agent ended, D-05, D-09):
+ * the owner's other tabs and devices hear `agent_chat.updated` (ids only) through `user:<owner>`, delivered once the
+ * transaction commits. A conversation without a chat row (a channel, a person's DM, a team bot's DM) is left alone
+ * (false). Runs as the owner or user-less (the owner backstop).
+ */
+export async function announceAgentChat(
+  tx: Tx,
+  deps: Pick<ChatDeps, "realtime">,
+  conversationId: string,
+): Promise<boolean> {
+  const row = await agentChatOf(tx, conversationId);
+  if (!row) return false;
+  const ev: AgentChatUpdatedEvent = { conversationId, agentId: row.agentId };
+  await deps.realtime.appendEvent(tx, `user:${row.ownerUserId}`, EventTypes.agentChatUpdated, ev);
+  return true;
+}
+
+/**
  * For each of `ownerUserId`'s personal agents with chats, how many of the owner's non-archived chats with it (its DM
  * included) hold something the owner has not read: a live top-level message after the owner's read cursor that is not
  * their own and not a system line (the unread math of `unreadCountsFor` / `listDms`). An agent with chats but nothing

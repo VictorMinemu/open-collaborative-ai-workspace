@@ -62,7 +62,10 @@ function decodeCursor(raw: string): ListCursor {
  * The list rows (R3) of `rows`, chats of `ownerUserId`'s already decided readable for them, in the same order: the
  * owner's pin (`conversation_members.pinned_at`) and unread state (a live top-level message after their read cursor
  * that is not their own and not a system line, the math of `unreadAgentChatCounts` / `listDms`) in one query, and
- * whether a bot turn is running in the chat. Search (plan 12) builds its result rows with it.
+ * whether a bot turn is running in the chat in another (D-05, D-09): one of the chat agent's turns there has neither a
+ * done report (`done_at`, marked for every turn the cell reports) nor a stop (`stopped_at`) and is younger than 30
+ * minutes (an older one is taken as lost, the window of a long task's lost turn). Search (plan 12) builds its result
+ * rows with it.
  */
 export async function agentChatSummaries(
   tx: Tx,
@@ -92,12 +95,23 @@ export async function agentChatSummaries(
       unread: r.unread === true,
     });
   }
+  const agentIds = sql.join(
+    [...new Set(rows.map((r) => r.agentId))].map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+  const live = await tx.execute(sql`
+    select distinct t.conversation_id as id
+    from app.agent_turns t
+    where t.agent_id in (${agentIds}) and t.conversation_id in (${ids})
+      and t.done_at is null and t.stopped_at is null
+      and t.created_at > now() - interval '30 minutes'`);
+  const running = new Set((live.rows as Array<{ id: string }>).map((r) => r.id));
   return rows.map((row) => {
     const v = viewer.get(row.conversationId);
     return agentChatSummary(row, {
       pinnedAt: v?.pinnedAt ?? null,
       unread: v?.unread ?? false,
-      running: false,
+      running: running.has(row.conversationId),
     });
   });
 }
