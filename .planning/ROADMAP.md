@@ -2102,11 +2102,38 @@ sight (owner request 2026-12-08, report items K1–K4, K7, K8; K5 and K6 follow 
      managed root, and module access still switches Work Zone off per unit
   5. Proven by real-PostgreSQL and daemon tests and a CI e2e with `0722-*` screenshots; ADR, STATUS updated
 
-**Plans:** 0 plans
+**Plans:** 28 plans (7 waves)
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.22 to break down)
+- [ ] 07.22-01-PLAN.md — W1: resolver grains `work_project.create` (direct members, D-16) and `unit.subunits.manage`, `project_creator` relation, Work Zone module pattern
+- [ ] 07.22-02-PLAN.md — W1: creation contracts: `folderSlug`, clone URL shape, creation request/state/targets, `project.create` frames and `hello.projectCreate`, device capability, allowed clone hosts, archive/detail fields
+- [ ] 07.22-03-PLAN.md — W1: people and wording contracts: `PERMISSION_MODE_LABELS`, unit membership and lead/member previews, batch add, invitation unit, event names
+- [ ] 07.22-04-PLAN.md — W1: the one migration (creations, invitation units, device capability/switch, allowed clone hosts, archive), requester-only RLS, expiry queue, [BLOCKING] ephemeral apply + upgrade path
+- [ ] 07.22-05-PLAN.md — W1: daemon managed root (config, env, `projects-root` CLI, setup flag, doctor), desktop Runtime › Projects folder…, SERVER docs
+- [ ] 07.22-06-PLAN.md — W1: web foundations: `ControlSurface side`, model/effort memory, one `InviteForm`
+- [ ] 07.22-07-PLAN.md — W2: TRACER: member request → device creates the folder under its managed root (git init + commit) → team project linked and listed (`createWorkProject`, hub routing, daemon command)
+- [ ] 07.22-08-PLAN.md — W2: D-02 standard role gets Work Zone (module access is the off switch, pairing stays developer+), refactor-first test rewrites
+- [ ] 07.22-09-PLAN.md — W2: Teams API: leads create sub-teams below their unit, unit previews, batch add, creator adds people, invitation brings the person into the team
+- [ ] 07.22-10-PLAN.md — W2: devices API (capability, "Members can create projects here" switch) and allowed clone hosts with egress checks
+- [ ] 07.22-11-PLAN.md — W2: web plain words: one mode vocabulary, How hard to think, Work in a separate copy on every existing surface
+- [ ] 07.22-12-PLAN.md — W3: creation API expansion: standard members, lead notice, every failure path and expiry, clone validation through egress
+- [ ] 07.22-13-PLAN.md — W3: daemon hardening: pinned hermetic clone (netrc/credential falsification, size/time caps), containment, per-team cap, sweep, re-announce
+- [ ] 07.22-14-PLAN.md — W3: projects API: parents by `work_project.create`, creator rights and Add team, lead names, archive/restore with start refusal
+- [ ] 07.22-15-PLAN.md — W3: API plain words in bot cards, slash replies and proposals
+- [ ] 07.22-16-PLAN.md — W3: web New session "What are we working on?": prompt box, four prefilled chips, plain pickers, no-folder state
+- [ ] 07.22-17-PLAN.md — W3: web Teams list in the main navigation, New team through the one create dialog
+- [ ] 07.22-18-PLAN.md — W4: web team page: people, sub-teams, projects, multi-select Add people, invite by link
+- [ ] 07.22-19-PLAN.md — W3: web Settings: devices "New projects" fact and allowed Git sites card
+- [ ] 07.22-20-PLAN.md — W4: web New project dialog (name, team, where, preview, Git URL, progress, errors, success) and every entry point
+- [ ] 07.22-21-PLAN.md — W4: web first-prompt attachments (create → upload → prompt, no-loss fallback)
+- [ ] 07.22-22-PLAN.md — W5: web project page: Add people / Add team, named contacts, archive UI, folder words
+- [ ] 07.22-23-PLAN.md — W5: web lead notice toast and "New in your teams"
+- [ ] 07.22-24-PLAN.md — W5: e2e regression A: one New session helper, device/session specs on the new dialog and words
+- [ ] 07.22-25-PLAN.md — W6: e2e regression B: cards, projects, policy, runtime updates, account pool
+- [ ] 07.22-26-PLAN.md — W6: CI e2e `work-zone-for-everyone.spec.ts` with real daemon and `0722-*` screenshots (390/1440, both themes)
+- [ ] 07.22-27-PLAN.md — W6: CI e2e `teams.spec.ts` with `0722-*` screenshots and CI wiring (GitHub Actions, Woodpecker)
+- [ ] 07.22-28-PLAN.md — W7: ADR-0057 (supersedes ADR-0033's cloning clause), AGENTS.md rows, STATUS, v0.7.0 notes, CODEOWNERS, VALIDATION, ticks, phase gate
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
