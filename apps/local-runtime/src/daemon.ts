@@ -48,6 +48,7 @@ import {
   DEVICE_BROWSER_VERSION,
   DEVICE_LINK_MAX_DEVICE_FRAME_BYTES,
   DEVICE_LINK_PROTOCOL_VERSION,
+  DEVICE_PROJECT_CREATE_VERSION,
   DEVICE_PROMPT_FILES_VERSION,
   DEVICE_STEER_VERSION,
   DeviceAccessToken,
@@ -60,6 +61,8 @@ import {
   OCW_RUNTIME_TARGET,
   type PermissionMode,
   PROMPT_FILE_FAILURE_PREFIX,
+  type ProjectCreateCapability,
+  ProjectCreatePayload,
   type PromptFile,
   PromptPayload,
   promptFileCollisionPath,
@@ -161,6 +164,8 @@ import {
 } from "./maintenance/self-update-boot.js";
 import { SelfUpdate, type SelfUpdateOptions } from "./maintenance/self-update-job.js";
 import { isSupervised, runningBuild } from "./maintenance/supervision.js";
+import { createProjectFolder, ProjectCreateError, projectCreateResultFor } from "./project-create.js";
+import { ensureProjectsRoot, projectsRootStatus, resolveProjectsRoot } from "./projects-root.js";
 import type { AccountSignal, AgentRuntime, RuntimeAccount } from "./runtime.js";
 import { sanitizeEvent, sanitizeString, sanitizeValue } from "./sanitize.js";
 import {
@@ -608,6 +613,15 @@ export class Daemon {
   private legacyServerWarned = false;
   /** 07.16 (PD-18): how this daemon runs, resolved once at start (`resolveHostKind`). */
   private hostKind: DeviceHostKind | null = null;
+  /**
+   * 07.22 (D-04): this device's managed projects root (device-local only, never sent) and whether it is set up, both
+   * resolved at start; the root is checked again (and a desktop default created) on every creation.
+   */
+  private projectsRoot: { root: string | null; ready: boolean } = { root: null, ready: false };
+  /** 07.22 (D-07): project creations run one at a time (suffix choice never races), in arrival order. */
+  private projectChain: Promise<void> = Promise.resolve();
+  /** 07.22: `project.create` commands queued or running now; a redelivered copy is not run or answered twice. */
+  private readonly projectCreatesInFlight = new Set<string>();
   /** 07.16 (D-19): the owner's local isolated-server mark, re-read on `reloadConfig`. */
   private isolated: { on: boolean; source: IsolatedServerSource } = { on: false, source: "config" };
   /** 07.18 (T-07.18-08-05): the Codex sign-ins running now, by slot id; aborted on stop. */
@@ -737,6 +751,12 @@ export class Daemon {
     // 07.16 (PD-18): the entry is the running script; it is compared with the installed bundle here only.
     daemon.hostKind = await resolveHostKind({ env, home, entry: process.argv[1] });
     daemon.isolated = resolveIsolatedServer(config, env);
+    // 07.22 (D-04): where this device creates project folders, and whether it can (announced, never the path).
+    const projectsInput = { config, env, host: daemon.hostKind, home: homedir() };
+    daemon.projectsRoot = {
+      root: resolveProjectsRoot(projectsInput).root,
+      ready: (await projectsRootStatus({ ...projectsInput, ocwHome: home })).state === "set_up",
+    };
     if (daemon.reportedIsolated)
       log.warn("This device is marked as an isolated server", { source: daemon.isolated.source });
     await daemon.registry.load();
@@ -1228,6 +1248,8 @@ export class Daemon {
       browserPages: this.browser.pages().slice(0, 1000),
       // ADR-0045: this daemon copies a prompt's files into the working tree before the turn.
       promptFiles: DEVICE_PROMPT_FILES_VERSION,
+      // 07.22 (R1): this daemon creates project folders; whether its managed root is set up (never which one).
+      projectCreate: this.projectCreateReport,
     };
     await this.refreshProjectsGit();
     const frames: DeviceToServerFrame[] = [
@@ -1277,7 +1299,13 @@ export class Daemon {
       fullAccessOptIn: this.gate.optIn,
       isolatedServer: this.reportedIsolated,
       browser: this.browserReport,
+      projectCreate: this.projectCreateReport,
     };
+  }
+
+  /** 07.22 (R1): what hello and capabilities say about project creation (copying from Git comes later). */
+  private get projectCreateReport(): ProjectCreateCapability {
+    return { version: DEVICE_PROJECT_CREATE_VERSION, root: this.projectsRoot.ready, clone: false };
   }
 
   /** 07.13 (PD-20): what hello and capabilities say about the browser. */
@@ -1493,10 +1521,28 @@ export class Daemon {
     }
   }
 
+  /**
+   * 07.22 (D-07): a project creation is keyed by its id (= the creation id), never by the in-memory command memory: a
+   * copy redelivered while the first is queued or running is not answered (that one answers with its real outcome),
+   * and one redelivered after it finished, even after a restart, is answered again from the registry (`execute`).
+   * Creations run one at a time, in arrival order.
+   */
+  private handleProjectCreate(cmd: CommandFrame): Promise<void> {
+    if (this.projectCreatesInFlight.has(cmd.id)) return Promise.resolve();
+    this.projectCreatesInFlight.add(cmd.id);
+    const run = this.projectChain.then(() => this.execute(cmd));
+    this.projectChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run.finally(() => this.projectCreatesInFlight.delete(cmd.id));
+  }
+
   async handleCommand(cmd: CommandFrame): Promise<void> {
     if (cmd.kind === "session.file.read" || cmd.kind === "session.file.write") {
       return this.handleFileCommand(cmd);
     }
+    if (cmd.kind === "project.create") return this.handleProjectCreate(cmd);
     if (this.processedCommands.has(cmd.id)) {
       this.ack(cmd.id); // replayed command; already executed
       return;
@@ -1731,6 +1777,10 @@ export class Daemon {
         case "account.logout":
           await this.accountLogout(cmd);
           break;
+        // 07.22 (D-07): device-level, one at a time (handleProjectCreate); answered by a result frame before the ack.
+        case "project.create":
+          await this.createProject(cmd);
+          break;
       }
       if (cmd.kind === "session.file.read" || cmd.kind === "session.file.write") {
         this.rememberFileOutcome(cmd.id, undefined);
@@ -1745,6 +1795,13 @@ export class Daemon {
         this.ack(cmd.id, e.message, this.rootsBySession.get(cmd.sessionId) ?? roots);
         return;
       }
+      // 07.22: a project creation acks its fixed code only (the details went to the local log, sanitised).
+      if (cmd.kind === "project.create") {
+        const code = err instanceof ProjectCreateError ? err.code : "create_failed";
+        this.log.warn("command failed", { kind: cmd.kind, commandId: cmd.id, code });
+        this.ack(cmd.id, code);
+        return;
+      }
       const message = errorMessage(err);
       this.log.warn("command failed", {
         kind: cmd.kind,
@@ -1757,6 +1814,40 @@ export class Daemon {
         this.forwardEvent(cmd.sessionId, { type: "session.state", status: "failed" });
       }
     }
+  }
+
+  /**
+   * 07.22 (D-04, D-06, D-07, principle 7): create the folder of a project a member asked for, inside this device's managed
+   * root, and send `project.create.result` (the root-relative folder and the registry's announcement, no absolute path).
+   * The caller acks ok after it. A creation id already in the registry is answered again with the same result (a
+   * command redelivered after a restart), never run twice. Failures throw `ProjectCreateError` with a fixed code.
+   */
+  private async createProject(cmd: CommandFrame): Promise<void> {
+    const parsed = ProjectCreatePayload.safeParse(cmd.payload);
+    if (!parsed.success) throw new ProjectCreateError("invalid");
+    const payload = parsed.data;
+    let outcome = projectCreateResultFor(this.registry, cmd.id, payload);
+    if (!outcome) {
+      const root = this.projectsRoot.root;
+      if (root === null) throw new ProjectCreateError("root_unavailable");
+      // Checked again on every use (a desktop default is created on first need, 0700, never a folder above it).
+      const checked = await ensureProjectsRoot(root, homedir(), { forbidden: [this.home] });
+      if (!checked.ok) throw new ProjectCreateError("root_unavailable");
+      outcome = await createProjectFolder({
+        realRoot: checked.realRoot,
+        registry: this.registry,
+        payload,
+        creationId: cmd.id,
+        log: this.log,
+      });
+    }
+    this.send({
+      type: "project.create.result",
+      requestId: cmd.id,
+      project: outcome.announcement,
+      folder: outcome.folder,
+      suffixed: outcome.suffixed,
+    });
   }
 
   /**

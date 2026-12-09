@@ -601,6 +601,14 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
       )
     ).id as string;
     const repo = lenaMac.repo["web-app"]!;
+    // 07.22-07: a project creation of organization A (Lena's, on her Mac), invisible to B.
+    const aCreation = (
+      await su.query(
+        `insert into app.work_project_creations (organization_id, requested_by, parent_unit_id, device_id, name, slug, source, expires_at)
+           values ($1, $2, $3, $4, 'Secret plan', 'secret-plan', 'empty', now() + interval '1 hour') returning id`,
+        [orgA, lenaId, web, lenaMac.deviceId],
+      )
+    ).rows[0].id as string;
     const snapshot = async () =>
       JSON.stringify(
         (
@@ -608,7 +616,9 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
             `select (select json_agg(t order by t.project_unit_id, t.team_unit_id) from app.work_project_teams t where organization_id = $1) as teams,
                     (select json_agg(r order by r.project_id) from app.work_project_repos r where organization_id = $1) as repos,
                     (select json_agg(s order by s.unit_id) from app.work_project_settings s where organization_id = $1) as settings,
-                    (select count(*) from app.org_units where organization_id = $1) as units`,
+                    (select count(*) from app.org_units where organization_id = $1) as units,
+                    (select json_agg(c order by c.id) from app.work_project_creations c where organization_id = $1) as creations,
+                    (select count(*) from app.device_commands where organization_id = $1) as commands`,
             [orgA],
           )
         ).rows[0],
@@ -665,6 +675,50 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
         notFound(eve.request("GET", `${P}/repos/${repo}/impact`)),
       "DELETE /api/v1/work-projects/:unitId/repos/:projectId": async () =>
         notFound(eve.request("DELETE", `${P}/repos/${repo}`)),
+      // 07.22-07 (D-07): creating in A's team or on A's device, reading A's creation or listing A's devices.
+      "POST /api/v1/work-projects/creations": async () => {
+        const create = (parentId: string, deviceId: string) =>
+          eve.request("POST", "/api/v1/work-projects/creations", {
+            name: "Evil project",
+            parentId,
+            deviceId,
+            source: { kind: "empty" },
+          });
+        expect((await fails(create(web, eveBox.deviceId), 400)).code).toBe("parent_invalid");
+        expect((await fails(create(eveUnit, lenaMac.deviceId), 403)).code).toBe("device_not_usable");
+      },
+      "GET /api/v1/work-projects/creations/:id": async () =>
+        expect(await notFound(eve.request("GET", `/api/v1/work-projects/creations/${aCreation}`))).toBe(
+          "not_found",
+        ),
+      "GET /api/v1/work-projects/creation-targets": async () => {
+        // Even a capable, shared server of A is never B's target.
+        const was = (
+          await su.query(
+            "select host_kind, shared, project_create_version, project_root_configured from app.devices where id = $1",
+            [lenaMac.deviceId],
+          )
+        ).rows[0];
+        await su.query(
+          "update app.devices set host_kind = 'service', shared = true, project_create_version = 1, project_root_configured = true where id = $1",
+          [lenaMac.deviceId],
+        );
+        try {
+          const targets = await ok(eve.request("GET", "/api/v1/work-projects/creation-targets"));
+          expect(targets.devices).toEqual([]);
+        } finally {
+          await su.query(
+            "update app.devices set host_kind = $2, shared = $3, project_create_version = $4, project_root_configured = $5 where id = $1",
+            [
+              lenaMac.deviceId,
+              was.host_kind,
+              was.shared,
+              was.project_create_version,
+              was.project_root_configured,
+            ],
+          );
+        }
+      },
     };
     const routes = stack.built.authz.routes;
     const registered = [...routes.keys()].filter((k) => / \/api\/v1\/work-projects/u.test(k)).sort();

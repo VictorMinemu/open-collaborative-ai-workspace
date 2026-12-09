@@ -354,13 +354,28 @@ export const LocalProjectSchema = z.object({
   /** False when the folder is in no git repository (registered as it is). Absent on entries written before it. */
   git: z.boolean().optional(),
   addedAt: z.string(),
+  /**
+   * 07.22 (D-07): the server's creation id when this device created the folder for a `project.create` command; a
+   * redelivered command finds it here and is answered again instead of creating a second folder. Absent otherwise.
+   */
+  creationId: z.string().optional(),
+  /** 07.22 (D-04): the team (unit id) the folder was created for; its team folder is `teamFolders[unitId]`. */
+  unitId: z.string().optional(),
 });
 export type LocalProject = z.infer<typeof LocalProjectSchema>;
 
-const RegistryFileSchema = z.object({ projects: z.array(LocalProjectSchema).default([]) });
+const RegistryFileSchema = z.object({
+  projects: z.array(LocalProjectSchema).default([]),
+  /**
+   * 07.22 (D-04): unit id → the folder under the managed root holding that team's projects, allocated once from the
+   * team's name and kept when the team is renamed (a rename never moves folders).
+   */
+  teamFolders: z.record(z.string(), z.string()).default({}),
+});
 
 export class ProjectRegistry {
   private projects: LocalProject[] = [];
+  private teamFolderMap: Record<string, string> = {};
   private readonly file: string;
 
   constructor(home: string) {
@@ -369,7 +384,9 @@ export class ProjectRegistry {
 
   async load(): Promise<void> {
     const raw = await readJson(this.file);
-    this.projects = raw === undefined ? [] : RegistryFileSchema.parse(raw).projects;
+    const parsed = raw === undefined ? undefined : RegistryFileSchema.parse(raw);
+    this.projects = parsed?.projects ?? [];
+    this.teamFolderMap = parsed?.teamFolders ?? {};
   }
 
   list(): LocalProject[] {
@@ -378,6 +395,28 @@ export class ProjectRegistry {
 
   get(localId: string): LocalProject | undefined {
     return this.projects.find((p) => p.localId === localId);
+  }
+
+  /** 07.22 (D-07): the folder this device created for the server's creation `creationId`, if any. */
+  findByCreationId(creationId: string): LocalProject | undefined {
+    return this.projects.find((p) => p.creationId === creationId);
+  }
+
+  /** 07.22 (D-04): the team folder allocated for `unitId`, if any. */
+  teamFolder(unitId: string): string | undefined {
+    return Object.hasOwn(this.teamFolderMap, unitId) ? this.teamFolderMap[unitId] : undefined;
+  }
+
+  /** 07.22 (D-04): every allocated team folder name. */
+  teamFolderNames(): string[] {
+    return Object.values(this.teamFolderMap);
+  }
+
+  /** 07.22 (D-04): records `unitId`'s team folder once (an allocated one never changes). */
+  async setTeamFolder(unitId: string, folder: string): Promise<void> {
+    if (this.teamFolder(unitId) !== undefined) throw new Error("team folder already allocated");
+    this.teamFolderMap = { ...this.teamFolderMap, [unitId]: folder };
+    await this.save();
   }
 
   /** What the server is allowed to see: no paths. */
@@ -417,7 +456,15 @@ export class ProjectRegistry {
     return changed;
   }
 
-  async add(path: string, name?: string): Promise<LocalProject> {
+  /**
+   * Registers a folder (idempotent by its real path). 07.22: `origin` marks a folder this device created for a server
+   * creation (`creationId`) of a team (`unitId`).
+   */
+  async add(
+    path: string,
+    name?: string,
+    origin?: { creationId: string; unitId: string },
+  ): Promise<LocalProject> {
     const abs = await realpath(resolve(path)).catch(() => {
       throw new Error("path does not exist");
     });
@@ -434,6 +481,7 @@ export class ProjectRegistry {
       // A folder without git is a valid project (the Work Zone works without it); nothing is created in it.
       git: info !== null,
       addedAt: new Date().toISOString(),
+      ...(origin ? { creationId: origin.creationId, unitId: origin.unitId } : {}),
     };
     this.projects.push(project);
     await this.save();
@@ -481,6 +529,6 @@ export class ProjectRegistry {
   }
 
   private async save(): Promise<void> {
-    await writeJsonAtomic(this.file, { projects: this.projects });
+    await writeJsonAtomic(this.file, { projects: this.projects, teamFolders: this.teamFolderMap });
   }
 }

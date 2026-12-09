@@ -21,6 +21,7 @@ import { registerFileTransferRoutes } from "./file-transfer-routes";
 import { loadWorkZonePolicy, serverFileMaxBytes } from "./policy";
 import { registerWorkZonePreferenceRoutes } from "./preferences";
 import { registerProjectRoutes } from "./projects";
+import { createDeviceProjectHandler, registerProjectCreationRoutes } from "./projects-create";
 import {
   listProposableProjects,
   proposeWorkZone,
@@ -90,6 +91,12 @@ export { createWorkSessionAttachmentScope } from "./images";
 export type { OrgQueueOptions, OrgTask } from "./org-queue";
 export { loadWorkZonePolicy } from "./policy";
 export { projectFacts } from "./projects";
+// 07.22 (D-07, K6 later): the one creation path, for the personal agent's tool in a later phase.
+export {
+  type CreateWorkProjectResult,
+  createWorkProject,
+  type WorkProjectCreationCode,
+} from "./projects-create";
 export { WORK_ZONE_PROPOSAL_RESOURCE, type WorkZoneProposalService } from "./proposals";
 export { revokeCauseOf } from "./revoke-cause";
 export {
@@ -189,6 +196,9 @@ export function createWorkSessionModule(
     ...createSessionToolHandler(core, service, perms),
     ...createSessionSettleHandler(core, service, perms),
   });
+  // 07.22 (D-07, D-21): a device's `project.create.result` and the acks of `project.create` settle creations here; the
+  // team project is created only on the device's success.
+  hub.setProjectHandler(createDeviceProjectHandler({ core, perms }));
   // 07.11 (D-02, PD-03): the org's runtime updates level reaches the device module only through this source.
   hub.setRuntimePolicySource(async (tx) => (await loadWorkZonePolicy(tx)).runtimeUpdates);
 
@@ -290,6 +300,8 @@ export function createWorkSessionModule(
     register(app) {
       registerWorkSessionRoutes(app, core, hub, service);
       registerProjectRoutes(app, core, perms);
+      // 07.22 (D-07): `POST /work-projects/creations`, a creation's state, and where the viewer may create.
+      registerProjectCreationRoutes(app, core, perms, hub);
       // 07.13.1.1.3 (D-02): the caller's own Work Zone start preference, `GET` / `PUT /me/work-zone-preferences`.
       registerWorkZonePreferenceRoutes(app, core, perms);
       // 07.16 (D-01 … D-03): a bot's Work Zone profile and the per-bot device consent; changes sweep the device.
