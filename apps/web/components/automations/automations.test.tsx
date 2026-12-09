@@ -25,7 +25,7 @@ import {
   scheduleToCron,
   yourTimeSuffix,
 } from "@/lib/automation-queries";
-import { DailyLimitWarning } from "./automation-editor-sheet";
+import { DailyLimitWarning, dmDeliveryForSave, dmDeliveryOf } from "./automation-editor-sheet";
 import { RunHistory } from "./run-history";
 import { NextRuns } from "./schedule-builder";
 import { conversationOptionLabel, EMPTY_TARGET, TargetPicker } from "./target-picker";
@@ -413,11 +413,11 @@ describe("targets (D-07, R2): disabled options keep their reason in their text",
     expect(conversationOptionLabel(conv(null, "board"), "Scout")).toBe("orders");
   });
 
-  it("a personal bot offers only the DM: Channel and Board are disabled and say why", () => {
+  it("a personal agent delivers only to its chats: Channel and Board are disabled and say why", () => {
     const html = render(
       <TargetPicker
-        agent={{ id: ID, displayName: "Víctor's bot", personal: true }}
-        value={{ ...EMPTY_TARGET, kind: "dm" }}
+        agent={{ id: ID, displayName: "Nova", personal: true }}
+        value={{ ...EMPTY_TARGET, kind: "channel" }}
         onChange={() => undefined}
         errors={{}}
       />,
@@ -425,11 +425,31 @@ describe("targets (D-07, R2): disabled options keep their reason in their text",
     for (const kind of ["channel", "board"]) {
       const card = new RegExp(`data-testid="target-kind-${kind}"[\\s\\S]*?</label>`).exec(html)?.[0] ?? "";
       expect(card, kind).toContain("disabled");
-      expect(text(card), kind).toContain("Personal bots deliver only to your DMs.");
+      expect(text(card), kind).toContain("Personal agents deliver only to their chats.");
     }
     const dm = /data-testid="target-kind-dm"[\s\S]*?<\/label>/.exec(html)?.[0] ?? "";
     expect(dm).not.toMatch(/<input[^>]*disabled/);
-    expect(text(html)).toContain("Delivered in your direct messages with Víctor's bot.");
+    expect(text(dm)).toBe("Agent chats");
+    expect(text(html)).not.toContain("Direct message");
+  });
+
+  it("a team bot keeps Direct message and its note, with no delivery choice", () => {
+    const html = render(
+      <TargetPicker
+        agent={{ id: ID, displayName: "Scout", personal: false }}
+        value={{ ...EMPTY_TARGET, kind: "dm" }}
+        onChange={() => undefined}
+        errors={{}}
+        automationName="Morning summary"
+        dmDelivery="new_chat"
+        onDmDeliveryChange={() => undefined}
+      />,
+    );
+    const dm = /data-testid="target-kind-dm"[\s\S]*?<\/label>/.exec(html)?.[0] ?? "";
+    expect(text(dm)).toBe("Direct message");
+    expect(html).not.toContain("target-dm-delivery");
+    expect(html).toContain('data-testid="target-dm"');
+    expect(text(html)).toContain("Delivered in your direct messages with Scout.");
   });
 
   it("a team bot offers all three", () => {
@@ -443,6 +463,95 @@ describe("targets (D-07, R2): disabled options keep their reason in their text",
     );
     expect(html.match(/<input[^>]*type="radio"[^>]*disabled/g) ?? []).toHaveLength(0);
     expect(text(html)).toContain("Each run starts a thread; Scout answers in it.");
+  });
+});
+
+describe("where a personal agent's runs go (07.23 D-03, D-15, R12, UI-SPEC § 9.5)", () => {
+  const picker = (props: { dmDelivery: "new_chat" | "same"; automationName?: string; disabled?: boolean }) =>
+    render(
+      <TargetPicker
+        agent={{ id: ID, displayName: "Nova", personal: true }}
+        value={{ ...EMPTY_TARGET, kind: "dm" }}
+        onChange={() => undefined}
+        errors={{}}
+        automationName={props.automationName ?? ""}
+        dmDelivery={props.dmDelivery}
+        onDmDeliveryChange={() => undefined}
+        disabled={props.disabled}
+      />,
+    );
+  const group = (html: string) =>
+    /<fieldset[^>]*data-testid="target-dm-delivery"[\s\S]*?<\/fieldset>/.exec(html)?.[0] ?? "";
+  const option = (html: string, value: string) =>
+    new RegExp(`<label[^>]*data-value="${value}"[\\s\\S]*?</label>`).exec(group(html))?.[0] ?? "";
+
+  it("the Agent chats card replaces the DM note with two native radio cards, A new chat each run first and checked", () => {
+    const html = picker({ dmDelivery: "new_chat", automationName: "Morning summary" });
+    expect(html).not.toContain('data-testid="target-dm"');
+    const g = group(html);
+    expect(g).toContain('role="radiogroup"');
+    expect(text(g)).toMatch(/^Where each run goes A new chat each run/);
+    expect([...g.matchAll(/data-value="([a-z_]+)"/g)].map((m) => m[1])).toEqual(["new_chat", "same"]);
+    const fresh = option(html, "new_chat");
+    const same = option(html, "same");
+    for (const card of [fresh, same]) {
+      expect(card).toContain("max-md:min-h-11");
+      expect(card).toMatch(/<input[^>]*type="radio"/);
+    }
+    expect(fresh).toMatch(/<input[^>]*checked/);
+    expect(fresh).toContain("border-primary/50");
+    expect(same).not.toMatch(/<input[^>]*checked/);
+    expect(text(fresh)).toBe(
+      "A new chat each run Each run opens its own chat in Agent, titled «Morning summary».",
+    );
+    expect(text(same)).toBe("Always the same chat Every run goes to your first chat with Nova.");
+  });
+
+  it("with no name yet the hint says the chat takes the automation's name", () => {
+    const html = picker({ dmDelivery: "new_chat", automationName: "   " });
+    expect(text(option(html, "new_chat"))).toContain(
+      "Each run opens its own chat in Agent, titled with this automation's name.",
+    );
+  });
+
+  it("an automation that always goes to the same chat shows that choice; read-only disables both", () => {
+    const html = picker({ dmDelivery: "same", automationName: "Morning summary" });
+    expect(option(html, "same")).toMatch(/<input[^>]*checked/);
+    expect(option(html, "new_chat")).not.toMatch(/<input[^>]*checked/);
+    const ro = group(picker({ dmDelivery: "same", disabled: true }));
+    expect(ro.match(/<input[^>]*disabled/g) ?? []).toHaveLength(2);
+  });
+
+  it("the form starts new automations on a new chat each run; stored ones keep their choice, absent = same", () => {
+    expect(dmDeliveryOf(null)).toBe("new_chat");
+    expect(dmDeliveryOf({ dmDelivery: "same" })).toBe("same");
+    expect(dmDeliveryOf({ dmDelivery: "new_chat" })).toBe("new_chat");
+    expect(dmDeliveryOf({})).toBe("same");
+  });
+
+  it("the save sends dmDelivery only for a personal agent's DM target of a bot turn", () => {
+    const base = { personal: true, agentTurn: true, targetKind: "dm" as const, value: "new_chat" as const };
+    // Create: the choice travels whenever it applies.
+    expect(dmDeliveryForSave({ ...base, stored: null })).toBe("new_chat");
+    expect(dmDeliveryForSave({ ...base, value: "same", stored: null })).toBe("same");
+    // A team bot, a channel or board target, a digest: never.
+    expect(dmDeliveryForSave({ ...base, personal: false, stored: null })).toBeUndefined();
+    expect(dmDeliveryForSave({ ...base, targetKind: "channel", stored: null })).toBeUndefined();
+    expect(dmDeliveryForSave({ ...base, targetKind: "board", stored: null })).toBeUndefined();
+    expect(dmDeliveryForSave({ ...base, agentTurn: false, stored: null })).toBeUndefined();
+    // Update: only a changed choice, or with a new bot or target (the API keeps the stored one otherwise).
+    expect(dmDeliveryForSave({ ...base, stored: { dmDelivery: "same", retargeted: false } })).toBe(
+      "new_chat",
+    );
+    expect(
+      dmDeliveryForSave({ ...base, stored: { dmDelivery: "new_chat", retargeted: false } }),
+    ).toBeUndefined();
+    expect(dmDeliveryForSave({ ...base, stored: { dmDelivery: "new_chat", retargeted: true } })).toBe(
+      "new_chat",
+    );
+    expect(
+      dmDeliveryForSave({ ...base, personal: false, stored: { dmDelivery: "same", retargeted: true } }),
+    ).toBeUndefined();
   });
 });
 
