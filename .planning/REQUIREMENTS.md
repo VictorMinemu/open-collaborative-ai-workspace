@@ -590,6 +590,14 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **WZE-04** (K7): Work Zone for the standard role by default (admins switch it off per unit with the existing module access); any member creates projects inside units they belong to, the unit's lead is notified and can archive; permissions still intersect (principle 6), tenant isolation proven
 - [x] **WZE-05** (K8): A visible "Teams" page in the main navigation: teams with their people and lead, New team, add several people at once, invite by link; leads create sub-teams inside their own unit; "Add people" and "Add team" on the project page instead of "Ask a project lead to add you"
 - [x] **WZE-06**: Proof and docs: real-PostgreSQL tests (permissions, managed root, cross-tenant), daemon tests for folder creation and path containment, a CI e2e with `0722-*` screenshots at 390 and 1440 px in both themes, ADR superseding ADR-0033's "cloning stays the admin's job", STATUS
+- [ ] **AGS-01** (A1): A main navigation entry "Agent" opens the person's personal agent workspace (switcher, chat list, open chat); personal-bot DMs leave the Chat sidebar (team bots stay) and old DM URLs redirect; hidden when the org cap is 0 and the person has no personal bot; works at 390 px
+- [ ] **AGS-02** (A2): Several chats per personal agent (new `agent_chat` kind, owner + bot only, each its own OpenClaw session, same delivery, pay and taint rules as the DM); the agent opens a new chat for new work through `ocw_chat_open` (personal bots, owner turns only, capped, audited) and personal automations can deliver "a new chat each run"; the existing DM stays as the first chat
+- [ ] **AGS-03** (A3): Automatic title and emoji (closed list) per chat from the AI-chat titler or the bot's own choice; the owner renames and changes the emoji, which always wins
+- [ ] **AGS-04** (A5): Chat management: date groups, pin to top, mark unread, mark all as read, archive/unarchive, search over titles and content including archived, agent chats in ⌘K
+- [ ] **AGS-05** (A6): A generic resizable right dock that keeps a pinned agent chat open across pages (width and item remembered, keyboard resizable, sheet on phones) and "Open in a window" (Electron window on desktop, popup on web); the channel thread panel unchanged
+- [ ] **AGS-06** (A9): Every bot turn records its origin (kind + stable source id) and bot messages the viewer did not start show a chip linking to the source, named only when the viewer can read it
+- [ ] **AGS-07** (A12, B2): Agent switcher with a colour per agent (closed palette, editable); Stop on any running bot turn for its starter, the agent chat's owner or a moderator, platform-authoritative (later tool calls and posts of that turn refused, activity cleared, audited), plus a cell abort when the OpenClaw SDK offers one
+- [ ] **AGS-08**: Proof and docs: real-PostgreSQL tests (agent chat RLS, cross-tenant, `ocw_chat_open` ownership and caps, Stop refusals), a local e2e with `0723-*` screenshots at 390 and 1440 px in both themes, ADR-0059, AGENTS.md row, STATUS
 
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
@@ -1008,6 +1016,14 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | WZE-04 | Phase 07.22 | Complete (local gate green; CI e2e `0722-*` and gate:compose owed by the PR) | New (owner, 2026-12-08) |
 | WZE-05 | Phase 07.22 | Complete (local gate green; CI e2e `0722-*` and gate:compose owed by the PR) | New (owner, 2026-12-08) |
 | WZE-06 | Phase 07.22 | Complete (local gate green; CI e2e `0722-*` and gate:compose owed by the PR) | New (owner, 2026-12-08) |
+| AGS-01 | Phase 07.23 | Pending | New (owner, 2026-12-09) |
+| AGS-02 | Phase 07.23 | Pending | New (owner, 2026-12-09) |
+| AGS-03 | Phase 07.23 | Pending | New (owner, 2026-12-09) |
+| AGS-04 | Phase 07.23 | Pending | New (owner, 2026-12-09) |
+| AGS-05 | Phase 07.23 | Pending | New (owner, 2026-12-09) |
+| AGS-06 | Phase 07.23 | Pending | New (owner, 2026-12-09) |
+| AGS-07 | Phase 07.23 | Pending | New (owner, 2026-12-09) |
+| AGS-08 | Phase 07.23 | Pending | New (owner, 2026-12-09) |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |

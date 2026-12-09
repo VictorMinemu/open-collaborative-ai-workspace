@@ -2195,6 +2195,17 @@ Plans:
 
 Also merged outside the plan list: 07.22-01b (the Work Zone-off `work_project.create` backfill, `f0044000`) and the 07.22 fix-ups (plain words in the plugin and `/effort`, the per-line clone git gate after CVE-2026-111760, `b0f0fe56`; `07.22-fixups-SUMMARY.md`, `07.22-CLONE-GIT-VERSION.md`).
 
+### Phase 07.23: Agent section: a top-level Agent page for each person's personal bots with several chats (the agent opens a new chat per new task), auto titles with emoji, chat management, a persistent resizable right panel, origin chips on turns, agent switcher and Stop for bot turns (INSERTED)
+
+**Goal:** Each person's personal agent gets its own "Agent" section (IDEM-like): several chats per agent, the agent opens a new titled chat for new work, chats are managed like an inbox, any chat can be pinned to a persistent resizable right panel or its own window, bot messages show where they came from, and any running bot turn can really be stopped. Wave 1, group 1 of the "Agentes OCW" report (A1, A2, A3, A5, A6, A9, A12, B2); context in `07.23-CONTEXT.md`.
+**Requirements**: AGS-01, AGS-02, AGS-03, AGS-04, AGS-05, AGS-06, AGS-07, AGS-08
+**Depends on:** Phase 07.22
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.23 to break down)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
