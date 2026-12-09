@@ -1,7 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
+import type { FakeDevice } from "../../testing-device";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import {
+  continueAs,
+  deliverTaskTurn,
+  drainTaskJobs,
+  reportTurnDone,
+  startTaskFor,
+  taskEvents,
+} from "../../testing-tasks";
+import { connectWithProject, pairDevice, startSession } from "../../testing-workzone";
 
 /**
  * 07.23-20 (D-07, R8; AGS-06; T-07.23-20-01 … 04): the per-viewer names behind origin chips. A bot message carries
@@ -9,12 +19,16 @@ import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from ".
  * decided at read time by the module that owns the source: the automation module's own read decision, `work_session.read`
  * through the resolver, the readability of a task's conversation. A viewer who cannot read the source gets `name: null`
  * (the chip shows the kind only). Names never ride a realtime frame. Real PostgreSQL + Redis + pg-boss; Víctor Ruiz
- * (admin) and Sam Lee (standard) in organization A, Eve (admin) in organization B; the team bot Tobi in public #ops.
+ * (admin) and Sam Lee (standard) in organization A, Eve (admin) in organization B; the team bot Tobi in public #ops and
+ * Scout (long tasks) in public #eng and in Sam's DM. The Work Zone and consult cases stamp a real bot reply's origin
+ * columns directly (07.23-16 proves the stamping per trigger; here only the naming is under test).
  */
 
 let s: SandboxStack;
 let tobiId: string;
 let opsId: string;
+let engId: string;
+let device: FakeDevice | undefined;
 
 const core = () => s.stack.built.core;
 const drain = () => core().jobs.drain("automation.fire", { max: 50 });
@@ -104,9 +118,11 @@ beforeAll(async () => {
   tobiId = id;
   await s.su.query("update app.agents set status = 'ready' where id = $1", [tobiId]);
   opsId = await channel("ops", [tobiId], [s.samId]);
+  engId = await channel("eng", [s.scoutId], [s.samId]);
 }, 240_000);
 
 afterAll(async () => {
+  await device?.close().catch(() => {});
   await s?.stop();
 });
 
@@ -215,5 +231,112 @@ describe("tracer: a reader of a scheduled task sees its name on the reply; one w
       kind: "mention",
       refId: null,
     });
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: tasks, Work Zone sessions, consults
+
+/** A long task's next turn (continued, done, then due): Scout's continuation event. */
+async function continuation(who: TestClient, conversationId: string, goal: string, handle?: string | null) {
+  const { taskId, event } = await startTaskFor(s, {
+    who,
+    conversationId,
+    goal,
+    ...(handle === undefined ? {} : { handle }),
+  });
+  expect((await continueAs(s, event)).body).toMatchObject({ ok: true });
+  expect((await reportTurnDone(s, event.eventId as string)).status).toBe(200);
+  expect(await drainTaskJobs(s)).toBeGreaterThan(0);
+  const [next] = (await taskEvents(s, taskId)) as [Json];
+  expect(next).toBeDefined();
+  return { taskId, next };
+}
+
+/** A real Scout reply in #eng (Víctor asks), then its stored origin rewritten to `kind` + `refId`. */
+async function stampedReply(kind: string, refId: string) {
+  const ev = await deliverTaskTurn(s, { who: s.victor, conversationId: engId, text: "status?" });
+  const replyId = await replyTo(ev, "All green.");
+  await s.su.query("update app.messages set origin_kind = $2, origin_ref = $3 where id = $1", [
+    replyId,
+    kind,
+    refId,
+  ]);
+  return { rootId: ev.message.id as string, replyId };
+}
+
+describe("a task's origin is named for readers of the task's conversation (D-07)", () => {
+  it("in a channel: every reader of #eng (Víctor, who asked, and Sam) sees the goal on the continuation reply", async () => {
+    const { taskId, next } = await continuation(s.victor, engId, "Sort the backlog by impact");
+    const replyId = await replyTo(next, "Sorted the first twenty items.");
+    const root = next.thread.rootMessageId as string;
+    for (const who of [s.victor, s.sam]) {
+      expect((await threadReply(who, root, replyId)).origin).toEqual({
+        kind: "task",
+        refId: taskId,
+        name: "Sort the backlog by impact",
+      });
+    }
+    expect(Object.keys((await createdFrame(engId, replyId)).origin as Json)).not.toContain("name");
+  });
+
+  it("in Sam's DM with Scout: Sam sees the goal (nobody else reads that chat)", async () => {
+    const { taskId, next } = await continuation(s.sam, s.samDm, "Draft the onboarding checklist", null);
+    const replyId = await replyTo(next, "First draft is ready.");
+    expect((await restMessage(s.sam, s.samDm, replyId)).origin).toEqual({
+      kind: "task",
+      refId: taskId,
+      name: "Draft the onboarding checklist",
+    });
+  });
+});
+
+describe("a Work Zone origin is named only for viewers who may read the session (`work_session.read`, D-07)", () => {
+  let sessionId: string;
+  let title: string;
+  let rootId: string;
+  let replyId: string;
+
+  it("Víctor's session on his laptop; a Scout reply in #eng carries it as its origin", async () => {
+    const paired = await pairDevice(s.stack, s.victor, "victor-laptop");
+    const connected = await connectWithProject(s.stack, s.victor, paired.token, {
+      localId: "lp_billing-api",
+      name: "billing-api",
+    });
+    device = connected.device;
+    sessionId = await startSession(s.victor, device, connected.projectId, { title: "Fix the invoice test" });
+    title = (await s.su.query("select title from app.work_sessions where id = $1", [sessionId])).rows[0]
+      .title as string;
+    expect(title).toBe("Fix the invoice test");
+    ({ rootId, replyId } = await stampedReply("work_session", sessionId));
+  });
+
+  it("Víctor (in the session's audience) sees its title", async () => {
+    expect((await threadReply(s.victor, rootId, replyId)).origin).toEqual({
+      kind: "work_session",
+      refId: sessionId,
+      name: title,
+    });
+  });
+
+  it("Sam reads #eng but not the session: `name: null`", async () => {
+    expect((await threadReply(s.sam, rootId, replyId)).origin).toEqual({
+      kind: "work_session",
+      refId: sessionId,
+      name: null,
+    });
+  });
+});
+
+describe("a consult origin is never named (the chip says “Asked by another agent”)", () => {
+  it("`name: null` for every reader, the chain id kept", async () => {
+    const chainId = randomUUID();
+    const { rootId, replyId } = await stampedReply("consult", chainId);
+    for (const who of [s.victor, s.sam]) {
+      expect((await threadReply(who, rootId, replyId)).origin).toEqual({
+        kind: "consult",
+        refId: chainId,
+        name: null,
+      });
+    }
   });
 });
