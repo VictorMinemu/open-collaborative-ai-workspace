@@ -157,7 +157,7 @@ function ChatList({
 }: {
   archived: boolean;
   query: ReturnType<typeof useAiChats>;
-  groups: ReturnType<typeof groupAiChats>;
+  groups: ReturnType<typeof groupAiChats<AiChatSummary>>;
   now: number;
   empty: boolean;
 }) {

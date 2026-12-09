@@ -1,0 +1,317 @@
+import type { AgentChatListResponse, AgentChatSummary } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Bell } from "lucide-react";
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { agentKeys } from "@/lib/agent-queries";
+import { AgentChatList, agentChatSections } from "./agent-chat-list";
+import { AGENT_ROW_LINK_CLASS, AgentChatRow } from "./agent-chat-row";
+import { AGENT_FIXED_ENTRIES, FixedEntries } from "./fixed-entries";
+import { rowAccessibleName, rowTime } from "./model";
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
+});
+
+/**
+ * The chat list as the product (07.23 D-05, D-11; UI-SPEC § 4.1-4.3, § 4.6): New chat, the fixed-entries slot (empty in
+ * 07.23), Pinned, then Today / Previous 7 days / Older over the unpinned chats, then Load more. Rendered to static markup
+ * from a seeded query cache, as the web project's component tests do.
+ */
+
+const AGENT = "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f";
+const id = (n: number) => `7a1e2b3c-4d5e-4f60-8a71-92b3c4d5e6${n.toString(16).padStart(2, "0")}`;
+const agent = { id: AGENT, name: "Nova", color: "emerald" as const, status: "ready" as const };
+
+/** Local noon on 9 December 2026: "today" and "older" never cross a midnight whatever the runner's zone. */
+const NOW = new Date(2026, 11, 9, 12, 0).getTime();
+const local = (y: number, m: number, d: number, h = 9) => new Date(y, m - 1, d, h, 0).toISOString();
+
+function chat(n: number, over: Partial<AgentChatSummary> = {}): AgentChatSummary {
+  return {
+    id: id(n),
+    agentId: AGENT,
+    title: `Chat ${n}`,
+    titleSource: "user",
+    emoji: "chat",
+    pinnedAt: null,
+    archived: false,
+    lastActivityAt: local(2026, 12, 9),
+    unread: false,
+    running: false,
+    openedByAgent: false,
+    isFirstChat: false,
+    ...over,
+  };
+}
+
+function render(pages: AgentChatListResponse[], activeChatId: string | null = null): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc.setQueryData(agentKeys.list(AGENT, false), {
+    pages,
+    pageParams: pages.map((_, i) => (i ? `c${i}` : null)),
+  });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <AgentChatList agent={agent} activeChatId={activeChatId} />
+    </QueryClientProvider>,
+  );
+}
+
+/** The `data-group` values in document order. */
+const groupsOf = (html: string) => [...html.matchAll(/data-group="([a-z]+)"/g)].map((m) => m[1]);
+/** The `data-chat-id` values of the rows in document order. */
+const rowIdsOf = (html: string) => [...html.matchAll(/data-chat-id="([^"]+)"/g)].map((m) => m[1]);
+/** One row's markup by chat id. */
+const rowOf = (html: string, chatId: string) => {
+  const start = html.indexOf(`data-chat-id="${chatId}"`);
+  const end = html.indexOf('data-testid="agent-chat-row"', start + 1);
+  return html.slice(start, end === -1 ? undefined : end);
+};
+
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
+
+describe("AgentChatList: groups (UI-SPEC § 4.1, § 4.2)", () => {
+  const pinned = chat(1, {
+    title: "Q1 launch plan",
+    pinnedAt: "2026-12-01T10:00:00.000Z",
+    lastActivityAt: local(2026, 10, 1),
+  });
+  const today1 = chat(2, { title: "Morning summary", lastActivityAt: local(2026, 12, 9, 8) });
+  const today2 = chat(3, { title: "Supplier contract", lastActivityAt: local(2026, 12, 9, 7) });
+  const older = chat(4, { title: "First chat", lastActivityAt: local(2026, 11, 12), isFirstChat: true });
+  const html = () =>
+    render([{ pinned: [pinned], chats: [today1, today2, older], nextCursor: null }], today2.id);
+
+  it("shows Pinned, Today and Older in that order and leaves out the empty Previous 7 days", () => {
+    const out = html();
+    expect(groupsOf(out)).toEqual(["pinned", "today", "older"]);
+    expect(out).toContain(">Pinned<");
+    expect(out).toContain(">Today<");
+    expect(out).toContain(">Older<");
+    expect(out).not.toContain("Previous 7 days");
+    expect(rowIdsOf(out)).toEqual([pinned.id, today1.id, today2.id, older.id]);
+  });
+
+  it("renders nothing for the empty fixed-entries slot (no gap, no divider)", () => {
+    const out = html();
+    expect(AGENT_FIXED_ENTRIES).toEqual([]);
+    expect(out).not.toContain("agent-fixed-entries");
+    expect(out).not.toContain('aria-label="Shortcuts"');
+  });
+
+  it("puts every group's rows in one nav named for the agent, each group labelled by its heading", () => {
+    const out = html();
+    expect(out.match(/<nav /g)).toHaveLength(1);
+    expect(out).toContain('aria-label="Chats with Nova"');
+    const labelled = [...out.matchAll(/<section aria-labelledby="([^"]+)"/g)].map((m) => m[1]);
+    expect(labelled).toHaveLength(3);
+    for (const l of labelled) expect(out).toContain(`id="${l}"`);
+  });
+
+  it("marks only the open chat's link aria-current=page", () => {
+    const out = html();
+    expect(out.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(rowOf(out, today2.id)).toContain('aria-current="page"');
+  });
+
+  it("puts New chat first, before the groups", () => {
+    const out = html();
+    expect(out.indexOf('data-testid="agent-new-chat"')).toBeGreaterThan(-1);
+    expect(out.indexOf('data-testid="agent-new-chat"')).toBeLessThan(out.indexOf('data-group="pinned"'));
+  });
+
+  it("shows no Load more on the last page", () => {
+    expect(html()).not.toContain("agent-chats-more");
+  });
+});
+
+describe("AgentChatList: paging (UI-SPEC § 4.6)", () => {
+  it("offers an outline Load more while the API has another page", () => {
+    const out = render([{ pinned: [], chats: [chat(1)], nextCursor: "c1" }]);
+    expect(out).toContain('data-testid="agent-chats-more"');
+    expect(out).toContain("Load more");
+  });
+
+  it("appends a later page's rows after the first page's, each chat once", () => {
+    const a = chat(1, { lastActivityAt: local(2026, 12, 9, 10) });
+    const b = chat(2, { lastActivityAt: local(2026, 12, 9, 9) });
+    const c = chat(3, { lastActivityAt: local(2026, 12, 9, 8) });
+    const out = render([
+      { pinned: [], chats: [a, b], nextCursor: "c1" },
+      // A chat moved between the two fetches: it comes again on the next page.
+      { pinned: [], chats: [b, c], nextCursor: null },
+    ]);
+    expect(rowIdsOf(out)).toEqual([a.id, b.id, c.id]);
+    expect(out).not.toContain("agent-chats-more");
+  });
+});
+
+describe("AgentChatList: empty (UI-SPEC § 4.6)", () => {
+  it("says how to start when there is no chat", () => {
+    const out = render([{ pinned: [], chats: [], nextCursor: null }]);
+    expect(out).toContain('data-testid="agent-chats-empty"');
+    expect(out).toContain("No chats yet. Start one with New chat — only you can read it.");
+    expect(out).not.toContain("<nav");
+  });
+});
+
+describe("agentChatSections (D-05)", () => {
+  it("leaves archived rows out (an optimistic archive hides the row at once)", () => {
+    const keep = chat(1);
+    const gone = chat(2, { archived: true });
+    const ids = agentChatSections([], [keep, gone], NOW).flatMap((s) => s.chats.map((c) => c.id));
+    expect(ids).toEqual([keep.id]);
+  });
+
+  it("moves a row by its own pinnedAt, so an optimistic pin or unpin lands before the refetch", () => {
+    const unpinnedNow = chat(1, { pinnedAt: null, lastActivityAt: local(2026, 12, 9, 7) });
+    const pinnedNow = chat(2, {
+      pinnedAt: "2026-12-09T09:00:00.000Z",
+      lastActivityAt: local(2026, 12, 9, 10),
+    });
+    const other = chat(3, { lastActivityAt: local(2026, 12, 9, 8) });
+    const sections = agentChatSections([unpinnedNow], [pinnedNow, other], NOW);
+    expect(sections.map((s) => [s.key, s.chats.map((c) => c.id)])).toEqual([
+      ["pinned", [pinnedNow.id]],
+      ["today", [other.id, unpinnedNow.id]],
+    ]);
+  });
+
+  it("orders Pinned newest pin first and the groups newest activity first", () => {
+    const p1 = chat(1, { pinnedAt: "2026-12-01T10:00:00.000Z" });
+    const p2 = chat(2, { pinnedAt: "2026-12-05T10:00:00.000Z" });
+    const week = chat(3, { lastActivityAt: local(2026, 12, 7) });
+    const today = chat(4, { lastActivityAt: local(2026, 12, 9, 6) });
+    const sections = agentChatSections([p1, p2], [week, today], NOW);
+    expect(sections.map((s) => [s.key, s.label, s.chats.map((c) => c.id)])).toEqual([
+      ["pinned", "Pinned", [p2.id, p1.id]],
+      ["today", "Today", [today.id]],
+      ["week", "Previous 7 days", [week.id]],
+    ]);
+  });
+});
+
+describe("AgentChatRow (UI-SPEC § 4.3)", () => {
+  const renderRow = (row: AgentChatSummary, el?: Partial<{ active: boolean; menu: ReactElement }>) =>
+    renderToStaticMarkup(
+      <AgentChatRow row={row} agent={agent} active={el?.active ?? false} now={NOW} menu={el?.menu} />,
+    );
+
+  it("carries its state as data attributes and links to the chat", () => {
+    const row = chat(1, { unread: true, pinnedAt: "2026-12-01T10:00:00.000Z" });
+    const out = renderRow(row);
+    expect(out).toContain('data-testid="agent-chat-row"');
+    expect(out).toContain(`data-chat-id="${row.id}"`);
+    expect(out).toContain('data-unread="true"');
+    expect(out).toContain('data-pinned="true"');
+    expect(out).toContain('data-running="false"');
+    expect(out).toContain(`href="/agent/${AGENT}/c/${row.id}"`);
+  });
+
+  it("names the link from rowAccessibleName", () => {
+    const row = chat(1, { title: "Q1 plan", unread: true, pinnedAt: "2026-12-01T10:00:00.000Z" });
+    const name = rowAccessibleName(row, rowTime(row.lastActivityAt, NOW).full);
+    expect(name).toMatch(/^Q1 plan, unread, pinned, /);
+    expect(renderRow(row)).toContain(`aria-label="${name}"`);
+  });
+
+  it("shows an unread row's title at 600 with one agent-colour dot", () => {
+    const out = renderRow(chat(1, { unread: true }));
+    expect(out).toContain("font-semibold text-foreground");
+    expect(out.match(/data-dot="/g)).toHaveLength(1);
+    expect(out).toContain('data-dot="unread"');
+    expect(out).toContain("var(--agent-emerald");
+    expect(out).not.toContain("animate-pulse");
+  });
+
+  it("shows a read row's title at 400 and no dot", () => {
+    const out = renderRow(chat(1));
+    expect(out).toContain("text-foreground/90");
+    expect(out).not.toContain("font-semibold");
+    expect(out).not.toContain("data-dot=");
+  });
+
+  it("pulses one dot while a turn runs, replacing the unread dot, still under motion-reduce", () => {
+    const out = renderRow(chat(1, { unread: true, running: true }));
+    expect(out.match(/data-dot="/g)).toHaveLength(1);
+    expect(out).toContain('data-dot="working"');
+    expect(out).toContain("animate-pulse");
+    expect(out).toContain("motion-reduce:animate-none");
+  });
+
+  it("shows the emoji untinted and the time with the full date as its title", () => {
+    const row = chat(1, { emoji: "target", lastActivityAt: local(2026, 11, 12) });
+    const out = renderRow(row);
+    expect(out).toContain("🎯");
+    expect(out).not.toContain("-soft");
+    expect(out).toContain(`dateTime="${row.lastActivityAt}"`);
+    expect(out).toContain(">12 Nov</time>");
+    expect(out).toContain(`title="${rowTime(row.lastActivityAt, NOW).full}"`);
+  });
+
+  it("has the row sizes of § 4.3 (h-9 desktop, 44 px below 1024, 56 px on phones)", () => {
+    for (const c of ["h-9", "max-lg:min-h-11", "max-md:min-h-14", "px-2.5"]) {
+      expect(AGENT_ROW_LINK_CLASS.split(" ")).toContain(c);
+    }
+  });
+
+  it("renders the menu slot after the link when given (plan 28 fills it)", () => {
+    const out = renderRow(chat(1), { menu: <button type="button" data-testid="slot-menu" /> });
+    expect(out.indexOf("</a>")).toBeGreaterThan(-1);
+    expect(out.indexOf("</a>")).toBeLessThan(out.indexOf('data-testid="slot-menu"'));
+    expect(renderRow(chat(1))).not.toContain("slot-menu");
+  });
+
+  it("marks the open row aria-current=page with the active surface", () => {
+    const out = renderRow(chat(1), { active: true });
+    expect(out).toContain('aria-current="page"');
+    expect(out).toContain("bg-sidebar-accent text-sidebar-accent-foreground");
+  });
+
+  it("renders a title as text, never as markup", () => {
+    const out = renderRow(chat(1, { title: "<img src=x onerror=alert(1)>" }));
+    expect(out).not.toContain("<img");
+    expect(out).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+});
+
+describe("FixedEntries (D-11, UI-SPEC § 4.2)", () => {
+  it("renders nothing for the empty 07.23 list", () => {
+    expect(renderToStaticMarkup(<FixedEntries entries={AGENT_FIXED_ENTRIES} />)).toBe("");
+    expect(renderToStaticMarkup(<FixedEntries />)).toBe("");
+  });
+
+  it("renders a Shortcuts nav whose rows have a chat row's rhythm, then a divider", () => {
+    const out = renderToStaticMarkup(
+      <FixedEntries
+        entries={[
+          {
+            id: "approvals",
+            label: "Approvals",
+            icon: Bell,
+            href: "/agent/approvals",
+            count: 3,
+            testId: "agent-entry-approvals",
+          },
+        ]}
+      />,
+    );
+    expect(out).toContain('<nav aria-label="Shortcuts" data-testid="agent-fixed-entries"');
+    expect(out).toContain('data-testid="agent-entry-approvals"');
+    expect(out).toContain('href="/agent/approvals"');
+    expect(out).toContain(AGENT_ROW_LINK_CLASS);
+    expect(out).toContain("Approvals");
+    expect(out).toContain('aria-label="Approvals, 3"');
+    expect(out).toMatch(/<span aria-hidden="true" class="[^"]*\bsize-6\b[^"]*\bbg-muted\b/);
+    expect(out).toContain("mx-2.5 my-2 border-b");
+  });
+});
