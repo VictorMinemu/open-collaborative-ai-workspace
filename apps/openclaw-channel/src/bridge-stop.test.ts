@@ -18,9 +18,17 @@ import {
   type CellSnapshot,
 } from "./agent-channel-protocol.js";
 import { createAgentChannelClient } from "./api-client.js";
-import { type BridgeOptions, createBridge, type OpenClawPort, type TurnRun } from "./bridge.js";
+import {
+  type BridgeOptions,
+  createBridge,
+  FAILURE_REPLY,
+  type OpenClawPort,
+  type TurnRun,
+} from "./bridge.js";
+import { AGENT_DB_IDENTITY_ERRORS, type GatewayHeal } from "./gateway-heal.js";
 import type { MappedMention } from "./mention-mapper.js";
 import { type FakeAgentChannelApi, startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
+import type { TurnAuth } from "./turn-auth.js";
 
 const BEL: CellAgent = {
   id: "agent-bel",
@@ -85,18 +93,32 @@ type Run = {
   /** Rejects the dispatch with this error. */
   fail(error: Error): void;
 };
-/** How the port's dispatch ends when its signal aborts: OpenClaw rejects with the reason, or resolves silently. */
-type OnAbort = "reject" | "resolve" | { throws: Error };
-type WaitingPort = OpenClawPort & { runs: Run[]; onAbort: OnAbort };
+/**
+ * How the port's dispatch ends when its signal aborts: OpenClaw rejects with the reason, resolves silently, rejects with
+ * another error, or keeps unwinding until the test settles it (`ignore`).
+ */
+type OnAbort = "reject" | "resolve" | "ignore" | { throws: Error };
+type WaitingPort = OpenClawPort & {
+  runs: Run[];
+  onAbort: OnAbort;
+  /** Every dispatch call, aborted ones included. */
+  calls: number;
+  /** When set, `reconcile` waits for it (a slow cell sync). */
+  reconcileGate: Promise<void> | null;
+};
 
 function waitingPort(): WaitingPort {
   const port: WaitingPort = {
     runs: [],
     onAbort: "reject",
+    calls: 0,
+    reconcileGate: null,
     dispatchMention(m, deliver, signal) {
+      port.calls += 1;
       return new Promise<TurnRun | undefined>((resolve, reject) => {
         const onAbort = () => {
           const how = port.onAbort;
+          if (how === "ignore") return;
           if (how === "resolve") resolve({ task: null });
           else if (how === "reject") reject(signal.reason);
           else reject(how.throws);
@@ -123,6 +145,7 @@ function waitingPort(): WaitingPort {
       });
     },
     async reconcile(cell: CellSnapshot) {
+      if (port.reconcileGate) await port.reconcileGate;
       return {
         changed: false,
         results: cell.agents.map((a) => ({ agentId: a.id, status: "ready" as const })),
@@ -275,5 +298,169 @@ describe("Task 1 (D-09, D-17): a stop aborts exactly one running turn's OpenClaw
     expect(ac.AgentChannelTyping.safeParse(typing).success).toBe(true);
     const done: AgentChannelTurnDone = { agentId: U(2), outcome: "stopped" };
     expect(chains.AgentChannelTurnDone.safeParse(done).success).toBe(true);
+  });
+});
+
+describe("Task 2 (D-17, R7): a stopped turn ends silently as stopped; every turn reports done and names its turn", () => {
+  /** A heal and an auth check that only record they were asked (a stopped turn must reach neither). */
+  function recorders() {
+    const healAsked: string[] = [];
+    const authAsked: string[] = [];
+    const heal: GatewayHeal = {
+      async request({ agentId }) {
+        healAsked.push(agentId);
+        return "refused";
+      },
+      async takeReplay() {
+        return [];
+      },
+    };
+    const turnAuth: TurnAuth = {
+      async after({ agent }) {
+        authAsked.push(agent.id);
+        return { verdict: "none" };
+      },
+      async reportAuthFailed() {},
+    };
+    return { healAsked, authAsked, over: { heal, turnAuth, identityRetryMs: 5 } };
+  }
+  const offs = (eventId: string) => api.typing.filter((t) => t.eventId === eventId && t.typing === false);
+  const failureLogs = () =>
+    logs.filter((l) => /no visible reply|turn failed|retrying|dispatching again|credential/u.test(l));
+
+  const endings: Array<[string, OnAbort]> = [
+    ["rejects with the abort reason", "reject"],
+    ["resolves without a reply", "resolve"],
+    ["rejects with an agent-database identity error", { throws: new Error(AGENT_DB_IDENTITY_ERRORS[0]) }],
+    ["rejects with another error", { throws: new Error("socket hang up") }],
+  ];
+  for (const [how, onAbort] of endings) {
+    it(`stopped while dispatching (OpenClaw ${how}): no retry, heal, auth check or post; typing off once; done stopped`, async () => {
+      const { healAsked, authAsked, over } = recorders();
+      port.onAbort = onAbort;
+      const b = await bridge(over);
+      const t1 = turn(b, 1);
+      await runOf("evt-1");
+      expect(b.abortTurn("evt-1")).toBe(true);
+      await t1;
+
+      expect(port.calls).toBe(1);
+      expect(healAsked).toEqual([]);
+      expect(authAsked).toEqual([]);
+      expect(api.messages).toEqual([]);
+      expect(failureLogs()).toEqual([]);
+      expect(offs("evt-1")).toHaveLength(1);
+      expect(api.typing.at(-1)).toMatchObject({ eventId: "evt-1", typing: false });
+      expect(api.turnsDone).toEqual([{ eventId: "evt-1", agentId: BEL.id, outcome: "stopped", status: 204 }]);
+      expect(logs).toContain("mention evt-1: stopped");
+      expect(b.runningTurns()).toBe(0);
+    });
+  }
+
+  it("stopped while waiting to retry: it ends at once, never dispatched again, done stopped", async () => {
+    const b = await bridge({ retryDelayMs: 60_000 });
+    const t1 = turn(b, 1);
+    (await runOf("evt-1")).fail(new Error("socket hang up"));
+    await api.waitFor(() => logs.some((l) => l.includes("retrying")));
+    expect(b.abortTurn("evt-1")).toBe(true);
+    await t1;
+
+    expect(port.calls).toBe(1);
+    expect(api.messages).toEqual([]);
+    expect(api.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([["evt-1", "stopped"]]);
+  });
+
+  it("stopped before its dispatch (a slow cell sync): OpenClaw never runs it, done stopped", async () => {
+    const b = await bridge();
+    let release: () => void = () => undefined;
+    port.reconcileGate = new Promise<void>((r) => {
+      release = r;
+    });
+    b.agents.clear(); // an unknown bot: the turn re-syncs the cell first
+    const t1 = turn(b, 1);
+    await api.waitFor(() => b.runningTurns() === 1);
+    expect(b.abortTurn("evt-1")).toBe(true);
+    release();
+    await t1;
+
+    expect(port.calls).toBe(0);
+    expect(api.messages).toEqual([]);
+    expect(api.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([["evt-1", "stopped"]]);
+  });
+
+  it("what it posted before the stop stays; nothing it delivers after is posted; done stopped", async () => {
+    port.onAbort = "ignore";
+    const b = await bridge();
+    const t1 = turn(b, 1);
+    const e1 = await runOf("evt-1");
+    await e1.deliver("Part one.");
+    expect(b.abortTurn("evt-1")).toBe(true);
+    await e1.finish(["Part two."]);
+    await t1;
+
+    expect(api.messages.map((m) => m.text)).toEqual(["Part one."]);
+    expect(api.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([["evt-1", "stopped"]]);
+    expect(failureLogs()).toEqual([]);
+  });
+
+  it("typing stops as soon as the turn is stopped, even while OpenClaw is still unwinding, and only once", async () => {
+    port.onAbort = "ignore";
+    const b = await bridge();
+    const t1 = turn(b, 1);
+    const e1 = await runOf("evt-1");
+    expect(b.abortTurn("evt-1")).toBe(true);
+    await api.waitFor(() => offs("evt-1").length === 1);
+    expect(api.turnsDone).toEqual([]);
+    await new Promise((r) => setTimeout(r, 120)); // past two keep-alive intervals: no typing ping after the stop
+    const after = api.typing.length;
+    await e1.finish([]);
+    await t1;
+
+    expect(api.typing.length).toBe(after);
+    expect(offs("evt-1")).toHaveLength(1);
+    expect(api.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([["evt-1", "stopped"]]);
+  });
+
+  it("the account stopping (shutdown) is not a stop: no done, no reply, the event is left for replay", async () => {
+    const b = await bridge();
+    const t1 = turn(b, 1);
+    await runOf("evt-1");
+    account.abort(new Error("shutdown"));
+    await expect(t1).rejects.toBeDefined();
+
+    expect(api.messages).toEqual([]);
+    expect(api.turnsDone).toEqual([]);
+  });
+
+  it("an ordinary turn (no chain, no task) that replies reports done replied; one that fails reports failed after its failure reply", async () => {
+    const b = await bridge();
+    const t1 = turn(b, 1);
+    await (await runOf("evt-1")).finish(["Hello."]);
+    await t1;
+    const t2 = turn(b, 2);
+    for (let i = 0; i < 3; i++) (await runOf("evt-2", i)).fail(new Error("socket hang up"));
+    await t2;
+
+    expect(api.messages.map((m) => [m.eventId, m.text])).toEqual([
+      ["evt-1", "Hello."],
+      ["evt-2", FAILURE_REPLY],
+    ]);
+    expect(api.turnsDone).toEqual([
+      { eventId: "evt-1", agentId: BEL.id, outcome: "replied", status: 204 },
+      { eventId: "evt-2", agentId: BEL.id, outcome: "failed", status: 204 },
+    ]);
+  });
+
+  it("every typing post, start and stop, carries the turn's eventId", async () => {
+    const b = await bridge();
+    const t1 = turn(b, 1);
+    const e1 = await runOf("evt-1");
+    await api.waitFor(() => api.typing.length >= 2); // the first ping and at least one keep-alive
+    await e1.finish(["Hello."]);
+    await t1;
+
+    expect(api.typing.length).toBeGreaterThanOrEqual(3);
+    expect(api.typing.every((t) => t.eventId === "evt-1")).toBe(true);
+    expect(api.typing.at(-1)?.typing).toBe(false);
   });
 });
