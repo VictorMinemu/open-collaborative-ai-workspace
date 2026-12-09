@@ -17,7 +17,21 @@ import { queryKeys } from "@/lib/queries";
 import { wpKeys } from "@/lib/work-project-queries";
 import { UnitDialogsProvider } from "../organization/unit-dialogs";
 import { buildTree } from "../organization/unit-meta";
+import { INVITE_COPY, InviteDialogBody } from "./invite-dialog";
 import { firstLeadName, peopleHint, TEAM_COPY, TeamPageContent } from "./team-page";
+
+/** The props the team's Invite dialog hands the one invite form (the real form still renders). */
+const inviteFormProps = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+vi.mock("@/components/settings/invite-form", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/settings/invite-form")>();
+  return {
+    ...actual,
+    InviteForm: (props: Parameters<typeof actual.InviteForm>[0]) => {
+      inviteFormProps.push(props);
+      return <actual.InviteForm {...props} />;
+    },
+  };
+});
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: unknown } & Record<string, unknown>) => (
@@ -330,5 +344,57 @@ describe("TeamPage states (UI-SPEC § 4.8)", () => {
   it("shows a skeleton while the units load", () => {
     const markup = renderPage({ units: undefined, permissions: leadPerms });
     expect(markup).toContain('data-testid="team-page-loading"');
+  });
+});
+
+describe("Invite (D-14, R11)", () => {
+  it("offers Invite to a lead who holds invitation.create", () => {
+    const { units } = marketingFor(LEAD_CAN, { viewerIsLead: true });
+    const markup = renderPage({ units, permissions: leadPerms });
+    expect(markup).toContain('data-testid="team-invite"');
+    expect(markup).toContain('aria-label="Invite someone to Marketing"');
+  });
+
+  it("hides Invite without a role ceiling, even with invitation.create", () => {
+    const { units } = marketingFor(MEMBER_CAN);
+    const markup = renderPage({
+      units,
+      permissions: { role: "standard", permissions: [...WZ, "invitation.create"] },
+    });
+    expect(markup).not.toContain('data-testid="team-invite"');
+  });
+
+  it("tells a member who can't invite whom to ask", () => {
+    const { units } = marketingFor(MEMBER_CAN, { viewerIsMember: true });
+    const markup = renderPage({ units, permissions: memberPerms });
+    expect(markup).not.toContain('data-testid="team-invite"');
+    expect(text(markup)).toContain("Ask Ana Ruiz to add people. Ask Ana Ruiz to invite someone new.");
+  });
+
+  it("titles and describes the dialog with the team", () => {
+    expect(INVITE_COPY.title("Marketing")).toBe("Invite someone to Marketing");
+    expect(INVITE_COPY.description("Marketing")).toBe(
+      "Create a link and send it to them. When they join, they're added to Marketing.",
+    );
+  });
+
+  it("renders the one invite form on Standard with Create invite link, carrying the team", () => {
+    const { marketing } = marketingFor(LEAD_CAN);
+    inviteFormProps.length = 0;
+    const qc = new QueryClient();
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <InviteDialogBody unit={marketing} roles={["standard", "developer"]} />
+      </QueryClientProvider>,
+    );
+    expect(markup).toContain('data-testid="invite-member-form"');
+    expect(text(markup)).toContain("Standard");
+    expect(text(markup)).toContain("Create invite link");
+    expect(inviteFormProps.at(-1)).toMatchObject({
+      unitId: MARKETING_ID,
+      defaultRole: "standard",
+      submitLabel: "Create invite link",
+      roles: ["standard", "developer"],
+    });
   });
 });

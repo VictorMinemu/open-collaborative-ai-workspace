@@ -15,13 +15,10 @@ import { useCreateInvitation } from "@/lib/queries";
 import { relativeTime } from "@/lib/utils";
 
 /**
- * The invitation request the form sends: the identity module's body plus, from a team's Invite dialog, that team's
- * stable id (07.22 D-14). The API decides the role against the inviter's ceiling and whether the team may be named.
+ * The request body: `unitId` (07.22 D-14) only when the form is for a team. The API decides the role against the
+ * inviter's ceiling and whether the team may be named.
  */
-export type InviteRequestBody = CreateInvitationRequest & { unitId?: string };
-
-/** The request body: `unitId` only when the form is for a team. */
-export function inviteBody(email: string, role: OrgRole, unitId?: string): InviteRequestBody {
+export function inviteBody(email: string, role: OrgRole, unitId?: string): CreateInvitationRequest {
   return unitId ? { email, role, unitId } : { email, role };
 }
 
@@ -43,6 +40,7 @@ export function InviteForm({
   unitId,
   defaultRole,
   submitLabel = "Invite",
+  layout = "row",
   onCreated,
 }: {
   roles: OrgRole[];
@@ -52,6 +50,8 @@ export function InviteForm({
   /** The role the select opens on when offered (default Developer). */
   defaultRole?: OrgRole;
   submitLabel?: string;
+  /** `stacked` keeps the email field on its own line at every width (a narrow dialog). */
+  layout?: "row" | "stacked";
   onCreated?: (invitation: Invitation) => void;
 }) {
   const create = useCreateInvitation();
@@ -86,7 +86,7 @@ export function InviteForm({
       data-testid="invite-member-form"
       onSubmit={onSubmit}
       noValidate
-      className="flex flex-col gap-2 sm:flex-row sm:items-start"
+      className={layout === "row" ? "flex flex-col gap-2 sm:flex-row sm:items-start" : "flex flex-col gap-2"}
     >
       <div className="grid flex-1 gap-1.5">
         <label htmlFor="invite-email" className="sr-only">
@@ -118,7 +118,11 @@ export function InviteForm({
       </div>
       <div className="flex gap-2">
         <Select items={items} value={effectiveRole} onValueChange={(v) => v && setRole(v)}>
-          <SelectTrigger aria-label="Role" data-testid="invite-role" className="h-10 w-44 sm:h-9" />
+          <SelectTrigger
+            aria-label="Role"
+            data-testid="invite-role"
+            className={layout === "row" ? "h-10 w-44 sm:h-9" : "h-10 w-44 shrink-0 max-md:h-11 sm:h-9"}
+          />
           <SelectContent>
             {items.map((r) => (
               <SelectItem key={r.value} value={r.value} data-testid="invite-role-option">
@@ -127,7 +131,11 @@ export function InviteForm({
             ))}
           </SelectContent>
         </Select>
-        <Button type="submit" disabled={create.isPending} className="h-10 flex-1 sm:h-9 sm:flex-none">
+        <Button
+          type="submit"
+          disabled={create.isPending}
+          className={layout === "row" ? "h-10 flex-1 sm:h-9 sm:flex-none" : "h-10 flex-1 max-md:h-11 sm:h-9"}
+        >
           {create.isPending ? <Spinner /> : <Send />}
           {submitLabel}
         </Button>

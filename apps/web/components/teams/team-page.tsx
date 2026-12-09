@@ -1,10 +1,10 @@
 "use client";
 
-import type { OrgUnit } from "@ocw/contracts";
-import { ArrowLeft, ChevronLeft, ChevronRight, Plus, Users, UsersRound } from "lucide-react";
+import { INVITABLE_ROLES, type OrgUnit } from "@ocw/contracts";
+import { ArrowLeft, ChevronLeft, ChevronRight, Link2, Plus, Users, UsersRound } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { MembersSection, SectionHeader, UnitStats } from "@/components/organization/unit-detail";
@@ -22,9 +22,10 @@ import { PageHeader } from "@/components/shell/page-header";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useUnits, useUnitsLive } from "@/lib/org-queries";
-import { useCan } from "@/lib/permissions";
+import { useCan, usePermissions } from "@/lib/permissions";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+import { INVITE_COPY, InviteDialog } from "./invite-dialog";
 import { TeamProjectsSection } from "./team-projects-section";
 
 export const TEAM_COPY = {
@@ -126,6 +127,12 @@ export function TeamPageContent({
 function TeamView({ unit, tree }: { unit: UnitNode; tree: UnitTreeModel }) {
   const me = useMe({ enabled: false });
   const isAdmin = useCan("unit.manage");
+  const perms = usePermissions();
+  // The Settings › Members rule: invitation.create and a non-empty role ceiling (the API decides each invitation).
+  const inviteRoles = perms.data ? INVITABLE_ROLES[perms.data.role] : [];
+  const canInvite =
+    (perms.data?.permissions.includes("invitation.create") ?? false) && inviteRoles.length > 0;
+  const [inviting, setInviting] = useState(false);
   const trail = unit.path
     .slice(0, -1)
     .map((a) => tree.byId.get(a)?.name)
@@ -133,7 +140,6 @@ function TeamView({ unit, tree }: { unit: UnitNode; tree: UnitTreeModel }) {
   const kind = KIND_META[unit.kind].label;
   const subTeams = unit.children.filter(isTeamKind);
   const lead = firstLeadName(unit, me.data?.user.id ?? null);
-  const canInvite = false;
 
   return (
     <div data-testid="team-page" data-unit-id={unit.id} className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -154,15 +160,33 @@ function TeamView({ unit, tree }: { unit: UnitNode; tree: UnitTreeModel }) {
           icon={<KindIcon kind={unit.kind} />}
           description={trail.length > 0 ? `${kind} · ${trail.join(" › ")}` : kind}
           actions={
-            <UnitActionsMenu
-              unit={unit}
-              createKinds={childKinds(unit.kind)}
-              variant="outline"
-              className="max-md:size-11"
-            />
+            <>
+              {canInvite ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="team-invite"
+                  aria-label={INVITE_COPY.title(unit.name)}
+                  onClick={() => setInviting(true)}
+                  className="max-sm:size-11 max-sm:px-0"
+                >
+                  <Link2 />
+                  <span className="max-sm:sr-only">Invite</span>
+                </Button>
+              ) : null}
+              <UnitActionsMenu
+                unit={unit}
+                createKinds={childKinds(unit.kind)}
+                variant="outline"
+                className="max-md:size-11"
+              />
+            </>
           }
         />
       </div>
+      {canInvite ? (
+        <InviteDialog unit={unit} roles={inviteRoles} open={inviting} onOpenChange={setInviting} />
+      ) : null}
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto grid w-full max-w-3xl gap-10 px-4 py-6 sm:px-6">
           <UnitStats unit={unit} insideLabel={TEAM_COPY.subTeams} insideCount={subTeams.length} />
