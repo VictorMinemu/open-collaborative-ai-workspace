@@ -11,8 +11,20 @@ import { BotTurnActivity } from "./sandbox";
 
 export { isReservedHandle, RESERVED_HANDLES } from "./common";
 
-/** Unified conversation model. Every conversational surface is a conversation of one of these kinds. */
-export const ConversationKind = z.enum(["channel", "dm", "group", "ai_chat", "thread", "work_session"]);
+/**
+ * Unified conversation model. Every conversational surface is a conversation of one of these kinds. `agent_chat`
+ * (07.23 D-02) is one of several chats between a person and their personal bot. How each kind behaves (flat, direct,
+ * private bot chat, what bot capability rules see) is answered only by `conversation-kinds.ts`.
+ */
+export const ConversationKind = z.enum([
+  "channel",
+  "dm",
+  "group",
+  "ai_chat",
+  "thread",
+  "work_session",
+  "agent_chat",
+]);
 export type ConversationKind = z.infer<typeof ConversationKind>;
 
 export const Visibility = z.enum(["public", "private"]);

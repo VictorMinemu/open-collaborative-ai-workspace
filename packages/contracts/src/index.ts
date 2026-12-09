@@ -17,6 +17,7 @@ export * from "./bot-work-zone";
 export * from "./chat";
 export * from "./common";
 export * from "./connectors";
+export * from "./conversation-kinds";
 export * from "./device";
 export * from "./device-link";
 export * from "./device-pairing";
