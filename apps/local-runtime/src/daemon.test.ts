@@ -5638,12 +5638,14 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
       mode: 0o600,
     });
     await controlRequest(socketPath(), { cmd: "reloadConfig" });
-    const caps = await server.waitFor(() => {
-      const all = server.last.frames.filter(
-        (f): f is Extract<DeviceToServerFrame, { type: "capabilities" }> => f.type === "capabilities",
-      );
-      return all.length > capsBefore ? all.at(-1) : undefined;
-    });
+    // A routine capabilities frame (still without a root) may land after `hello` on a loaded host, so wait for the
+    // one the reload sends: the first later frame that reports the new root.
+    const caps = await server.waitFor(() =>
+      server.last.frames
+        .filter((f): f is Extract<DeviceToServerFrame, { type: "capabilities" }> => f.type === "capabilities")
+        .slice(capsBefore)
+        .find((f) => f.projectCreate?.root === true),
+    );
     expect(caps.projectCreate).toEqual({ version: 1, root: true, clone: false });
     expect(JSON.stringify(server.last.frames)).not.toContain(projectsRoot);
     // The new root is used at once.
