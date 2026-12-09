@@ -284,6 +284,28 @@ describe("pin, close and remember (§ 7.5)", () => {
   });
 });
 
+// ---------------------------------------------------------------- Task 3: Open in a window
+
+describe("Open in a window (§ 5.1, § 7.3, § 7.6)", () => {
+  it("is in the chat header from 768 px, after Pin to the right", () => {
+    const html = render(
+      <AgentChatHeader agent={{ id: BOT, name: "Nova", color: "violet" }} chat={chatRow()} backHref={null} />,
+      { pathname: `/agent/${BOT}/c/${CHAT}` },
+    );
+    expect(html).toMatch(/aria-label="Open in a window"[^>]*data-testid="agent-open-window"/);
+    expect(html.indexOf("agent-pin-right")).toBeLessThan(html.indexOf("agent-open-window"));
+    expect(html.indexOf("agent-open-window")).toBeLessThan(html.indexOf("agent-chat-menu-button"));
+  });
+
+  it("is in the dock's header, after Open in Agent", () => {
+    pin();
+    const html = render(<RightDock />);
+    expect(html).toMatch(/aria-label="Open in a window"[^>]*data-testid="dock-open-window"/);
+    expect(html.indexOf("dock-open-agent")).toBeLessThan(html.indexOf("dock-open-window"));
+    expect(html.indexOf("dock-open-window")).toBeLessThan(html.indexOf("dock-collapse"));
+  });
+});
+
 // ---------------------------------------------------------------- Task 2: resize, collapse, overlay, sheet
 
 describe("the separator (§ 7.4, WAI-ARIA window splitter)", () => {
