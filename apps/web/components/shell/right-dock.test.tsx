@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentChatHeader } from "@/components/agent/agent-chat-header";
 import { agentChatMenuItems, agentChatMenuTestId } from "@/components/agent/agent-chat-menu";
+import type { Typer } from "@/components/chat/typing";
 import { agentKeys } from "@/lib/agent-queries";
 import { DEFAULT_DOCK_PREFS, type DockItem, dockOnLoad } from "@/lib/right-dock";
 import {
@@ -29,26 +30,33 @@ vi.mock("next/navigation", () => ({
   usePathname: () => path.current,
   useSearchParams: () => new URLSearchParams(),
 }));
+// The body owns the typing state; the stub hands its header what the real body would (07.23-32).
+const body = vi.hoisted(() => ({ typers: [] as Typer[] }));
 vi.mock("@/components/chat/private-bot-chat-view", () => ({
   PrivateBotChatView: (p: {
     conversationId: string;
     variant?: string;
     autoFocus?: boolean;
     bot: { name: string };
+    header?: ReactNode | ((ctx: { typers: readonly Typer[] }) => ReactNode);
   }) => (
-    <div
-      data-testid="dock-body"
-      data-variant={p.variant}
-      data-conversation={p.conversationId}
-      data-autofocus={String(p.autoFocus)}
-      data-bot={p.bot.name}
-    />
+    <>
+      {typeof p.header === "function" ? p.header({ typers: body.typers }) : null}
+      <div
+        data-testid="dock-body"
+        data-variant={p.variant}
+        data-conversation={p.conversationId}
+        data-autofocus={String(p.autoFocus)}
+        data-bot={p.bot.name}
+      />
+    </>
   ),
 }));
 
 const BOT = "01a11635-d6e7-7c87-9f17-0000000000b1";
 const CHAT = "01a11635-d6e7-7c87-9f17-0000000000c1";
 const ITEM: DockItem = { kind: "agent_chat", conversationId: CHAT, agentId: BOT };
+const EVENT = "01a11635-d6e7-7c87-9f17-0000000000e1";
 
 const AGENTS: PersonalAgentsResponse = {
   bots: [
@@ -435,5 +443,40 @@ describe("below 768: the pinned chat button and the sheet (§ 7.8)", () => {
     const html = render(<RightDock />, { viewport: 390 });
     expect(html).not.toContain('data-testid="dock-separator"');
     expect(html).not.toContain('data-testid="dock-collapsed"');
+  });
+});
+
+describe("the dock's activity strip (07.23-32, § 7.3)", () => {
+  afterEach(() => {
+    body.typers = [];
+  });
+
+  it("while Nova works: a strip under the dock header with Stop at its end", () => {
+    pin();
+    body.typers = [
+      {
+        kind: "agent",
+        id: BOT,
+        name: "Nova",
+        threadRootId: null,
+        eventId: EVENT,
+        requesterUserId: null,
+        expiresAt: Date.now() + 12_000,
+      },
+    ];
+    const html = render(<RightDock />, { pathname: "/chat" });
+    const strip = /<div[^>]*data-testid="agent-activity"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(strip).toContain('data-variant="strip"');
+    expect(strip).toMatch(/class="[^"]*\bh-9\b[^"]*\bmax-lg:h-11\b/);
+    expect(html.indexOf('data-testid="dock-close"')).toBeLessThan(
+      html.indexOf('data-testid="agent-activity"'),
+    );
+    expect(html).toMatch(/data-testid="turn-stop"[^>]*aria-label="Stop Nova"/);
+    expect(html.match(/data-testid="turn-stop"/g)).toHaveLength(1);
+  });
+
+  it("idle: no strip", () => {
+    pin();
+    expect(render(<RightDock />, { pathname: "/chat" })).not.toContain("agent-activity");
   });
 });

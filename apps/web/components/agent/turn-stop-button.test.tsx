@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Typer } from "@/components/chat/typing";
+import { BotActivityLive } from "@/components/browser/bot-activity";
+import { type Typer, TypingIndicator, type TypingStop } from "@/components/chat/typing";
 import {
   agentKeys,
   putTurnStop,
@@ -13,6 +14,7 @@ import {
   turnStopMutation,
 } from "@/lib/agent-queries";
 import { AgentChatHeader } from "./agent-chat-header";
+import { canStopTurn, type StopViewer } from "./model";
 import { TurnActivityLine } from "./turn-activity-line";
 import { TurnStopButton } from "./turn-stop-button";
 
@@ -279,5 +281,103 @@ describe("the Agent chat header carries the activity line (§ 5.1)", () => {
   it("idle: no activity line", () => {
     const html = render(<AgentChatHeader agent={agent} chat={chat} backHref={null} typers={[]} />);
     expect(html).not.toContain("agent-activity");
+  });
+});
+
+describe("Stop outside the Agent section (Task 2, § 8)", () => {
+  const ME = "00000000-0000-4000-8000-0000000000a1";
+  const OTHER = "00000000-0000-4000-8000-0000000000a3";
+  const TARA = "00000000-0000-4000-8000-0000000000b3";
+  const CHANNEL = "00000000-0000-4000-8000-0000000000d1";
+  const ROOT = "00000000-0000-4000-8000-0000000000d2";
+  const tara = typer({ id: TARA, name: "Tara", eventId: E1, requesterUserId: ME });
+  const stopFor = (viewer: StopViewer, over: Partial<TypingStop> = {}): TypingStop => ({
+    conversationId: CHANNEL,
+    threadRootId: null,
+    canStop: (t) => canStopTurn(t, viewer),
+    ...over,
+  });
+  const line = (typers: Typer[], stop?: TypingStop, stops: Record<string, Partial<TurnStopEntry>> = {}) =>
+    render(<TypingIndicator typers={typers} inThreadHint {...(stop ? { stop } : {})} />, stops);
+  const stopButtons = (html: string) => html.match(/<button\b[^>]*data-testid="turn-stop"[^>]*>/g) ?? [];
+
+  it("the starter sees Tara is typing… · Stop", () => {
+    const html = line([tara], stopFor({ meId: ME }));
+    expect(html).toContain('data-testid="typing-indicator"');
+    expect(html).toContain("Tara is typing");
+    expect(html).toMatch(/aria-hidden="true"[^>]*>·</);
+    expect(stopButtons(html)).toHaveLength(1);
+    expect(stopButtons(html)[0]).toContain('aria-label="Stop Tara"');
+    expect(stopButtons(html)[0]).toContain(`data-event-id="${E1}"`);
+  });
+
+  it("a channel moderator sees Stop too; another member sees only the typing", () => {
+    expect(stopButtons(line([tara], stopFor({ meId: OTHER, canModerate: true })))).toHaveLength(1);
+    const html = line([tara], stopFor({ meId: OTHER }));
+    expect(html).toContain("Tara is typing");
+    expect(stopButtons(html)).toHaveLength(0);
+  });
+
+  it("two agents typing: one Stop per agent the viewer may stop, each named", () => {
+    const nova = typer({ eventId: E2, requesterUserId: ME });
+    const html = line([tara, nova], stopFor({ meId: ME }));
+    expect(html).toContain("Tara and Nova are typing");
+    expect(stopButtons(html).map((b) => /aria-label="([^"]+)"/.exec(b)?.[1])).toEqual([
+      "Stop Tara",
+      "Stop Nova",
+    ]);
+    const onlyTara = line([tara, typer({ eventId: E2, requesterUserId: OTHER })], stopFor({ meId: ME }));
+    expect(stopButtons(onlyTara)).toHaveLength(1);
+  });
+
+  it("the line keeps its 24 px; below 1024 Stop reaches 44 px through an after: box", () => {
+    const html = line([tara], stopFor({ meId: ME }));
+    expect(html).toMatch(/data-testid="typing-indicator"[^>]*class="[^"]*\bh-6\b/);
+    const button = stopButtons(html)[0] ?? "";
+    expect(button).toContain("max-lg:after:-inset-y-2.5");
+    expect(button).toContain("max-lg:after:absolute");
+    expect(button).not.toContain("max-lg:h-11");
+  });
+
+  it("a turn with a live activity row keeps its Stop there (never both)", () => {
+    expect(stopButtons(line([tara], stopFor({ meId: ME }, { onLiveRow: new Set([E1]) })))).toHaveLength(0);
+  });
+
+  it("the Agent section's typing line has no Stop (the header carries it)", () => {
+    const html = line([tara]);
+    expect(html).toContain("Tara is typing");
+    expect(stopButtons(html)).toHaveLength(0);
+  });
+
+  it("a thread's typer is stopped from the thread, not from the channel's line", () => {
+    const inThread = typer({ id: TARA, name: "Tara", eventId: E1, requesterUserId: ME, threadRootId: ROOT });
+    expect(stopButtons(line([inThread], stopFor({ meId: ME })))).toHaveLength(0);
+    expect(stopButtons(line([inThread], stopFor({ meId: ME }, { threadRootId: ROOT })))).toHaveLength(1);
+  });
+
+  it("stopping and stopped: the typer hides at once and the line shows Stopped for 3 s", () => {
+    const pending = line([tara], stopFor({ meId: ME }), {
+      [E1]: { phase: "pending", conversationId: CHANNEL, agentName: "Tara" },
+    });
+    expect(pending).toContain("Stopping…");
+    const stopped = line([tara], stopFor({ meId: ME }), {
+      [E1]: { phase: "stopped", conversationId: CHANNEL, agentName: "Tara" },
+    });
+    expect(stopped).not.toContain("is typing");
+    expect(stopped).toContain("Tara stopped.");
+    const done = line([tara], stopFor({ meId: ME }), {
+      [E1]: { phase: "done", conversationId: CHANNEL, agentName: "Tara" },
+    });
+    expect(done).not.toContain("is typing");
+    expect(stopButtons(done)).toHaveLength(0);
+  });
+
+  it("the live activity row: Stop after the live phrase, only when offered", () => {
+    const target = { eventId: E1, conversationId: CHANNEL, threadRootId: null, agentName: "Tara" };
+    const html = render(<BotActivityLive bot="Tara" phrase="running a command" step={2} stop={target} />);
+    expect(html).toMatch(/data-testid="bot-activity-live"[\s\S]*>·<[\s\S]*data-testid="turn-stop"/);
+    expect(stopButtons(html)[0]).toContain('aria-label="Stop Tara"');
+    const none = render(<BotActivityLive bot="Tara" phrase="running a command" step={2} />);
+    expect(stopButtons(none)).toHaveLength(0);
   });
 });
