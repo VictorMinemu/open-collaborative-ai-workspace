@@ -715,11 +715,9 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
 });
 
 describe("the projects index, the creatable parents and Project.teamProject (D-01, D-13 start rule, R5, R6)", () => {
-  let sam: TestClient;
   let billing = "";
 
   beforeAll(async () => {
-    ({ client: sam } = await invite(stack, victor, "sam@example.test", "Sam Standard", "standard"));
     billing = (await su.query("select id from app.org_units where name = 'Billing'")).rows[0].id as string;
     await ok(
       lena.request("POST", `/api/v1/work-projects/${billing}/repos`, { projectId: lenaMac.repo.docs }),
@@ -775,9 +773,30 @@ describe("the projects index, the creatable parents and Project.teamProject (D-0
     expect(names(plain.personalRepos)).toEqual(["web-app"]);
     expect(plain.viewerCan).toEqual({ create: false });
 
-    expect((await fails(sam.request("GET", "/api/v1/work-projects"), 403)).details).toMatchObject({
-      permission: "work_session.read",
+    // Phase 07.22 (D-02): "no Work Zone" is a module deny (ADR-0024), never the standard role.
+    const off = await victor.request("PUT", "/api/v1/module-access", {
+      module: "work_zone",
+      scopeUnitId: null,
+      subject: { kind: "user", userId: danaId },
+      enabled: false,
     });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    try {
+      expect((await fails(dana.request("GET", "/api/v1/work-projects"), 403)).details).toMatchObject({
+        permission: "work_session.read",
+        layer: "user",
+        reason: "denied_by_rule",
+      });
+    } finally {
+      const on = await victor.request("PUT", "/api/v1/module-access", {
+        module: "work_zone",
+        scopeUnitId: null,
+        subject: { kind: "user", userId: danaId },
+        enabled: true,
+      });
+      expect(on.status, JSON.stringify(on.body)).toBe(200);
+    }
+    await ok(dana.request("GET", "/api/v1/work-projects"));
     expect(
       (await ok(eve.request("GET", "/api/v1/work-projects"))).teamProjects.map((p: { id: string }) => p.id),
     ).not.toContain(billing);
