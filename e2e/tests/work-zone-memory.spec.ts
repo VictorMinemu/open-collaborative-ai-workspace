@@ -363,14 +363,14 @@ test("Not mapped: Marta follows Link it → to 07.9's Projects and links the rep
     await expect(page).toHaveURL(/\/work-zone\/projects$/u);
     await expect(page.getByTestId("projects-index")).toBeVisible();
 
-    // 07.9's own flow, unchanged: Billing → Settings → Link a repository.
+    // 07.9's own flow: Billing → Settings → Link a folder (07.22-22 words it "folder", UI-SPEC § 8).
     await page.getByTestId("projects-index").getByTestId(`project-row-${project.unitId}`).click();
     await expect(page.getByTestId("project-page")).toBeVisible();
     await page.getByTestId("project-tab-settings").click();
     await expect(page.getByTestId("project-settings")).toBeVisible();
     await page.getByTestId("link-repo").click();
     const dialog = page.getByTestId("link-repo-dialog");
-    await expect(dialog).toContainText(`Link a repository to ${BILLING}`);
+    await expect(dialog).toContainText(`Link a folder to ${BILLING}`);
     await dialog.getByTestId(`link-repo-option-${unlinked.projectId}`).click();
     await expect(page.getByText(`billing-web-${tag} linked to ${BILLING}`)).toBeVisible();
     await dialog.getByRole("button", { name: "Done" }).click();

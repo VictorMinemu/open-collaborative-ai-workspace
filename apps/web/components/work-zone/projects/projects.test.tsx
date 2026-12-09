@@ -1,11 +1,30 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Project, WorkProjectDetail, WorkProjectIndex, WorkSession } from "@ocw/contracts";
+import { QueryClient } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { ApiRequestError } from "@/lib/api";
+import {
+  archivePath,
+  PROJECT_ARCHIVED_TEXT,
+  settleArchive,
+  workProjectErrorMessage,
+  wpKeys,
+} from "@/lib/work-project-queries";
+import { wzKeys } from "@/lib/workzone-queries";
 import { chosenParent, NEW_PROJECT_COPY, parentLabel } from "./new-project-dialog";
 import { repoCount, teamCaption, trailText } from "./project-labels";
-import { NO_ACCESS_COPY, ProjectNoAccess } from "./project-page";
+import {
+  ARCHIVED_COPY,
+  addActionsLabel,
+  archivedLine,
+  NO_ACCESS_COPY,
+  PROJECT_ACTIONS_COPY,
+  ProjectArchivedBanner,
+  ProjectHeaderActions,
+  ProjectNoAccess,
+} from "./project-page";
 import {
   NewSessionAction,
   newSessionTarget,
@@ -14,6 +33,7 @@ import {
   SESSIONS_COPY,
   SESSIONS_PAGE,
 } from "./project-sessions";
+import { ARCHIVE_COPY, ProjectArchiveBody } from "./project-settings";
 import { INDEX_COPY, ProjectsIndexBody } from "./projects-index";
 
 vi.mock("next/link", () => ({
@@ -162,17 +182,13 @@ const device = (over: Partial<Project> = {}): Project => ({
 const noop = () => {};
 
 describe("labels", () => {
-  it("uses singulars for one and words zero repositories", () => {
+  it("uses singulars for one and words zero folders", () => {
     expect(teamCaption({ trail: ["Engineering", "Web"], peopleCount: 3, repoCount: 2 })).toBe(
-      "Engineering › Web · 3 people · 2 repositories",
+      "Engineering › Web · 3 people · 2 folders",
     );
-    expect(teamCaption({ trail: ["Web"], peopleCount: 1, repoCount: 1 })).toBe(
-      "Web · 1 person · 1 repository",
-    );
-    expect(teamCaption({ trail: ["Web"], peopleCount: 3, repoCount: 0 })).toBe(
-      "Web · 3 people · No repositories",
-    );
-    expect(repoCount(0)).toBe("No repositories");
+    expect(teamCaption({ trail: ["Web"], peopleCount: 1, repoCount: 1 })).toBe("Web · 1 person · 1 folder");
+    expect(teamCaption({ trail: ["Web"], peopleCount: 3, repoCount: 0 })).toBe("Web · 3 people · No folders");
+    expect(repoCount(0)).toBe("No folders");
     expect(trailText([])).toBe("");
     expect(parentLabel({ name: "Web", trail: ["Engineering"] })).toBe("Engineering › Web");
     expect(parentLabel({ name: "Engineering", trail: [] })).toBe("Engineering");
@@ -186,12 +202,14 @@ describe("ProjectsIndexBody", () => {
     expect(out).toContain(`data-testid="project-row-${PORTAL}"`);
     expect(out).toContain(`href="/work-zone/projects/${PORTAL}"`);
     expect(out).toContain('title="Customer portal"');
-    expect(text(out)).toContain("Engineering › Web · 3 people · 2 repositories");
+    expect(text(out)).toContain("Engineering › Web · 3 people · 2 folders");
     expect(out).toContain(`data-testid="personal-row-${REPO}"`);
     expect(text(out)).toContain("Víctor's MacBook");
     expect(text(out)).toContain("Online");
     expect(out).toContain('aria-label="New session in scratch"');
-    expect(text(out)).toContain(INDEX_COPY.personalHint);
+    expect(text(out)).toContain("Personal folders");
+    expect(text(out)).toContain("Folders on a computer, not part of a team project.");
+    expect(text(out)).not.toMatch(/repositor/i);
     // No default-visibility badge on any row (N2).
     expect(text(out)).not.toMatch(/Default|Visible to/);
   });
@@ -201,10 +219,9 @@ describe("ProjectsIndexBody", () => {
       <ProjectsIndexBody data={index({ teamProjects: [], personalRepos: [] })} onNewSession={noop} />,
     );
     expect(text(out)).toContain("No team projects yet");
-    expect(text(out)).toContain(
-      "A team project lets everyone in it see and steer sessions together. Admins and team leads create them.",
-    );
-    expect(text(out)).toContain("No personal repositories. Add one from the desktop app.");
+    // Without the right to create, the body says whom to ask (UI-SPEC Copywriting, "No right to create").
+    expect(text(out)).toContain("Ask your team lead to add you to a project.");
+    expect(text(out)).toContain("No personal folders yet.");
     expect(text(out)).not.toContain("New project");
   });
 
@@ -213,6 +230,12 @@ describe("ProjectsIndexBody", () => {
       <ProjectsIndexBody data={index({ teamProjects: [] })} onNewProject={noop} onNewSession={noop} />,
     );
     expect(text(out)).toContain("New project");
+    expect(text(out)).toContain(
+      "Create one for your team: a shared folder where everyone can see and steer sessions.",
+    );
+    expect(INDEX_COPY.emptyBody).toBe(
+      "Create one for your team: a shared folder where everyone can see and steer sessions.",
+    );
   });
 
   it("captions one person and one repository in the singular, none as No repositories", () => {
@@ -227,8 +250,8 @@ describe("ProjectsIndexBody", () => {
         onNewSession={noop}
       />,
     );
-    expect(text(out)).toContain("1 person · 1 repository");
-    expect(text(out)).toContain("3 people · No repositories");
+    expect(text(out)).toContain("1 person · 1 folder");
+    expect(text(out)).toContain("3 people · No folders");
   });
 
   it("shows two skeleton rows per section while loading", () => {
@@ -315,7 +338,7 @@ describe("the project's sessions", () => {
     expect(out).toContain('data-testid="project-new-session"');
   });
 
-  it("without repositories: No repositories yet, worded for editors and for everyone else", () => {
+  it("without folders: No folders yet, worded for editors and naming whom to ask for everyone else (P5)", () => {
     const editor = html(
       <ProjectSessionsBody
         project={detail({ repos: [], viewerCan: { manage: true, assignTeams: true, members: true } })}
@@ -325,18 +348,19 @@ describe("the project's sessions", () => {
         onStart={noop}
       />,
     );
-    expect(text(editor)).toContain("No repositories yet");
-    expect(text(editor)).toContain("Link a repository so the team can start sessions here.");
+    expect(text(editor)).toContain("No folders yet");
+    expect(text(editor)).toContain("Add a folder so the team can start sessions here.");
     const member = html(
       <ProjectSessionsBody
-        project={detail({ repos: [] })}
+        project={detail({ repos: [], leads: [{ userId: ANA, displayName: "Ana Ruiz" }] })}
         sessions={[]}
-        viewerId={ANA}
+        viewerId={null}
         target={{ kind: "absent" }}
         onStart={noop}
       />,
     );
-    expect(text(member)).toContain("Ask a project lead to link one.");
+    expect(text(member)).toContain("Ask Ana Ruiz to add a folder.");
+    expect(SESSIONS_COPY.noReposOther(null)).toBe("Ask an admin to add a folder.");
     expect(text(member)).not.toContain("No sessions you can see");
     expect(member).not.toContain('data-testid="project-sessions-footnote"');
   });
@@ -382,12 +406,180 @@ describe("New session on a project", () => {
       <NewSessionAction projectName="Customer portal" target={{ kind: "offline" }} onStart={noop} />,
     );
     expect(out).toMatch(/data-disabled|aria-disabled="true"|disabled=""/);
-    expect(text(out)).toContain("No repository of Customer portal is online right now.");
+    expect(text(out)).toContain("No computer with a folder of Customer portal is online right now.");
     expect(out).toContain("aria-describedby");
   });
 });
 
+describe("the project header: Add people and Add team (D-15, UI-SPEC § 5.1)", () => {
+  const ALL = { manage: true, assignTeams: true, members: true };
+  const header = (viewerCan: WorkProjectDetail["viewerCan"]) =>
+    html(
+      <ProjectHeaderActions
+        project={detail({ viewerCan })}
+        onAddPeople={noop}
+        onAddTeam={noop}
+        newSession={<button type="button" data-testid="project-new-session" />}
+      />,
+    );
+
+  it("with both rights: Add people, Add team, then New session last; one phone button for both", () => {
+    const out = header(ALL);
+    expect(out).toContain('data-testid="project-add-people"');
+    expect(out).toContain('data-testid="project-add-team"');
+    const order = ["project-add-people", "project-add-team", "project-new-session"].map((id) =>
+      out.indexOf(`data-testid="${id}"`),
+    );
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(out.indexOf('data-testid="project-add-menu"')).toBeLessThan(
+      out.indexOf('data-testid="project-new-session"'),
+    );
+    expect(out).toMatch(
+      /data-testid="project-add-menu"[^>]*aria-label="Add people or teams"|aria-label="Add people or teams"[^>]*data-testid="project-add-menu"/,
+    );
+    expect(text(out)).toContain("Add people");
+    expect(text(out)).toContain("Add team");
+  });
+
+  it("names the phone button after the one action the viewer has", () => {
+    expect(addActionsLabel({ members: true, assignTeams: true })).toBe(PROJECT_ACTIONS_COPY.both);
+    expect(addActionsLabel({ members: true, assignTeams: false })).toBe("Add people");
+    expect(addActionsLabel({ members: false, assignTeams: true })).toBe("Add team");
+    expect(addActionsLabel({ members: false, assignTeams: false })).toBeNull();
+    const people = header({ ...ALL, assignTeams: false });
+    expect(people).toContain('data-testid="project-add-people"');
+    expect(people).not.toContain('data-testid="project-add-team"');
+    expect(people).toMatch(/aria-label="Add people"/);
+    expect(people).not.toContain("Add people or teams");
+  });
+
+  it("without either right: only New session (the API decides, never a role check)", () => {
+    const out = header({ manage: true, assignTeams: false, members: false });
+    for (const id of ["project-add-people", "project-add-team", "project-add-menu"]) {
+      expect(out).not.toContain(`data-testid="${id}"`);
+    }
+    expect(out).toContain('data-testid="project-new-session"');
+  });
+});
+
+describe("archive and restore (D-17)", () => {
+  const LEA = "01a11635-d6e7-7c87-9f17-0000000000a2";
+  const archived = { at: "2026-12-01T12:00:00Z", byUserId: LEA, byName: "Lea Park" };
+  const manager = { manage: true, assignTeams: true, members: true, archive: true };
+
+  it("managers get Archive project in Settings with what it does; nobody else, and not once archived", () => {
+    const out = html(
+      <ProjectArchiveBody project={detail({ viewerCan: manager })} pending={false} onArchive={noop} />,
+    );
+    expect(out).toContain('data-testid="project-archive"');
+    expect(text(out)).toContain("Archive project");
+    expect(text(out)).toContain("Hides it from lists and stops new sessions. Nothing is deleted.");
+    expect(
+      html(
+        <ProjectArchiveBody
+          project={detail({ viewerCan: { ...manager, archive: false } })}
+          pending={false}
+          onArchive={noop}
+        />,
+      ),
+    ).toBe("");
+    // An older API without the key offers nothing.
+    expect(html(<ProjectArchiveBody project={detail()} pending={false} onArchive={noop} />)).toBe("");
+    expect(
+      html(
+        <ProjectArchiveBody
+          project={detail({ viewerCan: manager, archived })}
+          pending={false}
+          onArchive={noop}
+        />,
+      ),
+    ).toBe("");
+    expect(ARCHIVE_COPY.archived("Customer portal")).toBe("Customer portal archived");
+    expect(ARCHIVE_COPY.undo).toBe("Undo");
+  });
+
+  it("an archived project's page says who archived it and when; managers get Restore, members only the banner", () => {
+    expect(archivedLine(archived)).toBe("Archived by Lea Park · Dec 1, 2026");
+    const lead = html(
+      <ProjectArchivedBanner archived={archived} canRestore pending={false} onRestore={noop} />,
+    );
+    expect(lead).toContain('data-testid="project-archived-banner"');
+    expect(text(lead)).toContain("Archived by Lea Park · Dec 1, 2026");
+    expect(lead).toContain('data-testid="project-restore"');
+    expect(text(lead)).toContain(ARCHIVED_COPY.restore);
+    const member = html(
+      <ProjectArchivedBanner archived={archived} canRestore={false} pending={false} onRestore={noop} />,
+    );
+    expect(member).toContain('data-testid="project-archived-banner"');
+    expect(member).not.toContain('data-testid="project-restore"');
+  });
+
+  it("an archived project's Sessions tab says no new session starts, never 'Start one' (D-17)", () => {
+    for (const repos of [[repo()], []]) {
+      const out = text(
+        html(
+          <ProjectSessionsBody
+            project={detail({ archived, repos, viewerCan: manager })}
+            sessions={[]}
+            viewerId={ANA}
+            target={{ kind: "absent" }}
+            onStart={noop}
+          />,
+        ),
+      );
+      expect(out).toContain("This project is archived, so no new sessions start here.");
+      expect(out).not.toContain("Start one");
+      expect(out).not.toContain("Add a folder");
+    }
+    // Its sessions stay listed.
+    const listed = html(
+      <ProjectSessionsBody
+        project={detail({ archived })}
+        sessions={[session()]}
+        viewerId={ANA}
+        target={{ kind: "absent" }}
+        onStart={noop}
+      />,
+    );
+    expect(listed.match(/data-testid="project-session-row"/g)).toHaveLength(1);
+  });
+
+  it("hides New session on an archived project (the API refuses it anyway)", () => {
+    expect(newSessionTarget(detail({ archived }), [device()])).toEqual({ kind: "absent" });
+    expect(newSessionTarget(detail({ archived: null }), [device()])).toEqual({
+      kind: "ready",
+      projectId: REPO,
+    });
+  });
+
+  it("maps a 409 project_archived to one short sentence; other errors keep the API's message", () => {
+    expect(PROJECT_ARCHIVED_TEXT).toBe("This project is archived.");
+    expect(
+      workProjectErrorMessage(
+        new ApiRequestError(409, "project_archived", "This project is archived. Ask one…"),
+      ),
+    ).toBe("This project is archived.");
+    expect(workProjectErrorMessage(new ApiRequestError(403, "forbidden", "Not allowed"))).toBe("Not allowed");
+  });
+
+  it("archive and restore POST to their routes and refresh the page, the lists, the parents and GET /projects", () => {
+    expect(archivePath(PORTAL, true)).toBe(`/api/v1/work-projects/${PORTAL}/archive`);
+    expect(archivePath(PORTAL, false)).toBe(`/api/v1/work-projects/${PORTAL}/restore`);
+    const qc = new QueryClient();
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    const after = detail({ archived });
+    settleArchive(qc, after);
+    expect(qc.getQueryData(wpKeys.project(PORTAL))).toEqual(after);
+    const keys = invalidate.mock.calls.map(([f]) => JSON.stringify(f?.queryKey));
+    for (const key of [wpKeys.index, wpKeys.parents, wzKeys.projects]) {
+      expect(keys).toContain(JSON.stringify(key));
+    }
+  });
+});
+
 describe("no access", () => {
+  // U-6, T-07.9-11-01: this page answers outsiders and unknown ids alike, so it names nobody (naming a lead would
+  // reveal that the project exists). Everyone who may add people opens the full page instead (D-15).
   it("is one state for forbidden and unknown ids, with Back to projects", () => {
     const out = html(<ProjectNoAccess />);
     expect(text(out)).toContain(NO_ACCESS_COPY.title);

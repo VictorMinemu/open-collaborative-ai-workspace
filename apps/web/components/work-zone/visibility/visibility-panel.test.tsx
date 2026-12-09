@@ -196,14 +196,15 @@ describe("empty states", () => {
     expect(html).toMatch(/data-testid="visibility-option-project"[\s\S]*?>Default</);
   });
 
-  it("disables Teams on a team project without teams; editors get Assign teams", () => {
+  it("disables Teams on a team project without teams; editors get Add teams (UI-SPEC § 8)", () => {
     const v = view({ teams: [] });
     const editor = render(modelFromView(v, ANA, null));
     expect(editor).toContain("Customer portal has no teams yet");
     expect(editor).toContain(`href="/work-zone/projects/${UNIT}?tab=settings"`);
-    expect(editor).toContain(">Assign teams<");
+    expect(editor).toContain(">Add teams<");
+    expect(editor).not.toContain("Assign teams");
     const reader = render(modelFromView({ ...v, viewerCan: { change: false } }, LEO, null));
-    expect(reader).not.toContain("Assign teams");
+    expect(reader).not.toContain("Add teams");
   });
 });
 
