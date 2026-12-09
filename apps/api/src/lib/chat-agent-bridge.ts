@@ -336,11 +336,20 @@ export type ThreadContextProvider = (
   threadRootId: string,
   limit: number,
 ) => Promise<ThreadContext>;
+/**
+ * The running turn a typing ping names (07.23 D-09, R7): its delivery event id and the person whose message started
+ * it, so a client can offer Stop and drop the typer on `agent.turn_stopped`. Ids only.
+ */
+export interface AgentTypingTurn {
+  eventId: string;
+  requesterUserId: string;
+}
 export type AgentTyping = (
   ctx: TenantCtx,
   agentId: string,
   conversationId: string,
   threadRootId: string | null,
+  turn?: AgentTypingTurn,
 ) => Promise<void>;
 
 export interface ChatAgentBridge {
@@ -412,8 +421,8 @@ export function createChatAgentBridge(): ChatAgentBridge {
     provideAgentTyping(fn) {
       typing = fn;
     },
-    async agentTyping(ctx, agentId, conversationId, threadRootId) {
-      if (typing) await typing(ctx, agentId, conversationId, threadRootId);
+    async agentTyping(ctx, agentId, conversationId, threadRootId, turn) {
+      if (typing) await typing(ctx, agentId, conversationId, threadRootId, turn);
     },
     onCardAction(h) {
       cardHandlers.push(h);

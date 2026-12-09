@@ -7,16 +7,25 @@ import {
   EphemeralTypes,
   Id,
 } from "@ocw/contracts";
-import { agentTurns, messages, type Tx, tenantOf } from "@ocw/db";
+import { agentChains, agentTurns, messages, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
-import { agentChatOf, announceAgentChat, BOT_TURN_KINDS, convTopic, createConversationAccess } from "../chat";
+import {
+  agentChatOf,
+  announceAgentChat,
+  BOT_TURN_KINDS,
+  convTopic,
+  createConversationAccess,
+  lockNextSeq,
+} from "../chat";
 import type { PermissionService } from "../organization";
+import { finishActivityForTurn } from "./activity";
+import { cancelChain } from "./chains";
 import type { AgentTurnRow } from "./claim";
-import { mayStopBotWork } from "./tasks";
+import { isActiveTask, lockTask, mayStopBotWork, stopTask } from "./tasks";
 import { judgedConversationId } from "./work-session-calls";
 
 /**
@@ -26,7 +35,10 @@ import { judgedConversationId } from "./work-session-calls";
  * (`turn_stopped`: the claim's conditional UPDATE, `liveTurn`, the reply target). Then, in the same transaction: the cell
  * hears `agent.turn_stop.v1 { eventId, agentId }` on `cell:<org>` (the plugin aborts that run on its fast path, plan 06),
  * the conversation's readers hear the ids-only ephemeral `agent.turn_stopped` after the commit, and one
- * `agent.turn.stop` is audited (actor, agent, ids only). A stop is never a failure: no error notice, no failure count.
+ * `agent.turn.stop` is audited (actor, agent, ids only). The turn's live activity stops running (its clearing frame goes
+ * to the readers), its long task is stopped (ADR-0042, `stopped_by_person`) and the chain it roots is cancelled
+ * (ADR-0027, `user`); typing posted later with its event id is dropped. A stop is never a failure: no error notice, no
+ * failure count.
  *
  * Only a running turn stops: no `done_at`, no `stopped_at`, younger than 30 minutes (the lost-turn window the chat list's
  * "working" state and ADR-0042's tick use). A finished or lost turn is 409 `turn_done`; a second stop answers
@@ -104,6 +116,16 @@ export async function stopTurn(
   }
   if (turn.stoppedAt) return { stopped: true, alreadyStopped: true };
 
+  // Lock order, before the turn row: the task row (the task routes lock it before they claim the turn), then the stream
+  // of the chain this turn roots (the consult route holds it while it claims the turn, chains.ts CR-A-02).
+  const task = turn.taskId ? await lockTask(tx, turn.taskId) : null;
+  const [rooted] = await tx
+    .select({ id: agentChains.id, conversationId: agentChains.conversationId })
+    .from(agentChains)
+    .where(eq(agentChains.rootEventId, turn.eventId))
+    .limit(1);
+  if (rooted) await lockNextSeq(tx, convTopic(rooted.conversationId));
+
   const [marked] = await tx
     .update(agentTurns)
     .set({ stoppedAt: sql`now()`, stoppedByUserId: userId })
@@ -126,6 +148,21 @@ export async function stopTurn(
     if (now?.stoppedAt) return { stopped: true, alreadyStopped: true };
     throw new HttpError(409, "turn_done", "This turn already finished");
   }
+
+  // The live activity stops running at once (its clearing frame goes after the commit).
+  await finishActivityForTurn(tx, core, turn);
+  // ADR-0042: stopping a task's turn stops the task, as the task's own Stop does (the person acted: no thread message;
+  // the card says who stopped it; `wait_seq` moves, so no continuation is delivered).
+  if (task && isActiveTask(task)) {
+    await stopTask(tx, core, task, "stopped_by_person", {
+      byUserId: userId,
+      notify: false,
+      eventId: turn.eventId,
+    });
+  }
+  // ADR-0027: stopping a chain's root turn cancels its chain (pending hops cancelled). A consulted bot's own in-flight
+  // turn is not stopped here (subagents come with E9); its late answer finds no pending hop.
+  if (rooted) await cancelChain(tx, { core }, rooted.id, { byUserId: userId, reason: "user" });
 
   const { organizationId, afterCommit } = tenantOf(tx);
   // A personal agent's chat (an agent chat or its DM) is no longer working: the owner's list row updates.

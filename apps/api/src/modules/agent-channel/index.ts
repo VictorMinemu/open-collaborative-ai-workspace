@@ -21,7 +21,7 @@ import {
   RotateCellTokenResponse,
   SubscriptionProviderParams,
 } from "@ocw/contracts";
-import { agentCredentials, conversationMembers, conversations, orgUnits, type Tx } from "@ocw/db";
+import { agentCredentials, agentTurns, conversationMembers, conversations, orgUnits, type Tx } from "@ocw/db";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type ApiModule, type App, authOf, type Core, tenant } from "../../core";
@@ -169,6 +169,32 @@ async function botChannelResource(
     viewerRole: m?.role ?? null,
     unitPath: unit?.path ?? [],
   });
+}
+
+/**
+ * The turn a typing ping names (07.23 D-09, R7), by its event id (the primary key, one read): `stopped` when a person
+ * stopped that turn of this bot (its typing is dropped); the turn and who started it when it is this bot's turn in this
+ * conversation; null otherwise (unknown, another bot's or another conversation's: published as an older plugin's ping).
+ */
+async function typingTurn(
+  tx: Tx,
+  eventId: string,
+  agentId: string,
+  conversationId: string,
+): Promise<"stopped" | { eventId: string; requesterUserId: string } | null> {
+  const [turn] = await tx
+    .select({
+      agentId: agentTurns.agentId,
+      conversationId: agentTurns.conversationId,
+      userId: agentTurns.userId,
+      stoppedAt: agentTurns.stoppedAt,
+    })
+    .from(agentTurns)
+    .where(eq(agentTurns.eventId, eventId))
+    .limit(1);
+  if (!turn || turn.agentId !== agentId) return null;
+  if (turn.stoppedAt) return "stopped";
+  return turn.conversationId === conversationId ? { eventId, requesterUserId: turn.userId } : null;
 }
 
 /**
@@ -591,7 +617,7 @@ export function createAgentChannelModule(
               const cell = cellOf(req);
               const ctx = { organizationId: cell.organizationId, userId: null };
               const body = req.body;
-              await core.db.withTenant(ctx, async (tx) => {
+              const turn = await core.db.withTenant(ctx, async (tx) => {
                 if (!(await findAgent(tx, body.agentId))) {
                   throw notFound("Agent not found in this cell", "agent_not_found");
                 }
@@ -606,11 +632,23 @@ export function createAgentChannelModule(
                     as: { kind: "agent", agentId: body.agentId },
                   },
                 );
+                return body.eventId ? typingTurn(tx, body.eventId, body.agentId, body.conversationId) : null;
               });
+              // 07.23 (D-09): typing of a stopped turn is dropped (the readers already cleared it).
+              if (turn === "stopped") return { ok: true as const };
               const root = body.threadRootMessageId ?? null;
               // Chat publishes the ephemeral `agent.typing`; clients clear it on the agent's message or
-              // after a timeout, so `typing: false` needs no signal.
-              if (body.typing) await core.chatAgent.agentTyping(ctx, body.agentId, body.conversationId, root);
+              // after a timeout, so `typing: false` needs no signal. A typing that names its running turn carries
+              // the turn and who started it (07.23 R7), so the web can offer Stop.
+              if (body.typing) {
+                await core.chatAgent.agentTyping(
+                  ctx,
+                  body.agentId,
+                  body.conversationId,
+                  root,
+                  turn ?? undefined,
+                );
+              }
               return { ok: true as const };
             },
           );

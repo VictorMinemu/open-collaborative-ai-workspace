@@ -867,12 +867,19 @@ export function createChatModule(core: Core): ApiModule {
     if (bot.status === "disabled") throw badRequest("This bot is disabled", "agent_disabled");
   }
 
-  core.chatAgent.provideAgentTyping(async (ctx: TenantCtx, agentId, conversationId, threadRootId) => {
+  core.chatAgent.provideAgentTyping(async (ctx: TenantCtx, agentId, conversationId, threadRootId, turn) => {
     const data = await core.db.withTenant(ctx, async (tx): Promise<AgentTypingEvent | null> => {
       const dir = await loadDirectory(tx);
       const agent = dir.agents.get(agentId);
       if (!agent) return null;
-      return { agentId, displayName: agent.displayName, avatarUrl: agent.avatarUrl, threadRootId };
+      return {
+        agentId,
+        displayName: agent.displayName,
+        avatarUrl: agent.avatarUrl,
+        threadRootId,
+        // 07.23 (D-09, R7): the running turn and who started it (ids only), when the Agent Channel named it.
+        ...(turn ? { eventId: turn.eventId, requesterUserId: turn.requesterUserId } : {}),
+      };
     });
     if (data)
       await core.realtime.publishEphemeral(convTopic(conversationId), EphemeralTypes.agentTyping, data);
