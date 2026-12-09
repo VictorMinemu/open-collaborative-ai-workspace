@@ -8,6 +8,7 @@ import {
   AgentCardActionEvent,
   type AgentCardActionEvent as AgentCardActionEventType,
   AgentChannelEventTypes,
+  type AgentChannelTurnDone,
   AgentConsultReplyEvent,
   type AgentConsultReplyEvent as AgentConsultReplyEventType,
   AgentMentionEvent,
@@ -56,7 +57,7 @@ import {
 import type { SubscriptionAuth } from "./subscription-auth.js";
 import type { TaskTurnOutcome } from "./tool-guard.js";
 import type { TurnAuth, TurnAuthVerdict } from "./turn-auth.js";
-import { CONSULT_TOOL_NAME, TASK_CONTINUE_TOOL, TASK_TOOL_NAMES } from "./turn-scoped-tools.js";
+import { TASK_CONTINUE_TOOL } from "./turn-scoped-tools.js";
 
 /**
  * What a run reports back besides its replies (07.17.1.1.2 PD-17): the outcome of the turn's task calls, read from the
@@ -181,7 +182,7 @@ type ChainFacts = {
   turn?: { tools: readonly string[] } | undefined;
 };
 
-/** The turn-like events: a chain turn among them that the bridge skips still reports done (CR-C-03). */
+/** The turn-like events: one the bridge skips still reports done (CR-C-03; every turn from 07.23, R7). */
 const TURN_EVENT_TYPES: ReadonlySet<string> = new Set([
   AgentChannelEventTypes.mention,
   AgentChannelEventTypes.cardAction,
@@ -191,7 +192,6 @@ const TURN_EVENT_TYPES: ReadonlySet<string> = new Set([
   AgentChannelEventTypes.automationItem,
   AgentChannelEventTypes.task,
 ]);
-const TASK_TOOLS: ReadonlySet<string> = new Set(TASK_TOOL_NAMES);
 
 const readableId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 200;
 
@@ -348,6 +348,17 @@ class HealRestarting extends Error {
   constructor(readonly ack: () => void) {
     super("the gateway restarts for this turn");
     this.name = "HealRestarting";
+  }
+}
+
+/**
+ * 07.23 (D-09, D-17): a person stopped this turn (`agent.turn_stop.v1`, its controller aborted). Terminal and silent:
+ * never retried, healed or answered with a failure reply, never logged as an error; done reports `stopped`.
+ */
+class TurnStoppedError extends Error {
+  constructor() {
+    super("the turn was stopped");
+    this.name = "TurnStoppedError";
   }
 }
 
@@ -566,11 +577,17 @@ export function createBridge(opts: BridgeOptions) {
     return queued;
   }
 
+  /**
+   * Typing on now and every `typingIntervalMs`; the returned stop posts "off" once, however often it is called (a
+   * stopped turn stops typing at the stop, then again in its `finally`). 07.23 (D-09, R7): every ping names its turn
+   * (`eventId`), so the API drops typing of a stopped turn and the web knows which turn a Stop targets.
+   */
   function startTyping(m: MappedMention): () => Promise<void> {
     const body = {
       agentId: m.ocwAgentId,
       conversationId: m.conversationId,
       threadRootMessageId: m.threadRootId,
+      eventId: m.eventId,
     };
     const ping = (typing: boolean) =>
       opts.client.postTyping({ ...body, typing }, opts.signal).catch((error: unknown) => {
@@ -578,9 +595,13 @@ export function createBridge(opts: BridgeOptions) {
       });
     void ping(true);
     const timer = setInterval(() => void ping(true), typingIntervalMs);
-    return async () => {
-      clearInterval(timer);
-      await ping(false);
+    let stopped: Promise<void> | null = null;
+    return () => {
+      stopped ??= (async () => {
+        clearInterval(timer);
+        await ping(false);
+      })();
+      return stopped;
     };
   }
 
@@ -639,33 +660,21 @@ export function createBridge(opts: BridgeOptions) {
   }
 
   /**
-   * Which turns report `POST /turns/:eventId/done` (every other turn sends nothing, as before). Read from the event
-   * itself (the mapping's `turn` is the event's), so a turn the bridge skips before mapping is judged the same way
-   * (CR-C-03):
-   *   - 07.7 (D-04, P-09): a turn that can belong to a consult chain: it was offered `ocw_consult_agent` (it may open a
-   *     hop), it answers a question (`origin`), or it is a consult reply;
-   *   - 07.17.1.1.2 (PD-06, PD-17): a turn offered a task tool (it may start, continue or finish the bot's task) and
-   *     every `agent.task.v1`: the API delivers the task's next turn only after this one reported done.
+   * `POST /turns/:eventId/done` for one delivered turn. Every turn reports it (07.23 R7: the API marks `done_at` for all
+   * turns, so it knows which chats are working and offers Stop only while a turn runs; an older API ignores it for turns
+   * outside a chain or task). Before 07.23 only the turns that may belong to a consult chain (07.7 D-04, P-09) or a task
+   * (07.17.1.1.2 PD-06, PD-17: the API delivers the task's next turn only after this one reported done) sent it.
+   * Best effort: the turn never fails or retries on it (the `consult.tick` timeout and the lost-turn tick are the
+   * backstops).
    */
-  function reportsDone(event: ChainFacts): boolean {
-    const tools = event.turn?.tools ?? [];
-    return (
-      tools.includes(CONSULT_TOOL_NAME) ||
-      event.origin !== undefined ||
-      event.type === AgentChannelEventTypes.consultReply ||
-      tools.some((t) => TASK_TOOLS.has(t)) ||
-      event.type === AgentChannelEventTypes.task
-    );
-  }
-
-  /** Best effort: the turn never fails or retries on it (the `consult.tick` timeout is the backstop). */
-  async function reportDone(event: ChainFacts, agentId: string, label: string, replied: boolean) {
+  async function reportDone(
+    event: ChainFacts,
+    agentId: string,
+    label: string,
+    outcome: AgentChannelTurnDone["outcome"],
+  ) {
     try {
-      await opts.client.turnDone(
-        event.eventId,
-        { agentId, outcome: replied ? "replied" : "failed" },
-        opts.signal,
-      );
+      await opts.client.turnDone(event.eventId, { agentId, outcome }, opts.signal);
     } catch (error) {
       // The status only: an error body never reaches the logs.
       const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
@@ -674,16 +683,16 @@ export function createBridge(opts: BridgeOptions) {
   }
 
   /**
-   * CR-C-03: a chain turn the bridge skips (its bot is unknown or disabled, its payload invalid) still reports `failed`,
-   * so the API closes the hop (or the chain) now instead of at the consult timeout. Never while stopping: the successor
-   * replays the event and decides.
+   * CR-C-03: a turn the bridge skips (its bot is unknown or disabled, its payload invalid) still reports `failed`, so the
+   * API closes the hop (or the chain) now instead of at the consult timeout, and (07.23) stops counting it as running.
+   * Never while stopping: the successor replays the event and decides.
    */
   async function reportSkipped(event: ChainFacts, label: string): Promise<void> {
-    if (opts.signal.aborted || !reportsDone(event)) return;
-    await reportDone(event, event.agent.id, label, false);
+    if (opts.signal.aborted) return;
+    await reportDone(event, event.agent.id, label, "failed");
   }
 
-  /** An invalid turn-like frame: skipped (the caller logged it), reported failed when it may be a chain turn. */
+  /** An invalid turn-like frame: skipped (the caller logged it), reported failed when its ids are readable. */
   async function skipInvalid(frame: DurableFrame): Promise<void> {
     const facts = rawChainFacts(frame.type, frame.data);
     if (facts) await reportSkipped(facts, `seq=${frame.seq}: ${frame.type}`);
@@ -697,7 +706,7 @@ export function createBridge(opts: BridgeOptions) {
 
   /**
    * 07.13.1.1.1 (D-03): a turn for a bot in `error` posts its status sentence once (`evt:<eventId>:status`, typing on
-   * and off) and never reaches OpenClaw; a chain or task turn reports done as `failed`. Ids only in the log.
+   * and off) and never reaches OpenClaw; it reports done as `failed`. Ids only in the log.
    */
   async function answerStatus(
     event: ChainFacts,
@@ -727,9 +736,7 @@ export function createBridge(opts: BridgeOptions) {
         });
       log.info?.(`${label} ${event.eventId} for bot ${agent.id} in error; answered with its status`);
     } finally {
-      if (reportsDone(event) && !opts.signal.aborted) {
-        await reportDone(event, mention.ocwAgentId, label, false);
-      }
+      if (!opts.signal.aborted) await reportDone(event, mention.ocwAgentId, label, "failed");
       await stopTyping();
     }
   }
@@ -767,8 +774,18 @@ export function createBridge(opts: BridgeOptions) {
     map: (agent: CellAgent) => MappedMention,
     turnSignal: AbortSignal,
   ): Promise<void> {
-    /** 07.23 (D-17): what OpenClaw's run listens to: this turn's Stop or the account stopping (shutdown). */
+    /** 07.23 (D-17): what OpenClaw's run and the retry waits listen to: this turn's Stop or the account stopping. */
     const runSignal = AbortSignal.any([opts.signal, turnSignal]);
+    /**
+     * 07.23 (D-17): a person stopped this turn. Terminal: checked before every retry, heal, auth check and failure reply.
+     * Every `opts.signal.aborted` check below stays keyed to the account signal alone: shutdown = leave the event for the
+     * successor to replay; a turn stop = end it here, silently, done `stopped`.
+     */
+    const stopped = () => turnSignal.aborted && !opts.signal.aborted;
+    const endStopped = async () => {
+      log.info?.(`${label} ${event.eventId}: stopped`);
+      await reportDone(event, event.agent.id, label, "stopped");
+    };
     let agent = agents.get(event.agent.id);
     if (!agent) {
       await refreshCell();
@@ -801,8 +818,12 @@ export function createBridge(opts: BridgeOptions) {
         return;
       }
     }
+    // Stopped before its dispatch (e.g. while the cell synced): OpenClaw never runs it.
+    if (stopped()) {
+      await endStopped();
+      return;
+    }
     const mention = map(agent);
-    const doneTurn = reportsDone(event);
     // 07.17.1.1.2 (PD-10, PD-17): a turn of the bot's own task (it carries the task and may continue it) holds its text
     // until the run ends, so a continue answered `quiet: true` drops it; every other turn posts as it is delivered.
     const holdsText = mention.turn.task !== undefined && mention.allowedTools.includes(TASK_CONTINUE_TOOL);
@@ -835,7 +856,18 @@ export function createBridge(opts: BridgeOptions) {
     // rethrows and the event is replayed after the restart.
     const gateToken = Symbol(event.eventId);
     await enterGate(gateToken);
+    if (stopped()) {
+      // Stopped while a heal held the gate.
+      leaveGate(gateToken);
+      await endStopped();
+      return;
+    }
     const stopTyping = startTyping(mention);
+    // 07.23 (D-17): typing stops the moment the turn is stopped, while OpenClaw may still be unwinding the run.
+    const stopTypingNow = () => void stopTyping();
+    turnSignal.addEventListener("abort", stopTypingNow, { once: true });
+    /** 07.23 (D-17): the turn ended because a person stopped it (done reports `stopped`). */
+    let stoppedTurn = false;
     // 07.13.1.1.1 (D-05): at most one extra attempt per turn after a refused ChatGPT credential was renewed.
     let authRetried = false;
     /** Review HI-01: the profiles this turn's forced refresh renewed (the only ones it may report `auth_failed`). */
@@ -848,6 +880,8 @@ export function createBridge(opts: BridgeOptions) {
       for (let attempt = 1; ; attempt++) {
         const attemptStartedAt = now();
         try {
+          // 07.23 (D-17): a turn stopped between attempts is never dispatched again.
+          if (stopped()) throw new TurnStoppedError();
           const held: string[] = [];
           /** OpenClaw's compaction-failure text, held back while it may still be recovered from. */
           const compaction: { text: string | null } = { text: null };
@@ -858,6 +892,8 @@ export function createBridge(opts: BridgeOptions) {
               inboundMessageId: attempt === 1 ? mention.eventId : `${mention.eventId}:${attempt}`,
             },
             async (text) => {
+              // 07.23 (D-17): nothing a stopped run still delivers is posted (OpenClaw may flush a payload as it unwinds).
+              if (stopped()) return;
               if (isOpenClawAuthFailure(text)) {
                 throw new TerminalTurnError(
                   "the model provider rejected the credentials",
@@ -875,6 +911,9 @@ export function createBridge(opts: BridgeOptions) {
             },
             runSignal,
           );
+          // 07.23 (D-17): a run that ended because it was stopped is over: no compaction recovery, no held text, and its
+          // silence is not a failure.
+          if (stopped()) throw new TurnStoppedError();
           // The dispatch went through: OpenClaw opened this bot's database (D-03).
           identityStreaks.delete(agent.id);
           if (compaction.text !== null) {
@@ -921,6 +960,9 @@ export function createBridge(opts: BridgeOptions) {
           }
           break;
         } catch (error) {
+          // 07.23 (D-17): a stopped turn is terminal before every other decision: no identity retry or heal, no auth
+          // check, no retry wait (whatever the run threw as it unwound).
+          if (stopped()) throw error instanceof TurnStoppedError ? error : new TurnStoppedError();
           if (error instanceof TurnRanError) {
             taskAnswered = error.task !== null && (error.task.continued || error.task.finished);
           }
@@ -940,7 +982,7 @@ export function createBridge(opts: BridgeOptions) {
               log.warn?.(
                 `${label} ${event.eventId}: agent database identity error for bot ${agent.id} (${streak.length} in a row); dispatching again`,
               );
-              await sleep(identityRetryMs, opts.signal);
+              await sleep(identityRetryMs, runSignal);
               continue;
             }
             identityStreaks.delete(agent.id);
@@ -998,15 +1040,22 @@ export function createBridge(opts: BridgeOptions) {
           log.warn?.(
             `${label} ${event.eventId}: turn attempt ${attempt} failed (${error instanceof Error ? error.message : String(error)}); retrying`,
           );
-          await sleep(retryDelayMs * attempt, opts.signal);
+          await sleep(retryDelayMs * attempt, runSignal);
         }
       }
     } catch (error) {
-      if (opts.signal.aborted) throw error; // stopping: leave the event for the successor to replay
+      if (opts.signal.aborted) throw error; // the account is stopping: leave the event for the successor to replay
       if (error instanceof HealRestarting) {
         // Review HI-03: acknowledged (committed) now; the fresh process re-runs it from the heal record.
         healAck = error.ack;
         log.info?.(`${label} ${event.eventId}: acknowledged for the gateway restart; re-run after it`);
+        return;
+      }
+      // 07.23 (D-17): a person stopped the turn (a retry wait it cut, or a refusal after its stop, lands here too): it
+      // ends silently, never with a failure reply or an error line; done reports `stopped` below.
+      if (error instanceof TurnStoppedError || stopped()) {
+        stoppedTurn = true;
+        log.info?.(`${label} ${event.eventId}: stopped`);
         return;
       }
       log.error?.(
@@ -1032,12 +1081,14 @@ export function createBridge(opts: BridgeOptions) {
           .catch(() => undefined);
       }
     } finally {
-      // 07.7 (D-04): a dispatched chain turn tells the API it ended, after its last post (stopping: nothing is sent,
-      // the successor replays the event and reports it). 07.17.1.1.2 (PD-17): so does every task turn; one that
-      // continued or finished its task replied, even when it posted nothing.
+      turnSignal.removeEventListener("abort", stopTypingNow);
+      // 07.7 (D-04), 07.17.1.1.2 (PD-17), 07.23 (R7): the turn tells the API it ended, after its last post (stopping:
+      // nothing is sent, the successor replays the event and reports it). One that continued or finished its task
+      // replied, even when it posted nothing; one a person stopped is `stopped`, never `failed` (D-17).
       // A turn re-run after the restart reports done then (HI-03), never now.
-      if (doneTurn && !opts.signal.aborted && !healAck) {
-        await reportDone(event, mention.ocwAgentId, label, index > 0 || taskAnswered);
+      if (!opts.signal.aborted && !healAck) {
+        const outcome = stoppedTurn ? "stopped" : index > 0 || taskAnswered ? "replied" : "failed";
+        await reportDone(event, mention.ocwAgentId, label, outcome);
       }
       await stopTyping();
       // 07.18-19 R2.2: a token the provider refused during this turn is reported while OpenClaw still holds it out.
