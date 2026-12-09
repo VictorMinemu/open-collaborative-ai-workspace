@@ -89,7 +89,7 @@ export function WorkZoneHomeEmpty({
           title="Create your first project"
           description="A project is a shared folder for your team's work. We set it up on a computer for you."
         >
-          <Button onClick={onCreateProject} data-testid="create-first-project">
+          <Button onClick={onCreateProject} className="max-md:h-11" data-testid="create-first-project">
             <FolderPlus /> Create project
           </Button>
         </EmptyState>
