@@ -19,7 +19,7 @@ import {
   unreadOf,
   useNotifications,
 } from "@/lib/notification-queries";
-import { permalinkPath } from "@/lib/permalink";
+import { notificationPath } from "@/lib/os-notifications";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { MentionChip, MentionContext, type MentionContextValue } from "./markdown";
@@ -38,8 +38,8 @@ const KIND_LABEL: Record<Notification["kind"], string> = {
   ai_chat_shared: "shared an AI chat with you",
   card_updated: "updated a card you follow",
   team_mention: "mentioned your team",
-  // 07.23 (D-13): the agent's first message in a chat it opened; 07.23-29 names the chat («title»).
-  agent_chat_opened: "opened a chat with you",
+  // 07.23 (D-13): the agent's first message in a chat it opened; `actionOf` names the chat («title»).
+  agent_chat_opened: "opened a chat",
 };
 
 const FILTERS: Array<{ id: NotificationFilter; label: string }> = [
@@ -86,38 +86,35 @@ function SnippetText({ text }: { text: string }) {
   return <>{parts}</>;
 }
 
-/** Where an item opens: an AI chat at its page (06-08), anything else at the message's permalink. */
-function hrefOf(n: Notification): string {
-  if (n.conversation.kind === "ai_chat") return `/chat/ai/${n.conversation.id}`;
-  return permalinkPath(
-    {
-      id: n.conversation.id,
-      kind: n.conversation.kind === "channel" ? "channel" : n.conversation.kind === "group" ? "group" : "dm",
-    },
-    n.messageId,
-    n.threadRootId,
-  );
-}
-
 /**
  * What happened, after the actor's name: a share names the chat (06-08), a team mention names the team that reached
- * the reader (07.17 PD-19; "mentioned your team" once it is gone), everything else is the kind's label.
+ * the reader (07.17 PD-19; "mentioned your team" once it is gone), an agent names the chat it opened (07.23 D-13,
+ * "opened «Q1 launch plan»"), everything else is the kind's label.
  */
 export function actionOf(n: Notification): string {
   if (n.kind === "ai_chat_shared" && n.conversation.kind === "ai_chat") {
     return `shared “${n.conversation.label}” with you`;
   }
+  if (n.kind === "agent_chat_opened") return `opened «${n.conversation.label}»`;
   if (n.kind === "team_mention" && n.unit?.handle) return `mentioned @${n.unit.handle}`;
   return KIND_LABEL[n.kind];
 }
 
-function InboxItem({ n, now, onOpen }: { n: Notification; now: number; onOpen: (n: Notification) => void }) {
+export function InboxItem({
+  n,
+  now,
+  onOpen,
+}: {
+  n: Notification;
+  now: number;
+  onOpen: (n: Notification) => void;
+}) {
   const unread = n.readAt === null;
   // A share's own line says everything; its notice text ("… shared this chat with you · Can chat") is not repeated.
   const shared = n.kind === "ai_chat_shared";
   return (
     <Link
-      href={hrefOf(n)}
+      href={notificationPath(n)}
       onClick={() => onOpen(n)}
       data-testid="inbox-item"
       data-notification-id={n.id}

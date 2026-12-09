@@ -26,6 +26,7 @@ import {
 } from "@/lib/notification-queries";
 import {
   focusedConversationOf,
+  notificationPath,
   osNotificationTitle,
   shouldPopup,
   showOsNotification,
@@ -37,9 +38,6 @@ import { useTopic } from "@/lib/realtime";
 
 /** A frame replayed after a long disconnection is history, not news: no pop-up for anything older than this. */
 const STALE_MS = 10 * 60_000;
-
-const kindOf = (k: string): "channel" | "dm" | "group" =>
-  k === "channel" ? "channel" : k === "group" ? "group" : "dm";
 
 /**
  * The app-wide listener of OS notifications (CHAT-10, D-02), mounted once in the AppShell so it runs on every page
@@ -100,16 +98,9 @@ export function OsNotifier(): null {
     if (!pop) return;
     showOsNotification({
       id: n.id,
-      title: osNotificationTitle(n.actor, n.conversation),
+      title: osNotificationTitle(n.actor, n.conversation, n.kind),
       body: n.snippet,
-      onClick: () =>
-        router.push(
-          permalinkPath(
-            { id: n.conversation.id, kind: kindOf(n.conversation.kind) },
-            n.messageId,
-            n.threadRootId,
-          ),
-        ),
+      onClick: () => router.push(notificationPath(n)),
     });
   };
 

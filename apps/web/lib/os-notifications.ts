@@ -1,4 +1,5 @@
 import { type MessageAuthor, type NotificationPrefs, UNREAD_CAP } from "@ocw/contracts";
+import { permalinkPath } from "./permalink";
 
 /**
  * OS notifications while the web app or the desktop app runs (CHAT-10, D-02): the Web Notifications API, which the
@@ -60,12 +61,14 @@ export function showOsNotification(i: { id: string; title: string; body: string;
   }
 }
 
-const CHAT_ROUTE =
-  /^\/chat\/(?:dm\/)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const CHAT_ROUTE = new RegExp(`^/chat/(?:dm/)?(${UUID})(?:/|$)`, "i");
+/** 07.23 (D-01): an agent chat at `/agent/c/<id>` or `/agent/<botId>/c/<id>`. */
+const AGENT_CHAT_ROUTE = new RegExp(`^/agent/(?:${UUID}/)?c/(${UUID})(?:/|$)`, "i");
 
-/** The conversation a chat route shows, or null. */
+/** The conversation a chat route shows (a channel, DM or group, or an agent chat), or null. */
 export function focusedConversationOf(pathname: string | null): string | null {
-  return pathname?.match(CHAT_ROUTE)?.[1] ?? null;
+  return pathname?.match(CHAT_ROUTE)?.[1] ?? pathname?.match(AGENT_CHAT_ROUTE)?.[1] ?? null;
 }
 
 const PREFIX = /^\(\d+\+?\)\s/;
@@ -77,12 +80,38 @@ export function titleWithCount(title: string, n: number): string {
   return `(${n >= UNREAD_CAP ? "99+" : n}) ${bare}`;
 }
 
-/** "Ada Lovelace in #design"; a DM is just the person (its label already names them). */
+/**
+ * "Ada Lovelace in #design"; a DM is just the person (its label already names them). An agent chat (07.23) reads like
+ * a DM, the agent alone, except the first message of a chat the agent opened: "Nova opened «Q1 launch plan»" (D-13,
+ * U-6: the agent's name, so a person with two agents knows which one). `kind` is the notification's kind.
+ */
 export function osNotificationTitle(
   actor: Pick<MessageAuthor, "displayName">,
   conversation: { kind: string; label: string },
+  kind?: string,
 ): string {
-  return conversation.kind === "dm" ? actor.displayName : `${actor.displayName} in ${conversation.label}`;
+  if (kind === "agent_chat_opened") return `${actor.displayName} opened «${conversation.label}»`;
+  if (conversation.kind === "dm" || conversation.kind === "agent_chat") return actor.displayName;
+  return `${actor.displayName} in ${conversation.label}`;
+}
+
+/**
+ * Where a notification opens (the OS pop-up's click and the inbox row): a chat the agent opened at `/agent/c/<id>`
+ * (UI-SPEC § 5.7), any other agent chat notification at its message there, an AI chat at its page (06-08), anything
+ * else at the message's permalink.
+ */
+export function notificationPath(n: {
+  kind: string;
+  conversation: { id: string; kind: string };
+  messageId: string;
+  threadRootId: string | null;
+}): string {
+  const c = n.conversation;
+  if (c.kind === "agent_chat" && n.kind === "agent_chat_opened")
+    return `/agent/c/${encodeURIComponent(c.id)}`;
+  if (c.kind === "ai_chat") return `/chat/ai/${c.id}`;
+  const kind = c.kind === "channel" || c.kind === "group" || c.kind === "agent_chat" ? c.kind : "dm";
+  return permalinkPath({ id: c.id, kind }, n.messageId, n.threadRootId);
 }
 
 // ---------------------------------------------------------------- do not disturb (CHAT-10)
