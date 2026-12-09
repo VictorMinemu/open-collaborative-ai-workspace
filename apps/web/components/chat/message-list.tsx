@@ -3,8 +3,9 @@
 import type { Attachment, Message, MessageAuthor } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Bookmark, Pin, RotateCw, Trash2 } from "lucide-react";
-import { Fragment, memo, type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { OriginChip } from "@/components/agent/origin-chip";
 import {
   BotActivity,
   BotActivityLive,
@@ -16,6 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useCopy } from "@/hooks/use-copy";
+import { useOrigins } from "@/lib/agent-queries";
 import { errorMessage } from "@/lib/api";
 import {
   applyMessageDeleted,
@@ -281,6 +283,10 @@ interface RowProps {
    * the inline editor after all (an override that first has to ask whether the message is a board card).
    */
   onEdit?: EditOverride | null | undefined;
+  /** 07.23 (§ 5.6): the origin name the batched lookup gave a message that arrived live (null = kind only). */
+  originName?: string | null | undefined;
+  /** The permalink of the task card a task-started message came from, when this list holds it. */
+  taskHref?: string | null | undefined;
 }
 
 /** Another editor for a message; `inline()` falls back to the row's own inline editor. */
@@ -303,6 +309,8 @@ const MessageRow = memo(function MessageRow({
   linkFor,
   onMarkUnread,
   onEdit: editOverride,
+  originName,
+  taskHref,
 }: RowProps) {
   const author = message.author ?? {
     kind: message.authorKind,
@@ -528,8 +536,18 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {/* 07.7-10: a consult hop's provenance and live status (server side data), also on continuation rows. */}
-        {!deleted && message.consult ? (
+        {/* 07.23 (D-07, § 5.6): else where an unrequested bot message came from; one provenance chip per message. */}
+        {deleted ? null : message.consult ? (
           <ConsultChip consult={message.consult} meId={meId} canModerate={canDeleteAny} />
+        ) : isBot && message.origin ? (
+          <OriginChip
+            origin={
+              message.origin.name === undefined && originName !== undefined
+                ? { ...message.origin, name: originName }
+                : message.origin
+            }
+            taskHref={taskHref}
+          />
         ) : null}
         {/* 07.8-20 (R2): what the bot did in its sandbox and browser this turn, above its reply, for every reader. */}
         {!deleted && message.activity ? (
@@ -723,6 +741,22 @@ function useHiddenAnchor(
   }, [anchorId, neighbour, report]);
 }
 
+/** Origin kinds whose chip can carry a name the viewer may read (§ 5.6). */
+const NAMED_ORIGINS = new Set(["automation", "automation_item", "task", "work_session"]);
+
+/**
+ * Pure: the bot messages whose origin still needs its per-viewer name: they arrived live (no `name` key; REST always
+ * sends one, null when unreadable) and show an origin chip (no consult chip, not deleted).
+ */
+export function unnamedOriginIds(messages: readonly Message[]): string[] {
+  const ids: string[] = [];
+  for (const m of messages) {
+    if (m.authorKind !== "agent" || m.deletedAt || m.consult || !m.origin) continue;
+    if (NAMED_ORIGINS.has(m.origin.kind) && m.origin.name === undefined) ids.push(m.id);
+  }
+  return ids;
+}
+
 /**
  * Slack-style list: day dividers, consecutive messages from the same author within 5 minutes collapse
  * under one avatar/name, bots carry a BOT badge, roots show their thread summary.
@@ -809,6 +843,24 @@ export function MessageList({
    */
   liveStop?: (row: LiveActivityRow) => boolean;
 }) {
+  // 07.23 (§ 5.6, Pitfall 10): a bot message that arrived live carries its origin's kind only; its name for this viewer
+  // comes from one batched `GET /origins` for the whole list (unreadable sources answer no name: the kind stays).
+  const unnamed = useMemo(() => unnamedOriginIds(messages), [messages]);
+  const origins = useOrigins(unnamed);
+  // A task-started message links to its task card when the card is in this list.
+  const taskCards = useMemo(() => {
+    const out = new Map<string, Message>();
+    for (const m of messages) {
+      const taskId = m.card?.task?.taskId;
+      if (taskId && !m.deletedAt) out.set(taskId, m);
+    }
+    return out;
+  }, [messages]);
+  const taskHrefOf = (m: Message): string | null => {
+    if (m.origin?.kind !== "task" || !m.origin.refId || !linkFor) return null;
+    const card = taskCards.get(m.origin.refId);
+    return card ? linkFor(card) : null;
+  };
   // null (not offered) must win over the list default, so `??` would be wrong here.
   const editorOf = (m: Message) => {
     const own = editorFor?.(m);
@@ -875,6 +927,8 @@ export function MessageList({
         linkFor={linkFor}
         onMarkUnread={onMarkUnread}
         onEdit={editorOf(m)}
+        originName={origins.data?.[m.id]?.name}
+        taskHref={taskHrefOf(m)}
       />,
     );
     // A message with a thread breaks the group so the next one shows its author again.

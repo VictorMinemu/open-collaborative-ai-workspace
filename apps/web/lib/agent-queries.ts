@@ -498,6 +498,8 @@ export function useOrigins(messageIds: readonly string[]) {
       }
       return origins;
     },
+    // A new live message changes the id set: the names already known stay on screen while the next lookup runs.
+    placeholderData: (prev) => prev,
     retry: retryUnlessClientError,
     staleTime: 60_000,
   });
