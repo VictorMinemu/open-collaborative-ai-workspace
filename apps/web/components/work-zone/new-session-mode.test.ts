@@ -1,5 +1,6 @@
 import {
   DEFAULT_WORK_ZONE_USER_PREFERENCES,
+  PERMISSION_MODE_LABELS,
   type PermissionMode,
   type WorkZoneUserPreferences,
 } from "@ocw/contracts";
@@ -194,6 +195,22 @@ describe("startModeNote", () => {
   it("names both modes with the composer's labels", () => {
     expect(startModeNote("plan", "default")).toBe(
       "Plan only isn't available here, so this session starts in Ask first.",
+    );
+  });
+
+  it("uses the plain names (D-11, UI-SPEC § 8) for every pair, never the old ones", () => {
+    const modes = Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[];
+    for (const preferred of modes) {
+      for (const mode of modes) {
+        const note = startModeNote(preferred, mode);
+        expect(note).toBe(
+          `${PERMISSION_MODE_LABELS[preferred]} isn't available here, so this session starts in ${PERMISSION_MODE_LABELS[mode]}.`,
+        );
+        expect(note).not.toMatch(/Supervised|Auto-accept edits|\bAuto\b|\bPlan\b(?! only)/);
+      }
+    }
+    expect(startModeNote("acceptEdits", "auto")).toBe(
+      "Edit without asking isn't available here, so this session starts in Automatic.",
     );
   });
 });

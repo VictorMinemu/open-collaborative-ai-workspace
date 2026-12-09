@@ -3,12 +3,19 @@ import type { KeyboardEvent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { groupRepos } from "@/lib/new-session-groups";
-import { onRadioGroupKeyDown, ProjectList, ProjectsEmpty, ProjectsLoading } from "./new-session-sections";
+import {
+  AddServerLink,
+  onRadioGroupKeyDown,
+  ProjectList,
+  ProjectsLoading,
+  RowCheck,
+  radioRowClass,
+  TOUCH,
+} from "./new-session-sections";
 
 /**
  * The New session dialog's Project step (owner feedback 2026-11-06, "the panel is chaos"): one bordered list with the
- * team project, the hidden link and Personal by device as headed groups; a skeleton while the list loads (never the
- * empty state); an empty state with a direct action for no computer and for no project.
+ * team project, the hidden link and Personal by device as headed groups; a skeleton while the list loads.
  */
 
 const PORTAL = {
@@ -99,30 +106,37 @@ describe("ProjectsLoading", () => {
   });
 });
 
-describe("ProjectsEmpty", () => {
-  it("no computer yet: a direct way to add one, and to a server", () => {
-    const out = renderToStaticMarkup(<ProjectsEmpty kind="no-devices" canPair desktop={false} />);
-    expect(out).toContain('data-testid="new-session-empty-devices"');
-    expect(out).toContain('href="/settings/devices?add=1"');
-    expect(out).toContain("Add a device");
-    expect(out).toContain('href="/settings/devices?add=server"');
+/**
+ * 07.22 D-12 (T-07.22-31-03): no member ever sees a console command in New session. The old empty states with
+ * `ocw-runtime add-project` are gone (the dialog shows the no-folder state, UI-SPEC § 1.8); the helpers that stay
+ * render without one.
+ */
+describe("no console command in New session's building blocks", () => {
+  it("the exported helpers still render, and none of them names ocw-runtime", () => {
+    const out = [
+      html(web.id),
+      html(scratch.id, [scratch]),
+      renderToStaticMarkup(<ProjectsLoading />),
+      renderToStaticMarkup(<AddServerLink />),
+      renderToStaticMarkup(<RowCheck checked />),
+      renderToStaticMarkup(
+        <button type="button" role="radio" aria-checked className={radioRowClass}>
+          Option
+        </button>,
+      ),
+    ].join("\n");
+    expect(out).toContain('data-testid="new-session-add-server"');
+    expect(out).toContain("Run sessions on a server");
+    expect(out).toContain("new-session-projects-loading");
+    expect(out).toContain('data-testid="project-option"');
+    expect(radioRowClass).toContain(TOUCH);
+    expect(out).not.toContain("ocw-runtime");
   });
 
-  it("no computer and no right to pair: who to ask, no dead link", () => {
-    const out = renderToStaticMarkup(<ProjectsEmpty kind="no-devices" canPair={false} desktop={false} />);
-    expect(out).toContain("Ask someone on your team to share a computer with you.");
-    expect(out).not.toContain("/settings/devices?add");
-  });
-
-  it("no project yet: the command, Manage devices, and the desktop action when there is one", () => {
-    const out = renderToStaticMarkup(<ProjectsEmpty kind="no-projects" canPair desktop />);
-    expect(out).toContain('data-testid="new-session-empty-projects"');
-    expect(out).toContain("ocw-runtime add-project .");
-    expect(out).toContain('href="/settings/devices"');
-    expect(out).toContain("Manage devices");
-    expect(out).toContain("Add project from this computer");
-    const web = renderToStaticMarkup(<ProjectsEmpty kind="no-projects" canPair desktop={false} />);
-    expect(web).not.toContain("Add project from this computer");
+  it("the old empty states are no longer exported", async () => {
+    const sections: Record<string, unknown> = await import("./new-session-sections");
+    expect(sections.ProjectsEmpty).toBeUndefined();
+    expect(sections.AccountLine).toBeUndefined();
   });
 });
 

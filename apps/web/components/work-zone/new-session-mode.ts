@@ -1,10 +1,10 @@
 import {
+  PERMISSION_MODE_LABELS,
   PERMISSION_MODE_RANK,
   type PermissionMode,
   preferredPermissionMode,
   type WorkZoneUserPreferences,
 } from "@ocw/contracts";
-import { permissionModeMeta } from "./meta";
 
 /**
  * 07.13.1.1.3 D-04, ADR-0050: which permission mode the New session dialog shows. The person's own server preference
@@ -23,16 +23,18 @@ export type StartMode = {
   remember: boolean;
 };
 
-const label = (mode: PermissionMode) => permissionModeMeta(mode)?.label ?? mode;
-
-/** "{Preferred} isn't available here, so this session starts in {Mode}." (D-04) */
+/**
+ * "{Preferred} isn't available here, so this session starts in {Mode}." (D-04), in the plain mode names the chips and
+ * the composer show (07.22 D-11, UI-SPEC § 8): "Plan only isn't available here, so this session starts in Ask first."
+ */
 export function startModeNote(preferred: PermissionMode, mode: PermissionMode): string {
-  return `${label(preferred)} isn't available here, so this session starts in ${label(mode)}.`;
+  const label = PERMISSION_MODE_LABELS;
+  return `${label[preferred]} isn't available here, so this session starts in ${label[mode]}.`;
 }
 
 /**
  * The preference the dialog may use: the loaded one, or none after a failed read (review IN-01: React Query keeps the
- * previous data when a refetch fails, and D-04 says a failed load opens on Supervised).
+ * previous data when a refetch fails, and D-04 says a failed load opens on Ask first).
  */
 export function preferencesForStart(query: {
   data: WorkZoneUserPreferences | undefined;
@@ -54,16 +56,16 @@ export function keptPick(
   return options.some((o) => o.value === picked && o.available) ? picked : null;
 }
 
-/** The dialog's fallback: Supervised, never recorded as the person's last used mode. */
-const SUPERVISED: StartMode = { mode: "default", note: null, remember: false };
+/** The dialog's fallback: Ask first (`default`), never recorded as the person's last used mode. */
+const ASK_FIRST: StartMode = { mode: "default", note: null, remember: false };
 
 /**
  * An available pick wins for this session. Until the device's controls have loaded (`optionsFinal`; also after they
- * failed) the preference stays out and the dialog shows Supervised (review WR-03: the legacy list shown meanwhile is not
- * what the device offers). Then the preferred mode (Supervised while the preferences load or after a failed load); a
+ * failed) the preference stays out and the dialog shows Ask first (review WR-03: the legacy list shown meanwhile is not
+ * what the device offers). Then the preferred mode (Ask first while the preferences load or after a failed load); a
  * preferred mode the device, runtime or model does not offer is lowered to the highest available mode under it on
  * `PERMISSION_MODE_RANK` (as the API's `highestAvailableMode`), else the first available option in display order, with
- * the note. Nothing available at all = Supervised.
+ * the note. Nothing available at all = Ask first.
  */
 export function resolveStartMode(input: {
   prefs: WorkZoneUserPreferences | undefined;
@@ -74,10 +76,10 @@ export function resolveStartMode(input: {
   const { prefs, picked, options, optionsFinal } = input;
   const isAvailable = (mode: PermissionMode) => options.some((o) => o.value === mode && o.available);
   if (picked && isAvailable(picked)) return { mode: picked, note: null, remember: true };
-  if (!optionsFinal) return SUPERVISED;
+  if (!optionsFinal) return ASK_FIRST;
 
   const available = options.filter((o) => o.available);
-  if (available.length === 0) return SUPERVISED;
+  if (available.length === 0) return ASK_FIRST;
   const preferred = prefs ? preferredPermissionMode(prefs) : "default";
   if (isAvailable(preferred)) return { mode: preferred, note: null, remember: !!prefs };
 
