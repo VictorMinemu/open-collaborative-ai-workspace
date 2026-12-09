@@ -49,6 +49,9 @@ interface Harness {
     tokenState: "valid" | "revoked" | "unreachable";
     paired: { serverUrl?: string; deviceName?: string; webUrl?: string };
     registered: Set<string>;
+    /** 07.22: the stored projects folder (null = none) and this install's host kind. */
+    projectsRoot: string | null;
+    host: "desktop" | "service" | null;
   };
 }
 
@@ -63,6 +66,8 @@ function harness(over: Partial<SetupDeps> & { answers?: string[]; doctorFails?: 
     tokenState: "valid",
     paired: {},
     registered: new Set(),
+    projectsRoot: null,
+    host: null,
   };
   const deps: SetupDeps = {
     home: HOME,
@@ -148,6 +153,16 @@ function harness(over: Partial<SetupDeps> & { answers?: string[]; doctorFails?: 
       return report(over.doctorFails ?? 0);
     },
     daemonStatus: async () => null,
+    projectsRoot: {
+      hostKind: async () => state.host,
+      configured: async () => state.projectsRoot !== null,
+      set: async (dir) => {
+        calls.push(`projectsRoot.set ${dir}`);
+        if (dir.startsWith(HOME)) return { ok: false, reason: "forbidden" };
+        state.projectsRoot = dir;
+        return { ok: true, root: dir };
+      },
+    },
     ...over,
   };
   return { deps, calls, stdout, stderr, prompts, state };
@@ -178,6 +193,13 @@ describe("parseSetupArgs (07.12-08, D-02)", () => {
       ]),
     ).toEqual({ yes: true, server: SERVER, name: "rack-1", projects: ["a", "b"], service: "none" });
     expect(parseSetupArgs([])).toEqual({ yes: false, projects: [] });
+    expect(parseSetupArgs(["--projects-root", "/srv/ocw-projects"])).toEqual({
+      yes: false,
+      projects: [],
+      projectsRoot: "/srv/ocw-projects",
+    });
+    expect(parseSetupArgs(["--projects-root=~/p"]).projectsRoot).toBe("~/p");
+    expect(() => parseSetupArgs(["--projects-root"])).toThrow(/--projects-root needs a value/);
   });
 
   it("refuses unknown flags, missing values and bad service kinds", () => {
@@ -272,6 +294,56 @@ describe("runSetup --yes … --service none (07.12-08 tracer, D-02, D-06, PD-13)
     });
     expect(await runSetup(flagsArgs(), h.deps)).toBe(1);
     expect(h.stderr.join("\n")).toContain("path does not exist");
+  });
+});
+
+describe("runSetup: the projects folder (07.22-05, D-04, D-12)", () => {
+  it("--projects-root stores it after the projects and before the service, with one fixed line", async () => {
+    const h = harness();
+    const code = await runSetup(flagsArgs({ projectsRoot: "/srv/ocw-projects" }), h.deps);
+    expect(code).toBe(0);
+    expect(h.calls).toEqual([
+      "token",
+      `pair ${SERVER} rack-1`,
+      `add ${USER_HOME}/repo`,
+      "projectsRoot.set /srv/ocw-projects",
+      "doctor",
+    ]);
+    expect(h.stdout).toContain("Project creation is on for this device.");
+    expect(h.stdout.join("\n")).not.toContain("/srv/ocw-projects");
+  });
+
+  it("--yes on a service install without the flag stores ~/ocw-projects; never over a configured one", async () => {
+    const h = harness();
+    h.state.host = "service";
+    expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
+    expect(h.calls).toContain(`projectsRoot.set ${USER_HOME}/ocw-projects`);
+    h.calls.length = 0;
+    expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
+    expect(h.calls.some((c) => c.startsWith("projectsRoot.set"))).toBe(false);
+  });
+
+  it("a desktop or unknown install without the flag stores nothing (the desktop default applies)", async () => {
+    for (const host of ["desktop", null] as const) {
+      const h = harness();
+      h.state.host = host;
+      expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
+      expect(h.calls.some((c) => c.startsWith("projectsRoot.set"))).toBe(false);
+    }
+    // Without --yes nothing is stored either, whatever the host.
+    const h = harness();
+    h.state.host = "service";
+    expect(await runSetup(flagsArgs({ yes: false }), h.deps)).toBe(0);
+    expect(h.calls.some((c) => c.startsWith("projectsRoot.set"))).toBe(false);
+  });
+
+  it("a refused folder stops setup (exit 1) with its fixed sentence, before the service and the doctor", async () => {
+    const h = harness();
+    const code = await runSetup(flagsArgs({ projectsRoot: `${HOME}/projects`, service: "user" }), h.deps);
+    expect(code).toBe(1);
+    expect(h.stderr.join("\n")).toContain("That folder cannot hold projects");
+    expect(h.calls).not.toContain("doctor");
+    expect(h.calls.some((c) => c.startsWith("service."))).toBe(false);
   });
 });
 

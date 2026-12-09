@@ -19,6 +19,11 @@
 //                                  content may run Full access sessions here); honoured by the server only for a
 //                                  headless service daemon. Writes runtime.json and asks a running daemon to reload
 //                                  it. OCW_ISOLATED_SERVER overrides it per process.
+//   ocw-runtime projects-root [<dir>|off|status]
+//                                  07.22 (D-04): the folder members' new projects are created in (local only; the
+//                                  path never leaves this machine). `<dir>` creates it 0700 when its parent exists,
+//                                  checks it and writes runtime.json; `off` clears it; alone, prints whether project
+//                                  creation is set up. A running daemon is asked to reload. OCW_PROJECTS_ROOT wins.
 //   ocw-runtime browser on|off|status
 //                                  07.13 (D-10, PD-27): the device owner's Work Zone browser opt-in (default off);
 //                                  writes runtime.json and asks a running daemon to reload it. OCW_ALLOW_BROWSER
@@ -34,7 +39,7 @@
 //                                  organization's); writes runtime.json and asks a running daemon to reload it.
 //                                  OCW_RUNTIME_UPDATES overrides it per process.
 //   ocw-runtime setup [--server <url>] [--name <name>] [--project <dir>]… [--service user|system|none]
-//                     [--user-name <account>] [--yes]
+//                     [--user-name <account>] [--projects-root <dir>] [--yes]
 //                                  07.12 (D-02): pair, register repositories, install the service, run the doctor and
 //                                  print the Settings › Devices link. Prompts only on a terminal; safe to re-run.
 //   ocw-runtime service install|uninstall|status|logs|restart [--system --user-name <account>]
@@ -99,6 +104,7 @@ import { createLogger, errorMessage, silentLogger } from "./logger.js";
 import { publicInstallFields, resolveInstall } from "./maintenance/install-method.js";
 import { PairingCancelledError, pairByDeviceCode } from "./pair.js";
 import { assertProjectDirAllowed, noGitNotice } from "./project-dir.js";
+import { PROJECTS_ROOT_REFUSAL_SENTENCES, projectsRootStatus, setProjectsRoot } from "./projects-root.js";
 import { createShutdownGuard, selfUpdateExit, stopSignal } from "./service/hand-over.js";
 import { defaultServiceDeps, serviceCommand } from "./service/index.js";
 import { applyServiceEnv } from "./service-env.js";
@@ -224,6 +230,55 @@ async function isolatedServer(sub: string | undefined): Promise<void> {
     daemon: mark.daemon,
   };
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+}
+
+/**
+ * 07.22 (D-04, D-12) `projects-root [<dir>|off|status]`: local only (no server call); the server only ever learns
+ * "set up / not set up" from the daemon. Fixed sentences, never the path (T-07.22-05-02). A refused folder prints its
+ * reason on stderr and exits 1, writing nothing.
+ */
+async function projectsRoot(arg: string | undefined): Promise<void> {
+  const home = ocwHome();
+  const userHome = homedir();
+  if (arg !== undefined && arg !== "status") {
+    const result = await setProjectsRoot(home, arg === "off" ? null : arg, { userHome });
+    if (!result.ok) {
+      process.stderr.write(`${PROJECTS_ROOT_REFUSAL_SENTENCES[result.reason]}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      const res = await controlRequest(controlSocketPath(home), { cmd: "reloadConfig" });
+      if (!res.ok) throw new Error(res.error ?? "request failed");
+    } catch (err) {
+      if (!daemonDown(err)) throw err;
+    }
+    process.stdout.write(
+      result.root === null
+        ? "Project creation is off for this device.\n"
+        : "Project creation is on for this device.\n",
+    );
+    if (process.env.OCW_PROJECTS_ROOT?.trim()) {
+      process.stderr.write("Note: OCW_PROJECTS_ROOT in the runtime's environment overrides runtime.json.\n");
+    }
+    return;
+  }
+  const state = await projectsRootStatus({
+    config: await loadConfig(home),
+    env: process.env,
+    host: await resolveHostKind({ env: process.env, home, entry: process.argv[1] }),
+    home: userHome,
+    ocwHome: home,
+  });
+  const line =
+    state.state === "set_up"
+      ? state.source === "env"
+        ? "Project creation: set up (set by OCW_PROJECTS_ROOT)"
+        : "Project creation: set up"
+      : state.state === "off"
+        ? "Project creation is off: run `ocw-runtime projects-root <dir>`"
+        : `Project creation is off: ${PROJECTS_ROOT_REFUSAL_SENTENCES[state.reason]}`;
+  process.stdout.write(`${line}\n`);
 }
 
 const BROWSER_USAGE = "usage: ocw-runtime browser on|off|status|install [--from-zip <zip>]";
@@ -844,6 +899,8 @@ async function main(argv: string[]): Promise<void> {
       return fullAccess(rest[0]);
     case "isolated-server":
       return isolatedServer(rest[0]);
+    case "projects-root":
+      return projectsRoot(rest[0]);
     case "browser":
       return browserCommand(rest);
     case "updates":

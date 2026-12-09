@@ -166,6 +166,30 @@ describe("Isolated server mark (07.16, D-19)", () => {
   });
 });
 
+describe("projects section of runtime.json (07.22, D-04, D-19)", () => {
+  it("parses a config without projects (defaults) and with a root and a cap", async () => {
+    expect((await loadConfig(home(), {})).projects).toEqual({ maxPerTeam: 200, cloneMaxBytes: 1024 ** 3 });
+    expect(
+      RuntimeConfigSchema.parse({ projects: { root: "/srv/ocw-projects", maxPerTeam: 50 } }).projects,
+    ).toEqual({
+      root: "/srv/ocw-projects",
+      maxPerTeam: 50,
+      cloneMaxBytes: 1024 ** 3,
+    });
+  });
+
+  it("refuses a cap of 0 or above 10000 and a clone size above 8 GiB", () => {
+    expect(RuntimeConfigSchema.safeParse({ projects: { maxPerTeam: 0 } }).success).toBe(false);
+    expect(RuntimeConfigSchema.safeParse({ projects: { maxPerTeam: 10001 } }).success).toBe(false);
+    expect(RuntimeConfigSchema.safeParse({ projects: { maxPerTeam: 10000 } }).success).toBe(true);
+    expect(RuntimeConfigSchema.safeParse({ projects: { cloneMaxBytes: 8 * 1024 ** 3 + 1 } }).success).toBe(
+      false,
+    );
+    expect(RuntimeConfigSchema.safeParse({ projects: { cloneMaxBytes: 8 * 1024 ** 3 } }).success).toBe(true);
+    expect(RuntimeConfigSchema.safeParse({ projects: { root: "x".repeat(4097) } }).success).toBe(false);
+  });
+});
+
 describe("Browser opt-in on this device (07.13, D-10, PD-18, PD-27)", () => {
   it("is off by default; on from the file; OCW_ALLOW_BROWSER wins; the sandbox is on unless the owner says container", async () => {
     expect(resolveBrowser({}, {})).toEqual({ optIn: false, source: "default", sandbox: "on" });

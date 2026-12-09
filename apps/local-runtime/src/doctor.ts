@@ -43,6 +43,7 @@ import {
   ProjectRegistry,
   type RuntimeConfig,
   resolveBrowser,
+  resolveHostKind,
   resolveRuntimeUpdates,
 } from "./config.js";
 import { controlRequest, controlSocketPath } from "./control-socket.js";
@@ -52,6 +53,11 @@ import { isGitRepo } from "./git.js";
 import { installedBundlePath, type RuntimeInstallInfo, readInstallInfo } from "./install-info.js";
 import { errorMessage } from "./logger.js";
 import { readSelfUpdateMarker, type SelfUpdateMarker } from "./maintenance/self-update.js";
+import {
+  PROJECTS_ROOT_REFUSAL_SENTENCES,
+  type ProjectsRootState,
+  projectsRootStatus,
+} from "./projects-root.js";
 import { contain, redact } from "./sanitize.js";
 import type { ServiceEnvSummary, ServiceStatus } from "./service/types.js";
 
@@ -71,6 +77,7 @@ export const DOCTOR_CHECK_IDS = [
   "browser",
   "git",
   "projects",
+  "project-creation",
   "updates",
   "service-env",
 ] as const;
@@ -200,6 +207,8 @@ export interface DoctorDeps {
   appArmorFix: (executable: string) => Promise<string | null>;
   /** Whether this daemon runs in a container (`/.dockerenv` or `/run/.containerenv`, PD-18). */
   inContainer: () => boolean;
+  /** 07.22 (D-04): whether this device has a usable projects folder (`projectsRootStatus`); never its path. */
+  projectsRoot: () => Promise<ProjectsRootState>;
 }
 
 // ---------------------------------------------------------------- the checks
@@ -746,6 +755,34 @@ async function checkProjects(ctx: Context): Promise<Finding> {
   return ok(`${projects.length} registered: ${projects.map(listed).join(", ")}`);
 }
 
+const PROJECTS_ROOT_COMMAND = "`ocw-runtime projects-root <dir>`";
+
+/**
+ * 07.22 (D-04, D-12, T-07.22-05-02): whether members can create project folders here from the web. Only the state is
+ * printed, never the folder (the operator knows it; this output may be pasted into a support channel).
+ */
+async function checkProjectCreation(ctx: Context): Promise<Finding> {
+  const s = await ctx.deps.projectsRoot();
+  if (s.state === "set_up") {
+    return ok(
+      s.source === "env" ? "Project creation: set up (set by OCW_PROJECTS_ROOT)" : "Project creation: set up",
+    );
+  }
+  if (s.state === "off") {
+    return warn(
+      `Project creation is off: run ${PROJECTS_ROOT_COMMAND}`,
+      "Members create project folders on this device from the web once it has a projects folder (see SERVER.md)",
+    );
+  }
+  const fix =
+    s.source === "env"
+      ? "Fix OCW_PROJECTS_ROOT in the runtime's environment (or ~/.ocw/service.env), then restart it"
+      : s.source === "desktop-default"
+        ? `Choose a folder in the desktop app › Runtime › Projects folder…, or run ${PROJECTS_ROOT_COMMAND}`
+        : `Pick another folder with ${PROJECTS_ROOT_COMMAND}, or turn creation off with \`ocw-runtime projects-root off\``;
+  return warn(PROJECTS_ROOT_REFUSAL_SENTENCES[s.reason], fix);
+}
+
 async function checkUpdates(ctx: Context): Promise<Finding> {
   const status = await ctx.daemon().catch(() => null);
   let level: RuntimeUpdatesLevel;
@@ -829,6 +866,7 @@ const CHECKS: ReadonlyArray<readonly [DoctorCheckId, CheckFn]> = [
   ["browser", checkBrowser],
   ["git", checkGit],
   ["projects", checkProjects],
+  ["project-creation", checkProjectCreation],
   ["updates", checkUpdates],
   ["service-env", checkServiceEnv],
 ];
@@ -1024,6 +1062,14 @@ export function createDoctorDeps(
     osRelease: async () => (process.platform === "linux" ? readOsRelease() : null),
     appArmorFix: async (exe) => (process.platform === "linux" ? appArmorFixLine(exe) : null),
     inContainer: () => existsSync("/.dockerenv") || existsSync("/run/.containerenv"),
+    projectsRoot: async () =>
+      projectsRootStatus({
+        config: await config(),
+        env,
+        host: await resolveHostKind({ env, home, entry: process.argv[1] }),
+        home: probes.homeDir?.() ?? homedir(),
+        ocwHome: home,
+      }),
   };
   return { ...base, ...probes };
 }

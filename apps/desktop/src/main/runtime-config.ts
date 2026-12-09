@@ -1,13 +1,17 @@
 // The Local Runtime daemon's own config file (`<OCW_HOME>/runtime.json`) as far as the desktop app touches it: the
 // device owner's Full access opt-in (ADR-0012, P-12), runtime updates level (07.11, D-02) and browser opt-in (07.13,
-// D-10, PD-27). Only the main process writes it, from the Runtime menu (Full access and the browser after a native
-// confirmation); the web origin and the preload API can
+// D-10, PD-27) and projects folder (07.22, D-04: where members' new projects are created; the path stays on this
+// computer). Only the main process writes it, from the Runtime menu (Full access and the browser after a native
+// confirmation, the projects folder from a native folder chooser); the web origin and the preload API can
 // never change it. The daemon picks the change up on the `reloadConfig` control request (no restart). No Electron
 // imports (unit-tested).
 
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { constants } from "node:fs";
+import { access, chmod, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { DesktopRuntimeUpdatesLevel } from "../shared/ipc";
+import { refusalReason } from "../shared/project-path";
 
 const FILE = "runtime.json";
 
@@ -71,10 +75,65 @@ export async function writeDaemonBrowser(ocwHome: string, on: boolean): Promise<
   await patchSection(ocwHome, "browser", { optIn: on === true });
 }
 
+/** 07.22 (D-04): the projects folder as runtime.json says it (null when the file or the key is missing). */
+export async function readDaemonProjectsRoot(ocwHome: string): Promise<string | null> {
+  const config = await readObject(ocwHome);
+  const projects = config.projects as { root?: unknown } | undefined;
+  return typeof projects?.root === "string" && projects.root.trim() !== "" ? projects.root : null;
+}
+
+/**
+ * 07.22 (D-04): sets `projects.root` atomically (temp file + rename, mode 0600), keeping `projects.maxPerTeam` and every
+ * other key. The caller checks the folder first (`checkProjectsFolder`); the daemon checks it again before using it.
+ */
+export async function writeDaemonProjectsRoot(ocwHome: string, dir: string): Promise<void> {
+  await patchSection(ocwHome, "projects", { root: dir });
+}
+
+export type ProjectsFolderCheck = { ok: true; root: string } | { ok: false; error: string };
+
+const FOLDER_FORBIDDEN =
+  "That folder cannot hold projects: pick a dedicated folder, not your home folder, a system folder, OCW state or ~/Library.";
+
+/**
+ * 07.22 (D-04, T-07.22-05-01): whether a picked folder may be the projects folder, the daemon's rule
+ * (`checkProjectsRoot` in the Local Runtime): not home, not containing it, not a system root, not OCW state or
+ * ~/Library, before and after resolving symlinks; an existing folder this user can write to. Fixed sentences, no path.
+ */
+export async function checkProjectsFolder(
+  picked: string,
+  opts: { home?: string; forbidden?: string[] } = {},
+): Promise<ProjectsFolderCheck> {
+  const userHome = resolve(opts.home ?? homedir());
+  const realHome = await realpath(userHome).catch(() => userHome);
+  const forbidden = [join(userHome, ".ocw"), ...(opts.forbidden ?? []).map((f) => resolve(f))];
+  const realForbidden = await Promise.all(forbidden.map((f) => realpath(f).catch(() => f)));
+  const abs = resolve(picked);
+  if (refusalReason(abs, userHome, forbidden) !== null) return { ok: false, error: FOLDER_FORBIDDEN };
+  let real: string;
+  try {
+    real = await realpath(abs);
+  } catch {
+    return { ok: false, error: "That folder does not exist." };
+  }
+  if (refusalReason(real, realHome, realForbidden) !== null) return { ok: false, error: FOLDER_FORBIDDEN };
+  if (!(await stat(real)).isDirectory()) {
+    return { ok: false, error: "That path is not a folder: pick a folder for projects." };
+  }
+  const writable = await access(real, constants.W_OK | constants.X_OK).then(
+    () => true,
+    () => false,
+  );
+  if (!writable) {
+    return { ok: false, error: "This computer cannot write to that folder: pick a folder you can write to." };
+  }
+  return { ok: true, root: real };
+}
+
 /** Merges `patch` into one object section of runtime.json; a malformed file is never overwritten. */
 async function patchSection(
   ocwHome: string,
-  section: "fullAccess" | "runtimeUpdates" | "browser",
+  section: "fullAccess" | "runtimeUpdates" | "browser" | "projects",
   patch: Record<string, unknown>,
 ): Promise<void> {
   await mkdir(ocwHome, { recursive: true, mode: 0o700 });

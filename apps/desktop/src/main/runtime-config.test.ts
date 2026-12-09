@@ -1,13 +1,26 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  checkProjectsFolder,
   readDaemonBrowser,
   readDaemonFullAccess,
+  readDaemonProjectsRoot,
   readDaemonRuntimeUpdates,
   writeDaemonBrowser,
   writeDaemonFullAccess,
+  writeDaemonProjectsRoot,
   writeDaemonRuntimeUpdates,
 } from "./runtime-config";
 
@@ -165,5 +178,101 @@ describe("daemon runtime.json browser opt-in (07.13, D-10, PD-27)", () => {
     await expect(writeDaemonBrowser(broken, true)).rejects.toThrow(/runtime\.json/);
     await expect(readDaemonBrowser(broken)).rejects.toThrow(/runtime\.json/);
     expect(readFileSync(join(broken, "runtime.json"), "utf8")).toBe("{ broken");
+  });
+});
+
+describe("daemon runtime.json projects folder (07.22, D-04)", () => {
+  it("is null when the file or the key is missing (or the value is not a string)", async () => {
+    const h = home();
+    expect(await readDaemonProjectsRoot(h)).toBeNull();
+    writeFileSync(join(h, "runtime.json"), JSON.stringify({ projects: { maxPerTeam: 50 } }));
+    expect(await readDaemonProjectsRoot(h)).toBeNull();
+    writeFileSync(join(h, "runtime.json"), JSON.stringify({ projects: { root: 42 } }));
+    expect(await readDaemonProjectsRoot(h)).toBeNull();
+  });
+
+  it("writes projects.root atomically (0600), keeping projects.maxPerTeam and every other key", async () => {
+    const h = home();
+    const file = join(h, "runtime.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        serverUrl: "https://ocw.example.com",
+        fullAccess: { optIn: true },
+        projects: { maxPerTeam: 50 },
+      }),
+      { mode: 0o644 },
+    );
+    await writeDaemonProjectsRoot(h, "/Users/ada/OCW Projects");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      serverUrl: "https://ocw.example.com",
+      fullAccess: { optIn: true },
+      projects: { maxPerTeam: 50, root: "/Users/ada/OCW Projects" },
+    });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(await readDaemonProjectsRoot(h)).toBe("/Users/ada/OCW Projects");
+  });
+
+  it("creates the file when missing; never overwrites a malformed one", async () => {
+    const h = join(home(), "nested-ocw-home");
+    await writeDaemonProjectsRoot(h, "/srv/p");
+    expect(JSON.parse(readFileSync(join(h, "runtime.json"), "utf8"))).toEqual({
+      projects: { root: "/srv/p" },
+    });
+    const broken = home();
+    writeFileSync(join(broken, "runtime.json"), "{ broken");
+    await expect(writeDaemonProjectsRoot(broken, "/srv/p")).rejects.toThrow(/runtime\.json/);
+    await expect(readDaemonProjectsRoot(broken)).rejects.toThrow(/runtime\.json/);
+    expect(readFileSync(join(broken, "runtime.json"), "utf8")).toBe("{ broken");
+  });
+});
+
+describe("checkProjectsFolder: the folder picked in Runtime › Projects folder… (07.22, D-04, T-07.22-05-01)", () => {
+  function userHome(): string {
+    const d = realpathSync(home());
+    return d;
+  }
+
+  it("accepts a writable folder and returns its real path, also through a symlink", async () => {
+    const h = userHome();
+    const root = join(h, "OCW Projects");
+    mkdirSync(root);
+    expect(await checkProjectsFolder(root, { home: h })).toEqual({ ok: true, root });
+    symlinkSync(root, join(h, "link"));
+    expect(await checkProjectsFolder(join(h, "link"), { home: h })).toEqual({ ok: true, root });
+  });
+
+  it("refuses home, a parent of it, the system root, OCW state, ~/Library, a file, a read-only or missing folder", async () => {
+    const h = userHome();
+    const ocw = join(h, ".ocw");
+    mkdirSync(join(ocw, "p"), { recursive: true });
+    mkdirSync(join(h, "Library", "x"), { recursive: true });
+    for (const p of [h, join(h, ".."), "/", join(ocw, "p"), join(h, "Library", "x")]) {
+      const r = await checkProjectsFolder(p, { home: h, forbidden: [ocw] });
+      expect(r.ok, p).toBe(false);
+      if (!r.ok) expect(r.error).toContain("cannot hold projects");
+    }
+    symlinkSync(h, join(h, "to-home"));
+    expect((await checkProjectsFolder(join(h, "to-home"), { home: h })).ok).toBe(false);
+    writeFileSync(join(h, "file"), "x");
+    expect(await checkProjectsFolder(join(h, "file"), { home: h })).toEqual({
+      ok: false,
+      error: "That path is not a folder: pick a folder for projects.",
+    });
+    const ro = join(h, "ro");
+    mkdirSync(ro);
+    chmodSync(ro, 0o500);
+    try {
+      expect(await checkProjectsFolder(ro, { home: h })).toEqual({
+        ok: false,
+        error: "This computer cannot write to that folder: pick a folder you can write to.",
+      });
+    } finally {
+      chmodSync(ro, 0o700);
+    }
+    expect(await checkProjectsFolder(join(h, "missing"), { home: h })).toEqual({
+      ok: false,
+      error: "That folder does not exist.",
+    });
   });
 });
