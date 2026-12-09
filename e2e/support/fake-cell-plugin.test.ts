@@ -17,8 +17,8 @@ import { type FakeDeviceAuthServer, startFakeDeviceAuthServer } from "./fake-dev
  * 07.8-08: the fake cell's confined tool calls, against a stub Agent Channel. A success renders the result; a refusal
  * renders `refused (<code>)` only for a code of the contract's `SandboxRefusal` / `BrowserRefusal` enums.
  * 07.7-10: `ocw_consult_agent` posts to `/consultations` (self-validated, never `/tool-calls`) and relays the server's
- * sentence; `autoDone` reports `POST /turns/:eventId/done` only for turns that can belong to a chain; `holdAgents` never
- * answers for the listed bots.
+ * sentence; `autoDone` reports `POST /turns/:eventId/done` for every answered turn (07.23-31, like the plugin since
+ * 07.23-06); `holdAgents` never answers for the listed bots.
  * 07.15-09: `ocw_attachment_read` posts the turn's ids and the file id to `/attachments/read` and renders text, image
  * or refusal; `{{attachment:N}}` in a directive's argument becomes the turn's N-th listed file id (an index outside the
  * list is never sent); the ` [attachments: …]` suffix appears only on turns that list files.
@@ -229,7 +229,7 @@ describe("FakeCellPlugin consults (07.7-10)", () => {
     expect(since(from)).toEqual([]);
   });
 
-  it("autoDone reports done after the reply of a chain-capable turn (offered the tool, carrying origin, or a consult reply), never for another turn", async () => {
+  it("autoDone reports done after the reply of every turn (offered the tool, carrying origin, a consult reply or a plain mention)", async () => {
     const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
     answers["/agent-channel/v1/consultations"] = [200, SENT];
     // Offered the tool: the consult, the reply, then done (replied).
@@ -296,13 +296,18 @@ describe("FakeCellPlugin consults (07.7-10)", () => {
     expect(seen.at(-2)?.body).toMatchObject({ inReplyToMessageId: "m-answer", eventId: reply.eventId });
     expect(String(seen.at(-2)?.body.text)).toContain("Asked by Bea");
 
-    // A plain mention (no consult tool, no origin): no done, as before.
+    // 07.23-31 (R7, the plugin since 07.23-06): a plain mention (no consult tool, no origin) reports done too.
     from = seen.length;
     await cell.onEvent(
       "agent.mention.v1",
       asEvent(archieTurn({ eventId: "00000000-0000-4000-8000-0000000000e5", turn: { tools: [] } })),
     );
-    expect(since(from)).toEqual(["/agent-channel/v1/typing", "/agent-channel/v1/messages"]);
+    expect(since(from)).toEqual([
+      "/agent-channel/v1/typing",
+      "/agent-channel/v1/messages",
+      "/agent-channel/v1/turns/00000000-0000-4000-8000-0000000000e5/done",
+    ]);
+    expect(seen.at(-1)?.body).toEqual({ agentId: asked.agent.id, outcome: "replied" });
   });
 
   it("holdAgents never answers (nor reports done) for the listed bots; without autoDone nothing reports done", async () => {
@@ -2063,5 +2068,376 @@ describe("FakeCellPlugin account pool profiles (07.18-16, PD-12, E14, E15)", () 
     expect(cell.revokes.at(-1)).toEqual({ provider: "openai-codex", profileIds: null });
     expect(cell.revoked).toEqual(["openai-codex"]);
     expect(cell.credentials.has("openai-codex")).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------- 07.23-31: agent chats, ocw_chat_open and Stop
+
+const OWNER_ID = "00000000-0000-4000-8000-000000000011";
+const NOVA = { id: "00000000-0000-4000-8000-0000000000a9", handle: "nova", displayName: "Nova" };
+const AGENT_CHAT = "00000000-0000-4000-8000-0000000000c9";
+const CHAT_MSG = "00000000-0000-4000-8000-0000000000d7";
+const OPENED = "00000000-0000-4000-8000-0000000000ca";
+const CHATS_OPEN = "/agent-channel/v1/chats/open";
+/** The plugin's `chatOpenKey("Q1 launch plan", "Here is the plan.")` (apps/openclaw-channel/src/chat-open-tool.ts). */
+const PLAN_KEY = "c-fb377e869ad04170f1a5310b5c502864";
+
+/** Nova (Víctor's personal agent) asked in one of Víctor's agent chats (D-02): flat, its own conversation. */
+const novaTurn = (over: Record<string, unknown> = {}) =>
+  ({
+    eventId: "00000000-0000-4000-8000-0000000000e9",
+    seq: 1,
+    agent: NOVA,
+    conversation: { id: AGENT_CHAT, kind: "agent_chat", name: null },
+    thread: { rootMessageId: CHAT_MSG },
+    message: { id: CHAT_MSG, text: "Plan Q1", author: { kind: "user", id: OWNER_ID, displayName: "Víctor" } },
+    threadHistory: [],
+    roster: [],
+    turn: { tools: ["ocw_chat_open", "web_search"] },
+    ...over,
+  }) as unknown as MentionPayload;
+
+/** Adds request-decided answers for one test and removes them after it. */
+async function withRoutes(added: Route[], run: () => Promise<void>) {
+  routes.push(...added);
+  try {
+    await run();
+  } finally {
+    for (const r of added) routes.splice(routes.indexOf(r), 1);
+  }
+}
+
+const stopFrame = (seq: number, eventId: string, agentId: string) =>
+  asEvent({ seq, type: "agent.turn_stop.v1", eventId, agentId });
+
+describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-03, D-09)", () => {
+  it("an agent_chat mention is answered flat in that chat, typing names the turn, and autoDone reports it done", async () => {
+    const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
+    const m = novaTurn({ turn: { tools: [] } });
+    const from = seen.length;
+    await cell.onEvent("agent.mention.v1", asEvent(m));
+    expect(seen.slice(from)).toEqual([
+      {
+        path: "/agent-channel/v1/typing",
+        body: { agentId: NOVA.id, conversationId: AGENT_CHAT, threadRootMessageId: null, eventId: m.eventId },
+      },
+      {
+        path: "/agent-channel/v1/messages",
+        body: expect.objectContaining({
+          agentId: NOVA.id,
+          conversationId: AGENT_CHAT,
+          threadRootMessageId: null,
+          inReplyToMessageId: CHAT_MSG,
+          eventId: m.eventId,
+        }),
+      },
+      {
+        path: `/agent-channel/v1/turns/${m.eventId}/done`,
+        body: { agentId: NOVA.id, outcome: "replied" },
+      },
+    ]);
+
+    // A channel thread keeps its root; its typing names its turn too.
+    const t = archieTurn({ eventId: "00000000-0000-4000-8000-0000000000eb", turn: { tools: [] } });
+    const next = seen.length;
+    await cell.onEvent("agent.mention.v1", asEvent(t));
+    expect(seen[next]?.body).toEqual({
+      agentId: t.agent.id,
+      conversationId: t.conversation.id,
+      threadRootMessageId: t.thread.rootMessageId,
+      eventId: t.eventId,
+    });
+    expect(seen[next + 1]?.body).toMatchObject({ threadRootMessageId: t.thread.rootMessageId });
+  });
+
+  it("[[call ocw_chat_open …]] posts exactly the plugin's body to /chats/open and replies `Opened chat «title».`", async () => {
+    const opened: Route = (method, url) =>
+      method === "POST" && url === CHATS_OPEN
+        ? [200, { ok: true, conversationId: OPENED, created: true }]
+        : undefined;
+    await withRoutes([opened], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
+      const m = novaTurn({
+        message: {
+          id: CHAT_MSG,
+          text: 'Sure. [[call ocw_chat_open {"title":" Q1 launch plan ","emoji":"target","message":"Here is the plan."}]]',
+          author: { kind: "user", id: OWNER_ID, displayName: "Víctor" },
+        },
+      });
+      const from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+      expect(since(from)).toEqual([
+        CHATS_OPEN,
+        "/agent-channel/v1/typing",
+        "/agent-channel/v1/messages",
+        `/agent-channel/v1/turns/${m.eventId}/done`,
+      ]);
+      const sent = {
+        eventId: m.eventId,
+        agentId: NOVA.id,
+        key: PLAN_KEY,
+        title: "Q1 launch plan",
+        emoji: "target",
+        message: "Here is the plan.",
+      };
+      expect(seen[from]?.body).toEqual(sent);
+      expect(String(seen[from + 2]?.body.text)).toMatch(
+        /^Tool ocw_chat_open: Opened chat «Q1 launch plan»\. \[turn tools: /u,
+      );
+      expect(cell.chatOpenRequests).toEqual([
+        { eventId: m.eventId, sent, status: 200, body: { ok: true, conversationId: OPENED, created: true } },
+      ]);
+    });
+  });
+
+  it("a refusal reads the contracts' sentence (or `refused (<code>)` for an error); bad params and an unoffered tool are never sent", async () => {
+    let answer: [number, unknown] = [
+      200,
+      { ok: false, code: "cap_reached", sentence: "something the model never reads" },
+    ];
+    const open: Route = (method, url) => (method === "POST" && url === CHATS_OPEN ? answer : undefined);
+    await withRoutes([open], async () => {
+      const call = (args: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+        plugin.simulateToolCalls(novaTurn(over), [{ tool: "ocw_chat_open", args }]);
+      expect(await call({ title: "Q1", message: "Hi" })).toEqual([
+        "Tool ocw_chat_open: You already opened 20 chats today. Continue in this chat instead.",
+      ]);
+      answer = [404, { error: { code: "unknown_turn", message: "x" } }];
+      expect(await call({ title: "Q1", message: "Hi" })).toEqual([
+        "Tool ocw_chat_open: refused (unknown_turn)",
+      ]);
+
+      // An emoji outside the list is left out (the chat gets its default), like the plugin.
+      answer = [200, { ok: true, conversationId: OPENED, created: false }];
+      expect(await call({ title: "Q1", emoji: "🎯", message: "Hi" })).toEqual([
+        "Tool ocw_chat_open: Opened chat «Q1».",
+      ]);
+      expect(seen.at(-1)?.body).not.toHaveProperty("emoji");
+
+      const from = seen.length;
+      expect(await call({ title: "Q1", message: "Hi", userId: "u2" })).toEqual([
+        "Tool ocw_chat_open: refused (extra_keys)",
+      ]);
+      expect(await call({ title: "  ", message: "Hi" })).toEqual([
+        "Tool ocw_chat_open: refused (bad_params)",
+      ]);
+      expect(await call({ title: "x".repeat(81), message: "Hi" })).toEqual([
+        "Tool ocw_chat_open: refused (bad_params)",
+      ]);
+      expect(await call({ title: "Q1" })).toEqual(["Tool ocw_chat_open: refused (bad_params)"]);
+      expect(await call({ title: "Q1", message: "Hi" }, { turn: { tools: [] } })).toEqual([
+        "Tool ocw_chat_open: not offered",
+      ]);
+      expect(since(from)).toEqual([]);
+    });
+  });
+
+  it("autoDone reports done for every answered turn: a run, a Work Zone wake and a denied card's reply", async () => {
+    const cell = new FakeCellPlugin({
+      apiUrl,
+      token: "cell-token",
+      autoReply: true,
+      autoDone: true,
+      replyOnDenied: true,
+    });
+    const run = fanOutRun({ turn: { tools: [] } });
+    let from = seen.length;
+    await cell.onEvent("agent.automation_run.v1", run);
+    expect(since(from)).toEqual([
+      "/agent-channel/v1/typing",
+      "/agent-channel/v1/messages",
+      `/agent-channel/v1/turns/${run.eventId}/done`,
+    ]);
+    expect(seen.at(-1)?.body).toEqual({ agentId: ATLAS_ID, outcome: "replied" });
+
+    const w = wake({ transition: "failed", summary: "The device went away." });
+    from = seen.length;
+    await cell.onEvent("agent.work_session.v1", w);
+    expect(since(from)).toEqual([
+      "/agent-channel/v1/typing",
+      "/agent-channel/v1/messages",
+      `/agent-channel/v1/turns/${WAKE_EVENT}/done`,
+    ]);
+
+    const denied = archieTurn({
+      eventId: "00000000-0000-4000-8000-0000000000ec",
+      turn: { tools: [] },
+      cardAction: { outcome: "denied", title: "Deploy", decidedBy: { displayName: "Sam" }, note: null },
+    });
+    from = seen.length;
+    await cell.onEvent("agent.card_action.v1", asEvent(denied));
+    expect(since(from)).toEqual([
+      "/agent-channel/v1/typing",
+      "/agent-channel/v1/messages",
+      `/agent-channel/v1/turns/${denied.eventId}/done`,
+    ]);
+
+    // Without autoDone nothing reports done (unchanged).
+    from = seen.length;
+    await new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true }).onEvent(
+      "agent.automation_run.v1",
+      run,
+    );
+    expect(since(from)).toEqual(["/agent-channel/v1/typing", "/agent-channel/v1/messages"]);
+  });
+
+  it("afterStop: a held turn types, then on agent.turn_stop.v1 tries one tool call and one post, records the answers and reports done stopped", async () => {
+    const m = novaTurn({ eventId: "00000000-0000-4000-8000-0000000000ed" });
+    const refusedCall: Route = (method, url, body) =>
+      method === "POST" && url === "/agent-channel/v1/tool-calls" && body.eventId === m.eventId
+        ? [200, { callId: null, allowed: false, reason: "turn_stopped" }]
+        : undefined;
+    const refusedPost: Route = (method, url, body) =>
+      method === "POST" && url === "/agent-channel/v1/messages" && body.eventId === m.eventId
+        ? [409, { error: { code: "turn_stopped", message: "This turn was stopped" } }]
+        : undefined;
+    await withRoutes([refusedCall, refusedPost], async () => {
+      const cell = new FakeCellPlugin({
+        apiUrl,
+        token: "cell-token",
+        autoReply: true,
+        holdAgents: new Set([NOVA.id]),
+        afterStop: true,
+      });
+      let from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+      // Held: typing on for the turn (so a person sees it working and can stop it), never a reply.
+      expect(seen.slice(from)).toEqual([
+        {
+          path: "/agent-channel/v1/typing",
+          body: {
+            agentId: NOVA.id,
+            conversationId: AGENT_CHAT,
+            threadRootMessageId: null,
+            eventId: m.eventId,
+          },
+        },
+      ]);
+
+      // A stop naming another bot, or a turn this cell does not hold, is a no-op.
+      from = seen.length;
+      await cell.onEvent("agent.turn_stop.v1", stopFrame(2, m.eventId, BEA.id));
+      await cell.onEvent("agent.turn_stop.v1", stopFrame(3, CHAT_MSG, NOVA.id));
+      expect(since(from)).toEqual([]);
+      expect(cell.stopProbes()).toEqual([]);
+
+      from = seen.length;
+      await cell.onEvent("agent.turn_stop.v1", stopFrame(4, m.eventId, NOVA.id));
+      expect(seen.slice(from)).toEqual([
+        {
+          path: "/agent-channel/v1/tool-calls",
+          body: { eventId: m.eventId, agentId: NOVA.id, tool: "ocw_chat_open", params: {} },
+        },
+        {
+          path: "/agent-channel/v1/messages",
+          body: {
+            agentId: NOVA.id,
+            conversationId: AGENT_CHAT,
+            threadRootMessageId: null,
+            inReplyToMessageId: CHAT_MSG,
+            eventId: m.eventId,
+            text: "Still working after the stop.",
+            idempotencyKey: `evt:${m.eventId}:after-stop`,
+          },
+        },
+        {
+          path: "/agent-channel/v1/typing",
+          body: {
+            agentId: NOVA.id,
+            conversationId: AGENT_CHAT,
+            threadRootMessageId: null,
+            eventId: m.eventId,
+            typing: false,
+          },
+        },
+        {
+          path: `/agent-channel/v1/turns/${m.eventId}/done`,
+          body: { agentId: NOVA.id, outcome: "stopped" },
+        },
+      ]);
+      expect(cell.stopProbes()).toEqual([
+        {
+          eventId: m.eventId,
+          agentId: NOVA.id,
+          toolCall: {
+            tool: "ocw_chat_open",
+            status: 200,
+            body: { callId: null, allowed: false, reason: "turn_stopped" },
+          },
+          post: { status: 409, body: { error: { code: "turn_stopped", message: "This turn was stopped" } } },
+        },
+      ]);
+      expect(cell.doneReports.at(-1)).toEqual({
+        eventId: m.eventId,
+        agentId: NOVA.id,
+        outcome: "stopped",
+        status: 204,
+      });
+      expect(cell.replies).toEqual([]);
+
+      // A second stop frame for the same turn (a replay) does nothing.
+      from = seen.length;
+      await cell.onEvent("agent.turn_stop.v1", stopFrame(5, m.eventId, NOVA.id));
+      expect(since(from)).toEqual([]);
+      expect(cell.stopProbes()).toHaveLength(1);
+    });
+  });
+
+  it("afterStop takes the tool and text to try; a held turn without it reports done stopped only with autoDone, and never types", async () => {
+    const m = novaTurn({ eventId: "00000000-0000-4000-8000-0000000000ee" });
+    const custom = new FakeCellPlugin({
+      apiUrl,
+      token: "cell-token",
+      autoReply: true,
+      holdAgents: new Set([NOVA.id]),
+      afterStop: { tool: "web_search", text: "Late answer." },
+    });
+    await custom.onEvent("agent.mention.v1", asEvent(m));
+    let from = seen.length;
+    await custom.onEvent("agent.turn_stop.v1", stopFrame(2, m.eventId, NOVA.id));
+    expect(seen[from]?.body).toMatchObject({ tool: "web_search" });
+    expect(seen[from + 1]?.body).toMatchObject({ text: "Late answer." });
+    expect(custom.stopProbes()[0]?.toolCall.tool).toBe("web_search");
+
+    const done = new FakeCellPlugin({
+      apiUrl,
+      token: "cell-token",
+      autoReply: true,
+      autoDone: true,
+      holdAgents: new Set([NOVA.id]),
+    });
+    from = seen.length;
+    await done.onEvent("agent.mention.v1", asEvent(m));
+    expect(since(from)).toEqual([]);
+    await done.onEvent("agent.turn_stop.v1", stopFrame(2, m.eventId, NOVA.id));
+    expect(since(from)).toEqual([`/agent-channel/v1/turns/${m.eventId}/done`]);
+    expect(seen.at(-1)?.body).toEqual({ agentId: NOVA.id, outcome: "stopped" });
+    expect(done.stopProbes()).toEqual([]);
+
+    const silent = new FakeCellPlugin({
+      apiUrl,
+      token: "cell-token",
+      autoReply: true,
+      holdAgents: new Set([NOVA.id]),
+    });
+    from = seen.length;
+    await silent.onEvent("agent.mention.v1", asEvent(m));
+    await silent.onEvent("agent.turn_stop.v1", stopFrame(2, m.eventId, NOVA.id));
+    expect(since(from)).toEqual([]);
+  });
+
+  it("an unknown event type is ignored without throwing", async () => {
+    const cell = new FakeCellPlugin({
+      apiUrl,
+      token: "cell-token",
+      autoReply: true,
+      autoDone: true,
+      afterStop: true,
+    });
+    const from = seen.length;
+    await expect(
+      cell.onEvent("agent.something_new.v9", asEvent({ seq: 9, eventId: "x", agentId: NOVA.id })),
+    ).resolves.toBeUndefined();
+    expect(since(from)).toEqual([]);
   });
 });

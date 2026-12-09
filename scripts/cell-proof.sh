@@ -4,6 +4,13 @@
 # REAL web with it, calls a (fake) MCP server's tool in the same private chat, both calls are audited, and after the
 # uninstall the next turn has no web_search. The model is the deterministic fake. Run it only through the isolated stack:
 #
+# Then Stop (Phase 07.23, D-09; run in the phase gate, plan 36): Sam (the proof person) posts "[[slow]] Count slowly" in
+# his personal bot's DM, waits for the turn row (read-only), lets the real OpenClaw run start streaming from the fake
+# model (`[[slow]]`: 40 deltas over 4 s), and stops it through `POST /api/v1/agent-turns/<eventId>/stop`. Within 10 s
+# the cell log must show the plugin aborting exactly that run on the stop frame and the run ending stopped (OpenClaw's
+# own `aborted_by_user` line is printed when the image logs it); after the 10 s no bot message of that event id may be
+# stored, the turn row must be stopped, and audit.tsv must hold `agent.turn.stop`.
+#
 #   OCW_BUNDLED_PLUGINS=none OCW_E2E_API_HOST=0.0.0.0 OCW_E2E_CLAWHUB_URL=https://clawhub.ai \
 #     OCW_MOCK_MODEL_BASE_URL=http://fake-model:18999/v1 PROOF_BUILD=1 \
 #     bash scripts/e2e-isolated.sh --cmd "bash scripts/cell-proof.sh"
@@ -14,6 +21,8 @@
 #   PROOF_OUT=<dir>        where audit.tsv and cell.log are written (default: a temp dir)
 #   PROOF_SUBNET           proof network subnet (default 10.231.79.0/24)
 #   PROOF_CELL_MEMORY      optional hard memory cap for the cell (e.g. 2g)
+#   PROOF_STOP_SETTLE_MS   Stop step: wait after the turn row appears before stopping, so the run is streaming
+#                          (default 1500; the slow stream lasts about 4 s)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -149,8 +158,102 @@ OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" OCW_PROOF_MCP_URL="http://fake-model:1
   status=$?
 echo "== proof run: exit $status in $(($(date +%s) - started)) s"
 
+# ---------------------------------------------------------------- Stop a running OpenClaw turn (07.23, D-09)
+# Sam's own API session (the proof person, the turn's starter); the database only read. Prints `<eventId> <agentId>`.
+stop_event=""
+stop_agent=""
+if [[ $status -eq 0 ]]; then
+  echo "== Stop: Sam stops his bot's running [[slow]] turn through the API"
+  stopped_line="$(cd packages/db && OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" \
+    PROOF_STOP_SETTLE_MS="${PROOF_STOP_SETTLE_MS:-1500}" node --input-type=module -e '
+import pg from "pg";
+const api = process.env.OCW_E2E_API_URL.replace(/\/+$/, "");
+const origin = process.env.OCW_E2E_BASE_URL ?? "http://localhost:3000";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const die = (m) => { console.error(`cell-proof stop: ${m}`); process.exit(1); };
+const signIn = await fetch(`${api}/api/auth/sign-in/email`, {
+  method: "POST",
+  headers: { "content-type": "application/json", origin },
+  body: JSON.stringify({ email: "sam@ocw.test", password: "sam-e2e-password-123" }),
+});
+if (!signIn.ok) die(`Sam could not sign in (HTTP ${signIn.status})`);
+const cookie = signIn.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+const as = (path, init = {}) => fetch(`${api}${path}`, { ...init, headers: { ...init.headers, cookie, origin } });
+const me = (await (await as("/api/v1/me")).json()).user.id;
+const { agents } = await (await as("/api/v1/agents")).json();
+const bot = agents.find((a) => a.scope === "personal" && a.ownerUserId === me);
+if (!bot) die("Sam has no personal bot (the proof did not create it)");
+const db = new pg.Client({ connectionString: process.env.OCW_PROOF_DB_URL });
+await db.connect();
+try {
+  const dm = (await db.query(
+    `select conversation_id from app.agent_turns where agent_id = $1 and conversation_kind = $2
+      order by created_at desc limit 1`, [bot.id, "dm"])).rows[0]?.conversation_id;
+  if (!dm) die("no earlier turn of Sam'"'"'s bot in its DM");
+  const posted = await as(`/api/v1/conversations/${dm}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ body: "[[slow]] Count slowly" }),
+  });
+  if (!posted.ok) die(`posting in the DM failed (HTTP ${posted.status})`);
+  const messageId = (await posted.json()).id;
+  let eventId = null;
+  for (let i = 0; i < 150 && !eventId; i++) {
+    eventId = (await db.query(`select event_id from app.agent_turns where message_id = $1 and agent_id = $2`,
+      [messageId, bot.id])).rows[0]?.event_id ?? null;
+    if (!eventId) await sleep(200);
+  }
+  if (!eventId) die("the slow message was not delivered to the bot within 30 s");
+  // The turn row exists at delivery; give the cell time to start the OpenClaw run and the fake model its slow stream.
+  await sleep(Number(process.env.PROOF_STOP_SETTLE_MS));
+  const stop = await as(`/api/v1/agent-turns/${eventId}/stop`, { method: "POST" });
+  const answer = await stop.text();
+  if (stop.status === 409) die(`the turn had already ended (${answer}): lower PROOF_STOP_SETTLE_MS`);
+  if (!stop.ok) die(`stop answered HTTP ${stop.status} ${answer}`);
+  const body = JSON.parse(answer);
+  if (body.stopped !== true || body.alreadyStopped !== false) die(`unexpected stop answer ${answer}`);
+  console.error(`   stopped turn ${eventId} of bot ${bot.id}: ${answer}`);
+  console.log(`${eventId} ${bot.id}`);
+} finally {
+  await db.end();
+}
+')" || status=$?
+  read -r stop_event stop_agent <<<"${stopped_line:-}" || true
+  [[ $status -eq 0 && -n "$stop_event" ]] || { echo "cell-proof: the Stop step could not stop a running turn"; status=1; }
+fi
+if [[ $status -eq 0 ]]; then
+  # Within 10 s: the plugin aborted exactly that OpenClaw run on the stop frame, and the run ended as stopped.
+  aborted=0
+  for _ in $(seq 1 20); do
+    cell_log="$(docker logs "$CELL" 2>&1)"
+    if grep -q "stopping turn $stop_event of bot $stop_agent" <<<"$cell_log" &&
+      grep -q "$stop_event: stopped" <<<"$cell_log"; then
+      aborted=1
+      break
+    fi
+    sleep 0.5
+  done
+  grep -E "stopping turn $stop_event|$stop_event: stopped|aborted_by_user|user_abort|aborted by user" <<<"$cell_log" |
+    tail -10 | sed 's/^/   /' || true
+  [[ "$aborted" == "1" ]] || { echo "cell-proof: the cell log shows no abort of turn $stop_event within 10 s"; status=1; }
+  # After the slow stream would have finished: no post of that turn landed, and the turn row is stopped.
+  sleep 10
+  (cd packages/db && OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" STOP_EVENT="$stop_event" node --input-type=module -e '
+import pg from "pg";
+const db = new pg.Client({ connectionString: process.env.OCW_PROOF_DB_URL });
+await db.connect();
+const ev = process.env.STOP_EVENT;
+const posts = (await db.query(`select count(*)::int as n from app.messages where turn_event_id = $1`, [ev])).rows[0].n;
+const turn = (await db.query(`select stopped_at is not null as stopped, done_at is not null as done
+  from app.agent_turns where event_id = $1`, [ev])).rows[0];
+await db.end();
+console.log(`   turn ${ev}: ${posts} bot message(s), stopped=${turn?.stopped}, done=${turn?.done}`);
+process.exit(posts === 0 && turn?.stopped === true ? 0 : 1);
+') || { echo "cell-proof: a post of the stopped turn landed, or the turn is not stopped"; status=1; }
+fi
+
 # ---------------------------------------------------------------- audit rows (read-only) and the cell log
-echo "== audit rows (app.audit_events: bot.tool_call*, plugin.*)"
+echo "== audit rows (app.audit_events: bot.tool_call*, plugin.*, agent.turn.stop)"
 (cd packages/db && OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" node --input-type=module -e '
 import pg from "pg";
 const c = new pg.Client({ connectionString: process.env.OCW_PROOF_DB_URL });
@@ -158,7 +261,8 @@ await c.connect();
 const { rows } = await c.query(`select occurred_at::text as at, action, coalesce(metadata->>$$tool$$, $$$$) as tool,
   coalesce(metadata->>$$target$$, $$$$) as target, result, coalesce(metadata->>$$status$$, $$$$) as status,
   coalesce(metadata->>$$provider$$, $$$$) as provider, coalesce(metadata->>$$resultCount$$, $$$$) as count
-  from app.audit_events where action like $$bot.tool_call%$$ or action like $$plugin.%$$ order by occurred_at, id`);
+  from app.audit_events where action like $$bot.tool_call%$$ or action like $$plugin.%$$
+    or action = $$agent.turn.stop$$ order by occurred_at, id`);
 await c.end();
 const lines = rows.map((r) => [r.at, r.action, r.tool, r.target, r.result, r.status, r.provider, r.count].join("\t"));
 console.log(["at\taction\ttool\ttarget\tresult\tstatus\tprovider\tresultCount", ...lines].join("\n"));
@@ -173,6 +277,7 @@ if [[ $status -eq 0 ]]; then
   for a in plugin.install_requested plugin.installed plugin.uninstall_requested plugin.uninstalled; do
     row "$a" '' '' success || { echo "cell-proof: no successful $a audit row"; status=1; }
   done
+  row agent.turn.stop '' '' success || { echo "cell-proof: no agent.turn.stop audit row for the Stop step"; status=1; }
 fi
 echo "== cell log (last 50 lines)"
 docker logs "$CELL" 2>&1 | tail -50 | sed 's/^/   /'
