@@ -1,12 +1,12 @@
 import type { AiChatSummary } from "@ocw/contracts";
 
-/** The /chat/ai list's date groups (05-10), in the member's local time. */
+/** The date groups of /chat/ai (05-10) and of the Agent section's list (07.23 R4), in the member's local time. */
 export type AiChatGroupKey = "today" | "week" | "older";
 
-export interface AiChatGroup {
+export interface AiChatGroup<T extends { lastActivityAt: string } = AiChatSummary> {
   key: AiChatGroupKey;
   label: string;
-  chats: AiChatSummary[];
+  chats: T[];
 }
 
 const LABELS: Record<AiChatGroupKey, string> = {
@@ -17,14 +17,18 @@ const LABELS: Record<AiChatGroupKey, string> = {
 
 /**
  * Groups chats (already newest first) by their last activity: since local midnight → Today; the seven days before
- * it → Previous 7 days; anything earlier → Older. Empty groups are left out; the order inside a group is kept.
+ * it → Previous 7 days; anything earlier → Older. Empty groups are left out; the order inside a group is kept. Any row
+ * with a last activity groups the same way (AI chats, agent chats) and keeps its own type.
  */
-export function groupAiChats(chats: readonly AiChatSummary[], now: number): AiChatGroup[] {
+export function groupAiChats<T extends { lastActivityAt: string }>(
+  chats: readonly T[],
+  now: number,
+): AiChatGroup<T>[] {
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   const week = new Date(today);
   week.setDate(week.getDate() - 7);
-  const out: Record<AiChatGroupKey, AiChatSummary[]> = { today: [], week: [], older: [] };
+  const out: Record<AiChatGroupKey, T[]> = { today: [], week: [], older: [] };
   for (const c of chats) {
     const at = Date.parse(c.lastActivityAt);
     out[at >= today.getTime() ? "today" : at >= week.getTime() ? "week" : "older"].push(c);

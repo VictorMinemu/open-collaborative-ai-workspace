@@ -191,8 +191,10 @@ describe("rowAccessibleName (UI-SPEC § 4.3, N5)", () => {
     );
   });
 
-  it("names a chat waiting for its automatic title \"New chat\", as the row shows it", () => {
-    expect(rowAccessibleName({ ...row(), title: "", titleSource: "pending" }, full)).toBe(`New chat, ${full}`);
+  it('names a chat waiting for its automatic title "New chat", as the row shows it', () => {
+    expect(rowAccessibleName({ ...row(), title: "", titleSource: "pending" }, full)).toBe(
+      `New chat, ${full}`,
+    );
   });
 });
 

@@ -106,6 +106,38 @@ export function newestFirst<T extends { id: string; lastActivityAt: string }>(
   return rows.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || b.id.localeCompare(a.id));
 }
 
+/**
+ * The list's Pinned group (UI-SPEC § 4.1): the pinned rows, newest pin first (ties by id, so the order is stable), out
+ * of the rest, which keeps its order (the list hands it newest activity first). A row counts as pinned by its own
+ * `pinnedAt`, so an optimistic pin or unpin moves it before the refetch lands.
+ */
+export function splitPinned<T extends { id: string; pinnedAt: string | null }>(
+  rows: readonly T[],
+): { pinned: T[]; rest: T[] } {
+  const pinned: T[] = [];
+  const rest: T[] = [];
+  for (const r of rows) (r.pinnedAt ? pinned : rest).push(r);
+  pinned.sort((a, b) => (b.pinnedAt ?? "").localeCompare(a.pinnedAt ?? "") || b.id.localeCompare(a.id));
+  return { pinned, rest };
+}
+
+/**
+ * A row link's accessible name (UI-SPEC § 4.3, N5): "{title}{, unread | , working}{, pinned}, {full time}". Like the
+ * row's one dot, working wins over unread; the title is the one the row shows ("New chat" while it waits for its
+ * automatic title).
+ */
+export function rowAccessibleName(
+  row: { title: string; titleSource: string; unread: boolean; running: boolean; pinnedAt: string | null },
+  full: string,
+): string {
+  const parts = [chatTitle(row)];
+  if (row.running) parts.push("working");
+  else if (row.unread) parts.push("unread");
+  if (row.pinnedAt) parts.push("pinned");
+  parts.push(full);
+  return parts.join(", ");
+}
+
 const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
 const weekdayFmt = new Intl.DateTimeFormat("en", { weekday: "short" });
 const dayMonthFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
