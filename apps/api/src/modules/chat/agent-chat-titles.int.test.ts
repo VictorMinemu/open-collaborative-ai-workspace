@@ -5,7 +5,8 @@ import { FakeCellPlugin } from "../../../../../e2e/support/fake-cell-plugin";
 import type { FakeModelRequest } from "../../../../../infra/fake-model/server.mjs";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type AiStack, startAiStack } from "../../testing-ai";
-import { parseAgentChatTitle } from "../ai-chat";
+import { parseAgentChatTitle, titleAgentChat } from "../ai-chat";
+import { createModelGateway } from "../model-gateway";
 
 /**
  * 07.23-17 (D-04, AGS-03; ADR-0018): automatic titles and emoji of person-started agent chats. After the first exchange
@@ -328,4 +329,75 @@ describe("Task 1: after the first exchange a person's chat names itself on the o
       );
     }
   }, 60_000);
+});
+
+describe("Task 2: titling is private to the chat, bounded, metered once (T-07.23-17-01, -04)", () => {
+  it("the prompt holds only this chat's first person message and first reply, each cut to the title limit", async () => {
+    // Another chat whose text must never reach this chat's title call.
+    const other = await newChat("Zebra secret roadmap for the other chat");
+    await botReplies(await lastOwnMessage(other), "Zebra reply text.");
+    await waitFor(
+      () => chatRow(other),
+      (r) => r.title_source === "auto",
+    );
+
+    const tail = "TAILMARKER";
+    const first = `Prepare the vendor onboarding checklist ${"x".repeat(4_100)} ${tail}`;
+    const chatId = await newChat(first);
+    await botReplies(await lastOwnMessage(chatId), "First reply from the agent: OKAPI.");
+    await waitFor(
+      () => chatRow(chatId),
+      (r) => r.title_source === "auto",
+    );
+    const reqs = titleRequests("Prepare the vendor onboarding checklist");
+    expect(reqs).toHaveLength(1);
+    const body = JSON.stringify(reqs[0]?.body);
+    expect(body).toContain("OKAPI");
+    expect(body).not.toContain(tail);
+    expect(body).not.toContain("Zebra");
+    expect(body).not.toContain("Plan the Q1 launch");
+    expect(await chatRow(chatId)).toMatchObject({ title: "Prepare the vendor", emoji: "rocket" });
+  }, 60_000);
+
+  it("two titling runs racing on one pending chat: one usage record and one final title", async () => {
+    const chatId = await newChat("Organize the team retro notes");
+    // The agent's reply planted directly, so no titling run was scheduled: the test starts both.
+    const bumped = await su.query(
+      "update app.streams set last_seq = last_seq + 1 where id = $1 returning last_seq",
+      [`conv:${chatId}`],
+    );
+    await su.query(
+      `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body)
+       values ($1, $2, $3, 'agent', $4, 'Here are the retro notes.')`,
+      [orgId, chatId, Number(bumped.rows[0].last_seq), botB],
+    );
+    expect((await chatRow(chatId)).title_source).toBe("pending");
+    const core = stack.built.core;
+    const gateway = createModelGateway(core);
+    const ids = { organizationId: orgId, conversationId: chatId };
+    const outcomes = await Promise.all([
+      titleAgentChat(core, gateway, ids),
+      titleAgentChat(core, gateway, ids),
+    ]);
+    expect(outcomes.filter((o) => o === "titled")).toHaveLength(1);
+    expect(await titleUsage(chatId)).toHaveLength(1);
+    expect(await chatRow(chatId)).toMatchObject({
+      title: "Organize the team",
+      emoji: "rocket",
+      title_source: "auto",
+    });
+    // A third run finds nothing pending.
+    expect(await titleAgentChat(core, gateway, ids)).toBe("skipped");
+    expect(await titleUsage(chatId)).toHaveLength(1);
+  }, 60_000);
+
+  it("the owner's usage report lists agent chat titles under the small model's titles row", async () => {
+    const report = await ok(sam.request("GET", "/api/v1/me/ai-usage/report?days=1"));
+    const titles = (report.rows as Json[]).find((r) => r.key === `org_key:anthropic/${SMALL} · titles`);
+    expect(titles).toMatchObject({ kind: "title", generations: 0 });
+    expect(titles?.inputTokens).toBeGreaterThan(0);
+    expect(report.totals.generations).toBe(0);
+    const byUser = await ok(admin.request("GET", "/api/v1/ai-usage/report?days=1&groupBy=user"));
+    expect((byUser.rows as Json[]).find((r) => r.key === samId)?.inputTokens).toBeGreaterThan(0);
+  }, 30_000);
 });
