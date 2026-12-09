@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentChatHeader } from "@/components/agent/agent-chat-header";
+import { agentChatMenuItems, agentChatMenuTestId } from "@/components/agent/agent-chat-menu";
 import { agentKeys } from "@/lib/agent-queries";
 import { DEFAULT_DOCK_PREFS, type DockItem } from "@/lib/right-dock";
 import { dockActions, RightDock, RightDockProvider } from "./right-dock";
@@ -23,7 +24,12 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/components/chat/private-bot-chat-view", () => ({
-  PrivateBotChatView: (p: { conversationId: string; variant?: string; autoFocus?: boolean; bot: { name: string } }) => (
+  PrivateBotChatView: (p: {
+    conversationId: string;
+    variant?: string;
+    autoFocus?: boolean;
+    bot: { name: string };
+  }) => (
     <div
       data-testid="dock-body"
       data-variant={p.variant}
@@ -45,7 +51,7 @@ const AGENTS: PersonalAgentsResponse = {
       name: "Nova",
       avatarUrl: null,
       color: "violet",
-      status: "active",
+      status: "ready",
       dmId: null,
       unreadChats: 0,
     },
@@ -138,6 +144,29 @@ describe("Pin to the right in the chat header (§ 5.1)", () => {
   });
 });
 
+describe("Pin to the right as a chat menu row (below 768, § 5.2)", () => {
+  const noop = () => undefined;
+  const base = { togglePin: noop, rename: noop, emoji: noop, toggleUnread: noop, toggleArchive: noop };
+  const row = { pinnedAt: null, unread: false, archived: false };
+
+  it("comes after Mark as unread and before the Archive separator", () => {
+    const items = agentChatMenuItems(row, { ...base, pinRight: { pinned: false, toggle: noop } });
+    expect(items.map((i) => i.id)).toEqual(["pin", "rename", "emoji", "unread", "pin-right", "archive"]);
+    expect(items[4]?.label).toBe("Pin to the right");
+    expect(items[4]?.separatorBefore).toBe(false);
+    expect(agentChatMenuTestId("agent-chat", "pin-right")).toBe("agent-chat-pin-right");
+  });
+
+  it("reads Unpin from the right while the chat is the dock's", () => {
+    const items = agentChatMenuItems(row, { ...base, pinRight: { pinned: true, toggle: noop } });
+    expect(items.find((i) => i.id === "pin-right")?.label).toBe("Unpin from the right");
+  });
+
+  it("is absent where it is not offered (the row menu, the window)", () => {
+    expect(agentChatMenuItems(row, base).map((i) => i.id)).not.toContain("pin-right");
+  });
+});
+
 describe("the dock (§ 7.1, § 7.3)", () => {
   it("renders nothing without an item", () => {
     expect(render(<RightDock />)).toBe("");
@@ -160,13 +189,17 @@ describe("the dock (§ 7.1, § 7.3)", () => {
     expect(html).toContain(">Morning summary<");
     expect(html).toContain(">Nova<");
     expect(html).toMatch(
-      new RegExp(`href="/agent/${BOT}/c/${CHAT}"[^>]*aria-label="Open in Agent"[^>]*data-testid="dock-open-agent"`),
+      new RegExp(
+        `aria-label="Open in Agent"[^>]*data-testid="dock-open-agent"[^>]*href="/agent/${BOT}/c/${CHAT}"`,
+      ),
     );
     expect(html).toMatch(/aria-label="Collapse"[^>]*aria-expanded="true"[^>]*data-testid="dock-collapse"/);
     expect(html).toMatch(/aria-label="Close pinned chat"[^>]*data-testid="dock-close"/);
     // Body: the shared private chat body in its dock variant, never taking focus.
     expect(html).toMatch(
-      new RegExp(`data-testid="dock-body" data-variant="dock" data-conversation="${CHAT}" data-autofocus="false"`),
+      new RegExp(
+        `data-testid="dock-body" data-variant="dock" data-conversation="${CHAT}" data-autofocus="false"`,
+      ),
     );
   });
 
@@ -194,16 +227,25 @@ describe("the dock (§ 7.1, § 7.3)", () => {
 
   it("a chat of another agent is not shown as this one's", () => {
     pin();
-    const html = render(<RightDock />, { chat: chatRow({ agentId: "01a11635-d6e7-7c87-9f17-0000000000b9" }) });
+    const html = render(<RightDock />, {
+      chat: chatRow({ agentId: "01a11635-d6e7-7c87-9f17-0000000000b9" }),
+    });
     expect(html).toContain("This chat isn&#x27;t available anymore.");
   });
 });
 
 describe("pin, close and remember (§ 7.5)", () => {
   it("pin puts the chat in the dock, expanded; pinning another replaces it; unpin clears it", () => {
-    useShellPrefs.setState({ dock: { ...DEFAULT_DOCK_PREFS, collapsed: true, autoCollapsed: true, width: 512 } });
+    useShellPrefs.setState({
+      dock: { ...DEFAULT_DOCK_PREFS, collapsed: true, autoCollapsed: true, width: 512 },
+    });
     dockActions.pin(ITEM);
-    expect(useShellPrefs.getState().dock).toEqual({ item: ITEM, width: 512, collapsed: false, autoCollapsed: false });
+    expect(useShellPrefs.getState().dock).toEqual({
+      item: ITEM,
+      width: 512,
+      collapsed: false,
+      autoCollapsed: false,
+    });
     const other: DockItem = { ...ITEM, conversationId: "01a11635-d6e7-7c87-9f17-0000000000c2" };
     dockActions.pin(other);
     expect(useShellPrefs.getState().dock.item).toEqual(other);

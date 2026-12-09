@@ -73,7 +73,9 @@ describe("parseDockPrefs (persisted values are untrusted)", () => {
   });
 
   it("never keeps an automatic collapse without a collapse", () => {
-    expect(parseDockPrefs({ item: ITEM, collapsed: false, autoCollapsed: true }, 1440).autoCollapsed).toBe(false);
+    expect(parseDockPrefs({ item: ITEM, collapsed: false, autoCollapsed: true }, 1440).autoCollapsed).toBe(
+      false,
+    );
   });
 });
 
