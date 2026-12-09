@@ -19,6 +19,14 @@ export function ocwHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.OCW_HOME ? resolve(env.OCW_HOME) : join(homedir(), ".ocw");
 }
 
+/**
+ * 07.22 (D-04, D-19): the defaults of runtime.json's `projects` section. Defined here (not in projects-root.ts, which
+ * re-exports them in `PROJECTS_DEFAULTS`) so the schema below never depends on a module that imports this one.
+ */
+export const PROJECTS_CONFIG_DEFAULTS = { maxPerTeam: 200, cloneMaxBytes: 1024 ** 3 } as const;
+/** The largest clone a device accepts, whatever runtime.json says (8 GiB). */
+const PROJECTS_CLONE_MAX_BYTES_CEILING = 8 * 1024 ** 3;
+
 export const RuntimeConfigSchema = z.object({
   serverUrl: z.string().url().default("http://localhost:4000"),
   /** File holding the device token. Defaults to `<OCW_HOME>/device-token`. */
@@ -81,6 +89,24 @@ export const RuntimeConfigSchema = z.object({
   browser: z
     .object({ optIn: z.boolean().default(false), sandbox: z.enum(["on", "container"]).default("on") })
     .default({ optIn: false, sandbox: "on" }),
+  /**
+   * 07.22 D-04: the device's managed root for member-created projects; device-only, never sent. Set only on this
+   * device (`ocw-runtime projects-root <dir>|off`, `setup --projects-root`, the desktop Runtime menu, or
+   * `OCW_PROJECTS_ROOT`); `resolveProjectsRoot` decides (a desktop host defaults to `~/OCW Projects`, a service host
+   * without a root creates nothing). `maxPerTeam` (D-19) caps the folders per team; `cloneMaxBytes` caps one clone.
+   */
+  projects: z
+    .object({
+      root: z.string().max(4096).optional(),
+      maxPerTeam: z.number().int().min(1).max(10_000).default(PROJECTS_CONFIG_DEFAULTS.maxPerTeam),
+      cloneMaxBytes: z
+        .number()
+        .int()
+        .min(1)
+        .max(PROJECTS_CLONE_MAX_BYTES_CEILING)
+        .default(PROJECTS_CONFIG_DEFAULTS.cloneMaxBytes),
+    })
+    .default({ ...PROJECTS_CONFIG_DEFAULTS }),
 });
 export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;
 
@@ -227,10 +253,14 @@ export async function setBrowserOptIn(home: string, on: boolean): Promise<void> 
   await patchRuntimeJsonSection(home, "browser", { optIn: on });
 }
 
-/** Merges `patch` into one object section of runtime.json; a malformed file is never overwritten. */
-async function patchRuntimeJsonSection(
+/**
+ * Merges `patch` into one object section of runtime.json (atomic, 0600); a malformed file is never overwritten. A key
+ * patched to `undefined` is removed (JSON has no undefined). Local callers only: this module's setters and
+ * `setProjectsRoot` (projects-root.ts).
+ */
+export async function patchRuntimeJsonSection(
   home: string,
-  section: "fullAccess" | "runtimeUpdates" | "isolatedServer" | "browser",
+  section: "fullAccess" | "runtimeUpdates" | "isolatedServer" | "browser" | "projects",
   patch: Record<string, unknown>,
 ): Promise<void> {
   await ensureOcwHome(home);
