@@ -205,6 +205,11 @@ export const EventTypes = {
   workSessionVisibilityChanged: "work_session.visibility_changed",
   /** Durable on `org:<id>`: a team project's teams, repositories or default changed (WorkProjectUpdatedEvent). */
   workProjectUpdated: "work_project.updated",
+  // Phase 07.22 (D-13). Ids only.
+  /** Ids only: the requester's own creation changed. */
+  workProjectCreation: "work_project.creation",
+  /** Ids only: a project was created in a unit you lead. */
+  workProjectCreated: "work_project.created",
   // Phase 07.6 (07.6-01). Ids only; payloads in automations.ts, watched-records.ts and work-zone-memory.ts.
   /** On `user:<runAs>`: an automation changed (AutomationUpdatedEvent). */
   automationUpdated: "automation.updated",
