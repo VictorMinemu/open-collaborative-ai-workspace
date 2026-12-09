@@ -152,10 +152,12 @@ export type AgentChannelConsultResponse = z.infer<typeof AgentChannelConsultResp
 /**
  * `POST /agent-channel/v1/turns/:eventId/done` (P-09): the bridge's `finally` for a turn that can belong to a chain.
  * `replied` = the turn posted at least one message, `failed` = it did not. Idempotent on the server.
+ * 07.23 (D-17): `stopped` = a person stopped the turn (`agent.turn_stop.v1`); a stopped turn is never a failure (no
+ * error notice, no failure count).
  */
 export const AgentChannelTurnDone = z.strictObject({
   agentId: Id,
-  outcome: z.enum(["replied", "failed"]),
+  outcome: z.enum(["replied", "failed", "stopped"]),
 });
 export type AgentChannelTurnDone = z.infer<typeof AgentChannelTurnDone>;
 

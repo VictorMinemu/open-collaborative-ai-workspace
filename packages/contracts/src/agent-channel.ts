@@ -130,6 +130,13 @@ export const AgentChannelEventTypes = {
    * plugins skip the unknown type.
    */
   accountPoolKeepAlive: "account_pool.keepalive.v1",
+  /**
+   * Phase 07.23 (D-09, D-17): sent by the API right after a person stops a running bot turn (the turn is already
+   * marked stopped and every later call of it is refused). The plugin aborts that turn's dispatch on a fast path that
+   * never queues behind running turns; an unknown or finished turn is a no-op. Ids only (`AgentTurnStopCellEvent`).
+   * Older plugins skip the unknown type.
+   */
+  turnStop: "agent.turn_stop.v1",
 } as const;
 
 const UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -417,6 +424,16 @@ export const AgentTaskEvent = AgentMentionEvent.omit({ type: true }).extend({
   }),
 });
 export type AgentTaskEvent = z.infer<typeof AgentTaskEvent>;
+
+/**
+ * Phase 07.23 (D-09, D-17): the payload of `agent.turn_stop.v1` — the stopped turn (`agent.mention.v1.eventId` of its
+ * delivery) and its bot. Strict: a stop frame carries ids only, never who stopped it, a reason or content.
+ */
+export const AgentTurnStopCellEvent = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+});
+export type AgentTurnStopCellEvent = z.infer<typeof AgentTurnStopCellEvent>;
 
 export const CellConfigChangedEvent = z.object({
   type: z.literal(AgentChannelEventTypes.configChanged),
@@ -1017,6 +1034,11 @@ export const AgentChannelTyping = z.object({
   conversationId: Id,
   threadRootMessageId: Id.nullable().optional(),
   typing: z.boolean().default(true),
+  /**
+   * Phase 07.23 (D-09): the turn (`agent.mention.v1.eventId`) this typing belongs to, so the API can drop typing of a
+   * stopped turn and the web can offer Stop for that turn. Absent from older plugins.
+   */
+  eventId: Id.optional(),
 });
 export type AgentChannelTyping = z.infer<typeof AgentChannelTyping>;
 

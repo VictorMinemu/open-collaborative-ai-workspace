@@ -290,6 +290,13 @@ describe("one consult round-trips at contract level (07.7-01 tracer, D-01, D-08)
     });
     expect(AgentChannelTurnDone.safeParse({ agentId: AGENT_A, outcome: "failed" }).success).toBe(true);
     expect(AgentChannelTurnDone.safeParse({ agentId: AGENT_A, outcome: "silent" }).success).toBe(false);
+    // 07.23 (D-17): a turn a person stopped reports "stopped", never "failed".
+    expect(AgentChannelTurnDone.parse({ agentId: AGENT_A, outcome: "stopped" })).toEqual({
+      agentId: AGENT_A,
+      outcome: "stopped",
+    });
+    expect(AgentChannelTurnDone.safeParse({ agentId: AGENT_A, outcome: "aborted" }).success).toBe(false);
+    expect(AgentChannelTurnDone.safeParse({ agentId: AGENT_A, outcome: "cancelled" }).success).toBe(false);
     expect(
       AgentChannelTurnDone.safeParse({ agentId: AGENT_A, outcome: "replied", eventId: EVENT }).success,
     ).toBe(false);
