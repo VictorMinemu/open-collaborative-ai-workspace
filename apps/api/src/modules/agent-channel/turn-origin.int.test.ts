@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { continueAs, drainTaskJobs, reportTurnDone, startTaskFor, taskEvents } from "../../testing-tasks";
 
 /**
  * 07.23-16 (D-07, R8; AGS-06; T-07.23-16-01, T-07.23-16-02): every bot turn records where it came from, at its single
@@ -8,12 +9,50 @@ import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from ".
  * message (`messages.origin_kind` / `origin_ref` / `turn_event_id`, written once at insert), on REST and on
  * `message.created` as `{ kind, refId }`, never a name. The origin is server state set by the delivery code; a person's
  * own message carries none. Real PostgreSQL + Redis + pg-boss and the in-memory sandboxd; Víctor Ruiz (admin) with his
- * personal agent in organization A.
+ * personal agent in organization A; the team bots Archie and Bea (#ops, consults on), Rex (#floor, reply mode `all`) and
+ * Scout (#eng, long tasks). The Work Zone wake and the fan-out item are asserted in their own suites
+ * (`work-session-wakes.int.test.ts`, `automation-items.int.test.ts`), which already build a device and a fan-out run.
  */
 
 let s: SandboxStack;
 let personalId: string;
 let victorDm: string;
+let archieId: string;
+let beaId: string;
+let rexId: string;
+let opsId: string;
+let floorId: string;
+let engId: string;
+
+/** A team bot of organization A, ready. */
+async function teamBot(name: string): Promise<string> {
+  const { id } = await s.newBot(name);
+  await s.su.query("update app.agents set status = 'ready' where id = $1", [id]);
+  return id;
+}
+
+async function channel(name: string, botIds: string[]): Promise<string> {
+  const id = (await ok(s.victor.request("POST", "/api/v1/channels", { name }) as Promise<Res>)).id as string;
+  for (const botId of botIds) {
+    await ok(
+      s.victor.request("POST", `/api/v1/channels/${id}/members`, {
+        kind: "agent",
+        id: botId,
+      }) as Promise<Res>,
+    );
+  }
+  return id;
+}
+
+/** Every `agent.mention.v1` for one message and one bot. */
+const deliveriesOn = async (messageId: string, agentId: string) =>
+  (
+    await s.su.query(
+      `select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1'
+         and payload->'message'->>'id' = $2 and payload->'agent'->>'id' = $3 order by seq`,
+      [`cell:${s.orgA}`, messageId, agentId],
+    )
+  ).rows.map((r) => r.payload as Json);
 
 const core = () => s.stack.built.core;
 const drain = () => core().jobs.drain("automation.fire", { max: 50 });
@@ -86,6 +125,24 @@ beforeAll(async () => {
   const personal = await ok(s.victor.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>);
   personalId = personal.agent.id as string;
   victorDm = personal.dmId as string;
+  archieId = await teamBot("Archie");
+  beaId = await teamBot("Bea");
+  rexId = await teamBot("Rex");
+  await ok(
+    s.victor.request("PATCH", `/api/v1/agents/${rexId}/capabilities`, { replyMode: "all" }) as Promise<Res>,
+  );
+  opsId = await channel("ops", [archieId, beaId]);
+  floorId = await channel("floor", [rexId]);
+  engId = await channel("eng", [s.scoutId]);
+  // The organization switch "Bots may consult each other".
+  await ok(
+    s.victor.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "everyone",
+      subjectId: null,
+      permission: "agent.message",
+      effect: "allow",
+    }) as Promise<Res>,
+  );
 }, 240_000);
 
 afterAll(async () => {
@@ -205,5 +262,130 @@ describe("a person's own message: its turn is `mention` with no ref; the person'
     });
     expect((await restMessage(victorDm, mine)).origin ?? null).toBeNull();
     expect((await createdFrame(victorDm, mine)).origin ?? null).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: reply mode, consults, long tasks
+
+describe("reply mode: a channel turn nobody addressed is `reply_mode` with no ref (D-07)", () => {
+  it("Rex answers a plain message in #floor: the turn and its reply say `reply_mode`, ref null", async () => {
+    const msg = await ok(
+      s.victor.request("POST", `/api/v1/conversations/${floorId}/messages`, {
+        body: `The pallet count is off again ${randomUUID().slice(0, 6)}`,
+      }) as Promise<Res>,
+    );
+    const [ev] = (await deliveriesOn(msg.id as string, rexId)) as [Json];
+    expect(ev).toBeDefined();
+    expect(await turnRow(ev.eventId)).toMatchObject({ origin_kind: "reply_mode", origin_ref: null });
+    const res = await replyTo(ev, "I will recount it.");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const replyId = res.body?.messageId as string;
+    expect(await messageOrigin(replyId)).toMatchObject({
+      origin_kind: "reply_mode",
+      origin_ref: null,
+      turn_event_id: ev.eventId,
+    });
+    expect((await createdFrame(floorId, replyId)).origin).toEqual({ kind: "reply_mode", refId: null });
+  });
+});
+
+describe("a consult: the question turn and the return turn are `consult` + the chain id, and so are their replies", () => {
+  let archie: Json;
+  let chainId: string;
+  let bea: Json;
+
+  it("Archie's own turn (Víctor's mention) is `mention`; Bea's question turn is `consult` + the chain", async () => {
+    const root = (
+      await ok(
+        s.victor.request("POST", `/api/v1/conversations/${opsId}/messages`, {
+          body: "Pump order",
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    const msg = await ok(
+      s.victor.request("POST", `/api/v1/conversations/${opsId}/messages`, {
+        body: "@archie can you check the pump order with Bea?",
+        mentions: [{ kind: "agent", id: archieId }],
+        threadRootId: root,
+      }) as Promise<Res>,
+    );
+    [archie] = (await deliveriesOn(msg.id as string, archieId)) as [Json];
+    expect(archie).toBeDefined();
+    expect(await turnRow(archie.eventId)).toMatchObject({ origin_kind: "mention", origin_ref: null });
+
+    const asked = await s.cell("/consultations", {
+      eventId: archie.eventId,
+      agentId: archieId,
+      target: beaId,
+      question: "Is the pump order confirmed?",
+      idempotencyKey: `${archie.eventId}:consult:0`,
+    });
+    expect(asked.status, JSON.stringify(asked.body)).toBe(200);
+    chainId = asked.body?.chainId as string;
+    [bea] = (await deliveriesOn(asked.body?.questionMessageId as string, beaId)) as [Json];
+    expect(bea).toBeDefined();
+    expect(await turnRow(bea.eventId)).toMatchObject({
+      origin_kind: "consult",
+      origin_ref: chainId,
+      user_id: s.victorId,
+    });
+  });
+
+  it("Bea's answer carries `consult` + the chain; Archie's return turn and its reply too", async () => {
+    const answered = await replyTo(bea, "Yes, PO-1187 is confirmed.");
+    expect(answered.status, JSON.stringify(answered.body)).toBe(200);
+    expect(await messageOrigin(answered.body?.messageId as string)).toMatchObject({
+      origin_kind: "consult",
+      origin_ref: chainId,
+      turn_event_id: bea.eventId,
+    });
+    const done = await s.cell(`/turns/${bea.eventId}/done`, { agentId: beaId, outcome: "replied" });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    const back = (
+      await s.su.query(
+        `select payload from app.stream_events where stream_id = $1 and type = 'agent.consult_reply.v1'
+           and payload->'consultReply'->>'chainId' = $2`,
+        [`cell:${s.orgA}`, chainId],
+      )
+    ).rows.map((r) => r.payload as Json);
+    expect(back).toHaveLength(1);
+    const ret = back[0] as Json;
+    expect(await turnRow(ret.eventId)).toMatchObject({
+      origin_kind: "consult",
+      origin_ref: chainId,
+      agent_id: archieId,
+    });
+    const told = await replyTo(ret, "Bea confirms PO-1187.");
+    expect(told.status, JSON.stringify(told.body)).toBe(200);
+    const toldId = told.body?.messageId as string;
+    expect(await messageOrigin(toldId)).toMatchObject({
+      origin_kind: "consult",
+      origin_ref: chainId,
+      turn_event_id: ret.eventId,
+    });
+    expect((await createdFrame(opsId, toldId)).origin).toEqual({ kind: "consult", refId: chainId });
+  });
+});
+
+describe("a long task's continuation is `task` + the task id, and so is its reply (D-07)", () => {
+  it("Scout's continuation turn and its reply carry the task", async () => {
+    const { taskId, event: start } = await startTaskFor(s, { who: s.victor, conversationId: engId });
+    // The turn that started the task is the person's mention.
+    expect(await turnRow(start.eventId)).toMatchObject({ origin_kind: "mention", origin_ref: null });
+    const c = await continueAs(s, start);
+    expect(c.status, JSON.stringify(c.body)).toBe(200);
+    const done = await reportTurnDone(s, start.eventId as string);
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(await drainTaskJobs(s)).toBeGreaterThan(0);
+    const [next] = (await taskEvents(s, taskId)) as [Json];
+    expect(next).toBeDefined();
+    expect(await turnRow(next.eventId)).toMatchObject({ origin_kind: "task", origin_ref: taskId });
+    const res = await replyTo(next, "Read the first forty files.");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await messageOrigin(res.body?.messageId as string)).toMatchObject({
+      origin_kind: "task",
+      origin_ref: taskId,
+      turn_event_id: next.eventId,
+    });
   });
 });
