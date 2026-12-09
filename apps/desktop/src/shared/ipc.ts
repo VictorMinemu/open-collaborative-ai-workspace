@@ -55,6 +55,12 @@ export const ChatgptLoopbackAwaitArgs = z
 export const ChatgptLoopbackCancelArgs = z.object({ flowToken: ChatgptFlowToken }).strict();
 
 /**
+ * 07.23 (D-18): `openChatWindow(conversationId)`: a conversation id (a UUID, either letter case) and nothing else. The
+ * main process builds the window's URL from the configured web origin; no path, URL or query crosses this call.
+ */
+export const OpenChatWindowArgs = z.uuid();
+
+/**
  * 07.13.1 (D-09): what the onboarding window may ask of the app update. The release link stays an `<a>` the
  * window-open guard checks, so it is not an action.
  */
@@ -266,6 +272,9 @@ export interface ChatgptLoopbackPrepared {
 export type ChatgptLoopbackResult =
   | { ok: true; redirectUrl: string }
   | { ok: false; reason: "timeout" | "cancelled" | "invalid_url" };
+
+/** 07.23 (D-18): `focused` = that chat's window was already open; `no_server` = no web origin yet, nothing opened. */
+export type OpenChatWindowResult = { ok: true; focused: boolean } | { ok: false; reason: "no_server" };
 
 export type AddProjectResult =
   /** `notice`: a short note for the user (e.g. the folder has no git repository); folder names only, never a path. */

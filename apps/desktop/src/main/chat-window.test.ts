@@ -9,7 +9,9 @@ const OTHER = "7d3c1b2a-0e9f-4a8b-8c7d-6e5f4a3b2c1d";
 
 describe("chatWindowUrl", () => {
   it("builds the fixed agent chat path on the web origin, in window mode", () => {
-    expect(chatWindowUrl("https://ocw.example.com", ID)).toBe(`https://ocw.example.com/agent/c/${ID}?window=1`);
+    expect(chatWindowUrl("https://ocw.example.com", ID)).toBe(
+      `https://ocw.example.com/agent/c/${ID}?window=1`,
+    );
   });
 
   it("normalises an origin with a trailing slash, a path, a query or a fragment to the origin", () => {
