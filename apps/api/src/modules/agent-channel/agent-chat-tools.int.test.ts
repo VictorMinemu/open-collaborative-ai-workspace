@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { AgentCardActionEvent } from "@ocw/contracts";
-import { tenantOf } from "@ocw/db";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   assertNoGlobalFetch,
@@ -13,6 +12,7 @@ import {
   registerConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
 import {
   type LiveStack,
   lastState,
@@ -220,7 +220,6 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
     });
 
     it("a decision on a card in the chat reaches the agent as a flat turn there for the owner, as in the DM", async () => {
-      const { core } = s.stack.built;
       for (const conversationId of [dm, chat]) {
         const ev = await turnIn(conversationId);
         const posted = await cell("/cards", {
@@ -247,16 +246,12 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
           const r = await who.request("POST", `/api/v1/cards/${cardId}/decision`, { outcome: "approved" });
           expect(r.status).toBe(404);
         }
-        // The decision's delivery (`emitCardAction`) as chat's decision routes call it inside their transaction (the
-        // owner's own card routes in an agent chat are plan 07.23-08's; Task 2 decides through the approvals inbox).
+        // Sam decides on the card itself (chat's decision route, plan 07.23-08), which delivers it (`emitCardAction`).
         await s.su.query("delete from app.agent_usage_daily");
-        await core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
-          core.chatAgent.emitCardAction(
-            tx,
-            { messageId: cardId, outcome: "approved", actorUserId: s.samId },
-            tenantOf(tx).afterCommit,
-          ),
-        );
+        const decided = await s.sam.request("POST", `/api/v1/cards/${cardId}/decision`, {
+          outcome: "approved",
+        });
+        expect(decided.status, JSON.stringify(decided.body)).toBe(200);
         const actions = await cardActionsOf(cardId);
         expect(actions).toHaveLength(1);
         const action = AgentCardActionEvent.parse({ ...actions[0], seq: 1 });
@@ -511,6 +506,7 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
 
 describe("Task 3: the bot's sandbox and browser work in an agent chat, with sign-ins and live frames for the owner only", () => {
   const HOST = "panel.fake.test";
+  let storage: TestStorage;
   let l: LiveStack;
   let novaId = "";
   let dm = "";
@@ -537,7 +533,13 @@ describe("Task 3: the bot's sandbox and browser work in an agent chat, with sign
     who.request("GET", `/api/v1/conversations/${conversationId}/browsers`) as Promise<Res>;
 
   beforeAll(async () => {
-    l = await startLiveStack();
+    storage = await startTestStorage();
+    try {
+      l = await startLiveStack({ env: storage.env });
+    } catch (err) {
+      await storage.stop();
+      throw err;
+    }
     const created = await ok(
       l.s.sam.request("POST", "/api/v1/agents/personal", {
         name: "Nova",
@@ -565,7 +567,43 @@ describe("Task 3: the bot's sandbox and browser work in an agent chat, with sign
   }, 240_000);
 
   afterAll(async () => {
-    await l?.stop();
+    try {
+      await l?.stop();
+    } finally {
+      await storage?.stop();
+    }
+  });
+
+  it("a file Sam attaches in the chat is read by Nova (`ocw_attachment_read`) and imported into its sandbox, as in the DM", async () => {
+    const content = "# Orders\n\nOCW-MARKER-0723-09: ship on Friday.\n";
+    for (const conversationId of [dm, chat]) {
+      const fileId = await uploadAttachment(l.s.sam, conversationId, {
+        name: "orders.md",
+        type: "text/markdown",
+        bytes: new TextEncoder().encode(content),
+      });
+      await l.s.su.query("delete from app.agent_usage_daily");
+      const ev = await l.s.turnOf(l.s.sam, conversationId, novaId, {
+        body: "read this",
+        attachmentIds: [fileId],
+      });
+      expect(ev.turn.tools).toContain("ocw_attachment_read");
+      const read = await ok(nova("attachments/read", ev, { attachmentId: fileId }));
+      expect(read).toMatchObject({ kind: "text", attachmentId: fileId, name: "orders.md", truncated: false });
+      expect(read.text).toContain("OCW-MARKER-0723-09");
+      // The bot's one workspace serves its DM and its chats: each import gets its own path.
+      const imported = await nova("sandbox/import", ev, {
+        attachmentId: fileId,
+        path: `inbox/${conversationId === dm ? "dm" : "chat"}-orders.md`,
+      });
+      expect(imported.status, JSON.stringify(imported.body)).toBe(200);
+      const turn = (
+        await l.s.su.query("select tainted, attachment_reads from app.agent_turns where event_id = $1", [
+          ev.eventId,
+        ])
+      ).rows[0];
+      expect(turn).toEqual({ tainted: true, attachment_reads: 1 });
+    }
   });
 
   it("a chat turn offers the DM turn's sandbox and browser tools, and an exec runs as from the DM, counted the same", async () => {

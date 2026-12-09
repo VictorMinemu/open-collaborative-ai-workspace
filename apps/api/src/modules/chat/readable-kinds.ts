@@ -12,6 +12,14 @@ export const READABLE_KINDS = ["channel", "dm", "group", "ai_chat", "agent_chat"
 export type ReadableKind = (typeof READABLE_KINDS)[number];
 
 /**
+ * Every kind a bot's turn is delivered in (07.23-09, D-02): every readable kind, the opt-in AI chats and agent chats
+ * included. The bot's tools (the live-turn check of every cell route, card decisions, the sandbox, the browser,
+ * member-account shares) judge a turn's conversation readable in any of them; what each kind allows is still decided
+ * per kind (the resolver's facts, `capabilityKindOf`, `isPrivateBotChat`).
+ */
+export const BOT_TURN_KINDS: readonly ReadableKind[] = READABLE_KINDS;
+
+/**
  * Where a person acts on messages through the generic chat routes (edit, delete, reactions, pins, saves, a
  * conversation's notification settings): channels and the direct kinds (`isDirectKind`: DMs, group DMs and, 07.23 D-02,
  * agent chats, read by their owner alone and decided like the DM). AI chats keep their own routes (P-10).

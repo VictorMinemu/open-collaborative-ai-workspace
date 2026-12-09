@@ -33,6 +33,7 @@ import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import type { ApprovalKind, ApprovalRow } from "../approval";
 import { createConversationAccess } from "../chat";
+import { MESSAGE_ACTION_KINDS } from "../chat/readable-kinds";
 import {
   loadPrincipalFacts,
   loadPrincipalFactsMany,
@@ -470,10 +471,11 @@ function originOf(a: AskedIn | null, threaded: boolean): ApprovalOrigin {
 }
 
 /**
- * Where a request's readers are counted and its card is linked: the default readable set plus agent chats (07.23 D-02:
- * an agent chat is read by its owner alone, like the DM). AI chats keep their earlier decision (not counted here).
+ * Where a request's readers are counted and its card is linked: channels and the direct kinds (`isDirectKind`: DMs,
+ * group DMs and agent chats, 07.23 D-02: an agent chat is read by its owner alone, like the DM). AI chats keep their
+ * earlier decision (not counted here).
  */
-const ASKED_IN = { kinds: ["channel", "dm", "group", "agent_chat"] as const };
+const ASKED_IN = { kinds: MESSAGE_ACTION_KINDS };
 
 /** "# ops", "DM", "Group DM", "AI chat": the inbox row's "where". */
 function originLabel(o: ApprovalOrigin): string {
