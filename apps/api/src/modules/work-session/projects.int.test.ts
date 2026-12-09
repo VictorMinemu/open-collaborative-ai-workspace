@@ -827,7 +827,9 @@ describe("the projects index, the creatable parents and Project.teamProject (D-0
     const plain = await ok(dana.request("GET", "/api/v1/work-projects"));
     expect(plain.teamProjects).toEqual([]);
     expect(names(plain.personalRepos)).toEqual(["web-app"]);
-    expect(plain.viewerCan).toEqual({ create: false });
+    // Phase 07.22 (D-01, D-16): Dana is a direct member of Web, so she may create a project there (it was
+    // `work_project.manage` holders only before this phase).
+    expect(plain.viewerCan).toEqual({ create: true });
 
     // Phase 07.22 (D-02): "no Work Zone" is a module deny (ADR-0024), never the standard role.
     const off = await victor.request("PUT", "/api/v1/module-access", {
@@ -888,18 +890,49 @@ describe("the projects index, the creatable parents and Project.teamProject (D-0
   });
 
   it("lists the teams and departments where the caller may create a project, never a project", async () => {
-    // 07.10 (R3): `topId` is the parent's top-level unit, a department's own id.
+    // 07.10 (R3): `topId` is the parent's top-level unit, a department's own id. Phase 07.22 (D-01, D-16, R7, U-4):
+    // the list is `work_project.create` (direct memberships, the subtree a lead leads, every unit for admins), not
+    // `work_project.manage` as before; `viewerIsMember` names the viewer's own units and `viewerCanManage` where they
+    // may also create a project without a folder.
     expect((await ok(lena.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: web, name: "Web", kind: "team", trail: ["Engineering"], topId: engineering },
+      {
+        id: web,
+        name: "Web",
+        kind: "team",
+        trail: ["Engineering"],
+        topId: engineering,
+        viewerIsMember: true,
+        viewerCanManage: true,
+      },
     ]);
+    const all = { viewerIsMember: false, viewerCanManage: true };
     expect((await ok(victor.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: engineering, name: "Engineering", kind: "department", trail: [], topId: engineering },
-      { id: mobile, name: "Mobile", kind: "team", trail: ["Engineering"], topId: engineering },
-      { id: web, name: "Web", kind: "team", trail: ["Engineering"], topId: engineering },
+      { id: engineering, name: "Engineering", kind: "department", trail: [], topId: engineering, ...all },
+      { id: mobile, name: "Mobile", kind: "team", trail: ["Engineering"], topId: engineering, ...all },
+      { id: web, name: "Web", kind: "team", trail: ["Engineering"], topId: engineering, ...all },
     ]);
-    expect((await ok(dana.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([]);
+    // D-01: Dana, a plain member of Web, now creates there (she still may not create without a folder).
+    expect((await ok(dana.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
+      {
+        id: web,
+        name: "Web",
+        kind: "team",
+        trail: ["Engineering"],
+        topId: engineering,
+        viewerIsMember: true,
+        viewerCanManage: false,
+      },
+    ]);
     expect((await ok(otto.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: mobile, name: "Mobile", kind: "team", trail: ["Engineering"], topId: engineering },
+      {
+        id: mobile,
+        name: "Mobile",
+        kind: "team",
+        trail: ["Engineering"],
+        topId: engineering,
+        viewerIsMember: true,
+        viewerCanManage: true,
+      },
     ]);
     const eveParents = (await ok(eve.request("GET", "/api/v1/work-projects/parents"))).parents;
     expect(eveParents.map((p: { id: string }) => p.id)).toEqual([eveUnit]);
@@ -1152,7 +1185,15 @@ describe("07.10: the index says where each project sits and how the viewer belon
 
   it("each creatable parent says its top-level unit (R3)", async () => {
     expect((await ok(ivy.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: operations, name: "Operations", kind: "department", trail: [], topId: operations },
+      {
+        id: operations,
+        name: "Operations",
+        kind: "department",
+        trail: [],
+        topId: operations,
+        viewerIsMember: true,
+        viewerCanManage: true,
+      },
     ]);
     const admin = (await ok(victor.request("GET", "/api/v1/work-projects/parents"))).parents as Array<{
       id: string;
@@ -1164,9 +1205,92 @@ describe("07.10: the index says where each project sits and how the viewer belon
     expect(topOf(web)).toBe(engineering);
     // Lena leads Web: its section is Engineering.
     expect((await ok(lena.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: web, name: "Web", kind: "team", trail: ["Engineering"], topId: engineering },
+      {
+        id: web,
+        name: "Web",
+        kind: "team",
+        trail: ["Engineering"],
+        topId: engineering,
+        viewerIsMember: true,
+        viewerCanManage: true,
+      },
     ]);
     // A project lead alone creates nowhere.
     expect((await ok(leo.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([]);
+  });
+});
+
+describe("Phase 07.22: a member creates projects in exactly the units they belong to (D-01, D-16, R7, U-4)", () => {
+  // Engineering › Web, Mobile; Operations. Sia (standard) is a direct member of Mobile; Nia (standard) of no unit; Lex
+  // (lead role) leads Engineering and belongs to no team below it.
+  let sia: TestClient;
+  let siaId = "";
+  let nia: TestClient;
+  let lex: TestClient;
+
+  type Parent = { id: string; viewerIsMember: boolean; viewerCanManage: boolean };
+  const parentsOf = async (as: TestClient) =>
+    (await ok(as.request("GET", "/api/v1/work-projects/parents"))).parents as Parent[];
+  const createOf = async (as: TestClient) =>
+    (await ok(as.request("GET", "/api/v1/work-projects"))).viewerCan.create as boolean;
+
+  beforeAll(async () => {
+    ({ client: sia, userId: siaId } = await invite(stack, victor, "sia@example.test", "Sia", "standard"));
+    ({ client: nia } = await invite(stack, victor, "nia@example.test", "Nia", "standard"));
+    const { client: lexClient, userId: lexId } = await invite(
+      stack,
+      victor,
+      "lex@example.test",
+      "Lex",
+      "lead",
+    );
+    lex = lexClient;
+    await ok(victor.request("POST", `/api/v1/units/${mobile}/members`, { userId: siaId }));
+    await ok(victor.request("POST", `/api/v1/units/${engineering}/members`, { userId: lexId, role: "lead" }));
+  });
+
+  it("a standard member of a team sees exactly that team, and may create", async () => {
+    expect(await parentsOf(sia)).toEqual([
+      expect.objectContaining({ id: mobile, viewerIsMember: true, viewerCanManage: false }),
+    ]);
+    expect(await createOf(sia)).toBe(true);
+    // U-4: creating a project without a folder keeps its rule (`work_project.manage` on the parent).
+    expect(
+      (await fails(sia.request("POST", "/api/v1/work-projects", { name: "Side", parentId: mobile }), 403))
+        .code,
+    ).toBe("forbidden");
+  });
+
+  it("a member of no unit sees no parent and may not create", async () => {
+    expect(await parentsOf(nia)).toEqual([]);
+    expect(await createOf(nia)).toBe(false);
+  });
+
+  it("a lead sees the unit they lead and every team below it, a member only where they belong", async () => {
+    expect(await parentsOf(lex)).toEqual([
+      expect.objectContaining({ id: engineering, viewerIsMember: true, viewerCanManage: true }),
+      expect.objectContaining({ id: mobile, viewerIsMember: false, viewerCanManage: true }),
+      expect.objectContaining({ id: web, viewerIsMember: false, viewerCanManage: true }),
+    ]);
+    expect(await createOf(lex)).toBe(true);
+  });
+
+  it("Work Zone off for a member's team (module deny) takes that team out of the list (ADR-0024)", async () => {
+    const set = (enabled: boolean) =>
+      ok(
+        victor.request("PUT", "/api/v1/module-access", {
+          module: "work_zone",
+          scopeUnitId: mobile,
+          subject: { kind: "user", userId: siaId },
+          enabled,
+        }),
+      );
+    await set(false);
+    try {
+      expect(await parentsOf(sia)).toEqual([]);
+    } finally {
+      await set(true);
+    }
+    expect((await parentsOf(sia)).map((p) => p.id)).toEqual([mobile]);
   });
 });

@@ -234,6 +234,37 @@ function membershipOf(access: string | null): WorkProjectMembership {
   return access === "lead" || access === "member" || access === "team" ? access : "manager";
 }
 
+/** The units the caller is a direct member of (lead or member): D-16's "units they belong to", R7's own team. */
+async function directUnitIds(tx: Tx, userId: string): Promise<Set<string>> {
+  const rows = await tx
+    .select({ unitId: unitMemberships.unitId })
+    .from(unitMemberships)
+    .where(eq(unitMemberships.userId, userId));
+  return new Set(rows.map((r) => r.unitId));
+}
+
+type UnitListRow = { id: string; name: string; kind: "department" | "team" | "project"; path: string[] };
+
+/**
+ * Phase 07.22 (D-01, D-16): the teams and departments where the caller may create a team project, decided by the
+ * resolver as `work_project.create` on each unit (direct memberships, the subtree a lead leads, every unit for an
+ * admin; Work Zone off on a unit takes it out). Never a project (D-13).
+ */
+async function creatableParents(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  units: readonly UnitListRow[],
+): Promise<UnitListRow[]> {
+  return perms.filter(
+    req,
+    tx,
+    units.filter((u) => u.kind !== "project"),
+    "work_project.create",
+    (u) => unitResource(u),
+  );
+}
+
 /** Active people with access to the project (`app.work_project_people`: members ∪ team members, never admins). */
 async function projectPeople(tx: Tx, unitId: string): Promise<WorkProjectPerson[]> {
   const res = await tx.execute(sql`
@@ -454,13 +485,8 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
         const personal = await perms.filter(req, tx, unlinked, "device.use", ({ d }) =>
           deviceFacts(d, userId, access),
         );
-        const parents = await perms.filter(
-          req,
-          tx,
-          units.filter((u) => u.kind !== "project"),
-          "work_project.manage",
-          (u) => unitResource(u),
-        );
+        // Phase 07.22 (D-01, D-16): "New project" wherever the caller may create one (was `work_project.manage`).
+        const parents = await creatableParents(req, tx, perms, units);
         return {
           teamProjects: open.map((r) => ({
             id: r.id,
@@ -491,14 +517,16 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
           .select({ id: orgUnits.id, name: orgUnits.name, kind: orgUnits.kind, path: orgUnits.path })
           .from(orgUnits);
         const trail = trailFrom(units);
-        // D-10, D-13: the teams and departments where the caller may create (admins: all); never a project.
-        const parents = await perms.filter(
-          req,
-          tx,
-          units.filter((u) => u.kind !== "project"),
-          "work_project.manage",
-          (u) => unitResource(u),
+        // D-13, Phase 07.22 (D-01, D-16): the teams and departments where the caller may create (admins: all); never
+        // a project. R7: `viewerIsMember` from the caller's direct memberships (the dialog preselects their own team);
+        // U-4: `viewerCanManage` where they may also create without a folder (`POST /work-projects`'s own rule).
+        const parents = await creatableParents(req, tx, perms, units);
+        const manageable = new Set(
+          (await perms.filter(req, tx, parents, "work_project.manage", (u) => unitResource(u))).map(
+            (u) => u.id,
+          ),
         );
+        const direct = await directUnitIds(tx, authOf(req).userId);
         // Sorted as the tree reads: by trail, then name (case-insensitive), then id.
         const label = (u: { name: string; trail: readonly string[] }) =>
           [...u.trail, u.name].join("\u0000").toLowerCase();
@@ -513,7 +541,17 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
               u.kind === "project"
                 ? []
                 : // 07.10 (R3): the section a parent belongs to is the top-level unit of its path.
-                  [{ id: u.id, name: u.name, kind: u.kind, trail: trail(u.path), topId: u.path[0] ?? u.id }],
+                  [
+                    {
+                      id: u.id,
+                      name: u.name,
+                      kind: u.kind,
+                      trail: trail(u.path),
+                      topId: u.path[0] ?? u.id,
+                      viewerIsMember: direct.has(u.id),
+                      viewerCanManage: manageable.has(u.id),
+                    },
+                  ],
             )
             .sort(order),
         };
