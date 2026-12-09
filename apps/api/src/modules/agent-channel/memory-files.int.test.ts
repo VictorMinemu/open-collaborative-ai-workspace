@@ -204,6 +204,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
+  // 07.23-26 (D-03): a personal agent's turn for its owner may open a new chat with them.
+  "ocw_chat_open",
 ];
 const READ_FLAGS = { untrustedOutput: false, sideEffecting: false };
 const WRITE_FLAGS = { untrustedOutput: false, sideEffecting: true };

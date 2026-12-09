@@ -8,6 +8,7 @@ import {
   BROWSER_TOOL_NAMES,
   type BrowserToolName,
   BUILTIN_TOOLS,
+  CHAT_OPEN_FLAGS,
   CONFINED_TOOL_FLAGS,
   CONVERSATION_OPEN_FLAGS,
   type ConfinedToolName,
@@ -487,6 +488,11 @@ interface ComputedTurn extends AssembledTools {
    * (it could only answer `org_cap`); tasks already running keep their continue and finish.
    */
   longTaskStarts: boolean;
+  /**
+   * Phase 07.23 (D-03): a personal agent working for its owner (`agents.scope = 'personal'` and the turn's human is its
+   * `owner_user_id`), the only turn `ocw_chat_open` is offered on.
+   */
+  personalOwner: boolean;
 }
 
 /**
@@ -757,6 +763,7 @@ async function computeTurn(
     imageModel: modelAcceptsImages(row.modelProvider, row.modelId),
     longTasks: taskPolicyFor({ scope: row.scope, caps, policy }).enabled,
     longTaskStarts: policy.tasks.maxRunning > 0,
+    personalOwner: row.scope === "personal" && row.ownerUserId !== null && row.ownerUserId === p.humanUserId,
     ...assembled,
   };
 }
@@ -1340,6 +1347,29 @@ export async function turnPolicy(
       }
     } else if (missing.length > 0 && task.offer === "start") {
       computed.withheld.push({ tool: BUILTIN_TOOLS.taskStart, reason: "turn_full" });
+    }
+  }
+
+  // Phase 07.23 (D-03, D-12, D-14): `ocw_chat_open` on every turn a personal agent runs for its owner, whatever started it
+  // (a tainted turn included: the new chat is the owner's own, and its taint follows the work there), never on a team
+  // bot's or the HR agent's. The route re-decides every term at call time (the stored turn, the agent, the owner, the
+  // cap). Plan 02 left `TURN_PLATFORM_RESERVE` at 27 (no bot's catalog shrinks for it), so on a full turn this tool
+  // keeps its place the conversation-open way: the last organization tool gives its slot and is listed as withheld
+  // `turn_full`; a platform tool is never evicted, so a turn full of them goes without it.
+  if (!hrLocked && computed.personalOwner && !computed.toolFlags[BUILTIN_TOOLS.chatOpen]) {
+    if (slotsOf(computed) >= MAX_TURN_TOOLS) {
+      const evict = computed.tools.findLastIndex(evictable(computed));
+      if (evict >= 0) {
+        const [name] = computed.tools.splice(evict, 1);
+        if (name) {
+          delete computed.toolFlags[name];
+          computed.withheld.push({ tool: name, reason: "turn_full" });
+        }
+      }
+    }
+    if (slotsOf(computed) < MAX_TURN_TOOLS) {
+      computed.tools.push(BUILTIN_TOOLS.chatOpen);
+      computed.toolFlags[BUILTIN_TOOLS.chatOpen] = CHAT_OPEN_FLAGS;
     }
   }
 
