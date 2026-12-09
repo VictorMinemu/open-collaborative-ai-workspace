@@ -1,21 +1,33 @@
-import type { Project } from "@ocw/contracts";
+import type { Device, ModelControl, Project } from "@ocw/contracts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { AttachmentQueue } from "@/components/chat/attachments/attachment-tray";
+import { Dialog } from "@/components/ui/panel-dialog";
 import { ApiRequestError } from "@/lib/api";
+import { readNewSessionPrefs } from "@/lib/new-session-prefs";
+import { draftInput } from "@/lib/session-visibility";
+import type { Dictation } from "@/lib/use-dictation";
+import { AccountProblemLine, accountProblemText } from "./new-session/account-problem-line";
 import {
-  AccountLine,
-  AddServerLink,
-  accountLine,
+  type ModelGroup,
+  type NewSessionDraft,
+  prefillFromPrefs,
+  separateCopy,
+  startBlockerText,
+} from "./new-session/model";
+import { PromptBox } from "./new-session/prompt-box";
+import { SummaryChips } from "./new-session/summary-chips";
+import {
   audienceRefusal,
-  preselectedRepo,
+  NewSessionView,
+  rememberStart,
   runtimeCardState,
-  settingsSummary,
-  startBlocker,
-  stepRadio,
+  startFromDraft,
   whoUpdates,
-  worktreeChoice,
 } from "./new-session-dialog";
+import { AddServerLink, stepRadio } from "./new-session-sections";
+import { NewSessionVisibilityLine } from "./visibility/new-session-visibility-line";
 
 /**
  * A refused create request words the stale draft with the names the dialog showed (07.9-14, UI-SPEC Copy "Refusal
@@ -96,7 +108,14 @@ describe("audienceRefusal", () => {
  * project's first online repository the viewer can start on, else its first; a hidden project's repository is never
  * preselected; a target the viewer may not use falls back to the default, never forced.
  */
-describe("preselectedRepo", () => {
+describe("the folder the dialog opens on (prefillFromPrefs, 07.9 / 07.10-05 rule kept)", () => {
+  const preselectedRepo = (
+    available: Project[],
+    target: Parameters<typeof prefillFromPrefs>[0]["target"],
+    lastUsed?: string,
+  ) =>
+    prefillFromPrefs({ folders: available, target, prefs: lastUsed ? { projectId: lastUsed } : {} }).folderId;
+
   const PORTAL_ID = "01a11635-d6e7-7c87-9f17-0000000000e1";
   const BILLING_ID = "01a11635-d6e7-7c87-9f17-0000000000e2";
   const repo = (id: string, over: Partial<Project> = {}): Project => ({
@@ -160,68 +179,34 @@ describe("preselectedRepo", () => {
   });
 });
 
-/** Why Start session is unavailable, in the footer next to the button (never a silently disabled button). */
-describe("startBlocker", () => {
-  const project = {
-    deviceName: "Ana's MacBook",
-    deviceOnline: true,
-    teamProjectHidden: false,
-  };
-  const base = {
-    loading: false,
-    hasProjects: true,
-    project,
-    runtimeLabel: "Claude Code",
-    runtimeReady: true,
-  };
+/** Why Start session is unavailable, in the footer next to the button (never a silently disabled button, § 1.7). */
+describe("startBlockerText (the dialog's footer)", () => {
+  const f = { deviceOnline: true, teamProjectHidden: false };
+  const base = { loading: false, folder: f, device: "Ana's MacBook", agent: "Claude Code", agentReady: true };
 
   it("is null when everything is ready", () => {
-    expect(startBlocker(base)).toBeNull();
+    expect(startBlockerText(base)).toBeNull();
   });
 
-  it("names the first thing missing, in the order of the form", () => {
-    expect(startBlocker({ ...base, loading: true, project: null })).toBe("Loading your projects…");
-    expect(startBlocker({ ...base, hasProjects: false, project: null })).toBe(
-      "Add a project to start a session",
-    );
-    expect(startBlocker({ ...base, project: null })).toBe("Choose a project");
-    expect(startBlocker({ ...base, project: { ...project, teamProjectHidden: true } })).toBe(
-      "Choose a project",
-    );
-    expect(startBlocker({ ...base, project: { ...project, deviceOnline: false } })).toBe(
+  it("names the first thing missing, in the § 1.7 order", () => {
+    expect(startBlockerText({ ...base, loading: true, folder: null })).toBe("Loading your folders…");
+    expect(startBlockerText({ ...base, folder: null })).toBe("Choose a folder");
+    expect(startBlockerText({ ...base, folder: { ...f, teamProjectHidden: true } })).toBe("Choose a folder");
+    expect(startBlockerText({ ...base, folder: { ...f, deviceOnline: false } })).toBe(
       "Ana's MacBook is offline",
     );
-    expect(startBlocker({ ...base, runtimeReady: false })).toBe("Claude Code isn't ready on Ana's MacBook");
+    expect(startBlockerText({ ...base, agentReady: false })).toBe("Claude Code isn't ready on Ana's MacBook");
+    expect(startBlockerText({ ...base, uploading: 2 })).toBe("Uploading 2 files…");
+    expect(startBlockerText({ ...base, uploading: 1 })).toBe("Uploading 1 file…");
   });
 
   it("waits for the device's controls, so the start mode comes from its real catalog (review WR-03)", () => {
-    expect(startBlocker({ ...base, controlsLoading: true })).toBe(
+    expect(startBlockerText({ ...base, controlsLoading: true })).toBe(
       "Loading Claude Code's options on Ana's MacBook…",
     );
-    expect(startBlocker({ ...base, controlsLoading: true, runtimeReady: false })).toBe(
+    expect(startBlockerText({ ...base, controlsLoading: true, agentReady: false })).toBe(
       "Claude Code isn't ready on Ana's MacBook",
     );
-    expect(startBlocker({ ...base, controlsLoading: false })).toBeNull();
-  });
-});
-
-/** The one-line summary on the collapsed Model and permissions row. */
-describe("settingsSummary", () => {
-  it("says the defaults in words", () => {
-    expect(
-      settingsSummary({ modelLabel: null, effortLabel: null, modeLabel: "Supervised", worktree: false }),
-    ).toBe("Default model · Supervised · Current checkout");
-  });
-
-  it("lists what was changed", () => {
-    expect(
-      settingsSummary({
-        modelLabel: "Claude Sonnet 5.5",
-        effortLabel: "High",
-        modeLabel: "Auto-accept edits",
-        worktree: true,
-      }),
-    ).toBe("Claude Sonnet 5.5 · High · Auto-accept edits · Isolated worktree");
   });
 });
 
@@ -296,16 +281,16 @@ describe("AddServerLink (07.12-07, owner feedback 2026-10-29)", () => {
   });
 });
 
-describe("worktreeChoice (quick 261113-hu7)", () => {
-  it("a project without git: the switch is off and disabled, whatever was chosen", () => {
-    expect(worktreeChoice({ git: false }, true)).toEqual({ checked: false, disabled: true });
-    expect(worktreeChoice({ git: false }, false)).toEqual({ checked: false, disabled: true });
+describe("Work in a separate copy (separateCopy, quick 261113-hu7 under D-11)", () => {
+  it("a folder outside Git: no switch at all and never sent on, whatever was chosen", () => {
+    expect(separateCopy({ git: false }, true)).toEqual({ shown: false, checked: false });
+    expect(separateCopy({ git: false }, false)).toEqual({ shown: false, checked: false });
   });
 
-  it("a project in git, of an older device or none chosen yet: the choice stands", () => {
-    expect(worktreeChoice({ git: true }, true)).toEqual({ checked: true, disabled: false });
-    expect(worktreeChoice({}, true)).toEqual({ checked: true, disabled: false });
-    expect(worktreeChoice(null, false)).toEqual({ checked: false, disabled: false });
+  it("a Git folder, or one of an older device: the choice stands", () => {
+    expect(separateCopy({ git: true }, true)).toEqual({ shown: true, checked: true });
+    expect(separateCopy({}, true)).toEqual({ shown: true, checked: true });
+    expect(separateCopy({ git: true }, false)).toEqual({ shown: true, checked: false });
   });
 });
 
@@ -351,38 +336,464 @@ describe("runtimeCardState with the account source (PD-17)", () => {
   });
 });
 
-describe("accountLine (D-11)", () => {
-  const at = (iso: string) => (iso === "2026-11-24T15:40:00.000Z" ? "15:40" : iso);
+// ---------------------------------------------------------------------------------------------------------------
+// 07.22-31 (D-10, D-11, UI-SPEC § 1): "What are we working on?" — the task first, four prefilled chips under it, then
+// Visible to, then the account line only on a problem. The pieces render to static markup (the dialog's own popup is a
+// portal, so the view is rendered inside the dialog's root without it).
+// ---------------------------------------------------------------------------------------------------------------
 
-  it("names the pool and its strategy", () => {
-    expect(accountLine({ source: "pool", strategy: "failover", ready: 1 }, at)).toBe(
-      "Account: pool (failover)",
-    );
-    expect(accountLine({ source: "pool", strategy: "round_robin", ready: 3 }, at)).toBe(
-      "Account: pool (round-robin)",
-    );
-    expect(accountLine({ source: "pool", strategy: "weighted", ready: 2 }, at)).toBe(
-      "Account: pool (weighted)",
-    );
+const ME = "01a11635-d6e7-7c87-9f17-0000000000a1";
+const SERVER = "01a11635-d6e7-7c87-9f17-0000000000c1";
+const T = "2026-12-08T10:00:00.000Z";
+const SPRING = { id: "01a11635-d6e7-7c87-9f17-0000000000e1", name: "Spring campaign" };
+
+const device = (over: Partial<Device> = {}): Device => ({
+  id: SERVER,
+  ownerUserId: LEO,
+  ownerName: "Leo Park",
+  name: "Company server",
+  platform: "linux",
+  status: "online",
+  shared: true,
+  fullAccessOptIn: false,
+  hostKind: "service",
+  shareMaxMode: "acceptEdits",
+  lastSeenAt: T,
+  runtimes: [],
+  daemonVersion: "1.0.0",
+  projectCount: 1,
+  revokedAt: null,
+  createdAt: T,
+  ...over,
+});
+const folder = (over: Partial<Project> = {}): Project => ({
+  id: "01a11635-d6e7-7c87-9f17-0000000000b1",
+  deviceId: SERVER,
+  deviceName: "Company server",
+  deviceOnline: true,
+  name: "spring-campaign",
+  gitRemote: null,
+  defaultBranch: "main",
+  available: true,
+  createdAt: T,
+  teamProject: { ...SPRING, defaultVisibility: "project" as const },
+  git: true,
+  ...over,
+});
+const sonnet: ModelControl = {
+  id: "sonnet",
+  displayName: "Sonnet 5",
+  isDefault: true,
+  available: true,
+  legacy: false,
+  supportsAutoMode: true,
+  imageInput: true,
+  efforts: [{ value: "high", available: true }],
+} as unknown as ModelControl;
+const groups: ModelGroup[] = [
+  {
+    runtime: "claude-code",
+    label: "Claude Code",
+    vendor: "Anthropic",
+    state: "ready",
+    note: null,
+    tone: "muted",
+    models: [sonnet],
+    legacy: [],
+  },
+];
+
+const noop = () => undefined;
+const idle = (over: Partial<Dictation> = {}): Dictation => ({
+  available: true,
+  disabled: false,
+  blockedReason: null,
+  phase: "idle",
+  elapsedMs: 0,
+  limitMs: 120_000,
+  levels: [0, 0, 0, 0, 0],
+  announcement: "",
+  toggle: noop,
+  done: noop,
+  cancel: noop,
+  ...over,
+});
+const emptyTray: AttachmentQueue = {
+  items: [],
+  add: noop,
+  remove: noop,
+  retry: noop,
+  reset: noop,
+  readyIds: [],
+  ready: [],
+  busy: false,
+  blocked: false,
+};
+
+const promptBox = (over: Partial<Parameters<typeof PromptBox>[0]> = {}) =>
+  createElement(PromptBox, {
+    value: "",
+    onChange: noop,
+    dictation: idle(),
+    attach: null,
+    tray: emptyTray,
+    refusalOf: () => null,
+    onAddFiles: noop,
+    ...over,
   });
 
-  it("names the device's own login", () => {
-    expect(accountLine({ source: "device_login" }, at)).toBe("This device's login");
+const chips = () => {
+  const f = folder();
+  return createElement(SummaryChips, {
+    folder: {
+      folders: [f],
+      devices: [device()],
+      meId: ME,
+      selectedId: f.id,
+      onSelect: noop,
+      worktree: true,
+      onWorktreeChange: noop,
+      canCreate: true,
+    },
+    where: { folder: f, folders: [f], devices: [device()], meId: ME, onSelect: noop },
+    mode: {
+      options: [{ value: "default", label: "Ask first", hint: "", available: true, reason: null }],
+      value: "default",
+      onSelect: noop,
+      note: null,
+    },
+    model: {
+      groups,
+      runtime: "claude-code",
+      model: "sonnet",
+      effort: "high",
+      onPickModel: noop,
+      onPickEffort: noop,
+    },
+  });
+};
+
+const view = (over: Partial<Parameters<typeof NewSessionView>[0]> = {}) =>
+  renderToStaticMarkup(
+    createElement(
+      Dialog,
+      { open: true },
+      createElement(NewSessionView, {
+        onSubmit: noop,
+        onKeyDown: noop,
+        prompt: promptBox(),
+        chips: chips(),
+        visibility: createElement(NewSessionVisibilityLine, {
+          project: folder(),
+          value: { kind: "project" },
+          onChange: noop,
+        }),
+        account: null,
+        empty: null,
+        status: null,
+        ready: "Runs on Company server with Claude Code",
+        error: null,
+        canSubmit: true,
+        pending: false,
+        onCancel: noop,
+        ...over,
+      }),
+    ),
+  );
+
+const at = (html: string, ...needles: string[]) => needles.map((n) => html.indexOf(n));
+const ascending = (xs: number[]) => xs.every((x, i) => x >= 0 && (i === 0 || x > (xs[i - 1] ?? -1)));
+
+describe("NewSessionView (UI-SPEC § 1.1, § 1.2, Accessibility)", () => {
+  it("leads with the task: title, a hidden description, the prompt, four chips, Visible to, then the footer", () => {
+    const html = view();
+    expect(html).toContain("What are we working on?");
+    expect(html).toMatch(/class="[^"]*sr-only[^"]*"[^>]*>Describe the task\. The folder, where it runs/);
+    expect(
+      ascending(
+        at(
+          html,
+          "What are we working on?",
+          'data-testid="first-prompt"',
+          'data-testid="chip-folder"',
+          'data-testid="chip-where"',
+          'data-testid="chip-mode"',
+          'data-testid="chip-model"',
+          "Visible to",
+          'data-testid="new-session-status"',
+          'data-testid="start-session"',
+        ),
+      ),
+    ).toBe(true);
+    expect(html).toContain("Runs on Company server with Claude Code");
+    expect(html).toContain("Start session");
+    expect(html).toContain("Cancel");
   });
 
-  it("says no pool account is ready, with the reset when known", () => {
-    expect(accountLine({ source: "none", resetsAt: "2026-11-24T15:40:00.000Z" }, at)).toBe(
-      "No pool account is ready · resets at 15:40",
+  it("the old two-column form is gone: no agent cards, no settings fold, no old words", () => {
+    const html = view();
+    for (const gone of [
+      'data-testid="runtime-claude-code"',
+      'data-testid="runtime-codex"',
+      'data-testid="new-session-settings-toggle"',
+      "Model and permissions",
+      "Isolated worktree",
+      "Current checkout",
+      "Reasoning effort",
+      "First prompt",
+    ]) {
+      expect(html).not.toContain(gone);
+    }
+  });
+
+  it("a blocker is the status and the Start button's description; an error replaces it as an alert", () => {
+    const blocked = view({ status: "Company server is offline", canSubmit: false });
+    expect(blocked).toContain("Company server is offline");
+    const start = blocked.slice(blocked.indexOf("<button", blocked.indexOf("Cancel")));
+    expect(start).toMatch(/aria-describedby="new-session-status"/);
+    expect(start).toMatch(/disabled=""/);
+    const failed = view({ error: "Leo Park isn't in Spring campaign anymore." });
+    expect(failed).toContain('role="alert"');
+    expect(failed).not.toContain('data-testid="new-session-status"');
+  });
+
+  it("with no folder at all: the no-folder state replaces prompt, chips and visibility; the footer keeps only Cancel", () => {
+    const html = view({
+      empty: createElement("div", { "data-testid": "no-folder" }, "Create your first project"),
+    });
+    expect(html).toContain('data-testid="no-folder"');
+    for (const gone of ['data-testid="first-prompt"', 'data-testid="chip-folder"', "Visible to"]) {
+      expect(html).not.toContain(gone);
+    }
+    expect(html).toContain("Cancel");
+    expect(html).not.toContain('data-testid="start-session"');
+    expect(html).not.toContain('data-testid="new-session-status"');
+  });
+});
+
+describe("PromptBox (UI-SPEC § 1.3)", () => {
+  it("one large prompt named by the question, with the placeholder, the hint and dictation", () => {
+    const html = renderToStaticMarkup(promptBox());
+    expect(html).toContain('id="first-prompt"');
+    expect(html).toContain('data-testid="first-prompt"');
+    expect(html).toContain('aria-label="What are we working on?"');
+    expect(html).toContain('aria-describedby="first-prompt-hint"');
+    expect(html).toContain(
+      'placeholder="Describe the task, e.g. Write the landing page for the spring campaign"',
     );
-    expect(accountLine({ source: "none", resetsAt: null }, at)).toBe("No pool account is ready");
+    expect(html).toMatch(/id="first-prompt-hint"[^>]*>Enter to start · Shift \+ Enter for a new line</);
+    expect(html).toContain('data-testid="first-prompt-dictate"');
+    // 16 px below 768 (no iOS zoom), 14 px above; 120–320 px tall on desktop, filling the sheet on a phone.
+    expect(html).toMatch(/text-base/);
+    expect(html).toMatch(/md:text-\[14px\]/);
+    expect(html).toMatch(/sm:min-h-\[120px\]/);
+    expect(html).toMatch(/sm:max-h-\[320px\]/);
+    expect(html).toMatch(/min-h-40/);
+    // The composer card look.
+    expect(html).toContain("rounded-[22px]");
   });
 
-  it("AccountLine: muted text with a key icon, wrapping, and no control to choose an account (D-15)", () => {
-    const html = renderToStaticMarkup(createElement(AccountLine, { text: "Account: pool (failover)" }));
+  it("no paperclip when attachments are off; the recording bar shows while dictating", () => {
+    expect(renderToStaticMarkup(promptBox())).not.toContain("first-prompt-attach");
+    const recording = renderToStaticMarkup(promptBox({ dictation: idle({ phase: "recording" }) }));
+    expect(recording).toContain('data-testid="dictation-bar"');
+  });
+});
+
+describe("SummaryChips (UI-SPEC § 1.4)", () => {
+  it("four chips in order, prefilled, each opening below; dividers only from sm up", () => {
+    const html = renderToStaticMarkup(chips());
+    expect(
+      ascending(
+        at(
+          html,
+          'data-testid="chip-folder"',
+          'data-testid="chip-where"',
+          'data-testid="chip-mode"',
+          'data-testid="chip-model"',
+        ),
+      ),
+    ).toBe(true);
+    expect(html).toContain("Spring campaign");
+    expect(html).toContain("Company server");
+    expect(html).toContain("Ask first");
+    expect(html).toContain("Sonnet 5 · High");
+    expect(html).toContain(", separate copy");
+    expect(html.match(/data-chip-divider/g)).toHaveLength(3);
+    for (const d of html.match(/<span[^>]*data-chip-divider[^>]*>/g) ?? [])
+      expect(d).toContain("max-sm:hidden");
+    expect(html).toContain("flex-wrap");
+  });
+});
+
+describe("AccountProblemLine (UI-SPEC § 1.6: only on a problem)", () => {
+  const time = (iso: string) => (iso === "2026-11-24T15:40:00.000Z" ? "15:40" : iso);
+
+  it("says nothing while a session can start normally, or before the preview loads", () => {
+    for (const source of [
+      { source: "pool" as const, strategy: "failover" as const, ready: 2 },
+      { source: "device_login" as const },
+      undefined,
+    ]) {
+      expect(accountProblemText("claude-code", source, time)).toBeNull();
+      expect(
+        renderToStaticMarkup(
+          createElement(AccountProblemLine, { runtime: "claude-code", source, formatTime: time }),
+        ),
+      ).toBe("");
+    }
+  });
+
+  it("no shared account free: with the reset time, or who to ask", () => {
+    expect(
+      accountProblemText("claude-code", { source: "none", resetsAt: "2026-11-24T15:40:00.000Z" }, time),
+    ).toBe("No shared Claude Code account is free right now · resets at 15:40. Try the other agent or wait.");
+    expect(accountProblemText("codex", { source: "none", resetsAt: null }, time)).toBe(
+      "No shared Codex account is free right now. Try the other agent or ask an admin.",
+    );
+    const html = renderToStaticMarkup(
+      createElement(AccountProblemLine, {
+        runtime: "claude-code",
+        source: { source: "none", resetsAt: null },
+        formatTime: time,
+      }),
+    );
     expect(html).toContain('data-testid="new-session-account"');
-    expect(html).toContain("Account: pool (failover)");
-    expect(html).toContain("text-muted-foreground");
-    expect(html).not.toContain("truncate");
+    expect(html).toContain("bg-warning/12");
     expect(html).not.toMatch(/<(button|input|select)\b/);
+  });
+});
+
+/**
+ * Developers lose nothing (T-07.22-31-01): Start sends exactly the request the old dialog's `onSubmit` built, through
+ * the one `buildCreateRequest` (plan 16), with the prompt carried by `startNewSession` (plan 21).
+ */
+describe("startFromDraft (the request a developer sent before)", () => {
+  /** What the pre-07.22-31 dialog sent for the same choices (copied from its `onSubmit`, key order included). */
+  const oldRequest = (s: {
+    projectId: string;
+    runtime: "claude-code" | "codex";
+    mode: string;
+    remember: boolean;
+    worktree: boolean;
+    visibility: unknown;
+    model: string;
+    effort: string;
+    prompt: string;
+  }) => ({
+    projectId: s.projectId,
+    runtime: s.runtime,
+    permissionMode: s.mode,
+    ...(s.remember ? {} : { rememberMode: false }),
+    worktree: s.worktree,
+    ...(s.visibility ? { visibility: s.visibility } : {}),
+    ...(s.model !== "default" ? { model: s.model } : {}),
+    ...(s.effort !== "default" ? { effort: s.effort } : {}),
+    ...(s.prompt.trim() ? { prompt: s.prompt.trim() } : {}),
+  });
+
+  function deps() {
+    const created: unknown[] = [];
+    return {
+      created,
+      deps: {
+        create: async (request: unknown) => {
+          created.push(request);
+          return { id: "s1", conversationId: "c1" };
+        },
+        upload: async () => ({ id: "a1" }),
+        prompt: async () => ({}),
+        handOver: noop,
+      },
+    };
+  }
+
+  const cases: Array<{ name: string; draft: NewSessionDraft; worktreeSent: boolean }> = [
+    {
+      name: "every choice made, on a Git folder",
+      draft: {
+        folder: folder(),
+        runtime: "claude-code",
+        mode: "acceptEdits",
+        remember: true,
+        worktree: true,
+        audience: { kind: "people", people: [person(LEO, "Leo Park")] },
+        model: "sonnet",
+        effort: "high",
+        prompt: "  Write the landing page  ",
+      },
+      worktreeSent: true,
+    },
+    {
+      name: "defaults, a lowered mode, no prompt, on a folder outside Git",
+      draft: {
+        folder: folder({ git: false }),
+        runtime: "codex",
+        mode: "default",
+        remember: false,
+        worktree: true,
+        audience: null,
+        model: "default",
+        effort: "default",
+        prompt: "   ",
+      },
+      worktreeSent: false,
+    },
+  ];
+
+  for (const c of cases) {
+    it(c.name, async () => {
+      const { created, deps: d } = deps();
+      const result = await startFromDraft(c.draft, [], d);
+      expect(result).toEqual({ sessionId: "s1", restored: false });
+      const expected = oldRequest({
+        projectId: c.draft.folder.id,
+        runtime: c.draft.runtime,
+        mode: c.draft.mode,
+        remember: c.draft.remember,
+        worktree: c.worktreeSent,
+        visibility: c.draft.audience ? draftInput(c.draft.audience) : null,
+        model: c.draft.model,
+        effort: c.draft.effort,
+        prompt: c.draft.prompt,
+      });
+      expect(created).toHaveLength(1);
+      expect(created[0]).toStrictEqual(expected);
+      expect(Object.keys(created[0] as object)).toEqual(Object.keys(expected));
+    });
+  }
+});
+
+describe("rememberStart (D-10: prefilled from the last use)", () => {
+  function memory(): Storage {
+    const m = new Map<string, string>();
+    return {
+      get length() {
+        return m.size;
+      },
+      clear: () => m.clear(),
+      getItem: (k) => m.get(k) ?? null,
+      key: (i) => [...m.keys()][i] ?? null,
+      removeItem: (k) => void m.delete(k),
+      setItem: (k, v) => void m.set(k, v),
+    };
+  }
+
+  it("saves the folder, the agent and that agent's model and effort", () => {
+    const s = memory();
+    rememberStart({ folderId: "f1", runtime: "codex", model: "gpt-5", effort: "high" }, s);
+    expect(readNewSessionPrefs(s)).toEqual({
+      projectId: "f1",
+      runtime: "codex",
+      models: { codex: { model: "gpt-5", effort: "high" } },
+    });
+    // The defaults forget that agent's model; the other agent's stays.
+    rememberStart({ folderId: "f2", runtime: "claude-code", model: "sonnet", effort: "default" }, s);
+    rememberStart({ folderId: "f2", runtime: "codex", model: "default", effort: "default" }, s);
+    expect(readNewSessionPrefs(s)).toEqual({
+      projectId: "f2",
+      runtime: "codex",
+      models: { "claude-code": { model: "sonnet" } },
+    });
   });
 });

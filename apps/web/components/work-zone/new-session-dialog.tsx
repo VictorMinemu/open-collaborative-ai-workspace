@@ -1,35 +1,29 @@
 "use client";
 
-import {
-  type AccountSourcePreview,
-  accountSourceLabel,
-  type Device,
-  EFFORT_LABELS,
-  type PermissionMode,
-  type Project,
-  type RuntimeCompatibility,
-  type RuntimeId,
-  type RuntimeInfo,
+import type {
+  AccountSourcePreview,
+  Device,
+  PermissionMode,
+  Project,
+  RuntimeCompatibility,
+  RuntimeId,
+  RuntimeInfo,
 } from "@ocw/contracts";
-import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, FolderPlus, LockOpen, Rocket, SlidersHorizontal } from "lucide-react";
-import Link from "next/link";
+import { Rocket } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { toast } from "sonner";
-import { DictationBar, DictationButton } from "@/components/dictation/dictation-controls";
+import type { AttachmentQueue } from "@/components/chat/attachments/attachment-tray";
 import { useGrain } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -38,49 +32,55 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/panel-dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
 import { useAccountPoolPreview } from "@/lib/account-pool-queries";
 import { errorMessage, isApiError } from "@/lib/api";
-import { useDesktop } from "@/lib/desktop";
-import { defaultAudience, groupRepos, isStartable } from "@/lib/new-session-groups";
-import { readNewSessionPrefs, saveNewSessionPrefs } from "@/lib/new-session-prefs";
+import { defaultAudience, isStartable } from "@/lib/new-session-groups";
+import { readNewSessionPrefs, saveNewSessionModel, saveNewSessionPrefs } from "@/lib/new-session-prefs";
+import {
+  type NewSessionStartDeps,
+  type NewSessionStartResult,
+  newSessionStartApi,
+  startNewSession,
+} from "@/lib/new-session-start";
 import { useMe } from "@/lib/queries";
-import { type DraftAudience, draftInput } from "@/lib/session-visibility";
+import type { DraftAudience } from "@/lib/session-visibility";
 import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
+import { useCreationTargets } from "@/lib/work-project-creation-queries";
+import { useWorkProjects } from "@/lib/work-project-queries";
 import {
   useCreateWorkSession,
   useDevices,
   useProjects,
   useRuntimeControls,
   useWorkZonePreferences,
-  wzKeys,
 } from "@/lib/workzone-queries";
-import { controlReasonText, isShown, PERMISSION_MODES, RUNTIMES, RuntimeLogo } from "./meta";
-import { keptPick, preferencesForStart, resolveStartMode } from "./new-session-mode";
+import { isShown, RUNTIMES } from "./meta";
+import { AccountProblemLine } from "./new-session/account-problem-line";
 import {
-  AccountLine,
-  AddServerLink,
-  onRadioGroupKeyDown,
-  ProjectList,
-  ProjectsEmpty,
-  ProjectsLoading,
-  RowCheck,
-  radioRowClass,
-  TOUCH,
-} from "./new-session-sections";
+  buildCreateRequest,
+  deviceLabel,
+  effortOptions,
+  modelGroups,
+  modeOptions,
+  type NewSessionDraft,
+  noFolderCase,
+  prefillFromPrefs,
+  RUNTIME_IDS,
+  type RuntimeReadiness,
+  readyStatusText,
+  startBlockerText,
+} from "./new-session/model";
+import { chosenModelOf } from "./new-session/model-chip";
+import { NoFolderState } from "./new-session/no-folder-state";
+import { PROMPT_LABEL, PromptBox } from "./new-session/prompt-box";
+import { SummaryChips } from "./new-session/summary-chips";
+import { keptPick, preferencesForStart, resolveStartMode } from "./new-session-mode";
+import { TOUCH } from "./new-session-sections";
 import { NewSessionVisibilityLine } from "./visibility/new-session-visibility-line";
 import type { NewSessionPreselect } from "./work-zone-context";
-
-export { AccountLine, AddServerLink, stepRadio } from "./new-session-sections";
-
-/** Before the device's controls load (or for a device with no catalog): the modes every runtime always had. */
-const LEGACY_MODES: PermissionMode[] = ["default", "acceptEdits", "plan"];
-
-const RUNTIME_IDS = ["claude-code", "codex"] as const;
 
 /** "Leo Park" · "Leo Park and Pia Gómez" · "Leo Park, Pia Gómez and 2 more". */
 function namesOf(names: readonly string[]): string {
@@ -90,16 +90,17 @@ function namesOf(names: readonly string[]): string {
 }
 
 /**
- * A runtime card on the chosen device (D-04, PD-13): installed and signed in, and not a version that can't run sessions
+ * An agent on the chosen device (D-04, PD-13): installed and signed in, and not a version that can't run sessions
  * (`broken`); an `unsupported` version stays usable with a warning. `whoUpdates` ends the note: "ask Owen to update".
- * 07.18 (PD-17): a runtime the account pool serves on that device (`source`, from the preview) needs no sign-in there.
+ * 07.18 (PD-17): an agent the account pool serves on that device (`source`, from the preview) needs no sign-in there.
+ * The Model surface shows the note on the agent's group (UI-SPEC § 1.4).
  */
 export function runtimeCardState(
   info: RuntimeInfo | undefined,
   compat: RuntimeCompatibility | undefined,
   whoUpdates: string,
   source?: AccountSourcePreview,
-): { ready: boolean; note: string | null; tone: "muted" | "warning" | "destructive" } {
+): RuntimeReadiness {
   if (!info?.installed) return { ready: false, note: "Not installed on this device", tone: "muted" };
   if (!info.loggedIn && source?.source !== "pool") {
     return { ready: false, note: "Not signed in on this device", tone: "muted" };
@@ -114,22 +115,7 @@ export function runtimeCardState(
   return { ready: true, note: null, tone: "muted" };
 }
 
-/**
- * 07.18 (D-11): which account a new session will use, in words: "Account: pool (failover)", "This device's login", or
- * "No pool account is ready · resets at 15:40" (the reset in the viewer's time, when known).
- */
-export function accountLine(source: AccountSourcePreview, formatTime: (iso: string) => string): string {
-  const label = accountSourceLabel(source);
-  return source.source === "none" && source.resetsAt
-    ? `${label} · resets at ${formatTime(source.resetsAt)}`
-    : label;
-}
-
-/** The viewer's short time ("15:40"), as the session timeline shows it. */
-const shortTime = (iso: string) =>
-  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-
-/** Who can update a device's CLIs, as the end of the card's note. */
+/** Who can update a device's CLIs, as the end of the agent's note. */
 export function whoUpdates(
   device: Pick<Device, "ownerUserId" | "ownerName">,
   meId: string | undefined,
@@ -174,115 +160,186 @@ export function audienceRefusal(
 }
 
 /**
- * The repository the dialog opens on (07.9 rule, 07.10-05 R5). A repository nobody can start on from here (D-14: its
- * project is hidden from the caller) is never preselected. A repository id is kept when it is one the caller may
- * choose; a team project picks its first online repository, else its first. Without a usable target, the repository the
- * viewer started their last session on (`lastUsed`), when it is still listed and its device online; then the first
- * online repository, else the first. Never forced: the API decides.
+ * Start (T-07.22-31-01): the one request builder (`buildCreateRequest`, plan 16) and plan 21's `startNewSession`, which
+ * carries the prompt in the create request without files, or creates first, uploads the files into the session's
+ * conversation and queues the prompt with them (ADR-0045). The API decides every field again.
  */
-export function preselectedRepo(
-  available: readonly Project[],
-  target: NewSessionPreselect | undefined,
-  lastUsed?: string | null,
-): string | null {
-  const startable = available.filter((p) => !p.teamProjectHidden);
-  const firstOf = (list: readonly Project[]) => list.find((p) => p.deviceOnline) ?? list[0];
-  let chosen: Project | undefined;
-  if (typeof target === "string") chosen = startable.find((p) => p.id === target);
-  else if (target) chosen = firstOf(startable.filter((p) => p.teamProject?.id === target.teamProjectId));
-  if (!chosen && lastUsed) chosen = startable.find((p) => p.id === lastUsed && p.deviceOnline);
-  return (chosen ?? firstOf(startable))?.id ?? null;
-}
-
-/**
- * Why Start session can't be pressed yet, in the order of the form, shown next to the button; null = ready. Never a
- * silently disabled button.
- */
-export function startBlocker(s: {
-  loading: boolean;
-  hasProjects: boolean;
-  project: Pick<Project, "deviceName" | "deviceOnline" | "teamProjectHidden"> | null;
-  runtimeLabel: string;
-  runtimeReady: boolean;
-  /** The device's controls for this runtime are still loading: the start mode is not known yet (review WR-03). */
-  controlsLoading?: boolean;
-}): string | null {
-  if (!s.project) {
-    if (s.loading) return "Loading your projects…";
-    return s.hasProjects ? "Choose a project" : "Add a project to start a session";
-  }
-  if (s.project.teamProjectHidden) return "Choose a project";
-  if (!s.project.deviceOnline) return `${s.project.deviceName} is offline`;
-  if (!s.runtimeReady) return `${s.runtimeLabel} isn't ready on ${s.project.deviceName}`;
-  if (s.controlsLoading) return `Loading ${s.runtimeLabel}'s options on ${s.project.deviceName}…`;
-  return null;
-}
-
-/** The collapsed Model and permissions row, in words: "Default model · Supervised · Current checkout". */
-export function settingsSummary(s: {
-  modelLabel: string | null;
-  effortLabel: string | null;
-  modeLabel: string;
-  worktree: boolean;
-}): string {
-  return [
-    s.modelLabel ?? "Default model",
-    s.effortLabel,
-    s.modeLabel,
-    s.worktree ? "Isolated worktree" : "Current checkout",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-/**
- * The Isolated worktree switch for the chosen repository (quick 261113-hu7): a worktree needs git, so on a repository
- * its device said is in no git repository the switch is off and disabled (the viewer's choice is kept for the next one).
- * Absent `git` (an older device) leaves the choice as it is.
- */
-export function worktreeChoice(
-  project: Pick<Project, "git"> | null,
-  wanted: boolean,
-): { checked: boolean; disabled: boolean } {
-  const noGit = project?.git === false;
-  return { checked: wanted && !noGit, disabled: noGit };
-}
-
-/** One step of the form: a heading, an optional action on its right and an optional hint under it. */
-function Step({
-  title,
-  hint,
-  action,
-  children,
-}: {
-  title: ReactNode;
-  hint?: ReactNode;
-  action?: ReactNode;
-  children: ReactNode;
-}) {
-  const id = useId();
-  return (
-    <section aria-labelledby={id} className="grid min-w-0 grid-cols-1 gap-2.5">
-      <div className="grid gap-0.5">
-        <div className="flex min-h-8 items-center justify-between gap-3">
-          <h3 id={id} className="font-semibold text-sm tracking-tight">
-            {title}
-          </h3>
-          {action}
-        </div>
-        {hint ? <p className="text-[13px] text-muted-foreground leading-snug">{hint}</p> : null}
-      </div>
-      {children}
-    </section>
+export function startFromDraft(
+  draft: NewSessionDraft,
+  files: readonly File[],
+  deps: NewSessionStartDeps = newSessionStartApi,
+  onProgress?: (text: string) => void,
+): Promise<NewSessionStartResult> {
+  return startNewSession(
+    { request: buildCreateRequest(draft), body: draft.prompt, files, ...(onProgress ? { onProgress } : {}) },
+    deps,
   );
 }
 
+/** What the next New session opens on (D-10, R4): the folder, the agent and that agent's model and effort. */
+export function rememberStart(
+  s: { folderId: string; runtime: RuntimeId; model: string; effort: string },
+  storage?: Storage | null,
+): void {
+  saveNewSessionPrefs({ projectId: s.folderId, runtime: s.runtime }, storage);
+  saveNewSessionModel(
+    s.runtime,
+    {
+      ...(s.model !== "default" ? { model: s.model } : {}),
+      ...(s.effort !== "default" ? { effort: s.effort } : {}),
+    },
+    storage,
+  );
+}
+
+export const NEW_SESSION_DESCRIPTION =
+  "Describe the task. The folder, where it runs, permissions and model are below.";
+
 /**
- * Start a Work Zone session (owner feedback 2026-11-06: "chaos, not as nice as the rest"). One decision per step, in
- * the order a person thinks about it: where (the repository, which names its computer), which agent and how (Model and
- * permissions folded into one summary row until opened), who sees it, then the first prompt. The last repository and
- * agent are preselected; the footer says why Start is unavailable and holds the error, so both are always in view. A
- * sheet that fills a phone, a fixed-height dialog on desktop (nothing jumps while lists load).
+ * The dialog's layout (UI-SPEC § 1.1, § 1.2, § 1.7), from the parts the dialog assembles: the question, the prompt, the
+ * chips, Visible to and the account line, then the footer with the status and Start. With no folder at all, `empty`
+ * replaces everything above the footer and the footer keeps only Cancel (§ 1.8).
+ */
+export function NewSessionView({
+  formRef,
+  onSubmit,
+  onKeyDown,
+  prompt,
+  chips,
+  visibility,
+  account,
+  empty,
+  status,
+  ready,
+  error,
+  canSubmit,
+  pending,
+  onCancel,
+}: {
+  formRef?: Ref<HTMLFormElement> | undefined;
+  onSubmit: (e: FormEvent<HTMLFormElement>) => void;
+  onKeyDown: (e: KeyboardEvent<HTMLFormElement>) => void;
+  prompt: ReactNode;
+  chips: ReactNode;
+  visibility: ReactNode;
+  account: ReactNode;
+  /** The no-folder state; set = no prompt, chips, visibility or Start. */
+  empty: ReactNode;
+  /** Why Start can't be pressed yet (or the upload progress); null = ready. */
+  status: string | null;
+  /** The ready line ("Runs on Company server with Claude Code"). */
+  ready: string | null;
+  error: string | null;
+  canSubmit: boolean;
+  pending: boolean;
+  onCancel: () => void;
+}) {
+  const hasEmpty = empty !== null && empty !== undefined && empty !== false;
+  return (
+    <form ref={formRef} onSubmit={onSubmit} onKeyDown={onKeyDown} className="flex min-h-0 flex-1 flex-col">
+      <DialogHeader className="pb-2">
+        <DialogTitle className="font-semibold text-lg">{PROMPT_LABEL}</DialogTitle>
+        <DialogDescription className="sr-only">{NEW_SESSION_DESCRIPTION}</DialogDescription>
+      </DialogHeader>
+      <div className="scrollbar-thin flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden px-5 pt-2 pb-5">
+        {hasEmpty ? (
+          empty
+        ) : (
+          <>
+            {prompt}
+            <div className="grid min-w-0 gap-1">
+              {chips}
+              {visibility ? (
+                <section aria-label="Visibility" className="mt-1 min-w-0">
+                  {visibility}
+                </section>
+              ) : null}
+              {account}
+            </div>
+          </>
+        )}
+      </div>
+      <DialogFooter className="flex-col gap-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 text-[13px] sm:flex-1">
+          {hasEmpty ? null : error ? (
+            <p role="alert" className="font-medium text-destructive leading-snug">
+              {error}
+            </p>
+          ) : (
+            <p
+              id="new-session-status"
+              data-testid="new-session-status"
+              className={cn("truncate text-muted-foreground", !status && "max-sm:hidden")}
+            >
+              {status ?? ready}
+            </p>
+          )}
+        </div>
+        <div
+          className={cn("grid gap-2 sm:flex", hasEmpty ? "grid-cols-1" : "grid-cols-[auto_minmax(0,1fr)]")}
+        >
+          <Button type="button" variant="outline" onClick={onCancel} className={TOUCH}>
+            Cancel
+          </Button>
+          {hasEmpty ? null : (
+            <Button
+              type="submit"
+              disabled={!canSubmit}
+              aria-describedby={status && !error ? "new-session-status" : undefined}
+              data-testid="start-session"
+              className={TOUCH}
+            >
+              {pending ? <Spinner /> : <Rocket aria-hidden />}
+              Start session
+            </Button>
+          )}
+        </div>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** While the lists load: the chip row's own shape, so nothing jumps when they arrive. */
+function ChipsLoading() {
+  return (
+    <div aria-busy="true" className="flex flex-wrap items-center gap-1.5">
+      <span className="sr-only">Loading your folders</span>
+      {["w-36", "w-32", "w-24", "w-28"].map((w) => (
+        <Skeleton key={w} className={cn("h-8 rounded-lg max-md:h-11", w)} />
+      ))}
+    </div>
+  );
+}
+
+/** While the no-folder case is being decided (the viewer's rights and the devices that can take a project). */
+function EmptyLoading() {
+  return (
+    <div aria-busy="true" className="grid justify-items-center px-5 py-10">
+      <span className="sr-only">Loading</span>
+      <Spinner />
+    </div>
+  );
+}
+
+const NO_FILES: readonly File[] = [];
+const EMPTY_TRAY: AttachmentQueue = {
+  items: [],
+  add: () => undefined,
+  remove: () => undefined,
+  retry: () => undefined,
+  reset: () => undefined,
+  readyIds: [],
+  ready: [],
+  busy: false,
+  blocked: false,
+};
+
+/**
+ * Start a Work Zone session (07.22 D-10, D-11, D-12, UI-SPEC § 1): "What are we working on?" with the cursor in the
+ * prompt, then one row of four prefilled chips — Folder · Where it runs · Permission mode · Model — then Visible to, and
+ * the account line only when no shared account is free. Every developer choice of the old form is one chip away and
+ * Start sends the same request. With no folder at all the dialog offers a first project instead (never a console
+ * command). The API decides every start.
  */
 export function NewSessionDialog({
   open,
@@ -297,16 +354,18 @@ export function NewSessionDialog({
   initialTarget?: NewSessionPreselect | undefined;
 }) {
   const router = useRouter();
-  const qc = useQueryClient();
   const projects = useProjects();
   const devices = useDevices();
   const create = useCreateWorkSession();
-  const desktop = useDesktop();
-  // Pairing (and so the way to a server) leaves with the Work Zone module's `device.pair` (07.3, D-01).
+  const workProjects = useWorkProjects();
+  // Pairing (and so the way to a computer) leaves with the Work Zone module's `device.pair` (07.3, D-01).
   const canPair = useGrain("device.pair") !== "off";
+  const me = useMe({ enabled: false });
+  const meId = me.data?.user.id;
 
   const available = useMemo(() => (projects.data ?? []).filter((p) => p.available), [projects.data]);
-  const [projectId, setProjectId] = useState<string | null>(null);
+  const deviceList = devices.data ?? [];
+  const [folderId, setFolderId] = useState<string | null>(null);
   const [runtime, setRuntime] = useState<RuntimeId>("claude-code");
   const [model, setModel] = useState("default");
   const [effort, setEffort] = useState("default");
@@ -329,98 +388,133 @@ export function NewSessionDialog({
     if (!open) cancelDictation();
   }, [open, cancelDictation]);
   const [error, setError] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [starting, setStarting] = useState(false);
+  /** Files uploading during Start (§ 1.7 status 6). */
+  const [uploading, setUploading] = useState(0);
   const formRef = useRef<HTMLFormElement>(null);
   /** Who the session will be visible to (Surface 3): the project's default until Change picks another (draft). */
   const [audience, setAudience] = useState<DraftAudience | null>(null);
+  /** The folder was prefilled for this opening (a list refresh keeps the person's choice). */
+  const prefilled = useRef(false);
+  /** The remembered model waits for its agent's catalog on the chosen device (R4), once per opening. */
+  const restoreModel = useRef(false);
+  /** A folder chosen from a project just created, kept until `GET /projects` lists it. */
+  const awaitingFolder = useRef<string | null>(null);
 
-  // Opening the dialog starts on the viewer's last agent (the device's readiness below may still switch it).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the dialog opens, never on a later change
+  // Opening the dialog starts on the viewer's last agent; its remembered model follows once the catalog loads.
   useEffect(() => {
-    if (!open) return;
-    setPicked(null);
-    const last = readNewSessionPrefs().runtime;
-    if (last && last !== runtime) {
-      setRuntime(last);
-      setModel("default");
-      setEffort("default");
+    if (!open) {
+      prefilled.current = false;
+      return;
     }
+    setPicked(null);
+    setError(null);
+    setRuntime(readNewSessionPrefs().runtime ?? "claude-code");
+    setModel("default");
+    setEffort("default");
+    restoreModel.current = true;
   }, [open]);
 
+  // The folder (§ 1.4 prefill order): the preselect target, the last one used and online, the first online, the first.
   useEffect(() => {
     if (!open) return;
-    setError(null);
-    setProjectId(
-      preselectedRepo(available, initialTarget ?? initialProjectId, readNewSessionPrefs().projectId),
-    );
-  }, [open, initialTarget, initialProjectId, available]);
+    const listed = (id: string | null) => id !== null && available.some((p) => p.id === id);
+    if (awaitingFolder.current) {
+      if (listed(awaitingFolder.current)) awaitingFolder.current = null;
+      return;
+    }
+    if (prefilled.current && listed(folderId)) return;
+    const next = prefillFromPrefs({
+      folders: available,
+      target: initialTarget ?? initialProjectId,
+      prefs: readNewSessionPrefs(),
+    }).folderId;
+    setFolderId(next);
+    if (available.length > 0) prefilled.current = true;
+  }, [open, available, initialTarget, initialProjectId, folderId]);
 
-  const project = available.find((p) => p.id === projectId) ?? null;
-  // Choosing another repository (or reopening the dialog) resets the line to that repository's default (D-03): the
-  // team project's (Project or Only me) or Project on a personal one. A list refresh of the same repository keeps it.
+  const project = available.find((p) => p.id === folderId) ?? null;
+  // Choosing another folder (or reopening the dialog) resets the line to that folder's default (D-03): the team
+  // project's (Project or Only me) or Project on a personal one. A list refresh of the same folder keeps it.
   const teamProjectId = project?.teamProject?.id ?? null;
   const placeKey = open && project ? `${project.id}|${teamProjectId ?? ""}` : null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the place changes, not on each list refresh
   useEffect(() => {
     setAudience(defaultAudience(project));
   }, [placeKey]);
-  const device = devices.data?.find((d) => d.id === project?.deviceId) ?? null;
-  const runtimeInfo = (id: RuntimeId) => device?.runtimes.find((r) => r.id === id);
-  const me = useMe({ enabled: false });
-  const ownDevice = !!device && device.ownerUserId === me.data?.user.id;
-  const updater = device ? whoUpdates(device, me.data?.user.id) : "";
-  // 07.18 (D-11, PD-17): what a new session on this device would run on; while it loads, or on an error, no line.
+
+  const device = deviceList.find((d) => d.id === project?.deviceId) ?? null;
+  const updater = device ? whoUpdates(device, meId) : "";
+  // 07.18 (D-11, PD-17): what a new session on this device would run on; while it loads, or on an error, nothing.
   const preview = useAccountPoolPreview(open ? (device?.id ?? null) : null);
   const pool = device && preview.data ? preview.data : undefined;
-  const cardState = (id: RuntimeId) =>
-    runtimeCardState(runtimeInfo(id), device?.runtimeCompatibility?.[id], updater, pool?.[id]);
+  const readiness = useMemo(() => {
+    const of = (id: RuntimeId) =>
+      runtimeCardState(
+        device?.runtimes.find((r) => r.id === id),
+        device?.runtimeCompatibility?.[id],
+        updater,
+        pool?.[id],
+      );
+    return { "claude-code": of("claude-code"), codex: of("codex") } satisfies Record<
+      RuntimeId,
+      RuntimeReadiness
+    >;
+  }, [device, updater, pool]);
 
-  // Everything below the runtime comes from the device's reported catalog as the API filtered it for the caller
-  // (D-08, WZC-03): models, efforts and modes, with the reason for each refused mode.
-  const controls = useRuntimeControls(device?.id, runtime);
+  // R6: both agents' catalogs while the dialog is open (both cached), so the Model surface lists them side by side.
+  const claudeControls = useRuntimeControls(open ? device?.id : null, "claude-code");
+  const codexControls = useRuntimeControls(open ? device?.id : null, "codex");
+  const controls = runtime === "claude-code" ? claudeControls : codexControls;
   const rc = controls.data && controls.data.runtime === runtime ? controls.data : undefined;
-  const catalogModels = useMemo(
+  const where = project ? deviceLabel(project, deviceList, meId) : "";
+  const groups = useMemo(
     () =>
-      (rc?.models ?? [])
-        .filter((m) => m.available && isShown(m))
-        .sort((a, b) => Number(a.legacy) - Number(b.legacy)),
-    [rc],
+      modelGroups({
+        controls: { "claude-code": claudeControls.data, codex: codexControls.data },
+        // Without a device yet nothing is decided: no agent is marked not ready.
+        readiness: device
+          ? readiness
+          : {
+              "claude-code": { ready: true, note: null, tone: "muted" },
+              codex: { ready: true, note: null, tone: "muted" },
+            },
+        device: where,
+      }),
+    [claudeControls.data, codexControls.data, readiness, device, where],
   );
-  const chosenModel = catalogModels.find((m) => m.id === model) ?? catalogModels.find((m) => m.isDefault);
-  const efforts = (model === "default" ? [] : (chosenModel?.efforts ?? [])).filter(
-    (e) => e.available && isShown(e),
+  const chosen = chosenModelOf(groups, runtime, model);
+  // Automatic is refused on a model without auto mode; with the default model, the catalog's default decides.
+  const modeModel = chosen ?? rc?.models.find((m) => m.available && isShown(m) && m.isDefault) ?? undefined;
+  const efforts = effortOptions(chosen);
+  const options = useMemo(
+    () => modeOptions({ controls: rc, runtime, model: modeModel }),
+    [rc, runtime, modeModel],
   );
-  const modeOptions = useMemo(() => {
-    const ctx = { runtime, modes: rc?.permissionModes ?? [] };
-    return PERMISSION_MODES.flatMap((meta) => {
-      if (!rc) return LEGACY_MODES.includes(meta.value) ? [{ meta, available: true, reason: null }] : [];
-      const option = rc.permissionModes.find((m) => m.value === meta.value);
-      if (!option || !isShown(option)) return [];
-      if (option.available && meta.value === "auto" && chosenModel && !chosenModel.supportsAutoMode)
-        return [{ meta, available: false, reason: `${chosenModel.displayName} does not support Auto` }];
-      return [
-        {
-          meta,
-          available: option.available,
-          reason: option.available ? null : controlReasonText(option, ctx),
-        },
-      ];
-    });
-  }, [rc, runtime, chosenModel]);
 
-  // A choice the new device / runtime / model does not offer falls back to its default.
+  // The remembered model and effort of this agent, once its catalog on this device is in (R4); afterwards a choice the
+  // device, agent or model does not offer falls back to its default.
   useEffect(() => {
     if (!rc) return;
-    if (model !== "default" && !catalogModels.some((m) => m.id === model)) setModel("default");
-  }, [rc, model, catalogModels]);
+    if (restoreModel.current) {
+      restoreModel.current = false;
+      const p = readNewSessionPrefs();
+      const r = prefillFromPrefs({ folders: [], target: undefined, prefs: { ...p, runtime }, controls: rc });
+      setModel(r.model);
+      setEffort(r.effort);
+      return;
+    }
+    if (model !== "default" && !chosen) setModel("default");
+  }, [rc, runtime, model, chosen]);
   useEffect(() => {
     if (effort !== "default" && !efforts.some((e) => e.value === effort)) setEffort("default");
   }, [effort, efforts]);
+
   const startOptions = useMemo(
-    () => modeOptions.map((o) => ({ value: o.meta.value, available: o.available })),
-    [modeOptions],
+    () => options.map((o) => ({ value: o.value, available: o.available })),
+    [options],
   );
-  // A pick the device, runtime or model now shown does not offer is dropped for good (review IN-05).
+  // A pick the device, agent or model now shown does not offer is dropped for good (review IN-05).
   useEffect(() => {
     setPicked((p) => keptPick(p, startOptions));
   }, [startOptions]);
@@ -436,86 +530,79 @@ export function NewSessionDialog({
     optionsFinal: !!rc,
   });
 
+  // Prefer an agent that is ready on the chosen device.
   useEffect(() => {
-    // Prefer a runtime that is ready on the chosen device.
-    const ready = (id: RuntimeId) =>
-      runtimeCardState(
-        device?.runtimes.find((x) => x.id === id),
-        device?.runtimeCompatibility?.[id],
-        "",
-        pool?.[id],
-      ).ready;
-    if (device && !ready(runtime)) {
-      const alt = RUNTIME_IDS.find(ready);
-      if (alt) {
-        setRuntime(alt);
-        setModel("default");
-        setEffort("default");
-      }
+    if (!device || readiness[runtime].ready) return;
+    const alt = RUNTIME_IDS.find((id) => readiness[id].ready);
+    if (alt) {
+      setRuntime(alt);
+      setModel("default");
+      setEffort("default");
     }
-  }, [device, runtime, pool]);
+  }, [device, runtime, readiness]);
 
-  // Team projects first, then Personal by device (D-01, R5); `GET /projects` is already the caller's list.
-  const groups = useMemo(() => groupRepos(available), [available]);
-
-  async function addFromDesktop() {
-    if (!desktop) return;
-    const res = await desktop.addProject();
-    if (res.ok) {
-      toast.success(`Added ${res.project.name}`, res.notice ? { description: res.notice } : undefined);
-      await qc.invalidateQueries({ queryKey: wzKeys.projects });
-    } else if (!res.canceled) toast.error(res.error);
-  }
-
-  const runtimeReady = cardState(runtime).ready;
+  const files = NO_FILES;
+  const agent = RUNTIMES[runtime].label;
+  const agentReady = readiness[runtime].ready;
   // Review WR-03: Start waits for the device's controls, so the mode it sends was resolved on the real catalog (a
-  // failed request does not block: the dialog then starts in Supervised).
+  // failed request does not block: the dialog then starts on Ask first).
   const controlsLoading = !!device && !rc && controls.isPending;
-  const blocker = startBlocker({
+  const blocker = startBlockerText({
     loading: projects.isPending,
-    hasProjects: available.length > 0,
-    project,
-    runtimeLabel: RUNTIMES[runtime].label,
-    runtimeReady,
+    folder: project,
+    device: where,
+    agent,
+    agentReady,
     controlsLoading,
+    uploading,
   });
   // Review WR-07: Start waits for a dictation of the first prompt to land.
   const canSubmit =
     !!project &&
     isStartable(project) &&
-    runtimeReady &&
+    agentReady &&
     !controlsLoading &&
-    !create.isPending &&
+    !starting &&
     dictation.phase === "idle";
-  const tree = worktreeChoice(project, worktree);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     // Review WR-07: never start while the first prompt is being dictated (the speech would be lost).
     if (dictation.phase !== "idle") return;
-    if (!project) return setError("Choose a project");
+    if (!project) return setError("Choose a folder");
     if (!canSubmit) return;
     setError(null);
-    const visibility = audience ? draftInput(audience) : null;
+    setStarting(true);
+    const draft: NewSessionDraft = {
+      folder: project,
+      runtime,
+      mode,
+      remember,
+      worktree,
+      audience,
+      model,
+      effort,
+      prompt,
+    };
     try {
-      const s = await create.mutateAsync({
-        projectId: project.id,
-        runtime,
-        permissionMode: mode,
-        // Only a mode the person chose becomes their last used one (D-03): not a lowered or unloaded preference.
-        ...(remember ? {} : { rememberMode: false }),
-        worktree: tree.checked,
-        ...(visibility ? { visibility } : {}),
-        ...(model !== "default" ? { model } : {}),
-        ...(effort !== "default" ? { effort } : {}),
-        ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
-      });
-      saveNewSessionPrefs({ projectId: project.id, runtime });
+      // `create` is the mutation, so the session list and the start preference refresh (plan 21).
+      const result = await startFromDraft(
+        draft,
+        files,
+        { ...newSessionStartApi, create: create.mutateAsync },
+        () => setUploading(files.length),
+      );
+      rememberStart({ folderId: project.id, runtime, model, effort });
       onOpenChange(false);
       setPrompt("");
-      router.push(`/work-zone/${s.id}`);
+      // Both outcomes open the session; a first prompt that did not go waits in its composer (R2).
+      router.push(`/work-zone/${result.sessionId}`);
     } catch (err) {
+      // Nothing exists yet: the dialog keeps the text, the files and every choice.
       setError(audienceRefusal(err, audience, project) ?? errorMessage(err));
+    } finally {
+      setStarting(false);
+      setUploading(0);
     }
   }
 
@@ -534,488 +621,135 @@ export function NewSessionDialog({
   }
 
   const closeDialog = () => onOpenChange(false);
+  /** A folder of a project created from here (plan 20): chosen, the prompt focused, the typed text kept. */
+  function chooseFolder(id: string) {
+    awaitingFolder.current = id;
+    prefilled.current = true;
+    setFolderId(id);
+    promptRef.current?.focus();
+  }
+  function pickModel(r: RuntimeId, m: { id: string } | null) {
+    restoreModel.current = false;
+    setRuntime(r);
+    setModel(m?.id ?? "default");
+    setEffort("default");
+  }
+
+  // § 1.8: no folder at all. The case comes from the viewer's rights, the devices that can take a project and their own
+  // desktop device (the API decided each list).
   const empty = projects.isSuccess && available.length === 0;
-  const emptyKind = devices.isSuccess && devices.data.length === 0 ? "no-devices" : "no-projects";
-  const modeMeta = PERMISSION_MODES.find((m) => m.value === mode);
-  const summary = settingsSummary({
-    modelLabel: model === "default" ? null : (chosenModel?.displayName ?? null),
-    effortLabel: effort === "default" ? null : (EFFORT_LABELS[effort] ?? effort),
-    modeLabel: modeMeta?.label ?? mode,
-    worktree: tree.checked,
-  });
-  const noRuntimeReady = !!device && RUNTIME_IDS.every((id) => !cardState(id).ready);
-  const runtimeStop =
-    cardState(runtime).ready || !device ? runtime : RUNTIME_IDS.find((id) => cardState(id).ready);
-  const modeStop =
-    modeOptions.find((o) => o.meta.value === mode && o.available)?.meta.value ??
-    modeOptions.find((o) => o.available)?.meta.value;
+  const canCreate = workProjects.data?.viewerCan.create ?? false;
+  const targets = useCreationTargets(open && empty && canCreate);
+  const ownDesktop = deviceList.some((d) => d.ownerUserId === meId && d.hostKind === "desktop");
+  const teamNames = useMemo(
+    () => Object.fromEntries((workProjects.data?.teamProjects ?? []).map((t) => [t.id, t.parent.name])),
+    [workProjects.data],
+  );
+  const emptyNode = !empty ? null : workProjects.isPending || (canCreate && targets.isPending) ? (
+    <EmptyLoading />
+  ) : (
+    <NoFolderState
+      case={noFolderCase({ canCreate, targets: targets.data?.devices.length ?? 0, ownDesktop })}
+      canPair={canPair}
+      onNavigate={closeDialog}
+      onProjectCreated={chooseFolder}
+    />
+  );
+
+  const chipError = (b: string | null) => (b && project ? b : null);
+  const chips = projects.isPending ? (
+    <ChipsLoading />
+  ) : projects.isError ? (
+    <div
+      role="status"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-4 py-3 text-[13px] text-muted-foreground"
+    >
+      Couldn't load your folders.
+      <Button type="button" size="sm" variant="outline" onClick={() => projects.refetch()} className={TOUCH}>
+        Try again
+      </Button>
+    </div>
+  ) : (
+    <SummaryChips
+      folder={{
+        folders: available,
+        devices: deviceList,
+        meId,
+        selectedId: folderId,
+        onSelect: setFolderId,
+        worktree,
+        onWorktreeChange: setWorktree,
+        canCreate,
+        teamNames,
+        error: project && !isStartable(project) ? blocker : null,
+        onProjectCreated: chooseFolder,
+      }}
+      where={
+        project
+          ? {
+              folder: project,
+              folders: available,
+              devices: deviceList,
+              meId,
+              onSelect: setFolderId,
+              error: project.deviceOnline ? null : chipError(blocker),
+            }
+          : null
+      }
+      mode={{ options, value: mode, onSelect: setPicked, note: modeNote }}
+      model={{
+        groups,
+        runtime,
+        model,
+        effort,
+        onPickModel: pickModel,
+        onPickEffort: setEffort,
+        error: project && isStartable(project) && !agentReady ? blocker : null,
+      }}
+    />
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid="new-session-dialog"
+        initialFocus={empty ? true : promptRef}
         className={cn(
-          "sm:max-w-[40rem] max-sm:max-h-[calc(100dvh-0.75rem)]",
-          !empty &&
-            "max-sm:h-[calc(100dvh-0.75rem)] sm:h-[min(48rem,calc(100dvh-4rem))] lg:h-[min(42rem,calc(100dvh-4rem))] lg:max-w-[60rem]",
+          "sm:max-w-[44rem] sm:max-h-[min(44rem,calc(100dvh-4rem))] max-sm:max-h-[calc(100dvh-0.75rem)]",
+          !empty && "max-sm:h-[calc(100dvh-0.75rem)]",
         )}
       >
-        <form
-          ref={formRef}
+        <NewSessionView
+          formRef={formRef}
           onSubmit={onSubmit}
           onKeyDown={onFormKeyDown}
-          className="flex min-h-0 flex-1 flex-col"
-        >
-          <DialogHeader className={cn("pb-1", !empty && "lg:border-b lg:pb-4")}>
-            <DialogTitle className="text-lg">New session</DialogTitle>
-            <DialogDescription>
-              Runs on a computer in your team. People who can see the session follow it and queue prompts;
-              they run one at a time.
-            </DialogDescription>
-          </DialogHeader>
-          {/* Phones and tablets: one scrolling column. Desktop: where on the left, how and who on the right, both in view. */}
-          <div
-            className={cn(
-              "scrollbar-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto",
-              !empty && "lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)] lg:overflow-hidden",
-            )}
-          >
-            {/* 1. Where: the repository, which names the computer it runs on */}
-            <div
-              className={cn(
-                "grid min-w-0 grid-cols-1 content-start px-5 pt-4 pb-4 lg:pb-6",
-                !empty && "scrollbar-thin lg:overflow-y-auto lg:border-r lg:bg-muted/25 lg:pt-5",
-              )}
-            >
-              <Step
-                title="Project"
-                hint={empty ? undefined : "A repository on one of your team's computers."}
-                action={
-                  desktop && !empty ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={addFromDesktop}
-                      className={cn("-mr-2", TOUCH)}
-                    >
-                      <FolderPlus aria-hidden /> Add project from this computer
-                    </Button>
-                  ) : null
-                }
-              >
-                {projects.isPending ? (
-                  <ProjectsLoading />
-                ) : projects.isError ? (
-                  <div
-                    role="status"
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-4 py-3 text-[13px] text-muted-foreground"
-                  >
-                    Couldn't load your projects.
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => projects.refetch()}
-                      className={TOUCH}
-                    >
-                      Try again
-                    </Button>
-                  </div>
-                ) : empty ? (
-                  <ProjectsEmpty
-                    kind={emptyKind}
-                    canPair={canPair}
-                    desktop={!!desktop}
-                    onAddFromDesktop={addFromDesktop}
-                    onNavigate={closeDialog}
-                  />
-                ) : (
-                  <ProjectList groups={groups} selectedId={projectId} onSelect={setProjectId} />
-                )}
-                {canPair && available.length > 0 ? (
-                  <AddServerLink className="justify-self-start" onClick={closeDialog} />
-                ) : null}
-              </Step>
-            </div>
-
-            {empty ? null : (
-              <div className="scrollbar-thin grid min-w-0 grid-cols-1 content-start gap-7 px-5 pt-2 pb-6 lg:overflow-y-auto lg:pt-5">
-                {/* 2. Which agent, and how it works */}
-                <Step title="Agent">
-                  <div
-                    className="grid grid-cols-2 gap-2"
-                    role="radiogroup"
-                    aria-label="Agent"
-                    onKeyDown={onRadioGroupKeyDown}
-                  >
-                    {RUNTIME_IDS.map((id) => {
-                      const info = runtimeInfo(id);
-                      const state = cardState(id);
-                      const ready = state.ready;
-                      const selected = runtime === id;
-                      const note = device ? state.note : null;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          tabIndex={runtimeStop === id ? 0 : -1}
-                          data-testid={`runtime-${id}`}
-                          disabled={!!device && !ready}
-                          onClick={() => {
-                            setRuntime(id);
-                            setModel("default");
-                            setEffort("default");
-                          }}
-                          className={cn(
-                            "flex min-h-14 items-start gap-2.5 rounded-lg border bg-card p-3 text-left sm:gap-3 outline-none transition-[border-color,background-color,box-shadow]",
-                            "focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60",
-                            selected && (ready || !device)
-                              ? "border-primary/50 bg-brand-soft/60 ring-1 ring-primary/30 dark:bg-brand-soft/40"
-                              : "hover:border-foreground/20 hover:bg-accent/40 disabled:hover:border-border disabled:hover:bg-card",
-                          )}
-                        >
-                          <RuntimeLogo runtime={id} className="size-6 rounded-md sm:size-7 sm:rounded-lg" />
-                          <span className="grid min-w-0 flex-1 gap-0.5">
-                            <span className="truncate font-medium text-sm leading-tight">
-                              {RUNTIMES[id].label}
-                            </span>
-                            <span
-                              data-testid={
-                                device && state.tone !== "muted" ? "runtime-compat-note" : undefined
-                              }
-                              className={cn(
-                                "text-xs leading-snug",
-                                !note || state.tone === "muted"
-                                  ? "text-muted-foreground"
-                                  : state.tone === "warning"
-                                    ? "text-amber-700 dark:text-amber-300"
-                                    : "text-red-700 dark:text-red-300",
-                              )}
-                            >
-                              {note ??
-                                (device
-                                  ? info?.version
-                                    ? `Ready · ${info.version}`
-                                    : "Ready"
-                                  : RUNTIMES[id].vendor)}
-                            </span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {noRuntimeReady && device ? (
-                    <p
-                      data-testid="new-session-no-runtime"
-                      className="rounded-md bg-warning/12 px-3 py-2 text-[13px] text-amber-800 leading-snug dark:text-amber-200"
-                    >
-                      Neither agent is ready on {device.name}.{" "}
-                      {ownDevice ? (
-                        <Link
-                          href="/settings/devices"
-                          onClick={closeDialog}
-                          className="font-medium underline underline-offset-4 max-md:inline-flex max-md:min-h-11 max-md:items-center"
-                        >
-                          Set one up in Settings › Devices
-                        </Link>
-                      ) : (
-                        `Ask ${device.ownerName ?? "its owner"} to install and sign in to Claude Code or Codex.`
-                      )}
-                    </p>
-                  ) : pool ? (
-                    <AccountLine text={accountLine(pool[runtime], shortTime)} />
-                  ) : device && preview.isPending ? (
-                    // The preview is loading: the line keeps its height so nothing jumps, with no words yet.
-                    <p aria-hidden className="h-[18px]" />
-                  ) : (
-                    <p className="text-[13px] text-muted-foreground">{RUNTIMES[runtime].subscription}</p>
-                  )}
-
-                  {/* Model, effort, permissions and worktree: one summary row until opened */}
-                  <div className="rounded-lg border bg-card" data-open={settingsOpen || undefined}>
-                    <button
-                      type="button"
-                      aria-expanded={settingsOpen}
-                      aria-controls="new-session-settings"
-                      data-testid="new-session-settings-toggle"
-                      onClick={() => setSettingsOpen((o) => !o)}
-                      className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left outline-none transition-colors hover:bg-accent/40 focus-visible:ring-[3px] focus-visible:ring-ring/40"
-                    >
-                      <SlidersHorizontal aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-                      <span className="grid min-w-0 flex-1">
-                        <span className="font-medium text-sm">Model and permissions</span>
-                        <span
-                          data-testid="new-session-settings-summary"
-                          className="truncate text-muted-foreground text-xs"
-                        >
-                          {summary}
-                        </span>
-                      </span>
-                      {mode === "fullAccess" ? (
-                        <span
-                          data-testid="new-session-full-access-pill"
-                          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 font-medium text-[12px] text-amber-800 dark:text-amber-300"
-                        >
-                          <LockOpen aria-hidden className="size-3.5" />
-                          Full access
-                        </span>
-                      ) : null}
-                      <ChevronDown
-                        aria-hidden
-                        className={cn(
-                          "size-4 shrink-0 text-muted-foreground transition-transform",
-                          settingsOpen && "rotate-180",
-                        )}
-                      />
-                    </button>
-                    {settingsOpen ? (
-                      <div
-                        id="new-session-settings"
-                        className="grid grid-cols-1 gap-5 border-t px-3 pt-4 pb-3"
-                      >
-                        <div className="grid gap-2">
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            <div className="grid gap-1.5">
-                              <Label>Model</Label>
-                              <Select
-                                items={[
-                                  { value: "default", label: "Default" },
-                                  ...catalogModels.map((m) => ({ value: m.id, label: m.displayName })),
-                                ]}
-                                value={model}
-                                onValueChange={(v) => {
-                                  setModel(v ?? "default");
-                                  setEffort("default");
-                                }}
-                              >
-                                <SelectTrigger
-                                  aria-label="Model"
-                                  data-testid="new-session-model"
-                                  className="max-md:h-11"
-                                />
-                                <SelectContent>
-                                  <SelectItem value="default">Default</SelectItem>
-                                  {catalogModels.map((m) => (
-                                    <SelectItem key={m.id} value={m.id}>
-                                      {m.displayName}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            {efforts.length > 0 ? (
-                              <div className="grid gap-1.5">
-                                <Label>Reasoning effort</Label>
-                                <Select
-                                  items={[
-                                    { value: "default", label: "Default" },
-                                    ...efforts.map((e) => ({
-                                      value: e.value,
-                                      label: EFFORT_LABELS[e.value] ?? e.value,
-                                    })),
-                                  ]}
-                                  value={effort}
-                                  onValueChange={(v) => setEffort(v ?? "default")}
-                                >
-                                  <SelectTrigger
-                                    aria-label="Reasoning effort"
-                                    data-testid="new-session-effort"
-                                    className="max-md:h-11"
-                                  />
-                                  <SelectContent>
-                                    <SelectItem value="default">Default</SelectItem>
-                                    {efforts.map((e) => (
-                                      <SelectItem key={e.value} value={e.value}>
-                                        {EFFORT_LABELS[e.value] ?? e.value}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                              </div>
-                            ) : null}
-                          </div>
-                          <p className="text-muted-foreground text-xs">
-                            {device && controls.isSuccess && !rc?.catalog
-                              ? `${device.name} has not reported its ${RUNTIMES[runtime].label} models yet; the runtime picks its default.`
-                              : `Models ${RUNTIMES[runtime].label} reported on ${device?.name ?? "the device"}. Change them anytime from the composer.`}
-                          </p>
-                        </div>
-
-                        <div className="grid gap-1.5">
-                          <Label>Permissions</Label>
-                          <div
-                            className="divide-y overflow-hidden rounded-lg border"
-                            role="radiogroup"
-                            aria-label="Permission mode"
-                            onKeyDown={onRadioGroupKeyDown}
-                          >
-                            {modeOptions.map(({ meta, available: ok, reason }) => {
-                              const Icon = meta.icon;
-                              const selected = mode === meta.value;
-                              return (
-                                <button
-                                  key={meta.value}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={selected}
-                                  tabIndex={modeStop === meta.value ? 0 : -1}
-                                  data-testid={`mode-${meta.value}`}
-                                  disabled={!ok}
-                                  onClick={() => setPicked(meta.value)}
-                                  className={cn(radioRowClass, "items-start")}
-                                >
-                                  <Icon
-                                    aria-hidden
-                                    className={cn(
-                                      "mt-0.5 size-4 shrink-0",
-                                      !ok
-                                        ? "text-muted-foreground/60"
-                                        : meta.tone === "warning"
-                                          ? "text-amber-600 dark:text-amber-400"
-                                          : selected
-                                            ? "text-primary"
-                                            : "text-foreground/80",
-                                    )}
-                                  />
-                                  <span className="grid min-w-0 flex-1 gap-0.5">
-                                    <span
-                                      className={cn(
-                                        "font-medium text-[13px] leading-tight",
-                                        !ok && "text-muted-foreground",
-                                      )}
-                                    >
-                                      {meta.label}
-                                    </span>
-                                    <span className="text-muted-foreground text-xs leading-snug">
-                                      {meta.hint}
-                                    </span>
-                                    {reason ? (
-                                      <span className="text-amber-700 text-xs leading-snug dark:text-amber-300/90">
-                                        {reason}
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                  <RowCheck checked={selected} />
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {modeNote ? (
-                            <p
-                              data-testid="new-session-mode-note"
-                              className="text-muted-foreground text-xs leading-snug"
-                            >
-                              {modeNote}
-                            </p>
-                          ) : null}
-                        </div>
-
-                        {/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control inside the label */}
-                        <label
-                          className={cn(
-                            "flex min-h-11 items-center justify-between gap-4 rounded-lg border px-3 py-2.5",
-                            tree.disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
-                          )}
-                        >
-                          <span className="grid gap-0.5">
-                            <span className="font-medium text-[13px]">Isolated worktree</span>
-                            <span
-                              id="new-session-worktree-hint"
-                              className="text-muted-foreground text-xs leading-snug"
-                            >
-                              {tree.disabled
-                                ? "This project has no git repository"
-                                : "Work on a separate git branch so the device's checkout stays untouched."}
-                            </span>
-                          </span>
-                          <Switch
-                            checked={tree.checked}
-                            disabled={tree.disabled}
-                            onCheckedChange={setWorktree}
-                            aria-label="Isolated worktree"
-                            aria-describedby="new-session-worktree-hint"
-                          />
-                        </label>
-                      </div>
-                    ) : null}
-                  </div>
-                </Step>
-
-                {/* 3. Who sees it (the draft audience, applied at start) */}
-                {project && audience ? (
-                  <section aria-label="Visibility" className="-my-2 min-w-0">
-                    <NewSessionVisibilityLine project={project} value={audience} onChange={setAudience} />
-                  </section>
-                ) : null}
-
-                {/* 4. What to do first */}
-                <section className="grid min-w-0 grid-cols-1 gap-2">
-                  <div className="flex min-w-0 items-center justify-between gap-2">
-                    <Label htmlFor="first-prompt" className="text-sm">
-                      First prompt <span className="font-normal text-muted-foreground">(optional)</span>
-                    </Label>
-                    <DictationButton
-                      dictation={dictation}
-                      testId="first-prompt-dictate"
-                      iconClassName="size-4"
-                      className="relative -my-1.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:opacity-50 max-md:after:absolute max-md:after:-inset-1.5"
-                    />
-                  </div>
-                  <DictationBar dictation={dictation} className="px-0 pt-0" />
-                  <Textarea
-                    ref={promptRef}
-                    id="first-prompt"
-                    data-testid="first-prompt"
-                    rows={3}
-                    value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                    placeholder="e.g. Add a dark-mode toggle to the settings page"
-                    aria-describedby="first-prompt-hint"
-                    className="max-h-48 resize-none"
-                  />
-                  <p id="first-prompt-hint" className="text-muted-foreground text-xs max-md:sr-only">
-                    Enter starts the session · Shift + Enter for a new line
-                  </p>
-                </section>
-              </div>
-            )}
-          </div>
-          <DialogFooter className="flex-col gap-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 text-[13px] sm:flex-1">
-              {error ? (
-                <p role="alert" className="font-medium text-destructive leading-snug">
-                  {error}
-                </p>
-              ) : (
-                <p
-                  id="new-session-status"
-                  data-testid="new-session-status"
-                  className={cn("truncate text-muted-foreground", !blocker && "max-sm:hidden")}
-                >
-                  {blocker ?? (project ? `On ${project.deviceName} with ${RUNTIMES[runtime].label}` : null)}
-                </p>
-              )}
-            </div>
-            <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex">
-              <Button type="button" variant="outline" onClick={closeDialog} className={TOUCH}>
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={!canSubmit}
-                aria-describedby={blocker && !error ? "new-session-status" : undefined}
-                data-testid="start-session"
-                className={TOUCH}
-              >
-                {create.isPending ? <Spinner /> : <Rocket aria-hidden />}
-                Start session
-              </Button>
-            </div>
-          </DialogFooter>
-        </form>
+          prompt={
+            <PromptBox
+              value={prompt}
+              onChange={setPrompt}
+              textareaRef={promptRef}
+              dictation={dictation}
+              attach={null}
+              tray={EMPTY_TRAY}
+              refusalOf={() => null}
+              onAddFiles={() => undefined}
+            />
+          }
+          chips={chips}
+          visibility={
+            project && audience ? (
+              <NewSessionVisibilityLine project={project} value={audience} onChange={setAudience} />
+            ) : null
+          }
+          account={<AccountProblemLine runtime={runtime} source={pool?.[runtime]} />}
+          empty={emptyNode}
+          status={blocker}
+          ready={project ? readyStatusText(where, agent) : null}
+          error={error}
+          canSubmit={canSubmit}
+          pending={starting}
+          onCancel={closeDialog}
+        />
       </DialogContent>
     </Dialog>
   );
