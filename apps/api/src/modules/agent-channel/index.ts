@@ -83,6 +83,7 @@ import { onProcessEvent } from "./task-process-wakes";
 import { registerTaskRoutes, registerTaskUserRoutes } from "./task-routes";
 import { registerTaskWakes } from "./task-wakes";
 import { registerToolCallRoutes, type ToolApprovalGate } from "./tool-calls";
+import { registerTurnStopUserRoute } from "./turn-stop";
 import { registerBotWorkSessionFileRoutes } from "./work-session-files";
 import { registerWorkSessionReadRoute } from "./work-session-read";
 import { registerWorkSessionWakes } from "./work-session-wakes";
@@ -797,6 +798,8 @@ export function createAgentChannelModule(
       registerChainUserRoutes(app, core, perms);
       // Stop (07.17.1.1.2-08, PD-12): the person a long task runs for, a channel moderator or the bot's manager stops it.
       registerTaskUserRoutes(app, core, { perms });
+      // Stop (07.23-19, D-09): the person who started a bot turn, the chat's owner or a channel moderator stops it.
+      registerTurnStopUserRoute(app, core, perms);
 
       registerCellGateway(app, core, auth, presence, perms);
     },
