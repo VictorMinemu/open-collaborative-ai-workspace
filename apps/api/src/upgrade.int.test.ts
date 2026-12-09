@@ -13,7 +13,7 @@ import { loadEnv } from "./config/env";
 import { open } from "./lib/crypto";
 import { moduleStateOf } from "./modules/organization/module-access";
 import { loadPrincipalFacts, loadRules } from "./modules/organization/permissions/facts";
-import { orgResource } from "./modules/organization/permissions/policy";
+import { orgResource, unitResource } from "./modules/organization/permissions/policy";
 import { decide } from "./modules/organization/permissions/resolve";
 
 /**
@@ -48,6 +48,11 @@ const OLD_BOTS_PATTERNS = [
   "bot.tool.use",
 ];
 const BEA_ADMIN = "bbbbbbbb-0000-4000-8000-000000000101";
+/**
+ * Phase 07.22 (07.22-01b): the Work Zone module's catalog patterns before 07.22-01 added `work_project.create`, stored
+ * exactly as the module toggle writes them (`work_session.*` is one literal pattern row).
+ */
+const OLD_WORK_ZONE_PATTERNS = ["work_session.*", "device.pair", "device.use", "device.full_access"];
 /** Phase 07.5: a Work Zone session with one prompt and one tool-call ledger row, written at N-1. */
 const N1_DEVICE = "aaaaaaaa-0000-4000-8000-000000000901";
 const N1_PROJECT = "aaaaaaaa-0000-4000-8000-000000000902";
@@ -95,6 +100,12 @@ const AUTOMATION_BACKFILL_DIR = join(
 const AGENT_MESSAGE_BACKFILL_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/drizzle/20261103045700_bots_off_agent_message_backfill/migration.sql",
+);
+/** Phase 07.22 (07.22-01b): the same completion for `work_project.create`, which joined the Work Zone module (4 → 5). */
+const WORK_ZONE_BACKFILL = "20261209020935_work_zone_off_project_create_backfill";
+const WORK_ZONE_BACKFILL_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  `../../../packages/db/drizzle/${WORK_ZONE_BACKFILL}/migration.sql`,
 );
 /** The seed's fixed test key (32 bytes of 0x07) and plaintext; see packages/db/test/upgrade/seed-phase-5.sql. */
 const TEST_KEY_B64 = Buffer.alloc(32, 7).toString("base64");
@@ -166,6 +177,7 @@ const HEAD_ONLY = [
   "20261208151805_hr_onboarding",
   "20261208173310_hr_profile_confirms_uq",
   "20261209015605_work_zone_for_everyone",
+  WORK_ZONE_BACKFILL,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -372,6 +384,28 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         "insert into app.org_units (id, organization_id, kind, name, path) values ($1, $2, 'team', 'Ops', ARRAY[$1]::uuid[])",
         [N1_B_TEAM, ORG_B],
       );
+      // Phase 07.22 (07.22-01b): Work Zone turned off at N-1 with the old 4 patterns, at three scopes, each its own
+      // subject so the resolver can tell them apart: org A's team for everyone (a duplicate row too) with Max as a
+      // direct member, Ada in person across org A, and org B for everyone. Org B's team holds only 3 (a custom set).
+      await seed.query(
+        "insert into app.unit_memberships (organization_id, unit_id, user_id, role) values ($1, $2, $3, 'member')",
+        [ORG_A, N1_TEAM, MAX_MEMBER],
+      );
+      for (const permission of [...OLD_WORK_ZONE_PATTERNS, "device.use"])
+        await seed.query(
+          "insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect) values ($1, $2, 'everyone', null, $3, 'deny')",
+          [ORG_A, N1_TEAM, permission],
+        );
+      for (const permission of OLD_WORK_ZONE_PATTERNS)
+        await seed.query(
+          "insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect) values ($1, null, 'user', $2, $3, 'deny'), ($4, null, 'everyone', null, $3, 'deny')",
+          [ORG_A, ADA_ADMIN, permission, ORG_B],
+        );
+      for (const permission of OLD_WORK_ZONE_PATTERNS.slice(0, 3))
+        await seed.query(
+          "insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect) values ($1, $2, 'everyone', null, $3, 'deny')",
+          [ORG_B, N1_B_TEAM, permission],
+        );
       await seed.query("insert into app.bot_policies (organization_id, updated_by) values ($1, $2)", [
         ORG_A,
         ADA_ADMIN,
@@ -581,8 +615,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           automation: false,
           webhook: false,
           // 5 + 1 duplicate per subject at N-1, plus the 2 added by 07.4-14, the 2 added by 07.6-01 and the
-          // `agent.message` row added by 07.7-02 for each subject.
-          rows: 22,
+          // `agent.message` row added by 07.7-02 for each subject (22); plus the Work Zone-off rows of the team (4 + 1
+          // duplicate) and of Ada (4) seeded at N-1, and the `work_project.create` row 07.22-01b adds to each (11).
+          rows: 33,
         });
         expect(await view(ORG_B, BEA_ADMIN)).toEqual({
           everyone: "custom",
@@ -593,7 +628,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           // Bea is an admin: the custom set leaves her automation grains as they were.
           automation: true,
           webhook: true,
-          rows: 3,
+          // The 3 Bots rows, plus org B's Work Zone-off set (4 + the `work_project.create` row 07.22-01b adds) and its
+          // team's custom Work Zone set (3).
+          rows: 11,
         });
         // Idempotent: running the backfill again adds nothing.
         const c = new pg.Client({ connectionString: urls.migrator });
@@ -1042,9 +1079,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
-      // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index) and 07.22's
-      // work_zone_for_everyone follow it (the 07.21 and 07.22 cases below).
-      expect(HEAD_ONLY.at(-9)).toBe("20261208001641_hr_time");
+      // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index), 07.22's
+      // work_zone_for_everyone and its Work Zone-off backfill follow it (the 07.21 and 07.22 cases below).
+      expect(HEAD_ONLY.at(-10)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1142,9 +1179,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the HR onboarding migration, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
-      // 07.21's code review (IN-02) added the profile confirmation index right after it; 07.22's migration follows (the
-      // 07.22 case below).
-      expect(HEAD_ONLY.slice(-3, -1)).toEqual([
+      // 07.21's code review (IN-02) added the profile confirmation index right after it; 07.22's two migrations follow
+      // (the 07.22 cases below).
+      expect(HEAD_ONLY.slice(-4, -2)).toEqual([
         "20261208151805_hr_onboarding",
         "20261208173310_hr_profile_confirms_uq",
       ]);
@@ -1251,9 +1288,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         expect(queues).toContain(q);
     });
 
-    it("applies the Work Zone for everyone migration last, opens two empty tables, and keeps every policy, device and project setting with the new defaults (Phase 07.22, D-04, D-06, D-14, D-17, D-21)", async () => {
-      expect(localMigrations().at(-1)?.name).toBe("20261209015605_work_zone_for_everyone");
-      expect(HEAD_ONLY.at(-1)).toBe("20261209015605_work_zone_for_everyone");
+    it("applies the Work Zone for everyone migration, opens two empty tables, and keeps every policy, device and project setting with the new defaults (Phase 07.22, D-04, D-06, D-14, D-17, D-21)", async () => {
+      // 07.22-01b's data-only Work Zone-off backfill follows it (the next case).
+      expect(HEAD_ONLY.at(-2)).toBe("20261209015605_work_zone_for_everyone");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1333,6 +1370,84 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         await c.end();
       }
       expect(await pgbossQueues()).toContain("work_project.creation_expire");
+    });
+
+    it("completes the old Work Zone-off rule sets at org, unit and person scope, so Work Zone reads off and project creation is denied there; a custom set is untouched (Phase 07.22, 07.22-01b, D-01, ADR-0024)", async () => {
+      expect(localMigrations().at(-1)?.name).toBe(WORK_ZONE_BACKFILL);
+      expect(HEAD_ONLY.at(-1)).toBe(WORK_ZONE_BACKFILL);
+      const db = createTenantDb(urls.app, { max: 1 });
+      try {
+        const view = (organizationId: string, userId: string) =>
+          db.withTenant({ organizationId }, async (tx) => {
+            const rules = await loadRules(tx);
+            const facts = await loadPrincipalFacts(tx, { kind: "user", userId });
+            const create = (u: { id: string; path: string[] }) =>
+              decide(facts, unitResource(u), rules, "work_project.create").allowed;
+            return { rules, create };
+          });
+        // Unit scope: org A's team reads off for everyone; Max, a developer and a direct member of it, may no longer
+        // create projects there (before the backfill he could: he holds the grain and the 4 rows did not deny it).
+        const a = await view(ORG_A, MAX_MEMBER);
+        expect(moduleStateOf(a.rules, "work_zone", N1_TEAM, { kind: "everyone" })).toBe("off");
+        expect(a.create({ id: N1_TEAM, path: [N1_DEPARTMENT, N1_TEAM] })).toBe(false);
+        // Person scope: Ada's own set reads off; she is an admin, so only her person rows stop her in the department,
+        // which the team's unit rows do not reach.
+        expect(moduleStateOf(a.rules, "work_zone", null, { kind: "user", userId: ADA_ADMIN })).toBe("off");
+        expect(moduleStateOf(a.rules, "work_zone", null, { kind: "everyone" })).toBe("on");
+        expect((await view(ORG_A, ADA_ADMIN)).create({ id: N1_DEPARTMENT, path: [N1_DEPARTMENT] })).toBe(
+          false,
+        );
+        // Organization scope: org B reads off for everyone and stops its admin in its team. The team's own 3-row set
+        // stays custom and gains nothing.
+        const b = await view(ORG_B, BEA_ADMIN);
+        expect(moduleStateOf(b.rules, "work_zone", null, { kind: "everyone" })).toBe("off");
+        expect(moduleStateOf(b.rules, "work_zone", N1_B_TEAM, { kind: "everyone" })).toBe("custom");
+        expect(b.create({ id: N1_B_TEAM, path: [N1_B_TEAM] })).toBe(false);
+      } finally {
+        await db.close();
+      }
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        // Exactly one authorless deny row without tool or folder per complete set, with its scope and subject; never
+        // an allow row, nothing for the custom set.
+        const added = await c.query(
+          "select organization_id, scope_unit_id, subject_kind, subject_id, effect, tool, path_prefix, created_by from app.permission_rules where permission = 'work_project.create' order by organization_id, subject_kind",
+        );
+        const row = (
+          organization_id: string,
+          scope_unit_id: string | null,
+          subject_kind: string,
+          subject_id: string | null,
+        ) => ({
+          organization_id,
+          scope_unit_id,
+          subject_kind,
+          subject_id,
+          effect: "deny",
+          tool: null,
+          path_prefix: null,
+          created_by: null,
+        });
+        expect(added.rows).toEqual([
+          row(ORG_A, N1_TEAM, "everyone", null),
+          row(ORG_A, null, "user", ADA_ADMIN),
+          row(ORG_B, null, "everyone", null),
+        ]);
+        const custom = await c.query(
+          "select permission from app.permission_rules where scope_unit_id = $1 order by permission",
+          [N1_B_TEAM],
+        );
+        expect(custom.rows.map((r) => r.permission)).toEqual(["device.pair", "device.use", "work_session.*"]);
+        // Idempotent: running the backfill again adds nothing.
+        const n = async () =>
+          (await c.query("select count(*)::int as n from app.permission_rules")).rows[0].n as number;
+        const before = await n();
+        await c.query(readFileSync(WORK_ZONE_BACKFILL_DIR, "utf8"));
+        expect(await n()).toBe(before);
+      } finally {
+        await c.end();
+      }
     });
 
     it("keeps every existing device, session and prompt as it was, on no pool account, opens an empty pool and accepts a pool token (Phase 07.18, D-01, D-03, PD-04, PD-15, PD-21)", async () => {
