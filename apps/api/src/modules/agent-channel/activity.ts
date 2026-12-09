@@ -7,7 +7,7 @@ import {
   SANDBOX_LIMITS,
   type TurnActivityEvent,
 } from "@ocw/contracts";
-import { botTurnActivity, messages, orgMembers, type Tx, tenantOf } from "@ocw/db";
+import { agentTurns, botTurnActivity, messages, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
 import { convTopic } from "../chat";
@@ -352,7 +352,10 @@ export function mergeStep(
 /**
  * Records (or updates, by id) one step of the turn in the caller's transaction, opened as the turn's human, and
  * publishes the turn's activity as `turn.activity` on the conversation's topic after the commit. `current` is the live
- * phrase while the call is in flight (null once it finished).
+ * phrase while the call is in flight (null once it finished). Phase 07.23 (D-09): a step of a stopped turn (a call that
+ * was in flight when a person stopped it) is ignored: nothing is stored or published, and the stored activity is
+ * answered as not running. The stop is re-read under the activity row's lock, so a step racing the stop never revives
+ * the row the stop cleared.
  */
 export async function recordStep(
   tx: Tx,
@@ -360,6 +363,7 @@ export async function recordStep(
   p: { turn: AgentTurnRow; step: ActivityStep; inFlight?: boolean },
 ): Promise<BotTurnActivity> {
   const { turn } = p;
+  if (await turnStopped(tx, turn.eventId)) return stoppedActivity(tx, turn);
   const [trigger] = await tx
     .select({ threadId: messages.threadId })
     .from(messages)
@@ -382,38 +386,63 @@ export async function recordStep(
     .where(eq(botTurnActivity.eventId, turn.eventId))
     .for("update");
   if (!row) throw new Error("bot_turn_activity row missing");
+  if (await turnStopped(tx, turn.eventId)) {
+    // Stopped since the first read: the row (new or not) is not running, and this step is dropped.
+    if (row.running) {
+      await tx
+        .update(botTurnActivity)
+        .set({ running: false, updatedAt: new Date().toISOString() })
+        .where(eq(botTurnActivity.eventId, turn.eventId));
+    }
+    return {
+      eventId: turn.eventId,
+      steps: row.steps as ActivityStep[],
+      more: row.more,
+      running: false,
+      current: null,
+      requester: await requesterOf(tx, turn.userId),
+    };
+  }
   const merged = mergeStep({ steps: row.steps as ActivityStep[], more: row.more }, p.step);
   const running = row.replyMessageId === null;
   await tx
     .update(botTurnActivity)
     .set({ steps: merged.steps, more: merged.more, running, updatedAt: new Date().toISOString() })
     .where(eq(botTurnActivity.eventId, turn.eventId));
-  // WINDOWS #265 (07.8-21): who the bot acts for, so sign-in and paused rows say "Asked you" / "Asked Sam".
-  const [asker] = await tx
-    .select({ name: orgMembers.displayName })
-    .from(orgMembers)
-    .where(eq(orgMembers.userId, turn.userId))
-    .limit(1);
   const activity: BotTurnActivity = {
     eventId: turn.eventId,
     steps: merged.steps,
     more: merged.more,
     running,
     current: running && p.inFlight ? currentPhrase(p.step) || null : null,
-    requester: { id: turn.userId, displayName: (asker?.name ?? "Former member").slice(0, 200) },
+    requester: await requesterOf(tx, turn.userId),
   };
-  const event: TurnActivityEvent = {
+  publishActivity(tx, core, {
     type: EphemeralTypes.turnActivity,
     conversationId: turn.conversationId,
     threadRootMessageId: row.threadRootMessageId,
     agentId: turn.agentId,
     activity,
-  };
-  // Ephemeral, after the commit: the realtime gateway delivers it only to the topic's authorized readers.
+  });
+  return activity;
+}
+
+/** WINDOWS #265 (07.8-21): who the bot acts for, so sign-in and paused rows say "Asked you" / "Asked Sam". */
+async function requesterOf(tx: Tx, userId: string): Promise<NonNullable<BotTurnActivity["requester"]>> {
+  const [asker] = await tx
+    .select({ name: orgMembers.displayName })
+    .from(orgMembers)
+    .where(eq(orgMembers.userId, userId))
+    .limit(1);
+  return { id: userId, displayName: (asker?.name ?? "Former member").slice(0, 200) };
+}
+
+/** `turn.activity` on the conversation's topic, ephemeral, after the commit (only the topic's authorized readers). */
+function publishActivity(tx: Tx, core: Pick<Core, "realtime" | "log">, event: TurnActivityEvent): void {
   tenantOf(tx).afterCommit(async () => {
     try {
       await core.realtime.publishEphemeral(
-        convTopic(turn.conversationId),
+        convTopic(event.conversationId),
         EphemeralTypes.turnActivity,
         event,
       );
@@ -421,7 +450,66 @@ export async function recordStep(
       core.log.warn({ err: { name: (err as Error)?.name } }, "turn.activity publish failed");
     }
   });
-  return activity;
+}
+
+/** Phase 07.23 (D-09): whether a person stopped the turn `eventId` (a fresh read; the primary key). */
+async function turnStopped(tx: Tx, eventId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ stoppedAt: agentTurns.stoppedAt })
+    .from(agentTurns)
+    .where(eq(agentTurns.eventId, eventId))
+    .limit(1);
+  return row?.stoppedAt != null;
+}
+
+/** The stored activity of a stopped turn as a step's caller sees it: never running, nothing written. */
+async function stoppedActivity(tx: Tx, turn: AgentTurnRow): Promise<BotTurnActivity> {
+  const [row] = await tx
+    .select({ steps: botTurnActivity.steps, more: botTurnActivity.more })
+    .from(botTurnActivity)
+    .where(eq(botTurnActivity.eventId, turn.eventId))
+    .limit(1);
+  return {
+    eventId: turn.eventId,
+    steps: (row?.steps as ActivityStep[] | undefined) ?? [],
+    more: row?.more ?? 0,
+    running: false,
+    current: null,
+    requester: await requesterOf(tx, turn.userId),
+  };
+}
+
+/**
+ * Phase 07.23 (D-09): a person stopped the turn, so its live activity stops running at once: the row is marked not
+ * running (its steps stay, for the turn's history) and the readers get the clearing `turn.activity` frame after the
+ * commit. Nothing happens for a turn without a running activity row. Called in the stop's transaction.
+ */
+export async function finishActivityForTurn(
+  tx: Tx,
+  core: Pick<Core, "realtime" | "log">,
+  turn: Pick<AgentTurnRow, "eventId" | "userId" | "agentId" | "conversationId">,
+): Promise<boolean> {
+  const [row] = await tx
+    .update(botTurnActivity)
+    .set({ running: false, updatedAt: new Date().toISOString() })
+    .where(and(eq(botTurnActivity.eventId, turn.eventId), eq(botTurnActivity.running, true)))
+    .returning();
+  if (!row) return false;
+  publishActivity(tx, core, {
+    type: EphemeralTypes.turnActivity,
+    conversationId: row.conversationId,
+    threadRootMessageId: row.threadRootMessageId,
+    agentId: row.agentId,
+    activity: {
+      eventId: turn.eventId,
+      steps: row.steps as ActivityStep[],
+      more: row.more,
+      running: false,
+      current: null,
+      requester: await requesterOf(tx, turn.userId),
+    },
+  });
+  return true;
 }
 
 /**

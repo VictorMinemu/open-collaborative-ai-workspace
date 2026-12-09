@@ -78,12 +78,22 @@ export interface ReplyTarget {
   origin: { kind: TurnOriginKind; refId: string | null; turnEventId: string };
 }
 
-/** Why a post has no reply target: no live turn (403), or the run it answers lost its automation (409). */
-export type ReplyRefusal = { refused: "no_trigger" | "automation_inactive" };
+/** 409 `turn_stopped` (07.23 D-09): a person stopped the turn the post answers, so nothing more is posted for it. */
+export const turnStopped = () => new HttpError(409, "turn_stopped", "This turn was stopped");
+
+/**
+ * Why a post has no reply target: no live turn (403), the run it answers lost its automation (409), or a person stopped
+ * the turn (409, 07.23 D-09).
+ */
+export type ReplyRefusal = { refused: "no_trigger" | "automation_inactive" | "turn_stopped" };
 
 /** The reply target, or the refusal as its HTTP error (thrown after the checking transaction committed its audit). */
 export function replyTargetOrThrow(check: ReplyTarget | ReplyRefusal): ReplyTarget {
-  if ("refused" in check) throw check.refused === "automation_inactive" ? automationInactive() : noTrigger();
+  if ("refused" in check) {
+    if (check.refused === "automation_inactive") throw automationInactive();
+    if (check.refused === "turn_stopped") throw turnStopped();
+    throw noTrigger();
+  }
   return check;
 }
 
@@ -130,6 +140,7 @@ async function findTurn(
   messageId: string;
   originKind: TurnOriginKind;
   originRef: string | null;
+  stoppedAt: string | null;
 } | null> {
   const cols = {
     eventId: agentTurns.eventId,
@@ -139,6 +150,7 @@ async function findTurn(
     messageId: agentTurns.messageId,
     originKind: agentTurns.originKind,
     originRef: agentTurns.originRef,
+    stoppedAt: agentTurns.stoppedAt,
   };
   if (body.eventId) {
     const [t] = await tx.select(cols).from(agentTurns).where(eq(agentTurns.eventId, body.eventId));
@@ -220,6 +232,8 @@ export async function resolveReplyTarget(
   };
   const turn = await findTurn(tx, body);
   if (!turn) return refuse("no_trigger");
+  // 07.23 (D-09): a person stopped this turn; whatever it still produces is discarded (audited, never stored).
+  if (turn.stoppedAt) return refuse("turn_stopped");
   // Phase 07.6 (D-08, P-03): the one trigger automations add. A turn delivered on a run's anchor is the run-as person's
   // (chat re-checks that they still read the conversation); once the automation is deleted nothing more is posted for it.
   const run = await runAnchorTrigger(tx, turn.messageId);
