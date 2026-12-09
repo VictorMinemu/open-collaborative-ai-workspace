@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Id } from "./common";
+import { Id, IsoDateTime } from "./common";
 import { NamingRule } from "./work-session-tools";
 
 /**
@@ -43,6 +43,10 @@ export const WORK_PROJECT_LIMITS = {
   removedNamesMax: 3,
   /** A search query's length. */
   searchQueryMax: 100,
+  /** 07.22 (R12): leads a project's page names. */
+  leadsMax: 3,
+  /** 07.22 (R1): Git sites in an organization's clone allowlist. */
+  cloneHostsMax: 50,
 } as const;
 
 /** A person's display name as the UI shows it (never an e-mail). */
@@ -65,6 +69,17 @@ export const WorkProjectPerson = z.object({
   avatarUrl: z.string().max(2048).nullable(),
 });
 export type WorkProjectPerson = z.infer<typeof WorkProjectPerson>;
+
+/** A lead of a team project, as its page names them (07.22, R12): id and display name only. */
+export const WorkProjectLead = z.object({ userId: Id, displayName: PersonName });
+export type WorkProjectLead = z.infer<typeof WorkProjectLead>;
+
+/**
+ * 07.22 (D-17, Pattern 7): a team project archived by a person with `work_project.manage` on it: hidden from the lists,
+ * no new sessions and no new folders; its sessions stay readable. Who and when only.
+ */
+export const WorkProjectArchived = z.object({ at: IsoDateTime, byUserId: Id, byName: PersonName });
+export type WorkProjectArchived = z.infer<typeof WorkProjectArchived>;
 
 /** A repository's display name as its device announced it (never a path). */
 const RepoName = z.string().max(200);
@@ -134,6 +149,8 @@ export const WorkProjectSummary = z.object({
   parent: WorkProjectUnitRef,
   top: WorkProjectUnitRef.extend({ viewerIsMember: z.boolean() }),
   membership: WorkProjectMembership,
+  /** 07.22 (D-17): set when the project is archived (only lists that ask for archived rows return one); absent = older API. */
+  archived: WorkProjectArchived.nullable().optional(),
 });
 export type WorkProjectSummary = z.infer<typeof WorkProjectSummary>;
 
@@ -166,6 +183,16 @@ export const WorkProjectParent = z.object({
   kind: z.enum(["team", "department"]),
   trail: Trail,
   topId: Id,
+  /**
+   * 07.22 (R7): one of the viewer's unit memberships is this unit, so the New project dialog preselects the deepest such
+   * parent ("own team"). A label for the UI only; absent = an older API.
+   */
+  viewerIsMember: z.boolean().optional(),
+  /**
+   * 07.22 (UI-SPEC U-4): the viewer holds `work_project.manage` on this unit (resolver-decided), which offers "Create
+   * without a folder" (`POST /work-projects`). Absent = an older API (treat as false).
+   */
+  viewerCanManage: z.boolean().optional(),
 });
 export type WorkProjectParent = z.infer<typeof WorkProjectParent>;
 
@@ -205,6 +232,8 @@ export const WorkProjectDetail = z.object({
     assignTeams: z.boolean(),
     members: z.boolean(),
     open: z.boolean().optional(),
+    /** 07.22 (D-17): may archive or restore the project (`work_project.manage` on it). Absent = an older API. */
+    archive: z.boolean().optional(),
   }),
   /**
    * 07.13.1.1 (D-08, PD-16): the project's session naming rule, added after the organization's. Shown to everyone who
@@ -212,6 +241,10 @@ export const WorkProjectDetail = z.object({
    * older API.
    */
   namingRule: NamingRule.nullable().optional(),
+  /** 07.22 (R12): the project's first leads by name, for the page header. Absent = an older API. */
+  leads: z.array(WorkProjectLead).max(WORK_PROJECT_LIMITS.leadsMax).optional(),
+  /** 07.22 (D-17): when and by whom the project was archived; null = active; absent = an older API. */
+  archived: WorkProjectArchived.nullable().optional(),
 });
 export type WorkProjectDetail = z.infer<typeof WorkProjectDetail>;
 
@@ -420,3 +453,181 @@ export const CloneUrl = z
   .max(CLONE_URL_MAX)
   .refine((raw) => checkCloneUrlShape(raw).ok, { message: "clone_url_invalid" });
 export type CloneUrl = z.infer<typeof CloneUrl>;
+
+// ---------------------------------------------------------------- creating a project with its folder (07.22, D-07, R9)
+
+/**
+ * A folder relative to a device's managed projects root, for display only (principle 7): `team/project` or a single
+ * segment, each a `FolderSlug`. So it can never start with `/` or `~`, hold `..`, a backslash or a drive letter.
+ */
+export const RelativeFolder = z
+  .string()
+  .max(200)
+  .regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)?$/, {
+    message: "invalid_relative_folder",
+  });
+export type RelativeFolder = z.infer<typeof RelativeFolder>;
+
+/** What the new project's folder starts as: an empty Git repository, or a copy of a public https repository. */
+export const WorkProjectCreationSource = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("empty") }),
+  z.strictObject({ kind: z.literal("clone"), url: CloneUrl }),
+]);
+export type WorkProjectCreationSource = z.infer<typeof WorkProjectCreationSource>;
+export const WorkProjectCreationSourceKind = z.enum(["empty", "clone"]);
+export type WorkProjectCreationSourceKind = z.infer<typeof WorkProjectCreationSourceKind>;
+
+/**
+ * `POST /api/v1/work-projects/creations` → 202 `WorkProjectCreation` (D-07): a team project under `parentId` with its
+ * folder on `deviceId`. The team project exists only once the device reported the folder (D-21). The device picks the
+ * folder name from `folderSlug(name)`; a URL with credentials is refused here and never stored (principle 8).
+ */
+export const WorkProjectCreationRequest = z.strictObject({
+  name: z.string().trim().min(1).max(WORK_PROJECT_LIMITS.nameMax),
+  parentId: Id,
+  deviceId: Id,
+  source: WorkProjectCreationSource,
+});
+export type WorkProjectCreationRequest = z.infer<typeof WorkProjectCreationRequest>;
+
+/** Where a creation stands. */
+export const WorkProjectCreationState = z.enum(["pending", "done", "failed"]);
+export type WorkProjectCreationState = z.infer<typeof WorkProjectCreationState>;
+
+/** The step the live progress line shows (UI-SPEC § 2.4, R9): `creating` / `cloning` while pending. */
+export const WorkProjectCreationPhase = z.enum(["creating", "cloning", "done", "failed"]);
+export type WorkProjectCreationPhase = z.infer<typeof WorkProjectCreationPhase>;
+
+/**
+ * Why a creation was refused (at request time, HTTP 4xx) or failed (asynchronously, `state: "failed"`). Fixed codes
+ * only: never git's output, a path or the URL (the web maps each to its own sentence, UI-SPEC § 2.5).
+ */
+export const WorkProjectCreationError = z.enum([
+  // request time
+  "not_allowed",
+  "parent_invalid",
+  "name_taken",
+  "device_not_usable",
+  "device_offline",
+  "device_not_accepting",
+  "clone_unsupported",
+  "clone_url_invalid",
+  "clone_host_not_allowed",
+  "clone_address_refused",
+  "too_many_pending",
+  // asynchronous: reported by the device (`ProjectCreateErrorCode`)
+  "root_unavailable",
+  "git_missing",
+  "git_too_old",
+  "clone_refused",
+  "clone_redirect",
+  "clone_auth_required",
+  "clone_not_found",
+  "clone_too_large",
+  "clone_timeout",
+  "clone_failed",
+  "team_folder_full",
+  "create_failed",
+  // asynchronous: decided by the API
+  "runtime_too_old",
+  "undeliverable",
+  "expired",
+  "no_longer_allowed",
+  "invalid",
+]);
+export type WorkProjectCreationError = z.infer<typeof WorkProjectCreationError>;
+
+/** A Git site's host name as the API reports it (lowercase DNS name, no scheme, port or path). */
+const HostName = z.string().min(1).max(253);
+
+/**
+ * A pending creation is creating or cloning with no result and no error; a done one has the project, its folder row and
+ * the folder; a failed one has an error and no result.
+ */
+function isConsistentCreation(creation: {
+  state: WorkProjectCreationState;
+  phase: WorkProjectCreationPhase;
+  error: WorkProjectCreationError | null;
+  unitId: string | null;
+  folderId: string | null;
+  folder: string | null;
+}): boolean {
+  const anyResult = creation.unitId !== null || creation.folderId !== null || creation.folder !== null;
+  switch (creation.state) {
+    case "pending":
+      return (
+        (creation.phase === "creating" || creation.phase === "cloning") &&
+        creation.error === null &&
+        !anyResult
+      );
+    case "done":
+      return (
+        creation.phase === "done" &&
+        creation.error === null &&
+        creation.unitId !== null &&
+        creation.folderId !== null &&
+        creation.folder !== null
+      );
+    case "failed":
+      return creation.phase === "failed" && creation.error !== null && !anyResult;
+  }
+}
+
+/**
+ * One creation, as `POST` and `GET /api/v1/work-projects/creations/:id` (requester only) return it. On `done`, `unitId`
+ * is the new team project, `folderId` its repository row (`app.projects`, what New session picks) and `folder` the
+ * root-relative folder the device created (`suffixed` when the name was taken and `-2`… was added). `cloneHost` only,
+ * never the clone URL (a repository path can be sensitive).
+ */
+export const WorkProjectCreation = z
+  .object({
+    id: Id,
+    state: WorkProjectCreationState,
+    phase: WorkProjectCreationPhase,
+    name: UnitName,
+    parentId: Id,
+    deviceId: Id,
+    sourceKind: WorkProjectCreationSourceKind,
+    cloneHost: HostName.nullable(),
+    error: WorkProjectCreationError.nullable(),
+    unitId: Id.nullable(),
+    folderId: Id.nullable(),
+    folder: RelativeFolder.nullable(),
+    suffixed: z.boolean(),
+    createdAt: IsoDateTime,
+    expiresAt: IsoDateTime,
+  })
+  .superRefine((creation, ctx) => {
+    if (!isConsistentCreation(creation)) ctx.addIssue({ code: "custom", message: "inconsistent_creation" });
+  });
+export type WorkProjectCreation = z.infer<typeof WorkProjectCreation>;
+
+/**
+ * A device the viewer may create a project on (R1): online, announcing project creation with a root set up, switched
+ * on, and usable by the viewer (`device.use`). Servers and the viewer's own computer only (UI-SPEC § 2.3). Only
+ * 07.22+ daemons announce project creation, and they always report their host kind. `clone` = it can copy from Git.
+ */
+export const WorkProjectCreationTarget = z.object({
+  deviceId: Id,
+  name: DeviceName,
+  hostKind: z.enum(["desktop", "service"]),
+  online: z.boolean(),
+  mine: z.boolean(),
+  clone: z.boolean(),
+});
+export type WorkProjectCreationTarget = z.infer<typeof WorkProjectCreationTarget>;
+
+/** `GET /api/v1/work-projects/creations/targets`: where the viewer may create, and the organization's Git sites. */
+export const WorkProjectCreationTargets = z.object({
+  devices: z.array(WorkProjectCreationTarget),
+  cloneHosts: z.array(HostName).max(WORK_PROJECT_LIMITS.cloneHostsMax),
+});
+export type WorkProjectCreationTargets = z.infer<typeof WorkProjectCreationTargets>;
+
+/** `work_project.creation` on the requester's `user:` stream: a creation changed (re-read it by id). */
+export const WorkProjectCreationEvent = z.object({ creationId: Id });
+export type WorkProjectCreationEvent = z.infer<typeof WorkProjectCreationEvent>;
+
+/** Durable `work_project.created` on `org:<id>`: a team project was created with its folder (ids only). */
+export const WorkProjectCreatedEvent = z.object({ unitId: Id, parentId: Id, actorId: Id });
+export type WorkProjectCreatedEvent = z.infer<typeof WorkProjectCreatedEvent>;

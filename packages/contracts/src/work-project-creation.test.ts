@@ -6,6 +6,17 @@ import {
   FolderSlug,
   folderSlug,
   folderSlugBase,
+  RelativeFolder,
+  WorkProjectArchived,
+  WorkProjectCreatedEvent,
+  WorkProjectCreation,
+  WorkProjectCreationError,
+  WorkProjectCreationEvent,
+  WorkProjectCreationRequest,
+  WorkProjectCreationTargets,
+  WorkProjectDetail,
+  WorkProjectParent,
+  WorkProjectSummary,
   withFolderSuffix,
 } from "./work-projects";
 
@@ -238,5 +249,231 @@ describe("checkCloneUrlShape (D-06, principle 8)", () => {
     const parsed = CloneUrl.safeParse(secret);
     expect(parsed.success).toBe(false);
     expect(JSON.stringify(parsed.error?.issues)).not.toContain("supersecret");
+  });
+});
+
+const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+const at = "2026-12-08T10:00:00.000Z";
+
+describe("WorkProjectCreationRequest (D-07, R9)", () => {
+  const base = { name: "Spring campaign", parentId: uuid(1), deviceId: uuid(2), source: { kind: "empty" } };
+
+  it("accepts an empty folder and an https copy", () => {
+    expect(WorkProjectCreationRequest.parse(base).source).toEqual({ kind: "empty" });
+    const clone = { ...base, source: { kind: "clone", url: "https://github.com/acme/site" } };
+    expect(WorkProjectCreationRequest.parse(clone).source).toEqual(clone.source);
+    expect(WorkProjectCreationRequest.parse({ ...base, name: "  Spring  " }).name).toBe("Spring");
+  });
+
+  it("refuses an extra key, an empty name, a URL with credentials and an unknown source", () => {
+    expect(WorkProjectCreationRequest.safeParse({ ...base, folder: "/etc" }).success).toBe(false);
+    expect(WorkProjectCreationRequest.safeParse({ ...base, name: "   " }).success).toBe(false);
+    expect(WorkProjectCreationRequest.safeParse({ ...base, name: "x".repeat(81) }).success).toBe(false);
+    const creds = { ...base, source: { kind: "clone", url: "https://token@github.com/a/b" } };
+    expect(WorkProjectCreationRequest.safeParse(creds).success).toBe(false);
+    expect(WorkProjectCreationRequest.safeParse({ ...base, source: { kind: "zip" } }).success).toBe(false);
+    const extra = { ...base, source: { kind: "empty", path: "/tmp" } };
+    expect(WorkProjectCreationRequest.safeParse(extra).success).toBe(false);
+  });
+});
+
+describe("RelativeFolder (principle 7)", () => {
+  it("accepts one or two folder slugs", () => {
+    expect(RelativeFolder.safeParse("marketing/spring-campaign-2").success).toBe(true);
+    expect(RelativeFolder.safeParse("spring").success).toBe(true);
+  });
+
+  it.each([
+    "/Users/x/OCW Projects/a",
+    "/marketing/a",
+    "~/a",
+    "~",
+    "../a",
+    "marketing/..",
+    "marketing\\a",
+    "C:/a",
+    "c:\\a",
+    "a/b/c",
+    "a//b",
+    "a/",
+    "",
+    ".git/a",
+  ])("refuses %j", (folder) => {
+    expect(RelativeFolder.safeParse(folder).success).toBe(false);
+  });
+});
+
+describe("WorkProjectCreation (R9, D-21)", () => {
+  const pending = {
+    id: uuid(10),
+    state: "pending",
+    phase: "creating",
+    name: "Spring campaign",
+    parentId: uuid(1),
+    deviceId: uuid(2),
+    sourceKind: "empty",
+    cloneHost: null,
+    error: null,
+    unitId: null,
+    folderId: null,
+    folder: null,
+    suffixed: false,
+    createdAt: at,
+    expiresAt: "2026-12-08T10:15:00.000Z",
+  } as const;
+
+  it("parses a pending, a done and a failed creation", () => {
+    expect(WorkProjectCreation.parse(pending).state).toBe("pending");
+    const cloning = { ...pending, phase: "cloning", sourceKind: "clone", cloneHost: "github.com" };
+    expect(WorkProjectCreation.parse(cloning).phase).toBe("cloning");
+    const done = {
+      ...pending,
+      state: "done",
+      phase: "done",
+      unitId: uuid(11),
+      folderId: uuid(12),
+      folder: "marketing/spring-campaign-2",
+      suffixed: true,
+    };
+    expect(WorkProjectCreation.parse(done).folder).toBe("marketing/spring-campaign-2");
+    const failed = { ...pending, state: "failed", phase: "failed", error: "clone_not_found" };
+    expect(WorkProjectCreation.parse(failed).error).toBe("clone_not_found");
+  });
+
+  it("refuses an absolute or escaping folder", () => {
+    const done = { ...pending, state: "done", phase: "done", unitId: uuid(11), folderId: uuid(12) };
+    for (const folder of ["/marketing/a", "~/a", "../a", "marketing\\a", "C:\\a"]) {
+      expect(WorkProjectCreation.safeParse({ ...done, folder }).success, folder).toBe(false);
+    }
+  });
+
+  it("keeps state, phase and result consistent", () => {
+    expect(WorkProjectCreation.safeParse({ ...pending, phase: "done" }).success).toBe(false);
+    expect(WorkProjectCreation.safeParse({ ...pending, state: "done", phase: "done" }).success).toBe(false);
+    expect(WorkProjectCreation.safeParse({ ...pending, state: "failed", phase: "failed" }).success).toBe(
+      false,
+    );
+    expect(WorkProjectCreation.safeParse({ ...pending, error: "expired" }).success).toBe(false);
+  });
+
+  it("knows every request-time and asynchronous error code", () => {
+    for (const code of [
+      "not_allowed",
+      "parent_invalid",
+      "name_taken",
+      "device_not_usable",
+      "device_offline",
+      "device_not_accepting",
+      "clone_unsupported",
+      "clone_url_invalid",
+      "clone_host_not_allowed",
+      "clone_address_refused",
+      "too_many_pending",
+      "root_unavailable",
+      "git_missing",
+      "git_too_old",
+      "clone_refused",
+      "clone_redirect",
+      "clone_auth_required",
+      "clone_not_found",
+      "clone_too_large",
+      "clone_timeout",
+      "clone_failed",
+      "team_folder_full",
+      "create_failed",
+      "runtime_too_old",
+      "undeliverable",
+      "expired",
+      "no_longer_allowed",
+      "invalid",
+    ]) {
+      expect(WorkProjectCreationError.safeParse(code).success, code).toBe(true);
+    }
+    expect(WorkProjectCreationError.safeParse("git: fatal: /Users/x").success).toBe(false);
+  });
+});
+
+describe("WorkProjectCreationTargets and events", () => {
+  it("parses the devices the viewer may create on and the allowed Git sites", () => {
+    const targets = {
+      devices: [
+        {
+          deviceId: uuid(2),
+          name: "Company server",
+          hostKind: "service",
+          online: true,
+          mine: false,
+          clone: true,
+        },
+      ],
+      cloneHosts: ["github.com"],
+    };
+    expect(WorkProjectCreationTargets.parse(targets)).toEqual(targets);
+    const bad = { ...targets, devices: [{ ...targets.devices[0], hostKind: "vm" }] };
+    expect(WorkProjectCreationTargets.safeParse(bad).success).toBe(false);
+  });
+
+  it("events carry ids only", () => {
+    expect(WorkProjectCreationEvent.parse({ creationId: uuid(10) })).toEqual({ creationId: uuid(10) });
+    const created = { unitId: uuid(11), parentId: uuid(1), actorId: uuid(3) };
+    expect(WorkProjectCreatedEvent.parse(created)).toEqual(created);
+  });
+});
+
+describe("parent, detail and summary additions (R7, R12, D-17)", () => {
+  const parent = { id: uuid(1), name: "Marketing", kind: "team", trail: ["Marketing"], topId: uuid(1) };
+  const archived = { at, byUserId: uuid(3), byName: "Ana" };
+  const detail = {
+    id: uuid(11),
+    name: "Spring campaign",
+    parentId: uuid(1),
+    trail: ["Marketing"],
+    defaultVisibility: "project",
+    access: { count: 1, people: [] },
+    teams: [],
+    repos: [],
+    viewerCan: { manage: true, assignTeams: true, members: true },
+  };
+  const summary = {
+    id: uuid(11),
+    name: "Spring campaign",
+    trail: ["Marketing"],
+    peopleCount: 1,
+    repoCount: 1,
+    parent: { id: uuid(1), name: "Marketing", kind: "team" },
+    top: { id: uuid(1), name: "Marketing", kind: "team", viewerIsMember: true },
+    membership: "lead",
+  };
+
+  it("WorkProjectParent parses with and without viewerIsMember / viewerCanManage", () => {
+    expect(WorkProjectParent.parse(parent).viewerIsMember).toBeUndefined();
+    const full = { ...parent, viewerIsMember: true, viewerCanManage: false };
+    expect(WorkProjectParent.parse(full)).toMatchObject({ viewerIsMember: true, viewerCanManage: false });
+  });
+
+  it("WorkProjectDetail parses leads (at most 3), archived and viewerCan.archive", () => {
+    expect(WorkProjectDetail.parse(detail).leads).toBeUndefined();
+    const lead = (n: number) => ({ userId: uuid(20 + n), displayName: `Lead ${n}` });
+    const full = {
+      ...detail,
+      leads: [lead(1), lead(2), lead(3)],
+      archived,
+      viewerCan: { ...detail.viewerCan, archive: true },
+    };
+    const parsed = WorkProjectDetail.parse(full);
+    expect(parsed.leads).toHaveLength(3);
+    expect(parsed.archived).toEqual(archived);
+    expect(parsed.viewerCan.archive).toBe(true);
+    expect(WorkProjectDetail.parse({ ...detail, archived: null }).archived).toBeNull();
+    expect(
+      WorkProjectDetail.safeParse({ ...full, leads: [lead(1), lead(2), lead(3), lead(4)] }).success,
+    ).toBe(false);
+  });
+
+  it("WorkProjectSummary parses with archived", () => {
+    expect(WorkProjectSummary.parse(summary).archived).toBeUndefined();
+    expect(WorkProjectSummary.parse({ ...summary, archived }).archived).toEqual(archived);
+    expect(WorkProjectSummary.parse({ ...summary, archived: null }).archived).toBeNull();
+    expect(WorkProjectArchived.safeParse({ ...archived, byUserId: "x" }).success).toBe(false);
   });
 });

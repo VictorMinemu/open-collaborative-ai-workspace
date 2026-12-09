@@ -2512,6 +2512,8 @@ export const deviceCommands = appSchema.table(
         // 07.18 (D-02, PD-10): Codex slot sign-in and sign-out; type-level only, as above.
         "account.login",
         "account.logout",
+        // 07.22 (D-07): device-level project folder creation; type-level only, as above.
+        "project.create",
       ],
     }).notNull(),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
