@@ -2208,7 +2208,7 @@ Plans:
 - [x] 07.23-02-PLAN.md — W1: Agent Channel contracts: `agent.turn_stop.v1`, typing `eventId`, done `stopped`, `ocw_chat_open` name/flags, `dmDelivery`, `agent_chat_opened` notification (evidence: `07.23-02-SUMMARY.md`, merged in wave 1)
 - [x] 07.23-03-PLAN.md — W1: the one migration (`agent_chats`, pin, colour, turn origin/stop, message origin, `dm_delivery`, widened checks, DM backfill), owner backstops + member guard, [BLOCKING] ephemeral apply + upgrade path (evidence: `07.23-03-SUMMARY.md`, merged in wave 1)
 - [x] 07.23-04-PLAN.md — W1: desktop "Open in a window": checked IPC, main builds the same-origin URL, one window per chat (evidence: `07.23-04-SUMMARY.md`, merged in wave 1)
-- [ ] 07.23-05-PLAN.md — W2: TRACER: create an agent chat and deliver it exactly like the DM (API → agent-channel → plugin session per chat), owner-only on every chat route
+- [x] 07.23-05-PLAN.md — W2: TRACER: create an agent chat and deliver it exactly like the DM (API → agent-channel → plugin session per chat), owner-only on every chat route (evidence: `07.23-05-SUMMARY.md`, merged `3f4c425f`)
 - [x] 07.23-06-PLAN.md — W2: plugin Stop: per-turn AbortController, fast-path stop frame, stopped never failed, done for every turn, typing `eventId` (evidence: `07.23-06-SUMMARY.md`, merged `6cd4f2d3`)
 - [ ] 07.23-07-PLAN.md — W3: kind sweep: long tasks per chat, Work Zone wakes, shared memory (DM parity)
 - [ ] 07.23-08-PLAN.md — W3: kind sweep: notifications, attachments, digest, message/card actions, pins, saves
