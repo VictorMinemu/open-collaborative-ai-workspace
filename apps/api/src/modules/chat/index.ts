@@ -72,6 +72,7 @@ import { dmAgentOf, ensureDm, ensureGroup, ensureHumanDm, listDms } from "./dm";
 import { claimMentionAll, isOwnRetry } from "./mention-all";
 import { resolveMentions, unitMentionGate } from "./mentions";
 import { type MessageActionsContext, registerMessageActionRoutes } from "./message-actions";
+import { registerOriginRoutes, taskOriginNames, withOrigin } from "./origin";
 import { registerPinRoutes } from "./pins";
 import { registerReactionRoutes } from "./reactions";
 import { replyModeCandidates } from "./reply-mode";
@@ -890,6 +891,8 @@ export function createChatModule(core: Core): ApiModule {
     register(app) {
       const requireUser = core.identity.requireUser;
       const tags = ["chat"];
+      // 07.23-20 (D-07, R8): a long task's origin chip is named for readers of the task's conversation.
+      core.originNames?.register("task", taskOriginNames(core));
 
       // ---------------------------------------------------------------- channels
       app.get(
@@ -1226,14 +1229,21 @@ export function createChatModule(core: Core): ApiModule {
               const anchor = target.threadId ? await getMessage(tx, target.threadId) : target;
               if (!anchor || anchor.conversationId !== conv.id) throw notFound("Message not found");
               const page = await listMessagesAround(tx, conv.id, dir, anchor, q.limit, me);
-              return { ...page, threadRootId: target.threadId ? anchor.id : null, lastSeq };
+              // 07.23-20 (D-07, R8): origin names for this viewer, REST only.
+              const named = await withOrigin(tx, core, me, page.messages);
+              return { ...page, messages: named, threadRootId: target.threadId ? anchor.id : null, lastSeq };
             }
             if (q.after !== undefined) {
               const page = await listMessagesAfter(tx, conv.id, dir, q.after, q.limit, me);
-              return { ...page, nextBefore: null, lastSeq };
+              return {
+                ...page,
+                messages: await withOrigin(tx, core, me, page.messages),
+                nextBefore: null,
+                lastSeq,
+              };
             }
             const page = await listMessages(tx, conv.id, dir, q, me);
-            return { ...page, lastSeq };
+            return { ...page, messages: await withOrigin(tx, core, me, page.messages), lastSeq };
           }),
       );
 
@@ -1420,10 +1430,17 @@ export function createChatModule(core: Core): ApiModule {
               const a = authorOf(dir, r.authorKind, r.authorId);
               everyone.set(`${a.kind}:${a.id}`, a);
             }
-            const [root, ...replies] = await hydrateViewer(
+            const me = authOf(req).userId;
+            // 07.23-20 (D-07, R8): origin names for this viewer, REST only.
+            const [root, ...replies] = await withOrigin(
               tx,
-              [toMessage(thread.root, dir, participants), ...thread.replies.map((r) => toMessage(r, dir))],
-              authOf(req).userId,
+              core,
+              me,
+              await hydrateViewer(
+                tx,
+                [toMessage(thread.root, dir, participants), ...thread.replies.map((r) => toMessage(r, dir))],
+                me,
+              ),
             );
             return {
               root: root ?? toMessage(thread.root, dir, participants),
@@ -1452,6 +1469,8 @@ export function createChatModule(core: Core): ApiModule {
       registerRecordTemplateRoutes(app, routeCtx);
       // ---------------------------------------------------------------- agent chats (Phase 07.23, D-02)
       registerAgentChatRoutes(app, { ...routeCtx, postHumanMessageIn, moveReadCursor });
+      // ---------------------------------------------------------------- origin chip names (07.23-20, R8)
+      registerOriginRoutes(app, { core, access });
 
       if (core.env.NODE_ENV === "test") registerChatTestRoutes(app, core);
     },

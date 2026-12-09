@@ -7,6 +7,7 @@ import type { Env } from "./config/env";
 import type { ChatAgentBridge } from "./lib/chat-agent-bridge";
 import type { ChatEvents } from "./lib/chat-events";
 import type { Jobs } from "./lib/jobs";
+import type { OriginNames } from "./lib/origin-names";
 import type { PoolHealthEvents } from "./lib/pool-health-events";
 import type { RedisBus } from "./lib/redis";
 import type { SecretStore } from "./lib/secret-store";
@@ -70,6 +71,12 @@ export interface Core {
    * hand-built core (tests) needs none.
    */
   poolHealth?: PoolHealthEvents | undefined;
+  /**
+   * 07.23-20 (D-07, R8): seam between chat's per-viewer reads and the modules that own the sources behind origin chips
+   * (automation, work-session, chat's own tasks), each registering its read decision; see lib/origin-names.ts. Optional
+   * so a hand-built core (tests) needs none: without it every source shows its kind only.
+   */
+  originNames?: OriginNames | undefined;
 }
 
 export interface ApiModule {

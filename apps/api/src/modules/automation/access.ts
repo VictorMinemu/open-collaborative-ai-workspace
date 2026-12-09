@@ -5,9 +5,10 @@ import type {
   AutomationTargetKind,
   Permission,
 } from "@ocw/contracts";
-import { agents, boardColumns, conversations, messages, orgUnits, type Tx } from "@ocw/db";
-import { and, asc, eq, isNull, ne, or } from "drizzle-orm";
+import { agents, automations, boardColumns, conversations, messages, orgUnits, type Tx } from "@ocw/db";
+import { and, asc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
+import type { OriginNameResolver, OriginNameResult } from "../../lib/origin-names";
 import { channelFacts } from "../chat";
 import {
   type AgentFacts,
@@ -54,6 +55,35 @@ export const canManage = (perms: PermissionService, tx: Tx, actor: AutomationAct
   allows(perms, tx, actor, "automation.manage");
 export const canWebhook = (perms: PermissionService, tx: Tx, actor: AutomationActor) =>
   allows(perms, tx, actor, "automation.webhook");
+
+/**
+ * 07.23-20 (D-07, R8): the origin chip names of automations for `viewerUserId`, by the rule that lets a viewer open an
+ * automation (`visible` in service.ts: its owner, the run-as person, or an `automation.manage` holder); anyone else gets
+ * `name: null`. The trigger (schedule, webhook, mail) is kind-level ("From a scheduled task") and answered for every
+ * reader of the message. Ids of another organization are invisible here (RLS) and get nothing.
+ */
+export function automationOriginNames(perms: PermissionService): OriginNameResolver {
+  return async (tx, viewerUserId, refIds) => {
+    const out = new Map<string, OriginNameResult>();
+    const rows = await tx
+      .select({
+        id: automations.id,
+        name: automations.name,
+        triggerKind: automations.triggerKind,
+        runAsUserId: automations.runAsUserId,
+      })
+      .from(automations)
+      .where(inArray(automations.id, refIds));
+    // One organization-scope decision, made only when some row is not the viewer's own.
+    let manage: boolean | null = null;
+    for (const r of rows) {
+      const owner = r.runAsUserId === viewerUserId;
+      if (!owner && manage === null) manage = await canManage(perms, tx, { userId: viewerUserId });
+      out.set(r.id, { name: owner || manage ? r.name : null, trigger: r.triggerKind });
+    }
+    return out;
+  };
+}
 
 export interface UsableBot {
   id: string;
