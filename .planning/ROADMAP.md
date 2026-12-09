@@ -2214,7 +2214,7 @@ Plans:
 - [x] 07.23-08-PLAN.md — W3: kind sweep: notifications, attachments, digest, message/card actions, pins, saves (evidence: `07.23-08-SUMMARY.md`, merged `0ef96289`)
 - [x] 07.23-09-PLAN.md — W3: kind sweep: live turns, cards, connectors/HTTP keys, approvals, sandbox and browser (evidence: `07.23-09-SUMMARY.md`, merged `abf538dc`)
 - [ ] 07.23-10-PLAN.md — W3: agent chat list API (DM first chat, pinned, pages, unread, running), rename/emoji/pin/archive, mark all read, done for every turn
-- [ ] 07.23-11-PLAN.md — W3: personal agents API + `/me.personalAgents`, colour on DTOs and updates, bot delete/disable keep agent chats
+- [x] 07.23-11-PLAN.md — W3: personal agents API + `/me.personalAgents`, colour on DTOs and updates, bot delete/disable keep agent chats (evidence: `07.23-11-SUMMARY.md`, merged `59ce1556`)
 - [ ] 07.23-12-PLAN.md — W4: search over agent chats (titles, content, archived) and the ⌘K overview section
 - [ ] 07.23-13-PLAN.md — W3: automations "A new chat each run" (`dm_delivery`), default for new personal automations, inbound/escalation/approval sweep
 - [x] 07.23-14-PLAN.md — W3: plugin `ocw_chat_open` tool (thin caller, guard, registration) (evidence: `07.23-14-SUMMARY.md`, merged `93126e2d`)
