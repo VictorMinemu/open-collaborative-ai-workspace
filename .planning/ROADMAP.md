@@ -2227,7 +2227,7 @@ Plans:
 - [ ] 07.23-21-PLAN.md — W5: web chat list: pinned, date groups, dots, times, paging, live, fixed-entries slot
 - [ ] 07.23-22-PLAN.md — W5: web agent colours (tokens, contrast test), switcher, colour field, mark all as read
 - [ ] 07.23-23-PLAN.md — W5: web chat header: inline rename, emoji picker, chat menu, intro/archived/agent-off states
-- [ ] 07.23-24-PLAN.md — W5: web automation delivery choice and "Message" → Agent section
+- [x] 07.23-24-PLAN.md — W5: web automation delivery choice and "Message" → Agent section (evidence: `07.23-24-SUMMARY.md`, merged `839262aa`)
 - [ ] 07.23-25-PLAN.md — W5: web Chat section moves: sidebar and `/chat/ai` filters, old DM URL and permalink redirects, shared long-press
 - [ ] 07.23-26-PLAN.md — W6: `ocw_chat_open` API: owner turns, 20/day under lock, idempotent, taint carried, audited, opened-chat notification
 - [ ] 07.23-27-PLAN.md — W7: Stop route enumeration over every eventId cell route + direct-reader fixes
