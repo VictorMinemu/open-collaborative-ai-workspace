@@ -8,6 +8,9 @@ import {
   AgentChannelMemoryWrite,
   AgentChannelMemoryWriteResponse,
   BUILTIN_TOOLS,
+  FLAT_KINDS,
+  isDirectKind,
+  isPrivateBotChat,
   MAX_TOOL_CALLS_PER_TURN,
   type MemoryFileMeta,
   type MemoryScope,
@@ -82,6 +85,12 @@ type Refused = { refused: MemoryToolRefusal };
 const NO_TRIGGER = Symbol("no_trigger");
 
 /**
+ * The conversations a memory call's turn is read in (a thread through its channel): channels and every flat kind
+ * (`FLAT_KINDS`: DMs, group DMs, AI chats and, 07.23 D-02, agent chats).
+ */
+const MEMORY_TURN_KINDS = ["channel", ...FLAT_KINDS] as const;
+
+/**
  * `ocw_memory_write` names a scope id too: the plugin refuses ids locally, but a model that names a shared scope must
  * hear `own_scope_only` (the fake API's answer), not a 400. Otherwise the contract's strict body.
  */
@@ -127,10 +136,11 @@ async function judgedConversation(tx: Tx, conversationId: string) {
 }
 
 /**
- * Who reads what an agent says in a turn's conversation (the audience rule, D-08, Pitfall 5): a DM, a group DM or a
- * private channel → its human members; a public channel → anyone (unbounded); an AI chat → its readers, unbounded once
- * a unit or the organization holds a grant (`audienceOf`, 06-10); a thread → its channel; anything else → unbounded
- * (fail closed: only organization-wide memory nobody is denied).
+ * Who reads what an agent says in a turn's conversation (the audience rule, D-08, Pitfall 5): a direct conversation
+ * (`isDirectKind`: a DM, a group DM or, 07.23 D-02, an agent chat) or a private channel → its human members; a public
+ * channel → anyone (unbounded); an AI chat → its readers, unbounded once a unit or the organization holds a grant
+ * (`audienceOf`, 06-10); a thread → its channel; anything else → unbounded (fail closed: only organization-wide memory
+ * nobody is denied).
  */
 export async function conversationAudience(
   tx: Tx,
@@ -138,29 +148,28 @@ export async function conversationAudience(
 ): Promise<{ userIds: string[]; unbounded: boolean }> {
   const conv = await judgedConversation(tx, turn.conversationId);
   if (!conv) return { userIds: [], unbounded: true };
-  switch (conv.kind) {
-    case "ai_chat":
-      return audienceOf(tx, conv.id);
-    case "dm":
-    case "group":
-      return { userIds: await humansOf(tx, conv.id), unbounded: false };
-    case "channel":
-      return conv.visibility === "private"
-        ? { userIds: await humansOf(tx, conv.id), unbounded: false }
-        : { userIds: [], unbounded: true };
-    default:
-      return { userIds: [], unbounded: true };
+  if (conv.kind === "ai_chat") return audienceOf(tx, conv.id);
+  if (isDirectKind(conv.kind)) return { userIds: await humansOf(tx, conv.id), unbounded: false };
+  if (conv.kind === "channel") {
+    return conv.visibility === "private"
+      ? { userIds: await humansOf(tx, conv.id), unbounded: false }
+      : { userIds: [], unbounded: true };
   }
+  return { userIds: [], unbounded: true };
 }
 
-/** A `dm` whose one and only human member is `userId`: the only place personal-like memory is used by an agent. */
+/**
+ * A private bot chat (`isPrivateBotChat`: a `dm` or, 07.23 D-02, an agent chat, so the agent's personal memory is shared
+ * by all its owner's chats) whose one and only human member is `userId`: the only place personal-like memory is used by
+ * an agent. A group DM, a channel or an AI chat never is.
+ */
 export async function isOneHumanDm(tx: Tx, conversationId: string, userId: string): Promise<boolean> {
   const [conv] = await tx
     .select({ kind: conversations.kind })
     .from(conversations)
     .where(eq(conversations.id, conversationId))
     .limit(1);
-  if (conv?.kind !== "dm") return false;
+  if (!conv || !isPrivateBotChat(conv.kind)) return false;
   const humans = await humansOf(tx, conversationId);
   return humans.length === 1 && humans[0] === userId;
 }
@@ -233,7 +242,7 @@ export function registerMemoryFileRoutes(
   async function humanReads(tx: Tx, turn: MemoryTurn): Promise<boolean> {
     const conv = await judgedConversation(tx, turn.conversationId);
     if (!conv) return false;
-    return access.isReadable(tx, turn.userId, conv.id, { kinds: ["channel", "dm", "group", "ai_chat"] });
+    return access.isReadable(tx, turn.userId, conv.id, { kinds: MEMORY_TURN_KINDS });
   }
 
   /** Steps 1 and 2 of every call (see the module comment). */

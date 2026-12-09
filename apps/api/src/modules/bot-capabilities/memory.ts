@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   BUILTIN_TOOLS,
   detectSensitive,
+  isPrivateBotChat,
   MAX_TOOL_CALLS_PER_TURN,
   MEMORY_LIMITS,
   MEMORY_ROOT_FILE,
@@ -266,7 +267,8 @@ export async function loadTurnMemory(
 
 /**
  * Saves a note for the human of the delivered turn `eventId`. Checks, in order: the turn exists and belongs to this bot
- * (`unknown_turn`), it is a DM (`dm_only`), the turn offered the tool (`not_in_turn`), memory is still effective now
+ * (`unknown_turn`), it is the person's private chat with the bot (`isPrivateBotChat`: the DM or, 07.23 D-02, an agent
+ * chat; else `dm_only`), the turn offered the tool (`not_in_turn`), memory is still effective now
  * (`memory_off`), the note holds no secret (rejected, never stored), then ONE conditional UPDATE of the turn counts the
  * call unless the turn is tainted (`tainted`) or at its tool cap (`cap_reached`). Saves of one owner are serialised
  * (advisory lock), so the dedupe is exact. The note is appended as `- <note>` to the human's private `MEMORY.md` by the
@@ -306,7 +308,7 @@ export async function saveMemory(
 
   // Unknown (or another organization's: RLS hides it) or another bot's delivery.
   if (!turn || turn.agentId !== p.agentId) return refuse("unknown_turn");
-  if (turn.conversationKind !== "dm") return refuse("dm_only");
+  if (!isPrivateBotChat(turn.conversationKind)) return refuse("dm_only");
   if (!turn.tools.includes(BUILTIN_TOOLS.memorySave)) return refuse("not_in_turn");
   const now = await currentTurnTools(
     tx,

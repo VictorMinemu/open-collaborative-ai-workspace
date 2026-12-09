@@ -1,6 +1,7 @@
 import {
   detectSensitive,
   hasBlockingFinding,
+  isPrivateBotChat,
   MAX_TOOL_CALLS_PER_TURN,
   MEMORY_LIMITS,
   MEMORY_ROOT_FILE,
@@ -163,8 +164,9 @@ export async function prescanProposal(
 }
 
 /**
- * Whether the turn's conversation is a one-person DM with `userId` (a `dm` whose only human member is them): the only
- * place personal-like memory is used by an agent (ADR-0023 decision 4). A proposal into it anywhere else would show its
+ * Whether the turn's conversation is a one-person DM with `userId` (a private bot chat, `isPrivateBotChat`: a `dm` or,
+ * 07.23 D-02, an agent chat, whose only human member is them): the only place personal-like memory is used by an agent
+ * (ADR-0023 decision 4). A proposal into it anywhere else would show its
  * excerpt to the conversation's other readers on the card.
  */
 async function oneHumanDm(tx: Tx, conversationId: string, userId: string): Promise<boolean> {
@@ -173,7 +175,7 @@ async function oneHumanDm(tx: Tx, conversationId: string, userId: string): Promi
     .from(conversations)
     .where(eq(conversations.id, conversationId))
     .limit(1);
-  if (conv?.kind !== "dm") return false;
+  if (!conv || !isPrivateBotChat(conv.kind)) return false;
   const humans = await tx
     .select({ id: conversationMembers.memberId })
     .from(conversationMembers)
