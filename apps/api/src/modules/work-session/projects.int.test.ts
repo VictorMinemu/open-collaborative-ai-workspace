@@ -1294,3 +1294,150 @@ describe("Phase 07.22: a member creates projects in exactly the units they belon
     expect((await parentsOf(sia)).map((p) => p.id)).toEqual([mobile]);
   });
 });
+
+describe("Phase 07.22: the project's creator adds people and their own teams; the page names its leads (D-15, R12)", () => {
+  // Cy (standard) belongs to Mobile and to Guild (a team under Engineering) and created "Cy app" under Mobile (seeded:
+  // an admin creates it and the row names Cy as its creator, as the creation flow records it). Mo (standard) is a plain
+  // member of the project. Web is a team Cy does not belong to.
+  let cy: TestClient;
+  let cyId = "";
+  let mo: TestClient;
+  let guild = "";
+  let cyApp = "";
+
+  type Detail = {
+    viewerCan: { manage: boolean; assignTeams: boolean; members: boolean; open?: boolean };
+    leads?: Array<{ userId: string; displayName: string }>;
+    teams: Array<{ id: string }>;
+  };
+  const detail = async (as: TestClient) =>
+    (await ok(as.request("GET", `/api/v1/work-projects/${cyApp}`))) as Detail;
+  const assignable = async (as: TestClient) =>
+    (
+      (await ok(as.request("GET", `/api/v1/work-projects/${cyApp}/assignable-teams`))).teams as Array<{
+        id: string;
+      }>
+    ).map((t) => t.id);
+
+  beforeAll(async () => {
+    ({ client: cy, userId: cyId } = await invite(stack, victor, "cy@example.test", "Cy", "standard"));
+    const { client: moClient, userId: moId } = await invite(
+      stack,
+      victor,
+      "mo@example.test",
+      "Mo",
+      "standard",
+    );
+    mo = moClient;
+    guild = await unit("team", "Guild", engineering);
+    await ok(victor.request("POST", `/api/v1/units/${mobile}/members`, { userId: cyId }));
+    await ok(victor.request("POST", `/api/v1/units/${guild}/members`, { userId: cyId }));
+    const victorId = (
+      await su.query("select user_id from app.org_members where display_name = 'Víctor Ruiz'")
+    ).rows[0].user_id as string;
+    cyApp = (await ok(victor.request("POST", "/api/v1/work-projects", { name: "Cy app", parentId: mobile })))
+      .id as string;
+    await su.query("update app.org_units set created_by = $2 where id = $1", [cyApp, cyId]);
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: cyId }));
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: moId }));
+    await ok(victor.request("DELETE", `/api/v1/units/${cyApp}/members/${victorId}`));
+  });
+
+  it("the creator manages the project's people and may add teams; a plain member may do neither", async () => {
+    expect((await detail(cy)).viewerCan).toEqual({
+      manage: false,
+      assignTeams: true,
+      members: true,
+      open: true,
+    });
+    expect((await detail(mo)).viewerCan).toEqual({
+      manage: false,
+      assignTeams: false,
+      members: false,
+      open: true,
+    });
+    // Mo opens the project (403, not 404) but assigns nothing and lists nothing to assign.
+    expect(
+      (await fails(mo.request("GET", `/api/v1/work-projects/${cyApp}/assignable-teams`), 403)).code,
+    ).toBe("forbidden");
+    expect(
+      (await fails(mo.request("POST", `/api/v1/work-projects/${cyApp}/teams`, { unitId: mobile }), 403)).code,
+    ).toBe("forbidden");
+  });
+
+  it("the creator lists and adds only teams they belong to, never an unrelated one (T-07.22-14-01)", async () => {
+    expect(await assignable(cy)).toEqual([guild, mobile]);
+    const before = (await audits("work_project.team_assigned", cyApp)).length;
+    const after = (await ok(
+      cy.request("POST", `/api/v1/work-projects/${cyApp}/teams`, { unitId: mobile }),
+    )) as Detail;
+    expect(after.teams.map((t) => t.id)).toEqual([mobile]);
+    expect((await audits("work_project.team_assigned", cyApp)).slice(before).map((a) => a.metadata)).toEqual([
+      { teamId: mobile },
+    ]);
+    expect(await assignable(cy)).toEqual([guild]);
+    // Web: Cy is not in it, so she may not open the project to its people (the resolver's precondition answers).
+    expect(
+      await fails(cy.request("POST", `/api/v1/work-projects/${cyApp}/teams`, { unitId: web }), 403),
+    ).toMatchObject({
+      code: "not_in_unit",
+      details: { permission: "work_project.create", layer: "resource", reason: "not_in_unit" },
+    });
+    expect(
+      (await su.query("select team_unit_id from app.work_project_teams where project_unit_id = $1", [cyApp]))
+        .rows,
+    ).toEqual([{ team_unit_id: mobile }]);
+    // Removing a team keeps its rule (`work_project.manage` on the parent): not the creator's.
+    await fails(cy.request("DELETE", `/api/v1/work-projects/${cyApp}/teams/${mobile}`), 403);
+  });
+
+  it("a creator who left the project keeps none of it, even while Mobile still opens it to them", async () => {
+    await ok(victor.request("DELETE", `/api/v1/units/${cyApp}/members/${cyId}`));
+    try {
+      expect((await detail(cy)).viewerCan).toMatchObject({ assignTeams: false, members: false, open: true });
+      expect(
+        (await fails(cy.request("POST", `/api/v1/work-projects/${cyApp}/teams`, { unitId: guild }), 403))
+          .code,
+      ).toBe("forbidden");
+      await fails(cy.request("GET", `/api/v1/work-projects/${cyApp}/assignable-teams`), 403);
+    } finally {
+      await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: cyId }));
+    }
+    expect((await detail(cy)).viewerCan.assignTeams).toBe(true);
+  });
+
+  it("leads and admins keep their rights on the creator's project", async () => {
+    // Otto leads Mobile (the parent): he assigns as before; the admin too.
+    expect((await detail(otto)).viewerCan).toMatchObject({ manage: true, assignTeams: true, members: true });
+    expect((await detail(victor)).viewerCan).toMatchObject({
+      manage: true,
+      assignTeams: true,
+      members: true,
+    });
+  });
+
+  it("the page names up to three of the project's leads by name; none = []", async () => {
+    expect((await detail(cy)).leads).toEqual([]);
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: ottoId, role: "lead" }));
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: lenaId, role: "lead" }));
+    expect((await detail(mo)).leads).toEqual([
+      { userId: lenaId, displayName: "Lena Lead" },
+      { userId: ottoId, displayName: "Otto Other" },
+    ]);
+    // A third and a fourth lead (Dana's row written directly: her developer role cannot lead through the API).
+    const victorId = (
+      await su.query("select user_id from app.org_members where display_name = 'Víctor Ruiz'")
+    ).rows[0].user_id as string;
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: victorId, role: "lead" }));
+    await su.query(
+      "insert into app.unit_memberships (organization_id, unit_id, user_id, role) values ($1, $2, $3, 'lead')",
+      [orgA, cyApp, danaId],
+    );
+    const leads = (await detail(cy)).leads;
+    expect(leads).toEqual([
+      { userId: danaId, displayName: "Dana Dev" },
+      { userId: lenaId, displayName: "Lena Lead" },
+      { userId: ottoId, displayName: "Otto Other" },
+    ]);
+  });
+});
