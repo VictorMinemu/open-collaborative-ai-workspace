@@ -514,13 +514,15 @@ test("Bots off: bot DMs leave every list and the unread count, /bots links hide,
 
 /**
  * The order a slow machine produced in CI (07.1, mobile): the DM list lands while the Bots decision is still loading,
- * in the same burst as the conversation's own reads (bots, upload limits, members). Per page load (`next()` before
- * each), the first request of every `BURST` path is held and all are answered together, `/dms` last, and
- * `/me/permissions` waits until that burst is out. A read the page stopped making never blocks it for more than 5 s.
+ * in the same burst as the conversation's own reads (bots, members). Per page load (`next()` before each), the first
+ * request of every `BURST` path is held and all are answered together, `/dms` last, and `/me/permissions` waits until
+ * that burst is out. A read the page stopped making never blocks it for more than 5 s. Since 07.23-18 the upload limits
+ * (`/attachments/config`) are read by the conversation body, which renders only once the DM is known, so they are no
+ * longer part of this burst (07.23-35: waiting for them held every load for the whole 5 s fallback).
  */
 async function slowBotsDecision(page: Page): Promise<{ next: () => void }> {
   const DMS = "/api/v1/dms";
-  const BURST = ["/api/v1/agents", "/api/v1/attachments/config", "/api/v1/members", DMS];
+  const BURST = ["/api/v1/agents", "/api/v1/members", DMS];
   let held = new Map<string, () => Promise<void>>();
   let open = true;
   let out = () => {};

@@ -8,6 +8,7 @@ import {
   FAKE_MCP_TOKEN,
   FAKE_URL,
   NOTES,
+  openPersonalAgentChat,
   PLUGIN_TOOLS,
 } from "./bot-tools";
 import { FakeCellPlugin } from "./fake-cell-plugin";
@@ -194,14 +195,24 @@ export const MEMORY_KIND = "memory.write";
 /**
  * The bot proposes a Work Zone session from the open DM: `[[call ocw_start_work_zone {projectId, deviceId, prompt}]]`
  * through the fake cell (`cell`, autoReply on), the reply says `Tool ocw_start_work_zone: proposed`, and the approval
- * id the API answered the cell is returned (the bot never shows it). `dmId` opens the DM first when given.
+ * id the API answered the cell is returned (the bot never shows it). `dmId` opens the DM first when given: with `agentId`
+ * (a personal agent, 07.23) its first chat in the Agent section, else the team bot's DM in Chat.
  */
 export async function proposeWorkZoneFromDm(
   page: Page,
   cell: FakeCellPlugin,
-  input: { dmId?: string; projectId: string; deviceId: string; prompt: string; says?: string },
+  input: {
+    dmId?: string;
+    agentId?: string;
+    projectId: string;
+    deviceId: string;
+    prompt: string;
+    says?: string;
+  },
 ): Promise<string> {
-  if (input.dmId) {
+  if (input.dmId && input.agentId) {
+    await openPersonalAgentChat(page, input.agentId, input.dmId);
+  } else if (input.dmId) {
     await page.goto(`${BASE_URL}/chat/dm/${input.dmId}`);
     await expect(page.getByTestId("dm-view")).toBeVisible();
   }
