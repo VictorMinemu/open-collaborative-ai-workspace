@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 /**
  * The Work Zone sidebar's onboarding (Phase 07.10-05, D-08, UI-SPEC § 9): in place of the department sections while the
  * viewer belongs to no team project. One quiet line (no card, border or icon, not dismissible); it goes away by itself
- * once a project exists. A person who may create somewhere (`viewerCan.create`) gets the way to do it.
+ * once a project exists. Every member who may create somewhere (`viewerCan.create`: 07.22 D-01, any member in a unit
+ * they belong to) gets the way to do it; `onCreate` opens the one New project dialog (UI-SPEC § 9).
  */
 export function OnboardingLine({ canCreate, onCreate }: { canCreate: boolean; onCreate: () => void }) {
   return (

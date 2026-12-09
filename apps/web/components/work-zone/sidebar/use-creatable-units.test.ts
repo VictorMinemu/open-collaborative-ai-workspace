@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import { creatableUnits } from "./use-creatable-units";
 
 /**
- * Where the section "+" shows and which unit it preselects (07.10-05, D-07, UI-SPEC § 2, R3, R6): only from the
- * parents `GET /work-projects/parents` returned (the resolver decided them); the browser decides nothing else.
+ * Where the section "+" shows and which unit it preselects (07.10-05, D-07, UI-SPEC § 2, R3, R6; 07.22 D-01, R7): only
+ * from the parents `GET /work-projects/parents` returned (the resolver's `work_project.create`: the units the viewer
+ * belongs to, all for admins); the browser decides nothing else.
  */
 
 const ENG = "01a11635-d6e7-7c87-9f17-0000000000e1";
@@ -19,7 +20,8 @@ const parent = (
   name: string,
   topId: string,
   kind: WorkProjectParent["kind"] = "team",
-): WorkProjectParent => ({ id, name, kind, trail: [], topId });
+  over: Partial<WorkProjectParent> = {},
+): WorkProjectParent => ({ id, name, kind, trail: kind === "department" ? [] : ["Dept"], topId, ...over });
 
 describe("creatableUnits", () => {
   it("offers nothing without parents (still loading, or the viewer may create nowhere)", () => {
@@ -30,7 +32,7 @@ describe("creatableUnits", () => {
     }
   });
 
-  it("a lead of a team may create in the team's department, preselecting the team", () => {
+  it("a member of a team may create in the team's department, preselecting the team (D-01)", () => {
     const c = creatableUnits([parent(WEB, "Web", ENG)]);
     expect(c.canCreateIn(ENG)).toBe(true);
     expect(c.defaultParentFor(ENG)).toBe(WEB);
@@ -38,7 +40,22 @@ describe("creatableUnits", () => {
     expect(c.defaultParentFor(OPS)).toBeUndefined();
   });
 
-  it("the department itself wins when the viewer may create there", () => {
+  it("D-01, R7: the viewer's own team wins, the deepest unit they are a member of, as in the dialog", () => {
+    const c = creatableUnits([
+      parent(ENG, "Engineering", ENG, "department", { viewerIsMember: true }),
+      parent(API, "API", ENG, "team", { viewerIsMember: false }),
+      parent(WEB, "Web", ENG, "team", { viewerIsMember: true }),
+    ]);
+    expect(c.defaultParentFor(ENG)).toBe(WEB);
+    // An admin who belongs to nothing in the section: the department, as before.
+    const admin = creatableUnits([
+      parent(ENG, "Engineering", ENG, "department", { viewerIsMember: false }),
+      parent(API, "API", ENG, "team", { viewerIsMember: false }),
+    ]);
+    expect(admin.defaultParentFor(ENG)).toBe(ENG);
+  });
+
+  it("the department itself wins when the viewer may create there and belongs to no team inside it", () => {
     const c = creatableUnits([
       parent(ENG, "Engineering", ENG, "department"),
       parent(API, "API", ENG),
