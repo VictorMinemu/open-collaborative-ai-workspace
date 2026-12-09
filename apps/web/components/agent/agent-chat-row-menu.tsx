@@ -1,0 +1,104 @@
+"use client";
+
+import type { AgentChatSummary } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
+import { Ellipsis } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useRef } from "react";
+import { buttonVariants } from "@/components/ui/button";
+import { useIsDesktop } from "@/hooks/use-media-query";
+import { cn } from "@/lib/utils";
+import {
+  AgentChatMenu,
+  archiveDestination,
+  cachedActiveChats,
+  nextChatAfterArchive,
+  useAgentChatMenuItems,
+} from "./agent-chat-menu";
+import { agentChatPath, chatTitle } from "./model";
+
+/**
+ * A row's options button (UI-SPEC § 4.3): 28 px on a desktop, where it shows only while the row is hovered or holds
+ * focus or its menu is open (the AI chats row rule); always visible and 44 × 44 below 1024, where nothing hovers.
+ */
+export const AGENT_ROW_MENU_BUTTON_CLASS = cn(
+  buttonVariants({ variant: "ghost", size: "icon-xs" }),
+  "mr-1 shrink-0 text-muted-foreground data-popup-open:bg-accent max-lg:size-11",
+  "lg:opacity-0 lg:group-focus-within/row:opacity-100 lg:group-hover/row:opacity-100 lg:data-popup-open:opacity-100",
+);
+
+/**
+ * The row menu (07.23 D-05, UI-SPEC § 4.4): the chat menu's own item set (`useAgentChatMenuItems`) with the `agent-row-`
+ * test ids and no Agent settings, a dropdown from 640 px and a sheet titled with the chat below. The row owns `open`, so
+ * its long press opens this same menu. Pin, read state and archive are optimistic and roll back with the § Copywriting
+ * toasts (T-07.23-28-01); archiving the open chat moves to the newest other chat (≥ 768, New chat when none is left) or
+ * to the list (< 768), and Undo returns to it only while the person is still where archiving took them. A row that is
+ * not open only leaves the list.
+ */
+export function AgentChatRowMenu({
+  chat,
+  active,
+  open,
+  onOpenChange,
+  onRename,
+  onEmoji,
+  hidden = false,
+}: {
+  chat: AgentChatSummary;
+  /** The row is the open chat (archiving it moves the person away). */
+  active: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onRename: () => void;
+  onEmoji: () => void;
+  /** While the row renames in place, the button steps aside. */
+  hidden?: boolean;
+}) {
+  const qc = useQueryClient();
+  const router = useRouter();
+  const desktop = useIsDesktop();
+  // Where archiving the open chat took the person (Undo returns only from there).
+  const archivedTo = useRef<string | null>(null);
+
+  const { items } = useAgentChatMenuItems(chat, {
+    onRename,
+    onEmoji,
+    onArchived: () => {
+      if (!active) return;
+      const { pinned, chats } = cachedActiveChats(qc, chat.agentId);
+      const to = archiveDestination({
+        agentId: chat.agentId,
+        next: nextChatAfterArchive(pinned, chats, chat.id),
+        desktop,
+      });
+      archivedTo.current = to;
+      router.replace(to);
+    },
+    onRestored: () => {
+      if (archivedTo.current !== null && window.location.pathname === archivedTo.current) {
+        router.replace(agentChatPath(chat.agentId, chat.id));
+      }
+    },
+  });
+
+  return (
+    <AgentChatMenu
+      chat={chat}
+      items={items}
+      open={open}
+      onOpenChange={onOpenChange}
+      prefix="agent-row"
+      testId="agent-chat-row-menu"
+      trigger={
+        <button
+          type="button"
+          aria-label={`Options for ${chatTitle(chat)}`}
+          data-testid="agent-chat-row-menu-button"
+          className={cn(AGENT_ROW_MENU_BUTTON_CLASS, hidden && "hidden")}
+        >
+          <Ellipsis />
+        </button>
+      }
+    />
+  );
+}
