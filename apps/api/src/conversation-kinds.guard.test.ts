@@ -35,7 +35,104 @@ const PREDICATES = [
 ] as const;
 
 /** Files that keep a literal kind switch, each with why it is not a shared kind decision. Repo-relative paths. */
-const ALLOWLIST: ReadonlyArray<{ file: string; reason: string }> = [];
+const ALLOWLIST: ReadonlyArray<Readonly<Record<"file" | "reason", string>>> = [
+  {
+    file: "apps/api/src/modules/agent/personal.ts",
+    reason: "finds each personal agent's DM (its first chat) by `dm_key`, which only `dm` rows carry",
+  },
+  {
+    file: "apps/api/src/modules/agent-channel/browser.ts",
+    reason:
+      "an AI chat's audience comes from its grants (`audienceOf`, ADR-0019); every other kind from its members",
+  },
+  {
+    file: "apps/api/src/modules/agent-channel/connectors.ts",
+    reason:
+      "an AI chat's audience comes from its grants (`audienceOf`, ADR-0019); every other kind from its members",
+  },
+  {
+    file: "apps/api/src/modules/agent-channel/http-requests.ts",
+    reason:
+      "an AI chat's audience comes from its grants (`audienceOf`, ADR-0019); every other kind from its members",
+  },
+  {
+    file: "apps/api/src/modules/agent-channel/tool-calls.ts",
+    reason:
+      "an AI chat's audience comes from its grants (`audienceOf`, ADR-0019); every other kind from its members",
+  },
+  {
+    file: "apps/api/src/modules/agent-channel/task-routes.ts",
+    reason: "a long bot task never runs in an AI chat (ADR-0042); every other kind follows the turn's tools",
+  },
+  {
+    file: "apps/api/src/modules/ai-chat/members.ts",
+    reason: "the AI chat module reacts only to its own kind (ADR-0019 persona activity)",
+  },
+  {
+    file: "apps/api/src/modules/ai-chat/service.ts",
+    reason: "the AI chat module checks a retried client message belongs to its own kind (ADR-0019)",
+  },
+  {
+    file: "apps/api/src/modules/artifact/attachments.ts",
+    reason:
+      "posting a file in an AI chat is decided by `ai_chat.use` on its grants (ADR-0019/0024); kinds come from `AGENT_POSTABLE_KINDS`",
+  },
+  {
+    file: "apps/api/src/modules/automation/access.ts",
+    reason:
+      "`dm` here is an automation target kind (the bot's private chat, ADR-0028, D-15), not a conversation kind",
+  },
+  {
+    file: "apps/api/src/modules/automation/escalation.ts",
+    reason:
+      "`dm` here is an automation target kind (the bot's private chat, ADR-0028), not a conversation kind",
+  },
+  {
+    file: "apps/api/src/modules/automation/service.ts",
+    reason:
+      "switches on the automation target kind (`dm` = the bot's private chat, ADR-0028), not a conversation kind",
+  },
+  {
+    file: "apps/api/src/modules/automation/targets.ts",
+    reason:
+      "switches on the automation target kind (`dm` = the DM or a new agent chat, D-15), not a conversation kind",
+  },
+  {
+    file: "apps/api/src/modules/chat/access.ts",
+    reason:
+      "the readable set (P-03): AI chat grants and `ai_chat.read` (ADR-0019/0024), the default kinds, facts kind as `channelFacts` (agent_chat → dm)",
+  },
+  {
+    file: "apps/api/src/modules/chat/agent-chats.ts",
+    reason:
+      "compares `agent_chats.origin_kind` (`dm` = the agent's first chat, D-02), not a conversation kind",
+  },
+  {
+    file: "apps/api/src/modules/hr/inputs.ts",
+    reason:
+      "HR inputs cite files from the HR agent's kinds; agent chats are personal-bot only and stay out (ADR-0054, §Q1 #25)",
+  },
+  {
+    file: "apps/api/src/modules/hr/month-kind.ts",
+    reason:
+      "the HR agent is an organization bot and never has agent chats (`agent_chat_agent_guard`, ADR-0054, §Q1 #25)",
+  },
+  {
+    file: "apps/api/src/modules/notification/recipients.ts",
+    reason:
+      "`convKind` is the message kind already mapped by `messageKindOf` (agent_chat → dm), never a stored kind",
+  },
+  {
+    file: "apps/api/src/modules/organization/permissions/policy.ts",
+    reason:
+      "the resolver's `ChannelFacts` kind (channel/dm/group/ai_chat) becomes states; callers map stored kinds first",
+  },
+  {
+    file: "apps/api/src/modules/search/service.ts",
+    reason:
+      "AI chat answers and the AI chats section are that kind's own (ADR-0019); every kind is searched via the readable set",
+  },
+];
 
 const DIRECTIONS = "use the @ocw/contracts kind predicates (D-16) or allowlist with a reason";
 
@@ -155,10 +252,12 @@ describe("conversation kind guard (D-16)", () => {
   });
 
   it("self-check: only a value import of a contracts predicate exempts a file", () => {
-    expect(usesKindPredicates('import { isFlatKind, type ConversationKind } from "@ocw/contracts";')).toBe(true);
-    expect(usesKindPredicates('import {\n  Ok,\n  PRIVATE_BOT_CHAT_KINDS as KINDS,\n} from "@ocw/contracts";')).toBe(
+    expect(usesKindPredicates('import { isFlatKind, type ConversationKind } from "@ocw/contracts";')).toBe(
       true,
     );
+    expect(
+      usesKindPredicates('import {\n  Ok,\n  PRIVATE_BOT_CHAT_KINDS as KINDS,\n} from "@ocw/contracts";'),
+    ).toBe(true);
     expect(usesKindPredicates('import type { FlatKind } from "@ocw/contracts";')).toBe(false);
     expect(usesKindPredicates('import { type FlatKind, Ok } from "@ocw/contracts";')).toBe(false);
     expect(usesKindPredicates('import { isFlatKind } from "./local-copy";')).toBe(false);
@@ -183,6 +282,8 @@ describe("conversation kind guard (D-16)", () => {
   it("the allowlist has no stale entry", () => {
     const hits = unexemptHits(walk(API));
     const stale = ALLOWLIST.filter((a) => !hits.has(a.file)).map((a) => a.file);
-    expect(stale, `stale allowlist entry (no kind literal left in the file): ${stale.join(", ")}`).toEqual([]);
+    expect(stale, `stale allowlist entry (no kind literal left in the file): ${stale.join(", ")}`).toEqual(
+      [],
+    );
   });
 });

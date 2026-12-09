@@ -3,6 +3,7 @@ import {
   CursorQuery,
   EventTypes,
   IdParams,
+  isDirectKind,
   Ok,
   SavedList,
   type SaveUpdatedEvent,
@@ -67,8 +68,9 @@ export async function conversationRefs(
   const out = new Map<string, ConversationRef>();
   if (ids.length === 0) return out;
   const convs = await tx.select().from(conversations).where(inArray(conversations.id, ids));
-  // An AI chat's label is its title (06-08), the same for everyone: only DMs and groups name their members.
-  const direct = convs.filter((c) => c.kind !== "channel" && c.kind !== "ai_chat").map((c) => c.id);
+  // An AI chat's label is its title (06-08), the same for everyone: only the direct kinds name their members (DMs,
+  // groups and, 07.23, an agent chat whose title the reader cannot see).
+  const direct = convs.filter((c) => isDirectKind(c.kind)).map((c) => c.id);
   const members =
     direct.length === 0
       ? []
