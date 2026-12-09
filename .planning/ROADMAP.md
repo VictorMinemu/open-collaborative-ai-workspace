@@ -2218,7 +2218,7 @@ Plans:
 - [x] 07.23-12-PLAN.md — W4: search over agent chats (titles, content, archived) and the ⌘K overview section (evidence: `07.23-12-SUMMARY.md`, merged `b69fe1f5`)
 - [x] 07.23-13-PLAN.md — W3: automations "A new chat each run" (`dm_delivery`), default for new personal automations, inbound/escalation/approval sweep (evidence: `07.23-13-SUMMARY.md`, merged `d39ae92f`)
 - [x] 07.23-14-PLAN.md — W3: plugin `ocw_chat_open` tool (thin caller, guard, registration) (evidence: `07.23-14-SUMMARY.md`, merged `93126e2d`)
-- [ ] 07.23-15-PLAN.md — W8: the kind-switch guard test with a reasoned allowlist (D-16)
+- [x] 07.23-15-PLAN.md — W8: the kind-switch guard test with a reasoned allowlist (D-16) (evidence: `07.23-15-SUMMARY.md`, merged `1aa59e686`)
 - [x] 07.23-16-PLAN.md — W4: origin per turn and per bot message (every trigger, run anchors) (evidence: `07.23-16-SUMMARY.md`, merged `75b232ac`)
 - [x] 07.23-17-PLAN.md — W4: automatic title + emoji after the first exchange via `runOneShot`, metered to the owner, owner wins (evidence: `07.23-17-SUMMARY.md`, merged `28548dab`)
 - [x] 07.23-18-PLAN.md — W4: WEB TRACER: nav entry, `/agent` routes, section layout and states, `PrivateBotChatView`, New chat, query layer, first e2e (evidence: `07.23-18-SUMMARY.md`, merged `ce62c01a`)
