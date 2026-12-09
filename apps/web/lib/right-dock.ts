@@ -152,3 +152,12 @@ export function dockAfterThreadPanel(prefs: DockPrefs, threadOpen: boolean): Doc
   }
   return prefs;
 }
+
+/**
+ * The dock on page load (§ 7.2, U-3): between 768 and 1279 it starts collapsed, so a small laptop opens on its page and
+ * the chat is one click away; the push layout and the phone sheet keep what was stored.
+ */
+export function dockOnLoad(prefs: DockPrefs, mode: DockMode): DockPrefs {
+  if (mode !== "overlay" || !prefs.item || prefs.collapsed) return prefs;
+  return { ...prefs, collapsed: true, autoCollapsed: false };
+}

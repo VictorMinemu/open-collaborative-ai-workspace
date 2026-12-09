@@ -10,6 +10,7 @@ import { countLabel } from "@/lib/approval-queries";
 import { RailContent } from "./app-rail";
 import { activeItem, isVisible, type NavItem } from "./nav";
 import { countedName, useNavCount } from "./nav-list";
+import { PinnedChatButton } from "./right-dock";
 import { UserMenu } from "./user-menu";
 import { OrgAvatar } from "./workspace-switcher";
 
@@ -67,6 +68,8 @@ export function MobileTopBar({
         )}
       </div>
 
+      {/* 07.23-30 (§ 7.8): with a chat pinned to the right, the button that opens it as a full-screen sheet. */}
+      <PinnedChatButton />
       <button
         type="button"
         data-testid="open-search"
