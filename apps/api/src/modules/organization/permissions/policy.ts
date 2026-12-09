@@ -5,6 +5,7 @@ import {
   type Permission,
   type PermissionMode,
   ROLE_RANK,
+  type UnitKind,
 } from "@ocw/contracts";
 import type { PrincipalFacts, Relation, ResourceFacts, ResourceState, ResourceType } from "./resolve";
 
@@ -16,7 +17,9 @@ import type { PrincipalFacts, Relation, ResourceFacts, ResourceState, ResourceTy
 /** Relation grants per resource type. For users they are filtered by the role's surfaces (resolve.ts). */
 export const RELATION_PERMISSIONS: Record<ResourceType, Partial<Record<Relation, readonly Permission[]>>> = {
   organization: {},
-  unit: {},
+  // Phase 07.22 (D-15): the creator of a team project who still belongs to it adds and removes its people, whatever
+  // their role (the documented surface exception in resolve.ts `relationGrants`). Built only by `unitResource`.
+  unit: { project_creator: ["unit.members.manage"] },
   user: { self: ["account.manage"] },
   member: {},
   // CHAT-02: the owner moves the channel between units and edits its topic (`channel.update`).
@@ -47,7 +50,8 @@ export const RELATION_PERMISSIONS: Record<ResourceType, Partial<Record<Relation,
   // preconditions below decide who among the holders may (reader, owner, requester, member session).
   browser_context: {},
   // Phase 07.9: grants come from the role, unit leads and allow rules; `project_member` only feeds the precondition.
-  work_project: {},
+  // Phase 07.22 (D-15): the same creator relation as on the project's unit, built by `workProjectResource`.
+  work_project: { project_creator: ["unit.members.manage"] },
 };
 
 /** Reason reported when a permission is simply not granted (default `missing_permission`). */
@@ -494,22 +498,50 @@ export function orgResource(): ResourceFacts {
   return facts("organization");
 }
 
-export function unitResource(u: { id: string; path: readonly string[] }): ResourceFacts {
-  return facts("unit", [], [], u.path);
+/**
+ * A unit as a resource: its path (root → self). Phase 07.22 (D-15): given the unit's `kind`, `createdBy` and whether
+ * the principal holds a direct membership of it (`viewerIsMember`), a team project's creator who still belongs to it
+ * gets `project_creator`; a team or department they created never does. Every field past `path` is optional, so
+ * callers that only decide on the unit's place in the tree pass `{ id, path }` as before.
+ */
+export function unitResource(
+  u: {
+    id: string;
+    path: readonly string[];
+    kind?: UnitKind;
+    createdBy?: string | null;
+    viewerIsMember?: boolean;
+  },
+  principalUserId: string | null = null,
+): ResourceFacts {
+  const creator =
+    u.kind === "project" &&
+    principalUserId !== null &&
+    u.createdBy === principalUserId &&
+    u.viewerIsMember === true;
+  return facts("unit", when(creator, "project_creator" as const), [], u.path);
 }
 
 /**
  * A team project as a resource (Phase 07.9, D-02): its unit path (so unit rules, module rows and lead grants reach it)
  * and the `project_member` relation when `access` (`app.work_project_access`) is a membership: lead, member or team.
  * `admin` is the role's explicit rule in the precondition, never a relation. Built by `projectFacts`.
+ * Phase 07.22 (D-15): `project_creator` when the principal is the project's `createdBy` and still holds a direct
+ * membership (`access` lead or member; reaching it only through an assigned team is not enough).
  */
 export function workProjectResource(
-  p: { id: string; path: readonly string[]; access: string | null },
+  p: { id: string; path: readonly string[]; access: string | null; createdBy?: string | null },
   principalUserId: string | null,
 ): ResourceFacts {
-  const member =
-    principalUserId !== null && (p.access === "lead" || p.access === "member" || p.access === "team");
-  return facts("work_project", when(member, "project_member" as const), [], p.path);
+  const me = principalUserId !== null;
+  const member = me && (p.access === "lead" || p.access === "member" || p.access === "team");
+  const creator = me && p.createdBy === principalUserId && (p.access === "lead" || p.access === "member");
+  return facts(
+    "work_project",
+    [...when(member, "project_member" as const), ...when(creator, "project_creator" as const)],
+    [],
+    p.path,
+  );
 }
 
 /**

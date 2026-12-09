@@ -51,7 +51,12 @@ export type Relation =
    * Work Zone sessions (Phase 07.9, D-04): the session's audience includes the principal within project access, as
    * `app.work_session_access` decided it (the one SQL rule, P-03); never derived here.
    */
-  | "viewer";
+  | "viewer"
+  /**
+   * Team projects (Phase 07.22, D-15): the principal created the project and still holds a direct membership (lead or
+   * member); decided by the builders from the row (`unitResource`, `workProjectResource`), never derived here.
+   */
+  | "project_creator";
 export type ResourceState =
   | "private"
   | "archived"
@@ -188,6 +193,10 @@ function basePermissions(p: PrincipalFacts): readonly Permission[] {
 /**
  * Relation grants (owner, creator, self, …). For users they only unlock permissions on a surface the role
  * already has, so a stale ownership never outlives a demotion; other principals never widen their own set.
+ * One documented exception, the twin of `leadConfers`: `project_creator` (Phase 07.22, D-15) lets the creator manage the
+ * people of the one project they created and still belong to, whatever their role's surfaces (`unit.members.manage`
+ * sits on `team`, which standard and developer roles lack). The builders add the relation only while the creator holds
+ * a direct membership, so leaving the project ends it; a deny rule still removes the grant.
  */
 function relationGrants(p: PrincipalFacts, r: ResourceFacts, base: readonly Permission[]): Permission[] {
   const byRelation = RELATION_PERMISSIONS[r.type];
@@ -195,7 +204,9 @@ function relationGrants(p: PrincipalFacts, r: ResourceFacts, base: readonly Perm
   for (const relation of r.relations) {
     for (const perm of byRelation[relation] ?? []) {
       if (p.kind === "user") {
-        if (p.orgRole && ROLE_SURFACES[p.orgRole].includes(PERMISSION_SURFACE[perm])) out.push(perm);
+        if (!p.orgRole) continue;
+        if (relation === "project_creator" || ROLE_SURFACES[p.orgRole].includes(PERMISSION_SURFACE[perm]))
+          out.push(perm);
       } else if (base.includes(perm)) {
         out.push(perm);
       }

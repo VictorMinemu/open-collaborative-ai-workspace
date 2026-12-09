@@ -1847,6 +1847,7 @@ const RELATIONS: Relation[] = [
   "inviter",
   "project_member",
   "viewer",
+  "project_creator",
 ];
 const STATES: ResourceState[] = [
   "ai_chat",
@@ -3060,6 +3061,164 @@ describe("project creation: direct members, leads on the path, admins (Phase 07.
     expect(decide(agent, unitT, [allowAgent], "work_project.create").denial).toMatchObject({
       reason: "not_in_unit",
     });
+  });
+});
+
+describe("project creators, sub-teams and the Work Zone switch (Phase 07.22, D-01, D-03, D-15, ADR-0024)", () => {
+  const D = "dept-D";
+  const T = "team-T";
+  const S = "team-S";
+  const P = "proj-P";
+  const ME = "u-1";
+  const unitD = unitResource({ id: D, path: [D] });
+  const unitT = unitResource({ id: T, path: [D, T] });
+  const unitS = unitResource({ id: S, path: [D, S] });
+  const projectUnit = (
+    extra: { createdBy?: string | null; viewerIsMember?: boolean },
+    principal: string | null = ME,
+  ) => unitResource({ id: P, path: [D, T, P], kind: "project", ...extra }, principal);
+  const projectRes = (access: string | null, createdBy: string | null, principal: string | null = ME) =>
+    workProjectResource({ id: P, path: [D, T, P], access, createdBy }, principal);
+  const creators = [
+    user("standard", { memberUnitPaths: [[D, T, P]] }),
+    user("developer", { memberUnitPaths: [[D, T, P]] }),
+    // A lead by role who leads no unit: the relation, not the lead grant, confers it.
+    user("lead", { memberUnitPaths: [[D, T, P]] }),
+  ];
+
+  it("the creator who is still a direct member manages the project's people, whatever their role (D-15)", () => {
+    for (const creator of creators) {
+      const role = creator.orgRole;
+      expect(
+        allowed(creator, projectUnit({ createdBy: ME, viewerIsMember: true }), "unit.members.manage"),
+        `${role}`,
+      ).toBe(true);
+      for (const access of ["lead", "member"] as const) {
+        expect(allowed(creator, projectRes(access, ME), "unit.members.manage"), `${role} ${access}`).toBe(
+          true,
+        );
+      }
+      // The relation confers only that one grain: no project governance, no sub-teams.
+      expect(
+        allowed(creator, projectUnit({ createdBy: ME, viewerIsMember: true }), "work_project.manage"),
+      ).toBe(false);
+      expect(
+        allowed(creator, projectUnit({ createdBy: ME, viewerIsMember: true }), "unit.subunits.manage"),
+      ).toBe(false);
+    }
+    expect(projectUnit({ createdBy: ME, viewerIsMember: true }).relations.has("project_creator")).toBe(true);
+    expect(projectRes("member", ME).relations.has("project_creator")).toBe(true);
+  });
+
+  it("a creator who left, who reaches the project only through a team, or anyone else gets nothing from it", () => {
+    for (const creator of creators.slice(0, 2)) {
+      const role = creator.orgRole;
+      expect(
+        allowed(creator, projectUnit({ createdBy: ME, viewerIsMember: false }), "unit.members.manage"),
+        `${role}`,
+      ).toBe(false);
+      expect(allowed(creator, projectUnit({ createdBy: ME }), "unit.members.manage"), `${role}`).toBe(false);
+      expect(allowed(creator, projectRes("team", ME), "unit.members.manage"), `${role}`).toBe(false);
+      expect(allowed(creator, projectRes(null, ME), "unit.members.manage"), `${role}`).toBe(false);
+      expect(
+        allowed(creator, projectUnit({ createdBy: "u-2", viewerIsMember: true }), "unit.members.manage"),
+      ).toBe(false);
+      expect(allowed(creator, projectRes("member", "u-2"), "unit.members.manage")).toBe(false);
+    }
+    // A principal-less resource never carries the relation.
+    expect(projectUnit({ createdBy: ME, viewerIsMember: true }, null).relations.has("project_creator")).toBe(
+      false,
+    );
+    expect(projectRes("member", ME, null).relations.has("project_creator")).toBe(false);
+    expect(projectRes("team", ME).relations.has("project_creator")).toBe(false);
+    expect(projectRes("admin", ME).relations.has("project_creator")).toBe(false);
+  });
+
+  it("creating a team is not creating a project: the relation is for kind project only", () => {
+    const developer = user("developer", { memberUnitPaths: [[D, T]] });
+    const ownTeam = unitResource(
+      { id: T, path: [D, T], kind: "team", createdBy: ME, viewerIsMember: true },
+      ME,
+    );
+    expect(ownTeam.relations.has("project_creator")).toBe(false);
+    expect(allowed(developer, ownTeam, "unit.members.manage")).toBe(false);
+    const ownDepartment = unitResource(
+      { id: D, path: [D], kind: "department", createdBy: ME, viewerIsMember: true },
+      ME,
+    );
+    expect(ownDepartment.relations.has("project_creator")).toBe(false);
+  });
+
+  it("an explicit deny of unit.members.manage for the creator beats the relation (principle 6)", () => {
+    const creator = user("developer", { memberUnitPaths: [[D, T, P]] });
+    const deny = rule({
+      id: "deny-members",
+      scopeUnitId: P,
+      subjectKind: "user",
+      subjectId: ME,
+      permission: "unit.members.manage",
+      effect: "deny",
+    });
+    expect(
+      decide(creator, projectUnit({ createdBy: ME, viewerIsMember: true }), [deny], "unit.members.manage"),
+    ).toEqual({
+      allowed: false,
+      denial: {
+        permission: "unit.members.manage",
+        layer: "user",
+        reason: "denied_by_rule",
+        ruleId: "deny-members",
+        unitId: P,
+      },
+    });
+    expect(allowed(creator, projectRes("member", ME), "unit.members.manage", [deny])).toBe(false);
+  });
+
+  it("a lead of T manages sub-teams on T and below, never on T's parent or a sibling (D-03)", () => {
+    for (const role of ["standard", "developer", "lead"] as const) {
+      const leadOfT = user(role, { memberUnitPaths: [[D, T]], leadOfUnitIds: new Set([T]) });
+      expect(allowed(leadOfT, unitT, "unit.subunits.manage"), role).toBe(true);
+      expect(
+        allowed(leadOfT, unitResource({ id: "team-T2", path: [D, T, "team-T2"] }), "unit.subunits.manage"),
+      ).toBe(true);
+      // The units routes decide on the PARENT: creating, renaming or deleting T itself asks on D, which T's lead lacks.
+      expect(allowed(leadOfT, unitD, "unit.subunits.manage"), role).toBe(false);
+      expect(allowed(leadOfT, unitS, "unit.subunits.manage"), role).toBe(false);
+      expect(allowed(leadOfT, orgResource(), "unit.subunits.manage"), role).toBe(false);
+    }
+    // A plain member leads nothing; an admin acts anywhere.
+    expect(allowed(user("lead", { memberUnitPaths: [[D, T]] }), unitT, "unit.subunits.manage")).toBe(false);
+    for (const r of [orgResource(), unitD, unitT, unitS]) {
+      expect(allowed(user("admin"), r, "unit.subunits.manage")).toBe(true);
+    }
+  });
+
+  it("Work Zone off on T (the module rows) stops creating projects in T, nowhere else", () => {
+    const member = user("developer", {
+      memberUnitPaths: [
+        [D, T],
+        [D, S],
+      ],
+    });
+    const workZoneOffOnT = MODULE_CATALOG.work_zone.patterns.map((permission, i) =>
+      rule({ id: `wz-${i}`, permission, effect: "deny", scopeUnitId: T }),
+    );
+    expect(decide(member, unitT, workZoneOffOnT, "work_project.create")).toEqual({
+      allowed: false,
+      denial: {
+        permission: "work_project.create",
+        layer: "unit",
+        reason: "denied_by_rule",
+        ruleId: `wz-${MODULE_CATALOG.work_zone.patterns.indexOf("work_project.create")}`,
+        unitId: T,
+      },
+    });
+    expect(allowed(user("admin", { id: "u-admin" }), unitT, "work_project.create", workZoneOffOnT)).toBe(
+      false,
+    );
+    // A unit rule reaches its members everywhere (principle 6): S stays open only to someone who is not in T.
+    const onlyS = user("developer", { memberUnitPaths: [[D, S]] });
+    expect(allowed(onlyS, unitS, "work_project.create", workZoneOffOnT)).toBe(true);
   });
 });
 

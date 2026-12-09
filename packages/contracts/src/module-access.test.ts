@@ -39,6 +39,15 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
     }
   });
 
+  it("Work Zone off also stops project creation; sub-team governance belongs to no module (Phase 07.22, D-01, D-03)", () => {
+    expect(MODULE_CATALOG.work_zone.patterns).toContain("work_project.create");
+    expect(modulesMatching("work_project.create")).toEqual(["work_zone"]);
+    expect(MODULE_EXCLUDED).not.toContain("work_project.create");
+    expect(modulesMatching("unit.subunits.manage")).toEqual([]);
+    // Governance of team projects stays out of every module (unchanged since 07.9).
+    expect(modulesMatching("work_project.manage")).toEqual([]);
+  });
+
   it("patterns parse, every module has one, every entry is its own module's, no grain is in two modules", () => {
     for (const m of ModuleId.options) {
       const { patterns, entry, label, description } = MODULE_CATALOG[m];
