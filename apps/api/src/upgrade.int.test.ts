@@ -84,8 +84,25 @@ const N1_SESSION_DTO = {
   status: "idle",
 };
 const N1_UNITS_EVENT = { unitIds: [] as string[] };
+/**
+ * Phase 07.23 (D-02): Max's personal agent and its DM with him (two messages), and Ada's DM with the dump's team bot,
+ * written at N-1. The personal DM must come out as the agent's first chat; the team DM must not.
+ */
+const N1_PERSONAL_BOT = "aaaaaaaa-0000-4000-8000-000000000d01";
+const N1_PERSONAL_DM = "aaaaaaaa-0000-4000-8000-000000000d02";
+const N1_TEAM_DM = "aaaaaaaa-0000-4000-8000-000000000d03";
+const N1_DM_FIRST = "aaaaaaaa-0000-4000-8000-000000000d04";
+const N1_DM_SECOND = "aaaaaaaa-0000-4000-8000-000000000d05";
+const N1_DM_SECOND_AT = "2026-10-06T09:41:00.000Z";
 /** Rows the N-1 seed adds to tables the dump already fills (their exact counts then include them). */
-const N1_ADDED: Record<string, number> = { "app.streams": 2, "app.stream_events": 3 };
+const N1_ADDED: Record<string, number> = {
+  "app.streams": 2,
+  "app.stream_events": 3,
+  "app.agents": 1,
+  "app.conversations": 2,
+  "app.conversation_members": 4,
+  "app.messages": 2,
+};
 const BACKFILL_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/drizzle/20261014042429_bots_off_connector_vault_backfill/migration.sql",
@@ -107,6 +124,12 @@ const WORK_ZONE_BACKFILL = "20261209020935_work_zone_off_project_create_backfill
 const WORK_ZONE_BACKFILL_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
   `../../../packages/db/drizzle/${WORK_ZONE_BACKFILL}/migration.sql`,
+);
+/** Phase 07.23 (ADR-0059): the Agent section migration, chained after 07.22's backfill. */
+const AGENT_SECTION = "20261209173342_agent_section";
+const POST_MIGRATE = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../packages/db/sql/post-migrate.sql",
 );
 /** The seed's fixed test key (32 bytes of 0x07) and plaintext; see packages/db/test/upgrade/seed-phase-5.sql. */
 const TEST_KEY_B64 = Buffer.alloc(32, 7).toString("base64");
@@ -180,6 +203,7 @@ const HEAD_ONLY = [
   "20261208232113_model_proxy",
   "20261209015605_work_zone_for_everyone",
   WORK_ZONE_BACKFILL,
+  AGENT_SECTION,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -431,6 +455,32 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           ADA_ADMIN,
           JSON.stringify(N1_UNITS_EVENT),
         ],
+      );
+      // Phase 07.23 (D-02): Max's personal agent with its DM (members and two messages, the newer one the agent's), and
+      // Ada's DM with the team bot, in the N-1 column lists.
+      await seed.query(
+        "insert into app.agents (id, organization_id, name, username, instructions, model_provider, model_id, status, created_by, scope, owner_user_id) values ($1, $2, 'Atlas', 'atlas-max', 'Answer briefly.', 'openai', 'gpt-upgrade-test', 'ready', $3, 'personal', $3)",
+        [N1_PERSONAL_BOT, ORG_A, MAX_MEMBER],
+      );
+      await seed.query(
+        "insert into app.conversations (id, organization_id, kind, visibility, created_by, created_at, dm_key) values ($1, $3, 'dm', 'private', $4, '2026-10-06 09:39:00+00', $5), ($2, $3, 'dm', 'private', $6, '2026-10-06 09:39:30+00', $7)",
+        [
+          N1_PERSONAL_DM,
+          N1_TEAM_DM,
+          ORG_A,
+          MAX_MEMBER,
+          `agent:${N1_PERSONAL_BOT}|user:${MAX_MEMBER}`,
+          ADA_ADMIN,
+          `agent:${HELPER_BOT}|user:${ADA_ADMIN}`,
+        ],
+      );
+      await seed.query(
+        "insert into app.conversation_members (conversation_id, organization_id, member_kind, member_id) values ($1, $3, 'user', $4), ($1, $3, 'agent', $5), ($2, $3, 'user', $6), ($2, $3, 'agent', $7)",
+        [N1_PERSONAL_DM, N1_TEAM_DM, ORG_A, MAX_MEMBER, N1_PERSONAL_BOT, ADA_ADMIN, HELPER_BOT],
+      );
+      await seed.query(
+        "insert into app.messages (id, organization_id, conversation_id, seq, author_kind, author_id, body, status, created_at) values ($1, $3, $4, 1, 'user', $5, 'Plan my week', 'sent', '2026-10-06 09:40:00+00'), ($2, $3, $4, 2, 'agent', $6, 'Here is a plan', 'completed', $7)",
+        [N1_DM_FIRST, N1_DM_SECOND, ORG_A, N1_PERSONAL_DM, MAX_MEMBER, N1_PERSONAL_BOT, N1_DM_SECOND_AT],
       );
     } finally {
       await seed.end();
@@ -1082,8 +1132,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
       // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index), 07.18.1's model_proxy and
-      // 07.22's work_zone_for_everyone with its Work Zone-off backfill follow it (the cases below).
-      expect(HEAD_ONLY.at(-11)).toBe("20261208001641_hr_time");
+      // 07.22's work_zone_for_everyone with its Work Zone-off backfill and 07.23's agent_section follow it (the cases
+      // below).
+      expect(HEAD_ONLY.at(-12)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1182,8 +1233,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the model proxy migration before 07.22's two: every device stays on the 07.18 path, no usage row changes, and a server_chatgpt account and a work_zone usage row are accepted (Phase 07.18.1, D-02, D-03, D-10)", async () => {
       expect(localMigrations().map((m) => m.name)).toContain("20261208232113_model_proxy");
-      // 07.22's work_zone_for_everyone and its Work Zone-off backfill follow it (the 07.22 cases below).
-      expect(HEAD_ONLY.at(-3)).toBe("20261208232113_model_proxy");
+      // 07.22's work_zone_for_everyone, its Work Zone-off backfill and 07.23's agent_section follow it (the cases below).
+      expect(HEAD_ONLY.at(-4)).toBe("20261208232113_model_proxy");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1226,9 +1277,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
 
     it("applies the HR onboarding migration, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
       // 07.21's code review (IN-02) added the profile confirmation index right after it; 07.18.1's model proxy and
-      // 07.22's two migrations follow.
+      // 07.22's two migrations and 07.23's agent_section follow.
       expect(localMigrations().map((m) => m.name)).toContain("20261208173310_hr_profile_confirms_uq");
-      expect(HEAD_ONLY.slice(-5, -3)).toEqual([
+      expect(HEAD_ONLY.slice(-6, -4)).toEqual([
         "20261208151805_hr_onboarding",
         "20261208173310_hr_profile_confirms_uq",
       ]);
@@ -1336,8 +1387,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the Work Zone for everyone migration, opens two empty tables, and keeps every policy, device and project setting with the new defaults (Phase 07.22, D-04, D-06, D-14, D-17, D-21)", async () => {
-      // 07.22-01b's data-only Work Zone-off backfill follows it (the next case).
-      expect(HEAD_ONLY.at(-2)).toBe("20261209015605_work_zone_for_everyone");
+      // 07.22-01b's data-only Work Zone-off backfill follows it (the next case), then 07.23's agent_section.
+      expect(HEAD_ONLY.at(-3)).toBe("20261209015605_work_zone_for_everyone");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1420,8 +1471,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("completes the old Work Zone-off rule sets at org, unit and person scope, so Work Zone reads off and project creation is denied there; a custom set is untouched (Phase 07.22, 07.22-01b, D-01, ADR-0024)", async () => {
-      expect(localMigrations().at(-1)?.name).toBe(WORK_ZONE_BACKFILL);
-      expect(HEAD_ONLY.at(-1)).toBe(WORK_ZONE_BACKFILL);
+      expect(localMigrations().at(-2)?.name).toBe(WORK_ZONE_BACKFILL);
+      expect(HEAD_ONLY.at(-2)).toBe(WORK_ZONE_BACKFILL);
       const db = createTenantDb(urls.app, { max: 1 });
       try {
         const view = (organizationId: string, userId: string) =>
@@ -1494,6 +1545,147 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         expect(await n()).toBe(before);
       } finally {
         await c.end();
+      }
+    });
+
+    it("applies the Agent section migration last: the personal agent's DM becomes its first chat, its owner's alone, the team bot's DM does not, and every existing turn, message, automation, member and agent keeps its meaning; post-migrate re-runs idempotently (Phase 07.23, D-02, D-05, D-07, D-08, D-15)", async () => {
+      expect(localMigrations().at(-1)?.name).toBe(AGENT_SECTION);
+      expect(HEAD_ONLY.at(-1)).toBe(AGENT_SECTION);
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const policies = async () =>
+          (
+            await c.query(
+              "select tablename, policyname, permissive, cmd from pg_policies where schemaname = 'app' and tablename in ('agent_chats', 'conversations') order by 1, 2",
+            )
+          ).rows;
+        const expectedPolicies = [
+          {
+            tablename: "agent_chats",
+            policyname: "agent_chats_owner_backstop",
+            permissive: "RESTRICTIVE",
+            cmd: "ALL",
+          },
+          { tablename: "agent_chats", policyname: "tenant_isolation", permissive: "PERMISSIVE", cmd: "ALL" },
+          {
+            tablename: "conversations",
+            policyname: "conversations_agent_chat_owner_backstop",
+            permissive: "RESTRICTIVE",
+            cmd: "SELECT",
+          },
+          {
+            tablename: "conversations",
+            policyname: "tenant_isolation",
+            permissive: "PERMISSIVE",
+            cmd: "ALL",
+          },
+        ];
+        expect(await policies()).toEqual(expectedPolicies);
+        const chats = async () =>
+          (
+            await c.query(
+              "select conversation_id, organization_id, agent_id, owner_user_id, title, title_source, emoji, origin_kind, origin_ref, open_key, tainted, archived_at, last_activity_at from app.agent_chats order by conversation_id",
+            )
+          ).rows;
+        // Exactly one chat: Max's personal agent's DM, its last activity the newer of its two messages.
+        const expectedChats = [
+          {
+            conversation_id: N1_PERSONAL_DM,
+            organization_id: ORG_A,
+            agent_id: N1_PERSONAL_BOT,
+            owner_user_id: MAX_MEMBER,
+            title: "First chat",
+            title_source: "auto",
+            emoji: "chat",
+            origin_kind: "dm",
+            origin_ref: null,
+            open_key: null,
+            tainted: false,
+            archived_at: null,
+            last_activity_at: new Date(N1_DM_SECOND_AT),
+          },
+        ];
+        expect(await chats()).toEqual(expectedChats);
+        // The DMs themselves are not migrated (D-02): same kind, same key.
+        const dms = await c.query(
+          "select id, kind, dm_key from app.conversations where id = any($1::uuid[]) order by id",
+          [[N1_PERSONAL_DM, N1_TEAM_DM]],
+        );
+        expect(dms.rows).toEqual([
+          { id: N1_PERSONAL_DM, kind: "dm", dm_key: `agent:${N1_PERSONAL_BOT}|user:${MAX_MEMBER}` },
+          { id: N1_TEAM_DM, kind: "dm", dm_key: `agent:${HELPER_BOT}|user:${ADA_ADMIN}` },
+        ]);
+        // Every stored turn reads `mention` with no source or stop; no message carries an origin; no agent has a stored
+        // colour (derived); no member has pinned anything.
+        const meaning = await c.query(
+          `select (select array_agg(distinct origin_kind) from app.agent_turns) as turn_origins,
+                  (select count(*)::int from app.agent_turns
+                    where origin_ref is not null or stopped_at is not null or stopped_by_user_id is not null) as turn_refs,
+                  (select count(*)::int from app.messages
+                    where origin_kind is not null or origin_ref is not null or turn_event_id is not null) as origins,
+                  (select count(*)::int from app.agents where color is not null) as colors,
+                  (select count(*)::int from app.conversation_members where pinned_at is not null) as pins`,
+        );
+        expect(meaning.rows).toEqual([
+          { turn_origins: ["mention"], turn_refs: 0, origins: 0, colors: 0, pins: 0 },
+        ]);
+        // The phase-5 dump has no automation and one turn: a 07.22-shaped turn in the personal DM and an automation to
+        // the personal agent's DM, in their own column lists (rolled back), get `mention` and `same` (existing
+        // automations keep their target, D-03).
+        await c.query("begin");
+        try {
+          const turn = "aaaaaaaa-0000-4000-8000-000000000d06";
+          await c.query(
+            "insert into app.agent_turns (event_id, organization_id, agent_id, user_id, conversation_id, conversation_kind, message_id, tools, tool_calls, tainted) values ($1, $2, $3, $4, $5, 'dm', $6, '{web_search}', 1, false)",
+            [turn, ORG_A, N1_PERSONAL_BOT, MAX_MEMBER, N1_PERSONAL_DM, N1_DM_FIRST],
+          );
+          const automation = await c.query(
+            "insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, trigger_kind, schedule_cron, time_zone, target_kind, max_runs_per_day) values ($1, 'Morning summary', $2, $3, $3, 'schedule', '0 8 * * *', 'Europe/Madrid', 'dm', 24) returning dm_delivery",
+            [ORG_A, N1_PERSONAL_BOT, MAX_MEMBER],
+          );
+          expect(automation.rows).toEqual([{ dm_delivery: "same" }]);
+          const turns = await c.query(
+            "select event_id, origin_kind, origin_ref, stopped_at, stopped_by_user_id from app.agent_turns order by event_id",
+          );
+          expect(turns.rows).toEqual([
+            {
+              event_id: N1_TURN,
+              origin_kind: "mention",
+              origin_ref: null,
+              stopped_at: null,
+              stopped_by_user_id: null,
+            },
+            {
+              event_id: turn,
+              origin_kind: "mention",
+              origin_ref: null,
+              stopped_at: null,
+              stopped_by_user_id: null,
+            },
+          ]);
+        } finally {
+          await c.query("rollback");
+        }
+        // Post-migrate runs on every `migrate`: a second run changes no policy and no chat.
+        await c.query(readFileSync(POST_MIGRATE, "utf8"));
+        expect(await policies()).toEqual(expectedPolicies);
+        expect(await chats()).toEqual(expectedChats);
+      } finally {
+        await c.end();
+      }
+      // As the API's role: Max reads his first chat and its DM; Ada, an admin of the same organization, reads no chat.
+      const db = createTenantDb(urls.app, { max: 1 });
+      try {
+        const read = (userId: string) =>
+          db.withTenant({ organizationId: ORG_A, userId }, async (tx) => {
+            const r = await tx.execute("select count(*)::int as n from app.agent_chats");
+            return (r.rows[0] as { n: number }).n;
+          });
+        expect(await read(MAX_MEMBER)).toBe(1);
+        expect(await read(ADA_ADMIN)).toBe(0);
+      } finally {
+        await db.close();
       }
     });
 
@@ -1664,7 +1856,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
             return r.rows as { id: string; org: string }[];
           });
         const a = await read(ORG_A);
-        expect(a).toHaveLength(6);
+        expect(a).toHaveLength(8); // the dump's six and the 07.23 seed's two
+
         expect(a.every((r) => r.org === ORG_A)).toBe(true);
         const b = await read(ORG_B);
         expect(b.map((r) => r.id)).toEqual(["bbbbbbbb-0000-4000-8000-000000000501"]);
