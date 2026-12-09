@@ -11,7 +11,7 @@ import {
   type TurnMemoryFile,
 } from "@ocw/contracts";
 import { agentTurns, type Tx, withSavepoint } from "@ocw/db";
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 // Types only: the memory service is injected (memory → agent → chat → bot-capabilities would be a runtime cycle).
@@ -286,7 +286,7 @@ export async function saveMemory(
   const chars = p.text.trim().length;
   const [turn] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, p.eventId));
 
-  const deny = async (reason: MemoryRefusal | "secret_detected") => {
+  const deny = async (reason: MemoryRefusal | "secret_detected" | "turn_stopped") => {
     const known = turn && turn.agentId === p.agentId;
     await core.audit.record(tx, {
       action: "agent.memory_saved",
@@ -308,6 +308,12 @@ export async function saveMemory(
 
   // Unknown (or another organization's: RLS hides it) or another bot's delivery.
   if (!turn || turn.agentId !== p.agentId) return refuse("unknown_turn");
+  // 07.23 (D-09): a turn a person stopped is no longer live; it answers like an unknown one, audited `turn_stopped`.
+  const stopped = async (): Promise<SaveMemoryResult> => {
+    await deny("turn_stopped");
+    return { refused: "unknown_turn" };
+  };
+  if (turn.stoppedAt) return stopped();
   if (!isPrivateBotChat(turn.conversationKind)) return refuse("dm_only");
   if (!turn.tools.includes(BUILTIN_TOOLS.memorySave)) return refuse("not_in_turn");
   const now = await currentTurnTools(
@@ -331,6 +337,8 @@ export async function saveMemory(
     .where(
       and(
         eq(agentTurns.eventId, turn.eventId),
+        // 07.23 (D-09): a Stop that committed since the read above is seen here.
+        isNull(agentTurns.stoppedAt),
         eq(agentTurns.tainted, false),
         // 07.16 D-20: after a Work Zone session's output was read, the turn writes no memory (as the claim refuses).
         eq(agentTurns.sessionOutputRead, false),
@@ -340,9 +348,14 @@ export async function saveMemory(
     .returning({ eventId: agentTurns.eventId });
   if (counted.length === 0) {
     const [after] = await tx
-      .select({ tainted: agentTurns.tainted, sessionOutputRead: agentTurns.sessionOutputRead })
+      .select({
+        tainted: agentTurns.tainted,
+        sessionOutputRead: agentTurns.sessionOutputRead,
+        stoppedAt: agentTurns.stoppedAt,
+      })
       .from(agentTurns)
       .where(eq(agentTurns.eventId, turn.eventId));
+    if (after?.stoppedAt) return stopped();
     return refuse(after?.tainted || after?.sessionOutputRead ? "tainted" : "cap_reached");
   }
 

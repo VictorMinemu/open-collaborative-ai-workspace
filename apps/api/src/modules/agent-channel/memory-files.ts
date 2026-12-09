@@ -18,7 +18,7 @@ import {
   MemoryToolScope,
 } from "@ocw/contracts";
 import { agentTurns, conversationMembers, conversations, type Tx, withSavepoint } from "@ocw/db";
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
@@ -44,7 +44,9 @@ import { noTrigger } from "./cards";
  *
  * Every call, in one transaction:
  *   1. the turn: this agent's delivery (RLS keeps it to the cell's organization) whose human still reads the turn's
- *      conversation; otherwise 403 `no_trigger` (the rule of every agent post, PR #25), audited and committed first;
+ *      conversation; otherwise 403 `no_trigger` (the rule of every agent post, PR #25), audited and committed first.
+ *      A turn a person stopped (07.23 D-09) is no longer live: the same 403, audited `turn_stopped`, and every
+ *      statement that counts the call re-checks it, so a Stop racing the call is never missed;
  *   2. the tool on that turn (`not_in_turn`) and still offered now (`memory_off`); `list` and `read` then count one
  *      call against the turn's cap (`cap_reached`): the route is the authority, whether or not the cell asked
  *      `/tool-calls` first (that gate only checks the cap for these tools, WINDOWS 148). `write` and `propose` count
@@ -83,6 +85,15 @@ interface MemoryTurn {
 
 type Refused = { refused: MemoryToolRefusal };
 const NO_TRIGGER = Symbol("no_trigger");
+
+/** Whether a person stopped the turn (07.23 D-09), from a fresh read after a counting statement matched nothing. */
+async function stoppedNow(tx: Tx, eventId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ stoppedAt: agentTurns.stoppedAt })
+    .from(agentTurns)
+    .where(eq(agentTurns.eventId, eventId));
+  return row?.stoppedAt != null;
+}
 
 /**
  * The conversations a memory call's turn is read in (a thread through its channel): channels and every flat kind
@@ -267,6 +278,7 @@ export function registerMemoryFileRoutes(
       await auditRefusal(tx, cell, { route, reason: "no_trigger", eventId: body.eventId, turn });
       return NO_TRIGGER;
     }
+    if (row.stoppedAt) return stoppedTurn(tx, cell, route, body.eventId, turn);
     const refuse = async (reason: MemoryToolRefusal): Promise<Refused> => {
       await auditRefusal(tx, cell, { route, reason, eventId: body.eventId, turn });
       return { refused: reason };
@@ -284,11 +296,32 @@ export function registerMemoryFileRoutes(
       const counted = await tx
         .update(agentTurns)
         .set({ toolCalls: sql`${agentTurns.toolCalls} + 1` })
-        .where(and(eq(agentTurns.eventId, turn.eventId), lt(agentTurns.toolCalls, MAX_TOOL_CALLS_PER_TURN)))
+        .where(
+          and(
+            eq(agentTurns.eventId, turn.eventId),
+            isNull(agentTurns.stoppedAt),
+            lt(agentTurns.toolCalls, MAX_TOOL_CALLS_PER_TURN),
+          ),
+        )
         .returning({ eventId: agentTurns.eventId });
-      if (counted.length === 0) return refuse("cap_reached");
+      if (counted.length === 0) {
+        if (await stoppedNow(tx, turn.eventId)) return stoppedTurn(tx, cell, route, body.eventId, turn);
+        return refuse("cap_reached");
+      }
     }
     return { turn };
+  }
+
+  /** 07.23 (D-09): a stopped turn answers like an unknown one (403 `no_trigger`), audited `turn_stopped`. */
+  async function stoppedTurn(
+    tx: Tx,
+    cell: CellPrincipal,
+    route: Route,
+    eventId: string,
+    turn: MemoryTurn,
+  ): Promise<typeof NO_TRIGGER> {
+    await auditRefusal(tx, cell, { route, reason: "turn_stopped", eventId, turn });
+    return NO_TRIGGER;
   }
 
   /** Runs the gate, then `act` for the turn, in one transaction; `no_trigger` is thrown once that commits. */
@@ -300,7 +333,8 @@ export function registerMemoryFileRoutes(
       tx: Tx,
       turn: MemoryTurn,
       refuse: (r: MemoryToolRefusal) => Promise<Refused>,
-    ) => Promise<T | Refused>,
+      stopped: () => Promise<typeof NO_TRIGGER>,
+    ) => Promise<T | Refused | typeof NO_TRIGGER>,
   ): Promise<T | Refused> {
     const out = await core.db.withTenant(
       { organizationId: cell.organizationId, userId: null },
@@ -311,7 +345,7 @@ export function registerMemoryFileRoutes(
           await auditRefusal(tx, cell, { route, reason, eventId: body.eventId, turn: g.turn });
           return { refused: reason };
         };
-        return act(tx, g.turn, refuse);
+        return act(tx, g.turn, refuse, () => stoppedTurn(tx, cell, route, body.eventId, g.turn));
       },
     );
     if (out === NO_TRIGGER) throw noTrigger();
@@ -481,7 +515,7 @@ export function registerMemoryFileRoutes(
     async (req) => {
       const cell = cellOf(req);
       const body = req.body;
-      return onTurn(cell, "write", body, async (tx, turn, refuse) => {
+      return onTurn(cell, "write", body, async (tx, turn, refuse, stopped) => {
         const lens = lensOf(tx, turn);
         const ref = await lens.resolve(body.scope);
         const agent = ref?.facts.agent?.id ?? null;
@@ -501,6 +535,8 @@ export function registerMemoryFileRoutes(
           .where(
             and(
               eq(agentTurns.eventId, turn.eventId),
+              // 07.23 (D-09): a Stop that committed since the gate's read is seen here.
+              isNull(agentTurns.stoppedAt),
               eq(agentTurns.tainted, false),
               // 07.16 D-20 (PD-15): after a Work Zone session read the turn writes no memory (the claim's rule).
               eq(agentTurns.sessionOutputRead, false),
@@ -510,9 +546,14 @@ export function registerMemoryFileRoutes(
           .returning({ eventId: agentTurns.eventId });
         if (counted.length === 0) {
           const [after] = await tx
-            .select({ tainted: agentTurns.tainted, sessionOutputRead: agentTurns.sessionOutputRead })
+            .select({
+              tainted: agentTurns.tainted,
+              sessionOutputRead: agentTurns.sessionOutputRead,
+              stoppedAt: agentTurns.stoppedAt,
+            })
             .from(agentTurns)
             .where(eq(agentTurns.eventId, turn.eventId));
+          if (after?.stoppedAt) return stopped();
           return refuse(after?.tainted || after?.sessionOutputRead ? "tainted" : "cap_reached");
         }
 
