@@ -2200,11 +2200,46 @@ Also merged outside the plan list: 07.22-01b (the Work Zone-off `work_project.cr
 **Goal:** Each person's personal agent gets its own "Agent" section (IDEM-like): several chats per agent, the agent opens a new titled chat for new work, chats are managed like an inbox, any chat can be pinned to a persistent resizable right panel or its own window, bot messages show where they came from, and any running bot turn can really be stopped. Wave 1, group 1 of the "Agentes OCW" report (A1, A2, A3, A5, A6, A9, A12, B2); context in `07.23-CONTEXT.md`.
 **Requirements**: AGS-01, AGS-02, AGS-03, AGS-04, AGS-05, AGS-06, AGS-07, AGS-08
 **Depends on:** Phase 07.22
-**Plans:** 0 plans
+**Plans:** 36 plans (9 waves; the group stops for the owner's review after plan 36, nothing merged)
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.23 to break down)
+- [ ] 07.23-01-PLAN.md — W1: contracts: kind predicates (`CONVERSATION_KIND_TRAITS`, `agent_chat`), agent chat DTOs, 24-emoji list, 8 colours, origin, personal agents, chat-open schemas, realtime events
+- [ ] 07.23-02-PLAN.md — W1: Agent Channel contracts: `agent.turn_stop.v1`, typing `eventId`, done `stopped`, `ocw_chat_open` name/flags, `dmDelivery`, `agent_chat_opened` notification
+- [ ] 07.23-03-PLAN.md — W1: the one migration (`agent_chats`, pin, colour, turn origin/stop, message origin, `dm_delivery`, widened checks, DM backfill), owner backstops + member guard, [BLOCKING] ephemeral apply + upgrade path
+- [ ] 07.23-04-PLAN.md — W1: desktop "Open in a window": checked IPC, main builds the same-origin URL, one window per chat
+- [ ] 07.23-05-PLAN.md — W2: TRACER: create an agent chat and deliver it exactly like the DM (API → agent-channel → plugin session per chat), owner-only on every chat route
+- [ ] 07.23-06-PLAN.md — W2: plugin Stop: per-turn AbortController, fast-path stop frame, stopped never failed, done for every turn, typing `eventId`
+- [ ] 07.23-07-PLAN.md — W3: kind sweep: long tasks per chat, Work Zone wakes, shared memory (DM parity)
+- [ ] 07.23-08-PLAN.md — W3: kind sweep: notifications, attachments, digest, message/card actions, pins, saves
+- [ ] 07.23-09-PLAN.md — W3: kind sweep: live turns, cards, connectors/HTTP keys, approvals, sandbox and browser
+- [ ] 07.23-10-PLAN.md — W3: agent chat list API (DM first chat, pinned, pages, unread, running), rename/emoji/pin/archive, mark all read, done for every turn
+- [ ] 07.23-11-PLAN.md — W3: personal agents API + `/me.personalAgents`, colour on DTOs and updates, bot delete/disable keep agent chats
+- [ ] 07.23-12-PLAN.md — W4: search over agent chats (titles, content, archived) and the ⌘K overview section
+- [ ] 07.23-13-PLAN.md — W3: automations "A new chat each run" (`dm_delivery`), default for new personal automations, inbound/escalation/approval sweep
+- [ ] 07.23-14-PLAN.md — W3: plugin `ocw_chat_open` tool (thin caller, guard, registration)
+- [ ] 07.23-15-PLAN.md — W8: the kind-switch guard test with a reasoned allowlist (D-16)
+- [ ] 07.23-16-PLAN.md — W4: origin per turn and per bot message (every trigger, run anchors)
+- [ ] 07.23-17-PLAN.md — W4: automatic title + emoji after the first exchange via `runOneShot`, metered to the owner, owner wins
+- [ ] 07.23-18-PLAN.md — W4: WEB TRACER: nav entry, `/agent` routes, section layout and states, `PrivateBotChatView`, New chat, query layer, first e2e
+- [ ] 07.23-19-PLAN.md — W5: Stop API: route, who may stop, `stopped_at` refusals in claim/liveTurn/findTurn, typing/activity cleared, task/chain stopped, audit
+- [ ] 07.23-20-PLAN.md — W5: origin names per viewer through the owning modules (`core.originNames`), `GET /origins`
+- [ ] 07.23-21-PLAN.md — W5: web chat list: pinned, date groups, dots, times, paging, live, fixed-entries slot
+- [ ] 07.23-22-PLAN.md — W5: web agent colours (tokens, contrast test), switcher, colour field, mark all as read
+- [ ] 07.23-23-PLAN.md — W5: web chat header: inline rename, emoji picker, chat menu, intro/archived/agent-off states
+- [ ] 07.23-24-PLAN.md — W5: web automation delivery choice and "Message" → Agent section
+- [ ] 07.23-25-PLAN.md — W5: web Chat section moves: sidebar and `/chat/ai` filters, old DM URL and permalink redirects, shared long-press
+- [ ] 07.23-26-PLAN.md — W6: `ocw_chat_open` API: owner turns, 20/day under lock, idempotent, taint carried, audited, opened-chat notification
+- [ ] 07.23-27-PLAN.md — W7: Stop route enumeration over every eventId cell route + direct-reader fixes
+- [ ] 07.23-28-PLAN.md — W6: web row menu, long-press, inline rename and emoji from the row
+- [ ] 07.23-29-PLAN.md — W6: web search (list + ⌘K) and opened-chat notification titles/targets
+- [ ] 07.23-30-PLAN.md — W6: web right dock (push/overlay/collapsed/sheet, keyboard resize, thread-panel collapse) and window mode
+- [ ] 07.23-31-PLAN.md — W7: e2e fake cell (agent chats, chat-open directive, typing `eventId`, after-stop probe) + cell-proof Stop case
+- [ ] 07.23-32-PLAN.md — W7: web Stop everywhere a turn runs + origin chips
+- [ ] 07.23-33-PLAN.md — W8: e2e `agent-section.spec` with `0723-*` screenshots (390/1440, both themes, axe)
+- [ ] 07.23-34-PLAN.md — W8: e2e `agent-dock.spec`: dock, window, Stop in a channel, screenshots
+- [ ] 07.23-35-PLAN.md — W8: e2e regression: personal-bot journeys through the Agent section, untouched suites green
+- [ ] 07.23-36-PLAN.md — W9: ADR-0059, AGENTS.md row, STATUS, CODEOWNERS, local gate + real-cell Stop proof, then STOP for the owner's review
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
