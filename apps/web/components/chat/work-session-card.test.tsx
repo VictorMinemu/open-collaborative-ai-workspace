@@ -22,7 +22,7 @@ function live(over: Partial<AgentCard> = {}, fields: Record<string, string> = {}
     Project: "billing-api",
     Device: "billing-server",
     Model: "opus",
-    Mode: "Supervised",
+    Mode: "Ask first",
     Step: "Working · turn 1",
     Updated: TWO_MIN_AGO(),
     ...fields,
@@ -79,7 +79,7 @@ describe("WorkSessionCard: the live card of a bot's session (D-12, PD-20)", () =
     expect(html).toContain('data-status="running"');
     // The workspace made it, not the bot (07.6 R1).
     expect(html).toContain('data-testid="agent-card-workspace"');
-    expect(html).toContain("Claude Code · Supervised");
+    expect(html).toContain("Claude Code · Ask first");
     expect(factOf(html, "Device")).toBe("billing-server");
     expect(factOf(html, "Model")).toBe("opus");
     expect(factOf(html, "Step")).toBe("Working · turn 1");
@@ -129,7 +129,13 @@ describe("WorkSessionCard: the live card of a bot's session (D-12, PD-20)", () =
   it("a Codex session gets the Codex logo", () => {
     const html = render(live({}, { Runtime: "Codex" }));
     expect(html).toContain("<title>Codex</title>");
-    expect(html).toContain("Codex · Supervised");
+    expect(html).toContain("Codex · Ask first");
+  });
+
+  it("a card posted before the plain words keeps its stored mode word (07.22 D-11: history is not rewritten)", () => {
+    const html = render(live({}, { Mode: "Supervised" }));
+    expect(html).toContain("Claude Code · Supervised");
+    expect(html).not.toContain("Ask first");
   });
 
   it("shows the server's notices and Following when followed", () => {
