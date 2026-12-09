@@ -254,3 +254,20 @@ export function dmDeliveryFor(p: {
   if (!eligible) return { ok: true, dmDelivery: "same" };
   return { ok: true, dmDelivery: p.stored ?? "new_chat" };
 }
+
+/**
+ * The label of a `dm` target (07.23 D-03, D-15; UI-SPEC § 9.5): a personal agent delivers into its owner's agent chats
+ * ("Your chats with {Agent}" for a new chat each run, "Your first chat with {Agent}" for the DM, which the Agent section
+ * shows as the first chat); a team bot into the person's DM as before. `whose` = the run-as person's name when someone
+ * else (a manager) reads it.
+ */
+export function dmTargetLabel(p: {
+  personal: boolean;
+  dmDelivery: AutomationDmDelivery;
+  bot: string;
+  whose: string | null;
+}): string {
+  const owner = p.whose === null ? "Your" : `${p.whose}'s`;
+  if (!p.personal) return `${owner} DM with ${p.bot}`;
+  return p.dmDelivery === "new_chat" ? `${owner} chats with ${p.bot}` : `${owner} first chat with ${p.bot}`;
+}

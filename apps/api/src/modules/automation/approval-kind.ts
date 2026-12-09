@@ -9,6 +9,7 @@ import {
   type AutomationTarget,
   type AutomationTargetView,
   type CreateAutomationRequest,
+  isPrivateBotChat,
   scheduleSummary,
 } from "@ocw/contracts";
 import {
@@ -29,7 +30,7 @@ import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
 import type { PermissionService } from "../organization";
-import { canCreate, decideTarget, type TargetCode } from "./access";
+import { canCreate, decideTarget, dmTargetLabel, type TargetCode } from "./access";
 import { firstRunAt, validateSchedule } from "./schedule";
 import type { AutomationService } from "./service";
 
@@ -42,6 +43,9 @@ import type { AutomationService } from "./service";
  * (`POST /automations {…, fromApprovalId}`) creates the person's own version and closes the proposal as applied with
  * `edited` ("Created with changes"). Only schedules, only this conversation (or its thread) or the person's DM: a
  * proposal never creates a webhook or a mailbox, and a tainted turn never gets here (the route refuses it first).
+ * Phase 07.23 (D-03, D-16): a personal agent proposes from any of its owner's private chats with it (the DM or an agent
+ * chat) exactly as from the DM; the draft's `dm` target becomes "a new chat each run" when it is created (the create
+ * default for a personal agent's DM target), and the card says so ("Your chats with {Agent}").
  *
  * Hash tuple (ADR-0023): `[draft.id, agent_id, run_as_user_id, schedule_cron, time_zone, target_kind, conversation_id,
  * thread_root_message_id, sha256Hex(instructions), max_runs_per_day]`, read from the stored draft only.
@@ -169,7 +173,11 @@ function firstRunWords(s: AutomationSchedule): string | null {
 }
 
 async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
-  const [bot] = await tx.select({ name: agents.name }).from(agents).where(eq(agents.id, d.agentId)).limit(1);
+  const [bot] = await tx
+    .select({ name: agents.name, scope: agents.scope })
+    .from(agents)
+    .where(eq(agents.id, d.agentId))
+    .limit(1);
   const [person] = await tx
     .select({ name: orgMembers.displayName })
     .from(orgMembers)
@@ -185,7 +193,14 @@ async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
       .limit(1);
     if (c?.name) channel = c.name;
   }
-  const dm = `Your DM with ${botName}`;
+  // A draft has no delivery choice: confirmed as proposed, a personal agent's DM target opens a chat each run (the
+  // create default); the editor shows and keeps the person's own choice.
+  const dm = dmTargetLabel({
+    personal: bot?.scope === "personal",
+    dmDelivery: "new_chat",
+    bot: botName,
+    whose: null,
+  });
   return {
     bot: botName,
     person: person?.name ?? "Former member",
@@ -440,8 +455,9 @@ async function personName(tx: Tx, userId: string): Promise<string> {
 
 /**
  * The target of `here`: a top-level message in a channel → the channel; a message in a thread → that thread; the
- * person's own DM with this bot → their DM. Anything else (a group DM, a DM with other people, an AI chat) cannot be
- * proposed (`target_refused`). `dm` is always the person's DM with the bot (resolved per run).
+ * person's own private chat with this bot (`isPrivateBotChat`: their DM, or one of their agent chats, 07.23 D-16) →
+ * `dm`. Anything else (a group DM, a DM with other people, someone else's chat, an AI chat) cannot be proposed
+ * (`target_refused`). `dm` is always the person's own chats with the bot (resolved per run).
  */
 async function targetOfTurn(
   tx: Tx,
@@ -461,7 +477,7 @@ async function targetOfTurn(
       ? { kind: "thread", conversationId: conv.id, threadRootMessageId: asked.threadId }
       : { kind: "channel", conversationId: conv.id };
   }
-  if (conv.kind !== "dm") return null;
+  if (!isPrivateBotChat(conv.kind)) return null;
   const members = await tx
     .select({ kind: conversationMembers.memberKind, id: conversationMembers.memberId })
     .from(conversationMembers)
@@ -598,7 +614,7 @@ async function proposeAutomation(
   if (!draft) throw new Error("automation draft insert returned no row");
 
   // The card replies to the person's message: in its thread in a channel (a new thread under a top-level message, as
-  // every bot reply there), flat in a DM.
+  // every bot reply there), flat in a DM or an agent chat.
   const [conv] = await tx
     .select({ kind: conversations.kind })
     .from(conversations)
