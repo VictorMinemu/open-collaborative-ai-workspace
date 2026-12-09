@@ -37,6 +37,14 @@ export type { ReadableKind } from "./readable-kinds";
 
 const ALL_KINDS: readonly ReadableKind[] = ["channel", "dm", "group"];
 
+/**
+ * Every kind a bot's turn is delivered in (07.23-09, D-02): the default set plus the two opt-in kinds, AI chats and
+ * agent chats. The bot's tools (the live-turn check of every cell route, cards, the sandbox, the browser, member-account
+ * shares) judge a turn's conversation readable in any of them; what each kind allows is still decided per kind (the
+ * resolver's facts, `capabilityKindOf`, `isPrivateBotChat`).
+ */
+export const BOT_TURN_KINDS: readonly ReadableKind[] = ["channel", "dm", "group", "ai_chat", "agent_chat"];
+
 export interface ConversationAccess {
   /** The conversation and the caller's facts when channel.read is allowed; 404 otherwise (hidden = missing). */
   readable(

@@ -51,7 +51,7 @@ import {
   readAttachmentBytes,
   storeServerAttachment,
 } from "../artifact";
-import { createConversationAccess } from "../chat";
+import { BOT_TURN_KINDS, createConversationAccess } from "../chat";
 import { audienceCoverFacts, audienceCovers, type PermissionService } from "../organization";
 import {
   type ConfinedKind,
@@ -1203,7 +1203,7 @@ export function registerSandboxRoutes(
   // 07.15 D-07: every outcome on a live turn is also `bot.attachment_imported` (ids, type, size and outcome only).
   const access = createConversationAccess(core);
   const isReadable = (tx: Tx, userId: string, conversationId: string) =>
-    access.isReadable(tx, userId, conversationId, { kinds: ["channel", "dm", "group", "ai_chat"] });
+    access.isReadable(tx, userId, conversationId, { kinds: BOT_TURN_KINDS });
   scope.post(
     "/sandbox/import",
     {

@@ -112,7 +112,7 @@ import {
 import { registerChatTestRoutes } from "./test-routes";
 import { registerThreadRoutes } from "./threads";
 
-export { type ConversationAccess, createConversationAccess } from "./access";
+export { BOT_TURN_KINDS, type ConversationAccess, createConversationAccess } from "./access";
 /**
  * Phase 07.23 (D-02, D-03, D-15): agent chats through the chat module's public interface — automations (plan 13) and
  * `ocw_chat_open` (plan 26) create them, the agent module (plan 11) and the list (plan 10) read their unread counts.

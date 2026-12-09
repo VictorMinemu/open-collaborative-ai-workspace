@@ -21,7 +21,7 @@ import type { FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { markDecided } from "../../authz";
 import type { App, AuthContext, Core } from "../../core";
-import type { ConversationAccess } from "../chat";
+import { BOT_TURN_KINDS, type ConversationAccess } from "../chat";
 import { browserContextResource, orgResource, type PermissionService } from "../organization";
 import { authenticateUpgrade, SESSION_RECHECK_MS } from "../realtime";
 import { type SandboxdClient, SandboxdRefusedError } from "../sandbox";
@@ -511,9 +511,8 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       if (!ctx) return none;
       const principal = { kind: "user" as const, userId: auth.userId };
       const moduleOff = !(await perms.decide(tx, principal, "browser.watch", orgResource())).allowed;
-      const reader = await access.isReadable(tx, auth.userId, ctx.conversationId, {
-        kinds: ["channel", "dm", "group", "ai_chat"],
-      });
+      // 07.23 (D-02): an agent chat's page is read like the DM's: its owner is its one reader.
+      const reader = await access.isReadable(tx, auth.userId, ctx.conversationId, { kinds: BOT_TURN_KINDS });
       const [bot] = await tx
         .select({ ownerUserId: agents.ownerUserId })
         .from(agents)

@@ -1,4 +1,4 @@
-import { AgentCardInput, isAgentCardRoute } from "@ocw/contracts";
+import { AgentCardInput, isAgentCardRoute, isDirectKind } from "@ocw/contracts";
 import { agents, conversations, messages } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -18,7 +18,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /**
  * The chat route of a turn's conversation, the way the web app builds permalinks (`apps/web/lib/permalink.ts`): a
- * channel message in its thread, a DM or group DM message, an AI chat. Ids only; null when anything is not an id.
+ * channel message in its thread, a DM, group DM or agent chat message, an AI chat. Ids only; null when anything is not
+ * an id.
  */
 export function chatRouteOf(p: {
   kind: string;
@@ -37,13 +38,12 @@ export function chatRouteOf(p: {
       return p.parentConversationId && p.rootMessageId
         ? `/chat/${p.parentConversationId}?thread=${p.rootMessageId}&m=${p.messageId}`
         : null;
-    case "dm":
-    case "group":
-      return `/chat/dm/${p.conversationId}?m=${p.messageId}`;
     case "ai_chat":
       return `/chat/ai/${p.conversationId}`;
     default:
-      return null;
+      // A DM, a group DM or an agent chat (07.23 D-16: the direct kinds). An agent chat's id opens through the DM
+      // permalink, which the web sends on to the Agent section (plan 07.23-25); `/agent` is not a card route.
+      return isDirectKind(p.kind) ? `/chat/dm/${p.conversationId}?m=${p.messageId}` : null;
   }
 }
 

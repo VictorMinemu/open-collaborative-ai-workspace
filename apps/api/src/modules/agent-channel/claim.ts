@@ -3,7 +3,7 @@ import { MAX_TOOL_CALLS_PER_TURN, MAX_WEB_CALLS_PER_TURN, type TurnToolFlags } f
 import { agentChainHops, agentChains, agentToolCalls, agentTurns, conversations, type Tx } from "@ocw/db";
 import { and, eq, lt, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { createConversationAccess } from "../chat";
+import { BOT_TURN_KINDS, createConversationAccess } from "../chat";
 import type { CellPrincipal } from "./auth";
 
 /**
@@ -311,8 +311,9 @@ export async function liveTurn(
   if (!conv) return null;
   const judged = conv.kind === "thread" ? conv.parent : conv.id;
   if (!judged) return null;
+  // 07.23-09 (D-02): an agent chat's turn is live like the DM's (the owner reads it); what it may use is decided per kind.
   const readable = await createConversationAccess(core).isReadable(tx, turn.userId, judged, {
-    kinds: ["channel", "dm", "group", "ai_chat"],
+    kinds: BOT_TURN_KINDS,
   });
   return readable ? turn : null;
 }
