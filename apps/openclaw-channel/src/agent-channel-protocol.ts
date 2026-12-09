@@ -52,7 +52,7 @@
  *                                answer arrives later as `agent.consult_reply.v1`; a refusal may come with a 4xx status
  *                                and the same body)
  *   POST /turns/:eventId/done  ← AgentChannelTurnDone (07.7: a turn that can belong to a consult chain ended; replied |
- *                                failed; idempotent server side)
+ *                                failed; idempotent server side. 07.23: every turn reports it, `stopped` after a Stop)
  *   POST /attachments/read     ← AgentChannelAttachmentRead → AgentChannelAttachmentReadResponse (ocw_attachment_read,
  *                                07.15: one file of the turn's conversation as text, an image or a refusal with its
  *                                sentence; always 200 except 403 `no_trigger` when the turn ended)
@@ -111,6 +111,12 @@ export const AgentChannelEventTypes = {
    * leaves OpenClaw) and report each on `POST /pool-health` (`chatgpt`). Ids only.
    */
   accountPoolKeepAlive: "account_pool.keepalive.v1",
+  /**
+   * Phase 07.23 (D-09, D-17; contracts `AgentChannelEventTypes.turnStop`): a person stopped a running bot turn (the API
+   * already refuses every later call of it). The plugin aborts that turn's OpenClaw dispatch on the stream's control
+   * fast path, never behind the running turns; an unknown or finished turn is a no-op. Ids only (`AgentTurnStopEvent`).
+   */
+  turnStop: "agent.turn_stop.v1",
 } as const;
 export const cellTopic = (cellId: string) => `cell:${cellId}`;
 
@@ -1669,6 +1675,17 @@ export const AgentTaskEvent = AgentMentionEvent.omit({ type: true }).extend({
 });
 export type AgentTaskEvent = z.infer<typeof AgentTaskEvent>;
 
+/**
+ * `agent.turn_stop.v1` (07.23 D-09, D-17; contracts `AgentTurnStopCellEvent`): the stopped turn (the `eventId` of its
+ * delivery) and its bot. Ids only, never who stopped it, a reason or content. Both ids are required; like every mirror
+ * schema it ignores fields it does not know, so an additive field on the API never silences Stop on a deployed cell.
+ */
+export const AgentTurnStopEvent = z.object({
+  eventId: Id,
+  agentId: Id,
+});
+export type AgentTurnStopEvent = z.infer<typeof AgentTurnStopEvent>;
+
 export const CellConfigChangedEvent = z.object({
   type: z.literal(AgentChannelEventTypes.configChanged),
   organizationId: Id,
@@ -2058,6 +2075,11 @@ export type AgentChannelTyping = {
   conversationId: string;
   threadRootMessageId?: string | null;
   typing?: boolean;
+  /**
+   * 07.23 (D-09; contracts `AgentChannelTyping.eventId`): the turn this typing belongs to, so the API drops typing of a
+   * stopped turn and the web offers Stop for that turn. Sent on every start and stop ping.
+   */
+  eventId?: string;
 };
 
 export type AgentChannelStatusReport = { status: "ready" | "error"; detail?: string };
@@ -2748,8 +2770,12 @@ export const AgentChannelConsultResponse = z.discriminatedUnion("ok", [
 ]);
 export type AgentChannelConsultResponse = z.infer<typeof AgentChannelConsultResponse>;
 
-/** `POST /turns/:eventId/done` (P-09): the bridge's `finally` for a turn that can belong to a chain. */
-export type AgentChannelTurnDone = { agentId: string; outcome: "replied" | "failed" };
+/**
+ * `POST /turns/:eventId/done` (P-09): the bridge's `finally` for a turn. 07.23 (R7): every delivered turn reports it
+ * (the API marks `done_at` for all turns), and `stopped` (contracts `AgentChannelTurnDone`, D-17) = a person stopped the
+ * turn, never a failure.
+ */
+export type AgentChannelTurnDone = { agentId: string; outcome: "replied" | "failed" | "stopped" };
 
 /**
  * A refusal answered with a non-2xx status whose body still carries the server's sentence (`{ok: false, code,

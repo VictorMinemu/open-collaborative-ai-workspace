@@ -222,6 +222,13 @@ function rawChainFacts(type: string, data: unknown): ChainFacts | null {
   };
 }
 
+/**
+ * 07.23 (D-09, D-17): the abort reason of a turn a person stopped (`agent.turn_stop.v1`). A plain Error on purpose:
+ * OpenClaw 2026.9.7 maps an upstream abort to `user_abort` (`aborted_by_user`) and closes the run's tool authority; it
+ * is never one of OpenClaw's restart or supersede reasons.
+ */
+export const TURN_STOPPED_REASON = "ocw_turn_stopped";
+
 export const FAILURE_REPLY = "Sorry, I couldn't generate a reply right now. Please try again in a moment.";
 
 /**
@@ -399,6 +406,12 @@ export function createBridge(opts: BridgeOptions) {
   const waitingOnHeal = new Set<symbol>();
   let paused: { promise: Promise<void>; resume: () => void } | null = null;
   let onTurnLeft: (() => void) | null = null;
+  /**
+   * 07.23 (D-09, D-17): each running turn's own abort, keyed by its event id, with its bot. The turn's OpenClaw dispatch
+   * runs on `AbortSignal.any([account, turn])`, so `abortTurn` (the stop frame) ends exactly that run and the account
+   * signal still ends them all (shutdown). An entry lives from the start of `runTurn` to its end.
+   */
+  const turnAborts = new Map<string, { agentId: string; ctl: AbortController }>();
 
   /** Waits while the gate is paused, then joins the turns in flight (synchronously, so a drain always sees it). */
   async function enterGate(token: symbol): Promise<void> {
@@ -721,11 +734,41 @@ export function createBridge(opts: BridgeOptions) {
     }
   }
 
+  /**
+   * 07.23 (D-09, D-17): aborts one running turn (the stop frame's `eventId`). A no-op (false) when the turn is unknown,
+   * already finished or already stopped, or when `agentId` is given and is not the turn's bot. Never throws.
+   */
+  function abortTurn(eventId: string, agentId?: string): boolean {
+    const entry = turnAborts.get(eventId);
+    if (!entry || entry.ctl.signal.aborted) return false;
+    if (agentId !== undefined && entry.agentId !== agentId) return false;
+    entry.ctl.abort(new Error(TURN_STOPPED_REASON));
+    return true;
+  }
+
+  /** Every delivered turn runs with its own controller (07.23 D-17), dropped when the turn ends (never leaked). */
   async function runTurn(
     event: ChainFacts,
     label: string,
     map: (agent: CellAgent) => MappedMention,
   ): Promise<void> {
+    const entry = { agentId: event.agent.id, ctl: new AbortController() };
+    turnAborts.set(event.eventId, entry);
+    try {
+      await runTurnWith(event, label, map, entry.ctl.signal);
+    } finally {
+      if (turnAborts.get(event.eventId) === entry) turnAborts.delete(event.eventId);
+    }
+  }
+
+  async function runTurnWith(
+    event: ChainFacts,
+    label: string,
+    map: (agent: CellAgent) => MappedMention,
+    turnSignal: AbortSignal,
+  ): Promise<void> {
+    /** 07.23 (D-17): what OpenClaw's run listens to: this turn's Stop or the account stopping (shutdown). */
+    const runSignal = AbortSignal.any([opts.signal, turnSignal]);
     let agent = agents.get(event.agent.id);
     if (!agent) {
       await refreshCell();
@@ -830,7 +873,7 @@ export function createBridge(opts: BridgeOptions) {
               if (holdsText) held.push(text);
               else await post(text);
             },
-            opts.signal,
+            runSignal,
           );
           // The dispatch went through: OpenClaw opened this bot's database (D-03).
           identityStreaks.delete(agent.id);
@@ -1394,6 +1437,9 @@ export function createBridge(opts: BridgeOptions) {
     handleConsultReply,
     handleWorkSession,
     handleTask,
+    abortTurn,
+    /** How many turns are running (each with its controller); for tests and diagnostics. */
+    runningTurns: () => turnAborts.size,
     agents,
     snapshot: () => lastSnapshot,
   };

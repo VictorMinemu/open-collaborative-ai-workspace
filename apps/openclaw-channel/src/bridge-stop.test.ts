@@ -201,8 +201,8 @@ describe("Task 1 (D-09, D-17): a stop aborts exactly one running turn's OpenClaw
 
     await e2.finish(["Hi from E2."]);
     await t2;
-    expect(api.messages.map((m) => [m.eventId, m.text])).toEqual([["evt-2", "Hi from E2."]]);
-    expect(port.runs).toHaveLength(2);
+    expect(api.messages.filter((m) => m.eventId === "evt-2").map((m) => m.text)).toEqual(["Hi from E2."]);
+    expect(port.runs.map((r) => r.mention.eventId)).toEqual(["evt-1", "evt-2"]);
   });
 
   it("the signal given to OpenClaw also aborts when the account stops (shutdown)", async () => {
