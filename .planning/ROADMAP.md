@@ -2229,7 +2229,7 @@ Plans:
 - [x] 07.23-23-PLAN.md — W5: web chat header: inline rename, emoji picker, chat menu, intro/archived/agent-off states (evidence: `07.23-23-SUMMARY.md`, merged `6fc4e4ec3`)
 - [x] 07.23-24-PLAN.md — W5: web automation delivery choice and "Message" → Agent section (evidence: `07.23-24-SUMMARY.md`, merged `839262aa`)
 - [x] 07.23-25-PLAN.md — W5: web Chat section moves: sidebar and `/chat/ai` filters, old DM URL and permalink redirects, shared long-press (evidence: `07.23-25-SUMMARY.md`, merged `e694b86bc`)
-- [ ] 07.23-26-PLAN.md — W6: `ocw_chat_open` API: owner turns, 20/day under lock, idempotent, taint carried, audited, opened-chat notification
+- [x] 07.23-26-PLAN.md — W6: `ocw_chat_open` API: owner turns, 20/day under lock, idempotent, taint carried, audited, opened-chat notification (evidence: `07.23-26-SUMMARY.md`, merged `cce0e9c9c`)
 - [ ] 07.23-27-PLAN.md — W7: Stop route enumeration over every eventId cell route + direct-reader fixes
 - [x] 07.23-28-PLAN.md — W6: web row menu, long-press, inline rename and emoji from the row (evidence: `07.23-28-SUMMARY.md`, merged `d34134b4c`)
 - [x] 07.23-29-PLAN.md — W6: web search (list + ⌘K) and opened-chat notification titles/targets (evidence: `07.23-29-SUMMARY.md`, merged `a236dbafc`)
