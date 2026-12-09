@@ -584,12 +584,12 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 
 ### Work Zone for Everyone and Teams in View (WZE) — added 2026-12-08 by the owner
 
-- [ ] **WZE-01** (K1, K2): One "New project" dialog asks name, team (the member's own preselected) and where (a server device or my computer) and shows what it will create ("Creates «Team / slug» on <device>"); the device creates the folder under the admin-set managed root of that device (one subfolder per team, suffix on collision, never a path typed or browsed by the user, the absolute path never leaves the device), runs `git init` with a first commit or clones from a Git URL (only to hosts the admin allows, through egress rules), registers it and links it to the team project; every creation audited; "project" means a team project that has folders
-- [ ] **WZE-02** (K3): New session starts with a "What are we working on?" box: one summary line under it (folder, where it runs, permission mode, model) prefilled from the last use or the admin default, each part tappable; attachments and dictation in the first prompt
-- [ ] **WZE-03** (K4): Plain language everywhere a non-technical person looks: Folder; "Work in a separate copy" (only for Git folders); Ask first · Edit without asking · Automatic · Full access · Plan only; "How hard to think" inside the model picker; the agent (Claude Code / Codex) chosen inside Model; the pool account line only on a problem (the UI stays English; translating the app is a separate item)
-- [ ] **WZE-04** (K7): Work Zone for the standard role by default (admins switch it off per unit with the existing module access); any member creates projects inside units they belong to, the unit's lead is notified and can archive; permissions still intersect (principle 6), tenant isolation proven
-- [ ] **WZE-05** (K8): A visible "Teams" page in the main navigation: teams with their people and lead, New team, add several people at once, invite by link; leads create sub-teams inside their own unit; "Add people" and "Add team" on the project page instead of "Ask a project lead to add you"
-- [ ] **WZE-06**: Proof and docs: real-PostgreSQL tests (permissions, managed root, cross-tenant), daemon tests for folder creation and path containment, a CI e2e with `0722-*` screenshots at 390 and 1440 px in both themes, ADR superseding ADR-0033's "cloning stays the admin's job", STATUS
+- [x] **WZE-01** (K1, K2): One "New project" dialog asks name, team (the member's own preselected) and where (a server device or my computer) and shows what it will create ("Creates «Team / slug» on <device>"); the device creates the folder under the admin-set managed root of that device (one subfolder per team, suffix on collision, never a path typed or browsed by the user, the absolute path never leaves the device), runs `git init` with a first commit or clones from a Git URL (only to hosts the admin allows, through egress rules), registers it and links it to the team project; every creation audited; "project" means a team project that has folders
+- [x] **WZE-02** (K3): New session starts with a "What are we working on?" box: one summary line under it (folder, where it runs, permission mode, model) prefilled from the last use or the admin default, each part tappable; attachments and dictation in the first prompt
+- [x] **WZE-03** (K4): Plain language everywhere a non-technical person looks: Folder; "Work in a separate copy" (only for Git folders); Ask first · Edit without asking · Automatic · Full access · Plan only; "How hard to think" inside the model picker; the agent (Claude Code / Codex) chosen inside Model; the pool account line only on a problem (the UI stays English; translating the app is a separate item)
+- [x] **WZE-04** (K7): Work Zone for the standard role by default (admins switch it off per unit with the existing module access); any member creates projects inside units they belong to, the unit's lead is notified and can archive; permissions still intersect (principle 6), tenant isolation proven
+- [x] **WZE-05** (K8): A visible "Teams" page in the main navigation: teams with their people and lead, New team, add several people at once, invite by link; leads create sub-teams inside their own unit; "Add people" and "Add team" on the project page instead of "Ask a project lead to add you"
+- [x] **WZE-06**: Proof and docs: real-PostgreSQL tests (permissions, managed root, cross-tenant), daemon tests for folder creation and path containment, a CI e2e with `0722-*` screenshots at 390 and 1440 px in both themes, ADR superseding ADR-0033's "cloning stays the admin's job", STATUS
 
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
@@ -1002,12 +1002,12 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | HRO-03 | Phase 07.21 | Delivered | New (owner, 2026-12-07) |
 | HRO-04 | Phase 07.21 | Delivered | New (owner, 2026-12-07) |
 | HRO-05 | Phase 07.21 | Delivered (local gate green; CI e2e `0721-*` and gate:compose owed by the PR) | New (owner, 2026-12-07) |
-| WZE-01 | Phase 07.22 | Pending | New (owner, 2026-12-08) |
-| WZE-02 | Phase 07.22 | Pending | New (owner, 2026-12-08) |
-| WZE-03 | Phase 07.22 | Pending | New (owner, 2026-12-08) |
-| WZE-04 | Phase 07.22 | Pending | New (owner, 2026-12-08) |
-| WZE-05 | Phase 07.22 | Pending | New (owner, 2026-12-08) |
-| WZE-06 | Phase 07.22 | Pending | New (owner, 2026-12-08) |
+| WZE-01 | Phase 07.22 | Complete (local gate green; CI e2e `0722-*` and gate:compose owed by the PR) | New (owner, 2026-12-08) |
+| WZE-02 | Phase 07.22 | Complete (local gate green; CI e2e `0722-*` and gate:compose owed by the PR) | New (owner, 2026-12-08) |
+| WZE-03 | Phase 07.22 | Complete (local gate green; CI e2e `0722-*` and gate:compose owed by the PR) | New (owner, 2026-12-08) |
+| WZE-04 | Phase 07.22 | Complete (local gate green; CI e2e `0722-*` and gate:compose owed by the PR) | New (owner, 2026-12-08) |
+| WZE-05 | Phase 07.22 | Complete (local gate green; CI e2e `0722-*` and gate:compose owed by the PR) | New (owner, 2026-12-08) |
+| WZE-06 | Phase 07.22 | Complete (local gate green; CI e2e `0722-*` and gate:compose owed by the PR) | New (owner, 2026-12-08) |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |

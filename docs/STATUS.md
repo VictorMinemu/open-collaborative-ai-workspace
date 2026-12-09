@@ -675,3 +675,44 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   15-minute precision; imported months are history only (never rebuilt or reopened, no route on their lines); values
   typed to the HR agent reach the model provider (My HR › Profile does not); a manager in every group can edit those
   groups' ladders; no payslips, e-signature or document storage beyond receipt images.
+- **07.22 Work Zone for everyone and teams in view (Phase 07.22):** a member opens Work Zone, creates "Spring campaign"
+  for their team on the company server (or their own computer) in one dialog, the folder appears under that device's
+  projects folder, the first session starts by typing, every word on the screen is plain, and teams live on a visible
+  Teams page (ADR-0057, superseding only ADR-0033's "cloning stays the admin's job" clause).
+  - **Who:** the standard role has Work Zone (`device.read`, `work_session.read/create/prompt/interrupt/configure`);
+    admins switch it off per unit or person with module access (units that had it off keep it off: migration
+    `work_zone_off_project_create_backfill`). `device.pair` stays developer+. `work_project.create` lets a member
+    create projects in the units they belong to directly (leads in their subtree, admins anywhere);
+    `unit.subunits.manage` lets leads create, rename and archive sub-teams below the units they lead; a project's
+    creator (`project_creator`) adds its people and teams.
+  - **New project** (`apps/web/components/work-zone/projects/new-project/`): Name, Team (own team first), Where (servers
+    first, then My computer), the exact line "Creates «Marketing / spring-campaign» on Company server", and an optional
+    Git URL. One service, `createWorkProject` (`apps/api/src/modules/work-session/projects-create.ts`, K6-ready):
+    `POST /work-projects/creations` (202), `GET /creations/:id`, `GET /creation-targets`; a creation row reserves the
+    name, the team project is created only when the device reports success, every failure ends with a fixed sentence
+    and no orphan; at most 3 pending per member; an expiry job per creation. Leads of the team get a toast with Open.
+  - **On the device** (`apps/local-runtime/src/projects-root.ts`, `project-create.ts`, `project-clone.ts`): one projects
+    folder (`ocw-runtime projects-root <dir>`, `setup --projects-root`, `OCW_PROJECTS_ROOT`, desktop `~/OCW Projects`
+    and Runtime › Projects folder…), never sent to the server; `<team>/<project>` with suffixes, contained against the
+    root's real path, at most 200 folders per team; `git init` and one commit by OCW, or a copy of a public repository
+    from an allowed Git site (Settings › Work Zone policy), checked on the API and again on the device, pinned to the
+    checked address, hardened git, size and time caps, and only with a git that has the CVE-2026-111760 fix
+    (`07.22-CLONE-GIT-VERSION.md`). Settings › Devices "New projects" switch per device.
+  - **New session** is "What are we working on?": one prompt box with files and dictation and the chips Folder · Where
+    it runs · Permission mode · Model. Plain words everywhere from one map in `@ocw/contracts`: Ask first, Edit without
+    asking, Automatic, Full access, Plan only; Folder; Work in a separate copy; How hard to think. No member empty state
+    prints a console command.
+  - **Teams** (`/teams`, `/teams/<unitId>`): your teams first, people with add-several, sub-teams, projects, invite by
+    link joined to the team (`app.invitation_units`, re-decided for the inviter on acceptance). Projects get Add people
+    / Add team and Archive (hidden, no new sessions or folders, never deleted; Restore by id).
+  - **Tests:** contracts and resolver unit tests; real-PostgreSQL integration tests (schema, RLS, upgrade and backfill,
+    creation service, standard role, teams, invitations, device switch, Git sites, archive, cross-tenant 404); daemon
+    tests for containment, hermetic init and the clone against a local HTTPS git server; web static-markup tests; the
+    CI-run `work-zone-for-everyone.spec.ts`, `teams.spec.ts` and the updated regression specs at 390 and 1440 px with
+    `0722-*` review screenshots (owed by the PR's CI: the isolated e2e stack does not start on the gate machine).
+
+  Limits: public repositories only (no Connect GitHub); stock Ubuntu 24.04, Debian 12 and Apple git cannot copy until
+  a fixed git is installed (empty projects work everywhere); with `HTTPS_PROXY` the proxy resolves the Git host; no disk
+  quota beyond the per-team cap; a standard member needs an admin allow rule for `device.pair` to add My computer.
+  **Follows:** K5 (a session without a project, "Turn into project") and K6 (the personal agent creates projects with a
+  Create/Cancel card on the same service); a runtime-bundled, pinned git for copies.
