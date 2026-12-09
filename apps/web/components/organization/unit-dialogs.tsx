@@ -5,6 +5,7 @@ import { Check, FolderInput, MoreHorizontal, Network, Pencil, Plus, Trash2 } fro
 import {
   createContext,
   type FormEvent,
+  type KeyboardEvent,
   type ReactNode,
   useCallback,
   useContext,
@@ -32,6 +33,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, isApiError } from "@/lib/api";
 import { useCreateUnit, useDeleteUnit, useMoveUnit, useRenameUnit } from "@/lib/org-queries";
@@ -39,6 +41,7 @@ import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import {
   ancestorsOf,
+  canCreateInside,
   canManageUnit,
   KIND_META,
   KindIcon,
@@ -48,8 +51,23 @@ import {
 
 // ---------------------------------------------------------------- dialog state
 
+/**
+ * Where a team may be created from the Teams page (07.22 R8): the units the viewer may create inside
+ * (`canCreateInside`), and the organization's top level for holders of org-level `unit.manage`.
+ */
+export interface ParentChoices {
+  units: readonly OrgUnit[];
+  topLevel: boolean;
+}
+
 export type UnitDialog =
-  | { type: "create"; kind: UnitKind; parent: OrgUnit | null }
+  | {
+      type: "create";
+      kind: UnitKind;
+      parent: OrgUnit | null;
+      /** With choices the dialog shows an "Inside" picker and a Team / Department choice (Teams page). */
+      parentChoices?: ParentChoices;
+    }
   | { type: "rename"; unit: UnitNode }
   | { type: "move"; unit: UnitNode }
   | { type: "delete"; unit: UnitNode };
@@ -100,10 +118,13 @@ export function UnitDialogsProvider({
       {children}
       {shown?.type === "create" ? (
         <CreateUnitDialog
+          // A new kind or parent starts from fresh state (no stale title while the dialog opens).
+          key={`${shown.kind}:${shown.parent?.id ?? "top"}`}
           open={isOpen("create")}
           onClose={close}
           kind={shown.kind}
           parent={shown.parent}
+          parentChoices={shown.parentChoices}
           byId={tree.byId}
           onCreated={onCreated}
         />
@@ -145,6 +166,24 @@ export function unitErrorMessage(err: unknown): string {
 
 // ---------------------------------------------------------------- actions menu
 
+/** Teams and departments: the kinds `unit.subunits.manage` may create (the API's sub-unit rule, D-03). */
+const SUBUNIT_KINDS: readonly UnitKind[] = ["team", "department"];
+
+/**
+ * What a unit's menu offers, from the API's `viewerCan` only: `unit.manage` keeps every item (create, rename, move,
+ * delete); `unit.subunits.manage` alone offers creating teams and departments inside (07.22 D-03). Rename, move and
+ * delete stay behind `unit.manage` here; the API decides every action again.
+ */
+export function createMenuKinds(
+  unit: OrgUnit,
+  createKinds: readonly UnitKind[],
+): { create: UnitKind[]; manage: boolean } {
+  if (canManageUnit(unit)) return { create: [...createKinds], manage: true };
+  if (canCreateInside(unit))
+    return { create: createKinds.filter((k) => SUBUNIT_KINDS.includes(k)), manage: false };
+  return { create: [], manage: false };
+}
+
 /** The per-unit menu (tree rows and the detail header). Renders nothing when the viewer has no action. */
 export function UnitActionsMenu({
   unit,
@@ -159,8 +198,8 @@ export function UnitActionsMenu({
   variant?: "ghost" | "outline";
 }) {
   const dialogs = useUnitDialogs();
-  // Rename, move, delete and create all need unit.manage on the unit (decided by the API, viewerCan).
-  if (!canManageUnit(unit)) return null;
+  const { create, manage } = createMenuKinds(unit, createKinds);
+  if (create.length === 0 && !manage) return null;
   const hasChildren = unit.children.length > 0;
 
   return (
@@ -180,7 +219,7 @@ export function UnitActionsMenu({
         <MoreHorizontal />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60" onClick={(e) => e.stopPropagation()}>
-        {createKinds.map((kind) => {
+        {create.map((kind) => {
           const Icon = KIND_META[kind].icon;
           return (
             <DropdownMenuItem key={kind} onClick={() => dialogs.open({ type: "create", kind, parent: unit })}>
@@ -188,36 +227,211 @@ export function UnitActionsMenu({
             </DropdownMenuItem>
           );
         })}
-        {createKinds.length > 0 ? <DropdownMenuSeparator /> : null}
-        <DropdownMenuItem onClick={() => dialogs.open({ type: "rename", unit })}>
-          <Pencil /> Rename…
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => dialogs.open({ type: "move", unit })}>
-          <FolderInput /> Move to…
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          variant="destructive"
-          disabled={hasChildren}
-          onClick={() => dialogs.open({ type: "delete", unit })}
-          className="items-start"
-        >
-          <Trash2 className="mt-0.5" />
-          <span className="grid gap-0.5">
-            Delete…
-            {hasChildren ? (
-              <span data-testid="delete-blocked" className="font-normal text-muted-foreground text-xs">
-                {DELETE_BLOCKED_HINT}
+        {manage ? (
+          <>
+            {create.length > 0 ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuItem onClick={() => dialogs.open({ type: "rename", unit })}>
+              <Pencil /> Rename…
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => dialogs.open({ type: "move", unit })}>
+              <FolderInput /> Move to…
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              variant="destructive"
+              disabled={hasChildren}
+              onClick={() => dialogs.open({ type: "delete", unit })}
+              className="items-start"
+            >
+              <Trash2 className="mt-0.5" />
+              <span className="grid gap-0.5">
+                Delete…
+                {hasChildren ? (
+                  <span data-testid="delete-blocked" className="font-normal text-muted-foreground text-xs">
+                    {DELETE_BLOCKED_HINT}
+                  </span>
+                ) : null}
               </span>
-            ) : null}
-          </span>
-        </DropdownMenuItem>
+            </DropdownMenuItem>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 // ---------------------------------------------------------------- create
+
+type TeamKind = "team" | "department";
+
+const KIND_CHOICE: Record<TeamKind, string> = {
+  team: "People who work together.",
+  department: "A group of teams.",
+};
+
+/** The kinds the Teams page may create in `parent` (ALLOWED_PARENT_KINDS): a team holds teams; the top level departments. */
+export function createKindChoices(parent: Pick<OrgUnit, "kind"> | null): TeamKind[] {
+  return (["team", "department"] as const).filter((k) =>
+    ALLOWED_PARENT_KINDS[k].includes(parent?.kind ?? null),
+  );
+}
+
+export interface ParentChoiceItem {
+  /** null = the organization's top level. */
+  value: string | null;
+  label: string;
+  unit: OrgUnit | null;
+  /** "Engineering › Web" (ancestors only), "" at the top. */
+  trail: string;
+}
+
+/** The "Inside" options: the top level first (admins only), then the units the viewer may create in, by name. */
+export function parentChoiceItems(
+  choices: ParentChoices,
+  orgName: string,
+  byId: Map<string, OrgUnit>,
+): ParentChoiceItem[] {
+  const units = [...choices.units]
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }))
+    .map(
+      (u): ParentChoiceItem => ({
+        value: u.id,
+        label: u.name,
+        unit: u,
+        trail: ancestorsOf(u, byId)
+          .map((a) => a.name)
+          .join(" › "),
+      }),
+    );
+  return choices.topLevel
+    ? [{ value: null, label: `Top level of ${orgName}`, unit: null, trail: "" }, ...units]
+    : units;
+}
+
+const TOP_LEVEL = "top";
+
+const ARROW_STEP: Readonly<Record<string, number>> = {
+  ArrowDown: 1,
+  ArrowRight: 1,
+  ArrowUp: -1,
+  ArrowLeft: -1,
+};
+
+/**
+ * Team / Department (07.22 UI-SPEC Copywriting "New team dialog"): one tab stop, arrows move and choose. A kind the
+ * chosen parent cannot hold is disabled.
+ */
+export function CreateKindChoice({
+  value,
+  allowed,
+  onChange,
+}: {
+  value: UnitKind;
+  allowed: readonly UnitKind[];
+  onChange: (kind: TeamKind) => void;
+}) {
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = ARROW_STEP[e.key];
+    const radios = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)')];
+    if (step === undefined || radios.length === 0) return;
+    e.preventDefault();
+    const from = radios.indexOf(document.activeElement as HTMLButtonElement);
+    const next = radios[(from + step + radios.length) % radios.length];
+    next?.focus();
+    next?.click();
+  };
+  // One tab stop: the chosen kind, or the first allowed one when the chosen kind is not allowed here.
+  const tabStop = allowed.includes(value) ? value : allowed[0];
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Kind"
+      data-testid="unit-kind-choice"
+      onKeyDown={onKeyDown}
+      className="divide-y rounded-xl border"
+    >
+      {(["team", "department"] as const).map((kind) => {
+        const checked = value === kind;
+        const disabled = !allowed.includes(kind);
+        return (
+          <button
+            key={kind}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            disabled={disabled}
+            tabIndex={kind === tabStop ? 0 : -1}
+            data-kind={kind}
+            onClick={() => onChange(kind)}
+            className={cn(
+              "flex min-h-12 w-full items-center gap-3 px-3 py-2 text-left outline-none transition-colors first:rounded-t-xl last:rounded-b-xl max-md:min-h-11",
+              "focus-visible:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset enabled:hover:bg-accent/50",
+              "disabled:cursor-not-allowed aria-checked:bg-brand-soft/60 dark:aria-checked:bg-brand-soft/40",
+            )}
+          >
+            <KindIcon kind={kind} className={cn(disabled && "opacity-50")} />
+            <span className={cn("min-w-0 flex-1 text-sm", disabled && "text-muted-foreground")}>
+              <span className="font-medium">{KIND_META[kind].label}</span>
+              <span className="text-muted-foreground"> — {KIND_CHOICE[kind]}</span>
+            </span>
+            <Check
+              aria-hidden
+              className={cn("size-4 shrink-0 text-primary", checked ? "opacity-100" : "opacity-0")}
+            />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ParentPicker({
+  items,
+  value,
+  onChange,
+}: {
+  items: readonly ParentChoiceItem[];
+  value: string | null;
+  onChange: (id: string | null) => void;
+}) {
+  const selectItems = items.map((i) => ({ value: i.value ?? TOP_LEVEL, label: i.label }));
+  return (
+    <Select
+      items={selectItems}
+      value={value ?? TOP_LEVEL}
+      onValueChange={(v) => (v ? onChange(v === TOP_LEVEL ? null : String(v)) : undefined)}
+    >
+      <SelectTrigger id="unit-parent" data-testid="unit-parent" aria-label="Inside" className="max-md:h-11" />
+      <SelectContent className="max-h-72 overflow-y-auto">
+        {items.map((i) => (
+          <SelectItem
+            key={i.value ?? TOP_LEVEL}
+            value={i.value ?? TOP_LEVEL}
+            data-testid="unit-parent-option"
+            className="max-md:min-h-11"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {i.unit ? (
+                <KindIcon kind={i.unit.kind} />
+              ) : (
+                <span
+                  aria-hidden
+                  className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+                >
+                  <Network className="size-3.5" />
+                </span>
+              )}
+              <span className="grid min-w-0">
+                <span className="truncate">{i.label}</span>
+                {i.trail ? <span className="truncate text-muted-foreground text-xs">{i.trail}</span> : null}
+              </span>
+            </span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 function Location({ parent, byId }: { parent: OrgUnit | null; byId: Map<string, OrgUnit> }) {
   const me = useMe({ enabled: false });
@@ -245,8 +459,9 @@ function Location({ parent, byId }: { parent: OrgUnit | null; byId: Map<string, 
 function CreateUnitDialog({
   open,
   onClose,
-  kind,
-  parent,
+  kind: initialKind,
+  parent: initialParent,
+  parentChoices,
   byId,
   onCreated,
 }: {
@@ -254,27 +469,55 @@ function CreateUnitDialog({
   onClose: () => void;
   kind: UnitKind;
   parent: OrgUnit | null;
+  parentChoices?: ParentChoices | undefined;
   byId: Map<string, OrgUnit>;
   onCreated: (unit: OrgUnit) => void;
 }) {
   const create = useCreateUnit();
+  const me = useMe({ enabled: false });
   const [name, setName] = useState("");
   const [error, setError] = useState<string | undefined>();
+  // Settings opens the dialog with a fixed parent and kind; the Teams page lets the viewer choose both.
+  const [kind, setKind] = useState<UnitKind>(initialKind);
+  const [parentId, setParentId] = useState<string | null>(initialParent?.id ?? null);
+  const parent = parentChoices
+    ? parentId
+      ? (parentChoices.units.find((u) => u.id === parentId) ?? null)
+      : null
+    : initialParent;
   const meta = KIND_META[kind];
+  const items = parentChoices
+    ? parentChoiceItems(parentChoices, me.data?.organization.name ?? "your organization", byId)
+    : [];
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset each time the dialog opens
   useEffect(() => {
     if (!open) return;
     setName("");
     setError(undefined);
+    setKind(initialKind);
+    setParentId(initialParent?.id ?? null);
     create.reset();
-  }, [open, kind, parent?.id]);
+  }, [open, initialKind, initialParent?.id]);
+
+  function chooseParent(id: string | null) {
+    setParentId(id);
+    setError(undefined);
+    const next = id ? (parentChoices?.units.find((u) => u.id === id) ?? null) : null;
+    const allowed = createKindChoices(next);
+    if (!allowed.some((k) => k === kind) && allowed[0]) setKind(allowed[0]);
+  }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     const parsed = UnitName.safeParse(name);
     if (!parsed.success) {
       setError(name.trim() ? "Use 80 characters or fewer" : "Enter a name");
+      return;
+    }
+    // A chosen unit that left the choices (deleted, or the right was lost) never falls back to the top level.
+    if (parentChoices && parent === null && (parentId !== null || !parentChoices.topLevel)) {
+      setError("Choose where to create it");
       return;
     }
     try {
@@ -295,7 +538,9 @@ function CreateUnitDialog({
             <div className="flex items-center gap-3">
               <KindIcon kind={kind} size="md" />
               <DialogTitle>
-                {parent ? `Add ${meta.label.toLowerCase()}` : `New ${meta.label.toLowerCase()}`}
+                {parent && !parentChoices
+                  ? `Add ${meta.label.toLowerCase()}`
+                  : `New ${meta.label.toLowerCase()}`}
               </DialogTitle>
             </div>
             <DialogDescription>{meta.blurb}</DialogDescription>
@@ -314,17 +559,35 @@ function CreateUnitDialog({
                 setError(undefined);
               }}
               aria-invalid={!!error}
-              aria-describedby={error ? "unit-name-error" : "unit-name-location"}
+              aria-describedby={error ? "unit-name-error" : parentChoices ? undefined : "unit-name-location"}
             />
             {error ? (
               <p id="unit-name-error" role="alert" className="text-[13px] text-destructive">
                 {error}
               </p>
-            ) : (
+            ) : parentChoices ? null : (
               <div id="unit-name-location">
                 <Location parent={parent} byId={byId} />
               </div>
             )}
+            {parentChoices ? (
+              <>
+                <Label htmlFor="unit-parent" className="mt-3">
+                  Inside
+                </Label>
+                <ParentPicker items={items} value={parentId} onChange={chooseParent} />
+                <div className="mt-3">
+                  <CreateKindChoice
+                    value={kind}
+                    allowed={createKindChoices(parent)}
+                    onChange={(k) => {
+                      setKind(k);
+                      setError(undefined);
+                    }}
+                  />
+                </div>
+              </>
+            ) : null}
           </DialogBody>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>

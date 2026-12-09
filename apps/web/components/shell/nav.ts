@@ -7,6 +7,7 @@ import {
   NotebookText,
   Settings,
   SquareTerminal,
+  UsersRound,
   Wallet,
 } from "lucide-react";
 
@@ -36,6 +37,8 @@ export interface NavItem {
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { id: "chat", label: "Chat", href: "/chat", icon: MessagesSquare, also: ["/share/ai"] },
+  // Phase 07.22 (D-13): every member sees who works with whom and who leads each team; no permission.
+  { id: "teams", label: "Teams", href: "/teams", icon: UsersRound },
   { id: "bots", label: "Bots", href: "/bots", icon: Bot, permission: "bot.read" },
   {
     id: "memory",
