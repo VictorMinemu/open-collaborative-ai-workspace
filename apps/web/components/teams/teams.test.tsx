@@ -449,6 +449,8 @@ describe("New in your teams (07.22 D-01, offline leads)", () => {
     expect(out).toContain(`href="/work-zone/projects/${spring.id}"`);
     expect(text(out)).toContain("Spring campaign · Marketing · 2 hours ago");
     expect(out).toContain('data-testid="recent-project-row"');
+    // A long project name truncates inside the card instead of widening it past a 390 px screen.
+    expect(out).toMatch(/data-testid="team-group-recent"[^>]*class="[^"]*grid-cols-\[minmax\(0,1fr\)\]/);
   });
 
   it("is absent when nothing is recent", () => {

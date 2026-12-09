@@ -262,7 +262,11 @@ function TeamGroup({
  */
 function RecentProjects({ projects, now }: { projects: readonly RecentProject[]; now: number }) {
   return (
-    <section aria-labelledby="teams-recent" data-testid="team-group-recent" className="grid gap-2">
+    <section
+      aria-labelledby="teams-recent"
+      data-testid="team-group-recent"
+      className="grid grid-cols-[minmax(0,1fr)] gap-2"
+    >
       <h2 id="teams-recent" className="font-semibold text-muted-foreground text-xs uppercase tracking-wider">
         {TEAMS_COPY.recent}
       </h2>
