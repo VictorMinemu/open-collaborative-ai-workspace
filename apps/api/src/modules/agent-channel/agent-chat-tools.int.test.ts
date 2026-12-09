@@ -479,5 +479,21 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
       expect(card.approval).toMatchObject({ display: "exact" });
       expect(card.title).toBe("Run whoami on Acme CRM");
     });
+
+    it("the share dialog counts Sam alone in the chat and names it like his DM; others get 404", async () => {
+      const preview = await ok(
+        s.sam.request("GET", `/api/v1/member-account-shares/preview?conversationId=${chat}`),
+      );
+      expect(preview).toEqual({
+        conversationId: chat,
+        conversationName: "your private chat with Nova",
+        readers: 1,
+        unbounded: false,
+      });
+      for (const who of [s.alex, s.victor]) {
+        const r = await who.request("GET", `/api/v1/member-account-shares/preview?conversationId=${chat}`);
+        expect(r.status).toBe(404);
+      }
+    });
   });
 });

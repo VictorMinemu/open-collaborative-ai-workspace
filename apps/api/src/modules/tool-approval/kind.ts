@@ -6,7 +6,9 @@ import {
   BUILTIN_TOOLS,
   canonicalJson,
   isAgentCardRoute,
+  isDirectKind,
   isPerMemberMode,
+  isPrivateBotChat,
   TOOL_APPROVAL_LIMITS,
   TOOL_CALL_KIND,
   type ToolCallApprovalView,
@@ -453,8 +455,6 @@ function originOf(a: AskedIn | null, threaded: boolean): ApprovalOrigin {
   if (!a) return { kind: "channel", name: null };
   const name = a.name ? a.name.slice(0, 200) : null;
   switch (a.kind) {
-    case "dm":
-      return { kind: "dm", name: null };
     case "group":
       return { kind: "group", name: null };
     case "ai_chat":
@@ -462,9 +462,18 @@ function originOf(a: AskedIn | null, threaded: boolean): ApprovalOrigin {
     case "thread":
       return { kind: "thread", name };
     default:
+      // A DM or an agent chat (07.23 D-02, D-16: a private bot chat) reads as a DM, nameless: a decider other than the
+      // owner never learns an agent chat's title.
+      if (isPrivateBotChat(a.kind)) return { kind: "dm", name: null };
       return { kind: threaded ? "thread" : "channel", name };
   }
 }
+
+/**
+ * Where a request's readers are counted and its card is linked: the default readable set plus agent chats (07.23 D-02:
+ * an agent chat is read by its owner alone, like the DM). AI chats keep their earlier decision (not counted here).
+ */
+const ASKED_IN = { kinds: ["channel", "dm", "group", "agent_chat"] as const };
 
 /** "# ops", "DM", "Group DM", "AI chat": the inbox row's "where". */
 function originLabel(o: ApprovalOrigin): string {
@@ -493,13 +502,13 @@ function messageRouteOf(a: AskedIn, t: ToolCallRow, messageId: string): AgentCar
           ? `/chat/${a.route.parentId}?thread=${a.route.rootMessageId}&m=${messageId}`
           : null;
       break;
-    case "dm":
-    case "group":
-      route = `/chat/dm/${a.route.conversationId}?m=${messageId}`;
-      break;
     case "ai_chat":
       route = `/chat/ai/${a.route.conversationId}`;
       break;
+    default:
+      // A DM, a group DM or an agent chat (07.23 D-16: the direct kinds); the web sends an agent chat's id on from the
+      // DM permalink to the Agent section (plan 07.23-25).
+      if (isDirectKind(a.route.kind)) route = `/chat/dm/${a.route.conversationId}?m=${messageId}`;
   }
   return route && isAgentCardRoute(route) ? route : null;
 }
@@ -533,14 +542,15 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
 
   /** How many people read the conversation now, each decided by the chat's own access rule (the resolver). */
   async function readersOf(tx: Tx, a: AskedIn): Promise<number> {
-    const narrow = a.kind === "dm" || a.kind === "group";
+    // Fixed membership (a DM, a group DM, an agent chat): only its human members can read it.
+    const narrow = isDirectKind(a.kind);
     const candidates = narrow
       ? await humanMembersOf(tx, a.judgedId)
       : (
           await tx.select({ id: orgMembers.userId }).from(orgMembers).where(isNull(orgMembers.deactivatedAt))
         ).map((r) => r.id);
     let n = 0;
-    for (const id of candidates) if (await access.isReadable(tx, id, a.judgedId)) n += 1;
+    for (const id of candidates) if (await access.isReadable(tx, id, a.judgedId, ASKED_IN)) n += 1;
     return n;
   }
 
@@ -611,7 +621,8 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
             )
           ).allowed
         : false;
-      const readsCard = !!a && !!row.cardMessageId && (await access.isReadable(tx, viewerUserId, a.judgedId));
+      const readsCard =
+        !!a && !!row.cardMessageId && (await access.isReadable(tx, viewerUserId, a.judgedId, ASKED_IN));
       const view: ToolCallApprovalView = {
         type: "tool_call",
         title: await titleOf(tx, t, source),

@@ -1,4 +1,9 @@
-import { AGENT_CARD_FIELDS_MAX, type AgentCardField, type AgentCardInput } from "@ocw/contracts";
+import {
+  AGENT_CARD_FIELDS_MAX,
+  type AgentCardField,
+  type AgentCardInput,
+  isPrivateBotChat,
+} from "@ocw/contracts";
 import { conversations, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { ApprovalCardContent, ApprovalRow } from "../approval";
@@ -58,7 +63,8 @@ export const MASKED_WARNING = "A value looks like a secret and is masked.";
 export type CardDisplay = "exact" | "summary" | "review_only";
 
 /**
- * The audience rule (pure): `exact` only for a conversation of kind `dm` whose single human member is the requester;
+ * The audience rule (pure): `exact` only for a private bot chat (`isPrivateBotChat`: a `dm` or an `agent_chat`) whose
+ * single human member is the requester;
  * there, `review_only` when the card could not show every value as it is (a value cut at 500 characters, more fields
  * than a card holds, or a value that is empty or starts or ends with whitespace, which a card field trims).
  */
@@ -69,7 +75,13 @@ export function cardDisplay(p: {
   preview: PreviewResult;
   actionFields: number;
 }): CardDisplay {
-  const alone = p.conversationKind === "dm" && p.humanIds.length === 1 && p.humanIds[0] === p.requesterId;
+  // A person's private chat with the bot (their DM or one of their agent chats, 07.23 D-02/D-16), and only while the
+  // requester really is its single human.
+  const alone =
+    p.conversationKind !== null &&
+    isPrivateBotChat(p.conversationKind) &&
+    p.humanIds.length === 1 &&
+    p.humanIds[0] === p.requesterId;
   if (!alone) return "summary";
   const fits = p.actionFields + p.preview.fields.length <= AGENT_CARD_FIELDS_MAX;
   const asIs = p.preview.fields.every((f) => f.value.length > 0 && f.value === f.value.trim());
@@ -86,7 +98,7 @@ export async function cardDisplayOf(
     .from(conversations)
     .where(eq(conversations.id, t.conversationId))
     .limit(1);
-  const humanIds = conv?.kind === "dm" ? await humanMembersOf(tx, t.conversationId) : [];
+  const humanIds = conv && isPrivateBotChat(conv.kind) ? await humanMembersOf(tx, t.conversationId) : [];
   const browser = isBrowserActionTool(t.tool);
   const args = parseArgs(t);
   // 07.8-25 (D-13): a command with internet access after a sign-in shows its Command and Internet access.
