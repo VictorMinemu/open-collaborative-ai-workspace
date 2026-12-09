@@ -272,3 +272,151 @@ export type RepoUnlinkImpact = z.infer<typeof RepoUnlinkImpact>;
 /** Durable `work_project.updated` on `org:<id>`: a team project's teams, repositories or default changed (ids only). */
 export const WorkProjectUpdatedEvent = z.object({ unitId: Id });
 export type WorkProjectUpdatedEvent = z.infer<typeof WorkProjectUpdatedEvent>;
+
+// ---------------------------------------------------------------- folder names and clone URLs (Phase 07.22, D-04, D-06)
+
+/** The longest folder name a project or team folder gets on a device (UI-SPEC R5). */
+export const FOLDER_SLUG_MAX = 64;
+
+/**
+ * A folder name on a device (D-04): lowercase ASCII letters, digits and inner dashes, 1..64 characters, starting and
+ * ending with a letter or digit. It can never be `.`, `..`, `.git`, hidden, absolute, a drive or contain a separator,
+ * so a device joins it under its managed root without any other escaping (principle 7, Pitfall 5).
+ */
+export const FolderSlug = z
+  .string()
+  .max(FOLDER_SLUG_MAX)
+  .regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/, { message: "invalid_folder_slug" });
+export type FolderSlug = z.infer<typeof FolderSlug>;
+
+/** Names Windows refuses as a file or folder name, whatever follows them (`con`, `com1`…). */
+const WINDOWS_DEVICE_NAMES: ReadonlySet<string> = new Set([
+  "con",
+  "prn",
+  "aux",
+  "nul",
+  ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
+]);
+
+const trimDashes = (value: string): string => value.replace(/^-+|-+$/g, "");
+
+/**
+ * The folder name a typed project or team name becomes, or "" when nothing usable is left (D-04, UI-SPEC R5). One pure
+ * function shared by the web preview, the API and the daemon so the preview always equals the folder: NFKD, combining
+ * marks stripped, lowercase, every run of characters outside `a-z0-9` becomes one `-`, dashes trimmed, cut to 64 and
+ * trimmed again; a bare Windows device name (`con`, `nul`, `lpt9`…) gets `-1`. Never a dot, so never `..` or hidden.
+ */
+export function folderSlugBase(name: string): string {
+  const ascii = name
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-");
+  const slug = trimDashes(trimDashes(ascii).slice(0, FOLDER_SLUG_MAX));
+  return WINDOWS_DEVICE_NAMES.has(slug) ? `${slug}-1` : slug;
+}
+
+/** `folderSlugBase(name)`, or `project` when the name has no usable character (an emoji, only dots…). */
+export function folderSlug(name: string): FolderSlug {
+  return folderSlugBase(name) || "project";
+}
+
+/**
+ * The `n`th free variant of a folder name (`spring-campaign-2`, …), cut so the result still fits 64 characters and
+ * matches `FolderSlug`. Throws `RangeError` for `n < 2`, a non-integer or a slug outside the grammar (a caller bug).
+ */
+export function withFolderSuffix(slug: string, n: number): FolderSlug {
+  if (!Number.isSafeInteger(n) || n < 2)
+    throw new RangeError("folder suffix must be an integer of at least 2");
+  if (!FolderSlug.safeParse(slug).success) throw new RangeError("not a folder slug");
+  const suffix = `-${n}`;
+  const result = `${trimDashes(slug.slice(0, FOLDER_SLUG_MAX - suffix.length))}${suffix}`;
+  if (!FolderSlug.safeParse(result).success) throw new RangeError("folder suffix too long");
+  return result;
+}
+
+/** The longest clone URL accepted anywhere (request, stored command payload, device). */
+export const CLONE_URL_MAX = 2048;
+
+/**
+ * Why a clone URL's shape is refused (D-06). The refusal is a code only: it never repeats the URL, which may carry a
+ * token the member pasted by mistake (principle 8). A URL with credentials is never stored.
+ */
+export const CloneUrlRefusal = z.enum(["invalid", "https_only", "credentials_in_url", "query_not_allowed"]);
+export type CloneUrlRefusal = z.infer<typeof CloneUrlRefusal>;
+
+/** A path segment of a repository URL (GitHub, GitLab groups, Bitbucket, Codeberg): no encoding, no separator. */
+const REPO_SEGMENT = /^[A-Za-z0-9_.~-]+$/;
+/** GitLab nests groups; anything deeper is not a repository URL. */
+const REPO_SEGMENTS_MAX = 10;
+
+/**
+ * Visible ASCII only: WHATWG would silently drop tabs and newlines, turn a backslash into `/` and punycode a Unicode host, so
+ * the text a device hands to git could differ from the URL that was checked. Such a URL is refused instead.
+ */
+function isPrintableAscii(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x21 || code > 0x7e || code === 0x5c) return false;
+  }
+  return true;
+}
+
+export type CloneUrlShape =
+  | { ok: true; host: string; port: number; ownerRepo: string; repoName: string }
+  | { ok: false; reason: CloneUrlRefusal };
+
+/**
+ * The shape check of a Git URL to copy (D-06), run the same way by the web, the API and the device: `https:` only, no
+ * userinfo (not even an empty `@`), no query and no fragment (not even an empty `?` or `#`), and a path of at least
+ * `owner/repo`. Returns the lowercase host without its trailing dot, the port (443 when absent), the path as
+ * `owner/repo` (GitLab: `group/sub/repo`) and the repository name without `.git`. Which host and port are allowed is
+ * the organization's policy, decided later by the API with `@ocw/egress-policy` and again on the device.
+ */
+export function checkCloneUrlShape(raw: string): CloneUrlShape {
+  if (raw.length === 0 || raw.length > CLONE_URL_MAX || !isPrintableAscii(raw))
+    return { ok: false, reason: "invalid" };
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { ok: false, reason: "invalid" };
+  }
+  if (url.protocol !== "https:") return { ok: false, reason: "https_only" };
+  // WHATWG drops an empty userinfo (`https://@host`) and an empty query or fragment, so the raw text decides too.
+  const afterScheme = raw.slice(raw.indexOf("//") + 2);
+  const authority = afterScheme.split(/[/?#\\]/, 1)[0] ?? "";
+  if (url.username !== "" || url.password !== "" || authority.includes("@")) {
+    return { ok: false, reason: "credentials_in_url" };
+  }
+  if (url.search !== "" || url.hash !== "" || raw.includes("?") || raw.includes("#")) {
+    return { ok: false, reason: "query_not_allowed" };
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "") return { ok: false, reason: "invalid" };
+  const segments = url.pathname.split("/").slice(1);
+  if (segments.at(-1) === "") segments.pop();
+  if (segments.length < 2 || segments.length > REPO_SEGMENTS_MAX) return { ok: false, reason: "invalid" };
+  if (!segments.every((segment) => REPO_SEGMENT.test(segment) && segment !== "." && segment !== "..")) {
+    return { ok: false, reason: "invalid" };
+  }
+  const last = segments.length - 1;
+  const repoName = (segments[last] ?? "").replace(/\.git$/, "");
+  if (repoName === "" || repoName === "." || repoName === "..") return { ok: false, reason: "invalid" };
+  segments[last] = repoName;
+  return {
+    ok: true,
+    host,
+    port: url.port === "" ? 443 : Number(url.port),
+    ownerRepo: segments.join("/"),
+    repoName,
+  };
+}
+
+/** A Git URL to copy whose shape `checkCloneUrlShape` accepts; the refusal message is a code, never the URL. */
+export const CloneUrl = z
+  .string()
+  .max(CLONE_URL_MAX)
+  .refine((raw) => checkCloneUrlShape(raw).ok, { message: "clone_url_invalid" });
+export type CloneUrl = z.infer<typeof CloneUrl>;
