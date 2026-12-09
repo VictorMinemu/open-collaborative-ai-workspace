@@ -50,3 +50,14 @@ export function withoutBotDms<T extends { counterpart: { kind: string } }>(
 ): T[] {
   return showBots ? [...dms] : dms.filter((d) => d.counterpart.kind !== "agent");
 }
+
+/**
+ * Drops a personal agent's DMs (`counterpart.kind === "agent"` with `scope === "personal"`): they live in the Agent
+ * section (07.23, D-01). Team bots, people and groups stay, in order. Applied to the Chat sidebar's Direct messages and
+ * the `/chat/ai` Bots strip and list only; `/chat/all`, the inbox, mentions and threads keep every DM.
+ */
+export function withoutPersonalAgentDms<T extends { counterpart: { kind: string; scope?: string } }>(
+  dms: readonly T[],
+): T[] {
+  return dms.filter((d) => !(d.counterpart.kind === "agent" && d.counterpart.scope === "personal"));
+}
