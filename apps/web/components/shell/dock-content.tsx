@@ -2,7 +2,7 @@
 
 import { agentChatEmojiGlyph } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, PanelRightClose, X } from "lucide-react";
+import { AppWindow, ArrowUpRight, PanelRightClose, X } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, type Ref, useCallback } from "react";
 import { AgentColorDot } from "@/components/agent/agent-color-dot";
@@ -19,6 +19,7 @@ import {
   usePersonalAgents,
 } from "@/lib/agent-queries";
 import { isApiError } from "@/lib/api";
+import { useOpenChatWindow } from "@/lib/chat-window";
 import type { DockItem, DockMode } from "@/lib/right-dock";
 import { cn } from "@/lib/utils";
 
@@ -87,6 +88,7 @@ function AgentChatDock({
   const qc = useQueryClient();
   const chat = useAgentChat(chatId);
   const agents = usePersonalAgents();
+  const openWindow = useOpenChatWindow();
   useForgetReportedReadOnHold(chatId);
 
   const agent = agents.data?.bots.find((b) => b.id === agentId) ?? null;
@@ -150,6 +152,19 @@ function AgentChatDock({
           >
             <ArrowUpRight />
           </Link>
+        )}
+        {/* § 7.3: not in the phone sheet (a popup there is only another tab). */}
+        {sheet || unavailable ? null : (
+          <button
+            type="button"
+            aria-label="Open in a window"
+            title="Open in a window"
+            data-testid="dock-open-window"
+            className={iconButton}
+            onClick={() => openWindow(chatId)}
+          >
+            <AppWindow />
+          </button>
         )}
         {chrome.onCollapse ? (
           <button

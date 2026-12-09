@@ -2,7 +2,7 @@
 
 import type { AgentChatSummary } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, Ellipsis, NotebookPen, PanelRightClose, PanelRightOpen } from "lucide-react";
+import { AppWindow, ChevronLeft, Ellipsis, NotebookPen, PanelRightClose, PanelRightOpen } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
@@ -13,6 +13,7 @@ import { useRightDock } from "@/components/shell/right-dock";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { useBotCapabilities, useBotMemories } from "@/lib/capability-queries";
+import { useOpenChatWindow } from "@/lib/chat-window";
 import { cn } from "@/lib/utils";
 import {
   AgentChatMenu,
@@ -113,6 +114,7 @@ function OpenChatHeader({
 
   // Pin to the right (§ 5.1, D-06): only inside the shell, where the dock lives (never in the `?window=1` window).
   const dock = useRightDock();
+  const openWindow = useOpenChatWindow();
   const pinnedRight = dock?.isPinned(chat.id) ?? false;
   const toggleRight = () => {
     if (!dock) return;
@@ -225,6 +227,19 @@ function OpenChatHeader({
           onClick={toggleRight}
         >
           {pinnedRight ? <PanelRightClose /> : <PanelRightOpen />}
+        </button>
+      ) : null}
+      {/* § 7.6: hidden below 768, where a popup is only another tab. */}
+      {desktop ? (
+        <button
+          type="button"
+          aria-label="Open in a window"
+          title="Open in a window"
+          data-testid="agent-open-window"
+          className={iconButton}
+          onClick={() => openWindow(chat.id)}
+        >
+          <AppWindow />
         </button>
       ) : null}
       <AgentChatMenu

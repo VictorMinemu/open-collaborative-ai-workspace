@@ -1,20 +1,28 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useEffect } from "react";
+import { AgentWindow } from "@/components/agent/agent-window";
 import { FullPageLoader } from "@/components/common/full-page-loader";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { AppShell } from "@/components/shell/app-shell";
 import { isApiError } from "@/lib/api";
+import { windowChatId } from "@/lib/chat-window";
 import { signedInMe, useMe, useSetupStatus } from "@/lib/queries";
 
 /**
  * Client-side auth guard for every workspace page: `/me` → shell; 401 → /setup (fresh server) or /login.
  * The API enforces auth on every request; this only decides what to render.
+ *
+ * `/agent/c/<id>?window=1` (07.23 D-06, Pitfall 7) is an agent chat opened in its own window: the bare `AgentWindow`
+ * instead of the shell, so the second window has no rail, top bar, OsNotifier (OS notifications, title count, desktop
+ * badge), WorkProjectNotices, PoolAlertBanner, dock or ⌘K hotkey. The query client, realtime and toasts come from the
+ * root providers.
  */
 export default function AppLayout({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const windowChat = windowChatId(pathname, useSearchParams().get("window"));
   const me = useMe();
   const unauthenticated = isApiError(me.error, 401);
   const setup = useSetupStatus(unauthenticated);
@@ -30,7 +38,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
   // A 401 wins over the cached `/me`: the session ended, so the shell is not rendered while sign-in opens.
   const member = signedInMe(me);
-  if (member) return <AppShell me={member}>{children}</AppShell>;
+  if (member) {
+    return windowChat ? (
+      <AgentWindow conversationId={windowChat} />
+    ) : (
+      <AppShell me={member}>{children}</AppShell>
+    );
+  }
 
   const failed = (me.isError && !unauthenticated) || setup.isError;
   if (failed) {

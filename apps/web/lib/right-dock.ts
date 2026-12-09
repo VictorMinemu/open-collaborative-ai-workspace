@@ -111,8 +111,11 @@ export function parseDockPrefs(raw: unknown, viewport: number): DockPrefs {
   };
 }
 
-/** The chat id a pathname shows in the Agent section (`/agent/<botId>/c/<id>` or `/agent/c/<id>`), else null. */
-function agentChatInPath(pathname: string): string | null {
+/**
+ * The chat id (lowercase) a pathname shows in the Agent section (`/agent/<botId>/c/<id>` or `/agent/c/<id>`), else
+ * null. The path is untrusted: only a well-formed id counts.
+ */
+export function agentChatInPath(pathname: string): string | null {
   const parts = pathname.split("/").filter(Boolean);
   if (parts[0] !== "agent") return null;
   let segment: string | undefined;
