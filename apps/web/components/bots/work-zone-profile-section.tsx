@@ -16,6 +16,9 @@ import {
   fileSizeLabel,
   minMode,
   OUTSIDE_CONTENT_WARNING,
+  PERMISSION_MODE_HINTS,
+  PERMISSION_MODE_LABELS,
+  PERMISSION_MODE_ORDER,
   PERMISSION_MODE_RANK,
   type PermissionMode,
   type Project,
@@ -39,8 +42,6 @@ import {
   controlReasonText,
   isShown,
   OnlineDot,
-  PERMISSION_MODES,
-  permissionModeMeta,
   RUNTIMES,
   RuntimeLogo,
 } from "@/components/work-zone/meta";
@@ -110,7 +111,7 @@ function firstRuntime(d: Device): RuntimeId | null {
 
 /**
  * A new profile's starting point: the first device with a signed-in runtime, that runtime, no project yet, the
- * runtime's own model and options, Supervised, a worktree, the platform's default limits and outside content off.
+ * runtime's own model and options, Ask first, a separate copy, the platform's default limits and outside content off.
  * Null when the caller has no such device.
  */
 export function newDraft(devices: readonly Device[]): ProfileDraft | null {
@@ -216,6 +217,28 @@ export interface Choice<V extends string | number> {
   reason: string | null;
   /** Full access: the warning tone (D-04). */
   warning?: boolean;
+  /** A mode's one-line hint from `PERMISSION_MODE_HINTS`, shown under its label when nothing blocks it. */
+  hint?: string;
+}
+
+/** A mode named and hinted from the one contracts map (07.22 D-11); Full access carries the warning tone. */
+function modeChoice(
+  value: PermissionMode,
+  available: boolean,
+  reason: string | null,
+): Choice<PermissionMode> {
+  return {
+    value,
+    label: PERMISSION_MODE_LABELS[value],
+    hint: PERMISSION_MODE_HINTS[value],
+    available,
+    reason,
+    warning: value === "fullAccess",
+  };
+}
+
+function isPermissionMode(s: string): s is PermissionMode {
+  return (PERMISSION_MODE_ORDER as readonly string[]).includes(s);
 }
 
 export interface Offer {
@@ -284,16 +307,10 @@ export function offerFrom(rc: RuntimeControls): Offer {
       : controlReasonText(fastWhy?.reason ? fastWhy : { reason: "runtime", detail: null }, ctx),
   };
   const modes: Choice<PermissionMode>[] = [];
-  for (const meta of PERMISSION_MODES) {
-    const o = rc.permissionModes.find((m) => m.value === meta.value);
+  for (const mode of PERMISSION_MODE_ORDER) {
+    const o = rc.permissionModes.find((m) => m.value === mode);
     if (!o || !isShown(o)) continue;
-    modes.push({
-      value: meta.value,
-      label: meta.label,
-      available: o.available,
-      reason: o.available ? null : controlReasonText(o, ctx),
-      warning: meta.tone === "warning",
-    });
+    modes.push(modeChoice(mode, o.available, o.available ? null : controlReasonText(o, ctx)));
   }
   return { models, efforts, contextWindows, fast, modes };
 }
@@ -309,7 +326,7 @@ export function addable<V extends string | number>(
 
 /**
  * The draft against a new offer (another device or runtime, or controls that changed): every value no longer offered
- * is dropped, and its name returned for the "Removed:" line. Modes fall back to Supervised.
+ * is dropped, and its name returned for the "Removed:" line. Modes fall back to Ask first.
  */
 export function reconcile(draft: ProfileDraft, offer: Offer): { draft: ProfileDraft; removed: string[] } {
   const removed: string[] = [];
@@ -324,7 +341,7 @@ export function reconcile(draft: ProfileDraft, offer: Offer): { draft: ProfileDr
     if (listed) return listed;
     if (typeof v === "number") return contextWindowLabel(v);
     const s = String(v);
-    return EFFORT_LABELS[s] ?? permissionModeMeta(s)?.label ?? s;
+    return EFFORT_LABELS[s] ?? (isPermissionMode(s) ? PERMISSION_MODE_LABELS[s] : s);
   };
   function one<V extends string | number>(list: readonly Choice<V>[], v: V | null): V | null {
     if (v === null || ok(list, v)) return v;
@@ -846,8 +863,8 @@ export function WorkZoneProfileEditor({
           id={`${id}-effort`}
           testId="effort"
           pluralTestId="efforts"
-          label="Reasoning"
-          noun="reasoning level"
+          label="How hard to think"
+          noun="level"
           anyHint="Any level this device offers"
           choices={offer?.efforts ?? []}
           defaultValue={draft.defaultEffort}
@@ -921,10 +938,10 @@ export function WorkZoneProfileEditor({
         <label className="flex min-h-11 cursor-pointer items-center justify-between gap-4 rounded-lg border px-3 py-2.5">
           <span className="grid gap-0.5">
             <span id={`${id}-worktree`} className="font-medium text-sm">
-              Isolated worktree
+              Work in a separate copy
             </span>
             <span id={`${id}-worktree-hint`} className="text-muted-foreground text-xs leading-snug">
-              Each session works on its own git branch, so the device's checkout stays untouched.
+              Each session works on its own copy. The folder stays as it is until you merge.
             </span>
           </span>
           <Switch
@@ -1014,13 +1031,7 @@ export function WorkZoneProfileEditor({
 /** Before the controls load: the draft's own modes, so the menus show the current values. */
 function fallbackModes(d: ProfileDraft): Choice<PermissionMode>[] {
   const values = new Set<PermissionMode>(["default", d.defaultMode, d.maxMode]);
-  return PERMISSION_MODES.filter((m) => values.has(m.value)).map((m) => ({
-    value: m.value,
-    label: m.label,
-    available: true,
-    reason: null,
-    warning: m.tone === "warning",
-  }));
+  return PERMISSION_MODE_ORDER.filter((m) => values.has(m)).map((m) => modeChoice(m, true, null));
 }
 
 function deviceLabel(d: Device): string {
@@ -1099,8 +1110,8 @@ function ChoiceLabel({ choice }: { choice: Choice<string | number> }) {
       <span className={cn("truncate", choice.warning && "text-amber-800 dark:text-amber-300")}>
         {choice.label}
       </span>
-      {choice.reason ? (
-        <span className="text-muted-foreground text-xs leading-snug">{choice.reason}</span>
+      {choice.reason || choice.hint ? (
+        <span className="text-muted-foreground text-xs leading-snug">{choice.reason ?? choice.hint}</span>
       ) : null}
     </span>
   );
