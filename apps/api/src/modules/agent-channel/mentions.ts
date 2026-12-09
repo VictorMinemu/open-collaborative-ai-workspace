@@ -266,11 +266,12 @@ export async function buildMentionEvents(
   };
   // 07.23 (D-02): an agent chat is named by its chat row (the plugin labels it `Agent chat “<title>”`); the DM keeps its
   // own (unnamed) shape.
+  const agentChat = conv.kind === "agent_chat" ? await agentChatOf(tx, conv.id) : null;
   const conversationName =
     conv.kind === "thread" && parent
       ? parent.name
       : conv.kind === "agent_chat"
-        ? ((await agentChatOf(tx, conv.id))?.title ?? null)
+        ? (agentChat?.title ?? null)
         : conv.name;
 
   // D-06, P-10: in an AI chat, scoped tools must be fine for everyone who reads the persona's answer.
@@ -279,8 +280,12 @@ export async function buildMentionEvents(
   // Phase 07.6 (D-02, D-07, P-11): a run started by outside content starts tainted, and so does every turn that reads
   // outside content: a thread rooted in an inbound item (or a tainted run's anchor), or a flat conversation or thread
   // whose history window holds one. One lookup per mention, for every bot it reaches; a person's @mention included.
+  // Phase 07.23 (D-14): the turn's taint carries into the opened chat: an agent chat opened by a tainted turn (or for an
+  // inbound item) is stored `tainted`, and every turn in it starts tainted, whatever its history window still holds.
+  const agentChatTainted = agentChat?.tainted === true;
   const taintedAtStart =
     mention.taintedAtStart === true ||
+    agentChatTainted ||
     (await inboundRooted(
       tx,
       root,

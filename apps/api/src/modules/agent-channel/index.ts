@@ -63,6 +63,7 @@ import {
 import { applyCellTokenHealth, cellAccountPool } from "./cell-pool";
 import { registerChainUserRoutes } from "./chain-routes";
 import { recordChainReply, registerChainCellRoutes } from "./chains";
+import { registerChatOpenRoute } from "./chats-open";
 import { registerConnectorRoutes } from "./connectors";
 import { registerConsultRoutes } from "./consult";
 import { registerConsultTick } from "./consult-tick";
@@ -765,6 +766,9 @@ export function createAgentChannelModule(
           if (opts.automations) registerAutomationProposalRoutes(scope, core, opts.automations);
           // Automation fan-out (07.17, D-02, PD-07): a fan-out run opens one conversation per new item in its target.
           if (opts.fanOut) registerConversationOpenRoute(scope, core, opts.fanOut);
+          // Agent chats (07.23-26, D-03, D-12, D-14): a personal agent opens a new chat with its owner for new work, on a
+          // turn run for that owner, capped per day, idempotent per turn and key, audited with ids only.
+          registerChatOpenRoute(scope, core);
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
           // re-decided on the stored turn and the task row under its lock; outside the cap of 8 (D-13).
           registerTaskRoutes(scope, core);
