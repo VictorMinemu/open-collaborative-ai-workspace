@@ -180,6 +180,114 @@ export function agentColorVar(color: string, tone: "solid" | "soft" = "solid"): 
     : `var(--agent-${color}, var(--muted-foreground))`;
 }
 
+/** A running bot turn as the web knows it from `agent.typing` / `turn.activity` (07.23 R7). */
+export interface StoppableTurn {
+  /** The turn's delivery event id; absent from an older plugin's typing (then there is no Stop). */
+  eventId?: string | null;
+  /** The person whose message started the turn (absent when no person did). */
+  requesterUserId?: string | null;
+}
+
+/** Who is looking at a running turn. */
+export interface StopViewer {
+  /** The signed-in person ("" while unknown: no Stop). */
+  meId: string;
+  /** The viewer owns the agent chat the turn runs in (always true in the Agent section, the dock and the window). */
+  ownsChat?: boolean;
+  /** The channel's `viewerCan` has `message.delete_any`. */
+  canModerate?: boolean;
+}
+
+/**
+ * Whether Stop shows for a running turn (D-09, UI-SPEC § 5.3): to the person who started it, the agent chat's owner, or
+ * a channel moderator. Presentation only (T-07.23-32-01): `POST /agent-turns/:eventId/stop` decides every press again.
+ */
+export function canStopTurn(turn: StoppableTurn, viewer: StopViewer): boolean {
+  if (!turn.eventId || !viewer.meId) return false;
+  if (viewer.ownsChat || viewer.canModerate) return true;
+  return !!turn.requesterUserId && turn.requesterUserId === viewer.meId;
+}
+
+/** The icon of an origin chip (lucide names; the component maps them). */
+export type OriginChipIcon = "CalendarClock" | "Workflow" | "Target" | "SquareTerminal" | "Waypoints";
+
+/** What an origin chip says (UI-SPEC § 5.6). */
+export interface OriginChipModel {
+  /** The visible sentence, which is also the accessible name. */
+  text: string;
+  /** The sentence before the name ("From scheduled task"), and the name in guillemets when readable. */
+  prefix: string;
+  name: string | null;
+  /** Readable chips link to their source when the web knows where it is; kind-only chips never link. */
+  href: string | null;
+  icon: OriginChipIcon;
+  readable: boolean;
+}
+
+/** A source's name in a chip: at most 60 characters, cut with "…" (§ 5.6). */
+export const ORIGIN_NAME_MAX = 60;
+const chipName = (name: string) =>
+  name.length > ORIGIN_NAME_MAX ? `${name.slice(0, ORIGIN_NAME_MAX - 1)}…` : name;
+
+/**
+ * The origin chip of a bot message (D-07, UI-SPEC § 5.6): where a message nobody in the thread asked for came from,
+ * e.g. "From scheduled task «Morning summary»" for a reader of the automation, "From a scheduled task" for anyone else.
+ * Null when a person asked for it (`mention`, `reply_mode`) or for the reserved `chat_open`. The name shows only when the
+ * per-viewer read (REST or `GET /origins`) gave one; otherwise the chip says the kind only and never links
+ * (T-07.23-32-02: a name is never guessed from an id). A task's chip links to its card when the list knows the card's
+ * permalink (`taskHref`).
+ */
+export function originChipModel(
+  origin: {
+    kind: string;
+    refId: string | null;
+    trigger?: string | undefined;
+    name?: string | null | undefined;
+  },
+  opts: { taskHref?: string | null } = {},
+): OriginChipModel | null {
+  const name = typeof origin.name === "string" && origin.name.trim() !== "" ? chipName(origin.name) : null;
+  const ref = origin.refId ? encodeURIComponent(origin.refId) : null;
+  const chip = (
+    icon: OriginChipIcon,
+    named: string,
+    unnamed: string,
+    href: string | null,
+  ): OriginChipModel =>
+    name
+      ? { text: `${named} «${name}»`, prefix: named, name, href, icon, readable: true }
+      : { text: unnamed, prefix: unnamed, name: null, href: null, icon, readable: false };
+  switch (origin.kind) {
+    case "automation":
+    case "automation_item": {
+      const href = ref ? `/bots/automations?edit=${ref}` : null;
+      return origin.trigger === "schedule"
+        ? chip("CalendarClock", "From scheduled task", "From a scheduled task", href)
+        : chip("Workflow", "From automation", "From an automation", href);
+    }
+    case "task":
+      return chip("Target", "From task", "From a task", opts.taskHref ?? null);
+    case "work_session":
+      return chip(
+        "SquareTerminal",
+        "From Work Zone session",
+        "From a Work Zone session",
+        ref ? `/work-zone/${ref}` : null,
+      );
+    case "consult":
+      return {
+        text: "Asked by another agent",
+        prefix: "Asked by another agent",
+        name: null,
+        href: null,
+        icon: "Waypoints",
+        readable: false,
+      };
+    default:
+      return null;
+  }
+}
+
 /** The section's state with no personal agent (UI-SPEC § 2.1). */
 export type AgentEmptyCase = "create" | "cap" | "denied" | "off";
 

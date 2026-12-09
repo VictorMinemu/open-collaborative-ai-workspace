@@ -4,6 +4,7 @@ import {
   agentChatPath,
   agentEmptyCase,
   agentPath,
+  canStopTurn,
   chatTitle,
   createRefusal,
   LAST_AGENT_KEY,
@@ -254,5 +255,33 @@ describe("createRefusal", () => {
     expect(createRefusal(new ApiRequestError(403, "forbidden", "no"))).toBe("denied");
     expect(createRefusal(new ApiRequestError(500, "internal", "boom"))).toBeNull();
     expect(createRefusal(new Error("network"))).toBeNull();
+  });
+});
+
+/** UI-SPEC § 5.3 (D-09, A3): who sees Stop. Presentation only (T-07.23-32-01): the API decides every press again. */
+describe("canStopTurn", () => {
+  const ME = "00000000-0000-4000-8000-0000000000a1";
+  const SAM = "00000000-0000-4000-8000-0000000000a2";
+  const EVENT = "00000000-0000-4000-8000-0000000000e1";
+
+  it("shows Stop to the person who started the turn", () => {
+    expect(canStopTurn({ eventId: EVENT, requesterUserId: ME }, { meId: ME })).toBe(true);
+  });
+
+  it("shows Stop to the agent chat's owner and to a channel moderator", () => {
+    expect(canStopTurn({ eventId: EVENT, requesterUserId: SAM }, { meId: ME, ownsChat: true })).toBe(true);
+    expect(canStopTurn({ eventId: EVENT }, { meId: ME, canModerate: true })).toBe(true);
+  });
+
+  it("hides Stop from everyone else, and while the viewer is unknown", () => {
+    expect(canStopTurn({ eventId: EVENT, requesterUserId: SAM }, { meId: ME })).toBe(false);
+    expect(canStopTurn({ eventId: EVENT, requesterUserId: null }, { meId: ME })).toBe(false);
+    expect(canStopTurn({ eventId: EVENT, requesterUserId: SAM }, { meId: "" })).toBe(false);
+    expect(canStopTurn({ eventId: EVENT }, { meId: "" })).toBe(false);
+  });
+
+  it("never offers Stop for a turn without an event id (an older plugin)", () => {
+    expect(canStopTurn({ requesterUserId: ME }, { meId: ME })).toBe(false);
+    expect(canStopTurn({ eventId: null }, { meId: ME, ownsChat: true, canModerate: true })).toBe(false);
   });
 });

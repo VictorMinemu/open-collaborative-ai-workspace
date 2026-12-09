@@ -346,7 +346,7 @@ function DockFrame({
         className="flex h-full min-h-0 flex-col border-t-2 border-l bg-background outline-none"
       >
         {view.header(chrome)}
-        {/* Plan 32: the activity strip (Working… · Stop) goes here, under the header, while a turn runs. */}
+        {/* The activity strip (Working… · Stop) opens the body: the chat body owns the typing state (dock-content). */}
         <div className="flex min-h-0 flex-1">{view.body(chrome)}</div>
       </aside>
     </div>
@@ -522,7 +522,7 @@ function DockSheet({ dock, item }: { dock: RightDockValue; item: DockItem }) {
                   className="flex h-full min-h-0 flex-col border-t-2 bg-background pt-[env(safe-area-inset-top)]"
                 >
                   {view.header(chrome)}
-                  {/* Plan 32: the activity strip goes here while a turn runs. */}
+                  {/* The activity strip opens the body, under this header (dock-content). */}
                   <div className="flex min-h-0 flex-1 pb-[env(safe-area-inset-bottom)]">
                     {view.body(chrome)}
                   </div>

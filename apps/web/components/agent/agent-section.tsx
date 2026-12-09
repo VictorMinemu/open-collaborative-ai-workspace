@@ -227,7 +227,7 @@ function AgentChatColumn({
       conversationId={chatId}
       bot={{ ...agent, scope: "personal" }}
       chat={row}
-      header={<AgentChatHeader agent={agent} chat={row} backHref={backHref} />}
+      header={(ctx) => <AgentChatHeader agent={agent} chat={row} backHref={backHref} typers={ctx.typers} />}
       variant="page"
       linkFor={linkFor}
       markRead={markRead}

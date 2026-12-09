@@ -7,9 +7,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { canStopTurn } from "@/components/agent/model";
 import { DropZone } from "@/components/chat/attachments/drop-zone";
 import { attachmentLimitsHint, type MentionCandidate } from "@/components/chat/composer";
-import { TypingIndicator } from "@/components/chat/typing";
+import { type Typer, TypingIndicator } from "@/components/chat/typing";
 import { dirKey, useOrgDirectory } from "@/components/chat/use-chat-directory";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -392,9 +393,21 @@ function ExistingChat({ chatId }: { chatId: string }) {
             live={chat.live}
           />
         </AiChatPeopleContext.Provider>
-        {multiplayer ? (
+        {/* 07.23-32 (§ 8): a persona's turn shows here too, with Stop for the person who asked (the API decides). */}
+        {multiplayer || chat.typers.some((t) => t.kind === "agent") ? (
           <div className="mx-auto w-full max-w-3xl sm:px-2">
-            <TypingIndicator typers={chat.typers} />
+            <TypingIndicator
+              typers={chat.typers}
+              {...(viewerId
+                ? {
+                    stop: {
+                      conversationId: chatId,
+                      threadRootId: null,
+                      canStop: (t: Typer) => canStopTurn(t, { meId: viewerId }),
+                    },
+                  }
+                : {})}
+            />
           </div>
         ) : null}
         {multiplayer && chat.queue && !detail?.archived ? (

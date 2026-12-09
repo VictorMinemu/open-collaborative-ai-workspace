@@ -2,7 +2,8 @@ import type { AgentChatSummary, PersonalAgentsResponse } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Typer } from "@/components/chat/typing";
 import { agentKeys } from "@/lib/agent-queries";
 import { AgentWindow, agentWindowTitle } from "./agent-window";
 
@@ -18,21 +19,24 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/agent/c/x",
   useSearchParams: () => new URLSearchParams("window=1"),
 }));
+// The body owns the typing state; the stub hands its header what the real body would (07.23-32).
+const body = vi.hoisted(() => ({ typers: [] as Typer[] }));
 vi.mock("@/components/chat/private-bot-chat-view", () => ({
   PrivateBotChatView: (p: {
-    header: ReactNode;
+    header: ReactNode | ((ctx: { typers: readonly Typer[] }) => ReactNode);
     variant?: string;
     conversationId: string;
     autoFocus?: boolean;
   }) => (
     <div data-testid="window-body" data-variant={p.variant} data-autofocus={String(p.autoFocus)}>
-      {p.header}
+      {typeof p.header === "function" ? p.header({ typers: body.typers }) : p.header}
     </div>
   ),
 }));
 
 const BOT = "01a11635-d6e7-7c87-9f17-0000000000b1";
 const CHAT = "01a11635-d6e7-7c87-9f17-0000000000c1";
+const EVENT = "01a11635-d6e7-7c87-9f17-0000000000e1";
 
 const AGENTS: PersonalAgentsResponse = {
   bots: [
@@ -123,5 +127,39 @@ describe("AgentWindow", () => {
     expect(agentWindowTitle(chatRow({ titleSource: "pending", emoji: "chat" }), "Nova")).toBe(
       "💬 New chat — Nova",
     );
+  });
+});
+
+describe("the window's activity (07.23-32, § 7.7)", () => {
+  afterEach(() => {
+    body.typers = [];
+  });
+
+  it("while Nova works the caption reads ● Nova · Working… · Stop, Stop at 24 px with a 44 px touch box", () => {
+    body.typers = [
+      {
+        kind: "agent",
+        id: BOT,
+        name: "Nova",
+        threadRootId: null,
+        eventId: EVENT,
+        requesterUserId: null,
+        expiresAt: Date.now() + 12_000,
+      },
+    ];
+    const html = render();
+    const caption = /<p[^>]*>[\s\S]*?<\/p>/.exec(html.slice(html.indexOf(">Nova<") - 400))?.[0] ?? "";
+    expect(caption).toContain(">Nova<");
+    expect(caption).toMatch(/data-testid="agent-activity"[^>]*data-variant="inline"/);
+    expect(caption).toContain("Working…");
+    const stop = /<button\b[^>]*data-testid="turn-stop"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(stop).toContain('aria-label="Stop Nova"');
+    expect(stop).toContain("max-lg:after:-inset-y-2.5");
+    // One Stop per surface: the window's chat body never repeats it.
+    expect(html.match(/data-testid="turn-stop"/g)).toHaveLength(1);
+  });
+
+  it("idle: just the agent's name", () => {
+    expect(render()).not.toContain("agent-activity");
   });
 });

@@ -7,6 +7,7 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
 import { LiveViewProvider } from "@/components/browser/live-view-provider";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
+import type { Typer } from "@/components/chat/typing";
 import { buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -25,6 +26,7 @@ import { AgentEmojiPicker } from "./agent-emoji-picker";
 import { AgentEmojiTileButton } from "./agent-emoji-tile";
 import { AgentUnavailable } from "./agent-empty-state";
 import { agentChatPath, agentColorVar, chatTitle } from "./model";
+import { TurnActivityLine } from "./turn-activity-line";
 
 /**
  * An agent chat in its own window (07.23 D-06, D-18; UI-SPEC § 7.7): what `/agent/c/<id>?window=1` renders instead of
@@ -95,7 +97,7 @@ export function AgentWindow({ conversationId }: { conversationId: string }) {
         conversationId={conversationId}
         bot={{ ...agent, scope: "personal" }}
         chat={row}
-        header={<AgentWindowHeader agent={agent} chat={row} />}
+        header={(ctx) => <AgentWindowHeader agent={agent} chat={row} typers={ctx.typers} />}
         variant="window"
         linkFor={linkFor}
         markRead={markRead}
@@ -127,13 +129,18 @@ const iconButton = cn(
   "shrink-0 text-muted-foreground data-popup-open:bg-accent max-lg:size-11",
 );
 
-/** The window's header (§ 7.7): emoji tile, renamable title, agent caption, chat menu. */
+/**
+ * The window's header (§ 7.7): emoji tile, renamable title, agent caption, chat menu. While the agent works the caption
+ * reads "● {Agent} · Working… · Stop" (the window's one Stop; its chat body offers none).
+ */
 function AgentWindowHeader({
   agent,
   chat,
+  typers,
 }: {
   agent: { id: string; name: string; color: AgentColor };
   chat: AgentChatSummary;
+  typers: readonly Typer[];
 }) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -198,7 +205,7 @@ function AgentWindowHeader({
         <p className="flex min-w-0 items-center gap-1.5 px-1 text-muted-foreground text-xs leading-4">
           <AgentColorDot color={agent.color} />
           <span className="truncate">{agent.name}</span>
-          {/* Plan 32: the activity (Working… · Stop) follows the agent's name while a turn runs. */}
+          <TurnActivityLine conversationId={chat.id} agent={agent} typers={typers} canStop variant="inline" />
         </p>
       </div>
       <AgentChatMenu

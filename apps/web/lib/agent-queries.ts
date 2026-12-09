@@ -7,7 +7,8 @@ import {
   type AgentChatSummary,
   AgentChatSummary as AgentChatSummarySchema,
   type AgentChatUpdatedEvent,
-  AgentTurnStopResponse,
+  type AgentTurnStopResponse,
+  AgentTurnStopResponse as AgentTurnStopResponseSchema,
   type ConversationReadEvent,
   type CreateAgentChatRequest,
   CreateAgentChatResponse,
@@ -23,12 +24,14 @@ import {
 import {
   type InfiniteData,
   type QueryClient,
+  type UseMutationOptions,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { api, isApiError } from "./api";
 import { applyMessage, badgeRowOf, markConversationRead, useReadHold } from "./chat-queries";
 import { queryKeys, useMe } from "./queries";
@@ -54,6 +57,8 @@ export const agentKeys = {
   /** One chat as its list row (`GET /agent-chats/:id`): the header and the `/agent/c/<id>` route. */
   chat: (chatId: string) => ["agent-chat", chatId] as const,
   origins: (ids: readonly string[]) => ["origins", ...ids] as const,
+  /** This browser's Stop presses on bot turns (eventId → entry); client state only, never fetched. */
+  turnStops: ["agent-turn-stops"] as const,
 };
 
 const allChats = ["agent-chats"] as const;
@@ -354,15 +359,124 @@ export function useAgentChatSearch(agentId: string | null, q: string, archived: 
   });
 }
 
-/**
- * Stop a running bot turn (`POST /agent-turns/:eventId/stop`, D-09). One POST per press, no optimistic clear: the
- * server decides who may stop and answers 409 `turn_done` when the turn already finished.
- */
-export function useStopTurn() {
-  return useMutation({
-    mutationFn: (eventId: string) =>
-      api.post(`/api/v1/agent-turns/${eventId}/stop`, { body: {}, schema: AgentTurnStopResponse }),
+/** `POST /api/v1/agent-turns/:eventId/stop` (D-09): the server decides who may stop; 409 `turn_done` = already over. */
+export function stopAgentTurn(eventId: string): Promise<AgentTurnStopResponse> {
+  return api.post(`/api/v1/agent-turns/${encodeURIComponent(eventId)}/stop`, {
+    body: {},
+    schema: AgentTurnStopResponseSchema,
   });
+}
+
+/** The turn a Stop targets, and the agent's name for its words ("Stop Nova", "Nova stopped."). */
+export interface TurnStopTarget {
+  eventId: string;
+  conversationId: string;
+  /** null = the conversation's main list. */
+  threadRootId: string | null;
+  agentName: string;
+}
+
+/** `pending` while the POST runs, `stopped` once it answered, `done` when the turn had already finished (409). */
+export type TurnStopPhase = "pending" | "stopped" | "done";
+export interface TurnStopEntry extends TurnStopTarget {
+  phase: TurnStopPhase;
+  at: number;
+}
+export type TurnStops = Readonly<Record<string, TurnStopEntry>>;
+
+/** How long "Stopped" stays in the line after a stop (UI-SPEC § 5.3). */
+export const TURN_STOPPED_SHOWN_MS = 3_000;
+/** A stopped or finished turn stays hidden this long, so a late typing ping or activity frame never brings it back. */
+const TURN_STOP_KEEP_MS = 10 * 60_000;
+
+/** Pure: whether a turn's typing and live row must hide (it stopped, or it had already finished). */
+export const turnEnded = (stops: TurnStops | undefined, eventId: string | null | undefined): boolean => {
+  const phase = eventId ? stops?.[eventId]?.phase : undefined;
+  return phase === "stopped" || phase === "done";
+};
+
+/** Pure: whether a stop entry still shows (Stopping…, or Stopped for its 3 s). */
+export const turnStopShown = (e: TurnStopEntry, now: number): boolean =>
+  e.phase === "pending" || (e.phase === "stopped" && now - e.at < TURN_STOPPED_SHOWN_MS);
+
+/** Writes (or removes) one turn's stop state; old entries are pruned on the way. */
+export function putTurnStop(
+  qc: QueryClient,
+  entry: TurnStopEntry | { eventId: string; remove: true },
+  now: number = Date.now(),
+): void {
+  qc.setQueryData<TurnStops>(agentKeys.turnStops, (prev) => {
+    const next: Record<string, TurnStopEntry> = {};
+    for (const [id, e] of Object.entries(prev ?? {})) {
+      if (e.phase === "pending" || now - e.at < TURN_STOP_KEEP_MS) next[id] = e;
+    }
+    if ("remove" in entry) delete next[entry.eventId];
+    else next[entry.eventId] = entry;
+    return next;
+  });
+}
+
+/**
+ * Stop's mutation (D-09, A3; UI-SPEC § 5.3) with its state in the query cache and its callbacks in the mutation's own
+ * options: the server's `agent.turn_stopped` can remove the typer (and the button) before the HTTP answer, and callbacks
+ * passed to `mutate()` are dropped once their observer unmounts (the task Stop's 07.17.1.1.2-10 rule). One POST per
+ * press and no optimistic clear: `pending` only disables the button; 200 = stopped (also when someone else stopped it
+ * first); 409 = it had already finished, cleared silently (N2); anything else toasts and the button returns.
+ */
+export function turnStopMutation(
+  qc: QueryClient,
+  target: TurnStopTarget,
+  notify: (text: string) => void = (text) => toast.error(text),
+  stop: (eventId: string) => Promise<AgentTurnStopResponse> = stopAgentTurn,
+): UseMutationOptions<AgentTurnStopResponse, unknown, void> {
+  return {
+    mutationKey: ["agent-turns", target.eventId, "stop"],
+    mutationFn: () => stop(target.eventId),
+    onMutate: () => putTurnStop(qc, { ...target, phase: "pending", at: Date.now() }),
+    onSuccess: () => putTurnStop(qc, { ...target, phase: "stopped", at: Date.now() }),
+    onError: (err) => {
+      if (isApiError(err, 409)) {
+        putTurnStop(qc, { ...target, phase: "done", at: Date.now() });
+        return;
+      }
+      putTurnStop(qc, { eventId: target.eventId, remove: true });
+      notify(`Couldn't stop ${target.agentName}. Try again.`);
+    },
+  };
+}
+
+/** Stop one running turn (`turnStopMutation`). */
+export function useStopTurn(target: TurnStopTarget) {
+  const qc = useQueryClient();
+  return useMutation(turnStopMutation(qc, target));
+}
+
+/**
+ * This browser's stop presses as React state. Re-renders when a "Stopped" passes its 3 s, so the line goes without any
+ * new event.
+ */
+export function useTurnStops(): TurnStops {
+  const { data } = useQuery({
+    queryKey: agentKeys.turnStops,
+    queryFn: () => ({}) as TurnStops,
+    enabled: false,
+    initialData: {} as TurnStops,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const [, setTick] = useState(0);
+  const now = Date.now();
+  let next: number | null = null;
+  for (const e of Object.values(data)) {
+    if (e.phase !== "stopped") continue;
+    const end = e.at + TURN_STOPPED_SHOWN_MS;
+    if (end > now && (next === null || end < next)) next = end;
+  }
+  useEffect(() => {
+    if (next === null) return;
+    const t = window.setTimeout(() => setTick((n) => n + 1), Math.max(0, next - Date.now()) + 50);
+    return () => window.clearTimeout(t);
+  }, [next]);
+  return data;
 }
 
 /**
@@ -384,6 +498,8 @@ export function useOrigins(messageIds: readonly string[]) {
       }
       return origins;
     },
+    // A new live message changes the id set: the names already known stay on screen while the next lookup runs.
+    placeholderData: (prev) => prev,
     retry: retryUnlessClientError,
     staleTime: 60_000,
   });

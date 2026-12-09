@@ -2,6 +2,7 @@
 
 import {
   type AgentChatSummary,
+  type AgentTurnStoppedEvent,
   type AgentTypingEvent,
   type Attachment,
   agentChatEmojiGlyph,
@@ -21,7 +22,8 @@ import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useLiveActivity } from "@/components/browser/bot-activity";
+import { canStopTurn } from "@/components/agent/model";
+import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -37,6 +39,7 @@ import {
   applyTurnActivity,
   bumpDmLatest,
   chatKeys,
+  finishTurnActivity,
   markConversationUnread,
   markDmRead,
   postMessage,
@@ -56,7 +59,7 @@ import { MessageList, type PendingMessage } from "./message-list";
 import { MessageUnavailable } from "./message-unavailable";
 import { PinnedSheet } from "./pinned-sheet";
 import { PrincipalAvatar } from "./principal-avatar";
-import { TypingIndicator, useTypers } from "./typing";
+import { agentTyper, type Typer, TypingIndicator, useTypers } from "./typing";
 import { useOrgDirectory } from "./use-chat-directory";
 import { useCentreOnce, usePermalinkWindow, useWindowPaging } from "./use-permalink-window";
 import { useReadCursor } from "./use-read-cursor";
@@ -84,6 +87,8 @@ export interface ChatBodyContext {
   latestMessageId: string | null;
   pinsCount: number;
   openPins: () => void;
+  /** Who is typing (07.23-32): an agent's running turn drives the header's "Working… · Stop" (§ 5.3). */
+  typers: readonly Typer[];
 }
 
 /** Where the body renders: a page column, the right dock or a window (plan 30); it changes gutters and the intro only. */
@@ -128,6 +133,12 @@ export interface DirectChatBodyProps {
   autoFocus?: boolean;
   /** Attributes of the outer element (`data-testid`, `data-*`). */
   rootProps?: Record<`data-${string}`, string | undefined>;
+  /**
+   * The surface's header carries Stop (the Agent section, the dock, the window: `ctx.typers`), so the typing line and
+   * the live rows offer none (one Stop per surface, UI-SPEC § 5.3). Otherwise the person who started a turn stops it
+   * from there (§ 8).
+   */
+  stopInHeader?: boolean;
 }
 
 export function DirectChatBody({
@@ -151,6 +162,7 @@ export function DirectChatBody({
   onLost,
   autoFocus = true,
   rootProps,
+  stopInHeader = false,
 }: DirectChatBodyProps) {
   const qc = useQueryClient();
   const router = useRouter();
@@ -179,7 +191,7 @@ export function DirectChatBody({
   const messages = useMessages(conversationId, !lost);
   const pins = usePins(conversationId, !lost);
   const [pinsOpen, setPinsOpen] = useState(false);
-  const { typers, touch, clear } = useTypers();
+  const { typers, touch, clear, stopTurn } = useTypers();
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
@@ -208,8 +220,15 @@ export function DirectChatBody({
         return;
       }
       if (frame.type === EphemeralTypes.agentTyping) {
-        const d = frame.data as AgentTypingEvent;
-        touch({ kind: "agent", id: d.agentId, name: d.displayName, threadRootId: null });
+        // Private chats are flat: the typer is at the conversation level whatever the frame says.
+        touch({ ...agentTyper(frame.data as AgentTypingEvent), threadRootId: null });
+        return;
+      }
+      // 07.23 D-09: a stopped turn's typing and live activity go at once, for every reader.
+      if (frame.type === EphemeralTypes.agentTurnStopped) {
+        const d = frame.data as AgentTurnStoppedEvent;
+        stopTurn(d.eventId);
+        finishTurnActivity(qc, conversationId, d.eventId);
       }
       return;
     }
@@ -375,11 +394,23 @@ export function DirectChatBody({
   }
 
   const canDrop = canAttach && filesConfig.data?.enabled === true;
+  // § 8: in a private chat only the person who started the turn stops it here (the server decides again).
+  const liveRows = detached ? [] : live;
+  const liveStop = stopInHeader ? undefined : (row: LiveActivityRow) => canStopTurn(row, { meId: me.id });
+  const typingStop = stopInHeader
+    ? undefined
+    : {
+        conversationId,
+        threadRootId: null,
+        canStop: (t: Typer) => canStopTurn(t, { meId: me.id }),
+        onLiveRow: new Set(liveRows.map((r) => r.eventId)),
+      };
   const ctx: ChatBodyContext = {
     lastSeq,
     latestMessageId: messages.data?.messages.at(-1)?.id ?? null,
     pinsCount: pins.data?.pins.length ?? 0,
     openPins: () => setPinsOpen(true),
+    typers,
   };
   const gutter = GUTTER[variant];
 
@@ -447,7 +478,8 @@ export function DirectChatBody({
                       canUnpinAny
                       dividerAfterSeq={reading.dividerAfterSeq}
                       onMarkUnread={markUnreadFrom}
-                      live={detached ? [] : live}
+                      live={liveRows}
+                      {...(liveStop ? { liveStop } : {})}
                     />
                     {loadingNewer ? (
                       <div className="flex justify-center py-3 text-muted-foreground">
@@ -460,7 +492,7 @@ export function DirectChatBody({
               {detached ? <JumpToLatest newCount={win.newCount} onJump={jumpToLatest} /> : null}
             </div>
 
-            <TypingIndicator typers={typers} />
+            <TypingIndicator typers={typers} {...(typingStop ? { stop: typingStop } : {})} />
             <div className={cn("shrink-0 pb-[max(env(safe-area-inset-bottom),12px)]", gutter)}>
               {inactiveLine ? (
                 inactiveLine
@@ -707,6 +739,7 @@ export function PrivateBotChatView({
       {...(onLost ? { onLost } : {})}
       {...(autoFocus !== undefined ? { autoFocus } : {})}
       {...(rootProps ? { rootProps } : {})}
+      stopInHeader={inSection}
     />
   );
 }
