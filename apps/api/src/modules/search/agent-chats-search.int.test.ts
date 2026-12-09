@@ -32,6 +32,8 @@ let admin: TestClient;
 let sam: TestClient;
 let alex: TestClient;
 let eve: TestClient;
+let orgId: string;
+let samId: string;
 let nova: string;
 let novaDm: string;
 let orion: string;
@@ -92,8 +94,9 @@ beforeAll(async () => {
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   admin = new TestClient(stack.baseUrl);
-  await ok(admin.request("POST", "/api/v1/setup", { token: TEST_SETUP_TOKEN, ...ADMIN }));
-  [sam] = await joinAs("sam@example.test", "Sam Lee");
+  orgId = (await ok(admin.request("POST", "/api/v1/setup", { token: TEST_SETUP_TOKEN, ...ADMIN })))
+    .organization.id;
+  [sam, samId] = await joinAs("sam@example.test", "Sam Lee");
   [alex] = await joinAs("alex@example.test", "Alex Kim");
   ({ id: nova, dmId: novaDm } = await personalAgent(sam, "Nova"));
   ({ id: orion } = await personalAgent(sam, "Orion"));
@@ -265,5 +268,103 @@ describe("snippetRanges: marked snippets become plain text and UTF-16 ranges (R1
   it("at most 20 ranges", () => {
     const { ranges } = snippetRanges(Array.from({ length: 25 }, () => `${S}a${E}`).join(" "));
     expect(ranges).toHaveLength(20);
+  });
+});
+
+describe("Task 2: agent chats in the global search and the ⌘K overview, for their owner only (D-05, UI-SPEC § 9.3)", () => {
+  const searchMessages = (as: TestClient, params: Record<string, string>) =>
+    ok(as.request("GET", `/api/v1/search/messages?${qs(params)}`));
+  const overview = (as: TestClient, q: string) => ok(as.request("GET", `/api/v1/search?${qs({ q })}`));
+
+  it("the owner's message results include agent chat hits, kind agent_chat, labelled with the chat title", async () => {
+    const res = await searchMessages(sam, { q: "acme" });
+    const hits = res.hits as Json[];
+    const byId = new Map(hits.map((h) => [h.messageId as string, h]));
+    expect(byId.get(supplierLine)?.conversation).toMatchObject({
+      id: supplier,
+      kind: "agent_chat",
+      label: "Supplier contract",
+      archived: false,
+    });
+    // The owner's archive is flagged, as the conversation's own archive is.
+    expect(byId.get(launchLine)?.conversation).toMatchObject({
+      id: launch,
+      kind: "agent_chat",
+      label: "Q1 launch plan",
+      archived: true,
+    });
+    expect(byId.get(orionLine)?.conversation).toMatchObject({ kind: "agent_chat", label: "Launch budget" });
+    // The DM keeps the DM's kind and name.
+    expect(byId.get(dmLine)?.conversation).toMatchObject({ id: novaDm, kind: "dm", label: "Nova" });
+    // Scoped to one chat with `in`.
+    const scoped = await searchMessages(sam, { q: "acme", in: supplier });
+    expect((scoped.hits as Json[]).map((h) => h.messageId)).toEqual([supplierLine]);
+    // The overview carries them too.
+    const top = await overview(sam, "acme");
+    expect((top.messages as Json[]).map((h) => h.messageId)).toContain(supplierLine);
+  });
+
+  it("the overview lists the owner's agent chats whose title matches, with the agent's name", async () => {
+    const res = await overview(sam, "supplier");
+    expect(res.agentChats).toEqual([
+      {
+        chat: expect.objectContaining({
+          id: supplier,
+          agentId: nova,
+          title: "Supplier contract",
+          archived: false,
+        }),
+        agentName: "Nova",
+      },
+    ]);
+  });
+
+  it("archived chats are included and flagged, across all the owner's agents, newest activity first", async () => {
+    const res = await overview(sam, "launch");
+    const rows = res.agentChats as Json[];
+    expect(rows.map((r) => r.chat.id)).toEqual([orionChat, launch]);
+    expect(rows.map((r) => r.agentName)).toEqual(["Orion", "Nova"]);
+    expect(rows[1]?.chat.archived).toBe(true);
+  });
+
+  it("at most 5, newest activity first", async () => {
+    for (let i = 0; i < 7; i++) {
+      const id = randomUUID();
+      await su.query(
+        `insert into app.conversations (id, organization_id, kind, visibility, layout, created_by)
+         values ($1, $2, 'agent_chat', 'private', 'text', $3)`,
+        [id, orgId, samId],
+      );
+      await su.query(
+        `insert into app.agent_chats (conversation_id, organization_id, agent_id, owner_user_id, title, title_source,
+           emoji, origin_kind, last_activity_at)
+         values ($1, $2, $3, $4, $5, 'auto', 'chat', 'human', now() - make_interval(mins => $6))`,
+        [id, orgId, nova, samId, `Retro notes ${i}`, i],
+      );
+      await su.query(
+        `insert into app.conversation_members (conversation_id, organization_id, member_kind, member_id, role, created_at)
+         values ($1, $2, 'user', $3, 'owner', now()), ($1, $2, 'agent', $4, 'member', now() + interval '1 microsecond')`,
+        [id, orgId, samId, nova],
+      );
+    }
+    const rows = (await overview(sam, "retro")).agentChats as Json[];
+    expect(rows.map((r) => r.chat.title)).toEqual([0, 1, 2, 3, 4].map((i) => `Retro notes ${i}`));
+  });
+
+  it("another member, the admin and another organization never get an agent chat or its message", async () => {
+    for (const as of [alex, admin, eve]) {
+      for (const q of ["acme", "supplier", "launch", "retro"]) {
+        const top = await overview(as, q);
+        expect(top.agentChats ?? []).toEqual([]);
+        const list = await searchMessages(as, { q });
+        const text = JSON.stringify([top, list]);
+        for (const id of [supplier, launch, orionChat, novaDm, supplierLine, launchLine, orionLine, dmLine]) {
+          expect(text).not.toContain(id);
+        }
+        expect(text).not.toContain("Supplier contract");
+      }
+      const scoped = await searchMessages(as, { q: "acme", in: supplier });
+      expect(scoped.hits).toEqual([]);
+    }
   });
 });
