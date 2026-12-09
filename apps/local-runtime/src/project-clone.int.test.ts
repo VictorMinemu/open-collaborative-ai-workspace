@@ -5,7 +5,7 @@
 // internet, and nothing touches the machine's real git configuration.
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -24,7 +24,7 @@ import type { ProjectCreatePayload } from "@ocw/contracts";
 import type { EgressDecision } from "@ocw/egress-policy";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectRegistry } from "./config.js";
-import { type CloneDeps, cloneIntoTemp } from "./project-clone.js";
+import { type CloneDeps, cloneIntoTemp, gitVersionSupportsClone } from "./project-clone.js";
 import { createProjectFolder, ProjectCreateError } from "./project-create.js";
 
 const dirs: string[] = [];
@@ -236,6 +236,10 @@ beforeAll(async () => {
   projects = tempDir("ocw-clonefx-repos-");
   mkdirSync(join(projects, "acme"));
   bareRepo(projects, "acme/site.git", [{ "README.md": "# Site\n" }, { "index.html": "<h1>Site</h1>\n" }]);
+  // ~1 MiB of incompressible blobs, served slowly, for the size watchdog.
+  bareRepo(projects, "acme/big.git", [
+    Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`blob-${i}.bin`, randomBytes(64 * 1024)])),
+  ]);
   server = await startGitServer(projects, {
     key: readFileSync(keyFile, "utf8"),
     cert: readFileSync(caFile, "utf8"),
@@ -390,5 +394,128 @@ describe("TRACER: a public repository from an allowed site lands in the team fol
     ).catch((e: unknown) => e);
     expect(codeOf(err)).toBe("clone_refused");
     expect(server.requests).toEqual([]);
+  });
+});
+
+/** Clones `path` from the local server straight into a fresh temp folder; the code it failed with, or "ok". */
+async function cloneCode(
+  path: string,
+  over: Partial<{ deadlineMs: number; maxBytes: number }> = {},
+  deps: Partial<CloneDeps> = {},
+): Promise<{ code: string; tmp: string; ms: number }> {
+  const tmp = tempDir("ocw-clonetmp-");
+  const started = Date.now();
+  const code = await cloneIntoTemp(
+    {
+      url: `${base}${path}`,
+      allowedHosts: ["git.test"],
+      tmpDir: tmp,
+      deadlineMs: over.deadlineMs ?? 30_000,
+      maxBytes: over.maxBytes ?? 64 * 1024 ** 2,
+    },
+    testDeps(deps),
+  ).then(
+    () => "ok",
+    (e: unknown) => codeOf(e),
+  );
+  return { code, tmp, ms: Date.now() - started };
+}
+
+describe("the server's own git credentials never reach a member's copy (Pitfall 3, falsification)", () => {
+  it("ignores ~/.netrc, NETRC, a global credential helper with stored credentials and insteadOf rewrites", async () => {
+    const home = tempDir("ocw-clonefx-hostile-");
+    writeFileSync(join(home, ".netrc"), "machine git.test login u password p\n", { mode: 0o600 });
+    writeFileSync(join(home, ".git-credentials"), `https://u:p@git.test:${server.port}\n`, { mode: 0o600 });
+    const globalConfig = join(home, "global.gitconfig");
+    writeFileSync(
+      globalConfig,
+      [
+        "[credential]",
+        `  helper = store --file=${join(home, ".git-credentials")}`,
+        "[http]",
+        "  sslVerify = false",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(join(home, ".gitconfig"), `[include]\n  path = ${globalConfig}\n`);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_CONFIG_HOME", home);
+    vi.stubEnv("NETRC", join(home, ".netrc"));
+    vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+    vi.stubEnv("GIT_ASKPASS", "/bin/echo");
+    vi.stubEnv("GIT_SSL_NO_VERIFY", "1");
+
+    const priv = await cloneCode("/private/repo.git");
+    expect(priv.code).toBe("clone_auth_required");
+    expect(existsSync(priv.tmp)).toBe(false);
+    expect(server.requests.length).toBeGreaterThan(0);
+    // The falsification: the server recorded no Authorization header on any request.
+    expect(server.requests.map((r) => r.authorization)).toEqual(server.requests.map(() => undefined));
+
+    // A rewrite to another host in the same global config never applies either.
+    writeFileSync(
+      globalConfig,
+      `[url "https://evil.test/"]\n  insteadOf = https://git.test:${server.port}/\n`,
+      { flag: "a" },
+    );
+    server.requests.length = 0;
+    asked.length = 0;
+    const pub = await cloneCode("/acme/site.git");
+    expect(pub.code).toBe("ok");
+    expect(asked).toEqual(["git.test"]); // the insteadOf rewrite to evil.test never applied
+    expect(server.requests.every((r) => r.authorization === undefined)).toBe(true);
+  });
+});
+
+describe("redirects, missing and private repositories, size and time end with fixed codes (Pitfall 6)", () => {
+  it("a redirect ends clone_redirect and the other host is never contacted", async () => {
+    asked.length = 0;
+    const r = await cloneCode("/moved/repo.git");
+    expect(r.code).toBe("clone_redirect");
+    expect(asked).toEqual(["git.test"]);
+    expect(server.requests).toHaveLength(1);
+    expect(existsSync(r.tmp)).toBe(false);
+  });
+
+  it("a missing repository ends clone_not_found", async () => {
+    const r = await cloneCode("/acme/missing.git");
+    expect(r.code).toBe("clone_not_found");
+    expect(existsSync(r.tmp)).toBe(false);
+  });
+
+  it("a copy past the size cap is killed mid-transfer and removed: clone_too_large", async () => {
+    const r = await cloneCode("/acme/big.git", { maxBytes: 64 * 1024 }, { pollMs: 100 });
+    expect(r.code).toBe("clone_too_large");
+    expect(existsSync(r.tmp)).toBe(false);
+    // Served at ~200 KB/s, the whole pack takes about 5 s: the watchdog stopped it well before.
+    expect(r.ms).toBeLessThan(4_000);
+  });
+
+  it("a finished copy over the cap is still refused (measured once more after git ends)", async () => {
+    const r = await cloneCode("/acme/site.git", { maxBytes: 1024 }, { pollMs: 60_000 });
+    expect(r.code).toBe("clone_too_large");
+    expect(existsSync(r.tmp)).toBe(false);
+  });
+
+  it("a server that stalls after its headers ends clone_timeout at the deadline, folder removed", async () => {
+    const r = await cloneCode("/stall/repo.git", { deadlineMs: 2_000 });
+    expect(r.code).toBe("clone_timeout");
+    expect(r.ms).toBeGreaterThanOrEqual(1_900);
+    expect(r.ms).toBeLessThan(10_000);
+    expect(existsSync(r.tmp)).toBe(false);
+  });
+});
+
+describe("gitVersionSupportsClone (Pitfall 6)", () => {
+  it("needs git 2.45.1 or newer", () => {
+    expect(gitVersionSupportsClone("git version 2.45.1")).toBe(true);
+    expect(gitVersionSupportsClone("git version 2.44.0")).toBe(false);
+    expect(gitVersionSupportsClone("git version 2.45.0")).toBe(false);
+    expect(gitVersionSupportsClone("git version 2.54.0 (Apple Git-157)")).toBe(true);
+    expect(gitVersionSupportsClone("git version 3.0.0")).toBe(true);
+    expect(gitVersionSupportsClone("git version 2.100.0.windows.1")).toBe(true);
+    expect(gitVersionSupportsClone("garbage")).toBe(false);
+    expect(gitVersionSupportsClone("")).toBe(false);
+    expect(gitVersionSupportsClone(null)).toBe(false);
   });
 });
