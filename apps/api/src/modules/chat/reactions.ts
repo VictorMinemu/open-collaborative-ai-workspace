@@ -13,6 +13,7 @@ import { type App, authOf, tenant } from "../../core";
 import { conflict, gone, notFound } from "../../lib/errors";
 import { channelResource } from "../organization";
 import type { ChatRouteCtx } from "./index";
+import { MESSAGE_ACTION_KINDS } from "./readable-kinds";
 import { convTopic, type MessageRow } from "./service";
 
 /**
@@ -87,12 +88,13 @@ export function registerReactionRoutes(app: App, ctx: ChatRouteCtx): void {
   /**
    * The message, locked for the rest of the transaction, once the caller may react to it: readable (hidden =
    * missing = 404), not archived (410), `channel.post` decided by the resolver (member, not archived), not a
-   * tombstone (409).
+   * tombstone (409). An agent chat's owner reacts there like in the DM (07.23 D-02).
    */
   async function reactable(req: FastifyRequest, tx: Tx, id: string): Promise<MessageRow> {
     const [message] = await tx.select().from(messages).where(eq(messages.id, id)).limit(1).for("update");
     if (!message) throw notFound(NOT_FOUND);
     const { conv, facts } = await access.readable(req, tx, message.conversationId, {
+      kinds: MESSAGE_ACTION_KINDS,
       notFoundMessage: NOT_FOUND,
     });
     if (conv.archivedAt) throw gone("This conversation is archived", "channel_archived");

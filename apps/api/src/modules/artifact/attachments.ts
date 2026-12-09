@@ -15,7 +15,8 @@ import { and, eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict, gone, HttpError, notFound } from "../../lib/errors";
-import type { ConversationAccess, ReadableKind } from "../chat/access";
+import type { ConversationAccess } from "../chat/access";
+import { AGENT_POSTABLE_KINDS, type ReadableKind } from "../chat/readable-kinds";
 import { AuthzDeniedError, channelResource, createPermissionService } from "../organization";
 import { dispositionFor } from "./disposition";
 import { type AttachmentRow, toAttachment } from "./model";
@@ -72,11 +73,12 @@ const hidden = () => notFound("Attachment not found");
 const NO_STORE = "private, no-store";
 
 /**
- * Attachments live in channels, DMs, groups and (05-12) the owner's AI chats. `ai_chat` is never a default readable
- * kind (P-03): asking for it here keeps an AI chat's files exactly as private as the chat (its owner only, admins
- * included in the hidden-as-404 rule).
+ * Attachments live wherever an agent may post (P-10): channels and the flat kinds (`isFlatKind`: DMs, groups, (05-12)
+ * the owner's AI chats and (07.23 D-02) agent chats). `ai_chat` and `agent_chat` are never default readable kinds
+ * (P-03): asking for them here keeps their files exactly as private as the chat (its owner only, admins included in
+ * the hidden-as-404 rule).
  */
-const KINDS: readonly ReadableKind[] = ["channel", "dm", "group", "ai_chat"];
+const KINDS: readonly ReadableKind[] = AGENT_POSTABLE_KINDS;
 
 async function loadRow(tx: Tx, id: string): Promise<AttachmentRow | null> {
   const [row] = await tx.select().from(attachments).where(eq(attachments.id, id)).limit(1);

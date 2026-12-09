@@ -16,6 +16,7 @@ import { type App, authOf, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import { type Directory, loadDirectory } from "./directory";
 import type { ChatRouteCtx } from "./index";
+import { MESSAGE_ACTION_KINDS } from "./readable-kinds";
 import { hydrateViewer, iso, replyParticipantsFor, toMessage } from "./service";
 
 /**
@@ -123,11 +124,14 @@ export function registerSaveRoutes(app: App, ctx: ChatRouteCtx): void {
   const { core, deps, access } = ctx;
   const tags = ["chat"];
 
-  /** The message once the caller may read its conversation (hidden = missing = 404). */
+  /** The message once the caller may read its conversation (hidden = missing = 404); agent chats too (07.23 D-02). */
   async function readableMessage(req: FastifyRequest, tx: Tx, id: string) {
     const [row] = await tx.select().from(messages).where(eq(messages.id, id)).limit(1);
     if (!row) throw notFound(NOT_FOUND);
-    await access.readable(req, tx, row.conversationId, { notFoundMessage: NOT_FOUND });
+    await access.readable(req, tx, row.conversationId, {
+      kinds: MESSAGE_ACTION_KINDS,
+      notFoundMessage: NOT_FOUND,
+    });
     return row;
   }
 
@@ -189,8 +193,13 @@ export function registerSaveRoutes(app: App, ctx: ChatRouteCtx): void {
       core.db.withTenant(tenant(req), async (tx) => {
         const me = authOf(req).userId;
         const after = req.query.cursor ? decodeCursor(req.query.cursor) : null;
-        // P-03: the resolver decides every readable conversation; SQL only narrows the member's own saves to them.
-        const readable = await access.readableIds(tx, me, { includeArchived: true });
+        // P-03: the resolver decides every readable conversation; SQL only narrows the member's own saves to them. A
+        // saved message of an agent chat (07.23 D-02) is listed because its owner saved it; the list holds nothing else
+        // of their agent chats.
+        const readable = await access.readableIds(tx, me, {
+          includeArchived: true,
+          kinds: MESSAGE_ACTION_KINDS,
+        });
         markDecided(req);
         if (readable.length === 0) return { items: [], nextCursor: null };
         const rows = await tx
