@@ -667,6 +667,9 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
                 modelId,
                 unitId: personal ? row.unitId : (target?.id ?? null),
                 ownerUserId: personal || body.ownerUserId === undefined ? row.ownerUserId : body.ownerUserId,
+                // 07.23 (D-08, R11): a key of the closed palette (the schema refuses anything else, null included),
+                // under the same gate as every other field (`bot.configure`: a personal agent's owner only).
+                color: body.color ?? row.color,
               };
               const changed = (Object.keys(next) as Array<keyof typeof next>).filter(
                 (k) => next[k] !== row[k],

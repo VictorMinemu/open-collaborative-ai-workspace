@@ -4,7 +4,8 @@ import { fromNodeHeaders } from "better-auth/node";
 import { asc, eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { App, AuthContext } from "../../core";
-import { authOf } from "../../core";
+import { authOf, tenant } from "../../core";
+import { personalAgentsSummary } from "../agent";
 import type { AuditService } from "../audit";
 import { createPermissionService } from "../organization";
 import type { RealtimeService } from "../realtime";
@@ -182,6 +183,15 @@ export function registerIdentityRoutes(app: App, deps: IdentityRouteDeps) {
       preHandler: [identity.requireUser, perms.requirePermission("org.read")],
       schema: { tags: ["identity"], response: { 200: MeResponse } },
     },
-    (req) => identity.me(authOf(req)),
+    async (req) => {
+      const auth = authOf(req);
+      const me = await identity.me(auth);
+      // 07.23 (D-01, R1): the caller's personal agents in one line, so the Agent entry is decided on first paint.
+      // `me()` reads the auth plane; the summary reads tenant data, so it runs in the caller's tenant transaction.
+      const personalAgents = await deps.db.withTenant(tenant(req), (tx) =>
+        personalAgentsSummary(tx, perms, auth),
+      );
+      return { ...me, personalAgents };
+    },
   );
 }
