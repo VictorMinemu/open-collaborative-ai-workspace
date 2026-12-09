@@ -19,6 +19,9 @@ export const NotificationKind = z.enum([
   "card_updated",
   // Phase 07.17 (D-07, PD-14): a team or department the reader is in was @mentioned in a channel they read.
   "team_mention",
+  // Phase 07.23 (D-13): the first message of a chat a personal agent opened for its owner (by `ocw_chat_open` or an
+  // automation's "a new chat each run"). Later messages there follow the DM rules.
+  "agent_chat_opened",
 ]);
 export type NotificationKind = z.infer<typeof NotificationKind>;
 
@@ -37,10 +40,20 @@ export const NOTIFICATION_KIND_RANK: Record<NotificationKind, number> = {
   thread_reply: 1,
   ai_chat_shared: 7,
   card_updated: 0,
+  /** 07.23 (D-13): like a DM (the chat has the owner and the bot only). */
+  agent_chat_opened: 5,
 };
 
 /** Kinds that count toward a conversation's `mentionCount`. */
-export const MENTION_KINDS = ["mention", "channel", "here", "dm", "group_dm", "team_mention"] as const;
+export const MENTION_KINDS = [
+  "mention",
+  "channel",
+  "here",
+  "dm",
+  "group_dm",
+  "team_mention",
+  "agent_chat_opened",
+] as const;
 
 /** Unread and mention counts are capped here (UI shows "99+"). */
 export const UNREAD_CAP = 100;
@@ -197,6 +210,9 @@ export type NotifyEvent = NotificationKind | "message";
  * A bot's reply in a bot DM (`actorKind: "agent"` in a DM) is an answer the member asked for, not someone reaching
  * out: it counts as a plain message and the DM's `default` means "mentions", so it pops only when the reply
  * @mentions the member or the member set that DM to "all" (04-09 open item). The row still reaches the inbox.
+ *
+ * 07.23 (D-13): `agent_chat_opened` is mention-like even from a bot: the agent reaching out with a chat it opened, not
+ * an answer. It pops at "all" or "mentions", so at the bot DM's `default` too; "nothing", mute and DND still win.
  */
 export function decideNotify(i: {
   event: NotifyEvent;

@@ -7,7 +7,9 @@ import {
   AgentChannelEventTypes,
   AgentChannelPoolHealthReport,
   AgentChannelRuntimeHealReport,
+  AgentChannelTyping,
   AgentMentionEvent,
+  AgentTurnStopCellEvent,
   AgentWorkSessionEvent,
   ATTACHMENT_READ_LIMITS,
   ATTACHMENT_READ_SENTENCES,
@@ -429,5 +431,38 @@ describe("pool keep-alive and runtime heal (07.13.1.1.1 D-03, D-05, D-06)", () =
         detail: "Agent creation no longer owns its originally observed target",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("turn stop and typing turn id (07.23 D-09, D-17)", () => {
+  const CONV = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e";
+
+  it("the stop frame is its own cell event type, distinct from every other", () => {
+    expect(AgentChannelEventTypes.turnStop).toBe("agent.turn_stop.v1");
+    const values = Object.values(AgentChannelEventTypes);
+    expect(values.filter((v) => v === "agent.turn_stop.v1")).toHaveLength(1);
+    expect(new Set(values).size).toBe(values.length);
+  });
+
+  it("the stop frame carries ids only: the stopped turn and its agent", () => {
+    const frame = { eventId: EVENT, agentId: AGENT };
+    expect(AgentTurnStopCellEvent.parse(frame)).toEqual(frame);
+    for (const missing of ["eventId", "agentId"] as const) {
+      const { [missing]: _, ...rest } = frame;
+      expect(AgentTurnStopCellEvent.safeParse(rest).success, missing).toBe(false);
+    }
+    expect(AgentTurnStopCellEvent.safeParse({ ...frame, eventId: "turn-1" }).success).toBe(false);
+    expect(AgentTurnStopCellEvent.safeParse({ ...frame, agentId: "nova" }).success).toBe(false);
+    expect(AgentTurnStopCellEvent.safeParse({ ...frame, reason: "stopped by Ana" }).success).toBe(false);
+    expect(AgentTurnStopCellEvent.safeParse({ ...frame, conversationId: CONV }).success).toBe(false);
+  });
+
+  it("typing may name the turn it belongs to; older plugins send none", () => {
+    const body = { agentId: AGENT, conversationId: CONV, typing: true };
+    expect(AgentChannelTyping.parse(body)).toEqual(body);
+    expect(AgentChannelTyping.parse({ agentId: AGENT, conversationId: CONV })).toEqual(body);
+    expect(AgentChannelTyping.parse({ ...body, eventId: EVENT })).toEqual({ ...body, eventId: EVENT });
+    expect(AgentChannelTyping.safeParse({ ...body, eventId: "turn-1" }).success).toBe(false);
+    expect(AgentChannelTyping.safeParse({ ...body, eventId: null }).success).toBe(false);
   });
 });

@@ -868,8 +868,16 @@ describe("Phase 6 Agent Cards, message fields, event types and notification kind
     expect(NotificationKind.options).toEqual(expect.arrayContaining(["ai_chat_shared", "card_updated"]));
     expect(NOTIFICATION_KIND_RANK.ai_chat_shared).toBe(7);
     expect(NOTIFICATION_KIND_RANK.card_updated).toBe(0);
-    // 07.17 (PD-14) appends team_mention; the earlier kinds are unchanged.
-    expect(MENTION_KINDS).toEqual(["mention", "channel", "here", "dm", "group_dm", "team_mention"]);
+    // 07.17 (PD-14) appends team_mention, 07.23 (D-13) agent_chat_opened; the earlier kinds are unchanged.
+    expect(MENTION_KINDS).toEqual([
+      "mention",
+      "channel",
+      "here",
+      "dm",
+      "group_dm",
+      "team_mention",
+      "agent_chat_opened",
+    ]);
   });
 });
 

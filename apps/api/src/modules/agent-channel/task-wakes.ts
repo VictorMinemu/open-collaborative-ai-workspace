@@ -1,5 +1,6 @@
 import {
   AgentChannelEventTypes,
+  type AgentChannelTurnDone,
   type AgentTaskEvent,
   BOT_TASK_LIMITS,
   type BotTaskWaitKind,
@@ -550,7 +551,7 @@ const GAP_MS = BOT_TASK_LIMITS.minGapSeconds * 1_000;
  */
 export async function taskTurnDone(
   core: Core,
-  p: { organizationId: string; eventId: string; agentId: string; outcome: "replied" | "failed" },
+  p: { organizationId: string; eventId: string; agentId: string; outcome: AgentChannelTurnDone["outcome"] },
 ): Promise<void> {
   await core.db.withTenant({ organizationId: p.organizationId, userId: null }, async (tx) => {
     const [turn] = await tx
