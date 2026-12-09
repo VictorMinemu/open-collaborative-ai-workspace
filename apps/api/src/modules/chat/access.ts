@@ -10,6 +10,7 @@ import {
   createPermissionService,
   orgResource,
 } from "../organization";
+import type { ReadableKind } from "./readable-kinds";
 import { type AiAccess, aiAccessSql, type ConversationRow, channelFacts, getConversation } from "./service";
 
 /**
@@ -29,8 +30,11 @@ import { type AiAccess, aiAccessSql, type ConversationRow, channelFacts, getConv
  * see an AI chat. Phase 07.23 (D-02, Pitfall 11): `agent_chat` is opt-in the same way — the Agent section, search,
  * notifications, the `conv:` topic, the message routes and attachments ask for it explicitly — so the Chat section's
  * lists never see a person's agent chats. An agent chat is judged like the DM (facts kind `dm`: private, members only).
+ * The kinds and the subsets the surfaces ask for live in `readable-kinds.ts` (a leaf, so `artifact` and `notification`
+ * read them without an import cycle).
  */
-export type ReadableKind = "channel" | "dm" | "group" | "ai_chat" | "agent_chat";
+export type { ReadableKind } from "./readable-kinds";
+
 const ALL_KINDS: readonly ReadableKind[] = ["channel", "dm", "group"];
 
 export interface ConversationAccess {
