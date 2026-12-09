@@ -142,19 +142,19 @@ describe("permission rules: explicit deny and allow at the unit grain", () => {
   });
 
   it("an allow extends a role inside its unit only", async () => {
-    expect(await myPermissions(std)).not.toContain("work_session.create");
+    expect(await myPermissions(std)).not.toContain("device.pair");
     const allow = await ok(
       admin.request("POST", "/api/v1/permission-rules", {
         scopeUnitId: backendId,
         subjectKind: "role",
         subjectId: "standard",
-        permission: "work_session.create",
+        permission: "device.pair",
         effect: "allow",
       }),
     );
     expect(allow).toMatchObject({ subjectKind: "role", subjectId: "standard", effect: "allow" });
-    expect(await myPermissions(std)).toContain("work_session.create");
-    expect(await myPermissions(other)).not.toContain("work_session.create");
+    expect(await myPermissions(std)).toContain("device.pair");
+    expect(await myPermissions(other)).not.toContain("device.pair");
   });
 
   it("rejects admin-only allows, unknown scopes and unknown subjects", async () => {

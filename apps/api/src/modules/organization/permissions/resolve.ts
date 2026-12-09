@@ -217,8 +217,8 @@ function relationGrants(p: PrincipalFacts, r: ResourceFacts, base: readonly Perm
 
 /**
  * Leading a unit confers the `team` surface on the led subtree, whatever the role; a lead grain on another surface
- * still needs the role to unlock that surface (like relation grants). Phase 07.9: a lead whose role has no Work Zone
- * (standard) never gains `work_session.visibility` by leading.
+ * still needs the role to unlock that surface (like relation grants). Since Phase 07.22 (D-02) every role has Work Zone,
+ * so a standard lead decides `work_session.visibility` on the led subtree; a Work Zone module deny still removes it.
  */
 function leadConfers(p: PrincipalFacts, perm: Permission): boolean {
   const surface = PERMISSION_SURFACE[perm];

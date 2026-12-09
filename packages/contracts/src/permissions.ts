@@ -205,7 +205,7 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
 };
 
 export const ROLE_SURFACES: Record<OrgRole, PermissionSurface[]> = {
-  standard: ["account", "chat", "bots"],
+  standard: ["account", "chat", "bots", "workzone"],
   developer: ["account", "chat", "bots", "workzone"],
   lead: ["account", "chat", "bots", "workzone", "team"],
   admin: ["account", "chat", "bots", "workzone", "team", "admin"],
@@ -251,20 +251,18 @@ const STANDARD: readonly Permission[] = [
   "dictation.use",
   // Phase 07.19 (D-25): every member reads their own HR record; the HR module can take it away.
   "hr.read",
-];
-const DEVELOPER: readonly Permission[] = [
-  ...STANDARD,
+  // Phase 07.22 (D-02, ADR-0057): Work Zone is on for every member; admins switch it off per unit with module access
+  // (ADR-0024), never a flag. Pairing a machine stays developer+.
   "device.read",
-  "device.pair",
   "work_session.read",
   "work_session.create",
   "work_session.prompt",
   "work_session.interrupt",
   "work_session.configure",
   // Phase 07.22 (D-01, D-16): create projects in the units you belong to (the resolver binds it to direct memberships).
-  // The standard role gains it with the Work Zone surface in plan 29 (D-02).
   "work_project.create",
 ];
+const DEVELOPER: readonly Permission[] = [...STANDARD, "device.pair"];
 // Phase 07.6 (D-07): webhook endpoints are a lead and admin default; an allow rule may grant them to others.
 const LEAD: readonly Permission[] = [
   ...DEVELOPER,

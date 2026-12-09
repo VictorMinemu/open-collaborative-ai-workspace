@@ -829,9 +829,35 @@ describe("the projects index, the creatable parents and Project.teamProject (D-0
     expect(names(plain.personalRepos)).toEqual(["web-app"]);
     expect(plain.viewerCan).toEqual({ create: false });
 
-    expect((await fails(sam.request("GET", "/api/v1/work-projects"), 403)).details).toMatchObject({
-      permission: "work_session.read",
+    // Phase 07.22 (D-02): "no Work Zone" is a module deny (ADR-0024), never the standard role.
+    const off = await victor.request("PUT", "/api/v1/module-access", {
+      module: "work_zone",
+      scopeUnitId: null,
+      subject: { kind: "user", userId: danaId },
+      enabled: false,
     });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    try {
+      expect((await fails(dana.request("GET", "/api/v1/work-projects"), 403)).details).toMatchObject({
+        permission: "work_session.read",
+        layer: "user",
+        reason: "denied_by_rule",
+      });
+    } finally {
+      const on = await victor.request("PUT", "/api/v1/module-access", {
+        module: "work_zone",
+        scopeUnitId: null,
+        subject: { kind: "user", userId: danaId },
+        enabled: true,
+      });
+      expect(on.status, JSON.stringify(on.body)).toBe(200);
+    }
+    await ok(dana.request("GET", "/api/v1/work-projects"));
+    // Phase 07.22 (D-02): a standard member has Work Zone: Sam (in no unit) sees what Dana sees outside a team.
+    const standard = await ok(sam.request("GET", "/api/v1/work-projects"));
+    expect(standard.teamProjects).toEqual([]);
+    expect(names(standard.personalRepos)).toEqual(["web-app"]);
+    expect(standard.viewerCan).toEqual({ create: false });
     expect(
       (await ok(eve.request("GET", "/api/v1/work-projects"))).teamProjects.map((p: { id: string }) => p.id),
     ).not.toContain(billing);

@@ -99,17 +99,18 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "provider.manage": false,
     "cell.manage": false,
     "cell.sync": false,
-    "device.read": false,
+    // Phase 07.22 (D-02, ADR-0057): Work Zone is on for every member; pairing a machine stays developer and up.
+    "device.read": true,
     "device.pair": false,
     "device.use": false,
     "device.update": false,
     "device.revoke": false,
     "device.maintain": false,
     "device.link": false,
-    "work_session.read": false,
-    "work_session.create": false,
-    "work_session.prompt": false,
-    "work_session.interrupt": false,
+    "work_session.read": true,
+    "work_session.create": true,
+    "work_session.prompt": true,
+    "work_session.interrupt": true,
     "work_session.approve": false,
     "work_session.archive": false,
     "bot.create_personal": true,
@@ -118,7 +119,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "bot.tool.use": true,
     "plugin.manage": false,
     "mcp.manage": false,
-    "work_session.configure": false,
+    "work_session.configure": true,
     "device.full_access": false,
     "work_zone.manage": false,
     "message.delete_any": false,
@@ -479,16 +480,24 @@ describe("relation grants", () => {
     }
   });
 
-  it("a standard user owning a device gets nothing from it (no Work Zone surface)", () => {
-    for (const perm of ["device.use", "device.update", "device.revoke"] as const) {
-      expect(allowed(user("standard"), ownDevice, perm), perm).toBe(false);
+  it("a standard member owning a device can use, update, revoke and maintain it (Work Zone surface, D-02)", () => {
+    for (const perm of ["device.use", "device.update", "device.revoke", "device.maintain"] as const) {
+      expect(allowed(user("standard"), ownDevice, perm), perm).toBe(true);
     }
+    // Pairing another machine is a role grain the standard role does not hold (D-02 locked default).
+    expect(decide(user("standard"), orgResource(), [], "device.pair").denial).toMatchObject({
+      layer: "role",
+      reason: "missing_permission",
+    });
   });
 
-  it("a shared device is usable by other developers, not updatable", () => {
+  it("a shared device is usable by other developers and standard members, not updatable", () => {
     const shared = deviceResource({ ownerUserId: "other", shared: true, revoked: false }, "u-1");
-    expect(allowed(user("developer"), shared, "device.use")).toBe(true);
-    expect(allowed(user("developer"), shared, "device.update")).toBe(false);
+    for (const role of ["standard", "developer"] as const) {
+      expect(allowed(user(role), shared, "device.use"), role).toBe(true);
+      expect(allowed(user(role), shared, "device.update"), role).toBe(false);
+      expect(allowed(user(role), shared, "device.revoke"), role).toBe(false);
+    }
   });
 
   describe("device.maintain: owners and admins only, never delegable (Phase 07.11, D-11)", () => {
@@ -513,8 +522,12 @@ describe("relation grants", () => {
       }
     });
 
-    it("a standard user owning a device does not (no Work Zone surface)", () => {
-      expect(allowed(user("standard"), ownDevice, "device.maintain")).toBe(false);
+    it("a standard member owning a device holds it too (Work Zone surface, D-02); a standard grantee does not", () => {
+      expect(allowed(user("standard"), ownDevice, "device.maintain")).toBe(true);
+      for (const r of [others(), others("acceptEdits"), others("fullAccess")]) {
+        expect(allowed(user("standard"), r, "device.use")).toBe(true);
+        expect(allowed(user("standard"), r, "device.maintain")).toBe(false);
+      }
     });
 
     it("a lead without ownership does not", () => {
@@ -612,11 +625,38 @@ describe("relation grants", () => {
       );
     });
 
-    it("a standard member never gets device.use or device.full_access (no Work Zone surface)", () => {
-      for (const r of [dev("fullAccess"), dev("fullAccess", "u-1")]) {
-        expect(allowed(user("standard"), r, "device.use")).toBe(false);
-        expect(allowed(user("standard"), r, "device.full_access")).toBe(false);
+    it("a standard member follows exactly a developer's cap rules for device.use and device.full_access (D-02)", () => {
+      const cases = [
+        dev("fullAccess"),
+        dev("fullAccess", "u-1"),
+        dev("acceptEdits"),
+        dev("acceptEdits", "u-1"),
+        dev(null),
+        ownDevice,
+        dev("fullAccess", "other", true),
+      ];
+      for (const [i, r] of cases.entries()) {
+        for (const perm of ["device.use", "device.full_access"] as const) {
+          expect(allowed(user("standard"), r, perm), `${i}: ${perm}`).toBe(
+            allowed(user("developer"), r, perm),
+          );
+        }
       }
+      // Full access still only through the owner's grant (ADR-0012): the owner and a fullAccess grantee hold it, an
+      // acceptEdits grantee does not, and a deny on the grain removes it at the user layer.
+      expect(allowed(user("standard"), dev("fullAccess", "u-1"), "device.full_access")).toBe(true);
+      expect(allowed(user("standard"), dev("fullAccess"), "device.full_access")).toBe(true);
+      expect(allowed(user("standard"), dev("acceptEdits"), "device.full_access")).toBe(false);
+      const deny = rule({
+        permission: "device.full_access",
+        effect: "deny",
+        subjectKind: "user",
+        subjectId: "u-1",
+      });
+      expect(decide(user("standard"), dev("fullAccess"), [deny], "device.full_access").denial).toMatchObject({
+        layer: "user",
+        reason: "denied_by_rule",
+      });
     });
 
     it("no cap: neither relation; work_session.configure is denied on a revoked device", () => {
@@ -773,15 +813,21 @@ describe("unit leads and explicit rules", () => {
     expect(allowed(lead, unitResource({ id: D, path: [D] }), "unit.members.manage")).toBe(false);
   });
 
-  it("leading confers the team surface; a lead grain on another surface still needs the role's surface (07.9-01)", () => {
+  it("leading confers the team surface; a standard lead decides session visibility in the led subtree (07.9-01, D-02)", () => {
     const unitP = unitResource({ id: P, path: [D, T, P] });
+    const unitD = unitResource({ id: D, path: [D] });
     const standardLead = user("standard", { memberUnitPaths: [[D, T]], leadOfUnitIds: new Set([T]) });
     const developerLead = user("developer", { memberUnitPaths: [[D, T]], leadOfUnitIds: new Set([T]) });
-    expect(allowed(standardLead, unitP, "work_project.manage")).toBe(true);
-    expect(allowed(standardLead, unitP, "work_session.visibility")).toBe(false);
-    expect(allowed(developerLead, unitP, "work_project.manage")).toBe(true);
-    expect(allowed(developerLead, unitP, "work_session.visibility")).toBe(true);
-    expect(allowed(developerLead, unitResource({ id: D, path: [D] }), "work_project.manage")).toBe(false);
+    for (const lead of [standardLead, developerLead]) {
+      expect(allowed(lead, unitP, "work_project.manage")).toBe(true);
+      expect(allowed(lead, unitP, "work_session.visibility")).toBe(true);
+      expect(allowed(lead, unitD, "work_project.manage")).toBe(false);
+      expect(allowed(lead, unitD, "work_session.visibility")).toBe(false);
+    }
+    // A standard member who leads nothing decides no visibility.
+    expect(allowed(user("standard", { memberUnitPaths: [[D, T]] }), unitP, "work_session.visibility")).toBe(
+      false,
+    );
   });
 
   it("a deny scoped to department D removes channel.create from a member of team T under D", () => {
@@ -817,23 +863,48 @@ describe("unit leads and explicit rules", () => {
     });
   });
 
-  it("an allow scoped to T grants work_session.create to a standard member of T only", () => {
+  it("an allow scoped to T grants device.pair to a standard member of T only", () => {
     const allow = rule({
       scopeUnitId: T,
       subjectKind: "role",
       subjectId: "standard",
-      permission: "work_session.create",
+      permission: "device.pair",
       effect: "allow",
     });
     expect(
-      allowed(user("standard", { memberUnitPaths: [[D, T]] }), orgResource(), "work_session.create", [allow]),
+      allowed(user("standard", { memberUnitPaths: [[D, T]] }), orgResource(), "device.pair", [allow]),
     ).toBe(true);
     expect(
-      allowed(user("standard", { memberUnitPaths: [[OTHER]] }), orgResource(), "work_session.create", [
-        allow,
-      ]),
+      allowed(user("standard", { memberUnitPaths: [[OTHER]] }), orgResource(), "device.pair", [allow]),
     ).toBe(false);
-    expect(allowed(user("standard"), orgResource(), "work_session.create")).toBe(false);
+    expect(allowed(user("standard"), orgResource(), "device.pair")).toBe(false);
+  });
+
+  it("a standard member starts sessions by role (D-02); Work Zone off on their unit (the module rows) refuses it", () => {
+    const inT = user("standard", { memberUnitPaths: [[D, T]] });
+    expect(allowed(inT, orgResource(), "work_session.create")).toBe(true);
+    const workZoneOffOnT = MODULE_CATALOG.work_zone.patterns.map((permission, i) =>
+      rule({ id: `wz-${i}`, permission, effect: "deny", scopeUnitId: T }),
+    );
+    expect(decide(inT, orgResource(), workZoneOffOnT, "work_session.create").denial).toMatchObject({
+      permission: "work_session.create",
+      layer: "unit",
+      reason: "denied_by_rule",
+      unitId: T,
+    });
+    const held = resolveEffectivePermissions(inT, orgResource(), workZoneOffOnT).permissions;
+    expect([...held].filter((perm) => perm.startsWith("work_session."))).toEqual([]);
+    // Device hygiene is not part of the module (ADR-0024): listing devices stays.
+    expect(held.has("device.read")).toBe(true);
+    // A standard member outside T keeps Work Zone.
+    expect(
+      allowed(
+        user("standard", { memberUnitPaths: [[OTHER]] }),
+        orgResource(),
+        "work_session.create",
+        workZoneOffOnT,
+      ),
+    ).toBe(true);
   });
 
   it("an allow never grants a non-delegable permission", () => {
@@ -2103,24 +2174,37 @@ describe("resolver properties", () => {
     );
   });
 
-  it("without allow rules a standard user never holds a Work Zone permission", () => {
+  it("without allow rules a standard user holds a developer's Work Zone grains except device.pair (D-02)", () => {
     fc.assert(
       fc.property(arbWorld, ({ p, r, rules }) => {
-        const standard: PrincipalFacts = { ...p, kind: "user", orgRole: "standard" };
-        const denies = rules.filter((x) => x.effect === "deny");
-        const res = resolveEffectivePermissions(standard, r, denies);
-        return [...res.permissions].every((perm) => PERMISSION_SURFACE[perm] !== "workzone");
+        // Role-subject rules name one role on purpose; every other rule reaches both roles alike.
+        const denies = rules.filter((x) => x.effect === "deny" && x.subjectKind !== "role");
+        const workZone = (orgRole: "standard" | "developer") =>
+          [...resolveEffectivePermissions({ ...p, kind: "user", orgRole }, r, denies).permissions]
+            .filter((perm) => PERMISSION_SURFACE[perm] === "workzone")
+            .sort();
+        const standard = workZone("standard");
+        return (
+          !standard.includes("device.pair") &&
+          JSON.stringify(standard) ===
+            JSON.stringify(workZone("developer").filter((x) => x !== "device.pair"))
+        );
       }),
       RUNS,
     );
   });
 
-  it("allow rules never grant a non-delegable permission the role lacks", () => {
+  it("allow rules never add a non-delegable permission (only the role or a relation confers one)", () => {
     fc.assert(
       fc.property(arbWorld, ({ p, r, rules }) => {
         const standard: PrincipalFacts = { ...p, kind: "user", orgRole: "standard" };
-        const res = resolveEffectivePermissions(standard, r, rules);
-        return NON_DELEGABLE_PERMISSIONS.every((perm) => !res.permissions.has(perm));
+        const withAllows = resolveEffectivePermissions(standard, r, rules).permissions;
+        const without = resolveEffectivePermissions(
+          standard,
+          r,
+          rules.filter((x) => x.effect === "deny"),
+        ).permissions;
+        return NON_DELEGABLE_PERMISSIONS.every((perm) => !withAllows.has(perm) || without.has(perm));
       }),
       RUNS,
     );
@@ -3013,9 +3097,15 @@ describe("project creation: direct members, leads on the path, admins (Phase 07.
     });
   });
 
-  it("a role without the grain (standard, until plan 29) is refused by the role layer, even in its own team", () => {
+  it("a standard member creates in their own team like any member (D-02), never in its parent or a sibling", () => {
     const standard = user("standard", { memberUnitPaths: [[D, T]] });
-    expect(decide(standard, unitT, [], "work_project.create").denial).toMatchObject({ layer: "role" });
+    expect(allowed(standard, unitT, "work_project.create")).toBe(true);
+    for (const r of [unitD, unitS, orgResource()]) {
+      expect(decide(standard, r, [], "work_project.create").denial).toMatchObject({
+        layer: "resource",
+        reason: "not_in_unit",
+      });
+    }
   });
 
   it("an explicit deny for the member on T beats the grant (principle 6)", () => {
