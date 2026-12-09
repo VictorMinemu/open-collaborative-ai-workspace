@@ -5,7 +5,8 @@ import { plural } from "@/lib/session-visibility";
 /**
  * Words and grouping of the Teams list (07.22 D-13, UI-SPEC § 3, R7, R13). Pure, so the groups, the zero-one-many
  * rules and every sentence are unit-tested. Everything comes from one `GET /units` answer (already `unit.read`
- * filtered by the API); projects are never listed here, they live in the Work Zone.
+ * filtered by the API); projects live in the Work Zone, except the few just created in teams the viewer leads
+ * ("New in your teams", 07.22 D-01), which link there.
  */
 
 export const TEAMS_COPY = {
@@ -13,6 +14,7 @@ export const TEAMS_COPY = {
   description: "Who works with whom, and who leads each team",
   newTeam: "New team",
   search: "Search teams",
+  recent: "New in your teams",
   mine: "Your teams",
   all: "All teams",
   noLead: "No lead yet",
@@ -100,3 +102,32 @@ export function teamRowLabel(t: TeamItem): string {
 
 /** "1 team" · "{n} teams" (the search live region). */
 export const teamsCount = (n: number) => plural(n, "team", "teams");
+
+/** "New in your teams" (07.22 D-01): projects created this many days back at most, this many at most. */
+export const RECENT_DAYS = 7;
+export const RECENT_MAX = 5;
+
+/** A project just created under a unit the viewer leads, with its team's name (null if the viewer cannot read it). */
+export type RecentProject = OrgUnit & { team: string | null };
+
+/**
+ * Projects created in the last {@link RECENT_DAYS} days under a unit the viewer leads (an ancestor in `path`; a lead
+ * role on the project itself does not count, its creator leads it), newest first, at most {@link RECENT_MAX}. So a
+ * lead who was away when the toast came still sees what appeared in their teams. Same `GET /units` answer, no new
+ * endpoint: the API already filtered it to what the viewer may read.
+ */
+export function recentProjects(units: readonly OrgUnit[], now: number): RecentProject[] {
+  const led = new Set(units.filter((u) => u.viewerIsLead).map((u) => u.id));
+  if (led.size === 0) return [];
+  const names = new Map(units.map((u) => [u.id, u.name]));
+  const since = now - RECENT_DAYS * 86_400_000;
+  return units
+    .filter((u) => {
+      if (u.kind !== "project") return false;
+      const at = Date.parse(u.createdAt);
+      return at >= since && u.path.slice(0, -1).some((a) => led.has(a));
+    })
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || byName(a, b))
+    .slice(0, RECENT_MAX)
+    .map((u) => ({ ...u, team: u.parentId ? (names.get(u.parentId) ?? null) : null }));
+}
