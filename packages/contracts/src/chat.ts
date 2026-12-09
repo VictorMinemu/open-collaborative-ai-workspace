@@ -470,27 +470,39 @@ export const IanaTimeZone = z
     { message: "Unknown time zone" },
   );
 
-export const PostMessageRequest = z
-  .object({
-    /** Empty only when the message carries attachments. */
-    body: z.string().trim().max(20_000).default(""),
-    /** Ready attachments uploaded to this conversation by the caller (Plan 04-04). */
-    attachmentIds: z.array(Id).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
-    mentions: z.array(Mention).max(50).default([]),
-    /** Reply in the thread rooted at this message (must belong to the conversation). */
-    threadRootId: Id.optional(),
-    /** Client-generated idempotency key. */
-    clientMessageId: z.string().max(64).optional(),
-    /**
-     * The poster's time zone, for the local date and time a bot sees on this turn (D-12). Never stored on the
-     * message.
-     */
-    clientTimeZone: IanaTimeZone.optional(),
-  })
-  .refine((v) => v.body.length > 0 || (v.attachmentIds?.length ?? 0) > 0, {
-    message: "Write a message or attach a file",
-    path: ["body"],
-  });
+/**
+ * The fields of a post, unrefined so other sends can reuse them (zod refuses `.omit` on a refined object): an agent
+ * chat is created with its first message (`CreateAgentChatRequest`, 07.23).
+ */
+export const PostMessageFields = z.object({
+  /** Empty only when the message carries attachments. */
+  body: z.string().trim().max(20_000).default(""),
+  /** Ready attachments uploaded to this conversation by the caller (Plan 04-04). */
+  attachmentIds: z.array(Id).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
+  mentions: z.array(Mention).max(50).default([]),
+  /** Reply in the thread rooted at this message (must belong to the conversation). */
+  threadRootId: Id.optional(),
+  /** Client-generated idempotency key. */
+  clientMessageId: z.string().max(64).optional(),
+  /**
+   * The poster's time zone, for the local date and time a bot sees on this turn (D-12). Never stored on the
+   * message.
+   */
+  clientTimeZone: IanaTimeZone.optional(),
+});
+
+/** A post carries text, or at least one attachment. */
+export function hasMessageContent(v: {
+  body: string;
+  attachmentIds?: readonly string[] | undefined;
+}): boolean {
+  return v.body.length > 0 || (v.attachmentIds?.length ?? 0) > 0;
+}
+
+/** The refusal of a post without text or attachments. */
+export const EMPTY_MESSAGE_ISSUE = { message: "Write a message or attach a file", path: ["body"] };
+
+export const PostMessageRequest = PostMessageFields.refine(hasMessageContent, EMPTY_MESSAGE_ISSUE);
 export type PostMessageRequest = z.infer<typeof PostMessageRequest>;
 
 export const MessagePage = z.object({

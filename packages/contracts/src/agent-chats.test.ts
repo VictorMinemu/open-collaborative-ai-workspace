@@ -148,7 +148,8 @@ describe("agent chat emoji (07.23 D-04, UI-SPEC § 6, R10)", () => {
       notice: "bell",
       chat_open: "sparkles",
     });
-    for (const key of Object.values(ORIGIN_DEFAULT_EMOJI)) expect(AgentChatEmojiKey.safeParse(key).success).toBe(true);
+    for (const key of Object.values(ORIGIN_DEFAULT_EMOJI))
+      expect(AgentChatEmojiKey.safeParse(key).success).toBe(true);
   });
 });
 
@@ -205,7 +206,10 @@ describe("agent chat DTOs (07.23 R3, R15, R16)", () => {
 
   it("reads the list query from a query string", () => {
     expect(AgentChatListQuery.parse({})).toEqual({ archived: false });
-    expect(AgentChatListQuery.parse({ archived: "true", cursor: "abc" })).toEqual({ archived: true, cursor: "abc" });
+    expect(AgentChatListQuery.parse({ archived: "true", cursor: "abc" })).toEqual({
+      archived: true,
+      cursor: "abc",
+    });
     expect(AgentChatListQuery.safeParse({ archived: "yes" }).success).toBe(false);
     expect(AgentChatListQuery.safeParse({ cursor: "x".repeat(201) }).success).toBe(false);
   });
@@ -248,25 +252,39 @@ describe("agent chat DTOs (07.23 R3, R15, R16)", () => {
     expect(AgentChatSearchQuery.safeParse({ q: "   " }).success).toBe(false);
     expect(AgentChatSearchQuery.safeParse({ q: "q".repeat(201) }).success).toBe(false);
     const hit = { chatId: C, messageId: E, snippet: "the budget for Q1", ranges: [[4, 10]], createdAt: NOW };
-    expect(AgentChatSearchResponse.parse({ chats: [summary], messages: [hit] }).messages[0]?.ranges).toEqual([[4, 10]]);
+    expect(AgentChatSearchResponse.parse({ chats: [summary], messages: [hit] }).messages[0]?.ranges).toEqual([
+      [4, 10],
+    ]);
     for (const ranges of [[[10, 4]], [[4, 18]], [[-1, 2]], [[2, 2]]]) {
-      expect(AgentChatSearchResponse.safeParse({ chats: [], messages: [{ ...hit, ranges }] }).success).toBe(false);
+      expect(AgentChatSearchResponse.safeParse({ chats: [], messages: [{ ...hit, ranges }] }).success).toBe(
+        false,
+      );
     }
   });
 
   it("lists personal agents with colours, cap and unread chats", () => {
-    const bot = { id: A, name: "Ada", avatarUrl: null, color: "rose", status: "ready", dmId: C, unreadChats: 2 };
+    const bot = {
+      id: A,
+      name: "Ada",
+      avatarUrl: null,
+      color: "rose",
+      status: "ready",
+      dmId: C,
+      unreadChats: 2,
+    };
     expect(PersonalAgentsResponse.parse({ bots: [bot], max: 3, canCreate: true })).toEqual({
       bots: [bot],
       max: 3,
       canCreate: true,
     });
-    expect(PersonalAgentsResponse.safeParse({ bots: [{ ...bot, color: "pink" }], max: 3, canCreate: true }).success).toBe(
-      false,
-    );
-    expect(PersonalAgentsResponse.parse({ bots: [{ ...bot, dmId: null }], max: 0, canCreate: false }).bots[0]?.dmId).toBe(
-      null,
-    );
+    expect(
+      PersonalAgentsResponse.safeParse({ bots: [{ ...bot, color: "pink" }], max: 3, canCreate: true })
+        .success,
+    ).toBe(false);
+    expect(
+      PersonalAgentsResponse.parse({ bots: [{ ...bot, dmId: null }], max: 0, canCreate: false }).bots[0]
+        ?.dmId,
+    ).toBe(null);
     expect(PersonalAgentsSummary.parse({ count: 1, max: 3, canCreate: true, unreadChats: 0 })).toEqual({
       count: 1,
       max: 3,
@@ -284,7 +302,9 @@ describe("agent chat DTOs (07.23 R3, R15, R16)", () => {
     expect(OriginsQuery.safeParse({ ids: ["nope"] }).success).toBe(false);
     expect(OriginsQuery.safeParse({ ids: uuids(51) }).success).toBe(false);
     expect(OriginsQuery.parse({ ids: uuids(50) }).ids).toHaveLength(50);
-    expect(OriginsResponse.parse({ origins: { [A]: { name: "Morning summary" }, [B]: { name: null } } })).toEqual({
+    expect(
+      OriginsResponse.parse({ origins: { [A]: { name: "Morning summary" }, [B]: { name: null } } }),
+    ).toEqual({
       origins: { [A]: { name: "Morning summary" }, [B]: { name: null } },
     });
   });
@@ -352,14 +372,28 @@ describe("ocw_chat_open (07.23 D-03, D-12)", () => {
       conversationId: C,
       created: false,
     });
-    expect(ChatOpenRefusal.options).toEqual(["not_personal", "not_owner_turn", "not_in_turn", "cap_reached", "agent_off"]);
+    expect(ChatOpenRefusal.options).toEqual([
+      "not_personal",
+      "not_owner_turn",
+      "not_in_turn",
+      "cap_reached",
+      "agent_off",
+    ]);
     for (const code of ChatOpenRefusal.options) {
       const sentence = CHAT_OPEN_SENTENCES[code];
       expect(sentence.length, code).toBeGreaterThan(10);
       expect(sentence).not.toMatch(/[{}]/);
-      expect(AgentChannelChatOpenResponse.parse({ ok: false, code, sentence })).toEqual({ ok: false, code, sentence });
+      expect(AgentChannelChatOpenResponse.parse({ ok: false, code, sentence })).toEqual({
+        ok: false,
+        code,
+        sentence,
+      });
     }
-    expect(CHAT_OPEN_SENTENCES.cap_reached).toBe("You already opened 20 chats today. Continue in this chat instead.");
-    expect(AgentChannelChatOpenResponse.safeParse({ ok: false, code: "nope", sentence: "x" }).success).toBe(false);
+    expect(CHAT_OPEN_SENTENCES.cap_reached).toBe(
+      "You already opened 20 chats today. Continue in this chat instead.",
+    );
+    expect(AgentChannelChatOpenResponse.safeParse({ ok: false, code: "nope", sentence: "x" }).success).toBe(
+      false,
+    );
   });
 });
