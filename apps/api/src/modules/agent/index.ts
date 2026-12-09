@@ -15,6 +15,7 @@ import {
   OpenDmResponse,
   type Permission,
   PersonalAgentsResponse,
+  PRIVATE_BOT_CHAT_KINDS,
   ProviderParams,
   UpdateAgentRequest,
   UpsertModelProviderRequest,
@@ -28,7 +29,7 @@ import {
   orgUnits,
   type Tx,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notInArray } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type ApiModule, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
@@ -780,12 +781,16 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
               .set({ status: "disabled", deletedAt: now, updatedAt: now })
               .where(eq(agents.id, row.id));
             // Its DMs are archived (history kept for their member); then it leaves every channel. Its past
-            // messages stay attributed to it.
+            // messages stay attributed to it. 07.23 (Pitfall 2): it stays a member of every private chat with its
+            // owner (the DM and the agent chats, `PRIVATE_BOT_CHAT_KINDS`), so their history keeps its author link
+            // and stays readable to the owner; agent chats are not archived (Pitfall 4: a post there is never
+            // delivered, decided by the bot's status, and an admin-run delete cannot see them under the owner
+            // backstop anyway).
             await setAgentDmsArchived(tx, { audit: core.audit, realtime: core.realtime }, row.id, true);
             const channels = tx
               .select({ id: conversations.id })
               .from(conversations)
-              .where(ne(conversations.kind, "dm"));
+              .where(notInArray(conversations.kind, [...PRIVATE_BOT_CHAT_KINDS]));
             await tx
               .delete(conversationMembers)
               .where(
