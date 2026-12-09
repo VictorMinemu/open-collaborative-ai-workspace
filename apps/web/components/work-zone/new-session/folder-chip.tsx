@@ -20,6 +20,7 @@ import { groupRepos, isStartable } from "@/lib/new-session-groups";
 import { ControlChip, ControlSurface, SurfaceOption } from "../control-surface";
 import { OnlineDot } from "../meta";
 import { HIDDEN_PROJECT } from "../new-session-sections";
+import { folderCallback } from "../projects/new-project/model";
 import { NewProjectDialog } from "../projects/new-project-dialog";
 import {
   deviceLabel,
@@ -226,7 +227,7 @@ export function FolderSurfaceBody({
 /**
  * The Folder chip (UI-SPEC § 1.4): the folder's label ("Spring campaign", "Customer portal / web", a personal folder's
  * name), a branch mark while it works in a separate copy, the error mark when it can't start; its surface opens below on
- * a desktop and as a bottom sheet on a phone. "New project" opens the existing New project dialog.
+ * a desktop and as a bottom sheet on a phone. "New project" opens the New project dialog, whose new folder comes back chosen.
  */
 export function FolderChip({
   folders,
@@ -239,6 +240,7 @@ export function FolderChip({
   canCreate,
   teamNames,
   error,
+  onProjectCreated,
 }: {
   folders: readonly Project[];
   devices: readonly DeviceRef[];
@@ -251,7 +253,7 @@ export function FolderChip({
   teamNames?: Readonly<Record<string, string>> | undefined;
   /** Why the chosen folder can't start (the footer blocker), shown as the error mark. */
   error?: string | null | undefined;
-  /** The folder a project created from here got; plan 20 wires the New project dialog's success into it. */
+  /** The folder of a project created from here ("New project"): New session chooses it (UI-SPEC § 2.6). */
   onProjectCreated?: ((folderId: string) => void) | undefined;
 }) {
   const [open, setOpen] = useState(false);
@@ -316,7 +318,11 @@ export function FolderChip({
         />
       </ControlSurface>
       {canCreate && creating !== null ? (
-        <NewProjectDialog open={creating} onOpenChange={(o) => setCreating(o)} />
+        <NewProjectDialog
+          open={creating}
+          onOpenChange={(o) => setCreating(o)}
+          onCreated={folderCallback(onProjectCreated)}
+        />
       ) : null}
     </>
   );
