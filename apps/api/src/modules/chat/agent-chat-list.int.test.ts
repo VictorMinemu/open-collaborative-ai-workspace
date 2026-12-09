@@ -368,3 +368,149 @@ describe("Task 1: the owner lists their chats with one agent, the DM first chat 
     expect(codeOf(team)).toBe("agent_not_personal");
   });
 });
+
+describe("Task 2: the owner renames, picks an emoji, pins, archives and marks every chat read (D-04, D-05, R16)", () => {
+  const patch = (client: TestClient, id: string, body: Json) =>
+    client.request("PATCH", `/api/v1/agent-chats/${id}`, body);
+
+  it("a rename sets the title with source user, and a later automatic title changes nothing; one agent_chat.updated", async () => {
+    const before = (await updatesOf(samId)).length;
+    const res = await ok(patch(sam, c2, { title: "  Supplier contract  " }));
+    expect(res).toMatchObject({ id: c2, title: "Supplier contract", titleSource: "user" });
+    const updates = await updatesOf(samId);
+    expect(updates.length).toBe(before + 1);
+    expect(updates.at(-1)).toEqual({ conversationId: c2, agentId: botB });
+    // The titler's conditional write (plan 17) never overwrites the owner's title.
+    const auto = await su.query(
+      "update app.agent_chats set title = 'Automatic', title_source = 'auto' where conversation_id = $1 and title_source = 'pending'",
+      [c2],
+    );
+    expect(auto.rowCount).toBe(0);
+    expect(await rowOf(botB, c2)).toMatchObject({ title: "Supplier contract", titleSource: "user" });
+    // Too long, empty or nothing to change: 400, nothing changes.
+    expect((await patch(sam, c2, { title: "x".repeat(81) })).status).toBe(400);
+    expect((await patch(sam, c2, { title: "   " })).status).toBe(400);
+    expect((await patch(sam, c2, {})).status).toBe(400);
+    expect((await rowOf(botB, c2))?.title).toBe("Supplier contract");
+  });
+
+  it("an emoji from the closed list is stored and leaves the title source alone; any other is 400", async () => {
+    const res = await ok(patch(sam, c1, { emoji: "money" }));
+    expect(res).toMatchObject({ id: c1, emoji: "money", titleSource: "pending" });
+    expect((await patch(sam, c1, { emoji: "pig" })).status).toBe(400);
+    expect((await patch(sam, c1, { emoji: "💰" })).status).toBe(400);
+    expect((await rowOf(botB, c1))?.emoji).toBe("money");
+  });
+
+  it("pinning sets the owner's member row only and moves the chat to pinned, newest pin first; unpinning clears it", async () => {
+    const pinned1 = await ok(patch(sam, c1, { pinned: true }));
+    expect(pinned1.pinnedAt).not.toBeNull();
+    await ok(patch(sam, c3, { pinned: true }));
+    const res = await ok(list(sam, botB));
+    expect((res.pinned as Json[]).map((c) => c.id)).toEqual([c3, c1]);
+    expect((res.chats as Json[]).map((c) => c.id)).not.toContain(c1);
+    const rows = (
+      await su.query(
+        "select member_kind, pinned_at is not null as pinned from app.conversation_members where conversation_id = $1 order by member_kind desc",
+        [c1],
+      )
+    ).rows;
+    expect(rows).toEqual([
+      { member_kind: "user", pinned: true },
+      { member_kind: "agent", pinned: false },
+    ]);
+    // Pinning again keeps the first pin's time.
+    expect((await ok(patch(sam, c1, { pinned: true }))).pinnedAt).toBe(pinned1.pinnedAt);
+    await ok(patch(sam, c3, { pinned: false }));
+    await ok(patch(sam, c1, { pinned: false }));
+    const after = await ok(list(sam, botB));
+    expect(after.pinned).toEqual([]);
+    expect((after.chats as Json[]).map((c) => c.id)).toEqual(expect.arrayContaining([c1, c3]));
+  });
+
+  it("archiving hides the chat from the default list, never locks the conversation, and a new post brings it back", async () => {
+    const res = await ok(patch(sam, c3, { archived: true }));
+    expect(res.archived).toBe(true);
+    expect((await rowsOf(botB)).map((c) => c.id)).not.toContain(c3);
+    expect((await rowsOf(botB, "?archived=true")).map((c) => c.id)).toContain(c3);
+    const conv = (await su.query("select archived_at from app.conversations where id = $1", [c3])).rows[0];
+    expect(conv.archived_at).toBeNull();
+    // Unarchive, archive again, then a post brings it back (touchAgentChat).
+    expect((await ok(patch(sam, c3, { archived: false }))).archived).toBe(false);
+    await ok(patch(sam, c3, { archived: true }));
+    await post(c3, "One more thing");
+    expect((await rowOf(botB, c3))?.archived).toBe(false);
+  });
+
+  it("the DM first chat takes the same four changes", async () => {
+    expect(await ok(patch(sam, dmB, { title: "Inbox" }))).toMatchObject({
+      title: "Inbox",
+      titleSource: "user",
+      isFirstChat: true,
+    });
+    expect((await ok(patch(sam, dmB, { emoji: "brain" }))).emoji).toBe("brain");
+    expect((await ok(patch(sam, dmB, { pinned: true }))).pinnedAt).not.toBeNull();
+    expect((await ok(patch(sam, dmB, { pinned: false }))).pinnedAt).toBeNull();
+    expect((await ok(patch(sam, dmB, { archived: true }))).archived).toBe(true);
+    expect((await rowsOf(botB)).map((c) => c.id)).not.toContain(dmB);
+    const conv = (await su.query("select archived_at from app.conversations where id = $1", [dmB])).rows[0];
+    expect(conv.archived_at).toBeNull();
+    expect((await ok(patch(sam, dmB, { archived: false }))).archived).toBe(false);
+  });
+
+  it("read-all clears every chat of that agent, the DM included, one agent_chat.updated per chat that changed; another agent's chats are untouched", async () => {
+    await botReplies(await firstMessageOf(c2), "About the supplier");
+    await botReplies(await firstMessageOf(dmB), "About your note");
+    await botReplies(await firstMessageOf(chatC), "About C");
+    expect((await rowOf(botB, c2))?.unread).toBe(true);
+    expect((await rowOf(botB, dmB))?.unread).toBe(true);
+    expect((await rowOf(botC, chatC))?.unread).toBe(true);
+    const unreadBefore = (await rowsOf(botB)).filter((c) => c.unread).map((c) => c.id as string);
+
+    const before = (await updatesOf(samId)).length;
+    expect(await ok(sam.request("POST", `/api/v1/agents/${botB}/chats/read-all`))).toEqual({ ok: true });
+    expect((await rowsOf(botB)).filter((c) => c.unread)).toEqual([]);
+    expect((await rowOf(botC, chatC))?.unread).toBe(true);
+    const updates = (await updatesOf(samId)).slice(before);
+    expect(updates.map((u) => u.conversationId).sort()).toEqual([...unreadBefore].sort());
+    for (const u of updates) expect(u.agentId).toBe(botB);
+    // The same events as reading one chat: conversation.read tells the owner's other tabs.
+    const reads = (
+      await su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'conversation.read' and payload->>'conversationId' = $2",
+        [`user:${samId}`, dmB],
+      )
+    ).rows;
+    expect(reads.length).toBeGreaterThan(0);
+    // Nothing left to read: a second call announces nothing.
+    const again = (await updatesOf(samId)).length;
+    await ok(sam.request("POST", `/api/v1/agents/${botB}/chats/read-all`));
+    expect((await updatesOf(samId)).length).toBe(again);
+  });
+
+  it("another member, an admin and another organization get 404 on every change; Sam on someone else's agent 404, a team bot 400", async () => {
+    for (const [who, client] of [
+      ["another member", alex],
+      ["admin", admin],
+      ["another organization", eve],
+    ] as const) {
+      for (const id of [c1, dmB]) {
+        for (const body of [{ title: "Mine now" }, { emoji: "bug" }, { pinned: true }, { archived: true }]) {
+          const res = await patch(client, id, body);
+          expect(res.status, `${who}: ${JSON.stringify(body)}`).toBe(404);
+        }
+      }
+      expect((await client.request("POST", `/api/v1/agents/${botB}/chats/read-all`)).status, who).toBe(404);
+    }
+    const row = (
+      await su.query("select title, emoji, archived_at from app.agent_chats where conversation_id = $1", [c1])
+    ).rows[0];
+    expect(row).toMatchObject({ emoji: "money", archived_at: null });
+    expect(row.title).not.toBe("Mine now");
+    expect((await sam.request("POST", `/api/v1/agents/${alexBotId}/chats/read-all`)).status).toBe(404);
+    const team = await sam.request("POST", `/api/v1/agents/${teamBotId}/chats/read-all`);
+    expect(team.status).toBe(400);
+    expect(codeOf(team)).toBe("agent_not_personal");
+    expect((await patch(sam, randomUUID(), { pinned: true })).status).toBe(404);
+  });
+});
