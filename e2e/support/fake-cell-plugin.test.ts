@@ -2203,7 +2203,9 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
         "Tool ocw_chat_open: You already opened 20 chats today. Continue in this chat instead.",
       ]);
       answer = [404, { error: { code: "unknown_turn", message: "x" } }];
-      expect(await call({ title: "Q1", message: "Hi" })).toEqual(["Tool ocw_chat_open: refused (unknown_turn)"]);
+      expect(await call({ title: "Q1", message: "Hi" })).toEqual([
+        "Tool ocw_chat_open: refused (unknown_turn)",
+      ]);
 
       // An emoji outside the list is left out (the chat gets its default), like the plugin.
       answer = [200, { ok: true, conversationId: OPENED, created: false }];
@@ -2216,7 +2218,9 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
       expect(await call({ title: "Q1", message: "Hi", userId: "u2" })).toEqual([
         "Tool ocw_chat_open: refused (extra_keys)",
       ]);
-      expect(await call({ title: "  ", message: "Hi" })).toEqual(["Tool ocw_chat_open: refused (bad_params)"]);
+      expect(await call({ title: "  ", message: "Hi" })).toEqual([
+        "Tool ocw_chat_open: refused (bad_params)",
+      ]);
       expect(await call({ title: "x".repeat(81), message: "Hi" })).toEqual([
         "Tool ocw_chat_open: refused (bad_params)",
       ]);
@@ -2301,7 +2305,12 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
       expect(seen.slice(from)).toEqual([
         {
           path: "/agent-channel/v1/typing",
-          body: { agentId: NOVA.id, conversationId: AGENT_CHAT, threadRootMessageId: null, eventId: m.eventId },
+          body: {
+            agentId: NOVA.id,
+            conversationId: AGENT_CHAT,
+            threadRootMessageId: null,
+            eventId: m.eventId,
+          },
         },
       ]);
 
