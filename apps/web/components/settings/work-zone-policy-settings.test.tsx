@@ -114,6 +114,8 @@ describe("Bot sessions at once (Task 3)", () => {
       allowBrowser: false,
       // 07.13.1.1 D-08: and the naming rule (none); the draft carries the API's value through.
       sessionNamingRule: null,
+      // 07.22 D-06: and the allowed Git sites (the four defaults); the draft carries the API's value through.
+      allowedCloneHosts: DEFAULT_WORK_ZONE_POLICY.allowedCloneHosts,
       botSessionsMax: 0,
     });
     // The form's Save sends exactly that body, and refuses an invalid value first.
@@ -195,6 +197,7 @@ describe("Largest file a bot moves (07.17.1.1-09 Task 1)", () => {
       runtimeUpdates: "automatic",
       allowBrowser: false,
       sessionNamingRule: null,
+      allowedCloneHosts: DEFAULT_WORK_ZONE_POLICY.allowedCloneHosts,
       botSessionsMax: 10,
       botFileMaxBytes: 41943040,
     });

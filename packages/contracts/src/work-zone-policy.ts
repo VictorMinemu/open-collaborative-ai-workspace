@@ -3,8 +3,44 @@ import { IsoDateTime } from "./common";
 import { RuntimeUpdatesLevel } from "./runtime-maintenance";
 import { PermissionMode } from "./session-events";
 import { EffortLevel } from "./session-settings";
+import { WORK_PROJECT_LIMITS } from "./work-projects";
 import { BOT_FILE_LIMITS } from "./work-session-files";
 import { NamingRule } from "./work-session-tools";
+
+/** 07.22 (D-06): the Git sites members may copy from when an organization has not chosen its own list. */
+export const DEFAULT_CLONE_HOSTS = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"] as const;
+
+const DNS_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+/** A DNS name of two or more labels, optionally `*.` followed by two or more labels (never `*` or `*.com`). */
+const CLONE_HOST_GRAMMAR = new RegExp(`^(?:\\*\\.)?(?:${DNS_LABEL}\\.)+${DNS_LABEL}$`);
+
+/**
+ * One Git site members may copy from (D-06): a host name (`github.com`) or `*.example.com` for its subdomains (never the
+ * apex), trimmed and lowercased. No scheme, port, path, IP literal or `localhost`: a name whose last label is all digits
+ * is refused, so no IPv4 form passes, and brackets or colons never match. This is the grammar only; the API re-checks
+ * every entry with `@ocw/egress-policy` (private and platform names) before saving it.
+ */
+export const CloneHostEntry = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(1)
+  .max(253)
+  .regex(CLONE_HOST_GRAMMAR, { message: "invalid_clone_host" })
+  .refine(
+    (host) => {
+      const last = host.slice(host.lastIndexOf(".") + 1);
+      return !/^\d+$/.test(last) && last !== "localhost";
+    },
+    { message: "invalid_clone_host" },
+  );
+export type CloneHostEntry = z.infer<typeof CloneHostEntry>;
+
+/** A list of Git sites: at most `WORK_PROJECT_LIMITS.cloneHostsMax` (50), no entry twice (compared after normalisation). */
+export const CloneHostList = z
+  .array(CloneHostEntry)
+  .max(WORK_PROJECT_LIMITS.cloneHostsMax)
+  .refine((hosts) => new Set(hosts).size === hosts.length, { message: "duplicate_clone_host" });
 
 /**
  * Organization Work Zone policy (Phase 03.2, D-02, D-11; ADR-0012). One row per organization
@@ -61,6 +97,11 @@ export const WorkZonePolicy = z.object({
    * never logged or audited as text. null = none; absent = an older API.
    */
   sessionNamingRule: NamingRule.nullable().optional(),
+  /**
+   * 07.22 (D-06): the Git sites members may copy a new project from, edited by `work_zone.manage`. `[]` = copying is
+   * off; absent = an older API (the defaults apply).
+   */
+  allowedCloneHosts: CloneHostList.optional(),
   /** null = no policy saved yet (the defaults apply). */
   updatedAt: IsoDateTime.nullable(),
 });
@@ -76,6 +117,7 @@ export const DEFAULT_WORK_ZONE_POLICY: Omit<WorkZonePolicy, "updatedAt"> = {
   runtimeUpdates: "automatic",
   allowBrowser: false,
   sessionNamingRule: null,
+  allowedCloneHosts: [...DEFAULT_CLONE_HOSTS],
 };
 
 /** `PUT /api/v1/work-zone-policy`: any subset. */

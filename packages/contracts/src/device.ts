@@ -51,6 +51,19 @@ export const DeviceGrant = z.object({
 });
 export type DeviceGrant = z.infer<typeof DeviceGrant>;
 
+/**
+ * 07.22 (R1): whether members can create project folders on this device. `supported` = its runtime announces project
+ * creation, `rootConfigured` = a managed projects root is set up on it (never which one: no path, principle 7),
+ * `enabled` = the per-device switch stored by the API, `clone` = it can copy from Git.
+ */
+export const DeviceProjectCreate = z.object({
+  supported: z.boolean(),
+  rootConfigured: z.boolean(),
+  enabled: z.boolean(),
+  clone: z.boolean(),
+});
+export type DeviceProjectCreate = z.infer<typeof DeviceProjectCreate>;
+
 export const Device = z.object({
   id: Id,
   ownerUserId: Id,
@@ -96,6 +109,11 @@ export const Device = z.object({
    * the device (D-04).
    */
   runtimeCompatibility: DeviceRuntimeCompatibility.optional(),
+  /**
+   * 07.22 (R1): project folder creation on this device; null = the runtime is older than 07.22; absent = an older API.
+   * Never a path, only whether a root is set up.
+   */
+  projectCreate: DeviceProjectCreate.nullable().optional(),
 });
 export type Device = z.infer<typeof Device>;
 
@@ -110,6 +128,11 @@ export const UpdateDeviceRequest = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   shared: z.boolean().optional(),
   shareMaxMode: PermissionMode.optional(),
+  /**
+   * 07.22 (R1): let members create project folders on this device. Decided by the API (the owner's `device.update` or
+   * `work_zone.manage`) and audited.
+   */
+  projectCreateEnabled: z.boolean().optional(),
 });
 export type UpdateDeviceRequest = z.infer<typeof UpdateDeviceRequest>;
 

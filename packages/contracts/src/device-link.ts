@@ -36,6 +36,13 @@ import {
   WorkBrowserRefusal,
   WorkBrowserStorageState,
 } from "./work-browser";
+import {
+  CloneUrl,
+  FolderSlug,
+  RelativeFolder,
+  WORK_PROJECT_LIMITS,
+  WorkProjectCreationError,
+} from "./work-projects";
 import { WORK_PROMPT_MAX_ATTACHMENTS } from "./work-prompt-files";
 import { BOT_FILE_LIMITS, WorkSessionFilePath } from "./work-session-files";
 import {
@@ -44,6 +51,7 @@ import {
   SessionSettleRefusal,
   SessionToolsGrantField,
 } from "./work-session-tools";
+import { CloneHostEntry } from "./work-zone-policy";
 
 /**
  * Device Link protocol: JSON frames on `GET /runtime/ws` (Authorization: Bearer <device token>).
@@ -87,6 +95,25 @@ export type DeviceBrowserReport = z.infer<typeof DeviceBrowserReport>;
  * is refused up front with "Update this device to attach files" (409 `runtime_too_old`).
  */
 export const DEVICE_PROMPT_FILES_VERSION = 1;
+
+/**
+ * Phase 07.22 (D-04, D-07): the project creation version a daemon announces in `hello.projectCreate` and
+ * `capabilities.projectCreate`. The API sends `project.create` only to a device that announced it with `root: true`.
+ */
+export const DEVICE_PROJECT_CREATE_VERSION = 1;
+
+/**
+ * 07.22 (R1): the device can create project folders under its managed root (`version`); `root` is false while no
+ * managed root is set up (desktop: `~/OCW Projects` by default; service: only when its owner set one locally), `clone`
+ * true when its git can copy over https safely. Set on the device only, stored by the API from hello and capabilities
+ * only (never from a web route). Never a path: only whether a root is set up (principle 7).
+ */
+export const ProjectCreateCapability = z.strictObject({
+  version: z.literal(DEVICE_PROJECT_CREATE_VERSION),
+  root: z.boolean(),
+  clone: z.boolean(),
+});
+export type ProjectCreateCapability = z.infer<typeof ProjectCreateCapability>;
 
 /** 07.18 (PD-10): a Codex account slot on a device (`<ocw home>/accounts/codex/<slotId>/`). */
 export const SlotId = z.uuid();
@@ -152,6 +179,13 @@ export const CommandKind = z.enum([
   "account.login",
   /** 07.18 (PD-25): sign a Codex slot out and remove it; payload `AccountLogoutPayload`. Older daemons: as above. */
   "account.logout",
+  /**
+   * 07.22 (D-04, D-07): create a project folder under the device's managed root, empty or copied from Git; payload
+   * `ProjectCreatePayload`. Device-level (`workSessionId` null). Answered by a `project.create.result` frame before an
+   * ok ack; a failure acks `ok: false` with a `ProjectCreateErrorCode` as `error`. An older daemon acks `invalid command
+   * frame`, read as `runtime_too_old`.
+   */
+  "project.create",
 ]);
 export type CommandKind = z.infer<typeof CommandKind>;
 
@@ -232,6 +266,11 @@ export const HelloFrame = z.object({
    * turn. Optional so every older hello still parses (absent = the API never sends that device a prompt file).
    */
   promptFiles: z.literal(DEVICE_PROMPT_FILES_VERSION).optional(),
+  /**
+   * 07.22 (R1): announced by daemons that can create project folders. Optional so every older hello still parses
+   * (absent = the API never sends that device a `project.create`).
+   */
+  projectCreate: ProjectCreateCapability.optional(),
 });
 export type HelloFrame = z.infer<typeof HelloFrame>;
 
@@ -250,6 +289,8 @@ export const CapabilitiesFrame = z.object({
   isolatedServer: z.boolean().optional(),
   /** 07.13 (PD-20): the browser report again, re-sent when the local opt-in changes. Optional for older daemons. */
   browser: DeviceBrowserReport.optional(),
+  /** 07.22 (R1): the project creation report again, re-sent when the managed root or git changes. Optional. */
+  projectCreate: ProjectCreateCapability.optional(),
 });
 export type CapabilitiesFrame = z.infer<typeof CapabilitiesFrame>;
 
@@ -513,6 +554,21 @@ export const SessionSettleFrame = z.strictObject({
 });
 export type SessionSettleFrame = z.infer<typeof SessionSettleFrame>;
 
+/**
+ * 07.22 (D-07, D-21): the folder a `project.create` command created (`requestId` = the command id = the creation id),
+ * sent before the ok ack. `folder` is relative to the managed root and for display only; `suffixed` when the name was
+ * taken and `-2`… was added. Strict, so a field that could carry an absolute path is refused, not stripped
+ * (principle 7). The API accepts it only for a pending creation of this device.
+ */
+export const ProjectCreateResultFrame = z.strictObject({
+  type: z.literal("project.create.result"),
+  requestId: z.uuid(),
+  project: DeviceProjectAnnouncement,
+  folder: RelativeFolder,
+  suffixed: z.boolean(),
+});
+export type ProjectCreateResultFrame = z.infer<typeof ProjectCreateResultFrame>;
+
 export const DeviceToServerFrame = z.discriminatedUnion("type", [
   HelloFrame,
   ProjectsSyncFrame,
@@ -533,6 +589,7 @@ export const DeviceToServerFrame = z.discriminatedUnion("type", [
   BrowserFocusFrame,
   SessionRenameFrame,
   SessionSettleFrame,
+  ProjectCreateResultFrame,
 ]);
 export type DeviceToServerFrame = z.infer<typeof DeviceToServerFrame>;
 
@@ -879,3 +936,51 @@ export type AccountLogoutPayload = z.infer<typeof AccountLogoutPayload>;
 export function onlyRelativePaths(paths: readonly string[]): string[] {
   return paths.filter((p) => RelativePath.safeParse(p).success);
 }
+
+/**
+ * 07.22 (Pattern 5): why a device could not create a project folder, as the `error` of a `project.create` ack. Fixed
+ * codes only: git's output and paths stay in the device's local log (sanitised), never on the wire.
+ */
+export const ProjectCreateErrorCode = WorkProjectCreationError.extract([
+  "root_unavailable",
+  "git_missing",
+  "git_too_old",
+  "clone_refused",
+  "clone_redirect",
+  "clone_auth_required",
+  "clone_not_found",
+  "clone_too_large",
+  "clone_timeout",
+  "clone_failed",
+  "team_folder_full",
+  "create_failed",
+  "expired",
+  "invalid",
+]);
+export type ProjectCreateErrorCode = z.infer<typeof ProjectCreateErrorCode>;
+
+/** 07.22: bounds of a `project.create` command's deadline (the device kills a clone that runs past it). */
+export const PROJECT_CREATE_DEADLINE_MS = { min: 10_000, max: 15 * 60_000 } as const;
+
+/**
+ * 07.22 (D-04, D-06): payload of `project.create`. `unitId` is the TEAM (parent) unit, the stable key of the team
+ * folder on the device (a later rename never moves it); `slug` is the server's `folderSlug(name)`, re-checked by the
+ * device, which adds `-2`… when taken. A copy carries the URL (shape-checked, never with credentials) and the
+ * organization's allowed hosts so the device re-checks them before git runs.
+ */
+export const ProjectCreatePayload = z.strictObject({
+  unitId: Id,
+  teamName: z.string().min(1).max(120),
+  name: z.string().min(1).max(WORK_PROJECT_LIMITS.nameMax),
+  slug: FolderSlug,
+  source: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("empty") }),
+    z.strictObject({
+      kind: z.literal("clone"),
+      url: CloneUrl,
+      allowedHosts: z.array(CloneHostEntry).max(WORK_PROJECT_LIMITS.cloneHostsMax),
+    }),
+  ]),
+  deadlineMs: z.number().int().min(PROJECT_CREATE_DEADLINE_MS.min).max(PROJECT_CREATE_DEADLINE_MS.max),
+});
+export type ProjectCreatePayload = z.infer<typeof ProjectCreatePayload>;
