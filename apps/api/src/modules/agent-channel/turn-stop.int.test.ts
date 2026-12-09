@@ -375,3 +375,159 @@ describe("existence is never confirmed (T-07.23-19-03)", () => {
     expect((await turnRow(ev.eventId)).stopped_at).toBeNull();
   });
 });
+
+// ================================================================ Task 2: who may stop
+
+describe("only the starter, the chat's owner or a channel moderator may stop, everywhere a turn runs (D-09)", () => {
+  /** Private: Sam and Scout only (Víctor created it and left). */
+  let opsId: string;
+  /** A group DM: Sam, Alex, Víctor and Scout (never moderated). */
+  let groupId: string;
+  /** Víctor's AI chat with Scout as a persona; Sam and Alex may chat in it. */
+  let aiChatId: string;
+  const MOCK = { backend: "mock", provider: "mock", modelId: "mock-1" } as const;
+
+  const expectRefused = async (who: TestClient, eventId: string, status: 403 | 404) => {
+    const res = await stop(who, eventId);
+    expect(res.status, JSON.stringify(res.body)).toBe(status);
+    expect(codeOf(res)).toBe(status === 403 ? "not_allowed" : "turn_not_found");
+    expect((await turnRow(eventId)).stopped_at).toBeNull();
+  };
+  const expectStopped = async (who: TestClient, whoId: string, eventId: string) => {
+    const res = await stop(who, eventId);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({ stopped: true, alreadyStopped: false });
+    expect((await turnRow(eventId)).stopped_by_user_id).toBe(whoId);
+  };
+
+  beforeAll(async () => {
+    opsId = (
+      await ok(
+        s.victor.request("POST", "/api/v1/channels", { name: "ops", visibility: "private" }) as Promise<Res>,
+      )
+    ).id as string;
+    for (const member of [
+      { kind: "agent", id: s.scoutId },
+      { kind: "user", id: s.samId },
+    ]) {
+      await ok(s.victor.request("POST", `/api/v1/channels/${opsId}/members`, member) as Promise<Res>);
+    }
+    await s.su.query(
+      "delete from app.conversation_members where conversation_id = $1 and member_kind = 'user' and member_id = $2",
+      [opsId, s.victorId],
+    );
+    groupId = (
+      await ok(
+        s.sam.request("POST", "/api/v1/dms", {
+          participants: [
+            { kind: "user", id: s.alexId },
+            { kind: "user", id: s.victorId },
+            { kind: "agent", id: s.scoutId },
+          ],
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    const created = await ok(
+      s.victor.request("POST", "/api/v1/ai-chats", {
+        clientMessageId: randomUUID(),
+        body: "Kick-off notes for the launch",
+        model: MOCK,
+      }) as Promise<Res>,
+      201,
+    );
+    aiChatId = (created.chat?.id ?? created.id) as string;
+    await ok(
+      s.victor.request("POST", `/api/v1/ai-chats/${aiChatId}/agents`, { agentId: s.scoutId }) as Promise<Res>,
+      201,
+    );
+    for (const id of [s.samId, s.alexId]) {
+      await ok(
+        s.victor.request("POST", `/api/v1/ai-chats/${aiChatId}/grants`, {
+          subject: { kind: "user", id },
+          level: "chat",
+        }) as Promise<Res>,
+        201,
+      );
+    }
+  });
+
+  it("channel: another reader is 403 `not_allowed`; the channel's moderator stops it", async () => {
+    const ev = await turnIn(s.sam, engId, s.scoutId, { handle: "scout" });
+    await expectRefused(s.alex, ev.eventId, 403);
+    await expectStopped(s.victor, s.victorId, ev.eventId);
+    const [audit] = await stopAudits(ev.eventId);
+    expect(audit).toMatchObject({ actor_id: s.victorId, metadata: { requesterUserId: s.samId } });
+  });
+
+  it("channel: the person who started it stops it", async () => {
+    const ev = await turnIn(s.sam, engId, s.scoutId, { handle: "scout" });
+    await expectStopped(s.sam, s.samId, ev.eventId);
+  });
+
+  it("a private channel: someone who cannot read it is 404, whoever they are", async () => {
+    const ev = await turnIn(s.sam, opsId, s.scoutId, { handle: "scout" });
+    await expectRefused(s.alex, ev.eventId, 404);
+    await expectRefused(s.victor, ev.eventId, 404);
+    await expectStopped(s.sam, s.samId, ev.eventId);
+  });
+
+  it("a thread is judged on its channel: another reader 403, the moderator 200", async () => {
+    const root = await ok(
+      s.sam.request("POST", `/api/v1/conversations/${engId}/messages`, {
+        body: "Release train",
+      }) as Promise<Res>,
+    );
+    const ev = await turnIn(s.sam, engId, s.scoutId, { handle: "scout", threadRootId: root.id as string });
+    expect(ev.thread?.rootMessageId).toBe(root.id);
+    const { frames } = await framesDuring(`conv:${ev.conversation.id}`, async () => {
+      await expectRefused(s.alex, ev.eventId, 403);
+      await expectStopped(s.victor, s.victorId, ev.eventId);
+    });
+    expect(frames.find((f) => f.type === "agent.turn_stopped")?.data).toEqual({
+      eventId: ev.eventId,
+      agentId: s.scoutId,
+      conversationId: ev.conversation.id,
+      threadRootId: root.id,
+    });
+  });
+
+  it("a group DM is never moderated, and the bot's manager is not enough: only the starter stops", async () => {
+    const ev = await turnIn(s.sam, groupId, s.scoutId, { handle: "scout" });
+    await expectRefused(s.alex, ev.eventId, 403);
+    await expectRefused(s.victor, ev.eventId, 403);
+    await expectStopped(s.sam, s.samId, ev.eventId);
+  });
+
+  it("an agent chat and the agent's DM: the owner stops a turn someone else started in them; an admin is 404", async () => {
+    for (const conversationId of [chatId, novaDm]) {
+      const ev = await turnIn(s.sam, conversationId, novaId);
+      // A turn of the owner's chat that another person started (the row's human is the only thing that differs).
+      await s.su.query("update app.agent_turns set user_id = $2 where event_id = $1", [ev.eventId, s.alexId]);
+      await expectRefused(s.victor, ev.eventId, 404);
+      await expectStopped(s.sam, s.samId, ev.eventId);
+    }
+  });
+
+  it("an AI chat with a persona: the asker stops; another participant and the chat's owner are 403", async () => {
+    await s.su.query("delete from app.agent_usage_daily");
+    const sent = await s.sam.request("POST", `/api/v1/ai-chats/${aiChatId}/messages`, {
+      clientMessageId: randomUUID(),
+      body: "@scout what is left for the launch?",
+      model: MOCK,
+    });
+    expect([200, 201, 202], JSON.stringify(sent.body)).toContain(sent.status);
+    const messageId = ((sent.body as Json).userMessage as Json).id as string;
+    const rows = (
+      await s.su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2 and payload->'agent'->>'id' = $3",
+        [`cell:${s.orgA}`, messageId, s.scoutId],
+      )
+    ).rows;
+    expect(rows).toHaveLength(1);
+    const ev = rows[0].payload as Json;
+    expect(ev.conversation).toMatchObject({ id: aiChatId, kind: "ai_chat" });
+    await expectRefused(s.alex, ev.eventId, 403);
+    await expectRefused(s.victor, ev.eventId, 403);
+    await expectStopped(s.sam, s.samId, ev.eventId);
+  });
+});
