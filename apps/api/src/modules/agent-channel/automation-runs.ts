@@ -205,6 +205,8 @@ export async function deliverAutomationRun(
     createdAt: new Date().toISOString(),
     delivery: p.delivery,
     trigger: "automation",
+    // 07.23 (D-07): the run's turn and its replies say which automation they came from.
+    origin: { kind: "automation", ref: p.automation.id },
     taintedAtStart: p.taintedAtStart,
     clientTimeZone: p.timeZone,
     ...(p.fanOut ? { conversationOpen: { automationId: p.automation.id, runId: run.id } } : {}),

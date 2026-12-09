@@ -321,6 +321,11 @@ export async function buildMentionEvents(
       attachments.push(...(byMessage.get(id) ?? []).filter((r) => r.conversationId === conv.id));
     }
   }
+  // Phase 07.23 (D-07, R8): where each turn of this delivery came from, recorded on its `agent_turns` row. The delivery
+  // code that built the mention sets `origin` from its ledger (the automation, the chain, the bot work session, the
+  // task); a person's message carries none, so its kind is its trigger (`mention` or `reply_mode`) with no ref.
+  const originKind = mention.origin?.kind ?? mention.trigger ?? "mention";
+  const originRef = mention.origin?.ref ?? null;
   // Phase 07.7 (D-04, D-08, D-09): consults are offered only where one can succeed: never on a reply-mode turn, only in
   // a channel (or its thread), below the depth limit and on a turn that does not start tainted. The targets are decided
   // per delivered bot with the canonical `agent.message` decision (`consultTargets`).
@@ -411,6 +416,7 @@ export async function buildMentionEvents(
         conversationOpen: mention.trigger === "automation" ? (mention.conversationOpen ?? null) : null,
         task,
         hr,
+        origin: { kind: originKind, ref: originRef },
       },
       {
         audience,

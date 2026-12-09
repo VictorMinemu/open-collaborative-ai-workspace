@@ -724,6 +724,17 @@ export function createChatModule(core: Core): ApiModule {
       card: input.card,
       cardPlatformOwned: input.cardPlatformOwned === true,
       onInserted: input.onInserted,
+      // 07.23 (D-07, R8): the origin of the turn the post answers (or a platform post's own), stored once on the new
+      // row together with the turn's event id; an idempotent retry keeps the stored row as it was.
+      ...(input.origin
+        ? {
+            origin: {
+              kind: input.origin.kind,
+              refId: input.origin.refId,
+              turnEventId: input.origin.turnEventId,
+            },
+          }
+        : {}),
     });
     if (result.created) {
       // Phase 07.23 (D-02): the agent's post moves its chat's activity (and brings an archived chat back).
