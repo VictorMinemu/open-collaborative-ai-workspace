@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BOT_FILE_LIMITS, DEFAULT_WORK_ZONE_POLICY } from "@ocw/contracts";
+import { BOT_FILE_LIMITS, DEFAULT_CLONE_HOSTS, DEFAULT_WORK_ZONE_POLICY } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
@@ -13,7 +13,13 @@ import {
   pairDevice,
   startSession,
 } from "../../testing-workzone";
-import { knownModels, loadWorkZonePolicy, saveWorkZonePolicy, serverFileMaxBytes } from "./policy";
+import {
+  cloneHostRefused,
+  knownModels,
+  loadWorkZonePolicy,
+  saveWorkZonePolicy,
+  serverFileMaxBytes,
+} from "./policy";
 
 /**
  * Organization Work Zone policy (Phase 03.2 Plan 04 Task 1, D-02, D-11, P-08): admin-only, audited with the
@@ -704,5 +710,214 @@ describe("07.13.1.1: the organization's session naming rule (D-08, PD-16)", () =
     const configure = await device.command("session.configure", id);
     expect(configure.payload).toMatchObject({ reason: "policy", settings: { permissionMode: "default" } });
     device.ack(configure.id);
+  });
+});
+
+describe("07.22: the Git sites members may copy a new project from (D-06)", () => {
+  const hostAudits = async (org = orgId) =>
+    (
+      await su.query(
+        `select metadata from app.audit_events where action = 'work_zone_policy.updated' and organization_id = $1
+           and metadata->'changed' @> '["allowedCloneHosts"]'::jsonb order by occurred_at`,
+        [org],
+      )
+    ).rows;
+  const stored = async (org = orgId) =>
+    (
+      await su.query("select allowed_clone_hosts from app.work_zone_policies where organization_id = $1", [
+        org,
+      ])
+    ).rows[0]?.allowed_clone_hosts as string[] | undefined;
+  const read = (organizationId: string) =>
+    stack.built.core.db.withTenant({ organizationId, userId: null }, (tx) => loadWorkZonePolicy(tx));
+
+  it("an organization without a policy row, or with one that never set them, reads the four defaults", async () => {
+    expect([...DEFAULT_CLONE_HOSTS]).toEqual(["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"]);
+    const org = randomUUID();
+    await su.query("insert into auth.organization (id, name, slug) values ($1, 'Eta', $2)", [
+      org,
+      `eta-${org}`,
+    ]);
+    expect((await read(org)).allowedCloneHosts).toEqual([...DEFAULT_CLONE_HOSTS]);
+    // Organization A has a row by now (earlier cases) and never chose its sites.
+    expect(await stored()).toEqual([...DEFAULT_CLONE_HOSTS]);
+    const res = await admin.request("GET", "/api/v1/work-zone-policy");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body!.allowedCloneHosts).toEqual([...DEFAULT_CLONE_HOSTS]);
+  });
+
+  it("an admin saves a list: answered, stored and audited once with the added and removed host names", async () => {
+    const res = await put({ allowedCloneHosts: ["github.com", "Git.Example.com"] });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body!.allowedCloneHosts).toEqual(["github.com", "git.example.com"]);
+    expect((await admin.request("GET", "/api/v1/work-zone-policy")).body!.allowedCloneHosts).toEqual([
+      "github.com",
+      "git.example.com",
+    ]);
+    expect(await stored()).toEqual(["github.com", "git.example.com"]);
+    const audits = await hostAudits();
+    expect(audits).toHaveLength(1);
+    expect(audits[0].metadata).toEqual({
+      changed: ["allowedCloneHosts"],
+      allowedCloneHosts: {
+        added: ["git.example.com"],
+        removed: ["gitlab.com", "bitbucket.org", "codeberg.org"],
+      },
+    });
+
+    // Absent in a later body = unchanged; the same list again (in any order) audits nothing.
+    expect((await put({ allowFastMode: false })).body!.allowedCloneHosts).toEqual([
+      "github.com",
+      "git.example.com",
+    ]);
+    expect((await put({ allowedCloneHosts: ["git.example.com", "github.com"] })).status).toBe(200);
+    expect(await hostAudits()).toHaveLength(1);
+    // A change of another key carries no host lists.
+    expect((await put({ allowFastMode: true })).status).toBe(200);
+    const other = await su.query(
+      `select metadata from app.audit_events where action = 'work_zone_policy.updated' and organization_id = $1
+         order by occurred_at desc limit 1`,
+      [orgId],
+    );
+    expect(other.rows[0].metadata).toEqual({ changed: ["allowFastMode"] });
+  });
+
+  it("a wildcard entry is kept as written; an empty list turns copying off", async () => {
+    expect((await put({ allowedCloneHosts: ["*.example.org", "github.com"] })).status).toBe(200);
+    expect(await stored()).toEqual(["*.example.org", "github.com"]);
+    const res = await put({ allowedCloneHosts: [] });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body!.allowedCloneHosts).toEqual([]);
+    expect(await stored()).toEqual([]);
+    const audits = await hostAudits();
+    expect(audits).toHaveLength(3);
+    expect(audits[2].metadata.allowedCloneHosts).toEqual({
+      added: [],
+      removed: ["*.example.org", "github.com"],
+    });
+    expect((await put({ allowedCloneHosts: ["github.com"] })).status).toBe(200);
+  });
+
+  it("names the egress policy refuses are refused with clone_host_refused and nothing is stored", async () => {
+    const before = await hostAudits();
+    for (const host of [
+      "metadata.google.internal",
+      "instance-data.ec2.internal",
+      // A wildcard that would reach a metadata name.
+      "*.google.internal",
+      "*.ec2.internal",
+    ]) {
+      const res = await put({ allowedCloneHosts: ["github.com", host] });
+      expect(res.status, `${host}: ${JSON.stringify(res.body)}`).toBe(400);
+      expect(errorCode(res), host).toBe("clone_host_refused");
+      expect((res.body!.error as { details?: { host?: string } }).details?.host).toBe(host);
+    }
+    // Not even another key of the same body.
+    const mixed = await put({ allowedCloneHosts: ["metadata.google.internal"], allowFastMode: false });
+    expect(mixed.status).toBe(400);
+    expect(await stored()).toEqual(["github.com"]);
+    expect((await admin.request("GET", "/api/v1/work-zone-policy")).body).toMatchObject({
+      allowFastMode: true,
+    });
+    expect(await hostAudits()).toHaveLength(before.length);
+  });
+
+  it("local, platform and address entries never pass: the contract's grammar first, the egress rule behind it", async () => {
+    for (const host of [
+      "localhost",
+      "redis",
+      "sandbox-egress",
+      "169.254.169.254",
+      "10.0.0.1",
+      "*.internal",
+      "a.localhost",
+    ]) {
+      const res = await put({ allowedCloneHosts: [host] });
+      expect(res.status, host).toBe(400);
+      expect(errorCode(res), host).toBe("validation_error");
+    }
+    expect(await stored()).toEqual(["github.com"]);
+    // The API's own check refuses them too, whatever reaches it (defence in depth behind the contract).
+    for (const host of [
+      "localhost",
+      "a.localhost",
+      "*.localhost",
+      "metadata",
+      "metadata.google.internal",
+      "*.google.internal",
+      "redis",
+      "postgres",
+      "sandbox-egress",
+      "169.254.169.254",
+      "10.0.0.1",
+      "8.8.8.8",
+      "::1",
+      "[fd00::1]",
+    ]) {
+      expect(cloneHostRefused(host), host).toBe(true);
+    }
+    for (const host of [
+      "github.com",
+      "git.example.com",
+      "*.example.org",
+      "api.github.com",
+      "redis.example.com",
+    ]) {
+      expect(cloneHostRefused(host), host).toBe(false);
+    }
+  });
+
+  it("a stored entry that no longer passes is dropped on read, never widened back to the defaults", async () => {
+    await su.query(
+      "update app.work_zone_policies set allowed_clone_hosts = '{github.com,metadata.google.internal,localhost}' where organization_id = $1",
+      [orgId],
+    );
+    expect((await read(orgId)).allowedCloneHosts).toEqual(["github.com"]);
+    await su.query(
+      "update app.work_zone_policies set allowed_clone_hosts = '{github.com}' where organization_id = $1",
+      [orgId],
+    );
+  });
+
+  it("a member without work_zone.manage can neither read nor change the list (403)", async () => {
+    expect((await dana.request("GET", "/api/v1/work-zone-policy")).status).toBe(403);
+    expect((await put({ allowedCloneHosts: ["git.example.com"] }, dana)).status).toBe(403);
+    expect(await stored()).toEqual(["github.com"]);
+  });
+
+  it("organization B keeps its own list; A's admin never reads or changes it", async () => {
+    const orgB = randomUUID();
+    const userB = randomUUID();
+    await su.query("insert into auth.organization (id, name, slug) values ($1, 'Theta', $2)", [
+      orgB,
+      `theta-${orgB}`,
+    ]);
+    await su.query("insert into auth.user (id, name, email) values ($1, 'Tess', $2)", [
+      userB,
+      `${userB}@theta.test`,
+    ]);
+    await su.query(
+      "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'Tess', 'admin')",
+      [orgB, userB],
+    );
+    const b = { organizationId: orgB, userId: userB };
+    const saved = await stack.built.core.db.withTenant(b, (tx) =>
+      saveWorkZonePolicy(tx, { allowedCloneHosts: ["git.theta.test"] }, userB, {
+        serverFileMaxBytes: SERVER_MAX,
+      }),
+    );
+    expect(saved.changed).toEqual(["allowedCloneHosts"]);
+    expect(saved.cloneHosts).toEqual({
+      added: ["git.theta.test"],
+      removed: ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"],
+    });
+    expect(await stored(orgB)).toEqual(["git.theta.test"]);
+    // A's view and A's PUT never touch B's row.
+    expect((await admin.request("GET", "/api/v1/work-zone-policy")).body!.allowedCloneHosts).toEqual([
+      "github.com",
+    ]);
+    expect((await put({ allowedCloneHosts: ["github.com", "gitlab.com"] })).status).toBe(200);
+    expect(await stored(orgB)).toEqual(["git.theta.test"]);
+    expect((await read(orgB)).allowedCloneHosts).toEqual(["git.theta.test"]);
   });
 });

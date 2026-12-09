@@ -331,7 +331,7 @@ export function registerWorkSessionRoutes(
     async (req) => {
       const auth = authOf(req);
       const { view, changed, browserOff } = await core.db.withTenant(tenant(req), async (tx) => {
-        const { policy, changed } = await saveWorkZonePolicy(tx, req.body, auth.userId, {
+        const { policy, changed, cloneHosts } = await saveWorkZonePolicy(tx, req.body, auth.userId, {
           serverFileMaxBytes: fileCeiling,
         });
         // 07.13 review MD-03 (D-10): the browser turned off closes every open page of the organization now; the
@@ -344,11 +344,14 @@ export function registerWorkSessionRoutes(
             resourceType: "work_zone_policy",
             resourceId: auth.organizationId,
             clientKind: auth.clientKind,
-            metadata: { changed },
+            // 07.22 (D-06): the Git sites added and removed, host names only.
+            metadata: { changed, ...(cloneHosts ? { allowedCloneHosts: cloneHosts } : {}) },
           });
           // ADR-0012: a tighter policy reaches live sessions at once (downgrade, audited, device told). 07.13.1.1
-          // (D-08): a naming rule clamps nothing, so a change of it alone re-decides no session.
-          if (changed.some((key) => key !== "sessionNamingRule")) await svc.reauthorizeOrg(tx, "policy");
+          // (D-08): a naming rule clamps nothing, so a change of it alone re-decides no session; 07.22 (D-06): nor do
+          // the Git sites, which only new project copies read.
+          if (changed.some((key) => key !== "sessionNamingRule" && key !== "allowedCloneHosts"))
+            await svc.reauthorizeOrg(tx, "policy");
         }
         return { view: await policyView(tx, policy), changed, browserOff };
       });
