@@ -35,6 +35,7 @@ import {
   mayStopTask,
   startTask,
   stopTask,
+  TASK_CONVERSATION_KINDS,
   type TaskAuditMetadata,
   type TaskSessionFact,
   taskOfTurn,
@@ -385,7 +386,7 @@ export function registerTaskUserRoutes(app: App, core: Core, deps: { perms: Perm
             const judged = await judgedConversationId(tx, found.conversationId);
             try {
               await createConversationAccess(core).readable(req, tx, judged, {
-                kinds: ["channel", "dm", "group"],
+                kinds: TASK_CONVERSATION_KINDS,
                 notFoundMessage: TASK_NOT_FOUND,
               });
             } catch (err) {

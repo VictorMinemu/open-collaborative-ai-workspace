@@ -6,6 +6,7 @@ import {
   BOT_WORK_ZONE_LIMITS,
   BUILTIN_TOOLS,
   cellTopic,
+  isFlatKind,
   type ModelRef,
   redactSecrets,
   WORK_SESSION_CARD_LABELS,
@@ -55,6 +56,7 @@ import {
   stopTask,
   type TaskStopOutcome,
 } from "./tasks";
+import { WORK_SESSION_ORIGIN_KINDS } from "./work-session-calls";
 
 /**
  * Phase 07.16-20 (D-09, D-10, D-12, D-17; PD-12, PD-16, PD-22; ADR-0028): the bot orchestrates its Work Zone session
@@ -108,10 +110,6 @@ export interface WorkSessionWakesDeps {
 }
 
 const NAME_MAX = 200;
-/** Flat conversations: the wake names the card message itself (an AI chat is flat too, as in `emitCardAction`). */
-const DIRECT_KINDS = new Set(["dm", "group", "ai_chat"]);
-/** The kinds a start may come from (the start route's `READABLE_KINDS`); a thread is judged through its parent. */
-const READABLE_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -706,7 +704,7 @@ async function deliver(tx: Tx, core: Core, deps: WorkSessionWakesDeps, w: WakePl
   if (
     !judged ||
     !(await createConversationAccess(core).isReadable(tx, bot.requesterUserId, judged, {
-      kinds: READABLE_KINDS,
+      kinds: WORK_SESSION_ORIGIN_KINDS,
     }))
   ) {
     return { delivered: false, reason: "requester_cannot_read" };
@@ -730,7 +728,9 @@ async function deliver(tx: Tx, core: Core, deps: WorkSessionWakesDeps, w: WakePl
   // PD-14: the session's task, locked after the session's row (tx1) and before anything the turn writes.
   const taskWake = await taskWakeOf(tx, core, bot, w.eventId);
 
-  const direct = DIRECT_KINDS.has(conv.kind);
+  // A flat conversation (`isFlatKind`: a DM, a group DM, an AI chat as in `emitCardAction`, an agent chat, 07.23 D-02):
+  // the wake names the card message itself and is delivered as `dm`, in the conversation the session started in.
+  const direct = isFlatKind(conv.kind);
   const organizationId = bot.organizationId;
   const mention: AgentMention = {
     organizationId,

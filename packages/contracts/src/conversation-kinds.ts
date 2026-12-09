@@ -84,17 +84,34 @@ export function capabilityKindOf(kind: string): string {
   return traitsOf(kind)?.capabilityKind ?? kind;
 }
 
-function kindsWhere(trait: "flat" | "direct" | "privateBotChat"): readonly ConversationKind[] {
+type ListedTrait = "flat" | "direct" | "privateBotChat";
+
+/**
+ * The kinds whose `T` trait is true, as a type read from the traits map (so it follows the map): a list typed with it
+ * can be passed where only those kinds are accepted (e.g. a resolver's readable kinds) without a cast (07.23-07).
+ */
+type KindsWith<T extends ListedTrait> = {
+  [K in ConversationKind]: (typeof CONVERSATION_KIND_TRAITS)[K][T] extends true ? K : never;
+}[ConversationKind];
+
+/** A kind without threads (`dm`, `group`, `ai_chat`, `agent_chat`). */
+export type FlatKind = KindsWith<"flat">;
+/** A kind with fixed membership (`dm`, `group`, `agent_chat`). */
+export type DirectKind = KindsWith<"direct">;
+/** A kind that is a person's private chat with their bot (`dm`, `agent_chat`). */
+export type PrivateBotChatKind = KindsWith<"privateBotChat">;
+
+function kindsWhere<T extends ListedTrait>(trait: T): readonly KindsWith<T>[] {
   return Object.freeze(
     (Object.keys(CONVERSATION_KIND_TRAITS) as ConversationKind[]).filter(
-      (k) => CONVERSATION_KIND_TRAITS[k][trait],
+      (k): k is KindsWith<T> => CONVERSATION_KIND_TRAITS[k][trait],
     ),
   );
 }
 
 /** Kinds without threads, in `ConversationKind` order. */
-export const FLAT_KINDS: readonly ConversationKind[] = kindsWhere("flat");
+export const FLAT_KINDS: readonly FlatKind[] = kindsWhere("flat");
 /** Kinds with fixed membership, in `ConversationKind` order. */
-export const DIRECT_KINDS: readonly ConversationKind[] = kindsWhere("direct");
+export const DIRECT_KINDS: readonly DirectKind[] = kindsWhere("direct");
 /** Kinds that are a person's private chat with their bot, in `ConversationKind` order. */
-export const PRIVATE_BOT_CHAT_KINDS: readonly ConversationKind[] = kindsWhere("privateBotChat");
+export const PRIVATE_BOT_CHAT_KINDS: readonly PrivateBotChatKind[] = kindsWhere("privateBotChat");

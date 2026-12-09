@@ -7,6 +7,7 @@ import {
   type BotTaskStatus,
   type BotTaskWaitKind,
   type BotTaskWakeReason,
+  DIRECT_KINDS,
   type TaskWaitFor,
   taskQuiet,
   taskStopSentence,
@@ -83,6 +84,14 @@ export const isActiveTask = (t: Pick<BotTaskRow, "status">): boolean =>
   (BOT_TASK_ACTIVE as readonly string[]).includes(t.status);
 
 const orgOf = (tx: Tx) => tenantOf(tx).organizationId;
+
+/**
+ * The conversations a long task lives in, as the resolver reads them (D-10: never an AI chat): channels (a thread is
+ * judged through its channel) and every direct kind (`DIRECT_KINDS`: DMs, group DMs and, 07.23 D-02, agent chats, so a
+ * task in an agent chat is read, continued and stopped exactly like one in the DM). The one list of the task routes,
+ * the end message and the continuation's delivery.
+ */
+export const TASK_CONVERSATION_KINDS = ["channel", ...DIRECT_KINDS] as const;
 
 /** The task row under `FOR UPDATE` (this organization's only, RLS and an explicit filter), or null. */
 export async function lockTask(tx: Tx, id: string): Promise<BotTaskRow | null> {
@@ -642,7 +651,7 @@ async function endTask(
 async function requesterReads(tx: Tx, core: Core, task: BotTaskRow): Promise<boolean> {
   const judged = await judgedConversationId(tx, task.conversationId);
   return createConversationAccess(core).isReadable(tx, task.requesterUserId, judged, {
-    kinds: ["channel", "dm", "group"],
+    kinds: TASK_CONVERSATION_KINDS,
   });
 }
 
