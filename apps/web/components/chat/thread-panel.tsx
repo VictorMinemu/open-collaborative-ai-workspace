@@ -293,12 +293,18 @@ function ThreadBody({
   );
 }
 
-/** Desktop: side panel next to the channel. Mobile: full-screen sheet. */
+/**
+ * Desktop: side panel next to the channel. Mobile: full-screen sheet. `data-thread-panel` (07.23-30) only tells the
+ * right dock that a thread panel is open, so it collapses beside it (D-06, U-3).
+ */
 export function ThreadPanel(props: ThreadPanelProps) {
   const isDesktop = useIsDesktop();
   if (isDesktop) {
     return (
-      <aside className="flex w-[min(420px,42vw)] shrink-0 flex-col border-l bg-background lg:w-[440px]">
+      <aside
+        data-thread-panel=""
+        className="flex w-[min(420px,42vw)] shrink-0 flex-col border-l bg-background lg:w-[440px]"
+      >
         <ThreadBody {...props} />
       </aside>
     );

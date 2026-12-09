@@ -2,16 +2,18 @@
 
 import type { AgentChatSummary } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, Ellipsis, NotebookPen } from "lucide-react";
+import { AppWindow, ChevronLeft, Ellipsis, NotebookPen, PanelRightClose, PanelRightOpen } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
 import { BotSettingsSheet } from "@/components/bots/bot-settings-sheet";
 import { MemoryPanel } from "@/components/bots/memory-panel";
+import { useRightDock } from "@/components/shell/right-dock";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { useBotCapabilities, useBotMemories } from "@/lib/capability-queries";
+import { useOpenChatWindow } from "@/lib/chat-window";
 import { cn } from "@/lib/utils";
 import {
   AgentChatMenu,
@@ -28,7 +30,8 @@ import { agentChatPath, chatTitle } from "./model";
  * The chat half of the Agent band (UI-SPEC § 5.1, U-1): one `h-14 border-b` row beside the list header, so the two read
  * as one top bar. The back link on phones, the emoji tile (a button: Change emoji, § 6), the `<h1>` title (a button:
  * Rename in place, the owner's title wins for good, D-04), the Archived badge, the Memory button from 1024 px and the
- * chat menu (§ 5.2). Pin to the right and Open in a window join with plan 30, the activity line with plan 32.
+ * chat menu (§ 5.2). From 768 px Pin to the right (a toggle: the chat is the right dock's item, plan 30) and Open in a
+ * window; below, Pin to the right is a menu row. The activity line joins with plan 32.
  *
  * `chat: null` is the New chat screen (§ 5.8): the 💬 tile and "New chat", not renamable.
  */
@@ -109,8 +112,20 @@ function OpenChatHeader({
   const memoryOn = capabilities.data ? capabilities.data.effective.memory.effective : undefined;
   const showMemory = memoryOn === true || (memories.data?.items.length ?? 0) > 0;
 
+  // Pin to the right (§ 5.1, D-06): only inside the shell, where the dock lives (never in the `?window=1` window).
+  const dock = useRightDock();
+  const openWindow = useOpenChatWindow();
+  const pinnedRight = dock?.isPinned(chat.id) ?? false;
+  const toggleRight = () => {
+    if (!dock) return;
+    if (pinnedRight) dock.unpin();
+    else dock.pin({ kind: "agent_chat", conversationId: chat.id, agentId: chat.agentId });
+  };
+
   const pending = chat.titleSource === "pending";
   const { items, actions } = useAgentChatMenuItems(chat, {
+    // Below 768 the header has no room for the button: Pin to the right is a menu row.
+    pinRight: dock && !desktop ? { pinned: pinnedRight, toggle: toggleRight } : undefined,
     onRename: () => setEditing(true),
     // After the menu closed and returned focus to its trigger, so the picker keeps focus.
     onEmoji: () => requestAnimationFrame(() => setPickerOpen(true)),
@@ -200,6 +215,32 @@ function OpenChatHeader({
           <NotebookPen />
           Memory
         </Button>
+      ) : null}
+      {dock && desktop ? (
+        <button
+          type="button"
+          aria-pressed={pinnedRight}
+          aria-label={pinnedRight ? "Unpin from the right" : "Pin to the right"}
+          title={pinnedRight ? "Unpin from the right" : "Pin to the right"}
+          data-testid="agent-pin-right"
+          className={cn(iconButton, pinnedRight && "bg-accent text-foreground")}
+          onClick={toggleRight}
+        >
+          {pinnedRight ? <PanelRightClose /> : <PanelRightOpen />}
+        </button>
+      ) : null}
+      {/* § 7.6: hidden below 768, where a popup is only another tab. */}
+      {desktop ? (
+        <button
+          type="button"
+          aria-label="Open in a window"
+          title="Open in a window"
+          data-testid="agent-open-window"
+          className={iconButton}
+          onClick={() => openWindow(chat.id)}
+        >
+          <AppWindow />
+        </button>
       ) : null}
       <AgentChatMenu
         chat={chat}

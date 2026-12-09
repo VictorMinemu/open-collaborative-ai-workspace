@@ -16,6 +16,8 @@ import {
   CircleDot,
   type LucideIcon,
   MailOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Pin,
   PinOff,
@@ -46,7 +48,14 @@ import { agentChatPath, agentPath, chatTitle, newAgentChatPath } from "./model";
 
 // ---------------------------------------------------------------- the items
 
-export type AgentChatMenuItemId = "pin" | "rename" | "emoji" | "unread" | "archive" | "settings";
+export type AgentChatMenuItemId =
+  | "pin"
+  | "rename"
+  | "emoji"
+  | "unread"
+  | "pin-right"
+  | "archive"
+  | "settings";
 
 /** One row of the menu, as the header and the list row both render it. */
 export interface AgentChatMenuItemDescriptor {
@@ -66,11 +75,14 @@ export interface AgentChatMenuActions {
   toggleUnread: () => void;
   toggleArchive: () => void;
   settings?: () => void;
+  /** Pin to the right as a row (the header below 768, plan 30); `pinned`: the chat is the dock's item. */
+  pinRight?: { pinned: boolean; toggle: () => void };
 }
 
 /**
  * The rows in the contract's order: Pin to top / Unpin from top, Rename, Change emoji, Mark as unread / Mark as read,
- * — Archive / Unarchive, — Agent settings. (Pin to the right below 768 joins with plan 30.)
+ * (below 768, where the header has no room for its button) Pin to the right / Unpin from the right, — Archive /
+ * Unarchive, — Agent settings.
  */
 export function agentChatMenuItems(
   chat: Pick<AgentChatSummary, "pinnedAt" | "unread" | "archived">,
@@ -94,14 +106,24 @@ export function agentChatMenuItems(
       onSelect: actions.toggleUnread,
       separatorBefore: false,
     },
-    {
-      id: "archive",
-      label: chat.archived ? "Unarchive" : "Archive",
-      icon: chat.archived ? ArchiveRestore : Archive,
-      onSelect: actions.toggleArchive,
-      separatorBefore: true,
-    },
   ];
+  if (actions.pinRight) {
+    const right = actions.pinRight;
+    items.push({
+      id: "pin-right",
+      label: right.pinned ? "Unpin from the right" : "Pin to the right",
+      icon: right.pinned ? PanelRightClose : PanelRightOpen,
+      onSelect: right.toggle,
+      separatorBefore: false,
+    });
+  }
+  items.push({
+    id: "archive",
+    label: chat.archived ? "Unarchive" : "Archive",
+    icon: chat.archived ? ArchiveRestore : Archive,
+    onSelect: actions.toggleArchive,
+    separatorBefore: true,
+  });
   if (actions.settings) {
     items.push({
       id: "settings",
@@ -286,6 +308,8 @@ export interface AgentChatMenuHandlers {
   onEmoji: () => void;
   /** Offers Agent settings (the header). */
   onSettings?: (() => void) | undefined;
+  /** Offers Pin to the right as a row (the header below 768; never the row menu or the window). */
+  pinRight?: { pinned: boolean; toggle: () => void } | undefined;
   onArchived?: (() => void) | undefined;
   onRestored?: (() => void) | undefined;
 }
@@ -311,6 +335,7 @@ export function useAgentChatMenuItems(chat: AgentChatSummary, handlers: AgentCha
     toggleUnread: () => void actions.toggleUnread(),
     toggleArchive: () => void actions.toggleArchive(),
     ...(handlers.onSettings ? { settings: handlers.onSettings } : {}),
+    ...(handlers.pinRight ? { pinRight: handlers.pinRight } : {}),
   });
   return { items, actions };
 }
