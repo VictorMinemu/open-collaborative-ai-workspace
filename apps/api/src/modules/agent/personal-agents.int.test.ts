@@ -357,3 +357,66 @@ describe("the owner picks the agent's colour (D-08, R11; T-07.23-11-03)", () => 
     expect(await storedColor(teamBotId)).toBe(other);
   });
 });
+
+describe("deleting or switching off a personal agent keeps its chats intact (Pitfall 2, Pitfall 4; T-07.23-11-04)", () => {
+  const archivedAt = async (conversationId: string) =>
+    (
+      await su.query(
+        `select c.archived_at as conv, ac.archived_at as chat
+           from app.conversations c left join app.agent_chats ac on ac.conversation_id = c.id
+          where c.id = $1`,
+        [conversationId],
+      )
+    ).rows[0] as { conv: Date | null; chat: Date | null };
+  const botMember = async (conversationId: string, agentId: string) =>
+    (
+      await su.query(
+        "select 1 from app.conversation_members where conversation_id = $1 and member_kind = 'agent' and member_id = $2",
+        [conversationId, agentId],
+      )
+    ).rowCount;
+
+  it("Atlas switched off by an admin: its DM is archived, its agent chat is not; Sam's post there is kept but never delivered", async () => {
+    expect((await archivedAt(atlasDm)).conv).not.toBeNull();
+    expect(await archivedAt(atlasChat)).toEqual({ conv: null, chat: null });
+    const posted = await ok(
+      sam.request("POST", `/api/v1/conversations/${atlasChat}/messages`, { body: "Are you there?" }),
+    );
+    expect(await mentionsFor(posted.id)).toEqual([]);
+  });
+
+  it("Sam deletes Nova: the bot stays in both chats, their history lists it as author, the DM is archived, Nova leaves the list", async () => {
+    await ok(sam.request("DELETE", `/api/v1/agents/${novaId}`));
+    for (const chat of novaChats) {
+      expect(await botMember(chat, novaId)).toBe(1);
+      expect(await archivedAt(chat)).toEqual({ conv: null, chat: null });
+      const page = await ok(sam.request("GET", `/api/v1/conversations/${chat}/messages`));
+      const fromBot = (page.messages as Json[]).filter((m) => m.authorKind === "agent");
+      expect(fromBot).toHaveLength(1);
+      expect(fromBot[0]).toMatchObject({ authorId: novaId, body: expect.stringContaining("Answer to") });
+    }
+    expect((await archivedAt(novaDm)).conv).not.toBeNull();
+    expect((await personalOf(sam)).bots.map((b: Json) => b.id)).toEqual([atlasId]);
+    expect((await ok(sam.request("GET", "/api/v1/me"))).personalAgents).toMatchObject({
+      count: 1,
+      unreadChats: 0,
+    });
+  });
+
+  it("an admin deletes Atlas (governance): its agent chat keeps it as a member too", async () => {
+    await ok(admin.request("DELETE", `/api/v1/agents/${atlasId}`));
+    expect(await botMember(atlasChat, atlasId)).toBe(1);
+    expect(await archivedAt(atlasChat)).toEqual({ conv: null, chat: null });
+    expect((await personalOf(sam)).bots).toEqual([]);
+  });
+
+  it("deleting a team bot still removes it from its channels", async () => {
+    const channel = await ok(admin.request("POST", "/api/v1/channels", { name: "launch-room" }));
+    await ok(
+      admin.request("POST", `/api/v1/channels/${channel.id}/members`, { kind: "agent", id: teamBotId }),
+    );
+    expect(await botMember(channel.id, teamBotId)).toBe(1);
+    await ok(admin.request("DELETE", `/api/v1/agents/${teamBotId}`));
+    expect(await botMember(channel.id, teamBotId)).toBe(0);
+  });
+});
