@@ -609,7 +609,7 @@ describe("refusals in words (UI-SPEC § Copy › API errors)", () => {
     );
     expect(automationErrorText(err("target_not_postable"), ctx)).toBe("You can't post in #sales.");
     expect(automationErrorText(err("personal_bot_target"), ctx)).toBe(
-      "Personal bots deliver only to your DMs.",
+      "Personal agents deliver only to their chats.",
     );
     expect(automationErrorText(err("agent_unavailable"), ctx)).toBe(
       "Scout isn't available right now. Pick another bot.",
