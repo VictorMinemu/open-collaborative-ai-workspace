@@ -72,7 +72,7 @@ import { dmAgentOf, ensureDm, ensureGroup, ensureHumanDm, listDms } from "./dm";
 import { claimMentionAll, isOwnRetry } from "./mention-all";
 import { resolveMentions, unitMentionGate } from "./mentions";
 import { type MessageActionsContext, registerMessageActionRoutes } from "./message-actions";
-import { taskOriginNames, withOrigin } from "./origin";
+import { registerOriginRoutes, taskOriginNames, withOrigin } from "./origin";
 import { registerPinRoutes } from "./pins";
 import { registerReactionRoutes } from "./reactions";
 import { replyModeCandidates } from "./reply-mode";
@@ -1462,6 +1462,8 @@ export function createChatModule(core: Core): ApiModule {
       registerRecordTemplateRoutes(app, routeCtx);
       // ---------------------------------------------------------------- agent chats (Phase 07.23, D-02)
       registerAgentChatRoutes(app, { ...routeCtx, postHumanMessageIn, moveReadCursor });
+      // ---------------------------------------------------------------- origin chip names (07.23-20, R8)
+      registerOriginRoutes(app, { core, access });
 
       if (core.env.NODE_ENV === "test") registerChatTestRoutes(app, core);
     },
