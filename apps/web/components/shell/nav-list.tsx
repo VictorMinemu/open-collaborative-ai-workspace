@@ -1,9 +1,11 @@
 "use client";
 
+import type { MeResponse } from "@ocw/contracts";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useAgentUnreadChats } from "@/lib/agent-queries";
 import {
   countLabel,
   pendingLabel,
@@ -13,22 +15,32 @@ import {
 } from "@/lib/approval-queries";
 import { usePermissionCheck } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
-import { isActive, NAV_ITEMS, type NavItem } from "./nav";
+import { agentUnreadLabel, isActive, isVisible, NAV_ITEMS, type NavItem } from "./nav";
 
-/** The count of a nav item that declares a badge (07.2-13, 07.5): live, `Badge brand`, hidden at 0. */
+/** The count of a nav item that declares a badge (07.2-13, 07.5, 07.23): live, `Badge brand`, hidden at 0. */
 export function useNavCount(item: NavItem): number {
   const memory = usePendingApprovalCount(item.badge === "pendingMemoryProposals");
   const actions = usePendingActionApprovalCount(item.badge === "pendingActionApprovals");
+  const agentChats = useAgentUnreadChats(item.badge === "agentUnreadChats");
   return item.badge === "pendingActionApprovals"
     ? actions
     : item.badge === "pendingMemoryProposals"
       ? memory
-      : 0;
+      : item.badge === "agentUnreadChats"
+        ? agentChats
+        : 0;
 }
 
-/** "Memory, 3 proposals to review" (07.2-13) · "Approvals, 2 to review" (07.5 UI-SPEC "Nav badge"). */
+/**
+ * "Memory, 3 proposals to review" (07.2-13) · "Approvals, 2 to review" (07.5 UI-SPEC "Nav badge") · "Agent, 3 unread
+ * chats" (07.23 UI-SPEC § Accessibility).
+ */
 export const countedName = (item: NavItem, n: number) =>
-  item.badge === "pendingActionApprovals" ? toReviewLabel(item.label, n) : pendingLabel(item.label, n);
+  item.badge === "pendingActionApprovals"
+    ? toReviewLabel(item.label, n)
+    : item.badge === "agentUnreadChats"
+      ? agentUnreadLabel(item.label, n)
+      : pendingLabel(item.label, n);
 
 function NavLink(props: { item: NavItem; collapsed: boolean; onNavigate?: () => void }) {
   return props.item.badge ? <CountedNavLink {...props} /> : <NavLinkView {...props} count={0} />;
@@ -111,17 +123,22 @@ function NavLinkView({
 }
 
 export function NavList({
+  me,
   collapsed = false,
   secondary = false,
   onNavigate,
 }: {
+  /** The signed-in member: entries with a `visible` rule decide from it on the first paint. */
+  me: MeResponse;
   collapsed?: boolean;
   /** Render the bottom group (items with `secondary: true`) instead of the main group. */
   secondary?: boolean;
   onNavigate?: () => void;
 }) {
   const can = usePermissionCheck();
-  const items = NAV_ITEMS.filter((i) => !!i.secondary === secondary && (!i.permission || can(i.permission)));
+  const items = NAV_ITEMS.filter(
+    (i) => !!i.secondary === secondary && (!i.permission || can(i.permission)) && isVisible(i, me),
+  );
   return (
     <nav aria-label={secondary ? "Secondary" : "Main"} className="grid gap-0.5">
       {items.map((item) => (

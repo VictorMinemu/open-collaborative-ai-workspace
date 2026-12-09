@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { countLabel } from "@/lib/approval-queries";
 import { RailContent } from "./app-rail";
-import { activeItem, type NavItem } from "./nav";
+import { activeItem, isVisible, type NavItem } from "./nav";
 import { countedName, useNavCount } from "./nav-list";
 import { UserMenu } from "./user-menu";
 import { OrgAvatar } from "./workspace-switcher";
@@ -29,7 +29,9 @@ export function MobileTopBar({
   onSlot: (el: HTMLElement | null) => void;
 }) {
   const pathname = usePathname();
-  const section = activeItem(pathname);
+  // The title names the section only when its entry shows for this member (07.23: Agent hides with no agents allowed).
+  const active = activeItem(pathname);
+  const section = active && isVisible(active, me) ? active : undefined;
   const close = () => onOpenChange(false);
   const palette = useSearchPalette();
 

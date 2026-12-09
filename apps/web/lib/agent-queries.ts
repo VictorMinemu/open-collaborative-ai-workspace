@@ -79,6 +79,17 @@ export function usePersonalAgents({ enabled = true }: { enabled?: boolean } = {}
   });
 }
 
+/**
+ * The nav badge (07.23 U-9): the person's agent chats with something unread, live from their `user:` topic. Mounted
+ * only where the Agent entry shows.
+ */
+export function useAgentUnreadChats(enabled: boolean): number {
+  const me = useMe({ enabled: false });
+  const agents = usePersonalAgents({ enabled });
+  useAgentChatsLive({ enabled });
+  return enabled ? agentUnreadChats(agents.data, me.data) : 0;
+}
+
 /** Chats with something unread across the viewer's agents: the switcher data when loaded, else `/me` (UI-SPEC R1). */
 export function agentUnreadChats(
   agents: { bots: { unreadChats: number }[] } | undefined,
@@ -374,10 +385,10 @@ export function useOrigins(messageIds: readonly string[]) {
  * topic: `agent_chat.updated { conversationId, agentId }` (a new chat, a title, a pin, an archive, a new message, the
  * running state) and `conversation.read` of a cached agent chat (read in another tab). Ids only: everything refetches.
  */
-export function useAgentChatsLive(): void {
+export function useAgentChatsLive({ enabled = true }: { enabled?: boolean } = {}): void {
   const qc = useQueryClient();
   const me = useMe({ enabled: false });
-  const userId = me.data?.user.id ?? null;
+  const userId = enabled ? (me.data?.user.id ?? null) : null;
   useTopic(userId ? topic("user", userId) : null, (frame) => {
     if (frame.op !== "ev") return;
     if (frame.type === EventTypes.agentChatUpdated) {
