@@ -382,7 +382,7 @@ export async function unitView(req: FastifyRequest, tx: Tx, perms: PermissionSer
 
 /** Durable `units.updated` on `org:<id>` (the web refetches the tree and `/me/permissions`). */
 export async function unitsChanged(
-  core: Pick<Core, "realtime">,
+  core: { realtime: Pick<Core["realtime"], "appendEvent"> },
   tx: Tx,
   unitId: string,
   action: string,

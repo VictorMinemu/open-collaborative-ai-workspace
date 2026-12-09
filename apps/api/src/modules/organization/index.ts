@@ -17,6 +17,16 @@ import { registerUnitRoutes } from "./units";
 
 /** Phase 07.7 (P-05): the canonical `agent.message` decision, for the consult route and the offered targets. */
 export { type MessagingDecisionInput, messagingDecision } from "./agent-messaging";
+/** Phase 07.22 (D-14, R11): invitations that carry a unit; identity calls these, never the tables. */
+export {
+  type InvitationUnit,
+  type InvitedUnitDeps,
+  invitationUnitTarget,
+  invitedUnitsOf,
+  type JoinInvitedUnitResult,
+  joinInvitedUnit,
+  recordInvitationUnit,
+} from "./invited-units";
 export { listMembers, memberDirectory } from "./members";
 export { audienceCoverFacts } from "./permissions/audience";
 export { AuthzDeniedError } from "./permissions/errors";
