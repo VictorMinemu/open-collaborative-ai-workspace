@@ -114,6 +114,13 @@
  *                                          /__test/conversations {answer?, status?} replaces the knobs ({} resets them;
  *                                          the records stay); `status` makes the route answer that status with an error
  *                                          body carrying FAKE_ERROR_CANARY
+ *   POST /agent-channel/v1/chats/open     (07.23) records every body (`chatOpens`, refused ones included) and answers
+ *                                          `chatOpen.answer`, else `{ok: true, conversationId: FAKE_OPENED_CHAT,
+ *                                          created: true}`; 400 for any key beyond the contract's (a person, a
+ *                                          conversation), 404 `unknown_turn` for a turn ended with `endTurn`. POST
+ *                                          /__test/chats {answer?, status?} replaces the knobs ({} resets them; the
+ *                                          records stay); `status` makes the route answer that status with an error
+ *                                          body carrying FAKE_ERROR_CANARY
  *   POST /agent-channel/v1/tasks/{start,continue,finish}  (07.17.1.1.2) records every body (`taskCalls`, `{route,
  *                                          body}`, refused ones included) and answers `tasks.answers[route]`, else start
  *                                          `{ok: true, taskId: FAKE_TASK_ID, maxTurns: 40, deadlineAt}`, continue `{ok:
@@ -559,6 +566,17 @@ export const FAKE_OPENED_ROOTS: readonly string[] = Array.from(
   { length: 25 },
   (_, i) => `0199a6f0-0000-7000-8000-00000000d${(0x100 + i).toString(16)}`,
 );
+/** 07.23: the chat-open route's knobs (`POST /__test/chats` replaces them). */
+export type FakeChatOpen = {
+  /** What the route answers instead of its default (any body, e.g. `{ok: false, code, sentence}`). */
+  answer?: unknown;
+  /** When set, the route answers this HTTP status with an error body (FAKE_ERROR_CANARY). */
+  status?: number;
+};
+/** The chat every default chat-open answer names. */
+export const FAKE_OPENED_CHAT = "0199a6f0-0000-7000-8000-00000000c0a7";
+/** The keys a chat-open body may carry (contracts `AgentChannelChatOpen`, a strict object). */
+const CHAT_OPEN_KEYS: readonly string[] = ["eventId", "agentId", "key", "title", "emoji", "message"];
 /** 07.17.1.1.2: the three task routes. */
 export type FakeTaskRoute = "start" | "continue" | "finish";
 /** 07.17.1.1.2: the task routes' knobs (`POST /__test/tasks` replaces them). */
@@ -757,6 +775,10 @@ export type FakeAgentChannelApi = {
   conversationOpens: Array<Record<string, unknown>>;
   /** The open route's knobs (07.17). */
   conversationOpen: FakeConversationOpen;
+  /** Every POST /chats/open body, in order (refused ones included; 07.23). */
+  chatOpens: Array<Record<string, unknown>>;
+  /** The chat-open route's knobs (07.23). */
+  chatOpen: FakeChatOpen;
   /** Every POST /tasks/{start,continue,finish} body, in order (refused ones included; 07.17.1.1.2). */
   taskCalls: Array<{ route: FakeTaskRoute; body: Record<string, unknown> }>;
   /** The task routes' knobs (07.17.1.1.2). */
@@ -1004,6 +1026,8 @@ export async function startFakeAgentChannelApi(
     workSessions: fakeWorkSessions(),
     conversationOpens: [] as Array<Record<string, unknown>>,
     conversationOpen: {} as FakeConversationOpen,
+    chatOpens: [] as Array<Record<string, unknown>>,
+    chatOpen: {} as FakeChatOpen,
     taskCalls: [] as Array<{ route: FakeTaskRoute; body: Record<string, unknown> }>,
     tasks: {} as FakeTasks,
     consultations: [] as Array<Record<string, unknown>>,
@@ -1153,6 +1177,15 @@ export async function startFakeAgentChannelApi(
           };
           return json(res, 200, { ok: true });
         }
+        if (req.method === "POST" && url.pathname === "/__test/chats") {
+          // 07.23: replace the chat-open route's knobs ({} resets them; the records stay).
+          const body = ((await readJson(req)) ?? {}) as FakeChatOpen;
+          state.chatOpen = {
+            ...(body.answer !== undefined ? { answer: body.answer } : {}),
+            ...(typeof body.status === "number" ? { status: body.status } : {}),
+          };
+          return json(res, 200, { ok: true });
+        }
         if (req.method === "POST" && url.pathname === "/__test/tasks") {
           // 07.17.1.1.2: replace the task routes' knobs ({} resets them; the records stay).
           const body = ((await readJson(req)) ?? {}) as FakeTasks;
@@ -1231,6 +1264,7 @@ export async function startFakeAgentChannelApi(
             attachments: state.attachments,
             workSessions: state.workSessions,
             conversationOpens: state.conversationOpens,
+            chatOpens: state.chatOpens,
             taskCalls: state.taskCalls,
             consultations: state.consultations,
             turnsDone: state.turnsDone,
@@ -1595,6 +1629,35 @@ export async function startFakeAgentChannelApi(
           200,
           knobs.answer ?? fakeConversationOpenAnswer(items as Array<Record<string, unknown>>),
         );
+      }
+      if (req.method === "POST" && route === "/chats/open") {
+        // 07.23 (D-03): only the turn's ids, the bot's key and the chat's own fields; the real API takes the owner from
+        // the stored turn and decides.
+        const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+        state.chatOpens.push(structuredClone(body));
+        if (
+          typeof body.eventId !== "string" ||
+          typeof body.agentId !== "string" ||
+          typeof body.key !== "string" ||
+          typeof body.title !== "string" ||
+          typeof body.message !== "string" ||
+          (body.emoji !== undefined && typeof body.emoji !== "string") ||
+          Object.keys(body).some((k) => !CHAT_OPEN_KEYS.includes(k))
+        ) {
+          return json(res, 400, { error: { code: "bad_request", message: `bad body ${FAKE_ERROR_CANARY}` } });
+        }
+        const knobs = state.chatOpen;
+        if (knobs.status !== undefined) {
+          return json(res, knobs.status, {
+            error: { code: "internal", message: `failed by test ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        if (state.endedTurns.has(body.eventId)) {
+          return json(res, 404, {
+            error: { code: "unknown_turn", message: `turn ended ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        return json(res, 200, knobs.answer ?? { ok: true, conversationId: FAKE_OPENED_CHAT, created: true });
       }
       const taskRoute = /^\/tasks\/(start|continue|finish)$/u.exec(route)?.[1] as FakeTaskRoute | undefined;
       if (req.method === "POST" && taskRoute) {
@@ -2230,6 +2293,15 @@ export async function startFakeAgentChannelApi(
     },
     set conversationOpen(value: FakeConversationOpen) {
       state.conversationOpen = value;
+    },
+    get chatOpens() {
+      return state.chatOpens;
+    },
+    get chatOpen() {
+      return state.chatOpen;
+    },
+    set chatOpen(value: FakeChatOpen) {
+      state.chatOpen = value;
     },
     get taskCalls() {
       return state.taskCalls;

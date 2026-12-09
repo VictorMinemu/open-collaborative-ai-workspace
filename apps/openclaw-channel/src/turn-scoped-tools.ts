@@ -3,7 +3,8 @@
  * (07.1-13, 07.5-10, 07.6-20). `ocw_board_card` is offered only on a board channel's turns (07.1-10), the two Work Zone
  * proposal tools only on turns whose human holds `work_session.create` (07.5-08), the two 07.6 tools and the 07.7 consult
  * tool only where their own rules hold (below), the 07.16 Work Zone session tools only to a bot with an active Work Zone
- * profile, the 07.17 open tool only on a fan-out automation's run turns, the 07.17.1.1.2 task tools only where the
+ * profile, the 07.17 open tool only on a fan-out automation's run turns, the 07.23 chat-open tool only on a personal
+ * bot's turns for its owner, the 07.17.1.1.2 task tools only where the
  * bot may start or control its own long task, the 07.19 HR tools only to the organization's HR agent, so `GET /cell`
  * (the bot's tools in any conversation, for no human) never lists them, while OpenClaw can only run a tool the bot's
  * entry configures
@@ -65,6 +66,12 @@ export type WorkSessionToolName = (typeof WORK_SESSION_TOOL_NAMES)[number];
  */
 export const CONVERSATION_OPEN_TOOL = "ocw_conversation_open";
 /**
+ * 07.23 (D-03, D-12, D-14): `ocw_chat_open`, offered by 07.23-26 only on a personal bot's turns run for its owner (a
+ * new agent chat with the owner, for new work); never to a team bot, never in `GET /cell`. Same value as the mirror's
+ * `CHAT_OPEN_TOOL` (agent-channel-protocol.ts), declared here without imports for the gate's sets.
+ */
+export const CHAT_OPEN_TOOL = "ocw_chat_open";
+/**
  * 07.17.1.1.2 (D-02, PD-07): the bot's own long-task tools. The API offers all three on a turn that may start a task
  * (a person's mention, reply mode, a Work Zone wake or an automation item, outside AI chats, with "Allow long tasks"
  * on) and continue and finish on its task's own turns; never in `GET /cell`. Same values as the mirror's
@@ -109,6 +116,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     ATTACHMENT_TOOL_NAME,
     ...WORK_SESSION_TOOL_NAMES,
     CONVERSATION_OPEN_TOOL,
+    CHAT_OPEN_TOOL,
     ...TASK_TOOL_NAMES,
     ...HR_TOOL_NAMES,
   ]) {

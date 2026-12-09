@@ -12,6 +12,8 @@ import {
   type AgentChannelBoardPatchCard,
   type AgentChannelBoardRead,
   AgentChannelBoardReadResponse,
+  type AgentChannelChatOpen,
+  AgentChannelChatOpenResponse,
   type AgentChannelConnectorCall,
   AgentChannelConnectorCallResponse,
   type AgentChannelConnectorList,
@@ -255,6 +257,12 @@ export const WORK_SESSION_FILE_REQUEST_TIMEOUT_MS = BOT_FILE_LIMITS.transferMaxM
  * longer than a plain write's, still under OpenClaw's per-tool budget.
  */
 export const CONVERSATION_OPEN_REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * 07.23 (D-03): one `/chats/open` call creates one chat and posts one message in one transaction: the plain write
+ * budget, under OpenClaw's per-tool budget.
+ */
+export const CHAT_OPEN_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * 07.17.1.1.2 (PD-08): a task call is one short transaction (a row lock, a card refresh, a job): 10 s like the other
@@ -887,6 +895,17 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
         CONVERSATION_OPEN_REQUEST_TIMEOUT_MS,
       );
       return AgentChannelConversationOpenResponse.parse(raw);
+    },
+    /**
+     * `ocw_chat_open` (07.23 D-03, D-12): the turn's ids, the bot's key and the chat's title, emoji and first message;
+     * the API takes the owner from the stored turn, decides (owner turns only, the daily cap, idempotent per turn and
+     * key) and audits. One attempt (the route claims a tool call each time; the tool's key makes a call the model
+     * repeats answer the same chat). Refusals are a 200 `{ok: false, code, sentence}`; an ended turn throws (404
+     * `unknown_turn`). Never logs the title or the message.
+     */
+    async chatOpen(body: AgentChannelChatOpen, signal?: AbortSignal): Promise<AgentChannelChatOpenResponse> {
+      const raw = await request("POST", "/chats/open", body, signal, 1, CHAT_OPEN_REQUEST_TIMEOUT_MS);
+      return AgentChannelChatOpenResponse.parse(raw);
     },
     /**
      * `ocw_task_start|continue|finish` (07.17.1.1.2 D-02, PD-04, PD-08): the turn's ids and the bot's own fields only;

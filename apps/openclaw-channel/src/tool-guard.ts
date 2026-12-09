@@ -32,6 +32,7 @@ import { recordTaintedSentence } from "./record-tool.js";
 // No imports of its own: safe to read while this module loads (work-session-tools.ts imports this module).
 import {
   BOARD_TOOL_NAME,
+  CHAT_OPEN_TOOL,
   CONVERSATION_OPEN_TOOL,
   HR_TOOL_NAMES,
   TASK_CONTINUE_TOOL,
@@ -85,6 +86,9 @@ import { workZoneTaintedSentence } from "./work-zone-tools.js";
  * Automation fan-out (07.17 D-02, D-05, PD-07): `ocw_conversation_open` is self-validated by `/conversations/open`,
  * takes its static flags (side-effecting, never approvable), counts against the cap of 8, and on a tainted run turn
  * still reaches its route, which decides outside content (the run read the MCP it fans out from).
+ * Agent chats (07.23 D-03, D-14): `ocw_chat_open` is handled exactly like `ocw_conversation_open`: self-validated by
+ * `/chats/open`, static flags (side-effecting, never approvable), counted against the cap of 8, and on a tainted turn
+ * still reaches its route, which allows it (the new chat is the owner's own private chat) and carries the taint into it.
  * Board moves (07.17 D-06, D-12, PD-11): `ocw_board_card` stays side-effecting and never approvable, but on a tainted
  * turn or after a session read it reaches its routes, which exempt only a move or waiting change of the turn thread's
  * card that this bot's automation opened, with the profile's `actOnOutsideContent`; the board tool itself refuses
@@ -234,6 +238,9 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // 07.17 (PD-07): `/conversations/open` re-decides the turn, the tool on it, the automation, fan-out, the caps and the
   // outside-content rule, claims the call and audits it; never `/tool-calls` (it would count twice).
   CONVERSATION_OPEN_TOOL,
+  // 07.23 (D-03): `/chats/open` re-decides the turn, the tool on it, the personal bot, the owner turn, the daily cap and
+  // the idempotency key, claims the call and audits it; never `/tool-calls` (it would count twice).
+  CHAT_OPEN_TOOL,
   // 07.17.1.1.2 (PD-08): `/tasks/start|continue|finish` re-decide the turn, the tool on it, the task, the requester,
   // the policy and the budgets, claim the call (not counted) and audit it; never `/tool-calls`.
   ...TASK_TOOL_NAMES,
@@ -287,6 +294,9 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // 07.17 (D-05, PD-10): the route allows the open on a tainted run turn (the run read the MCP it fans out from) and
   // only in the run's own target, which the stored turn names (never the model); it claims with `outsideContent`.
   CONVERSATION_OPEN_TOOL,
+  // 07.23 (D-14): the route allows opening a chat on a tainted turn (its target is the owner's own private chat, never
+  // named by the model), claims with `outsideContent` and marks the new chat tainted, so its turns start tainted.
+  CHAT_OPEN_TOOL,
   // 07.17 (D-06, PD-11): the board routes exempt from taint only a move or waiting change of the turn thread's card that
   // this bot's automation opened, when the profile has `actOnOutsideContent`; everything else stays `tainted` there.
   // `create` (and the read) stays refused by the board tool itself on such a turn (board-tool.ts), never posted.
@@ -315,6 +325,11 @@ const ROUTE_DECIDES_SESSION_OUTPUT: ReadonlySet<string> = new Set([BOARD_TOOL_NA
  * ids, never outside content. A turn's flags only add restrictions.
  */
 const CONVERSATION_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/**
+ * Contracts `CHAT_OPEN_FLAGS` (07.23 D-03): it posts a message the owner reads; the answer is the platform's own chat
+ * id, never outside content. A turn's flags only add restrictions.
+ */
+const CHAT_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** 07.15: the read tool, counted on its own budget (`ActiveTurn.attachmentReads`). */
 const ATTACHMENT_READ_TOOL = "ocw_attachment_read";
 /** Contracts `ATTACHMENT_READ_FLAGS`: a read returns a person's file (untrusted) and changes nothing. */
@@ -475,6 +490,15 @@ function callFlags(
     return {
       untrustedOutput: CONVERSATION_OPEN_FLAGS.untrustedOutput || delivered?.untrustedOutput === true,
       sideEffecting: CONVERSATION_OPEN_FLAGS.sideEffecting || delivered?.sideEffecting === true,
+    };
+  }
+  if (tool === CHAT_OPEN_TOOL) {
+    // 07.23 (D-03): the static flags, made stricter (never looser) by the turn's. Never approvable, so a turn's approval
+    // mode is ignored.
+    const delivered = t.turn.toolFlags[tool];
+    return {
+      untrustedOutput: CHAT_OPEN_FLAGS.untrustedOutput || delivered?.untrustedOutput === true,
+      sideEffecting: CHAT_OPEN_FLAGS.sideEffecting || delivered?.sideEffecting === true,
     };
   }
   if (HR_TOOLS.has(tool)) {
