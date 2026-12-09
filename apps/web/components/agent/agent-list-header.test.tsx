@@ -27,7 +27,7 @@ const nova: PersonalAgent = {
   name: "Nova",
   avatarUrl: null,
   color: "rose",
-  status: "active",
+  status: "ready",
   dmId: null,
   unreadChats: 2,
 };
@@ -53,9 +53,17 @@ function chat(id: string, unread: boolean): AgentChatSummary {
 const C1 = "01a11635-d6e7-7c87-9f17-0000000000c1";
 const C2 = "01a11635-d6e7-7c87-9f17-0000000000c2";
 
-function seeded(rows: AgentChatSummary[], unreadChats: number, nextCursor: string | null = null): QueryClient {
+function seeded(
+  rows: AgentChatSummary[],
+  unreadChats: number,
+  nextCursor: string | null = null,
+): QueryClient {
   const qc = new QueryClient();
-  const personal: PersonalAgentsResponse = { bots: [atlas, { ...nova, unreadChats }], max: 3, canCreate: true };
+  const personal: PersonalAgentsResponse = {
+    bots: [atlas, { ...nova, unreadChats }],
+    max: 3,
+    canCreate: true,
+  };
   qc.setQueryData(agentKeys.personal, personal);
   qc.setQueryData(agentKeys.list(NOVA, false), {
     pages: [{ pinned: [], chats: rows, nextCursor }],
@@ -106,7 +114,8 @@ describe("markAllRead", () => {
     const qc = seeded([chat(C1, true)], 2);
     markAllRead(qc, NOVA, (_vars, opts) => opts.onError());
     expect(
-      qc.getQueryData<PersonalAgentsResponse>(agentKeys.personal)?.bots.find((b) => b.id === NOVA)?.unreadChats,
+      qc.getQueryData<PersonalAgentsResponse>(agentKeys.personal)?.bots.find((b) => b.id === NOVA)
+        ?.unreadChats,
     ).toBe(2);
     expect(toast.error).toHaveBeenCalledWith("Couldn't mark your chats as read");
   });

@@ -14,9 +14,9 @@ import {
   AgentSwitcherSheetBody,
   agentCreated,
   capNote,
-  switchHref,
   switcherLabel,
   switcherOptions,
+  switchHref,
 } from "./agent-switcher";
 
 vi.mock("next/navigation", () => ({
@@ -37,7 +37,7 @@ const NOVA = "01a11635-d6e7-7c87-9f17-0000000000a2";
 const DM = "01a11635-d6e7-7c87-9f17-0000000000d1";
 
 function agent(over: Partial<PersonalAgent> & Pick<PersonalAgent, "id" | "name">): PersonalAgent {
-  return { avatarUrl: null, color: "indigo", status: "active", dmId: null, unreadChats: 0, ...over };
+  return { avatarUrl: null, color: "indigo", status: "ready", dmId: null, unreadChats: 0, ...over };
 }
 
 // Atlas is turned off, Nova (the current one) has two chats with something unread. The API orders by name.
@@ -78,7 +78,13 @@ describe("the switcher's model", () => {
     expect(options.map((o) => o.name)).toEqual(["Atlas", "Nova"]);
     const [a, n] = options;
     expect(a).toMatchObject({ id: ATLAS, checked: false, off: true, unread: 0, label: "Atlas, turned off" });
-    expect(n).toMatchObject({ id: NOVA, checked: true, off: false, unread: 2, label: "Nova, 2 unread chats" });
+    expect(n).toMatchObject({
+      id: NOVA,
+      checked: true,
+      off: false,
+      unread: 2,
+      label: "Nova, 2 unread chats",
+    });
   });
 
   it("says one unread chat in the singular", () => {
