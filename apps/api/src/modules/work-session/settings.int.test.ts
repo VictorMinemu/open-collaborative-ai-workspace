@@ -157,7 +157,7 @@ beforeAll(async () => {
 
   // Explicit access (07.9-03, D-06): Alex (developer, unlisted on the device) and Stan (standard) act on the admin's
   // sessions as fellow members of a team project the repo is linked to; device grants and caps stay as each test sets
-  // them, so the device layer and the roles still decide what each may do.
+  // them, so the device layer, the roles and explicit deny rules still decide what each may do.
   const adminId = (setup.body!.user as { id: string }).id;
   const memberId = async (email: string) =>
     (await su.query("select id from auth.user where email = $1", [email])).rows[0].id as string;
@@ -333,9 +333,27 @@ describe("session controls (D-07, D-08, D-14)", () => {
     });
   });
 
-  it("a standard member cannot change settings", async () => {
-    const res = await stan.request("PATCH", `/api/v1/work-sessions/${sessionId}/settings`, { model: "opus" });
-    expect(res.status).toBe(403);
+  it("a member denied work_session.configure cannot change settings", async () => {
+    const stanId = (await su.query("select id from auth.user where email = 'stan@example.test'")).rows[0]
+      .id as string;
+    const rule = await admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: stanId,
+      permission: "work_session.configure",
+      effect: "deny",
+    });
+    expect(rule.status, JSON.stringify(rule.body)).toBe(200);
+    try {
+      const res = await stan.request("PATCH", `/api/v1/work-sessions/${sessionId}/settings`, {
+        model: "opus",
+      });
+      expect(res.status).toBe(403);
+      const mine = await stan.request("GET", "/api/v1/me/permissions");
+      expect(mine.body!.permissions as string[]).not.toContain("work_session.configure");
+    } finally {
+      const removed = await admin.request("DELETE", `/api/v1/permission-rules/${rule.body!.id as string}`);
+      expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    }
   });
 
   it("a failed session.configure clears pending, stores the error and is audited", async () => {
