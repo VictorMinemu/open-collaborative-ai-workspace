@@ -35,6 +35,27 @@ const orgId = () =>
     .references(() => organization.id, { onDelete: "cascade" });
 const createdAt = () => ts("created_at").notNull().defaultNow();
 
+/**
+ * Phase 07.23 (D-07; ADR-0059): what started a bot turn, the same eight values as `@ocw/contracts` `TurnOriginKind`.
+ * `mention` (a person's message, a DM, a card action), `reply_mode` (a channel in reply mode), `automation` (a run),
+ * `automation_item` (a fan-out or inbound item), `consult` (another agent asked), `work_session` (a bot-started session
+ * woke it), `task` (a long task continued) and `chat_open` (reserved: `ocw_chat_open` starts no turn in v1, D-12).
+ */
+const TURN_ORIGIN_KINDS = [
+  "mention",
+  "reply_mode",
+  "automation",
+  "automation_item",
+  "consult",
+  "work_session",
+  "task",
+  "chat_open",
+] as const;
+const TURN_ORIGIN_KINDS_SQL = sql.raw(`(${TURN_ORIGIN_KINDS.map((k) => `'${k}'`).join(",")})`);
+/** Phase 07.23 (D-08): the closed palette of agent colours, the eight keys of `@ocw/contracts` `AGENT_COLORS`. */
+const AGENT_COLORS = ["indigo", "violet", "fuchsia", "rose", "amber", "emerald", "sky", "slate"] as const;
+const AGENT_COLORS_SQL = sql.raw(`(${AGENT_COLORS.map((k) => `'${k}'`).join(",")})`);
+
 // ---------------------------------------------------------------- organization
 
 /** Projection of auth.member + auth.user maintained by identity in the same transaction. */
@@ -254,7 +275,15 @@ export const conversations = appSchema.table(
   {
     id: id(),
     organizationId: orgId(),
-    kind: text("kind", { enum: ["channel", "dm", "group", "ai_chat", "thread", "work_session"] }).notNull(),
+    /**
+     * Phase 07.23 (D-02; ADR-0059): `agent_chat` is one of a person's several chats with one of their personal agents
+     * (its row in `agent_chats`); always `layout = 'text'`, members exactly the owner and the agent (the
+     * `agent_chat_members_guard` trigger), visible only to the owner (`conversations_agent_chat_owner_backstop`). No
+     * DDL: the column has no CHECK, the enum is the code's.
+     */
+    kind: text("kind", {
+      enum: ["channel", "dm", "group", "ai_chat", "thread", "work_session", "agent_chat"],
+    }).notNull(),
     name: text("name"),
     slug: text("slug"),
     topic: text("topic"),
@@ -319,6 +348,11 @@ export const conversationMembers = appSchema.table(
       .notNull()
       .default("default"),
     muted: boolean("muted").notNull().default(false),
+    /**
+     * Phase 07.23 (D-05): when this member pinned the conversation to the top of their list; null = not pinned. Per
+     * member and generic for every kind (only the Agent section offers it for now).
+     */
+    pinnedAt: ts("pinned_at"),
   },
   (t) => [
     primaryKey({ columns: [t.conversationId, t.memberKind, t.memberId] }),
@@ -367,6 +401,16 @@ export const messages = appSchema.table(
     /** Tombstone (P-05): body '' and mentions [] once set; the prior body lives in message_versions. */
     deletedAt: ts("deleted_at"),
     deletedBy: uuid("deleted_by"),
+    /**
+     * Phase 07.23 (D-07, UI-SPEC R8): what made a bot post this message, written once at insert and never changed: the
+     * origin kind of its turn (`agent_turns.origin_kind`, or set directly by a platform post such as a run anchor) and
+     * the stable id of its source (automation, task, consult chain, bot work session). Null for people's messages and
+     * for every message stored before 07.23. Plain ledger ids (no foreign keys): the origin outlives its source.
+     */
+    originKind: text("origin_kind", { enum: TURN_ORIGIN_KINDS }),
+    originRef: uuid("origin_ref"),
+    /** Phase 07.23 (D-07, D-09): the bot turn that posted this message (`agent_turns.event_id`), when one did. */
+    turnEventId: uuid("turn_event_id"),
   },
   (t) => [
     index("messages_conv_seq_idx").on(t.organizationId, t.conversationId, t.seq),
@@ -379,6 +423,10 @@ export const messages = appSchema.table(
     uniqueIndex("messages_author_client_msg_uq")
       .on(t.organizationId, t.authorKind, t.authorId, t.clientMessageId)
       .where(sql`client_message_id is not null`),
+    check(
+      "messages_origin_kind_check",
+      sql`${t.originKind} is null or ${t.originKind} in ${TURN_ORIGIN_KINDS_SQL}`,
+    ),
   ],
 );
 
@@ -493,6 +541,7 @@ export const notifications = appSchema.table(
         "ai_chat_shared",
         "card_updated",
         "team_mention",
+        "agent_chat_opened",
       ],
     }).notNull(),
     conversationId: uuid("conversation_id")
@@ -523,9 +572,10 @@ export const notifications = appSchema.table(
     index("notifications_unread_idx")
       .on(t.organizationId, t.userId, t.conversationId)
       .where(sql`read_at is null`),
+    /** Phase 07.23 (D-13): `agent_chat_opened` = "Your agent opened «title»", the first message of a bot-opened chat. */
     check(
       "notifications_kind_check",
-      sql`${t.kind} in ('mention','channel','here','dm','group_dm','thread_reply','ai_chat_shared','card_updated','team_mention')`,
+      sql`${t.kind} in ('mention','channel','here','dm','group_dm','thread_reply','ai_chat_shared','card_updated','team_mention','agent_chat_opened')`,
     ),
     check("notifications_actor_kind_check", sql`${t.actorKind} in ('user','agent','system')`),
   ],
@@ -680,6 +730,12 @@ export const agents = appSchema.table(
       onDelete: "set null",
     }),
     templateVersion: integer("template_version"),
+    /**
+     * Phase 07.23 (D-08): the agent's colour in the Agent section (switcher, chat header, right dock), one key of the
+     * closed palette. Null = derived from the id (`@ocw/contracts` `defaultAgentColor`), so existing agents keep a stable
+     * colour without a backfill.
+     */
+    color: text("color", { enum: AGENT_COLORS }),
   },
   (t) => [
     uniqueIndex("agents_org_username_uq").on(t.organizationId, t.username).where(sql`deleted_at is null`),
@@ -694,6 +750,7 @@ export const agents = appSchema.table(
     check("agents_template_version_check", sql`${t.templateVersion} is null or ${t.templateVersion} >= 1`),
     /** Phase 07.5: target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("agents_org_id_uq").on(t.organizationId, t.id),
+    check("agents_color_check", sql`${t.color} is null or ${t.color} in ${AGENT_COLORS_SQL}`),
   ],
 );
 
@@ -830,6 +887,20 @@ export const agentTurns = appSchema.table(
      * a person's control turn). A plain ledger id like `chain_id` (no foreign key: the ledger outlives the task).
      */
     taskId: uuid("task_id"),
+    /**
+     * Phase 07.23 (D-07; ADR-0059): what started this turn and the stable id of its source (null for `mention` and
+     * `reply_mode`; the automation for `automation` and `automation_item`, the consult chain, the bot work session, the
+     * task). Every turn stored before 07.23 reads `mention`. A plain ledger id like `task_id` (no foreign key).
+     */
+    originKind: text("origin_kind", { enum: TURN_ORIGIN_KINDS }).notNull().default("mention"),
+    originRef: uuid("origin_ref"),
+    /**
+     * Phase 07.23 (D-09, D-17): when the turn was stopped (platform-authoritative: from then on the Agent Channel API
+     * refuses every tool call and post of this turn, `turn_stopped`) and the person who stopped it (null = the platform,
+     * e.g. its long task was stopped). A stopper always comes with a time.
+     */
+    stoppedAt: ts("stopped_at"),
+    stoppedByUserId: uuid("stopped_by_user_id"),
   },
   (t) => [
     index("agent_turns_org_agent_time_idx").on(t.organizationId, t.agentId, t.createdAt),
@@ -841,6 +912,8 @@ export const agentTurns = appSchema.table(
     check("agent_turns_attachment_reads_check", sql`${t.attachmentReads} >= 0`),
     check("agent_turns_attachment_chars_check", sql`${t.attachmentChars} >= 0`),
     check("agent_turns_chain_depth_check", sql`${t.chainDepth} between 0 and 2`),
+    check("agent_turns_origin_kind_check", sql`${t.originKind} in ${TURN_ORIGIN_KINDS_SQL}`),
+    check("agent_turns_stopped_check", sql`${t.stoppedByUserId} is null or ${t.stoppedAt} is not null`),
   ],
 );
 
@@ -2817,6 +2890,87 @@ export const aiChats = appSchema.table(
   ],
 );
 
+// ---------------------------------------------------------------- agent chats (Phase 07.23)
+
+/**
+ * Phase 07.23 (D-02 … D-05, D-13 … D-15; ADR-0059): one row per chat a person has with one of their personal agents,
+ * keyed by its conversation. Many per (agent, owner), each its own OpenClaw session, all sharing the agent's memory and
+ * tools. The conversation is an `agent_chat`, except the agent's first chat: its existing DM stays `kind = 'dm'` with its
+ * `dm_key` (D-02: the DM is not migrated) and gets its row here by the migration's backfill, so the list, pin, rename
+ * and archive work on it like on any other chat. RLS: `tenant_isolation` plus the RESTRICTIVE `agent_chats_owner_backstop`
+ * (only the owner, or a user-less transaction such as the cell or a job; admins get no read path). Membership is fixed
+ * to the owner and the agent by the `agent_chat_members_guard` trigger (post-migrate.sql).
+ */
+export const agentChats = appSchema.table(
+  "agent_chats",
+  {
+    conversationId: uuid("conversation_id").primaryKey(),
+    organizationId: orgId(),
+    agentId: uuid("agent_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    /** 1-80 characters (`AGENT_CHAT_TITLE_MAX`). */
+    title: text("title").notNull(),
+    /**
+     * D-04: `pending` = a person-started chat waiting for its first exchange; `auto` = the titler or its fallback (and
+     * the backfilled first chat); `agent` = the bot or an automation named it; `user` = the owner renamed it, which no
+     * automatic title ever overwrites.
+     */
+    titleSource: text("title_source", { enum: ["pending", "auto", "agent", "user"] }).notNull(),
+    /** D-04: a key of the closed emoji list (`AGENT_CHAT_EMOJI`, enforced by the API); the database keeps the shape. */
+    emoji: text("emoji").notNull(),
+    /**
+     * How the chat started: `human` (the owner's "New chat"), `dm` (the backfilled first chat), `chat_open` (the agent
+     * opened it, `ocw_chat_open`, D-03), `automation` ("A new chat each run", D-15).
+     */
+    originKind: text("origin_kind", { enum: ["human", "dm", "chat_open", "automation"] }).notNull(),
+    /** The opening turn's event id for `chat_open`, the automation id for `automation`; a plain ledger id. */
+    originRef: uuid("origin_ref"),
+    /** D-03: the idempotency key of a bot-opened chat (`<eventId>:<key>`), unique per agent; null otherwise. */
+    openKey: text("open_key"),
+    /** D-14: the opening turn had read outside content, so the chat starts tainted. */
+    tainted: boolean("tainted").notNull().default(false),
+    /** D-05: the owner's archive. Never `conversations.archived_at`, which is the system's lock on posting. */
+    archivedAt: ts("archived_at"),
+    /** The newest message time, for the date groups and the order of the list. */
+    lastActivityAt: ts("last_activity_at").notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "agent_chats_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "agent_chats_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    /** D-03 (T-07.23-03-04): a retried `ocw_chat_open` returns the same chat. */
+    uniqueIndex("agent_chats_open_key_uq")
+      .on(t.organizationId, t.agentId, t.openKey)
+      .where(sql`open_key is not null`),
+    /** The owner's list of one agent's chats, newest first. */
+    index("agent_chats_owner_activity_idx").on(t.organizationId, t.ownerUserId, t.agentId, t.lastActivityAt),
+    /** D-03: the daily count of chats an agent opened (`AGENT_CHAT_OPEN_DAILY_CAP`). */
+    index("agent_chats_chat_open_day_idx")
+      .on(t.organizationId, t.agentId, t.createdAt)
+      .where(sql`origin_kind = 'chat_open'`),
+    check("agent_chats_title_check", sql`char_length(${t.title}) between 1 and 80`),
+    check("agent_chats_title_source_check", sql`${t.titleSource} in ('pending','auto','agent','user')`),
+    check("agent_chats_emoji_check", sql`${t.emoji} ~ '^[a-z_]{1,32}$'`),
+    check("agent_chats_origin_kind_check", sql`${t.originKind} in ('human','dm','chat_open','automation')`),
+    check(
+      "agent_chats_origin_ref_check",
+      sql`${t.originKind} not in ('chat_open','automation') or ${t.originRef} is not null`,
+    ),
+    check(
+      "agent_chats_open_key_check",
+      sql`${t.openKey} is null or char_length(${t.openKey}) between 1 and 200`,
+    ),
+  ],
+);
+
 /** A member's personal AI chat preferences (instructions, default model, web search default). */
 export const aiUserPreferences = appSchema.table(
   "ai_user_preferences",
@@ -2906,7 +3060,14 @@ export const aiUsageRecords = appSchema.table(
      * (recorded, not billed). Its `subject_id` is a server-minted id per upstream request, it carries the work session
      * and the pool account it ran on, and never any content.
      */
-    kind: text("kind", { enum: ["chat", "title", "digest", "session_summary", "work_zone"] }).notNull(),
+    /**
+     * Phase 07.23 (D-04, research Q5): `agent_chat_title` is the one titling call of an agent chat (title and emoji),
+     * paid by its owner. The bot runs in OpenClaw, so there is no generation: its `subject_id` is the conversation id,
+     * which also makes it one record per chat.
+     */
+    kind: text("kind", {
+      enum: ["chat", "title", "digest", "session_summary", "work_zone", "agent_chat_title"],
+    }).notNull(),
     requesterUserId: uuid("requester_user_id").notNull(),
     /** Set for `chat` and `title`; null for the Phase 07.6 kinds. */
     conversationId: uuid("conversation_id"),
@@ -2942,13 +3103,15 @@ export const aiUsageRecords = appSchema.table(
     /**
      * Phase 07.6 (P-16): two shapes. Chat and title records keep their generation and conversation (unchanged); the
      * new kinds carry a subject and no generation. Phase 07.18.1 (D-10): a third, `work_zone`, carries a subject and a
-     * work session and no generation or conversation.
+     * work session and no generation or conversation. Phase 07.23 (D-04): a fourth, `agent_chat_title`, carries its
+     * chat as the subject and no generation.
      */
     check(
       "ai_usage_records_kind_check",
       sql`(${t.kind} in ('chat','title') and ${t.generationId} is not null and ${t.conversationId} is not null)
         or (${t.kind} in ('digest','session_summary') and ${t.subjectId} is not null and ${t.generationId} is null)
-        or (${t.kind} = 'work_zone' and ${t.subjectId} is not null and ${t.workSessionId} is not null and ${t.generationId} is null and ${t.conversationId} is null)`,
+        or (${t.kind} = 'work_zone' and ${t.subjectId} is not null and ${t.workSessionId} is not null and ${t.generationId} is null and ${t.conversationId} is null)
+        or (${t.kind} = 'agent_chat_title' and ${t.subjectId} is not null and ${t.generationId} is null)`,
     ),
   ],
 );
@@ -5086,6 +5249,15 @@ export const automations = appSchema.table(
      * target `conversation_id` is never cleared); the next run posts a new one.
      */
     runLogMessageId: uuid("run_log_message_id"),
+    /**
+     * Phase 07.23 (D-03, D-15): where a `dm` target delivers. `same` = the run-as person's DM with the bot (every
+     * automation stored before 07.23 keeps it); `new_chat` = "A new chat each run": each run opens a new agent chat with
+     * the bot's owner (personal bots; the create route chooses it for new personal automations). Only a `dm` target
+     * has a choice.
+     */
+    dmDelivery: text("dm_delivery", { enum: ["same", "new_chat"] })
+      .notNull()
+      .default("same"),
   },
   (t) => [
     unique("automations_org_id_uq").on(t.organizationId, t.id),
@@ -5170,6 +5342,9 @@ export const automations = appSchema.table(
     ),
     check("automations_consecutive_failures_check", sql`${t.consecutiveFailures} >= 0`),
     check("automations_version_check", sql`${t.version} >= 1`),
+    // Phase 07.23 (D-15): the delivery choice exists only for a DM target.
+    check("automations_dm_delivery_check", sql`${t.dmDelivery} in ('same','new_chat')`),
+    check("automations_dm_delivery_target_check", sql`${t.dmDelivery} = 'same' or ${t.targetKind} = 'dm'`),
     check(
       "automations_paused_reason_len_check",
       sql`${t.pausedReason} is null or char_length(${t.pausedReason}) <= 200`,
