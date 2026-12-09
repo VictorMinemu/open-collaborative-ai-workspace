@@ -182,17 +182,13 @@ const device = (over: Partial<Project> = {}): Project => ({
 const noop = () => {};
 
 describe("labels", () => {
-  it("uses singulars for one and words zero repositories", () => {
+  it("uses singulars for one and words zero folders", () => {
     expect(teamCaption({ trail: ["Engineering", "Web"], peopleCount: 3, repoCount: 2 })).toBe(
-      "Engineering › Web · 3 people · 2 repositories",
+      "Engineering › Web · 3 people · 2 folders",
     );
-    expect(teamCaption({ trail: ["Web"], peopleCount: 1, repoCount: 1 })).toBe(
-      "Web · 1 person · 1 repository",
-    );
-    expect(teamCaption({ trail: ["Web"], peopleCount: 3, repoCount: 0 })).toBe(
-      "Web · 3 people · No repositories",
-    );
-    expect(repoCount(0)).toBe("No repositories");
+    expect(teamCaption({ trail: ["Web"], peopleCount: 1, repoCount: 1 })).toBe("Web · 1 person · 1 folder");
+    expect(teamCaption({ trail: ["Web"], peopleCount: 3, repoCount: 0 })).toBe("Web · 3 people · No folders");
+    expect(repoCount(0)).toBe("No folders");
     expect(trailText([])).toBe("");
     expect(parentLabel({ name: "Web", trail: ["Engineering"] })).toBe("Engineering › Web");
     expect(parentLabel({ name: "Engineering", trail: [] })).toBe("Engineering");
@@ -206,12 +202,14 @@ describe("ProjectsIndexBody", () => {
     expect(out).toContain(`data-testid="project-row-${PORTAL}"`);
     expect(out).toContain(`href="/work-zone/projects/${PORTAL}"`);
     expect(out).toContain('title="Customer portal"');
-    expect(text(out)).toContain("Engineering › Web · 3 people · 2 repositories");
+    expect(text(out)).toContain("Engineering › Web · 3 people · 2 folders");
     expect(out).toContain(`data-testid="personal-row-${REPO}"`);
     expect(text(out)).toContain("Víctor's MacBook");
     expect(text(out)).toContain("Online");
     expect(out).toContain('aria-label="New session in scratch"');
-    expect(text(out)).toContain(INDEX_COPY.personalHint);
+    expect(text(out)).toContain("Personal folders");
+    expect(text(out)).toContain("Folders on a computer, not part of a team project.");
+    expect(text(out)).not.toMatch(/repositor/i);
     // No default-visibility badge on any row (N2).
     expect(text(out)).not.toMatch(/Default|Visible to/);
   });
@@ -221,10 +219,9 @@ describe("ProjectsIndexBody", () => {
       <ProjectsIndexBody data={index({ teamProjects: [], personalRepos: [] })} onNewSession={noop} />,
     );
     expect(text(out)).toContain("No team projects yet");
-    expect(text(out)).toContain(
-      "A team project lets everyone in it see and steer sessions together. Admins and team leads create them.",
-    );
-    expect(text(out)).toContain("No personal repositories. Add one from the desktop app.");
+    // Without the right to create, the body says whom to ask (UI-SPEC Copywriting, "No right to create").
+    expect(text(out)).toContain("Ask your team lead to add you to a project.");
+    expect(text(out)).toContain("No personal folders yet.");
     expect(text(out)).not.toContain("New project");
   });
 
@@ -233,6 +230,12 @@ describe("ProjectsIndexBody", () => {
       <ProjectsIndexBody data={index({ teamProjects: [] })} onNewProject={noop} onNewSession={noop} />,
     );
     expect(text(out)).toContain("New project");
+    expect(text(out)).toContain(
+      "Create one for your team: a shared folder where everyone can see and steer sessions.",
+    );
+    expect(INDEX_COPY.emptyBody).toBe(
+      "Create one for your team: a shared folder where everyone can see and steer sessions.",
+    );
   });
 
   it("captions one person and one repository in the singular, none as No repositories", () => {
@@ -247,8 +250,8 @@ describe("ProjectsIndexBody", () => {
         onNewSession={noop}
       />,
     );
-    expect(text(out)).toContain("1 person · 1 repository");
-    expect(text(out)).toContain("3 people · No repositories");
+    expect(text(out)).toContain("1 person · 1 folder");
+    expect(text(out)).toContain("3 people · No folders");
   });
 
   it("shows two skeleton rows per section while loading", () => {
@@ -335,7 +338,7 @@ describe("the project's sessions", () => {
     expect(out).toContain('data-testid="project-new-session"');
   });
 
-  it("without repositories: No repositories yet, worded for editors and for everyone else", () => {
+  it("without folders: No folders yet, worded for editors and naming whom to ask for everyone else (P5)", () => {
     const editor = html(
       <ProjectSessionsBody
         project={detail({ repos: [], viewerCan: { manage: true, assignTeams: true, members: true } })}
@@ -345,18 +348,19 @@ describe("the project's sessions", () => {
         onStart={noop}
       />,
     );
-    expect(text(editor)).toContain("No repositories yet");
-    expect(text(editor)).toContain("Link a repository so the team can start sessions here.");
+    expect(text(editor)).toContain("No folders yet");
+    expect(text(editor)).toContain("Add a folder so the team can start sessions here.");
     const member = html(
       <ProjectSessionsBody
-        project={detail({ repos: [] })}
+        project={detail({ repos: [], leads: [{ userId: ANA, displayName: "Ana Ruiz" }] })}
         sessions={[]}
-        viewerId={ANA}
+        viewerId={null}
         target={{ kind: "absent" }}
         onStart={noop}
       />,
     );
-    expect(text(member)).toContain("Ask a project lead to link one.");
+    expect(text(member)).toContain("Ask Ana Ruiz to add a folder.");
+    expect(SESSIONS_COPY.noReposOther(null)).toBe("Ask an admin to add a folder.");
     expect(text(member)).not.toContain("No sessions you can see");
     expect(member).not.toContain('data-testid="project-sessions-footnote"');
   });
@@ -402,7 +406,7 @@ describe("New session on a project", () => {
       <NewSessionAction projectName="Customer portal" target={{ kind: "offline" }} onStart={noop} />,
     );
     expect(out).toMatch(/data-disabled|aria-disabled="true"|disabled=""/);
-    expect(text(out)).toContain("No repository of Customer portal is online right now.");
+    expect(text(out)).toContain("No computer with a folder of Customer portal is online right now.");
     expect(out).toContain("aria-describedby");
   });
 });

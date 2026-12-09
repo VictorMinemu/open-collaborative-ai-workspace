@@ -19,17 +19,18 @@ import { teamCaption, teamCounts, trailText } from "./project-labels";
 
 export const INDEX_COPY = {
   title: "Projects",
-  description: "Team projects you're in and your personal repositories",
+  description: "Team projects you're in and your personal folders",
   team: "Team projects",
-  personal: "Personal projects",
-  personalHint: "Repositories on a device, not linked to a team project.",
+  personal: "Personal folders",
+  personalHint: "Folders on a computer, not part of a team project.",
   emptyTitle: "No team projects yet",
-  emptyBody:
-    "A team project lets everyone in it see and steer sessions together. Admins and team leads create them.",
-  personalEmpty: "No personal repositories. Add one from the desktop app.",
+  emptyBody: "Create one for your team: a shared folder where everyone can see and steer sessions.",
+  /** Without the right to create (UI-SPEC Copywriting, "No right to create"). */
+  emptyBodyNoCreate: "Ask your team lead to add you to a project.",
+  personalEmpty: "No personal folders yet.",
 } as const;
 
-/** `/work-zone/projects` (UI-SPEC § 4.1): the team projects the API lets the viewer open, then their own repositories. */
+/** `/work-zone/projects` (UI-SPEC § 4.1): the team projects the API lets the viewer open, then their own folders. */
 export function ProjectsIndex() {
   const index = useWorkProjects();
   useWorkProjectsLive();
@@ -104,7 +105,7 @@ export function ProjectsIndexBody({
           <EmptyState
             icon={FolderKanban}
             title={INDEX_COPY.emptyTitle}
-            description={INDEX_COPY.emptyBody}
+            description={onNewProject ? INDEX_COPY.emptyBody : INDEX_COPY.emptyBodyNoCreate}
             className="rounded-xl border border-dashed py-10"
           >
             {onNewProject ? (
@@ -192,7 +193,7 @@ export function TeamProjectRow({ project }: { project: WorkProjectSummary }) {
   );
 }
 
-/** A personal repository with `New session` on it (the shared new-session dialog, repository preselected). */
+/** A personal folder with `New session` on it (the shared new-session dialog, that folder preselected). */
 export function PersonalRepoRow({ repo, onNewSession }: { repo: PersonalRepo; onNewSession: () => void }) {
   return (
     <div

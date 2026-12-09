@@ -11,15 +11,17 @@ import { useMe } from "@/lib/queries";
 import { useProjects, useWorkSessions } from "@/lib/workzone-queries";
 import { useWorkZone } from "../work-zone-context";
 import { RecentSessionRow } from "../work-zone-home";
+import { projectLeadName } from "./project-settings";
 
 /** Rows shown before `Show more`, and how many more each press shows (UI-SPEC § 4.2). */
 export const SESSIONS_PAGE = 25;
 
 export const SESSIONS_COPY = {
   footnote: "Sessions people keep to themselves don't appear here.",
-  noReposTitle: "No repositories yet",
-  noReposEditor: "Link a repository so the team can start sessions here.",
-  noReposOther: "Ask a project lead to link one.",
+  noReposTitle: "No folders yet",
+  noReposEditor: "Add a folder so the team can start sessions here.",
+  /** P5: whom to ask by name (the project's first lead), else an admin. */
+  noReposOther: (lead: string | null) => `Ask ${lead ?? "an admin"} to add a folder.`,
   noSessionsTitle: "No sessions you can see",
   noSessionsBody: "Start one. Sessions people keep to themselves don't appear here.",
   // D-14: a manager outside the project shapes it but sees none of its sessions (07.9-13).
@@ -27,7 +29,7 @@ export const SESSIONS_COPY = {
   managerOutsideJoin:
     "You manage this project but aren't in it. Add yourself under People in Settings to see its sessions.",
   openSettings: "Open Settings",
-  offline: (project: string) => `No repository of ${project} is online right now.`,
+  offline: (project: string) => `No computer with a folder of ${project} is online right now.`,
 } as const;
 
 /**
@@ -165,7 +167,11 @@ export function ProjectSessionsBody({
       <EmptyState
         icon={FolderGit2}
         title={SESSIONS_COPY.noReposTitle}
-        description={project.viewerCan.manage ? SESSIONS_COPY.noReposEditor : SESSIONS_COPY.noReposOther}
+        description={
+          project.viewerCan.manage
+            ? SESSIONS_COPY.noReposEditor
+            : SESSIONS_COPY.noReposOther(projectLeadName(project, viewerId))
+        }
         className="rounded-xl border border-dashed py-10"
       />
     );

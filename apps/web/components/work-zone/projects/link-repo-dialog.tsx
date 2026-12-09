@@ -15,19 +15,18 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { errorMessage } from "@/lib/api";
-import { useLinkableRepos, useLinkRepo } from "@/lib/work-project-queries";
+import { useLinkableRepos, useLinkRepo, workProjectErrorMessage } from "@/lib/work-project-queries";
 import { OnlineDot } from "../meta";
 import { ListError, ListSkeleton } from "./settings-list";
 
 export const LINK_COPY = {
-  title: (project: string) => `Link a repository to ${project}`,
-  description: "Pick a repository from a device you can use. Its path never leaves the device.",
+  title: (project: string) => `Link a folder to ${project}`,
+  description: "Pick a folder from a computer you can use. Only its name is shared.",
   inProject: (project: string) => `In ${project}`,
   inHidden: "In another project",
   here: "Already linked",
-  none: "No repositories available. Add one from the desktop app on your device.",
-  error: "Couldn't load repositories.",
+  none: "No folders available. Add one from the desktop app on your computer.",
+  error: "Couldn't load folders.",
   done: "Done",
   linked: (repo: string, project: string) => `${repo} linked to ${project}`,
 } as const;
@@ -35,7 +34,7 @@ export const LINK_COPY = {
 type Device = LinkableRepos["devices"][number];
 type Repo = Device["repos"][number];
 
-/** Why a repository cannot be linked here, or null when it can (D-14: a hidden project is never named). */
+/** Why a folder cannot be linked here, or null when it can (D-14: a hidden project is never named). */
 export function linkBlock(repo: Repo, projectId: string): string | null {
   if (repo.linkedTo?.id === projectId) return LINK_COPY.here;
   if (repo.linkedTo) return LINK_COPY.inProject(repo.linkedTo.name);
@@ -44,7 +43,7 @@ export function linkBlock(repo: Repo, projectId: string): string | null {
 }
 
 /**
- * Link a repository to a project (UI-SPEC § 4.4): the API's repositories on devices the viewer can use, grouped by
+ * Link a folder (a device repository) to a project (UI-SPEC § 4.4, § 8): the API's repositories on devices the viewer can use, grouped by
  * device, by name only; their paths never reach the browser (principle 7). One click links with a toast and the dialog
  * stays open; a repository in another project shows where it is and is disabled.
  */
@@ -80,7 +79,7 @@ export function LinkRepoDialog({
               setPendingId(repo.projectId);
               link.mutate(repo.projectId, {
                 onSuccess: (p) => toast.success(LINK_COPY.linked(repo.name, p.name)),
-                onError: (err) => toast.error(errorMessage(err)),
+                onError: (err) => toast.error(workProjectErrorMessage(err)),
                 onSettled: () => setPendingId(null),
               });
             }}

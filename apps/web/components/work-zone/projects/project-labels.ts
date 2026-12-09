@@ -9,17 +9,17 @@ import { plural } from "@/lib/session-visibility";
 /** "Engineering › Web" (ancestors root first). */
 export const trailText = (trail: readonly string[]) => trail.join(" › ");
 
-/** "No repositories" · "1 repository" · "{n} repositories". */
+/** "No folders" · "1 folder" · "{n} folders" (07.22 D-11: a folder on a computer, never "repository"). */
 export function repoCount(n: number): string {
-  return n === 0 ? "No repositories" : plural(n, "repository", "repositories");
+  return n === 0 ? "No folders" : plural(n, "folder", "folders");
 }
 
-/** The counts of a team row: "{n} people · {n} repositories" (singulars for 1). */
+/** The counts of a team row: "{n} people · {n} folders" (singulars for 1). */
 export function teamCounts(p: Pick<WorkProjectSummary, "peopleCount" | "repoCount">): string {
   return `${plural(p.peopleCount, "person", "people")} · ${repoCount(p.repoCount)}`;
 }
 
-/** A team row's caption: "{trail} · {n} people · {n} repositories" (singulars for 1). */
+/** A team row's caption: "{trail} · {n} people · {n} folders" (singulars for 1). */
 export function teamCaption(p: Pick<WorkProjectSummary, "trail" | "peopleCount" | "repoCount">): string {
   return [trailText(p.trail), teamCounts(p)].filter(Boolean).join(" · ");
 }

@@ -186,7 +186,7 @@ describe("the Settings tab sections (UI-SPEC § 4.3)", () => {
     expect(text(editor)).toContain("Add team");
   });
 
-  it("orders Access, New sessions, People, Teams, Repositories", () => {
+  it("orders Access, New sessions, People, Teams, Folders, Archive", () => {
     const markup = html(
       <ProjectSettingsLayout
         project={detail()}
@@ -194,13 +194,20 @@ describe("the Settings tab sections (UI-SPEC § 4.3)", () => {
         people={<i>PEOPLE</i>}
         teams={<i>TEAMS</i>}
         repos={<i>REPOS</i>}
+        archive={<i>ARCHIVE</i>}
       />,
     );
     const at = (s: string) => markup.indexOf(s);
     expect(at('data-testid="project-access"')).toBeGreaterThan(-1);
-    const order = ['data-testid="project-access"', "New sessions", "SWITCH", "PEOPLE", "TEAMS", "REPOS"].map(
-      at,
-    );
+    const order = [
+      'data-testid="project-access"',
+      "New sessions",
+      "SWITCH",
+      "PEOPLE",
+      "TEAMS",
+      "REPOS",
+      "ARCHIVE",
+    ].map(at);
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
@@ -254,10 +261,11 @@ describe("the Settings tab sections (UI-SPEC § 4.3)", () => {
     const empty = detail({ teams: [], repos: [] });
     const markup = text(sections(empty));
     expect(markup).toContain("No teams yet. Add one so its people join without being added one by one.");
-    expect(markup).toContain("No repositories linked. Link one from a device you can use.");
+    expect(markup).toContain("No folders yet. Link one from a computer you can use.");
     const other = text(sections({ ...empty, viewerCan: READER }));
     expect(other).toContain(TEAMS_COPY.emptyOther);
     expect(other).toContain(REPOS_COPY.emptyOther);
+    expect(REPOS_COPY.emptyOther).toBe("No folders yet.");
     expect(other).not.toContain("Add one");
     expect(other).toContain("No teams yet.");
   });
@@ -394,6 +402,29 @@ describe("the dialogs (UI-SPEC § 4.4)", () => {
         .map((v) => (typeof v === "function" ? v("X", "Y") : v))
         .join(" "),
     ).not.toMatch(/assign/i);
+  });
+
+  it("project surfaces call a device folder a folder (UI-SPEC § 8, D-11)", () => {
+    expect(REPOS_COPY.title).toBe("Folders");
+    expect(REPOS_COPY.link).toBe("Link a folder");
+    expect(LINK_COPY.title("Customer portal")).toBe("Link a folder to Customer portal");
+    const editor = html(<ProjectReposBody project={detail()} onLink={noop} onUnlink={noop} />);
+    expect(text(editor)).toContain("Folders");
+    expect(text(editor)).toContain("Link a folder");
+    // P3: none of the old words on these surfaces.
+    const words = [REPOS_COPY, LINK_COPY]
+      .flatMap((c) => Object.values(c).map((v) => (typeof v === "function" ? v("X", "Y") : v)))
+      .join(" ");
+    expect(words).not.toMatch(/repositor|\bpath\b/i);
+  });
+
+  it("an archived project takes no new folder: Link a folder is gone, the rows stay (D-17)", () => {
+    const archived = detail({
+      archived: { at: "2026-12-01T12:00:00Z", byUserId: PARENT, byName: "Lea Park" },
+    });
+    const markup = html(<ProjectReposBody project={archived} onLink={noop} onUnlink={noop} />);
+    expect(markup).not.toContain('data-testid="link-repo"');
+    expect(markup).toContain(`data-testid="project-repo-row-${REPO}"`);
   });
 
   it("link: grouped by device, names only; a repository in another project is shown where it is and disabled", () => {
