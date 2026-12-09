@@ -40,7 +40,8 @@ export function registerChainUserRoutes(app: App, core: Core, perms: PermissionS
               .where(eq(agentChains.id, req.params.id))
               .limit(1);
             if (!chain) throw notFound(NOT_FOUND, "chain_not_found");
-            // A thread is read through its channel (single-level threads); chains live only in channels (v1).
+            // A thread is read through its channel (single-level threads); chains live only in channels (v1). Consult
+            // stays channel-only (07.23 D-02): a DM, a group DM or an agent chat never holds a chain, so it is 404 here.
             const [conv] = await tx
               .select()
               .from(conversations)

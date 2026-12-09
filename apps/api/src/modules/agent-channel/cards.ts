@@ -7,6 +7,7 @@ import {
   AgentChannelPostCard,
   AgentChannelPostCardResponse,
   cellTopic,
+  isFlatKind,
   type ModelRef,
 } from "@ocw/contracts";
 import {
@@ -23,7 +24,7 @@ import type { App, Core } from "../../core";
 import type { AgentMention, CardAction, PostAgentMessageInput } from "../../lib/chat-agent-bridge";
 import { badRequest, HttpError, notFound } from "../../lib/errors";
 import { findAgent } from "../agent";
-import { createConversationAccess, patchCard } from "../chat";
+import { BOT_TURN_KINDS, createConversationAccess, patchCard } from "../chat";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
 import { cellOf } from "./auth";
@@ -280,14 +281,13 @@ export async function emitCardAction(
   const turnUserId = a.turnUserId ?? a.actorUserId;
   if (
     !directory.get(turnUserId) ||
-    !(await createConversationAccess(core).isReadable(tx, turnUserId, conv.id, {
-      kinds: ["channel", "dm", "group", "ai_chat"],
-    }))
+    !(await createConversationAccess(core).isReadable(tx, turnUserId, conv.id, { kinds: BOT_TURN_KINDS }))
   ) {
     return;
   }
   const authorName = directory.get(turnUserId)?.displayName ?? "Former member";
-  const flat = conv.kind === "dm" || conv.kind === "group" || conv.kind === "ai_chat";
+  // 07.23 (D-02, D-16): flat kinds (DMs, group DMs, AI chats, agent chats) answer on the card itself, never in a thread.
+  const flat = isFlatKind(conv.kind);
   const mention: AgentMention = {
     organizationId,
     conversationId: conv.id,

@@ -50,8 +50,8 @@ import {
 
 export type CardRow = typeof messageCards.$inferSelect;
 
-/** Kinds a card may live in: wherever an agent may post (P-10). */
-const CARD_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
+/** Kinds a card may live in: wherever an agent may post (P-10), agent chats included (07.23 D-02). */
+const CARD_KINDS = ["channel", "dm", "group", "ai_chat", "agent_chat"] as const;
 
 /**
  * The resolver used for the viewer's `decide` capability in snapshots. Set when the chat module registers its routes

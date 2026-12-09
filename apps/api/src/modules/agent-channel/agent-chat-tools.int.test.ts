@@ -94,7 +94,14 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
 
   beforeAll(async () => {
     s = await startConnectorsStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN }, fake: { kcToken: KC_TOKEN } });
-    const created = await ok(s.sam.request("POST", "/api/v1/agents/personal", {}));
+    const created = await ok(
+      s.sam.request("POST", "/api/v1/agents/personal", {
+        name: "Nova",
+        instructions: "Answer briefly.",
+        modelProvider: "mock",
+        modelId: "mock-1",
+      }),
+    );
     novaId = created.agent.id as string;
     dm = created.dmId as string;
     await s.su.query("delete from app.agent_usage_daily");
