@@ -85,7 +85,8 @@ export async function recordUsage(
  * Phase 07.6 (D-05, D-06, P-16): the usage record of a model call that is not a chat generation: a digest's summary
  * (`digest`, subject = the automation run) or a Work Zone session's memory summary (`session_summary`, subject = the
  * session; a later summary of new work in the same session uses its own subject id, `summarySubjectId`), or (Phase
- * 07.23, D-04) an agent chat's title and emoji (`agent_chat_title`, subject = the chat's conversation). Same estimate,
+ * 07.23, D-04) an agent chat's title and emoji (`agent_chat_title`, subject = the chat's conversation; the usage
+ * report counts it with the AI chat titles, `usage-routes.ts`). Same estimate,
  * price table and daily counters as `recordUsage`, billed to `requesterUserId`. Idempotent on (subject_id, kind): a
  * retried job adds nothing, and the first record stands.
  */
