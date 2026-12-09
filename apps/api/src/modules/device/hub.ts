@@ -454,13 +454,18 @@ export class DeviceHub {
    * 07.17.1 PD-27: close commands of this device the daemon never acked, in the caller's transaction, so they are never
    * redelivered: `failed` with `COMMAND_SUPERSEDED_RESTART`, and no `onCommandResult` (the caller already decided what
    * replaces them, e.g. a prompt re-queued after a daemon restart). Acked or already closed commands are left alone.
-   * Returns the ids it closed.
+   * Returns the ids it closed. `reason` is the stored error (07.22-12: an expired project creation names its own).
    */
-  async supersedeCommands(tx: Tx, deviceId: string, commandIds: readonly string[]): Promise<string[]> {
+  async supersedeCommands(
+    tx: Tx,
+    deviceId: string,
+    commandIds: readonly string[],
+    reason: string = COMMAND_SUPERSEDED_RESTART,
+  ): Promise<string[]> {
     if (commandIds.length === 0) return [];
     const rows = await tx
       .update(deviceCommands)
-      .set({ status: "failed", error: COMMAND_SUPERSEDED_RESTART, ackedAt: sql`now()` })
+      .set({ status: "failed", error: reason, ackedAt: sql`now()` })
       .where(
         and(
           eq(deviceCommands.deviceId, deviceId),
