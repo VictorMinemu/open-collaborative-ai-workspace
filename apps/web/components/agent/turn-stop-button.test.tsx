@@ -195,7 +195,13 @@ describe("TurnActivityLine (§ 5.3)", () => {
 
   it("without the right to stop: Working… only", () => {
     const html = render(
-      <TurnActivityLine conversationId={CHAT} agent={agent} typers={[typer()]} canStop={false} variant="line" />,
+      <TurnActivityLine
+        conversationId={CHAT}
+        agent={agent}
+        typers={[typer()]}
+        canStop={false}
+        variant="line"
+      />,
     );
     expect(html).toContain("Working…");
     expect(stopButton(html)).toBeNull();
@@ -203,13 +209,16 @@ describe("TurnActivityLine (§ 5.3)", () => {
 
   it("nothing while idle, for a typer without a turn id, for a user, or another chat's stop", () => {
     const none = (typers: Typer[], stops = {}) =>
-      render(<TurnActivityLine conversationId={CHAT} agent={agent} typers={typers} canStop variant="line" />, stops);
+      render(
+        <TurnActivityLine conversationId={CHAT} agent={agent} typers={typers} canStop variant="line" />,
+        stops,
+      );
     expect(none([])).toBe("");
     expect(none([typer({ eventId: null })])).toBe("");
     expect(none([typer({ kind: "user" })])).toBe("");
-    expect(none([], { [E2]: { phase: "stopped", conversationId: "00000000-0000-4000-8000-0000000000c2" } })).toBe(
-      "",
-    );
+    expect(
+      none([], { [E2]: { phase: "stopped", conversationId: "00000000-0000-4000-8000-0000000000c2" } }),
+    ).toBe("");
   });
 
   it("stopping: the turn's line says Stopping…", () => {

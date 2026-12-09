@@ -180,6 +180,34 @@ export function agentColorVar(color: string, tone: "solid" | "soft" = "solid"): 
     : `var(--agent-${color}, var(--muted-foreground))`;
 }
 
+/** A running bot turn as the web knows it from `agent.typing` / `turn.activity` (07.23 R7). */
+export interface StoppableTurn {
+  /** The turn's delivery event id; absent from an older plugin's typing (then there is no Stop). */
+  eventId?: string | null;
+  /** The person whose message started the turn (absent when no person did). */
+  requesterUserId?: string | null;
+}
+
+/** Who is looking at a running turn. */
+export interface StopViewer {
+  /** The signed-in person ("" while unknown: no Stop). */
+  meId: string;
+  /** The viewer owns the agent chat the turn runs in (always true in the Agent section, the dock and the window). */
+  ownsChat?: boolean;
+  /** The channel's `viewerCan` has `message.delete_any`. */
+  canModerate?: boolean;
+}
+
+/**
+ * Whether Stop shows for a running turn (D-09, UI-SPEC § 5.3): to the person who started it, the agent chat's owner, or
+ * a channel moderator. Presentation only (T-07.23-32-01): `POST /agent-turns/:eventId/stop` decides every press again.
+ */
+export function canStopTurn(turn: StoppableTurn, viewer: StopViewer): boolean {
+  if (!turn.eventId || !viewer.meId) return false;
+  if (viewer.ownsChat || viewer.canModerate) return true;
+  return !!turn.requesterUserId && turn.requesterUserId === viewer.meId;
+}
+
 /** The section's state with no personal agent (UI-SPEC § 2.1). */
 export type AgentEmptyCase = "create" | "cap" | "denied" | "off";
 

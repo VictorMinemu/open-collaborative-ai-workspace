@@ -9,9 +9,10 @@ import { useRef, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
 import { BotSettingsSheet } from "@/components/bots/bot-settings-sheet";
 import { MemoryPanel } from "@/components/bots/memory-panel";
+import type { Typer } from "@/components/chat/typing";
 import { useRightDock } from "@/components/shell/right-dock";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { useIsDesktop } from "@/hooks/use-media-query";
+import { useIsDesktop, useMediaQuery } from "@/hooks/use-media-query";
 import { useBotCapabilities, useBotMemories } from "@/lib/capability-queries";
 import { useOpenChatWindow } from "@/lib/chat-window";
 import { cn } from "@/lib/utils";
@@ -25,13 +26,18 @@ import {
 import { AgentEmojiPicker } from "./agent-emoji-picker";
 import { AgentEmojiTile, AgentEmojiTileButton } from "./agent-emoji-tile";
 import { agentChatPath, chatTitle } from "./model";
+import { TurnActivityLine } from "./turn-activity-line";
 
 /**
  * The chat half of the Agent band (UI-SPEC § 5.1, U-1): one `h-14 border-b` row beside the list header, so the two read
  * as one top bar. The back link on phones, the emoji tile (a button: Change emoji, § 6), the `<h1>` title (a button:
  * Rename in place, the owner's title wins for good, D-04), the Archived badge, the Memory button from 1024 px and the
  * chat menu (§ 5.2). From 768 px Pin to the right (a toggle: the chat is the right dock's item, plan 30) and Open in a
- * window; below, Pin to the right is a menu row. The activity line joins with plan 32.
+ * window; below, Pin to the right is a menu row.
+ *
+ * While the agent works in this chat (an `agent.typing` naming its turn) the activity line shows "Working… · Stop"
+ * (§ 5.3, D-09): under the title from 1024 px, as a 44 px strip under the header below (on a touch screen the title's
+ * 44 px target leaves no room for a second line in the 56 px band). The owner may always stop their agent.
  *
  * `chat: null` is the New chat screen (§ 5.8): the 💬 tile and "New chat", not renamable.
  */
@@ -39,45 +45,54 @@ export function AgentChatHeader({
   agent,
   chat,
   backHref,
+  typers = [],
 }: {
   agent: { id: string; name: string; color: string };
   chat: AgentChatSummary | null;
   /** Below 768 the chat is its own screen: the back link to the list comes first (44 × 44). */
   backHref: string | null;
+  /** Who is typing in the chat (the chat body's typing state): the agent's running turn drives the activity line. */
+  typers?: readonly Typer[];
 }) {
+  const wide = useMediaQuery("(min-width: 1024px)", true);
   return (
-    <header
-      data-testid="agent-chat-header"
-      className="flex h-14 shrink-0 items-center gap-1 border-b px-2 sm:px-4"
-    >
-      {backHref ? (
-        <Link
-          href={backHref}
-          aria-label="All chats"
-          data-testid="agent-back"
-          className="-ml-1 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
-        >
-          <ChevronLeft className="size-5" />
-        </Link>
+    <>
+      <header
+        data-testid="agent-chat-header"
+        className="flex h-14 shrink-0 items-center gap-1 border-b px-2 sm:px-4"
+      >
+        {backHref ? (
+          <Link
+            href={backHref}
+            aria-label="All chats"
+            data-testid="agent-back"
+            className="-ml-1 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          >
+            <ChevronLeft className="size-5" />
+          </Link>
+        ) : null}
+        {chat ? (
+          <OpenChatHeader agent={agent} chat={chat} activity={wide ? typers : null} />
+        ) : (
+          <>
+            <AgentEmojiTile emoji="chat" size="header" color={agent.color} tinted />
+            <div className="flex min-w-0 flex-1 flex-col justify-center">
+              <h1 className="flex min-w-0 items-center">
+                <span
+                  data-testid="agent-chat-title"
+                  className="min-w-0 truncate px-1 py-0.5 font-semibold text-[15px] text-muted-foreground tracking-tight"
+                >
+                  New chat
+                </span>
+              </h1>
+            </div>
+          </>
+        )}
+      </header>
+      {chat && !wide ? (
+        <TurnActivityLine conversationId={chat.id} agent={agent} typers={typers} canStop variant="strip" />
       ) : null}
-      {chat ? (
-        <OpenChatHeader agent={agent} chat={chat} />
-      ) : (
-        <>
-          <AgentEmojiTile emoji="chat" size="header" color={agent.color} tinted />
-          <div className="flex min-w-0 flex-1 flex-col justify-center">
-            <h1 className="flex min-w-0 items-center">
-              <span
-                data-testid="agent-chat-title"
-                className="min-w-0 truncate px-1 py-0.5 font-semibold text-[15px] text-muted-foreground tracking-tight"
-              >
-                New chat
-              </span>
-            </h1>
-          </div>
-        </>
-      )}
-    </header>
+    </>
   );
 }
 
@@ -90,9 +105,12 @@ const iconButton = cn(
 function OpenChatHeader({
   agent,
   chat,
+  activity,
 }: {
   agent: { id: string; name: string; color: string };
   chat: AgentChatSummary;
+  /** The typers for the activity line under the title; null = it shows as a strip under the header instead. */
+  activity: readonly Typer[] | null;
 }) {
   const qc = useQueryClient();
   const router = useRouter();
@@ -200,6 +218,15 @@ function OpenChatHeader({
               </span>
             ) : null}
           </h1>
+          {activity ? (
+            <TurnActivityLine
+              conversationId={chat.id}
+              agent={agent}
+              typers={activity}
+              canStop
+              variant="line"
+            />
+          ) : null}
         </div>
       )}
       {showMemory ? (

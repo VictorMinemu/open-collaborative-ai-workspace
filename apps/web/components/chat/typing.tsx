@@ -1,5 +1,6 @@
 "use client";
 
+import type { AgentTypingEvent } from "@ocw/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 
@@ -9,13 +10,45 @@ export interface Typer {
   name: string;
   /** null = typing at channel level. */
   threadRootId: string | null;
+  /** An agent's running turn (`agent.typing.eventId`, 07.23 R7): Stop targets it; null from an older server. */
+  eventId?: string | null;
+  /** The person whose message started that turn (07.23 R7), for `canStopTurn`. */
+  requesterUserId?: string | null;
   expiresAt: number;
 }
 
 const USER_TTL = 5_000;
 const AGENT_TTL = 12_000;
 
-/** Live "X is typing" state for one conversation, fed by ephemeral `user.typing` / `agent.typing`. */
+/** An `agent.typing` frame as a typer: the turn it belongs to and who started it travel with it (07.23 D-09). */
+export function agentTyper(d: AgentTypingEvent): Omit<Typer, "expiresAt"> {
+  return {
+    kind: "agent",
+    id: d.agentId,
+    name: d.displayName,
+    threadRootId: d.threadRootId,
+    eventId: d.eventId ?? null,
+    requesterUserId: d.requesterUserId ?? null,
+  };
+}
+
+/** Pure: the typers after one typing ping (the author's entry is replaced and moved last, with a fresh TTL). */
+export function touchTypers(prev: readonly Typer[], t: Omit<Typer, "expiresAt">, now: number): Typer[] {
+  const expiresAt = now + (t.kind === "agent" ? AGENT_TTL : USER_TTL);
+  return [...prev.filter((x) => !(x.kind === t.kind && x.id === t.id)), { ...t, expiresAt }];
+}
+
+/** Pure: the typers once a turn stopped (`agent.turn_stopped`); the same array when no typer ran that turn. */
+export function withoutTurn<T extends readonly Typer[]>(prev: T, eventId: string): T {
+  return prev.some((x) => x.eventId === eventId)
+    ? (prev.filter((x) => x.eventId !== eventId) as unknown as T)
+    : prev;
+}
+
+/**
+ * Live "X is typing" state for one conversation, fed by ephemeral `user.typing` / `agent.typing`; an
+ * `agent.turn_stopped` drops that turn's typer at once (`stopTurn`, 07.23 D-09).
+ */
 export function useTypers() {
   const [typers, setTypers] = useState<Typer[]>([]);
 
@@ -32,8 +65,12 @@ export function useTypers() {
   }, [typers.length]);
 
   const touch = useCallback((t: Omit<Typer, "expiresAt">) => {
-    const expiresAt = Date.now() + (t.kind === "agent" ? AGENT_TTL : USER_TTL);
-    setTypers((prev) => [...prev.filter((x) => !(x.kind === t.kind && x.id === t.id)), { ...t, expiresAt }]);
+    setTypers((prev) => touchTypers(prev, t, Date.now()));
+  }, []);
+
+  /** `agent.turn_stopped`: the turn's typer goes now, not at its TTL. */
+  const stopTurn = useCallback((eventId: string) => {
+    setTypers((prev) => withoutTurn(prev, eventId));
   }, []);
 
   /** A message from this author arrived: they are done typing. */
@@ -44,7 +81,7 @@ export function useTypers() {
     });
   }, []);
 
-  return { typers, touch, clear };
+  return { typers, touch, clear, stopTurn };
 }
 
 export function typingLabel(typers: Typer[], inThreadHint = false): string | null {

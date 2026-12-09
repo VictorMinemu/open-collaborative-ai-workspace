@@ -2,6 +2,7 @@
 
 import {
   type AgentChatSummary,
+  type AgentTurnStoppedEvent,
   type AgentTypingEvent,
   type Attachment,
   agentChatEmojiGlyph,
@@ -37,6 +38,7 @@ import {
   applyTurnActivity,
   bumpDmLatest,
   chatKeys,
+  finishTurnActivity,
   markConversationUnread,
   markDmRead,
   postMessage,
@@ -56,7 +58,7 @@ import { MessageList, type PendingMessage } from "./message-list";
 import { MessageUnavailable } from "./message-unavailable";
 import { PinnedSheet } from "./pinned-sheet";
 import { PrincipalAvatar } from "./principal-avatar";
-import { TypingIndicator, useTypers } from "./typing";
+import { agentTyper, type Typer, TypingIndicator, useTypers } from "./typing";
 import { useOrgDirectory } from "./use-chat-directory";
 import { useCentreOnce, usePermalinkWindow, useWindowPaging } from "./use-permalink-window";
 import { useReadCursor } from "./use-read-cursor";
@@ -84,6 +86,8 @@ export interface ChatBodyContext {
   latestMessageId: string | null;
   pinsCount: number;
   openPins: () => void;
+  /** Who is typing (07.23-32): an agent's running turn drives the header's "Working… · Stop" (§ 5.3). */
+  typers: readonly Typer[];
 }
 
 /** Where the body renders: a page column, the right dock or a window (plan 30); it changes gutters and the intro only. */
@@ -179,7 +183,7 @@ export function DirectChatBody({
   const messages = useMessages(conversationId, !lost);
   const pins = usePins(conversationId, !lost);
   const [pinsOpen, setPinsOpen] = useState(false);
-  const { typers, touch, clear } = useTypers();
+  const { typers, touch, clear, stopTurn } = useTypers();
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
@@ -208,8 +212,15 @@ export function DirectChatBody({
         return;
       }
       if (frame.type === EphemeralTypes.agentTyping) {
-        const d = frame.data as AgentTypingEvent;
-        touch({ kind: "agent", id: d.agentId, name: d.displayName, threadRootId: null });
+        // Private chats are flat: the typer is at the conversation level whatever the frame says.
+        touch({ ...agentTyper(frame.data as AgentTypingEvent), threadRootId: null });
+        return;
+      }
+      // 07.23 D-09: a stopped turn's typing and live activity go at once, for every reader.
+      if (frame.type === EphemeralTypes.agentTurnStopped) {
+        const d = frame.data as AgentTurnStoppedEvent;
+        stopTurn(d.eventId);
+        finishTurnActivity(qc, conversationId, d.eventId);
       }
       return;
     }
@@ -380,6 +391,7 @@ export function DirectChatBody({
     latestMessageId: messages.data?.messages.at(-1)?.id ?? null,
     pinsCount: pins.data?.pins.length ?? 0,
     openPins: () => setPinsOpen(true),
+    typers,
   };
   const gutter = GUTTER[variant];
 
