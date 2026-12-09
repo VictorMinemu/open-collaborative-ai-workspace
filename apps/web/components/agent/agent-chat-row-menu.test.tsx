@@ -4,12 +4,13 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { commitChatTitle } from "@/components/ai-chat/ai-chat-header";
 import { agentKeys } from "@/lib/agent-queries";
 import { api } from "@/lib/api";
 import { chatKeys } from "@/lib/chat-queries";
 import { agentChatSections } from "./agent-chat-list";
 import { type AgentChatMenuItemDescriptor, cachedActiveChats } from "./agent-chat-menu";
-import { AgentChatRow } from "./agent-chat-row";
+import { AgentChatRow, AgentChatRowRename } from "./agent-chat-row";
 
 /**
  * 07.23-28 (D-04, D-05; UI-SPEC § 4.3, § 4.4, § Interaction (List), § Copywriting (Menu toasts)): every row of the list
@@ -532,5 +533,107 @@ describe("the row menu's actions", () => {
     menuOf(id(1)).select("archive");
     await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Chat restored"));
     expect(h.router.replace).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------- the emoji from the row (D-04, § 6)
+
+describe("Change emoji from the row", () => {
+  const pickerOf = () => {
+    const props = h.pickers.at(-1);
+    if (!props) throw new Error("no picker");
+    return props as Record<string, unknown> & { onPick: (key: string) => void };
+  };
+
+  it("the picker is anchored to the row's emoji, has no trigger of its own and starts closed", () => {
+    const row = chat(1, { emoji: "target" });
+    renderRow(seeded([row]), row);
+    const picker = pickerOf();
+    expect(picker.value).toBe("target");
+    expect(picker.open).toBe(false);
+    expect(picker.trigger).toBeUndefined();
+    expect(picker.anchor).toEqual(expect.objectContaining({ current: null }));
+    // Focus returns to the row's options button when the picker closes.
+    expect(picker.finalFocus).toEqual(expect.objectContaining({ current: null }));
+  });
+
+  it("a pick updates the row at once; a refusal restores the old emoji and toasts Couldn't change the emoji", async () => {
+    const row = chat(1, { emoji: "target" });
+    const qc = seeded([row, chat(2)]);
+    const answer = deferred<never>();
+    vi.mocked(api.patch).mockReturnValue(answer.promise);
+    renderRow(qc, row);
+    pickerOf().onPick("rocket");
+    await vi.waitFor(() => expect(cachedRow(qc, id(1))?.emoji).toBe("rocket"));
+    expect(api.patch).toHaveBeenCalledWith(
+      `/api/v1/agent-chats/${id(1)}`,
+      expect.objectContaining({ body: { emoji: "rocket" } }),
+    );
+    answer.reject(new Error("refused"));
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe("Couldn't change the emoji");
+    expect(cachedRow(qc, id(1))?.emoji).toBe("target");
+  });
+});
+
+// ---------------------------------------------------------------- rename in place (D-04, § 4.3)
+
+describe("Rename in the row", () => {
+  function renderRename(qc: QueryClient, row: AgentChatSummary): string {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <AgentChatRowRename row={row} onDone={() => {}} emojiRef={{ current: null }} />
+      </QueryClientProvider>,
+    );
+  }
+  const inputOf = () => {
+    const props = h.titleInputs.at(-1);
+    if (!props) throw new Error("no title field");
+    return props as Record<string, unknown> & {
+      chat: { id: string; title: string };
+      onSave: (title: string) => Promise<unknown>;
+    };
+  };
+
+  it("the row keeps its emoji and shows the title field (agent-chat-row-title-input) with the title", () => {
+    const row = chat(1, { title: "Q1 launch plan", emoji: "target" });
+    const html = renderRename(seeded([row]), row);
+    expect(html).toContain('data-testid="agent-chat-row-title-input"');
+    expect(html).toContain("🎯");
+    expect(html.indexOf("🎯")).toBeLessThan(html.indexOf("agent-chat-row-title-input"));
+    expect(html).not.toContain('data-link="row"');
+    expect(inputOf().chat).toEqual({ id: id(1), title: "Q1 launch plan" });
+  });
+
+  it("a pending automatic title edits from an empty field, never from the New chat placeholder", () => {
+    const row = chat(1, { title: "", titleSource: "pending" });
+    renderRename(seeded([row]), row);
+    expect(inputOf().chat.title).toBe("");
+  });
+
+  it("Enter or blur saves the owner's title: the row shows it at once, as a user title", async () => {
+    const row = chat(1, { titleSource: "auto" });
+    const qc = seeded([row]);
+    vi.mocked(api.patch).mockReturnValue(new Promise(() => {}));
+    renderRename(qc, row);
+    void inputOf().onSave("Supplier contract");
+    await vi.waitFor(() => expect(cachedRow(qc, id(1))?.title).toBe("Supplier contract"));
+    expect(cachedRow(qc, id(1))?.titleSource).toBe("user");
+    expect(api.patch).toHaveBeenCalledWith(
+      `/api/v1/agent-chats/${id(1)}`,
+      expect.objectContaining({ body: { title: "Supplier contract" } }),
+    );
+  });
+
+  it("a refused rename restores the title and toasts Couldn't rename the chat", async () => {
+    const row = chat(1, { title: "Q1 launch plan", titleSource: "auto" });
+    const qc = seeded([row]);
+    vi.mocked(api.patch).mockRejectedValue(new Error("refused"));
+    renderRename(qc, row);
+    await commitChatTitle(qc, id(1), "Supplier contract", inputOf().onSave);
+    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe("Couldn't rename the chat");
+    expect(cachedRow(qc, id(1))).toEqual(
+      expect.objectContaining({ title: "Q1 launch plan", titleSource: "auto" }),
+    );
   });
 });
