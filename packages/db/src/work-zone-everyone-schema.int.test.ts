@@ -517,3 +517,74 @@ describe("Work Zone for everyone storage (07.22 D-04, D-06, D-07, D-08, D-14, D-
     }
   });
 });
+
+describe("a creation is its requester's business (07.22 D-21, T-07.22-04-02)", () => {
+  it("the requester reads and updates their creation; another member of the same tenant reads none and updates nothing", async () => {
+    const own = await asApp(ORG_A, U, async (q) => ({
+      read: (await q("select id from app.work_project_creations where id = $1", [A_.creation])).rows,
+      update: (
+        await q(
+          "update app.work_project_creations set expires_at = now() + interval '1 minute' where id = $1",
+          [A_.creation],
+        )
+      ).rowCount,
+    }));
+    expect(own).toEqual({ read: [{ id: A_.creation }], update: 1 });
+    const other = await asApp(ORG_A, V, async (q) => ({
+      read: (await q("select count(*)::int as n from app.work_project_creations")).rows[0].n,
+      update: (
+        await q(
+          "update app.work_project_creations set state = 'failed', error_code = 'x', finished_at = now() where id = $1",
+          [A_.creation],
+        )
+      ).rowCount,
+      delete: (await q("delete from app.work_project_creations where id = $1", [A_.creation])).rowCount,
+    }));
+    expect(other).toEqual({ read: 0, update: 0, delete: 0 });
+  });
+
+  it("a member inserts a creation only as themselves, and cannot hand theirs to someone else", async () => {
+    await expect(asApp(ORG_A, V, (q) => q(CREATION, creation({ by: U, name: "Forged" })))).rejects.toThrow(
+      /row-level security/,
+    );
+    await expect(
+      asApp(ORG_A, U, (q) =>
+        q("update app.work_project_creations set requested_by = $2 where id = $1", [A_.creation, V]),
+      ),
+    ).rejects.toThrow(/row-level security/);
+    const mine = await asApp(ORG_A, V, async (q) => {
+      await q(CREATION, creation({ by: V, name: "Mine" }));
+      return (await q("select requested_by from app.work_project_creations where name = 'Mine'")).rows;
+    });
+    expect(mine).toEqual([{ requested_by: V }]);
+  });
+
+  it("a user-less transaction (the expiry job) reads and updates every creation of its tenant", async () => {
+    const out = await asApp(ORG_A, null, async (q) => {
+      await q(CREATION, creation({ by: V, name: "Job seen" }));
+      return {
+        read: (await q("select count(*)::int as n from app.work_project_creations")).rows[0].n,
+        update: (
+          await q(
+            "update app.work_project_creations set state = 'failed', error_code = 'device_timeout', finished_at = now() where state = 'pending'",
+          )
+        ).rowCount,
+      };
+    });
+    expect(out).toEqual({ read: 2, update: 2 });
+  });
+
+  it("the app role never truncates creations", async () => {
+    for (const user of [null, U]) {
+      await expect(
+        asApp(ORG_A, user, (q) => q("truncate app.work_project_creations")),
+        `truncate as ${user ?? "user-less"}`,
+      ).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  it("invitation units stay under tenant isolation only", async () => {
+    const n = await asApp(ORG_A, V, (q) => q("select count(*)::int as n from app.invitation_units"));
+    expect(n.rows[0].n).toBe(1);
+  });
+});

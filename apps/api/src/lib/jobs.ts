@@ -154,6 +154,10 @@ export const JOB_QUEUES = {
   "hr.receipt_notify": z
     .object({ organizationId: Id, step: z.enum(["ask", "problem"]), payoutId: Id })
     .strict(),
+  // Phase 07.22 (D-21; ADR-0057): fail a project creation its device never answered (the handler re-reads it by id in
+  // a user-less tenant transaction and settles it only while still pending). Ids only: never a project or device name,
+  // a clone URL or a folder.
+  "work_project.creation_expire": z.object({ organizationId: Id, creationId: Id }).strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
