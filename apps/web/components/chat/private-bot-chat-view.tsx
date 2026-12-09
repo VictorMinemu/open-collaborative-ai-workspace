@@ -542,7 +542,11 @@ function BotDmIntro({ bot }: { bot: PrivateBot }) {
   );
 }
 
-/** The start of any other agent chat (UI-SPEC § 5.4): its own context, the agent's shared memory, the privacy line. */
+/**
+ * The start of any other agent chat (UI-SPEC § 5.4): the emoji, the title, its own context, the agent's shared memory,
+ * who opened it, the privacy line. The dock (plan 30) shows the compact form: the emoji, the title and "Only you can
+ * read this chat."
+ */
 function AgentChatIntro({
   bot,
   chat,
@@ -552,18 +556,27 @@ function AgentChatIntro({
   chat: AgentChatSummary;
   variant: ChatBodyVariant;
 }) {
-  const pending = chat.titleSource === "pending";
+  const title = chat.titleSource === "pending" ? "New chat" : chat.title;
+  if (variant === "dock") {
+    return (
+      <div className={cn("pt-6 pb-3", GUTTER.dock)} data-testid="agent-chat-intro" data-compact="true">
+        <span aria-hidden className="block text-[24px] leading-none">
+          {agentChatEmojiGlyph(chat.emoji)}
+        </span>
+        <h2 className="mt-2 font-semibold text-[15px] leading-5 [overflow-wrap:anywhere]">{title}</h2>
+        <p className="mt-1 flex items-start gap-1.5 text-muted-foreground text-xs">
+          <ShieldCheck className="mt-px size-3.5 shrink-0 text-primary" aria-hidden />
+          <span>Only you can read this chat.</span>
+        </p>
+      </div>
+    );
+  }
   return (
-    <div
-      className={cn("pt-10 pb-4", variant === "page" ? "px-4 sm:px-5" : "px-3")}
-      data-testid="agent-chat-intro"
-    >
+    <div className={cn("pt-10 pb-4", GUTTER[variant])} data-testid="agent-chat-intro">
       <span aria-hidden className="block text-[32px] leading-none">
         {agentChatEmojiGlyph(chat.emoji)}
       </span>
-      <h2 className="mt-3 font-semibold text-[18px] leading-6 [overflow-wrap:anywhere]">
-        {pending ? "New chat" : chat.title}
-      </h2>
+      <h2 className="mt-3 font-semibold text-[18px] leading-6 [overflow-wrap:anywhere]">{title}</h2>
       <p className="mt-1 max-w-xl text-muted-foreground text-sm">
         This chat keeps its own context. {bot.name} still remembers what you've told it in other chats.
       </p>
@@ -576,6 +589,62 @@ function AgentChatIntro({
       </p>
     </div>
   );
+}
+
+/**
+ * What a private bot chat says around its messages (UI-SPEC § 1.3, § 5.4): the intro, the composer's placeholder, the
+ * line that replaces the composer when the bot is off, the archived note and whether files and edits are allowed.
+ * Without `chat` (the DM route) everything is as it was before the Agent section.
+ */
+export function privateBotChatParts({
+  bot,
+  chat,
+  variant = "page",
+  archived = false,
+}: {
+  bot: PrivateBot;
+  chat?: AgentChatSummary | null | undefined;
+  variant?: ChatBodyVariant;
+  /** The DM was archived by the system (a bot switched off by an admin): history only. */
+  archived?: boolean;
+}): {
+  intro: ReactNode;
+  placeholder: string;
+  readOnly: boolean;
+  inactiveLine: ReactNode;
+  composerNote: ReactNode;
+  canAttach: boolean;
+} {
+  const off = bot.status === "disabled";
+  const inSection = !!chat;
+  // The dock shows every agent chat compact; on a page the first chat (the DM) keeps the bot intro (R6).
+  const intro =
+    chat && (!chat.isFirstChat || variant === "dock") ? (
+      <AgentChatIntro bot={bot} chat={chat} variant={variant} />
+    ) : (
+      <BotDmIntro bot={bot} />
+    );
+  return {
+    intro,
+    placeholder: `Message ${bot.name}`,
+    readOnly: archived || off,
+    inactiveLine: off ? (
+      <InactiveLine kind="agent">
+        {inSection
+          ? `${bot.name} is turned off. Its chats stay readable here.`
+          : `${bot.name} is turned off. Its history stays readable here.`}
+      </InactiveLine>
+    ) : null,
+    // The owner's archive only hides the chat from the list: sending brings it back (D-05), so the composer stays.
+    composerNote: chat?.archived ? (
+      <p className="px-1 pb-1.5 text-muted-foreground text-xs" data-testid="agent-chat-archived-note">
+        This chat is archived. Sending a message brings it back to your list.
+      </p>
+    ) : null,
+    // Since 07.15 bots read attachments through the Agent Channel API (ADR-0037), with the same limits and upload
+    // path as a person DM (CHAT-12, P-10).
+    canAttach: !off && !archived,
+  };
 }
 
 export interface PrivateBotChatViewProps {
@@ -616,42 +685,20 @@ export function PrivateBotChatView({
   autoFocus,
   rootProps,
 }: PrivateBotChatViewProps) {
-  const off = bot.status === "disabled";
+  const parts = privateBotChatParts({ bot, chat, variant, archived });
   const inSection = !!chat;
-  const intro =
-    chat && !chat.isFirstChat ? (
-      <AgentChatIntro bot={bot} chat={chat} variant={variant} />
-    ) : (
-      <BotDmIntro bot={bot} />
-    );
   return (
     <DirectChatBody
       conversationId={conversationId}
       header={header}
       variant={variant}
-      intro={intro}
+      intro={parts.intro}
       agentId={bot.id}
-      placeholder={`Message ${bot.name}`}
-      readOnly={archived || off}
-      inactiveLine={
-        off ? (
-          <InactiveLine kind="agent">
-            {inSection
-              ? `${bot.name} is turned off. Its chats stay readable here.`
-              : `${bot.name} is turned off. Its history stays readable here.`}
-          </InactiveLine>
-        ) : null
-      }
-      composerNote={
-        chat?.archived ? (
-          <p className="px-1 pb-1.5 text-muted-foreground text-xs" data-testid="agent-chat-archived-note">
-            This chat is archived. Sending a message brings it back to your list.
-          </p>
-        ) : null
-      }
-      // Since 07.15 bots read attachments through the Agent Channel API (ADR-0037), with the same limits and upload
-      // path as a person DM (CHAT-12, P-10).
-      canAttach={!off && !archived}
+      placeholder={parts.placeholder}
+      readOnly={parts.readOnly}
+      inactiveLine={parts.inactiveLine}
+      composerNote={parts.composerNote}
+      canAttach={parts.canAttach}
       dropLabel={`your conversation with ${bot.name}`}
       pinsName={inSection ? (chat?.title ?? bot.name) : bot.name}
       {...(linkFor ? { linkFor } : {})}

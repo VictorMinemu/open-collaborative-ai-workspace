@@ -36,7 +36,7 @@ function chat(over: Partial<AgentChatSummary> = {}): AgentChatSummary {
   };
 }
 
-const html = (node: ReactNode) => renderToStaticMarkup(<>{node}</>);
+const html = (node: ReactNode) => renderToStaticMarkup(node);
 
 describe("the DM route (no chat): unchanged", () => {
   it("the bot DM intro, Message {bot}, no note", () => {
