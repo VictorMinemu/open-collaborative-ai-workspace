@@ -23,6 +23,8 @@
 // `five_hour` limit resetting 15 minutes ahead, then fails with "You've hit your session limit", as a Claude
 // subscription does, so the browser journey sees the platform switch accounts on the real daemon. Never for a proxy
 // account: the proxy owns limits there (07.18.1 D-09).
+// OCW_RUNTIME_FAKE_NO_PROXY=1 (e2e only): the fake runs token and slot accounts only, so its daemon does not announce
+// the model proxy and the device stays on the 07.18 path (07.18.1 D-02 regression journeys).
 // Work Zone browser (07.13 PD-28, D-31): each prompt line `browser <tool> <json>` (e.g. `browser open {"url":"…"}`,
 // `browser snapshot {"expect":"Fixture app"}`) runs that tool through the session's `SessionBrowserTools`, in order,
 // after the behaviours above, with `tool.started` / `tool.completed` carrying the summary only (no `output`). The
@@ -267,6 +269,7 @@ export class FakeRuntime implements AgentRuntime {
   /** 07.13.1.1.6 (e2e only): a steer sent while the turn is held joins when the hold releases. */
   private readonly steerAtStep = process.env.OCW_RUNTIME_FAKE_STEER_AT_STEP === "1";
   private readonly limitPrefix = process.env.OCW_RUNTIME_FAKE_LIMIT_PREFIX || null;
+  private readonly noProxy = process.env.OCW_RUNTIME_FAKE_NO_PROXY === "1";
   /** How many retired sessions were woken by a prompt or settings change (07.11 D-03a; tests read it). */
   wakeUps = 0;
 
@@ -306,7 +309,7 @@ export class FakeRuntime implements AgentRuntime {
         ...(this.allowFullAccess() ? (["fullAccess"] as const) : []),
       ],
       supportsImages: true,
-      supportsAccounts: ["token", "device_slot", "proxy"],
+      supportsAccounts: this.noProxy ? ["token", "device_slot"] : ["token", "device_slot", "proxy"],
     };
   }
 

@@ -1329,11 +1329,18 @@ export class Daemon {
     }
   }
 
-  /** Review clients WR-06: every installed CLI meets its adapter's model proxy minimum (the hello may announce it). */
+  /**
+   * Review clients WR-06: every installed CLI meets its adapter's model proxy minimum (the hello may announce it). And
+   * every adapter that runs pool accounts can run a `proxy` one: a device announcing the proxy gets proxy accounts for
+   * every runtime, so an adapter that cannot run them keeps the whole device on the 07.18 path (D-02).
+   */
   private runtimesReadyForModelProxy(infos: readonly RuntimeInfo[]): boolean {
     return infos.every((info) => {
-      const min = this.runtimes.get(info.id)?.capabilities.modelProxyMinCli;
-      return !info.installed || meetsModelProxyMinimum(info.version, min);
+      if (!info.installed) return true;
+      const caps = this.runtimes.get(info.id)?.capabilities;
+      const kinds = caps?.supportsAccounts ?? [];
+      if (kinds.length > 0 && !kinds.includes("proxy")) return false;
+      return meetsModelProxyMinimum(info.version, caps?.modelProxyMinCli);
     });
   }
 

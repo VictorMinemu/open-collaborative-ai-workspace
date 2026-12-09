@@ -3990,11 +3990,21 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
   }
 
   it("announces modelProxy in the hello, beside accountPool", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
     await daemon.start();
     expect(await server.frame("hello")).toMatchObject({ accountPool: 1, modelProxy: 1 });
   });
 
+  it("no modelProxy while an adapter runs pool accounts but not proxy ones: the device stays on the 07.18 path (D-02)", async () => {
+    runtime.supportsAccounts = ["token", "device_slot"];
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello).toMatchObject({ accountPool: 1 });
+    expect(hello).not.toHaveProperty("modelProxy");
+  });
+
   it("review clients WR-06: no modelProxy in the hello while an installed CLI is older than the proxy needs", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
     runtime.version = "2.1.330";
     await daemon.start();
     const hello = await server.frame("hello");
@@ -4003,6 +4013,7 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
   });
 
   it("review clients WR-06: the verified minimums (Claude Code 2.1.331, Codex 0.172.0) and newer announce it", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
     runtime.version = "2.1.331";
     await daemon.start();
     expect(await server.frame("hello")).toMatchObject({ modelProxy: 1 });
