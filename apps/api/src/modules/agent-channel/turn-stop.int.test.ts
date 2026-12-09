@@ -1,11 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { AgentTurnStopResponse } from "@ocw/contracts";
+import { type ActivityStep, AgentTurnStopResponse } from "@ocw/contracts";
 import { agentTurns } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
-import { ageTurn, reportTurnDone } from "../../testing-tasks";
+import {
+  ageTurn,
+  drainTaskJobs,
+  queuedTaskJobs,
+  reportTurnDone,
+  startTaskFor,
+  taskRow,
+} from "../../testing-tasks";
+import { recordStep } from "./activity";
 import { claimToolCall } from "./claim";
 
 /**
@@ -529,5 +537,196 @@ describe("only the starter, the chat's owner or a channel moderator may stop, ev
     await expectRefused(s.alex, ev.eventId, 403);
     await expectRefused(s.victor, ev.eventId, 403);
     await expectStopped(s.sam, s.samId, ev.eventId);
+  });
+});
+
+// ================================================================ Task 3: typing, activity, task and chain
+
+describe("a stop clears typing and the live activity at once (D-09)", () => {
+  const typing = (ev: Json, withEventId: boolean) =>
+    s.cell("/typing", {
+      agentId: ev.agent.id,
+      conversationId: ev.conversation.id,
+      typing: true,
+      ...(withEventId ? { eventId: ev.eventId } : {}),
+    });
+  const typingFrames = (frames: Json[]) => frames.filter((f) => f.type === "agent.typing");
+
+  it("typing names its running turn and who started it; after the stop it is dropped (an older plugin's is not)", async () => {
+    const ev = await turnIn(s.sam, s.samDm, s.scoutId);
+    const live = await framesDuring(`conv:${s.samDm}`, () => typing(ev, true));
+    expect(live.result.status).toBe(200);
+    expect(typingFrames(live.frames).map((f) => f.data)).toEqual([
+      expect.objectContaining({ agentId: s.scoutId, eventId: ev.eventId, requesterUserId: s.samId }),
+    ]);
+
+    expect((await stop(s.sam, ev.eventId)).status).toBe(200);
+    const dropped = await framesDuring(`conv:${s.samDm}`, () => typing(ev, true));
+    expect(dropped.result.status).toBe(200);
+    expect(typingFrames(dropped.frames)).toEqual([]);
+
+    // Typing without an event id (an older plugin) behaves as before: published, with no turn named.
+    const older = await framesDuring(`conv:${s.samDm}`, () => typing(ev, false));
+    expect(older.result.status).toBe(200);
+    const [frame] = typingFrames(older.frames);
+    expect(frame?.data).toMatchObject({ agentId: s.scoutId, threadRootId: null });
+    expect(frame?.data).not.toHaveProperty("eventId");
+  });
+
+  it("a running sandbox step's activity stops running, readers get the clearing frame, later steps are ignored", async () => {
+    const ev = await turnIn(s.sam, s.samDm, s.scoutId);
+    const wrote = await s.cell("/sandbox/write", {
+      eventId: ev.eventId,
+      agentId: s.scoutId,
+      mode: "overwrite",
+      path: "notes/plan.md",
+      content: "Launch plan",
+    });
+    expect(wrote.status, JSON.stringify(wrote.body)).toBe(200);
+    const activityRow = async () =>
+      (await s.su.query("select running, steps from app.bot_turn_activity where event_id = $1", [ev.eventId]))
+        .rows[0] as Json;
+    expect((await activityRow()).running).toBe(true);
+
+    const { frames } = await framesDuring(`conv:${s.samDm}`, () => stop(s.sam, ev.eventId));
+    const after = await activityRow();
+    expect(after.running).toBe(false);
+    const cleared = frames.filter((f) => f.type === "turn.activity");
+    expect(cleared).toHaveLength(1);
+    expect(cleared[0]?.data).toMatchObject({
+      conversationId: s.samDm,
+      agentId: s.scoutId,
+      activity: { eventId: ev.eventId, running: false, current: null },
+    });
+    expect(cleared[0]?.data?.activity.steps).toHaveLength(1);
+
+    // A step recorded for the turn afterwards (a call that was in flight) changes nothing and publishes nothing.
+    const c = core();
+    const late = await framesDuring(`conv:${s.samDm}`, () =>
+      c.db.withTenant({ organizationId: s.orgA, userId: s.samId }, async (tx) => {
+        const [stale] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, ev.eventId));
+        if (!stale) throw new Error("turn missing");
+        return recordStep(tx, c, {
+          turn: { ...stale, stoppedAt: null, stoppedByUserId: null },
+          step: { ...(after.steps[0] as ActivityStep), id: "late-step" },
+          inFlight: true,
+        });
+      }),
+    );
+    expect(late.result).toMatchObject({ eventId: ev.eventId, running: false, current: null });
+    expect(late.frames.filter((f) => f.type === "turn.activity")).toEqual([]);
+    const final = await activityRow();
+    expect(final.running).toBe(false);
+    expect(final.steps).toHaveLength(1);
+  });
+});
+
+describe("a stop ends the work the turn drives (D-09; ADR-0042, ADR-0027)", () => {
+  /** Public: Scout and Bea (consults on), Sam and Alex. */
+  let floorId: string;
+  let beaId: string;
+
+  beforeAll(async () => {
+    await ok(s.victor.request("PUT", "/api/v1/bot-policy", { tasks: { maxRunning: 100 } }) as Promise<Res>);
+    beaId = (await s.newBot("Bea")).id;
+    await s.su.query("update app.agents set status = 'ready' where id = $1", [beaId]);
+    floorId = (await ok(s.victor.request("POST", "/api/v1/channels", { name: "floor" }) as Promise<Res>))
+      .id as string;
+    for (const id of [s.scoutId, beaId]) {
+      await ok(
+        s.victor.request("POST", `/api/v1/channels/${floorId}/members`, {
+          kind: "agent",
+          id,
+        }) as Promise<Res>,
+      );
+    }
+    await ok(s.sam.request("POST", `/api/v1/channels/${floorId}/join`) as Promise<Res>);
+    // The organization switch "Bots may consult each other".
+    await ok(
+      s.victor.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "everyone",
+        subjectId: null,
+        permission: "agent.message",
+        effect: "allow",
+      }) as Promise<Res>,
+    );
+  });
+
+  it("a task's turn: the task stops as `stopped_by_person`, its card updates, no continuation is scheduled", async () => {
+    const { taskId, event } = await startTaskFor(s, { who: s.sam, conversationId: engId });
+    const seq = (await taskRow(s, taskId)).wait_seq as number;
+    expect((await stop(s.sam, event.eventId as string)).status).toBe(200);
+    const row = await taskRow(s, taskId);
+    expect(row).toMatchObject({
+      status: "stopped",
+      outcome: "stopped_by_person",
+      stopped_by_user_id: s.samId,
+      wait_seq: seq + 1,
+    });
+    const card = (
+      await s.su.query("select status, notices from app.message_cards where message_id = $1", [
+        row.card_message_id,
+      ])
+    ).rows[0];
+    expect(card).toEqual({
+      status: "cancelled",
+      notices: [{ tone: "neutral", text: "Stopped by Sam Lee." }],
+    });
+    const audits = (
+      await s.su.query(
+        "select actor_id, metadata from app.audit_events where action = 'bot.task_stopped' and resource_id = $1",
+        [taskId],
+      )
+    ).rows as Json[];
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ actor_id: s.samId, metadata: { outcome: "stopped_by_person" } });
+
+    // The cell's `stopped` report for that turn schedules nothing; draining the queue delivers nothing.
+    const done = await s.cell(`/turns/${event.eventId}/done`, { agentId: s.scoutId, outcome: "stopped" });
+    expect(done.status).toBe(200);
+    expect(await queuedTaskJobs(s, taskId)).toEqual([]);
+    await drainTaskJobs(s);
+    expect((await taskRow(s, taskId)).status).toBe("stopped");
+  });
+
+  it("a chain's root turn: its chain is cancelled (`user`); the consulted bot's own turn is not stopped here (E9)", async () => {
+    const root = await ok(
+      s.sam.request("POST", `/api/v1/conversations/${floorId}/messages`, {
+        body: "Pump order",
+      }) as Promise<Res>,
+    );
+    const scout = await turnIn(s.sam, floorId, s.scoutId, {
+      handle: "scout",
+      threadRootId: root.id as string,
+    });
+    const asked = await s.cell("/consultations", {
+      eventId: scout.eventId,
+      agentId: s.scoutId,
+      target: beaId,
+      question: "Is the pump order confirmed?",
+      idempotencyKey: `${scout.eventId}:consult:0`,
+    });
+    expect(asked.status, JSON.stringify(asked.body)).toBe(200);
+    const chainId = asked.body?.chainId as string;
+    const [beaTurn] = (
+      await s.su.query(
+        "select event_id from app.agent_turns where agent_id = $1 and chain_id = $2 and answering_hop_id is not null",
+        [beaId, chainId],
+      )
+    ).rows as Json[];
+    expect(beaTurn).toBeDefined();
+
+    expect((await stop(s.sam, scout.eventId)).status).toBe(200);
+    const chain = (
+      await s.su.query(
+        "select status, cancel_reason, cancelled_by_user_id from app.agent_chains where id = $1",
+        [chainId],
+      )
+    ).rows[0];
+    expect(chain).toEqual({ status: "cancelled", cancel_reason: "user", cancelled_by_user_id: s.samId });
+    expect(
+      (await s.su.query("select status from app.agent_chain_hops where chain_id = $1", [chainId])).rows,
+    ).toEqual([{ status: "cancelled" }]);
+    expect((await turnRow(beaTurn?.event_id as string)).stopped_at).toBeNull();
   });
 });
