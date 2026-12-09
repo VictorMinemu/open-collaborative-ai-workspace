@@ -3,8 +3,17 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+// The catalog is code (ADR-0024): Work Zone is turned off for Sam with exactly the deny rows it lists.
+import { MODULE_CATALOG } from "../../packages/contracts/src/module-access.ts";
 import { apiAs, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
-import { opensOnSupervised, restoreStartMode } from "../support/work-zone-preferences";
+import {
+  openNewSession,
+  pickAgentModel,
+  pickFolder,
+  startSession,
+  typeFirstPrompt,
+} from "../support/new-session";
+import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -54,9 +63,10 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
   const env = { ...process.env, OCW_HOME: home, OCW_RUNTIME_FAKE: "1", OCW_RUNTIME_FAKE_DELAY_MS: "120" };
   let daemon: ChildProcess | null = null;
   let adminApi: APIRequestContext | null = null;
-  let samToRestore: string | null = null;
+  /** The deny rows that turned Work Zone off for Sam (deleted in cleanup, so Work Zone is back on for him). */
+  const samDenyRules: string[] = [];
   let team: TeamProject | null = null;
-  /** The admin's start mode was set to Supervised for this test: put the shipped defaults back (review IN-02). */
+  /** The admin's start mode was set to Ask first for this test: put the shipped defaults back (review IN-02). */
   let startModeSet = false;
   // Cleanup never throws from `finally` (that would replace the body's error: a stuck click was once reported as a
   // hung cleanup request); its failures fail the test after a passing body.
@@ -96,21 +106,18 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     await expect(card).toContainText("Claude Code");
     await shot(page, `workzone-devices-${tag}`);
 
-    // ---- new session (the dialog opens on Supervised, so the fake asks before writing: 07.13.1.1.3)
+    // ---- new session (the dialog opens on Ask first, so the fake asks before writing: 07.13.1.1.3, 07.22 D-11)
     const prefsApi = await apiAs(ADMIN);
-    await opensOnSupervised(prefsApi);
+    await opensOnAskFirst(prefsApi);
     startModeSet = true;
     await prefsApi.dispose();
-    await page.goto("/work-zone");
-    await page.getByTestId("new-session").click();
-    const dialog = page.getByTestId("new-session-dialog");
-    await expect(dialog).toBeVisible();
-    await dialog.getByTestId("project-option").filter({ hasText: projectName }).click();
-    await dialog.getByTestId("runtime-claude-code").click();
-    await dialog.getByTestId("first-prompt").fill("Add a short CONTRIBUTING guide for new teammates");
+    const dialog = await openNewSession(page);
+    await pickFolder(page, projectName);
+    await pickAgentModel(page, "claude-code");
+    await expect(dialog.getByTestId("chip-mode")).toContainText("Ask first", { timeout: 15_000 });
+    await typeFirstPrompt(page, "Add a short CONTRIBUTING guide for new teammates");
     await shot(page, `workzone-new-session-${tag}`);
-    await dialog.getByTestId("start-session").click();
-    await expect(page).toHaveURL(/\/work-zone\/[0-9a-f-]{36}$/);
+    await startSession(page);
     const sessionUrl = page.url();
 
     // ---- the agent reads, then asks before writing; meanwhile a second prompt joins the queue
@@ -144,7 +151,6 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     // ---- who is watching (RT-04, 03-03): Sam opens the session; each sees the other in the header
     adminApi = await apiAs(ADMIN);
     const samId = await ensureMember(adminApi, SAM, "developer");
-    samToRestore = samId;
     const adminId = await userIdOf(adminApi);
     // D-06 (07.9): a session on a personal repository is the device owner's; Sam follows it as a member of the team
     // project the repository is linked to (the admin creates the project and links the repository from their device).
@@ -189,10 +195,16 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
       await shot(page, `workzone-presence-${tag}-dark`);
       await page.emulateMedia({ colorScheme: "light" });
 
-      // ---- losing access while watching (RT-01, 03-06): the admin makes Sam a standard member, which has no
-      // work_session.read; Sam's open session says so within 3 s and its stream has stopped.
-      const demote = await adminApi.patch(`/api/v1/members/${samId}/role`, { data: { role: "standard" } });
-      expect(demote.ok(), "demote Sam to standard").toBe(true);
+      // ---- losing access while watching (RT-01, 03-06): the admin turns Work Zone off for Sam with the module's
+      // catalog deny rules (07.22 D-02: every role has Work Zone now, so a role change no longer takes it away); Sam's
+      // open session says so within 3 s and its stream has stopped.
+      for (const permission of MODULE_CATALOG.work_zone.patterns) {
+        const rule = await adminApi.post("/api/v1/permission-rules", {
+          data: { scopeUnitId: null, subjectKind: "user", subjectId: samId, permission, effect: "deny" },
+        });
+        expect(rule.ok(), `deny ${permission} for Sam: ${rule.status()}`).toBe(true);
+        samDenyRules.push(((await rule.json()) as { id: string }).id);
+      }
       const lost = sam.page.getByTestId("session-access-lost");
       await expect(lost).toBeVisible({ timeout: 3000 });
       await expect(lost).toContainText("You no longer have access to this session");
@@ -235,17 +247,13 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     // Every cleanup request has its own short timeout: a cleanup step can never eat the test's budget.
     const CLEANUP_TIMEOUT = 10_000;
     const origin = new URL(page.url()).origin;
-    // Sam stays a developer for the next specs and runs, whatever happened above.
+    // Work Zone is back on for Sam for the next specs and runs, whatever happened above.
     if (adminApi) {
       const api = adminApi;
-      if (samToRestore) {
-        const sam = samToRestore;
+      for (const id of samDenyRules) {
         await tidy(async () => {
-          const res = await api.patch(`/api/v1/members/${sam}/role`, {
-            data: { role: "developer" },
-            timeout: CLEANUP_TIMEOUT,
-          });
-          expect(res.ok(), "restore Sam to developer").toBe(true);
+          const res = await api.delete(`/api/v1/permission-rules/${id}`, { timeout: CLEANUP_TIMEOUT });
+          expect(res.ok(), `delete Sam's Work Zone deny rule ${id}`).toBe(true);
         });
       }
       if (team) {

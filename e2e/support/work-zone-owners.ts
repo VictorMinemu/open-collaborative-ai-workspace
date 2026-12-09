@@ -38,7 +38,7 @@ async function hostKindReported(admin: APIRequestContext, deviceId: string, kind
 
 /**
  * Starts the server and the desktop device (names carry `run`, so a retry never meets an earlier attempt's devices)
- * and shares both with `shareWith` (user ids) up to Supervised. `stop()` stops and revokes both.
+ * and shares both with `shareWith` (user ids) up to Ask first (the `default` mode). `stop()` stops and revokes both.
  */
 export async function startOwnerDevices(
   admin: APIRequestContext,
