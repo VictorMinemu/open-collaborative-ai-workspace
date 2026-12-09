@@ -7,13 +7,14 @@
 // codes on the wire; details go to the local log, sanitised.
 
 import { execFile } from "node:child_process";
-import { lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   type DeviceProjectAnnouncement,
   FolderSlug,
   folderSlug,
+  folderSlugBase,
   type ProjectCreateErrorCode,
   type ProjectCreatePayload,
   RelativeFolder,
@@ -183,6 +184,8 @@ export interface CreateProjectFolderParams {
   creationId: string;
   /** Where failure details go, sanitised (never the wire). */
   log?: Logger;
+  /** The most folders this device creates for one team (`projects.maxPerTeam`, D-19, default 200). */
+  maxPerTeam?: number;
   /** The most bytes a copy may take (`projects.cloneMaxBytes`, default 1 GiB). */
   cloneMaxBytes?: number;
   /** When the command's deadline ends (epoch ms, measured from receipt); default: `payload.deadlineMs` from now. */
@@ -228,12 +231,22 @@ async function initIntoTemp(tmp: string, name: string, scratch: string): Promise
  */
 export async function createProjectFolder(p: CreateProjectFolderParams): Promise<ProjectCreateOutcome> {
   const { realRoot, registry, payload, creationId, log } = p;
-  // The device trusts the payload's grammar, never its name (Pitfall 5).
-  if (!FolderSlug.safeParse(payload.slug).success) throw new ProjectCreateError("invalid");
+  // The device trusts the payload's grammar, never its name (Pitfall 5); a bare Windows device name (`con`) is never a
+  // folder either (`folderSlug` adds `-1` to it, so only a forged payload carries one).
+  if (!FolderSlug.safeParse(payload.slug).success || folderSlugBase(payload.slug) !== payload.slug)
+    throw new ProjectCreateError("invalid");
   const deadlineAt = p.deadlineAt ?? Date.now() + payload.deadlineMs;
+  // Pitfall 1: a command that waited past its deadline (measured from receipt) creates nothing; the API gave up on it.
+  if (Date.now() >= deadlineAt) throw new ProjectCreateError("expired");
+  // D-19: the folders this device created for the team, counted from the registry before anything is written.
+  const maxPerTeam = p.maxPerTeam ?? PROJECTS_DEFAULTS.maxPerTeam;
+  if (registry.list().filter((e) => e.unitId === payload.unitId).length >= maxPerTeam)
+    throw new ProjectCreateError("team_folder_full");
   let tmp: string | null = null;
   let scratch: string | null = null;
   try {
+    // The root handed in must be its own real path (resolved once by the caller), or nothing is written through it.
+    if ((await realpath(realRoot)) !== realRoot) throw new ProjectCreateError("create_failed");
     const team = await allocateTeamFolder(registry, realRoot, payload.unitId, payload.teamName);
     const teamDir = join(realRoot, team);
     await mkdir(teamDir, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
@@ -308,4 +321,41 @@ export async function createProjectFolder(p: CreateProjectFolderParams): Promise
     if (tmp !== null) await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     if (scratch !== null) await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/** A temporary creation folder: `.ocw-creating-<creation uuid>-<mkdtemp suffix>`. */
+const CREATING_DIR =
+  /^\.ocw-creating-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[A-Za-z0-9]+$/i;
+
+/**
+ * Removes the temporary creation folders a crash left behind (Pattern 4): only `.ocw-creating-<uuid>-*` folders (never a
+ * link or a file) directly under the team folders this device allocated, last changed before `startedAtMs`. A team
+ * folder that is not a real folder under `realRoot` is skipped. Returns how many were removed. Never throws.
+ */
+export async function sweepStaleCreating(
+  registry: ProjectRegistry,
+  realRoot: string,
+  startedAtMs: number,
+): Promise<number> {
+  let removed = 0;
+  for (const team of new Set(registry.teamFolderNames())) {
+    if (!FolderSlug.safeParse(team).success) continue;
+    const teamDir = join(realRoot, team);
+    try {
+      const entry = await entryAt(teamDir);
+      if (!entry?.isDirectory() || entry.isSymbolicLink()) continue;
+      if ((await realpath(teamDir)) !== teamDir) continue;
+      for (const name of await readdir(teamDir)) {
+        if (!CREATING_DIR.test(name)) continue;
+        const dir = join(teamDir, name);
+        const st = await entryAt(dir);
+        if (!st?.isDirectory() || st.isSymbolicLink() || st.mtimeMs >= startedAtMs) continue;
+        await rm(dir, { recursive: true, force: true });
+        removed++;
+      }
+    } catch {
+      // A team folder that cannot be read is left as it is; the next start tries again.
+    }
+  }
+  return removed;
 }

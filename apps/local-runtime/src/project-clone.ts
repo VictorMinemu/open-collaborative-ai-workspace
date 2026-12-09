@@ -8,7 +8,7 @@
 // never serve a member's copy. A size watchdog and the deadline kill git's whole process group and remove the folder.
 // Failures are fixed codes; git's output goes only to the local log, sanitised.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -40,6 +40,18 @@ export function gitVersionSupportsClone(versionText: string | null | undefined):
     if (a !== b) return a > b;
   }
   return true;
+}
+
+/** `git --version` of the git on `env`'s PATH (C locale, nothing else inherited), or null when git does not run. */
+export function gitVersionText(env: NodeJS.ProcessEnv): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["--version"],
+      { env: { PATH: env.PATH ?? "", LANG: "C", LC_ALL: "C" }, timeout: 10_000, windowsHide: true },
+      (err, stdout) => resolve(err ? null : String(stdout).trim()),
+    );
+  });
 }
 
 /** One DNS answer. */

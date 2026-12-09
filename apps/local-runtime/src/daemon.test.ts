@@ -12,6 +12,8 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import {
@@ -50,7 +52,13 @@ import type { ChildFactoryOptions, ManagedChild } from "./browser/manager.js";
 import { type AppServerProcess, CodexRuntime } from "./codex/codex-runtime.js";
 import { setBrowserOptIn, setFullAccessOptIn, setIsolatedServer, setRuntimeUpdatesLevel } from "./config.js";
 import { type ControlRequest, controlRequest } from "./control-socket.js";
-import { Daemon, SELF_UPDATE_UNAVAILABLE_MESSAGE, toBrowserApiUrl, toRuntimeFileUrl } from "./daemon.js";
+import {
+  Daemon,
+  type DaemonOptions,
+  SELF_UPDATE_UNAVAILABLE_MESSAGE,
+  toBrowserApiUrl,
+  toRuntimeFileUrl,
+} from "./daemon.js";
 import { FakeRuntime as ScriptedRuntime } from "./fake/fake-runtime.js";
 import { installedBundlePath, installInfoPath } from "./install-info.js";
 import { type Logger, silentLogger } from "./logger.js";
@@ -1094,9 +1102,10 @@ describe("07.13.1 app update hold (D-07): the desktop app holds every gate for i
 });
 
 /** Replace the default daemon with one whose runtime sees the daemon's own Full access gate (ADR-0012). */
-async function gatedDaemon(env: NodeJS.ProcessEnv): Promise<Daemon> {
+async function gatedDaemon(env: NodeJS.ProcessEnv, extra: Partial<DaemonOptions> = {}): Promise<Daemon> {
   await daemon.stop();
   daemon = await Daemon.create({
+    ...extra,
     home,
     env,
     token: "device-token-123",
@@ -5434,6 +5443,11 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
     rmSync(projectsRoot, { recursive: true, force: true });
   });
 
+  /** The 07.22-07 cases pin an older git (no copies), so they read the same on every machine. */
+  const OLD_GIT = { projects: { gitVersion: async () => "git version 2.44.0" } };
+  const projectDaemon = (env: NodeJS.ProcessEnv, extra: Partial<DaemonOptions> = {}) =>
+    gatedDaemon(env, { ...OLD_GIT, ...extra });
+
   const unitId = randomUUID();
   const payload = (over: Record<string, unknown> = {}) => ({
     unitId,
@@ -5462,7 +5476,7 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
     );
 
   it("announces project creation with its root set up, in hello and capabilities (never the path)", async () => {
-    await gatedDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
     await daemon.start();
     expect((await server.frame("hello")).projectCreate).toEqual({ version: 1, root: true, clone: false });
     expect((await server.frame("capabilities")).projectCreate).toEqual({
@@ -5474,13 +5488,13 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
   });
 
   it("announces root: false on a service host without a projects folder", async () => {
-    await gatedDaemon({ OCW_RUNTIME_HOST: "service" });
+    await projectDaemon({ OCW_RUNTIME_HOST: "service" });
     await daemon.start();
     expect((await server.frame("hello")).projectCreate).toEqual({ version: 1, root: false, clone: false });
   });
 
   it("creates <root>/<team>/<slug>, sends project.create.result and then acks ok; no absolute path leaves", async () => {
-    await gatedDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
     await daemon.start();
     await server.frame("hello");
     const id = randomUUID();
@@ -5502,7 +5516,7 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
   });
 
   it("answers a command redelivered after a restart with the same result, creating no second folder", async () => {
-    await gatedDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
     await daemon.start();
     await server.frame("hello");
     const id = randomUUID();
@@ -5510,7 +5524,7 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
     await ackOf(id);
     const first = await resultOf(id);
     // A new daemon on the same OCW home (its in-memory command memory is gone) gets the same command again.
-    await gatedDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
     const before = server.connections.length;
     await daemon.start();
     await server.waitFor(() => (server.connections.length > before ? true : undefined));
@@ -5523,7 +5537,7 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
   });
 
   it("runs two commands that arrive together one after the other", async () => {
-    await gatedDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
     await daemon.start();
     await server.frame("hello");
     const [a, b] = [randomUUID(), randomUUID()];
@@ -5543,14 +5557,14 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
   });
 
   it("acks a fixed code: invalid for a bad payload, root_unavailable without a projects folder", async () => {
-    await gatedDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
     await daemon.start();
     await server.frame("hello");
     const bad = randomUUID();
     server.send(createCmd(bad, { slug: "../etc" }));
     expect(await ackOf(bad)).toEqual({ type: "ack", commandId: bad, ok: false, error: "invalid" });
 
-    await gatedDaemon({ OCW_RUNTIME_HOST: "service" });
+    await projectDaemon({ OCW_RUNTIME_HOST: "service" });
     const before = server.connections.length;
     await daemon.start();
     await server.waitFor(() => (server.connections.length > before ? true : undefined));
@@ -5560,5 +5574,152 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
     expect(await ackOf(none)).toEqual({ type: "ack", commandId: none, ok: false, error: "root_unavailable" });
     expect(server.last.frames.some((f) => f.type === "project.create.result")).toBe(false);
     expect(readdirSync(projectsRoot)).toEqual([]);
+  });
+
+  // ---------------------------------------------------------------- 07.22-13
+
+  it("07.22-13: announces clone only with git 2.45.1 or newer (probed once at start)", async () => {
+    let probes = 0;
+    await gatedDaemon(
+      { OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" },
+      {
+        projects: {
+          gitVersion: async () => {
+            probes++;
+            return "git version 2.45.1";
+          },
+        },
+      },
+    );
+    await daemon.start();
+    expect((await server.frame("hello")).projectCreate).toEqual({ version: 1, root: true, clone: true });
+    expect((await server.frame("capabilities")).projectCreate).toEqual({
+      version: 1,
+      root: true,
+      clone: true,
+    });
+    expect(probes).toBe(1);
+
+    await gatedDaemon(
+      { OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" },
+      { projects: { gitVersion: async () => null } },
+    );
+    const before = server.connections.length;
+    await daemon.start();
+    await server.waitFor(() => (server.connections.length > before ? true : undefined));
+    const hello = await server.waitFor(() =>
+      server.last.frames.find(
+        (f): f is Extract<DeviceToServerFrame, { type: "hello" }> => f.type === "hello",
+      ),
+    );
+    expect(hello.projectCreate).toEqual({ version: 1, root: true, clone: false });
+  });
+
+  it("07.22-13: a copy on an older git acks git_too_old and creates nothing", async () => {
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await daemon.start();
+    await server.frame("hello");
+    const id = randomUUID();
+    server.send(
+      createCmd(id, {
+        source: { kind: "clone", url: "https://github.com/acme/site", allowedHosts: ["github.com"] },
+      }),
+    );
+    expect(await ackOf(id)).toEqual({ type: "ack", commandId: id, ok: false, error: "git_too_old" });
+    expect(readdirSync(projectsRoot)).toEqual([]);
+  });
+
+  it("07.22-13: reloadConfig after the projects folder changes sends capabilities with the new root at once", async () => {
+    await projectDaemon({ OCW_RUNTIME_HOST: "service" });
+    await daemon.start();
+    expect((await server.frame("hello")).projectCreate).toMatchObject({ root: false });
+    const capsBefore = server.last.frames.filter((f) => f.type === "capabilities").length;
+    writeFileSync(join(home, "runtime.json"), JSON.stringify({ projects: { root: projectsRoot } }), {
+      mode: 0o600,
+    });
+    await controlRequest(socketPath(), { cmd: "reloadConfig" });
+    const caps = await server.waitFor(() => {
+      const all = server.last.frames.filter(
+        (f): f is Extract<DeviceToServerFrame, { type: "capabilities" }> => f.type === "capabilities",
+      );
+      return all.length > capsBefore ? all.at(-1) : undefined;
+    });
+    expect(caps.projectCreate).toEqual({ version: 1, root: true, clone: false });
+    expect(JSON.stringify(server.last.frames)).not.toContain(projectsRoot);
+    // The new root is used at once.
+    const id = randomUUID();
+    server.send(createCmd(id));
+    expect(await ackOf(id)).toMatchObject({ ok: true });
+    expect(existsSync(join(projectsRoot, "marketing", "spring-campaign"))).toBe(true);
+    // Reloading with nothing changed sends no further capabilities.
+    const capsNow = server.last.frames.filter((f) => f.type === "capabilities").length;
+    await controlRequest(socketPath(), { cmd: "reloadConfig" });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(server.last.frames.filter((f) => f.type === "capabilities").length).toBe(capsNow);
+  });
+
+  it("07.22-13: a command whose deadline (from receipt) passed before it ran acks expired, nothing created", async () => {
+    await projectDaemon(
+      { OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" },
+      { projects: { ...OLD_GIT.projects, receivedAt: () => Date.now() - 120_000 } },
+    );
+    await daemon.start();
+    await server.frame("hello");
+    const id = randomUUID();
+    server.send(createCmd(id));
+    expect(await ackOf(id)).toEqual({ type: "ack", commandId: id, ok: false, error: "expired" });
+    expect(readdirSync(projectsRoot)).toEqual([]);
+    expect(server.last.frames.some((f) => f.type === "project.create.result")).toBe(false);
+  });
+
+  it("07.22-13: the root's real path is resolved at start; a link moved later is refused until reloadConfig", async () => {
+    const first = realpathSync(mkdtempSync(join(tmpdir(), "ocw-proots-a-")));
+    const second = realpathSync(mkdtempSync(join(tmpdir(), "ocw-proots-b-")));
+    const link = join(projectsRoot, "current");
+    symlinkSync(first, link);
+    try {
+      await projectDaemon({ OCW_PROJECTS_ROOT: link, OCW_RUNTIME_HOST: "service" });
+      await daemon.start();
+      await server.frame("hello");
+      const a = randomUUID();
+      server.send(createCmd(a));
+      expect(await ackOf(a)).toMatchObject({ ok: true });
+      expect(existsSync(join(first, "marketing", "spring-campaign"))).toBe(true);
+      // The link now points elsewhere: nothing is written there until the owner reloads.
+      unlinkSync(link);
+      symlinkSync(second, link);
+      const b = randomUUID();
+      server.send(createCmd(b));
+      expect(await ackOf(b)).toEqual({ type: "ack", commandId: b, ok: false, error: "root_unavailable" });
+      expect(readdirSync(second)).toEqual([]);
+      await controlRequest(socketPath(), { cmd: "reloadConfig" });
+      const c = randomUUID();
+      server.send(createCmd(c, { name: "Summer", slug: "summer" }));
+      expect(await ackOf(c)).toMatchObject({ ok: true });
+      expect(existsSync(join(second, "marketing", "summer"))).toBe(true);
+    } finally {
+      rmSync(first, { recursive: true, force: true });
+      rmSync(second, { recursive: true, force: true });
+    }
+  });
+
+  it("07.22-13: start sweeps the stale .ocw-creating-* folders a crash left in team folders", async () => {
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await daemon.start();
+    await server.frame("hello");
+    const id = randomUUID();
+    server.send(createCmd(id));
+    await ackOf(id);
+    await daemon.stop();
+    const team = join(projectsRoot, "marketing");
+    const stale = join(team, `.ocw-creating-${randomUUID()}-Qw3rTy`);
+    const keep = join(team, "notes");
+    mkdirSync(stale);
+    mkdirSync(keep);
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    utimesSync(stale, hourAgo, hourAgo);
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    expect(existsSync(stale)).toBe(false);
+    expect(readdirSync(team).sort()).toEqual(["notes", "spring-campaign"]);
   });
 });
