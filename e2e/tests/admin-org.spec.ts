@@ -401,7 +401,14 @@ test("admin renames, moves, deletes and staffs units; a Team Lead staffs only th
   await expect(memberRow(lead, ALEX.name).getByTestId("remove-member")).toBeVisible();
   await expect(memberRow(lead, LENA.name).getByTestId("remove-member")).toHaveCount(0);
   await expect(lead.getByTestId("lead-switch")).toHaveCount(0);
-  await expect(lead.getByTestId("unit-menu")).toHaveCount(0);
+  // 07.22 (D-03): a lead adds teams and departments below the unit they lead, and nothing else of the structure.
+  await lead
+    .getByRole("button", { name: `Actions for ${N.it}` })
+    .first()
+    .click();
+  await expect(lead.getByRole("menuitem", { name: /^Add / }).first()).toBeVisible();
+  await expect(lead.getByRole("menuitem", { name: /Rename|Move to|Delete/ })).toHaveCount(0);
+  await lead.keyboard.press("Escape");
   await expect(lead.getByTestId("unit-rules")).toHaveCount(0);
   await review(lead, `org-lead-view-${project}`);
   await lead.getByTestId("unit-child").filter({ hasText: N.platform }).click();
@@ -410,7 +417,9 @@ test("admin renames, moves, deletes and staffs units; a Team Lead staffs only th
   await lead.goto(`${BASE_URL}/settings/organization?unit=${marketing.id}`);
   await expect(lead.getByTestId("unit-detail-name")).toHaveText(N.marketing);
   await expect(lead.getByTestId("add-people")).toHaveCount(0);
-  await expect(lead.getByTestId("unit-menu")).toHaveCount(0);
+  // Outside their subtree a lead has no unit menu (the tree still shows menus on the units they lead).
+  await expect(lead.getByTestId("unit-detail").getByTestId("unit-menu")).toHaveCount(0);
+  await expect(lead.getByRole("button", { name: `Actions for ${N.marketing}` })).toHaveCount(0);
 
   // ---- the admin removes a member, with confirmation; the Lead sees it live
   await memberRow(page, ALEX.name).getByTestId("remove-member").click();

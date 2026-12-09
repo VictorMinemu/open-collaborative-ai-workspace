@@ -400,6 +400,7 @@ export function NewSessionDialog({
   }, [open, cancelDictation]);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [startWhenReady, setStartWhenReady] = useState(false);
   /** Files uploading during Start (§ 1.7 status 6). */
   const [uploading, setUploading] = useState(0);
   const formRef = useRef<HTMLFormElement>(null);
@@ -416,6 +417,7 @@ export function NewSessionDialog({
   useEffect(() => {
     if (!open) {
       prefilled.current = false;
+      setStartWhenReady(false);
       return;
     }
     setPicked(null);
@@ -593,6 +595,22 @@ export function NewSessionDialog({
     !controlsLoading &&
     !starting &&
     dictation.phase === "idle";
+  // Enter pressed while only the device's controls are still loading: the start waits for them instead of dropping the
+  // keypress, and goes as soon as they arrive (or is forgotten if something else now blocks it).
+  const waitingOnControls =
+    !!project &&
+    isStartable(project) &&
+    agentReady &&
+    controlsLoading &&
+    !starting &&
+    dictation.phase === "idle";
+  useEffect(() => {
+    if (!startWhenReady) return;
+    if (canSubmit) {
+      setStartWhenReady(false);
+      formRef.current?.requestSubmit();
+    } else if (!waitingOnControls) setStartWhenReady(false);
+  }, [startWhenReady, canSubmit, waitingOnControls]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -648,6 +666,7 @@ export function NewSessionDialog({
     if (!(e.metaKey || e.ctrlKey) && !(inPrompt && !e.shiftKey)) return;
     e.preventDefault();
     if (canSubmit) formRef.current?.requestSubmit();
+    else if (waitingOnControls) setStartWhenReady(true);
   }
 
   const closeDialog = () => onOpenChange(false);
@@ -781,7 +800,7 @@ export function NewSessionDialog({
           ready={project ? readyStatusText(where, agent) : null}
           error={error}
           canSubmit={canSubmit}
-          pending={starting}
+          pending={starting || startWhenReady}
           onCancel={closeDialog}
         />
       </DialogContent>

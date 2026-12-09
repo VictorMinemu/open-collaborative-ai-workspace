@@ -53,7 +53,8 @@ export async function expectNoSidewaysScroll(page: Page, label = "page"): Promis
 
 /**
  * Below 1024 px every visible button, link, tab, radio and checkbox under `root` is at least 44 × 44. A native radio or
- * checkbox counts by its `<label>` (the hit area a finger uses); visually hidden (sr-only) elements are skipped.
+ * checkbox counts by its `<label>` (the hit area a finger uses); visually hidden (sr-only) elements are skipped. An
+ * absolutely positioned `::after` with negative insets widens the hit area (a small control over a thumbnail) and counts.
  */
 export async function expectTouchTargets(page: Page, root: string | Locator): Promise<void> {
   const width = page.viewportSize()?.width ?? 1440;
@@ -71,8 +72,15 @@ export async function expectTouchTargets(page: Page, root: string | Locator): Pr
       const target = c instanceof HTMLInputElement ? (c.closest("label") ?? c) : c;
       const r = target.getBoundingClientRect();
       if (r.width <= 1 || r.height <= 1) continue; // sr-only
-      if (r.width < 43.5 || r.height < 43.5) {
-        out.push(`${Math.round(r.width)}×${Math.round(r.height)} ${c.outerHTML.slice(0, 140)}`);
+      const after = getComputedStyle(c, "::after");
+      const reach = (v: string) => {
+        const px = Number.parseFloat(v);
+        return after.content !== "none" && after.position === "absolute" && px < 0 ? -px : 0;
+      };
+      const w = r.width + reach(after.left) + reach(after.right);
+      const h = r.height + reach(after.top) + reach(after.bottom);
+      if (w < 43.5 || h < 43.5) {
+        out.push(`${Math.round(w)}×${Math.round(h)} ${c.outerHTML.slice(0, 140)}`);
       }
     }
     return out;

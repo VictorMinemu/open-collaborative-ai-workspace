@@ -445,7 +445,7 @@ test("the first session starts by typing, with two files, through four plain chi
   const bubble = page.getByTestId("prompt-bubble").filter({ hasText: TASK });
   await expect(bubble).toBeVisible({ timeout: 30_000 });
   await expect(bubble.getByTestId("attachment-image")).toHaveCount(1);
-  await expect(bubble.getByTestId("attachment-tile")).toContainText("brief.pdf");
+  await expect(bubble.getByTestId("file-card")).toContainText("brief.pdf");
   const banner = page.getByTestId("approval-banner");
   const answer = page.getByTestId("assistant-message").filter({ hasText: "Images: 1" });
   await expect(banner.or(answer).first()).toBeVisible({ timeout: 60_000 });
@@ -562,6 +562,8 @@ test("keyboard: both dialogs follow their tab order, Enter, arrows and Escape", 
   await page.keyboard.press("Enter");
   const models = page.getByTestId("surface-model");
   await expect(models).toBeVisible();
+  // The device's model list loads after the surface opens; arrows move between rows once there are rows.
+  await expect(models.getByTestId("model-option").first()).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press("ArrowDown");
   const first = await surfaceItemFocused(page, "surface-model");
   await page.keyboard.press("ArrowDown");
@@ -690,7 +692,8 @@ test("clone refusals, admin switches, archive and the Work Zone off switch", asy
     const progress = dialog.getByTestId("new-project-progress");
     await expect(progress).toContainText("Copying from github.com…", { timeout: 15_000 });
     await expect(progress).toContainText(/0:1\d/, { timeout: 20_000 });
-    await expect(dialog.getByRole("button", { name: "Close" })).toBeVisible();
+    // The footer's Close (the copy goes on without the dialog), beside the dialog's own corner X.
+    await expect(dialog.locator('[data-slot="button"]').filter({ hasText: /^Close$/u })).toBeVisible();
     await pageChecks(page, captured, '[data-testid="new-project-dialog"]', "new project, progress");
     await captureReview(page, `0722-new-project-progress-${tag}`);
   } finally {

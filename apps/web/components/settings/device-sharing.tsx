@@ -66,7 +66,7 @@ function ModeSelect({
       <SelectTrigger
         aria-label={label}
         data-testid={testId}
-        className="h-9 w-full text-[13px] sm:h-8 sm:w-44"
+        className="h-9 w-full text-[13px] max-md:h-11 sm:w-44 md:h-8"
       />
       <SelectContent>
         {MODE_ITEMS.map((m) => {
@@ -139,7 +139,13 @@ export function DeviceSharing({ device }: { device: Device }) {
       <div className="grid gap-2 border-t px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium text-sm">Specific people and teams</span>
-          <Button size="sm" variant="outline" onClick={() => setAdding(true)} data-testid="add-grant">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setAdding(true)}
+            data-testid="add-grant"
+            className="max-md:h-11"
+          >
             <UserPlus /> Add people or teams
           </Button>
         </div>
@@ -196,7 +202,7 @@ export function DeviceSharing({ device }: { device: Device }) {
                       size="icon-sm"
                       variant="ghost"
                       aria-label={`Remove ${name}`}
-                      className="shrink-0 text-muted-foreground hover:text-destructive"
+                      className="shrink-0 text-muted-foreground hover:text-destructive max-md:size-11"
                       onClick={() => setRemoving(g)}
                       data-testid="grant-remove"
                     >

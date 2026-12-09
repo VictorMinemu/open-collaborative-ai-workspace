@@ -209,7 +209,6 @@ export function DevicesSettings() {
       <AddDeviceDialog
         open={adding && canPair}
         onOpenChange={setAdding}
-        known={(devices.data ?? []).map((d) => d.id)}
         initialTab={addTab}
         onPairCode={(code) => {
           setAdding(false);
@@ -293,7 +292,7 @@ function DeviceCard({ device: d, owned }: { device: Device; owned: boolean }) {
             size="icon-sm"
             variant="ghost"
             aria-label={`Revoke ${d.name}`}
-            className="text-muted-foreground hover:text-destructive"
+            className="text-muted-foreground hover:text-destructive max-md:size-11"
             onClick={() => setConfirm(true)}
             data-testid="revoke-device"
           >
@@ -487,13 +486,11 @@ const ADD_TABS = [
 function AddDeviceDialog({
   open,
   onOpenChange,
-  known,
   initialTab = "desktop",
   onPairCode,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  known: string[];
   initialTab?: AddTab;
   /** The Server tab's Continue: the code the server shows, opened in the approve dialog. */
   onPairCode: (code: string) => void;
@@ -507,21 +504,26 @@ function AddDeviceDialog({
   // one-time code is created for it; a closing dialog keeps its tab during the fade.
   const [picked, setPicked] = useState<AddTab | null>(null);
   const [wasOpen, setWasOpen] = useState(open);
+  // The devices that existed when this opening began; a device outside it is the one just paired. Taken from the
+  // loaded list only: a page opened at `?add=server` renders before the list arrives, and an empty baseline would
+  // call every existing device "connected".
+  const [baseline, setBaseline] = useState<ReadonlySet<string> | null>(null);
   if (open !== wasOpen) {
     setWasOpen(open);
+    setBaseline(null);
     if (open) setPicked(null);
+  } else if (open && baseline === null && devices.data) {
+    setBaseline(new Set(devices.data.map((d) => d.id)));
   }
   const tab = picked ?? initialTab;
   const [now, setNow] = useState(Date.now());
-  const baseline = useRef<Set<string>>(new Set());
   // One one-time code per opening, created only once the Desktop app or Command line tab is shown (07.12, D-01): the
   // Server tab pairs by the code the server prints instead.
   const coded = useRef(false);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a fresh start each time the dialog opens
+  // A fresh one-time code each time the dialog opens.
   useEffect(() => {
     if (!open) return;
-    baseline.current = new Set(known);
     coded.current = false;
   }, [open]);
 
@@ -553,7 +555,7 @@ function AddDeviceDialog({
   const code = create.data?.code;
   const remaining = create.data ? Math.max(0, new Date(create.data.expiresAt).getTime() - now) : 0;
   const expired = !!create.data && remaining === 0;
-  const paired = open ? (devices.data ?? []).find((d) => !baseline.current.has(d.id)) : undefined;
+  const paired = open && baseline ? (devices.data ?? []).find((d) => !baseline.has(d.id)) : undefined;
   const cli = `ocw-runtime enroll --server ${apiUrl} --code ${code ?? "XXXX-XXXX"}`;
 
   return (

@@ -175,13 +175,13 @@ export function InviteLinkCallout({ invitation }: { invitation: Invitation }) {
           data-testid="invite-link"
           aria-label="Invite link"
           onFocus={(e) => e.currentTarget.select()}
-          className="bg-background font-mono text-xs"
+          className="bg-background font-mono text-xs max-md:h-11"
         />
         <Button
           variant="outline"
           onClick={() => onCopy(invitation.link)}
           data-testid="copy-invite-link"
-          className="shrink-0"
+          className="shrink-0 max-md:h-11"
         >
           {copied === invitation.link ? <Check className="text-success" /> : <Copy />}
           {copied === invitation.link ? "Copied" : "Copy"}
