@@ -108,6 +108,28 @@ describe("normalizeCloneHostInput (Task 2)", () => {
     }
   });
 
+  it("refuses a 51st site with the cap sentence, before the API is asked", () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => `git${i}.example.com`);
+    expect(normalizeCloneHostInput("git.example.org", fifty)).toEqual({
+      ok: false,
+      error: "You can list up to 50 sites.",
+    });
+    // 49 listed: the 50th is fine.
+    expect(normalizeCloneHostInput("git.example.org", fifty.slice(1))).toEqual({
+      ok: true,
+      host: "git.example.org",
+    });
+    // The more specific sentences still win on a full list.
+    expect(normalizeCloneHostInput("git0.example.com", fifty)).toEqual({
+      ok: false,
+      error: "git0.example.com is already on the list.",
+    });
+    expect(normalizeCloneHostInput("localhost", fifty)).toEqual({
+      ok: false,
+      error: "Private and local addresses can't be added.",
+    });
+  });
+
   it("an empty field is no change", () => {
     expect(normalizeCloneHostInput("   ", DEFAULTS)).toEqual({ ok: false, error: null });
   });
@@ -118,6 +140,28 @@ describe("the API's refusals (Task 2)", () => {
     const priv = "Private and local addresses can't be added.";
     expect(cloneHostSaveError(new ApiRequestError(400, "clone_host_refused", "x", { host: "x" }))).toBe(priv);
     expect(cloneHostSaveError(new ApiRequestError(400, "validation_error", "x"))).toBe(priv);
+  });
+
+  it("the API's list-length refusal reads as the cap sentence, not the private one", () => {
+    const tooMany = new ApiRequestError(400, "validation_error", "Request validation failed", [
+      {
+        keyword: "too_big",
+        instancePath: "/allowedCloneHosts",
+        schemaPath: "#/allowedCloneHosts/too_big",
+        message: "Too big: expected array to have <=50 items",
+        params: { origin: "array", maximum: 50, inclusive: true },
+      },
+    ]);
+    expect(cloneHostSaveError(tooMany)).toBe("You can list up to 50 sites.");
+    // A site name too long is a bad site, not a long list (the existing grammar sentence).
+    const longName = new ApiRequestError(400, "validation_error", "Request validation failed", [
+      {
+        keyword: "too_big",
+        instancePath: "/allowedCloneHosts/3",
+        params: { origin: "string", maximum: 253 },
+      },
+    ]);
+    expect(cloneHostSaveError(longName)).toBe("Private and local addresses can't be added.");
   });
 
   it("anything else is the fixed retry sentence", () => {
