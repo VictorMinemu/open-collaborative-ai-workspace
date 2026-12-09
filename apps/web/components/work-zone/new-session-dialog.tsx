@@ -1,13 +1,14 @@
 "use client";
 
-import type {
-  AccountSourcePreview,
-  Device,
-  PermissionMode,
-  Project,
-  RuntimeCompatibility,
-  RuntimeId,
-  RuntimeInfo,
+import {
+  type AccountSourcePreview,
+  type Device,
+  type PermissionMode,
+  type Project,
+  type RuntimeCompatibility,
+  type RuntimeId,
+  type RuntimeInfo,
+  WORK_PROMPT_MAX_ATTACHMENTS,
 } from "@ocw/contracts";
 import { Rocket } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -21,7 +22,6 @@ import {
   useRef,
   useState,
 } from "react";
-import type { AttachmentQueue } from "@/components/chat/attachments/attachment-tray";
 import { useGrain } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +36,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useAccountPoolPreview } from "@/lib/account-pool-queries";
 import { errorMessage, isApiError } from "@/lib/api";
+import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { defaultAudience, isStartable } from "@/lib/new-session-groups";
 import { readNewSessionPrefs, saveNewSessionModel, saveNewSessionPrefs } from "@/lib/new-session-prefs";
 import {
@@ -57,6 +58,7 @@ import {
   useRuntimeControls,
   useWorkZonePreferences,
 } from "@/lib/workzone-queries";
+import { attachmentGate } from "./image-gate";
 import { isShown, RUNTIMES } from "./meta";
 import { AccountProblemLine } from "./new-session/account-problem-line";
 import {
@@ -66,6 +68,7 @@ import {
   modelGroups,
   modeOptions,
   type NewSessionDraft,
+  type NoFolderCase,
   noFolderCase,
   prefillFromPrefs,
   RUNTIME_IDS,
@@ -75,7 +78,13 @@ import {
 } from "./new-session/model";
 import { chosenModelOf } from "./new-session/model-chip";
 import { NoFolderState } from "./new-session/no-folder-state";
-import { PROMPT_LABEL, PromptBox } from "./new-session/prompt-box";
+import {
+  firstPromptRefusals,
+  PROMPT_LABEL,
+  PromptBox,
+  sendableFiles,
+  useLocalFileTray,
+} from "./new-session/prompt-box";
 import { SummaryChips } from "./new-session/summary-chips";
 import { keptPick, preferencesForStart, resolveStartMode } from "./new-session-mode";
 import { TOUCH } from "./new-session-sections";
@@ -190,6 +199,21 @@ export function rememberStart(
     },
     storage,
   );
+}
+
+/**
+ * Which § 1.8 state New session shows with no folder (D-12): `canCreate` is `GET /work-projects`' `viewerCan.create`,
+ * `targets` the devices `GET /work-projects/creation-targets` offers, and the viewer's own desktop device (from
+ * `GET /devices`) also counts as a place for a first project. Every list is the API's; this only words it.
+ */
+export function noFolderCaseFor(s: {
+  canCreate: boolean;
+  targets: number;
+  devices: readonly Pick<Device, "ownerUserId" | "hostKind">[];
+  meId: string | undefined;
+}): NoFolderCase {
+  const ownDesktop = !!s.meId && s.devices.some((d) => d.ownerUserId === s.meId && d.hostKind === "desktop");
+  return noFolderCase({ canCreate: s.canCreate, targets: s.targets, ownDesktop });
 }
 
 export const NEW_SESSION_DESCRIPTION =
@@ -320,19 +344,6 @@ function EmptyLoading() {
     </div>
   );
 }
-
-const NO_FILES: readonly File[] = [];
-const EMPTY_TRAY: AttachmentQueue = {
-  items: [],
-  add: () => undefined,
-  remove: () => undefined,
-  retry: () => undefined,
-  reset: () => undefined,
-  readyIds: [],
-  ready: [],
-  busy: false,
-  blocked: false,
-};
 
 /**
  * Start a Work Zone session (07.22 D-10, D-11, D-12, UI-SPEC § 1): "What are we working on?" with the cursor in the
@@ -541,7 +552,25 @@ export function NewSessionDialog({
     }
   }, [device, runtime, readiness]);
 
-  const files = NO_FILES;
+  // R2: the first prompt's files wait in this browser until Start (Phase 4 rule: no paperclip when attachments are
+  // off). The screen mirrors the API, which decides every upload again: the cap, the size, the deny list, and an image
+  // the chosen model can't read is decided as a file. A refused file shows why and stays out of Start.
+  const filesConfig = useAttachmentsConfig();
+  const attachEnabled = filesConfig.data?.enabled === true;
+  const maxBytes = filesConfig.data?.maxBytes;
+  const limits = useMemo(
+    () => (attachEnabled && maxBytes ? { maxBytes, maxPerMessage: WORK_PROMPT_MAX_ATTACHMENTS } : null),
+    [attachEnabled, maxBytes],
+  );
+  const tray = useLocalFileTray(limits, (f) => {
+    const gate = attachmentGate({
+      model: modeModel,
+      file: { contentType: f.type, name: f.name, size: f.size },
+    });
+    return gate.ok ? null : gate.reason;
+  });
+  const refusals = firstPromptRefusals(tray.items, { model: modeModel });
+  const files = sendableFiles(tray.items, refusals);
   const agent = RUNTIMES[runtime].label;
   const agentReady = readiness[runtime].ready;
   // Review WR-03: Start waits for the device's controls, so the mode it sends was resolved on the real catalog (a
@@ -595,6 +624,7 @@ export function NewSessionDialog({
       rememberStart({ folderId: project.id, runtime, model, effort });
       onOpenChange(false);
       setPrompt("");
+      tray.reset();
       // Both outcomes open the session; a first prompt that did not go waits in its composer (R2).
       router.push(`/work-zone/${result.sessionId}`);
     } catch (err) {
@@ -640,7 +670,6 @@ export function NewSessionDialog({
   const empty = projects.isSuccess && available.length === 0;
   const canCreate = workProjects.data?.viewerCan.create ?? false;
   const targets = useCreationTargets(open && empty && canCreate);
-  const ownDesktop = deviceList.some((d) => d.ownerUserId === meId && d.hostKind === "desktop");
   const teamNames = useMemo(
     () => Object.fromEntries((workProjects.data?.teamProjects ?? []).map((t) => [t.id, t.parent.name])),
     [workProjects.data],
@@ -649,7 +678,12 @@ export function NewSessionDialog({
     <EmptyLoading />
   ) : (
     <NoFolderState
-      case={noFolderCase({ canCreate, targets: targets.data?.devices.length ?? 0, ownDesktop })}
+      case={noFolderCaseFor({
+        canCreate,
+        targets: targets.data?.devices.length ?? 0,
+        devices: deviceList,
+        meId,
+      })}
       canPair={canPair}
       onNavigate={closeDialog}
       onProjectCreated={chooseFolder}
@@ -729,10 +763,10 @@ export function NewSessionDialog({
               onChange={setPrompt}
               textareaRef={promptRef}
               dictation={dictation}
-              attach={null}
-              tray={EMPTY_TRAY}
-              refusalOf={() => null}
-              onAddFiles={() => undefined}
+              attach={limits ? { max: WORK_PROMPT_MAX_ATTACHMENTS } : null}
+              tray={tray}
+              refusalOf={(item) => refusals.get(item.localId) ?? null}
+              onAddFiles={tray.add}
             />
           }
           chips={chips}

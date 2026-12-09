@@ -2,7 +2,7 @@ import type { Device, ModelControl, Project } from "@ocw/contracts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { AttachmentQueue } from "@/components/chat/attachments/attachment-tray";
+import type { AttachmentQueue, QueueItem } from "@/components/chat/attachments/attachment-tray";
 import { Dialog } from "@/components/ui/panel-dialog";
 import { ApiRequestError } from "@/lib/api";
 import { readNewSessionPrefs } from "@/lib/new-session-prefs";
@@ -16,11 +16,13 @@ import {
   separateCopy,
   startBlockerText,
 } from "./new-session/model";
-import { PromptBox } from "./new-session/prompt-box";
+import { NoFolderState } from "./new-session/no-folder-state";
+import { addLocalFiles, firstPromptRefusals, PromptBox, sendableFiles } from "./new-session/prompt-box";
 import { SummaryChips } from "./new-session/summary-chips";
 import {
   audienceRefusal,
   NewSessionView,
+  noFolderCaseFor,
   rememberStart,
   runtimeCardState,
   startFromDraft,
@@ -795,5 +797,196 @@ describe("rememberStart (D-10: prefilled from the last use)", () => {
       runtime: "codex",
       models: { "claude-code": { model: "sonnet" } },
     });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 07.22-31 T2 (D-10, R2): files in the first prompt, held in this browser until Start; no console command anywhere.
+// ---------------------------------------------------------------------------------------------------------------
+
+const file = (name: string, size: number, type: string) => new File([new Uint8Array(size)], name, { type });
+const LIMITS = { maxBytes: 1_000, maxPerMessage: 3 };
+
+describe("addLocalFiles (the first prompt's tray: ready to send, never uploaded before Start)", () => {
+  it("holds picked files as ready, with no upload and no attachment yet", () => {
+    const { items, dropped } = addLocalFiles([], [file("brief.pdf", 10, "application/pdf")], LIMITS);
+    expect(dropped).toBe(0);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      name: "brief.pdf",
+      size: 10,
+      contentType: "application/pdf",
+      status: "ready",
+      progress: 1,
+      error: null,
+      retryable: false,
+      attachment: null,
+    });
+  });
+
+  it("refuses an empty or too large file in place and drops what is over the per-prompt cap", () => {
+    const one = addLocalFiles(
+      [],
+      [file("empty.txt", 0, "text/plain"), file("big.zip", 2_000, "application/zip")],
+      LIMITS,
+    );
+    expect(one.items.map((i) => i.status)).toEqual(["error", "error"]);
+    expect(one.items[0]?.error).toBe("This file is empty");
+    const many = addLocalFiles(
+      one.items,
+      [file("a.txt", 1, "text/plain"), file("b.txt", 1, "text/plain"), file("c.txt", 1, "text/plain")],
+      LIMITS,
+    );
+    expect(many.items).toHaveLength(3);
+    expect(many.dropped).toBe(2);
+  });
+
+  it("a precheck refusal (the deny list) joins the tray with its reason", () => {
+    const { items } = addLocalFiles(
+      [],
+      [file(".env", 5, "text/plain")],
+      LIMITS,
+      () => "Files named .env can't be sent",
+    );
+    expect(items[0]).toMatchObject({ status: "error", error: "Files named .env can't be sent" });
+  });
+});
+
+describe("firstPromptRefusals and sendableFiles (UI-SPEC § 1.3: refused files show why and stay out of Start)", () => {
+  const items = (...files: File[]) => addLocalFiles([], files, { maxBytes: 10_000, maxPerMessage: 10 }).items;
+
+  it("an image the chosen model can't read is decided as a file; a denied name is refused", () => {
+    const list = items(file("chart.png", 20, "image/png"), file("server.pem", 20, "application/x-pem-file"));
+    const blind = { ...sonnet, imageInput: false } as ModelControl;
+    const refusals = firstPromptRefusals(list, { model: blind });
+    expect(refusals.get(list[0]?.localId ?? "")).toBeNull();
+    expect(refusals.get(list[1]?.localId ?? "")).toEqual(expect.any(String));
+    expect(sendableFiles(list, refusals).map((f) => f.name)).toEqual(["chart.png"]);
+  });
+
+  it("files that failed the screen never go; everything else does, in tray order", () => {
+    const list = addLocalFiles(
+      [],
+      [file("a.txt", 1, "text/plain"), file("empty.txt", 0, "text/plain"), file("b.txt", 1, "text/plain")],
+      LIMITS,
+    ).items;
+    expect(sendableFiles(list, firstPromptRefusals(list, { model: sonnet })).map((f) => f.name)).toEqual([
+      "a.txt",
+      "b.txt",
+    ]);
+  });
+});
+
+describe("PromptBox with files (UI-SPEC § 1.3 Attach, Tray)", () => {
+  const tray = (list: QueueItem[]): AttachmentQueue => ({ ...emptyTray, items: list });
+
+  it("with attachments on: a paperclip named with the cap and a hidden multi-file input", () => {
+    const html = renderToStaticMarkup(promptBox({ attach: { max: 10 } }));
+    expect(html).toContain('data-testid="first-prompt-attach"');
+    expect(html).toContain('aria-label="Attach files · up to 10"');
+    expect(html).toMatch(/<input[^>]*type="file"[^>]*multiple=""[^>]*data-testid="first-prompt-attach-file"/);
+    expect(html).toMatch(/data-testid="first-prompt-attach-file"[^>]*hidden=""/);
+  });
+
+  it("files wait in the tray above the text; a refused one shows its reason", () => {
+    const list = addLocalFiles(
+      [],
+      [file("brief.pdf", 10, "application/pdf"), file("id_rsa", 10, "")],
+      LIMITS,
+    ).items;
+    const reason = "This kind of file is refused here";
+    const html = renderToStaticMarkup(
+      promptBox({
+        attach: { max: 10 },
+        tray: tray(list),
+        refusalOf: (i) => (i.name === "id_rsa" ? reason : null),
+      }),
+    );
+    expect(html.indexOf('data-testid="attachment-tray"')).toBeGreaterThan(-1);
+    expect(html.indexOf('data-testid="attachment-tray"')).toBeLessThan(
+      html.indexOf('data-testid="first-prompt"'),
+    );
+    expect(html).toContain("brief.pdf");
+    expect(html).toContain('data-refused="true"');
+    expect(html).toContain(reason);
+  });
+
+  it("no tray without files, and none when attachments are off", () => {
+    expect(renderToStaticMarkup(promptBox({ attach: { max: 10 } }))).not.toContain("attachment-tray");
+    const list = addLocalFiles([], [file("brief.pdf", 10, "application/pdf")], LIMITS).items;
+    expect(renderToStaticMarkup(promptBox({ tray: tray(list) }))).not.toContain("attachment-tray");
+  });
+});
+
+describe("Start with files (R2, plan 21)", () => {
+  it("creates without the prompt, uploads each file, queues the prompt with them and says Uploading {n} files…", async () => {
+    const calls: string[] = [];
+    const progress: string[] = [];
+    const result = await startFromDraft(
+      {
+        folder: folder(),
+        runtime: "claude-code",
+        mode: "default",
+        remember: true,
+        worktree: false,
+        audience: null,
+        model: "default",
+        effort: "default",
+        prompt: "Use these",
+      },
+      [file("a.png", 3, "image/png"), file("b.pdf", 3, "application/pdf")],
+      {
+        create: async (r) => {
+          calls.push(`create:${"prompt" in r}`);
+          return { id: "s1", conversationId: "c1" };
+        },
+        upload: async (c, f) => {
+          calls.push(`upload:${c}:${f.name}`);
+          return { id: `att-${f.name}` };
+        },
+        prompt: async (s, r) => {
+          calls.push(`prompt:${s}:${r.body}:${(r.attachmentIds ?? []).join(",")}`);
+          return {};
+        },
+        handOver: noop,
+      },
+      (t) => progress.push(t),
+    );
+    expect(result).toEqual({ sessionId: "s1", restored: false });
+    expect(calls).toEqual([
+      "create:false",
+      "upload:c1:a.png",
+      "upload:c1:b.pdf",
+      "prompt:s1:Use these:att-a.png,att-b.pdf",
+    ]);
+    expect(progress).toEqual(["Uploading 2 files…"]);
+  });
+});
+
+describe("noFolderCaseFor (UI-SPEC § 1.8 from the viewer's rights, the targets and their own desktop)", () => {
+  it("decides the case from viewerCan.create, the creation targets and the viewer's own desktop device", () => {
+    const mine = device({ id: "01a11635-d6e7-7c87-9f17-0000000000c2", ownerUserId: ME, hostKind: "desktop" });
+    expect(noFolderCaseFor({ canCreate: false, targets: 3, devices: [mine], meId: ME })).toBe(
+      "cannot-create",
+    );
+    expect(noFolderCaseFor({ canCreate: true, targets: 1, devices: [], meId: ME })).toBe("create");
+    expect(noFolderCaseFor({ canCreate: true, targets: 0, devices: [mine], meId: ME })).toBe("create");
+    // A server, or someone else's desktop, is not the viewer's own computer.
+    expect(noFolderCaseFor({ canCreate: true, targets: 0, devices: [device()], meId: ME })).toBe("no-device");
+    expect(
+      noFolderCaseFor({ canCreate: true, targets: 0, devices: [device({ hostKind: "desktop" })], meId: ME }),
+    ).toBe("no-device");
+    expect(noFolderCaseFor({ canCreate: true, targets: 0, devices: [mine], meId: undefined })).toBe(
+      "no-device",
+    );
+  });
+
+  it("the no-folder state in the dialog never shows a console command", () => {
+    for (const c of ["create", "no-device", "cannot-create"] as const) {
+      const html = view({ empty: createElement(NoFolderState, { case: c, canPair: true }) });
+      expect(html).toContain(`data-case="${c}"`);
+      expect(html).not.toContain("ocw-runtime");
+      expect(html).not.toContain('data-testid="start-session"');
+    }
   });
 });
