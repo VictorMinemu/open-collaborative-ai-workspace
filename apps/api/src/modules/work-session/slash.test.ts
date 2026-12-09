@@ -24,6 +24,9 @@ describe("settings command notices (07.22 D-11: the words the web shows)", () =>
     expect(settingsNotice({ model: "claude-opus-4" }, true, modelName)).toBe(
       "Model set to Claude Opus 4 — applies to the next turn",
     );
+    expect(settingsNotice({ model: null }, true, modelName)).toBe(
+      "Model set to Default — applies to the next turn",
+    );
     expect(settingsNotice({ permissionMode: "default" }, true, modelName)).toBe(
       "Permission mode set to Ask first — applies to the next turn",
     );

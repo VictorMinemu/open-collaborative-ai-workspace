@@ -58,7 +58,9 @@ export function settingsNotice(
   modelName: (id: string) => string,
 ): string {
   const suffix = changed ? ` — ${NEXT_TURN}` : " (unchanged)";
-  if (patch.model !== undefined) return `Model set to ${modelName(patch.model)}${suffix}`;
+  if (patch.model !== undefined) {
+    return `Model set to ${patch.model === null ? "Default" : modelName(patch.model)}${suffix}`;
+  }
   if (patch.effort !== undefined) {
     const label = patch.effort === null ? "Default" : (EFFORT_LABELS[patch.effort] ?? patch.effort);
     return `How hard to think: ${label}${suffix}`;
