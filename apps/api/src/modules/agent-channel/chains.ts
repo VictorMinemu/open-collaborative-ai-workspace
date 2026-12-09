@@ -23,7 +23,13 @@ import { z } from "zod";
 import type { App, Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { notFound } from "../../lib/errors";
-import { announceConsults, convTopic, createConversationAccess, lockNextSeq } from "../chat";
+import {
+  announceAgentChat,
+  announceConsults,
+  convTopic,
+  createConversationAccess,
+  lockNextSeq,
+} from "../chat";
 import { memberDirectory } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { auditUnknownTurn, cellAuditBase } from "./claim";
@@ -460,12 +466,14 @@ export async function closeAnsweredHop(
 }
 
 /**
- * `POST /turns/:eventId/done` (P-09): the cell's signal that a turn which may belong to a chain ended. tx0 (no user)
- * binds the event to this cell's bot (RLS: another organization's event is invisible) and finds its chain; a turn outside
- * any chain changes nothing. tx1 runs as the turn's human: the hop it answers closes (unless it is waiting for a consult
- * of its own), the turn is marked done, and the chain completes when nothing is pending and none of its turns still
- * runs (CR-A-07: a return turn just delivered, or the root's first turn still working, keeps it open). Idempotent: every
- * write is conditional.
+ * `POST /turns/:eventId/done` (P-09): the cell's signal that a turn ended. tx0 (no user) binds the event to this cell's
+ * bot (RLS: another organization's event is invisible), marks the turn done (Phase 07.23 D-05, D-09: every turn the
+ * cell reports, not only chain turns, so a chat knows it is no longer working; the first report counts) and, when that
+ * changed a personal agent's chat (an agent chat or its DM), tells the owner (`agent_chat.updated`, ids only); then it
+ * finds its chain. A turn outside any chain changes nothing more. tx1 runs as the turn's human: the hop it answers
+ * closes (unless it is waiting for a consult of its own), the turn is marked done, and the chain completes when nothing
+ * is pending and none of its turns still runs (CR-A-07: a return turn just delivered, or the root's first turn still
+ * working, keeps it open). Idempotent: every write is conditional.
  */
 export async function turnDone(
   deps: ConsultDeps,
@@ -488,6 +496,14 @@ export async function turnDone(
         });
         return null;
       }
+      // 07.23 (D-05, D-09, R3): this turn no longer runs. The chain half below re-marks it under the thread's stream
+      // (a no-op by then), so the chain completion rule is unchanged.
+      const [marked] = await tx
+        .update(agentTurns)
+        .set({ doneAt: sql`now()` })
+        .where(and(eq(agentTurns.eventId, turn.eventId), isNull(agentTurns.doneAt)))
+        .returning({ eventId: agentTurns.eventId });
+      if (marked) await announceAgentChat(tx, core, turn.conversationId);
       const base = { userId: turn.userId, conversationId: turn.conversationId };
       if (turn.chainId) return { ...base, chainId: turn.chainId };
       const [rooted] = await tx
