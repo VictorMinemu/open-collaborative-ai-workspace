@@ -1,16 +1,34 @@
 "use client";
 
-import { type AgentChatSummary, agentChatEmojiGlyph } from "@ocw/contracts";
-import { ChevronLeft } from "lucide-react";
+import type { AgentChatSummary } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChevronLeft, Ellipsis, NotebookPen } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useRef, useState } from "react";
+import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
+import { BotSettingsSheet } from "@/components/bots/bot-settings-sheet";
+import { MemoryPanel } from "@/components/bots/memory-panel";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { useIsDesktop } from "@/hooks/use-media-query";
+import { useBotCapabilities, useBotMemories } from "@/lib/capability-queries";
 import { cn } from "@/lib/utils";
-import { agentColorVar, chatTitle } from "./model";
+import {
+  AgentChatMenu,
+  archiveDestination,
+  cachedActiveChats,
+  nextChatAfterArchive,
+  useAgentChatMenuItems,
+} from "./agent-chat-menu";
+import { AgentEmojiPicker } from "./agent-emoji-picker";
+import { AgentEmojiTile, AgentEmojiTileButton } from "./agent-emoji-tile";
+import { agentChatPath, chatTitle } from "./model";
 
 /**
  * The chat half of the Agent band (UI-SPEC § 5.1, U-1): one `h-14 border-b` row beside the list header, so the two read
- * as one top bar. This plan draws its static parts: the back link on phones, the emoji tile in the agent's soft colour,
- * the `<h1>` title ("New chat", muted, while the first exchange is not titled yet) and the Archived badge. Rename, the
- * emoji picker, the menu, Stop and the dock buttons expand it (plans 23, 24, 26, 30).
+ * as one top bar. The back link on phones, the emoji tile (a button: Change emoji, § 6), the `<h1>` title (a button:
+ * Rename in place, the owner's title wins for good, D-04), the Archived badge, the Memory button from 1024 px and the
+ * chat menu (§ 5.2). Pin to the right and Open in a window join with plan 30, the activity line with plan 32.
  *
  * `chat: null` is the New chat screen (§ 5.8): the 💬 tile and "New chat", not renamable.
  */
@@ -24,8 +42,6 @@ export function AgentChatHeader({
   /** Below 768 the chat is its own screen: the back link to the list comes first (44 × 44). */
   backHref: string | null;
 }) {
-  const pending = !chat || chat.titleSource === "pending";
-  const title = chat ? chatTitle(chat) : "New chat";
   return (
     <header
       data-testid="agent-chat-header"
@@ -41,35 +57,179 @@ export function AgentChatHeader({
           <ChevronLeft className="size-5" />
         </Link>
       ) : null}
-      <span
-        aria-hidden
-        data-testid="agent-chat-emoji"
-        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-[18px] leading-none"
-        style={{ backgroundColor: agentColorVar(agent.color, "soft") }}
-      >
-        {agentChatEmojiGlyph(chat?.emoji ?? "chat")}
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col justify-center">
-        <h1 className="flex min-w-0 items-center">
-          <span
-            data-testid="agent-chat-title"
-            className={cn(
-              "min-w-0 truncate px-1 py-0.5 font-semibold text-[15px] tracking-tight",
-              pending && "text-muted-foreground",
-            )}
-          >
-            {title}
-          </span>
-          {chat?.archived ? (
-            <span
-              data-testid="agent-chat-archived-badge"
-              className="ml-1.5 shrink-0 rounded-[4px] bg-muted px-1.5 py-px font-medium text-[11px] text-muted-foreground"
-            >
-              Archived
-            </span>
-          ) : null}
-        </h1>
-      </div>
+      {chat ? (
+        <OpenChatHeader agent={agent} chat={chat} />
+      ) : (
+        <>
+          <AgentEmojiTile emoji="chat" size="header" color={agent.color} tinted />
+          <div className="flex min-w-0 flex-1 flex-col justify-center">
+            <h1 className="flex min-w-0 items-center">
+              <span
+                data-testid="agent-chat-title"
+                className="min-w-0 truncate px-1 py-0.5 font-semibold text-[15px] text-muted-foreground tracking-tight"
+              >
+                New chat
+              </span>
+            </h1>
+          </div>
+        </>
+      )}
     </header>
+  );
+}
+
+const iconButton = cn(
+  buttonVariants({ variant: "ghost", size: "icon-sm" }),
+  "shrink-0 text-muted-foreground data-popup-open:bg-accent max-lg:size-11",
+);
+
+/** The open chat's tile, title, Memory and menu: everything the owner changes from the header. */
+function OpenChatHeader({
+  agent,
+  chat,
+}: {
+  agent: { id: string; name: string; color: string };
+  chat: AgentChatSummary;
+}) {
+  const qc = useQueryClient();
+  const router = useRouter();
+  const desktop = useIsDesktop();
+  const [editing, setEditing] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsMounted, setSettingsMounted] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  // Where archiving took the person (Undo returns only from there).
+  const archivedTo = useRef<string | null>(null);
+
+  // What the agent remembers about its owner (D-10), as the DM header shows it: while memory is on or a note exists.
+  const capabilities = useBotCapabilities(agent.id);
+  const memories = useBotMemories(agent.id);
+  const memoryOn = capabilities.data ? capabilities.data.effective.memory.effective : undefined;
+  const showMemory = memoryOn === true || (memories.data?.items.length ?? 0) > 0;
+
+  const pending = chat.titleSource === "pending";
+  const { items, actions } = useAgentChatMenuItems(chat, {
+    onRename: () => setEditing(true),
+    // After the menu closed and returned focus to its trigger, so the picker keeps focus.
+    onEmoji: () => requestAnimationFrame(() => setPickerOpen(true)),
+    onSettings: () => {
+      setSettingsMounted(true);
+      setSettingsOpen(true);
+    },
+    onArchived: () => {
+      const { pinned, chats } = cachedActiveChats(qc, agent.id);
+      const to = archiveDestination({
+        agentId: agent.id,
+        next: nextChatAfterArchive(pinned, chats, chat.id),
+        desktop,
+      });
+      archivedTo.current = to;
+      router.replace(to);
+    },
+    onRestored: () => {
+      // Undo returns to the chat only while the person is still where archiving took them.
+      if (archivedTo.current !== null && window.location.pathname === archivedTo.current) {
+        router.replace(agentChatPath(agent.id, chat.id));
+      }
+    },
+  });
+
+  return (
+    <>
+      <AgentEmojiPicker
+        value={chat.emoji}
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        onPick={(key) => void actions.setEmoji(key)}
+        trigger={
+          <AgentEmojiTileButton
+            emoji={chat.emoji}
+            color={agent.color}
+            aria-label="Change emoji"
+            title="Change emoji"
+            data-testid="agent-chat-emoji"
+          />
+        }
+      />
+      {editing ? (
+        <AiChatTitleInput
+          chat={{ id: chat.id, title: pending ? "" : chat.title }}
+          onDone={() => setEditing(false)}
+          onSave={(title) => actions.rename(title)}
+          testId="agent-chat-title-input"
+          className="mx-1 max-lg:h-11"
+        />
+      ) : (
+        <div className="flex min-w-0 flex-1 flex-col justify-center">
+          <h1 className="flex min-w-0 items-center">
+            <button
+              type="button"
+              title="Rename"
+              data-testid="agent-chat-title"
+              onClick={() => setEditing(true)}
+              className={cn(
+                "min-w-0 truncate rounded-md px-1 py-0.5 text-left font-semibold text-[15px] tracking-tight outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/30 max-lg:min-h-11",
+                pending && "text-muted-foreground",
+              )}
+            >
+              {chatTitle(chat)}
+            </button>
+            {chat.archived ? (
+              <span
+                data-testid="agent-chat-archived-badge"
+                className="ml-1.5 shrink-0 rounded-[4px] bg-muted px-1.5 py-px font-medium text-[11px] text-muted-foreground"
+              >
+                Archived
+              </span>
+            ) : null}
+          </h1>
+        </div>
+      )}
+      {showMemory ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`What ${agent.name} remembers about you`}
+          title={`What ${agent.name} remembers about you`}
+          data-testid="bot-memory"
+          onClick={() => setMemoryOpen(true)}
+          className="hidden shrink-0 lg:inline-flex"
+        >
+          <NotebookPen />
+          Memory
+        </Button>
+      ) : null}
+      <AgentChatMenu
+        chat={chat}
+        items={items}
+        open={menuOpen}
+        onOpenChange={setMenuOpen}
+        trigger={
+          <button
+            type="button"
+            aria-label="Chat options"
+            title="Chat options"
+            data-testid="agent-chat-menu-button"
+            className={iconButton}
+          >
+            <Ellipsis />
+          </button>
+        }
+      />
+      {settingsMounted ? (
+        <BotSettingsSheet agentId={agent.id} open={settingsOpen} onOpenChange={setSettingsOpen} />
+      ) : null}
+      {showMemory || memoryOpen ? (
+        <MemoryPanel
+          agentId={agent.id}
+          botName={agent.name}
+          open={memoryOpen}
+          onOpenChange={setMemoryOpen}
+          memoryOn={memoryOn ?? true}
+        />
+      ) : null}
+    </>
   );
 }
