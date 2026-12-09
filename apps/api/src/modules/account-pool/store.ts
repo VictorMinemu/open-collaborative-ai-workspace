@@ -7,7 +7,6 @@ import {
   POOL_KEEPALIVE,
   POOL_LIMITS,
   type PoolAccount,
-  type PoolAccountKind,
   type PoolAccountOrigin,
   type PoolAccountStatus,
   type PoolPolicy,
@@ -21,7 +20,7 @@ import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { AuditService } from "../audit";
 import type { SecretsService } from "../secrets";
 import { type PoolHealthPorts, setCredentialHealth } from "./health";
-import { replacePoolToken, sealPoolToken } from "./tokens";
+import { openPoolChatgptBundle, replacePoolToken, sealPoolToken } from "./tokens";
 
 /**
  * The account pool's rows (Phase 07.18, D-01, D-10, ADR-0044): reads, the status every surface shows, the admin DTO,
@@ -197,7 +196,8 @@ export interface NewPoolAccount {
   /** Set when the id must exist before the row (a token sealed to it). */
   id?: string;
   provider: PoolProvider;
-  kind: PoolAccountKind;
+  /** The kinds the `kind` column stores (07.18.1's `model_proxy` migration added `server_chatgpt`). */
+  kind: (typeof accountPoolAccounts.$inferInsert)["kind"];
   label: string;
   origin?: PoolAccountOrigin;
   /** Rows from an admin start enabled; a slot no admin started arrives disabled (PD-11). */
@@ -207,8 +207,10 @@ export interface NewPoolAccount {
   slotId?: string | null;
   cellProfileId?: string | null;
   planType?: string | null;
-  /** When the credential expires (a Claude setup-token: now + its lifetime). */
+  /** When the credential expires (a Claude setup-token: now + its lifetime; `server_chatgpt`: the access token's). */
   credentialExpiresAt?: Date | null;
+  /** `server_chatgpt` (07.18.1): when the server obtained the sealed tokens (its sign-in counts as a refresh). */
+  lastRefreshAt?: Date | null;
 }
 
 /**
@@ -250,6 +252,7 @@ export async function insertPoolAccount(
       origin,
       planType: input.planType ?? null,
       credentialExpiresAt: input.credentialExpiresAt?.toISOString() ?? null,
+      lastRefreshAt: input.lastRefreshAt?.toISOString() ?? null,
       createdBy: tenantOf(tx).userId ?? null,
     })
     .returning();
@@ -271,6 +274,11 @@ export interface PoolPorts extends PoolHealthPorts {
   audit: AuditService;
   secrets: SecretsService;
   onChange?: ((tx: Tx, change: PoolChange) => Promise<void>) | undefined;
+  /**
+   * Review pool WR-02: a removed `server_chatgpt` account's sealed bundle (JSON, or null when it does not open), read
+   * before its secret is deleted, so the grant is revoked at OpenAI once the removal commits.
+   */
+  retireChatgptGrant?: ((tx: Tx, accountId: string, bundle: string | null) => void) | undefined;
 }
 
 /** Options of a token write: the lifetime the token exchange answered, when it did (`expires_in`, seconds). */
@@ -489,7 +497,8 @@ export async function updatePoolPolicy(
 
 /**
  * Soft removal (PD-25): the row keeps its id for the sessions that used it, gets `removed_at`, leaves the pool, and a
- * token's secret is deleted. A slot or a cell profile is only marked here; signing it out on its device or in the cell
+ * token's secret is deleted. A `server_chatgpt` account's grant is revoked at OpenAI after commit (`retireChatgptGrant`,
+ * review pool WR-02). A slot or a cell profile is only marked here; signing it out on its device or in the cell
  * follows from `onChange` reason `removed` (plans 13, 14). Audited `account_pool.account_removed`.
  */
 export async function removePoolAccount(
@@ -499,6 +508,9 @@ export async function removePoolAccount(
   now = new Date(),
 ): Promise<void> {
   const row = await lockLiveAccount(tx, id);
+  if (row.kind === "server_chatgpt" && ports.retireChatgptGrant) {
+    ports.retireChatgptGrant(tx, row.id, await openPoolChatgptBundle(tx, ports.secrets, row));
+  }
   const at = now.toISOString();
   const [updated] = await tx
     .update(accountPoolAccounts)

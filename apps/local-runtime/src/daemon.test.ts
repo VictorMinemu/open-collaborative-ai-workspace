@@ -72,6 +72,7 @@ import {
   startDistStub,
 } from "./maintenance/self-update-harness.js";
 import type { SelfUpdateOptions } from "./maintenance/self-update-job.js";
+import { MODEL_PROXY_MIN_CLI } from "./model-proxy-cli.js";
 import type {
   AgentRuntime,
   EventSink,
@@ -100,6 +101,8 @@ class FakeRuntime implements AgentRuntime {
       ],
       supportsImages: this.supportsImages,
       supportsAccounts: this.supportsAccounts,
+      // Review clients WR-06: declared like the real Claude Code adapter.
+      modelProxyMinCli: MODEL_PROXY_MIN_CLI["claude-code"],
     };
   }
   /** 06.1-03: whether this stub says it can take images (the daemon refuses image prompts otherwise). */
@@ -108,7 +111,7 @@ class FakeRuntime implements AgentRuntime {
   supportsSteer = false;
   steer?: (sessionId: string, p: PromptPayload) => Promise<void>;
   /** 07.18: the pool account kinds this stub accepts. */
-  supportsAccounts: ("token" | "device_slot")[] = ["token"];
+  supportsAccounts: ("token" | "device_slot" | "proxy")[] = ["token"];
   /** 07.18: every `useAccount` call, in order (null = the device's own login). */
   readonly accountSwitches: Array<{ sessionId: string; account: RuntimeAccount | null }> = [];
   async useAccount(sessionId: string, account: RuntimeAccount | null): Promise<void> {
@@ -205,10 +208,30 @@ class FakeRuntime implements AgentRuntime {
   loggedIn = true;
   poolReady = false;
   catalogReadyWithoutLogin(): boolean {
-    return this.poolReady;
+    return this.poolReady || this.catalogCredential !== null;
   }
+  /** 07.18.1: every catalog credential the daemon handed over (null = withdrawn); the latest one is held. */
+  readonly catalogCredentials: Array<{ token: string; expiresAt: string; baseUrl: string } | null> = [];
+  catalogCredential: { token: string; expiresAt: string; baseUrl: string } | null = null;
+  /** Review clients WR-04: whether the daemon last said the pool serves this runtime here. */
+  readonly poolServesCalls: boolean[] = [];
+  setCatalogCredential(
+    cred: { token: string; expiresAt: string; baseUrl: string } | null,
+    poolServes?: boolean,
+  ): void {
+    this.catalogCredentials.push(cred);
+    this.catalogCredential = cred;
+    this.poolServesCalls.push(poolServes === true);
+  }
+  /** Review clients WR-06: the CLI version the fake reports. */
+  version: string | null = "9.9.9";
   detect(): Promise<RuntimeInfo> {
-    return Promise.resolve({ id: "claude-code", installed: true, version: "9.9.9", loggedIn: this.loggedIn });
+    return Promise.resolve({
+      id: "claude-code",
+      installed: true,
+      version: this.version,
+      loggedIn: this.loggedIn,
+    });
   }
   async start(o: StartSessionOptions, sink: EventSink): Promise<void> {
     this.started.push(o);
@@ -3931,6 +3954,335 @@ describe("07.18 pool accounts on the device (D-02, D-07, PD-03, PD-04, PD-05)", 
     });
     // The slot's directory stays on the device.
     expect(JSON.stringify(server.allFrames)).not.toContain(store.homeOf(slot.slotId));
+  });
+});
+
+describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)", () => {
+  // A proxy-credential-shaped value joined at runtime, so no credential literal lives in the repo.
+  const PROXY_TOKEN = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", "c2lnbmF0dXJlMQ"].join(".");
+  const PROXY_TOKEN_2 = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", "c2lnbmF0dXJlMg"].join(".");
+  const ACCOUNT_A = "0f0e0d0c-0b0a-4908-8706-050403020100";
+  const ACCOUNT_B = "1f0e0d0c-0b0a-4908-8706-050403020101";
+  const EXPIRES = "2026-12-09T03:00:00.000Z";
+  const proxyAccount = (accountId = ACCOUNT_A, label = "A", token = PROXY_TOKEN) => ({
+    kind: "proxy",
+    accountId,
+    label,
+    provider: "claude",
+    token,
+    expiresAt: EXPIRES,
+  });
+  const anthropicBase = () => `${new URL(server.url).origin}/api/v1/model-proxy/anthropic`;
+
+  async function startWith(account: unknown): Promise<{ id: string; sessionId: string }> {
+    const localId = await addProject();
+    await daemon.start();
+    await server.frame("hello");
+    const id = randomUUID();
+    const sessionId = randomUUID();
+    server.send({
+      id,
+      kind: "session.start",
+      sessionId,
+      payload: { projectLocalId: localId, permissionMode: "default", account },
+    });
+    return { id, sessionId };
+  }
+
+  it("announces modelProxy in the hello, beside accountPool", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    await daemon.start();
+    expect(await server.frame("hello")).toMatchObject({ accountPool: 1, modelProxy: 1 });
+  });
+
+  it("no modelProxy while an adapter runs pool accounts but not proxy ones: the device stays on the 07.18 path (D-02)", async () => {
+    runtime.supportsAccounts = ["token", "device_slot"];
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello).toMatchObject({ accountPool: 1 });
+    expect(hello).not.toHaveProperty("modelProxy");
+  });
+
+  it("review clients WR-06: no modelProxy in the hello while an installed CLI is older than the proxy needs", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    runtime.version = "2.1.330";
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello).toMatchObject({ accountPool: 1 });
+    expect(hello).not.toHaveProperty("modelProxy");
+  });
+
+  it("review clients WR-06: the verified minimums (Claude Code 2.1.331, Codex 0.172.0) and newer announce it", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    runtime.version = "2.1.331";
+    await daemon.start();
+    expect(await server.frame("hello")).toMatchObject({ modelProxy: 1 });
+  });
+
+  it("review clients WR-06: a proxy account for a CLI older than the minimum is refused before the adapter sees it", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    runtime.version = "2.1.300";
+    const { id } = await startWith(proxyAccount());
+    const ack = await server.frame("ack", (f) => f.commandId === id);
+    expect(ack).toMatchObject({
+      ok: false,
+      error: "Update Claude Code on this device to 2.1.331 or later to use the account pool.",
+    });
+    expect(runtime.started).toEqual([]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
+  });
+
+  it("a proxy account reaches the adapter with the base URL built from the daemon's own server URL", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    const { id } = await startWith(proxyAccount());
+    expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+    expect(runtime.started[0]?.account).toEqual({
+      kind: "proxy",
+      ref: ACCOUNT_A,
+      label: "A",
+      provider: "claude",
+      token: PROXY_TOKEN,
+      expiresAt: EXPIRES,
+      baseUrl: anthropicBase(),
+    });
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
+  });
+
+  it("an adapter that does not list proxy refuses it before start, without echoing the credential", async () => {
+    const { id } = await startWith(proxyAccount());
+    const ack = await server.frame("ack", (f) => f.commandId === id);
+    expect(ack).toMatchObject({
+      ok: false,
+      error:
+        "This device's app cannot run sessions through the account pool server yet. Update OCW on this device.",
+    });
+    expect(runtime.started).toEqual([]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
+  });
+
+  it("a prompt bringing a fresh proxy credential always reaches the adapter, even for the same account", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    const { id, sessionId } = await startWith(proxyAccount());
+    await server.frame("ack", (f) => f.commandId === id);
+    const prompt = async (promptId: string, account?: unknown) => {
+      const cid = randomUUID();
+      server.send({
+        id: cid,
+        kind: "prompt",
+        sessionId,
+        payload: { promptId, text: "go", ...(account !== undefined ? { account } : {}) },
+      });
+      return server.frame("ack", (f) => f.commandId === cid);
+    };
+    expect(await prompt("p1", proxyAccount(ACCOUNT_A, "A", PROXY_TOKEN_2))).toMatchObject({ ok: true });
+    // The server switched accounts under the proxy: the adapter gets the new label and credential.
+    expect(await prompt("p2", proxyAccount(ACCOUNT_B, "B", PROXY_TOKEN))).toMatchObject({ ok: true });
+    expect(await prompt("p3")).toMatchObject({ ok: true });
+    expect(runtime.calls).toEqual([
+      `useAccount:${ACCOUNT_A}`,
+      "prompt:p1",
+      `useAccount:${ACCOUNT_B}`,
+      "prompt:p2",
+      "prompt:p3",
+    ]);
+    expect(runtime.accountSwitches.map((s) => s.account)).toEqual([
+      expect.objectContaining({
+        kind: "proxy",
+        ref: ACCOUNT_A,
+        token: PROXY_TOKEN_2,
+        baseUrl: anthropicBase(),
+      }),
+      expect.objectContaining({ kind: "proxy", ref: ACCOUNT_B, label: "B", token: PROXY_TOKEN }),
+    ]);
+    // Back to the device's own login (D-11 fallback).
+    expect(await prompt("p4", null)).toMatchObject({ ok: true });
+    expect(runtime.calls.slice(-2)).toEqual(["useAccount:device", "prompt:p4"]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN_2);
+  });
+
+  const sources = (claude: unknown, codex: unknown = { source: "device_login" }) => ({
+    "claude-code": claude,
+    codex,
+  });
+  const POOL = { source: "pool", strategy: "failover", ready: 2 };
+  /** Polls `fn` until it answers something other than undefined (the daemon handles server frames asynchronously). */
+  async function eventually<T>(fn: () => Promise<T | undefined> | T | undefined, ms = 3000): Promise<T> {
+    const end = Date.now() + ms;
+    for (;;) {
+      const v = await fn();
+      if (v !== undefined) return v;
+      if (Date.now() > end) throw new Error("timed out");
+      await sleep(10);
+    }
+  }
+
+  it("keeps account.sources in memory for status (latest wins, kept across a disconnect), never the credential", async () => {
+    await daemon.start();
+    await server.frame("hello");
+    expect(await daemon.status()).not.toHaveProperty("accountSources");
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    await eventually(async () => ((await daemon.status()).accountSources ? true : undefined));
+    expect((await daemon.status()).accountSources).toEqual(sources(POOL));
+    expect(JSON.stringify(await daemon.status())).not.toContain(PROXY_TOKEN);
+
+    server.push({
+      type: "account.sources",
+      runtimes: sources({ source: "update_needed" }, POOL),
+      catalog: null,
+    } as ServerToDeviceFrame);
+    await eventually(async () =>
+      ((await daemon.status()).accountSources as { codex?: { source: string } } | undefined)?.codex
+        ?.source === "pool"
+        ? true
+        : undefined,
+    );
+    expect((await daemon.status()).accountSources).toEqual(sources({ source: "update_needed" }, POOL));
+    server.last.ws.terminate();
+    await eventually(() => (daemon.isConnected ? undefined : true));
+    expect((await daemon.status()).accountSources).toEqual(sources({ source: "update_needed" }, POOL));
+  });
+
+  it("a signed-out Claude served by the pool reports a catalog through the catalog credential", async () => {
+    runtime.loggedIn = false;
+    await daemon.start();
+    expect((await server.frame("capabilities")).catalogs).toEqual([]);
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    const caps = await server.frame("capabilities", (f) => f.catalogs.length > 0);
+    expect(caps.catalogs.map((c) => c.runtime)).toEqual(["claude-code"]);
+    expect(runtime.catalogCredentials).toEqual([
+      { token: PROXY_TOKEN, expiresAt: EXPIRES, baseUrl: anthropicBase() },
+    ]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
+  });
+
+  it("review pool CR-01: Codex gets its own catalog credential with the OpenAI base URL, never Claude Code's", async () => {
+    await daemon.stop();
+    const codexCredentials: Array<{ token: string; expiresAt: string; baseUrl: string } | null> = [];
+    const codex = Object.assign(new ScriptedRuntime("codex", 1), {
+      setCatalogCredential: (cred: { token: string; expiresAt: string; baseUrl: string } | null) =>
+        void codexCredentials.push(cred),
+    });
+    daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex-default") },
+      token: "device-token-123",
+      config: { serverUrl: server.url },
+      runtimes: [runtime, codex],
+      logger: silentLogger,
+      controlSocket: socketPath(),
+      link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+    });
+    await daemon.start();
+    await server.frame("hello");
+    const claude = { token: PROXY_TOKEN, expiresAt: EXPIRES };
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL, POOL),
+      catalog: claude,
+      catalogs: { "claude-code": claude, codex: { token: PROXY_TOKEN_2, expiresAt: EXPIRES } },
+    } as ServerToDeviceFrame);
+    await eventually(() => (codexCredentials.length > 0 ? true : undefined));
+    const openaiBase = `${new URL(server.url).origin}/api/v1/model-proxy/openai/v1`;
+    expect(codexCredentials).toEqual([{ token: PROXY_TOKEN_2, expiresAt: EXPIRES, baseUrl: openaiBase }]);
+    expect(runtime.catalogCredentials).toEqual([{ ...claude, baseUrl: anthropicBase() }]);
+    // A frame with only the Claude Code credential (`catalog`) gives Codex none: that one is refused by OpenAI's route.
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL, POOL),
+      catalog: claude,
+    } as ServerToDeviceFrame);
+    await eventually(() => (codexCredentials.length > 1 ? true : undefined));
+    expect(codexCredentials[1]).toBeNull();
+    expect(runtime.catalogCredentials[1]).toEqual({ ...claude, baseUrl: anthropicBase() });
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN_2);
+  });
+
+  it("without a catalog credential (or once the pool stops serving it) the adapter holds none", async () => {
+    runtime.loggedIn = false;
+    await daemon.start();
+    await server.frame("capabilities");
+    server.push({ type: "account.sources", runtimes: sources(POOL), catalog: null } as ServerToDeviceFrame);
+    await eventually(() => (runtime.catalogCredentials.length > 0 ? true : undefined));
+    expect(runtime.catalogCredentials).toEqual([null]);
+    server.push({
+      type: "account.sources",
+      runtimes: sources({ source: "device_login" }),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    await eventually(() => (runtime.catalogCredentials.length > 1 ? true : undefined));
+    expect(runtime.catalogCredentials).toEqual([null, null]);
+    await sleep(30);
+    expect(
+      server.allFrames.filter((f) => f.type === "capabilities").every((f) => f.catalogs.length === 0),
+    ).toBe(true);
+  });
+
+  it("review clients WR-04, IN-05: tells each adapter whether the pool serves it, and sends the catalogs again both ways", async () => {
+    await daemon.start();
+    await server.frame("capabilities");
+    const capabilities = () => server.allFrames.filter((f) => f.type === "capabilities").length;
+    const before = capabilities();
+    server.push({
+      type: "account.sources",
+      runtimes: sources(POOL),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    await eventually(() => (capabilities() > before ? true : undefined));
+    expect(runtime.poolServesCalls).toEqual([true]);
+    const served = capabilities();
+    // The pool stops serving Claude Code here: the adapter hears it and the server gets the catalog again.
+    server.push({
+      type: "account.sources",
+      runtimes: sources({ source: "device_login" }),
+      catalog: { token: PROXY_TOKEN, expiresAt: EXPIRES },
+    } as ServerToDeviceFrame);
+    await eventually(() => (capabilities() > served ? true : undefined));
+    expect(runtime.poolServesCalls).toEqual([true, false]);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);
+  });
+
+  it("no limit frame for a proxied session: the proxy owns limits and usage (Pitfall 4)", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    const { id, sessionId } = await startWith(proxyAccount());
+    await server.frame("ack", (f) => f.commandId === id);
+    const signal = runtime.started[0]?.onAccountSignal;
+    if (!signal) throw new Error("no onAccountSignal");
+    signal({ kind: "limited", promptId: "p1", reason: "five_hour", resetsAt: null });
+    signal({ kind: "usage", usage: { windows: [], at: new Date().toISOString() } });
+    // A token account on the same session reports again (07.18 unchanged).
+    const cid = randomUUID();
+    server.send({
+      id: cid,
+      kind: "prompt",
+      sessionId,
+      payload: {
+        promptId: "p2",
+        text: "go",
+        account: {
+          kind: "token",
+          accountId: ACCOUNT_B,
+          label: "T",
+          oauthToken: ["sk", "ant", "oat01", "pooltokenBBBBBBBBBBBBBBBBBBBBBBBB"].join("-"),
+        },
+      },
+    });
+    await server.frame("ack", (f) => f.commandId === cid);
+    signal({ kind: "limited", promptId: "p2", reason: "five_hour", resetsAt: null });
+    expect(await server.frame("session.account_limited")).toMatchObject({
+      promptId: "p2",
+      accountId: ACCOUNT_B,
+    });
+    expect(server.allFrames.filter((f) => f.type === "session.account_limited")).toHaveLength(1);
+    expect(server.allFrames.some((f) => f.type === "account.usage")).toBe(false);
   });
 });
 

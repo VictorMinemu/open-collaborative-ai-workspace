@@ -13,14 +13,20 @@ import {
   startBotPoolSignInMutation,
   startDeviceSignInMutation,
 } from "@/lib/account-pool-queries";
-import { api } from "@/lib/api";
+import { ApiRequestError, api } from "@/lib/api";
 import { wzKeys } from "@/lib/workzone-queries";
 import {
   ChatgptAccountForm,
   codexAddCommand,
   deviceChoices,
+  runDesktopServerSignIn,
+  ServerChatgptFlow,
+  type ServerSignInState,
   SignInCodeView,
+  serverSignInError,
   signInErrorText,
+  signInPageUrl,
+  startServerSignInInTab,
   viewOfBotSignIn,
   viewOfDeviceSignIn,
   WHERE_QUESTION,
@@ -494,5 +500,282 @@ describe("Reconnect the same account (07.13.1.1.1-08, D-08)", () => {
       label: "Ops",
       accountId: ACCOUNT,
     });
+  });
+});
+
+describe("For the Work Zone: the server's Sign in with ChatGPT (07.18.1-15, D-08)", () => {
+  const ACCOUNT = "01a11635-d6e7-7c87-9f17-0000000000e2";
+  const AUTHORIZE = "https://auth.openai.com/oauth/authorize?state=s";
+  const ADDRESS = "http://127.0.0.1:1455/auth/callback?code=c&state=s";
+  const started = { flowId: FLOW, authorizeUrl: AUTHORIZE, expiresAt: "2026-11-24T09:10:00.000Z" };
+
+  function serverAccount(over: Partial<PoolAccount> = {}): PoolAccount {
+    return {
+      id: ACCOUNT,
+      provider: "chatgpt",
+      kind: "server_chatgpt",
+      label: "ops@acme",
+      enabled: true,
+      priority: 0,
+      weight: 1,
+      status: "ready",
+      cooldownUntil: null,
+      limitReason: null,
+      lastUsedAt: null,
+      usage: null,
+      planType: "pro",
+      origin: "admin",
+      device: null,
+      createdAt: T,
+      ...over,
+    };
+  }
+
+  function state(over: Partial<ServerSignInState> = {}): ServerSignInState {
+    return {
+      flow: started,
+      address: "",
+      error: null,
+      waiting: false,
+      pasting: true,
+      starting: false,
+      connecting: false,
+      ...over,
+    };
+  }
+
+  const noop = () => undefined;
+  const flowProps = {
+    title: "Sign in ops@acme",
+    onAddress: noop,
+    onCancelWaiting: noop,
+    onConnect: noop,
+    onCancel: noop,
+  };
+
+  it("is the first option, chosen by default, and Continue with ChatGPT waits for a label", () => {
+    const html = render(<ChatgptAccountForm onDone={() => undefined} />, withDevices());
+    const first = html.indexOf('data-testid="chatgpt-where-');
+    expect(html.slice(first)).toMatch(/^data-testid="chatgpt-where-work_zone"/);
+    const option = text(from(html, "chatgpt-where-work_zone"));
+    expect(option).toContain("For the Work Zone");
+    expect(option).toContain("Codex on every device, through the server. No sign-in on devices.");
+    const radio = html.match(/<input[^>]*value="work_zone"[^>]*>/)?.[0] ?? "";
+    expect(radio).toContain(` checked=""`);
+    // The other two paths stay.
+    expect(tagsOf(html, "chatgpt-where-bots")).toHaveLength(1);
+    expect(tagsOf(html, "chatgpt-where-device")).toHaveLength(1);
+    expect(tagsOf(html, "chatgpt-devices")).toHaveLength(0);
+    const button = tagsOf(html, "chatgpt-account-start")[0] ?? "";
+    expect(button).toContain(` disabled=""`);
+    expect(text(from(html, "chatgpt-account-start"))).toMatch(/^Continue with ChatGPT/);
+
+    const labelled = render(
+      <ChatgptAccountForm onDone={() => undefined} initial={{ label: "ops@acme" }} />,
+      withDevices(),
+    );
+    expect(tagsOf(labelled, "chatgpt-account-start")[0]).not.toContain(` disabled=""`);
+  });
+
+  it("web: opens a tab inside the click, starts with {}, then sends the tab to OpenAI's page", async () => {
+    const tab = { opener: {} as unknown, closed: false, location: { href: "" }, close: vi.fn() };
+    const open = vi.fn().mockReturnValue(tab);
+    const start = vi.fn().mockResolvedValue(started);
+    const pending = startServerSignInInTab(open, start);
+    // Opened before the API answers (no popup blocker), without a way back to this page.
+    expect(open).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(tab.opener).toBeNull();
+    await expect(pending).resolves.toEqual(started);
+    expect(tab.location.href).toBe(AUTHORIZE);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("web: a blocked tab opens the page afterwards without an opener; a failed start closes the tab", async () => {
+    const open = vi.fn().mockReturnValue(null);
+    await startServerSignInInTab(open, vi.fn().mockResolvedValue(started));
+    expect(open).toHaveBeenLastCalledWith(AUTHORIZE, "_blank", "noopener,noreferrer");
+
+    const tab = { opener: {} as unknown, closed: false, location: { href: "" }, close: vi.fn() };
+    const refused = new ApiRequestError(502, "chatgpt_unavailable", "x");
+    await expect(
+      startServerSignInInTab(vi.fn().mockReturnValue(tab), vi.fn().mockRejectedValue(refused)),
+    ).rejects.toBe(refused);
+    expect(tab.close).toHaveBeenCalled();
+  });
+
+  it("desktop: prepare → start on the listener's port → wait → complete with the label, nothing to paste", async () => {
+    const order: string[] = [];
+    /** Records the step, then answers `value`. */
+    const step =
+      <V,>(name: string, value: V) =>
+      async () => {
+        order.push(name);
+        return value;
+      };
+    const lb = {
+      prepare: vi.fn(step("prepare", { flowToken: "tok", port: 51123 })),
+      await: vi.fn(step("await", { ok: true as const, redirectUrl: ADDRESS })),
+      cancel: vi.fn(async () => undefined),
+    };
+    const calls = {
+      start: vi.fn(step("start", started)),
+      complete: vi.fn(step("complete", serverAccount())),
+    };
+    const waiting: Array<string | null> = [];
+    const result = await runDesktopServerSignIn(
+      lb,
+      calls,
+      { accountId: null, label: "ops@acme" },
+      { waiting: (t) => waiting.push(t), flow: noop, live: () => true },
+    );
+    expect(order).toEqual(["prepare", "start", "await", "complete"]);
+    expect(calls.start).toHaveBeenCalledWith({ redirectPort: 51123 });
+    expect(lb.await).toHaveBeenCalledWith("tok", AUTHORIZE);
+    expect(calls.complete).toHaveBeenCalledWith({ flowId: FLOW, redirectUrl: ADDRESS, label: "ops@acme" });
+    expect(waiting).toEqual(["tok", null]);
+    expect(result).toEqual({ ok: true, account: serverAccount() });
+    expect(lb.cancel).not.toHaveBeenCalled();
+  });
+
+  it("desktop: a Reconnect sends the account id and no label; a timeout hands over to pasting", async () => {
+    const lb = {
+      prepare: vi.fn(async () => ({ flowToken: "tok", port: 51123 })),
+      await: vi.fn(async () => ({ ok: false as const, reason: "timeout" as const })),
+      cancel: vi.fn(async () => undefined),
+    };
+    const calls = { start: vi.fn(async () => started), complete: vi.fn(async () => serverAccount()) };
+    const result = await runDesktopServerSignIn(
+      lb,
+      calls,
+      { accountId: ACCOUNT, label: "ops@acme" },
+      { waiting: noop, flow: noop, live: () => true },
+    );
+    expect(calls.start).toHaveBeenCalledWith({ accountId: ACCOUNT, redirectPort: 51123 });
+    expect(calls.complete).not.toHaveBeenCalled();
+    expect(result).toEqual({ ok: false, reason: "timeout" });
+  });
+
+  it("desktop: a refused start frees the listener and rethrows", async () => {
+    const lb = {
+      prepare: vi.fn(async () => ({ flowToken: "tok", port: 51123 })),
+      await: vi.fn(),
+      cancel: vi.fn(async () => undefined),
+    };
+    const refused = new ApiRequestError(502, "chatgpt_unavailable", "x");
+    await expect(
+      runDesktopServerSignIn(
+        lb,
+        { start: vi.fn().mockRejectedValue(refused), complete: vi.fn() },
+        { accountId: null, label: "ops@acme" },
+        { waiting: noop, flow: noop, live: () => true },
+      ),
+    ).rejects.toBe(refused);
+    expect(lb.cancel).toHaveBeenCalledWith("tok");
+  });
+
+  it("says why in the member flow's words; a stale or cancelled sign-in starts again, a wrong paste does not", () => {
+    const err = (code: string) => serverSignInError(new ApiRequestError(400, code, "api text"));
+    expect(err("state_mismatch")).toEqual({
+      text: "That address belongs to an older sign-in. Continue with ChatGPT again and paste the new address.",
+      restart: true,
+    });
+    expect(err("sign_in_expired")).toEqual({
+      text: "This sign-in expired. Continue with ChatGPT to start again.",
+      restart: true,
+    });
+    expect(err("signin_cancelled")).toEqual({
+      text: "The sign-in was cancelled in ChatGPT. Continue with ChatGPT to try again.",
+      restart: true,
+    });
+    expect(err("plan_usage_disabled")).toEqual({
+      text: "This ChatGPT account doesn't allow plan usage for apps. Use another account.",
+      restart: true,
+    });
+    expect(err("invalid_redirect")).toEqual({
+      text: "That isn't the right address. Paste the full address that starts with http://127.0.0.1.",
+      restart: false,
+    });
+    expect(err("label_required").restart).toBe(false);
+    expect(err("chatgpt_unavailable").restart).toBe(true);
+    // Anything else keeps the API's own sentence and the flow.
+    expect(err("something_new")).toEqual({ text: "api text", restart: false });
+  });
+
+  it("after Continue: the tab can be opened again, and the paste step takes the 127.0.0.1 address", () => {
+    const html = render(<ServerChatgptFlow {...flowProps} state={state()} />);
+    const link = html.match(/<a[^>]*>/)?.[0] ?? "";
+    expect(link).toContain(`href="${AUTHORIZE.replace("?", "?").replace(/&/g, "&amp;")}"`);
+    expect(link).toContain('rel="noopener noreferrer"');
+    expect(text(html)).toContain("ChatGPT opened in a new tab");
+    expect(text(html)).toContain("Paste the address from that tab");
+    expect(text(html)).toContain("127.0.0.1");
+    expect(tagsOf(html, "chatgpt-redirect-input")).toHaveLength(1);
+    // Nothing pasted yet: Connect waits.
+    expect(tagsOf(html, "chatgpt-server-connect")[0]).toContain(` disabled=""`);
+    const ready = render(<ServerChatgptFlow {...flowProps} state={state({ address: ADDRESS })} />);
+    expect(tagsOf(ready, "chatgpt-server-connect")[0]).not.toContain(` disabled=""`);
+    const failed = render(
+      <ServerChatgptFlow {...flowProps} state={state({ address: "nope", error: "That isn't it." })} />,
+    );
+    expect(text(from(failed, "chatgpt-server-error"))).toContain("That isn't it.");
+  });
+
+  it("review clients IN-01: only an https sign-in page is ever opened or linked", async () => {
+    expect(signInPageUrl(AUTHORIZE)).toBe(AUTHORIZE);
+    for (const bad of [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "http://auth.openai.com/oauth/authorize",
+      "https://user:pass@auth.openai.com/oauth/authorize",
+      "not a url",
+    ]) {
+      expect(signInPageUrl(bad), bad).toBeNull();
+    }
+    // A tab opened inside the click never goes to such a page: it closes and the start fails.
+    const tab = { opener: {} as unknown, closed: false, location: { href: "" }, close: vi.fn() };
+    const open = vi.fn().mockReturnValue(tab);
+    await expect(
+      startServerSignInInTab(
+        open,
+        vi.fn().mockResolvedValue({ ...started, authorizeUrl: "javascript:alert(1)" }),
+      ),
+    ).rejects.toThrow();
+    expect(tab.location.href).toBe("");
+    expect(tab.close).toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(1);
+    // The "Open it again" link is not rendered for it either.
+    const html = render(
+      <ServerChatgptFlow
+        {...flowProps}
+        state={state({ flow: { ...started, authorizeUrl: "javascript:alert(1)" } })}
+      />,
+    );
+    expect(html).not.toContain("javascript:");
+    expect(html.match(/<a[^>]*>/)).toBeNull();
+  });
+
+  it("on the desktop app: waits for the browser with a way to paste instead, and no paste step yet", () => {
+    const html = render(
+      <ServerChatgptFlow {...flowProps} state={state({ flow: null, waiting: true, pasting: false })} />,
+    );
+    expect(text(from(html, "chatgpt-server-waiting"))).toContain("Waiting for ChatGPT in your browser");
+    expect(text(from(html, "chatgpt-server-waiting"))).toContain("Paste the address instead");
+    expect(tagsOf(html, "chatgpt-redirect-input")).toHaveLength(0);
+    expect(tagsOf(html, "chatgpt-server-connect")).toHaveLength(0);
+  });
+
+  it("a restart error shows on the first step, where Continue with ChatGPT starts again", () => {
+    const html = render(
+      <ChatgptAccountForm
+        onDone={() => undefined}
+        initial={{
+          label: "ops@acme",
+          serverError: "This sign-in expired. Continue with ChatGPT to start again.",
+        }}
+      />,
+      withDevices(),
+    );
+    expect(text(from(html, "chatgpt-server-error"))).toContain("This sign-in expired");
+    expect(tagsOf(html, "chatgpt-account-start")[0]).not.toContain(` disabled=""`);
   });
 });

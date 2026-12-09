@@ -1,19 +1,19 @@
 ---
 gsd_state_version: 1.0
 milestone: v1.0
-current_phase: 07.13
-current_phase_name: MVP 0 — Collaborative Workspace Demo Slice
-status: executing
-stopped_at: Phase 07.17 complete, ready to plan Phase 1
-last_updated: "2026-11-26T15:59:35.831Z"
-last_activity: 2026-11-11
-last_activity_desc: Phase 07.17 complete, transitioned to Phase 1
-state_head: e4e0bf669e1917d5c8a2017c81e1cc26c91d125b
+current_phase: 07.18.1
+current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
+status: verifying
+stopped_at: Completed 07.18.1-17-PLAN.md
+last_updated: "2026-12-08T20:37:55.278Z"
+last_activity: 2026-12-08
+last_activity_desc: Phase 07.18.1 execution started
+state_head: d868a423b048780fc11aef272afcdc5ca547df39
 progress:
   total_phases: 12
   completed_phases: 8
-  total_plans: 436
-  completed_plans: 436
+  total_plans: 546
+  completed_plans: 527
 ---
 
 # Project State
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Phase 07.17 — Automation fan-out and team mentions
+**Current focus:** Phase 07.18.1 — model-proxy-for-the-account-pool-codex-and-claude-code-on-an
 
 ## Current Position
 
-Phase: 07.13 — READY TO EXECUTE
-Plan: Not started
-Status: Executing (wave 1 done: plans 01–03)
-Last activity: 2026-11-11 — Phase 07.17.1 wave 1 done; main (PR #71: quick tasks 261111-gyk, 261111-hs9) merged in
+Phase: 07.18.1 (model-proxy-for-the-account-pool-codex-and-claude-code-on-an) — EXECUTING
+Plan: 17 of 17
+Status: Phase complete — ready for verification
+Last activity: 2026-12-08 — Phase 07.18.1 execution started
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -57,6 +57,27 @@ Progress: [░░░░░░░░░░] 0%
 - Trend: —
 
 *Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 07.18.1 P01 | 8min | 3 tasks | 13 files |
+| Phase 07.18.1 P02 | 8min | 2 tasks | 9 files |
+| Phase 07.18.1 P03 | 25min | 2 tasks | 5 files |
+| Phase 07.18.1 P04 | 10min | 2 tasks | 3 files |
+| Phase 07.18.1 P05 | 10 min | 2 tasks | 11 files |
+| Phase 07.18.1 P06 | 22min | 3 tasks | 11 files |
+| Phase 07.18.1 P07 | 20min | 3 tasks | 10 files |
+| Phase 07.18.1 P08 | 20min | 3 tasks | 17 files |
+| Phase 07.18.1 P09 | 7min | 3 tasks | 6 files |
+| Phase 07.18.1 P10 | 26min | 3 tasks | 15 files |
+| Phase 07.18.1 P11 | 35min | 3 tasks | 11 files |
+| Phase 07.18.1 P15 | 12min | 3 tasks | 6 files |
+| Phase 07.18.1 P12 | 14min | 3 tasks | 12 files |
+| Phase 07.18.1 P13 | 12min | 3 tasks | 9 files |
+| Phase 07.18.1 P14 | 6min | 3 tasks | 15 files |
+| Phase 07.18.1 P16 | 30min | 3 tasks | 16 files |
+| Phase 07.18.1 P17 | 92 min | 3 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -73,6 +94,36 @@ Recent decisions affecting current work:
 - [ADR-0005]: Local Runtime daemon is a standalone process (no Electron imports) supervised by the desktop app over a Unix socket / named pipe; built this way in Phase 1 (macOS); record the validation result in Phase 9.
 - [Scope 2026-10-02]: Owner widened Phase 1 for the investor demo: Slack-style channels + threads + @mentions instead of a shared AI chat, OpenClaw bots from MVP 0 (one-click, model fixed per bot), Work Zone with desktop app and Claude Code/Codex on each user's own subscription (BYO, never pooled), MinIO dropped from Phase 1, third DB role `ocw_auth` approved. Built per 01-BUILD-SPEC.md by parallel agents, bypassing plan-phase/execute-phase (owner delegated full control).
 - [Roadmap 2026-10-04]: Phase 1 re-mapped after a code audit and renamed MVP 0 — Collaborative Workspace Demo Slice: 28 full requirements + SLICE-05…18 (42); SLICE-01…04 and DEV-07 superseded; FOUND-05/06 → Phase 7, ORG-05 → Phase 2, RT-01 → Phase 3, MULTI-02/03/04/08 → Phase 6; Phase 4 adds object storage; Phases 6, 8, 9 renamed; v1 = 140 IDs, 135 active. Details: ROADMAP.md "Restructure 2026-10-04".
+- [Phase 07.18.1]: 07.18.1-01: modelProxyBaseUrl keeps a server path prefix and is built by the daemon from its own server URL (never on the wire)
+- [Phase 07.18.1]: 07.18.1-01: runtimeAccountState is the one device-surface rule (not installed > server preview > own login); update_needed blocks Start, so plan 11 must send it only where the device cannot otherwise run
+- [Phase 07.18.1]: 07.18.1-01: NewPoolAccount.kind follows the DB kind column until plan 05's migration adds server_chatgpt
+- [Phase 07.18.1]: 07.18.1-02: fake upstream behaviours are per fake instance, keyed by the bearer's SHA-256; test upstream overrides use egress test host names (fake-anthropic / fake-openai)
+- [Phase 07.18.1]: 07.18.1-03: egress stream policy (headers + idle timeouts, no deadline, no cap); invalid policy is RangeError; undici phase timeouts map to timeout
+- [Phase 07.18.1]: 07.18.1-03: Semgrep identifier checks use a value-position pattern-regex, never bare identifier patterns (prefilter, rules.sql)
+- [Phase 07.18.1]: ADR-0057 supersedes six named ADR-0044 statements (never a proxy, Codex on the device, setup-token to proxy-capable devices); ADR-0044 untouched
+- [Phase 07.18.1]: D-14 on record: the organization running the pool accepts Anthropic's suspension-without-notice risk; CLAUDE_POOL_TERMS_NOTE, no blocking, no toggle
+- [Phase 07.18.1]: 07.18.1-05: due_server_chatgpt_accounts uses coalesce(last_refresh_at, created_at) for the 3-day idle rule
+- [Phase 07.18.1]: 07.18.1-05: AI chat usage report excludes work_zone rows in SQL; Work Zone pool usage is recorded, not billed
+- [Phase 07.18.1]: 07.18.1-06: proxy credential only in Options.env; flag settings pin base URL, empties and the scrub/fast-mode switches, never the credential
+- [Phase 07.18.1]: 07.18.1-06: Claude relaunches for a proxy credential only when the launched one has < 4 h left and a newer one is held; another proxy accountId never relaunches
+- [Phase 07.18.1]: 07.18.1-06: proxied sessions send no session.account_limited/account.usage; fast mode always off through the proxy
+- [Phase 07.18.1]: 07.18.1-07: proxy devices get { kind: proxy } with a 12 h model-proxy JWT minted per sent frame (session, device, org, runtime); account_unavailable recovery stays token-only so a proxy mint failure never loops
+- [Phase 07.18.1]: 07.18.1-08: a dead server_chatgpt grant wipes its sealed secret in place ({}); shape check keeps secret_id on live rows
+- [Phase 07.18.1]: 07.18.1-08: one SIWC refresher (refreshPlanTokenSerialized + PlanCredentialStore) serves member and pool ChatGPT credentials
+- [Phase 07.18.1]: 07.18.1-09: Codex proxied sessions restart only when the launched proxy credential has < 4 h left; any two proxy accounts are the same account for the app-server (D-09)
+- [Phase 07.18.1]: 07.18.1-09: catalogWithoutFastMode lives in local-runtime runtime.ts, shared by the Claude and Codex adapters
+- [Phase 07.18.1]: 07.18.1-10: model proxy 404 catch-all is a per-prefix not-found handler (no public wildcard routes); auth + account + credential in one short tenant tx committed before streaming; per-credential rate limit keyed by the bearer hash
+- [Phase 07.18.1]: 07.18.1-11: update_needed only where the device cannot run any other way; start consults the preview only on the refusal path, so it rewords a refusal and never removes a Start
+- [Phase 07.18.1]: 07.18.1-15: For the Work Zone is the first and default option in Add ChatGPT account; the existing Reconnect button serves server_chatgpt (one word across the pool)
+- [Phase 07.18.1]: 07.18.1-12: the ChatGPT access token is fetched after the proxy's tenant tx commits; needs_sign_in runs sessions.ensure once and retries; transient = 503 upstream_unavailable; device_slot sessions refused 401
+- [Phase 07.18.1]: 07.18.1-12: registerProxyScope (scope.ts) is the one encapsulated scope builder for both model-proxy providers
+- [Phase 07.18.1]: 07.18.1-13: work_zone usage rows count input as total (cache reads included, cached a subset) per ADR-0018; Anthropic input = input + cache_creation + cache_read
+- [Phase 07.18.1]: 07.18.1-13: the proxied request's requester is read in sessions.resolve when it arrives (running prompt's author, else owner) and carried on ProxySession, not at row-write time
+- [Phase 07.18.1]: 07.18.1-13: work_zone rows have no cost and add nothing to ai_usage_daily (subscription pool, recorded not billed)
+- [Phase 07.18.1]: 07.18.1-14: every device surface (Devices chip/facts, new-session dialog, bot profile, proposal view, desktop onboarding) reads accountSources through runtimeAccountState; desktop keeps a local copy of the rule (source only)
+- [Phase 07.18.1]: 07.18.1-16: the model proxy owns limits for proxied sessions: pre-first-byte failover (<=3 switches) via ModelProxySessionPort.limited; device session.account_limited frames are ignored for proxied sessions
+- [Phase 07.18.1]: Caddy excludes /api/v1/model-proxy/* from encode; the release gate proves it from the running container's caddy adapt (small refusals are under Caddy's 512-byte encode minimum)
+- [Phase 07.18.1]: account-pool never reads a model-gateway value at load time (model-gateway -> agent -> account-pool import cycle); load-order.test.ts pins it
 
 ### Pending Todos
 
@@ -112,6 +163,7 @@ Recent decisions affecting current work:
 - Phase 07.14 inserted after Phase 07.12: Organization connector auth: organization OAuth sign-in and client credentials for MCP servers, OAuth diagnosis; runs before 07.13 (owner: MCPs with OAuth could not be configured)
 - Phase 07.18 inserted after Phase 07: Subscription account pool for Work Zone runtimes and bots (owner request 2026-11-24)
 - Phase 07.13.1 inserted after Phase 07.13: Desktop auto-update on macOS, Windows and Linux (owner request 2026-11-26) (URGENT)
+- Phase 07.18.1 inserted after Phase 07.18: Model proxy: Codex and Claude Code on any device use the org pool with no sign-in; the server holds, refreshes and sends every account's credential (Victor, 2026-12-08) (URGENT)
 
 ## Deferred Items
 
@@ -123,6 +175,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-04
-Stopped at: Phase 07.17 complete, ready to plan Phase 1
+Last session: 2026-12-08T20:37:54.130Z
+Stopped at: Completed 07.18.1-17-PLAN.md
 Resume file: None

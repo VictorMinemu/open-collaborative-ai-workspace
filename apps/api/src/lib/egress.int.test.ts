@@ -281,3 +281,168 @@ describe("egress guard: the whole policy against real sockets", () => {
     expect((await refusal(f("http://public.test/"))).code).toBe("https_required");
   });
 });
+
+describe("egress guard: the stream policy (07.18.1, long provider streams, Pitfall 1)", () => {
+  let srv: Local;
+  const big = Buffer.alloc(2 * 1024 * 1024, 0x62); // 2 MiB of "b"
+  /** Resolves when the server sees the client's socket of the `/endless` request close. */
+  let endlessClosed: Promise<number> = new Promise(() => {});
+
+  beforeAll(async () => {
+    srv = await listen((req, res) => {
+      const path = req.url ?? "";
+      if (path === "/sse-slow") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        let n = 0;
+        const timer = setInterval(() => {
+          n += 1;
+          res.write(`data: ${n}\n\n`);
+          if (n === 10) {
+            clearInterval(timer);
+            res.end();
+          }
+        }, 300);
+        req.socket.once("close", () => clearInterval(timer));
+        return;
+      }
+      if (path === "/big") {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        return res.end(big);
+      }
+      if (path === "/quiet") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: 1\n\n");
+        const timer = setTimeout(() => res.end("data: 2\n\n"), 1_500);
+        req.socket.once("close", () => clearTimeout(timer));
+        return;
+      }
+      if (path === "/endless") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const timer = setInterval(() => res.write("data: tick\n\n"), 100);
+        endlessClosed = new Promise((resolve) =>
+          req.socket.once("close", () => {
+            clearInterval(timer);
+            resolve(Date.now());
+          }),
+        );
+        res.write("data: tick\n\n");
+        return;
+      }
+      if (path === "/redirect-metadata") {
+        res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" });
+        return res.end();
+      }
+      if (path.startsWith("/no-headers")) return; // never answers
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("ok");
+    });
+  });
+  afterAll(() => close(srv));
+
+  const local = (platformHosts: string[] = []) => {
+    const dns = stubLookup({ "svc.test": v4("127.0.0.1") });
+    return createEgress({
+      platformHosts,
+      testHosts: new Map([["svc.test", "127.0.0.1"]]),
+      lookup: dns.lookup,
+    });
+  };
+
+  it("a slow SSE stream outlives timeoutMs: every line arrives in order while bytes keep coming within idleTimeoutMs", async () => {
+    const egress = local();
+    const res = await egress.fetch(
+      `http://svc.test:${srv.port}/sse-slow`,
+      {},
+      { stream: { headersTimeoutMs: 1_000, idleTimeoutMs: 1_000 }, timeoutMs: 500 },
+    );
+    expect(res.status).toBe(200);
+    const started = Date.now();
+    const text = await res.text();
+    expect(Date.now() - started).toBeGreaterThan(2_000);
+    expect(text).toBe(Array.from({ length: 10 }, (_, i) => `data: ${i + 1}\n\n`).join(""));
+  });
+
+  it("has no body cap: 2 MiB arrive whole", async () => {
+    const egress = local();
+    const res = await egress.fetch(
+      `http://svc.test:${srv.port}/big`,
+      {},
+      { stream: { headersTimeoutMs: 1_000, idleTimeoutMs: 1_000 } },
+    );
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(bytes.byteLength).toBe(big.byteLength);
+    expect(Buffer.from(bytes).equals(big)).toBe(true);
+  });
+
+  it("a stream quiet for longer than idleTimeoutMs ends with a timeout refusal", async () => {
+    const egress = local();
+    const res = await egress.fetch(
+      `http://svc.test:${srv.port}/quiet`,
+      {},
+      { stream: { headersTimeoutMs: 1_000, idleTimeoutMs: 500 } },
+    );
+    expect(res.status).toBe(200);
+    const err = await refusal(res.text());
+    expect(err.code).toBe("timeout");
+    expect(err.host).toBe("svc.test");
+  });
+
+  it("a server that never sends headers is cut off at headersTimeoutMs", async () => {
+    const egress = local();
+    const started = Date.now();
+    const err = await refusal(
+      egress.fetch(
+        `http://svc.test:${srv.port}/no-headers?token=CANARY`,
+        {},
+        { stream: { headersTimeoutMs: 300, idleTimeoutMs: 60_000 } },
+      ),
+    );
+    expect(err.code).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(`${err.message} ${err.stack ?? ""} ${JSON.stringify(err)}`).not.toMatch(/CANARY|no-headers/);
+  });
+
+  it("the caller's abort ends the upstream request at once, mid-stream", async () => {
+    const egress = local();
+    const controller = new AbortController();
+    const res = await egress.fetch(
+      `http://svc.test:${srv.port}/endless`,
+      { signal: controller.signal },
+      { stream: { headersTimeoutMs: 1_000, idleTimeoutMs: 60_000 } },
+    );
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    const abortedAt = Date.now();
+    controller.abort();
+    await reader.read().catch(() => null);
+    const closedAt = await Promise.race([
+      endlessClosed,
+      new Promise<number>((_, reject) => setTimeout(() => reject(new Error("socket still open")), 1_000)),
+    ]);
+    expect(closedAt - abortedAt).toBeLessThan(1_000);
+  });
+
+  it("keeps every address rule: literal loopback, platform hosts and redirects behave exactly as without it", async () => {
+    const stream = { headersTimeoutMs: 1_000, idleTimeoutMs: 1_000 };
+    const connections = srv.connections;
+    const loopback = await refusal(
+      local().fetch(`http://127.0.0.1:${srv.port}/ok`, {}, { requireHttps: false, stream }),
+    );
+    expect(loopback.code).toBe("private_address");
+    const platform = await refusal(
+      local([`127.0.0.1:${srv.port}`]).fetch(`http://svc.test:${srv.port}/ok`, {}, { stream }),
+    );
+    expect(platform.code).toBe("platform_host");
+    expect(srv.connections).toBe(connections);
+
+    const redirect = await local().fetch(
+      `http://svc.test:${srv.port}/redirect-metadata`,
+      { redirect: "follow" },
+      { stream },
+    );
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get("location")).toBe("http://169.254.169.254/latest/meta-data/");
+    expect(srv.requests.at(-1)?.path).toBe("/redirect-metadata");
+  });
+});

@@ -16,11 +16,15 @@
 // Runtime updates (07.11): with OCW_RUNTIME_FAKE_CLI=1, `detect()` and `catalog()` report the version printed by the
 // `claude` / `codex` found on PATH (a fake CLI in end-to-end tests), so tests see versions move; any failure keeps
 // `fake`. `retireIdle()` marks idle sessions dormant and `wakeUps` counts how many woke again.
-// Pool accounts (07.18, D-08 test seam): it runs token and slot accounts (`supportsAccounts`), never reads a token, and
-// its footer gains `(account: <label>)` while the session runs on one; `useAccount()` switches the label between turns.
+// Pool accounts (07.18, D-08 test seam): it runs token, slot and (07.18.1) proxy accounts (`supportsAccounts`), never
+// reads a token or a proxy credential, and its footer gains `(account: <label>)` while the session runs on one;
+// `useAccount()` switches the label between turns.
 // OCW_RUNTIME_FAKE_LIMIT_PREFIX=<prefix> (e2e only): every turn of an account whose label starts with <prefix> reports a
 // `five_hour` limit resetting 15 minutes ahead, then fails with "You've hit your session limit", as a Claude
-// subscription does, so the browser journey sees the platform switch accounts on the real daemon.
+// subscription does, so the browser journey sees the platform switch accounts on the real daemon. Never for a proxy
+// account: the proxy owns limits there (07.18.1 D-09).
+// OCW_RUNTIME_FAKE_NO_PROXY=1 (e2e only): the fake runs token and slot accounts only, so its daemon does not announce
+// the model proxy and the device stays on the 07.18 path (07.18.1 D-02 regression journeys).
 // Work Zone browser (07.13 PD-28, D-31): each prompt line `browser <tool> <json>` (e.g. `browser open {"url":"…"}`,
 // `browser snapshot {"expect":"Fixture app"}`) runs that tool through the session's `SessionBrowserTools`, in order,
 // after the behaviours above, with `tool.started` / `tool.completed` carrying the summary only (no `output`). The
@@ -131,6 +135,8 @@ interface FakeSession {
   dormant: boolean;
   /** 07.18: the label of the pool account the session runs on (null = the device's own login). */
   accountLabel: string | null;
+  /** 07.18.1: the kind of that account (null = the device's own login); a proxy account never reports a limit. */
+  accountKind: RuntimeAccount["kind"] | null;
   onAccountSignal: (signal: AccountSignal) => void;
   /** 07.13 (PD-28): the session's browser, when the daemon handed one. */
   browser: SessionBrowserTools | null;
@@ -263,6 +269,7 @@ export class FakeRuntime implements AgentRuntime {
   /** 07.13.1.1.6 (e2e only): a steer sent while the turn is held joins when the hold releases. */
   private readonly steerAtStep = process.env.OCW_RUNTIME_FAKE_STEER_AT_STEP === "1";
   private readonly limitPrefix = process.env.OCW_RUNTIME_FAKE_LIMIT_PREFIX || null;
+  private readonly noProxy = process.env.OCW_RUNTIME_FAKE_NO_PROXY === "1";
   /** How many retired sessions were woken by a prompt or settings change (07.11 D-03a; tests read it). */
   wakeUps = 0;
 
@@ -302,7 +309,7 @@ export class FakeRuntime implements AgentRuntime {
         ...(this.allowFullAccess() ? (["fullAccess"] as const) : []),
       ],
       supportsImages: true,
-      supportsAccounts: ["token", "device_slot"],
+      supportsAccounts: this.noProxy ? ["token", "device_slot"] : ["token", "device_slot", "proxy"],
     };
   }
 
@@ -402,6 +409,7 @@ export class FakeRuntime implements AgentRuntime {
       turns: 0,
       dormant: false,
       accountLabel: o.account?.label ?? null,
+      accountKind: o.account?.kind ?? null,
       onAccountSignal: o.onAccountSignal ?? (() => undefined),
       browser: o.browser ?? null,
       sessionTools: o.sessionTools ?? null,
@@ -455,7 +463,9 @@ export class FakeRuntime implements AgentRuntime {
 
   /** 07.18: the next turns run on `account` (the label in the footer changes); a running turn keeps its own. */
   async useAccount(sessionId: string, account: RuntimeAccount | null): Promise<void> {
-    this.get(sessionId).accountLabel = account?.label ?? null;
+    const s = this.get(sessionId);
+    s.accountLabel = account?.label ?? null;
+    s.accountKind = account?.kind ?? null;
   }
 
   async interrupt(sessionId: string): Promise<void> {
@@ -727,6 +737,7 @@ export class FakeRuntime implements AgentRuntime {
       ? `\nImages: ${prompt.images.length} (${prompt.images.map((i) => i.mediaType).join(", ")})`
       : "";
     const label = s.accountLabel;
+    const accountKind = s.accountKind;
     const accountLine = label !== null ? `\n(account: ${label})` : "";
     const model = s.settings.model;
     this.emit(s, { type: "prompt.started", promptId: pid });
@@ -742,7 +753,12 @@ export class FakeRuntime implements AgentRuntime {
     let isError = false;
     try {
       // 07.18: a limited fake account reports the limit before the turn ends, as the Claude adapter does (PD-05).
-      if (label !== null && this.limitPrefix && label.startsWith(this.limitPrefix)) {
+      if (
+        label !== null &&
+        accountKind !== "proxy" &&
+        this.limitPrefix &&
+        label.startsWith(this.limitPrefix)
+      ) {
         await sleep(this.delayMs);
         s.onAccountSignal({
           kind: "limited",

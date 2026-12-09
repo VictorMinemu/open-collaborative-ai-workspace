@@ -4,6 +4,7 @@ import {
   type AccountPoolView,
   BOTS_WEIGHTED_NOTE,
   CELL_CLAUDE_TOKENS,
+  CLAUDE_POOL_TERMS_NOTE,
   type PoolAccount,
   type PoolPolicy,
   type PoolProvider,
@@ -27,14 +28,25 @@ import { AccountPoolRow, highlightPoolAccount } from "./account-pool-row";
 import { AddChatgptAccountDialog } from "./add-chatgpt-account-dialog";
 import { AddClaudeAccountDialog } from "./add-claude-account-dialog";
 
-/** Per provider: the section's title, what kind of subscription it holds, and its empty state. */
+/**
+ * Per provider: the section's title, what kind of subscription it holds, one line under it, and its empty state.
+ * Claude's line is the contract's D-14 sentence (ADR-0057): it informs only, never blocks or toggles anything.
+ */
 const PROVIDER_COPY: Record<
   PoolProvider,
-  { title: string; plans: string; add: string; empty: string; emptyHelp: string }
+  {
+    title: string;
+    plans: string;
+    note: { text: string; testId?: string };
+    add: string;
+    empty: string;
+    emptyHelp: string;
+  }
 > = {
   claude: {
     title: "Claude",
     plans: "Claude Pro, Max and Team subscriptions",
+    note: { text: CLAUDE_POOL_TERMS_NOTE, testId: "claude-pool-terms" },
     add: "Add Claude account",
     empty: "No Claude accounts yet",
     emptyHelp: "Paste a setup-token from the account. Sessions and bots use it right away.",
@@ -42,9 +54,10 @@ const PROVIDER_COPY: Record<
   chatgpt: {
     title: "ChatGPT",
     plans: "ChatGPT Plus, Pro and Business subscriptions",
+    note: { text: "Accounts for the Work Zone serve Codex on every device through the server." },
     add: "Add ChatGPT account",
     empty: "No ChatGPT accounts yet",
-    emptyHelp: "Sign one in for bots, or on a server device for its Work Zone sessions.",
+    emptyHelp: "Connect one for the Work Zone, sign one in for bots, or on one device.",
   },
 };
 
@@ -104,7 +117,9 @@ type Adding =
 
 /**
  * 07.13.1.1.1 (D-08): Reconnect brings the same account back. A token opens the Claude dialog replacing its token; a
- * ChatGPT account (bots or a device) opens the ChatGPT dialog signing that very account in again.
+ * ChatGPT account opens the ChatGPT dialog signing that very account in again where it lives: a `server_chatgpt`
+ * account through the server's Sign in with ChatGPT (fixed on "For the Work Zone", 07.18.1 D-08), a bots account in the
+ * bots runtime, a device slot on its device. The dialog fixes where from the account's kind.
  */
 export function reconnectTarget(a: PoolAccount): NonNullable<Adding> {
   return a.kind === "token" ? { provider: "claude", replacing: a } : { provider: "chatgpt", reconnecting: a };
@@ -226,6 +241,12 @@ function ProviderSection({
             ) : null}
           </div>
           <p className="mt-0.5 text-muted-foreground text-sm">{copy.plans}</p>
+          <p
+            data-testid={copy.note.testId}
+            className="mt-1.5 max-w-prose text-muted-foreground text-xs leading-relaxed"
+          >
+            {copy.note.text}
+          </p>
         </div>
         {pool.accounts.length > 0 ? (
           <Button

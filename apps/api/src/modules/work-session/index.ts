@@ -27,6 +27,7 @@ import {
   type WorkZoneProposalService,
   workZoneStartKind,
 } from "./proposals";
+import { createModelProxySessionPort, type ModelProxySessionPort } from "./proxy-port";
 import { createSessionToolHandler } from "./rename";
 import { revokeCauseOf } from "./revoke-cause";
 import { registerWorkSessionRoutes } from "./routes";
@@ -91,6 +92,16 @@ export type { OrgQueueOptions, OrgTask } from "./org-queue";
 export { loadWorkZonePolicy } from "./policy";
 export { projectFacts } from "./projects";
 export { WORK_ZONE_PROPOSAL_RESOURCE, type WorkZoneProposalService } from "./proposals";
+// 07.18.1-10 (D-05, D-09, ADR-0057): what the model proxy asks about a proxied session, inside its own transaction.
+export {
+  createModelProxySessionPort,
+  MOVED_TO_DEVICE_LOGIN,
+  type ModelProxySessionPort,
+  type ProxyAccountVerdict,
+  type ProxyEnsureResult,
+  type ProxyLimitedInput,
+  type ProxySession,
+} from "./proxy-port";
 export { revokeCauseOf } from "./revoke-cause";
 export {
   ACTIVE_STATES,
@@ -143,6 +154,11 @@ export interface WorkSessionModule extends ApiModule {
    * `waitForAck` between them (PD-06, PD-18).
    */
   botFiles: BotFiles;
+  /**
+   * 07.18.1-10 (D-05, D-09, D-11; ADR-0057): the model proxy's view of a proxied session (`resolve`, read-only) and the
+   * one account rule when its sticky account cannot serve (`ensure`, the service's `ensureAccount` under the row lock).
+   */
+  proxyPort: ModelProxySessionPort;
 }
 
 /**
@@ -167,6 +183,7 @@ export function createWorkSessionModule(
   } = {},
 ): WorkSessionModule {
   const perms = createPermissionService(core);
+  const pool = createAccountPoolPort(core);
   const service = new WorkSessionService({
     db: core.db,
     realtime: core.realtime,
@@ -178,7 +195,10 @@ export function createWorkSessionModule(
     // 07.6 (AUTO-06): a finished session enqueues its memory summary job.
     jobs: core.jobs,
     // 07.18 (D-02, D-05, PD-02): sessions on pool-capable devices start on, and switch between, pool accounts.
-    pool: createAccountPoolPort(core),
+    pool,
+    poolHealth: core.poolHealth,
+    // 07.18.1 (D-02, D-04): a proxy account's per-session credential, minted for the frame actually sent.
+    proxyTokens: core.identity,
     // ADR-0045: a prompt file's limit is the lower of this ceiling and the organization's.
     serverFileMaxBytes: serverFileMaxBytes(core.env),
   });
@@ -305,6 +325,11 @@ export function createWorkSessionModule(
     bots,
     botRead: (tx, p) => readBotWorkSession(tx, { core, perms }, p),
     botFiles,
+    proxyPort: createModelProxySessionPort(service, pool, {
+      audit: core.audit,
+      realtime: core.realtime,
+      poolHealth: core.poolHealth,
+    }),
     // Shutdown (07.9 fan-out): the background queue drains for a bounded time, then what still waits is dropped.
     close: () => service.close(),
   };

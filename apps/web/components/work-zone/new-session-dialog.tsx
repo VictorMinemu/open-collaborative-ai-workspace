@@ -10,6 +10,7 @@ import {
   type RuntimeCompatibility,
   type RuntimeId,
   type RuntimeInfo,
+  UPDATE_FOR_POOL_TEXT,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, FolderPlus, LockOpen, Rocket, SlidersHorizontal } from "lucide-react";
@@ -101,6 +102,9 @@ export function runtimeCardState(
   source?: AccountSourcePreview,
 ): { ready: boolean; note: string | null; tone: "muted" | "warning" | "destructive" } {
   if (!info?.installed) return { ready: false, note: "Not installed on this device", tone: "muted" };
+  // 07.18.1 (D-13): the pool would serve it, but the device's app is too old for the model proxy.
+  if (source?.source === "update_needed")
+    return { ready: false, note: UPDATE_FOR_POOL_TEXT, tone: "warning" };
   if (!info.loggedIn && source?.source !== "pool") {
     return { ready: false, note: "Not signed in on this device", tone: "muted" };
   }
@@ -371,7 +375,9 @@ export function NewSessionDialog({
   const updater = device ? whoUpdates(device, me.data?.user.id) : "";
   // 07.18 (D-11, PD-17): what a new session on this device would run on; while it loads, or on an error, no line.
   const preview = useAccountPoolPreview(open ? (device?.id ?? null) : null);
-  const pool = device && preview.data ? preview.data : undefined;
+  // 07.18.1 (D-12): until the preview answers, the device list's own answer (same server rule), so a pool-served
+  // runtime is not passed over while it loads.
+  const pool = device ? (preview.data ?? device.accountSources) : undefined;
   const cardState = (id: RuntimeId) =>
     runtimeCardState(runtimeInfo(id), device?.runtimeCompatibility?.[id], updater, pool?.[id]);
 

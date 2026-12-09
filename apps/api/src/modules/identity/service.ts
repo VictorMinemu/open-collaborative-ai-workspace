@@ -1,6 +1,12 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { getCurrentAdapter, runWithTransaction } from "@better-auth/core/context";
-import type { DeviceAccessToken, MeResponse, SetupRequest } from "@ocw/contracts";
+import type {
+  DeviceAccessToken,
+  MeResponse,
+  ModelProxyCredential,
+  ModelProxyTokenClaims,
+  SetupRequest,
+} from "@ocw/contracts";
 import { instanceSetup, member, organization, orgMembers, user } from "@ocw/db";
 import { fromNodeHeaders } from "better-auth/node";
 import { and, asc, eq } from "drizzle-orm";
@@ -13,7 +19,7 @@ import { conflict, HttpError, unauthorized } from "../../lib/errors";
 import type { Auth } from "./auth";
 import { type Authenticator, asRole, createAuthenticator } from "./authenticate";
 import { clientFromRequest } from "./client-kind";
-import { createTokenService, type TokenService } from "./jwt";
+import { createTokenService, type ModelProxyTokenInput, type TokenService } from "./jwt";
 import { createSessionStore, type SessionStore } from "./session-store";
 
 /** The realtime surface identity needs: the revoked-session deny-list (Redis, TTL longer than a JWT). */
@@ -107,6 +113,19 @@ export class IdentityService {
   /** Device JWT → its device and organization; null for user tokens and every invalid token. */
   verifyDeviceAccessToken(token: string): Promise<{ deviceId: string; organizationId: string } | null> {
     return this.tokens.verifyDeviceToken(token);
+  }
+
+  /**
+   * 07.18.1 (D-04, ADR-0057): a 12-hour model-proxy credential for one session or one device's catalog, minted for the
+   * frame actually sent (never stored, never logged). A separate credential class from user and device tokens.
+   */
+  signModelProxyToken(input: ModelProxyTokenInput): Promise<ModelProxyCredential> {
+    return this.tokens.signModelProxyToken(input);
+  }
+
+  /** Model-proxy JWT → its claims; null for user and device tokens and every invalid or expired token. */
+  verifyModelProxyToken(token: string): Promise<ModelProxyTokenClaims | null> {
+    return this.tokens.verifyModelProxyToken(token);
   }
 
   /** True while the session row exists and has not expired (the long-lived socket recheck, Pitfall 5). */

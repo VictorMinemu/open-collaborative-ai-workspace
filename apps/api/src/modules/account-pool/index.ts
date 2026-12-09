@@ -1,8 +1,14 @@
 import type { ApiModule, Core } from "../../core";
 import { registerAccountPoolJobs } from "./keepalive";
+import { previewAccountSourcesForDevices } from "./preview";
 import { type AccountPoolDeps, registerAccountPoolRoutes } from "./routes";
 
 export { announcePoolAlert, listPoolAlerts, poolAlertRecipients } from "./alerts";
+export {
+  type ChatgptServerSignIns,
+  chatgptServerSignInKey,
+  createChatgptServerSignIns,
+} from "./chatgpt-server-sign-in";
 export {
   CLAUDE_OAUTH,
   type ClaudeSignIns,
@@ -43,6 +49,10 @@ export {
   type OrgKeepAliveResult,
   registerAccountPoolJobs,
   runOrgKeepAlive,
+  SERVER_CHATGPT_KEEPALIVE_CRON,
+  type ServerChatgptKeepAliveTickResult,
+  serverChatgptKeepAliveKey,
+  serverChatgptKeepAliveTick,
 } from "./keepalive";
 export {
   earliestPoolReset,
@@ -54,7 +64,7 @@ export {
   type RecordUsageInput,
   recordUsage,
 } from "./limits";
-export { previewAccountSources } from "./preview";
+export { previewAccountSources, previewAccountSourcesForDevices } from "./preview";
 export type { AccountPoolDeps } from "./routes";
 export { cooldownUntil } from "./select";
 export {
@@ -71,6 +81,16 @@ export {
   storedSessionAccount,
   usableFor,
 } from "./selection";
+export {
+  keepAliveServerChatgpt,
+  type PoolAccountTarget,
+  PoolCredentialUnavailableError,
+  type PoolCredentialUnavailableReason,
+  poolCredentialStore,
+  poolRefreshLockKey,
+  type ServerChatgptKeepAliveOutcome,
+  serverChatgptAccessToken,
+} from "./server-chatgpt";
 export { applySlotsSync, type SlotsSyncOptions, type SlotsSyncResult } from "./slots";
 export {
   addClaudeToken,
@@ -96,7 +116,14 @@ export {
   updatePoolAccount,
   updatePoolPolicy,
 } from "./store";
-export { openPoolToken, poolTokenAad, replacePoolToken, sealPoolToken } from "./tokens";
+export {
+  openPoolChatgptBundle,
+  openPoolToken,
+  poolTokenAad,
+  replacePoolToken,
+  sealPoolChatgptBundle,
+  sealPoolToken,
+} from "./tokens";
 
 /**
  * account-pool module (Phase 07.18, D-01, D-02, D-10, D-13; ADR-0044): the organization's pool of Claude and ChatGPT
@@ -121,12 +148,24 @@ export { openPoolToken, poolTokenAad, replacePoolToken, sealPoolToken } from "./
  * account", `claude-sign-in.ts`) run the `claude setup-token` flow: the PKCE verifier in Redis (10 min, GETDEL, bound
  * to the admin and the organization), the exchange through the egress guard, the token sealed by `addClaudeToken` or
  * `updatePoolAccount`. R3.2: a device sign-in also runs on a laptop the admin may use (`device.use`).
+ *
+ * 07.18.1 (D-03, D-08, ADR-0057): POST `/account-pool/chatgpt/server-sign-ins` and
+ * `/account-pool/chatgpt/server-sign-ins/complete` ("Connect a ChatGPT account for the Work Zone",
+ * `chatgpt-server-sign-in.ts`) run the server's own Sign in with ChatGPT (the members' client, ADR-0017) for a
+ * `server_chatgpt` account: the flow in Redis (10 min, GETDEL, bound to the admin and the organization), plan usage
+ * required, the token bundle sealed as a `pool_token` with the pool AAD. The server is its only holder and refresher.
  */
 export function createAccountPoolModule(core: Core, deps: AccountPoolDeps = {}): ApiModule {
   return {
     name: "account-pool",
     register(app) {
       registerAccountPoolRoutes(app, core, deps);
+      // 07.18.1 (D-12): the one preview rule behind `GET /devices` and the `account.sources` frame.
+      deps.hub?.setAccountSourcesProvider(previewAccountSourcesForDevices);
+      // Review pool WR-01: the server's own health changes (a dead refresh, a proxy's cooldown, the expiry pass, a
+      // keep-alive, a cooldown's end) reach the proxy devices too, not only an admin's edit.
+      const hub = deps.hub;
+      if (hub) core.poolHealth?.onChanged((organizationId) => hub.pushAccountSources(organizationId));
       // 07.13.1.1.1 (D-06, D-07): the bots' 6-hourly keep-alive and the daily token expiry pass. Workers and ticks
       // register here, before `core.jobs` starts (onReady).
       registerAccountPoolJobs(core);

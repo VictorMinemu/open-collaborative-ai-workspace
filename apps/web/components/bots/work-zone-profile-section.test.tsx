@@ -38,6 +38,7 @@ import {
   WorkZoneProfileEditor,
   WorkZoneProfileSection,
   withDefaultMode,
+  withDevice,
   withMaxMode,
 } from "./work-zone-profile-section";
 
@@ -896,5 +897,74 @@ describe("Largest file (07.17.1.1-09 Task 2)", () => {
     expect(input).toContain("w-full");
     expect(input).toContain("max-md:h-11");
     expect(input).not.toContain("placeholder:text-muted-foreground/70");
+  });
+});
+
+/**
+ * 07.18.1-14 (D-12, D-13): the runtime picker uses the same rule as Settings › Devices, over the server's
+ * `accountSources`. A runtime the pool serves is selectable without a sign-in on the device; an app too old for the
+ * pool says to update and is not selectable; without `accountSources` the device's own login decides (today).
+ */
+describe("the runtime picker and the account pool (07.18.1-14)", () => {
+  const POOL = { source: "pool", strategy: "failover", ready: 1 } as const;
+  // Codex not signed in, Claude Code signed in; only the pool can serve Codex.
+  const pooled = (codex: NonNullable<Device["accountSources"]>["codex"]) =>
+    device({
+      id: MAC,
+      name: "Ana's MacBook",
+      runtimes: [
+        { id: "claude-code", installed: true, version: "2.1.0", loggedIn: true },
+        { id: "codex", installed: true, version: "0.60.0", loggedIn: false },
+      ],
+      accountSources: { "claude-code": { source: "device_login" }, codex },
+    });
+  const choice = (d: Device, value: "claude-code" | "codex" = "claude-code") =>
+    renderToStaticMarkup(
+      <RuntimeChoice labelId="rt" value={value} device={d} disabled={false} onChange={() => {}} />,
+    );
+  const button = (html: string, r: string) =>
+    html.match(new RegExp(`<button[^>]*data-testid="work-zone-runtime-${r}"[^>]*>`))?.[0] ?? "";
+  const row = (html: string, r: string) => {
+    const start = html.indexOf(`data-testid="work-zone-runtime-${r}"`);
+    return text(html.slice(start, html.indexOf("</button>", start)));
+  };
+
+  it("not signed in, served by the pool: the Codex radio is enabled and a new draft can pick it", () => {
+    const d = pooled(POOL);
+    const html = choice(d);
+    expect(button(html, "codex")).not.toMatch(/\sdisabled=""/);
+    expect(row(html, "codex")).not.toContain("Not signed in");
+    const only = device({
+      id: MAC,
+      name: "Ana's MacBook",
+      runtimes: [{ id: "codex", installed: true, version: "0.60.0", loggedIn: false }],
+      accountSources: { "claude-code": { source: "device_login" }, codex: POOL },
+    });
+    expect(newDraft([only])?.runtime).toBe("codex");
+    const draft = newDraft([d]);
+    if (!draft) throw new Error("no draft");
+    expect(withDevice({ ...draft, runtime: "codex" }, d, []).runtime).toBe("codex");
+  });
+
+  it("update needed: disabled, with the update sentence", () => {
+    const html = choice(pooled({ source: "update_needed" }));
+    expect(button(html, "codex")).toMatch(/\sdisabled=""/);
+    expect(row(html, "codex")).toContain("Update OCW on this device to use the account pool");
+    expect(row(html, "codex")).not.toContain("Not signed in");
+  });
+
+  it("not signed in and no pool: disabled, Not signed in (today)", () => {
+    const html = choice(pooled({ source: "device_login" }));
+    expect(button(html, "codex")).toMatch(/\sdisabled=""/);
+    expect(row(html, "codex")).toContain("Not signed in");
+  });
+
+  it("without accountSources the device's own login decides, as before", () => {
+    const old = { ...pooled(POOL), accountSources: undefined };
+    const html = choice(old);
+    expect(button(html, "codex")).toMatch(/\sdisabled=""/);
+    expect(row(html, "codex")).toContain("Not signed in");
+    expect(button(html, "claude-code")).not.toMatch(/\sdisabled=""/);
+    expect(newDraft([old])?.runtime).toBe("claude-code");
   });
 });

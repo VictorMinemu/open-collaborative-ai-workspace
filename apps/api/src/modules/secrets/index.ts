@@ -44,7 +44,9 @@ export interface SecretsService {
        * `webhook_secret`: an inbound webhook endpoint's Standard Webhooks signing secret (Phase 07.6, D-02, D-07), AAD
        * `<orgId>:webhook_endpoint:<endpointId>`; only `automation/webhooks.ts` and `webhook-routes.ts` seal and open it.
        * `pool_token`: a Claude setup-token of the organization's account pool (Phase 07.18, PD-21, ADR-0044), AAD
-       * `<orgId>:account_pool:<accountId>`; only `account-pool/tokens.ts` seals and opens it.
+       * `<orgId>:account_pool:<accountId>`; only `account-pool/tokens.ts` seals and opens it. 07.18.1 (D-03): it also
+       * holds a `server_chatgpt` account's Sign in with ChatGPT token bundle, sealed only by `account-pool/tokens.ts`
+       * and opened there or by the shared serialized refresh (`refreshPlanTokenSerialized` with the pool AAD).
        */
       kind:
         | "user_model_credential"

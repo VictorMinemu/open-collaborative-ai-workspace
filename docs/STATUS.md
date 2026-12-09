@@ -675,3 +675,49 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   15-minute precision; imported months are history only (never rebuilt or reopened, no route on their lines); values
   typed to the HR agent reach the model provider (My HR › Profile does not); a manager in every group can edit those
   groups' ladders; no payslips, e-signature or document storage beyond receipt images.
+
+- **07.18.1 Model proxy for the account pool (Phase 07.18.1):** a device with Claude Code and Codex installed and
+  neither signed in runs Work Zone sessions on the organization's pool accounts. The CLIs talk to the API's model proxy,
+  which holds every account and attaches the session's account per request (ADR-0057, which supersedes six statements
+  of ADR-0044 without editing it).
+  - **Where:** the `model-proxy` API module (`/api/v1/model-proxy/anthropic/v1/messages`, `…/messages/count_tokens`,
+    `…/v1/models`, `HEAD …/api/hello`; `/api/v1/model-proxy/openai/v1/responses`, `…/v1/models`; any other path a 404
+    in the provider's envelope), fixed upstreams `https://api.anthropic.com` and `https://api.openai.com/v1` through
+    `lib/egress.ts` under a stream policy (headers and idle timeouts, no total deadline, no cap); body read as bytes
+    (32 MiB), forwarded unchanged, answers streamed back with `cache-control: no-store, no-transform`; the contracts
+    (`hello.modelProxy`, the `proxy` session account, `account.sources`, `server_chatgpt`, `update_needed`); one
+    additive migration (`model_proxy`: the `server_chatgpt` kind, `devices.model_proxy_version`, the `work_zone`
+    usage shape); Caddy's `proxy` profile excludes `/api/v1/model-proxy/*` from `encode`.
+  - **Credentials:** a 12 h EdDSA JWT (audience `ocw:model-proxy`, bound to organization, session, device and
+    runtime; a device-scoped `catalog` variant for model lists only), minted at send time, never stored, renewed
+    between turns under 4 h, re-checked on every request (live session on that device and runtime, device not revoked,
+    the resolver still allows `device.link`; otherwise a 401 in the provider's shape). Claude setup-tokens and the new
+    server-held ChatGPT accounts (`server_chatgpt`, added "For the Work Zone" through the server's Sign in with
+    ChatGPT, sealed per account, refreshed only by the server, kept alive daily) never reach an updated device. Claude
+    Code runs with `ANTHROPIC_AUTH_TOKEN` = the JWT, the base URL pinned in flag settings, subprocess scrub on and fast
+    mode off; the proxy appends the OAuth beta. Codex runs `app-server` with OpenAI's documented SIWC provider
+    overrides pointed at the proxy, the JWT only in a variable blanked for shell commands, no slot, no websockets.
+  - **Selection and failover:** the session's sticky account while usable, else `ensureAccount` (the 07.18 switch line
+    and `account_pool.*` audit unchanged). Plan limits (Anthropic's rejected unified rate limit, OpenAI's
+    `subscription_sharing_*` codes) and dead credentials are read server-side: before the first byte the same request
+    bytes go to the next account (at most 3 switches); after it the account is cooled and switched and the CLI's next
+    request moves on. A transient 429 passes through. The device sends no `session.account_limited` for proxied
+    sessions and the API ignores one.
+  - **Usage:** one `ai_usage_records` row (`kind = work_zone`) per upstream generation, attributed to the session, the
+    pool account and the running prompt's author, token counts from a tee of the stream. Bodies, prompts, headers and
+    SSE lines are never logged, stored or audited (Semgrep `ocw.model-proxy-content-logging`, `ocw.raw-egress`).
+  - **Device truth:** `GET /devices` returns `accountSources` and `modelProxy`; Settings › Devices, the new-session
+    dialog, the bot Work Zone profile, the bot proposal view and the desktop onboarding read them through one rule
+    (`runtimeAccountState`): "Org account pool", "Update OCW on this device to use the account pool", or the 07.18
+    sentences. Devices without `hello.modelProxy` keep the 07.18 path unchanged (the regression rule).
+  - **Tests:** contracts; the fake model as Anthropic under a setup-token and OpenAI under SIWC; the egress stream
+    policy; schema and RLS on real PostgreSQL; API integration (auth and refusals, Anthropic and OpenAI forwarding
+    byte for byte, server ChatGPT sign-in and refresh, failover before and after the first byte, usage, device
+    frames, account sources); daemon (Claude proxy environment, Codex proxy arguments, renewal, no credential on disk
+    or in shell environments); web units; `scripts/gate/proxy-check.mjs` step `model-proxy-route` and the `caddy
+    adapt` test for the encode exclusion.
+
+  Limits: A1 (a real setup-token accepted through the proxy) and A3 (a real Codex turn on a ChatGPT plan account) wait
+  for the owner's UAT; a turn longer than its credential's remaining time can fail mid-turn; no plan usage bars for
+  Work Zone ChatGPT accounts; fast mode off for pool sessions; bots do not use the proxy; the providers' terms risk is
+  the organization's (D-14, `CLAUDE_POOL_TERMS_NOTE`, docs/self-hosting/account-pool.md).

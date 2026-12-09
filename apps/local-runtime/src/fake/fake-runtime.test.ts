@@ -346,7 +346,7 @@ describe("FakeRuntime pool accounts (07.18 D-08 test seam)", () => {
     const cwd = tmp();
     const events: SessionEvent[] = [];
     const rt = new FakeRuntime("claude-code", 1);
-    expect(rt.capabilities.supportsAccounts).toEqual(["token", "device_slot"]);
+    expect(rt.capabilities.supportsAccounts).toEqual(["token", "device_slot", "proxy"]);
     await rt.start({ sessionId: "s1", cwd, permissionMode: "plan", account: account("B") }, (e) =>
       events.push(e),
     );
@@ -409,6 +409,52 @@ describe("FakeRuntime pool accounts (07.18 D-08 test seam)", () => {
       await rt.prompt("s1", { promptId: "p2", text: "go" });
       const second = await until(events, (e) => e.type === "prompt.completed" && e.promptId === "p2");
       expect(second).not.toHaveProperty("isError");
+      expect(signals).toHaveLength(1);
+    } finally {
+      if (prev === undefined) delete process.env.OCW_RUNTIME_FAKE_LIMIT_PREFIX;
+      else process.env.OCW_RUNTIME_FAKE_LIMIT_PREFIX = prev;
+    }
+  });
+
+  // 07.18.1 (D-09): the proxy owns limits for a proxied session, so the fake never reports one there.
+  it("runs a proxy account, names it, and never reports a limit for it", async () => {
+    const prev = process.env.OCW_RUNTIME_FAKE_LIMIT_PREFIX;
+    process.env.OCW_RUNTIME_FAKE_LIMIT_PREFIX = "limited-";
+    try {
+      const cwd = tmp();
+      const events: SessionEvent[] = [];
+      const signals: unknown[] = [];
+      const rt = new FakeRuntime("claude-code", 1);
+      expect(rt.capabilities.supportsAccounts).toContain("proxy");
+      const proxy = (label: string) => ({
+        kind: "proxy" as const,
+        ref: label,
+        label,
+        provider: "claude" as const,
+        token: ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", "c2ln"].join("."),
+        expiresAt: new Date(Date.now() + 12 * 3_600_000).toISOString(),
+        baseUrl: "https://ocw.example.com/api/v1/model-proxy/anthropic",
+      });
+      await rt.start(
+        {
+          sessionId: "s1",
+          cwd,
+          permissionMode: "plan",
+          account: proxy("limited-p"),
+          onAccountSignal: (sig) => signals.push(sig),
+        },
+        (e) => events.push(e),
+      );
+      await rt.prompt("s1", { promptId: "p1", text: "go" });
+      const done = await until(events, (e) => e.type === "prompt.completed");
+      expect(done).not.toHaveProperty("isError");
+      expect(answers(events)).toContain("(account: limited-p)");
+      expect(signals).toEqual([]);
+
+      // A token account with the prefix still reports its limit (07.18 unchanged).
+      await rt.useAccount("s1", account("limited-t"));
+      await rt.prompt("s1", { promptId: "p2", text: "go" });
+      await until(events, (e) => e.type === "prompt.completed" && e.promptId === "p2");
       expect(signals).toHaveLength(1);
     } finally {
       if (prev === undefined) delete process.env.OCW_RUNTIME_FAKE_LIMIT_PREFIX;

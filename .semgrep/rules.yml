@@ -105,7 +105,8 @@ rules:
       Outbound calls go through lib/egress.ts (ADR-0025): the connectors and keychain modules and the Agent Channel
       proxy routes call admin-, authorization-server- and model-chosen URLs, so a raw fetch, undici, http(s), tls or
       socket call would skip the public-only, IP-pinned egress guard (D-07, CONN-05). Use egressFor(env). In the
-      sandbox egress entrypoint (07.8 D-11) only proxy.ts opens sockets, after deciding with @ocw/egress-policy.
+      sandbox egress entrypoint (07.8 D-11) only proxy.ts opens sockets, after deciding with @ocw/egress-policy. The
+      model proxy (07.18.1 D-01) forwards to Anthropic and OpenAI only through egressFor(env) with the stream policy.
     pattern-either:
       - pattern: fetch(...)
       - pattern: globalThis.fetch(...)
@@ -127,6 +128,8 @@ rules:
         # 07.19 (D-07): FX sources through lib/egress.ts
         - /apps/api/src/modules/hr/
         - /apps/sandboxd/src/egress/
+        # 07.18.1 (D-01): the model proxy forwards only through lib/egress.ts
+        - /apps/api/src/modules/model-proxy/
       exclude:
         - "*.test.ts"
         # ADR-0029 (07.8-12): the sandbox-egress proxy is the one place that connects for a bot, to the address it
@@ -253,6 +256,50 @@ rules:
       exclude:
         - "*.test.ts"
         - "*.test.tsx"
+
+  - id: ocw.model-proxy-content-logging
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      The model proxy, and the server code that holds a pool account's ChatGPT bundle, never log a request or response
+      body, a header map, an SSE chunk or a credential (07.18.1 D-10, ADR-0057). Log ids, status codes and error names
+      only.
+    patterns:
+      - pattern-inside: $LOG.$LEVEL(...)
+      - metavariable-regex:
+          metavariable: $LEVEL
+          regex: ^(trace|debug|info|warn|error|fatal|log)$
+      - pattern-either:
+          - pattern: $X.body
+          - pattern: $X.rawBody
+          - pattern: $X.headers
+          - pattern: $X.raw
+          - pattern: $X.authorization
+          - pattern: $X.token
+          - pattern: $X.accessToken
+          - pattern: $X.refreshToken
+          - pattern: $X.idToken
+          - pattern: $X.setupToken
+          # A value named like content or a credential, as an argument, a property value or a shorthand property
+          # (`{ chunk }`), never a word inside a message string. A regex, not bare identifier patterns: Semgrep 1.178
+          # derives no prefilter from those and then breaks the SQL fixture's rule test (rules.sql).
+          - pattern-regex: '[({,:]\s*(?:chunk|line|data|bundle|bearer|credential)\s*(?=[,})])'
+    paths:
+      # Where provider traffic and proxy credentials pass: the API's model proxy and the daemon's launch wiring; and
+      # (review pool IN-03) where a ChatGPT token bundle is opened, refreshed, sealed or revoked: the server-held pool
+      # accounts' sign-in, refresher and keep-alive, the pool's sealing, and the shared refresher they reuse.
+      # Fixture: .semgrep/tests/model-proxy-content-logging.ts.
+      include:
+        - /apps/api/src/modules/model-proxy/
+        - /apps/api/src/modules/account-pool/server-chatgpt.ts
+        - /apps/api/src/modules/account-pool/chatgpt-server-sign-in.ts
+        - /apps/api/src/modules/account-pool/keepalive.ts
+        - /apps/api/src/modules/account-pool/tokens.ts
+        - /apps/api/src/modules/model-gateway/chatgpt-plan/credentials.ts
+        - /apps/local-runtime/src/claude/proxy-env.ts
+        - /apps/local-runtime/src/codex/proxy-args.ts
+      exclude:
+        - "*.test.ts"
 
   - id: ocw.bot-task-text-in-audit
     languages: [typescript]

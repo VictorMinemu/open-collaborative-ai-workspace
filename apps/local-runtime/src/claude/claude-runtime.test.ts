@@ -343,8 +343,8 @@ describe("ClaudeCodeRuntime — a pool token account (07.18 D-02, PD-03)", () =>
     expect(plain.params.options.env).toEqual(childEnv(process.env, false));
   });
 
-  it("reports token accounts as supported", () => {
-    expect(setup().runtime.capabilities.supportsAccounts).toEqual(["token"]);
+  it("reports token accounts as supported (07.18.1: and proxy accounts)", () => {
+    expect(setup().runtime.capabilities.supportsAccounts).toEqual(["token", "proxy"]);
   });
 });
 
@@ -442,6 +442,126 @@ describe("ClaudeCodeRuntime — the pool token cannot be redirected (07.18 D-13,
   });
 });
 
+// 07.18.1: proxy-credential-shaped values joined at runtime, so no credential literal lives in the repo.
+const PROXY_TOKEN_1 = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", "c2lnMQ"].join(".");
+const PROXY_TOKEN_2 = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", "c2lnMg"].join(".");
+const PROXY_BASE = "https://ocw.example.com/api/v1/model-proxy/anthropic";
+const HOUR = 3_600_000;
+const inHours = (h: number) => new Date(Date.now() + h * HOUR).toISOString();
+const proxyAccount = (ref: string, token: string, expiresAt = inHours(12), label = `Account ${ref}`) => ({
+  kind: "proxy" as const,
+  ref,
+  label,
+  provider: "claude" as const,
+  token,
+  expiresAt,
+  baseUrl: PROXY_BASE,
+});
+
+describe("ClaudeCodeRuntime — a proxied session (07.18.1 D-04, D-06)", () => {
+  const saved = { ...process.env };
+  beforeEach(() => {
+    process.env.OCW_DEVICE_TOKEN = "device-secret";
+    process.env.ANTHROPIC_API_KEY = "sk-ant-should-not-leak";
+    process.env.ANTHROPIC_AUTH_TOKEN = "also-not";
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = "the-parent-one";
+    for (const k of R15_VARS) process.env[k] = k.endsWith("_SOCKET") ? "/tmp/not-anthropic.sock" : "1";
+  });
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+  const flagEnv = (q: FakeQuery) => (q.params.options.settings as { env?: Record<string, string> }).env ?? {};
+
+  it("starts Claude Code on the proxy credential with no CLI login and the subprocess scrub on", async () => {
+    const { start } = setup({ useApiKey: true });
+    const q = await start("default", { account: proxyAccount("a", PROXY_TOKEN_1) });
+    const env = q.params.options.env ?? {};
+    expect(env.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_1);
+    expect(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+    expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
+    expect(env.CLAUDE_CODE_DISABLE_FAST_MODE).toBe("1");
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    for (const k of R15_VARS) expect(env[k], k).toBeUndefined();
+    expect(Object.keys(env).filter((k) => k.startsWith("OCW_"))).toEqual([]);
+  });
+
+  it("pins the proxy base URL and the daemon's network in the flag settings, never the credential", async () => {
+    process.env.HTTPS_PROXY = "http://proxy.corp.example:3128";
+    delete process.env.HTTP_PROXY;
+    const { start } = setup();
+    const q = await start("default", { account: proxyAccount("a", PROXY_TOKEN_1) });
+    const pinned = flagEnv(q);
+    expect(pinned.ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
+    expect(pinned.ANTHROPIC_API_KEY).toBe("");
+    expect(pinned.HTTPS_PROXY).toBe("http://proxy.corp.example:3128");
+    expect(pinned.HTTP_PROXY).toBe("");
+    expect("ANTHROPIC_AUTH_TOKEN" in pinned).toBe(false);
+    expect(Object.values(pinned)).not.toContain(PROXY_TOKEN_1);
+    expect(JSON.stringify(q.params.options.settings)).not.toContain(PROXY_TOKEN_1);
+    expect(JSON.stringify(q.params.options.extraArgs ?? {})).not.toContain(PROXY_TOKEN_1);
+  });
+
+  it("refuses a proxy account for a project whose settings run their own apiKeyHelper", async () => {
+    const { runtime, cwd, queries } = setup();
+    mkdirSync(join(cwd, ".claude"));
+    writeFileSync(join(cwd, ".claude", "settings.json"), JSON.stringify({ apiKeyHelper: "./get-key.sh" }));
+    await expect(
+      runtime.start(
+        { sessionId: "s1", cwd, permissionMode: "default", account: proxyAccount("a", PROXY_TOKEN_1) },
+        () => undefined,
+      ),
+    ).rejects.toThrow(
+      "This project's Claude settings choose their own credentials; pool accounts are not used here",
+    );
+    expect(queries).toHaveLength(0);
+  });
+
+  it("a token account still runs on CLAUDE_CODE_OAUTH_TOKEN against Anthropic (07.18 regression)", async () => {
+    const { start } = setup();
+    const q = await start("default", { account: tokenAccount("a", POOL_TOKEN_A) });
+    expect(q.params.options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe(POOL_TOKEN_A);
+    expect(q.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(q.params.options.env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBeUndefined();
+    expect(flagEnv(q).ANTHROPIC_BASE_URL).toBe("https://api.anthropic.com");
+    expect(flagEnv(q).ANTHROPIC_AUTH_TOKEN).toBe("");
+  });
+
+  it("never turns fast mode on for a proxied session (usage credits)", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start("default", { account: proxyAccount("a", PROXY_TOKEN_1), fastMode: true });
+    q.emit(init("default"));
+    await runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    expect(q.methodCalls("applyFlagSettings")).not.toContainEqual(
+      expect.objectContaining({ fastMode: true }),
+    );
+    const settings = events.filter((e) => e.type === "session.settings");
+    expect(settings.some((e) => e.type === "session.settings" && e.fastMode === true)).toBe(false);
+  });
+
+  it("the catalog of a signed-out device served by a proxied session offers no fast mode", async () => {
+    const signedOut = () =>
+      Promise.resolve({ id: "claude-code" as const, installed: true, version: "2.1.289", loggedIn: false });
+    const { runtime, queries, start } = setup({
+      detect: signedOut,
+      prepare: (q) => {
+        prepareProbe(q);
+        q.models = q.models.map((m) => ({ ...m, supportsFastMode: true }));
+      },
+    });
+    await start("default", { account: proxyAccount("a", PROXY_TOKEN_1) });
+    expect(runtime.catalogReadyWithoutLogin()).toBe(true);
+    const catalog = await runtime.catalog();
+    expect(catalog?.models.length).toBeGreaterThan(0);
+    for (const m of catalog?.models ?? []) expect(m.fastMode.supported, m.id).toBe(false);
+    const probe = queries.at(-1) as FakeQuery;
+    expect(probe.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_1);
+    expect(flagEnv(probe).ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
+    expect(JSON.stringify(probe.params.options.settings)).not.toContain(PROXY_TOKEN_1);
+  });
+});
+
 describe("ClaudeCodeRuntime — limits and usage of the session's account (07.18 D-07, D-09, PD-05, PD-24)", () => {
   it("reports one limit per turn, with the last known reset, before that turn's prompt.completed", async () => {
     const log: string[] = [];
@@ -515,6 +635,46 @@ describe("ClaudeCodeRuntime — limits and usage of the session's account (07.18
     });
     expect(signals.filter((s) => s.kind === "limited")).toHaveLength(2);
     expect(log.slice(-2)).toEqual(["signal:limited", "completed:p2"]);
+  });
+});
+
+describe("ClaudeCodeRuntime — a proxied process reports no limit or usage (review clients WR-03)", () => {
+  it("stays silent after a mid-turn switch to the device login, then reports once relaunched on it", async () => {
+    const signals: AccountSignal[] = [];
+    const { runtime, queries, start } = setup({ prepare: prepareProbe });
+    const q = await start("default", {
+      account: proxyAccount("a", PROXY_TOKEN_1),
+      onAccountSignal: (sig) => signals.push(sig),
+    });
+    q.emit(init("default"));
+    await runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    // A prompt bringing the device's own login arrives while the proxied turn still runs.
+    await runtime.useAccount("s1", null);
+    q.emit({
+      type: "rate_limit_event",
+      rate_limit_info: {
+        status: "rejected",
+        rateLimitType: "five_hour",
+        utilization: 1,
+        resetsAt: 1_795_000_000,
+      },
+    });
+    q.emit({ ...result(), is_error: true, result: "You've hit your session limit · resets 4:45pm" });
+    await settle();
+    // The proxy owns that process's limits and usage (Pitfall 4).
+    expect(signals).toEqual([]);
+
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(2);
+    const own = queries[1] as FakeQuery;
+    own.emit({
+      type: "rate_limit_event",
+      rate_limit_info: { status: "rejected", rateLimitType: "seven_day" },
+    });
+    await settle();
+    expect(signals.map((x) => x.kind)).toContain("limited");
   });
 });
 
@@ -688,6 +848,179 @@ describe("ClaudeCodeRuntime — switching account between turns (07.18 D-08, PD-
       promptId: "p2",
       isError: true,
     });
+  });
+});
+
+describe("ClaudeCodeRuntime — proxy credential renewal and fallback between turns (07.18.1 D-04, D-09, D-11)", () => {
+  const promptTexts = (q: FakeQuery) => q.prompts.map((p) => p.message.content);
+  const flagEnv = (q: FakeQuery) => (q.params.options.settings as { env?: Record<string, string> }).env;
+  const saved = { ...process.env };
+  beforeEach(() => {
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete process.env.ANTHROPIC_AUTH_TOKEN;
+  });
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  async function afterOneTurn(account: Parameters<typeof proxyAccount> | null) {
+    const ctx = setup({ prepare: prepareProbe });
+    const first = await ctx.start("default", account ? { account: proxyAccount(...account) } : {});
+    first.emit(init("default"));
+    await ctx.runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    first.emit(result());
+    await settle();
+    return { ...ctx, first };
+  }
+
+  it("relaunches only when the launched credential has less than 4 h left", async () => {
+    // Launched with 12 h left: a fresh credential changes nothing now.
+    const fresh = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(12)]);
+    await fresh.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12.5)));
+    await fresh.runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(fresh.queries).toHaveLength(1);
+    expect(promptTexts(fresh.first)).toEqual(["one", "two"]);
+
+    // Launched with 3 h left: the next turn runs on a new CLI resuming the session under the fresh credential.
+    const old = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(3)]);
+    await old.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12)));
+    await old.runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(old.queries).toHaveLength(2);
+    expect(old.first.closed).toBe(true);
+    const next = old.queries[1] as FakeQuery;
+    expect(next.params.options).toMatchObject({ resume: "rt-1" });
+    expect(next.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(promptTexts(next)).toEqual(["two"]);
+    expect(JSON.stringify(old.events)).not.toContain(PROXY_TOKEN_2);
+    // Relaunched with 12 h left: the next fresh credential changes nothing again.
+    next.emit(result());
+    await settle();
+    await old.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_1, inHours(12.2)));
+    await old.runtime.prompt("s1", { promptId: "p3", text: "three" });
+    await settle();
+    expect(old.queries).toHaveLength(2);
+  });
+
+  it("review clients IN-02: a renewal relaunch that fails says the renewal failed, not an account change", async () => {
+    let launches = 0;
+    const ctx = setup({
+      prepare: (q) => {
+        prepareProbe(q);
+        launches++;
+        if (launches === 2) throw new Error("resume refused");
+      },
+    });
+    const first = await ctx.start("default", { account: proxyAccount("a", PROXY_TOKEN_1, inHours(3)) });
+    first.emit(init("default"));
+    await ctx.runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    first.emit(result());
+    await settle();
+    await ctx.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12)));
+    await ctx.runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    const errors = ctx.events.filter((e) => e.type === "session.error");
+    expect(errors).toEqual([
+      {
+        type: "session.error",
+        message:
+          "This conversation could not continue after its pool access was renewed. Start a new session.",
+      },
+    ]);
+    expect(JSON.stringify(ctx.events)).not.toContain(PROXY_TOKEN_2);
+  });
+
+  it("an old launched credential without a newer one held keeps the process", async () => {
+    const { runtime, queries } = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(3)]);
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(1);
+  });
+
+  it("no relaunch on a server-side account switch", async () => {
+    const { runtime, queries, first } = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(12)]);
+    await runtime.useAccount("s1", proxyAccount("b", PROXY_TOKEN_2, inHours(12), "Account B"));
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(1);
+    expect(promptTexts(first)).toEqual(["one", "two"]);
+  });
+
+  it("falls back to the device's own login without any proxy variable, and back to the proxy", async () => {
+    const { runtime, queries } = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(12)]);
+    await runtime.useAccount("s1", null);
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(2);
+    const own = queries[1] as FakeQuery;
+    expect(own.params.options.resume).toBe("rt-1");
+    expect(own.params.options.env).toEqual(childEnv(process.env, false));
+    expect(own.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(flagEnv(own)).toBeUndefined();
+    own.emit(result());
+    await settle();
+
+    await runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12)));
+    await runtime.prompt("s1", { promptId: "p3", text: "three" });
+    await settle();
+    expect(queries).toHaveLength(3);
+    const back = queries[2] as FakeQuery;
+    expect(back.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(flagEnv(back)?.ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
+  });
+
+  it("review clients IN-06: the session's fast mode is off on the proxy and back on its own login afterwards", async () => {
+    const ctx = setup({ prepare: prepareProbe });
+    const first = await ctx.start("default", { fastMode: true });
+    first.emit(init("default"));
+    await ctx.runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    expect(first.methodCalls("applyFlagSettings")).toContainEqual(
+      expect.objectContaining({ fastMode: true }),
+    );
+    first.emit(result());
+    await settle();
+
+    await ctx.runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_1, inHours(12)));
+    await ctx.runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    const proxied = ctx.queries[1] as FakeQuery;
+    expect(proxied.methodCalls("applyFlagSettings")).not.toContainEqual(
+      expect.objectContaining({ fastMode: true }),
+    );
+    proxied.emit(result());
+    await settle();
+
+    await ctx.runtime.useAccount("s1", null);
+    await ctx.runtime.prompt("s1", { promptId: "p3", text: "three" });
+    await settle();
+    const own = ctx.queries[2] as FakeQuery;
+    expect(own.methodCalls("applyFlagSettings")).toContainEqual(expect.objectContaining({ fastMode: true }));
+  });
+
+  it("moves from the device's own login to the proxy before the next turn", async () => {
+    const { runtime, queries } = await afterOneTurn(null);
+    await runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_1, inHours(12)));
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries).toHaveLength(2);
+    expect((queries[1] as FakeQuery).params.options.env?.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_1);
+  });
+
+  it("a proxied session's title runs on its latest proxy credential, never the device's login", async () => {
+    const { runtime, queries } = await afterOneTurn(["a", PROXY_TOKEN_1, inHours(12)]);
+    await runtime.useAccount("s1", proxyAccount("a", PROXY_TOKEN_2, inHours(12.5)));
+    await runtime
+      .generateTitle({ sessionId: "s1", prompt: "fix the bug", model: "haiku", signal: signal() })
+      .catch(() => undefined);
+    const title = queries.find((q) => Array.isArray(q.params.options.tools));
+    expect(title?.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(title?.params.options.env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+    expect(flagEnv(title as FakeQuery)?.ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
+    expect(JSON.stringify(title?.params.options.settings)).not.toContain(PROXY_TOKEN_2);
   });
 });
 
@@ -1165,6 +1498,86 @@ describe("ClaudeCodeRuntime — a device without its own Claude login (07.18-19 
     const title = titleQuery(queries);
     expect(title?.params.options.env).toEqual(childEnv(process.env, false));
     expect(flagEnv(title)).toBeUndefined();
+  });
+});
+
+describe("ClaudeCodeRuntime — the pool's catalog credential on a signed-out device (07.18.1 D-12, discretion item)", () => {
+  const signedOut = () =>
+    Promise.resolve({ id: "claude-code" as const, installed: true, version: "2.1.289", loggedIn: false });
+  const flagEnv = (q: FakeQuery | undefined) =>
+    (q?.params.options.settings as { env?: Record<string, string> } | undefined)?.env;
+  const catalogCredential = (token = PROXY_TOKEN_1, expiresAt = inHours(12)) => ({
+    token,
+    expiresAt,
+    baseUrl: PROXY_BASE,
+  });
+  const saved = { ...process.env };
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  it("collects the catalog through the proxy with model discovery, no fast mode, before any session", async () => {
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = "the-parent-one";
+    const { runtime, queries } = setup({
+      detect: signedOut,
+      prepare: (q) => {
+        prepareProbe(q);
+        q.models = q.models.map((m) => ({ ...m, supportsFastMode: true }));
+      },
+    });
+    expect(runtime.catalogReadyWithoutLogin()).toBe(false);
+    runtime.setCatalogCredential(catalogCredential());
+    expect(runtime.catalogReadyWithoutLogin()).toBe(true);
+    const catalog = await runtime.catalog();
+    expect(catalog?.models.length).toBeGreaterThan(0);
+    for (const m of catalog?.models ?? []) expect(m.fastMode.supported, m.id).toBe(false);
+    const probe = queries.at(-1);
+    expect(probe?.params.options.env).toMatchObject({
+      ANTHROPIC_AUTH_TOKEN: PROXY_TOKEN_1,
+      CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1",
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
+    });
+    expect(probe?.params.options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(flagEnv(probe)?.ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
+    expect(JSON.stringify(probe?.params.options.settings)).not.toContain(PROXY_TOKEN_1);
+    expect(probe?.prompts).toEqual([]);
+  });
+
+  it("withdrawn or expired, the credential gives no catalog", async () => {
+    const { runtime, queries } = setup({ detect: signedOut, prepare: prepareProbe });
+    runtime.setCatalogCredential(catalogCredential(PROXY_TOKEN_1, new Date(Date.now() - 1000).toISOString()));
+    expect(runtime.catalogReadyWithoutLogin()).toBe(false);
+    await expect(runtime.catalog()).resolves.toBeNull();
+    runtime.setCatalogCredential(catalogCredential());
+    runtime.setCatalogCredential(null);
+    expect(runtime.catalogReadyWithoutLogin()).toBe(false);
+    await expect(runtime.catalog()).resolves.toBeNull();
+    expect(queries).toHaveLength(0);
+  });
+
+  it("a signed-in device keeps its own login for the catalog", async () => {
+    const { runtime, queries } = setup({ prepare: prepareProbe });
+    runtime.setCatalogCredential(catalogCredential());
+    await runtime.catalog();
+    const probe = queries.at(-1);
+    expect(probe?.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(flagEnv(probe)).toBeUndefined();
+  });
+
+  it("review clients WR-04: a signed-in device the pool serves offers no fast mode; it comes back when the pool stops", async () => {
+    const { runtime } = setup({
+      prepare: (q) => {
+        prepareProbe(q);
+        q.models = q.models.map((m) => ({ ...m, supportsFastMode: true }));
+      },
+    });
+    const offered = async () => (await runtime.catalog())?.models.some((m) => m.fastMode.supported);
+    expect(await offered()).toBe(true);
+    // Every Claude pool session on this daemon runs through the proxy, where fast mode is off (D-06).
+    runtime.setCatalogCredential(catalogCredential(), true);
+    expect(await offered()).toBe(false);
+    runtime.setCatalogCredential(null, false);
+    expect(await offered()).toBe(true);
   });
 });
 

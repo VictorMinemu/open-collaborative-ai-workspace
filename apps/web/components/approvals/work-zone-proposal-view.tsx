@@ -1,6 +1,16 @@
 "use client";
 
-import type { Device, WorkZoneProposalView as WorkZoneProposal, WorkZoneStartBlock } from "@ocw/contracts";
+import {
+  type Device,
+  NO_POOL_ACCOUNT_TEXT,
+  ORG_ACCOUNT_POOL_TEXT,
+  type RuntimeAccountState,
+  runtimeAccountState,
+  runtimeCanStart,
+  UPDATE_FOR_POOL_TEXT,
+  type WorkZoneProposalView as WorkZoneProposal,
+  type WorkZoneStartBlock,
+} from "@ocw/contracts";
 import { FolderGit2, FolderX, Info, Laptop, type LucideIcon, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { permissionModeMeta } from "@/components/work-zone/meta";
@@ -20,23 +30,51 @@ export const PROPOSAL_MODE = permissionModeMeta("default");
 const MODE_HINT = "asks before edits and commands";
 
 /** What the device cell says right now (UI-SPEC "Device cell"). */
-export type DeviceStateKind = "online" | "offline" | "signed_out" | "not_shared";
+export type DeviceStateKind =
+  | "online"
+  | "offline"
+  | "signed_out"
+  | "update_needed"
+  | "no_account"
+  | "not_shared";
+
+type LiveDevice = Pick<Device, "status" | "runtimes" | "accountSources">;
+
+/**
+ * Where the proposal's runtime would get its account on the live device (07.18.1 D-12): the same rule as Settings ›
+ * Devices, over the server's `accountSources`; without them (an older API), the device's own login. Null when the
+ * viewer's device list does not know the device.
+ */
+export function runtimeAccountOf(
+  view: Pick<WorkZoneProposal, "runtime">,
+  live: LiveDevice | null | undefined,
+): RuntimeAccountState | null {
+  if (!live) return null;
+  return runtimeAccountState(
+    live.runtimes.find((r) => r.id === view.runtime.id),
+    live.accountSources?.[view.runtime.id],
+  );
+}
 
 /**
  * The device's state for this proposal, live when the viewer's device list knows it: not shared (the view says the
- * person may no longer use it, or it left their list), offline, the runtime signed out, or online.
+ * person may no longer use it, or it left their list), offline, the runtime unavailable (signed out, only an OCW
+ * update away from the org pool, or no pool account ready with no fallback), or online. A runtime the org pool serves is online without a sign-in (D-12).
  */
 export function deviceStateOf(
   view: Pick<WorkZoneProposal, "device" | "runtime">,
-  live: Pick<Device, "status" | "runtimes"> | null | undefined,
+  live: LiveDevice | null | undefined,
   listed: boolean,
 ): DeviceStateKind {
   if (!view.device.usable || (listed && !live)) return "not_shared";
   const online = live ? live.status === "online" : view.device.online;
   if (!online) return "offline";
-  const rt = live?.runtimes.find((r) => r.id === view.runtime.id);
-  const available = live ? rt?.installed === true && rt.loggedIn === true : view.runtime.available;
-  return available ? "online" : "signed_out";
+  const account = runtimeAccountOf(view, live);
+  if (account === null) return view.runtime.available ? "online" : "signed_out";
+  if (account === "update_needed") return "update_needed";
+  // Review clients WR-05 (D-13): no pool account is ready and the policy allows no fallback to the device's login.
+  if (account === "no_account") return "no_account";
+  return runtimeCanStart(account) ? "online" : "signed_out";
 }
 
 /**
@@ -54,7 +92,9 @@ export function liveStartBlock(
   if (device === "not_shared" || view.startBlocked === "device_not_shared") return "device_not_shared";
   if (view.startBlocked === "not_in_project") return "not_in_project";
   if (device === "offline") return "device_offline";
-  if (device === "signed_out") return "runtime_unavailable";
+  if (device === "signed_out" || device === "update_needed" || device === "no_account") {
+    return "runtime_unavailable";
+  }
   return null;
 }
 
@@ -62,11 +102,15 @@ export function liveStartBlock(
 export function startBlockedText(
   block: WorkZoneStartBlock,
   view: Pick<WorkZoneProposal, "device" | "runtime" | "project">,
+  device?: DeviceStateKind | null,
 ): string {
   switch (block) {
     case "device_offline":
       return `${view.device.name} is offline. You can start it when the device is back.`;
     case "runtime_unavailable":
+      // 07.18.1 (D-13): only an OCW update stands between this device and the org pool.
+      if (device === "update_needed") return UPDATE_FOR_POOL_TEXT;
+      if (device === "no_account") return NO_POOL_ACCOUNT_TEXT;
       return `${view.runtime.label} isn't signed in on ${view.device.name}.`;
     case "device_not_shared":
       return `You can no longer use ${view.device.name}.`;
@@ -106,6 +150,8 @@ const DEVICE_TEXT: Record<DeviceStateKind, (runtime: string) => string> = {
   online: () => "Online",
   offline: () => "Offline",
   signed_out: (runtime) => `${runtime} isn't signed in`,
+  update_needed: () => UPDATE_FOR_POOL_TEXT,
+  no_account: () => NO_POOL_ACCOUNT_TEXT,
   not_shared: () => "Not shared with you any more",
 };
 
@@ -128,7 +174,8 @@ export function DeviceState({
       data-state={state}
       className={cn(
         "inline-flex min-w-0 items-center gap-1.5",
-        state === "signed_out" && "text-amber-800 dark:text-amber-300",
+        (state === "signed_out" || state === "update_needed" || state === "no_account") &&
+          "text-amber-800 dark:text-amber-300",
         state === "not_shared" && "text-red-700 dark:text-red-400",
         className,
       )}
@@ -192,7 +239,16 @@ const SECTION_TITLE = "font-semibold text-muted-foreground text-xs uppercase tra
  * text (untrusted model output): `UntrustedText`, so text nodes with its whitespace kept, revealed invisible characters
  * as chips, never Markdown, HTML or links (T-07.5-12-01, T-07.5-13-01).
  */
-export function WorkZoneProposalView({ view, device }: { view: WorkZoneProposal; device: DeviceStateKind }) {
+export function WorkZoneProposalView({
+  view,
+  device,
+  account,
+}: {
+  view: WorkZoneProposal;
+  device: DeviceStateKind;
+  /** Where the runtime gets its account on the live device (`runtimeAccountOf`); absent = unknown. */
+  account?: RuntimeAccountState | null;
+}) {
   const bot = view.agent.displayName;
   const Mode = PROPOSAL_MODE?.icon;
   return (
@@ -231,6 +287,12 @@ export function WorkZoneProposalView({ view, device }: { view: WorkZoneProposal;
           detail={
             device === "signed_out" ? (
               <span className="text-amber-800 dark:text-amber-300">isn't signed in</span>
+            ) : device === "update_needed" ? (
+              <span className="text-amber-800 dark:text-amber-300">{UPDATE_FOR_POOL_TEXT}</span>
+            ) : device === "no_account" ? (
+              <span className="text-amber-800 dark:text-amber-300">{NO_POOL_ACCOUNT_TEXT}</span>
+            ) : account === "pool" ? (
+              ORG_ACCOUNT_POOL_TEXT
             ) : (
               "signed in"
             )

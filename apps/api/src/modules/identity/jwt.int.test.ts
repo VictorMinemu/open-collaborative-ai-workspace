@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MODEL_PROXY_TOKEN_AUDIENCE, MODEL_PROXY_TOKEN_TTL_SECONDS } from "@ocw/contracts";
 import { decodeJwt, decodeProtectedHeader } from "jose";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -55,6 +56,97 @@ const craft = async (claims: Record<string, unknown>) => {
   const { token } = await stack.built.core.identity.auth.api.signJWT({ body: { payload: claims } });
   return token;
 };
+
+/** 07.18.1 (D-04, T-07.18.1-07-03): a model-proxy credential for one session on one device. */
+const proxyInput = (overrides: Record<string, unknown> = {}) => ({
+  use: "session" as const,
+  subject: randomUUID(),
+  deviceId: randomUUID(),
+  organizationId: orgId,
+  runtime: "claude-code" as const,
+  ...overrides,
+});
+
+describe("model-proxy JWTs are their own credential class (07.18.1 D-04)", () => {
+  it("signs a 12-hour model-proxy token whose strict claims bind session, device, organization and runtime", async () => {
+    const { identity } = stack.built.core;
+    const input = proxyInput();
+    const before = Date.now();
+    const proxy = await identity.signModelProxyToken(input);
+    const decoded = decodeJwt(proxy.token);
+    expect(decoded.aud).toBe(MODEL_PROXY_TOKEN_AUDIENCE);
+    expect(decoded.exp! - decoded.iat!).toBe(MODEL_PROXY_TOKEN_TTL_SECONDS);
+    expect(decodeProtectedHeader(proxy.token).alg).toBe("EdDSA");
+    const ttl = new Date(proxy.expiresAt).getTime() - before;
+    expect(ttl).toBeGreaterThan((MODEL_PROXY_TOKEN_TTL_SECONDS - 5) * 1000);
+    expect(ttl).toBeLessThanOrEqual((MODEL_PROXY_TOKEN_TTL_SECONDS + 1) * 1000);
+    expect(await identity.verifyModelProxyToken(proxy.token)).toMatchObject({
+      use: "session",
+      sub: input.subject,
+      dev: input.deviceId,
+      org: orgId,
+      rt: "claude-code",
+      typ: "model_proxy",
+    });
+    // Two credentials for the same session are never the same string (renewal, D-04).
+    const again = await identity.signModelProxyToken(input);
+    expect(again.token).not.toBe(proxy.token);
+    expect(decodeJwt(again.token).jti).not.toBe(decoded.jti);
+  });
+
+  it("a model-proxy token is never a device or user token, and neither is ever a model-proxy token", async () => {
+    const { identity } = stack.built.core;
+    const proxy = await identity.signModelProxyToken(proxyInput());
+    expect(await identity.verifyDeviceAccessToken(proxy.token)).toBeNull();
+    expect(await identity.verifyAccessToken(proxy.token)).toBeNull();
+    expect((await admin.request("GET", "/api/v1/me", undefined, bearer(proxy.token))).status).toBe(401);
+
+    const device = await identity.signDeviceAccessToken({ deviceId: randomUUID(), organizationId: orgId });
+    expect(await identity.verifyModelProxyToken(device.token)).toBeNull();
+    expect(await identity.verifyModelProxyToken(await admin.token())).toBeNull();
+
+    // The model-proxy audience on a token without the model-proxy claims (typ, dev, rt, use, jti) never parses.
+    const crafted = await craft({
+      sub: randomUUID(),
+      org: orgId,
+      typ: "device",
+      aud: MODEL_PROXY_TOKEN_AUDIENCE,
+      iss: decodeJwt(proxy.token).iss,
+      iat: nowSeconds(),
+      exp: nowSeconds() + 300,
+    });
+    expect(await identity.verifyModelProxyToken(crafted)).toBeNull();
+  });
+
+  it("an expired or tampered model-proxy token is refused; a catalog token names its device", async () => {
+    const { identity } = stack.built.core;
+    // Signed by a token service whose clock is one TTL and a minute behind: already expired for the verifier.
+    const late = createTokenService({
+      auth: identity.auth,
+      env: stack.env,
+      now: () => Date.now() - (MODEL_PROXY_TOKEN_TTL_SECONDS + 60) * 1000,
+    });
+    const expired = await late.signModelProxyToken(proxyInput());
+    expect(decodeJwt(expired.token).exp! * 1000).toBeLessThan(Date.now());
+    expect(await identity.verifyModelProxyToken(expired.token)).toBeNull();
+
+    const valid = await identity.signModelProxyToken(proxyInput());
+    const tampered = `${valid.token.slice(0, -2)}${valid.token.at(-2) === "A" ? "B" : "A"}${valid.token.slice(-1)}`;
+    expect(await identity.verifyModelProxyToken(tampered)).toBeNull();
+    expect(await identity.verifyModelProxyToken(valid.token)).not.toBeNull();
+
+    const deviceId = randomUUID();
+    const catalog = await identity.signModelProxyToken(
+      proxyInput({ use: "catalog", subject: deviceId, deviceId, runtime: "codex" }),
+    );
+    expect(await identity.verifyModelProxyToken(catalog.token)).toMatchObject({
+      use: "catalog",
+      sub: deviceId,
+      dev: deviceId,
+      rt: "codex",
+    });
+  });
+});
 
 describe("Bearer access JWTs on REST (AUTH-06, D-01)", () => {
   it("every user route accepts Authorization: Bearer <jwt> without a cookie; audit rows carry the JWT's sid", async () => {

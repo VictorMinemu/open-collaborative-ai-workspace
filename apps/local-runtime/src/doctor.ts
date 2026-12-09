@@ -11,6 +11,8 @@ import { stat } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import {
+  AccountPoolPreview,
+  type AccountSourcePreview,
   compatibilityOf,
   RUNTIME_COMPATIBILITY_MANIFEST,
   RUNTIME_ROUTES,
@@ -20,6 +22,9 @@ import {
   type RuntimeInfo,
   RuntimeUpdatesLevel,
   type RuntimeUpdatesLevelSource,
+  runtimeAccountState,
+  runtimeAccountStateText,
+  runtimeCanStart,
 } from "@ocw/contracts";
 import { z } from "zod";
 import {
@@ -137,6 +142,9 @@ export const DaemonStatusView = z.object({
     })
     .loose()
     .optional(),
+  /** 07.18.1 (D-12): what serves each runtime on this device, as the server told the daemon (absent before 07.18.1). */
+  // Review clients IN-03: a value from a daemon of another build drops only the sources (as the desktop app does).
+  accountSources: AccountPoolPreview.optional().catch(undefined),
   sessions: z.array(z.unknown()).default([]),
 });
 export type DaemonStatusView = z.infer<typeof DaemonStatusView>;
@@ -281,6 +289,8 @@ interface Context {
   service: () => Promise<ServiceStatus>;
   serviceEnv: () => Promise<ServiceEnvSummary>;
   runtime: (id: RuntimeId) => Promise<RuntimeInfo>;
+  /** 07.18.1 (D-12): the server's answer for this runtime, from a running daemon; undefined without one. */
+  accountSource: (id: RuntimeId) => Promise<AccountSourcePreview | undefined>;
   compatibility: (id: RuntimeId, info: RuntimeInfo) => Promise<RuntimeCompatibility>;
   signIn: () => Promise<SignInAccount>;
   selfUpdateMarker: () => Promise<SelfUpdateMarker | null>;
@@ -301,6 +311,8 @@ function createContext(deps: DoctorDeps): Context {
       status.runtimes.find((r) => r.id === id) ?? { id, installed: false, version: null, loggedIn: false }
     );
   };
+  const accountSource = async (id: RuntimeId): Promise<AccountSourcePreview | undefined> =>
+    (await daemon().catch(() => null))?.accountSources?.[id];
   const compatibility = async (id: RuntimeId, info: RuntimeInfo): Promise<RuntimeCompatibility> => {
     const status = await daemon().catch(() => null);
     const reported = status?.runtimeUpdates?.runtimes.find((r) => r.runtime === id)?.installedCompatibility;
@@ -326,6 +338,7 @@ function createContext(deps: DoctorDeps): Context {
     service,
     serviceEnv: once(deps.serviceEnv),
     runtime,
+    accountSource,
     compatibility,
     signIn,
     selfUpdateMarker: once(deps.selfUpdateMarker),
@@ -605,7 +618,23 @@ async function checkCodingRuntime(ctx: Context, id: RuntimeId): Promise<Finding>
   }
   const signInLine =
     id === "claude-code" ? claudeSignInLine(account, prefix) : codexSignInLine(account, prefix);
-  if (!info.loggedIn) {
+  // 07.18.1 (D-12, D-13): the same rule as every device surface; the pool serving this runtime needs no sign-in here.
+  const state = runtimeAccountState(info, await ctx.accountSource(id));
+  if (state === "update_needed") {
+    return warn(
+      `${label} ${version}: ${runtimeAccountStateText(state)}`,
+      "Install the latest OCW for this device (the install command in Settings › Devices), then restart the runtime",
+    );
+  }
+  // Review clients IN-04: no pool account is ready and the policy allows no fallback: a start would be refused, even
+  // with the device's own login signed in.
+  if (state === "no_account") {
+    return warn(
+      `${label} ${version}: ${runtimeAccountStateText(state)}`,
+      "An admin adds or reconnects an account in Settings › Account pool, or allows the device's own login as fallback",
+    );
+  }
+  if (!info.loggedIn && state !== "pool") {
     // RESEARCH A2: `claude auth status` may not count the env token, so a set token is a warn, never a fail.
     if (id === "claude-code" && (await hasEnvClaudeToken(ctx))) {
       return warn(
@@ -621,6 +650,7 @@ async function checkCodingRuntime(ctx: Context, id: RuntimeId): Promise<Finding>
       `Update it: \`ocw-runtime updates now ${id}\`, or update it yourself as ${account}`,
     );
   }
+  if (state === "pool") return ok(`${label} ${version}, ${runtimeAccountStateText(state)}`);
   return ok(`${label} ${version}, signed in as ${account}`);
 }
 
@@ -630,8 +660,12 @@ async function checkRuntimes(ctx: Context): Promise<Finding> {
   for (const id of ["claude-code", "codex"] as const) {
     const info = await ctx.runtime(id);
     if (!info.installed || (await ctx.compatibility(id, info)) === "broken") continue;
-    if (info.loggedIn) ready.push(RUNTIME_LABEL[id]);
-    else if (id === "claude-code" && (await hasEnvClaudeToken(ctx))) claudeByEnvToken = true;
+    // 07.18.1 (D-12): a runtime the org pool serves here is ready without a sign-in on this device. Review clients
+    // IN-04: and one the server says nothing can serve (no account ready, or only an update away) is not, signed in
+    // or not (`runtimeCanStart`: the pool or the device's own login).
+    if (runtimeCanStart(runtimeAccountState(info, await ctx.accountSource(id)))) {
+      ready.push(RUNTIME_LABEL[id]);
+    } else if (id === "claude-code" && (await hasEnvClaudeToken(ctx))) claudeByEnvToken = true;
   }
   if (ready.length > 0) return ok(`Ready for Work Zone sessions: ${ready.join(", ")}`);
   const { account } = await ctx.signIn();

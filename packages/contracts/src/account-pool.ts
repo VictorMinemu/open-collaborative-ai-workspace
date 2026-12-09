@@ -78,6 +78,30 @@ export const PoolLimitReason = z.enum([
 ]);
 export type PoolLimitReason = z.infer<typeof PoolLimitReason>;
 
+/**
+ * The account limit a Claude subscription window names (07.18-19 R1.1, R1.2; 07.18.1 D-09): the one mapping the daemon
+ * (an SDK `rate_limit_event`'s `rateLimitType`) and the model proxy (`anthropic-ratelimit-unified-representative-claim`)
+ * share. Only the shared 5-hour / 7-day windows (and a per-model weekly one) take an account out; `overage` (the overage
+ * pot) and `seven_day_overage_included` (a model's included allowance) are model or credit refusals, never an account
+ * limit (null). A window this build does not know is `unknown`.
+ */
+export function poolLimitReasonOfWindow(type: unknown): PoolLimitReason | null {
+  switch (type) {
+    case "five_hour":
+      return "five_hour";
+    case "seven_day":
+      return "seven_day";
+    case "seven_day_opus":
+    case "seven_day_sonnet":
+      return "weekly_model";
+    case "overage":
+    case "seven_day_overage_included":
+      return null;
+    default:
+      return "unknown";
+  }
+}
+
 /** Why a device or cell sign-in ended without an account. */
 export const PoolSignInErrorCode = z.enum([
   "expired",
@@ -171,8 +195,14 @@ export const BOTS_WEIGHTED_NOTE = "Bots don't support weighted. They use round-r
 export const PoolScope = z.enum(["all", "work_zone", "bots"]);
 export type PoolScope = z.infer<typeof PoolScope>;
 
-/** Where the credential lives (D-02): sealed server-side, signed in on a device, or signed in inside the cell. */
-export const PoolAccountKind = z.enum(["token", "device_slot", "cell_profile"]);
+/**
+ * Where the credential lives (D-02): sealed server-side, signed in on a device, or signed in inside the cell.
+ *
+ * `server_chatgpt` (07.18.1, D-03, D-08): a ChatGPT account signed in through the server's Sign in with ChatGPT flow,
+ * sealed for the organization. The server is its only holder and refresher; it serves the Work Zone only through the
+ * model proxy (ADR-0057).
+ */
+export const PoolAccountKind = z.enum(["token", "device_slot", "cell_profile", "server_chatgpt"]);
 export type PoolAccountKind = z.infer<typeof PoolAccountKind>;
 
 export const PoolAccountStatus = z.enum(["ready", "cooling", "needs_sign_in", "disabled"]);
@@ -188,6 +218,11 @@ export const PoolCredentialReason = z.enum([
   "expired",
   /** The holder no longer has the sign-in (the slot's or profile's credentials are gone). */
   "signed_out",
+  /**
+   * 07.18.1 review pool WR-03: a server-held ChatGPT account's refresh came back without plan usage
+   * (`chatgpt.tokens.use.direct`); it serves again only after Connect again with an account that allows it.
+   */
+  "plan_usage_disabled",
 ]);
 export type PoolCredentialReason = z.infer<typeof PoolCredentialReason>;
 
@@ -364,6 +399,40 @@ export type StartDeviceSignInRequest = z.infer<typeof StartDeviceSignInRequest>;
 export const BotPoolSignIn = z.strictObject({ label: PoolLabel, accountId: Id.optional() });
 export type BotPoolSignIn = z.infer<typeof BotPoolSignIn>;
 
+// ---- Connect a ChatGPT account for the Work Zone (07.18.1 D-03, D-08: server-held, sealed for the organization) ----
+
+/** How long a started server ChatGPT sign-in waits for its redirect (the PKCE verifier's lifetime in Redis). */
+export const SERVER_CHATGPT_SIGN_IN_TTL_S = 600;
+
+/**
+ * Start: a new account, or (`accountId`) a new sign-in for an existing `server_chatgpt` account (Reconnect).
+ * `redirectPort`: the loopback port the admin's browser lands on, as in a member's own Sign in with ChatGPT.
+ */
+export const StartServerChatgptSignInRequest = z.strictObject({
+  accountId: Id.optional(),
+  redirectPort: z.number().int().min(1024).max(65535).optional(),
+});
+export type StartServerChatgptSignInRequest = z.infer<typeof StartServerChatgptSignInRequest>;
+
+/** What the admin opens: OpenAI's own sign-in page; the verifier and state never leave the server. */
+export const ServerChatgptSignInStart = z.object({
+  flowId: z.uuid(),
+  authorizeUrl: z.url(),
+  expiresAt: IsoDateTime,
+});
+export type ServerChatgptSignInStart = z.infer<typeof ServerChatgptSignInStart>;
+
+/**
+ * Complete: the address the sign-in ended on (`…?code=…&state=…`). `label` names a new account (not used when the
+ * sign-in reconnects one). Answered with the `PoolAccount`; never a token.
+ */
+export const CompleteServerChatgptSignInRequest = z.strictObject({
+  flowId: z.uuid(),
+  redirectUrl: z.string().min(1).max(4096),
+  label: PoolLabel.optional(),
+});
+export type CompleteServerChatgptSignInRequest = z.infer<typeof CompleteServerChatgptSignInRequest>;
+
 // ---- device sign-ins (D-10) ----
 
 export const DeviceSignInState = z.enum(["starting", "pending", "connected", "error"]);
@@ -402,6 +471,11 @@ export const AccountPoolErrorCode = z.enum([
   "label_required",
   "code_refused",
   "claude_unavailable",
+  // 07.18.1 (D-08): Connect a ChatGPT account for the Work Zone (server-held).
+  "signin_cancelled",
+  "invalid_redirect",
+  "plan_usage_disabled",
+  "chatgpt_unavailable",
 ]);
 export type AccountPoolErrorCode = z.infer<typeof AccountPoolErrorCode>;
 
@@ -412,6 +486,8 @@ export const AccountSourcePreview = z.discriminatedUnion("source", [
   z.object({ source: z.literal("pool"), strategy: PoolStrategy, ready: z.number().int().nonnegative() }),
   z.object({ source: z.literal("device_login") }),
   z.object({ source: z.literal("none"), resetsAt: IsoDateTime.nullable() }),
+  /** 07.18.1 (D-13): the pool could serve this runtime if the device's app supported the model proxy. */
+  z.object({ source: z.literal("update_needed") }),
 ]);
 export type AccountSourcePreview = z.infer<typeof AccountSourcePreview>;
 
@@ -421,16 +497,85 @@ export const AccountPoolPreview = z.object({
 });
 export type AccountPoolPreview = z.infer<typeof AccountPoolPreview>;
 
+// ---- one copy rule for every device surface (07.18.1 D-12, D-13) ----
+
+/** A runtime the pool serves on this device. */
+export const ORG_ACCOUNT_POOL_TEXT = "Org account pool";
+/** The pool could serve this runtime, but the device's app is too old for the model proxy. */
+export const UPDATE_FOR_POOL_TEXT = "Update OCW on this device to use the account pool";
+/** No pool account is ready and the device's own login is not a fallback. */
+export const NO_POOL_ACCOUNT_TEXT = "No pool account is ready";
+const DEVICE_LOGIN_TEXT = "This device's login";
+
+/**
+ * 07.18.1 (D-14, ADR-0057): the one sentence an admin sees next to the Claude pool in Settings › Account pool. It only
+ * informs: it never blocks, gates or toggles anything.
+ */
+export const CLAUDE_POOL_TERMS_NOTE =
+  "Anthropic's terms don't allow Claude subscriptions to be shared through a server like this one, so Anthropic may suspend these accounts without notice; your organization accepts that risk.";
+
 /** The new-session dialog's account line. */
 export function accountSourceLabel(preview: AccountSourcePreview): string {
   switch (preview.source) {
     case "pool":
       return `Account: pool (${POOL_STRATEGY_TEXT[preview.strategy].short})`;
     case "device_login":
-      return "This device's login";
+      return DEVICE_LOGIN_TEXT;
     case "none":
-      return "No pool account is ready";
+      return NO_POOL_ACCOUNT_TEXT;
+    case "update_needed":
+      return UPDATE_FOR_POOL_TEXT;
   }
+}
+
+/** Where a runtime on a device would get its account, as every device surface says it (D-12). */
+export type RuntimeAccountState =
+  | "not_installed"
+  | "pool"
+  | "own_login"
+  | "update_needed"
+  | "sign_in_needed"
+  | "no_account";
+
+/**
+ * The single rule every device surface uses (D-12): the device's own report (`installed`, `loggedIn`; structural, so
+ * this file keeps its import rule) and the server's preview for that runtime. Not installed wins; then the server's
+ * answer (pool, update needed, no account); without one (an older API), the device's own login decides as before.
+ */
+export function runtimeAccountState(
+  info: { installed: boolean; loggedIn: boolean } | undefined,
+  source: AccountSourcePreview | undefined,
+): RuntimeAccountState {
+  if (!info?.installed) return "not_installed";
+  switch (source?.source) {
+    case "pool":
+      return "pool";
+    case "update_needed":
+      return "update_needed";
+    case "none":
+      return "no_account";
+    default:
+      return info.loggedIn ? "own_login" : "sign_in_needed";
+  }
+}
+
+const RUNTIME_ACCOUNT_STATE_TEXT: Readonly<Record<RuntimeAccountState, string>> = {
+  not_installed: "not installed",
+  pool: ORG_ACCOUNT_POOL_TEXT,
+  own_login: DEVICE_LOGIN_TEXT,
+  update_needed: UPDATE_FOR_POOL_TEXT,
+  sign_in_needed: "sign in needed",
+  no_account: NO_POOL_ACCOUNT_TEXT,
+};
+
+/** The state in words (D-13). */
+export function runtimeAccountStateText(state: RuntimeAccountState): string {
+  return RUNTIME_ACCOUNT_STATE_TEXT[state];
+}
+
+/** A session can start only on the pool or the device's own login. */
+export function runtimeCanStart(state: RuntimeAccountState): boolean {
+  return state === "pool" || state === "own_login";
 }
 
 /** The pool account a session runs on, as every viewer of the session sees it (label only). */

@@ -43,6 +43,7 @@ export function deriveStatus(input: StatusInputs): DesktopStatus {
     activeSessions: report?.sessions?.length ?? 0,
     runtimes: report?.runtimes ?? [],
     fullAccessOptIn: report?.fullAccessOptIn ?? input.localFullAccess ?? false,
+    ...(report?.accountSources ? { accountSources: report.accountSources } : {}),
   };
 }
 

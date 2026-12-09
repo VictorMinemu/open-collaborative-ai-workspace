@@ -143,6 +143,31 @@ describe("egress: URL checks", () => {
   });
 });
 
+describe("egress: the stream policy (07.18.1, long provider streams)", () => {
+  const egress = createEgress({ platformHosts: [], lookup: noDns });
+
+  it.each([
+    [{ headersTimeoutMs: 0, idleTimeoutMs: 1_000 }],
+    [{ headersTimeoutMs: 1_000, idleTimeoutMs: -1 }],
+    [{ headersTimeoutMs: 1.5, idleTimeoutMs: 1_000 }],
+    [{ headersTimeoutMs: 1_000, idleTimeoutMs: 3_600_001 }],
+    [{ headersTimeoutMs: Number.NaN, idleTimeoutMs: 1_000 }],
+  ])("refuses %j: both timeouts are positive integers of at most one hour", async (stream) => {
+    const err = await egress.fetch("https://unknown.test/", {}, { stream }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(RangeError);
+  });
+
+  it("accepts the bounds and keeps every URL check", async () => {
+    const stream = { headersTimeoutMs: 3_600_000, idleTimeoutMs: 1 };
+    expect((await refusal(egress.fetch("http://public.test/", {}, { stream }))).code).toBe("https_required");
+    expect((await refusal(egress.fetch("https://10.0.0.1/", {}, { stream }))).code).toBe("private_address");
+    expect((await refusal(egress.fetch("https://unknown.test/", {}, { stream }))).code).toBe("dns_failed");
+  });
+});
+
 describe("platform hosts", () => {
   it("lists the compose services, the API's own URLs and its listener", () => {
     const hosts = platformHostsFromEnv(env);

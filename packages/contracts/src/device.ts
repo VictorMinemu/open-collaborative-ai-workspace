@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AccountPoolPreview } from "./account-pool";
 import { Id, IsoDateTime } from "./common";
 import { Permission } from "./permissions";
 import { DeviceRuntimeCompatibility, DeviceRuntimeMaintenance } from "./runtime-maintenance";
@@ -96,6 +97,13 @@ export const Device = z.object({
    * the device (D-04).
    */
   runtimeCompatibility: DeviceRuntimeCompatibility.optional(),
+  /**
+   * 07.18.1 (D-12): where each runtime on this device gets its account, the one server answer every device surface
+   * reads (source, strategy and a ready count; never a label, id or credential). Absent on older payloads.
+   */
+  accountSources: AccountPoolPreview.optional(),
+  /** 07.18.1 (D-02): the device's app announced `hello.modelProxy`. Absent on older payloads (= false). */
+  modelProxy: z.boolean().optional(),
 });
 export type Device = z.infer<typeof Device>;
 

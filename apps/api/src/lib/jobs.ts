@@ -154,6 +154,10 @@ export const JOB_QUEUES = {
   "hr.receipt_notify": z
     .object({ organizationId: Id, step: z.enum(["ask", "problem"]), payoutId: Id })
     .strict(),
+  // Phase 07.18.1 (D-03, ADR-0048, ADR-0057): the daily tick reading `app.due_server_chatgpt_accounts` and one
+  // keep-alive per server-held ChatGPT pool account (ids only; the server refreshes the sealed bundle itself).
+  "account_pool.server_chatgpt_keepalive_tick": Empty,
+  "account_pool.server_chatgpt_keepalive": z.object({ organizationId: Id, accountId: Id }).strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -187,7 +191,8 @@ export type TickQueue =
   | "account_pool.daily"
   | "chatgpt_plan.keepalive_tick"
   | "hr.tick"
-  | "hr.time_tick";
+  | "hr.time_tick"
+  | "account_pool.server_chatgpt_keepalive_tick";
 
 export interface JobContext {
   /** Aborted when pg-boss gives up on the job (expiry or shutdown past the grace period). */

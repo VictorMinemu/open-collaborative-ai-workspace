@@ -1048,3 +1048,240 @@ describe("fake ERP MCP mounted at /erp-mcp", () => {
     });
   });
 });
+
+// 07.18.1-02: the upstream the model proxy forwards Claude Code's requests to. A setup-token (`sk-ant-oat…`) needs the
+// `oauth-2025-04-20` beta exactly as the real API does (Pitfall 6), every Anthropic request reports the SHA-256 of its
+// raw body bytes (D-06), and a test can make one bearer fail on demand (D-09).
+describe("Anthropic upstream under a setup-token (07.18.1-02)", () => {
+  const TOKEN_A = "sk-ant-oat01-account-A-0000000000";
+  const TOKEN_B = "sk-ant-oat01-account-B-0000000000";
+  const OAUTH_BETA = "oauth-2025-04-20";
+  const seen = [];
+  let server;
+  let base;
+  before(async () => {
+    server = createFakeModelServer({ onRequest: (r) => seen.push(r) });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+  after(() => new Promise((r) => server.close(r)));
+
+  const claudeHeaders = (token, beta = `claude-code-20250219,${OAUTH_BETA}`) => ({
+    "content-type": "application/json",
+    "anthropic-version": "2023-06-01",
+    authorization: `Bearer ${token}`,
+    ...(beta ? { "anthropic-beta": beta } : {}),
+  });
+  const message = (text = "hello", extra = {}) => ({
+    model: "claude-fake",
+    max_tokens: 64,
+    messages: [{ role: "user", content: text }],
+    stream: true,
+    ...extra,
+  });
+  const postMessages = (headers, body, path = "/v1/messages?beta=true", init = {}) =>
+    fetch(`${base}${path}`, {
+      method: "POST",
+      headers,
+      body: typeof body === "string" ? body : JSON.stringify(body),
+      ...init,
+    });
+  const setBehaviour = (spec) =>
+    fetch(`${base}/__fake/upstream-behaviour`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(spec),
+    });
+  const resetBehaviours = () => fetch(`${base}/__fake/upstream-behaviour`, { method: "DELETE" });
+  /** Anthropic SSE → [{ event, data }]. */
+  const anthropicEvents = (text) =>
+    text
+      .split("\n\n")
+      .filter((b) => b.trim())
+      .map((block) => {
+        const lines = block.split("\n");
+        return {
+          event: lines.find((l) => l.startsWith("event: "))?.slice(7),
+          data: JSON.parse(lines.find((l) => l.startsWith("data: "))?.slice(6) ?? "null"),
+        };
+      });
+
+  it("refuses a setup-token without the OAuth beta with Anthropic's 401 authentication_error", async () => {
+    await resetBehaviours();
+    for (const beta of [null, "claude-code-20250219"]) {
+      const res = await postMessages(claudeHeaders(TOKEN_A, beta), message());
+      assert.equal(res.status, 401);
+      assert.deepEqual(await res.json(), {
+        type: "error",
+        error: { type: "authentication_error", message: "OAuth authentication is currently not supported." },
+      });
+    }
+  });
+
+  it("streams SSE for a setup-token carrying the OAuth beta among other betas", async () => {
+    const res = await postMessages(claudeHeaders(TOKEN_A, `foo,${OAUTH_BETA}`), message("stream me"));
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/u);
+    const events = anthropicEvents(await res.text());
+    const names = events.map((e) => e.event);
+    assert.equal(names[0], "message_start");
+    assert.equal(typeof events[0].data.message.usage.input_tokens, "number");
+    assert.ok(names.includes("content_block_delta"));
+    const delta = events.find((e) => e.event === "message_delta");
+    assert.ok(delta.data.usage.output_tokens > 0);
+    assert.equal(names.at(-1), "message_stop");
+  });
+
+  it("an x-api-key request without a bearer behaves as before", async () => {
+    const res = await postMessages(
+      { "content-type": "application/json", "x-api-key": "sk-ant-api03-plain" },
+      message("plain", { stream: false }),
+      "/v1/messages",
+    );
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).type, "message");
+  });
+
+  it("reports the SHA-256 of the exact raw body bytes of /v1/messages and /v1/messages/count_tokens", async () => {
+    seen.length = 0;
+    const raw =
+      '{ "model":"claude-fake",  "max_tokens":8,\n "messages":[{"role":"user","content":"héllo"}] }';
+    const expected = createHash("sha256").update(Buffer.from(raw, "utf8")).digest("hex");
+    const res = await postMessages(claudeHeaders(TOKEN_A), raw);
+    await res.text();
+    const counted = await postMessages(claudeHeaders(TOKEN_A), raw, "/v1/messages/count_tokens?beta=true");
+    await counted.text();
+    assert.equal(seen.find((r) => r.kind === "anthropic").rawBodySha256, expected);
+    assert.equal(seen.find((r) => r.kind === "anthropic_count_tokens").rawBodySha256, expected);
+  });
+
+  it("count_tokens answers input_tokens derived from the body", async () => {
+    const res = await postMessages(
+      claudeHeaders(TOKEN_A),
+      message("count these words please"),
+      "/v1/messages/count_tokens",
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(Object.keys(body), ["input_tokens"]);
+    assert.ok(Number.isInteger(body.input_tokens) && body.input_tokens > 0);
+  });
+
+  it("GET /v1/models answers Anthropic's shape with anthropic-version, the OpenAI list without it", async () => {
+    seen.length = 0;
+    const anthropic = await (await fetch(`${base}/v1/models`, { headers: claudeHeaders(TOKEN_A) })).json();
+    assert.equal(anthropic.has_more, false);
+    assert.ok(anthropic.data.length > 0);
+    for (const m of anthropic.data) {
+      assert.match(m.id, /^claude-/u);
+      assert.equal(m.type, "model");
+      assert.equal(typeof m.display_name, "string");
+      assert.equal(typeof m.created_at, "string");
+    }
+    assert.equal(anthropic.first_id, anthropic.data[0].id);
+    assert.equal(anthropic.last_id, anthropic.data.at(-1).id);
+    const openai = await (await fetch(`${base}/v1/models`)).json();
+    assert.equal(openai.object, "list");
+    assert.ok(openai.data.some((m) => m.id === "mock-1"));
+    assert.deepEqual(
+      seen.map((r) => r.kind),
+      ["anthropic_models", "models"],
+    );
+  });
+
+  it("limit_429 fails the next request of that bearer only, with the plan-limit headers, then it recovers", async () => {
+    await resetBehaviours();
+    assert.equal(
+      (await setBehaviour({ provider: "anthropic", bearer: TOKEN_A, behaviour: "limit_429", times: 1 }))
+        .status,
+      204,
+    );
+    const before = Math.floor(Date.now() / 1000);
+    const limited = await postMessages(claudeHeaders(TOKEN_A), message());
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get("anthropic-ratelimit-unified-status"), "rejected");
+    assert.ok(Number(limited.headers.get("anthropic-ratelimit-unified-reset")) > before);
+    assert.equal(limited.headers.get("anthropic-ratelimit-unified-representative-claim"), "five_hour");
+    assert.equal(limited.headers.get("retry-after"), "30");
+    const body = await limited.json();
+    assert.equal(body.type, "error");
+    assert.equal(body.error.type, "rate_limit_error");
+    assert.ok(!JSON.stringify(body).includes(TOKEN_A), "the bearer is never echoed");
+    // The other account is untouched, and A is fine again after its one use.
+    assert.equal((await postMessages(claudeHeaders(TOKEN_B), message())).status, 200);
+    const again = await postMessages(claudeHeaders(TOKEN_A), message());
+    assert.equal(again.status, 200);
+    await again.text();
+  });
+
+  it("throttle_429 is a transient 429 (retry-after 1, never unified-status rejected); auth_401 is authentication_error", async () => {
+    await resetBehaviours();
+    await setBehaviour({ provider: "anthropic", bearer: TOKEN_A, behaviour: "throttle_429" });
+    const throttled = await postMessages(claudeHeaders(TOKEN_A), message());
+    assert.equal(throttled.status, 429);
+    assert.equal(throttled.headers.get("retry-after"), "1");
+    assert.notEqual(throttled.headers.get("anthropic-ratelimit-unified-status"), "rejected");
+    assert.equal((await throttled.json()).error.type, "rate_limit_error");
+    // Without `times` the behaviour stays.
+    assert.equal((await postMessages(claudeHeaders(TOKEN_A), message())).status, 429);
+
+    await setBehaviour({ provider: "anthropic", bearer: TOKEN_A, behaviour: "auth_401" });
+    const denied = await postMessages(claudeHeaders(TOKEN_A), message());
+    assert.equal(denied.status, 401);
+    assert.equal((await denied.json()).error.type, "authentication_error");
+    await resetBehaviours();
+    assert.equal((await postMessages(claudeHeaders(TOKEN_A), message())).status, 200);
+  });
+
+  it("slow_stream sends ping events for about 2 s before the content", async () => {
+    await resetBehaviours();
+    await setBehaviour({ provider: "anthropic", bearer: TOKEN_A, behaviour: "slow_stream", times: 1 });
+    const started = Date.now();
+    const res = await postMessages(claudeHeaders(TOKEN_A), message("slowly"));
+    assert.equal(res.status, 200);
+    const events = anthropicEvents(await res.text());
+    assert.ok(Date.now() - started >= 1_800);
+    const firstContent = events.findIndex((e) => e.event === "message_start");
+    const pings = events.slice(0, firstContent).filter((e) => e.event === "ping");
+    assert.ok(pings.length >= 15, `expected pings before the content, got ${pings.length}`);
+    assert.equal(events.at(-1).event, "message_stop");
+  });
+
+  it("hold_open pings until the client disconnects, then the request's report says aborted", async () => {
+    await resetBehaviours();
+    seen.length = 0;
+    await setBehaviour({ provider: "anthropic", bearer: TOKEN_A, behaviour: "hold_open", times: 1 });
+    const controller = new AbortController();
+    const res = await postMessages(claudeHeaders(TOKEN_A), message("hold"), "/v1/messages", {
+      signal: controller.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body.getReader();
+    const first = new TextDecoder().decode((await reader.read()).value);
+    assert.match(first, /event: ping/u);
+    const report = seen.find((r) => r.kind === "anthropic");
+    assert.equal(report.aborted, false);
+    controller.abort();
+    await reader.cancel().catch(() => {});
+    const deadline = Date.now() + 3_000;
+    while (!report.aborted && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(report.aborted, true);
+  });
+
+  it("the control route refuses an unknown behaviour or provider with 400; DELETE clears every behaviour", async () => {
+    assert.equal(
+      (await setBehaviour({ provider: "anthropic", bearer: TOKEN_A, behaviour: "explode" })).status,
+      400,
+    );
+    assert.equal(
+      (await setBehaviour({ provider: "gemini", bearer: TOKEN_A, behaviour: "auth_401" })).status,
+      400,
+    );
+    assert.equal((await setBehaviour({ provider: "anthropic", behaviour: "auth_401" })).status, 400);
+    await setBehaviour({ provider: "anthropic", bearer: TOKEN_A, behaviour: "auth_401" });
+    assert.equal((await resetBehaviours()).status, 204);
+    const res = await postMessages(claudeHeaders(TOKEN_A), message());
+    assert.equal(res.status, 200);
+    await res.text();
+  });
+});
