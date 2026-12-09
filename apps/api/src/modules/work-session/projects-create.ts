@@ -6,6 +6,7 @@ import {
   ProjectCreateErrorCode,
   ProjectCreatePayload,
   type ProjectCreateResultFrame,
+  type WorkProjectCreatedEvent,
   WorkProjectCreation,
   WorkProjectCreationError,
   WorkProjectCreationRequest,
@@ -14,20 +15,23 @@ import {
 } from "@ocw/contracts";
 import {
   devices,
+  orgMembers,
   orgUnits,
   projects,
   type Tx,
   tenantOf,
+  unitMemberships,
   withSavepoint,
   workProjectCreations,
   workProjectRepos,
   workZonePolicies,
 } from "@ocw/db";
-import { and, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
+import type { JobData } from "../../lib/jobs";
 import {
   type DeviceCommandRow,
   type DeviceHub,
@@ -43,6 +47,8 @@ import {
   type PermissionService,
   unitResource,
 } from "../organization";
+import { type CloneLookup, defaultCloneLookup, validateCloneUrl } from "./clone-url";
+import { loadWorkZonePolicy } from "./policy";
 import type { WorkSessionActor } from "./start";
 
 /**
@@ -56,17 +62,29 @@ import type { WorkSessionActor } from "./start";
  *
  * The device decides where the folder goes (its managed root, a stable team folder, the slug; principle 7): the API
  * stores and audits only ids, the slug and the device's root-relative folder, never an absolute path or a URL.
+ *
+ * 07.22-12 completes it (D-01, D-06, D-16, D-18, D-21; WZE-01, WZE-04): a copy from Git passes the organization's allowed
+ * sites and the shared egress rules on every resolved address and keeps only its host; a member has at most
+ * `MAX_PENDING_CREATIONS` creations waiting; every creation carries a `work_project.creation_expire` job at its expiry, so
+ * one the device never answers ends `expired` and its command is never delivered later; on success the parent's leads
+ * (or the nearest ancestor's) are told on their own `user:` stream. Every failure is terminal and leaves no team project.
  */
 
 /** Why a creation was refused at request time. Every one is returned before the first write. */
 export type WorkProjectCreationCode =
   | "not_allowed"
   | "parent_invalid"
+  | "unit_not_found"
   | "name_taken"
+  | "device_not_found"
   | "device_not_usable"
   | "device_offline"
   | "device_not_accepting"
-  | "clone_unsupported";
+  | "clone_unsupported"
+  | "clone_url_invalid"
+  | "clone_host_not_allowed"
+  | "clone_address_refused"
+  | "too_many_pending";
 
 export type CreateWorkProjectResult =
   | { ok: true; creation: WorkProjectCreation }
@@ -79,16 +97,24 @@ export type CreateWorkProjectResult =
     };
 
 export interface WorkProjectCreationDeps {
-  core: Pick<Core, "audit">;
+  core: Pick<Core, "audit" | "jobs">;
   perms: PermissionService;
   hub: Pick<DeviceHub, "enqueue">;
+  /** How a clone's host is resolved (D-18): `dns.promises.lookup` unless the module was built with another. */
+  cloneLookup?: CloneLookup;
 }
 
 /** How long a device has to create an empty folder; the creation expires 30 s after it (Pitfall 1). */
 export const EMPTY_CREATE_DEADLINE_MS = 60_000;
+/** How long a device has to copy a repository (D-06): the device kills git past it. */
+export const CLONE_CREATE_DEADLINE_MS = 10 * 60_000;
 const EXPIRY_GRACE_MS = 30_000;
+/** T-07.22-12-05: how many creations one member may have waiting for a device at once. */
+export const MAX_PENDING_CREATIONS = 3;
 
 const PARENT_INVALID = "Projects are created inside a team or a department";
+const UNIT_NOT_FOUND = "Unit not found";
+const DEVICE_NOT_FOUND = "Device not found";
 const DEVICE_NOT_USABLE = "This device is not shared with you. Ask its owner to share it.";
 const NOT_YOUR_COMPUTER = "Projects are created on a server or on your own computer";
 
@@ -147,9 +173,9 @@ export async function createWorkProject(
     .from(orgUnits)
     .where(eq(orgUnits.id, input.parentId))
     .limit(1);
-  if (!parent || parent.kind === "project") {
-    return { ok: false, code: "parent_invalid", message: PARENT_INVALID };
-  }
+  // Unknown and another organization's units answer the same 404 (RLS hides them), as `POST /work-projects` does.
+  if (!parent) return { ok: false, code: "unit_not_found", message: UNIT_NOT_FOUND };
+  if (parent.kind === "project") return { ok: false, code: "parent_invalid", message: PARENT_INVALID };
   // 2 D-01, D-16: a direct member of the parent, a lead on its path, or an admin (module deny and rules included).
   const allowed = await perms.decide(tx, principal, "work_project.create", unitResource(parent));
   if (!allowed.allowed) {
@@ -166,7 +192,8 @@ export async function createWorkProject(
     .from(devices)
     .where(and(eq(devices.id, input.deviceId), isNull(devices.revokedAt)))
     .limit(1);
-  if (!d) return { ok: false, code: "device_not_usable", message: DEVICE_NOT_USABLE };
+  // Unknown, revoked and another organization's devices answer the same 404.
+  if (!d) return { ok: false, code: "device_not_found", message: DEVICE_NOT_FOUND };
   const access = await loadDeviceAccess(tx, actor.userId);
   const use = await perms.decide(tx, principal, "device.use", deviceFacts(d, actor.userId, access));
   if (!use.allowed) {
@@ -191,13 +218,25 @@ export async function createWorkProject(
       message: `${d.name} does not create projects. Ask its owner to set up its projects folder.`,
     };
   }
-  // 4 Copying from Git arrives with its URL checks (07.22-12).
+  // 4 Copying from Git (D-06, D-18): a device that announced it, a site the organization allows, public addresses only.
+  let clone: { url: string; host: string; allowedHosts: string[] } | null = null;
   if (input.source.kind === "clone") {
-    return {
-      ok: false,
-      code: "clone_unsupported",
-      message: "Copying a project from Git is not available yet",
-    };
+    if (!d.projectCloneSupported) {
+      return {
+        ok: false,
+        code: "clone_unsupported",
+        message: `${d.name} cannot copy projects from Git. Choose another device or start empty.`,
+      };
+    }
+    const { allowedCloneHosts } = await loadWorkZonePolicy(tx);
+    const allowedHosts = allowedCloneHosts ?? [...DEFAULT_CLONE_HOSTS];
+    const checked = await validateCloneUrl(
+      input.source.url,
+      allowedHosts,
+      deps.cloneLookup ?? defaultCloneLookup,
+    );
+    if (!checked.ok) return { ok: false, code: checked.code, message: CLONE_REFUSED[checked.code] };
+    clone = { url: input.source.url, host: checked.host, allowedHosts };
   }
   // 5 The name is free under the parent: no project or unit of that name (case-insensitive).
   const [sibling] = await tx
@@ -206,9 +245,27 @@ export async function createWorkProject(
     .where(and(eq(orgUnits.parentId, parent.id), sql`lower(${orgUnits.name}) = lower(${name})`))
     .limit(1);
   if (sibling) return nameTaken(name);
+  // 6 T-07.22-12-05: at most MAX_PENDING_CREATIONS live creations per member (their own rows: the requester-only policy).
+  const [waiting] = await tx
+    .select({ n: count() })
+    .from(workProjectCreations)
+    .where(
+      and(
+        eq(workProjectCreations.requestedBy, actor.userId),
+        eq(workProjectCreations.state, "pending"),
+        gt(workProjectCreations.expiresAt, sql`now()`),
+      ),
+    );
+  if ((waiting?.n ?? 0) >= MAX_PENDING_CREATIONS) {
+    return {
+      ok: false,
+      code: "too_many_pending",
+      message: `You already have ${MAX_PENDING_CREATIONS} projects being created. Wait for one to finish.`,
+    };
+  }
 
   // ---- no refusal past this line but the reservation itself.
-  const deadlineMs = EMPTY_CREATE_DEADLINE_MS;
+  const deadlineMs = clone ? CLONE_CREATE_DEADLINE_MS : EMPTY_CREATE_DEADLINE_MS;
   const slug = folderSlug(name);
   let row: CreationRow;
   try {
@@ -226,8 +283,9 @@ export async function createWorkProject(
             deviceId: d.id,
             name,
             slug,
-            source: "empty",
-            cloneHost: null,
+            source: clone ? "clone" : "empty",
+            // D-08: the host only, never the URL or its path.
+            cloneHost: clone?.host ?? null,
             expiresAt: sql`now() + make_interval(secs => ${(deadlineMs + EXPIRY_GRACE_MS) / 1000})`,
           })
           .returning();
@@ -245,7 +303,8 @@ export async function createWorkProject(
     teamName: parent.name,
     name,
     slug,
-    source: { kind: "empty" },
+    // The device re-checks the URL against the same sites and pins git to the address it validated (07.22-13).
+    source: clone ? { kind: "clone", url: clone.url, allowedHosts: clone.allowedHosts } : { kind: "empty" },
     deadlineMs,
   });
   // The command id IS the creation id: the device's result and ack name it (`requestId`, `commandId`).
@@ -256,17 +315,41 @@ export async function createWorkProject(
     kind: "project.create",
     payload,
   });
+  // D-21, Pitfall 1: the creation ends `expired` at its expiry unless the device answered first (same transaction).
+  const expiry: JobData<"work_project.creation_expire"> = {
+    organizationId: actor.organizationId,
+    creationId: row.id,
+  };
+  await core.jobs.sendInTx(tx, "work_project.creation_expire", expiry, {
+    startAfter: new Date(row.expiresAt),
+  });
   await core.audit.record(tx, {
     action: "work_project.creation_requested",
     resourceType: "work_project_creation",
     resourceId: row.id,
     deviceId: d.id,
     clientKind: actor.clientKind,
-    // Ids and the source kind only (D-08): never the folder, a path or a URL.
-    metadata: { creationId: row.id, parentId: parent.id, deviceId: d.id, source: row.source },
+    // Ids, the source kind and a copy's host only (D-08): never the folder, a path or the URL.
+    metadata: {
+      creationId: row.id,
+      parentId: parent.id,
+      deviceId: d.id,
+      source: row.source,
+      ...(row.cloneHost !== null ? { cloneHost: row.cloneHost } : {}),
+    },
   });
   return { ok: true, creation: toCreation(row) };
 }
+
+/** The sentence of each clone refusal (fixed: never the URL, which may carry a pasted token). */
+const CLONE_REFUSED: Record<
+  "clone_url_invalid" | "clone_host_not_allowed" | "clone_address_refused",
+  string
+> = {
+  clone_url_invalid: "Use an https link to a repository, without a password or token in it",
+  clone_host_not_allowed: "Your organization doesn't allow copying from this site",
+  clone_address_refused: "This site can't be reached safely from the device",
+};
 
 const nameTaken = (name: string): CreateWorkProjectResult => ({
   ok: false,
@@ -299,13 +382,22 @@ function creationError(r: Extract<CreateWorkProjectResult, { ok: false }>): Http
       return r.denial
         ? new CodedAuthzDeniedError(r.denial, "device_not_usable", r.message)
         : new HttpError(403, "device_not_usable", r.message);
+    case "unit_not_found":
+    case "device_not_found":
+      return notFound(r.message, r.code);
     case "parent_invalid":
-    case "clone_unsupported":
+    case "clone_url_invalid":
+    case "clone_host_not_allowed":
+    case "clone_address_refused":
       return badRequest(r.message, r.code);
     case "name_taken":
     case "device_offline":
     case "device_not_accepting":
+    case "clone_unsupported":
       return conflict(r.message, r.code);
+    // T-07.22-12-05: a per-member cap on waiting work, like a rate limit.
+    case "too_many_pending":
+      return new HttpError(429, r.code, r.message);
   }
 }
 
@@ -325,6 +417,7 @@ export function registerProjectCreationRoutes(
   core: Core,
   perms: PermissionService,
   hub: DeviceHub,
+  opts: { cloneLookup?: CloneLookup } = {},
 ): void {
   const tags = ["work-session"];
   const requireUser = core.identity.requireUser;
@@ -343,7 +436,8 @@ export function registerProjectCreationRoutes(
     },
     async (req, reply) => {
       const creation = await core.db.withTenant(tenant(req), async (tx) => {
-        const result = await createWorkProject(tx, { core, perms, hub }, authOf(req), req.body);
+        const deps = { core, perms, hub, ...(opts.cloneLookup ? { cloneLookup: opts.cloneLookup } : {}) };
+        const result = await createWorkProject(tx, deps, authOf(req), req.body);
         // The resolver decided `work_project.create` and `device.use` inside createWorkProject.
         markDecided(req);
         if (!result.ok) throw creationError(result);
@@ -430,14 +524,63 @@ export function registerProjectCreationRoutes(
 export interface DeviceProjectHandlerDeps {
   core: Core;
   perms: PermissionService;
+  /** Expiry closes the creation's command so a reconnecting device never receives it (Pitfall 1). */
+  hub: Pick<DeviceHub, "supersedeCommands">;
 }
+
+/** The stored error of a creation's command closed at its expiry (never delivered after it, Pitfall 1). */
+export const COMMAND_SUPERSEDED_EXPIRED = "superseded: the creation expired";
+
+/** How a daemon older than 07.22 acks a command kind it does not know (as `account-pool/device-sign-ins.ts`). */
+const OLD_DAEMON_ACK = "invalid command frame";
 
 /** Why a creation failed, from the device's ack (`origin: "device"`) or the hub (`origin: "hub"`). */
 function failureCode(ok: boolean, error: string | null, origin: "device" | "hub"): WorkProjectCreationError {
   // An ok ack with no accepted result: an older daemon acks unknown commands with success (07.22-02).
   if (ok) return "invalid";
   if (origin === "hub") return "undeliverable";
+  // A daemon whose protocol has no `project.create` refuses the frame itself.
+  if (error === OLD_DAEMON_ACK) return "runtime_too_old";
   return ProjectCreateErrorCode.safeParse(error).data ?? "create_failed";
+}
+
+/**
+ * D-01 (Pattern 10): who is told about a new team project under `parent`: the active (not deactivated) leads of the
+ * parent, or, when it has none, of the nearest ancestor that has some; never `creatorId`. Read in the caller's tenant
+ * transaction (RLS and the explicit organization filter), in ascending id order. A creator who is the parent's only lead
+ * tells nobody: the unit that has leads is the one asked, and its lead already knows.
+ */
+export async function leadNoticeRecipients(
+  tx: Tx,
+  parent: { id: string; path: string[] },
+  creatorId: string,
+): Promise<string[]> {
+  const chain = parent.path.includes(parent.id) ? parent.path : [...parent.path, parent.id];
+  const leads = await tx
+    .select({ unitId: unitMemberships.unitId, userId: unitMemberships.userId })
+    .from(unitMemberships)
+    .innerJoin(
+      orgMembers,
+      and(
+        eq(orgMembers.organizationId, unitMemberships.organizationId),
+        eq(orgMembers.userId, unitMemberships.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(unitMemberships.organizationId, tenantOf(tx).organizationId),
+        inArray(unitMemberships.unitId, chain),
+        eq(unitMemberships.role, "lead"),
+        isNull(orgMembers.deactivatedAt),
+      ),
+    );
+  // The parent first, then upwards: the first unit with any active lead decides.
+  for (const unitId of [...chain].reverse()) {
+    const here = leads.filter((l) => l.unitId === unitId).map((l) => l.userId);
+    if (here.length === 0) continue;
+    return [...new Set(here)].filter((id) => id !== creatorId).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+  return [];
 }
 
 /**
@@ -448,7 +591,7 @@ function failureCode(ok: boolean, error: string | null, origin: "device" | "hub"
  * `projects.sync` does, linked, and the creation marked done; audited and announced by ids only.
  */
 export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
-  const { core, perms } = deps;
+  const { core, perms, hub } = deps;
 
   /** Mark a pending creation of `device` failed (user-less: the requester-only policy lets it through). */
   async function fail(
@@ -462,13 +605,17 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
     );
   }
 
+  /**
+   * Settle a pending creation of `device` as failed, audit it and tell its requester, in `tx` (one transaction per
+   * event). Returns false when it was no longer pending (a late ack, expiry or result changes nothing).
+   */
   async function failIn(
     tx: Tx,
-    device: DeviceRef,
+    device: Pick<DeviceRef, "deviceId">,
     creationId: string,
     code: WorkProjectCreationError,
     actorKind: "device" | "system",
-  ): Promise<void> {
+  ): Promise<boolean> {
     const [row] = await tx
       .update(workProjectCreations)
       .set({ state: "failed", errorCode: code, finishedAt: sql`now()` })
@@ -480,7 +627,7 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
         ),
       )
       .returning();
-    if (!row) return;
+    if (!row) return false;
     await core.audit.record(tx, {
       action: "work_project.creation_failed",
       resourceType: "work_project_creation",
@@ -495,6 +642,7 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
     await core.realtime.appendEvent(tx, `user:${row.requestedBy}`, EventTypes.workProjectCreation, {
       creationId: row.id,
     });
+    return true;
   }
 
   async function onProjectCreateResult(device: DeviceRef, frame: ProjectCreateResultFrame): Promise<void> {
@@ -556,41 +704,30 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
               unitResource(parent),
             )
           ).allowed;
-        if (!allowed) return failIn(tx, device, creation.id, "no_longer_allowed", "system");
+        if (!allowed || !parent) {
+          await failIn(tx, device, creation.id, "no_longer_allowed", "system");
+          return;
+        }
         // Principle 7, defence in depth: the strict frame already refuses extra fields; no field may look like a path.
         const [announced] = sanitizeAnnouncements([frame.project]);
-        if (!announced) return failIn(tx, device, creation.id, "invalid", "device");
+        if (!announced) {
+          await failIn(tx, device, creation.id, "invalid", "device");
+          return;
+        }
         // A folder row already linked to a team project is never re-pointed by a device's answer.
         const [existing] = await tx
           .select({ id: projects.id, linked: workProjectRepos.unitId })
           .from(projects)
           .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
           .where(and(eq(projects.deviceId, device.deviceId), eq(projects.localId, announced.localId)));
-        if (existing?.linked) return failIn(tx, device, creation.id, "invalid", "device");
-
-        let unitId: string;
-        try {
-          // D-21: the team project only now, through the one unit-creation path (audited, the requester joins it).
-          const unit = await withSavepoint(
-            tx,
-            (sp) =>
-              createUnit(core, sp, {
-                kind: "project",
-                name: creation.name,
-                parentId: creation.parentUnitId,
-                createdBy: creation.requestedBy,
-              }),
-            () => true,
-          );
-          unitId = unit.id;
-        } catch (err) {
-          // The name was taken meanwhile by a project created without a folder (`POST /work-projects`).
-          if (err instanceof HttpError && err.code === "unit_name_taken") {
-            return failIn(tx, device, creation.id, "name_taken", "system");
-          }
-          throw err;
+        if (existing?.linked) {
+          await failIn(tx, device, creation.id, "invalid", "device");
+          return;
         }
-        // The folder row exactly as `projects.sync` writes it, so the link never waits for the next sync.
+
+        // The folder row exactly as `projects.sync` writes it, so the link never waits for the next sync. Written before
+        // the team project: when the name was taken meanwhile, the folder still exists on the device and stays one of
+        // its unlinked folders (D-21).
         const [folder] = await tx
           .insert(projects)
           .values({
@@ -614,6 +751,31 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
             },
           })
           .returning({ id: projects.id });
+
+        let unitId: string;
+        try {
+          // D-21: the team project only now, through the one unit-creation path (audited, the requester joins it).
+          const unit = await withSavepoint(
+            tx,
+            (sp) =>
+              createUnit(core, sp, {
+                kind: "project",
+                name: creation.name,
+                parentId: creation.parentUnitId,
+                createdBy: creation.requestedBy,
+              }),
+            () => true,
+          );
+          unitId = unit.id;
+        } catch (err) {
+          // The name was taken meanwhile by a project created without a folder (`POST /work-projects`); only that
+          // refusal (the sibling-name constraint, as `createUnit` reports it) is a failed creation.
+          if (err instanceof HttpError && err.code === "unit_name_taken") {
+            await failIn(tx, device, creation.id, "name_taken", "system");
+            return;
+          }
+          throw err;
+        }
         await tx.insert(workProjectRepos).values({
           organizationId: device.organizationId,
           projectId: folder!.id,
@@ -650,11 +812,60 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
         await core.realtime.appendEvent(tx, orgTopic(device.organizationId), EventTypes.workProjectUpdated, {
           unitId,
         });
-        await core.realtime.appendEvent(tx, `user:${creation.requestedBy}`, EventTypes.workProjectCreation, {
-          creationId: creation.id,
-        });
+        // The requester's creation event and the leads' notice (D-01), every `user:` stream in ascending id order (the
+        // stream lock order of every fan-out, realtime/service.ts `lockStreams`).
+        const notice: WorkProjectCreatedEvent = {
+          unitId,
+          parentId: creation.parentUnitId,
+          actorId: creation.requestedBy,
+        };
+        const userAppends = [
+          {
+            userId: creation.requestedBy,
+            type: EventTypes.workProjectCreation,
+            payload: { creationId: creation.id } as object,
+          },
+          ...(await leadNoticeRecipients(tx, parent, creation.requestedBy)).map((userId) => ({
+            userId,
+            type: EventTypes.workProjectCreated,
+            payload: notice as object,
+          })),
+        ].sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+        for (const e of userAppends)
+          await core.realtime.appendEvent(tx, `user:${e.userId}`, e.type, e.payload);
       },
     );
+  }
+
+  /**
+   * The `work_project.creation_expire` job (D-21, Pitfall 1), in a user-less tenant transaction of the creation's
+   * organization: a creation still pending at its expiry fails `expired` and its command is superseded, so a device that
+   * reconnects later never runs it; a late result is then ignored. A creation already settled changes nothing. A job
+   * that runs early (a clock step) schedules itself again at the expiry.
+   */
+  async function expireCreation(data: JobData<"work_project.creation_expire">): Promise<void> {
+    await core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
+      const [creation] = await tx
+        .select({
+          id: workProjectCreations.id,
+          deviceId: workProjectCreations.deviceId,
+          expiresAt: workProjectCreations.expiresAt,
+          due: sql<boolean>`${workProjectCreations.expiresAt} <= now()`,
+        })
+        .from(workProjectCreations)
+        .where(and(eq(workProjectCreations.id, data.creationId), eq(workProjectCreations.state, "pending")))
+        .for("update");
+      if (!creation) return;
+      if (!creation.due) {
+        await core.jobs.sendInTx(tx, "work_project.creation_expire", data, {
+          startAfter: new Date(creation.expiresAt),
+        });
+        return;
+      }
+      if (await failIn(tx, { deviceId: creation.deviceId }, creation.id, "expired", "system")) {
+        await hub.supersedeCommands(tx, creation.deviceId, [creation.id], COMMAND_SUPERSEDED_EXPIRED);
+      }
+    });
   }
 
   async function onProjectCommandResult(
@@ -668,5 +879,5 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
     await fail(device, command.id, failureCode(ok, error, origin), origin === "device" ? "device" : "system");
   }
 
-  return { onProjectCreateResult, onProjectCommandResult };
+  return { onProjectCreateResult, onProjectCommandResult, expireCreation };
 }

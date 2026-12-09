@@ -4,7 +4,9 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, sleep } from "../../testing-device";
+import { moveToNewOrganization } from "../../testing-dictation";
 import { invite, pairDevice } from "../../testing-workzone";
+import type { CloneLookup } from "./clone-url";
 
 /**
  * Phase 07.22-07 (D-04, D-07, D-08, D-16, D-21; WZE-01): a member's request becomes a linked, listed team project only
@@ -12,6 +14,11 @@ import { invite, pairDevice } from "../../testing-workzone";
  * (developers, direct members of team Web under department Engineering). Devices: Víctor's "Company server" (service,
  * shared with everyone, announces project creation with a root), his "Private box" (service, not shared), his "Old box"
  * (paired, never connected), Mo's desktop (shared with everyone) and Dee's own desktop.
+ *
+ * 07.22-12 (D-01, D-06, D-16, D-18, D-21; WZE-01, WZE-04) adds: department Marketing (lead Dan) with teams Campaigns
+ * (lead Lea, standard member Sia), Brand (no member of note) and Events (no lead, Sia a member); Víctor's "Clone server"
+ * (service, shared, announces clone) and "Expiry box" (service, shared, capable). The stack's Device Link frame limit
+ * is lowered so an oversized copy command is undeliverable, and its resolver is a fixed table (no network).
  */
 
 let stack: TestStack;
@@ -31,6 +38,35 @@ let deeDesktop = { deviceId: "", device: null as unknown as FakeDevice };
 const devicesToClose: FakeDevice[] = [];
 
 const CAPABLE = { projectCreate: { version: 1 as const, root: true, clone: false } };
+const CLONE_CAPABLE = { projectCreate: { version: 1 as const, root: true, clone: true } };
+/** Small enough that a copy command with a ~1900-character URL does not fit; every other frame here does. */
+const FRAME_LIMIT = 2000;
+
+/** The stack's resolver (D-18: no network): a fixed answer table; an unknown name fails like NXDOMAIN. */
+const DNS: Record<string, string[]> = {
+  "github.com": ["140.82.112.3"],
+  "gitlab.com": ["172.65.251.78"],
+  "git.example.com": ["93.184.216.34"],
+  "codeberg.org": ["10.0.0.5"],
+  "bitbucket.org": ["104.192.141.1", "169.254.169.254"],
+};
+const cloneLookup: CloneLookup = async (host) => {
+  const answers = DNS[host];
+  if (!answers) throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" });
+  return answers.map((address) => ({ address, family: 4 }));
+};
+
+let sia: TestClient;
+let siaId = "";
+let lea: TestClient;
+let leaId = "";
+let danId = "";
+let marketing = "";
+let campaigns = "";
+let brand = "";
+let events = "";
+let cloneServer = { deviceId: "", device: null as unknown as FakeDevice };
+let expiryBox = { deviceId: "", device: null as unknown as FakeDevice, token: "" };
 
 type Res = { status: number; body: Record<string, unknown> | null };
 
@@ -55,7 +91,7 @@ async function connected(
   owner: TestClient,
   name: string,
   opts: Parameters<typeof FakeDevice.connect>[3],
-): Promise<{ deviceId: string; device: FakeDevice }> {
+): Promise<{ deviceId: string; device: FakeDevice; token: string }> {
   const { deviceId, token } = await pairDevice(stack, owner, name);
   const device = await FakeDevice.connect(stack.baseUrl, token, undefined, opts);
   devicesToClose.push(device);
@@ -64,7 +100,7 @@ async function connected(
       (await su.query("select status from app.devices where id = $1", [deviceId])).rows[0]?.status ===
       "online",
   );
-  return { deviceId, device };
+  return { deviceId, device, token };
 }
 
 const create = (as: TestClient, body: Record<string, unknown>) =>
@@ -120,8 +156,65 @@ async function settled(device: FakeDevice): Promise<void> {
   await device.next((f) => f.type === "projects.ack");
 }
 
+/** A refusal at request time: the code, and nothing written (no creation, no command, no team project, no job). */
+async function refused(as: TestClient, body: Record<string, unknown>, status: number, code: string) {
+  const before = await commandCount();
+  const creations = Number(
+    (await su.query("select count(*)::int as n from app.work_project_creations")).rows[0].n,
+  );
+  const jobs = await expiryJobs();
+  const error = await fails(create(as, body), status);
+  expect(error.code).toBe(code);
+  expect(await commandCount()).toBe(before);
+  expect(
+    Number((await su.query("select count(*)::int as n from app.work_project_creations")).rows[0].n),
+  ).toBe(creations);
+  expect(await expiryJobs()).toBe(jobs);
+  expect(await projectUnits(body.name as string)).toBe(0);
+  return error;
+}
+
+/** How many `work_project.creation_expire` jobs exist (any state). */
+const expiryJobs = async () =>
+  Number(
+    (await su.query("select count(*)::int as n from pgboss.job where name = 'work_project.creation_expire'"))
+      .rows[0].n,
+  );
+
+/** The `user:` events of `type` on `userId`'s stream, oldest first. */
+const userEvents = async (userId: string, type: string) =>
+  (
+    await su.query("select payload from app.stream_events where stream_id = $1 and type = $2 order by seq", [
+      `user:${userId}`,
+      type,
+    ])
+  ).rows.map((r) => r.payload as Record<string, unknown>);
+
+/** Wait until the creation is no longer pending; returns its row. */
+const settledCreation = (id: string) =>
+  eventually(async () => {
+    const row = await creationRow(id);
+    return row.state !== "pending" ? row : undefined;
+  });
+
+/** The device reports the folder and acks; resolves with the done creation as its requester reads it. */
+async function succeed(
+  as: TestClient,
+  device: FakeDevice,
+  creationId: string,
+  localId: string,
+  folder: string,
+) {
+  device.answerProjectCreate(creationId, { localId, name: localId }, folder);
+  device.ack(creationId);
+  return eventually(async () => {
+    const r = await as.request("GET", `/api/v1/work-projects/creations/${creationId}`);
+    return r.body?.state === "done" ? (r.body as Record<string, unknown>) : undefined;
+  });
+}
+
 beforeAll(async () => {
-  stack = await startTestStack();
+  stack = await startTestStack({ deviceFrameMaxBytes: FRAME_LIMIT, cloneLookup });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   victor = new TestClient(stack.baseUrl);
@@ -162,6 +255,24 @@ beforeAll(async () => {
   moDesktop = (await connected(mo, "Mo's laptop", { host: "desktop", ...CAPABLE })).deviceId;
   await ok(mo.request("PATCH", `/api/v1/devices/${moDesktop}`, { shared: true }));
   deeDesktop = await connected(dee, "Dee's laptop", { host: "desktop", ...CAPABLE });
+
+  // 07.22-12: a standard member, two leads and the Marketing department.
+  ({ client: sia, userId: siaId } = await invite(stack, victor, "sia@example.test", "Sia", "standard"));
+  ({ client: lea, userId: leaId } = await invite(stack, victor, "lea@example.test", "Lea", "lead"));
+  ({ userId: danId } = await invite(stack, victor, "dan@example.test", "Dan", "lead"));
+  marketing = await unit("department", "Marketing", null);
+  campaigns = await unit("team", "Campaigns", marketing);
+  brand = await unit("team", "Brand", marketing);
+  events = await unit("team", "Events", marketing);
+  await ok(victor.request("POST", `/api/v1/units/${marketing}/members`, { userId: danId, role: "lead" }));
+  await ok(victor.request("POST", `/api/v1/units/${campaigns}/members`, { userId: leaId, role: "lead" }));
+  await ok(victor.request("POST", `/api/v1/units/${campaigns}/members`, { userId: siaId }));
+  await ok(victor.request("POST", `/api/v1/units/${events}/members`, { userId: siaId }));
+  const cs = await connected(victor, "Clone server", { host: "service", ...CLONE_CAPABLE });
+  cloneServer = { deviceId: cs.deviceId, device: cs.device };
+  await ok(victor.request("PATCH", `/api/v1/devices/${cloneServer.deviceId}`, { shared: true }));
+  expiryBox = await connected(victor, "Expiry box", { host: "service", ...CAPABLE });
+  await ok(victor.request("PATCH", `/api/v1/devices/${expiryBox.deviceId}`, { shared: true }));
 });
 
 afterAll(async () => {
@@ -373,29 +484,14 @@ describe("TRACER: a member creates a team project with its folder (D-07, D-21)",
 });
 
 describe("refusals: nothing enqueued, no row (D-16, D-21)", () => {
-  async function refused(as: TestClient, body: Record<string, unknown>, status: number, code: string) {
-    const before = await commandCount();
-    const creations = Number(
-      (await su.query("select count(*)::int as n from app.work_project_creations")).rows[0].n,
-    );
-    const error = await fails(create(as, body), status);
-    expect(error.code).toBe(code);
-    expect(await commandCount()).toBe(before);
-    expect(
-      Number((await su.query("select count(*)::int as n from app.work_project_creations")).rows[0].n),
-    ).toBe(creations);
-    expect(await projectUnits(body.name as string)).toBe(0);
-    return error;
-  }
-
   it("a project unit as the parent", async () => {
     const projectId = (await su.query("select id from app.org_units where kind = 'project' limit 1")).rows[0]
       .id as string;
     await refused(dee, request("Under a project", { parentId: projectId }), 400, "parent_invalid");
   });
 
-  it("an unknown parent", async () => {
-    await refused(dee, request("Nowhere", { parentId: randomUUID() }), 400, "parent_invalid");
+  it("an unknown parent (404, the answer another organization's unit gets too)", async () => {
+    await refused(dee, request("Nowhere", { parentId: randomUUID() }), 404, "unit_not_found");
   });
 
   it("Dee on her team's parent department (direct membership only, D-16)", async () => {
@@ -416,8 +512,8 @@ describe("refusals: nothing enqueued, no row (D-16, D-21)", () => {
     await refused(dee, request("On Mo's laptop", { deviceId: moDesktop }), 403, "device_not_usable");
   });
 
-  it("an unknown device", async () => {
-    await refused(dee, request("Ghost", { deviceId: randomUUID() }), 403, "device_not_usable");
+  it("an unknown device (404, the answer another organization's device gets too)", async () => {
+    await refused(dee, request("Ghost", { deviceId: randomUUID() }), 404, "device_not_found");
   });
 
   it("an offline device", async () => {
@@ -466,11 +562,11 @@ describe("refusals: nothing enqueued, no row (D-16, D-21)", () => {
     }
   });
 
-  it("a copy from Git (until clone ships)", async () => {
+  it("a copy from Git on a device that does not announce copying (D-06)", async () => {
     await refused(
       dee,
       request("Copied", { source: { kind: "clone", url: "https://github.com/acme/site" } }),
-      400,
+      409,
       "clone_unsupported",
     );
   });
@@ -533,12 +629,23 @@ describe("results the API ignores, and failures (T-07.22-07-03, T-07.22-07-06)",
     expect(await projectUnits("Autumn sale")).toBe(0);
   });
 
-  it("maps device text that is not a known code to create_failed, never storing it", async () => {
+  it("maps an older daemon's `invalid command frame` to runtime_too_old (07.22-12)", async () => {
     const pending = await ok(create(dee, request("Winter fair")), 202);
     const cmd = await server.device.command("project.create");
     server.device.ack(cmd.id, false, "invalid command frame");
-    await eventually(async () => (await creationRow(pending.id)).state === "failed");
-    expect((await creationRow(pending.id)).error_code).toBe("create_failed");
+    expect(await settledCreation(pending.id)).toMatchObject({
+      state: "failed",
+      error_code: "runtime_too_old",
+    });
+    expect(await projectUnits("Winter fair")).toBe(0);
+  });
+
+  it("maps device text that is not a known code to create_failed, never storing it", async () => {
+    const pending = await ok(create(dee, request("Spring fair")), 202);
+    const cmd = await server.device.command("project.create");
+    server.device.ack(cmd.id, false, "fatal: something at /Users/dee/projects went wrong");
+    expect(await settledCreation(pending.id)).toMatchObject({ state: "failed", error_code: "create_failed" });
+    expect(JSON.stringify(await creationRow(pending.id))).not.toContain("/Users/");
   });
 
   it("ignores a result that arrives after the creation expired", async () => {
@@ -559,6 +666,434 @@ describe("results the API ignores, and failures (T-07.22-07-03, T-07.22-07-06)",
     await sleep(50);
     expect(await projectUnits("Late result")).toBe(0);
     expect((await creationRow(pending.id)).state).toBe("pending");
+  });
+});
+
+describe("07.22-12: a standard member creates in their own team, and its leads are told (D-01, D-16, WZE-04)", () => {
+  const created = "work_project.created";
+
+  it("Sia (standard) creates in Campaigns on the shared server; she joins as a member, Lea is told once, Dan and Sia are not", async () => {
+    const body = await ok(create(sia, request("Spring campaign 2027", { parentId: campaigns })), 202);
+    expect(body).toMatchObject({ state: "pending", parentId: campaigns, deviceId: server.deviceId });
+    const cmd = await server.device.command("project.create");
+    expect(cmd.id).toBe(body.id);
+    expect(await projectUnits("Spring campaign 2027")).toBe(0);
+
+    const done = await succeed(sia, server.device, body.id, "sia-spring", "campaigns/spring-campaign-2027");
+    const unitId = done.unitId as string;
+    expect(
+      (
+        await su.query("select role from app.unit_memberships where unit_id = $1 and user_id = $2", [
+          unitId,
+          siaId,
+        ])
+      ).rows,
+    ).toEqual([{ role: "member" }]);
+    const index = await ok(sia.request("GET", "/api/v1/work-projects"));
+    expect((index.teamProjects as Array<{ id: string }>).map((p) => p.id)).toContain(unitId);
+
+    // D-01 (Pattern 10): ids only, on the lead's own stream; never the creator's.
+    expect(await userEvents(leaId, created)).toEqual([{ unitId, parentId: campaigns, actorId: siaId }]);
+    expect(await userEvents(danId, created)).toEqual([]);
+    expect(await userEvents(siaId, created)).toEqual([]);
+    expect(await userEvents(siaId, "work_project.creation")).toContainEqual({ creationId: body.id });
+  });
+
+  it("a team without a lead: the nearest ancestor's lead (Dan, Marketing) is told", async () => {
+    const body = await ok(create(sia, request("Expo stand", { parentId: events })), 202);
+    await server.device.command("project.create");
+    const done = await succeed(sia, server.device, body.id, "sia-expo", "events/expo-stand");
+    expect(await userEvents(danId, created)).toEqual([
+      { unitId: done.unitId as string, parentId: events, actorId: siaId },
+    ]);
+    expect(await userEvents(leaId, created)).toHaveLength(1);
+    expect(await userEvents(siaId, created)).toEqual([]);
+  });
+
+  it("a lead creating in her own team is not told about her own project (and the department lead is not either)", async () => {
+    const body = await ok(create(lea, request("Launch plan", { parentId: campaigns })), 202);
+    await server.device.command("project.create");
+    await succeed(lea, server.device, body.id, "lea-launch", "campaigns/launch-plan");
+    expect(await userEvents(leaId, created)).toHaveLength(1);
+    expect(await userEvents(danId, created)).toHaveLength(1);
+  });
+
+  it("Sia is refused outside her own units: the parent department, a sibling team, another department, the top level", async () => {
+    for (const parentId of [marketing, brand, engineering]) {
+      const error = await refused(sia, request("Outside", { parentId }), 403, "not_in_unit");
+      expect(error.details).toMatchObject({ permission: "work_project.create", reason: "not_in_unit" });
+    }
+    // The organization itself is not a unit: nothing is created at the top level.
+    await refused(sia, request("Top level", { parentId: orgA }), 404, "unit_not_found");
+  });
+
+  it("Work Zone switched off on Campaigns (module deny) refuses her there, and only there", async () => {
+    const off = await victor.request("PUT", "/api/v1/module-access", {
+      module: "work_zone",
+      scopeUnitId: campaigns,
+      subject: { kind: "everyone" },
+      enabled: false,
+    });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    try {
+      const error = await refused(sia, request("Module off", { parentId: campaigns }), 403, "forbidden");
+      expect(error.details).toMatchObject({
+        permission: "work_project.create",
+        layer: "unit",
+        unitId: campaigns,
+      });
+    } finally {
+      const on = await victor.request("PUT", "/api/v1/module-access", {
+        module: "work_zone",
+        scopeUnitId: campaigns,
+        subject: { kind: "everyone" },
+        enabled: true,
+      });
+      expect(on.status, JSON.stringify(on.body)).toBe(200);
+    }
+  });
+
+  it("an explicit deny of work_project.create beats her role (principle 6)", async () => {
+    const rule = await ok(
+      victor.request("POST", "/api/v1/permission-rules", {
+        scopeUnitId: campaigns,
+        subjectKind: "user",
+        subjectId: siaId,
+        permission: "work_project.create",
+        effect: "deny",
+      }),
+    );
+    try {
+      const error = await refused(sia, request("Denied", { parentId: campaigns }), 403, "forbidden");
+      expect(error.details).toMatchObject({
+        permission: "work_project.create",
+        reason: "denied_by_rule",
+        ruleId: rule.id,
+      });
+    } finally {
+      await ok(victor.request("DELETE", `/api/v1/permission-rules/${rule.id}`));
+    }
+  });
+
+  it("organization B's member gets 404 for organization A's unit and for A's device, and nothing is written in A", async () => {
+    const { client: bo, userId: boId } = await invite(stack, victor, "bo@example.test", "Bo", "standard");
+    const orgB = await moveToNewOrganization(su, boId, "admin");
+    const bDept = (
+      await ok(bo.request("POST", "/api/v1/units", { kind: "department", name: "B dept", parentId: null }))
+    ).id as string;
+    const bTeam = (
+      await ok(bo.request("POST", "/api/v1/units", { kind: "team", name: "B team", parentId: bDept }))
+    ).id as string;
+    const inA = await refused(bo, request("Intruder", { parentId: campaigns }), 404, "unit_not_found");
+    const onA = await refused(bo, request("Intruder", { parentId: bTeam }), 404, "device_not_found");
+    for (const error of [inA, onA]) {
+      const text = JSON.stringify(error);
+      expect(text).not.toContain("Campaigns");
+      expect(text).not.toContain("Company server");
+    }
+    expect(
+      (await su.query("select 1 from app.work_project_creations where organization_id = $1", [orgB]))
+        .rowCount,
+    ).toBe(0);
+  });
+});
+
+describe("07.22-12: every way a creation fails ends failed, frees the name and leaves no team project (D-07, D-21)", () => {
+  /** The failure every case ends in: failed with `code`, no team project of that name, the requester told. */
+  async function failedCleanly(id: string, name: string, code: string, requesterId = deeId) {
+    expect(await settledCreation(id)).toMatchObject({ state: "failed", error_code: code, unit_id: null });
+    expect(await projectUnits(name)).toBe(0);
+    expect(await userEvents(requesterId, "work_project.creation")).toContainEqual({ creationId: id });
+    const [audit] = (
+      await su.query(
+        "select metadata, result from app.audit_events where action = 'work_project.creation_failed' and resource_id = $1",
+        [id],
+      )
+    ).rows;
+    expect(audit).toMatchObject({ result: "error", metadata: { creationId: id, error: code } });
+  }
+
+  it("schedules the expiry job with the creation, at its expiry", async () => {
+    const pending = await ok(create(dee, request("Scheduled")), 202);
+    await server.device.command("project.create");
+    const [job] = (
+      await su.query(
+        "select data, start_after from pgboss.job where name = 'work_project.creation_expire' and data->>'creationId' = $1",
+        [pending.id],
+      )
+    ).rows;
+    expect(job.data).toEqual({ organizationId: orgA, creationId: pending.id });
+    expect(
+      Math.abs(new Date(job.start_after).getTime() - new Date(pending.expiresAt).getTime()),
+    ).toBeLessThan(1_000);
+    server.device.ack(pending.id, false, "create_failed");
+    await failedCleanly(pending.id, "Scheduled", "create_failed");
+  });
+
+  it("the hub cannot deliver the command (frame too large) → undeliverable", async () => {
+    const url = `https://github.com/acme/${"a".repeat(1_900)}`;
+    const pending = await ok(
+      create(dee, request("Too big", { deviceId: cloneServer.deviceId, source: { kind: "clone", url } })),
+      202,
+    );
+    await failedCleanly(pending.id, "Too big", "undeliverable");
+    expect(cloneServer.device.pending("project.create")).toHaveLength(0);
+    expect(
+      (await su.query("select status, error from app.device_commands where id = $1", [pending.id])).rows[0],
+    ).toEqual({ status: "failed", error: "frame_too_large" });
+  });
+
+  it("expiry: the job fails a creation the device never answered, the command is never delivered again, a late result is ignored, and the name is free at once", async () => {
+    const pending = await ok(create(dee, request("Never answered", { deviceId: expiryBox.deviceId })), 202);
+    const cmd = await expiryBox.device.command("project.create");
+    expect(cmd.id).toBe(pending.id);
+    // The device goes away without answering; the creation's time runs out.
+    await expiryBox.device.close();
+    await su.query(
+      "update app.work_project_creations set expires_at = now() - interval '1 second' where id = $1",
+      [pending.id],
+    );
+    await su.query(
+      "update pgboss.job set start_after = now() where name = 'work_project.creation_expire' and state in ('created', 'retry')",
+    );
+    expect(await stack.built.core.jobs.drain("work_project.creation_expire")).toBeGreaterThanOrEqual(1);
+    await failedCleanly(pending.id, "Never answered", "expired");
+    expect(
+      (await su.query("select status, error from app.device_commands where id = $1", [pending.id])).rows[0],
+    ).toEqual({ status: "failed", error: "superseded: the creation expired" });
+
+    // The reconnecting device does not receive it.
+    const back = await FakeDevice.connect(stack.baseUrl, expiryBox.token, undefined, {
+      host: "service",
+      ...CAPABLE,
+    });
+    devicesToClose.push(back);
+    expiryBox.device = back;
+    await settled(back);
+    await sleep(100);
+    expect(back.pending("project.create")).toHaveLength(0);
+
+    // A result arriving after the expiry creates nothing.
+    back.answerProjectCreate(
+      pending.id,
+      { localId: "late-expired", name: "Never answered" },
+      "web/never-answered",
+    );
+    await settled(back);
+    expect(await creationRow(pending.id)).toMatchObject({
+      state: "failed",
+      error_code: "expired",
+      unit_id: null,
+    });
+    expect(await projectUnits("Never answered")).toBe(0);
+
+    // The name is free again at once.
+    const again = await ok(create(dee, request("Never answered", { deviceId: expiryBox.deviceId })), 202);
+    await back.command("project.create");
+    back.ack(again.id, false, "create_failed");
+    await failedCleanly(again.id, "Never answered", "create_failed");
+  });
+
+  it("a job that runs before the creation's expiry settles nothing and is scheduled again", async () => {
+    const pending = await ok(create(dee, request("Not yet")), 202);
+    await server.device.command("project.create");
+    await su.query(
+      "update pgboss.job set start_after = now() where name = 'work_project.creation_expire' and data->>'creationId' = $1",
+      [pending.id],
+    );
+    expect(await stack.built.core.jobs.drain("work_project.creation_expire")).toBe(1);
+    expect((await creationRow(pending.id)).state).toBe("pending");
+    expect(
+      Number(
+        (
+          await su.query(
+            "select count(*)::int as n from pgboss.job where name = 'work_project.creation_expire' and data->>'creationId' = $1 and state = 'created' and start_after > now()",
+            [pending.id],
+          )
+        ).rows[0].n,
+      ),
+    ).toBe(1);
+    server.device.ack(pending.id, false, "create_failed");
+    await failedCleanly(pending.id, "Not yet", "create_failed");
+  });
+
+  it("a sibling of the same name created meanwhile → name_taken; the folder stays an unlinked folder of the device", async () => {
+    const pending = await ok(create(dee, request("Fall launch")), 202);
+    await server.device.command("project.create");
+    const sibling = await ok(
+      victor.request("POST", "/api/v1/work-projects", { name: "Fall launch", parentId: web }),
+    );
+    server.device.answerProjectCreate(
+      pending.id,
+      { localId: "fall-folder", name: "Fall launch" },
+      "web/fall-launch",
+    );
+    server.device.ack(pending.id);
+    expect(await settledCreation(pending.id)).toMatchObject({
+      state: "failed",
+      error_code: "name_taken",
+      unit_id: null,
+    });
+    // Only the admin's project exists, without a folder.
+    expect(
+      (
+        await su.query("select id from app.org_units where kind = 'project' and lower(name) = lower($1)", [
+          "Fall launch",
+        ])
+      ).rows.map((r) => r.id),
+    ).toEqual([sibling.id]);
+    const folder = (
+      await su.query("select id from app.projects where device_id = $1 and local_id = 'fall-folder'", [
+        server.deviceId,
+      ])
+    ).rows;
+    expect(folder).toHaveLength(1);
+    expect(
+      (await su.query("select 1 from app.work_project_repos where project_id = $1", [folder[0].id])).rowCount,
+    ).toBe(0);
+    expect(await userEvents(deeId, "work_project.creation")).toContainEqual({ creationId: pending.id });
+  });
+
+  it("the requester left the team before the device answered → no_longer_allowed", async () => {
+    const pending = await ok(create(sia, request("Pop-up store", { parentId: events })), 202);
+    await server.device.command("project.create");
+    await ok(victor.request("DELETE", `/api/v1/units/${events}/members/${siaId}`));
+    try {
+      server.device.answerProjectCreate(
+        pending.id,
+        { localId: "popup", name: "Pop-up store" },
+        "events/pop-up-store",
+      );
+      server.device.ack(pending.id);
+      await failedCleanly(pending.id, "Pop-up store", "no_longer_allowed", siaId);
+    } finally {
+      await ok(victor.request("POST", `/api/v1/units/${events}/members`, { userId: siaId }));
+    }
+  });
+
+  it("a member has at most 3 pending creations (429 too_many_pending, nothing written)", async () => {
+    const ids: string[] = [];
+    for (const name of ["Cap one", "Cap two", "Cap three"]) {
+      ids.push((await ok(create(dee, request(name)), 202)).id as string);
+      await server.device.command("project.create");
+    }
+    await refused(dee, request("Cap four"), 429, "too_many_pending");
+    // Another member is not held by Dee's.
+    const mine = await ok(create(mo, request("Mo's own")), 202);
+    ids.push(mine.id as string);
+    await server.device.command("project.create");
+    for (const id of ids) server.device.ack(id, false, "create_failed");
+    for (const id of ids) expect((await settledCreation(id)).state).toBe("failed");
+    // Settled creations no longer count.
+    const next = await ok(create(dee, request("Cap four")), 202);
+    await server.device.command("project.create");
+    server.device.ack(next.id, false, "create_failed");
+    await settledCreation(next.id);
+  });
+});
+
+describe("07.22-12: copying a project from Git (D-06, D-08, D-18; T-07.22-12-01, T-07.22-12-02)", () => {
+  const clone = (name: string, url: string, extra: Record<string, unknown> = {}) =>
+    request(name, { deviceId: cloneServer.deviceId, source: { kind: "clone", url }, ...extra });
+
+  it("an allowed public repository: 202 cloning, the device gets the URL and the allowed sites, only the host is kept", async () => {
+    const url = "https://github.com/acme/site";
+    const body = await ok(create(dee, clone("Acme site", url)), 202);
+    expect(WorkProjectCreation.safeParse(body).success).toBe(true);
+    expect(body).toMatchObject({
+      state: "pending",
+      phase: "cloning",
+      sourceKind: "clone",
+      cloneHost: "github.com",
+    });
+    const cmd = await cloneServer.device.command("project.create");
+    expect(cmd.payload).toEqual({
+      unitId: web,
+      teamName: "Web",
+      name: "Acme site",
+      slug: "acme-site",
+      source: {
+        kind: "clone",
+        url,
+        allowedHosts: ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"],
+      },
+      deadlineMs: 600_000,
+    });
+    const row = await creationRow(body.id);
+    expect(row).toMatchObject({ source: "clone", clone_host: "github.com" });
+    expect(JSON.stringify(row)).not.toContain("acme/site");
+    const [audit] = (
+      await su.query(
+        "select metadata from app.audit_events where action = 'work_project.creation_requested' and resource_id = $1",
+        [body.id],
+      )
+    ).rows;
+    expect(Object.keys(audit.metadata).sort()).toEqual([
+      "cloneHost",
+      "creationId",
+      "deviceId",
+      "parentId",
+      "source",
+    ]);
+    expect(audit.metadata).toMatchObject({ cloneHost: "github.com", source: "clone" });
+    expect(JSON.stringify(audit)).not.toContain("https://");
+    expect(JSON.stringify(audit)).not.toContain("acme/site");
+    cloneServer.device.ack(body.id, false, "clone_not_found");
+    expect(await settledCreation(body.id)).toMatchObject({ state: "failed", error_code: "clone_not_found" });
+  });
+
+  it("a site that is not on the organization's list → 400 clone_host_not_allowed, nothing written", async () => {
+    await refused(
+      dee,
+      clone("Elsewhere", "https://git.example.com/acme/site"),
+      400,
+      "clone_host_not_allowed",
+    );
+  });
+
+  it("an allowed site that resolves to a private address, or to a metadata address next to a public one → 400 clone_address_refused", async () => {
+    await refused(
+      dee,
+      clone("Private answer", "https://codeberg.org/acme/site"),
+      400,
+      "clone_address_refused",
+    );
+    await refused(
+      dee,
+      clone("Mixed answers", "https://bitbucket.org/acme/site"),
+      400,
+      "clone_address_refused",
+    );
+  });
+
+  it("a URL with credentials never gets in (refused by the request shape, never stored)", async () => {
+    const before = await commandCount();
+    const res = await create(dee, clone("Token", "https://user:secret-token@github.com/acme/site"));
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).not.toContain("secret-token");
+    expect(await commandCount()).toBe(before);
+  });
+
+  it("the admin's own list decides: git.example.com allowed, github.com no longer", async () => {
+    const put = (allowedCloneHosts: string[]) =>
+      ok(victor.request("PUT", "/api/v1/work-zone-policy", { allowedCloneHosts }));
+    await put(["git.example.com"]);
+    try {
+      const body = await ok(create(dee, clone("Example app", "https://git.example.com/team/app")), 202);
+      expect(body.cloneHost).toBe("git.example.com");
+      const cmd = await cloneServer.device.command("project.create");
+      expect((cmd.payload.source as { allowedHosts: string[] }).allowedHosts).toEqual(["git.example.com"]);
+      cloneServer.device.ack(body.id, false, "clone_failed");
+      await settledCreation(body.id);
+      await refused(
+        dee,
+        clone("Back to GitHub", "https://github.com/acme/site"),
+        400,
+        "clone_host_not_allowed",
+      );
+    } finally {
+      await put(["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"]);
+    }
   });
 });
 

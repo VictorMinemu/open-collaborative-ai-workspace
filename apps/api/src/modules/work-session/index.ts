@@ -16,6 +16,7 @@ import { type BotFiles, createBotFiles } from "./bot-files";
 import { registerBotProfileRoutes } from "./bot-profile";
 import { type BotReadParams, readBotWorkSession } from "./bot-read";
 import { type BotSessions, createBotSessions } from "./bot-sessions";
+import type { CloneLookup } from "./clone-url";
 import { sessionFacts } from "./facts";
 import { registerFileTransferRoutes } from "./file-transfer-routes";
 import { loadWorkZonePolicy, serverFileMaxBytes } from "./policy";
@@ -86,6 +87,8 @@ export {
   browserRequestOf,
   browserStateOf,
 } from "./browser-grant";
+// 07.22-12 (D-18): the resolver type a stack passes for clone checks (tests use a fixed table).
+export type { CloneLookup } from "./clone-url";
 export { sessionFacts, sessionFactsForUsers } from "./facts";
 export { createWorkSessionAttachmentScope } from "./images";
 export type { OrgQueueOptions, OrgTask } from "./org-queue";
@@ -171,6 +174,11 @@ export function createWorkSessionModule(
     botFileDeadlineMs?: (bytes: number) => number;
     /** 07.17.1.1 review WR-01, test hook: a shorter idle cut for a transfer stream (`BOT_FILE_LIMITS.transferIdleMs`). */
     botFileTransferIdleMs?: number;
+    /**
+     * 07.22-12 (D-18): how a Git site's host is resolved before a copy is sent to a device. Absent in production
+     * (`dns.promises.lookup`); a test stack passes a fixed table through `cloneLookup`, never through the environment.
+     */
+    cloneLookup?: CloneLookup;
   } = {},
 ): WorkSessionModule {
   const perms = createPermissionService(core);
@@ -198,7 +206,8 @@ export function createWorkSessionModule(
   });
   // 07.22 (D-07, D-21): a device's `project.create.result` and the acks of `project.create` settle creations here; the
   // team project is created only on the device's success.
-  hub.setProjectHandler(createDeviceProjectHandler({ core, perms }));
+  const projectHandler = createDeviceProjectHandler({ core, perms, hub });
+  hub.setProjectHandler(projectHandler);
   // 07.11 (D-02, PD-03): the org's runtime updates level reaches the device module only through this source.
   hub.setRuntimePolicySource(async (tx) => (await loadWorkZonePolicy(tx)).runtimeUpdates);
 
@@ -301,7 +310,16 @@ export function createWorkSessionModule(
       registerWorkSessionRoutes(app, core, hub, service);
       registerProjectRoutes(app, core, perms);
       // 07.22 (D-07): `POST /work-projects/creations`, a creation's state, and where the viewer may create.
-      registerProjectCreationRoutes(app, core, perms, hub);
+      // 07.22-12 (D-21, Pitfall 1): a creation its device never answered ends `expired` at its expiry, its command
+      // closed. Registered with the routes (once per app), not when a module object is built.
+      core.jobs.work("work_project.creation_expire", (data) => projectHandler.expireCreation(data));
+      registerProjectCreationRoutes(
+        app,
+        core,
+        perms,
+        hub,
+        deps.cloneLookup ? { cloneLookup: deps.cloneLookup } : {},
+      );
       // 07.13.1.1.3 (D-02): the caller's own Work Zone start preference, `GET` / `PUT /me/work-zone-preferences`.
       registerWorkZonePreferenceRoutes(app, core, perms);
       // 07.16 (D-01 … D-03): a bot's Work Zone profile and the per-bot device consent; changes sweep the device.
