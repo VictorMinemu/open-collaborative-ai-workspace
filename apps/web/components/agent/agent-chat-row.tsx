@@ -136,7 +136,7 @@ export function AgentChatRow({
 
 /**
  * The row renaming in place (UI-SPEC § 4.3, D-04): the emoji stays, the title becomes `AiChatTitleInput`
- * (`agent-chat-row-title-input`, focused and selected, 80 characters). Enter or blur saves the owner's title, which wins
+ * (focused and selected, 80 characters). Enter or blur saves the owner's title, which wins
  * for good (`titleSource` user) and shows at once; a refusal restores it and toasts "Couldn't rename the chat"; Escape
  * cancels. A pending title edits from an empty field, never from the "New chat" placeholder.
  */
