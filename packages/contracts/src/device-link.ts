@@ -1,15 +1,18 @@
 import { z } from "zod";
 import {
+  AccountPoolPreview,
   AccountUsageSnapshot,
   ClaudeSetupToken,
   POOL_LIMITS,
   PoolLabel,
   PoolLimitReason,
+  PoolProvider,
   PoolSignInErrorCode,
 } from "./account-pool";
 import { LiveInputFrame } from "./browser";
 import { Id, IsoDateTime, RelativePath } from "./common";
 import { DeviceHostKind, RuntimeInfo } from "./device";
+import { ModelProxyCredential } from "./model-proxy";
 import {
   InstallMethod,
   RuntimeBuild,
@@ -74,6 +77,13 @@ export const DEVICE_LINK_PROTOCOL_VERSION = 1;
 export const DEVICE_ACCOUNT_POOL_VERSION = 1;
 
 /**
+ * Phase 07.18.1 (D-02, D-04, ADR-0057): the model proxy version a daemon announces in `hello.modelProxy`. The API sends
+ * a `proxy` session account or an `account.sources` frame only to a device whose hello carried it; an older daemon
+ * keeps the 07.18 path (its own login, a setup-token or a device slot).
+ */
+export const DEVICE_MODEL_PROXY_VERSION = 1;
+
+/**
  * Phase 07.13 (D-19, PD-20): the Work Zone browser version a daemon announces in `hello.browser`. The API sends a
  * browser grant or a browser frame only to a device whose hello carried it; an older daemon never receives one.
  */
@@ -126,10 +136,22 @@ export type SlotId = z.infer<typeof SlotId>;
  *   to the frame it actually sends (opened from the secret store at send time, never written back), and the daemon
  *   passes it to that session only, in memory, as `CLAUDE_CODE_OAUTH_TOKEN`. Never logged, never sent back.
  * - `device_slot`: a Codex account signed in on this device (`CODEX_HOME` per slot); carries no credential.
+ * - `proxy` (07.18.1, D-02, D-04): the session reaches the provider through the API's model proxy. `token` is a proxy
+ *   credential minted at send time (like `oauthToken`, never stored in `device_commands.payload`), never an account
+ *   credential: the account's own credential never leaves the server. Sent only to a device whose hello carried
+ *   `modelProxy`; the daemon builds the base URL from its own server URL.
  */
 export const SessionAccount = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("token"), accountId: Id, label: PoolLabel, oauthToken: ClaudeSetupToken }),
   z.object({ kind: z.literal("device_slot"), accountId: Id, label: PoolLabel, slotId: SlotId }),
+  z.object({
+    kind: z.literal("proxy"),
+    accountId: Id,
+    label: PoolLabel,
+    provider: PoolProvider,
+    token: ModelProxyCredential.shape.token,
+    expiresAt: IsoDateTime,
+  }),
 ]);
 export type SessionAccount = z.infer<typeof SessionAccount>;
 
@@ -271,6 +293,12 @@ export const HelloFrame = z.object({
    * (absent = the API never sends that device a `project.create`).
    */
   projectCreate: ProjectCreateCapability.optional(),
+  /**
+   * 07.18.1 (D-02, ADR-0057): `DEVICE_MODEL_PROXY_VERSION` when the daemon can run a session through the API's model
+   * proxy. Optional so every 07.18 hello still parses (absent = the API never sends that device a `proxy` account or an
+   * `account.sources` frame).
+   */
+  modelProxy: z.literal(DEVICE_MODEL_PROXY_VERSION).optional(),
 });
 export type HelloFrame = z.infer<typeof HelloFrame>;
 
@@ -616,6 +644,35 @@ export const RuntimeConfigFrame = z.object({
 });
 export type RuntimeConfigFrame = z.infer<typeof RuntimeConfigFrame>;
 
+/**
+ * 07.18.1 review (pool CR-01): one device-scoped catalog credential per runtime. The proxy checks a credential's
+ * runtime against the route's provider for catalog credentials too, so Claude Code's never reads OpenAI's catalog and
+ * Codex's never reads Anthropic's.
+ */
+export const AccountSourcesCatalogs = z.strictObject({
+  "claude-code": ModelProxyCredential,
+  codex: ModelProxyCredential,
+});
+export type AccountSourcesCatalogs = z.infer<typeof AccountSourcesCatalogs>;
+
+/**
+ * 07.18.1 (D-12, D-13): where each runtime on this device gets its account (the same answer `GET /devices` gives every
+ * device surface), and optional device-scoped catalog credentials (`use: "catalog"`, `GET /v1/models` through the proxy
+ * only, never inference). Ephemeral like `runtime.config`: sent after `welcome` and when the pool changes, never queued
+ * in `device_commands`, latest wins; only to a device whose hello carried `modelProxy`.
+ *
+ * `catalogs` (review pool CR-01) holds one credential per runtime; `catalog` stays Claude Code's (the same credential as
+ * `catalogs["claude-code"]`), so a daemon that reads only `catalog` keeps its Claude catalog. A daemon uses
+ * `catalogs[runtime]` when present and falls back to `catalog` for Claude Code only.
+ */
+export const AccountSourcesFrame = z.strictObject({
+  type: z.literal("account.sources"),
+  runtimes: AccountPoolPreview,
+  catalog: ModelProxyCredential.nullable(),
+  catalogs: AccountSourcesCatalogs.nullable().optional(),
+});
+export type AccountSourcesFrame = z.infer<typeof AccountSourcesFrame>;
+
 /*
  * 07.13 server → device browser frames. All six are ephemeral (like `runtime.config`): sent on the live socket, never
  * queued in `device_commands`, never redelivered. The API sends them only to a device whose hello carried `browser`
@@ -746,6 +803,7 @@ export const ServerToDeviceFrame = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("error"), code: z.string(), message: z.string() }),
   RuntimeConfigFrame,
+  AccountSourcesFrame,
   BrowserFramesFrame,
   BrowserLeaseFrame,
   BrowserInputFrame,

@@ -62,6 +62,7 @@ const KIND_ICON: Record<PoolAccount["kind"], LucideIcon> = {
   token: ShieldCheck,
   device_slot: Server,
   cell_profile: Bot,
+  server_chatgpt: ShieldCheck,
 };
 
 /** What removing an account does, per kind (PD-25). */
@@ -69,6 +70,7 @@ const REMOVE_TEXT: Record<PoolAccount["kind"], string> = {
   token: "Its token is deleted from the server.",
   device_slot: "It is signed out on its device.",
   cell_profile: "It is signed out of the bots runtime.",
+  server_chatgpt: "Its sign-in is deleted from the server.",
 };
 
 /** "ChatGPT Pro" for a ChatGPT plan, "Claude Max" for a Claude one; null when unknown. */

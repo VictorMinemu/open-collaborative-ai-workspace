@@ -41,6 +41,8 @@ import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:pa
 import {
   AccountLoginPayload,
   AccountLogoutPayload,
+  type AccountPoolPreview,
+  type AccountSourcesFrame,
   ApprovalResolvePayload,
   type BrowserServerFrame,
   type CommandFrame,
@@ -48,6 +50,7 @@ import {
   DEVICE_BROWSER_VERSION,
   DEVICE_LINK_MAX_DEVICE_FRAME_BYTES,
   DEVICE_LINK_PROTOCOL_VERSION,
+  DEVICE_MODEL_PROXY_VERSION,
   DEVICE_PROJECT_CREATE_VERSION,
   DEVICE_PROMPT_FILES_VERSION,
   DEVICE_STEER_VERSION,
@@ -57,9 +60,13 @@ import {
   type DeviceToServerFrame,
   DiffRequestPayload,
   type DiffResultFrame,
+  MODEL_PROXY_PROVIDER_OF_RUNTIME,
+  type ModelProxyCredential,
   minMode,
+  modelProxyBaseUrl,
   OCW_RUNTIME_TARGET,
   type PermissionMode,
+  POOL_PROVIDER_OF_RUNTIME,
   PROMPT_FILE_FAILURE_PREFIX,
   type ProjectCreateCapability,
   ProjectCreatePayload,
@@ -164,6 +171,7 @@ import {
 } from "./maintenance/self-update-boot.js";
 import { SelfUpdate, type SelfUpdateOptions } from "./maintenance/self-update-job.js";
 import { isSupervised, runningBuild } from "./maintenance/supervision.js";
+import { meetsModelProxyMinimum, modelProxyCliTooOldMessage } from "./model-proxy-cli.js";
 import { gitVersionSupportsClone, gitVersionText } from "./project-clone.js";
 import {
   createProjectFolder,
@@ -178,7 +186,7 @@ import {
   projectsRootStatus,
   resolveProjectsRoot,
 } from "./projects-root.js";
-import type { AccountSignal, AgentRuntime, RuntimeAccount } from "./runtime.js";
+import type { AccountSignal, AgentRuntime, ProxyCredential, RuntimeAccount } from "./runtime.js";
 import { sanitizeEvent, sanitizeString, sanitizeValue } from "./sanitize.js";
 import {
   openSessionFileForRead,
@@ -486,6 +494,8 @@ interface ActiveSession {
   mode: PermissionMode;
   /** 07.18 (PD-03): the pool account ref the session runs on (null = the device's own login). Never the token. */
   accountRef: string | null;
+  /** 07.18.1: that account's kind (null = the device's own login). A `proxy` session sends no limit or usage frame. */
+  accountKind: RuntimeAccount["kind"] | null;
 }
 
 /** 07.18 (D-02, T-07.18-08-05): one sign-in per slot at a time. */
@@ -500,13 +510,24 @@ function withoutUserCode(message: string, userCode: string | null): string {
 export const ACCOUNT_SLOT_NOT_FOUND_MESSAGE = "account slot not found on this device";
 
 /**
+ * 07.18.1 (D-02): a `proxy` account reaching a runtime adapter that cannot run through the model proxy (it does not list
+ * `proxy` in `supportsAccounts`). The start or prompt is refused before the adapter sees it.
+ */
+export const ACCOUNT_KIND_UNSUPPORTED_MESSAGE =
+  "This device's app cannot run sessions through the account pool server yet. Update OCW on this device.";
+
+/**
  * 07.18 (D-02, PD-03, PD-10): the wire account of a start or prompt → what the adapter gets. Absent or null = the
  * device's own login. A token is passed on in memory only; the daemon keeps just the ref. A slot account resolves to
  * that slot's `CODEX_HOME` through the store (device-local, never sent back); an unknown slot is refused.
+ * 07.18.1 (D-04): a proxy account carries its proxy credential on in memory; the base URL is built here from the
+ * daemon's own server URL and the runtime's provider (never taken from the wire).
  */
 async function runtimeAccountOf(
   wire: SessionAccount | null | undefined,
   slots: CodexSlotStore,
+  serverUrl: string,
+  runtimeId: RuntimeId,
 ): Promise<RuntimeAccount | null> {
   if (!wire) return null;
   if (wire.kind === "device_slot") {
@@ -520,12 +541,28 @@ async function runtimeAccountOf(
       codexHome: slots.homeOf(slot.slotId),
     };
   }
+  if (wire.kind === "proxy") {
+    // A credential minted for another provider's runtime is never handed to this one.
+    if (wire.provider !== POOL_PROVIDER_OF_RUNTIME[runtimeId]) {
+      throw new Error(`a ${wire.provider} account cannot run a ${runtimeId} session`);
+    }
+    return {
+      kind: "proxy",
+      ref: wire.accountId,
+      label: wire.label,
+      provider: wire.provider,
+      token: wire.token,
+      expiresAt: wire.expiresAt,
+      baseUrl: modelProxyBaseUrl(serverUrl, MODEL_PROXY_PROVIDER_OF_RUNTIME[runtimeId]),
+    };
+  }
   return { kind: "token", ref: wire.accountId, label: wire.label, oauthToken: wire.oauthToken };
 }
 
 /** 07.18 (T-07.18-06-04): an account kind the adapter cannot run is refused before the adapter sees it. */
 function refuseAccountKind(runtime: AgentRuntime, account: RuntimeAccount): void {
   if (!runtime.capabilities.supportsAccounts?.includes(account.kind)) {
+    if (account.kind === "proxy") throw new Error(ACCOUNT_KIND_UNSUPPORTED_MESSAGE);
     throw new Error(`${runtime.id} cannot run a session on a ${account.kind} account`);
   }
 }
@@ -624,6 +661,16 @@ export class Daemon {
   /** 07.17.1.1 (D-13): sessions whose turn runs now (`trackTurn`); a file write into them is refused `busy`. */
   private readonly turnsRunning = new Set<string>();
   private detectCache: { at: number; value: RuntimeInfo[] } | null = null;
+  /**
+   * 07.18.1 (D-12, D-13): the server's last `account.sources` answer (what serves each runtime here), kept across a
+   * disconnect (latest wins); null until one arrived. `status()` reports it, never the catalog credential.
+   */
+  private accountSources: AccountPoolPreview | null = null;
+  /**
+   * 07.18.1 (D-12): the pool's device-scoped catalog credentials from that frame, one per runtime (review pool CR-01:
+   * Codex's is its own). Memory only, never logged or sent.
+   */
+  private catalogCredentials: Partial<Record<RuntimeId, ModelProxyCredential>> = {};
   private started = false;
   /** The current device JWT (never logged). */
   private accessToken: { token: string; expiresAtMs: number } | null = null;
@@ -1058,9 +1105,66 @@ export class Daemon {
       );
       return;
     }
+    // 07.18.1 (D-12): what serves each runtime here, and the pool's catalog credential; ephemeral, latest wins.
+    if (frame.type === "account.sources") {
+      this.onAccountSources(frame);
+      return;
+    }
     if (frame.type !== "runtime.config") return;
     this.maintenance?.setOrgPolicy(frame.policy, frame.manifest);
     void this.selfUpdate?.onConfig();
+  }
+
+  /**
+   * 07.18.1 (D-12, D-13, discretion item): keeps the sources for `status()` (the desktop onboarding and the doctor read
+   * them there) and hands the catalog credential to each adapter the pool serves (null to the others), with the base
+   * URL built from the daemon's own server URL. When the pool starts serving a runtime (or its catalog credential
+   * arrives), the catalogs are collected again and the server hears them, so a pool-only device offers models before
+   * its first session. The frame itself was validated by the link (`AccountSourcesFrame`).
+   */
+  private onAccountSources(frame: AccountSourcesFrame): void {
+    const before = this.accountSources;
+    const hadCatalogs = this.catalogCredentials;
+    this.accountSources = frame.runtimes;
+    // Review pool CR-01: each runtime's own credential (`catalogs`); a server that sends only `catalog` has Claude
+    // Code's alone (Codex's catalog through the proxy needs an `rt: "codex"` credential).
+    const next: Partial<Record<RuntimeId, ModelProxyCredential>> = {};
+    const claude = frame.catalogs?.["claude-code"] ?? frame.catalog;
+    if (claude) next["claude-code"] = claude;
+    if (frame.catalogs?.codex) next.codex = frame.catalogs.codex;
+    this.catalogCredentials = next;
+    let collectAgain = false;
+    for (const runtime of this.runtimes.values()) {
+      const pool = frame.runtimes[runtime.id].source === "pool";
+      const wasPool = before?.[runtime.id].source === "pool";
+      const catalog = next[runtime.id] ?? null;
+      // Review clients WR-04, IN-05: also when the pool stops serving a runtime, so the server stops offering what the
+      // pool's catalog said (and gets fast mode back where the device's own login has it).
+      if (pool !== wasPool || (pool && !hadCatalogs[runtime.id] && catalog !== null)) {
+        collectAgain = true;
+      }
+      if (!runtime.setCatalogCredential) continue;
+      let cred: ProxyCredential | null = null;
+      if (pool && catalog) {
+        try {
+          const provider = MODEL_PROXY_PROVIDER_OF_RUNTIME[runtime.id];
+          cred = { ...catalog, baseUrl: modelProxyBaseUrl(this.config.serverUrl, provider) };
+        } catch {
+          cred = null; // a server URL the proxy cannot be reached at: no catalog through it
+        }
+      }
+      runtime.setCatalogCredential(cred, pool);
+    }
+    if (!collectAgain || !this.isConnected) return;
+    void this.capabilitiesFrame()
+      .then((caps) => {
+        if (this.isConnected) this.send(caps);
+      })
+      .catch((err: unknown) =>
+        this.log.warn("capabilities after account.sources not sent", {
+          error: sanitizeString(errorMessage(err), [this.home]),
+        }),
+      );
   }
 
   /**
@@ -1120,6 +1224,8 @@ export class Daemon {
       ...(this.maintenance ? { runtimeUpdates: this.runtimeUpdatesStatus(this.maintenance) } : {}),
       // 07.13.1 (D-07): the app's restart hold, for its "Waiting for N sessions…" line (states and counts only).
       appUpdate: this.appHold.status(),
+      // 07.18.1 (D-12): what serves each runtime here, as the server said (previews only, never a credential).
+      ...(this.accountSources ? { accountSources: this.accountSources } : {}),
       sessions: [...this.sessions.values()].map((s) => ({
         sessionId: s.sessionId,
         projectLocalId: s.project.localId,
@@ -1241,8 +1347,18 @@ export class Daemon {
     return out;
   }
 
-  /** 07.18 (D-02), 07.18-19 R1.8: a runtime whose own login is signed out can still describe what a pool account offers. */
+  /**
+   * 07.18 (D-02), 07.18-19 R1.8: a runtime whose own login is signed out can still describe what a pool account offers.
+   * 07.18.1 (D-12): so can one the pool serves here while the daemon holds the pool's catalog credential.
+   */
   private async catalogWithoutOwnLogin(r: AgentRuntime): Promise<boolean> {
+    if (
+      r.setCatalogCredential &&
+      this.catalogCredentials[r.id] !== undefined &&
+      this.accountSources?.[r.id].source === "pool"
+    ) {
+      return true;
+    }
     if (r.id === "codex") return (await firstSignedInSlotHome(this.codexSlots)) !== null;
     return r.catalogReadyWithoutLogin?.() === true;
   }
@@ -1259,7 +1375,35 @@ export class Daemon {
     if (this.isConnected) this.send(frame);
   }
 
+  /**
+   * Review clients WR-06: a proxy account for a CLI older than the version the proxy path was verified on (one
+   * installed or downgraded after the hello) is refused before the adapter sees it, naming the update.
+   */
+  private async refuseOldCliForProxy(runtime: AgentRuntime, account: RuntimeAccount): Promise<void> {
+    if (account.kind !== "proxy") return;
+    const info = (await this.detectRuntimes()).find((r) => r.id === runtime.id);
+    if (!meetsModelProxyMinimum(info?.version ?? null, runtime.capabilities.modelProxyMinCli)) {
+      throw new Error(modelProxyCliTooOldMessage(runtime.id));
+    }
+  }
+
+  /**
+   * Review clients WR-06: every installed CLI meets its adapter's model proxy minimum (the hello may announce it). And
+   * every adapter that runs pool accounts can run a `proxy` one: a device announcing the proxy gets proxy accounts for
+   * every runtime, so an adapter that cannot run them keeps the whole device on the 07.18 path (D-02).
+   */
+  private runtimesReadyForModelProxy(infos: readonly RuntimeInfo[]): boolean {
+    return infos.every((info) => {
+      if (!info.installed) return true;
+      const caps = this.runtimes.get(info.id)?.capabilities;
+      const kinds = caps?.supportsAccounts ?? [];
+      if (kinds.length > 0 && !kinds.includes("proxy")) return false;
+      return meetsModelProxyMinimum(info.version, caps?.modelProxyMinCli);
+    });
+  }
+
   private async handshakeFrames(): Promise<DeviceToServerFrame[]> {
+    const runtimes = await this.detectRuntimes();
     const hello: DeviceToServerFrame = {
       type: "hello",
       protocolVersion: DEVICE_LINK_PROTOCOL_VERSION,
@@ -1272,7 +1416,7 @@ export class Daemon {
         ...(this.appVersion ? { appVersion: this.appVersion } : {}),
         ...(this.hostKind ? { host: this.hostKind } : {}),
       },
-      runtimes: await this.detectRuntimes(),
+      runtimes,
       sessions: [...this.sessions.keys()],
       // ADR-0012 / P-12: the device owner's local opt-in, reported as is; the server never sets it.
       fullAccessOptIn: this.gate.optIn,
@@ -1280,6 +1424,10 @@ export class Daemon {
       isolatedServer: this.reportedIsolated,
       // 07.18 (PD-04): this daemon can run a session on a pool account.
       accountPool: DEVICE_ACCOUNT_POOL_VERSION,
+      // 07.18.1 (D-02, ADR-0057): and through the API's model proxy (a `proxy` account, `account.sources`). Review
+      // clients WR-06: only when every installed CLI meets the version the proxy path was verified on; until then the
+      // server keeps the 07.18 path for this device.
+      ...(this.runtimesReadyForModelProxy(runtimes) ? { modelProxy: DEVICE_MODEL_PROXY_VERSION } : {}),
       // 07.13 (D-19, PD-20): this daemon can run a Work Zone browser, and the owner's local opt-in as it is now.
       browser: this.browserReport,
       // 07.13 review MD-01: the pages open now and whether a sign-in is loaded in each; the API reconciles its rows.
@@ -2117,15 +2265,26 @@ export class Daemon {
     }
     // 07.18 (PD-03): absent = keep the current account; null or an object = this turn's account, switched only when
     // the ref differs (the adapter applies it between turns). The daemon keeps the ref, never the token.
+    // 07.18.1 (D-04, D-09): another kind is a switch too, and a proxy account always reaches the adapter: it brings a
+    // fresh credential (renewed over the Device Link) and the account the proxy picked; the adapter decides whether
+    // its process must be relaunched.
     if (prompt.account !== undefined) {
-      const account = await runtimeAccountOf(prompt.account, this.codexSlots);
+      const account = await runtimeAccountOf(
+        prompt.account,
+        this.codexSlots,
+        this.config.serverUrl,
+        s.runtime.id,
+      );
       const ref = account?.ref ?? null;
-      if (ref !== s.accountRef) {
+      const kind = account?.kind ?? null;
+      if (ref !== s.accountRef || kind !== s.accountKind || kind === "proxy") {
         if (account) refuseAccountKind(s.runtime, account);
+        if (account) await this.refuseOldCliForProxy(s.runtime, account);
         if (!s.runtime.useAccount)
           throw new Error(`${s.runtime.id} cannot change accounts in a live session`);
         await s.runtime.useAccount(cmd.sessionId, account);
         s.accountRef = ref;
+        s.accountKind = kind;
       }
     }
     // ADR-0045: the prompt's files land in the working tree before the turn, and the runtime reads the note listing
@@ -2267,8 +2426,14 @@ export class Daemon {
     }
 
     // 07.18 (PD-03, PD-04): the account is mapped and checked against the adapter before anything is created.
-    const account = await runtimeAccountOf(payload.account, this.codexSlots);
+    const account = await runtimeAccountOf(
+      payload.account,
+      this.codexSlots,
+      this.config.serverUrl,
+      runtime.id,
+    );
     if (account) refuseAccountKind(runtime, account);
+    if (account) await this.refuseOldCliForProxy(runtime, account);
 
     let cwd = project.path;
     let worktreeBranch: string | null = null;
@@ -2286,6 +2451,7 @@ export class Daemon {
       worktreeBranch,
       mode: payload.permissionMode,
       accountRef: account?.ref ?? null,
+      accountKind: account?.kind ?? null,
     });
     // 07.13 (D-10, PD-09): the start's grant decides whether the adapter offers the browser tools from the start.
     this.browser.onPrompt(cmd.sessionId, null, payload.browser);
@@ -2320,7 +2486,7 @@ export class Daemon {
       this.endSession(cmd.sessionId);
       throw err;
     }
-    if (account?.kind === "token") {
+    if (account?.kind === "token" || account?.kind === "proxy") {
       void this.announcePoolCatalog(runtime).catch((err: unknown) =>
         this.log.warn("pool catalog not announced", {
           error: sanitizeString(errorMessage(err), [this.home]),
@@ -2337,6 +2503,9 @@ export class Daemon {
   private sendAccountSignal(sessionId: string, signal: AccountSignal): void {
     const active = this.sessions.get(sessionId);
     if (!active) return; // the session already left this device
+    // 07.18.1 (D-09, Pitfall 4): through the model proxy the server sees every limit and usage header itself and
+    // switches accounts without the device; a second report from here would re-queue a turn the CLI still runs.
+    if (active.accountKind === "proxy") return;
     const accountId = active.accountRef;
     if (signal.kind === "limited") {
       this.send({

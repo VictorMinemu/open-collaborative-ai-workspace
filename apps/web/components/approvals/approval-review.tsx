@@ -57,10 +57,12 @@ import { cn } from "@/lib/utils";
 import { useDevices } from "@/lib/workzone-queries";
 import { browserNotUsedText, shortToolName, ToolCallView, waitingFor } from "./tool-call-view";
 import {
+  type DeviceStateKind,
   deviceStateOf,
   failedStartText,
   liveStartBlock,
   proposalStartText,
+  runtimeAccountOf,
   startBlockedText,
   WorkZoneProposalView,
 } from "./work-zone-proposal-view";
@@ -736,13 +738,14 @@ function WorkZoneReview({
             stacked={stacked}
             canDecide={canDecide}
             blocked={blocked}
+            device={device}
             meId={me}
             openRef={openRef}
             onAsk={setAsking}
           />
         }
       >
-        <WorkZoneProposalView view={view} device={device} />
+        <WorkZoneProposalView view={view} device={device} account={runtimeAccountOf(view, live)} />
       </ReviewFrame>
       <ConfirmWorkZone
         outcome={asking}
@@ -761,6 +764,7 @@ function WorkZoneFooter({
   stacked,
   canDecide,
   blocked,
+  device,
   meId,
   openRef,
   onAsk,
@@ -770,6 +774,7 @@ function WorkZoneFooter({
   stacked: boolean;
   canDecide: boolean;
   blocked: ReturnType<typeof liveStartBlock>;
+  device: DeviceStateKind;
   meId: string | null;
   openRef: React.Ref<HTMLAnchorElement>;
   onAsk: (o: "approved" | "denied") => void;
@@ -786,7 +791,7 @@ function WorkZoneFooter({
         data-reason={blocked}
         className={cn("min-w-0 text-muted-foreground text-xs", !stacked && "flex-1")}
       >
-        {startBlockedText(blocked, view)}
+        {startBlockedText(blocked, view, device)}
       </p>
     ) : null;
     const buttons = (

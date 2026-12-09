@@ -14,7 +14,7 @@ import { CFT_VERSION } from "./browser/pins.js";
 import { ProjectRegistry, RuntimeConfigSchema } from "./config.js";
 import {
   createDoctorDeps,
-  type DaemonStatusView,
+  DaemonStatusView,
   DOCTOR_CHECK_IDS,
   type DoctorCheck,
   type DoctorCheckId,
@@ -685,6 +685,89 @@ describe("ocw-runtime doctor: every other check with its fix line (07.12, D-05, 
     expect(refused.status).toBe("fail");
     expect(refused.fix).toContain("chmod 600 ~/.ocw/service.env");
     expect((await env({ status: "loaded", keys: ["A"], invalidLines: 2 })).status).toBe("warn");
+  });
+});
+
+describe("ocw-runtime doctor says what serves each runtime (07.18.1 D-12, D-13)", () => {
+  const POOL = { source: "pool" as const, strategy: "failover" as const, ready: 2 };
+  const withSources = (
+    claude: Record<string, unknown>,
+    codex: Record<string, unknown> = { source: "device_login" },
+    runtimes = [
+      { ...claudeReady, loggedIn: false },
+      { ...codexReady, loggedIn: false },
+    ],
+  ) =>
+    deps({
+      controlStatus: async () =>
+        DaemonStatusView.parse({
+          paired: true,
+          connected: true,
+          runtimes,
+          accountSources: { "claude-code": claude, codex },
+          sessions: [],
+        }),
+    });
+
+  it("a signed-out Claude Code the pool serves is ok: Org account pool, and counts as ready", async () => {
+    const report = await runDoctor(withSources(POOL));
+    expect(check(report, "claude-code")).toMatchObject({
+      status: "ok",
+      summary: "Claude Code 2.1.300, Org account pool",
+    });
+    expect(check(report, "runtimes")).toMatchObject({ status: "ok" });
+    expect(check(report, "runtimes").summary).toContain("Claude Code");
+    // Codex (signed out, device login) keeps its sign-in warning.
+    expect(check(report, "codex").status).toBe("warn");
+  });
+
+  it("update_needed warns with the update sentence", async () => {
+    const report = await runDoctor(withSources({ source: "update_needed" }));
+    const claude = check(report, "claude-code");
+    expect(claude.status).toBe("warn");
+    expect(claude.summary).toContain("Update OCW on this device to use the account pool");
+    expect(check(report, "runtimes").status).toBe("fail");
+  });
+
+  it("review clients IN-04: no pool account ready warns with that sentence, even when signed in, and is not ready", async () => {
+    const report = await runDoctor(
+      withSources({ source: "none", resetsAt: null }, { source: "device_login" }, [
+        claudeReady,
+        { ...codexReady, loggedIn: false },
+      ]),
+    );
+    const claude = check(report, "claude-code");
+    expect(claude.status).toBe("warn");
+    expect(claude.summary).toContain("No pool account is ready");
+    expect(claude.summary).not.toContain("signed in as");
+    expect(check(report, "runtimes").status).toBe("fail");
+  });
+
+  it("review clients IN-03: a source value from another build loses only the sources, never the daemon status", () => {
+    const view = DaemonStatusView.parse({
+      paired: true,
+      connected: true,
+      runtimes: [claudeReady],
+      accountSources: { "claude-code": { source: "something_new" }, codex: { source: "device_login" } },
+      sessions: [],
+    });
+    expect(view.paired).toBe(true);
+    expect(view.accountSources).toBeUndefined();
+  });
+
+  it("without accountSources (an older daemon) the device's own login decides as before", async () => {
+    const report = await runDoctor(
+      deps({
+        controlStatus: async () => ({
+          paired: true,
+          connected: true,
+          runtimes: [{ ...claudeReady, loggedIn: false }, codexReady],
+          sessions: [],
+        }),
+      }),
+    );
+    expect(check(report, "claude-code").status).toBe("warn");
+    expect(check(report, "claude-code").summary).toContain("not signed in");
   });
 });
 

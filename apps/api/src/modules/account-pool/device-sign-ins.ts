@@ -216,7 +216,7 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
         if (existing) {
           await setCredentialHealth(
             tx,
-            { audit: core.audit, realtime: core.realtime },
+            core,
             existing,
             { state: "ok", source: "device", refreshedAt: new Date() },
             { deviceId: rec.deviceId },

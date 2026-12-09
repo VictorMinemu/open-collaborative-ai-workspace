@@ -514,3 +514,33 @@ describe("a member's own usage report (AICHAT-07, T-05-09-01)", () => {
     });
   });
 });
+
+describe("Work Zone pool usage stays out of the AI chat reports (07.18.1 D-10)", () => {
+  it("a work_zone record leaves the organization and member reports exactly as they were", async () => {
+    const queries = [
+      () => report(admin, "days=30&groupBy=model"),
+      () => report(admin, "days=30&groupBy=user"),
+      () => myReport(sam, "days=30"),
+    ];
+    const before = await Promise.all(queries.map(async (q) => ok(q())));
+    const id = randomUUID();
+    await su.query(
+      `insert into app.ai_usage_records (id, organization_id, kind, requester_user_id, backend, provider, model_id,
+         input_tokens, output_tokens, cost_micros_usd, subject_id, work_session_id, pool_account_id)
+       values ($1, $2, 'work_zone', $3, 'pool_claude', 'anthropic', 'claude-sonnet-5-5', 123457, 65432, null, $4, $5, $6)`,
+      [id, orgId, samId, randomUUID(), randomUUID(), randomUUID()],
+    );
+    try {
+      const after = await Promise.all(queries.map(async (q) => ok(q())));
+      expect(after).toEqual(before);
+      for (const r of after) {
+        const json = JSON.stringify(r);
+        expect(json).not.toContain("work_zone");
+        expect(json).not.toContain("pool_claude");
+        expect(json).not.toContain("123457");
+      }
+    } finally {
+      await su.query("delete from app.ai_usage_records where id = $1", [id]);
+    }
+  });
+});

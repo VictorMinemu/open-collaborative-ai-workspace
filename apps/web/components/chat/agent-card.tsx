@@ -1669,7 +1669,7 @@ function WorkZoneProposalCard({
         ) : null}
         {showButtons && block ? (
           <CardLine testId="agent-card-wz-blocked" id={reasonId} icon={Info}>
-            {startBlockedText(block, proposal)}
+            {startBlockedText(block, proposal, deviceState)}
           </CardLine>
         ) : null}
         {link.status === "expired" ? (

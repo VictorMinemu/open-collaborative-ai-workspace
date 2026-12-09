@@ -45,7 +45,7 @@ export const MODULE_CATALOG: Record<ModuleId, ModuleDefinition> = {
       "device.pair",
       "device.use",
       "device.full_access",
-      // Phase 07.22 (07.22-01, D-01, ADR-0057): Work Zone off for a unit also stops creating projects there.
+      // Phase 07.22 (07.22-01, D-01, ADR-0058): Work Zone off for a unit also stops creating projects there.
       "work_project.create",
     ],
   },

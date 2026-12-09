@@ -249,7 +249,7 @@ test("'What can each role do?' shows the server's role table", async ({ browser 
       .evaluateAll((cells) => cells.map((c) => c.getAttribute("data-grant")));
   expect(await grants("member.manage")).toEqual(["none", "none", "none", "granted"]);
   expect(await grants("invitation.create")).toEqual(["none", "none", "granted", "granted"]);
-  // Phase 07.22 (D-02, ADR-0057): Work Zone is on for every member; pairing a machine stays developer+.
+  // Phase 07.22 (D-02, ADR-0058): Work Zone is on for every member; pairing a machine stays developer+.
   expect(await grants("work_session.create")).toEqual(["granted", "granted", "granted", "granted"]);
   expect(await grants("device.pair")).toEqual(["none", "granted", "granted", "granted"]);
   expect(await grants("channel.post")).toEqual(["granted", "granted", "granted", "granted"]);

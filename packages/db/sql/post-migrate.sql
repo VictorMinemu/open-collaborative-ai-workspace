@@ -1105,6 +1105,9 @@ GRANT EXECUTE ON FUNCTION app.due_bot_tasks(integer, timestamptz) TO ocw_app;
 -- - `due_chatgpt_plan_credentials`: members' own ChatGPT sign-ins (ADR-0017) still usable (`connected` or
 --   `plan_usage_disabled`) with a sealed secret, untouched for 3 days or whose access token expires within 24 hours,
 --   oldest first (the `chatgpt_plan.keepalive_tick` sends one job per credential; the refresh stays serialized).
+-- - `due_server_chatgpt_accounts` (07.18.1 D-03, D-08; ADR-0057): live, enabled `server_chatgpt` pool accounts still
+--   `ok` whose last refresh (else `created_at`) is 3 days old or whose access token expires within 24 hours, oldest
+--   first (the server refreshes the sealed token bundle itself, one job per account; never a model call).
 CREATE OR REPLACE FUNCTION app.pool_keepalive_orgs(p_limit integer, p_now timestamptz)
 RETURNS TABLE (organization_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -1142,6 +1145,20 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.due_chatgpt_plan_credentials(integer, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.due_chatgpt_plan_credentials(integer, timestamptz) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.due_server_chatgpt_accounts(p_limit integer, p_now timestamptz)
+RETURNS TABLE (id uuid, organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT a.id, a.organization_id FROM app.account_pool_accounts a
+  CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+  WHERE a.kind = 'server_chatgpt' AND a.enabled AND a.removed_at IS NULL AND a.credential_state = 'ok'
+    AND (coalesce(a.last_refresh_at, a.created_at) <= c.at - interval '3 days'
+      OR a.credential_expires_at <= c.at + interval '24 hours')
+  ORDER BY coalesce(a.last_refresh_at, a.created_at), a.id
+  LIMIT least(greatest(p_limit, 1), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.due_server_chatgpt_accounts(integer, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_server_chatgpt_accounts(integer, timestamptz) TO ocw_app;
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- 07.19 HR (ADR-0054; D-24, D-28, D-40, PD-07 … PD-09, PD-13, PD-14). Layered ON TOP of the tenant loop above, never
@@ -1994,7 +2011,7 @@ CREATE OR REPLACE TRIGGER hr_profile_guard BEFORE INSERT ON app.hr_person_profil
   FOR EACH ROW EXECUTE FUNCTION app.hr_profile_guard();
 
 -- ---------------------------------------------------------------------------------------------------------------------
--- 07.22 Work Zone for everyone (ADR-0057; D-14, D-21; T-07.22-04-02). Layered ON TOP of the tenant loop: the policy
+-- 07.22 Work Zone for everyone (ADR-0058; D-14, D-21; T-07.22-04-02). Layered ON TOP of the tenant loop: the policy
 -- here is RESTRICTIVE (ANDs with `tenant_isolation`, never widens).
 
 -- A project creation (the device, the name, the clone host) is its requester's business (D-21): a member reads, writes

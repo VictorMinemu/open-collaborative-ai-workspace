@@ -1,8 +1,15 @@
+import { randomUUID } from "node:crypto";
 import {
   AccessTokenClaims,
   DEVICE_TOKEN_AUDIENCE,
   type DeviceAccessToken,
   DeviceTokenClaims,
+  MODEL_PROXY_TOKEN_AUDIENCE,
+  MODEL_PROXY_TOKEN_TTL_SECONDS,
+  type ModelProxyCredential,
+  ModelProxyTokenClaims,
+  type ModelProxyUse,
+  type RuntimeId,
 } from "@ocw/contracts";
 import {
   createLocalJWKSet,
@@ -33,6 +40,25 @@ export interface TokenService {
   /** 10-minute device JWT (aud `ocw:device-link`, `typ: "device"`); never accepted as a user token. */
   signDeviceToken(input: { deviceId: string; organizationId: string }): Promise<DeviceAccessToken>;
   verifyDeviceToken(token: string): Promise<{ deviceId: string; organizationId: string } | null>;
+  /**
+   * 07.18.1 (D-04, D-05, ADR-0057): a 12-hour model-proxy JWT (aud `ocw:model-proxy`, `typ: "model_proxy"`) for one
+   * session (`use: "session"`, `subject` = the session id) or one device's catalog (`use: "catalog"`, `subject` = the
+   * device id), bound to the device it is sent to, its organization and the runtime it serves. Minted at send time for
+   * the frame actually sent; never stored, never logged, never an account credential.
+   */
+  signModelProxyToken(input: ModelProxyTokenInput): Promise<ModelProxyCredential>;
+  /** Model-proxy JWT → its strict claims; null for a user or device token and every invalid or expired token. */
+  verifyModelProxyToken(token: string): Promise<ModelProxyTokenClaims | null>;
+}
+
+/** What a model-proxy credential is bound to (D-04). */
+export interface ModelProxyTokenInput {
+  use: ModelProxyUse;
+  /** The session id (`use: "session"`) or the device id (`use: "catalog"`). */
+  subject: string;
+  deviceId: string;
+  organizationId: string;
+  runtime: RuntimeId;
 }
 
 /**
@@ -118,6 +144,37 @@ export function createTokenService(deps: {
       if (!payload) return null;
       const claims = DeviceTokenClaims.safeParse(payload);
       return claims.success ? { deviceId: claims.data.sub, organizationId: claims.data.org } : null;
+    },
+
+    async signModelProxyToken({ use, subject, deviceId, organizationId, runtime }) {
+      const iat = Math.floor(now() / 1000);
+      const exp = iat + MODEL_PROXY_TOKEN_TTL_SECONDS;
+      const { token } = await auth.api.signJWT({
+        body: {
+          payload: {
+            sub: subject,
+            org: organizationId,
+            dev: deviceId,
+            rt: runtime,
+            use,
+            typ: "model_proxy",
+            aud: MODEL_PROXY_TOKEN_AUDIENCE,
+            // Each credential is distinct, so a renewed one is never the same string as the one it replaces.
+            jti: randomUUID(),
+            iat,
+            exp,
+          },
+        },
+      });
+      return { token, expiresAt: new Date(exp * 1000).toISOString() };
+    },
+
+    async verifyModelProxyToken(token) {
+      const payload = await verify(token, MODEL_PROXY_TOKEN_AUDIENCE);
+      if (!payload) return null;
+      // Strict: a user or device token (other typ, aud or claims) never parses as a model-proxy token.
+      const claims = ModelProxyTokenClaims.safeParse(payload);
+      return claims.success ? claims.data : null;
     },
   };
 }

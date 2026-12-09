@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -176,6 +177,7 @@ const HEAD_ONLY = [
   "20261208135050_hr_time_ticked_at",
   "20261208151805_hr_onboarding",
   "20261208173310_hr_profile_confirms_uq",
+  "20261208232113_model_proxy",
   "20261209015605_work_zone_for_everyone",
   WORK_ZONE_BACKFILL,
 ];
@@ -1079,9 +1081,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
-      // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index), 07.22's
-      // work_zone_for_everyone and its Work Zone-off backfill follow it (the 07.21 and 07.22 cases below).
-      expect(HEAD_ONLY.at(-10)).toBe("20261208001641_hr_time");
+      // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index), 07.18.1's model_proxy and
+      // 07.22's work_zone_for_everyone with its Work Zone-off backfill follow it (the cases below).
+      expect(HEAD_ONLY.at(-11)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1178,10 +1180,55 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       for (const q of ["hr.time_tick", "hr.time_notify", "hr.time_changed"]) expect(queues).toContain(q);
     });
 
+    it("applies the model proxy migration before 07.22's two: every device stays on the 07.18 path, no usage row changes, and a server_chatgpt account and a work_zone usage row are accepted (Phase 07.18.1, D-02, D-03, D-10)", async () => {
+      expect(localMigrations().map((m) => m.name)).toContain("20261208232113_model_proxy");
+      // 07.22's work_zone_for_everyone and its Work Zone-off backfill follow it (the 07.22 cases below).
+      expect(HEAD_ONLY.at(-3)).toBe("20261208232113_model_proxy");
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const devices = await c.query("select id, model_proxy_version from app.devices order by id");
+        expect(devices.rows).toEqual([{ id: N1_DEVICE, model_proxy_version: null }]);
+        const usage = await c.query(
+          "select count(*)::int as n from app.ai_usage_records where work_session_id is not null or pool_account_id is not null or kind = 'work_zone'",
+        );
+        expect(usage.rows[0].n).toBe(0);
+        // Review pool WR-03: a server-held ChatGPT account can need a sign-in because plan usage was removed.
+        const reason = await c.query(
+          "select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'account_pool_accounts_needs_sign_in_reason_ck'",
+        );
+        expect(reason.rows[0]?.def).toContain("plan_usage_disabled");
+        // The widened checks take the new shapes (rolled back: the row counts the other cases read stay the dump's).
+        await c.query("begin");
+        try {
+          const secret = randomUUID();
+          await c.query(
+            "insert into app.secrets (id, organization_id, name, kind, provider, ciphertext, iv, tag) values ($1, $2, 'pool token', 'pool_token', 'chatgpt', 'c', 'i', 't')",
+            [secret, ORG_A],
+          );
+          const account = await c.query(
+            "insert into app.account_pool_accounts (organization_id, provider, kind, label, secret_id) values ($1, 'chatgpt', 'server_chatgpt', 'Server', $2)",
+            [ORG_A, secret],
+          );
+          expect(account.rowCount).toBe(1);
+          const record = await c.query(
+            "insert into app.ai_usage_records (organization_id, kind, requester_user_id, backend, provider, model_id, input_tokens, output_tokens, subject_id, work_session_id, pool_account_id) values ($1, 'work_zone', $2, 'pool_claude', 'anthropic', 'claude-sonnet', 1, 1, $3, $4, $5)",
+            [ORG_A, ADA_ADMIN, randomUUID(), N1_SESSION, randomUUID()],
+          );
+          expect(record.rowCount).toBe(1);
+        } finally {
+          await c.query("rollback");
+        }
+      } finally {
+        await c.end();
+      }
+    });
+
     it("applies the HR onboarding migration, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
-      // 07.21's code review (IN-02) added the profile confirmation index right after it; 07.22's two migrations follow
-      // (the 07.22 cases below).
-      expect(HEAD_ONLY.slice(-4, -2)).toEqual([
+      // 07.21's code review (IN-02) added the profile confirmation index right after it; 07.18.1's model proxy and
+      // 07.22's two migrations follow.
+      expect(localMigrations().map((m) => m.name)).toContain("20261208173310_hr_profile_confirms_uq");
+      expect(HEAD_ONLY.slice(-5, -3)).toEqual([
         "20261208151805_hr_onboarding",
         "20261208173310_hr_profile_confirms_uq",
       ]);

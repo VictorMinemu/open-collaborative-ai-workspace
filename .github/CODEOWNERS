@@ -186,7 +186,7 @@
 # the cell's thin HR tool callers; the time module, guards and engine already sit under the HR paths above.
 /packages/contracts/src/hr-agent-channel.ts                 @VictorMinemu
 /apps/openclaw-channel/src/hr-tools.ts                      @VictorMinemu
-# Phase 07.22 (ADR-0057): members create projects: the one creation service, the API's Git-site URL check, the units an
+# Phase 07.22 (ADR-0058): members create projects: the one creation service, the API's Git-site URL check, the units an
 # invitation joins, and on the device the managed root, the contained folder creation and the hardened copy.
 /apps/api/src/modules/work-session/projects-create.ts       @VictorMinemu
 /apps/api/src/modules/work-session/clone-url.ts             @VictorMinemu

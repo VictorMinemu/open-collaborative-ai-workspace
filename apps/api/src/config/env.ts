@@ -303,6 +303,29 @@ export const EnvSchema = z
      * Unset = https://platform.claude.com/v1/oauth/token. Refused when NODE_ENV is production.
      */
     OCW_CLAUDE_OAUTH_TOKEN_URL: optionalUrl,
+    /**
+     * TEST-ONLY (07.18.1, D-01): the Anthropic upstream the model proxy forwards Claude Code's requests to. Unset = the
+     * fixed host https://api.anthropic.com; no caller or configuration chooses it in production. Tests point it at the
+     * in-process fake through an `OCW_EGRESS_TEST_HOSTS` name (`testing-model-proxy.ts`). Refused when NODE_ENV is
+     * production.
+     */
+    OCW_MODEL_PROXY_ANTHROPIC_BASE_URL: optionalUrl,
+    /**
+     * TEST-ONLY (07.18.1, D-01): the OpenAI upstream the model proxy forwards Codex's `/responses` requests to. Unset =
+     * the fixed https://api.openai.com/v1. A separate override from `OCW_CHATGPT_API_BASE_URL` because the proxy calls
+     * through the egress guard, which refuses the literal loopback address that override holds in tests; this one names
+     * an `OCW_EGRESS_TEST_HOSTS` host instead. Refused when NODE_ENV is production.
+     */
+    OCW_MODEL_PROXY_OPENAI_BASE_URL: optionalUrl,
+    /**
+     * 07.18.1-10 (T-07.18.1-10-01, -06): model-proxy requests per proxy credential per minute (one session's CLI, its
+     * subagents included), counted in Redis across replicas; over it the CLI gets the provider's 429. The default
+     * (600) is far above what one Claude Code or Codex session sends; tests lower it.
+     */
+    OCW_MODEL_PROXY_RATE_PER_MINUTE: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.coerce.number().int().min(1).max(10_000).default(600),
+    ),
     /** The fake model as seen from the API (mock AI chat backend, 05-04); defaults to OCW_MOCK_MODEL_BASE_URL. */
     OCW_AI_MOCK_BASE_URL: optionalUrl,
     /** SearXNG as seen from the API (AI chat web search on org keys, 05-11); defaults to OCW_SEARXNG_URL. */
@@ -397,13 +420,16 @@ export const EnvSchema = z
         message: "memory: is only allowed when NODE_ENV is test",
       });
     }
-    // The ChatGPT overrides point a member's token at another server, and the egress test hosts let outbound calls
-    // reach loopback: never in production (T-05-02-07, T-07.4-03-06).
+    // The ChatGPT and model proxy overrides point a member's or a pool account's token at another server, and the
+    // egress test hosts let outbound calls reach loopback: never in production (T-05-02-07, T-07.4-03-06,
+    // T-07.18.1-02-01).
     if (v.NODE_ENV === "production") {
       for (const name of [
         "OCW_CHATGPT_API_BASE_URL",
         "OCW_CHATGPT_AUTH_BASE_URL",
         "OCW_CLAUDE_OAUTH_TOKEN_URL",
+        "OCW_MODEL_PROXY_ANTHROPIC_BASE_URL",
+        "OCW_MODEL_PROXY_OPENAI_BASE_URL",
         "OCW_DICTATION_API_BASE_URL",
         "OCW_HR_FX_AIRWALLEX_URL",
         "OCW_HR_FX_ECB_URL",

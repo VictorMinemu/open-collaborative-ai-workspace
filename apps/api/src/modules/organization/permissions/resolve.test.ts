@@ -99,7 +99,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "provider.manage": false,
     "cell.manage": false,
     "cell.sync": false,
-    // Phase 07.22 (D-02, ADR-0057): Work Zone is on for every member; pairing a machine stays developer and up.
+    // Phase 07.22 (D-02, ADR-0058): Work Zone is on for every member; pairing a machine stays developer and up.
     "device.read": true,
     "device.pair": false,
     "device.use": false,

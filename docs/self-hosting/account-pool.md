@@ -4,17 +4,51 @@ An organization can keep several Claude and ChatGPT **subscription** accounts in
 account reaches its usage limit. Admins manage it in **Settings › Account pool** (it needs `provider.manage`). Once an
 admin adds accounts, **every Work Zone session and every bot uses them automatically: members do nothing**, and nothing
 in the pool asks for an API key. The decisions behind this page are in
-[ADR-0044](../adr/0044-subscription-account-pool.md) (the pool) and
-[ADR-0006](../adr/0006-subscription-sign-in-inside-the-cell.md) (bots signed in inside their runtime).
+[ADR-0044](../adr/0044-subscription-account-pool.md) (the pool),
+[ADR-0057](../adr/0057-model-proxy-for-the-account-pool.md) (the Work Zone reaches it through the server's model
+proxy) and [ADR-0006](../adr/0006-subscription-sign-in-inside-the-cell.md) (bots signed in inside their runtime).
 
 | Who uses the pool | Claude accounts | ChatGPT accounts |
 | --- | --- | --- |
-| **Work Zone sessions** (Claude Code, Codex on a device) | A setup-token, sealed on the server and sent only to the device that runs the session | An account signed in **on that device** (one Codex sign-in per account) |
+| **Work Zone sessions** (Claude Code, Codex on a device updated to this release) | A setup-token, sealed on the server and used **by the server** for each request (the model proxy, below) | An account signed in **For the Work Zone**, held by the server and used the same way |
+| **Work Zone sessions on a device that still runs an older app** | The setup-token, sent only to the device that runs the session | An account signed in **on that device** (one Codex sign-in per account) |
 | **Bots** (OpenClaw) | The same setup-tokens, sent to the bots runtime | An account signed in **inside the bots runtime** |
 
 Order of preference, always: the pool's subscription accounts, then the device's own login, then an API key only where
 one is already configured (for bots, the organization's Anthropic key stays last). AI chats are not part of the pool:
 each member still signs in with their own ChatGPT plan there (ADR-0017).
+
+## Work Zone through the server (model proxy)
+
+A device updated to this release needs **no Claude Code or Codex sign-in at all**. Install the desktop app (or a
+headless runtime), pair it, and its sessions run on the organization's accounts:
+
+- The device's Claude Code and Codex talk to **your server**, at `/api/v1/model-proxy/*` on the workspace's own
+  address, instead of to Anthropic and OpenAI. The server holds every account, attaches the session's account to each
+  request and forwards it to the provider (`https://api.anthropic.com` and `https://api.openai.com/v1`, fixed; nothing
+  else). The CLIs use the providers' documented gateway mode (Claude Code) and custom-provider mode (Codex): their own
+  requests, unchanged.
+- The device holds only a short-lived **session credential** (12 hours, renewed between turns) that works for that one
+  session on that one device. It is not an account credential: no setup-token and no ChatGPT token ever reaches an
+  updated device. Stopping the session, revoking the device or removing its access ends it at the next request.
+- **Settings › Devices** shows **Org account pool** for each runtime the pool serves on that device, also when the CLI
+  is not signed in. The new-session dialog, a bot's Work Zone profile and the desktop app's onboarding say the same.
+- A device that still runs an older app keeps working as before (a Claude setup-token sent to the device, ChatGPT
+  accounts **On a device**). Where only an update would let the pool serve it, it shows
+  **Update OCW on this device to use the account pool** until it updates: desktop apps update themselves (or from the
+  tray), and headless servers update with one click in Settings › Devices › the server › Runtime updates, or by
+  themselves at the *Automatic* level.
+- When no pool account is ready and **Use the device's own login** is on, the session runs on the device's own login,
+  directly with the provider and without the proxy, as before.
+- **Fast mode is off for pool sessions.** On a subscription, Claude Code's fast mode spends usage credits (extra money),
+  and the organization's accounts must not spend them silently.
+- Every generation is recorded once (kind `work_zone`, with the session, the account and the person whose prompt ran),
+  token counts only. Prompts, code, answers and headers are never logged, stored or audited.
+
+**Behind your own reverse proxy** (not the bundled Caddy): do not buffer or compress `/api/v1/model-proxy/*`, allow
+request bodies of 32 MiB on it, and allow long-lived responses (a turn streams for many minutes). Rule 10 of
+[reverse-proxy.md](reverse-proxy.md) has the nginx settings. The bundled Caddy excludes the path from compression, and
+the release gate checks it.
 
 ## Who manages it and what members see
 
@@ -64,9 +98,25 @@ either connect the account again or paste a new setup-token. Nothing else change
 
 ## Add a ChatGPT account
 
-ChatGPT tokens rotate, and Codex and OpenClaw refresh them themselves, so a ChatGPT account is signed in **where it
-is used** and never copied to the server. Press **Add ChatGPT account**; the dialog asks "Where will this account be
-used?".
+ChatGPT tokens rotate, so each ChatGPT account has exactly one holder that refreshes it: the server (**For the Work
+Zone**), the bots runtime (**For bots**) or one device (**On a device**). Press **Add ChatGPT account**; the dialog
+asks "Where will this account be used?".
+
+### For the Work Zone
+
+The account serves Codex on **every** device updated to this release, through the server ("Codex on every device,
+through the server. No sign-in on devices."). It uses the same Sign in with ChatGPT that members use for AI chats:
+
+1. Choose **For the Work Zone**, type a **Label** and press **Continue with ChatGPT**. ChatGPT's sign-in opens in a new
+   tab (the desktop app opens your browser and may finish by itself).
+2. Sign in to the ChatGPT account you want to add and approve. The tab then lands on a page that cannot be reached at
+   `http://127.0.0.1:1455/…`. That is expected: copy the **full address** from its address bar.
+3. Paste it in **Paste the address from that tab** and press **Connect**. The row reads "Sealed on the server", Ready.
+
+The server keeps the account's tokens sealed and is the only one that refreshes them; it also keeps an idle account
+signed in. If the sign-in stops working, the row reads **Needs sign-in** and the admin alert offers **Reconnect**, which
+runs the same three steps for that same account. A ChatGPT account that does not allow plan usage for apps is refused
+with "This ChatGPT account doesn't allow plan usage for apps. Use another account."
 
 ### For bots
 
@@ -79,6 +129,9 @@ The ChatGPT account your organization already signed in for bots on **Settings �
 already in the pool as its first account. You do not have to sign it in again.
 
 ### On a device (Work Zone)
+
+**On a device** slots still work, on every device, old or new. They are the way to serve Codex on a device that still
+runs an older app; on an updated device, **For the Work Zone** needs no sign-in there at all.
 
 A ChatGPT account for Codex sessions lives on one **device** and serves Work Zone sessions on that device only. It can
 be a **server device** (a headless runtime, [SERVER.md](../SERVER.md)) or a computer running the desktop app. Two ways:
@@ -124,13 +177,17 @@ Each section (Claude, ChatGPT) has its own **Distribution**:
 
 ## What happens at a limit
 
-1. The runtime reports the limit (Claude Code's rate-limit event or "You've hit your … limit"; Codex's usage-limit
-   error), with the time it resets when the provider gives one. Never a token.
+1. The limit is detected, with the time it resets when the provider gives one. Never a token. For sessions through the
+   model proxy the server reads it from the provider's answer itself (Anthropic's rejected unified rate limit, OpenAI's
+   plan usage limit). On older devices the runtime reports it (Claude Code's rate-limit event or "You've hit your …
+   limit"; Codex's usage-limit error).
 2. The account **cools down** until that reset (5 minutes when no time is given, at most 7 days). Its row reads
    **Cooling until 15:40** (or **Tue 15:40**).
-3. **The same turn runs again** on the next ready account, in the same session: Claude Code resumes the same session,
-   Codex resumes the same thread under the next account. The member sees the switch line in the timeline and the new
-   label in the header; the prompt is not lost.
+3. **The same turn runs again** on the next ready account, in the same session. Through the model proxy, a limit that
+   arrives before any answer reached the CLI is invisible to it: the server sends the same request to the next account.
+   A limit in the middle of an answer fails that request, and the CLI's next request goes to the next account. On older
+   devices Claude Code resumes the same session and Codex resumes the same thread under the next account. Either way
+   the member sees the switch line in the timeline and the new label in the header; the prompt is not lost.
 4. At most **3 switches per turn**. After that, or when no account is ready, the turn fails with "Every pool account
    reached its limit for this turn. The earliest resets at …", unless the device's own login can take it (the
    fallback above).
@@ -140,21 +197,30 @@ Each section (Claude, ChatGPT) has its own **Distribution**:
 Bots handle limits inside the bots runtime: OpenClaw cools the limited account and moves to the next in the order.
 
 Usage bars appear on a row when the runtime reported usage (Codex reports it; Claude only when it sends its rate-limit
-event). The server never polls any usage endpoint.
+event). The server never polls any usage endpoint. Accounts **For the Work Zone** have no plan usage bars: ChatGPT
+sends no usage windows on that route, so their usage comes from the server's own records of each generation.
 
 ## Where each credential lives
 
 | Account | Where it lives | Who can read it | What the server keeps |
 | --- | --- | --- | --- |
-| **Claude setup-token** ("Sealed on the server") | The secret store, sealed per account | Nobody in the browser. The API opens it only to send it to the device running the session (in memory there, as `CLAUDE_CODE_OAUTH_TOKEN` for that session) or to the bots runtime | The sealed token, label, order, status, last use, usage |
+| **Claude setup-token** ("Sealed on the server") | The secret store, sealed per account | Nobody in the browser. The API opens it for each model proxy request of an updated device, and **never sends it to that device**. For a device that still runs an older app it is sent to the device running the session (in memory there, as `CLAUDE_CODE_OAUTH_TOKEN` for that session). The bots runtime gets it as before | The sealed token, label, order, status, last use, usage |
+| **ChatGPT for the Work Zone** ("Sealed on the server") | The secret store, sealed for the organization per account | The API alone, for each model proxy request and to refresh it. **Never sent to any device** | The sealed tokens, label, plan, status, last use, usage records |
 | **ChatGPT on a device** ("On *device name*") | The device, in that account's Codex home (`auth.json`, written and refreshed by Codex) | Codex on that device. The runtime never reads the file | Label, plan, status, usage. No token, no e-mail, no path |
 | **ChatGPT for bots** ("Bots runtime") | The bots runtime's OpenClaw store, one profile per account | OpenClaw in the bots runtime | Label, status. No token |
+| **Model proxy session credential** (updated devices) | The device's memory only, for one session, 12 hours, renewed between turns | Claude Code or Codex for that session. Shell commands, hooks and tools started inside the session do not get it in their own environment, but code a session runs can still read it from the CLI's process (below) | Nothing: it is signed when sent and checked on every request |
 
 - A setup-token is never written to disk on a device, never logged and never in an event, an audit row or an error;
   the runtime's redaction also removes the token shape from anything it sends.
-- A project cannot redirect a pool token: the runtime pins Claude Code's API address, proxy and certificates for pool
-  sessions. A project whose `.claude/settings.json` sets `apiKeyHelper` chooses its own credentials, so it gets no pool
-  token (its sessions use the device's own login).
+- A project cannot redirect a pool session: the runtime pins Claude Code's API address (the server's model proxy, or
+  Anthropic on older devices), proxy and certificates for pool sessions, and starts Codex with its own provider
+  settings without touching the user's `config.toml`. A project whose `.claude/settings.json` sets `apiKeyHelper`
+  chooses its own credentials, so it gets no pool account (its sessions use the device's own login).
+- Code a session runs (a repository's tests or scripts, or a prompt injection that gets a command run) runs as the
+  device user and can read the session credential from the CLI's process. With it, someone can use the pool for that
+  session, from anywhere, until the session stops, the device is revoked or 12 hours pass. Each request is rate limited
+  and recorded as usage on that session, so the spend shows in Settings. Stop the session or revoke the device to cut
+  it off at once. Only open untrusted repositories in a session if your organization accepts that.
 
 ## Remove an account
 
@@ -174,20 +240,38 @@ account B: A is no longer available").
   new session." and the turn fails: a conversation never silently restarts from scratch.
 - A project whose `.claude/settings.json` sets `apiKeyHelper` gets no pool token (above).
 - Bots treat **Weighted** as round-robin.
-- On a device with no Claude login of its own (pool accounts only), sessions start on the default model, and the
-  automatic session title is not generated yet.
+- On a device that still runs an older app and has no Claude login of its own (pool accounts only), sessions start on
+  the default model, and the automatic session title is not generated yet. Updated devices get their model list
+  through the model proxy.
+- Two checks wait for the owner with real accounts: Anthropic accepting a setup-token through the model proxy (A1) and
+  a Codex turn on a ChatGPT plan account through it (A3). If A1 fails, Claude falls back to the older path (the token
+  sent to the device); if A3 fails, the Codex turn shows ChatGPT's error.
+- A turn that runs longer than its session credential's remaining time can fail mid-turn (the credential lasts
+  12 hours and is renewed between turns, so this is rare).
+- Fast mode is off for pool sessions (above).
+- A device whose Claude Code is older than 2.1.331, or whose Codex is older than 0.172.0, keeps the older path (the
+  setup-token sent to the device, Codex accounts signed in on it) until that CLI is updated and the device reconnects.
 - A switch is a full prompt-cache miss: the turn after a switch costs more and is slower.
 - Not in the pool: AI chats (each member's own plan), API keys (they stay on **Settings › Models** as metered models),
-  and any proxy between a CLI and its provider.
+  and bots through the model proxy (bots still use their own accounts in the bots runtime).
 
 ## The providers' terms
 
-Read them before adding accounts. Quoted from ADR-0044:
+Read them before adding accounts. Settings › Account pool shows this sentence next to the Claude pool:
+
+> Anthropic's terms don't allow Claude subscriptions to be shared through a server like this one, so Anthropic may
+> suspend these accounts without notice; your organization accepts that risk.
+
+The model proxy is exactly what those terms describe: the server holds the setup-tokens and sends several members'
+requests with them. The owner decided to build it anyway and to state the risk plainly
+([ADR-0057](../adr/0057-model-proxy-for-the-account-pool.md), decision D-14). Nothing is blocked and nothing asks for a
+confirmation. Quoted from ADR-0044 and ADR-0057:
 
 - Anthropic (code.claude.com/docs/en/legal-and-compliance): "Anthropic does not permit third-party developers to offer
   Claude.ai login into their own applications, or to route requests through Free, Pro, Max, or Ultra plan credentials
   on behalf of their users." and "Advertised usage limits for Pro, Max, and Ultra plans assume ordinary, individual
-  usage of Claude Code and the Agent SDK."
+  usage of Claude Code and the Agent SDK." Developers "may not collect, store, or intermediate Claude.ai credentials or
+  session tokens", and Anthropic may enforce these rules "without prior notice".
 - Anthropic consumer terms: "You may not share your Account login information … or Account credentials with anyone
   else."
 - OpenAI Terms of Use: "You may not share your account credentials or make your account available to anyone else" and
@@ -195,6 +279,10 @@ Read them before adding accounts. Quoted from ADR-0044:
 - OpenAI Services Agreement: "Customer will not share Account access credentials or individual login credentials
   between multiple users" and "(i) violate or circumvent Usage Limits".
 
+- OpenAI, Sign in with ChatGPT: a server may hold the tokens of its signed-in user, and running Codex on such a token is
+  documented. Those pages say nothing about one account serving several people; the general terms above still apply.
+
 **The organization owns the accounts and the risk.** OCW does not provide accounts, does not pool across
-organizations, uses each account only through Claude Code, the Agent SDK, Codex or OpenClaw's own sign-in, and never
-rotates per request. It does not claim this use is permitted by those terms.
+organizations, sends only the official CLIs' own requests (Claude Code, the Agent SDK, Codex) or OpenClaw's, and never
+rotates per request. It does not claim this use is permitted by those terms: Anthropic (and possibly OpenAI) may
+suspend pool accounts without notice.

@@ -1,6 +1,7 @@
 import {
   type AccountPoolView,
   BOTS_WEIGHTED_NOTE,
+  CLAUDE_POOL_TERMS_NOTE,
   type PoolAccount,
   type PoolPolicy,
   type PoolProvider,
@@ -15,11 +16,13 @@ import {
   poolKeys,
   removePoolAccountMutation,
   reorderPoolMutation,
+  startServerChatgptSignInMutation,
   updatePoolAccountMutation,
   updatePoolPolicyMutation,
 } from "@/lib/account-pool-queries";
 import { api } from "@/lib/api";
 import { PoolSections, reconnectTarget } from "./account-pool-settings";
+import { ChatgptAccountForm, WHERE_QUESTION } from "./add-chatgpt-account-dialog";
 import { ClaudeAccountForm, claudeTokenError, SETUP_TOKEN_HELP } from "./add-claude-account-dialog";
 import { SETTINGS_SECTIONS } from "./settings-nav";
 
@@ -500,5 +503,108 @@ describe("real health and Reconnect (07.13.1.1.1-08, D-07, D-08)", () => {
     expect(reconnectTarget(main)).toEqual({ provider: "claude", replacing: main });
     expect(reconnectTarget(ops)).toEqual({ provider: "chatgpt", reconnecting: ops });
     expect(reconnectTarget(slot)).toEqual({ provider: "chatgpt", reconnecting: slot });
+  });
+});
+
+describe("Reconnect a ChatGPT account for the Work Zone (07.18.1-15, D-08, ADR-0048)", () => {
+  const SRV = "01a11635-d6e7-7c87-9f17-0000000000e4";
+  const srv = account({
+    id: SRV,
+    provider: "chatgpt",
+    kind: "server_chatgpt",
+    label: "wz@acme",
+    status: "needs_sign_in",
+    needsSignInReason: "refresh_failed",
+    planType: "pro",
+  });
+  const html = render(<PoolSections view={view({ chatgpt: [srv] })} />);
+
+  it("the row says it is sealed on the server, its plan, and offers Reconnect", () => {
+    const row = text(from(html, `pool-account-${SRV}`));
+    expect(row).toContain("Sealed on the server");
+    expect(row).toContain("ChatGPT Pro");
+    expect(row).toContain("Renewal failed");
+    expect(named(html, "Reconnect wz@acme")).not.toBe("");
+  });
+
+  it("opens the ChatGPT dialog fixed on For the Work Zone, for that account", () => {
+    expect(reconnectTarget(srv)).toEqual({ provider: "chatgpt", reconnecting: srv });
+    const form = inDialog(<ChatgptAccountForm onDone={() => undefined} reconnecting={srv} />);
+    expect(text(form)).toContain("Reconnect “wz@acme”");
+    // No where-picker, no label to type: the account keeps both.
+    expect(text(form)).not.toContain(WHERE_QUESTION);
+    expect(tagsOf(form, "chatgpt-where-work_zone")).toHaveLength(0);
+    expect(tagsOf(form, "chatgpt-account-label")).toHaveLength(0);
+    expect(text(from(form, "chatgpt-reconnect-target"))).toContain("Sealed on the server");
+    const start = tagsOf(form, "chatgpt-account-start")[0] ?? "";
+    expect(start).not.toContain(` disabled=""`);
+    expect(text(from(form, "chatgpt-account-start"))).toMatch(/^Continue with ChatGPT/);
+  });
+
+  it("starts the server sign-in with the account's id, so the same account comes back", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      flowId: "01a11635-d6e7-7c87-9f17-0000000000f1",
+      authorizeUrl: "https://auth.openai.com/oauth/authorize?state=s",
+      expiresAt: T,
+    });
+    await new MutationObserver(new QueryClient(), startServerChatgptSignInMutation()).mutate({
+      accountId: SRV,
+    });
+    const [path, opts] = vi.mocked(api.post).mock.calls[0] ?? [];
+    expect(path).toBe("/api/v1/account-pool/chatgpt/server-sign-ins");
+    expect((opts as { body: unknown }).body).toEqual({ accountId: SRV });
+  });
+});
+
+describe("the Claude terms sentence and the Work Zone line (07.18.1-15, D-14, D-08)", () => {
+  const sectionOf = (html: string, provider: PoolProvider) => {
+    const at = html.indexOf(`data-testid="pool-section-${provider}"`);
+    const end = provider === "claude" ? html.indexOf('data-testid="pool-section-chatgpt"') : undefined;
+    return html.slice(at, end);
+  };
+  const occurrences = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+  const note = CLAUDE_POOL_TERMS_NOTE.replace(/'/g, "&#x27;");
+
+  it("states the contract's sentence once, in the Claude section only, under its plan line", () => {
+    const html = render(
+      <PoolSections view={view({ chatgpt: [account({ provider: "chatgpt", kind: "cell_profile" })] })} />,
+    );
+    expect(tagsOf(html, "claude-pool-terms")).toHaveLength(1);
+    expect(occurrences(html, note)).toBe(1);
+    const claude = sectionOf(html, "claude");
+    expect(text(from(claude, "claude-pool-terms"))).toContain(CLAUDE_POOL_TERMS_NOTE);
+    expect(claude.indexOf("Claude Pro, Max and Team subscriptions")).toBeLessThan(
+      claude.indexOf('data-testid="claude-pool-terms"'),
+    );
+    expect(sectionOf(html, "chatgpt")).not.toContain("claude-pool-terms");
+    // Plain muted text: nothing to click, tick or switch.
+    const tag = tagsOf(html, "claude-pool-terms")[0] ?? "";
+    expect(tag).toMatch(/^<p /);
+    expect(tag).toContain("text-muted-foreground");
+  });
+
+  it("shows with or without Claude accounts, and blocks nothing", () => {
+    const empty = render(<PoolSections view={view({ claude: [] })} />);
+    const three = render(<PoolSections view={view({ claude: THREE })} />);
+    for (const html of [empty, three]) {
+      expect(tagsOf(html, "claude-pool-terms")).toHaveLength(1);
+      // The sentence is text only: no control inside it.
+      const inside = from(html, "claude-pool-terms");
+      expect(inside.slice(0, inside.indexOf("</p>"))).not.toContain("<");
+      // Add stays enabled.
+      for (const button of tagsOf(html, "pool-add-claude")) expect(button).not.toContain(` disabled=""`);
+    }
+    // The rows' controls are unchanged: one on/off switch per account, none of them disabled.
+    for (const a of THREE) {
+      expect(named(three, `Use ${a.label}`)).not.toBe("");
+      expect(named(three, `Use ${a.label}`)).not.toContain(` disabled=""`);
+    }
+  });
+
+  it("the ChatGPT section says what an account for the Work Zone does, in one line", () => {
+    const html = render(<PoolSections view={view()} />);
+    const line = "Accounts for the Work Zone serve Codex on every device through the server.";
+    expect(text(sectionOf(html, "chatgpt"))).toContain(line);
+    expect(text(sectionOf(html, "claude"))).not.toContain(line);
   });
 });

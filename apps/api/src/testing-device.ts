@@ -84,6 +84,8 @@ export class FakeDevice {
       accountPool?: 1;
       /** 07.18 (PD-17): whether Claude Code reports a login of its own (default true). */
       claudeLoggedIn?: boolean;
+      /** 07.18.1 (D-02): the daemon runs CLIs through the API model proxy (`hello.modelProxy`); sent only when given. */
+      modelProxy?: 1;
       /** 07.13 (D-19, PD-20): the Work Zone browser report (`hello.browser`); sent only when given. */
       browser?: { version: 1; optIn: boolean };
       /** 07.13 review MD-01: the pages open on the device as it says hello (`hello.browserPages`); sent only when given. */
@@ -132,6 +134,7 @@ export class FakeDevice {
       ...(sessions ? { sessions } : {}),
       ...(opts.isolatedServer !== undefined ? { isolatedServer: opts.isolatedServer } : {}),
       ...(opts.accountPool !== undefined ? { accountPool: opts.accountPool } : {}),
+      ...(opts.modelProxy !== undefined ? { modelProxy: opts.modelProxy } : {}),
       ...(opts.browser ? { browser: opts.browser } : {}),
       ...(opts.browserPages ? { browserPages: opts.browserPages } : {}),
       ...(opts.promptFiles !== undefined ? { promptFiles: opts.promptFiles } : {}),

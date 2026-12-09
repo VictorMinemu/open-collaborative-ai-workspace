@@ -22,7 +22,12 @@
 //   either (R1.2).
 
 import { type SDKMessage, USAGE_LIMIT_ERROR_PREFIXES } from "@anthropic-ai/claude-agent-sdk";
-import type { AccountUsageSnapshot, AccountUsageWindowKind, PoolLimitReason } from "@ocw/contracts";
+import {
+  type AccountUsageSnapshot,
+  type AccountUsageWindowKind,
+  type PoolLimitReason,
+  poolLimitReasonOfWindow,
+} from "@ocw/contracts";
 
 export interface ClaudeLimit {
   reason: PoolLimitReason;
@@ -54,24 +59,6 @@ function epochToIso(value: unknown): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-/** The account limit a window type names (null: a model or credit refusal, never an account limit). */
-function windowReason(type: unknown): PoolLimitReason | null {
-  switch (type) {
-    case "five_hour":
-      return "five_hour";
-    case "seven_day":
-      return "seven_day";
-    case "seven_day_opus":
-    case "seven_day_sonnet":
-      return "weekly_model";
-    case "overage":
-    case "seven_day_overage_included":
-      return null;
-    default:
-      return "unknown";
-  }
-}
-
 function windowKind(type: unknown): AccountUsageWindowKind {
   switch (type) {
     case "five_hour":
@@ -100,7 +87,8 @@ function servedFromOverage(info: RateLimitInfo): boolean {
 function limitOfInfo(info: RateLimitInfo): ClaudeLimit | null {
   if (info.status !== "rejected" || servedFromOverage(info) || info.errorCode === "credits_required")
     return null;
-  const reason = windowReason(info.rateLimitType);
+  // The one window mapping, shared with the model proxy (07.18.1-16).
+  const reason = poolLimitReasonOfWindow(info.rateLimitType);
   return reason ? { reason, resetsAt: epochToIso(info.resetsAt) } : null;
 }
 

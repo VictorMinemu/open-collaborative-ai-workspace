@@ -8,7 +8,7 @@ import { eventually, type FakeDevice, sleep } from "./testing-device";
 import { CLAUDE_CATALOG, connectWithProject, invite, pairDevice, startSession } from "./testing-workzone";
 
 /**
- * Phase 07.22 (D-02, Pitfall 2; ADR-0057, ADR-0024): Work Zone is on for the standard role. On real PostgreSQL and
+ * Phase 07.22 (D-02, Pitfall 2; ADR-0058, ADR-0024): Work Zone is on for the standard role. On real PostgreSQL and
  * Redis: a standard member on a device shared with the organization lists devices and projects, starts a session,
  * prompts, interrupts, changes its settings and follows it live; pairing a machine stays developer and up; demoting a
  * developer to standard no longer revokes anything; a `work_zone` module deny on the member's unit is the only off

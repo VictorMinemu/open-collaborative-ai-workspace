@@ -4873,6 +4873,32 @@
     {
       "type": "uuid",
       "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "work_session_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "ai_usage_records"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "pool_account_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "ai_usage_records"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
       "default": null,
@@ -12484,6 +12510,19 @@
       "generated": null,
       "identity": null,
       "name": "prompt_files_version",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "devices"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "model_proxy_version",
       "entityType": "columns",
       "schema": "app",
       "table": "devices"
@@ -28341,6 +28380,41 @@
           "opclass": null
         },
         {
+          "value": "work_session_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "ai_usage_records_work_session_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "ai_usage_records"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "status",
           "isExpression": false,
           "asc": true,
@@ -43682,7 +43756,7 @@
       "table": "account_pool_accounts"
     },
     {
-      "value": "\"kind\" in ('token','device_slot','cell_profile')",
+      "value": "\"kind\" in ('token','device_slot','cell_profile','server_chatgpt')",
       "name": "account_pool_accounts_kind_ck",
       "entityType": "checks",
       "schema": "app",
@@ -43752,7 +43826,7 @@
       "table": "account_pool_accounts"
     },
     {
-      "value": "\"needs_sign_in_reason\" is null or \"needs_sign_in_reason\" in ('auth_failed','refresh_failed','expired','signed_out')",
+      "value": "\"needs_sign_in_reason\" is null or \"needs_sign_in_reason\" in ('auth_failed','refresh_failed','expired','signed_out','plan_usage_disabled')",
       "name": "account_pool_accounts_needs_sign_in_reason_ck",
       "entityType": "checks",
       "schema": "app",
@@ -43766,7 +43840,7 @@
       "table": "account_pool_accounts"
     },
     {
-      "value": "case \"kind\"\n        when 'token' then \"provider\" = 'claude' and \"device_id\" is null and \"cell_profile_id\" is null and (\"secret_id\" is not null or \"removed_at\" is not null)\n        when 'device_slot' then \"provider\" = 'chatgpt' and \"device_id\" is not null and \"slot_id\" is not null\n        when 'cell_profile' then \"provider\" = 'chatgpt' and \"cell_profile_id\" is not null\n        else false end",
+      "value": "case \"kind\"\n        when 'token' then \"provider\" = 'claude' and \"device_id\" is null and \"cell_profile_id\" is null and (\"secret_id\" is not null or \"removed_at\" is not null)\n        when 'device_slot' then \"provider\" = 'chatgpt' and \"device_id\" is not null and \"slot_id\" is not null\n        when 'cell_profile' then \"provider\" = 'chatgpt' and \"cell_profile_id\" is not null\n        when 'server_chatgpt' then \"provider\" = 'chatgpt' and \"device_id\" is null and \"slot_id\" is null and \"cell_profile_id\" is null and (\"secret_id\" is not null or \"removed_at\" is not null)\n        else false end",
       "name": "account_pool_accounts_shape_ck",
       "entityType": "checks",
       "schema": "app",
@@ -44081,7 +44155,7 @@
       "table": "ai_usage_daily"
     },
     {
-      "value": "(\"kind\" in ('chat','title') and \"generation_id\" is not null and \"conversation_id\" is not null)\n        or (\"kind\" in ('digest','session_summary') and \"subject_id\" is not null and \"generation_id\" is null)",
+      "value": "(\"kind\" in ('chat','title') and \"generation_id\" is not null and \"conversation_id\" is not null)\n        or (\"kind\" in ('digest','session_summary') and \"subject_id\" is not null and \"generation_id\" is null)\n        or (\"kind\" = 'work_zone' and \"subject_id\" is not null and \"work_session_id\" is not null and \"generation_id\" is null and \"conversation_id\" is null)",
       "name": "ai_usage_records_kind_check",
       "entityType": "checks",
       "schema": "app",
@@ -45154,6 +45228,13 @@
     {
       "value": "\"prompt_files_version\" is null or \"prompt_files_version\" between 1 and 100",
       "name": "devices_prompt_files_version_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "devices"
+    },
+    {
+      "value": "\"model_proxy_version\" is null or \"model_proxy_version\" between 1 and 100",
+      "name": "devices_model_proxy_version_ck",
       "entityType": "checks",
       "schema": "app",
       "table": "devices"

@@ -9,6 +9,7 @@ import type { SessionBrowserTools } from "../browser/manager.js";
 import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
   type AccountSignal,
+  PROXY_RENEWAL_FAILED_MESSAGE,
   type RuntimeAccount,
   RuntimeError,
 } from "../runtime.js";
@@ -26,6 +27,7 @@ import type { TurnStartParams } from "./generated/v2/TurnStartParams.js";
 import type { TurnSteerParams } from "./generated/v2/TurnSteerParams.js";
 import type { UserInput } from "./generated/v2/UserInput.js";
 import { JsonRpcPeer } from "./jsonrpc.js";
+import { CODEX_PROXY_PROVIDER_ID, codexProxyArgs, codexProxyEnv } from "./proxy-args.js";
 
 type Msg = {
   id?: number | string;
@@ -1968,10 +1970,6 @@ function poolSetup(opts: { useApiKey?: boolean } = {}) {
 }
 
 describe("CodexRuntime — a session on a ChatGPT account slot (07.18 D-02, PD-03)", () => {
-  it("says it runs device_slot accounts only", () => {
-    expect(new CodexRuntime().capabilities.supportsAccounts).toEqual(["device_slot"]);
-  });
-
   it("spawns the app-server with CODEX_HOME = the slot's home, no API key and no OCW_*, then thread/start", async () => {
     process.env.OPENAI_API_KEY = "sk-should-not-leak";
     process.env.CODEX_API_KEY = "ck-should-not-leak";
@@ -2936,4 +2934,487 @@ describe("CodexRuntime — the recorded browser-mcp turns replay through the ada
       expect(events.find((e) => e.type === "prompt.completed")).toMatchObject({ promptId: "prompt-1" });
     },
   );
+});
+
+// ------------------------------------------------------------------------------------------------
+// 07.18.1 (D-04, D-07, ADR-0057): a session on a `proxy` account runs `codex app-server` against the API's model proxy
+// with OpenAI's documented SIWC provider overrides (only `base_url` changed); no ChatGPT login and no slot.
+
+// A proxy-credential-shaped value joined at runtime, so no credential literal lives in the repo.
+const PROXY_TOKEN = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJtb2RlbF9wcm94eSJ9", "c2lnbmF0dXJl"].join(".");
+const PROXY_TOKEN_2 = ["eyJhbGciOiJFZERTQSJ9", "eyJ0eXAiOiJyZW5ld2VkIn0", "c2lnbmF0dXJlMg"].join(".");
+const OPENAI_PROXY_BASE = "https://ocw.example.com/api/v1/model-proxy/openai/v1";
+const HOUR_MS = 3_600_000;
+
+function proxyAccount(
+  o: { token?: string; ref?: string; hoursLeft?: number; provider?: "chatgpt" | "claude" } = {},
+): RuntimeAccount {
+  return {
+    kind: "proxy",
+    ref: o.ref ?? "acct-pool-1",
+    label: "ChatGPT pool",
+    provider: o.provider ?? "chatgpt",
+    token: o.token ?? PROXY_TOKEN,
+    expiresAt: new Date(Date.now() + (o.hoursLeft ?? 12) * HOUR_MS).toISOString(),
+    baseUrl: OPENAI_PROXY_BASE,
+  };
+}
+
+describe("CodexRuntime — a proxied session (07.18.1 D-04, D-07)", () => {
+  it("says it runs device_slot and proxy accounts", () => {
+    expect(new CodexRuntime().capabilities.supportsAccounts).toEqual(["device_slot", "proxy"]);
+  });
+
+  it("spawns the app-server with the proxy provider, the credential only in its env and no CODEX_HOME slot", async () => {
+    delete process.env.CODEX_HOME;
+    process.env.OPENAI_API_KEY = "sk-should-not-leak";
+    process.env.OCW_DEVICE_TOKEN = "device-secret";
+    const { start, runtime } = poolSetup({ useApiKey: true });
+    const server = await start(proxyAccount());
+    await wait();
+    expect(server.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    expect(server.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN));
+    expect(server.env.CODEX_OCW_PROXY_TOKEN).toBe(PROXY_TOKEN);
+    expect(server.env.CODEX_HOME).toBeUndefined();
+    expect(server.env.OPENAI_API_KEY).toBeUndefined();
+    for (const arg of server.args) expect(arg).not.toContain(PROXY_TOKEN);
+    expect(server.received.map((m) => m.method)).toEqual(["initialize", "initialized", "thread/start"]);
+    await runtime.stopAll();
+  });
+
+  it("sends no account/rateLimits/read and never a service tier, even when the session asked for fast mode", async () => {
+    const { runtime, servers, cwd } = poolSetup();
+    await runtime.start(
+      { sessionId: "s1", cwd, permissionMode: "default", fastMode: true, account: proxyAccount() },
+      () => undefined,
+    );
+    const server = servers[0] as FakeAppServer;
+    expect(server.received.find((m) => m.method === "thread/start")?.params).not.toHaveProperty(
+      "serviceTier",
+    );
+    await runtime.prompt("s1", { promptId: "p1", text: "work" });
+    await wait();
+    expect(turnStarts(server)[0]?.params).not.toHaveProperty("serviceTier");
+    expect(server.received.map((m) => m.method)).not.toContain("account/rateLimits/read");
+    await runtime.stopAll();
+  });
+
+  it("review clients WR-04: configure drops fast mode on a proxied session and applies the rest of the patch", async () => {
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount());
+    await expect(
+      runtime.configure("s1", { fastMode: true, permissionMode: "acceptEdits" }),
+    ).resolves.toBeUndefined();
+    await runtime.configure("s1", { fastMode: false });
+    await runtime.prompt("s1", { promptId: "p1", text: "work" });
+    await wait();
+    const params = turnStarts(servers[0] as FakeAppServer)[0]?.params as Record<string, unknown> | undefined;
+    expect(params).not.toHaveProperty("serviceTier");
+    expect(params).toMatchObject({ sandboxPolicy: { type: "workspaceWrite" } });
+    await runtime.stopAll();
+  });
+
+  it("with the browser available the shim's overrides follow the proxy's", async () => {
+    const { start, runtime } = browserSetup();
+    const browser = scriptedBrowser(true);
+    const server = await start(browser, { account: proxyAccount() });
+    expect(server.args).toEqual([
+      ...codexProxyArgs(OPENAI_PROXY_BASE),
+      ...browserOverrides(browser.tokenFile),
+    ]);
+    await runtime.stopAll();
+  });
+
+  it("refuses a proxy account of another provider before spawning anything", async () => {
+    const { runtime, cwd, servers } = poolSetup();
+    await expect(
+      runtime.start(
+        { sessionId: "s1", cwd, permissionMode: "default", account: proxyAccount({ provider: "claude" }) },
+        () => undefined,
+      ),
+    ).rejects.toBeInstanceOf(RuntimeError);
+    expect(servers).toHaveLength(0);
+  });
+
+  it("the device_slot and own-login spawns keep their 07.18 arguments and env (regression)", async () => {
+    delete process.env.CODEX_HOME;
+    const slot = poolSetup();
+    const account = slotAccount(SLOT_A);
+    const slotServer = await slot.start(account);
+    expect(slotServer.args).toEqual(CODEX_SLOT_APP_SERVER_ARGS);
+    expect(slotServer.env).toEqual({ ...codexChildEnv(process.env, false), CODEX_HOME: account.codexHome });
+    await slot.runtime.stopAll();
+    const own = poolSetup();
+    const ownServer = await own.start(null);
+    expect(ownServer.args).toEqual([]);
+    expect(ownServer.env).toEqual(codexChildEnv(process.env, false));
+    expect(ownServer.env.CODEX_OCW_PROXY_TOKEN).toBeUndefined();
+    await own.runtime.stopAll();
+  });
+});
+
+describe("CodexRuntime — proxy credential renewal and account transitions between turns (07.18.1 D-04, D-09, D-11)", () => {
+  const sessionEnds = (events: SessionEvent[]) =>
+    events.filter(
+      (e) =>
+        (e.type === "session.error" && e.message !== ACCOUNT_SWITCH_FAILED_MESSAGE) ||
+        (e.type === "session.state" && (e.status === "completed" || e.status === "failed")),
+    );
+  const methods = (s: FakeAppServer | undefined) =>
+    (s?.received ?? []).map((m) => m.method).filter((m) => m !== "account/rateLimits/read");
+
+  it("no restart while the launched credential has 4 h or more left: a fresh one is only kept", async () => {
+    const { start, runtime, servers } = poolSetup();
+    const a = await start(proxyAccount({ hoursLeft: 12 }));
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+    await wait();
+    expect(a.killed).toEqual([]);
+    expect(servers).toHaveLength(1);
+    expect(methods(a)).toEqual(["initialize", "initialized", "thread/start", "turn/start"]);
+    await runtime.stopAll();
+  });
+
+  it("restarts only when the launched credential has less than 4 h left: stop, then thread/resume on the fresh one", async () => {
+    const { start, runtime, servers, events } = poolSetup();
+    const a = await start(proxyAccount({ hoursLeft: 3 }));
+    const startParams = a.received.find((m) => m.method === "thread/start")?.params;
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    expect(a.killed).toEqual([]); // nothing happens until the next turn
+    await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+    await wait();
+    expect(a.killed).toEqual(["SIGTERM"]);
+    expect(servers).toHaveLength(2);
+    const b = servers[1] as FakeAppServer;
+    expect(b.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN_2));
+    expect(b.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    expect(methods(b)).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    expect(b.received.find((m) => m.method === "thread/resume")?.params).toEqual({
+      ...startParams,
+      threadId: "thread-1",
+    });
+    b.completeTurn();
+    await wait();
+    expect(sessionEnds(events)).toEqual([]);
+
+    // The new process was launched with 12 h: the next fresh credential is only kept.
+    await runtime.useAccount("s1", proxyAccount({ hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p2", text: "more" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    await runtime.stopAll();
+  });
+
+  it("a credential that arrives during a turn is applied right before the next turn, never inside it", async () => {
+    const { start, runtime, servers, events } = poolSetup();
+    const a = await start(proxyAccount({ hoursLeft: 3 }));
+    await runtime.prompt("s1", { promptId: "p1", text: "long" });
+    await wait();
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p2", text: "next" });
+    await wait();
+    expect(a.killed).toEqual([]);
+    expect(servers).toHaveLength(1);
+
+    a.completeTurn();
+    await wait(20);
+    expect(a.killed).toEqual(["SIGTERM"]);
+    expect(servers).toHaveLength(2);
+    expect(servers[1]?.env.CODEX_OCW_PROXY_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(methods(servers[1])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    expect(methods(a).filter((m) => m === "turn/start")).toHaveLength(1);
+    expect(sessionEnds(events)).toEqual([]);
+    await runtime.stopAll();
+  });
+
+  it("a renewal whose resume fails fails that turn with the renewal sentence and starts no new thread (review clients IN-02)", async () => {
+    const { start, runtime, servers, next, events } = poolSetup();
+    await start(proxyAccount({ hoursLeft: 3 }));
+    class NoThread extends FakeAppServer {
+      protected override handleExtra(m: Msg): boolean {
+        if (m.method !== "thread/resume") return false;
+        this.send({ id: m.id, error: { code: -32000, message: "no rollout found" } });
+        return true;
+      }
+    }
+    next.push((env) => new NoThread(env));
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+    await wait(20);
+    const failing = servers[1] as FakeAppServer;
+    expect(methods(failing)).not.toContain("thread/start");
+    expect(methods(failing)).not.toContain("turn/start");
+    expect(events.filter((e) => e.type === "session.error")).toEqual([
+      { type: "session.error", message: PROXY_RENEWAL_FAILED_MESSAGE },
+    ]);
+    expect(events.filter((e) => e.type === "prompt.completed")).toEqual([
+      expect.objectContaining({ promptId: "p1", isError: true }),
+    ]);
+    expect(runtime.activeTurns()).toBe(0);
+    await runtime.stopAll();
+  });
+
+  it("no restart on a server-side account switch: another proxy account with a long-lived credential", async () => {
+    const { start, runtime, servers } = poolSetup();
+    const a = await start(proxyAccount({ hoursLeft: 12 }));
+    await runtime.useAccount("s1", proxyAccount({ ref: "acct-pool-2", token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+    await wait();
+    expect(a.killed).toEqual([]);
+    expect(servers).toHaveLength(1);
+    await runtime.stopAll();
+  });
+
+  it("a retired proxied session wakes on the newest credential", async () => {
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount({ hoursLeft: 12 }));
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
+    await expect(runtime.retireIdle()).resolves.toBe(1);
+    await runtime.prompt("s1", { promptId: "p1", text: "after the update" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    expect(servers[1]?.env.CODEX_OCW_PROXY_TOKEN).toBe(PROXY_TOKEN_2);
+    expect(methods(servers[1])).toContain("thread/resume");
+    await runtime.stopAll();
+  });
+
+  it("proxy → own login restarts on today's env and arguments; own login → proxy on the proxy's", async () => {
+    delete process.env.CODEX_HOME;
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount());
+    await runtime.useAccount("s1", null);
+    await runtime.prompt("s1", { promptId: "p1", text: "on my login" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    expect(servers[1]?.env).toEqual(codexChildEnv(process.env, false));
+    expect(servers[1]?.args).toEqual([]);
+    expect(methods(servers[1])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    servers[1]?.completeTurn();
+    await wait();
+
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2 }));
+    await runtime.prompt("s1", { promptId: "p2", text: "on the pool" });
+    await wait();
+    expect(servers).toHaveLength(3);
+    expect(servers[2]?.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN_2));
+    expect(servers[2]?.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    expect(methods(servers[2])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    await runtime.stopAll();
+  });
+
+  it("review clients WR-01: a proxied thread/start and thread/resume name the proxy provider; own login names none", async () => {
+    // Codex 0.172 resolves the provider as a managed requirement > the request's `modelProvider` > the merged config
+    // (core/src/config/mod.rs): the request override is the strongest pin a client has, beside the `-c` layer.
+    delete process.env.CODEX_HOME;
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount());
+    const param = (s: FakeAppServer | undefined, method: string) =>
+      s?.received.find((m) => m.method === method)?.params as Record<string, unknown> | undefined;
+    expect(param(servers[0], "thread/start")?.modelProvider).toBe(CODEX_PROXY_PROVIDER_ID);
+    await runtime.useAccount("s1", null);
+    await runtime.prompt("s1", { promptId: "p1", text: "on my login" });
+    await wait();
+    expect(param(servers[1], "thread/resume")).not.toHaveProperty("modelProvider");
+    servers[1]?.completeTurn();
+    await wait();
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2 }));
+    await runtime.prompt("s1", { promptId: "p2", text: "on the pool" });
+    await wait();
+    expect(param(servers[2], "thread/resume")?.modelProvider).toBe(CODEX_PROXY_PROVIDER_ID);
+    await runtime.stopAll();
+  });
+
+  it("proxy → device_slot restarts under the slot's home and arguments; slot → proxy without it", async () => {
+    const { start, runtime, servers } = poolSetup();
+    await start(proxyAccount());
+    const slot = slotAccount(SLOT_A);
+    await runtime.useAccount("s1", slot);
+    await runtime.prompt("s1", { promptId: "p1", text: "on the slot" });
+    await wait();
+    expect(servers).toHaveLength(2);
+    expect(servers[1]?.env.CODEX_HOME).toBe(slot.codexHome);
+    expect(servers[1]?.env.CODEX_OCW_PROXY_TOKEN).toBeUndefined();
+    expect(servers[1]?.args).toEqual(CODEX_SLOT_APP_SERVER_ARGS);
+    servers[1]?.completeTurn();
+    await wait();
+
+    await runtime.useAccount("s1", proxyAccount());
+    await runtime.prompt("s1", { promptId: "p2", text: "on the pool" });
+    await wait();
+    expect(servers).toHaveLength(3);
+    expect(servers[2]?.env.CODEX_HOME).toBeUndefined();
+    expect(servers[2]?.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    await runtime.stopAll();
+  });
+
+  it("a limit or usage report from a proxied session never reaches the daemon (Pitfall 4)", async () => {
+    const { start, runtime, signals } = poolSetup();
+    const server = await start(proxyAccount());
+    server.notify("account/rateLimits/updated", {
+      rateLimits: { primary: { usedPercent: 100, resetsAt: 1_795_000_000 } },
+    });
+    await runtime.prompt("s1", { promptId: "p1", text: "work" });
+    await wait();
+    const error = {
+      message: "You've hit your usage limit.",
+      codexErrorInfo: "usageLimitExceeded",
+      additionalDetails: null,
+    };
+    server.notify("error", { threadId: "thread-1", turnId: "turn-1", willRetry: false, error });
+    server.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { id: "turn-1", status: "failed", items: [], error },
+    });
+    await wait();
+    expect(signals).toEqual([]);
+    await runtime.stopAll();
+  });
+});
+
+describe("CodexRuntime.catalog() — through the proxy on a pool-only device (07.18.1 D-12, discretion item)", () => {
+  const make = (o: { loggedIn: boolean; home: string | null }) => {
+    const servers: CatalogAppServer[] = [];
+    const asked: number[] = [];
+    const runtime = new CodexRuntime({
+      detect: async () => ({ id: "codex", installed: true, version: "0.172.0", loggedIn: o.loggedIn }),
+      catalogHome: async () => {
+        asked.push(1);
+        return o.home;
+      },
+      spawnAppServer: ({ env, args }) => {
+        const s = new CatalogAppServer(env);
+        s.args = args ?? [];
+        servers.push(s);
+        return s;
+      },
+    });
+    return { runtime, servers, asked };
+  };
+  const credential = (hoursLeft = 12) => ({
+    token: PROXY_TOKEN,
+    expiresAt: new Date(Date.now() + hoursLeft * HOUR_MS).toISOString(),
+    baseUrl: OPENAI_PROXY_BASE,
+  });
+
+  it("signed out with no slot: model/list on an app-server through the proxy, fast mode reported unsupported", async () => {
+    delete process.env.CODEX_HOME;
+    const { runtime, servers, asked } = make({ loggedIn: false, home: null });
+    runtime.setCatalogCredential(credential());
+    const catalog = await runtime.catalog();
+    expect(servers).toHaveLength(1);
+    expect(servers[0]?.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    expect(servers[0]?.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN));
+    for (const arg of servers[0]?.args ?? []) expect(arg).not.toContain(PROXY_TOKEN);
+    const methods = servers[0]?.received.map((m) => m.method) ?? [];
+    expect(methods.filter((m) => m?.startsWith("thread/") || m?.startsWith("turn/"))).toEqual([]);
+    expect(catalog?.models).toHaveLength(MODEL_LIST.data.length);
+    expect(catalog?.models.every((m) => m.fastMode.supported === false)).toBe(true);
+    expect(catalog?.fastModeCost).toBeNull();
+    expect(asked).toEqual([]);
+  });
+
+  it("withdrawn (null): back to 07.18, the slot's home, else no catalog", async () => {
+    const withSlot = make({ loggedIn: false, home: "/tmp/ocw-slots/a" });
+    withSlot.runtime.setCatalogCredential(credential());
+    await withSlot.runtime.catalog();
+    withSlot.runtime.setCatalogCredential(null);
+    await withSlot.runtime.catalog();
+    expect(withSlot.servers).toHaveLength(2);
+    expect(withSlot.servers[1]?.env.CODEX_HOME).toBe("/tmp/ocw-slots/a");
+    expect(withSlot.servers[1]?.env.CODEX_OCW_PROXY_TOKEN).toBeUndefined();
+    expect(withSlot.servers[1]?.args).toEqual(CODEX_SLOT_APP_SERVER_ARGS);
+
+    const none = make({ loggedIn: false, home: null });
+    none.runtime.setCatalogCredential(null);
+    expect(await none.runtime.catalog()).toBeNull();
+    expect(none.servers).toHaveLength(0);
+  });
+
+  it("the credential appearing drops a slot's cached catalog; the next one comes through the proxy", async () => {
+    const { runtime, servers } = make({ loggedIn: false, home: "/tmp/ocw-slots/a" });
+    await runtime.catalog();
+    expect(servers[0]?.env.CODEX_HOME).toBe("/tmp/ocw-slots/a");
+    runtime.setCatalogCredential(credential());
+    await runtime.catalog();
+    expect(servers).toHaveLength(2);
+    expect(servers[1]?.env.CODEX_OCW_PROXY_TOKEN).toBe(PROXY_TOKEN);
+  });
+
+  it("the device's own login comes first; an expired credential is never used", async () => {
+    process.env.CODEX_HOME = "/parent/codex-home";
+    const own = make({ loggedIn: true, home: null });
+    own.runtime.setCatalogCredential(credential());
+    const catalog = await own.runtime.catalog();
+    expect(own.servers[0]?.env).toEqual(codexChildEnv(process.env, false));
+    expect(own.servers[0]?.args).toEqual([]);
+    expect(catalog?.fastModeCost).not.toBeNull();
+
+    const expired = make({ loggedIn: false, home: null });
+    expired.runtime.setCatalogCredential(credential(-1));
+    expect(await expired.runtime.catalog()).toBeNull();
+    expect(expired.servers).toHaveLength(0);
+  });
+
+  it("review clients WR-04: signed in, the pool serving Codex here only through the proxy: no fast mode offered", async () => {
+    process.env.CODEX_HOME = "/parent/codex-home";
+    const proxied = make({ loggedIn: true, home: null });
+    proxied.runtime.setCatalogCredential(credential(), true);
+    const catalog = await proxied.runtime.catalog();
+    expect(proxied.servers[0]?.env).toEqual(codexChildEnv(process.env, false));
+    expect(catalog?.models.every((m) => m.fastMode.supported === false)).toBe(true);
+    expect(catalog?.fastModeCost).toBeNull();
+    // The pool stops serving it here: the next catalog offers fast mode again.
+    proxied.runtime.setCatalogCredential(null, false);
+    expect((await proxied.runtime.catalog())?.fastModeCost).not.toBeNull();
+
+    // A signed-in slot on this device may serve the pool's sessions with a fast tier: nothing is taken away.
+    const slots = make({ loggedIn: true, home: "/tmp/ocw-slots/a" });
+    slots.runtime.setCatalogCredential(credential(), true);
+    expect((await slots.runtime.catalog())?.fastModeCost).not.toBeNull();
+  });
+});
+
+describe("CodexRuntime.generateTitle — a proxied session's title runs through the proxy (07.18.1 D-12)", () => {
+  /** A title app-server: the turn answers one agent message and completes. */
+  const titleServer = (env: Record<string, string | undefined>) => {
+    const s = new FakeAppServer(env);
+    s.onTurnStart = () => {
+      s.notify("item/completed", { item: { type: "agentMessage", id: "m1", text: "Fix the login" } });
+      s.completeTurn();
+    };
+    return s;
+  };
+
+  it("on the session's newest proxy credential, never the device owner's login", async () => {
+    const { start, runtime, servers, next } = poolSetup();
+    await start(proxyAccount());
+    await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2 }));
+    next.push(titleServer);
+    const title = await runtime.generateTitle({
+      prompt: "Fix the login",
+      model: "gpt-test",
+      signal: new AbortController().signal,
+      sessionId: "s1",
+    });
+    expect(title).toBe("Fix the login");
+    const t = servers[1] as FakeAppServer;
+    expect(t.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN_2));
+    expect(t.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
+    await runtime.stopAll();
+  });
+
+  it("a session on the device's own login, or no session, keeps today's title env", async () => {
+    const { start, runtime, servers, next } = poolSetup();
+    await start(null);
+    next.push(titleServer);
+    await runtime.generateTitle({
+      prompt: "Fix the login",
+      model: "gpt-test",
+      signal: new AbortController().signal,
+      sessionId: "s1",
+    });
+    expect(servers[1]?.env).toEqual(codexChildEnv(process.env, false));
+    expect(servers[1]?.args).toEqual([]);
+    await runtime.stopAll();
+  });
 });

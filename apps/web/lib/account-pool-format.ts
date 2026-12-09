@@ -76,6 +76,8 @@ export function accountLocationText(a: Pick<PoolAccount, "kind" | "device">): st
       return a.device.online ? `On ${a.device.name}` : `On ${a.device.name} · offline`;
     case "cell_profile":
       return "Bots runtime";
+    case "server_chatgpt":
+      return "Sealed on the server";
   }
 }
 
@@ -90,6 +92,7 @@ const REASON_TEXT: Record<PoolCredentialReason, string> = {
   refresh_failed: "Renewal failed",
   auth_failed: "The provider refused it",
   signed_out: "Signed out",
+  plan_usage_disabled: "Plan usage turned off",
 };
 
 /** Why an account needs a new sign-in; null while it is usable (or from an older API). */

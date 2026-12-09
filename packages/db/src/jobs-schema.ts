@@ -54,7 +54,11 @@ export const JOB_QUEUE_NAMES = [
   "hr.onboarding_start",
   "hr.onboarding_notify",
   "hr.receipt_notify",
-  // 07.22 (D-21, ADR-0057): fail a creation the device never answered (ids only).
+  // 07.18.1 (D-03, ADR-0048, ADR-0057): the server's own keep-alive of its server-held ChatGPT pool accounts (the daily
+  // tick reads `app.due_server_chatgpt_accounts`; one job per account through the serialized refresh), ids only.
+  "account_pool.server_chatgpt_keepalive_tick",
+  "account_pool.server_chatgpt_keepalive",
+  // 07.22 (D-21, ADR-0058): fail a creation the device never answered (ids only).
   "work_project.creation_expire",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];

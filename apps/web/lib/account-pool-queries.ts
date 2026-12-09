@@ -6,6 +6,7 @@ import {
   type AddClaudeTokenRequest,
   ClaudeSignInStart,
   type CompleteClaudeSignInRequest,
+  type CompleteServerChatgptSignInRequest,
   DeviceSignIn,
   type DeviceSignInState,
   EventTypes,
@@ -17,8 +18,10 @@ import {
   type PoolProvider,
   type ProviderAuthState,
   ProviderAuthStatus,
+  ServerChatgptSignInStart,
   type StartClaudeSignInRequest,
   type StartDeviceSignInRequest,
+  type StartServerChatgptSignInRequest,
   topic,
   type UpdatePoolAccountRequest,
   type UpdatePoolPolicyRequest,
@@ -188,6 +191,39 @@ export function completeClaudeSignInMutation(qc: QueryClient) {
 export function useCompleteClaudeSignIn() {
   const qc = useQueryClient();
   return useMutation(completeClaudeSignInMutation(qc));
+}
+
+/**
+ * 07.18.1 (D-08) "For the Work Zone": `POST /account-pool/chatgpt/server-sign-ins` answers OpenAI's sign-in page (the
+ * API keeps the PKCE verifier and state). `accountId` signs that `server_chatgpt` account in again (Reconnect);
+ * `redirectPort` is the desktop app's one-shot loopback listener.
+ */
+export function startServerChatgptSignInMutation() {
+  return {
+    mutationFn: (body: StartServerChatgptSignInRequest) =>
+      api.post("/api/v1/account-pool/chatgpt/server-sign-ins", { body, schema: ServerChatgptSignInStart }),
+  };
+}
+
+export function useStartServerChatgptSignIn() {
+  return useMutation(startServerChatgptSignInMutation());
+}
+
+/**
+ * `POST /account-pool/chatgpt/server-sign-ins/complete`: the flow id, the pasted 127.0.0.1 address and (a new account)
+ * its label go once; the account comes back, never a token. Re-reads the pool and its alerts.
+ */
+export function completeServerChatgptSignInMutation(qc: QueryClient) {
+  return {
+    mutationFn: (body: CompleteServerChatgptSignInRequest) =>
+      api.post("/api/v1/account-pool/chatgpt/server-sign-ins/complete", { body, schema: PoolAccount }),
+    onSuccess: () => refreshPool(qc),
+  };
+}
+
+export function useCompleteServerChatgptSignIn() {
+  const qc = useQueryClient();
+  return useMutation(completeServerChatgptSignInMutation(qc));
 }
 
 /** Replace one account in the cached view (both providers; ids are unique). */

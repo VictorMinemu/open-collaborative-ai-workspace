@@ -34,7 +34,7 @@ export const EFFORT_LABELS: Readonly<Record<string, string>> = {
 // ---------------------------------------------------------------- permission mode words
 
 /*
- * Phase 07.22 (D-11, ADR-0057): the one place the product names a permission mode; the web controls, the settings
+ * Phase 07.22 (D-11, ADR-0058): the one place the product names a permission mode; the web controls, the settings
  * default, the bot profile, Agent Cards, slash replies and proposals read these. Stored cards keep the words they
  * were posted with.
  */

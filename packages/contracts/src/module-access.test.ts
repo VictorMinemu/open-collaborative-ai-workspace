@@ -95,7 +95,7 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
       patterns: ["dictation.*"],
     });
     expect(modulesMatching("dictation.use")).toEqual(["dictation"]);
-    // Phase 07.22 (07.22-01, D-01, ADR-0057): Work Zone off for a unit also stops creating projects there.
+    // Phase 07.22 (07.22-01, D-01, ADR-0058): Work Zone off for a unit also stops creating projects there.
     expect(MODULE_CATALOG.work_zone).toMatchObject({
       entry: "work_session.read",
       patterns: ["work_session.*", "device.pair", "device.use", "device.full_access", "work_project.create"],

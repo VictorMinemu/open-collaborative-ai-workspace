@@ -89,6 +89,20 @@ export const DesktopRuntimeUpdatesLevel = z.enum(["automatic", "notify", "off"])
 export type DesktopRuntimeUpdatesLevel = z.infer<typeof DesktopRuntimeUpdatesLevel>;
 
 /**
+ * 07.18.1 (D-12): where a runtime on this device gets its account, as the server told the daemon (`account.sources`).
+ * A local copy of the contracts `AccountSourcePreview` discriminant: the desktop package does not depend on
+ * `@ocw/contracts`. Only `source` is kept (the strategy and counts are not shown here and never reach web content).
+ */
+export const DesktopAccountSource = z.object({
+  source: z.enum(["pool", "device_login", "none", "update_needed"]),
+});
+export type DesktopAccountSource = z.infer<typeof DesktopAccountSource>;
+
+/** Per runtime id. */
+export const DesktopAccountSources = z.record(z.string(), DesktopAccountSource);
+export type DesktopAccountSources = z.infer<typeof DesktopAccountSources>;
+
+/**
  * 07.11 (D-09): the subset of the daemon's `status().runtimeUpdates` the menu shows (the daemon sends every status
  * field; unknown keys are dropped). Every field is optional and the free-text ones are plain strings, so a newer daemon
  * that adds a state or a reason never breaks the parse.
@@ -165,6 +179,11 @@ export const DaemonStatusPayload = z.object({
   runtimeUpdates: DaemonRuntimeUpdates.optional().catch(undefined),
   /** 07.13.1: the app update's restart hold (absent on older daemons; an unreadable block is dropped). */
   appUpdate: DaemonAppUpdate.optional().catch(undefined),
+  /**
+   * 07.18.1 (D-12): the server's answer for each runtime on this device (absent on older daemons and before the server
+   * sent one; an unreadable block is dropped, never fatal).
+   */
+  accountSources: DesktopAccountSources.optional().catch(undefined),
 });
 export type DaemonStatusPayload = z.infer<typeof DaemonStatusPayload>;
 
@@ -212,6 +231,8 @@ export interface DesktopStatus {
   runtimes: RuntimeInfo[];
   /** Read-only for web content: Full access is switched only from the desktop Runtime menu or the CLI. */
   fullAccessOptIn: boolean;
+  /** 07.18.1 (D-12): where each runtime gets its account, from the daemon (source only); absent = not known. */
+  accountSources?: DesktopAccountSources;
 }
 
 /**

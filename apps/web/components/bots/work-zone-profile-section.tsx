@@ -22,8 +22,12 @@ import {
   PERMISSION_MODE_RANK,
   type PermissionMode,
   type Project,
+  type RuntimeAccountState,
   type RuntimeControls,
   type RuntimeId,
+  runtimeAccountState,
+  runtimeAccountStateText,
+  runtimeCanStart,
 } from "@ocw/contracts";
 import { FolderGit2, FolderKanban, Laptop, LockOpen, Server, ShieldAlert, Trash2, X } from "lucide-react";
 import Link from "next/link";
@@ -96,17 +100,27 @@ const RUNTIME_IDS: readonly RuntimeId[] = ["claude-code", "codex"];
 /** The form's state: exactly the PUT body (the full desired state). */
 export type ProfileDraft = BotWorkZoneProfileInput;
 
-const signedIn = (d: Device, runtime: RuntimeId) =>
-  d.runtimes.some((r) => r.id === runtime && r.installed && r.loggedIn);
+/**
+ * Where the runtime would get its account on the device (07.18.1 D-12): the same rule as Settings › Devices, over the
+ * server's `accountSources`; without them (an older API), the device's own login decides as before.
+ */
+const accountState = (d: Device, runtime: RuntimeId): RuntimeAccountState =>
+  runtimeAccountState(
+    d.runtimes.find((r) => r.id === runtime),
+    d.accountSources?.[runtime],
+  );
+
+/** The runtime can run sessions on the device: the org pool serves it or the device is signed in. */
+const signedIn = (d: Device, runtime: RuntimeId) => runtimeCanStart(accountState(d, runtime));
 
 /** The devices a profile may name: every device `GET /devices` answers that was not removed. */
 export function usableDevices(devices: readonly Device[]): Device[] {
   return devices.filter((d) => d.revokedAt === null);
 }
 
-/** The device's first signed-in runtime, in the order the device reported them. */
+/** The device's first runtime that can run sessions (signed in or served by the pool), in the order it reported them. */
 function firstRuntime(d: Device): RuntimeId | null {
-  return d.runtimes.find((r) => r.installed && r.loggedIn)?.id ?? null;
+  return d.runtimes.find((r) => signedIn(d, r.id))?.id ?? null;
 }
 
 /**
@@ -1064,7 +1078,8 @@ export function RuntimeChoice({
       data-testid="work-zone-runtime"
     >
       {RUNTIME_IDS.map((r) => {
-        const ready = device ? signedIn(device, r) : false;
+        const state = device ? accountState(device, r) : null;
+        const ready = state ? runtimeCanStart(state) : false;
         const checked = value === r;
         return (
           <button
@@ -1081,11 +1096,16 @@ export function RuntimeChoice({
             <RuntimeLogo runtime={r} />
             <span className="grid min-w-0 flex-1 gap-0.5">
               <span className="truncate font-medium text-sm">{RUNTIMES[r].label}</span>
-              {!ready ? (
+              {ready ? null : state === "update_needed" || state === "no_account" ? (
+                // 07.18.1 (D-13): the pool's own sentence; it wraps on a narrow row rather than being cut.
+                <span className="text-pretty text-amber-800 text-xs dark:text-amber-300">
+                  {runtimeAccountStateText(state)}
+                </span>
+              ) : (
                 <span className="truncate text-muted-foreground text-xs" title="Not signed in on this device">
                   Not signed in
                 </span>
-              ) : null}
+              )}
             </span>
             <RowCheck checked={checked} />
           </button>

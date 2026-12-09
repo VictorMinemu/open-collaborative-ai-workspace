@@ -767,3 +767,93 @@ describe("POST /v1/responses: [[call]] function tools", () => {
     assert.equal(deltasOf(await sse(res)).join(""), "Echo: Hello there");
   });
 });
+
+// 07.18.1-02 (D-09): per-bearer upstream behaviours on the OpenAI Responses route, so the model proxy's failover between
+// two server-held ChatGPT accounts can be exercised. Applied before any streaming.
+describe("per-bearer upstream behaviours (07.18.1-02)", () => {
+  const ACCOUNT_A = "fake-plan-account-A";
+  const ACCOUNT_B = "fake-plan-account-B";
+  const setBehaviour = (spec) =>
+    fetch(`${base}/__fake/upstream-behaviour`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(spec),
+    });
+  const reset = () => fetch(`${base}/__fake/upstream-behaviour`, { method: "DELETE" });
+  beforeEach(reset);
+
+  it("limit_429 answers 429 subscription_sharing_usage_limit_exceeded before streaming, for that bearer and `times`", async () => {
+    await setBehaviour({ provider: "openai", bearer: ACCOUNT_A, behaviour: "limit_429", times: 1 });
+    const limited = await post("/v1/responses", planBody("hi"), `Bearer ${ACCOUNT_A}`);
+    assert.equal(limited.status, 429);
+    const body = await limited.json();
+    assert.equal(body.error.code, "subscription_sharing_usage_limit_exceeded");
+    assert.ok(!JSON.stringify(body).includes(ACCOUNT_A), "the bearer is never echoed");
+    // The other account streams; A streams again after its one use, with usage on response.completed.
+    const other = await sse(await post("/v1/responses", planBody("hi"), `Bearer ${ACCOUNT_B}`));
+    assert.equal(other.at(-1).data.type, "response.completed");
+    const again = await sse(await post("/v1/responses", planBody("hi"), `Bearer ${ACCOUNT_A}`));
+    const completed = again.at(-1).data;
+    assert.equal(completed.type, "response.completed");
+    assert.ok(completed.response.usage.input_tokens > 0 && completed.response.usage.total_tokens > 0);
+  });
+
+  it("an anthropic behaviour never applies to the OpenAI route", async () => {
+    await setBehaviour({ provider: "anthropic", bearer: ACCOUNT_A, behaviour: "auth_401" });
+    const res = await post("/v1/responses", planBody("hi"), `Bearer ${ACCOUNT_A}`);
+    assert.equal(res.status, 200);
+    await res.text();
+  });
+
+  it("auth_401 answers subscription_sharing_invalid_user; throttle_429 a 429 with retry-after 1", async () => {
+    await setBehaviour({ provider: "openai", bearer: ACCOUNT_A, behaviour: "auth_401", times: 1 });
+    const denied = await post("/v1/responses", planBody("hi"), `Bearer ${ACCOUNT_A}`);
+    assert.equal(denied.status, 401);
+    assert.equal((await denied.json()).error.code, "subscription_sharing_invalid_user");
+    await setBehaviour({ provider: "openai", bearer: ACCOUNT_A, behaviour: "throttle_429", times: 1 });
+    const throttled = await post("/v1/responses", planBody("hi"), `Bearer ${ACCOUNT_A}`);
+    assert.equal(throttled.status, 429);
+    assert.equal(throttled.headers.get("retry-after"), "1");
+    assert.notEqual((await throttled.json()).error.code, "subscription_sharing_usage_limit_exceeded");
+  });
+
+  it("slow_stream keeps the stream alive for about 2 s before the content", async () => {
+    await setBehaviour({ provider: "openai", bearer: ACCOUNT_A, behaviour: "slow_stream", times: 1 });
+    const started = Date.now();
+    const res = await post("/v1/responses", planBody("slow"), `Bearer ${ACCOUNT_A}`);
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.ok(Date.now() - started >= 1_800);
+    assert.ok(text.indexOf(": ping") < text.indexOf("response.created"));
+    assert.match(text, /response\.completed/u);
+  });
+
+  it("hold_open keeps the stream open until the client disconnects; the report then says aborted", async () => {
+    await setBehaviour({ provider: "openai", bearer: ACCOUNT_A, behaviour: "hold_open" });
+    const controller = new AbortController();
+    const res = await fetch(`${base}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ACCOUNT_A}` },
+      body: JSON.stringify(planBody("hold")),
+      signal: controller.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body.getReader();
+    await reader.read();
+    const report = seen.find((r) => r.kind === "responses");
+    assert.equal(report.aborted, false);
+    controller.abort();
+    await reader.cancel().catch(() => {});
+    const deadline = Date.now() + 3_000;
+    while (!report.aborted && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(report.aborted, true);
+  });
+
+  it("the [[plan:usage_limit]] directive still fails after the first deltas", async () => {
+    const events = await sse(
+      await post("/v1/responses", planBody("go [[plan:usage_limit]]"), `Bearer ${ACCOUNT_A}`),
+    );
+    assert.ok(deltasOf(events).length > 0);
+    assert.equal(events.at(-1).data.response.error.code, "subscription_sharing_usage_limit_exceeded");
+  });
+});

@@ -58,9 +58,10 @@ const unavailable = () =>
 
 /**
  * The opaque `ext_agent_host_id` of this deployment's organization: generated once (`urn:uuid:…`) and kept by an
- * insert-or-keep upsert, so concurrent first sign-ins agree on one value.
+ * insert-or-keep upsert, so concurrent first sign-ins agree on one value. 07.18.1 (D-03): the account pool's
+ * server-held ChatGPT sign-in uses the same value (`account-pool/chatgpt-server-sign-in.ts`).
  */
-async function hostIdOf(tx: Tx): Promise<string> {
+export async function hostIdOf(tx: Tx): Promise<string> {
   const { organizationId } = tenantOf(tx);
   const [row] = await tx
     .insert(aiChatPolicies)
@@ -74,7 +75,8 @@ async function hostIdOf(tx: Tx): Promise<string> {
   return row.hostId;
 }
 
-async function discover(core: Core): Promise<Discovery> {
+/** OIDC discovery of the organization's issuer; an outage answers 502 `chatgpt_unavailable` (nothing logged but a code). */
+export async function discover(core: Core): Promise<Discovery> {
   try {
     return await discovery(authBaseOf(core));
   } catch (err) {

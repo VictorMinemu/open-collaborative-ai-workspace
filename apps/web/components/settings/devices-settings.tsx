@@ -1,6 +1,15 @@
 "use client";
 
-import { type Device, type RuntimeId, runtimeInstallCommand } from "@ocw/contracts";
+import {
+  type Device,
+  ORG_ACCOUNT_POOL_TEXT,
+  type RuntimeId,
+  type RuntimeInfo,
+  runtimeAccountState,
+  runtimeAccountStateText,
+  runtimeCanStart,
+  runtimeInstallCommand,
+} from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -263,27 +272,7 @@ function DeviceCard({ device: d, owned }: { device: Device; owned: boolean }) {
                 Runtimes are detected when the device connects.
               </span>
             ) : (
-              d.runtimes.map((r) => (
-                <span
-                  key={r.id}
-                  className={cn(
-                    "inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border px-2 py-1 text-xs",
-                    !(r.installed && r.loggedIn) && "opacity-60",
-                  )}
-                >
-                  <RuntimeLogo runtime={r.id} className="size-4 rounded-[4px]" />
-                  {RUNTIMES[r.id].label}
-                  {r.version ? <span className="text-muted-foreground">{r.version}</span> : null}
-                  <CompatFlag device={d} runtime={r.id} />
-                  {!r.installed ? (
-                    <span className="text-muted-foreground">· not installed</span>
-                  ) : r.loggedIn ? (
-                    <Check className="size-3 text-success" aria-label="Signed in" />
-                  ) : (
-                    <span className="text-warning">· sign in needed</span>
-                  )}
-                </span>
-              ))
+              d.runtimes.map((r) => <RuntimeChip key={r.id} device={d} runtime={r} />)
             )}
           </div>
         </div>
@@ -339,6 +328,40 @@ function DeviceCard({ device: d, owned }: { device: Device; owned: boolean }) {
   );
 }
 
+/**
+ * A runtime on a device as a chip (07.18.1 D-12, D-13): where it would get its account, from the server's
+ * `accountSources` through the shared rule. Pool-served reads "Org account pool" with the ready check; an app too old
+ * for the pool says to update. Without `accountSources` (an older API) the device's own login decides, as in 07.18.
+ */
+export function RuntimeChip({ device: d, runtime: r }: { device: Device; runtime: RuntimeInfo }) {
+  const state = runtimeAccountState(r, d.accountSources?.[r.id]);
+  return (
+    <span
+      className={cn(
+        "inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border px-2 py-1 text-xs",
+        !runtimeCanStart(state) && "opacity-60",
+      )}
+    >
+      <RuntimeLogo runtime={r.id} className="size-4 rounded-[4px]" />
+      {RUNTIMES[r.id].label}
+      {r.version ? <span className="text-muted-foreground">{r.version}</span> : null}
+      <CompatFlag device={d} runtime={r.id} />
+      {state === "not_installed" ? (
+        <span className="text-muted-foreground">· not installed</span>
+      ) : state === "pool" ? (
+        <>
+          <Check className="size-3 text-success" aria-label={ORG_ACCOUNT_POOL_TEXT} />
+          <span className="text-muted-foreground">· {ORG_ACCOUNT_POOL_TEXT}</span>
+        </>
+      ) : state === "own_login" ? (
+        <Check className="size-3 text-success" aria-label="Signed in" />
+      ) : (
+        <span className="text-warning">· {runtimeAccountStateText(state)}</span>
+      )}
+    </span>
+  );
+}
+
 /** 07.11 (D-04): "· older than supported" / "· can't run sessions" after a runtime's version, for every viewer. */
 export function CompatFlag({ device, runtime }: { device: Device; runtime: RuntimeId }) {
   const flag = compatFlag(device.runtimeCompatibility?.[runtime]);
@@ -360,20 +383,25 @@ const LOGIN: Record<RuntimeId, string> = { "claude-code": "Claude login", codex:
  */
 export function DeviceFacts({ device: d, owned }: { device: Device; owned: boolean }) {
   const whose = owned ? "your" : `${d.ownerName ?? "the owner"}'s`;
-  const signedIn = d.runtimes.filter((r) => r.installed && r.loggedIn);
+  // 07.18.1 (D-12): the pool or the device's own login, by the same rule as the chips.
+  const served = d.runtimes
+    .map((r) => ({ r, state: runtimeAccountState(r, d.accountSources?.[r.id]) }))
+    .filter(({ state }) => runtimeCanStart(state));
   // 07.22-19 (D-04, R1): the New projects switch is the device owner's (`device.update`) or a Work Zone admin's; the
   // API decides each change again.
   const canManageWorkZone = useCan("work_zone.manage");
   const canChangeProjects = (d.viewerCan?.includes("device.update") ?? false) || canManageWorkZone;
   return (
     <div className="grid gap-3 border-t px-4 py-3">
-      {signedIn.length > 0 ? (
+      {served.length > 0 ? (
         <ul className="grid gap-1.5" data-testid="device-subscription" aria-label="Subscriptions used">
-          {signedIn.map((r) => (
+          {served.map(({ r, state }) => (
             <li key={r.id} className="flex items-center gap-2 text-sm">
               <RuntimeLogo runtime={r.id} className="size-4 shrink-0 rounded-[4px]" />
               <span className="min-w-0">
-                {RUNTIMES[r.id].label} runs on {whose} {LOGIN[r.id]}
+                {state === "pool"
+                  ? `${RUNTIMES[r.id].label} runs on the organization's account pool`
+                  : `${RUNTIMES[r.id].label} runs on ${whose} ${LOGIN[r.id]}`}
               </span>
             </li>
           ))}

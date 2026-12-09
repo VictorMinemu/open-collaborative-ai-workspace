@@ -1,4 +1,4 @@
--- Phase 07.22 (D-01 … D-21; ADR-0057): Work Zone for everyone and teams in view. Two new tables:
+-- Phase 07.22 (D-01 … D-21; ADR-0058): Work Zone for everyone and teams in view. Two new tables:
 -- `app.work_project_creations` (a project a member asked a device to create: the name reservation until the device
 -- answers, at most one pending creation per organization, parent unit and lower(name); the clone host only, never a URL;
 -- the repo-relative folder only, never an absolute path; states pending / done / failed with named checks; its id is the

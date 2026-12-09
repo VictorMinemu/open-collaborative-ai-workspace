@@ -31,7 +31,7 @@ import { sanitizeString } from "./sanitize.js";
  * plain, non-recursive clone reaches CVE-2026-111760 and no configuration neutralises it, so a device copies only with
  * one of these or anything newer; lines before 2.50 never got the fix. The other clone CVEs since 2.39 are neutralised
  * by the hermetic settings below and are fixed in these releases anyway. Per-CVE reasoning:
- * .planning/phases/07.22-work-zone-for-everyone-and-teams-in-view/07.22-CLONE-GIT-VERSION.md (ADR-0057).
+ * .planning/phases/07.22-work-zone-for-everyone-and-teams-in-view/07.22-CLONE-GIT-VERSION.md (ADR-0058).
  */
 export const CLONE_GIT_FIXED_RELEASES = [
   [2, 50, 2],

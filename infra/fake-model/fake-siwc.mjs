@@ -8,9 +8,10 @@
 //                                                the issued `client_id` (`oaiapp_fake_…`)
 //   POST /siwc/oauth/token                       authorization_code (single-use 5-minute codes, PKCE S256) and
 //                                                refresh_token (rotation; a rotated token → refresh_token_reused)
-//   POST /siwc/oauth/revoke                      RFC 7009, always 200
+//   POST /siwc/oauth/revoke                      RFC 7009, 200 (503 and nothing revoked under revoke_unavailable)
 //   POST /siwc/__scenario                        {deny, no_plan_scope, expires_in, token_unavailable, email,
-//                                                plan_type, sub}; each call replaces the previous scenario
+//                                                plan_type, sub, revoke_unavailable}; each call replaces the
+//                                                previous scenario
 //   GET  /siwc/__stats                           counters + sha256 hashes of issued access tokens (never a token)
 //
 // Tokens are `fake-plan-…` (the fake Responses API accepts them as plan bearers) and `fake-refresh-…`.
@@ -51,6 +52,8 @@ export function createFakeSiwc() {
     authorize: 0,
     codeExchanges: 0,
     refresh: 0,
+    /** Refresh grants answered `refresh_token_reused` (a rotated token presented again: two refreshers raced). */
+    refreshTokenReused: 0,
     revoke: 0,
     revokedRefreshTokens: 0,
     revokedAccessTokens: 0,
@@ -172,11 +175,15 @@ export function createFakeSiwc() {
       stats.refresh += 1;
       const rt = refreshTokens.get(f.get("refresh_token") ?? "");
       if (!rt || rt.state === "revoked") return err("invalid_grant");
-      if (rt.state === "rotated") return err("refresh_token_reused");
+      if (rt.state === "rotated") {
+        stats.refreshTokenReused += 1;
+        return err("refresh_token_reused");
+      }
       if (f.get("client_id") !== rt.clientId) return err("invalid_client", 401);
       if (f.get("resource") !== "https://api.openai.com/v1") return err("invalid_grant");
       rt.state = "rotated";
-      const out = issue(issuer, { clientId: rt.clientId, scope: rt.scope, nonce: null });
+      // no_plan_scope also applies to a refresh: the account lost plan usage since it signed in.
+      const out = issue(issuer, { clientId: rt.clientId, scope: grantedScope(rt.scope), nonce: null });
       return send(res, 200, out);
     }
     return err("unsupported_grant_type");
@@ -185,6 +192,7 @@ export function createFakeSiwc() {
   async function revoke(req, res) {
     const f = new URLSearchParams(await readText(req));
     stats.revoke += 1;
+    if (scenario.revoke_unavailable) return send(res, 503, { error: "temporarily_unavailable" });
     const t = f.get("token") ?? "";
     const rt = refreshTokens.get(t);
     if (rt && rt.state !== "revoked") {

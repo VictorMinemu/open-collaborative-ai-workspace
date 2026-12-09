@@ -6,6 +6,7 @@ import type {
   ApprovalDecision,
   PermissionMode,
   PoolLimitReason,
+  PoolProvider,
   PromptPayload,
   RuntimeCatalog,
   RuntimeId,
@@ -59,7 +60,13 @@ export interface RuntimeCapabilities {
    * 07.18 (PD-04): the pool account kinds this adapter can run a session on. Absent or empty = none: the daemon refuses
    * a start or prompt naming an account of another kind before the adapter sees it.
    */
-  supportsAccounts?: readonly ("token" | "device_slot")[];
+  supportsAccounts?: readonly ("token" | "device_slot" | "proxy")[];
+  /**
+   * 07.18.1 review clients WR-06: the oldest CLI version a `proxy` account runs on (`MODEL_PROXY_MIN_CLI`). Absent = no
+   * minimum (a runtime that drives no CLI, as the fake one). Below it the daemon does not announce `hello.modelProxy`
+   * and refuses a proxy account.
+   */
+  modelProxyMinCli?: string;
 }
 
 /**
@@ -70,7 +77,38 @@ export interface RuntimeCapabilities {
 export type RuntimeAccount = { ref: string; label: string } & (
   | { kind: "token"; oauthToken: string }
   | { kind: "device_slot"; slotId: string; codexHome: string }
+  | ({ kind: "proxy"; provider: PoolProvider } & ProxyCredential)
 );
+
+/**
+ * 07.18.1 (D-04, ADR-0057): a model proxy credential as an adapter gets it: the credential the API minted for this
+ * session (or, for `setCatalogCredential`, this device's catalog), never an account credential, and `baseUrl` =
+ * `modelProxyBaseUrl(<the daemon's server URL>, <the runtime's provider>)`. Memory only: never logged, written to a
+ * file, put in an event, an error, a frame, the flag settings or a process argument.
+ */
+export interface ProxyCredential {
+  token: string;
+  expiresAt: string;
+  baseUrl: string;
+}
+
+/** 07.18.1 (D-06): why a catalog collected through the model proxy offers no fast mode (it would spend usage credits). */
+export const PROXY_FAST_MODE_REASON = "Off on the org account pool";
+
+/**
+ * 07.18.1 (D-06): a catalog collected through the model proxy: no model offers fast mode (Claude's subscription fast
+ * mode spends usage credits; the SIWC route Codex uses has no fast tier) and nothing is said about its cost.
+ */
+export function catalogWithoutFastMode(catalog: RuntimeCatalog): RuntimeCatalog {
+  return {
+    ...catalog,
+    models: catalog.models.map((m) => ({
+      ...m,
+      fastMode: { supported: false, reason: PROXY_FAST_MODE_REASON },
+    })),
+    fastModeCost: null,
+  };
+}
 
 /**
  * 07.18 (A-01, A-02 fallback): the session could not resume its conversation under the next account. The turn fails
@@ -78,6 +116,13 @@ export type RuntimeAccount = { ref: string; label: string } & (
  */
 export const ACCOUNT_SWITCH_FAILED_MESSAGE =
   "This conversation could not continue on the next account. Start a new session.";
+
+/**
+ * 07.18.1 review clients IN-02: the same failure when the process was relaunched only to renew its proxy credential
+ * (no account changed).
+ */
+export const PROXY_RENEWAL_FAILED_MESSAGE =
+  "This conversation could not continue after its pool access was renewed. Start a new session.";
 
 /**
  * 07.18 (D-07, D-09, PD-05, PD-09): what an adapter reports about the account of a session. `limited` is sent before
@@ -204,6 +249,14 @@ export interface AgentRuntime {
    * the adapter's memory). Absent = only with the device's own login.
    */
   catalogReadyWithoutLogin?(): boolean;
+  /**
+   * 07.18.1 (D-12, discretion item): the device-scoped catalog credential of the model proxy (`use: "catalog"`, model
+   * list only), handed over while the pool serves this runtime on this device; null withdraws it. A signed-out runtime
+   * then describes what the pool offers without a first session. Absent = the adapter cannot use one.
+   * Review clients WR-04: `poolServes` = the server says the pool serves this runtime here (`account.sources`), so the
+   * adapter's catalog reports no fast mode wherever it was collected when the pool's sessions here run through the proxy.
+   */
+  setCatalogCredential?(cred: ProxyCredential | null, poolServes?: boolean): void;
   /**
    * Generate a short session title with a small model, isolated from every session (D-18). Returns the model's raw
    * text; the daemon normalizes, sanitizes and validates it (`runTitle`). Absent = no automatic titles.

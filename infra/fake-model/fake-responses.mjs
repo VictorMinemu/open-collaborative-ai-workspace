@@ -10,6 +10,8 @@
 //   [[slow]]                     the echo, then counting " 1" … " 40": 40 deltas 100 ms apart (stop tests)
 //   [[slow:<N>]]                 the same 40 deltas paced over about N seconds (1–60; multiplayer queue specs)
 //   [[plan:usage_limit]]         3 deltas, then response.failed `subscription_sharing_usage_limit_exceeded`
+//   [[plan:usage_limit_event]]   3 deltas, then an in-stream `event: error` `subscription_sharing_usage_limit_exceeded`
+//                                (07.18.1 review WR-03: the Responses API's mid-stream error event, no usage)
 //   [[plan:not_eligible]]        403 `subscription_sharing_user_not_eligible` before streaming
 //   [[plan:invalid_user]]        401 `subscription_sharing_invalid_user`
 //   [[plan:unavailable]]         503 `subscription_sharing_usage_unavailable`
@@ -43,8 +45,103 @@
 //
 // Plan bearers (`fake-plan-…`) get the ChatGPT-plan preview rules: `store` must be false, `stream` true, no
 // `system` input item and none of PLAN_FORBIDDEN_KEYS, else 400 `fake_preview_violation` naming the key.
+//
+// Per-bearer upstream behaviours (07.18.1-02, D-09): `createUpstreamBehaviours()` is the registry server.mjs keeps per
+// fake and drives from `POST|DELETE /__fake/upstream-behaviour`; `handleResponses` applies the `openai` entry of the
+// request's bearer (`ctx.behaviours`) before anything streams, and server.mjs applies the `anthropic` one. The registry
+// keys on the SHA-256 of the bearer and never keeps or echoes the bearer itself.
 
+import { createHash } from "node:crypto";
 import { attributedReply } from "./attribution.mjs";
+
+/** Upstream behaviours a test can set per bearer (07.18.1-02). `ok` clears the bearer's entry. */
+export const UPSTREAM_BEHAVIOURS = [
+  "ok",
+  "limit_429",
+  "throttle_429",
+  "auth_401",
+  "slow_stream",
+  "hold_open",
+];
+export const UPSTREAM_PROVIDERS = ["anthropic", "openai"];
+/** `slow_stream`: keep-alives every PING_INTERVAL_MS for SLOW_STREAM_MS before the content; `hold_open` pings forever. */
+export const PING_INTERVAL_MS = 100;
+export const SLOW_STREAM_MS = 2_000;
+
+/** The bearer of an Authorization header (`Bearer <token>`), or null. */
+export function bearerOf(headers) {
+  const auth = headers?.authorization;
+  if (typeof auth !== "string") return null;
+  const m = /^Bearer\s+(\S+)$/u.exec(auth.trim());
+  return m ? m[1] : null;
+}
+
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+
+/**
+ * Per-bearer behaviour registry: `set({ provider, bearer, behaviour, times? })` (returns an error message or null;
+ * `times` absent = until reset), `clear()`, and `takeBehaviour(provider, headers, only?)`, which returns the behaviour
+ * for the request's bearer (`ok` when none) and uses up one of its `times`; with `only`, a behaviour not listed there is
+ * neither returned nor used up (`ok`).
+ */
+export function createUpstreamBehaviours() {
+  const entries = new Map();
+  return {
+    set(spec) {
+      const { provider, behaviour, times } = spec ?? {};
+      const bearer = typeof spec?.bearer === "string" ? spec.bearer.replace(/^Bearer\s+/u, "").trim() : "";
+      if (!UPSTREAM_PROVIDERS.includes(provider)) return "provider must be anthropic or openai";
+      if (!bearer) return "bearer is required";
+      if (!UPSTREAM_BEHAVIOURS.includes(behaviour)) return "unknown behaviour";
+      if (times !== undefined && !(Number.isInteger(times) && times > 0))
+        return "times must be a positive integer";
+      const key = `${provider}:${sha256(bearer)}`;
+      if (behaviour === "ok") entries.delete(key);
+      else entries.set(key, { behaviour, remaining: times ?? Number.POSITIVE_INFINITY });
+      return null;
+    },
+    clear() {
+      entries.clear();
+    },
+    takeBehaviour(provider, headers, only) {
+      const bearer = bearerOf(headers);
+      if (!bearer) return "ok";
+      const key = `${provider}:${sha256(bearer)}`;
+      const entry = entries.get(key);
+      if (!entry) return "ok";
+      if (only && !only.includes(entry.behaviour)) return "ok";
+      entry.remaining -= 1;
+      if (entry.remaining <= 0) entries.delete(key);
+      return entry.behaviour;
+    },
+  };
+}
+
+/**
+ * Writes SSE keep-alives every PING_INTERVAL_MS (`write()` returns the chunk) for `ms` (Infinity = until the client
+ * goes away). Resolves true when the time ran out, false when the client disconnected first.
+ */
+export function pingFor(res, write, ms) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let timer = null;
+    const onClose = () => {
+      clearInterval(timer);
+      resolve(false);
+    };
+    res.once("close", onClose);
+    timer = setInterval(() => {
+      if (Date.now() - started >= ms) {
+        clearInterval(timer);
+        res.off("close", onClose);
+        resolve(true);
+        return;
+      }
+      res.write(write());
+    }, PING_INTERVAL_MS);
+    res.write(write());
+  });
+}
 
 /** Request fields the ChatGPT plan preview route rejects (developers.openai.com/siwc, preview limitations). */
 export const PLAN_FORBIDDEN_KEYS = [
@@ -334,13 +431,56 @@ const PLAN_ERRORS = {
   ],
 };
 
+/** OpenAI answers for the per-bearer failures (07.18.1-02), sent before any streaming. */
+const OPENAI_BEHAVIOUR_ERRORS = {
+  limit_429: [
+    429,
+    {},
+    "subscription_sharing_usage_limit_exceeded",
+    "You have reached your ChatGPT plan usage limit",
+  ],
+  throttle_429: [
+    429,
+    { "retry-after": "1" },
+    "rate_limit_exceeded",
+    "Rate limit reached, please retry shortly",
+  ],
+  auth_401: [401, {}, "subscription_sharing_invalid_user", "The ChatGPT sign-in is no longer valid"],
+};
+
 let responseCounter = 0;
 
 /**
- * Handles `POST /v1/responses`. `body` is the parsed JSON request; `ctx.headers` defaults to `req.headers`.
+ * Sends the SSE headers; with `slow` (the `slow_stream` behaviour) keep-alive comments follow for SLOW_STREAM_MS
+ * before any event. Resolves false when the client went away meanwhile.
+ */
+async function openStream(res, slow) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  return slow ? pingFor(res, () => ": ping\n\n", SLOW_STREAM_MS) : true;
+}
+
+/**
+ * Handles `POST /v1/responses`. `body` is the parsed JSON request; `ctx.headers` defaults to `req.headers`;
+ * `ctx.behaviours` is the per-bearer registry (07.18.1-02); `ctx.onHold()` runs when a `hold_open` request starts being
+ * held and `ctx.onAborted()` when its client disconnects.
  */
 export async function handleResponses(req, res, body, ctx = {}) {
   const headers = ctx.headers ?? req.headers;
+  const behaviour = ctx.behaviours?.takeBehaviour("openai", headers) ?? "ok";
+  const failure = OPENAI_BEHAVIOUR_ERRORS[behaviour];
+  if (failure) {
+    const [status, extraHeaders, code, message] = failure;
+    res.writeHead(status, { "content-type": "application/json", ...extraHeaders });
+    return res.end(JSON.stringify({ error: { code, type: "invalid_request_error", param: null, message } }));
+  }
+  if (behaviour === "hold_open") {
+    ctx.onHold?.();
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    await pingFor(res, () => ": ping\n\n", Number.POSITIVE_INFINITY);
+    ctx.onAborted?.();
+    return;
+  }
+  const slowStream = behaviour === "slow_stream";
   const plan = isPlanBearer(headers);
   if (plan) {
     const key = previewViolation(body);
@@ -378,7 +518,10 @@ export async function handleResponses(req, res, body, ctx = {}) {
   }
 
   const toolStep = planResponsesToolStep(body);
-  if (toolStep?.call) return functionCallResponse(res, body, toolStep.call);
+  if (toolStep?.call) {
+    if (!(await openStream(res, slowStream))) return;
+    return functionCallResponse(res, body, toolStep.call);
+  }
 
   const title = !toolStep && isTitleRequest(responsesInstructions(body));
   const webQuery = title
@@ -405,8 +548,9 @@ export async function handleResponses(req, res, body, ctx = {}) {
   const slow = (has("slow") || slowSecs >= 1) && !title;
   if (has("slow") && title) await sleep(SLOW_DELTAS * SLOW_INTERVAL_MS);
   const usageLimit = has("plan:usage_limit");
+  const usageLimitEvent = has("plan:usage_limit_event");
   const all = slow ? slowPieces(reply) : pieces(reply);
-  const deltas = usageLimit ? all.slice(0, 3) : all;
+  const deltas = usageLimit || usageLimitEvent ? all.slice(0, 3) : all;
 
   const id = `resp_fake_${++responseCounter}`;
   const itemId = `msg_fake_${responseCounter}`;
@@ -416,7 +560,7 @@ export async function handleResponses(req, res, body, ctx = {}) {
   const model = body.model ?? "gpt-6-astra";
   const createdAt = Math.floor(Date.now() / 1000);
   let seq = 0;
-  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  if (!(await openStream(res, slowStream))) return;
   const ev = (type, data) =>
     res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...data })}\n\n`);
   const response = (status, extra = {}) => ({
@@ -472,6 +616,14 @@ export async function handleResponses(req, res, body, ctx = {}) {
     output_tokens_details: { reasoning_tokens: 0 },
   };
   usage.total_tokens = usage.input_tokens + usage.output_tokens;
+  if (usageLimitEvent) {
+    ev("error", {
+      code: "subscription_sharing_usage_limit_exceeded",
+      message: "You have reached your ChatGPT plan usage limit",
+      param: null,
+    });
+    return res.end();
+  }
   if (usageLimit) {
     ev("response.failed", {
       response: response("failed", {
@@ -533,7 +685,8 @@ function functionCallResponse(res, body, call) {
   const createdAt = Math.floor(Date.now() / 1000);
   const model = body.model ?? "gpt-6-astra";
   let seq = 0;
-  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  if (!res.headersSent)
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   const ev = (type, data) =>
     res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...data })}\n\n`);
   const response = (status, extra = {}) => ({

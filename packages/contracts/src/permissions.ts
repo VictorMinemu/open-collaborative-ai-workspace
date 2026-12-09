@@ -108,7 +108,7 @@ export const Permission = z.enum([
   // an admin default that an allow rule may delegate. Neither is a lead or an agent grain.
   "hr.read",
   "hr.manage",
-  // Phase 07.22 (D-01, D-03, D-16, ADR-0057): project creation in your own units; sub-teams below the units you lead.
+  // Phase 07.22 (D-01, D-03, D-16, ADR-0058): project creation in your own units; sub-teams below the units you lead.
   "work_project.create",
   "unit.subunits.manage",
 ]);
@@ -251,7 +251,7 @@ const STANDARD: readonly Permission[] = [
   "dictation.use",
   // Phase 07.19 (D-25): every member reads their own HR record; the HR module can take it away.
   "hr.read",
-  // Phase 07.22 (D-02, ADR-0057): Work Zone is on for every member; admins switch it off per unit with module access
+  // Phase 07.22 (D-02, ADR-0058): Work Zone is on for every member; admins switch it off per unit with module access
   // (ADR-0024), never a flag. Pairing a machine stays developer+.
   "device.read",
   "work_session.read",

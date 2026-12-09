@@ -21,6 +21,16 @@ export interface UsableContext {
   consumer: PoolConsumer;
   /** The provider policy's scope (PD-18): which consumers Claude token accounts serve. */
   scope: PoolScope;
+  /**
+   * 07.18.1 (D-02, D-08): the device announced `hello.modelProxy`, so it can run on a `server_chatgpt` account through
+   * the model proxy; absent = false (an older daemon keeps the 07.18 accounts only).
+   */
+  modelProxy?: boolean;
+  /**
+   * 07.18.1 review WR-04: only accounts the model proxy itself can serve (a Claude `token`, a `server_chatgpt`); a
+   * switch made through the proxy never lands on a device's own sign-in slot. Absent = false.
+   */
+  proxyOnly?: boolean;
   now: Date;
 }
 
@@ -30,10 +40,12 @@ const cooldownOf = (row: Pick<PoolAccountRow, "cooldownUntil">) =>
 /**
  * Whether the account could ever serve this consumer, cooling aside: live (not removed), enabled, a credential that
  * needs no new sign-in, and the kind of the consumer (PD-18): a Claude token whose scope covers it, a ChatGPT slot of
- * this very device for the Work Zone, a cell profile for bots.
+ * this very device for the Work Zone, a cell profile for bots, a server-held ChatGPT account (07.18.1 D-08) for the Work
+ * Zone on a device that announced the model proxy only.
  */
 export function servesConsumer(row: PoolAccountRow, ctx: Omit<UsableContext, "now">): boolean {
   if (row.removedAt !== null || !row.enabled || row.credentialState !== "ok") return false;
+  if (ctx.proxyOnly === true && row.kind !== "token" && row.kind !== "server_chatgpt") return false;
   switch (row.kind) {
     case "token":
       return row.provider === "claude" && (ctx.scope === "all" || ctx.scope === ctx.consumer);
@@ -41,6 +53,8 @@ export function servesConsumer(row: PoolAccountRow, ctx: Omit<UsableContext, "no
       return ctx.consumer === "work_zone" && ctx.deviceId !== null && row.deviceId === ctx.deviceId;
     case "cell_profile":
       return ctx.consumer === "bots";
+    case "server_chatgpt":
+      return row.provider === "chatgpt" && ctx.consumer === "work_zone" && ctx.modelProxy === true;
   }
 }
 
@@ -53,6 +67,10 @@ export interface SelectAccountInput {
   provider: PoolProvider;
   deviceId: string | null;
   consumer: PoolConsumer;
+  /** 07.18.1 (D-08): the device announced the model proxy (see `UsableContext.modelProxy`); absent = false. */
+  modelProxy?: boolean;
+  /** 07.18.1 review WR-04: only accounts the model proxy can serve (see `UsableContext.proxyOnly`); absent = false. */
+  proxyOnly?: boolean;
   now: Date;
   /** Accounts that may not be chosen (the one being replaced). */
   exclude?: readonly string[];
@@ -112,7 +130,14 @@ const candidateOf = (row: PoolAccountRow): PoolCandidate => ({
 export async function selectAccount(tx: Tx, input: SelectAccountInput): Promise<SelectAccountResult> {
   const policy = await lockPolicy(tx, input.provider);
   const live = await listPoolAccounts(tx, input.provider);
-  const ctx = { deviceId: input.deviceId, consumer: input.consumer, scope: policy.scope, now: input.now };
+  const ctx: UsableContext = {
+    deviceId: input.deviceId,
+    consumer: input.consumer,
+    scope: policy.scope,
+    modelProxy: input.modelProxy === true,
+    proxyOnly: input.proxyOnly === true,
+    now: input.now,
+  };
   const exclude = new Set(input.exclude ?? []);
   const candidates = live.filter((r) => !exclude.has(r.id) && usableFor(r, ctx));
   const pick = pickAccount(policy.strategy, candidates.map(candidateOf));
@@ -153,13 +178,28 @@ export async function getPoolAccount(tx: Tx, id: string): Promise<PoolAccountRow
   return row ?? null;
 }
 
-/** The account as a stored command names it (PD-02): never the token. */
+/**
+ * The account as a stored command names it (PD-02): never the token. 07.18.1 (D-02, ADR-0057): a device that announced
+ * the model proxy gets the `proxy` form; its credential (a model-proxy JWT) is minted when the frame is sent and added
+ * to that sent copy only.
+ */
 export type StoredSessionAccount =
   | { kind: "token"; accountId: string; label: string }
-  | { kind: "device_slot"; accountId: string; label: string; slotId: string };
+  | { kind: "device_slot"; accountId: string; label: string; slotId: string }
+  | { kind: "proxy"; accountId: string; label: string; provider: PoolProvider };
 
-/** The stored form of an account for a `session.start` or `prompt` payload, or null for a kind sessions never use. */
-export function storedSessionAccount(row: PoolAccountRow): StoredSessionAccount | null {
+/**
+ * The stored form of an account for a `session.start` or `prompt` payload, or null for a kind sessions never use. With
+ * `modelProxy` (the device announced it), a `token` or `server_chatgpt` account is the `proxy` form; without it the
+ * 07.18 forms, and a `server_chatgpt` account is null (an older daemon never runs on one, D-02).
+ */
+export function storedSessionAccount(
+  row: PoolAccountRow,
+  opts: { modelProxy?: boolean } = {},
+): StoredSessionAccount | null {
+  if (opts.modelProxy === true && (row.kind === "token" || row.kind === "server_chatgpt")) {
+    return { kind: "proxy", accountId: row.id, label: row.label, provider: row.provider };
+  }
   if (row.kind === "token") return { kind: "token", accountId: row.id, label: row.label };
   if (row.kind === "device_slot" && row.slotId !== null) {
     return { kind: "device_slot", accountId: row.id, label: row.label, slotId: row.slotId };

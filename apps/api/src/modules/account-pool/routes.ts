@@ -5,6 +5,7 @@ import {
   AddClaudeTokenRequest,
   ClaudeSignInStart,
   CompleteClaudeSignInRequest,
+  CompleteServerChatgptSignInRequest,
   DeviceSignIn,
   Id,
   IdParams,
@@ -14,12 +15,14 @@ import {
   PoolPolicy,
   PoolProvider,
   ReorderPoolRequest,
+  ServerChatgptSignInStart,
   StartClaudeSignInRequest,
   StartDeviceSignInRequest,
+  StartServerChatgptSignInRequest,
   UpdatePoolAccountRequest,
   UpdatePoolPolicyRequest,
 } from "@ocw/contracts";
-import { devices, type Tx } from "@ocw/db";
+import { devices, type Tx, tenantOf } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -29,9 +32,11 @@ import { badRequest, notFound } from "../../lib/errors";
 import { type DeviceHub, deviceFacts, loadDeviceAccess } from "../device";
 import { createPermissionService } from "../organization";
 import { listPoolAlerts } from "./alerts";
+import { createChatgptServerSignIns } from "./chatgpt-server-sign-in";
 import { createClaudeSignIns } from "./claude-sign-in";
 import { createDeviceSignIns } from "./device-sign-ins";
 import { previewAccountSources } from "./preview";
+import { revokeServerChatgptGrantAfterCommit } from "./server-chatgpt";
 import {
   addClaudeToken,
   loadPoolView,
@@ -87,10 +92,15 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
   const admin = { config: { authz: "user" as const }, preValidation: auth };
   /** The routes whose body may carry a setup-token. */
   const adminWithToken = { ...admin, preValidation: [...auth, refuseApiKey] };
+  /** The transactions that already scheduled their `account.sources` push. */
+  const pushed = new WeakSet<object>();
   const ports: PoolPorts = {
     audit: core.audit,
     secrets: core.secrets,
     realtime: core.realtime,
+    // Review pool WR-02 (ADR-0017's disconnect contract): a removed server-held ChatGPT account leaves no live grant.
+    retireChatgptGrant: (tx, accountId, bundle) =>
+      revokeServerChatgptGrantAfterCommit(core, tx, accountId, bundle, "removed"),
     // PD-25: a removed slot is signed out on its device. The command waits in the queue while the device is offline;
     // the row is removed now either way. Then the module's own listener (the cell, plan 14).
     async onChange(tx, change) {
@@ -106,10 +116,25 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
         });
       }
       await deps.onChange?.(tx, change);
+      // 07.18.1 (D-12): once the change committed, the organization's proxy devices hear what serves them now (one
+      // push per transaction, fire-and-forget; a failure is logged by its error name only).
+      const ctx = tenantOf(tx);
+      if (deps.hub && !pushed.has(ctx.root)) {
+        pushed.add(ctx.root);
+        const hub = deps.hub;
+        ctx.afterCommit(() => {
+          void hub
+            .pushAccountSources(ctx.organizationId)
+            .catch((err: unknown) =>
+              core.log.warn({ error: (err as Error | undefined)?.name }, "account sources push failed"),
+            );
+        });
+      }
     },
   };
   const signIns = createDeviceSignIns(core, deps.hub);
   const claudeSignIns = createClaudeSignIns(core);
+  const chatgptServerSignIns = createChatgptServerSignIns(core);
 
   /** A device of the caller's organization (RLS: another organization's is not found). */
   const requireDevice = async (req: FastifyRequest, deviceId: string) => {
@@ -196,6 +221,35 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
     async (req, reply) => {
       reply.header("cache-control", "no-store");
       return claudeSignIns.complete(tenant(req), ports, req.body);
+    },
+  );
+
+  // 07.18.1 (D-03, D-08): "Connect a ChatGPT account for the Work Zone", the server's own Sign in with ChatGPT
+  // (chatgpt-server-sign-in.ts). Start answers OpenAI's page only; complete takes the pasted loopback address and answers
+  // the `server_chatgpt` account, never a token. The address travels in the body only (Fastify never logs bodies).
+  app.post(
+    "/account-pool/chatgpt/server-sign-ins",
+    {
+      ...admin,
+      logLevel: "info",
+      schema: { tags, body: StartServerChatgptSignInRequest, response: { 200: ServerChatgptSignInStart } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return chatgptServerSignIns.start(tenant(req), req.body);
+    },
+  );
+
+  app.post(
+    "/account-pool/chatgpt/server-sign-ins/complete",
+    {
+      ...admin,
+      logLevel: "info",
+      schema: { tags, body: CompleteServerChatgptSignInRequest, response: { 200: PoolAccount } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return chatgptServerSignIns.complete(tenant(req), ports, req.body);
     },
   );
 

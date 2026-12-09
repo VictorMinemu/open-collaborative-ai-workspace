@@ -4,6 +4,7 @@ import { accountPoolAccounts } from "@ocw/db";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
 import { runTokenExpiryPass } from "./expiry";
+import { keepAliveServerChatgpt } from "./server-chatgpt";
 import type { PoolAccountRow } from "./store";
 
 /**
@@ -144,10 +145,69 @@ export async function runOrgKeepAlive(
   return result;
 }
 
+// ---------------------------------------------------------------- 07.18.1 (D-03): server-held ChatGPT accounts
+
+/** `account_pool.server_chatgpt_keepalive_tick`: once a day at a fixed UTC minute. */
+export const SERVER_CHATGPT_KEEPALIVE_CRON = "37 3 * * *";
+export const serverChatgptKeepAliveKey = (accountId: string) =>
+  `account_pool.server_chatgpt_keepalive:${accountId}`;
+const SERVER_CHATGPT_DAILY_MAX = 1000;
+const SERVER_CHATGPT_SPREAD_MS = 3_600_000;
+const SERVER_CHATGPT_SINGLETON_SECONDS = 3600;
+
+export interface ServerChatgptKeepAliveTickResult {
+  listed: number;
+  queued: number;
+}
+
 /**
- * `account_pool.keepalive_tick` on `POOL_KEEPALIVE.tickCron` → `account_pool.keepalive` per organization, and
- * `account_pool.daily` once a day (the Claude token expiry pass, `expiry.ts`). Registered during module registration,
- * before `core.jobs` starts.
+ * The daily tick (07.18.1, D-03; ADR-0048): the due server-held ChatGPT accounts (`app.due_server_chatgpt_accounts`:
+ * live, enabled, `ok`, last refreshed 3 days ago or expiring within 24 hours; ids only, at most 1000, oldest first);
+ * one `account_pool.server_chatgpt_keepalive { organizationId, accountId }` per account, enqueued in that account's
+ * tenant transaction with a random `startAfter` within the next hour and the singleton key
+ * `account_pool.server_chatgpt_keepalive:<accountId>` for an hour (a repeated tick adds no duplicate). A failure is
+ * logged by account id and the next account goes on.
+ */
+export async function serverChatgptKeepAliveTick(
+  core: Core,
+  now = new Date(),
+): Promise<ServerChatgptKeepAliveTickResult> {
+  const due = await core.db.pool.query<{ id: string; organization_id: string }>(
+    "select id, organization_id from app.due_server_chatgpt_accounts($1, $2)",
+    [SERVER_CHATGPT_DAILY_MAX, now.toISOString()],
+  );
+  const result: ServerChatgptKeepAliveTickResult = { listed: due.rows.length, queued: 0 };
+  for (const { id: accountId, organization_id: organizationId } of due.rows) {
+    try {
+      const id = await core.db.withTenant({ organizationId, userId: null }, (tx) =>
+        core.jobs.sendInTx(
+          tx,
+          "account_pool.server_chatgpt_keepalive",
+          { organizationId, accountId },
+          {
+            singletonKey: serverChatgptKeepAliveKey(accountId),
+            singletonSeconds: SERVER_CHATGPT_SINGLETON_SECONDS,
+            startAfter: new Date(now.getTime() + randomInt(SERVER_CHATGPT_SPREAD_MS)),
+          },
+        ),
+      );
+      if (id) result.queued++;
+    } catch (err) {
+      core.log.warn(
+        { accountId, err: { name: (err as Error)?.name } },
+        "chatgpt pool keep-alive could not be queued",
+      );
+    }
+  }
+  if (result.listed > 0) core.log.info(result, "chatgpt pool keep-alive tick");
+  return result;
+}
+
+/**
+ * `account_pool.keepalive_tick` on `POOL_KEEPALIVE.tickCron` → `account_pool.keepalive` per organization,
+ * `account_pool.daily` once a day (the Claude token expiry pass, `expiry.ts`), and (07.18.1)
+ * `account_pool.server_chatgpt_keepalive_tick` daily → `account_pool.server_chatgpt_keepalive` per due account.
+ * Registered during module registration, before `core.jobs` starts.
  */
 export function registerAccountPoolJobs(core: Core): void {
   core.jobs.schedule("account_pool.keepalive_tick", POOL_KEEPALIVE.tickCron);
@@ -161,4 +221,17 @@ export function registerAccountPoolJobs(core: Core): void {
   core.jobs.work("account_pool.daily", async () => {
     await runTokenExpiryPass(core);
   });
+  // 07.18.1 (D-03): the server keeps its own ChatGPT accounts alive; two at once per instance, so a slow token endpoint
+  // never holds every renewal.
+  core.jobs.schedule("account_pool.server_chatgpt_keepalive_tick", SERVER_CHATGPT_KEEPALIVE_CRON);
+  core.jobs.work("account_pool.server_chatgpt_keepalive_tick", async () => {
+    await serverChatgptKeepAliveTick(core);
+  });
+  core.jobs.work(
+    "account_pool.server_chatgpt_keepalive",
+    async (data) => {
+      await keepAliveServerChatgpt(core, data);
+    },
+    { localConcurrency: 2 },
+  );
 }

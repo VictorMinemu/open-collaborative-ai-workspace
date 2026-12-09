@@ -7,6 +7,7 @@ import type { Env } from "./config/env";
 import type { ChatAgentBridge } from "./lib/chat-agent-bridge";
 import type { ChatEvents } from "./lib/chat-events";
 import type { Jobs } from "./lib/jobs";
+import type { PoolHealthEvents } from "./lib/pool-health-events";
 import type { RedisBus } from "./lib/redis";
 import type { SecretStore } from "./lib/secret-store";
 import type { AuditService } from "./modules/audit";
@@ -63,6 +64,12 @@ export interface Core {
    * once every module is registered (onReady) and stops it before the pool closes. Payloads are ids only (lib/jobs.ts).
    */
   jobs: Jobs;
+  /**
+   * 07.18.1 review pool WR-01: seam between the account pool's health writers and the Device Link hub, which pushes
+   * `account.sources` when the server itself changes an account's health; see lib/pool-health-events.ts. Optional so a
+   * hand-built core (tests) needs none.
+   */
+  poolHealth?: PoolHealthEvents | undefined;
 }
 
 export interface ApiModule {

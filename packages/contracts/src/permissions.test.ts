@@ -30,7 +30,7 @@ describe("permission vocabulary", () => {
     // 07.9-01 appended `work_session.visibility` and `work_project.manage`; 07.11-01 appended `device.maintain`;
     // 07.6-01 appended the three automation grains and `record.watch`; 07.7-01 appended `agent.message` (ADR-0027);
     // 07.13.1.1.5-01 appended `dictation.use` (ADR-0052); 07.19-02 appended hr.read and hr.manage (ADR-0054);
-    // 07.22-01 appended `work_project.create` and `unit.subunits.manage` (ADR-0057).
+    // 07.22-01 appended `work_project.create` and `unit.subunits.manage` (ADR-0058).
     expect(Permission.options).toHaveLength(83);
     expect(new Set(Permission.options).size).toBe(83);
   });
@@ -609,7 +609,7 @@ describe("permission vocabulary", () => {
     );
   });
 
-  it("Phase 07.22 (D-02, ADR-0057): Work Zone is on for the standard role; pairing a machine stays developer and up", () => {
+  it("Phase 07.22 (D-02, ADR-0058): Work Zone is on for the standard role; pairing a machine stays developer and up", () => {
     expect(ROLE_SURFACES.standard).toEqual(["account", "chat", "bots", "workzone"]);
     const workZone = [
       "device.read",

@@ -7,7 +7,7 @@ import type { WorkSessionStatus, WorkZonePermissionMode } from "./agent-channel-
 
 /**
  * The permission modes as people read them in the Work Zone: a mirror of `PERMISSION_MODE_LABELS` in
- * packages/contracts session-settings.ts (07.22 D-11, ADR-0057), the one place the product names a mode. The cell image
+ * packages/contracts session-settings.ts (07.22 D-11, ADR-0058), the one place the product names a mode. The cell image
  * builds this plugin alone, so the words are copied; work-zone-labels.test.ts fails the build when they drift.
  */
 export const WORK_ZONE_MODE_LABELS: Readonly<Record<WorkZonePermissionMode, string>> = Object.freeze({

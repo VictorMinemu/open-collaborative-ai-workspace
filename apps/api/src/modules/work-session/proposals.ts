@@ -109,6 +109,8 @@ const runtimesOf = (d: DeviceRow): RuntimeInfo[] => z.array(RuntimeInfo).catch([
  * `createWorkSession` decides with, read only (no rotation moved). A ready pool account serves a runtime that is not
  * signed in on a pool-capable device; otherwise its own login must be signed in and the policy must allow it (a pool
  * with no ready account and fallback off serves nothing). A device without pool support: its own login, as before.
+ * 07.18.1 (D-13): `update_needed` (only an app update would let the pool serve) and `none` are unavailable; only
+ * `pool`, or `device_login` with the runtime signed in, are.
  */
 async function availableRuntimes(tx: Tx, d: DeviceRow): Promise<Map<RuntimeId, boolean>> {
   const preview = await previewAccountSources(tx, { deviceId: d.id, now: new Date() });

@@ -127,7 +127,9 @@ test("Claude pool: a member's session moves to the next account when the first o
     device = await startFakeDevice(adminApi, {
       name: `E2E Pool ${tag}`,
       projectName: `pool-${tag}`,
-      env: { OCW_RUNTIME_FAKE_LIMIT_PREFIX: LIMIT_PREFIX },
+      // 07.18.1 D-02: this journey is the 07.18 path (setup-token in the frame, the device reports the limit), so the
+      // fake plays a daemon without the model proxy; the proxied path is covered by the API's model-proxy suites.
+      env: { OCW_RUNTIME_FAKE_LIMIT_PREFIX: LIMIT_PREFIX, OCW_RUNTIME_FAKE_NO_PROXY: "1" },
     });
     // Sam may use the admin's device (ADR-0012 grant); he gets no pool rights: only admins write the pool (PD-19).
     await shareDevice(adminApi, device.deviceId, samId);

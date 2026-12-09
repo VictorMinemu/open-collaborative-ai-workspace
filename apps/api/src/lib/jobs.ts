@@ -154,7 +154,11 @@ export const JOB_QUEUES = {
   "hr.receipt_notify": z
     .object({ organizationId: Id, step: z.enum(["ask", "problem"]), payoutId: Id })
     .strict(),
-  // Phase 07.22 (D-21; ADR-0057): fail a project creation its device never answered (the handler re-reads it by id in
+  // Phase 07.18.1 (D-03, ADR-0048, ADR-0057): the daily tick reading `app.due_server_chatgpt_accounts` and one
+  // keep-alive per server-held ChatGPT pool account (ids only; the server refreshes the sealed bundle itself).
+  "account_pool.server_chatgpt_keepalive_tick": Empty,
+  "account_pool.server_chatgpt_keepalive": z.object({ organizationId: Id, accountId: Id }).strict(),
+  // Phase 07.22 (D-21; ADR-0058): fail a project creation its device never answered (the handler re-reads it by id in
   // a user-less tenant transaction and settles it only while still pending). Ids only: never a project or device name,
   // a clone URL or a folder.
   "work_project.creation_expire": z.object({ organizationId: Id, creationId: Id }).strict(),
@@ -191,7 +195,8 @@ export type TickQueue =
   | "account_pool.daily"
   | "chatgpt_plan.keepalive_tick"
   | "hr.tick"
-  | "hr.time_tick";
+  | "hr.time_tick"
+  | "account_pool.server_chatgpt_keepalive_tick";
 
 export interface JobContext {
   /** Aborted when pg-boss gives up on the job (expiry or shutdown past the grace period). */

@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import {
+  type AccountPoolPreview,
   CreateEnrollmentResponse,
   compatibilityOf,
   type Device,
@@ -120,6 +121,7 @@ async function listDevices(
   manifest: RuntimeCompatibilityManifest,
   orgLevelOf: (tx: Tx) => Promise<RuntimeUpdatesLevel>,
   servedOf: () => Promise<RuntimeServedBuild | null>,
+  accountSourcesOf: (tx: Tx, deviceIds: readonly string[]) => Promise<Map<string, AccountPoolPreview> | null>,
 ): Promise<Device[]> {
   const access = await loadDeviceAccess(tx, userId);
   const [rows, dir, counts] = await Promise.all([
@@ -132,6 +134,11 @@ async function listDevices(
       .groupBy(projects.deviceId),
   ]);
   const byDevice = new Map(counts.map((c) => [c.deviceId, Number(c.n)]));
+  // 07.18.1 (D-12): what serves each runtime of every listed device, one batch read (counts and strategy only).
+  const sources = await accountSourcesOf(
+    tx,
+    rows.map((r) => r.id),
+  );
   const out: Device[] = [];
   const managed: string[] = [];
   /** Read once per request, only when some device shows its maintenance (07.17.1 PD-15: with the served build). */
@@ -153,6 +160,7 @@ async function listDevices(
       viewerMaxMode: access.capOf(r),
       viewerCan,
       runtimeCompatibility: deviceRuntimeCompatibility(manifest, device.runtimes),
+      ...(sources?.has(r.id) ? { accountSources: sources.get(r.id)! } : {}),
       ...(stored && orgLevel
         ? { runtimeMaintenance: toDeviceRuntimeMaintenance(stored, orgLevel, served ?? null) }
         : {}),
@@ -180,6 +188,8 @@ export function toDevice(r: DeviceRow, ownerName: string | null, projectCount: n
     lastSeenAt: r.lastSeenAt ? new Date(r.lastSeenAt).toISOString() : null,
     runtimes: runtimesOf(r.runtimeInfo),
     daemonVersion: r.daemonVersion,
+    // 07.18.1 (D-02): written only from the device's own hello.
+    modelProxy: r.modelProxyVersion !== null,
     projectCount,
     revokedAt: r.revokedAt ? new Date(r.revokedAt).toISOString() : null,
     createdAt: new Date(r.createdAt).toISOString(),
@@ -283,6 +293,7 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
           hub.runtimeManifest,
           (t) => hub.runtimePolicy(t),
           () => hub.servedRuntime(),
+          (t, ids) => hub.accountSourcesFor(t, ids),
         ),
       ),
     }),

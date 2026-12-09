@@ -13,6 +13,8 @@
 //   proxy-enabled, ports-loopback, tls-trust, web-login, api-health, docs, ws-upgrade (Task 1)
 //   presign-put-get, presign-tampered-403, presign-unsigned-403, xff-ignored, secure-cookie, agent-channel-404 (Task 2)
 //   runtime-files-body: a 30 MiB PUT on /api/v1/runtime/files/<uuid> reaches the API uncut (07.17.1.1-15, A-02)
+//   model-proxy-route: the running Caddy's adapted config excludes /api/v1/model-proxy/* from `encode`, a model proxy
+//     request through the origin gets the proxy's own uncompressed 401 and an unknown path its 404 (07.18.1-17)
 // The forged client IP is 203.0.113.77 (SPOOFED_IP); presigned URLs are never printed, only their origin.
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -143,6 +145,163 @@ export function runtimeFileBodyVerdict({ status, contentType, body }) {
   return parsed?.error?.code === "unauthorized"
     ? { ok: true, reason: "api_401" }
     : { ok: false, reason: "not_api" };
+}
+
+// ---- 07.18.1-17 (Pitfall 2, A9): the model proxy is never compressed or buffered by the bundled Caddy.
+/** The path the Caddyfile excludes from `encode`: Claude Code and Codex stream their turns from it as SSE. */
+export const MODEL_PROXY_PATH = "/api/v1/model-proxy/*";
+/** The only response headers the step reads; it prints only content-encoding and cache-control. */
+const MODEL_PROXY_HEADERS = ["content-type", "content-encoding", "cache-control"];
+
+/**
+ * A raw request to the model proxy through `origin`, never decompressed (fetch would decode a compressed answer and
+ * hide it). POST sends `authorization: Bearer <bearer>` and a JSON body of at least `bodyBytes`; both ask for
+ * `gzip, zstd`. Resolves with the status, the three headers above (null when absent) and the body text (≤ 64 KiB).
+ */
+export function requestModelProxy(
+  origin,
+  { method, path: urlPath, bearer, bodyBytes = 0, timeoutMs = 30_000 },
+) {
+  const url = new URL(urlPath, origin);
+  const client = url.protocol === "https:" ? https : http;
+  const body =
+    method === "POST"
+      ? Buffer.from(
+          JSON.stringify({
+            model: "claude-sonnet-4-5",
+            max_tokens: 16,
+            stream: true,
+            messages: [{ role: "user", content: "x".repeat(Math.max(1, bodyBytes)) }],
+          }),
+        )
+      : null;
+  const headers = { "accept-encoding": "gzip, zstd" };
+  if (bearer) headers.authorization = `Bearer ${bearer}`;
+  if (body) {
+    headers["content-type"] = "application/json";
+    headers["content-length"] = String(body.length);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+      req.destroy();
+    };
+    const req = client.request(url, { method, headers });
+    const timer = setTimeout(
+      () => finish({ status: null, headers: {}, body: "", error: `no answer within ${timeoutMs} ms` }),
+      timeoutMs,
+    );
+    req.on("response", (res) => {
+      const parts = [];
+      let size = 0;
+      res.on("data", (c) => {
+        if (size < 64 * 1024) parts.push(c);
+        size += c.length;
+      });
+      res.on("end", () =>
+        finish({
+          status: res.statusCode,
+          headers: Object.fromEntries(MODEL_PROXY_HEADERS.map((h) => [h, res.headers[h] ?? null])),
+          body: Buffer.concat(parts)
+            .toString("utf8")
+            .slice(0, 64 * 1024),
+        }),
+      );
+      res.on("error", (err) =>
+        finish({ status: res.statusCode, headers: {}, body: "", error: String(err.code ?? err.message) }),
+      );
+    });
+    req.on("error", (err) =>
+      finish({ status: null, headers: {}, body: "", error: String(err.code ?? err.message) }),
+    );
+    req.end(body ?? undefined);
+  });
+}
+
+/** The body as an object: already parsed, or JSON text; null when it is neither. */
+function jsonBody(body) {
+  if (body !== null && typeof body === "object") return body;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
+}
+
+/** True when the answer carries a content-encoding other than identity. */
+function compressed(headers) {
+  const encoding = headers?.["content-encoding"];
+  return (
+    typeof encoding === "string" && encoding.trim() !== "" && encoding.trim().toLowerCase() !== "identity"
+  );
+}
+
+const COMPRESSED = { ok: false, reason: "compressed", message: "the model proxy answer was compressed" };
+
+/**
+ * The model proxy's answer to a request with a credential that is not one (`Bearer gate-not-a-token`): only its own
+ * 401 `authentication_error` in Anthropic's envelope, uncompressed, proves the request reached the proxy through
+ * Caddy untouched. Any content-encoding, another status (200, 502, …) or another body fails.
+ */
+export function modelProxyRouteVerdict({ status, headers, body }) {
+  if (compressed(headers)) return COMPRESSED;
+  if (status === null || status === undefined) return { ok: false, reason: "no_answer" };
+  if (status !== 401) return { ok: false, reason: "unexpected_status" };
+  const parsed = jsonBody(body);
+  return parsed?.type === "error" && parsed?.error?.type === "authentication_error"
+    ? { ok: true, reason: "proxy_401" }
+    : { ok: false, reason: "not_proxy" };
+}
+
+/** An unknown path under the OpenAI side: the proxy's own 404 `not_found` (OpenAI's envelope), never the web app's. */
+export function modelProxyNotFoundVerdict({ status, headers, body }) {
+  if (compressed(headers)) return COMPRESSED;
+  if (status === null || status === undefined) return { ok: false, reason: "no_answer" };
+  if (status !== 404) return { ok: false, reason: "unexpected_status" };
+  return jsonBody(body)?.error?.code === "not_found"
+    ? { ok: true, reason: "proxy_404" }
+    : { ok: false, reason: "not_proxy" };
+}
+
+/** Every route object (`{ handle: [...] }`) in an adapted Caddy JSON config, at any depth (subroutes included). */
+function* caddyRoutes(node) {
+  if (Array.isArray(node)) {
+    for (const item of node) yield* caddyRoutes(item);
+    return;
+  }
+  if (node === null || typeof node !== "object") return;
+  if (Array.isArray(node.handle)) yield node;
+  for (const value of Object.values(node)) yield* caddyRoutes(value);
+}
+
+/** True when every matcher set of `match` excludes the model proxy path (`not path /api/v1/model-proxy/*`). */
+function excludesModelProxy(match) {
+  return (
+    Array.isArray(match) &&
+    match.length > 0 &&
+    match.every(
+      (set) =>
+        Array.isArray(set?.not) &&
+        set.not.some((n) => Array.isArray(n?.path) && n.path.includes(MODEL_PROXY_PATH)),
+    )
+  );
+}
+
+/**
+ * `caddy adapt` of the running Caddyfile: every route with an `encode` handler must be matched by `not path
+ * /api/v1/model-proxy/*`. Small answers (the 401 and 404 the step can provoke) are below Caddy's 512-byte minimum and
+ * would never be compressed anyway, so this is what proves a model stream cannot be.
+ */
+export function encodeExcludesModelProxy(config) {
+  const routes = [...caddyRoutes(config)].filter((r) => r.handle.some((h) => h?.handler === "encode"));
+  if (routes.length === 0) return { ok: true, reason: "no_encode", encodeRoutes: 0 };
+  return routes.every((r) => excludesModelProxy(r.match))
+    ? { ok: true, reason: "excluded", encodeRoutes: routes.length }
+    : { ok: false, reason: "model_proxy_compressible", encodeRoutes: routes.length };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -735,6 +894,46 @@ export async function run(ctx) {
       ...(verdict.ok ? {} : { body: res.body.slice(0, 200) }),
       ...(res.writeError ? { writeError: res.writeError } : {}),
       ...(res.error ? { error: res.error } : {}),
+    };
+  });
+
+  // ---- 07.18.1-17 (Pitfall 2, A9): Claude Code and Codex stream their turns from /api/v1/model-proxy/* as SSE; a
+  // compressing or buffering proxy would hold events back. The running Caddy's config must exclude the path from
+  // `encode`, and requests through the origin must reach the proxy itself (its own 401 and 404, uncompressed). No
+  // header value other than content-encoding and cache-control is printed.
+  await check("model-proxy-route", async () => {
+    const adapt = ctx.compose(["exec", "-T", "caddy", "caddy", "adapt", "--config", "/etc/caddy/Caddyfile"]);
+    let encode;
+    try {
+      encode = adapt.status === 0 ? encodeExcludesModelProxy(JSON.parse(adapt.stdout)) : null;
+    } catch {
+      encode = null;
+    }
+    encode ??= { ok: false, reason: "adapt_failed", exit: adapt.status };
+    const messages = await requestModelProxy(origin, {
+      method: "POST",
+      path: "/api/v1/model-proxy/anthropic/v1/messages",
+      bearer: "gate-not-a-token",
+      bodyBytes: 2048,
+    });
+    const route = modelProxyRouteVerdict(messages);
+    const unknown = await requestModelProxy(origin, {
+      method: "GET",
+      path: "/api/v1/model-proxy/openai/v1/nope",
+    });
+    const notFound = modelProxyNotFoundVerdict(unknown);
+    const shown = (res, verdict) => ({
+      status: res.status,
+      reason: verdict.reason,
+      contentEncoding: res.headers?.["content-encoding"] ?? null,
+      cacheControl: res.headers?.["cache-control"] ?? null,
+      ...(res.error ? { error: res.error } : {}),
+    });
+    return {
+      ok: encode.ok && route.ok && notFound.ok,
+      encode,
+      messages: shown(messages, route),
+      notFound: shown(unknown, notFound),
     };
   });
 

@@ -41,6 +41,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import {
   type ApprovalDecision,
+  MODEL_PROXY_RENEW_BEFORE_MS,
   minMode,
   PERMISSION_MODE_RANK,
   PermissionMode,
@@ -63,12 +64,16 @@ import type { SessionBrowserTools } from "../browser/manager.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
 import { errorMessage, type Logger, silentLogger } from "../logger.js";
+import { MODEL_PROXY_MIN_CLI } from "../model-proxy-cli.js";
 import {
   ACCOUNT_SWITCH_FAILED_MESSAGE,
   type AccountSignal,
   type AgentRuntime,
+  catalogWithoutFastMode,
   type EventSink,
   type FullAccessGateOptions,
+  PROXY_RENEWAL_FAILED_MESSAGE,
+  type ProxyCredential,
   type RuntimeAccount,
   type RuntimeCapabilities,
   RuntimeError,
@@ -89,6 +94,7 @@ import {
   poolFlagEnv,
   projectOverridesAuth,
 } from "./pool-env.js";
+import { CLAUDE_PROXY_MODEL_DISCOVERY_VARS, proxyChildEnv, proxyFlagEnv } from "./proxy-env.js";
 import { generateClaudeTitle } from "./title.js";
 import { extractPaths, secretDenyReason, secretDenyRules, summarizeToolInput } from "./tool-policy.js";
 
@@ -205,16 +211,28 @@ interface SteerItem {
   withdrawal?: Promise<boolean | null>;
 }
 
-/** 07.18: the pool token account a session runs on (null = the device's own login). Memory only. */
-type SessionAccount = { ref: string; label: string; oauthToken: string };
+/**
+ * 07.18: the pool account a session runs on (null = the device's own login). Memory only. `token`: a pool setup-token
+ * (`CLAUDE_CODE_OAUTH_TOKEN`, 07.18 D-02); `proxy` (07.18.1 D-04): a model proxy credential and the proxy's base URL.
+ */
+type SessionAccount =
+  | { kind: "token"; ref: string; label: string; oauthToken: string }
+  | { kind: "proxy"; ref: string; label: string; token: string; expiresAt: string; baseUrl: string };
 
 interface Session {
   id: string;
   cwd: string;
-  /** 07.18 (D-02): the pool token this session runs on; null = the device's own login. Never logged or written. */
+  /**
+   * 07.18 (D-02): the pool token this session runs on (07.18.1: or the proxy credential); null = the device's own
+   * login. Never logged or written.
+   */
   account: SessionAccount | null;
   /** The account ref the current CLI process was launched with; differs from `account.ref` until the next turn. */
   launchedAccountRef: string | null;
+  /** 07.18.1: what the current CLI process was launched on (the device's own login, a pool token or the proxy). */
+  launchedKind: "own" | "token" | "proxy";
+  /** 07.18.1 (D-04): the expiry (ms) of the proxy credential the current process was launched with; null otherwise. */
+  launchedProxyExpiresAt: number | null;
   /** The current process was launched for an account switch and has not reported its init yet (A-01). */
   accountSwitching: boolean;
   /** 07.18 (PD-05): where limits and usage of the account go; a no-op when the daemon passed none. */
@@ -371,7 +389,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         ...(this.allowFullAccess() ? (["fullAccess"] as const) : []),
       ],
       supportsImages: true,
-      supportsAccounts: ["token"],
+      supportsAccounts: ["token", "proxy"],
+      modelProxyMinCli: MODEL_PROXY_MIN_CLI["claude-code"],
     };
   }
 
@@ -385,6 +404,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private readonly ownTurnStartMs: number;
   private catalogCache: { at: number; value: RuntimeCatalog } | null = null;
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
+  /** 07.18.1 (D-12): the pool's device-scoped catalog credential (model list only). Memory only, never logged. */
+  private catalogCredential: ProxyCredential | null = null;
+  /** Review clients WR-04: the server says the pool serves Claude Code on this device (`account.sources`). */
+  private poolServes = false;
 
   constructor(private readonly opts: ClaudeCodeRuntimeOptions = {}) {
     this.queryFn = opts.queryFn ?? ((params) => sdkQuery(params));
@@ -421,17 +444,26 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       const info = await this.detect();
       if (!info.installed) return null;
       // 07.18-19 R1.8: a device without its own login describes what a live pool session's account offers.
-      const pool = info.loggedIn ? null : this.readyPoolAccount();
-      if (!info.loggedIn && !pool) return null;
+      // 07.18.1 (D-12): or, first, what the pool offers through the proxy with its catalog credential.
+      const viaCatalog = info.loggedIn ? null : this.usableCatalogCredential();
+      const pool = info.loggedIn || viaCatalog ? null : this.readyPoolAccount();
+      if (!info.loggedIn && !pool && !viaCatalog) return null;
       const cwd = this.opts.catalogCwd ?? ocwHome();
       await mkdir(cwd, { recursive: true });
-      const value = await collectClaudeCatalog(this.queryFn, {
+      const collected = await collectClaudeCatalog(this.queryFn, {
         claudePath: this.claudePath,
-        ...this.credentialEnv(pool),
+        ...(viaCatalog ? catalogCredentialEnv(viaCatalog) : this.credentialEnv(pool)),
         cwd,
         runtimeVersion: info.version,
         permissionModes: [...this.capabilities.supportsPermissionModes],
       });
+      // 07.18.1 (D-06): through the proxy, fast mode is never offered (it would spend the account's usage credits).
+      // Review clients WR-04: nor on a signed-in device the pool serves: every Claude pool session on this daemon runs
+      // through the proxy, so the device login's fast mode would be a control that does nothing there.
+      const value =
+        viaCatalog || pool?.kind === "proxy" || this.poolServes
+          ? catalogWithoutFastMode(collected)
+          : collected;
       this.catalogCache = { at: Date.now(), value };
       for (const s of this.sessions.values()) this.syncImageInput(s);
       return value;
@@ -461,9 +493,30 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     });
   }
 
-  /** 07.18-19 R1.8: a pool token is in memory (a live session runs on one), so a signed-out device has a catalog. */
+  /**
+   * 07.18-19 R1.8: a pool token is in memory (a live session runs on one), so a signed-out device has a catalog.
+   * 07.18.1 (D-12): or the pool's catalog credential is (and has not expired).
+   */
   catalogReadyWithoutLogin(): boolean {
-    return this.readyPoolAccount() !== null;
+    return this.readyPoolAccount() !== null || this.usableCatalogCredential() !== null;
+  }
+
+  /**
+   * 07.18.1 (D-12, discretion item): the daemon hands over the pool's catalog credential while the pool serves Claude
+   * Code on this device (null withdraws it). A change between having one and not drops the cached catalog, so the next
+   * collection describes the right account.
+   */
+  setCatalogCredential(cred: ProxyCredential | null, poolServes = false): void {
+    if ((cred === null) !== (this.catalogCredential === null) || poolServes !== this.poolServes) {
+      this.catalogCache = null;
+    }
+    this.catalogCredential = cred;
+    this.poolServes = poolServes;
+  }
+
+  private usableCatalogCredential(): ProxyCredential | null {
+    const c = this.catalogCredential;
+    return c && Date.parse(c.expiresAt) > Date.now() ? c : null;
   }
 
   /** The account of the most recently started live pool session, or null. Never copied, logged or kept elsewhere. */
@@ -474,14 +527,21 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   /**
-   * The child env (and flag-settings env) of a side query (catalog, title): a pool account's exactly as its session's
-   * (`poolChildEnv` + `poolFlagEnv`), else the device's own login as before.
+   * The child env and flag-settings env of a session's process or a side query (catalog, title): a pool token's
+   * (`poolChildEnv` + `poolFlagEnv`), a proxy credential's (07.18.1: `proxyChildEnv` + `proxyFlagEnv`), else the
+   * device's own login as before (no flag env).
    */
   private credentialEnv(account: SessionAccount | null): {
     env: Record<string, string | undefined>;
     flagEnv?: Record<string, string>;
   } {
     if (!account) return { env: childEnv(process.env, this.opts.useApiKey ?? false) };
+    if (account.kind === "proxy") {
+      return {
+        env: proxyChildEnv(childEnv(process.env, false), account.token),
+        flagEnv: proxyFlagEnv(process.env, account.baseUrl),
+      };
+    }
     return {
       env: poolChildEnv(childEnv(process.env, false), account.oauthToken),
       flagEnv: poolFlagEnv(process.env),
@@ -544,8 +604,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (!existsSync(options.cwd) || !statSync(options.cwd).isDirectory()) {
       throw new RuntimeError("project directory not found on this device", "runtime_unavailable");
     }
-    const account = tokenAccountOf(options.account);
+    const account = sessionAccountOf(options.account);
     // 07.18 (E16, A-06): a project apiKeyHelper would win over the token and cannot be pinned: no pool token there.
+    // 07.18.1 (A5 not probed): the same rule for a proxy credential.
     if (account && projectOverridesAuth(options.cwd)) {
       throw new RuntimeError(POOL_REFUSED_PROJECT_CREDENTIALS, "runtime_unavailable");
     }
@@ -557,6 +618,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       cwd: options.cwd,
       account,
       launchedAccountRef: account?.ref ?? null,
+      launchedKind: account?.kind ?? "own",
+      launchedProxyExpiresAt: account?.kind === "proxy" ? Date.parse(account.expiresAt) : null,
       accountSwitching: false,
       onAccountSignal: options.onAccountSignal ?? (() => undefined),
       limitReported: false,
@@ -610,8 +673,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     // Start-time effort / fast mode / context window go through the same between-turn path (first turn).
     const initial: SessionSettingsPatch = {};
     if (options.effort !== undefined) initial.effort = options.effort;
-    // Fast mode is off unless asked for (no control request for the default).
-    if (options.fastMode === true) initial.fastMode = true;
+    // Fast mode is off unless asked for (no control request for the default). 07.18.1 (D-06): never through the proxy.
+    if (options.fastMode === true && account?.kind !== "proxy") initial.fastMode = true;
     if (options.contextWindow !== undefined) initial.contextWindow = options.contextWindow;
     if (Object.keys(initial).length > 0) session.pending = initial;
 
@@ -640,6 +703,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (bypass && !this.allowFullAccess()) {
       throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
     }
+    const credential = this.credentialEnv(s.account);
     const o: Options = {
       cwd: s.cwd,
       permissionMode: bypass ? "bypassPermissions" : sdkPermissionMode(mode),
@@ -660,11 +724,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           ? { deny: secretDenyRules() }
           : { deny: secretDenyRules(), disableBypassPermissionsMode: "disable" },
         // 07.18 (D-13, A-06): the flag layer beats project settings, so a repository cannot redirect the token.
-        ...(s.account ? { env: poolFlagEnv(process.env) } : {}),
+        // 07.18.1 (D-04): for a proxy credential it pins the proxy's base URL; the credential itself never goes here.
+        ...(credential.flagEnv ? { env: credential.flagEnv } : {}),
       },
-      env: s.account
-        ? poolChildEnv(childEnv(process.env, false), s.account.oauthToken)
-        : childEnv(process.env, this.opts.useApiKey ?? false),
+      env: credential.env,
       abortController: s.abort,
       stderr: (data: string) => this.log.debug(`[claude-code ${s.id}] ${redact(data.trimEnd())}`),
     };
@@ -733,15 +796,19 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.input = new AsyncQueue<SDKUserMessage>();
     const q = this.queryFn({ prompt: s.input, options });
     s.q = q;
-    const accountRef = s.account?.ref ?? null;
-    s.accountSwitching = accountRef !== s.launchedAccountRef;
-    s.launchedAccountRef = accountRef;
+    s.accountSwitching = accountSwitch(s);
+    s.launchedAccountRef = s.account?.ref ?? null;
+    s.launchedKind = s.account?.kind ?? "own";
+    s.launchedProxyExpiresAt = s.account?.kind === "proxy" ? Date.parse(s.account.expiresAt) : null;
     s.bypass = mode === "fullAccess";
     s.applied.permissionMode = mode;
     this.syncImageInput(s);
     s.done = this.consume(s, q);
     const flags: { effortLevel?: SdkEffortLevel | null; fastMode?: boolean } = {};
     if (s.applied.effort !== null) flags.effortLevel = s.applied.effort as SdkEffortLevel;
+    // 07.18.1 (D-06): a process launched through the proxy never gets fast mode back (usage credits). Review clients
+    // IN-06: the session's own choice stays in `configured`, so a later launch on another login applies it again.
+    s.applied.fastMode = s.account?.kind === "proxy" ? false : s.configured.fastMode;
     if (s.applied.fastMode) flags.fastMode = true;
     if (Object.keys(flags).length > 0) await q.applyFlagSettings(flags);
   }
@@ -779,7 +846,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const cap = minMode(configured, prompt.permissionMode ?? configured);
     // Review CR-03: a held settings change or another account for the next turn would not reach a steer the CLI runs
     // as a turn of its own, so the steer waits for a normal turn instead (set up by `dispatch`).
-    const held = s.pending !== null || (s.account?.ref ?? null) !== s.launchedAccountRef;
+    const held = s.pending !== null || accountRelaunchNeeded(s);
     if (
       !live ||
       held ||
@@ -833,11 +900,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * changes nothing now; another one is applied before the next turn (never inside one): the CLI is closed and
    * relaunched with `resume` under the new env, and a retired session wakes directly under it (one launch). A failed
    * resume fails that turn with `ACCOUNT_SWITCH_FAILED_MESSAGE` (A-01).
+   * 07.18.1 (D-04, D-09): a proxy account is kept as the newest credential (memory only); the process is relaunched
+   * only when its own credential runs low (`accountRelaunchNeeded`), never because the server picked another account.
    */
   async useAccount(sessionId: string, account: RuntimeAccount | null): Promise<void> {
     const s = this.get(sessionId);
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
-    const next = tokenAccountOf(account);
+    const next = sessionAccountOf(account);
     if (next && projectOverridesAuth(s.cwd)) {
       throw new RuntimeError(POOL_REFUSED_PROJECT_CREDENTIALS, "runtime_unavailable");
     }
@@ -957,12 +1026,14 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           }
           return false;
         }
-      } else if ((s.account?.ref ?? null) !== s.launchedAccountRef) {
+      } else if (accountRelaunchNeeded(s)) {
         // 07.18 (PD-03): another account for this turn: a new CLI resumes the session under it, in this turn's mode.
+        // 07.18.1 (D-04): or a fresh proxy credential replaces one with less than 4 h left (Pitfall 8).
         const configured = s.pending?.permissionMode ?? s.configured.permissionMode;
         const mode = prompt.permissionMode ? minMode(configured, prompt.permissionMode) : configured;
+        const renewal = !accountSwitch(s);
         try {
-          await this.relaunch(s, mode, "an account change");
+          await this.relaunch(s, mode, renewal ? "a proxy credential renewal" : "an account change");
         } catch (err) {
           this.log.warn("claude-code could not resume under the next account", {
             sessionId: s.id,
@@ -970,7 +1041,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           });
           // No process runs now: the next turn tries to resume again (never a silent fresh start).
           s.dormant = true;
-          if (!s.stopping) this.emit(s, { type: "session.error", message: ACCOUNT_SWITCH_FAILED_MESSAGE });
+          // Review clients IN-02: a renewal changed no account, and says so.
+          const message = renewal ? PROXY_RENEWAL_FAILED_MESSAGE : ACCOUNT_SWITCH_FAILED_MESSAGE;
+          if (!s.stopping) this.emit(s, { type: "session.error", message });
           return false;
         }
       }
@@ -1051,11 +1124,17 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     const flags: { effortLevel?: SdkEffortLevel | null; fastMode?: boolean } = {};
     if (patch.effort !== undefined) flags.effortLevel = patch.effort as SdkEffortLevel | null;
-    if (patch.fastMode !== undefined) flags.fastMode = patch.fastMode;
+    // 07.18.1 (D-06): a session through the proxy keeps fast mode off whatever is asked (usage credits). Review clients
+    // WR-04, IN-06: the key is dropped from what is applied (as Codex drops it) and the choice is kept for a later
+    // launch on another login; the rest of the patch applies.
+    const proxied = s.account?.kind === "proxy";
+    if (proxied && patch.fastMode !== undefined) s.configured.fastMode = patch.fastMode;
+    const fastMode = proxied ? undefined : patch.fastMode;
+    if (fastMode !== undefined) flags.fastMode = fastMode;
     if (Object.keys(flags).length > 0) {
       await q.applyFlagSettings(flags);
       if (patch.effort !== undefined) s.configured.effort = s.applied.effort = patch.effort;
-      if (patch.fastMode !== undefined) s.configured.fastMode = s.applied.fastMode = patch.fastMode;
+      if (fastMode !== undefined) s.configured.fastMode = s.applied.fastMode = fastMode;
     }
     if (patch.permissionMode !== undefined && patch.permissionMode !== s.configured.permissionMode) {
       const previous = s.configured.permissionMode;
@@ -1230,6 +1309,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   private signal(s: Session, signal: AccountSignal): void {
+    // 07.18.1 (Pitfall 4), review clients WR-03: the proxy owns the limits and usage of a process launched through it,
+    // whatever account the newest prompt brought (the running CLI stays on the proxy until the next relaunch).
+    if (s.launchedKind === "proxy") return;
     try {
       s.onAccountSignal(signal);
     } catch (err) {
@@ -1459,7 +1541,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private async prepareOwnTurn(s: Session, item: SteerItem): Promise<void> {
     const refused = await this.serially(s, async () => {
       if (s.running !== item.prompt) return false;
-      if ((s.account?.ref ?? null) !== s.launchedAccountRef) return true;
+      if (accountRelaunchNeeded(s)) return true;
       await this.syncServers(s);
       await this.applyPending(s, false);
       const configured = s.configured.permissionMode;
@@ -1762,13 +1844,65 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 }
 
-/** The token account of a start (07.18); a slot account never reaches this adapter (`supportsAccounts`). */
-function tokenAccountOf(account: RuntimeAccount | null | undefined): SessionAccount | null {
+/**
+ * 07.18 (PD-03): the session's next turn runs on another account than the one its process was launched on: another
+ * kind (own login, pool token, proxy) or another pool token. 07.18.1 (D-09): under the proxy the server switches
+ * accounts by itself, so another proxy account is not a switch (no relaunch, the label just follows).
+ */
+function accountSwitch(s: Session): boolean {
+  const kind = s.account?.kind ?? "own";
+  if (kind !== s.launchedKind) return true;
+  return kind === "token" && (s.account?.ref ?? null) !== s.launchedAccountRef;
+}
+
+/**
+ * Whether the next turn needs a new CLI process for its credential (read once at launch, Pitfall 8): an account switch,
+ * or (07.18.1 D-04) a proxy credential launched with less than `MODEL_PROXY_RENEW_BEFORE_MS` left while the session
+ * holds a newer one. A fresh credential alone never relaunches a process launched with one still good for 4 h.
+ */
+function accountRelaunchNeeded(s: Session): boolean {
+  if (accountSwitch(s)) return true;
+  if (s.account?.kind !== "proxy" || s.launchedProxyExpiresAt === null) return false;
+  const held = Date.parse(s.account.expiresAt);
+  return (
+    held > s.launchedProxyExpiresAt && s.launchedProxyExpiresAt - Date.now() < MODEL_PROXY_RENEW_BEFORE_MS
+  );
+}
+
+/**
+ * The token (07.18) or proxy (07.18.1) account of a start or switch; a slot account never reaches this adapter
+ * (`supportsAccounts`).
+ */
+function sessionAccountOf(account: RuntimeAccount | null | undefined): SessionAccount | null {
   if (!account) return null;
-  if (account.kind !== "token") {
-    throw new RuntimeError("claude-code runs only on token accounts", "runtime_unavailable");
+  if (account.kind === "token") {
+    return { kind: "token", ref: account.ref, label: account.label, oauthToken: account.oauthToken };
   }
-  return { ref: account.ref, label: account.label, oauthToken: account.oauthToken };
+  if (account.kind === "proxy") {
+    return {
+      kind: "proxy",
+      ref: account.ref,
+      label: account.label,
+      token: account.token,
+      expiresAt: account.expiresAt,
+      baseUrl: account.baseUrl,
+    };
+  }
+  throw new RuntimeError("claude-code runs only on token and proxy accounts", "runtime_unavailable");
+}
+
+/**
+ * 07.18.1 (D-12): a catalog probe on the pool's catalog credential: a proxied child env plus model discovery
+ * (`GET <base>/v1/models` through the proxy), and the proxy's flag pins.
+ */
+function catalogCredentialEnv(cred: ProxyCredential): {
+  env: Record<string, string | undefined>;
+  flagEnv: Record<string, string>;
+} {
+  return {
+    env: { ...proxyChildEnv(childEnv(process.env, false), cred.token), ...CLAUDE_PROXY_MODEL_DISCOVERY_VARS },
+    flagEnv: proxyFlagEnv(process.env, cred.baseUrl),
+  };
 }
 
 /**
