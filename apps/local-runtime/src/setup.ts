@@ -9,7 +9,15 @@ import { readFile, realpath } from "node:fs/promises";
 import { homedir, hostname, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
-import { ensureOcwHome, type LocalProject, loadConfig, loadDeviceToken, ProjectRegistry } from "./config.js";
+import type { DeviceHostKind } from "@ocw/contracts";
+import {
+  ensureOcwHome,
+  type LocalProject,
+  loadConfig,
+  loadDeviceToken,
+  ProjectRegistry,
+  resolveHostKind,
+} from "./config.js";
 import { controlRequest, controlSocketPath } from "./control-socket.js";
 import { toDeviceTokenUrl } from "./daemon.js";
 import {
@@ -24,6 +32,12 @@ import { type RuntimeInstallInfo, readInstallInfo } from "./install-info.js";
 import { errorMessage, silentLogger } from "./logger.js";
 import { PairingCancelledError, PairingError, pairByDeviceCode } from "./pair.js";
 import { assertProjectDirAllowed, noGitNotice } from "./project-dir.js";
+import {
+  PROJECTS_DEFAULTS,
+  PROJECTS_ROOT_REFUSAL_SENTENCES,
+  type SetProjectsRootResult,
+  setProjectsRoot,
+} from "./projects-root.js";
 import { type DetectedManager, SUPERVISOR_FALLBACK } from "./service/detect.js";
 import { createServiceManager, defaultServiceDeps, type ServiceManager } from "./service/index.js";
 import { applyServiceEnv, readServiceEnv } from "./service-env.js";
@@ -42,6 +56,8 @@ export interface SetupArgs {
   service?: SetupServiceChoice;
   /** The account a system unit runs as (`--service system` only). */
   userName?: string;
+  /** 07.22 (D-04): the folder members' new projects are created in (`--projects-root`). */
+  projectsRoot?: string;
   help?: boolean;
 }
 
@@ -55,9 +71,11 @@ export class SetupUsageError extends Error {
 
 export const SETUP_USAGE = [
   "usage: ocw-runtime setup [--server <url>] [--name <name>] [--project <dir>]… [--service user|system|none]",
-  "                         [--user-name <account>] [--yes]",
+  "                         [--user-name <account>] [--projects-root <dir>] [--yes]",
   "  Pairs this machine with your workspace, registers repositories, keeps the runtime running as a service and",
   "  checks everything with the doctor. Prompts only on a terminal; every prompt has a flag; safe to re-run.",
+  "  --projects-root sets the folder members' new projects are created in (default with --yes on a service",
+  "  install: ~/ocw-projects); the path stays on this machine.",
 ];
 
 const SERVICE_CHOICES: readonly SetupServiceChoice[] = ["user", "system", "none"];
@@ -104,6 +122,9 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
       }
       case "--user-name":
         args.userName = value();
+        break;
+      case "--projects-root":
+        args.projectsRoot = value();
         break;
       default:
         throw new SetupUsageError(`unknown option ${raw}`);
@@ -169,6 +190,15 @@ export interface SetupDeps {
   doctor: () => Promise<DoctorReport>;
   /** The running daemon's status, or null when none answers. */
   daemonStatus: () => Promise<DaemonView | null>;
+  /** 07.22 (D-04): this device's projects folder, local only (runtime.json; the path never leaves the device). */
+  projectsRoot: {
+    /** How this runtime runs (`resolveHostKind`): `--yes` stores the service default only on a service install. */
+    hostKind: () => Promise<DeviceHostKind | null>;
+    /** A folder is already configured (runtime.json `projects.root` or `OCW_PROJECTS_ROOT`). */
+    configured: () => Promise<boolean>;
+    /** Creates (0700) and checks the folder, then stores it (`setProjectsRoot`). */
+    set: (dir: string) => Promise<SetProjectsRootResult>;
+  };
   /** Aborted by Ctrl-C (the CLI): a pending prompt or pairing ends with exit 130. */
   signal?: AbortSignal;
   /** Releases the terminal (the prompt interface) once setup ends. */
@@ -365,6 +395,19 @@ async function setupSteps(args: SetupArgs, deps: SetupDeps): Promise<number> {
         : `${where} is already registered as "${added.project.name}".`,
     );
     if (added.project.git === false) deps.out(noGitNotice(added.project.name));
+  }
+
+  // 3b. The projects folder (07.22 D-04): the flag, else `--yes` on a service install without one stores
+  // ~/ocw-projects; a desktop install keeps its default (~/OCW Projects). Only a fixed line is printed, never the path.
+  const rootDir =
+    args.projectsRoot ??
+    (args.yes && (await deps.projectsRoot.hostKind()) === "service" && !(await deps.projectsRoot.configured())
+      ? join(deps.userHome, PROJECTS_DEFAULTS.serviceYesFolderName)
+      : undefined);
+  if (rootDir !== undefined) {
+    const stored = await deps.projectsRoot.set(rootDir);
+    if (!stored.ok) stop(1, PROJECTS_ROOT_REFUSAL_SENTENCES[stored.reason]);
+    deps.out("Project creation is on for this device.");
   }
 
   // 4. Service.
@@ -657,6 +700,13 @@ export function defaultSetupDeps(home: string): SetupDeps & { cancel: () => void
       } catch {
         return null;
       }
+    },
+    projectsRoot: {
+      hostKind: () => resolveHostKind({ env, home, entry: process.argv[1] }),
+      configured: async () =>
+        Boolean(env.OCW_PROJECTS_ROOT?.trim()) ||
+        Boolean((await loadConfig(home, {}).catch(() => null))?.projects.root?.trim()),
+      set: (dir) => setProjectsRoot(home, dir, { userHome: homedir() }),
     },
     signal: controller.signal,
     close: () => terminal.close(),

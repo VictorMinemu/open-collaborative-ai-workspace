@@ -206,6 +206,76 @@ function stubRuntime(id: RuntimeId): AgentRuntime {
   };
 }
 
+describe("ocw-runtime projects-root (07.22-05, D-04, D-12)", () => {
+  function scratch(): { userHome: string; home: string; env: Record<string, string> } {
+    const userHome = realpathSync(mkdtempSync(join(tmpdir(), "ocw-cli-proot-")));
+    dirs.push(userHome);
+    const home = join(userHome, ".ocw");
+    mkdirSync(home, { mode: 0o700 });
+    writeFileSync(join(home, "runtime.json"), JSON.stringify({ fullAccess: { optIn: true } }), {
+      mode: 0o600,
+    });
+    // A scratch HOME: nothing here touches the real ~/.ocw or ~/OCW Projects.
+    return { userHome, home, env: { HOME: userHome, OCW_RUNTIME_HOST: "service" } };
+  }
+
+  it("sets, reports and clears the folder locally with fixed sentences; the path is never printed", async () => {
+    const { userHome, home, env } = scratch();
+    const off = await cliAsync(home, ["projects-root"], env);
+    expect(off.code, off.stderr).toBe(0);
+    expect(off.stdout).toContain("Project creation is off");
+
+    const root = join(userHome, "ocw-projects");
+    const on = await cliAsync(home, ["projects-root", root], env);
+    expect(on.code, on.stderr).toBe(0);
+    expect(on.stdout.trim()).toBe("Project creation is on for this device.");
+    const file = join(home, "runtime.json");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      fullAccess: { optIn: true },
+      projects: { root },
+    });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(root).mode & 0o777).toBe(0o700);
+
+    const status = await cliAsync(home, ["projects-root"], env);
+    expect(status.stdout.trim()).toBe("Project creation: set up");
+    for (const out of [off, on, status]) {
+      expect(out.stdout).not.toContain(userHome);
+      expect(out.stderr).not.toContain(userHome);
+    }
+
+    const cleared = await cliAsync(home, ["projects-root", "off"], env);
+    expect(cleared.code, cleared.stderr).toBe(0);
+    expect(cleared.stdout.trim()).toBe("Project creation is off for this device.");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ fullAccess: { optIn: true }, projects: {} });
+
+    const fromEnv = await cliAsync(home, ["projects-root"], { ...env, OCW_PROJECTS_ROOT: root });
+    expect(fromEnv.stdout.trim()).toBe("Project creation: set up (set by OCW_PROJECTS_ROOT)");
+  }, 30_000);
+
+  it("a refused folder exits non-zero with its fixed sentence and writes nothing", async () => {
+    const { userHome, home, env } = scratch();
+    const file = join(home, "runtime.json");
+    const before = readFileSync(file, "utf8");
+    for (const dir of [userHome, join(home, "projects"), "/"]) {
+      const r = await cliAsync(home, ["projects-root", dir], env);
+      expect(r.code).not.toBe(0);
+      expect(r.stderr).toContain("That folder cannot hold projects");
+      expect(r.stderr).not.toContain(userHome);
+    }
+    writeFileSync(join(userHome, "a-file"), "x");
+    const notDir = await cliAsync(home, ["projects-root", join(userHome, "a-file")], env);
+    expect(notDir.code).not.toBe(0);
+    expect(notDir.stderr).toContain("not a folder");
+    expect(readFileSync(file, "utf8")).toBe(before);
+    // A configured folder that disappeared: status says why creation is off.
+    writeFileSync(file, JSON.stringify({ projects: { root: join(userHome, "gone") } }));
+    const gone = await cliAsync(home, ["projects-root"], env);
+    expect(gone.code).toBe(0);
+    expect(gone.stdout).toContain("Project creation is off: That folder does not exist");
+  }, 30_000);
+});
+
 describe("ocw-runtime updates (07.11, D-09, PD-08)", () => {
   /** An OCW home plus a scratch user home with a native fake Claude Code 2.1.290. */
   function scratch(): { home: string; userHome: string; env: Record<string, string> } {
@@ -968,6 +1038,28 @@ describe("ocw-runtime setup (07.12-08, D-02)", () => {
     expect(second.stdout).toContain("~/repo is already registered");
     expect(stub.requests.filter((q) => q.path === "/api/v1/devices/pairings")).toHaveLength(pairingsBefore);
     expect(second.stdout).not.toContain(STUB_TOKEN);
+  }, 60_000);
+
+  it("--yes on a service install stores ~/ocw-projects (created 0700); --projects-root stores the folder given (07.22-05)", async () => {
+    const { userHome, home, env, stub } = await scratch();
+    const args = ["setup", "--yes", "--server", stub.url, "--name", "rack-1", "--service", "none"];
+    const first = await cliAsync(home, args, { ...env, OCW_RUNTIME_HOST: "service" });
+    expect(first.code, first.stderr).toBe(0);
+    expect(first.stdout).toContain("Project creation is on for this device.");
+    expect(first.stdout).toContain("Project creation: set up");
+    const root = join(userHome, "ocw-projects");
+    expect(statSync(root).mode & 0o777).toBe(0o700);
+    const read = () =>
+      JSON.parse(readFileSync(join(home, "runtime.json"), "utf8")) as { projects?: { root?: string } };
+    expect(read().projects?.root).toBe(root);
+    const custom = join(userHome, "team-projects");
+    const second = await cliAsync(home, [...args, "--projects-root", custom], {
+      ...env,
+      OCW_RUNTIME_HOST: "service",
+    });
+    expect(second.code, second.stderr).toBe(0);
+    expect(read().projects?.root).toBe(custom);
+    expect(second.stdout).not.toContain(custom);
   }, 60_000);
 
   it("a usage error exits 2 with the usage; without a terminal a missing value names its flag", async () => {
