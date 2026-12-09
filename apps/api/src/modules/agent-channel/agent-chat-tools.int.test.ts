@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   assertNoGlobalFetch,
   type ConnectorsStack,
+  connectionRow,
   connectOAuth,
   type Json,
   ok,
@@ -324,6 +325,159 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
       const row = (await s.su.query("select status from app.agent_chains where id = $1", [chainId])).rows[0];
       expect(row).toEqual({ status: "active" });
       await s.su.query("delete from app.agent_chains where id = $1", [chainId]);
+    });
+  });
+
+  // -------------------------------------------------------------- Task 2
+
+  describe("Task 2: the owner's connector account, HTTP key and exact approval cards work in an agent chat", () => {
+    const approvalRow = async (id: string) =>
+      (await s.su.query("select * from app.approval_requests where id = $1", [id])).rows[0] as Json;
+
+    /** The one `agent.card_action.v1` of the approval's card (the re-run turn). */
+    async function rerunOf(approvalId: string): Promise<Json> {
+      const actions = await cardActionsOf((await approvalRow(approvalId)).card_message_id as string);
+      expect(actions).toHaveLength(1);
+      return actions[0] as Json;
+    }
+
+    const whoami = (ev: Json, args: Json = {}) =>
+      cell("/connectors/call", {
+        eventId: ev.eventId,
+        agentId: novaId,
+        connector: safe,
+        tool: "whoami",
+        arguments: args,
+      });
+
+    afterAll(async () => {
+      await s.su.query("delete from app.tool_approval_policies where organization_id = $1", [s.orgA]);
+    });
+
+    it("once Sam connects, a chat turn offers exactly the DM turn's tools and the call runs with his own account", async () => {
+      expect((await connectOAuth(s, s.sam, server.id)).status).toBe(302);
+      const inDm = await turnIn(dm);
+      const inChat = await turnIn(chat);
+      expect(inChat.turn.tools).toEqual(
+        expect.arrayContaining([`${safe}__whoami`, `${safe}__create_record`, "ocw_connector_call"]),
+      );
+      expect([...inChat.turn.tools].sort()).toEqual([...inDm.turn.tools].sort());
+      expect(inChat.turn.toolFlags).toEqual(inDm.turn.toolFlags);
+
+      const r = await whoami(inChat);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const label = String((await connectionRow(s, s.samId, server.id))?.account_label ?? "");
+      expect(JSON.parse(r.body?.content as string).subject).toBe(label.replace(/@fake-mcp\.test$/u, ""));
+      const calls = (
+        await s.su.query(
+          "select decision, user_id, source_kind from app.agent_tool_calls where event_id = $1",
+          [inChat.eventId],
+        )
+      ).rows;
+      expect(calls).toEqual([{ decision: "allowed", user_id: s.samId, source_kind: "mcp" }]);
+    });
+
+    it("his personal key is offered by handle in the chat, and the request is sent with it", async () => {
+      const kcHost = `fake-mcp:${s.fakePort}`;
+      const key = await ok(
+        s.sam.request("POST", "/api/v1/keychain", {
+          scope: "personal",
+          kind: "api_key",
+          name: "KC whoami",
+          value: KC_TOKEN,
+          allowedHosts: [kcHost],
+        }),
+        201,
+      );
+      await ok(s.sam.request("PUT", `/api/v1/keychain/${key.id}/agents`, { agentIds: [novaId] }));
+      const ev = await turnIn(chat);
+      expect(ev.turn.tools).toContain("ocw_http_request");
+      expect(JSON.stringify(ev)).not.toContain(KC_TOKEN);
+      const answer = await cell("/http-requests", {
+        eventId: ev.eventId,
+        agentId: novaId,
+        handle: key.handle,
+        method: "GET",
+        url: `http://${kcHost}/kc/whoami`,
+      });
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(JSON.parse(answer.body?.body as string)).toEqual({ authorized: true, method: "bearer" });
+      expect(JSON.stringify(answer.body)).not.toContain(KC_TOKEN);
+    });
+
+    it("a flagged tool asks with the exact “alone” card in the chat; Sam approves; the same call uses the grant once", async () => {
+      await s.su.query("delete from app.tool_approval_policies where organization_id = $1", [s.orgA]);
+      await s.su.query(
+        `insert into app.tool_approval_policies
+           (organization_id, scope_unit_id, tool_pattern, mode, approver_kind, approver_user_ids, created_by, updated_by)
+         values ($1, null, $2, 'always', 'requester', '{}', $3, $3)`,
+        [s.orgA, `${safe}__whoami`, s.victorId],
+      );
+      const ev = await turnIn(chat);
+      expect(ev.turn.toolFlags[`${safe}__whoami`]).toMatchObject({ approval: "always" });
+
+      const asked = await whoami(ev, { detail: "Q1 launch" });
+      expect(asked.status, JSON.stringify(asked.body)).toBe(409);
+      expect(codeOf(asked)).toBe("approval_required");
+      const id = asked.body?.error.details.approval.id as string;
+      const row = await approvalRow(id);
+      const cardId = row.card_message_id as string;
+
+      // The card lands flat in the chat and is the exact kind: Sam is its only reader.
+      expect(await messageRow(cardId)).toMatchObject({ conversation_id: chat, thread_id: null });
+      const card = await ok(s.sam.request("GET", `/api/v1/cards/${cardId}`));
+      expect(card.title).toBe("Run whoami on Acme CRM");
+      expect(card.fields).toEqual([
+        { label: "Tool", value: "whoami" },
+        { label: "Source", value: "Acme CRM · your account" },
+        { label: "Detail", value: "Q1 launch" },
+      ]);
+      expect(card.approval).toMatchObject({ kind: "tool.call", display: "exact" });
+      expect(card.actions.map((a: Json) => a.kind)).toEqual(["approve", "open"]);
+      for (const who of [s.alex, s.victor]) {
+        expect((await who.request("GET", `/api/v1/cards/${cardId}`)).status).toBe(404);
+        expect((await who.request("GET", `/api/v1/approvals/${id}`)).status).toBe(404);
+      }
+
+      // The inbox names it like the DM, counts one reader and links Sam back to the card.
+      const detail = await ok(s.sam.request("GET", `/api/v1/approvals/${id}`));
+      expect(detail.view.audience).toEqual({
+        origin: { kind: "dm", name: null },
+        conversationReaders: 1,
+        detailReaders: 1,
+        messageRoute: `/chat/dm/${chat}?m=${cardId}`,
+      });
+      const listed = await ok(s.sam.request("GET", "/api/v1/approvals?role=requester&kinds=tool.call"));
+      const head = (listed.items as Json[]).find((i) => i.id === id)?.headline as Json;
+      expect(head).toMatchObject({ context: "DM", origin: { kind: "dm", name: null } });
+
+      // Sam approves: the re-run is his turn in the chat; the same call runs once, then the grant is used.
+      await s.su.query("delete from app.agent_usage_daily");
+      const decided = await s.sam.request("POST", `/api/v1/approvals/${id}/decision`, {
+        outcome: "approved",
+        actionHash: row.action_hash,
+      });
+      expect(decided.status, JSON.stringify(decided.body)).toBe(200);
+      const rerun = await rerunOf(id);
+      expect(rerun.conversation).toMatchObject({ id: chat, kind: "agent_chat" });
+      expect(rerun.message.author.id).toBe(s.samId);
+      const ran = await whoami(rerun, { detail: "Q1 launch" });
+      expect(ran.status, JSON.stringify(ran.body)).toBe(200);
+      expect((await approvalRow(id)).consumed_at).not.toBeNull();
+      const again = await whoami(rerun, { detail: "Q1 launch" });
+      expect(again.status).toBe(409);
+      expect(codeOf(again)).toBe("approval_used");
+    });
+
+    it("the same rule in the DM asks with the same exact card (parity)", async () => {
+      const ev = await turnIn(dm);
+      const asked = await whoami(ev, { detail: "Q2 plan" });
+      expect(codeOf(asked)).toBe("approval_required");
+      const cardId = (await approvalRow(asked.body?.error.details.approval.id as string))
+        .card_message_id as string;
+      const card = await ok(s.sam.request("GET", `/api/v1/cards/${cardId}`));
+      expect(card.approval).toMatchObject({ display: "exact" });
+      expect(card.title).toBe("Run whoami on Acme CRM");
     });
   });
 });
