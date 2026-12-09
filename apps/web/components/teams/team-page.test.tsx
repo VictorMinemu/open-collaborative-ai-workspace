@@ -398,3 +398,59 @@ describe("Invite (D-14, R11)", () => {
     });
   });
 });
+
+describe("People rows (07.22 polish): the team role is the only role label", () => {
+  // Leo leads in the organization but is only a member of this team: the row must not read "Member … Team Lead".
+  const rows: UnitMember[] = [
+    MEMBERS[0] as UnitMember,
+    { ...(MEMBERS[1] as UnitMember), orgRole: "lead" },
+    { ...(MEMBERS[1] as UnitMember), userId: id(), displayName: "Pia Gómez", orgRole: "standard" },
+  ];
+  const rowsOf = (markup: string) =>
+    [...markup.matchAll(/<li[^>]*data-testid="unit-member"[\s\S]*?<\/li>/g)].map((m) => text(m[0]));
+
+  it("shows a reader the team badge only, never the organization role", () => {
+    const { units } = marketingFor(MEMBER_CAN, { viewerIsMember: true });
+    const people = rowsOf(renderPage({ units, permissions: memberPerms, members: rows }));
+    expect(people).toHaveLength(3);
+    for (const row of people) {
+      expect(row).not.toMatch(/Team Lead|Standard User|Organization role/);
+    }
+    expect(people[1]).toContain("Member");
+  });
+
+  it("shows a lead without the Lead switch the team badge only", () => {
+    const { units } = marketingFor(LEAD_CAN, { viewerIsLead: true });
+    const people = rowsOf(renderPage({ units, permissions: leadPerms, members: rows }));
+    for (const row of people) expect(row).not.toMatch(/Team Lead|Standard User|Organization role/);
+  });
+
+  it("names the organization role, labelled as such, where it decides the Lead switch", () => {
+    const { units } = marketingFor(ADMIN_CAN);
+    const people = rowsOf(renderPage({ units, permissions: adminPerms, members: rows }));
+    expect(people[1]).toContain("Organization role: Team Lead");
+    expect(people[2]).toContain("Organization role: Standard User");
+    // The bare organization role never sits next to the team badge.
+    expect(people[1]?.replace("Organization role: Team Lead", "")).not.toContain("Team Lead");
+  });
+
+  it("still says Deactivated for anyone", () => {
+    const { units } = marketingFor(MEMBER_CAN, { viewerIsMember: true });
+    const gone = [{ ...(MEMBERS[1] as UnitMember), status: "deactivated" as const }];
+    expect(rowsOf(renderPage({ units, permissions: memberPerms, members: gone }))[0]).toContain(
+      "Deactivated",
+    );
+  });
+});
+
+describe("Section headers (07.22 polish): the action shares the heading's row", () => {
+  it("puts each section's action right after its heading, before the description", () => {
+    const { marketing, units } = marketingFor(LEAD_CAN, { viewerIsLead: true });
+    const markup = renderPage({ units, permissions: leadPerms, parents: [marketing] });
+    const people = markup.slice(markup.indexOf('data-testid="unit-members"'));
+    expect(people.indexOf('data-testid="add-people"')).toBeLessThan(
+      people.indexOf("Direct members of this team"),
+    );
+    expect(people.indexOf("People")).toBeLessThan(people.indexOf('data-testid="add-people"'));
+  });
+});
