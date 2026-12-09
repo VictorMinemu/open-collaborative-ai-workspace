@@ -28,8 +28,8 @@ export interface LiveStack {
   stop(): Promise<void>;
 }
 
-export async function startLiveStack(): Promise<LiveStack> {
-  const s = await startSandboxStack();
+export async function startLiveStack(opts: { env?: Record<string, string> } = {}): Promise<LiveStack> {
+  const s = await startSandboxStack(opts.env ? { env: opts.env } : {});
   try {
     await s.setPolicy({ enabled: true });
     await s.su.query("update app.sandbox_policies set max_browsers = 50 where organization_id = $1", [
