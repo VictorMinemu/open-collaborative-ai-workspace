@@ -1,0 +1,188 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+/**
+ * Static guard (Phase 07.23, D-16, research §Q1 and Pitfall 1): code that branches on a conversation kind asks the
+ * `@ocw/contracts` kind predicates (`packages/contracts/src/conversation-kinds.ts`) instead of carrying its own list,
+ * so a new kind is decided once in `CONVERSATION_KIND_TRAITS` and can never silently fall into channel (or DM)
+ * semantics at a site that forgot it.
+ *
+ * The scan covers every non-test `.ts` under `apps/api/src`. A hit is
+ * - `KIND_LIST`: an array literal of string literals holding both `"dm"` and `"group"` (any line layout), or
+ * - `KIND_COMPARE`: a kind compared with `"dm"`, `"group"` or `"ai_chat"`: `x.kind === "dm"` (either side, `==`, `!=`,
+ *   any `…kind` / `…Kind` name), Drizzle `eq(…kind, "dm")` / `ne(…kind, "dm")`, a `case "dm":` arm, or SQL
+ *   `kind = 'dm'`, `kind <> 'dm'`, `kind in ('dm', 'group')`.
+ * Comment lines are skipped. A file that imports one of `PREDICATES` from `@ocw/contracts` (a value import) is exempt:
+ * its remaining literals handle a kind's own semantics next to the shared decisions. Every other hit's file must be in
+ * `ALLOWLIST` with a one-line reason; an entry whose file no longer has a hit fails as stale, so the list only shrinks
+ * deliberately.
+ */
+
+const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const API = join(ROOT, "apps/api/src");
+
+/** The contracts exports that make a file a predicate user (D-16). */
+const PREDICATES = [
+  "isFlatKind",
+  "isDirectKind",
+  "isPrivateBotChat",
+  "capabilityKindOf",
+  "FLAT_KINDS",
+  "DIRECT_KINDS",
+  "PRIVATE_BOT_CHAT_KINDS",
+] as const;
+
+/** Files that keep a literal kind switch, each with why it is not a shared kind decision. Repo-relative paths. */
+const ALLOWLIST: ReadonlyArray<{ file: string; reason: string }> = [];
+
+const DIRECTIONS = "use the @ocw/contracts kind predicates (D-16) or allowlist with a reason";
+
+// The kinds a switch names.
+const K = `["'](?:${["dm", "group", "ai_chat"].join("|")})["']`;
+/** An array literal made only of string literals (multi-line too). */
+const KIND_LIST = /\[\s*(?:["'][\w-]*["']\s*,\s*)*["'][\w-]*["']\s*,?\s*\]/g;
+const KIND_COMPARE: readonly RegExp[] = [
+  new RegExp(`\\b\\w*kind\\s*[!=]==?\\s*${K}`, "i"),
+  new RegExp(`${K}\\s*[!=]==?\\s*[\\w.?]*kind\\b`, "i"),
+  new RegExp(`\\b(?:eq|ne)\\(\\s*[\\w.]*kind\\s*,\\s*${K}`, "i"),
+  new RegExp(`\\bcase\\s+${K}\\s*:`),
+  /\bkind\s*(?:=|<>|!=)\s*'(?:dm|group|ai_chat)'/i,
+  /\bkind\s+(?:not\s+)?in\s*\([^)]*'(?:dm|group)'/i,
+];
+
+const isCommentLine = (line: string) => /^\s*(?:\/\/|\/\*|\*)/.test(line);
+
+/** Line (1-based) and code of every literal kind switch in `code`, one per line, in line order. */
+export function kindSwitches(code: string): Array<{ line: number; text: string }> {
+  const lines = code.split("\n");
+  const hit = new Set<number>();
+  for (const m of code.matchAll(KIND_LIST)) {
+    const names = new Set((m[0].match(/["'][\w-]*["']/g) ?? []).map((s) => s.slice(1, -1)));
+    if (!names.has("dm") || !names.has("group")) continue;
+    const line = code.slice(0, m.index).split("\n").length;
+    if (!isCommentLine(lines[line - 1] ?? "")) hit.add(line);
+  }
+  lines.forEach((text, i) => {
+    if (!isCommentLine(text) && KIND_COMPARE.some((p) => p.test(text))) hit.add(i + 1);
+  });
+  return [...hit].sort((a, b) => a - b).map((line) => ({ line, text: (lines[line - 1] ?? "").trim() }));
+}
+
+/** True when `code` imports (as a value) one of the contracts kind predicates. */
+export function usesKindPredicates(code: string): boolean {
+  for (const m of code.matchAll(/import\s+(type\s+)?\{([^}]*)\}\s*from\s*["']@ocw\/contracts["']/g)) {
+    if (m[1]) continue; // a type-only import decides nothing
+    for (const part of (m[2] ?? "").split(",")) {
+      const p = part.trim();
+      if (p.startsWith("type ")) continue;
+      const name = p.split(/\s+as\s+/)[0]?.trim();
+      if (name && (PREDICATES as readonly string[]).includes(name)) return true;
+    }
+  }
+  return false;
+}
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    if (name === "node_modules" || name.startsWith(".")) continue;
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) walk(full, out);
+    else if (full.endsWith(".ts") && !full.endsWith(".test.ts")) out.push(full);
+  }
+  return out;
+}
+
+const rel = (file: string) => relative(ROOT, file).split("\\").join("/");
+
+/** Every file with a literal kind switch that does not use the predicates, with its `file:line  code` hits. */
+function unexemptHits(files: readonly string[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const file of files) {
+    const code = readFileSync(file, "utf8");
+    if (usesKindPredicates(code)) continue;
+    const hits = kindSwitches(code);
+    if (hits.length > 0)
+      out.set(
+        rel(file),
+        hits.map((h) => `${rel(file)}:${h.line}  ${h.text}`),
+      );
+  }
+  return out;
+}
+
+describe("conversation kind guard (D-16)", () => {
+  it("self-check: finds a literal kind list and a kind comparison, not a predicate call", () => {
+    const fixture = [
+      'const KINDS = ["channel", "dm", "group"] as const;',
+      "function f(conv: { kind: string }) {",
+      '  if (conv.kind === "dm") return 1;',
+      "  return 0;",
+      "}",
+    ].join("\n");
+    expect(kindSwitches(fixture).map((h) => h.line)).toEqual([1, 3]);
+    expect(kindSwitches('if (isPrivateBotChat(conv.kind)) return "dm";')).toEqual([]);
+  });
+
+  it("self-check: every switch form is caught; comments and look-alikes are not", () => {
+    const caught = [
+      'const L = [\n  "channel",\n  "dm",\n  "group",\n];',
+      'if (["dm", "dm_shared", "group"].includes(k)) return;',
+      "inArray(conversations.kind, ['dm', 'group'])",
+      'if (turn.conversationKind !== "ai_chat") return;',
+      'const g = "group" === conv.kind;',
+      'x = row.kind == "group";',
+      '.where(eq(conversations.kind, "dm"))',
+      'and(ne(conversations.kind, "ai_chat"), x)',
+      'switch (k) {\n  case "group":\n    break;\n}',
+      "sql`select 1 from app.conversations c where c.kind = 'ai_chat'`",
+      "sql`where kind <> 'dm'`",
+      "sql`where kind in ('channel', 'dm', 'group')`",
+    ];
+    for (const code of caught) expect(kindSwitches(code).length, code).toBeGreaterThan(0);
+    const clean = [
+      '// a kind === "dm" comparison in a comment',
+      " * the DM (`kind = 'dm'`) in a doc comment",
+      'const ACTIONS = ["dm", "channel"] as const;',
+      'if (conv.kind === "channel") return;',
+      'if (delivery === "dm") return;',
+      "const members = [a, b];",
+      'return { kind: "dm" };',
+      'const msg = "group";',
+    ];
+    for (const code of clean) expect(kindSwitches(code), code).toEqual([]);
+  });
+
+  it("self-check: only a value import of a contracts predicate exempts a file", () => {
+    expect(usesKindPredicates('import { isFlatKind, type ConversationKind } from "@ocw/contracts";')).toBe(true);
+    expect(usesKindPredicates('import {\n  Ok,\n  PRIVATE_BOT_CHAT_KINDS as KINDS,\n} from "@ocw/contracts";')).toBe(
+      true,
+    );
+    expect(usesKindPredicates('import type { FlatKind } from "@ocw/contracts";')).toBe(false);
+    expect(usesKindPredicates('import { type FlatKind, Ok } from "@ocw/contracts";')).toBe(false);
+    expect(usesKindPredicates('import { isFlatKind } from "./local-copy";')).toBe(false);
+  });
+
+  it("every allowlist entry names an API file and a reason, once", () => {
+    const files = ALLOWLIST.map((a) => a.file);
+    expect(new Set(files).size).toBe(files.length);
+    for (const a of ALLOWLIST) {
+      expect(a.file).toMatch(/^apps\/api\/src\/.+\.ts$/);
+      expect(a.reason.trim().length, a.file).toBeGreaterThan(10);
+    }
+  });
+
+  it("no API file switches on a conversation kind without the predicates or an allowlist reason", () => {
+    const hits = unexemptHits(walk(API));
+    const allowed = new Set(ALLOWLIST.map((a) => a.file));
+    const unlisted = [...hits].filter(([file]) => !allowed.has(file)).flatMap(([, lines]) => lines);
+    expect(unlisted, `${DIRECTIONS}:\n${unlisted.join("\n")}`).toEqual([]);
+  });
+
+  it("the allowlist has no stale entry", () => {
+    const hits = unexemptHits(walk(API));
+    const stale = ALLOWLIST.filter((a) => !hits.has(a.file)).map((a) => a.file);
+    expect(stale, `stale allowlist entry (no kind literal left in the file): ${stale.join(", ")}`).toEqual([]);
+  });
+});
