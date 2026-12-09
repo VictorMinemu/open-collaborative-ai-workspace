@@ -14,6 +14,8 @@ import {
   Ok,
   OpenDmResponse,
   type Permission,
+  PersonalAgentsResponse,
+  PRIVATE_BOT_CHAT_KINDS,
   ProviderParams,
   UpdateAgentRequest,
   UpsertModelProviderRequest,
@@ -27,7 +29,7 @@ import {
   orgUnits,
   type Tx,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notInArray } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type ApiModule, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
@@ -42,7 +44,7 @@ import {
   unitResource,
 } from "../organization";
 import { createTeamAgent } from "./create";
-import { createPersonalBot, personalModels } from "./personal";
+import { createPersonalBot, listPersonalAgents, personalModels } from "./personal";
 import { keyHint } from "./providers";
 import {
   type AgentUnit,
@@ -63,7 +65,13 @@ import { POOL_OF_SUBSCRIPTION, revokeSubscriptionInCell } from "./subscription";
 import { registerTemplateRoutes } from "./templates-routes";
 
 export { createTeamAgent, type TeamAgentInput } from "./create";
-export { createPersonalBot, DEFAULT_MAX_PERSONAL_BOTS, type PersonalBotInput } from "./personal";
+export {
+  createPersonalBot,
+  DEFAULT_MAX_PERSONAL_BOTS,
+  listPersonalAgents,
+  type PersonalBotInput,
+  personalAgentsSummary,
+} from "./personal";
 export {
   agentDirectory,
   agentFacts,
@@ -530,6 +538,14 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
         },
       );
 
+      // 07.23 (D-01, D-08, R2): the caller's own personal agents for the Agent section's switcher, with the
+      // organization's cap and whether one more fits. Owner-filtered: an admin never sees someone else's here.
+      app.get(
+        "/agents/personal",
+        { ...allow["bot.read"], schema: { tags: ["agent"], response: { 200: PersonalAgentsResponse } } },
+        async (req) => core.db.withTenant(tenant(req), (tx) => listPersonalAgents(tx, perms, authOf(req))),
+      );
+
       // 07.4-08: agent templates (D-05); a started agent is a personal bot made by createPersonalBot.
       registerTemplateRoutes(app, core, isUniqueViolation);
 
@@ -652,6 +668,9 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
                 modelId,
                 unitId: personal ? row.unitId : (target?.id ?? null),
                 ownerUserId: personal || body.ownerUserId === undefined ? row.ownerUserId : body.ownerUserId,
+                // 07.23 (D-08, R11): a key of the closed palette (the schema refuses anything else, null included),
+                // under the same gate as every other field (`bot.configure`: a personal agent's owner only).
+                color: body.color ?? row.color,
               };
               const changed = (Object.keys(next) as Array<keyof typeof next>).filter(
                 (k) => next[k] !== row[k],
@@ -762,12 +781,16 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
               .set({ status: "disabled", deletedAt: now, updatedAt: now })
               .where(eq(agents.id, row.id));
             // Its DMs are archived (history kept for their member); then it leaves every channel. Its past
-            // messages stay attributed to it.
+            // messages stay attributed to it. 07.23 (Pitfall 2): it stays a member of every private chat with its
+            // owner (the DM and the agent chats, `PRIVATE_BOT_CHAT_KINDS`), so their history keeps its author link
+            // and stays readable to the owner; agent chats are not archived (Pitfall 4: a post there is never
+            // delivered, decided by the bot's status, and an admin-run delete cannot see them under the owner
+            // backstop anyway).
             await setAgentDmsArchived(tx, { audit: core.audit, realtime: core.realtime }, row.id, true);
             const channels = tx
               .select({ id: conversations.id })
               .from(conversations)
-              .where(ne(conversations.kind, "dm"));
+              .where(notInArray(conversations.kind, [...PRIVATE_BOT_CHAT_KINDS]));
             await tx
               .delete(conversationMembers)
               .where(

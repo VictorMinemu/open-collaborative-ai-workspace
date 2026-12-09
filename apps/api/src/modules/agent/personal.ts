@@ -1,16 +1,19 @@
 import {
   type AllowedModel,
+  agentColorOf,
   type CreatePersonalBotRequest,
   type CreatePersonalBotResponse,
   EventTypes,
+  type PersonalAgentsResponse,
+  type PersonalAgentsSummary,
 } from "@ocw/contracts";
-import { agents, botPolicies, orgMembers, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, isNull, like, or, sql } from "drizzle-orm";
+import { agents, botPolicies, conversations, orgMembers, type Tx, tenantOf } from "@ocw/db";
+import { and, asc, eq, inArray, isNull, like, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
-import { authOf, type Core } from "../../core";
+import { type AuthContext, authOf, type Core } from "../../core";
 import { badRequest, conflict } from "../../lib/errors";
-import { ensureDm } from "../chat";
-import { createPermissionService } from "../organization";
+import { dmKey, ensureDm, unreadAgentChatCounts } from "../chat";
+import { createPermissionService, type PermissionService } from "../organization";
 import { nextFreeUsername, slugifyUsername } from "./providers";
 import { botModels, notifyCell, publishAgent, toAgentDto } from "./service";
 
@@ -162,4 +165,89 @@ export async function createPersonalBot(
   await publishAgent(core, tx, EventTypes.agentCreated, agent);
   await notifyCell(core, tx, "agent.created", row.id);
   return { agent, dmId: conv.id };
+}
+
+// ---------------------------------------------------------------- the caller's personal agents (07.23 D-01, D-08)
+
+type PersonalRow = Pick<typeof agents.$inferSelect, "id" | "name" | "avatarUrl" | "color" | "status">;
+
+/**
+ * The caller's live personal agents (by name), the organization's cap, whether one more fits, and per agent its chats
+ * with something unread. `canCreate` mirrors both refusals of `createPersonalBot` (the resolver on
+ * `bot.create_personal`, deniable by rules, and the cap), which still enforces them under its advisory lock: this only
+ * decides what the switcher and the navigation offer (T-07.23-11-02). Runs as the caller; the owner filter and tenant
+ * RLS keep anyone else's agents and counts out (T-07.23-11-01).
+ */
+async function personalAgentsOf(tx: Tx, perms: PermissionService, auth: Pick<AuthContext, "userId">) {
+  const rows: PersonalRow[] = await tx
+    .select({
+      id: agents.id,
+      name: agents.name,
+      avatarUrl: agents.avatarUrl,
+      color: agents.color,
+      status: agents.status,
+    })
+    .from(agents)
+    .where(and(eq(agents.scope, "personal"), eq(agents.ownerUserId, auth.userId), isNull(agents.deletedAt)))
+    .orderBy(asc(sql`lower(${agents.name})`), asc(agents.id));
+  const [policy] = await tx.select({ max: botPolicies.maxPersonalBotsPerUser }).from(botPolicies).limit(1);
+  const max = policy?.max ?? DEFAULT_MAX_PERSONAL_BOTS;
+  const canCreate =
+    rows.length < max &&
+    (await perms.decide(tx, { kind: "user", userId: auth.userId }, "bot.create_personal")).allowed;
+  const unread = await unreadAgentChatCounts(tx, auth.userId);
+  return { rows, max, canCreate, unread };
+}
+
+/** `GET /api/v1/agents/personal` (R2): the switcher's agents with colour, DM and unread chats, the cap, `canCreate`. */
+export async function listPersonalAgents(
+  tx: Tx,
+  perms: PermissionService,
+  auth: Pick<AuthContext, "userId">,
+): Promise<PersonalAgentsResponse> {
+  const { rows, max, canCreate, unread } = await personalAgentsOf(tx, perms, auth);
+  // Each agent's DM (its first chat) by its stable pair key; an archived DM (the agent switched off) is still its DM.
+  const agentOfKey = new Map(rows.map((r) => [dmKey(r.id, auth.userId), r.id]));
+  const dms = agentOfKey.size
+    ? await tx
+        .select({ id: conversations.id, dmKey: conversations.dmKey })
+        .from(conversations)
+        .where(and(eq(conversations.kind, "dm"), inArray(conversations.dmKey, [...agentOfKey.keys()])))
+    : [];
+  const dmOf = new Map<string, string>();
+  for (const d of dms) {
+    const agentId = d.dmKey ? agentOfKey.get(d.dmKey) : undefined;
+    if (agentId) dmOf.set(agentId, d.id);
+  }
+  return {
+    bots: rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      avatarUrl: r.avatarUrl,
+      color: agentColorOf(r),
+      status: r.status,
+      dmId: dmOf.get(r.id) ?? null,
+      unreadChats: unread.get(r.id) ?? 0,
+    })),
+    max,
+    canCreate,
+  };
+}
+
+/**
+ * `me.personalAgents` (R1): enough for the navigation entry on first paint (hidden exactly when `max = 0` and
+ * `count = 0`) and its badge (the live agents' chats with something unread).
+ */
+export async function personalAgentsSummary(
+  tx: Tx,
+  perms: PermissionService,
+  auth: Pick<AuthContext, "userId">,
+): Promise<PersonalAgentsSummary> {
+  const { rows, max, canCreate, unread } = await personalAgentsOf(tx, perms, auth);
+  return {
+    count: rows.length,
+    max,
+    canCreate,
+    unreadChats: rows.reduce((n, r) => n + (unread.get(r.id) ?? 0), 0),
+  };
 }
