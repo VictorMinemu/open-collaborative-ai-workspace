@@ -1,8 +1,13 @@
 import {
+  AGENT_CHAT_PAGE_SIZE,
+  AGENT_CHAT_SNIPPET_MAX,
+  type AgentChatMessageHit,
+  type AgentChatSearchResponse,
   type AiChatSummary,
   type ConversationRef,
   type MessageAuthor,
   ModelRef,
+  type SearchAgentChat,
   type SearchChannel,
   type SearchMessageHit,
   type SearchMessagesResult,
@@ -10,12 +15,12 @@ import {
   SNIPPET_MARK_END,
   SNIPPET_MARK_START,
 } from "@ocw/contracts";
-import type { Tx } from "@ocw/db";
-import { sql } from "drizzle-orm";
+import { agentChats, agents, type Tx } from "@ocw/db";
+import { and, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { badRequest } from "../../lib/errors";
 import { ownerAuthor, sharedSql } from "../ai-chat";
-import { aiAccessSql } from "../chat";
+import { agentChatSummaries, aiAccessSql } from "../chat";
 import { authorOf, type Directory } from "../chat/directory";
 
 /**
@@ -90,6 +95,11 @@ const iso = (v: unknown) => new Date(v as string).toISOString();
 /**
  * `ConversationRef`s for the given conversations as `viewerId` sees them: "#name" for channels, the other
  * members' names for DMs and group DMs (a group's own name wins). Archived ones are flagged.
+ *
+ * Phase 07.23 (D-05, UI-SPEC § 9.3): an agent chat is named by its `agent_chats.title` and flagged archived when its
+ * owner archived it (`agent_chats.archived_at`), as the chat module's refs name it; its kind stays `agent_chat`, so the
+ * web opens it in the Agent section. The agent's first chat (its DM) keeps the DM's name. Only the owner can read an
+ * agent chat (the resolver; the row's owner backstop), so nobody else ever gets here with one.
  */
 export async function conversationRefs(
   tx: Tx,
@@ -102,13 +112,19 @@ export async function conversationRefs(
   if (unique.length === 0) return out;
   const convs = (
     await tx.execute(sql`
-      select id, kind, name, visibility, archived_at from app.conversations where id = any(${uuidArray(unique)})`)
+      select c.id, c.kind, c.name, c.visibility, c.archived_at,
+             ac.title as agent_chat_title, ac.archived_at as agent_chat_archived_at
+      from app.conversations c
+      left join app.agent_chats ac on ac.conversation_id = c.id and c.kind = 'agent_chat'
+      where c.id = any(${uuidArray(unique)})`)
   ).rows as Array<{
     id: string;
     kind: ConversationRef["kind"];
     name: string | null;
     visibility: ConversationRef["visibility"];
     archived_at: unknown;
+    agent_chat_title: string | null;
+    agent_chat_archived_at: unknown;
   }>;
   const direct = convs.filter((c) => c.kind !== "channel").map((c) => c.id);
   const members = new Map<string, Array<{ kind: "user" | "agent"; id: string }>>();
@@ -127,6 +143,7 @@ export async function conversationRefs(
   for (const c of convs) {
     let label: string;
     if (c.kind === "channel") label = `#${c.name ?? ""}`;
+    else if (c.agent_chat_title !== null) label = c.agent_chat_title;
     else if (c.name) label = c.name;
     else {
       const all = members.get(c.id) ?? [];
@@ -143,7 +160,7 @@ export async function conversationRefs(
       name: c.name,
       label,
       visibility: c.visibility,
-      archived: c.archived_at !== null,
+      archived: c.archived_at !== null || (c.agent_chat_archived_at ?? null) !== null,
     });
   }
   return out;
@@ -532,4 +549,132 @@ export async function searchAiChats(
       lastActivityAt: iso(r.last_activity_at),
     };
   });
+}
+
+// ---------------------------------------------------------------- agent chats (07.23-12, D-05, R15)
+
+/** The most match ranges one agent chat snippet carries (the contract's cap). */
+const SNIPPET_RANGES_MAX = 20;
+
+/**
+ * A marked snippet (`SNIPPET_MARK_START` / `SNIPPET_MARK_END` around matches, as `searchMessages` answers it) as plain
+ * text and its `[start, end)` match ranges in UTF-16 code units (R15: the web bolds the ranges; no markup reaches it).
+ * An unbalanced marker (a fragment cut inside a match) is dropped without a range.
+ */
+export function snippetRanges(marked: string): { snippet: string; ranges: Array<[number, number]> } {
+  let text = "";
+  let start: number | null = null;
+  const ranges: Array<[number, number]> = [];
+  for (const ch of marked) {
+    if (ch === SNIPPET_MARK_START) start = text.length;
+    else if (ch === SNIPPET_MARK_END) {
+      if (start !== null && text.length > start && ranges.length < SNIPPET_RANGES_MAX) {
+        ranges.push([start, text.length]);
+      }
+      start = null;
+    } else text += ch;
+  }
+  // `pickSnippet` caps the marked text at the same length, so this cut never drops a range; it keeps the contract.
+  const snippet = text.slice(0, AGENT_CHAT_SNIPPET_MAX);
+  return { snippet, ranges: ranges.filter(([, end]) => end <= snippet.length) };
+}
+
+/**
+ * Whether `title` matches `q` by the AI chat search's rule: the unaccented title contains `q`, else trigram similarity
+ * (whole string or best word span). `q` is bound, never spliced.
+ */
+function titleMatches(title: SQL, q: string): SQL {
+  const norm = sql`app.unaccent(lower(${title}))`;
+  const pq = sql`app.unaccent(lower(${q.trim()}))`;
+  const like = sql`app.unaccent(${likeEscaped(q)})`;
+  return sql`(${norm} like '%' || ${like} || '%' escape '\\'
+    or app.similarity(${norm}, ${pq}) >= ${SIMILARITY}
+    or app.word_similarity(${pq}, ${norm}) >= ${WORD_SIMILARITY})`;
+}
+
+/**
+ * `GET /agents/:id/chats/search` (D-05, R15, AGS-04): `ownerUserId`'s chats with their personal agent `agentId` (the
+ * caller decided that the agent is theirs), the agent's DM included as its first chat. `chats`: the chats whose title
+ * matches, newest activity first, as list rows (`agentChatSummaries`). `messages`: the messages that match `q` (the
+ * three-config full-text search of `searchMessages`), newest first, each a plain snippet with its match ranges. Archived
+ * chats (the owner's archive) are searched only with `archived`. Both lists stop at `AGENT_CHAT_PAGE_SIZE`.
+ *
+ * Who decides: the candidates are the resolver's readable set (`readableIds`, P-03), narrowed to the owner's rows for
+ * that agent (`agent_chats.owner_user_id`, also the database's owner backstop); SQL never widens it.
+ */
+export async function searchAgentChats(
+  tx: Tx,
+  input: { readableIds: string[]; agentId: string; ownerUserId: string; q: string; archived: boolean },
+): Promise<AgentChatSearchResponse> {
+  if (input.readableIds.length === 0 || !likeEscaped(input.q)) return { chats: [], messages: [] };
+  const scope = and(
+    eq(agentChats.agentId, input.agentId),
+    eq(agentChats.ownerUserId, input.ownerUserId),
+    inArray(agentChats.conversationId, input.readableIds),
+    input.archived ? undefined : isNull(agentChats.archivedAt),
+  );
+  const chatIds = (await tx.select({ id: agentChats.conversationId }).from(agentChats).where(scope)).map(
+    (r) => r.id,
+  );
+  if (chatIds.length === 0) return { chats: [], messages: [] };
+
+  const titled = await tx
+    .select({ chat: agentChats })
+    .from(agentChats)
+    .where(and(scope, titleMatches(sql`${agentChats.title}`, input.q)))
+    .orderBy(desc(agentChats.lastActivityAt), desc(agentChats.conversationId))
+    .limit(AGENT_CHAT_PAGE_SIZE);
+  const chats = await agentChatSummaries(
+    tx,
+    input.ownerUserId,
+    titled.map((r) => r.chat),
+  );
+
+  // A hit here carries no label and no author: no directory needed.
+  const found = await searchMessages(tx, {
+    readableIds: chatIds,
+    viewerId: input.ownerUserId,
+    q: input.q,
+    limit: AGENT_CHAT_PAGE_SIZE,
+    dir: EMPTY_DIR,
+  });
+  const messages: AgentChatMessageHit[] = found.hits.map((h) => ({
+    chatId: h.conversation.id,
+    messageId: h.messageId,
+    ...snippetRanges(h.snippet),
+    createdAt: h.createdAt,
+  }));
+  return { chats, messages };
+}
+
+/**
+ * The ⌘K overview's agent chats (D-05, UI-SPEC § 9.3): `viewerId`'s chats with any of their live personal agents whose
+ * title matches `q` (the agent's DM included as its first chat), archived ones included and flagged, newest activity
+ * first, at most `limit`, each with its agent's name. The candidates are the resolver's readable set (`readableIds`),
+ * narrowed to the viewer's own rows; a deleted agent's chats are left out (they no longer open).
+ */
+export async function searchAgentChatTitles(
+  tx: Tx,
+  input: { readableIds: string[]; viewerId: string; q: string; limit: number },
+): Promise<SearchAgentChat[]> {
+  if (input.readableIds.length === 0 || !likeEscaped(input.q)) return [];
+  const rows = await tx
+    .select({ chat: agentChats, agentName: agents.name })
+    .from(agentChats)
+    .innerJoin(agents, and(eq(agents.id, agentChats.agentId), isNull(agents.deletedAt)))
+    .where(
+      and(
+        eq(agentChats.ownerUserId, input.viewerId),
+        inArray(agentChats.conversationId, input.readableIds),
+        titleMatches(sql`${agentChats.title}`, input.q),
+      ),
+    )
+    .orderBy(desc(agentChats.lastActivityAt), desc(agentChats.conversationId))
+    .limit(input.limit);
+  const chats = await agentChatSummaries(
+    tx,
+    input.viewerId,
+    rows.map((r) => r.chat),
+  );
+  return chats.map((chat, i) => ({ chat, agentName: rows[i]?.agentName ?? "" }));
 }
