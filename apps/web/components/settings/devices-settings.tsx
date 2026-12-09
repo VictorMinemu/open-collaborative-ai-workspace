@@ -53,6 +53,7 @@ import {
 } from "@/lib/workzone-queries";
 import { CopyLine } from "./copy-line";
 import { DeviceBotConsents, showsBotConsents } from "./device-bot-consents";
+import { DeviceProjectsFact } from "./device-projects-fact";
 import { DeviceSharing } from "./device-sharing";
 import { PairApproveDialog, PairCodeField, PLATFORM_LABEL } from "./pair-approve-dialog";
 import { compatFlag, DeviceRuntimeUpdates } from "./runtime-updates";
@@ -355,11 +356,16 @@ const LOGIN: Record<RuntimeId, string> = { "claude-code": "Claude login", codex:
 /**
  * Whose runtime subscription the device uses (D-06) and its Full access opt-in, which is set on the device itself
  * and only shown here (ADR-0012 §5). 07.16 (D-19, PD-18): on a headless server, also its Isolated server mark, set
- * only on the server (`ocw-runtime isolated-server on`) and shown here read-only.
+ * only on the server (`ocw-runtime isolated-server on`) and shown here read-only. 07.22-19 (D-04): between the two,
+ * whether members can create projects on it (`DeviceProjectsFact`).
  */
 export function DeviceFacts({ device: d, owned }: { device: Device; owned: boolean }) {
   const whose = owned ? "your" : `${d.ownerName ?? "the owner"}'s`;
   const signedIn = d.runtimes.filter((r) => r.installed && r.loggedIn);
+  // 07.22-19 (D-04, R1): the New projects switch is the device owner's (`device.update`) or a Work Zone admin's; the
+  // API decides each change again.
+  const canManageWorkZone = useCan("work_zone.manage");
+  const canChangeProjects = (d.viewerCan?.includes("device.update") ?? false) || canManageWorkZone;
   return (
     <div className="grid gap-3 border-t px-4 py-3">
       {signedIn.length > 0 ? (
@@ -417,6 +423,7 @@ export function DeviceFacts({ device: d, owned }: { device: Device; owned: boole
           </p>
         </div>
       </div>
+      <DeviceProjectsFact device={d} canChange={canChangeProjects} />
       {d.hostKind === "service" ? <IsolatedServerFact on={d.isolatedServer === true} /> : null}
       {d.runtimeMaintenance ? <DeviceRuntimeUpdates device={d} /> : null}
     </div>

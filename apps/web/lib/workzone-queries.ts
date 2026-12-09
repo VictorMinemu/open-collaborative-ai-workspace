@@ -33,6 +33,7 @@ import {
 } from "@ocw/contracts";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { toast } from "sonner";
 import { api, isApiError } from "./api";
 import { useMe } from "./queries";
 import { useRealtimeStatus, useTopic } from "./realtime";
@@ -127,6 +128,60 @@ export function useUpdateDevice() {
       api.patch(`/api/v1/devices/${id}`, { body, schema: Ok }),
     onSuccess: () => qc.invalidateQueries({ queryKey: wzKeys.devices }),
   });
+}
+
+/** The fixed sentences of the New projects switch (07.22-19, UI-SPEC § 6). */
+export const DEVICE_PROJECT_CREATE_TOASTS = {
+  on: (device: string) => `Members can create projects on ${device}`,
+  off: (device: string) => `Project creation is off on ${device}`,
+  failed: "Couldn't change this setting. Try again.",
+} as const;
+
+export type SetDeviceProjectCreateVariables = { id: string; name: string; enabled: boolean };
+
+/**
+ * 07.22-19 (D-04, R1): "Members can create projects here" on one device. One `PATCH /devices/:id` carrying only
+ * `projectCreateEnabled` (a switch-only body is what a Work Zone admin may send on someone else's device; the API
+ * decides). Optimistic: the cached device flips at once and reverts on a refusal, with the fixed toasts.
+ */
+export function setDeviceProjectCreateMutation(qc: QueryClient) {
+  return {
+    mutationFn: ({ id, enabled }: SetDeviceProjectCreateVariables) =>
+      api.patch(`/api/v1/devices/${id}`, {
+        body: { projectCreateEnabled: enabled } satisfies UpdateDeviceRequest,
+        schema: Ok,
+      }),
+    onMutate: async ({ id, enabled }: SetDeviceProjectCreateVariables) => {
+      await qc.cancelQueries({ queryKey: wzKeys.devices });
+      const previous = qc.getQueryData<DeviceList>(wzKeys.devices);
+      if (previous) {
+        qc.setQueryData<DeviceList>(wzKeys.devices, {
+          ...previous,
+          devices: previous.devices.map((d) =>
+            d.id === id && d.projectCreate ? { ...d, projectCreate: { ...d.projectCreate, enabled } } : d,
+          ),
+        });
+      }
+      return { previous };
+    },
+    onError: (
+      _err: unknown,
+      _vars: SetDeviceProjectCreateVariables,
+      ctx: { previous: DeviceList | undefined } | undefined,
+    ) => {
+      if (ctx?.previous) qc.setQueryData(wzKeys.devices, ctx.previous);
+      toast.error(DEVICE_PROJECT_CREATE_TOASTS.failed);
+    },
+    onSuccess: (_ok: Ok, { name, enabled }: SetDeviceProjectCreateVariables) => {
+      toast.success(enabled ? DEVICE_PROJECT_CREATE_TOASTS.on(name) : DEVICE_PROJECT_CREATE_TOASTS.off(name));
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: wzKeys.devices }),
+  };
+}
+
+export function useSetDeviceProjectCreate() {
+  const qc = useQueryClient();
+  return useMutation(setDeviceProjectCreateMutation(qc));
 }
 
 export function useRevokeDevice() {
