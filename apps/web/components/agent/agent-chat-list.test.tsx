@@ -23,7 +23,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 const AGENT = "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f";
 const id = (n: number) => `7a1e2b3c-4d5e-4f60-8a71-92b3c4d5e6${n.toString(16).padStart(2, "0")}`;
-const agent = { id: AGENT, name: "Nova", color: "emerald" as const, status: "active" as const };
+const agent = { id: AGENT, name: "Nova", color: "emerald" as const, status: "ready" as const };
 
 /** Local noon on 9 December 2026: "today" and "older" never cross a midnight whatever the runner's zone. */
 const NOW = new Date(2026, 11, 9, 12, 0).getTime();
@@ -88,7 +88,8 @@ describe("AgentChatList: groups (UI-SPEC § 4.1, § 4.2)", () => {
   const today1 = chat(2, { title: "Morning summary", lastActivityAt: local(2026, 12, 9, 8) });
   const today2 = chat(3, { title: "Supplier contract", lastActivityAt: local(2026, 12, 9, 7) });
   const older = chat(4, { title: "First chat", lastActivityAt: local(2026, 11, 12), isFirstChat: true });
-  const html = () => render([{ pinned: [pinned], chats: [today1, today2, older], nextCursor: null }], today2.id);
+  const html = () =>
+    render([{ pinned: [pinned], chats: [today1, today2, older], nextCursor: null }], today2.id);
 
   it("shows Pinned, Today and Older in that order and leaves out the empty Previous 7 days", () => {
     const out = html();
@@ -173,7 +174,10 @@ describe("agentChatSections (D-05)", () => {
 
   it("moves a row by its own pinnedAt, so an optimistic pin or unpin lands before the refetch", () => {
     const unpinnedNow = chat(1, { pinnedAt: null, lastActivityAt: local(2026, 12, 9, 7) });
-    const pinnedNow = chat(2, { pinnedAt: "2026-12-09T09:00:00.000Z", lastActivityAt: local(2026, 12, 9, 10) });
+    const pinnedNow = chat(2, {
+      pinnedAt: "2026-12-09T09:00:00.000Z",
+      lastActivityAt: local(2026, 12, 9, 10),
+    });
     const other = chat(3, { lastActivityAt: local(2026, 12, 9, 8) });
     const sections = agentChatSections([unpinnedNow], [pinnedNow, other], NOW);
     expect(sections.map((s) => [s.key, s.chats.map((c) => c.id)])).toEqual([
@@ -307,7 +311,7 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2)", () => {
     expect(out).toContain(AGENT_ROW_LINK_CLASS);
     expect(out).toContain("Approvals");
     expect(out).toContain('aria-label="Approvals, 3"');
-    expect(out).toContain("size-6 rounded-md bg-muted");
+    expect(out).toMatch(/<span aria-hidden="true" class="[^"]*\bsize-6\b[^"]*\bbg-muted\b/);
     expect(out).toContain("mx-2.5 my-2 border-b");
   });
 });
