@@ -17,8 +17,8 @@ export function sessionPermissionMode(session: WorkSession): PermissionMode {
 }
 
 /**
- * Permission menu (D-12; owner's reference ref-1): Supervised, Auto-accept edits, Auto, Full access with their
- * one-line descriptions, plus Plan. Every option the API refused is disabled with its reason; options the
+ * Permission menu (D-12; owner's reference ref-1): Ask first, Edit without asking, Automatic, Full access with their
+ * one-line descriptions, plus Plan only (07.22 D-11: the words of `PERMISSION_MODES`). Every option the API refused is disabled with its reason; options the
  * inventory has not confirmed are not shown at all (WZC-06). In Full access the chip turns to the warning tone
  * for every controller (D-04).
  */

@@ -5,7 +5,12 @@ import type {
   RuntimeId,
   WorkSessionStatus,
 } from "@ocw/contracts";
-import { PERMISSION_MODE_RANK } from "@ocw/contracts";
+import {
+  PERMISSION_MODE_HINTS,
+  PERMISSION_MODE_LABELS,
+  PERMISSION_MODE_ORDER,
+  PERMISSION_MODE_RANK,
+} from "@ocw/contracts";
 import {
   Archive,
   CircleAlert,
@@ -48,39 +53,31 @@ export const RUNTIMES: Record<
   },
 };
 
+/** What only the web adds to a mode: its icon, and the warning tone Full access carries everywhere (D-04). */
+const PERMISSION_MODE_LOOK: Readonly<Record<PermissionMode, { icon: LucideIcon; tone?: "warning" }>> = {
+  default: { icon: Lock },
+  acceptEdits: { icon: Pencil },
+  auto: { icon: Sparkles },
+  fullAccess: { icon: LockOpen, tone: "warning" },
+  plan: { icon: ListChecks },
+};
+
 /**
- * Permission modes in the order of the owner's reference (ref-1) plus Plan (D-12). Labels per P-03, one-line
- * descriptions per ref-1. Full access carries the warning tone (D-04).
+ * Permission modes as every picker lists them (07.22 D-11, WZE-03): order, names and one-line hints come from the one
+ * map in `@ocw/contracts`, so the composer, the settings and device sharing say the same words.
  */
-export const PERMISSION_MODES: Array<{
+export const PERMISSION_MODES: ReadonlyArray<{
   value: PermissionMode;
   label: string;
   hint: string;
   icon: LucideIcon;
   tone?: "warning";
-}> = [
-  { value: "default", label: "Supervised", hint: "Ask before commands and file changes.", icon: Lock },
-  {
-    value: "acceptEdits",
-    label: "Auto-accept edits",
-    hint: "Auto-approve edits, ask before other actions.",
-    icon: Pencil,
-  },
-  {
-    value: "auto",
-    label: "Auto",
-    hint: "Supported providers approve routine actions; others still ask.",
-    icon: Sparkles,
-  },
-  {
-    value: "fullAccess",
-    label: "Full access",
-    hint: "Allow commands and edits without prompts.",
-    icon: LockOpen,
-    tone: "warning",
-  },
-  { value: "plan", label: "Plan", hint: "Read-only: proposes a plan, changes nothing.", icon: ListChecks },
-];
+}> = PERMISSION_MODE_ORDER.map((value) => ({
+  value,
+  label: PERMISSION_MODE_LABELS[value],
+  hint: PERMISSION_MODE_HINTS[value],
+  ...PERMISSION_MODE_LOOK[value],
+}));
 
 export const permissionModeMeta = (mode: string) => PERMISSION_MODES.find((m) => m.value === mode);
 
