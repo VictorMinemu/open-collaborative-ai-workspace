@@ -26,9 +26,11 @@ import { type AiAccess, aiAccessSql, type ConversationRow, channelFacts, getConv
 /**
  * `ai_chat` (P-03) is readable only by callers that ask for it (the ai-chat module, the `conv:` topic, search and
  * attachments later): the default set stays channel/dm/group, so sidebars, unread, inbox, threads and saves never
- * see an AI chat.
+ * see an AI chat. Phase 07.23 (D-02, Pitfall 11): `agent_chat` is opt-in the same way — the Agent section, search,
+ * notifications, the `conv:` topic, the message routes and attachments ask for it explicitly — so the Chat section's
+ * lists never see a person's agent chats. An agent chat is judged like the DM (facts kind `dm`: private, members only).
  */
-export type ReadableKind = "channel" | "dm" | "group" | "ai_chat";
+export type ReadableKind = "channel" | "dm" | "group" | "ai_chat" | "agent_chat";
 const ALL_KINDS: readonly ReadableKind[] = ["channel", "dm", "group"];
 
 export interface ConversationAccess {
@@ -192,6 +194,7 @@ export function createConversationAccess(core: Core): ConversationAccess {
           visibility: r.visibility,
           archived: r.archivedAt !== null,
           viewerRole: r.role ?? null,
+          // A 1:1 DM and an agent chat (07.23 D-02) are both state `dm` (`channelFacts` decides them the same way).
           kind: r.kind === "group" || r.kind === "channel" || r.kind === "ai_chat" ? r.kind : "dm",
           ...(r.kind === "ai_chat" ? { aiAccess: r.aiAccess ?? null } : {}),
           // Unit-scoped rules apply to the unit's channels (CHAT-02, principle 6).
