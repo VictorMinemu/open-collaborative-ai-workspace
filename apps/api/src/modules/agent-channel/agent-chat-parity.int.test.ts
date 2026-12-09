@@ -33,28 +33,8 @@ import { conversationAudience, isOneHumanDm } from "./memory-files";
  * Cast: Víctor (admin); Sam (developer) owns the personal agent Nova and two agent chats with it besides their DM; Ana
  * (developer) is another member.
  *
- * Plan 07.23-09 makes `liveTurn` (claim.ts) accept a turn of an agent chat for every cell route; this plan runs in the
- * same wave and must not edit claim.ts. Until 09 lands, this file wraps `liveTurn` with exactly that rule: the stored
- * turn of THIS agent, in an agent chat, whose human still reads the chat through the resolver. A turn of any other kind
- * gets the real `liveTurn` unchanged. Once 09 is merged the wrapper never engages (the real `liveTurn` answers first)
- * and can be deleted.
+ * Cell routes go through the real `liveTurn` (claim.ts), which accepts a turn of an agent chat since plan 07.23-09.
  */
-vi.mock("./claim", async (importOriginal) => {
-  const real = await importOriginal<typeof import("./claim")>();
-  const liveTurn: typeof real.liveTurn = async (tx, core, p) => {
-    const turn = await real.liveTurn(tx, core, p);
-    if (turn) return turn;
-    const [row] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, p.eventId));
-    if (!row || row.agentId !== p.agentId || row.conversationKind !== "agent_chat") return null;
-    const { createConversationAccess } = await import("../chat");
-    const reads = await createConversationAccess(core).isReadable(tx, row.userId, row.conversationId, {
-      kinds: ["agent_chat"],
-    });
-    return reads ? row : null;
-  };
-  return { ...real, liveTurn };
-});
-
 const CELL_TOKEN = "ocw-test-cell-token-agent-chat-parity-0123456789";
 
 // biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
