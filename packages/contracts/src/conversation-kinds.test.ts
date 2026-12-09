@@ -1,14 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { ConversationKind } from "./chat";
 import {
   CONVERSATION_KIND_TRAITS,
   capabilityKindOf,
   DIRECT_KINDS,
+  type DirectKind,
   FLAT_KINDS,
+  type FlatKind,
   isDirectKind,
   isFlatKind,
   isPrivateBotChat,
   PRIVATE_BOT_CHAT_KINDS,
+  type PrivateBotChatKind,
 } from "./conversation-kinds";
 
 describe("conversation kinds (07.23 D-02, D-16)", () => {
@@ -63,5 +66,20 @@ describe("conversation kinds (07.23 D-02, D-16)", () => {
       const idx = list.map((k) => order.indexOf(k));
       expect(idx).toEqual([...idx].sort((a, b) => a - b));
     }
+  });
+
+  it("types each list as exactly its kinds, so a caller may pass it where only those kinds are accepted (07.23-07)", () => {
+    expectTypeOf<FlatKind>().toEqualTypeOf<"dm" | "group" | "ai_chat" | "agent_chat">();
+    expectTypeOf<DirectKind>().toEqualTypeOf<"dm" | "group" | "agent_chat">();
+    expectTypeOf<PrivateBotChatKind>().toEqualTypeOf<"dm" | "agent_chat">();
+    expectTypeOf(FLAT_KINDS).toEqualTypeOf<readonly FlatKind[]>();
+    expectTypeOf(DIRECT_KINDS).toEqualTypeOf<readonly DirectKind[]>();
+    expectTypeOf(PRIVATE_BOT_CHAT_KINDS).toEqualTypeOf<readonly PrivateBotChatKind[]>();
+    // A reader of a channel and every direct kind, typed without a cast.
+    const readable: readonly ("channel" | "dm" | "group" | "ai_chat" | "agent_chat")[] = [
+      "channel",
+      ...DIRECT_KINDS,
+    ];
+    expect(readable).toEqual(["channel", "dm", "group", "agent_chat"]);
   });
 });
