@@ -20,20 +20,24 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { PERMISSION_MODES } from "@/components/work-zone/meta";
 import { errorMessage } from "@/lib/api";
 import { useDeleteDeviceGrant, usePutDeviceGrant } from "@/lib/device-queries";
 import { useUnits } from "@/lib/org-queries";
 import { useMembers } from "@/lib/queries";
 import { useUpdateDevice } from "@/lib/workzone-queries";
 
-/** The modes an owner can cap someone at, in the order people think about them (D-05). */
-export const MODE_ITEMS: Array<{ value: PermissionMode; label: string }> = [
-  { value: "default", label: "Supervised" },
-  { value: "acceptEdits", label: "Auto-accept edits" },
-  { value: "auto", label: "Auto" },
-  { value: "fullAccess", label: "Full access" },
-  { value: "plan", label: "Plan" },
-];
+/**
+ * The modes an owner can cap someone at, in the order people think about them (D-05), named like every other mode
+ * picker (07.22 D-11: `PERMISSION_MODES`).
+ */
+export const MODE_ITEMS: ReadonlyArray<{ value: PermissionMode; label: string }> = PERMISSION_MODES.map(
+  ({ value, label }) => ({ value, label }),
+);
+
+/** The Share dialog's line: a new grant starts on the default mode (Ask first). */
+export const SHARE_DIALOG_DESCRIPTION =
+  "They start on Ask first. Raise their maximum mode from the list afterwards.";
 
 const FULL_ACCESS_OFF = "Turn on Full access on the device first";
 
@@ -267,7 +271,7 @@ export function DeviceSharing({ device }: { device: Device }) {
   );
 }
 
-/** Searchable list of members and units not yet listed (the owner excluded); one click adds as Supervised. */
+/** Searchable list of members and units not yet listed (the owner excluded); one click adds as Ask first. */
 function AddGrantDialog({
   open,
   onOpenChange,
@@ -310,9 +314,7 @@ function AddGrantDialog({
       <DialogContent className="sm:max-w-lg" data-testid="add-grant-dialog">
         <DialogHeader>
           <DialogTitle className="break-words">Share {device.name}</DialogTitle>
-          <DialogDescription>
-            They start as Supervised. Raise their maximum mode from the list afterwards.
-          </DialogDescription>
+          <DialogDescription>{SHARE_DIALOG_DESCRIPTION}</DialogDescription>
         </DialogHeader>
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
