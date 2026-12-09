@@ -375,7 +375,7 @@ describe("tracer: Ana asks Atlas in #eng and Atlas starts the session itself, as
     expect(field("Project")).toBe("billing-api");
     expect(field("Device")).toBe("billing-server");
     expect(field("Model")).toBe("opus");
-    expect(field("Mode")).toBe("Supervised");
+    expect(field("Mode")).toBe("Ask first");
     expect(field("Step")).toBe("Starting");
     expect(Number.isNaN(Date.parse(field("Updated") ?? ""))).toBe(false);
     expect(card.actions).toEqual([

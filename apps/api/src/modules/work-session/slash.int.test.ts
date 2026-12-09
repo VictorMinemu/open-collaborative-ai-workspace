@@ -229,11 +229,21 @@ describe("slash commands can never raise the mode (Task 2, WZC-04, ADR-0012 §4)
     expect(ok.body).toMatchObject({
       kind: "settings",
       command: "permissions",
-      notice: "Permission mode set to Auto-accept edits — applies to the next turn",
+      notice: "Permission mode set to Edit without asking — applies to the next turn",
     });
     const cmd = await device.command("session.configure", sessionId);
     expect(cmd.payload).toEqual({ settings: { permissionMode: "acceptEdits" }, reason: "slash_command" });
     device.ack(cmd.id);
+    // Back to the default mode: the notice names it with the same plain word as the web (07.22 D-11).
+    const back = await command(sam, sessionId, "/permissions default");
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    expect(back.body).toMatchObject({
+      kind: "settings",
+      notice: "Permission mode set to Ask first — applies to the next turn",
+    });
+    const reset = await device.command("session.configure", sessionId);
+    expect(reset.payload).toEqual({ settings: { permissionMode: "default" }, reason: "slash_command" });
+    device.ack(reset.id);
   });
 });
 

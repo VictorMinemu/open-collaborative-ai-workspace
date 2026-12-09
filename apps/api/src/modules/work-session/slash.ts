@@ -1,6 +1,6 @@
 import {
   EFFORT_LABELS,
-  type PermissionMode,
+  PERMISSION_MODE_LABELS,
   type SessionCommandResult,
   type SessionSettingsPatch,
   settingsFromSlash,
@@ -41,14 +41,6 @@ export interface SessionCommandDeps {
   submitPrompt(req: FastifyRequest, tx: Tx, s: SessionRow, body: string): Promise<WorkPrompt>;
 }
 
-const MODE_LABEL: Record<PermissionMode, string> = {
-  default: "Supervised",
-  acceptEdits: "Auto-accept edits",
-  auto: "Auto",
-  plan: "Plan",
-  fullAccess: "Full access",
-};
-
 const RUNTIME_LABEL = { "claude-code": "Claude Code", codex: "Codex" } as const;
 
 const NEXT_TURN = "applies to the next turn";
@@ -74,7 +66,8 @@ function settingsNotice(
   }
   if (patch.fastMode !== undefined) return `Fast mode ${patch.fastMode ? "on" : "off"}${suffix}`;
   if (patch.permissionMode !== undefined) {
-    return `Permission mode set to ${MODE_LABEL[patch.permissionMode]}${suffix}`;
+    // 07.22 D-11: the same plain word the web shows for the mode (one map in @ocw/contracts).
+    return `Permission mode set to ${PERMISSION_MODE_LABELS[patch.permissionMode]}${suffix}`;
   }
   return `Settings updated${suffix}`;
 }

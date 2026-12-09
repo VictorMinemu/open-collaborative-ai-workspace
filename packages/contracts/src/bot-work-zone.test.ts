@@ -36,6 +36,7 @@ import {
   workSessionStepLabel,
 } from "./bot-work-zone";
 import { RUNTIME_BYPASS_LITERALS, type WorkSessionStatus } from "./session-events";
+import { PERMISSION_MODE_LABELS } from "./session-settings";
 import { UpdateWorkZonePolicyRequest, WorkZonePolicyView } from "./work-zone-policy";
 
 const EVENT = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4f01";
@@ -811,7 +812,7 @@ describe("live card helpers (07.16 D-12, PD-12, ADR-0031)", () => {
     const codex = live({
       fields: [
         { label: "Runtime", value: "Codex" },
-        { label: "Mode", value: "Supervised" },
+        { label: "Mode", value: PERMISSION_MODE_LABELS.default },
       ],
     });
     expect(workSessionCardOf(codex)).toEqual({
@@ -820,11 +821,26 @@ describe("live card helpers (07.16 D-12, PD-12, ADR-0031)", () => {
       project: null,
       device: null,
       model: null,
-      mode: "Supervised",
+      mode: "Ask first",
       fullAccess: false,
       step: null,
       updatedAt: null,
     });
+  });
+
+  it("a card posted before the plain words keeps its stored mode word and still parses (07.22 D-11)", () => {
+    // History is not rewritten: the card reads back the word it was posted with.
+    const old = live({ fields: [{ label: "Mode", value: "Supervised" }] });
+    expect(workSessionCardOf(old)).toMatchObject({
+      workSessionId: SESSION,
+      mode: "Supervised",
+      fullAccess: false,
+    });
+    const fresh = live({ fields: [{ label: "Mode", value: PERMISSION_MODE_LABELS.acceptEdits }] });
+    expect(workSessionCardOf(fresh)).toMatchObject({ mode: "Edit without asking", fullAccess: false });
+    // The one mode whose word did not change is still recognised as Full access.
+    const full = live({ fields: [{ label: "Mode", value: PERMISSION_MODE_LABELS.fullAccess }] });
+    expect(workSessionCardOf(full)?.fullAccess).toBe(true);
   });
 
   it("an unknown runtime label reads as no runtime", () => {
