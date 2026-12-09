@@ -2,6 +2,7 @@ import {
   AgentChatSearchQuery,
   AgentChatSearchResponse,
   IdParams,
+  PRIVATE_BOT_CHAT_KINDS,
   SearchChannelsResult,
   SearchMessagesResult,
   SearchOverview,
@@ -15,6 +16,7 @@ import { markDecided } from "../../authz";
 import { type ApiModule, type App, authOf, type Core, tenant } from "../../core";
 import { createConversationAccess, ownPersonalAgent } from "../chat";
 import { loadDirectory } from "../chat/directory";
+import { READABLE_KINDS } from "../chat/readable-kinds";
 import { agentResource, createPermissionService } from "../organization";
 import {
   type ModelLabelOf,
@@ -44,10 +46,13 @@ export {
  * owner and grantees (admins included in the hidden rule), SQL only narrows. Phase 07.23 (D-05): agent chats too, which
  * the resolver keeps to their owner alone (no admin, no other member).
  */
-const SEARCH_KINDS = ["channel", "dm", "group", "ai_chat", "agent_chat"] as const;
+const SEARCH_KINDS = READABLE_KINDS;
 
-/** The conversations a person's chats with one personal agent live in: its DM (the first chat) and the agent chats. */
-const AGENT_CHAT_SEARCH_KINDS = ["dm", "agent_chat"] as const;
+/**
+ * The conversations a person's chats with one personal agent live in: its DM (the first chat) and the agent chats, the
+ * private bot chat kinds (D-16).
+ */
+const AGENT_CHAT_SEARCH_KINDS = PRIVATE_BOT_CHAT_KINDS;
 
 /** Items per section of the ⌘K overview. */
 const OVERVIEW_LIMIT = 5;

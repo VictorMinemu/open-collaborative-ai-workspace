@@ -1,4 +1,4 @@
-import type { ConversationKind, Permission } from "@ocw/contracts";
+import { isDirectKind, type Permission } from "@ocw/contracts";
 import {
   conversations,
   messageCardFollows,
@@ -62,21 +62,17 @@ export function messageHref(
 }
 
 /**
- * Where a conversation is, in words (`#sales`, `a direct message`). Phase 07.23 (D-05): an agent chat is its owner's
- * private chat with their bot, counted like the DM beside it.
+ * Where a conversation is, in words (`#sales`, `a direct message`). Phase 07.23 (D-05, D-16): an agent chat is its
+ * owner's private chat with their bot, counted like the DM beside it (a direct kind); a kind that is neither a channel,
+ * an AI chat nor a direct kind is never called a direct message.
  */
-function placeOf(conv: { kind: string; name: string | null }): string {
-  switch (conv.kind as ConversationKind) {
-    case "channel":
-      return conv.name ? `#${conv.name}` : "a channel";
-    case "ai_chat":
-      return "an AI chat";
-    case "group":
-      return "a group message";
-    default:
-      // A DM, and an agent chat (07.23 D-05).
-      return "a direct message";
-  }
+export function placeOf(conv: { kind: string; name: string | null }): string {
+  if (conv.kind === "channel") return conv.name ? `#${conv.name}` : "a channel";
+  if (conv.kind === "ai_chat") return "an AI chat";
+  if (conv.kind === "group") return "a group message";
+  // A DM, and an agent chat (07.23 D-05).
+  if (isDirectKind(conv.kind)) return "a direct message";
+  return "a conversation";
 }
 
 const at = (v: string | Date) => new Date(v);
