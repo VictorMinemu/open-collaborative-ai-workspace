@@ -1,0 +1,172 @@
+import { Id } from "@ocw/contracts";
+
+/**
+ * Pure helpers of the Agent section (07.23, D-01, UI-SPEC § Routes). The route segments come from the URL, so they are
+ * untrusted (T-07.23-18-02): only well-formed ids resolve, anything else is `unknown` and the section shows its
+ * "isn't available" state. The API stays the authority on whether an id is the viewer's.
+ */
+
+/** What `/agent/[[...slug]]` names. */
+export type AgentRoute =
+  | { kind: "home" }
+  | { kind: "agent"; botId: string }
+  | { kind: "chat"; botId: string; chatId: string }
+  | { kind: "new"; botId: string }
+  | { kind: "chatById"; chatId: string }
+  | { kind: "unknown" };
+
+/** A route segment as an id, or null (Next hands segments percent-encoded; a malformed escape is not an id). */
+function idOf(segment: string | undefined): string | null {
+  if (segment === undefined) return null;
+  let value: string;
+  try {
+    value = decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+  return Id.safeParse(value).success ? value : null;
+}
+
+/**
+ * `/agent` → home, `/agent/<botId>`, `/agent/<botId>/c/<chatId>`, `/agent/<botId>/new`, `/agent/c/<chatId>` (the chat's
+ * agent comes from the API). Everything else, and every non-uuid id, is `unknown`.
+ */
+export function resolveAgentRoute(slug: readonly string[] | undefined): AgentRoute {
+  const parts = slug ?? [];
+  if (parts.length === 0) return { kind: "home" };
+  if (parts[0] === "c") {
+    const chatId = parts.length === 2 ? idOf(parts[1]) : null;
+    return chatId ? { kind: "chatById", chatId } : { kind: "unknown" };
+  }
+  const botId = idOf(parts[0]);
+  if (!botId) return { kind: "unknown" };
+  if (parts.length === 1) return { kind: "agent", botId };
+  if (parts.length === 2 && parts[1] === "new") return { kind: "new", botId };
+  if (parts.length === 3 && parts[1] === "c") {
+    const chatId = idOf(parts[2]);
+    return chatId ? { kind: "chat", botId, chatId } : { kind: "unknown" };
+  }
+  return { kind: "unknown" };
+}
+
+export const agentPath = (botId: string) => `/agent/${encodeURIComponent(botId)}`;
+export const agentChatPath = (botId: string, chatId: string) =>
+  `${agentPath(botId)}/c/${encodeURIComponent(chatId)}`;
+export const newAgentChatPath = (botId: string) => `${agentPath(botId)}/new`;
+
+const byName = <T extends { id: string; name: string }>(a: T, b: T) =>
+  a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id);
+
+/** The agent `/agent` opens: the last used one while it is still the person's, else the first by name, else null. */
+export function pickAgent<T extends { id: string; name: string }>(
+  bots: readonly T[],
+  last: string | null,
+): T | null {
+  const remembered = last ? bots.find((b) => b.id === last) : undefined;
+  if (remembered) return remembered;
+  return [...bots].sort(byName)[0] ?? null;
+}
+
+/** The chat `/agent/<botId>` opens on a wide screen: the most recent activity, pinned or not. */
+export function newestChat<T extends { id: string; lastActivityAt: string }>(
+  pinned: readonly T[],
+  chats: readonly T[],
+): T | null {
+  let best: T | null = null;
+  for (const c of [...pinned, ...chats]) {
+    if (!best || c.lastActivityAt > best.lastActivityAt) best = c;
+  }
+  return best;
+}
+
+/**
+ * The title a chat shows (UI-SPEC § 5.5): "New chat" while a person-started chat waits for its first exchange to be
+ * titled, then its title.
+ */
+export function chatTitle(chat: { title: string; titleSource: string }): string {
+  return chat.titleSource === "pending" ? "New chat" : chat.title;
+}
+
+/**
+ * The rows of the list in this plan's order: every chat, pinned or not, newest activity first (ties by id, the API's
+ * keyset order). The Pinned and date groups split this later (plan 21).
+ */
+export function newestFirst<T extends { id: string; lastActivityAt: string }>(
+  pinned: readonly T[],
+  chats: readonly T[],
+): T[] {
+  const seen = new Set<string>();
+  const rows: T[] = [];
+  for (const c of [...pinned, ...chats]) {
+    if (seen.has(c.id)) continue;
+    seen.add(c.id);
+    rows.push(c);
+  }
+  return rows.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || b.id.localeCompare(a.id));
+}
+
+const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
+const weekdayFmt = new Intl.DateTimeFormat("en", { weekday: "short" });
+const dayMonthFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const dayMonthYearFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+
+/**
+ * A row's time (UI-SPEC § 4.3), in the viewer's local time with the list's group boundaries: since local midnight the
+ * clock time ("8:00 AM", the message list's format), the seven days before it the short weekday ("Mon"), older dates
+ * "12 Nov", another year "12 Nov 2025". `full` is the tooltip and the accessible text.
+ */
+export function rowTime(iso: string, now: number): { short: string; full: string } {
+  const at = new Date(iso);
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const week = new Date(today);
+  week.setDate(week.getDate() - 7);
+  const full = fullFmt.format(at);
+  if (at.getTime() >= today.getTime()) return { short: timeFmt.format(at), full };
+  if (at.getTime() >= week.getTime()) return { short: weekdayFmt.format(at), full };
+  if (at.getFullYear() === today.getFullYear()) return { short: dayMonthFmt.format(at), full };
+  return { short: dayMonthYearFmt.format(at), full };
+}
+
+/**
+ * An agent colour as a CSS value (UI-SPEC § 3.3): the solid for dots, the soft mix for the emoji tile. The palette's
+ * variables land with the switcher (plan 22); until then the neutral tokens stand in, so nothing renders unstyled.
+ */
+export function agentColorVar(color: string, tone: "solid" | "soft" = "solid"): string {
+  return tone === "soft"
+    ? `var(--agent-${color}-soft, var(--muted))`
+    : `var(--agent-${color}, var(--muted-foreground))`;
+}
+
+/** The agent the section opened last in this browser (UI-SPEC § Routes). */
+export const LAST_AGENT_KEY = "ocw.agent.last";
+
+type KeyValueStore = Pick<Storage, "getItem" | "setItem">;
+
+const browserStorage = (): KeyValueStore | undefined => {
+  try {
+    return typeof window === "undefined" ? undefined : window.localStorage;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The remembered agent id, or null (no storage, blocked storage, or a value that is not an id). */
+export function readLastAgent(storage: KeyValueStore | undefined = browserStorage()): string | null {
+  try {
+    const value = storage?.getItem(LAST_AGENT_KEY) ?? null;
+    return value && Id.safeParse(value).success ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Remembers the agent the person opened; a full or blocked storage is ignored. */
+export function writeLastAgent(botId: string, storage: KeyValueStore | undefined = browserStorage()): void {
+  try {
+    storage?.setItem(LAST_AGENT_KEY, botId);
+  } catch {
+    // Private mode or a full quota: the section still opens the first agent next time.
+  }
+}

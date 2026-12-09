@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   agentChatPath,
   agentPath,
+  chatTitle,
   LAST_AGENT_KEY,
   newAgentChatPath,
   newestChat,
+  newestFirst,
   pickAgent,
   readLastAgent,
   resolveAgentRoute,
+  rowTime,
   writeLastAgent,
 } from "./model";
 
@@ -82,6 +85,50 @@ describe("newestChat", () => {
 
   it("is null without chats", () => {
     expect(newestChat([], [])).toBeNull();
+  });
+});
+
+describe("chatTitle (UI-SPEC § 5.5)", () => {
+  it("reads New chat until the first exchange is titled, then the title", () => {
+    expect(chatTitle({ title: "Plan the Q1 launch", titleSource: "pending" })).toBe("New chat");
+    expect(chatTitle({ title: "Q1 launch plan", titleSource: "auto" })).toBe("Q1 launch plan");
+    expect(chatTitle({ title: "Mine", titleSource: "user" })).toBe("Mine");
+  });
+});
+
+describe("newestFirst", () => {
+  const row = (id: string, lastActivityAt: string) => ({ id, lastActivityAt });
+
+  it("merges pinned and unpinned rows, newest activity first, each id once", () => {
+    const rows = newestFirst(
+      [row("p", "2026-12-01T10:00:00.000Z")],
+      [
+        row("x", "2026-12-08T09:00:00.000Z"),
+        row("p", "2026-12-01T10:00:00.000Z"),
+        row("y", "2026-12-02T09:00:00.000Z"),
+      ],
+    );
+    expect(rows.map((r) => r.id)).toEqual(["x", "y", "p"]);
+  });
+});
+
+/** Local-time instants (the list reads the member's own day). */
+const local = (y: number, m: number, d: number, h = 12, min = 0) =>
+  new Date(y, m - 1, d, h, min).toISOString();
+
+describe("rowTime (UI-SPEC § 4.3)", () => {
+  const now = new Date(2026, 11, 9, 15, 30).getTime();
+
+  it("shows the clock time today, the weekday in the previous 7 days, the date before, the year another year", () => {
+    expect(rowTime(local(2026, 12, 9, 8, 5), now).short).toBe("8:05 AM");
+    expect(rowTime(local(2026, 12, 7, 23), now).short).toBe("Mon");
+    expect(rowTime(local(2026, 12, 2, 9), now).short).toBe("Wed");
+    expect(rowTime(local(2026, 11, 12, 9), now).short).toBe("12 Nov");
+    expect(rowTime(local(2025, 11, 12, 9), now).short).toBe("12 Nov 2025");
+  });
+
+  it("gives the full date and time for the tooltip and screen readers", () => {
+    expect(rowTime(local(2026, 12, 9, 8, 5), now).full).toBe("Wednesday, December 9, 2026 at 8:05 AM");
   });
 });
 
