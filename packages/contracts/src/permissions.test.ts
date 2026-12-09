@@ -25,13 +25,46 @@ const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 const now = 1_790_000_000;
 
 describe("permission vocabulary", () => {
-  it("has exactly the 81 agreed permissions", () => {
+  it("has exactly the 83 agreed permissions", () => {
     // 64 through 07.4; 07.5-01 appended `tool_approval.manage`; 07.8-30 appended the five sandbox and browser grains;
     // 07.9-01 appended `work_session.visibility` and `work_project.manage`; 07.11-01 appended `device.maintain`;
     // 07.6-01 appended the three automation grains and `record.watch`; 07.7-01 appended `agent.message` (ADR-0027);
-    // 07.13.1.1.5-01 appended `dictation.use` (ADR-0052); 07.19-02 appended hr.read and hr.manage (ADR-0054).
-    expect(Permission.options).toHaveLength(81);
-    expect(new Set(Permission.options).size).toBe(81);
+    // 07.13.1.1.5-01 appended `dictation.use` (ADR-0052); 07.19-02 appended hr.read and hr.manage (ADR-0054);
+    // 07.22-01 appended `work_project.create` and `unit.subunits.manage` (ADR-0057).
+    expect(Permission.options).toHaveLength(83);
+    expect(new Set(Permission.options).size).toBe(83);
+  });
+
+  it("Phase 07.22 project creation and sub-team grains exist exactly as 07.22-01 defines them (D-01, D-03, D-16)", () => {
+    // Appended at the end, never renamed (positions 81 and 82); every earlier slice stays where it was.
+    expect(Permission.options.slice(-2)).toEqual(["work_project.create", "unit.subunits.manage"]);
+    expect(Permission.options.slice(81, 83)).toEqual(["work_project.create", "unit.subunits.manage"]);
+    expect(PERMISSION_SURFACE["work_project.create"]).toBe("workzone");
+    expect(PERMISSION_SURFACE["unit.subunits.manage"]).toBe("team");
+    expect(PERMISSION_DESCRIPTIONS["work_project.create"]).toBe("Create projects in the teams you belong to");
+    expect(PERMISSION_DESCRIPTIONS["unit.subunits.manage"]).toBe(
+      "Create, rename and delete teams inside the units you lead",
+    );
+    const holders = (p: Permission) => OrgRole.options.filter((role) => ROLE_PERMISSIONS[role].includes(p));
+    // The standard role joins with the Work Zone surface in plan 29 (D-02); the resolver binds the grain to the units
+    // the member belongs to directly (D-16).
+    expect(holders("work_project.create")).toEqual(["developer", "lead", "admin"]);
+    // Sub-teams: admins by role, leads on the subtree they lead (decided on the parent unit by the units routes, D-03).
+    expect(holders("unit.subunits.manage")).toEqual(["admin"]);
+    expect(LEAD_PERMISSIONS).toContain("unit.subunits.manage");
+    expect(LEAD_PERMISSIONS).not.toContain("work_project.create");
+    for (const p of ["work_project.create", "unit.subunits.manage"] as const) {
+      expect(AGENT_PERMISSIONS, p).not.toContain(p);
+      expect(NON_DELEGABLE_PERMISSIONS, p).not.toContain(p);
+      expect(PermissionPattern.safeParse(p).success, p).toBe(true);
+    }
+    // ADR-0024: Work Zone off for a unit also stops creating projects there; sub-team governance belongs to no module.
+    const modulesOf = (p: Permission) =>
+      ModuleId.options.filter((m) =>
+        MODULE_CATALOG[m].patterns.some((pattern) => permissionMatches(pattern, p)),
+      );
+    expect(modulesOf("work_project.create")).toEqual(["work_zone"]);
+    expect(modulesOf("unit.subunits.manage")).toEqual([]);
   });
 
   it("Phase 07.19 `hr.read` is every member's and `hr.manage` an admin's, both delegable, never an agent's (D-01, D-25)", () => {
@@ -391,6 +424,8 @@ describe("permission vocabulary", () => {
       // 07.9-01: who sees a session in the subtree's projects, and the projects' settings.
       "work_session.visibility",
       "work_project.manage",
+      // 07.22-01 (D-03): sub-teams strictly below the led unit (decided on the parent).
+      "unit.subunits.manage",
     ]);
     for (const p of ["ai_chat.manage", "bot.manage_unit", "agent_card.approve"] as const) {
       expect(NON_DELEGABLE_PERMISSIONS, p).not.toContain(p);

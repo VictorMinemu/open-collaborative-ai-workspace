@@ -39,6 +39,15 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
     }
   });
 
+  it("Work Zone off also stops project creation; sub-team governance belongs to no module (Phase 07.22, D-01, D-03)", () => {
+    expect(MODULE_CATALOG.work_zone.patterns).toContain("work_project.create");
+    expect(modulesMatching("work_project.create")).toEqual(["work_zone"]);
+    expect(MODULE_EXCLUDED).not.toContain("work_project.create");
+    expect(modulesMatching("unit.subunits.manage")).toEqual([]);
+    // Governance of team projects stays out of every module (unchanged since 07.9).
+    expect(modulesMatching("work_project.manage")).toEqual([]);
+  });
+
   it("patterns parse, every module has one, every entry is its own module's, no grain is in two modules", () => {
     for (const m of ModuleId.options) {
       const { patterns, entry, label, description } = MODULE_CATALOG[m];
@@ -86,9 +95,10 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
       patterns: ["dictation.*"],
     });
     expect(modulesMatching("dictation.use")).toEqual(["dictation"]);
+    // Phase 07.22 (07.22-01, D-01, ADR-0057): Work Zone off for a unit also stops creating projects there.
     expect(MODULE_CATALOG.work_zone).toMatchObject({
       entry: "work_session.read",
-      patterns: ["work_session.*", "device.pair", "device.use", "device.full_access"],
+      patterns: ["work_session.*", "device.pair", "device.use", "device.full_access", "work_project.create"],
     });
     expect(MODULE_CATALOG.ai_chats).toMatchObject({ entry: "ai_chat.read", patterns: ["ai_chat.*"] });
     // Phase 07.4 (07.4-01): Bots off also hides member connections and keychain use.
@@ -194,6 +204,8 @@ describe("Sandbox and Browser modules (Phase 07.8, D-09, D-12, P-05)", () => {
       "device.pair",
       "device.use",
       "device.full_access",
+      // Phase 07.22 (07.22-01): project creation, not a sandbox or browser grain.
+      "work_project.create",
     ]);
     expect(MODULE_CATALOG.ai_chats.patterns).toEqual(["ai_chat.*"]);
     expect(MODULE_CATALOG.bots.patterns).toEqual([
