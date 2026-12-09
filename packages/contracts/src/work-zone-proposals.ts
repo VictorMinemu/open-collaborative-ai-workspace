@@ -104,7 +104,7 @@ const Person = z.object({ id: Id, displayName: z.string().max(200) });
 
 /**
  * `GET /api/v1/approvals/:id` view of a `work_zone.start` proposal (UI-SPEC Surface 2, R8, R9). Only the requester (the
- * only decider) receives it. `mode` is the literal `default` ("Supervised"): the view cannot express any other.
+ * only decider) receives it. `mode` is the literal `default` ("Ask first"): the view cannot express any other.
  */
 export const WorkZoneProposalView = z.object({
   type: z.literal("work_zone_proposal"),
