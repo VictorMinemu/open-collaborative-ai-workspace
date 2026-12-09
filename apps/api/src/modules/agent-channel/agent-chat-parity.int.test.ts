@@ -22,6 +22,7 @@ import {
   invite,
   pairDevice,
 } from "../../testing-workzone";
+import { conversationAudience, isOneHumanDm } from "./memory-files";
 
 /**
  * 07.23-07 (D-02, D-16, AGS-02; research Q1 rows 16, 18-20, Q3): what makes a personal agent useful behaves in every
@@ -65,6 +66,8 @@ let su: pg.Client;
 let victor: TestClient;
 let sam: TestClient;
 let ana: TestClient;
+let anaId: string;
+let victorId: string;
 let orgId: string;
 let samId: string;
 let novaId: string;
@@ -214,8 +217,9 @@ beforeAll(async () => {
     }),
   );
   orgId = setup.organization.id;
+  victorId = setup.user.id;
   ({ client: sam, userId: samId } = await invite(stack, victor, "sam@example.test", "Sam Lee", "developer"));
-  ({ client: ana } = await invite(stack, victor, "ana@example.test", "Ana Gil", "developer"));
+  ({ client: ana, userId: anaId } = await invite(stack, victor, "ana@example.test", "Ana Gil", "developer"));
   await ok(victor.request("PUT", "/api/v1/bot-policy", { tasks: { maxRunning: 100 } }));
 
   const personal = await ok(sam.request("POST", "/api/v1/agents/personal", { name: "Nova" }));
@@ -504,5 +508,141 @@ describe("a Work Zone session started from an agent chat reports back into that 
       name: chat?.title,
       messageId: body.cardMessageId,
     });
+  });
+});
+
+// ---------------------------------------------------------------- Task 3: one memory across the agent's chats
+
+describe("the agent remembers across its chats: memory behaves in an agent chat as in the DM (D-02, ADR-0023)", () => {
+  const memory = (route: string, ev: Json, extra: Json) =>
+    cell(`/memory/${route}`, { eventId: ev.eventId, agentId: novaId, ...extra });
+
+  it("a C1 turn is offered exactly the DM turn's memory tools, flags and personal files", async () => {
+    const inChat = await turnIn(c1, "what do you remember?");
+    const inDm = await turnIn(dmId, "what do you remember?");
+    const memoryOf = (ev: Json) => ({
+      tools: (ev.turn.tools as string[]).filter((t) => t.startsWith("ocw_memory_")),
+      flags: Object.fromEntries(
+        Object.entries(ev.turn.toolFlags as Json).filter(([t]) => t.startsWith("ocw_memory_")),
+      ),
+      files: ev.turn.memoryFiles,
+    });
+    expect(memoryOf(inChat).tools).toEqual([
+      "ocw_memory_save",
+      "ocw_memory_list",
+      "ocw_memory_read",
+      "ocw_memory_write",
+      "ocw_memory_propose",
+    ]);
+    expect(memoryOf(inChat)).toEqual(memoryOf(inDm));
+  });
+
+  it("Nova writes its personal memory from C1 as from the DM, and reads the same file from C2 and from the DM", async () => {
+    const write = await memory("write", await turnIn(c1, "remember I like green tea"), {
+      scope: "personal",
+      path: "MEMORY.md",
+      mode: "append",
+      content: "- likes green tea",
+    });
+    expect(write.body).toEqual({ fileId: expect.any(String), version: expect.any(Number) });
+    const [rev] = await rowsOf(
+      "select author_kind, author_id, on_behalf_of_user_id, op from app.memory_file_revisions where file_id = $1 and version = $2",
+      [write.body?.fileId, write.body?.version],
+    );
+    expect(rev).toEqual({
+      author_kind: "agent",
+      author_id: novaId,
+      on_behalf_of_user_id: samId,
+      op: "append",
+    });
+
+    const fromC2 = await turnIn(c2, "what do I drink?");
+    const listed = await memory("list", fromC2, { scope: "personal" });
+    expect(((listed.body?.files ?? []) as Json[]).map((f) => f.path)).toContain("MEMORY.md");
+    const read = await memory("read", fromC2, { scope: "personal", path: "MEMORY.md" });
+    expect(read.body?.file?.content).toContain("- likes green tea");
+    // The shared memory reaches every chat's turn, the DM's too.
+    for (const ev of [fromC2, await turnIn(dmId, "and here?")]) {
+      expect(JSON.stringify(ev.turn.memoryFiles)).toContain("- likes green tea");
+    }
+  });
+
+  it("ocw_memory_save from C1 saves a note for Sam as from the DM", async () => {
+    const saved = await cell("/memories", {
+      eventId: (await turnIn(c1, "note that I prefer mornings")).eventId,
+      agentId: novaId,
+      text: "Sam prefers mornings",
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(saved.body).toMatchObject({ memoryId: expect.any(String), created: true });
+    const listed = await ok(sam.request("GET", `/api/v1/agents/${novaId}/memories`));
+    expect(JSON.stringify(listed.items)).toContain("Sam prefers mornings");
+  });
+
+  it("from C1 a shared write is own_scope_only and becomes a proposal, its card in C1; personal memory may be proposed there too", async () => {
+    const orgScope = ((await ok(sam.request("GET", "/api/v1/memory/scopes"))).scopes as Json[]).find(
+      (s) => s.kind === "org",
+    )?.id as string;
+    expect(orgScope).toEqual(expect.any(String));
+    const ev = await turnIn(c1, "share the launch date with everyone");
+    const shared = await memory("write", ev, {
+      scope: orgScope,
+      path: "launch.md",
+      mode: "replace",
+      content: "# Launch\nMarch 3\n",
+    });
+    expect(shared.body).toEqual({ refused: "own_scope_only" });
+    const proposed = await memory("propose", ev, {
+      scope: orgScope,
+      path: "launch.md",
+      op: "create",
+      content: "# Launch\nMarch 3\n",
+    });
+    expect(proposed.body).toMatchObject({ approvalId: expect.any(String) });
+    const [request] = await rowsOf("select card_message_id from app.approval_requests where id = $1", [
+      proposed.body?.approvalId,
+    ]);
+    const [card] = await rowsOf("select conversation_id, thread_id from app.messages where id = $1", [
+      request?.card_message_id,
+    ]);
+    expect(card).toEqual({ conversation_id: c1, thread_id: null });
+
+    const personal = await memory("propose", ev, {
+      scope: "personal",
+      path: "launch.md",
+      op: "create",
+      content: "# My launch notes\n",
+    });
+    expect(personal.body).toMatchObject({ approvalId: expect.any(String) });
+  });
+
+  it("only a private bot chat counts as one person's chat: a group DM and a channel never do (T-07.23-07-01)", async () => {
+    const group = (
+      await ok(
+        sam.request("POST", "/api/v1/dms", {
+          participants: [
+            { kind: "user", id: anaId },
+            { kind: "user", id: victorId },
+          ],
+        }),
+      )
+    ).id as string;
+    const channel = (
+      await ok(victor.request("POST", "/api/v1/channels", { name: "launch", visibility: "private" }))
+    ).id as string;
+    await ok(victor.request("POST", `/api/v1/channels/${channel}/members`, { kind: "user", id: samId }));
+    const facts = await core().db.withTenant({ organizationId: orgId, userId: null }, async (tx) => {
+      const of = async (id: string) => ({
+        oneHuman: await isOneHumanDm(tx, id, samId),
+        audience: await conversationAudience(tx, { conversationId: id }),
+      });
+      return { c1: await of(c1), dm: await of(dmId), group: await of(group), channel: await of(channel) };
+    });
+    expect(facts.c1).toEqual({ oneHuman: true, audience: { userIds: [samId], unbounded: false } });
+    expect(facts.dm).toEqual({ oneHuman: true, audience: { userIds: [samId], unbounded: false } });
+    expect(facts.group.oneHuman).toBe(false);
+    expect(facts.group.audience).toEqual({ userIds: [samId, anaId, victorId].sort(), unbounded: false });
+    expect(facts.channel.oneHuman).toBe(false);
+    expect(facts.channel.audience).toEqual({ userIds: [samId, victorId].sort(), unbounded: false });
   });
 });
