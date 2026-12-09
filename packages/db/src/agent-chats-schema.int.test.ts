@@ -264,6 +264,23 @@ async function errorCode(q: Q, fn: () => Promise<unknown>): Promise<string | nul
   }
 }
 
+/** Like `errorCode`, with the error's message (the member guard raises a fixed one). */
+async function failure(q: Q, fn: () => Promise<unknown>): Promise<{ code: string; message: string } | null> {
+  await q("savepoint probe");
+  try {
+    await fn();
+    await q("release savepoint probe");
+    return null;
+  } catch (err) {
+    await q("rollback to savepoint probe");
+    const e = err as { code?: string; message?: string };
+    return { code: e.code ?? "unknown", message: e.message ?? "" };
+  }
+}
+
+const GUARD_REFUSAL = { code: "23514", message: "agent_chat_members_fixed" };
+const AGENT_GUARD_REFUSAL = { code: "23514", message: "agent_chat_agent_mismatch" };
+
 describe("Agent section storage (07.23 D-02, D-05, D-07, D-08, D-09, D-13, D-15)", () => {
   it("creates agent_chats org-scoped, forced and under the tenant policy, keyed by its conversation", async () => {
     const res = await db.query(
@@ -569,5 +586,279 @@ describe("Agent section storage (07.23 D-02, D-05, D-07, D-08, D-09, D-13, D-15)
       expect(out.crossRead).toBe(0);
       expect(out.crossWrite).toBe("42501");
     }
+  });
+});
+
+describe("An agent chat is its owner's alone, with exactly its owner and its agent as members (07.23 D-02, Pitfall 4)", () => {
+  it("the owner reads, renames and archives their chat and reads its conversation", async () => {
+    const out = await asApp(ORG_A, U, async (q) => {
+      const renamed = await q(
+        "update app.agent_chats set title = 'Lisbon trip', title_source = 'user' where conversation_id = $1",
+        [A_.chat],
+      );
+      const archived = await q("update app.agent_chats set archived_at = now() where conversation_id = $1", [
+        A_.chat,
+      ]);
+      const chats = await q(
+        "select conversation_id, title, title_source, archived_at is not null as archived from app.agent_chats order by conversation_id",
+      );
+      const conv = await q("select id, kind from app.conversations where id = $1", [A_.chat]);
+      return {
+        renamed: renamed.rowCount,
+        archived: archived.rowCount,
+        chats: chats.rows,
+        conv: conv.rows,
+      };
+    });
+    expect(out.renamed).toBe(1);
+    expect(out.archived).toBe(1);
+    expect(out.chats).toEqual([
+      { conversation_id: A_.chat, title: "Lisbon trip", title_source: "user", archived: true },
+    ]);
+    expect(out.conv).toEqual([{ id: A_.chat, kind: "agent_chat" }]);
+  });
+
+  it("another member and an admin of the same organization see no agent chat row or agent_chat conversation of the owner and change nothing; every other kind stays visible to them", async () => {
+    for (const other of [V, W]) {
+      const out = await asApp(ORG_A, other, async (q) => {
+        const chats = await q("select count(*)::int as n from app.agent_chats where owner_user_id = $1", [U]);
+        const byId = await q("select id from app.conversations where id = any($1::uuid[])", [
+          [A_.chat, A_.spare],
+        ]);
+        const kinds = await q("select count(*)::int as n from app.conversations where kind = 'agent_chat'");
+        const chatUpdate = await q(
+          "update app.agent_chats set title = 'Mine now' where conversation_id = $1",
+          [A_.chat],
+        );
+        const convUpdate = await q("update app.conversations set name = 'Mine now' where id = $1", [A_.chat]);
+        const convDelete = await q("delete from app.conversations where id = $1", [A_.chat]);
+        // Every other kind is untouched by the backstop: the committed channel and DMs, and a group and an AI chat
+        // written (with RETURNING) in this transaction.
+        const group = randomUUID();
+        const ai = randomUUID();
+        const inserted = await q(
+          "insert into app.conversations (id, organization_id, kind, visibility, dm_key) values ($1, $2, 'group', 'private', $3), ($4, $2, 'ai_chat', 'private', null) returning id",
+          [group, ORG_A, `group:${group}`, ai],
+        );
+        const others = await q("select id from app.conversations where id = any($1::uuid[]) order by id", [
+          [A_.channel, A_.dmP, A_.dmT, A_.dmUV, group, ai],
+        ]);
+        return {
+          chats: chats.rows[0].n,
+          byId: byId.rows,
+          kinds: kinds.rows[0].n,
+          updates: [chatUpdate.rowCount, convUpdate.rowCount, convDelete.rowCount],
+          inserted: inserted.rowCount,
+          others: others.rows.length,
+        };
+      });
+      expect(out, other === V ? "member" : "admin").toEqual({
+        chats: 0,
+        byId: [],
+        kinds: 0,
+        updates: [0, 0, 0],
+        inserted: 2,
+        others: 6,
+      });
+    }
+    // Nothing changed for the owner.
+    const title = await db.query("select title from app.agent_chats where conversation_id = $1", [A_.chat]);
+    expect(title.rows).toEqual([{ title: "Trip to Lisbon" }]);
+  });
+
+  it("another member cannot write a chat row for the owner", async () => {
+    const code = await asApp(ORG_A, V, (q) => errorCode(q, () => q(CHAT, chat())));
+    expect(code).toBe("42501");
+  });
+
+  it("a user-less transaction (the cell, a job) reads and updates every agent chat and its conversation", async () => {
+    const out = await asApp(ORG_A, null, async (q) => {
+      const chats = await q("select conversation_id from app.agent_chats order by 1");
+      const convs = await q(
+        "select id from app.conversations where kind = 'agent_chat' and id = any($1::uuid[]) order by id",
+        [[A_.chat, A_.spare]],
+      );
+      const touched = await q(
+        "update app.agent_chats set last_activity_at = now() where conversation_id = $1",
+        [A_.chat],
+      );
+      const conv = await q("update app.conversations set name = null where id = $1", [A_.chat]);
+      return { chats: chats.rows, convs: convs.rows.length, touched: touched.rowCount, conv: conv.rowCount };
+    });
+    expect(out).toEqual({ chats: [{ conversation_id: A_.chat }], convs: 2, touched: 1, conv: 1 });
+  });
+
+  it("the member guard admits only the owner (user) and the chat's agent, for everyone; DM and channel members are unaffected", async () => {
+    // As the owner, in the order createAgentChat uses: conversation (pre-generated id, no RETURNING), chat row, members.
+    const created = await asApp(ORG_A, U, async (q) => {
+      const id = randomUUID();
+      await q(AGENT_CHAT_CONVERSATION, [id, ORG_A, U]);
+      await q(CHAT, chat({ conversation: id }));
+      await q(MEMBER, [id, ORG_A, "user", U, "owner"]);
+      await q(MEMBER, [id, ORG_A, "agent", A_.personal, "member"]);
+      const members = await q(
+        "select member_kind, member_id from app.conversation_members where conversation_id = $1 order by member_kind",
+        [id],
+      );
+      // The owner's read cursor and pin still move (an update of other columns never re-runs the guard's lookup).
+      const read = await q(
+        "update app.conversation_members set last_read_seq = 3, pinned_at = now() where conversation_id = $1 and member_kind = 'user'",
+        [id],
+      );
+      return { members: members.rows, read: read.rowCount };
+    });
+    expect(created).toEqual({
+      members: [
+        { member_kind: "agent", member_id: A_.personal },
+        { member_kind: "user", member_id: U },
+      ],
+      read: 1,
+    });
+    // A third person, another agent (even the owner's own), the owner as an agent or the agent as a user: refused, as
+    // the owner, as another member, user-less and as the migrator.
+    const intruders: Array<[string, string]> = [
+      ["user", V],
+      ["user", W],
+      ["agent", A_.personal2],
+      ["agent", A_.team],
+      ["agent", U],
+      ["user", A_.personal],
+    ];
+    for (const as of [U, V, null]) {
+      const out = await asApp(ORG_A, as, async (q) => {
+        const results = [];
+        for (const [kind, id] of intruders) {
+          results.push(await failure(q, () => q(MEMBER, [A_.chat, ORG_A, kind, id, "member"])));
+        }
+        // An existing member row cannot be turned into someone else.
+        results.push(
+          await failure(q, () =>
+            q(
+              "update app.conversation_members set member_id = $2 where conversation_id = $1 and member_kind = 'user'",
+              [A_.chat, V],
+            ),
+          ),
+        );
+        return results;
+      });
+      expect(out, String(as)).toEqual(intruders.map(() => GUARD_REFUSAL).concat(GUARD_REFUSAL));
+    }
+    await asMigrator(async (q) => {
+      const r = await failure(q, () => q(MEMBER, [A_.chat, ORG_A, "user", V, "member"]));
+      expect(r).toMatchObject(GUARD_REFUSAL);
+      // An agent_chat conversation without its chat row admits nobody.
+      const spare = await failure(q, () => q(MEMBER, [A_.spare, ORG_A, "user", U, "owner"]));
+      expect(spare).toMatchObject(GUARD_REFUSAL);
+    });
+    // Other kinds are unaffected: a third member joins a DM row and a channel as before.
+    await asApp(ORG_A, null, async (q) => {
+      await q(MEMBER, [A_.dmUV, ORG_A, "user", W, "member"]);
+      await q(MEMBER, [A_.channel, ORG_A, "agent", A_.team, "member"]);
+      await q(MEMBER, [A_.channel, ORG_A, "user", W, "member"]);
+    });
+  });
+
+  it("an agent chat names a live personal agent of its owner and a DM of the two or an agent_chat conversation; its identity never changes", async () => {
+    const bad = await asApp(ORG_A, null, async (q) => {
+      const fresh = async () => {
+        const id = randomUUID();
+        await q(AGENT_CHAT_CONVERSATION, [id, ORG_A, U]);
+        return id;
+      };
+      return [
+        // Another person's agent, a team bot, a deleted agent.
+        await failure(q, async () => q(CHAT, chat({ conversation: await fresh(), owner: V }))),
+        await failure(q, async () => q(CHAT, chat({ conversation: await fresh(), agent: A_.team }))),
+        await failure(q, async () => q(CHAT, chat({ conversation: await fresh(), agent: A_.deleted }))),
+        // A channel, a DM between people, another agent's DM.
+        await failure(q, () => q(CHAT, chat({ conversation: A_.channel }))),
+        await failure(q, () => q(CHAT, chat({ conversation: A_.dmUV, originKind: "dm" }))),
+        await failure(q, () => q(CHAT, chat({ conversation: A_.dmT, originKind: "dm" }))),
+        await failure(q, () =>
+          q(CHAT, chat({ conversation: A_.dmP, agent: A_.personal2, originKind: "dm" })),
+        ),
+        // The agent, owner or conversation of an existing chat.
+        await failure(q, () =>
+          q("update app.agent_chats set agent_id = $2 where conversation_id = $1", [A_.chat, A_.personal2]),
+        ),
+        await failure(q, () =>
+          q("update app.agent_chats set owner_user_id = $2 where conversation_id = $1", [A_.chat, V]),
+        ),
+        await failure(q, () =>
+          q("update app.agent_chats set conversation_id = $2 where conversation_id = $1", [
+            A_.chat,
+            A_.spare,
+          ]),
+        ),
+      ];
+    });
+    for (const r of bad) expect(r).toMatchObject(AGENT_GUARD_REFUSAL);
+    // The personal agent's own DM with its owner is accepted (the backfill's shape).
+    await asApp(ORG_A, U, async (q) => {
+      await q(
+        CHAT,
+        chat({
+          conversation: A_.dmP,
+          title: "First chat",
+          titleSource: "auto",
+          emoji: "chat",
+          originKind: "dm",
+        }),
+      );
+    });
+  });
+
+  it("creation order: a RETURNING on the agent_chat conversation insert is refused for a user (the row is not visible before its chat row), accepted user-less", async () => {
+    const asOwner = await asApp(ORG_A, U, (q) =>
+      errorCode(q, () => q(`${AGENT_CHAT_CONVERSATION} returning id`, [randomUUID(), ORG_A, U])),
+    );
+    expect(asOwner).toBe("42501");
+    const userLess = await asApp(ORG_A, null, async (q) => {
+      const id = randomUUID();
+      return (await q(`${AGENT_CHAT_CONVERSATION} returning id`, [id, ORG_A, U])).rows[0]?.id === id;
+    });
+    expect(userLess).toBe(true);
+  });
+
+  it("the app role cannot truncate agent chats", async () => {
+    const code = await asApp(ORG_A, null, (q) => errorCode(q, () => q("truncate app.agent_chats")));
+    expect(code).toBe("42501");
+  });
+
+  it("post-migrate installs the two RESTRICTIVE owner backstops and the SECURITY DEFINER guards", async () => {
+    const policies = await db.query(
+      "select tablename, policyname, permissive, cmd from pg_policies where schemaname = 'app' and policyname in ('agent_chats_owner_backstop', 'conversations_agent_chat_owner_backstop') order by policyname",
+    );
+    expect(policies.rows).toEqual([
+      {
+        tablename: "agent_chats",
+        policyname: "agent_chats_owner_backstop",
+        permissive: "RESTRICTIVE",
+        cmd: "ALL",
+      },
+      {
+        tablename: "conversations",
+        policyname: "conversations_agent_chat_owner_backstop",
+        permissive: "RESTRICTIVE",
+        cmd: "SELECT",
+      },
+    ]);
+    const fns = await db.query(
+      "select p.proname, p.prosecdef, r.rolname as owner, p.proconfig from pg_proc p join pg_roles r on r.oid = p.proowner join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'app' and p.proname in ('agent_chat_members_guard', 'agent_chat_agent_guard') order by 1",
+    );
+    expect(fns.rows).toEqual([
+      {
+        proname: "agent_chat_agent_guard",
+        prosecdef: true,
+        owner: "ocw_migrator",
+        proconfig: ["search_path=pg_catalog, pg_temp"],
+      },
+      {
+        proname: "agent_chat_members_guard",
+        prosecdef: true,
+        owner: "ocw_migrator",
+        proconfig: ["search_path=pg_catalog, pg_temp"],
+      },
+    ]);
   });
 });
