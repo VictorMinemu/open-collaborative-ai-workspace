@@ -395,8 +395,10 @@ describe("Task 2: the owner renames, picks an emoji, pins, archives and marks ev
   });
 
   it("an emoji from the closed list is stored and leaves the title source alone; any other is 400", async () => {
+    // c1 has had its first exchange, so the titler (07.23-17) may already have settled its title: compare, not assume.
+    const before = (await rowOf(botB, c1))?.titleSource;
     const res = await ok(patch(sam, c1, { emoji: "money" }));
-    expect(res).toMatchObject({ id: c1, emoji: "money", titleSource: "pending" });
+    expect(res).toMatchObject({ id: c1, emoji: "money", titleSource: before });
     expect((await patch(sam, c1, { emoji: "pig" })).status).toBe(400);
     expect((await patch(sam, c1, { emoji: "💰" })).status).toBe(400);
     expect((await rowOf(botB, c1))?.emoji).toBe("money");

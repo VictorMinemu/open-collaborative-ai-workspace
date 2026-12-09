@@ -219,12 +219,22 @@ export function isTitleRequest(instructionTexts) {
   return instructionTexts.some((t) => typeof t === "string" && TITLE_REQUEST_RE.test(t));
 }
 
-/** The reply to a title request: `[[title:<text>]]` verbatim, else `Title: <first three words>`. */
-export function titleReply(userText) {
+/** An agent chat title request (07.23-17, D-04): the instructions also ask for an emoji key from a closed list. */
+const AGENT_CHAT_TITLE_RE = /\bemoji key\b/iu;
+const FORCED_EMOJI_RE = /\[\[title-emoji:([a-z_]+)\]\]/u;
+
+/**
+ * The reply to a title request: `[[title:<text>]]` verbatim, else `Title: <first three words>` (AI chats). When the
+ * instructions ask for an emoji key (agent chats, 07.23-17) the reply is `<key> <first three words>` instead: `rocket`,
+ * or the key a `[[title-emoji:<key>]]` directive in the user text forces.
+ */
+export function titleReply(userText, instructionTexts = []) {
   const forced = FORCED_TITLE_RE.exec(userText);
   if (forced) return (forced[1] ?? "").trim();
   const inner = REQUEST_BLOCK_RE.exec(userText)?.[1] ?? userText;
   const words = withoutDirectives(inner).split(" ").filter(Boolean).slice(0, 3);
+  const agentChat = instructionTexts.some((t) => typeof t === "string" && AGENT_CHAT_TITLE_RE.test(t));
+  if (agentChat) return `${FORCED_EMOJI_RE.exec(userText)?.[1] ?? "rocket"} ${words.join(" ")}`;
   return `Title: ${words.join(" ")}`;
 }
 
@@ -539,7 +549,11 @@ export async function handleResponses(req, res, body, ctx = {}) {
     partCount(user, "input_file"),
   )}`;
   const citation = search ? ` ([example.com](${search.url}))` : "";
-  const reply = toolStep ? toolStep.reply : title ? titleReply(userText) : `${echo}${citation}`;
+  const reply = toolStep
+    ? toolStep.reply
+    : title
+      ? titleReply(userText, responsesInstructions(body))
+      : `${echo}${citation}`;
   // `[[slow:N]]`: the same slow stream, paced over about N seconds.
   const slowSecs = Number(directives.map((d) => /^slow:(\d{1,2})$/u.exec(d)?.[1]).find(Boolean) ?? 0);
   const slowInterval =

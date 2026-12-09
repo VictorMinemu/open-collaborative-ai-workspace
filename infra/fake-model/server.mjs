@@ -24,6 +24,8 @@
 //
 // Title requests (05-10, fake-responses.mjs `titleReply`): a system/developer message (chat completions) or `system`
 // (Anthropic) asking for a "short title" answers `Title: <first three words of the user text>` ([[title:<text>]] forces it).
+// Agent chat titles (07.23-17): when those instructions also ask for an "emoji key", the answer is
+// `rocket <first three words>` instead ([[title-emoji:<key>]] in the user text forces the key).
 //
 // Attributed prompts (06-03, attribution.mjs): a system/developer message (chat completions) or `system` (Anthropic)
 // carrying a `<participants>` roster, with a `<turn_context>` in the last user message, answers
@@ -609,7 +611,7 @@ function anthropicModels() {
 /** The title reply when the instructions ask for a short title (05-10), else null. */
 function titleOf(instructionTexts, lastUserText) {
   if (!fakeResponses?.isTitleRequest(instructionTexts)) return null;
-  return fakeResponses.titleReply(lastUserText);
+  return fakeResponses.titleReply(lastUserText, instructionTexts);
 }
 
 /** The attributed reply of a multiplayer AI chat prompt (06-03, P-06), else null. */

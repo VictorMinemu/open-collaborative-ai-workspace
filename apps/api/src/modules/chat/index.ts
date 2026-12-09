@@ -730,7 +730,11 @@ export function createChatModule(core: Core): ApiModule {
     if (result.created) {
       // Phase 07.23 (D-02): the agent's post moves its chat's activity (and brings an archived chat back).
       if (isPrivateBotChat(conv.kind)) {
-        await touchAgentChat(tx, deps, { conversationId: conv.id, by: "agent", messageId: result.row.id });
+        await touchAgentChat(
+          tx,
+          { ...deps, chatEvents: core.chatEvents },
+          { conversationId: conv.id, by: "agent", messageId: result.row.id },
+        );
       }
       // Observers (notifications) in the same transaction; a bot is never a recipient, only an actor.
       await core.chatEvents.messagePosted(tx, {
