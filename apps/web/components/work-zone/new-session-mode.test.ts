@@ -20,7 +20,7 @@ const prefs = (p: Partial<WorkZoneUserPreferences>): WorkZoneUserPreferences => 
 });
 
 describe("resolveStartMode", () => {
-  it("opens on Supervised while the preferences load or after a failed load, and records nothing", () => {
+  it("opens on Ask first while the preferences load or after a failed load, and records nothing", () => {
     expect(
       resolveStartMode({ prefs: undefined, picked: null, options: opts(ALL), optionsFinal: true }),
     ).toEqual({
@@ -63,14 +63,14 @@ describe("resolveStartMode", () => {
     const options = opts(["default", "acceptEdits", "auto", "plan"]);
     expect(resolveStartMode({ prefs: p, picked: null, options, optionsFinal: true })).toEqual({
       mode: "auto",
-      note: "Full access isn't available here, so this session starts in Auto.",
+      note: "Full access isn't available here, so this session starts in Automatic.",
       remember: false,
     });
   });
 
-  it("keeps the preference out until the device's controls load (or after they fail): Supervised, nothing recorded", () => {
+  it("keeps the preference out until the device's controls load (or after they fail): Ask first, nothing recorded", () => {
     // Review WR-03: before the catalog is known the dialog lists the legacy modes as available; trusting them would
-    // send a preference the device may refuse, or lower Full access to Auto-accept edits with no note.
+    // send a preference the device may refuse, or lower Full access to Edit without asking with no note.
     const legacy = opts(["default", "acceptEdits", "plan"], ["default", "acceptEdits", "plan"]);
     for (const defaultPermissionMode of ["acceptEdits", "plan", "auto", "fullAccess"] as const) {
       const p = prefs({ defaultPermissionMode, rememberLastMode: false });
@@ -96,12 +96,12 @@ describe("resolveStartMode", () => {
     const options = opts(["default", "acceptEdits", "plan"], ["default", "acceptEdits", "plan"]);
     expect(resolveStartMode({ prefs: p, picked: null, options, optionsFinal: true })).toEqual({
       mode: "acceptEdits",
-      note: "Auto isn't available here, so this session starts in Auto-accept edits.",
+      note: "Automatic isn't available here, so this session starts in Edit without asking.",
       remember: false,
     });
   });
 
-  it("takes Plan under Supervised, and the first available option when nothing ranks under the preference", () => {
+  it("takes Plan only under Ask first, and the first available option when nothing ranks under the preference", () => {
     const sup = prefs({ defaultPermissionMode: "default", rememberLastMode: false });
     const r1 = resolveStartMode({
       prefs: sup,
@@ -110,7 +110,7 @@ describe("resolveStartMode", () => {
       optionsFinal: true,
     });
     expect(r1.mode).toBe("plan");
-    expect(r1.note).toBe("Supervised isn't available here, so this session starts in Plan.");
+    expect(r1.note).toBe("Ask first isn't available here, so this session starts in Plan only.");
     expect(r1.remember).toBe(false);
 
     const plan = prefs({ defaultPermissionMode: "plan", rememberLastMode: false });
@@ -121,7 +121,7 @@ describe("resolveStartMode", () => {
       optionsFinal: true,
     });
     expect(r2.mode).toBe("acceptEdits");
-    expect(r2.note).toBe("Plan isn't available here, so this session starts in Auto-accept edits.");
+    expect(r2.note).toBe("Plan only isn't available here, so this session starts in Edit without asking.");
     expect(r2.remember).toBe(false);
   });
 
@@ -149,7 +149,7 @@ describe("resolveStartMode", () => {
     ).toEqual({ mode: "auto", note: null, remember: true });
   });
 
-  it("falls back to Supervised, recording nothing, when nothing is available or there is no option at all", () => {
+  it("falls back to Ask first, recording nothing, when nothing is available or there is no option at all", () => {
     const p = prefs({ defaultPermissionMode: "auto", rememberLastMode: false });
     expect(resolveStartMode({ prefs: p, picked: null, options: opts([]), optionsFinal: true })).toEqual({
       mode: "default",
@@ -193,7 +193,7 @@ describe("keptPick (review IN-05)", () => {
 describe("startModeNote", () => {
   it("names both modes with the composer's labels", () => {
     expect(startModeNote("plan", "default")).toBe(
-      "Plan isn't available here, so this session starts in Supervised.",
+      "Plan only isn't available here, so this session starts in Ask first.",
     );
   });
 });

@@ -123,7 +123,7 @@ export function ReasoningMenu({
         className="w-[min(16.5rem,calc(100vw-1.5rem))]"
       >
         {efforts.length > 0 ? (
-          <SurfaceSection title="Reasoning">
+          <SurfaceSection title="How hard to think">
             {defaultIsListed ? null : (
               <SurfaceOption
                 data-testid="reasoning-option"
