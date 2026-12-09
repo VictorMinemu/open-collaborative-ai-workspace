@@ -25,6 +25,8 @@ import {
   type OpenClawPort,
   type TurnRun,
 } from "./bridge.js";
+import { createMemoryCursorStore } from "./cursor-store.js";
+import { runEventStream } from "./event-stream.js";
 import { AGENT_DB_IDENTITY_ERRORS, type GatewayHeal } from "./gateway-heal.js";
 import type { MappedMention } from "./mention-mapper.js";
 import { type FakeAgentChannelApi, startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
@@ -462,5 +464,99 @@ describe("Task 2 (D-17, R7): a stopped turn ends silently as stopped; every turn
     expect(api.typing.length).toBeGreaterThanOrEqual(3);
     expect(api.typing.every((t) => t.eventId === "evt-1")).toBe(true);
     expect(api.typing.at(-1)?.typing).toBe(false);
+  });
+});
+
+describe("Task 3 (D-17, Pitfall 3): the stop frame reaches the running turn, only for a bot of this cell", () => {
+  const STOP = "agent.turn_stop.v1";
+  const stopFrame = (seq: number, data: unknown) => ({ type: STOP, seq, data });
+
+  it("the bridge names agent.turn_stop.v1 as its one control type", async () => {
+    const b = await bridge();
+    expect([...b.controlTypes]).toEqual([STOP]);
+  });
+
+  it("a stop for a running turn of a bot of this cell aborts it (on the fast path and through handleFrame alike)", async () => {
+    const b = await bridge();
+    const t1 = turn(b, 1);
+    const t2 = turn(b, 2);
+    const e1 = await runOf("evt-1");
+    const e2 = await runOf("evt-2");
+    await b.handleControl(stopFrame(50, { eventId: "evt-1", agentId: BEL.id }));
+    expect(e1.signal.aborted).toBe(true);
+    expect(e2.signal.aborted).toBe(false);
+    await b.handleFrame(stopFrame(51, { eventId: "evt-2", agentId: BEL.id }));
+    expect(e2.signal.aborted).toBe(true);
+    await Promise.all([t1, t2]);
+    expect(api.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([
+      ["evt-1", "stopped"],
+      ["evt-2", "stopped"],
+    ]);
+  });
+
+  it("an unknown bot is logged by id and ignored; a stop naming another bot than the turn's, an unknown turn or a malformed payload changes nothing", async () => {
+    api.agents = [structuredClone(BEL), { ...structuredClone(BEL), id: "agent-cy", handle: "cy" }];
+    const b = await bridge();
+    const t1 = turn(b, 1);
+    const e1 = await runOf("evt-1");
+    await b.handleControl(stopFrame(50, { eventId: "evt-1", agentId: "agent-nobody" }));
+    await b.handleControl(stopFrame(51, { eventId: "evt-1", agentId: "agent-cy" }));
+    await b.handleControl(stopFrame(52, { eventId: "evt-unknown", agentId: BEL.id }));
+    expect(e1.signal.aborted).toBe(false);
+    // A well-formed stop for the turn's own bot (a field the mirror does not know is ignored, never logged).
+    await b.handleControl(stopFrame(53, { eventId: "evt-1", agentId: BEL.id, note: "SECRET" }));
+    expect(e1.signal.aborted).toBe(true);
+    await t1;
+    const t2 = turn(b, 2);
+    const e2 = await runOf("evt-2");
+    await b.handleControl(stopFrame(54, { eventId: "evt-2" }));
+    await b.handleControl(stopFrame(55, { eventId: 7, agentId: BEL.id }));
+    await b.handleControl(stopFrame(56, null));
+    expect(e2.signal.aborted).toBe(false);
+    await e2.finish(["Still here."]);
+    await t2;
+
+    expect(logs).toContain(`seq=50: ${STOP} for unknown agent agent-nobody; ignored`);
+    const invalid = logs.filter((l) => l.startsWith("seq=54:") || l.startsWith("seq=55:") || l.startsWith("seq=56:"));
+    expect(invalid).toHaveLength(3);
+    expect(invalid.every((l) => l.includes(`invalid ${STOP} payload; skipped`))).toBe(true);
+    expect(logs.join("\n")).not.toContain("SECRET");
+    expect(api.messages.map((m) => [m.eventId, m.text])).toEqual([["evt-2", "Still here."]]);
+  });
+
+  it("through the stream with 8 turns running and a 9th queued, a stop ends its turn at once and the 9th takes the slot", async () => {
+    const b = await bridge();
+    const cursor = createMemoryCursorStore({ topic: api.topic, seq: 0 });
+    const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
+    const stream = runEventStream({
+      wsUrl: () => client.wsUrl(),
+      authHeader: () => client.authHeader(),
+      topic: api.topic,
+      cursor,
+      baseline: async () => 0,
+      onEvent: (f) => b.handleFrame(f),
+      controlTypes: b.controlTypes,
+      onControl: (f) => b.handleControl(f),
+      signal: account.signal,
+      backoff: { baseMs: 5, maxMs: 10 },
+      heartbeatMs: 1_000,
+    }).catch(() => undefined);
+    started.push(stream);
+    await api.waitFor(() => api.openSockets() === 1);
+    for (let n = 1; n <= 9; n++) api.publish("agent.mention.v1", mention(n));
+    await api.waitFor(() => port.runs.length === 8);
+    api.publish(STOP, { eventId: "evt-3", agentId: BEL.id }); // seq 10
+
+    await api.waitFor(() => api.turnsDone.some((d) => d.eventId === "evt-3"), 2_000);
+    expect(api.turnsDone.find((d) => d.eventId === "evt-3")?.outcome).toBe("stopped");
+    const e9 = await runOf("evt-9");
+    expect(port.runs.filter((r) => r.signal.aborted).map((r) => r.mention.eventId)).toEqual(["evt-3"]);
+
+    for (const r of port.runs) if (!r.signal.aborted) await r.finish([`Reply ${r.mention.eventId}.`]);
+    expect(e9.signal.aborted).toBe(false);
+    await api.waitFor(() => cursor.current() === 10);
+    expect(api.messages.map((m) => m.eventId).sort()).toEqual(
+      ["evt-1", "evt-2", "evt-4", "evt-5", "evt-6", "evt-7", "evt-8", "evt-9"].sort(),
+    );
   });
 });
