@@ -16,6 +16,7 @@ import {
   CircleDot,
   type LucideIcon,
   MailOpen,
+  NotebookPen,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
@@ -55,6 +56,7 @@ export type AgentChatMenuItemId =
   | "unread"
   | "pin-right"
   | "archive"
+  | "memory"
   | "settings";
 
 /** One row of the menu, as the header and the list row both render it. */
@@ -74,6 +76,11 @@ export interface AgentChatMenuActions {
   emoji: () => void;
   toggleUnread: () => void;
   toggleArchive: () => void;
+  /**
+   * What the agent remembers about the owner, as a row (the header below 1024 px, where the Memory button does not
+   * show): the DM's Memory button stays reachable on a phone (UI-SPEC § 5.4).
+   */
+  memory?: () => void;
   settings?: () => void;
   /** Pin to the right as a row (the header below 768, plan 30); `pinned`: the chat is the dock's item. */
   pinRight?: { pinned: boolean; toggle: () => void };
@@ -82,7 +89,7 @@ export interface AgentChatMenuActions {
 /**
  * The rows in the contract's order: Pin to top / Unpin from top, Rename, Change emoji, Mark as unread / Mark as read,
  * (below 768, where the header has no room for its button) Pin to the right / Unpin from the right, — Archive /
- * Unarchive, — Agent settings.
+ * Unarchive, — (below 1024, where the header has no Memory button) Memory, Agent settings.
  */
 export function agentChatMenuItems(
   chat: Pick<AgentChatSummary, "pinnedAt" | "unread" | "archived">,
@@ -124,13 +131,22 @@ export function agentChatMenuItems(
     onSelect: actions.toggleArchive,
     separatorBefore: true,
   });
+  if (actions.memory) {
+    items.push({
+      id: "memory",
+      label: "Memory",
+      icon: NotebookPen,
+      onSelect: actions.memory,
+      separatorBefore: true,
+    });
+  }
   if (actions.settings) {
     items.push({
       id: "settings",
       label: "Agent settings",
       icon: Settings2,
       onSelect: actions.settings,
-      separatorBefore: true,
+      separatorBefore: !actions.memory,
     });
   }
   return items;
@@ -306,6 +322,8 @@ export async function markAgentChatReadToEnd(
 export interface AgentChatMenuHandlers {
   onRename: () => void;
   onEmoji: () => void;
+  /** Offers Memory as a row (the header below 1024 px, where its button does not show). */
+  onMemory?: (() => void) | undefined;
   /** Offers Agent settings (the header). */
   onSettings?: (() => void) | undefined;
   /** Offers Pin to the right as a row (the header below 768; never the row menu or the window). */
@@ -334,6 +352,7 @@ export function useAgentChatMenuItems(chat: AgentChatSummary, handlers: AgentCha
     emoji: handlers.onEmoji,
     toggleUnread: () => void actions.toggleUnread(),
     toggleArchive: () => void actions.toggleArchive(),
+    ...(handlers.onMemory ? { memory: handlers.onMemory } : {}),
     ...(handlers.onSettings ? { settings: handlers.onSettings } : {}),
     ...(handlers.pinRight ? { pinRight: handlers.pinRight } : {}),
   });
