@@ -25,7 +25,7 @@ import { ADMIN } from "./env";
  * ADR-0051) end to end on the real API, web and local-runtime daemon in fake-runtime mode, at 1440 and 390, light and
  * dark. Stella (a developer, this spec's own actor) owns a device whose fake runtime announces steer and holds each turn
  * (`OCW_RUNTIME_FAKE_HOLD_FILE`) until the spec releases it:
- * - while her first prompt runs (Auto-accept edits, so no approval interrupts), she queues a second and a third; the
+ * - while her first prompt runs (Edit without asking, so no approval interrupts), she queues a second and a third; the
  *   Queue offers **Steer** on both, its tooltip names the shortcut; the panel passes axe in both themes, names every
  *   control, never scrolls sideways and keeps the Steer controls (queue and composer) at 44 px on phones;
  * - Steer on the second: it leaves the queue and its bubble (Steer received mark, 07.13.1.1.6) appears inside the running turn, and the API

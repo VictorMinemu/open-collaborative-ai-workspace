@@ -1,11 +1,20 @@
 import { expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import {
+  openNewSession,
+  pickAgentModel,
+  pickFolder,
+  pickMode,
+  startSession,
+  typeFirstPrompt,
+} from "../support/new-session";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, shot } from "./env";
 
 /**
  * Shared devices (Phase 03.2 Plan 05, D-05, D-06, WZC-05) with the REAL daemon in fake-runtime mode: the owner
- * shares a device with Sam capped at Auto-accept edits from Settings › Devices; Sam starts a session on it with
+ * shares a device with Sam capped at Edit without asking from Settings › Devices (a new grant starts on Ask first);
+ * Sam starts a session on it (New session through `support/new-session.ts`, 07.22) with
  * no acceptance step and gets the first assistant message; the owner removes Sam and Sam's session stops. Device
  * cards say whose subscription runs the sessions and show the device's Full access opt-in read-only.
  */
@@ -47,7 +56,7 @@ test("Shared devices: the owner shares with Sam at a cap, Sam starts a session, 
   try {
     device = await startFakeDevice(adminApi, { name: deviceName, projectName: `shared-${tag}` });
 
-    // ---- the owner adds Sam under "Specific people and teams" and caps them at Auto-accept edits
+    // ---- the owner adds Sam under "Specific people and teams" and caps them at Edit without asking
     await signIn(page);
     await page.goto("/settings/devices");
     const card = page.getByTestId("device-card").filter({ hasText: deviceName });
@@ -57,15 +66,17 @@ test("Shared devices: the owner shares with Sam at a cap, Sam starts a session, 
     await expect(sharing.getByTestId("share-everyone")).toBeVisible();
     await sharing.getByTestId("add-grant").click();
     const dialog = page.getByTestId("add-grant-dialog");
+    // The dialog says where a new grant starts (07.22 D-11 words).
+    await expect(dialog).toContainText("They start on Ask first.");
     await dialog.getByTestId("add-grant-search").fill("Sam");
     await dialog.locator(`[data-testid="grant-option"][data-principal-id="${samId}"]`).click();
     await expect(dialog).toBeHidden();
     const row = sharing.locator(`[data-testid="grant-row"][data-principal-id="${samId}"]`);
     await expect(row).toContainText(SAM.name);
-    await expect(row.getByTestId("grant-mode")).toContainText("Supervised");
+    await expect(row.getByTestId("grant-mode")).toContainText("Ask first");
     await row.getByTestId("grant-mode").click();
-    await page.getByRole("option", { name: /Auto-accept edits/ }).click();
-    await expect(row.getByTestId("grant-mode")).toContainText("Auto-accept edits", { timeout: 10_000 });
+    await page.getByRole("option", { name: /Edit without asking/ }).click();
+    await expect(row.getByTestId("grant-mode")).toContainText("Edit without asking", { timeout: 10_000 });
     const grants = (await (await adminApi.get(`/api/v1/devices/${device.deviceId}/grants`)).json()) as {
       grants: Array<{ principalId: string; maxMode: string }>;
     };
@@ -105,21 +116,12 @@ test("Shared devices: the owner shares with Sam at a cap, Sam starts a session, 
       `Claude Code runs on ${ADMIN.name}'s Claude login`,
     );
     await expect(samCard.getByTestId("device-sharing")).toHaveCount(0);
-    await sam.page.goto(`${BASE_URL}/work-zone`);
-    await sam.page.getByTestId("new-session").click();
-    const start = sam.page.getByTestId("new-session-dialog");
-    await expect(start).toBeVisible();
-    await start
-      .getByTestId("project-option")
-      .filter({ hasText: `shared-${tag}` })
-      .click();
-    await start.getByTestId("runtime-claude-code").click();
-    await start.getByTestId("new-session-settings-toggle").click();
-    await start.getByTestId("mode-acceptEdits").click();
-    await start.getByTestId("first-prompt").fill("Add a short CONTRIBUTING guide for new teammates");
-    await start.getByTestId("start-session").click();
-    await expect(sam.page).toHaveURL(/\/work-zone\/[0-9a-f-]{36}$/, { timeout: 15_000 });
-    sessionId = sam.page.url().split("/").pop()!;
+    await openNewSession(sam.page);
+    await pickFolder(sam.page, `shared-${tag}`);
+    await pickAgentModel(sam.page, "claude-code");
+    await pickMode(sam.page, "Edit without asking");
+    await typeFirstPrompt(sam.page, "Add a short CONTRIBUTING guide for new teammates");
+    sessionId = await startSession(sam.page);
     await expect(sam.page.getByTestId("assistant-message").first()).toContainText("I'll start by reading", {
       timeout: 30_000,
     });

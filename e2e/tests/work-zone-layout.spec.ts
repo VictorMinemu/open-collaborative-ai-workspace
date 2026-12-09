@@ -109,7 +109,7 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
       )
       .toBe(12);
 
-    // ---- the live session: Supervised, so the fake asks before writing; held in "Working" until the spec has seen it
+    // ---- the live session: Ask first, so the fake asks before writing; held in "Working" until the spec has seen it
     device = await startFakeDevice(adminApi, {
       name: `E2E Layout ${tag}`,
       projectName: `layout-${tag}`,

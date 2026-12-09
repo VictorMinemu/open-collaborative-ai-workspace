@@ -2,6 +2,7 @@ import { type Browser, type BrowserContext, expect, type Page, test } from "@pla
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { expectNoSidewaysScroll, expectTouchTargets, unnamedControls } from "../support/layout";
+import { openNewSession } from "../support/new-session";
 import { pollPairingToken, startPairing } from "../support/pairing";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, API_URL, shot } from "./env";
@@ -13,7 +14,8 @@ import { ADMIN, API_URL, shot } from "./env";
  * - from the link the server printed (`?pair=CODE`): compare the code, rename, Approve, "Device connected";
  * - from Add a device › Server: the install command for this workspace, `ocw-runtime setup`, the code field;
  * - Deny, an unknown code, and a signed-out member who keeps the code through sign-in;
- * - New session's "Run sessions on a server" link to Add a device › Server (owner feedback 2026-10-29).
+ * - Add a device › Server one click from Settings › Devices; New session, since 07.22 a prompt and a row of chips
+ *   (UI-SPEC § 1, D-12), carries no server link and no console step.
  * Every state passes axe (no serious issue), names every control, never scrolls sideways and keeps 44 px targets below
  * 1024, on both projects (1440 and 390) and in light and dark; screenshots go to OCW_E2E_SCREENSHOT_DIR.
  */
@@ -241,7 +243,9 @@ test("a signed-out member keeps the code through sign-in", async ({ browser }, i
   }
 });
 
-test("New session points to Add a device › Server", async ({ browser }, info) => {
+test("Add a device › Server is one click from Settings › Devices; New session carries no console step", async ({
+  browser,
+}, info) => {
   test.setTimeout(120_000);
   const tag = tagOf(info.project.name);
   const admin = await apiAs(ADMIN);
@@ -252,22 +256,27 @@ test("New session points to Add a device › Server", async ({ browser }, info) 
     const owner = await openAs(browser, ADMIN, info.project.name);
     contexts.push(owner.context);
     const page = owner.page;
-    await page.goto(`${BASE_URL}/work-zone`);
-    await page.getByTestId("new-session").click();
-    const dialog = page.getByTestId("new-session-dialog");
-    const link = dialog.getByTestId("new-session-add-server");
-    await expect(link).toHaveText("Run sessions on a server");
-    await expect(link).toHaveAttribute("href", "/settings/devices?add=server");
-    await link.scrollIntoViewIfNeeded();
+    // 07.22 (UI-SPEC § 1, D-12): New session leads with the task; the way to a server lives in Settings › Devices.
+    const dialog = await openNewSession(page);
+    await expect(dialog.getByTestId("new-session-add-server")).toHaveCount(0);
+    await expect(dialog.getByText(/ocw-runtime/)).toHaveCount(0);
     await expectNoSeriousA11y(page, '[data-testid="new-session-dialog"]');
-    await expectTouchTargets(page, link);
-    await bothThemes(page, `headless-new-session-link-${tag}`);
-    await link.click();
-    await expect(page).toHaveURL(`${BASE_URL}/settings/devices?add=server`);
-    await expect(page.getByTestId("add-device-dialog").getByTestId("add-device-tab-server")).toHaveAttribute(
-      "aria-selected",
-      "true",
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+
+    await page.goto(`${BASE_URL}/settings/devices`);
+    const addDevice = page.getByTestId("add-device");
+    await expectTouchTargets(page, addDevice);
+    await addDevice.click();
+    const add = page.getByTestId("add-device-dialog");
+    await add.getByTestId("add-device-tab-server").click();
+    await expect(add.getByTestId("add-device-tab-server")).toHaveAttribute("aria-selected", "true");
+    await expect(add.getByTestId("server-install-command")).toContainText(
+      `curl -fsSL ${API_URL}/api/v1/runtime/install.sh | sh`,
     );
+    await expect(add.getByTestId("server-setup-command")).toContainText("ocw-runtime setup");
+    await checkState(page, '[data-testid="add-device-dialog"]');
+    await bothThemes(page, `headless-add-server-from-devices-${tag}`);
   } finally {
     for (const c of contexts) await c.close().catch(() => undefined);
     const id = device?.deviceId;

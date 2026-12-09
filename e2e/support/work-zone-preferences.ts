@@ -22,12 +22,6 @@ export async function opensOnAskFirst(api: APIRequestContext): Promise<void> {
   await put(api, { defaultPermissionMode: "default", rememberLastMode: false });
 }
 
-/**
- * The name from before 07.22's plain words, kept for the specs plan 33 still moves (headless server, session
- * visibility). New code uses `opensOnAskFirst`.
- */
-export const opensOnSupervised = opensOnAskFirst;
-
 /** The shipped defaults (`DEFAULT_WORK_ZONE_USER_PREFERENCES`): Ask first, remembering on. */
 export async function restoreStartMode(api: APIRequestContext): Promise<void> {
   await put(api, { defaultPermissionMode: "default", rememberLastMode: true });
