@@ -164,6 +164,10 @@ export function AgentEmojiGrid({
  * The picker around the grid, controlled by the caller (the header tile, the Change emoji menu item, the row menu). A
  * pick closes it and calls `onPick` with a key different from `value`; the caller saves it optimistically and toasts
  * "Couldn't change the emoji" when the API refuses (the old emoji returns).
+ *
+ * The header gives a `trigger` (its emoji tile): the popover anchors to it and focus returns to it. A list row has no
+ * trigger of its own (its emoji sits inside the row's link): it gives the emoji as `anchor` and its options button as
+ * `finalFocus` (UI-SPEC § 6, plan 28).
  */
 export function AgentEmojiPicker({
   value,
@@ -171,14 +175,20 @@ export function AgentEmojiPicker({
   open,
   onOpenChange,
   trigger,
+  anchor,
+  finalFocus,
   testId = "agent-emoji-picker",
 }: {
   value: string;
   onPick: (key: AgentChatEmojiKey) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The element the popover anchors to; focus returns to it on close. */
-  trigger: ReactElement;
+  /** The element that opens the picker: the popover anchors to it and focus returns to it on close. */
+  trigger?: ReactElement | undefined;
+  /** Without a trigger: the element the popover anchors to. */
+  anchor?: RefObject<Element | null> | undefined;
+  /** Without a trigger: where focus returns on close. */
+  finalFocus?: RefObject<HTMLElement | null> | undefined;
   testId?: string;
 }) {
   const sheet = useSheetSurface();
@@ -210,12 +220,13 @@ export function AgentEmojiPicker({
   if (sheet) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetTrigger render={trigger} />
+        {trigger ? <SheetTrigger render={trigger} /> : null}
         <SheetContent
           side="bottom"
           data-testid={testId}
           data-surface="sheet"
           initialFocus={selectedRef}
+          {...(finalFocus ? { finalFocus } : {})}
           className="h-auto max-h-[85dvh] gap-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         >
           <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/25" aria-hidden />
@@ -228,13 +239,15 @@ export function AgentEmojiPicker({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger render={trigger} />
+      {trigger ? <PopoverTrigger render={trigger} /> : null}
       <PopoverContent
         side="bottom"
         align="start"
+        anchor={anchor}
         data-testid={testId}
         data-surface="popover"
         initialFocus={selectedRef}
+        {...(finalFocus ? { finalFocus } : {})}
         className="w-auto p-2"
       >
         <PopoverTitle className="sr-only">Choose an emoji</PopoverTitle>

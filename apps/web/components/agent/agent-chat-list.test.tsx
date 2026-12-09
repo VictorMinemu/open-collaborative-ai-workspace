@@ -1,7 +1,6 @@
 import type { AgentChatListResponse, AgentChatSummary } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
-import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { agentKeys } from "@/lib/agent-queries";
@@ -10,6 +9,12 @@ import { AGENT_ROW_LINK_CLASS, AgentChatRow } from "./agent-chat-row";
 import { AGENT_FIXED_ENTRIES, FixedEntries } from "./fixed-entries";
 import { rowAccessibleName, rowTime } from "./model";
 
+// Each row carries its options menu (plan 28), which navigates when the open chat is archived.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/agent",
+  useSearchParams: () => new URLSearchParams(),
+}));
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
@@ -201,9 +206,11 @@ describe("agentChatSections (D-05)", () => {
 });
 
 describe("AgentChatRow (UI-SPEC § 4.3)", () => {
-  const renderRow = (row: AgentChatSummary, el?: Partial<{ active: boolean; menu: ReactElement }>) =>
+  const renderRow = (row: AgentChatSummary, el?: Partial<{ active: boolean }>) =>
     renderToStaticMarkup(
-      <AgentChatRow row={row} agent={agent} active={el?.active ?? false} now={NOW} menu={el?.menu} />,
+      <QueryClientProvider client={new QueryClient()}>
+        <AgentChatRow row={row} agent={agent} active={el?.active ?? false} now={NOW} />
+      </QueryClientProvider>,
     );
 
   it("carries its state as data attributes and links to the chat", () => {
@@ -264,11 +271,10 @@ describe("AgentChatRow (UI-SPEC § 4.3)", () => {
     }
   });
 
-  it("renders the menu slot after the link when given (plan 28 fills it)", () => {
-    const out = renderRow(chat(1), { menu: <button type="button" data-testid="slot-menu" /> });
+  it("renders its options button after the link (plan 28)", () => {
+    const out = renderRow(chat(1));
     expect(out.indexOf("</a>")).toBeGreaterThan(-1);
-    expect(out.indexOf("</a>")).toBeLessThan(out.indexOf('data-testid="slot-menu"'));
-    expect(renderRow(chat(1))).not.toContain("slot-menu");
+    expect(out.indexOf("</a>")).toBeLessThan(out.indexOf('data-testid="agent-chat-row-menu-button"'));
   });
 
   it("marks the open row aria-current=page with the active surface", () => {

@@ -430,9 +430,11 @@ describe("Escape and × (UI-SPEC § 4.5 Close)", () => {
 
 describe("AgentChatRow archived pill", () => {
   it("shows the Archived pill only on an archived row", () => {
-    const live = renderToStaticMarkup(<AgentChatRow row={chat(1)} agent={agent} active={false} now={NOW} />);
+    const wrap = (el: ReactElement) =>
+      renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{el}</QueryClientProvider>);
+    const live = wrap(<AgentChatRow row={chat(1)} agent={agent} active={false} now={NOW} />);
     expect(live).not.toContain(">Archived<");
-    const gone = renderToStaticMarkup(
+    const gone = wrap(
       <AgentChatRow row={chat(1, { archived: true })} agent={agent} active={false} now={NOW} />,
     );
     expect(gone).toContain(">Archived<");
