@@ -511,3 +511,154 @@ describe("taint follows the work into the new chat (D-14, T-07.23-26-03)", () =>
     expect((await turnRow(inClean.eventId)).tainted).toBe(false);
   });
 });
+
+// ================================================================ Task 3
+
+/** Sam's (or `userId`'s) notification row for `messageId`. */
+const notificationOf = async (messageId: string, userId = s.samId) =>
+  (
+    await s.su.query(
+      "select kind, actor_kind, actor_id from app.notifications where user_id = $1 and message_id = $2",
+      [userId, messageId],
+    )
+  ).rows as Json[];
+
+/** The `notification.created` `userId` heard for `messageId`. */
+const createdFor = async (messageId: string, userId = s.samId) =>
+  (
+    await s.su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'notification.created' and payload->'notification'->>'messageId' = $2",
+      [`user:${userId}`, messageId],
+    )
+  ).rows.map((r) => r.payload as Json);
+
+describe("the owner hears that their agent opened a chat (D-13, U-6)", () => {
+  it("the first message of a chat Nova opened is `agent_chat_opened` and pops at the default level; Nova's next message there is a quiet `dm`", async () => {
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    const chatId = (await openOk(ev, { key: "notify", title: "Release notes" })).conversationId as string;
+    const [first] = await messagesIn(chatId);
+    expect(await notificationOf(first?.id)).toEqual([
+      { kind: "agent_chat_opened", actor_kind: "agent", actor_id: novaId },
+    ]);
+    const created = await createdFor(first?.id);
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({
+      popup: true,
+      notification: {
+        kind: "agent_chat_opened",
+        conversation: { id: chatId, kind: "agent_chat", label: "Release notes" },
+        actor: { kind: "agent", id: novaId },
+      },
+    });
+
+    // Later messages follow the DM rules: Sam answers, Nova replies, and that reply is a `dm` that stays quiet.
+    const next = await turnIn(s.sam, chatId, novaId, "Sounds good, go on");
+    const reply = await ok(
+      s.cell("/messages", {
+        agentId: novaId,
+        conversationId: chatId,
+        threadRootMessageId: null,
+        inReplyToMessageId: next.message.id,
+        eventId: next.eventId,
+        text: "Here is the second draft.",
+        idempotencyKey: `evt:${next.eventId}`,
+      }),
+    );
+    expect(await notificationOf(reply.messageId as string)).toEqual([
+      { kind: "dm", actor_kind: "agent", actor_id: novaId },
+    ]);
+    expect((await createdFor(reply.messageId as string))[0]).toMatchObject({
+      popup: false,
+      notification: { kind: "dm" },
+    });
+    // Sam's own message notifies nobody.
+    expect(await notificationOf(next.message.id)).toEqual([]);
+  });
+
+  it("in do-not-disturb the row still reaches the inbox, without a popup", async () => {
+    await s.su.query(
+      `insert into app.notification_prefs (organization_id, user_id, dnd_until) values ($1, $2, now() + interval '1 hour')
+       on conflict (organization_id, user_id) do update set dnd_until = excluded.dnd_until`,
+      [s.orgA, s.samId],
+    );
+    try {
+      const ev = await turnIn(s.sam, novaDm, novaId);
+      const chatId = (await openOk(ev, { key: "dnd", title: "Quiet hours" })).conversationId as string;
+      const [first] = await messagesIn(chatId);
+      expect(await notificationOf(first?.id)).toEqual([
+        { kind: "agent_chat_opened", actor_kind: "agent", actor_id: novaId },
+      ]);
+      expect((await createdFor(first?.id))[0]).toMatchObject({
+        popup: false,
+        notification: { kind: "agent_chat_opened" },
+      });
+    } finally {
+      await s.su.query("update app.notification_prefs set dnd_until = null where user_id = $1", [s.samId]);
+    }
+  });
+
+  it("the run card that opens a new-chat automation run's chat is `agent_chat_opened` too; the DM's messages stay `dm`", async () => {
+    await s.su.query(
+      `insert into app.bot_policies (organization_id, max_automations_per_user) values ($1, 1000)
+       on conflict (organization_id) do update set max_automations_per_user = 1000`,
+      [s.orgA],
+    );
+    const vega = await ok(
+      s.victor.request("POST", "/api/v1/agents/personal", { name: "Vega" }) as Promise<Res>,
+    );
+    const vegaId = vega.agent.id as string;
+    await s.su.query("update app.agents set status = 'ready' where id = $1", [vegaId]);
+    const automation = (
+      await ok(
+        s.victor.request("POST", "/api/v1/automations", {
+          name: "Morning summary",
+          agentId: vegaId,
+          instructions: "Summarise my calendar for today.",
+          trigger: { kind: "schedule", schedule: { cron: "0 8 * * *", timeZone: "Europe/Madrid" } },
+          target: { kind: "dm" },
+          maxRunsPerDay: 24,
+        }) as Promise<Res>,
+        201,
+      )
+    ).automation as Json;
+    expect(automation.dmDelivery).toBe("new_chat");
+    await ok(s.victor.request("POST", `/api/v1/automations/${automation.id}/run`) as Promise<Res>, 202);
+    await s.stack.built.core.jobs.drain("automation.fire", { max: 10 });
+    const chat = (
+      await s.su.query(
+        "select conversation_id from app.agent_chats where origin_kind = 'automation' and origin_ref = $1",
+        [automation.id],
+      )
+    ).rows[0] as Json;
+    expect(chat).toBeTruthy();
+    const [card] = await messagesIn(chat.conversation_id as string);
+    expect(card?.author_id).toBe(vegaId);
+    expect(await notificationOf(card?.id, s.victorId)).toEqual([
+      { kind: "agent_chat_opened", actor_kind: "agent", actor_id: vegaId },
+    ]);
+    expect((await createdFor(card?.id, s.victorId))[0]).toMatchObject({
+      popup: true,
+      notification: {
+        kind: "agent_chat_opened",
+        conversation: { kind: "agent_chat", label: "Morning summary" },
+      },
+    });
+
+    // The agent's first chat (its DM) is never "opened by the agent": its messages stay `dm`.
+    const dmTurn = await turnIn(s.victor, vega.dmId as string, vegaId);
+    const dmReply = await ok(
+      s.cell("/messages", {
+        agentId: vegaId,
+        conversationId: vega.dmId,
+        threadRootMessageId: null,
+        inReplyToMessageId: dmTurn.message.id,
+        eventId: dmTurn.eventId,
+        text: "Good morning.",
+        idempotencyKey: `evt:${dmTurn.eventId}`,
+      }),
+    );
+    expect(await notificationOf(dmReply.messageId as string, s.victorId)).toEqual([
+      { kind: "dm", actor_kind: "agent", actor_id: vegaId },
+    ]);
+  });
+});
