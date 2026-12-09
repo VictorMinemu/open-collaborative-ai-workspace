@@ -74,7 +74,15 @@ const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 
 describe("contracts", () => {
   it("conversation kinds are the exact unified set", () => {
-    expect(ConversationKind.options).toEqual(["channel", "dm", "group", "ai_chat", "thread", "work_session"]);
+    expect(ConversationKind.options).toEqual([
+      "channel",
+      "dm",
+      "group",
+      "ai_chat",
+      "thread",
+      "work_session",
+      "agent_chat",
+    ]);
   });
 
   it("parses realtime frames and rejects bad topics", () => {

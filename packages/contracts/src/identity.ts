@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PersonalAgentsSummary } from "./agent-chats";
 import { ClientKind, Id, IsoDateTime, OrgRole } from "./common";
 import { Permission } from "./permissions";
 
@@ -38,6 +39,11 @@ export const MeResponse = z.object({
   user: CurrentUser,
   organization: CurrentOrg,
   sessionId: z.string(),
+  /**
+   * 07.23 (R1): the caller's personal agents in one line, so the Agent navigation entry never flashes in or out and
+   * shows its unread badge. Absent from older servers.
+   */
+  personalAgents: PersonalAgentsSummary.optional(),
 });
 export type MeResponse = z.infer<typeof MeResponse>;
 
