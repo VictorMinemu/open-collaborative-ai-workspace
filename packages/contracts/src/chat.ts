@@ -147,13 +147,15 @@ export type TurnOriginKind = z.infer<typeof TurnOriginKind>;
  * automation, task, consult chain or bot work session; null when there is none). `trigger` says how an automation ran.
  * Kind, `refId` and `trigger` are viewer-agnostic and travel on `message.created` / `message.updated`; `name` is a
  * viewer-specific REST field, set only by the per-viewer read (and `GET /api/v1/origins`) when the viewer reads the
- * source, never on a realtime frame (Pitfall 10).
+ * source, never on a realtime frame (Pitfall 10). 07.23-20: on REST a non-person origin always carries `name`, null
+ * when the viewer cannot read the source (the chip shows the kind only), so a client tells "resolved, kind only" from
+ * "arrived live, not resolved yet" (no `name` key). Person-started origins (`mention`, `reply_mode`) carry none.
  */
 export const MessageOrigin = z.object({
   kind: TurnOriginKind,
   refId: Id.nullable(),
   trigger: z.enum(["schedule", "webhook", "mail"]).optional(),
-  name: z.string().optional(),
+  name: z.string().nullable().optional(),
 });
 export type MessageOrigin = z.infer<typeof MessageOrigin>;
 

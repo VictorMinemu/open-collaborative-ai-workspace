@@ -28,6 +28,7 @@ import { createChatAgentBridge } from "./lib/chat-agent-bridge";
 import { createChatEvents } from "./lib/chat-events";
 import { HttpError } from "./lib/errors";
 import { createJobs } from "./lib/jobs";
+import { createOriginNames } from "./lib/origin-names";
 import { createPoolHealthEvents } from "./lib/pool-health-events";
 import { redisRateLimitStore } from "./lib/rate-limit-store";
 import { RedisBus } from "./lib/redis";
@@ -208,6 +209,8 @@ export async function buildApp(
   const chatAgent = createChatAgentBridge();
   const chatEvents = createChatEvents();
   const poolHealth = createPoolHealthEvents({ log: app.log });
+  // 07.23-20 (D-07, R8): origin chip names, resolved per viewer by the modules that own each source.
+  const originNames = createOriginNames({ log: app.log });
   // Organization-level online set (@here, CHAT-08): maintained by the realtime gateway, read by notifications.
   const online = createOnlineSet(bus);
   // Phase 07.6 (AUTO-01, D-07): pg-boss as ocw_app, no DDL. Created before the modules so their `register` can call
@@ -231,6 +234,7 @@ export async function buildApp(
     chatEvents,
     jobs,
     poolHealth,
+    originNames,
   };
 
   const allowedOrigins = new Set([

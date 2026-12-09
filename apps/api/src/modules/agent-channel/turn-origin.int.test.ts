@@ -205,9 +205,15 @@ describe("tracer: a scheduled run's turn records `automation` and the reply carr
     });
   });
 
-  it("REST shows `origin: { kind, refId }` and no name; `message.created` carries the same and no name key", async () => {
+  it("REST shows `origin: { kind, refId }` (named for its owner, 07.23-20); `message.created` carries no name key", async () => {
     const m = await restMessage(chatId, replyId);
-    expect(m.origin).toEqual({ kind: "automation", refId: automationId });
+    // 07.23-20 (D-07, R8): REST adds the per-viewer name and the trigger; Víctor owns the automation.
+    expect(m.origin).toEqual({
+      kind: "automation",
+      refId: automationId,
+      trigger: "schedule",
+      name: "Morning summary",
+    });
     const frame = await createdFrame(chatId, replyId);
     expect(frame.origin).toEqual({ kind: "automation", refId: automationId });
     expect(Object.keys(frame.origin as Json)).not.toContain("name");
@@ -444,6 +450,8 @@ describe("a run's own card is the first message of its chat and carries its auto
     expect((await restMessage(stored?.conversation_id as string, anchorId)).origin).toEqual({
       kind: "automation",
       refId: automationId,
+      trigger: "schedule",
+      name: "Evening wrap-up",
     });
     expect((await createdFrame(stored?.conversation_id as string, anchorId)).origin).toEqual({
       kind: "automation",

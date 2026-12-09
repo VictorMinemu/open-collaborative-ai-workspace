@@ -430,6 +430,8 @@ describe("additive fields on existing contracts (07.23 R1, R7, R8, R11, R15)", (
       "Draft the plan",
     );
     expect(MessageOrigin.parse({ kind: "mention", refId: null })).toEqual({ kind: "mention", refId: null });
+    // 07.23-20: REST says "resolved, not readable by this viewer" with an explicit null.
+    expect(MessageOrigin.parse({ kind: "work_session", refId: A, name: null }).name).toBeNull();
     expect(MessageOrigin.safeParse({ kind: "automation", refId: A, trigger: "cron" }).success).toBe(false);
     expect(MessageOrigin.safeParse({ kind: "webhook", refId: A }).success).toBe(false);
     expect(MessageOrigin.safeParse({ kind: "task", refId: "nope" }).success).toBe(false);
