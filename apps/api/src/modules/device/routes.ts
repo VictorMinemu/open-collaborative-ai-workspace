@@ -183,6 +183,18 @@ export function toDevice(r: DeviceRow, ownerName: string | null, projectCount: n
     projectCount,
     revokedAt: r.revokedAt ? new Date(r.revokedAt).toISOString() : null,
     createdAt: new Date(r.createdAt).toISOString(),
+    // 07.22 (D-04, UI-SPEC R1, principle 7): what the device announced about creating project folders, and the
+    // per-device switch. Booleans only: the projects folder itself never leaves the device. null = the runtime never
+    // announced it (too old).
+    projectCreate:
+      r.projectCreateVersion === null
+        ? null
+        : {
+            supported: true,
+            rootConfigured: r.projectRootConfigured,
+            enabled: r.projectCreateEnabled,
+            clone: r.projectCloneSupported,
+          },
   };
 }
 
@@ -283,17 +295,23 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
       schema: { tags: ["device"], params: IdParams, body: UpdateDeviceRequest, response: { 200: Ok } },
     },
     async (req) => {
-      const { name, shared, shareMaxMode } = req.body;
+      const { name, shared, shareMaxMode, projectCreateEnabled } = req.body;
       const result = await core.db.withTenant(tenant(req), async (tx) => {
         const auth = authOf(req);
         const [row] = await tx.select().from(devices).where(eq(devices.id, req.params.id)).for("update");
         if (!row || row.revokedAt) throw notFound("Device not found");
-        await perms.assertCan(
-          req,
-          tx,
-          "device.update",
-          deviceFacts(row, auth.userId, await loadDeviceAccess(tx, auth.userId)),
-        );
+        const facts = deviceFacts(row, auth.userId, await loadDeviceAccess(tx, auth.userId));
+        // 07.22 (D-04, R1): the project creation switch alone is also for Work Zone admins (`work_zone.manage`) on
+        // anyone's device; every other field stays the owner's (`device.update`, ADR-0012). A refusal names
+        // `device.update`.
+        const ownerFields = name !== undefined || shared !== undefined || shareMaxMode !== undefined;
+        const switchOnly = projectCreateEnabled !== undefined && !ownerFields;
+        if (
+          !(await perms.can(req, tx, "device.update", facts)) &&
+          !(switchOnly && (await perms.can(req, tx, "work_zone.manage")))
+        ) {
+          await perms.assertCan(req, tx, "device.update", facts);
+        }
         // D-05 / D-02: the everyone cap reaches Full access only while the device reports its local opt-in.
         if (shareMaxMode === "fullAccess" && !row.fullAccessOptIn) {
           throw conflict(FULL_ACCESS_OPT_IN_MESSAGE, "device_opt_in");
@@ -305,20 +323,36 @@ export function registerDeviceRoutes(app: App, core: Core, hub: DeviceHub): void
         };
         // A body with no known key (unknown keys are stripped, e.g. `hostKind`) changes nothing; an empty SET is a
         // query error (07.16-05: it answered 500).
-        if (Object.keys(changes).length > 0)
-          await tx.update(devices).set(changes).where(eq(devices.id, row.id));
-        await core.audit.record(tx, {
-          action: "device.updated",
-          resourceType: "device",
-          resourceId: row.id,
-          deviceId: row.id,
-          metadata: {
-            ...req.body,
-            ...(shareMaxMode !== undefined && shareMaxMode !== row.shareMaxMode
-              ? { previousShareMaxMode: row.shareMaxMode }
-              : {}),
-          },
-        });
+        const switchChanged =
+          projectCreateEnabled !== undefined && projectCreateEnabled !== row.projectCreateEnabled;
+        const writes = { ...changes, ...(switchChanged ? { projectCreateEnabled } : {}) };
+        if (Object.keys(writes).length > 0)
+          await tx.update(devices).set(writes).where(eq(devices.id, row.id));
+        // The switch has its own audit event below; `device.updated` keeps every other request (an empty one too).
+        if (ownerFields || projectCreateEnabled === undefined) {
+          const { projectCreateEnabled: _switch, ...rest } = req.body;
+          await core.audit.record(tx, {
+            action: "device.updated",
+            resourceType: "device",
+            resourceId: row.id,
+            deviceId: row.id,
+            metadata: {
+              ...rest,
+              ...(shareMaxMode !== undefined && shareMaxMode !== row.shareMaxMode
+                ? { previousShareMaxMode: row.shareMaxMode }
+                : {}),
+            },
+          });
+        }
+        if (switchChanged) {
+          await core.audit.record(tx, {
+            action: "device.project_create_changed",
+            resourceType: "device",
+            resourceId: row.id,
+            deviceId: row.id,
+            metadata: { deviceId: row.id, enabled: projectCreateEnabled },
+          });
+        }
         await core.realtime.appendEvent(tx, `org:${auth.organizationId}`, EventTypes.deviceUpdated, {
           deviceId: row.id,
           status: row.status,
