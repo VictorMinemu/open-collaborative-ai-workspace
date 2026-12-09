@@ -18,10 +18,16 @@ import { describe, expect, it } from "vitest";
  * its remaining literals handle a kind's own semantics next to the shared decisions. Every other hit's file must be in
  * `ALLOWLIST` with a one-line reason; an entry whose file no longer has a hit fails as stale, so the list only shrinks
  * deliberately.
+ *
+ * Proof hook (07.23-15 Task 2): `OCW_KIND_GUARD_EXTRA_ROOT=<dir>` adds the non-test `.ts` files of `<dir>` (e.g. a
+ * scratch copy in the OS temp dir holding `const _probe = ["dm", "group"] as const;`) to the "no API file" scan, so
+ * the guard can be shown failing on a new literal without touching the tree. Unset (always, in CI) it scans
+ * `apps/api/src` alone. Never point it inside the repository, and never commit a probe.
  */
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const API = join(ROOT, "apps/api/src");
+const EXTRA_ROOT = process.env.OCW_KIND_GUARD_EXTRA_ROOT?.trim() || null;
 
 /** The contracts exports that make a file a predicate user (D-16). */
 const PREDICATES = [
@@ -273,7 +279,7 @@ describe("conversation kind guard (D-16)", () => {
   });
 
   it("no API file switches on a conversation kind without the predicates or an allowlist reason", () => {
-    const hits = unexemptHits(walk(API));
+    const hits = unexemptHits([...walk(API), ...(EXTRA_ROOT ? walk(EXTRA_ROOT) : [])]);
     const allowed = new Set(ALLOWLIST.map((a) => a.file));
     const unlisted = [...hits].filter(([file]) => !allowed.has(file)).flatMap(([, lines]) => lines);
     expect(unlisted, `${DIRECTIONS}:\n${unlisted.join("\n")}`).toEqual([]);
