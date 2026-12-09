@@ -2233,7 +2233,7 @@ Plans:
 - [ ] 07.23-27-PLAN.md — W7: Stop route enumeration over every eventId cell route + direct-reader fixes
 - [x] 07.23-28-PLAN.md — W6: web row menu, long-press, inline rename and emoji from the row (evidence: `07.23-28-SUMMARY.md`, merged `d34134b4c`)
 - [x] 07.23-29-PLAN.md — W6: web search (list + ⌘K) and opened-chat notification titles/targets (evidence: `07.23-29-SUMMARY.md`, merged `a236dbafc`)
-- [ ] 07.23-30-PLAN.md — W6: web right dock (push/overlay/collapsed/sheet, keyboard resize, thread-panel collapse) and window mode
+- [x] 07.23-30-PLAN.md — W6: web right dock (push/overlay/collapsed/sheet, keyboard resize, thread-panel collapse) and window mode (evidence: `07.23-30-SUMMARY.md`, merged `09951f393`)
 - [ ] 07.23-31-PLAN.md — W7: e2e fake cell (agent chats, chat-open directive, typing `eventId`, after-stop probe) + cell-proof Stop case
 - [ ] 07.23-32-PLAN.md — W7: web Stop everywhere a turn runs + origin chips
 - [ ] 07.23-33-PLAN.md — W8: e2e `agent-section.spec` with `0723-*` screenshots (390/1440, both themes, axe)
