@@ -400,6 +400,8 @@ export async function deliverAutomationItem(
     createdAt: new Date().toISOString(),
     delivery: "thread",
     trigger: "automation_item",
+    // 07.23 (D-07): the item's turn and its replies say which automation opened it.
+    origin: { kind: "automation_item", ref: a.id },
     // PD-10: the item is outside content, so its turn is tainted from its first call.
     taintedAtStart: true,
     clientTimeZone: a.timeZone,

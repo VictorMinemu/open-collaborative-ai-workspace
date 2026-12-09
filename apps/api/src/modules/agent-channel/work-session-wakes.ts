@@ -744,6 +744,8 @@ async function deliver(tx: Tx, core: Core, deps: WorkSessionWakesDeps, w: WakePl
     createdAt: new Date().toISOString(),
     delivery: direct ? "dm" : "thread",
     trigger: "work_session",
+    // 07.23 (D-07): the wake and its replies say which of the bot's Work Zone sessions they are about.
+    origin: { kind: "work_session", ref: bot.workSessionId },
     // T-07.16-20-06: a session that took outside content keeps its taint across every wake; PD-15: so does its task.
     taintedAtStart: w.session.tainted || taskWake.tainted,
     // WR-09: the wake's own id, so it is delivered at most once whatever retries or runs concurrently.

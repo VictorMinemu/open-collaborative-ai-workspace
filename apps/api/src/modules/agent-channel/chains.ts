@@ -256,6 +256,8 @@ export async function deliverConsultReply(
     createdAt: new Date().toISOString(),
     delivery: "thread",
     trigger: "consult",
+    // 07.23 (D-07): the return turn and its reply say which chain brought the answer back.
+    origin: { kind: "consult", ref: chain.id },
     chain: {
       chainId: chain.id,
       depth: (hop.depth - 1) as 0 | 1,
