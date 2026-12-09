@@ -1,4 +1,7 @@
 import {
+  AgentChatSearchQuery,
+  AgentChatSearchResponse,
+  IdParams,
   SearchChannelsResult,
   SearchMessagesResult,
   SearchOverview,
@@ -10,12 +13,13 @@ import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { markDecided } from "../../authz";
 import { type ApiModule, type App, authOf, type Core, tenant } from "../../core";
-import { createConversationAccess } from "../chat";
+import { createConversationAccess, ownPersonalAgent } from "../chat";
 import { loadDirectory } from "../chat/directory";
 import { agentResource, createPermissionService } from "../organization";
 import {
   type ModelLabelOf,
   type PersonCandidate,
+  searchAgentChats,
   searchAiChats,
   searchChannels,
   searchMessages,
@@ -25,10 +29,12 @@ import {
 export {
   conversationRefs,
   type ModelLabelOf,
+  searchAgentChats,
   searchAiChats,
   searchChannels,
   searchMessages,
   searchPeople,
+  snippetRanges,
 } from "./service";
 
 /**
@@ -36,6 +42,9 @@ export {
  * owner and grantees (admins included in the hidden rule), SQL only narrows.
  */
 const SEARCH_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
+
+/** The conversations a person's chats with one personal agent live in: its DM (the first chat) and the agent chats. */
+const AGENT_CHAT_SEARCH_KINDS = ["dm", "agent_chat"] as const;
 
 /** Items per section of the ⌘K overview. */
 const OVERVIEW_LIMIT = 5;
@@ -177,6 +186,40 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
               limit: pageSize,
               dir: await loadDirectory(tx),
               labelOf,
+            });
+          }),
+      );
+
+      // 07.23-12 (D-05, R15, AGS-04): the search of the Agent section's chat list. The agent must be the caller's own
+      // personal agent (anyone else's or a missing one: 404 `agent_not_found`; a team bot: 400); the candidates are the
+      // caller's readable DMs and agent chats (the resolver), narrowed to their chats with that agent.
+      app.get(
+        "/agents/:id/chats/search",
+        {
+          config: { authz: "user" },
+          preHandler,
+          schema: {
+            tags,
+            params: IdParams,
+            querystring: AgentChatSearchQuery,
+            response: { 200: AgentChatSearchResponse },
+          },
+        },
+        async (req) =>
+          core.db.withTenant(tenant(req), async (tx) => {
+            const me = authOf(req).userId;
+            const bot = await ownPersonalAgent(req, tx, perms, req.params.id);
+            const readableIds = await access.readableIds(tx, me, {
+              includeArchived: true,
+              kinds: AGENT_CHAT_SEARCH_KINDS,
+            });
+            markDecided(req);
+            return searchAgentChats(tx, {
+              readableIds,
+              agentId: bot.id,
+              ownerUserId: me,
+              q: req.query.q,
+              archived: req.query.archived,
             });
           }),
       );

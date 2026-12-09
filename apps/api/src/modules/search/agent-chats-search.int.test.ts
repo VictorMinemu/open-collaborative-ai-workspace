@@ -3,6 +3,7 @@ import { SNIPPET_MARK_END, SNIPPET_MARK_START } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { snippetRanges } from "./service";
 
 /**
  * 07.23-12 (D-05, R15, AGS-04): search over a person's agent chats. The per-agent search the chat list uses (titles and
@@ -238,5 +239,31 @@ describe("Task 1: the owner finds a chat with one agent by its title or by somet
     const team = await searchAgent(sam, teamBot, { q: "acme" });
     expect(team.status).toBe(400);
     expect(codeOf(team)).toBe("agent_not_personal");
+  });
+});
+
+describe("snippetRanges: marked snippets become plain text and UTF-16 ranges (R15)", () => {
+  const S = SNIPPET_MARK_START;
+  const E = SNIPPET_MARK_END;
+
+  it("one range per balanced pair, in UTF-16 code units (an emoji before the match counts 2)", () => {
+    const { snippet, ranges } = snippetRanges(`🚀 ${S}Acme${E} and ${S}acme${E}`);
+    expect(snippet).toBe("🚀 Acme and acme");
+    expect(ranges).toEqual([
+      [3, 7],
+      [12, 16],
+    ]);
+    for (const [s, e] of ranges) expect(snippet.slice(s, e).toLowerCase()).toBe("acme");
+  });
+
+  it("an unbalanced marker (a fragment cut inside a match) gives no range and never shows", () => {
+    expect(snippetRanges(`late ${S}Acm…`)).toEqual({ snippet: "late Acm…", ranges: [] });
+    expect(snippetRanges(`Acme${E} is late`)).toEqual({ snippet: "Acme is late", ranges: [] });
+    expect(snippetRanges(`${S}${E}empty`)).toEqual({ snippet: "empty", ranges: [] });
+  });
+
+  it("at most 20 ranges", () => {
+    const { ranges } = snippetRanges(Array.from({ length: 25 }, () => `${S}a${E}`).join(" "));
+    expect(ranges).toHaveLength(20);
   });
 });

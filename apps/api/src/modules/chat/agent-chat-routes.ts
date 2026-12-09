@@ -48,9 +48,9 @@ const CHAT_KINDS = ["dm", "agent_chat"] as const;
  * read or written: a missing or deleted agent, someone else's personal agent, or a team bot the caller may not see →
  * 404 `agent_not_found` (the same status, code and message, so the route is no oracle); a team bot the caller sees →
  * 400 `agent_not_personal`. Its status is the caller's to judge (creating refuses a switched-off agent, listing does
- * not).
+ * not). Exported through the chat module's public interface for the per-agent chat search (07.23-12, search module).
  */
-async function ownPersonalAgent(
+export async function ownPersonalAgent(
   req: FastifyRequest,
   tx: Tx,
   perms: PermissionService,
