@@ -39,18 +39,28 @@ export const CHIP_LABEL_CLASS = "min-w-0 truncate max-w-[14rem] max-md:max-w-ful
 
 /**
  * ArrowDown on a focused chip opens its surface (UI-SPEC Interaction Contract, New session keys); Enter and Space stay
- * with the button itself. A modified arrow and an open chip are left alone, and the page does not scroll.
+ * with the button itself. On a chip whose surface is already open (focus still on the chip, e.g. right after Enter),
+ * ArrowDown moves into the surface's first row (`surfaceTestId`), as a menu button does. A modified arrow is left alone,
+ * and the page does not scroll.
  */
-export function openOnArrowDown(isOpen: boolean, open: (next: boolean) => void) {
+export function openOnArrowDown(isOpen: boolean, open: (next: boolean) => void, surfaceTestId?: string) {
   return (
     e: Pick<
       KeyboardEvent<HTMLElement>,
       "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "preventDefault"
     >,
   ) => {
-    if (isOpen || e.key !== "ArrowDown" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key !== "ArrowDown" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (!isOpen) {
+      e.preventDefault();
+      open(true);
+      return;
+    }
+    if (!surfaceTestId || typeof document === "undefined") return;
+    const first = document.querySelector<HTMLElement>(`[data-testid="${surfaceTestId}"] [data-surface-item]`);
+    if (!first) return;
     e.preventDefault();
-    open(true);
+    first.focus();
   };
 }
 
@@ -304,7 +314,7 @@ export function FolderChip({
             data-testid="chip-folder"
             aria-haspopup="dialog"
             className={CHIP_CLASS}
-            onKeyDown={openOnArrowDown(open, onOpenChange)}
+            onKeyDown={openOnArrowDown(open, onOpenChange, "surface-folder")}
           >
             <Icon aria-hidden className="size-3.5 shrink-0" />
             <span className={CHIP_LABEL_CLASS}>

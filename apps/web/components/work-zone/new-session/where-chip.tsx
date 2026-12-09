@@ -100,7 +100,7 @@ export function WhereChip({
           data-testid="chip-where"
           aria-haspopup="dialog"
           className={CHIP_CLASS}
-          onKeyDown={openOnArrowDown(open, setOpen)}
+          onKeyDown={openOnArrowDown(open, setOpen, "surface-where")}
         >
           <Icon aria-hidden className="size-3.5 shrink-0" />
           <span className={CHIP_LABEL_CLASS}>

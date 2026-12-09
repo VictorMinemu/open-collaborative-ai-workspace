@@ -123,7 +123,7 @@ export function ModeChip({
           aria-haspopup="dialog"
           tone={warning ? "warning" : undefined}
           className={CHIP_CLASS}
-          onKeyDown={openOnArrowDown(open, setOpen)}
+          onKeyDown={openOnArrowDown(open, setOpen, "surface-mode")}
         >
           {Icon ? <Icon aria-hidden className="size-3.5 shrink-0" /> : null}
           <span className={CHIP_LABEL_CLASS}>

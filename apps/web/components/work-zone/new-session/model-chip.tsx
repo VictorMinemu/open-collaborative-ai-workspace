@@ -261,7 +261,7 @@ export function ModelChip({
           data-testid="chip-model"
           aria-haspopup="dialog"
           className={CHIP_CLASS}
-          onKeyDown={openOnArrowDown(open, setOpen)}
+          onKeyDown={openOnArrowDown(open, setOpen, "surface-model")}
         >
           <RuntimeLogo runtime={runtime} className="size-4 rounded-[4px]" />
           <span className={CHIP_LABEL_CLASS}>
