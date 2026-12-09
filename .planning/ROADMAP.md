@@ -2231,7 +2231,7 @@ Plans:
 - [x] 07.23-25-PLAN.md — W5: web Chat section moves: sidebar and `/chat/ai` filters, old DM URL and permalink redirects, shared long-press (evidence: `07.23-25-SUMMARY.md`, merged `e694b86bc`)
 - [ ] 07.23-26-PLAN.md — W6: `ocw_chat_open` API: owner turns, 20/day under lock, idempotent, taint carried, audited, opened-chat notification
 - [ ] 07.23-27-PLAN.md — W7: Stop route enumeration over every eventId cell route + direct-reader fixes
-- [ ] 07.23-28-PLAN.md — W6: web row menu, long-press, inline rename and emoji from the row
+- [x] 07.23-28-PLAN.md — W6: web row menu, long-press, inline rename and emoji from the row (evidence: `07.23-28-SUMMARY.md`, merged `d34134b4c`)
 - [x] 07.23-29-PLAN.md — W6: web search (list + ⌘K) and opened-chat notification titles/targets (evidence: `07.23-29-SUMMARY.md`, merged `a236dbafc`)
 - [ ] 07.23-30-PLAN.md — W6: web right dock (push/overlay/collapsed/sheet, keyboard resize, thread-panel collapse) and window mode
 - [ ] 07.23-31-PLAN.md — W7: e2e fake cell (agent chats, chat-open directive, typing `eventId`, after-stop probe) + cell-proof Stop case
