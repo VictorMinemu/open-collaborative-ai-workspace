@@ -8,6 +8,7 @@ import {
 import {
   AUTOMATION_LIMITS,
   Automation,
+  AutomationDmDelivery,
   AutomationErrorCode,
   AutomationList,
   AutomationOptions,
@@ -801,5 +802,89 @@ describe("fan-out and escalation on automations (07.17 D-01, D-02, D-08, PD-05, 
     expect(scheduleSummary("*/60 * * * *")).toBe("Custom schedule (*/60 * * * *)");
     expect(scheduleSummary("*/10 9-17 * * *")).toBe("Custom schedule (*/10 9-17 * * *)");
     expect(scheduleSummary("*/010 * * * *")).toBe("Custom schedule (*/010 * * * *)");
+  });
+});
+
+describe("delivery into agent chats (07.23 D-03, D-15, R12)", () => {
+  const dm = { ...weekly, target: { kind: "dm" } } as const;
+  const view = {
+    id: ID,
+    name: "Morning summary",
+    actionKind: "agent_turn",
+    agent: { id: ID2, displayName: "Nova", personal: true },
+    runAs: { id: ID, displayName: "Víctor Ruiz" },
+    instructions: "Summarise my inbox.",
+    trigger: { kind: "schedule", schedule: weekly.trigger.schedule, webhook: null, mailbox: null },
+    target: { kind: "dm", label: "Your DM with Nova" },
+    inbound: null,
+    maxRunsPerDay: 24,
+    status: "active",
+    pausedBy: null,
+    pausedAt: null,
+    consecutiveFailures: 0,
+    nextRunAt: NOW,
+    lastRun: null,
+    inboundToday: 0,
+    version: 1,
+    createdAt: NOW,
+    updatedAt: NOW,
+    viewerCan: ["edit", "run", "pause", "delete"],
+  } as const;
+
+  it("the choice is exactly the same chat or a new chat each run", () => {
+    expect(AutomationDmDelivery.options).toEqual(["same", "new_chat"]);
+    expect(AutomationDmDelivery.safeParse("same_chat").success).toBe(false);
+    expect(AutomationErrorCode.options).toContain("delivery_needs_dm");
+  });
+
+  it("create: accepted with a dm target, optional, never a schema default", () => {
+    expect(CreateAutomationRequest.parse({ ...dm, dmDelivery: "new_chat" }).dmDelivery).toBe("new_chat");
+    expect(CreateAutomationRequest.parse({ ...dm, dmDelivery: "same" }).dmDelivery).toBe("same");
+    const omitted = CreateAutomationRequest.parse(dm);
+    expect("dmDelivery" in omitted).toBe(false);
+    expect(CreateAutomationRequest.safeParse({ ...dm, dmDelivery: "maybe" }).success).toBe(false);
+  });
+
+  it("create: refused with any other target, on the dmDelivery path", () => {
+    const targets = [
+      { kind: "channel", conversationId: ID2 },
+      { kind: "thread", conversationId: ID2, threadRootMessageId: ID },
+      { kind: "board", conversationId: ID2, columnId: ID },
+    ] as const;
+    for (const target of targets) {
+      for (const dmDelivery of ["new_chat", "same"] as const) {
+        const parsed = CreateAutomationRequest.safeParse({ ...weekly, target, dmDelivery });
+        expect(parsed.success, `${target.kind} ${dmDelivery}`).toBe(false);
+        expect(parsed.error?.issues.map((i) => i.path)).toEqual([["dmDelivery"]]);
+      }
+    }
+    expect(CreateAutomationRequest.safeParse(weekly).success).toBe(true);
+  });
+
+  it("update: dmDelivery alone is something to update; with a non-dm target it is refused", () => {
+    expect(UpdateAutomationRequest.parse({ expectedVersion: 2, dmDelivery: "new_chat" }).dmDelivery).toBe(
+      "new_chat",
+    );
+    expect(
+      UpdateAutomationRequest.parse({ expectedVersion: 2, target: { kind: "dm" }, dmDelivery: "same" })
+        .dmDelivery,
+    ).toBe("same");
+    expect("dmDelivery" in UpdateAutomationRequest.parse({ expectedVersion: 2, name: "Renamed" })).toBe(
+      false,
+    );
+    const refused = UpdateAutomationRequest.safeParse({
+      expectedVersion: 2,
+      target: { kind: "channel", conversationId: ID2 },
+      dmDelivery: "new_chat",
+    });
+    expect(refused.success).toBe(false);
+    expect(refused.error?.issues.map((i) => i.path)).toEqual([["dmDelivery"]]);
+  });
+
+  it("the view says which delivery a dm automation uses; an older server's view still parses", () => {
+    expect(Automation.parse({ ...view, dmDelivery: "same" }).dmDelivery).toBe("same");
+    expect(Automation.parse({ ...view, dmDelivery: "new_chat" }).dmDelivery).toBe("new_chat");
+    expect(Automation.safeParse({ ...view, dmDelivery: "maybe" }).success).toBe(false);
+    expect(Automation.parse(view).dmDelivery).toBeUndefined();
   });
 });

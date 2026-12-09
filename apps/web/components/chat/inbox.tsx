@@ -38,6 +38,8 @@ const KIND_LABEL: Record<Notification["kind"], string> = {
   ai_chat_shared: "shared an AI chat with you",
   card_updated: "updated a card you follow",
   team_mention: "mentioned your team",
+  // 07.23 (D-13): the agent's first message in a chat it opened; 07.23-29 names the chat («title»).
+  agent_chat_opened: "opened a chat with you",
 };
 
 const FILTERS: Array<{ id: NotificationFilter; label: string }> = [
