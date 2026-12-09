@@ -455,6 +455,78 @@ describe("title requests (05-10): instructions asking for a short title answer `
   });
 });
 
+describe("agent chat titles (07.23-17, D-04): `<emoji-key> <title>` when the instructions ask for an emoji key", () => {
+  const AGENT_TITLE =
+    "You name chats between a person and their AI agent. Reply with one line: an emoji key from the list, a space, " +
+    "then a short title.";
+  const exchange = (first) =>
+    `Write the title for this conversation.\n<request>\n${first}\n</request>\n<reply>\nSure, here is a plan.\n</reply>`;
+
+  const anthropicText = async (system, text) => {
+    const res = await post(
+      "/v1/messages",
+      {
+        model: "claude-haiku-4-5",
+        stream: true,
+        max_tokens: 100,
+        system: [{ type: "text", text: system }],
+        messages: [{ role: "user", content: [{ type: "text", text }] }],
+      },
+      "Bearer x",
+    );
+    return (await res.text())
+      .split("\n\n")
+      .map((b) =>
+        b
+          .split("\n")
+          .find((l) => l.startsWith("data: "))
+          ?.slice(6),
+      )
+      .filter((d) => d && d !== "[DONE]")
+      .map((d) => JSON.parse(d))
+      .filter((d) => d.type === "content_block_delta")
+      .map((d) => d.delta.text)
+      .join("");
+  };
+
+  it("answers `rocket <first three words of the person's message>` (anthropic and responses)", async () => {
+    assert.equal(
+      await anthropicText(AGENT_TITLE, exchange("Plan the Q1 launch with the team")),
+      "rocket Plan the Q1",
+    );
+    const res = await post("/v1/responses", {
+      model: "gpt-5.6-luna",
+      instructions: AGENT_TITLE,
+      input: [{ role: "user", content: [{ type: "input_text", text: exchange("Plan the Q1 launch") }] }],
+      store: false,
+      stream: true,
+    });
+    assert.equal(deltasOf(await sse(res)).join(""), "rocket Plan the Q1");
+  });
+
+  it("`[[title-emoji:<key>]]` in the person's message forces the key; `[[title:…]]` still forces the whole reply", async () => {
+    assert.equal(
+      await anthropicText(AGENT_TITLE, exchange("Budget review [[title-emoji:money]] for marketing")),
+      "money Budget review for",
+    );
+    assert.equal(
+      await anthropicText(AGENT_TITLE, exchange("Hi [[title:pig Odd answer]] there")),
+      "pig Odd answer",
+    );
+  });
+
+  it("the AI chat title reply is unchanged (`Title: <first three words>`, never an emoji key)", async () => {
+    const TITLE = "You name chats. Reply with a short title for the user's message and nothing else.";
+    assert.equal(
+      await anthropicText(
+        TITLE,
+        "Write the title for this message.\n<request>\nPlan the quarterly offsite\n</request>",
+      ),
+      "Title: Plan the quarterly",
+    );
+  });
+});
+
 describe("hosted web search (05-11): `[[web <q>]]` with a `web_search` tool offered", () => {
   const URL_OF = "https://example.com/ocw-fake/ocw-release";
 
