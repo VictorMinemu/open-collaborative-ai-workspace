@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { EventTypes, MEMORY_LIMITS, type ModelRef } from "@ocw/contracts";
+import { EventTypes, MEMORY_LIMITS } from "@ocw/contracts";
 import {
   aiUsageRecords,
   approvalRequests,
@@ -19,9 +19,9 @@ import {
   type BuildInput,
   backendClassOf,
   consumeGeneration,
-  pickTitleModel,
   recordStandaloneUsage,
   runOneShot,
+  summaryModelFor,
 } from "../ai-chat";
 import type { CreateMemoryProposalInput, MemoryService, ProposalPrescan } from "../memory";
 import { loadAiChatPolicy, type ModelGateway, type ResolvedModel } from "../model-gateway";
@@ -318,34 +318,8 @@ export function summaryBuildInput(input: SessionInput): BuildInput & { purpose: 
 
 // ---------------------------------------------------------------- the model
 
-/**
- * The model that writes the owner's summary: the owner's default model (their preference, else their plan, else the
- * organization's), moved to its small model as titles are (`pickTitleModel`), on the owner's own credential.
- */
-export async function summaryModelFor(
-  tx: Tx,
-  gateway: ModelGateway,
-  ownerId: string,
-): Promise<{ ref: ModelRef; label: string; metered: boolean; plan: boolean } | null> {
-  const list = await gateway.listModels(tx, ownerId);
-  if (!list.defaultRef) return null;
-  const policy = await loadAiChatPolicy(tx);
-  let ref = list.defaultRef;
-  try {
-    ref = await pickTitleModel(tx, gateway, list.defaultRef, ownerId, policy);
-  } catch {
-    // The small-model choice is best effort: the default model stays.
-  }
-  const option = list.models.find(
-    (m) => m.ref.backend === ref.backend && m.ref.provider === ref.provider && m.ref.modelId === ref.modelId,
-  );
-  return {
-    ref,
-    label: gateway.labelOf(ref),
-    metered: option?.metered ?? ref.backend === "org_key",
-    plan: ref.backend === "chatgpt_plan",
-  };
-}
+/** The owner's small model (moved to ai-chat `titles.ts` in 07.23-17: agent chat titles pick it too). */
+export { summaryModelFor };
 
 /**
  * The `subject_id` of a summary's usage record (P-16). The table keeps one record per subject and kind, and a session

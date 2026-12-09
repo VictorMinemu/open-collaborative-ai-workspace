@@ -101,6 +101,36 @@ export async function pickTitleModel(
   return priced[0]?.ref ?? chatRef;
 }
 
+/**
+ * The model of a call made for one owner outside a chat (Phase 07.6: a Work Zone session summary; 07.23-17: an agent
+ * chat's title and emoji): the owner's default model (their preference, else their plan, else the
+ * organization's), moved to its small model as titles are (`pickTitleModel`), on the owner's own credential.
+ */
+export async function summaryModelFor(
+  tx: Tx,
+  gateway: ModelGateway,
+  ownerId: string,
+): Promise<{ ref: ModelRef; label: string; metered: boolean; plan: boolean } | null> {
+  const list = await gateway.listModels(tx, ownerId);
+  if (!list.defaultRef) return null;
+  const policy = await loadAiChatPolicy(tx);
+  let ref = list.defaultRef;
+  try {
+    ref = await pickTitleModel(tx, gateway, list.defaultRef, ownerId, policy);
+  } catch {
+    // The small-model choice is best effort: the default model stays.
+  }
+  const option = list.models.find(
+    (m) => m.ref.backend === ref.backend && m.ref.provider === ref.provider && m.ref.modelId === ref.modelId,
+  );
+  return {
+    ref,
+    label: gateway.labelOf(ref),
+    metered: option?.metered ?? ref.backend === "org_key",
+    plan: ref.backend === "chatgpt_plan",
+  };
+}
+
 export interface Titler {
   /** Starts the title job of a chat's first answer (call after the finalize committed); never throws. */
   schedule(organizationId: string, chatId: string, generationId: string): void;

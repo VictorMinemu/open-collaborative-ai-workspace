@@ -11,6 +11,7 @@ import {
 } from "@ocw/contracts";
 import { agentChats, agents, conversationMembers, conversations, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
+import type { ChatEvents } from "../../lib/chat-events";
 import { notFound } from "../../lib/errors";
 import { type ChatDeps, iso } from "./service";
 
@@ -210,11 +211,12 @@ export async function agentChatOf(tx: Tx, conversationId: string): Promise<Agent
  * (never backwards), the owner's archive is cleared (a new message brings the chat back, D-05), and the owner's other
  * tabs and devices hear `agent_chat.updated` (ids only, Pitfall 10) through `user:<owner>`, delivered once the
  * transaction commits. A conversation without a chat row (a channel, a person's DM, a team bot's DM) is left alone.
- * `by` says who wrote it.
+ * `by` says who wrote it. The agent's post in a person-started chat whose title is still `pending` is its first reply
+ * (D-04): `chatEvents.agentChatReplied` tells the titler, which runs after the commit (ai-chat `agent-chat-titles.ts`).
  */
 export async function touchAgentChat(
   tx: Tx,
-  deps: Pick<ChatDeps, "realtime">,
+  deps: Pick<ChatDeps, "realtime"> & { chatEvents?: Pick<ChatEvents, "agentChatReplied"> },
   p: { conversationId: string; by: "user" | "agent"; messageId: string },
 ): Promise<void> {
   const [row] = await tx
@@ -224,10 +226,22 @@ export async function touchAgentChat(
       archivedAt: null,
     })
     .where(eq(agentChats.conversationId, p.conversationId))
-    .returning({ agentId: agentChats.agentId, ownerUserId: agentChats.ownerUserId });
+    .returning({
+      agentId: agentChats.agentId,
+      ownerUserId: agentChats.ownerUserId,
+      titleSource: agentChats.titleSource,
+    });
   if (!row) return;
   const ev: AgentChatUpdatedEvent = { conversationId: p.conversationId, agentId: row.agentId };
   await deps.realtime.appendEvent(tx, `user:${row.ownerUserId}`, EventTypes.agentChatUpdated, ev);
+  if (p.by === "agent" && row.titleSource === "pending") {
+    await deps.chatEvents?.agentChatReplied(tx, {
+      organizationId: tenantOf(tx).organizationId,
+      conversationId: p.conversationId,
+      agentId: row.agentId,
+      ownerUserId: row.ownerUserId,
+    });
+  }
 }
 
 /**
