@@ -13,6 +13,9 @@ import {
   KNOWN_EFFORTS,
   minMode,
   modeWithin,
+  PERMISSION_MODE_HINTS,
+  PERMISSION_MODE_LABELS,
+  PERMISSION_MODE_ORDER,
   PERMISSION_MODE_RANK,
   PermissionMode,
   PromptPayload,
@@ -261,5 +264,40 @@ describe("device host kind and isolated server (07.16 D-03, D-19, PD-18)", () =>
     expect(service.hostKind).toBe("service");
     expect(service.isolatedServer).toBe(true);
     expect(Device.safeParse({ ...device, hostKind: "laptop" }).success).toBe(false);
+  });
+});
+
+describe("permission mode words (07.22 D-11, WZE-03)", () => {
+  it("names each of the five modes once, in plain words", () => {
+    expect(Object.keys(PERMISSION_MODE_LABELS).sort()).toEqual([...PermissionMode.options].sort());
+    expect(PERMISSION_MODE_LABELS).toEqual({
+      default: "Ask first",
+      acceptEdits: "Edit without asking",
+      auto: "Automatic",
+      fullAccess: "Full access",
+      plan: "Plan only",
+    });
+  });
+
+  it("carries the UI-SPEC § 1.4 one-line hints verbatim", () => {
+    expect(Object.keys(PERMISSION_MODE_HINTS).sort()).toEqual([...PermissionMode.options].sort());
+    expect(PERMISSION_MODE_HINTS).toEqual({
+      default: "Asks before it changes files or runs commands.",
+      acceptEdits: "Changes files on its own. Asks before running commands.",
+      auto: "Handles routine steps on its own. Asks when something looks risky.",
+      fullAccess: "Changes files and runs commands without asking. Only on a computer set aside for this.",
+      plan: "Reads and writes a plan. Changes nothing.",
+    });
+  });
+
+  it("orders the modes from asking most to changing nothing, as a permutation of every mode", () => {
+    expect(PERMISSION_MODE_ORDER).toEqual(["default", "acceptEdits", "auto", "fullAccess", "plan"]);
+    expect([...PERMISSION_MODE_ORDER].sort()).toEqual([...PermissionMode.options].sort());
+  });
+
+  it("is frozen, so no surface can rename a mode at runtime", () => {
+    expect(Object.isFrozen(PERMISSION_MODE_LABELS)).toBe(true);
+    expect(Object.isFrozen(PERMISSION_MODE_HINTS)).toBe(true);
+    expect(Object.isFrozen(PERMISSION_MODE_ORDER)).toBe(true);
   });
 });
