@@ -514,6 +514,36 @@ describe("archive and restore (D-17)", () => {
     expect(member).not.toContain('data-testid="project-restore"');
   });
 
+  it("an archived project's Sessions tab says no new session starts, never 'Start one' (D-17)", () => {
+    for (const repos of [[repo()], []]) {
+      const out = text(
+        html(
+          <ProjectSessionsBody
+            project={detail({ archived, repos, viewerCan: manager })}
+            sessions={[]}
+            viewerId={ANA}
+            target={{ kind: "absent" }}
+            onStart={noop}
+          />,
+        ),
+      );
+      expect(out).toContain("This project is archived, so no new sessions start here.");
+      expect(out).not.toContain("Start one");
+      expect(out).not.toContain("Add a folder");
+    }
+    // Its sessions stay listed.
+    const listed = html(
+      <ProjectSessionsBody
+        project={detail({ archived })}
+        sessions={[session()]}
+        viewerId={ANA}
+        target={{ kind: "absent" }}
+        onStart={noop}
+      />,
+    );
+    expect(listed.match(/data-testid="project-session-row"/g)).toHaveLength(1);
+  });
+
   it("hides New session on an archived project (the API refuses it anyway)", () => {
     expect(newSessionTarget(detail({ archived }), [device()])).toEqual({ kind: "absent" });
     expect(newSessionTarget(detail({ archived: null }), [device()])).toEqual({

@@ -29,6 +29,8 @@ export const SESSIONS_COPY = {
   managerOutsideJoin:
     "You manage this project but aren't in it. Add yourself under People in Settings to see its sessions.",
   openSettings: "Open Settings",
+  // D-17: an archived project keeps its sessions readable and takes no new one.
+  archived: "This project is archived, so no new sessions start here.",
   offline: (project: string) => `No computer with a folder of ${project} is online right now.`,
 } as const;
 
@@ -162,6 +164,16 @@ export function ProjectSessionsBody({
     );
   }
   const rows = projectSessions(sessions, project.id);
+  if (rows.length === 0 && project.archived) {
+    return (
+      <EmptyState
+        icon={SquareTerminal}
+        title={SESSIONS_COPY.noSessionsTitle}
+        description={SESSIONS_COPY.archived}
+        className="rounded-xl border border-dashed py-10"
+      />
+    );
+  }
   if (rows.length === 0 && project.repos.length === 0) {
     return (
       <EmptyState

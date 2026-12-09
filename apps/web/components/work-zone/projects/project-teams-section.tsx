@@ -1,7 +1,7 @@
 "use client";
 
 import type { WorkProjectDetail, WorkProjectTeam } from "@ocw/contracts";
-import { Trash2, UserPlus } from "lucide-react";
+import { Trash2, Users } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { SectionHeader } from "@/components/organization/unit-detail";
@@ -116,7 +116,7 @@ export function ProjectTeamsBody({
               className="max-md:h-11"
               onClick={onAssign}
             >
-              <UserPlus /> {TEAMS_COPY.assign}
+              <Users /> {TEAMS_COPY.assign}
             </Button>
           ) : null
         }
