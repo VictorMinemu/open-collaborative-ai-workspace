@@ -2235,7 +2235,7 @@ Plans:
 - [x] 07.23-29-PLAN.md — W6: web search (list + ⌘K) and opened-chat notification titles/targets (evidence: `07.23-29-SUMMARY.md`, merged `a236dbafc`)
 - [x] 07.23-30-PLAN.md — W6: web right dock (push/overlay/collapsed/sheet, keyboard resize, thread-panel collapse) and window mode (evidence: `07.23-30-SUMMARY.md`, merged `09951f393`)
 - [x] 07.23-31-PLAN.md — W7: e2e fake cell (agent chats, chat-open directive, typing `eventId`, after-stop probe) + cell-proof Stop case (evidence: `07.23-31-SUMMARY.md`, merged `5d3337c73`)
-- [ ] 07.23-32-PLAN.md — W7: web Stop everywhere a turn runs + origin chips
+- [x] 07.23-32-PLAN.md — W7: web Stop everywhere a turn runs + origin chips (evidence: `07.23-32-SUMMARY.md`, merged `79765d513`)
 - [ ] 07.23-33-PLAN.md — W8: e2e `agent-section.spec` with `0723-*` screenshots (390/1440, both themes, axe)
 - [ ] 07.23-34-PLAN.md — W8: e2e `agent-dock.spec`: dock, window, Stop in a channel, screenshots
 - [ ] 07.23-35-PLAN.md — W8: e2e regression: personal-bot journeys through the Agent section, untouched suites green
