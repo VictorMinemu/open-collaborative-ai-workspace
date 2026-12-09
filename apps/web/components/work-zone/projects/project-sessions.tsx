@@ -52,10 +52,11 @@ export type NewSessionTarget =
   | { kind: "ready"; projectId: string };
 
 export function newSessionTarget(
-  project: Pick<WorkProjectDetail, "id" | "repos">,
+  project: Pick<WorkProjectDetail, "id" | "repos" | "archived">,
   repos: readonly Project[] | undefined,
 ): NewSessionTarget {
-  if (project.repos.length === 0) return { kind: "absent" };
+  // D-17: an archived project takes no new session (the API answers 409 `project_archived` anyway).
+  if (project.archived || project.repos.length === 0) return { kind: "absent" };
   const startable = (repos ?? []).filter((r) => r.teamProject?.id === project.id && r.available);
   if (startable.length === 0) return { kind: "absent" };
   const online = startable.find((r) => r.deviceOnline);

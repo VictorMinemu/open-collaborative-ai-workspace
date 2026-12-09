@@ -1,10 +1,11 @@
 "use client";
 
-import type { OrgUnit, WorkProjectDetail } from "@ocw/contracts";
-import { ArrowLeft, FolderKanban, Lock, UserPlus, Users } from "lucide-react";
+import type { OrgUnit, WorkProjectArchived, WorkProjectDetail } from "@ocw/contracts";
+import { Archive, ArchiveRestore, ArrowLeft, FolderKanban, Lock, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useState } from "react";
+import { toast } from "sonner";
 import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { AddPeopleDialog } from "@/components/organization/add-people-dialog";
@@ -18,18 +19,19 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { isApiError } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
 import { useUnitMembers, useUnits } from "@/lib/org-queries";
 import { cn } from "@/lib/utils";
-import { useWorkProject, useWorkProjectsLive } from "@/lib/work-project-queries";
+import { useRestoreWorkProject, useWorkProject, useWorkProjectsLive } from "@/lib/work-project-queries";
 import { type ProjectTab, projectTabOf } from "@/lib/work-zone-routes";
 import { useProjects } from "@/lib/workzone-queries";
 import { useWorkZone } from "../work-zone-context";
 import { AssignTeamsDialog } from "./assign-teams-dialog";
 import { trailText } from "./project-labels";
 import { NewSessionAction, newSessionTarget, ProjectSessions } from "./project-sessions";
-import { ProjectSettings } from "./project-settings";
+import { ARCHIVE_COPY, ProjectSettings } from "./project-settings";
 
 /**
  * The no-access page answers outsiders and unknown ids alike (a 404), so it names nobody: naming a lead would reveal
@@ -46,6 +48,17 @@ export const PROJECT_ACTIONS_COPY = {
   addTeam: "Add team",
   both: "Add people or teams",
 } as const;
+
+export const ARCHIVED_COPY = {
+  restore: "Restore",
+} as const;
+
+const archivedDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" });
+
+/** "Archived by Lea Park · Dec 1, 2026" (D-17): who and when only. */
+export function archivedLine(archived: WorkProjectArchived): string {
+  return `Archived by ${archived.byName} · ${archivedDate.format(new Date(archived.at))}`;
+}
 
 type AddRights = Pick<WorkProjectDetail["viewerCan"], "members" | "assignTeams">;
 
@@ -110,6 +123,7 @@ export function ProjectPage({ unitId, tab: initialTab }: { unitId: string; tab: 
         description={p.trail.length > 0 ? trailText(p.trail) : undefined}
         actions={<ProjectActions project={p} newSession={newSession} />}
       />
+      {p.archived ? <ArchivedBanner project={p} archived={p.archived} /> : null}
       <Tabs
         variant="underline"
         value={tab}
@@ -142,6 +156,69 @@ export function ProjectPage({ unitId, tab: initialTab }: { unitId: string; tab: 
           </div>
         </TabsContent>
       </Tabs>
+    </div>
+  );
+}
+
+/** The banner wired to restore (D-17); the detail the API answers replaces the page's, so the banner goes away. */
+function ArchivedBanner({
+  project,
+  archived,
+}: {
+  project: WorkProjectDetail;
+  archived: WorkProjectArchived;
+}) {
+  const restore = useRestoreWorkProject(project.id);
+  return (
+    <ProjectArchivedBanner
+      archived={archived}
+      canRestore={project.viewerCan.archive === true}
+      pending={restore.isPending}
+      onRestore={() =>
+        restore.mutate(undefined, {
+          onSuccess: (p) => toast.success(ARCHIVE_COPY.restored(p.name)),
+          onError: (err) => toast.error(errorMessage(err)),
+        })
+      }
+    />
+  );
+}
+
+/**
+ * An archived project's page (D-17): who archived it and when, and Restore for whoever may archive. Members read the
+ * same line without Restore. The project is out of the lists, so this page is reached by its link.
+ */
+export function ProjectArchivedBanner({
+  archived,
+  canRestore,
+  pending,
+  onRestore,
+}: {
+  archived: WorkProjectArchived;
+  canRestore: boolean;
+  pending: boolean;
+  onRestore: () => void;
+}) {
+  return (
+    <div data-testid="project-archived-banner" className="shrink-0 border-t bg-muted/60">
+      <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 sm:px-6">
+        <p className="flex min-w-0 flex-1 basis-48 items-center gap-2 text-muted-foreground text-sm">
+          <Archive aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0">{archivedLine(archived)}</span>
+        </p>
+        {canRestore ? (
+          <Button
+            variant="outline"
+            size="sm"
+            data-testid="project-restore"
+            disabled={pending}
+            className="max-md:h-11"
+            onClick={onRestore}
+          >
+            {pending ? <Spinner /> : <ArchiveRestore />} {ARCHIVED_COPY.restore}
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }

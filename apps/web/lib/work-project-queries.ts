@@ -19,7 +19,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { api, isApiError } from "./api";
+import { api, errorMessage, isApiError } from "./api";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 import { visKeys } from "./visibility-queries";
@@ -164,6 +164,48 @@ export function useUpdateWorkProjectNamingRule(unitId: string) {
       }),
     onSuccess: (project) => settle(qc, project),
   });
+}
+
+// ---------------------------------------------------------------- archive (07.22, D-17)
+
+/** What a refusal on an archived project reads (409 `project_archived`: no new session, no new folder). */
+export const PROJECT_ARCHIVED_TEXT = "This project is archived.";
+
+/** The message for a project write: the archived sentence for 409 `project_archived`, else the API's own. */
+export function workProjectErrorMessage(err: unknown): string {
+  if (isApiError(err, 409) && err.code === "project_archived") return PROJECT_ARCHIVED_TEXT;
+  return errorMessage(err);
+}
+
+/** `POST /work-projects/:unitId/archive` or `/restore`. */
+export const archivePath = (unitId: string, archive: boolean) =>
+  `/api/v1/work-projects/${unitId}/${archive ? "archive" : "restore"}`;
+
+/**
+ * After archive or restore: the page reads the answered detail (the lists drop or regain the project, so the page
+ * keeps reading it by id), and the index, the creation parents and `GET /projects` (folders to start on) refetch.
+ */
+export function settleArchive(qc: QueryClient, project: WorkProjectDetail): void {
+  settle(qc, project);
+  void qc.invalidateQueries({ queryKey: wpKeys.parents });
+}
+
+function useSetArchived(unitId: string, archive: boolean) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post(archivePath(unitId, archive), { schema: WorkProjectDetail }),
+    onSuccess: (project) => settleArchive(qc, project),
+  });
+}
+
+/** D-17: archive the project (`viewerCan.archive`; the API decides again). Reversible, so no confirmation. */
+export function useArchiveWorkProject(unitId: string) {
+  return useSetArchived(unitId, true);
+}
+
+/** D-17: restore an archived project (`viewerCan.archive`). */
+export function useRestoreWorkProject(unitId: string) {
+  return useSetArchived(unitId, false);
 }
 
 /**

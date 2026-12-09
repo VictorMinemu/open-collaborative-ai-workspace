@@ -1,14 +1,27 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Project, WorkProjectDetail, WorkProjectIndex, WorkSession } from "@ocw/contracts";
+import { QueryClient } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { ApiRequestError } from "@/lib/api";
+import {
+  archivePath,
+  PROJECT_ARCHIVED_TEXT,
+  settleArchive,
+  workProjectErrorMessage,
+  wpKeys,
+} from "@/lib/work-project-queries";
+import { wzKeys } from "@/lib/workzone-queries";
 import { chosenParent, NEW_PROJECT_COPY, parentLabel } from "./new-project-dialog";
 import { repoCount, teamCaption, trailText } from "./project-labels";
 import {
+  ARCHIVED_COPY,
   addActionsLabel,
+  archivedLine,
   NO_ACCESS_COPY,
   PROJECT_ACTIONS_COPY,
+  ProjectArchivedBanner,
   ProjectHeaderActions,
   ProjectNoAccess,
 } from "./project-page";
@@ -20,6 +33,7 @@ import {
   SESSIONS_COPY,
   SESSIONS_PAGE,
 } from "./project-sessions";
+import { ARCHIVE_COPY, ProjectArchiveBody } from "./project-settings";
 import { INDEX_COPY, ProjectsIndexBody } from "./projects-index";
 
 vi.mock("next/link", () => ({
@@ -441,6 +455,91 @@ describe("the project header: Add people and Add team (D-15, UI-SPEC § 5.1)", (
       expect(out).not.toContain(`data-testid="${id}"`);
     }
     expect(out).toContain('data-testid="project-new-session"');
+  });
+});
+
+describe("archive and restore (D-17)", () => {
+  const LEA = "01a11635-d6e7-7c87-9f17-0000000000a2";
+  const archived = { at: "2026-12-01T12:00:00Z", byUserId: LEA, byName: "Lea Park" };
+  const manager = { manage: true, assignTeams: true, members: true, archive: true };
+
+  it("managers get Archive project in Settings with what it does; nobody else, and not once archived", () => {
+    const out = html(
+      <ProjectArchiveBody project={detail({ viewerCan: manager })} pending={false} onArchive={noop} />,
+    );
+    expect(out).toContain('data-testid="project-archive"');
+    expect(text(out)).toContain("Archive project");
+    expect(text(out)).toContain("Hides it from lists and stops new sessions. Nothing is deleted.");
+    expect(
+      html(
+        <ProjectArchiveBody
+          project={detail({ viewerCan: { ...manager, archive: false } })}
+          pending={false}
+          onArchive={noop}
+        />,
+      ),
+    ).toBe("");
+    // An older API without the key offers nothing.
+    expect(html(<ProjectArchiveBody project={detail()} pending={false} onArchive={noop} />)).toBe("");
+    expect(
+      html(
+        <ProjectArchiveBody
+          project={detail({ viewerCan: manager, archived })}
+          pending={false}
+          onArchive={noop}
+        />,
+      ),
+    ).toBe("");
+    expect(ARCHIVE_COPY.archived("Customer portal")).toBe("Customer portal archived");
+    expect(ARCHIVE_COPY.undo).toBe("Undo");
+  });
+
+  it("an archived project's page says who archived it and when; managers get Restore, members only the banner", () => {
+    expect(archivedLine(archived)).toBe("Archived by Lea Park · Dec 1, 2026");
+    const lead = html(
+      <ProjectArchivedBanner archived={archived} canRestore pending={false} onRestore={noop} />,
+    );
+    expect(lead).toContain('data-testid="project-archived-banner"');
+    expect(text(lead)).toContain("Archived by Lea Park · Dec 1, 2026");
+    expect(lead).toContain('data-testid="project-restore"');
+    expect(text(lead)).toContain(ARCHIVED_COPY.restore);
+    const member = html(
+      <ProjectArchivedBanner archived={archived} canRestore={false} pending={false} onRestore={noop} />,
+    );
+    expect(member).toContain('data-testid="project-archived-banner"');
+    expect(member).not.toContain('data-testid="project-restore"');
+  });
+
+  it("hides New session on an archived project (the API refuses it anyway)", () => {
+    expect(newSessionTarget(detail({ archived }), [device()])).toEqual({ kind: "absent" });
+    expect(newSessionTarget(detail({ archived: null }), [device()])).toEqual({
+      kind: "ready",
+      projectId: REPO,
+    });
+  });
+
+  it("maps a 409 project_archived to one short sentence; other errors keep the API's message", () => {
+    expect(PROJECT_ARCHIVED_TEXT).toBe("This project is archived.");
+    expect(
+      workProjectErrorMessage(
+        new ApiRequestError(409, "project_archived", "This project is archived. Ask one…"),
+      ),
+    ).toBe("This project is archived.");
+    expect(workProjectErrorMessage(new ApiRequestError(403, "forbidden", "Not allowed"))).toBe("Not allowed");
+  });
+
+  it("archive and restore POST to their routes and refresh the page, the lists, the parents and GET /projects", () => {
+    expect(archivePath(PORTAL, true)).toBe(`/api/v1/work-projects/${PORTAL}/archive`);
+    expect(archivePath(PORTAL, false)).toBe(`/api/v1/work-projects/${PORTAL}/restore`);
+    const qc = new QueryClient();
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    const after = detail({ archived });
+    settleArchive(qc, after);
+    expect(qc.getQueryData(wpKeys.project(PORTAL))).toEqual(after);
+    const keys = invalidate.mock.calls.map(([f]) => JSON.stringify(f?.queryKey));
+    for (const key of [wpKeys.index, wpKeys.parents, wzKeys.projects]) {
+      expect(keys).toContain(JSON.stringify(key));
+    }
   });
 });
 

@@ -1,12 +1,16 @@
 "use client";
 
 import type { OrgUnit, WorkProjectDetail } from "@ocw/contracts";
-import { Info } from "lucide-react";
+import { Archive, Info } from "lucide-react";
+import { toast } from "sonner";
 import { MembersSection, SectionHeader } from "@/components/organization/unit-detail";
 import type { UnitNode } from "@/components/organization/unit-meta";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
 import { useUnits, useUnitsLive } from "@/lib/org-queries";
 import { useMe } from "@/lib/queries";
+import { useArchiveWorkProject, useRestoreWorkProject } from "@/lib/work-project-queries";
 import { ProjectAccessLine } from "./project-access-line";
 import { ProjectDefaultSwitch } from "./project-default-switch";
 import { NAMING_RULE_COPY, ProjectNamingRule } from "./project-naming-rule";
@@ -25,6 +29,15 @@ export const SETTINGS_COPY = {
   askTeam: (lead: string | null) => `Ask ${lead ?? "an admin"} to add a team.`,
   newSessions: "New sessions",
   peopleError: "Couldn't load the people in this project.",
+} as const;
+
+export const ARCHIVE_COPY = {
+  section: "Archive",
+  action: "Archive project",
+  hint: "Hides it from lists and stops new sessions. Nothing is deleted.",
+  archived: (project: string) => `${project} archived`,
+  undo: "Undo",
+  restored: (project: string) => `${project} restored`,
 } as const;
 
 /** Nobody may change anything here: no default, no teams, no people (the API's `viewerCan`, never a role check). */
@@ -57,6 +70,7 @@ export function ProjectSettings({ project }: { project: WorkProjectDetail }) {
       repos={<ProjectReposSection project={project} />}
       defaultSwitch={<ProjectDefaultSwitch project={project} />}
       namingRule={<ProjectNamingRule project={project} />}
+      archive={<ProjectArchiveSection project={project} />}
     />
   );
 }
@@ -70,6 +84,7 @@ export function ProjectSettingsLayout({
   people,
   teams,
   repos,
+  archive,
 }: {
   project: WorkProjectDetail;
   /** The signed-in viewer, so the read-only line never names them. */
@@ -80,6 +95,8 @@ export function ProjectSettingsLayout({
   people: React.ReactNode;
   teams: React.ReactNode;
   repos: React.ReactNode;
+  /** Archive project (D-17), last; renders nothing for viewers who may not archive. */
+  archive?: React.ReactNode;
 }) {
   return (
     <div data-testid="project-settings" className="grid w-full max-w-3xl gap-10">
@@ -108,7 +125,70 @@ export function ProjectSettingsLayout({
       {people}
       {teams}
       {repos}
+      {archive}
     </div>
+  );
+}
+
+/**
+ * D-17: archive the project. Reversible (the page then shows Restore), so it needs no confirmation; the toast offers
+ * Undo, which restores it. The API decides both again (`work_project.manage` on the project).
+ */
+function ProjectArchiveSection({ project }: { project: WorkProjectDetail }) {
+  const archive = useArchiveWorkProject(project.id);
+  const restore = useRestoreWorkProject(project.id);
+  return (
+    <ProjectArchiveBody
+      project={project}
+      pending={archive.isPending}
+      onArchive={() =>
+        archive.mutate(undefined, {
+          onSuccess: (p) =>
+            toast.success(ARCHIVE_COPY.archived(p.name), {
+              action: {
+                label: ARCHIVE_COPY.undo,
+                onClick: () =>
+                  restore.mutate(undefined, {
+                    onSuccess: (r) => toast.success(ARCHIVE_COPY.restored(r.name)),
+                    onError: (err) => toast.error(errorMessage(err)),
+                  }),
+              },
+            }),
+          onError: (err) => toast.error(errorMessage(err)),
+        })
+      }
+    />
+  );
+}
+
+/** The Archive section over its inputs: only with `viewerCan.archive` and while the project is active. */
+export function ProjectArchiveBody({
+  project,
+  pending,
+  onArchive,
+}: {
+  project: Pick<WorkProjectDetail, "viewerCan" | "archived">;
+  pending: boolean;
+  onArchive: () => void;
+}) {
+  if (project.viewerCan.archive !== true || project.archived) return null;
+  return (
+    <section className="grid gap-3" aria-label={ARCHIVE_COPY.section}>
+      <SectionHeader title={ARCHIVE_COPY.section} />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border bg-card px-4 py-3 shadow-xs">
+        <p className="min-w-0 flex-1 basis-56 text-muted-foreground text-sm">{ARCHIVE_COPY.hint}</p>
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="project-archive"
+          disabled={pending}
+          className="max-md:h-11 max-sm:w-full"
+          onClick={onArchive}
+        >
+          {pending ? <Spinner /> : <Archive />} {ARCHIVE_COPY.action}
+        </Button>
+      </div>
+    </section>
   );
 }
 
