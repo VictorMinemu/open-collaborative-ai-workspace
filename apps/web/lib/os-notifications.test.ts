@@ -4,6 +4,7 @@ import {
   dndPresetUntil,
   focusedConversationOf,
   formatDndUntil,
+  notificationPath,
   notificationPermission,
   osNotificationTitle,
   requestNotificationPermission,
@@ -52,6 +53,11 @@ describe("focusedConversationOf", () => {
     expect(focusedConversationOf(`/chat/${conv}`)).toBe(conv);
     expect(focusedConversationOf(`/chat/dm/${conv}`)).toBe(conv);
     expect(focusedConversationOf("/chat/mentions")).toBeNull();
+    // 07.23: an agent chat is in front at /agent/c/<id> and /agent/<botId>/c/<id> (no pop-up for the chat being read).
+    expect(focusedConversationOf(`/agent/c/${conv}`)).toBe(conv);
+    expect(focusedConversationOf(`/agent/${other}/c/${conv}`)).toBe(conv);
+    expect(focusedConversationOf(`/agent/${other}`)).toBeNull();
+    expect(focusedConversationOf(`/agent/${other}/new`)).toBeNull();
     expect(focusedConversationOf("/settings/notifications")).toBeNull();
   });
 });
@@ -73,6 +79,55 @@ describe("osNotificationTitle", () => {
     expect(osNotificationTitle(actor, { kind: "group", label: "Ada, Sam and Bo" })).toBe(
       "Ada Lovelace in Ada, Sam and Bo",
     );
+  });
+
+  // 07.23 (D-13, U-6, UI-SPEC § 5.7): the agent names itself and the chat it opened.
+  const nova = { kind: "agent" as const, id: other, displayName: "Nova" };
+  const agentChat = { kind: "agent_chat", label: "Q1 launch plan" };
+  it("says which agent opened which chat", () => {
+    expect(osNotificationTitle(nova, agentChat, "agent_chat_opened")).toBe("Nova opened «Q1 launch plan»");
+  });
+
+  it("titles any other message of an agent chat like a DM: the agent alone", () => {
+    expect(osNotificationTitle(nova, agentChat, "dm")).toBe("Nova");
+    expect(osNotificationTitle(nova, agentChat)).toBe("Nova");
+  });
+
+  it("leaves the other kinds as they were", () => {
+    expect(osNotificationTitle(actor, { kind: "channel", label: "#design" }, "mention")).toBe(
+      "Ada Lovelace in #design",
+    );
+    expect(osNotificationTitle(actor, { kind: "dm", label: "Ada Lovelace" }, "dm")).toBe("Ada Lovelace");
+  });
+});
+
+describe("notificationPath (where a notification opens)", () => {
+  const msg = "1d2c3b4a-5e6f-4a70-8b91-a2b3c4d5e6f7";
+  const root = "2e3d4c5b-6f70-4a81-9ca2-b3c4d5e6f708";
+  const n = (kind: string, conversationKind: string, threadRootId: string | null = null) => ({
+    kind,
+    conversation: { id: conv, kind: conversationKind },
+    messageId: msg,
+    threadRootId,
+  });
+
+  it("opens a chat the agent opened at /agent/c/<id>", () => {
+    expect(notificationPath(n("agent_chat_opened", "agent_chat"))).toBe(`/agent/c/${conv}`);
+  });
+
+  it("opens any other agent chat notification at its message", () => {
+    expect(notificationPath(n("dm", "agent_chat"))).toBe(`/agent/c/${conv}?m=${msg}`);
+    expect(notificationPath(n("mention", "agent_chat"))).toBe(`/agent/c/${conv}?m=${msg}`);
+  });
+
+  it("keeps the permalinks of channels, threads, DMs and groups, and an AI chat's page", () => {
+    expect(notificationPath(n("mention", "channel"))).toBe(`/chat/${conv}?m=${msg}`);
+    expect(notificationPath(n("thread_reply", "channel", root))).toBe(
+      `/chat/${conv}?thread=${root}&m=${msg}`,
+    );
+    expect(notificationPath(n("dm", "dm"))).toBe(`/chat/dm/${conv}?m=${msg}`);
+    expect(notificationPath(n("group_dm", "group"))).toBe(`/chat/dm/${conv}?m=${msg}`);
+    expect(notificationPath(n("ai_chat_shared", "ai_chat"))).toBe(`/chat/ai/${conv}`);
   });
 });
 
