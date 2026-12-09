@@ -233,6 +233,8 @@ async function postItem(
       body,
       idempotencyKey: withCard ? `inbound:${e.id}` : `inbound:${e.id}:full`,
       onBehalfOfUserId: a.runAsUserId,
+      // 07.23 (D-07): the item's card (the run's anchor) and its full text say which automation posted them.
+      origin: { kind: "automation", refId: a.id, turnEventId: null },
       ...(withCard ? { cardPlatformOwned: true, card } : {}),
     });
 
