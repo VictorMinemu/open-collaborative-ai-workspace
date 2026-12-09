@@ -3,8 +3,8 @@
 import type { DmGroupMember, DmSummary } from "@ocw/contracts";
 import { Bot, Gauge, Lock, NotebookPen, Settings2, ShieldCheck } from "lucide-react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 import { BotSettingsSheet } from "@/components/bots/bot-settings-sheet";
 import { MemoryPanel } from "@/components/bots/memory-panel";
 import { LiveChip } from "@/components/browser/live-chip";
@@ -15,11 +15,12 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useAgentChat } from "@/lib/agent-queries";
 import { errorMessage } from "@/lib/api";
 import { useAgents } from "@/lib/bots-queries";
 import { useBotCapabilities, useBotMemories } from "@/lib/capability-queries";
 import { isBotDm, isGroupDm, isHumanDm, useDms } from "@/lib/chat-queries";
-import { parsePermalink } from "@/lib/permalink";
+import { isPermalinkId, legacyDmRedirect, parsePermalink } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import type { MentionCandidate } from "./composer";
@@ -128,14 +129,29 @@ function DmMissing() {
  * The conversation gets the DM this gate decided on, never its own read of the list: `useQuery` renders the cache as
  * it is now but tells each subscriber later, so a re-render of the conversation alone (one of its own queries landing
  * just after `/dms`) would show a bot DM before this gate re-renders over it (07.1 CI flash, mobile).
+ *
+ * A personal agent lives in the Agent section (07.23, D-01, UI-SPEC § 9.2): its DM, and an agent chat's id that an old
+ * permalink put here (absent from `/dms`, answered by `GET /agent-chats/:id`), render the skeleton and replace the URL
+ * with the Agent section's, `?m=` kept, so the old DM view never flashes. Anything the API does not answer for keeps
+ * today's missing state; team bots, people and groups render as before.
  */
 export function DmView({ conversationId }: { conversationId: string }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const dms = useDms();
   const bots = useModule("bots");
   const dm = dms.data?.dms.find((d) => d.id === conversationId);
-  if (dm && isBotDm(dm) && bots !== "on") {
-    return bots === "off" ? <ModuleOff module="bots" /> : <DmSkeleton />;
-  }
+  const gated = !!dm && isBotDm(dm) && bots !== "on";
+  // Only once the list has loaded without this id, and only for an id: the API decides whether it is the caller's.
+  const unlisted = dms.isSuccess && !dm && isPermalinkId(conversationId);
+  const agentChat = useAgentChat(unlisted ? conversationId : null);
+  const search = searchParams.toString();
+  const target = gated ? null : legacyDmRedirect({ dm, agentChat: agentChat.data, search });
+  useEffect(() => {
+    if (target) router.replace(target);
+  }, [router, target]);
+  if (gated) return bots === "off" ? <ModuleOff module="bots" /> : <DmSkeleton />;
+  if (target || (unlisted && agentChat.isPending)) return <DmSkeleton />;
   return <DmConversation conversationId={conversationId} dms={dms} dm={dm} />;
 }
 
