@@ -159,10 +159,11 @@ describe("Bot sessions at once (Task 3)", () => {
       allowBrowser: false,
       // 07.13.1.1 D-08: and the naming rule (none); the draft carries the API's value through.
       sessionNamingRule: null,
-      // 07.22 D-06: and the allowed Git sites (the four defaults); the draft carries the API's value through.
-      allowedCloneHosts: DEFAULT_WORK_ZONE_POLICY.allowedCloneHosts,
+      // 07.22-19 D-06: never the allowed Git sites; their card saves them on its own, so Save never sends a stale list.
       botSessionsMax: 0,
     });
+    expect(body).not.toHaveProperty("allowedCloneHosts");
+    expect(toDraft(policy())).not.toHaveProperty("allowedCloneHosts");
     // The form's Save sends exactly that body, and refuses an invalid value first.
     const source = readFileSync(join(__dirname, "work-zone-policy-settings.tsx"), "utf8");
     expect(source).toContain("save.mutateAsync(toPolicyBody(draft, restrict, saved))");
@@ -242,7 +243,6 @@ describe("Largest file a bot moves (07.17.1.1-09 Task 1)", () => {
       runtimeUpdates: "automatic",
       allowBrowser: false,
       sessionNamingRule: null,
-      allowedCloneHosts: DEFAULT_WORK_ZONE_POLICY.allowedCloneHosts,
       botSessionsMax: 10,
       botFileMaxBytes: 41943040,
     });

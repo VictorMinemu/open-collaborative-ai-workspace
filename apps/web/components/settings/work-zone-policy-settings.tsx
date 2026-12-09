@@ -44,8 +44,16 @@ import { errorMessage, isApiError } from "@/lib/api";
 import { useCan, usePermissions } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { useUpdateWorkZonePolicy, useWorkZonePolicy } from "@/lib/workzone-policy-queries";
+import { CloneHostsCard } from "./clone-hosts-card";
 
-type Draft = Omit<WorkZonePolicyView, "updatedAt" | "knownModels" | "botSessionsMax" | "botFileMaxBytes"> & {
+/**
+ * 07.22-19 (D-06): `allowedCloneHosts` is not in the draft. The allowed Git sites card saves it on its own, so this
+ * form's Save never sends a list the card has changed since the page loaded.
+ */
+type Draft = Omit<
+  WorkZonePolicyView,
+  "updatedAt" | "knownModels" | "botSessionsMax" | "botFileMaxBytes" | "allowedCloneHosts"
+> & {
   /** 07.16 (D-15, PD-22): always a number in the form (absent on the API = the default). */
   botSessionsMax: number;
   /**
@@ -124,6 +132,7 @@ const fileCeilingMb = (serverBytes: number | undefined) =>
 export const toDraft = ({
   updatedAt: _u,
   knownModels: _k,
+  allowedCloneHosts: _c,
   botFileMaxBytes,
   ...rest
 }: WorkZonePolicyView): Draft => ({
@@ -248,7 +257,13 @@ export function WorkZonePolicySettings() {
       </div>
     );
   }
-  return <PolicyForm policy={policy.data} />;
+  return (
+    <div className="grid gap-8">
+      <PolicyForm policy={policy.data} />
+      {/* 07.22-19 (D-06): an older API that does not report the list cannot store it either. */}
+      {policy.data.allowedCloneHosts ? <CloneHostsCard hosts={policy.data.allowedCloneHosts} /> : null}
+    </div>
+  );
 }
 
 /**
