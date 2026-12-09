@@ -1,7 +1,10 @@
 "use client";
 
 import {
+  type Agent,
+  type AgentColor,
   type AllowedModel,
+  agentColorOf,
   type Member,
   type ModelProviderKind,
   type OrgUnit,
@@ -17,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { AgentColorField } from "./agent-color-field";
 import { BotAvatar } from "./bot-bits";
 import { AVATAR_CHOICES } from "./presets";
 
@@ -28,9 +32,21 @@ export interface BotFormValues {
   instructions: string;
   /** `<provider>::<modelId>` */
   model: string;
+  /** A personal agent's colour (07.23 D-08): present only for personal agents, which show the Colour field. */
+  color?: AgentColor;
 }
 
 export type BotFormErrors = Partial<Record<keyof BotFormValues, string>>;
+
+/** The colour the form starts with: a personal agent's stored or derived colour; team bots have none (no field). */
+export function formColor(agent: Pick<Agent, "id" | "scope" | "color">): AgentColor | undefined {
+  return agent.scope === "personal" ? agentColorOf(agent) : undefined;
+}
+
+/** The colour part of a save: only when the owner changed it, so an untouched colour is never written. */
+export function colorChange(values: BotFormValues, original: BotFormValues): { color?: AgentColor } {
+  return values.color && values.color !== original.color ? { color: values.color } : {};
+}
 
 export const modelKey = (provider: string, modelId: string) => `${provider}::${modelId}`;
 export function splitModelKey(key: string): { provider: ModelProviderKind; modelId: string } {
@@ -117,6 +133,11 @@ export function BotForm({
             className="h-8 text-[13px]"
           />
           {errors.avatar ? <p className="text-[13px] text-destructive">{errors.avatar}</p> : null}
+          {values.color ? (
+            <div className="mt-2">
+              <AgentColorField value={values.color} onChange={(color) => onChange({ color })} />
+            </div>
+          ) : null}
         </div>
       </div>
 

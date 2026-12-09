@@ -23,6 +23,7 @@ import {
   type UpsertModelProviderRequest,
 } from "@ocw/contracts";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { agentKeys } from "./agent-queries";
 import { api, isApiError } from "./api";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
@@ -126,7 +127,11 @@ export function useUpdateAgent() {
   return useMutation({
     mutationFn: ({ id, body }: { id: string; body: UpdateAgentRequest }) =>
       api.patch(`/api/v1/agents/${id}`, { body, schema: Agent }),
-    onSuccess: (agent) => upsertAgent(qc, agent),
+    onSuccess: (agent) => {
+      upsertAgent(qc, agent);
+      // A personal agent's name, avatar, colour or status also show in the Agent section (switcher, band, header).
+      if (agent.scope === "personal") void qc.invalidateQueries({ queryKey: agentKeys.personal });
+    },
   });
 }
 
