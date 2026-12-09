@@ -7,6 +7,8 @@ import {
   type AgentChannelRosterEntry,
   type AgentMentionEvent,
   cellTopic,
+  isDirectKind,
+  isPrivateBotChat,
   type Mention,
   type ModelRef,
   principalMentions,
@@ -34,7 +36,7 @@ import {
   recordLimitReached,
   turnPolicy,
 } from "../bot-capabilities";
-import { REPLY_MODE_PER_MINUTE } from "../chat";
+import { agentChatOf, REPLY_MODE_PER_MINUTE } from "../chat";
 import type { HrAgentService } from "../hr";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
@@ -262,7 +264,14 @@ export async function buildMentionEvents(
     id: mention.author.id,
     displayName: users.get(mention.author.id)?.displayName ?? mention.author.displayName,
   };
-  const conversationName = conv.kind === "thread" && parent ? parent.name : conv.name;
+  // 07.23 (D-02): an agent chat is named by its chat row (the plugin labels it `Agent chat “<title>”`); the DM keeps its
+  // own (unnamed) shape.
+  const conversationName =
+    conv.kind === "thread" && parent
+      ? parent.name
+      : conv.kind === "agent_chat"
+        ? ((await agentChatOf(tx, conv.id))?.title ?? null)
+        : conv.name;
 
   // D-06, P-10: in an AI chat, scoped tools must be fine for everyone who reads the persona's answer.
   const audience = aiChat ? await audienceOf(tx, conv.id) : null;
@@ -559,9 +568,10 @@ async function limitReached(
   notice: string,
   limit: number,
 ): Promise<void> {
-  // Direct conversations are flat; a 1:1 DM gets every notice, a group (mentions only) once a day like a channel.
-  const isDm = mention.delivery === "dm" || conv.kind === "dm" || conv.kind === "group";
-  const notified = conv.kind === "dm" || (await claimChannelNotice(tx, agentId, conv.id));
+  // Direct conversations are flat; a person's private chat with the bot (a 1:1 DM, or an agent chat, 07.23 D-02) gets
+  // every notice, a group (mentions only) once a day like a channel.
+  const isDm = mention.delivery === "dm" || isDirectKind(conv.kind);
+  const notified = isPrivateBotChat(conv.kind) || (await claimChannelNotice(tx, agentId, conv.id));
   await recordLimitReached(tx, deps.core, {
     agentId,
     humanUserId: mention.author.id,

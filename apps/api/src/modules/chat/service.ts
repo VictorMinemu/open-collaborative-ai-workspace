@@ -6,6 +6,7 @@ import {
   type ChannelUnit,
   type ConversationNotifyLevel,
   EventTypes,
+  isDirectKind,
   MENTION_KINDS,
   type Message,
   type MessageAuthor,
@@ -77,12 +78,12 @@ export async function getChannel(tx: Tx, id: string): Promise<ConversationRow | 
 /**
  * A conversation of one of `kinds` (D-03: message routes, read markers, the `conv:` topic and the agent reply
  * path accept `channel | dm`; `/channels/*` routes stay channel-only through `getChannel`; the `conv:` topic and
- * the ai-chat module also pass `ai_chat`, P-03).
+ * the ai-chat module also pass `ai_chat`, P-03; Phase 07.23 adds `agent_chat` where the caller asks for it, D-02).
  */
 export async function getConversation(
   tx: Tx,
   id: string,
-  kinds: ReadonlyArray<"channel" | "dm" | "group" | "ai_chat">,
+  kinds: ReadonlyArray<"channel" | "dm" | "group" | "ai_chat" | "agent_chat">,
 ): Promise<ConversationRow | null> {
   const [row] = await tx
     .select()
@@ -457,11 +458,14 @@ export async function channelFacts(
       ? { aiAccess: await aiAccessOf(tx, member.id, channel.id) }
       : {}),
     // Group DMs are direct conversations too: fixed membership, never moderated (D-01, D-06; state dm). An AI chat
-    // is private to its owner (state ai_chat, P-03).
+    // is private to its owner (state ai_chat, P-03). Phase 07.23 (D-02): an agent chat is a direct conversation decided
+    // exactly like the DM (state dm: `DM_FIXED`, no `message.delete_any` moderation).
     kind:
-      channel.kind === "dm" || channel.kind === "group" || channel.kind === "ai_chat"
+      channel.kind === "group" || channel.kind === "ai_chat"
         ? channel.kind
-        : "channel",
+        : isDirectKind(channel.kind)
+          ? "dm"
+          : "channel",
     // Unit-scoped rules apply to the unit's channels (CHAT-02, principle 6).
     unitPath: channel.kind === "channel" ? await unitPathOf(tx, channel.unitId) : [],
   };

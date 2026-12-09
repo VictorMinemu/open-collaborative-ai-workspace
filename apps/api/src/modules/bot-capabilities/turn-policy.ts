@@ -12,6 +12,7 @@ import {
   CONVERSATION_OPEN_FLAGS,
   type ConfinedToolName,
   type ConsultTarget,
+  capabilityKindOf,
   HR_TOOL_FLAGS,
   HR_TOOL_NAMES,
   isConnectorLogicalTool,
@@ -496,7 +497,7 @@ interface ComputedTurn extends AssembledTools {
 async function computeTurn(
   tx: Tx,
   perms: PermissionService,
-  p: {
+  input: {
     agentId: string;
     humanUserId: string;
     conversationKind: string;
@@ -522,6 +523,9 @@ async function computeTurn(
   env: SearchEnv,
   audience?: TurnAudience | null,
 ): Promise<ComputedTurn | null> {
+  // Phase 07.23 (D-02, T-07.23-05-03): every capability rule below decides an agent chat exactly like the DM. Applied once
+  // here (delivery and the call-time re-decisions both enter here with the stored kind); the ledger keeps the real kind.
+  const p = { ...input, conversationKind: capabilityKindOf(input.conversationKind) };
   const row = await findBot(tx, p.agentId);
   // A disabled bot does nothing for anyone (deliveries skip it; the tool gate refuses).
   if (!row || row.status === "disabled") return null;
@@ -875,7 +879,8 @@ export function turnNow(clientTimeZone: string | null | undefined, at = new Date
  * memory would otherwise surface to the others.
  */
 async function memoryScopeKind(tx: Tx, conversationId: string, conversationKind: string): Promise<string> {
-  if (conversationKind !== "dm") return conversationKind;
+  // Phase 07.23 (D-02): an agent chat is its owner's private chat with the bot, judged like the DM.
+  if (capabilityKindOf(conversationKind) !== "dm") return conversationKind;
   const [row] = await tx
     .select({ humans: sql<number>`count(*)`.mapWith(Number) })
     .from(conversationMembers)
@@ -961,7 +966,8 @@ async function memberAccountContext(
   judged: { id: string; kind: string };
 }> {
   let judgedId = p.conversationId;
-  let judgedKind = p.conversationKind;
+  // Phase 07.23 (D-02): an agent chat is judged like the DM (one human, the owner, reads it).
+  let judgedKind = capabilityKindOf(p.conversationKind);
   if (p.conversationKind === "thread") {
     const [conv] = await tx
       .select({ parent: conversations.parentConversationId })
@@ -1149,9 +1155,12 @@ export async function turnPolicy(
     memory?: { service: MemoryService; audience: () => Promise<MemoryAudience> } | null;
   } = {},
 ): Promise<TurnDecision> {
+  // Phase 07.23 (D-02, T-07.23-05-03): the capability rules decide an agent chat exactly like the DM (pay rule, daily
+  // limit, taint, memory, files); only the `agent_turns` row below keeps the real kind (never store "dm" for it).
+  const capabilityKind = capabilityKindOf(p.conversationKind);
   // The kind the capability rules see: a "dm" shared by two or more humans is not a private chat (no memory).
-  const scopeKind = await memoryScopeKind(tx, p.conversationId, p.conversationKind);
-  const board = await isBoardChannel(tx, p.conversationId, p.conversationKind);
+  const scopeKind = await memoryScopeKind(tx, p.conversationId, capabilityKind);
+  const board = await isBoardChannel(tx, p.conversationId, capabilityKind);
   const recordUpdate = board && (await inWatchedThread(tx, { messageId: p.messageId, agentId: p.agentId }));
   const computed = await computeTurn(
     tx,
@@ -1205,7 +1214,7 @@ export async function turnPolicy(
   // reader may read it. AI chats carry none (ADR-0019: no memory once shared).
   let memory: TurnContext["memory"] = [];
   let memoryFiles: TurnMemoryFile[] = [];
-  if (computed.effective.memory.effective && opts.memory && p.conversationKind !== "ai_chat" && !hrLocked) {
+  if (computed.effective.memory.effective && opts.memory && capabilityKind !== "ai_chat" && !hrLocked) {
     const loaded = await loadTurnMemory(tx, opts.memory.service, {
       agentId: p.agentId,
       humanUserId: p.humanUserId,
@@ -1236,7 +1245,7 @@ export async function turnPolicy(
   // Phase 07.15 (D-02, D-04, PD-03, PD-04): the files of the messages this turn reads, metadata only, with how this bot
   // can read each; `ocw_attachment_read` is a turn-scoped tool offered only when one of them reads, while object storage
   // is configured. The read route re-decides every call (the one row rule, the asker, the model, the budget).
-  const files = await turnAttachments(tx, core, perms, p, computed);
+  const files = await turnAttachments(tx, core, perms, { ...p, conversationKind: capabilityKind }, computed);
   if (files.offerRead && !computed.toolFlags[BUILTIN_TOOLS.attachmentRead]) {
     computed.tools.push(BUILTIN_TOOLS.attachmentRead);
     computed.toolFlags[BUILTIN_TOOLS.attachmentRead] = ATTACHMENT_READ_FLAGS;
@@ -1441,7 +1450,10 @@ async function turnAttachments(
     covered ??= (async () => {
       const access = createConversationAccess(core);
       const isReadable = (t: Tx, userId: string, conversationId: string) =>
-        access.isReadable(t, userId, conversationId, { kinds: ["channel", "dm", "group", "ai_chat"] });
+        // 07.23 (D-02): an agent chat's readers are decided like the DM's (its owner alone).
+        access.isReadable(t, userId, conversationId, {
+          kinds: ["channel", "dm", "group", "ai_chat", "agent_chat"],
+        });
       const facts = await audienceCoverFacts(
         tx,
         { perms, isReadable },
