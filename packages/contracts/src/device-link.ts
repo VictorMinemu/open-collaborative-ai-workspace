@@ -51,6 +51,7 @@ import {
   SessionSettleRefusal,
   SessionToolsGrantField,
 } from "./work-session-tools";
+import { CloneHostEntry } from "./work-zone-policy";
 
 /**
  * Device Link protocol: JSON frames on `GET /runtime/ws` (Authorization: Bearer <device token>).
@@ -977,7 +978,7 @@ export const ProjectCreatePayload = z.strictObject({
     z.strictObject({
       kind: z.literal("clone"),
       url: CloneUrl,
-      allowedHosts: z.array(z.string().min(1).max(253)).max(WORK_PROJECT_LIMITS.cloneHostsMax),
+      allowedHosts: z.array(CloneHostEntry).max(WORK_PROJECT_LIMITS.cloneHostsMax),
     }),
   ]),
   deadlineMs: z.number().int().min(PROJECT_CREATE_DEADLINE_MS.min).max(PROJECT_CREATE_DEADLINE_MS.max),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Device, UpdateDeviceRequest } from "./device";
 import {
   CapabilitiesFrame,
   CommandKind,
@@ -10,6 +11,13 @@ import {
   ProjectCreateResultFrame,
 } from "./device-link";
 import { WorkProjectCreationError } from "./work-projects";
+import {
+  CloneHostEntry,
+  DEFAULT_CLONE_HOSTS,
+  DEFAULT_WORK_ZONE_POLICY,
+  UpdateWorkZonePolicyRequest,
+  WorkZonePolicy,
+} from "./work-zone-policy";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 
@@ -120,5 +128,119 @@ describe("project.create.result frame (principle 7)", () => {
     }
     expect(ProjectCreateErrorCode.options).toContain("clone_auth_required");
     expect(ProjectCreateErrorCode.safeParse("runtime_too_old").success).toBe(false);
+  });
+});
+
+describe("Device.projectCreate and UpdateDeviceRequest.projectCreateEnabled (R1)", () => {
+  const device = {
+    id: uuid(2),
+    ownerUserId: uuid(3),
+    ownerName: "Ana",
+    name: "Company server",
+    platform: "linux",
+    status: "online",
+    shared: true,
+    fullAccessOptIn: false,
+    shareMaxMode: "default",
+    lastSeenAt: null,
+    runtimes: [],
+    daemonVersion: null,
+    projectCount: 0,
+    revokedAt: null,
+    createdAt: "2026-12-08T10:00:00.000Z",
+  } as const;
+
+  it("parses without, with null and with the report", () => {
+    expect(Device.parse(device).projectCreate).toBeUndefined();
+    expect(Device.parse({ ...device, projectCreate: null }).projectCreate).toBeNull();
+    const report = { supported: true, rootConfigured: false, enabled: true, clone: false };
+    expect(Device.parse({ ...device, projectCreate: report }).projectCreate).toEqual(report);
+    expect(Device.safeParse({ ...device, projectCreate: { ...report, enabled: "on" } }).success).toBe(false);
+  });
+
+  it("accepts projectCreateEnabled alone and with the existing fields", () => {
+    expect(UpdateDeviceRequest.parse({ projectCreateEnabled: false })).toEqual({
+      projectCreateEnabled: false,
+    });
+    const all = { name: "Server", shared: true, shareMaxMode: "default", projectCreateEnabled: true };
+    expect(UpdateDeviceRequest.parse(all)).toEqual(all);
+    expect(UpdateDeviceRequest.safeParse({ projectCreateEnabled: "yes" }).success).toBe(false);
+  });
+});
+
+describe("CloneHostEntry and WorkZonePolicy.allowedCloneHosts (D-06)", () => {
+  it.each([
+    ["github.com", "github.com"],
+    ["GIT.Example.com", "git.example.com"],
+    ["  gitlab.com ", "gitlab.com"],
+    ["*.example.com", "*.example.com"],
+    ["git-1.corp.example.org", "git-1.corp.example.org"],
+  ])("accepts %j as %j", (entry, normalised) => {
+    expect(CloneHostEntry.parse(entry)).toBe(normalised);
+  });
+
+  it.each([
+    "https://github.com",
+    "github.com/acme",
+    "github.com:443",
+    "10.0.0.1",
+    "1.2.3.4",
+    "[::1]",
+    "::1",
+    "localhost",
+    "foo.localhost",
+    "*",
+    "*.com",
+    "*.*.example.com",
+    "a.*.example.com",
+    "-github.com",
+    "github-.com",
+    "github..com",
+    ".github.com",
+    "github.com.",
+    "git hub.com",
+    "",
+    `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(62)}.com`,
+  ])("refuses %j", (entry) => {
+    expect(CloneHostEntry.safeParse(entry).success).toBe(false);
+  });
+
+  it("refuses 254 characters", () => {
+    const long = `${Array.from({ length: 4 }, () => "a".repeat(62)).join(".")}.abcd`;
+    expect(long.length).toBeGreaterThan(253);
+    expect(CloneHostEntry.safeParse(long).success).toBe(false);
+  });
+
+  it("the policy parses with and without the list, defaulting to the four public Git sites", () => {
+    const policy = { ...DEFAULT_WORK_ZONE_POLICY, updatedAt: null } as Record<string, unknown>;
+    expect(WorkZonePolicy.parse(policy).allowedCloneHosts).toEqual(DEFAULT_CLONE_HOSTS);
+    const older = { ...policy };
+    delete older.allowedCloneHosts;
+    expect(WorkZonePolicy.parse(older).allowedCloneHosts).toBeUndefined();
+    expect(DEFAULT_CLONE_HOSTS).toEqual(["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"]);
+    expect(DEFAULT_WORK_ZONE_POLICY.allowedCloneHosts).toEqual(DEFAULT_CLONE_HOSTS);
+  });
+
+  it("an update accepts an empty list and refuses 51 entries and duplicates", () => {
+    expect(UpdateWorkZonePolicyRequest.parse({ allowedCloneHosts: [] })).toEqual({ allowedCloneHosts: [] });
+    const many = Array.from({ length: 51 }, (_, i) => `git${i}.example.com`);
+    expect(UpdateWorkZonePolicyRequest.safeParse({ allowedCloneHosts: many }).success).toBe(false);
+    expect(UpdateWorkZonePolicyRequest.safeParse({ allowedCloneHosts: many.slice(0, 50) }).success).toBe(
+      true,
+    );
+    const dup = { allowedCloneHosts: ["github.com", "GitHub.com"] };
+    expect(UpdateWorkZonePolicyRequest.safeParse(dup).success).toBe(false);
+  });
+
+  it("the project.create payload checks its allowed hosts with the same grammar", () => {
+    const payload = {
+      unitId: uuid(1),
+      teamName: "Marketing",
+      name: "Site",
+      slug: "site",
+      source: { kind: "clone", url: "https://github.com/acme/site", allowedHosts: ["10.0.0.1"] },
+      deadlineMs: 60_000,
+    };
+    expect(ProjectCreatePayload.safeParse(payload).success).toBe(false);
   });
 });
