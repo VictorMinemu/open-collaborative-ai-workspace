@@ -133,6 +133,33 @@ export const unitMemberships = appSchema.table(
   ],
 );
 
+/**
+ * Phase 07.22 (D-14; ADR-0057): the unit an invitation sent from the Teams page joins, one per invitation. The
+ * invitation itself is an auth-plane row (`auth.invitation`), so `invitation_id` carries no foreign key; the API writes
+ * this row after its own resolver decision on the unit (`unit.members.manage`) and, on acceptance, re-decides whether
+ * the inviter may still staff the unit. Tenant isolation only (the generic `tenant_isolation`).
+ */
+export const invitationUnits = appSchema.table(
+  "invitation_units",
+  {
+    organizationId: orgId(),
+    invitationId: uuid("invitation_id").notNull(),
+    unitId: uuid("unit_id").notNull(),
+    createdBy: uuid("created_by").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    /** One unit per invitation. */
+    primaryKey({ name: "invitation_units_pkey", columns: [t.organizationId, t.invitationId] }),
+    foreignKey({
+      name: "invitation_units_unit_fk",
+      columns: [t.organizationId, t.unitId],
+      foreignColumns: [orgUnits.organizationId, orgUnits.id],
+    }).onDelete("cascade"),
+    index("invitation_units_unit_idx").on(t.organizationId, t.unitId),
+  ],
+);
+
 /** Explicit allow/deny rules (D-02). Deny beats allow; allow never grants a non-delegable permission. */
 export const permissionRules = appSchema.table(
   "permission_rules",
@@ -1490,6 +1517,21 @@ export const devices = appSchema.table(
      * own hello.
      */
     promptFilesVersion: integer("prompt_files_version"),
+    /**
+     * Phase 07.22 (D-04; ADR-0057): the project creation version the daemon supports (`hello.projectCreate`); null = a
+     * daemon that cannot create projects, which never gets a `project.create` command. Written only from the device's
+     * own hello, never from a web route. The managed root itself never leaves the device (principle 7).
+     */
+    projectCreateVersion: integer("project_create_version"),
+    /** Phase 07.22 (D-04): the device said its managed root is configured. Written only from the device's own hello. */
+    projectRootConfigured: boolean("project_root_configured").notNull().default(false),
+    /** Phase 07.22 (D-06): the device said it can clone (git present, hardened). Written only from its own hello. */
+    projectCloneSupported: boolean("project_clone_supported").notNull().default(false),
+    /**
+     * Phase 07.22 (D-04, discretion): the per-device "Members can create projects here" switch, set by whoever manages
+     * the device. The device is a creation target only where it announced the capability AND this switch is on.
+     */
+    projectCreateEnabled: boolean("project_create_enabled").notNull().default(true),
   },
   (t) => [
     index("devices_org_idx").on(t.organizationId),
@@ -1504,6 +1546,10 @@ export const devices = appSchema.table(
     check(
       "devices_prompt_files_version_ck",
       sql`${t.promptFilesVersion} is null or ${t.promptFilesVersion} between 1 and 100`,
+    ),
+    check(
+      "devices_project_create_version_ck",
+      sql`${t.projectCreateVersion} is null or ${t.projectCreateVersion} between 1 and 100`,
     ),
     modeCheck("devices_share_max_mode_ck", t.shareMaxMode),
     check("devices_host_kind_ck", sql`${t.hostKind} in ('desktop','service')`),
@@ -1581,6 +1627,14 @@ export const workZonePolicies = appSchema.table(
      * Untrusted wording data, never logged or audited as text. null = none.
      */
     sessionNamingRule: text("session_naming_rule"),
+    /**
+     * Phase 07.22 (D-06; ADR-0057): the hosts a member may clone a new project from (https only, public repositories,
+     * checked again by the shared egress policy and on the device). At most 50; the four public Git hosts by default.
+     */
+    allowedCloneHosts: text("allowed_clone_hosts")
+      .array()
+      .notNull()
+      .default(sql`'{github.com,gitlab.com,bitbucket.org,codeberg.org}'::text[]`),
   },
   (t) => [
     check("work_zone_policies_runtime_updates_ck", sql`${t.runtimeUpdates} in ('automatic','notify','off')`),
@@ -1590,6 +1644,7 @@ export const workZonePolicies = appSchema.table(
       sql`${t.botFileMaxBytes} between 1048576 and 1073741824`,
     ),
     check("work_zone_policies_session_naming_rule_ck", sql`char_length(${t.sessionNamingRule}) <= 600`),
+    check("work_zone_policies_allowed_clone_hosts_ck", sql`cardinality(${t.allowedCloneHosts}) <= 50`),
   ],
 );
 
@@ -1988,6 +2043,12 @@ export const workProjectSettings = appSchema.table(
      * the organization's. Editable by `work_project.manage`; untrusted wording data. null = none.
      */
     namingRule: text("naming_rule"),
+    /**
+     * Phase 07.22 (D-01, D-17; ADR-0057): the project is archived: hidden from lists, no new session and no new folder;
+     * existing sessions stay readable and no folder is deleted or unlinked. Set and cleared by a lead or an admin.
+     */
+    archivedAt: ts("archived_at"),
+    archivedBy: uuid("archived_by"),
   },
   (t) => [
     foreignKey({
@@ -1997,6 +2058,7 @@ export const workProjectSettings = appSchema.table(
     }).onDelete("cascade"),
     check("work_project_settings_default_ck", sql`${t.defaultVisibility} in ('project','owner')`),
     check("work_project_settings_naming_rule_ck", sql`char_length(${t.namingRule}) <= 600`),
+    check("work_project_settings_archived_ck", sql`${t.archivedBy} is null or ${t.archivedAt} is not null`),
   ],
 );
 
@@ -2057,6 +2119,95 @@ export const workProjectRepos = appSchema.table(
       foreignColumns: [orgUnits.organizationId, orgUnits.id],
     }).onDelete("restrict"),
     index("work_project_repos_unit_idx").on(t.organizationId, t.unitId),
+  ],
+);
+
+/**
+ * Phase 07.22 (D-04, D-06, D-07, D-08, D-21; ADR-0057): a project a member asked a device to create, the name
+ * reservation until the device answers. Its id is the `project.create` device command's id. The team project
+ * (`org_units` kind `project`) is created only when the device reports success (D-21): a pending or failed creation
+ * leaves no unit. At most one PENDING creation per (organization, parent unit, lower(name)); a failed one frees the
+ * name. It stores the clone host only, never a URL (credentials, query), and the device's repo-relative `folder`, never
+ * an absolute path (principle 7). A creation is its requester's business: the RESTRICTIVE `requester_only` policy in
+ * post-migrate.sql lets a member read and write only their own (user-less jobs, such as the expiry, see all).
+ * `unit_id` and `project_id` are set only on a done creation, which goes with the created unit or folder row.
+ */
+export const workProjectCreations = appSchema.table(
+  "work_project_creations",
+  {
+    id: id(),
+    organizationId: orgId(),
+    requestedBy: uuid("requested_by").notNull(),
+    /** The team or department the project is created in. */
+    parentUnitId: uuid("parent_unit_id").notNull(),
+    deviceId: uuid("device_id").notNull(),
+    name: text("name").notNull(),
+    /** The project folder's slug (`folderSlug` grammar); the device may suffix it on collision (`suffixed`). */
+    slug: text("slug").notNull(),
+    source: text("source", { enum: ["empty", "clone"] }).notNull(),
+    /** The clone URL's host only (null unless `source = 'clone'`). */
+    cloneHost: text("clone_host"),
+    state: text("state", { enum: ["pending", "done", "failed"] })
+      .notNull()
+      .default("pending"),
+    /** A fixed error code on a failed creation (never free text from the device). */
+    errorCode: text("error_code"),
+    /** The created team project (done only). */
+    unitId: uuid("unit_id"),
+    /** The created folder row on the device (done only). */
+    projectId: uuid("project_id"),
+    /** The repo-relative folder under the device's managed root, `<team>/<slug>` (done only). */
+    folder: text("folder"),
+    suffixed: boolean("suffixed").notNull().default(false),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+    finishedAt: ts("finished_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "work_project_creations_parent_fk",
+      columns: [t.organizationId, t.parentUnitId],
+      foreignColumns: [orgUnits.organizationId, orgUnits.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_project_creations_device_fk",
+      columns: [t.organizationId, t.deviceId],
+      foreignColumns: [devices.organizationId, devices.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_project_creations_unit_fk",
+      columns: [t.organizationId, t.unitId],
+      foreignColumns: [orgUnits.organizationId, orgUnits.id],
+    }).onDelete("cascade"),
+    /** The folder row is on the creation's own device. */
+    foreignKey({
+      name: "work_project_creations_project_fk",
+      columns: [t.organizationId, t.projectId, t.deviceId],
+      foreignColumns: [projects.organizationId, projects.id, projects.deviceId],
+    }).onDelete("cascade"),
+    uniqueIndex("work_project_creations_pending_name_uq")
+      .on(t.organizationId, t.parentUnitId, sql`lower(${t.name})`)
+      .where(sql`state = 'pending'`),
+    index("work_project_creations_requester_idx").on(t.organizationId, t.requestedBy, t.state),
+    index("work_project_creations_device_idx").on(t.organizationId, t.deviceId, t.state),
+    check("work_project_creations_name_ck", sql`char_length(${t.name}) between 1 and 120`),
+    check("work_project_creations_slug_ck", sql`${t.slug} ~ '^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$'`),
+    check("work_project_creations_source_ck", sql`${t.source} in ('empty','clone')`),
+    check(
+      "work_project_creations_clone_host_ck",
+      sql`(${t.source} = 'clone') = (${t.cloneHost} is not null) and char_length(${t.cloneHost}) <= 253`,
+    ),
+    check("work_project_creations_state_ck", sql`${t.state} in ('pending','done','failed')`),
+    check("work_project_creations_error_code_ck", sql`char_length(${t.errorCode}) <= 40`),
+    check(
+      "work_project_creations_done_ck",
+      sql`${t.state} <> 'done' or (${t.unitId} is not null and ${t.projectId} is not null)`,
+    ),
+    check("work_project_creations_failed_ck", sql`${t.state} <> 'failed' or ${t.errorCode} is not null`),
+    check(
+      "work_project_creations_folder_ck",
+      sql`char_length(${t.folder}) <= 200 and left(${t.folder}, 1) not in ('/', '~') and strpos(${t.folder}, '..') = 0`,
+    ),
   ],
 );
 

@@ -165,6 +165,7 @@ const HEAD_ONLY = [
   "20261208135050_hr_time_ticked_at",
   "20261208151805_hr_onboarding",
   "20261208173310_hr_profile_confirms_uq",
+  "20261209015605_work_zone_for_everyone",
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -1041,9 +1042,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the HR time migration last, opens seven empty time tables, and a 07.19-shaped HR write keeps its values and gets the time defaults (Phase 07.20, D-20 … D-35)", async () => {
-      // 07.20's code-review migrations and 07.21's hr_onboarding (with its code-review index) follow it (the 07.21 case
-      // below).
-      expect(HEAD_ONLY.at(-8)).toBe("20261208001641_hr_time");
+      // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index) and 07.22's
+      // work_zone_for_everyone follow it (the 07.21 and 07.22 cases below).
+      expect(HEAD_ONLY.at(-9)).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1140,10 +1141,10 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       for (const q of ["hr.time_tick", "hr.time_notify", "hr.time_changed"]) expect(queues).toContain(q);
     });
 
-    it("applies the HR onboarding migration last, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
-      // 07.21's code review (IN-02) added the profile confirmation index right after it.
-      expect(localMigrations().at(-1)?.name).toBe("20261208173310_hr_profile_confirms_uq");
-      expect(HEAD_ONLY.slice(-2)).toEqual([
+    it("applies the HR onboarding migration, opens four empty tables, and a 07.20-shaped HR write keeps its values and gets the onboarding defaults (Phase 07.21, D-20 … D-25, D-41, D-45)", async () => {
+      // 07.21's code review (IN-02) added the profile confirmation index right after it; 07.22's migration follows (the
+      // 07.22 case below).
+      expect(HEAD_ONLY.slice(-3, -1)).toEqual([
         "20261208151805_hr_onboarding",
         "20261208173310_hr_profile_confirms_uq",
       ]);
@@ -1248,6 +1249,90 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       const queues = await pgbossQueues();
       for (const q of ["hr.onboarding_start", "hr.onboarding_notify", "hr.receipt_notify"])
         expect(queues).toContain(q);
+    });
+
+    it("applies the Work Zone for everyone migration last, opens two empty tables, and keeps every policy, device and project setting with the new defaults (Phase 07.22, D-04, D-06, D-14, D-17, D-21)", async () => {
+      expect(localMigrations().at(-1)?.name).toBe("20261209015605_work_zone_for_everyone");
+      expect(HEAD_ONLY.at(-1)).toBe("20261209015605_work_zone_for_everyone");
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const tables = await c.query(
+          `select c.relname as tbl, c.relforcerowsecurity as force,
+                  array(select p.polname::text from pg_policy p where p.polrelid = c.oid order by 1) as policies
+             from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'app' and c.relkind = 'r' and c.relname = any($1) order by 1`,
+          [["work_project_creations", "invitation_units"]],
+        );
+        expect(tables.rows).toEqual([
+          { tbl: "invitation_units", force: true, policies: ["tenant_isolation"] },
+          { tbl: "work_project_creations", force: true, policies: ["requester_only", "tenant_isolation"] },
+        ]);
+        for (const t of tables.rows) {
+          const n = await c.query(`select count(*)::int as n from app.${t.tbl}`);
+          expect(n.rows[0].n, t.tbl).toBe(0);
+        }
+        // Org A's policy row saved at N-1 keeps its values and allows the four public Git hosts.
+        const policies = await c.query(
+          "select organization_id, allow_full_access, updated_by, allowed_clone_hosts from app.work_zone_policies order by organization_id",
+        );
+        expect(policies.rows).toEqual([
+          {
+            organization_id: ORG_A,
+            allow_full_access: true,
+            updated_by: ADA_ADMIN,
+            allowed_clone_hosts: ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"],
+          },
+        ]);
+        // The N-1 device keeps its values, may create projects by its switch and announces no capability.
+        const devices = await c.query(
+          "select id, name, platform, owner_user_id, project_create_version, project_root_configured, project_clone_supported, project_create_enabled from app.devices order by id",
+        );
+        expect(devices.rows).toEqual([
+          {
+            id: N1_DEVICE,
+            name: "laptop",
+            platform: "darwin",
+            owner_user_id: ADA_ADMIN,
+            project_create_version: null,
+            project_root_configured: false,
+            project_clone_supported: false,
+            project_create_enabled: true,
+          },
+        ]);
+        // The phase-5 dump holds no team project, so a 07.21-shaped team project and its settings are written in their
+        // own column lists, rolled back: every value is kept and the project is not archived.
+        await c.query("begin");
+        try {
+          const project = "aaaaaaaa-0000-4000-8000-000000000c01";
+          await c.query(
+            "insert into app.org_units (id, organization_id, parent_id, kind, name, path, created_by) values ($1, $2, $3, 'project', 'Atlas', ARRAY[$4, $3, $1]::uuid[], $5)",
+            [project, ORG_A, N1_TEAM, N1_DEPARTMENT, ADA_ADMIN],
+          );
+          await c.query(
+            "insert into app.work_project_settings (organization_id, unit_id, default_visibility, updated_by, naming_rule) values ($1, $2, 'owner', $3, 'Name sessions by ticket')",
+            [ORG_A, project, ADA_ADMIN],
+          );
+          const settings = await c.query(
+            "select default_visibility, updated_by, naming_rule, archived_at, archived_by from app.work_project_settings where unit_id = $1",
+            [project],
+          );
+          expect(settings.rows).toEqual([
+            {
+              default_visibility: "owner",
+              updated_by: ADA_ADMIN,
+              naming_rule: "Name sessions by ticket",
+              archived_at: null,
+              archived_by: null,
+            },
+          ]);
+        } finally {
+          await c.query("rollback");
+        }
+      } finally {
+        await c.end();
+      }
+      expect(await pgbossQueues()).toContain("work_project.creation_expire");
     });
 
     it("keeps every existing device, session and prompt as it was, on no pool account, opens an empty pool and accepts a pool token (Phase 07.18, D-01, D-03, PD-04, PD-15, PD-21)", async () => {

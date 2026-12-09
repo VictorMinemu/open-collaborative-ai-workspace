@@ -1992,3 +1992,22 @@ $fn$;
 REVOKE ALL ON FUNCTION app.hr_profile_guard() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER hr_profile_guard BEFORE INSERT ON app.hr_person_profile
   FOR EACH ROW EXECUTE FUNCTION app.hr_profile_guard();
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 07.22 Work Zone for everyone (ADR-0057; D-14, D-21; T-07.22-04-02). Layered ON TOP of the tenant loop: the policy
+-- here is RESTRICTIVE (ANDs with `tenant_isolation`, never widens).
+
+-- A project creation (the device, the name, the clone host) is its requester's business (D-21): a member reads, writes
+-- and removes only the creations they requested, and inserts one only as themselves; another member and an admin of the
+-- same organization read 0 rows. A user-less transaction (the `work_project.creation_expire` job, the device result
+-- handler on the Device Link) sees and settles every creation of its tenant. FK cascades (a deleted unit, device or
+-- folder row) are not subject to it. TRUNCATE ignores RLS, so the app role never truncates creations; DELETE stays
+-- granted for the cascades. `invitation_units` stays under `tenant_isolation` only: the API writes it after its own
+-- resolver decision on the unit.
+DROP POLICY IF EXISTS requester_only ON app.work_project_creations;
+CREATE POLICY requester_only ON app.work_project_creations AS RESTRICTIVE FOR ALL
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR requested_by = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR requested_by = nullif(current_setting('app.user_id', true), '')::uuid);
+REVOKE TRUNCATE ON app.work_project_creations, app.invitation_units FROM ocw_app;

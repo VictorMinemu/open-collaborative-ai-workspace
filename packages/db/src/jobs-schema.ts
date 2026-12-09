@@ -54,6 +54,8 @@ export const JOB_QUEUE_NAMES = [
   "hr.onboarding_start",
   "hr.onboarding_notify",
   "hr.receipt_notify",
+  // 07.22 (D-21, ADR-0057): fail a creation the device never answered (ids only).
+  "work_project.creation_expire",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

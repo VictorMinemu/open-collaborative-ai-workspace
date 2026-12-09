@@ -49,7 +49,7 @@ describe("automation.item queue", () => {
  */
 describe("bot task queues", () => {
   it("are in both catalogs (the keep-alive, HR and HR time queues follow them)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-16, -14)).toEqual(["bot_task.continue", "bot_task.tick"]);
+    expect(JOB_QUEUE_NAMES.slice(-17, -15)).toEqual(["bot_task.continue", "bot_task.tick"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(["bot_task.continue", "bot_task.tick"]));
   });
 
@@ -83,7 +83,7 @@ describe("keep-alive queues", () => {
   ];
 
   it("are in both catalogs (07.19 appended the HR queues after them, 07.20 the HR time queues after those)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-14, -9)).toEqual(KEEPALIVE);
+    expect(JOB_QUEUE_NAMES.slice(-15, -10)).toEqual(KEEPALIVE);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(KEEPALIVE));
   });
 
@@ -123,7 +123,7 @@ describe("keep-alive queues", () => {
  */
 describe("HR queues", () => {
   it("are in both catalogs, followed by the 07.20 HR time queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-9, -6)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
+    expect(JOB_QUEUE_NAMES.slice(-10, -7)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(
       expect.arrayContaining(["hr.tick", "hr.month_build", "hr.notify"]),
     );
@@ -177,7 +177,7 @@ describe("HR time queues", () => {
   const TIME = ["hr.time_tick", "hr.time_notify", "hr.time_changed"];
 
   it("are in both catalogs, followed by the 07.21 onboarding queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-6, -3)).toEqual(TIME);
+    expect(JOB_QUEUE_NAMES.slice(-7, -4)).toEqual(TIME);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(TIME));
   });
 
@@ -245,8 +245,8 @@ describe("HR time queues", () => {
 describe("HR onboarding queues", () => {
   const ONBOARDING = ["hr.onboarding_start", "hr.onboarding_notify", "hr.receipt_notify"];
 
-  it("are the catalog's newest queues, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.slice(-3)).toEqual(ONBOARDING);
+  it("are in both catalogs, followed by the 07.22 creation expiry queue", () => {
+    expect(JOB_QUEUE_NAMES.slice(-4, -1)).toEqual(ONBOARDING);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(ONBOARDING));
   });
 
@@ -335,5 +335,27 @@ describe("HR onboarding queues", () => {
     const { importId: _, ...noImport } = data;
     expect(schema.safeParse(noImport).success).toBe(false);
     expect(schema.safeParse({ ...data, filename: "history.xlsx" }).success).toBe(false);
+  });
+});
+
+/**
+ * Phase 07.22 (D-21; ADR-0057): a project creation the device never answered is failed by its expiry job, the catalog's
+ * newest queue. Ids only (job tables live outside RLS: never a project name, a device name, a clone URL or a folder).
+ */
+describe("work project creation expiry queue", () => {
+  it("is the catalog's newest queue, in both catalogs", () => {
+    expect(JOB_QUEUE_NAMES.at(-1)).toBe("work_project.creation_expire");
+    expect(Object.keys(JOB_QUEUES)).toContain("work_project.creation_expire");
+  });
+
+  it("carries the organization and the creation ids only", () => {
+    const schema = JOB_QUEUES["work_project.creation_expire"];
+    const data = { organizationId: randomUUID(), creationId: randomUUID() };
+    expect(schema.parse(data)).toEqual(data);
+    expect(schema.safeParse({ ...data, name: "Spring campaign" }).success).toBe(false);
+    expect(schema.safeParse({ ...data, url: "https://github.com/example/repo" }).success).toBe(false);
+    const { creationId: _, ...noCreation } = data;
+    expect(schema.safeParse(noCreation).success).toBe(false);
+    expect(schema.safeParse({ ...data, creationId: "not-a-uuid" }).success).toBe(false);
   });
 });
