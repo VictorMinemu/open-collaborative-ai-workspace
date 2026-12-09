@@ -3,10 +3,20 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type APIRequestContext, type Browser, expect, type Page, test } from "@playwright/test";
-import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { type HeadlessDevice, type HeadlessServer, startHeadlessServer } from "../support/headless-server";
+import {
+  closeSurface,
+  newSessionChip,
+  openNewSession,
+  openSurface,
+  pickAgentModel,
+  pickFolder,
+  startSession,
+  typeFirstPrompt,
+} from "../support/new-session";
 import { approvePairingInUi } from "../support/pairing";
-import { opensOnSupervised, restoreStartMode } from "../support/work-zone-preferences";
+import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -22,8 +32,11 @@ import { ADMIN, API_URL } from "./env";
  * the workspace's own `install.sh` (`curl … | sh`, a fake npm links the workspace's Claude Agent SDK), then
  * `ocw-runtime setup --yes --service none` prints a link the owner approves in Settings › Devices, and the installed
  * daemon (no desktop app, no checkout sources) comes online with its repository. The owner shares the device with Sam
- * and links the repository to a team project Sam belongs to; Sam runs a session through each. The doctor's JSON and
- * `remove-project` close the run. PD-19: scratch HOME and PATH, fake npm, fake runtime, updates off, no service.
+ * and links the repository to a team project Sam belongs to; Sam runs a session through each (New session through
+ * `support/new-session.ts`, 07.22). The doctor's JSON and `remove-project` close the run; with the device's only folder
+ * gone, a member who may create is offered "Create your first project", never a console command, which stays in
+ * Settings › Devices for admins (07.22 D-12). PD-19: scratch HOME and PATH, fake npm, fake runtime, updates off, no
+ * service.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -32,6 +45,12 @@ const REPO_ROOT = join(import.meta.dirname, "..", "..");
 const DEVICE_NAME = "E2E headless";
 const PROJECT = "headless-repo";
 const TEAM_PROJECT = "Headless team project";
+/** A standard member of the team project's department (D-01, D-02): may create there, has no folder of her own. */
+const HANA: Actor = {
+  name: "Hana Headless",
+  email: "hana-headless@ocw.test",
+  password: "hana-e2e-password-123",
+};
 /** `DOCTOR_CHECK_IDS` of apps/local-runtime/src/doctor.ts (the order `--json` readers rely on). */
 const DOCTOR_CHECK_IDS = [
   "node",
@@ -80,16 +99,14 @@ async function signIn(page: Page) {
 }
 
 /**
- * Sam fills the open New session dialog (Claude Code, Supervised: the cap of a default share), starts the session,
+ * Sam fills the open New session dialog (Claude Code, Ask first: the cap of a default share), starts the session,
  * allows the one write the fake runtime asks for and waits for its answer; returns the session id.
  */
 async function runSamsSession(page: Page, prompt: string): Promise<string> {
-  const dialog = page.getByTestId("new-session-dialog");
-  await dialog.getByTestId("runtime-claude-code").click();
-  await dialog.getByTestId("first-prompt").fill(prompt);
-  await dialog.getByTestId("start-session").click();
-  await expect(page).toHaveURL(/\/work-zone\/[0-9a-f-]{36}$/, { timeout: 15_000 });
-  const sessionId = page.url().split("/").pop() ?? "";
+  await pickAgentModel(page, "claude-code");
+  await expect(newSessionChip(page, "mode")).toContainText("Ask first");
+  await typeFirstPrompt(page, prompt);
+  const sessionId = await startSession(page);
   sessionIds.push(sessionId);
   await expect(page.getByTestId("assistant-message").first()).toContainText("I'll start by reading", {
     timeout: 30_000,
@@ -118,9 +135,9 @@ test.beforeAll(async () => {
   });
   adminApi = await apiAs(ADMIN);
   samId = await ensureMember(adminApi, SAM, "developer");
-  // Sam's sessions here start from the dialog on Supervised (07.13.1.1.3: it follows his last mode otherwise).
+  // Sam's sessions here start from the dialog on Ask first (07.13.1.1.3: it follows his last mode otherwise).
   const samApi = await apiAs(SAM);
-  await opensOnSupervised(samApi);
+  await opensOnAskFirst(samApi);
   await samApi.dispose();
 });
 
@@ -211,11 +228,8 @@ test("the owner shares the device with Sam; Sam runs a session on it from the Wo
   await shareDevice(adminApi, device.deviceId, samId);
   const sam = await asSam(browser);
   try {
-    await sam.page.goto(`${BASE_URL}/work-zone`);
-    await sam.page.getByTestId("new-session").click();
-    const dialog = sam.page.getByTestId("new-session-dialog");
-    await expect(dialog).toBeVisible();
-    await dialog.getByTestId("project-option").filter({ hasText: PROJECT }).click();
+    await openNewSession(sam.page);
+    await pickFolder(sam.page, PROJECT);
     await runSamsSession(sam.page, "Add a short CONTRIBUTING guide for new teammates");
   } finally {
     await sam.context.close();
@@ -239,9 +253,13 @@ test("a team project with the device's repository: Sam starts a session from the
     await project.getByTestId("project-new-session").click();
     const dialog = sam.page.getByTestId("new-session-dialog");
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator('[data-testid="project-option"][aria-checked="true"]')).toContainText(
+    // The project's one folder is chosen: the chip names the project, its surface marks the device's folder.
+    await expect(newSessionChip(sam.page, "folder")).toContainText(TEAM_PROJECT, { timeout: 15_000 });
+    const folders = await openSurface(sam.page, "folder");
+    await expect(folders.locator('[data-testid="project-option"][aria-selected="true"]')).toContainText(
       PROJECT,
     );
+    await closeSurface(sam.page, "folder");
     const sessionId = await runSamsSession(sam.page, "Write release notes for the team");
     const res = await samApi.get(`/api/v1/work-sessions/${sessionId}`);
     expect(res.ok(), "Sam reads the session").toBe(true);
@@ -306,4 +324,42 @@ test("remove-project while the daemon runs: the API stops listing the repository
       { timeout: 30_000, message: `${PROJECT} is removed` },
     )
     .toBe(false);
+});
+
+test("with no folder left, a member who may create is offered Create your first project, never the console command", async ({
+  browser,
+  page,
+}) => {
+  test.setTimeout(120_000);
+  expect(device && team, "the headless device and the team project exist").toBeTruthy();
+  if (!device || !team) return;
+  // Hana (standard, D-02) belongs to the team project's department, so she may create there (D-01), and sees the
+  // headless device, whose only folder `remove-project` just removed: a device, no folder.
+  const hanaId = await ensureMember(adminApi, HANA, "standard");
+  const joined = await adminApi.post(`/api/v1/units/${team.parentId}/members`, {
+    data: { userId: hanaId, role: "member" },
+  });
+  expect(joined.ok() || joined.status() === 409, `add Hana: ${await joined.text()}`).toBe(true);
+  await shareDevice(adminApi, device.deviceId, hanaId);
+  const hana = await openAs(browser, HANA, "desktop");
+  try {
+    await hana.page.goto(`${BASE_URL}/work-zone`);
+    await expect(hana.page.getByText("Create your first project", { exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
+    // D-12: no console command on a member's screen, and no New session without a folder to start on.
+    await expect(hana.page.getByText(/ocw-runtime/)).toHaveCount(0);
+    await expect(hana.page.getByTestId("new-session")).toHaveCount(0);
+    await hana.page.getByTestId("create-first-project").click();
+    await expect(hana.page.getByTestId("new-project-dialog")).toBeVisible();
+  } finally {
+    await hana.context.close();
+  }
+
+  // The console path stays documented for admins: Settings › Devices › Add a device › Server.
+  await signIn(page);
+  await page.goto("/settings/devices?add=server");
+  const add = page.getByTestId("add-device-dialog");
+  await expect(add.getByTestId("add-device-tab-server")).toHaveAttribute("aria-selected", "true");
+  await expect(add.getByTestId("server-setup-command")).toContainText("ocw-runtime setup");
 });

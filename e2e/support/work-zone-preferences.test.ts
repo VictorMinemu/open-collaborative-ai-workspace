@@ -1,6 +1,7 @@
 import type { APIRequestContext } from "@playwright/test";
 import { describe, expect, it } from "vitest";
-import { opensOnAskFirst, opensOnSupervised, restoreStartMode } from "./work-zone-preferences";
+import * as preferences from "./work-zone-preferences";
+import { opensOnAskFirst, restoreStartMode } from "./work-zone-preferences";
 
 /**
  * Review IN-02 (07.13.1.1.3): a spec that needs a shared actor's New session dialog on Ask first (the `default` mode,
@@ -35,7 +36,7 @@ describe("opensOnAskFirst / restoreStartMode", () => {
     ]);
   });
 
-  it("the old name stays an alias until plan 33 moves the remaining specs", () => {
-    expect(opensOnSupervised).toBe(opensOnAskFirst);
+  it("only the plain name is exported: the pre-07.22 alias is gone once no spec imports it (07.22-33)", () => {
+    expect(Object.keys(preferences).sort()).toEqual(["opensOnAskFirst", "restoreStartMode"]);
   });
 });
