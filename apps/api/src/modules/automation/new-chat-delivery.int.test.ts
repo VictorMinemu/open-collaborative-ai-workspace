@@ -354,3 +354,276 @@ describe("the delivery choice exists only for a personal agent's DM target (D-15
     expect((await automationRow(teamDm.automation.id)).dm_delivery).toBe("same");
   });
 });
+
+// ---------------------------------------------------------------- Task 2: inbound runs, escalations, drafts
+
+const drainInbound = () => core().jobs.drain("automation.inbound", { max: 50 });
+
+const publicId = () =>
+  Array.from({ length: 26 }, () => "0123456789abcdefghjkmnpqrstvwxyz"[Math.floor(Math.random() * 32)]).join(
+    "",
+  );
+
+/** Víctor's mail or webhook automation of his personal agent into his chats, as 05 stores it (run as him). */
+async function inboundAutomation(p: {
+  kind: "mail" | "webhook";
+  name: string;
+  dmDelivery: "same" | "new_chat";
+}) {
+  const automationId = (
+    await s.su.query(
+      `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, instructions,
+         trigger_kind, target_kind, inbound_action, inbound_ask_bot, inbound_config, dm_delivery)
+       values ($1, $2, $3, $4, $4, 'Read new supplier orders and tell me what needs doing today.', $5, 'dm', 'post',
+         true, '{}'::jsonb, $6) returning id`,
+      [s.orgA, p.name, personalId, s.victorId, p.kind, p.dmDelivery],
+    )
+  ).rows[0].id as string;
+  const id =
+    p.kind === "mail"
+      ? ((
+          await s.su.query(
+            `insert into app.mailboxes (organization_id, automation_id, owner_user_id, host)
+             values ($1, $2, $3, 'imap.shop.example') returning id`,
+            [s.orgA, automationId, s.victorId],
+          )
+        ).rows[0].id as string)
+      : ((
+          await s.su.query(
+            `insert into app.webhook_endpoints (organization_id, automation_id, public_id)
+             values ($1, $2, $3) returning id`,
+            [s.orgA, automationId, publicId()],
+          )
+        ).rows[0].id as string);
+  return { automationId, kind: p.kind, id };
+}
+
+const enqueueInbound = (eventId: string) =>
+  core().db.withTenant({ organizationId: s.orgA }, (tx) =>
+    core().jobs.sendInTx(tx, "automation.inbound", { organizationId: s.orgA, eventId }),
+  );
+
+/** What 10/11 store for an accepted item, and its ids-only `automation.inbound` job. */
+async function receive(
+  src: { kind: "mail" | "webhook"; id: string },
+  e: { threadKey?: string; subject: string; bodyText: string },
+): Promise<string> {
+  const eventId = (
+    await s.su.query(
+      `insert into app.automation_events (organization_id, source, webhook_endpoint_id, mailbox_id, external_id,
+         thread_key, subject, sender, body_text, result)
+       values ($1, $2, $3, $4, $5, $6, $7, 'orders@shop.example', $8, 'accepted') returning id`,
+      [
+        s.orgA,
+        src.kind,
+        src.kind === "webhook" ? src.id : null,
+        src.kind === "mail" ? src.id : null,
+        src.kind === "mail" ? `<${randomUUID()}@shop.example>` : `msg_${randomUUID()}`,
+        e.threadKey ?? null,
+        e.subject,
+        e.bodyText,
+      ],
+    )
+  ).rows[0].id as string;
+  await enqueueInbound(eventId);
+  return eventId;
+}
+
+const eventRow = async (id: string) =>
+  (await s.su.query("select * from app.automation_events where id = $1", [id])).rows[0] as Json;
+
+const runsOf = async (automationId: string) =>
+  (
+    await s.su.query("select * from app.automation_runs where automation_id = $1 order by created_at, id", [
+      automationId,
+    ])
+  ).rows as Json[];
+
+const turnRow = async (eventId: string) =>
+  (await s.su.query("select * from app.agent_turns where event_id = $1", [eventId])).rows[0] as Json;
+
+describe("webhook and mail runs open a chat per item and stay tainted (D-03, D-14, T-07.23-13-03)", () => {
+  it("a webhook item opens a bell chat, its card first, and the tainted run is delivered there", async () => {
+    const src = await inboundAutomation({ kind: "webhook", name: "Shop orders", dmDelivery: "new_chat" });
+    const eventId = await receive(src, { subject: "Order #2001", bodyText: "Two boxes of paper." });
+    await drainInbound();
+    const [chat] = (await chatsOf(src.automationId)) as [Json];
+    expect(chat).toMatchObject({
+      kind: "agent_chat",
+      agent_id: personalId,
+      owner_user_id: s.victorId,
+      title: "Shop orders",
+      title_source: "agent",
+      emoji: "bell",
+      origin_kind: "automation",
+      open_key: `inbound:${eventId}`,
+      tainted: true,
+    });
+    const cardId = (await eventRow(eventId)).message_id as string;
+    expect(await messageRow(cardId)).toMatchObject({
+      conversation_id: chat.conversation_id,
+      thread_id: null,
+    });
+    expect(await firstMessageOf(chat.conversation_id)).toBe(cardId);
+
+    const [run] = (await runsOf(src.automationId)) as [Json];
+    expect(run).toMatchObject({ anchor_message_id: cardId, tainted: true, status: "queued" });
+    expect(await drain()).toBe(1);
+    const [ev] = (await runEvents(run.id)) as [Json];
+    expect(ev.conversation).toMatchObject({ id: chat.conversation_id, kind: "agent_chat" });
+    expect(ev.message.id).toBe(cardId);
+    expect(ev.automationRun.inbound).toMatchObject({ source: "webhook" });
+    expect((await turnRow(ev.eventId)).tainted).toBe(true);
+    const res = await replyTo(ev, "Order #2001 needs a delivery date.");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await messageRow(res.body?.messageId as string)).toMatchObject({
+      conversation_id: chat.conversation_id,
+      thread_id: null,
+    });
+    // Re-processing the same item (a job retry) finds its chat and its card: nothing new is opened or posted.
+    await s.su.query(
+      "update app.automation_events set message_id = null, full_message_id = null where id = $1",
+      [eventId],
+    );
+    await enqueueInbound(eventId);
+    await drainInbound();
+    expect(await chatsOf(src.automationId)).toHaveLength(1);
+    expect((await eventRow(eventId)).message_id).toBe(cardId);
+  });
+
+  it("each mail opens its own chat; a reply in the same mail thread follows up in that chat", async () => {
+    const src = await inboundAutomation({ kind: "mail", name: "Supplier inbox", dmDelivery: "new_chat" });
+    const one = await receive(src, { threadKey: "<t1@shop.example>", subject: "Order #1", bodyText: "One." });
+    const two = await receive(src, { threadKey: "<t2@shop.example>", subject: "Order #2", bodyText: "Two." });
+    await drainInbound();
+    const chats = await chatsOf(src.automationId);
+    expect(chats).toHaveLength(2);
+    expect(chats.map((c) => c.emoji)).toEqual(["bell", "bell"]);
+    const chatOf = async (eventId: string) =>
+      (await messageRow((await eventRow(eventId)).message_id as string)).conversation_id as string;
+    expect(await chatOf(one)).not.toBe(await chatOf(two));
+
+    const followUp = await receive(src, {
+      threadKey: "<t1@shop.example>",
+      subject: "Re: Order #1",
+      bodyText: "Add a third.",
+    });
+    await drainInbound();
+    expect(await chatsOf(src.automationId)).toHaveLength(2);
+    expect(await chatOf(followUp)).toBe(await chatOf(one));
+    expect((await messageRow((await eventRow(followUp)).message_id as string)).thread_id).toBeNull();
+    // The three runs are delivered where their items are.
+    expect(await drain()).toBe(3);
+    for (const run of await runsOf(src.automationId)) {
+      const [ev] = (await runEvents(run.id)) as [Json];
+      expect(ev.conversation.id).toBe(
+        (await messageRow(run.anchor_message_id as string)).conversation_id as string,
+      );
+      expect(ev.conversation.kind).toBe("agent_chat");
+    }
+  });
+
+  it("`same` keeps every item in Víctor's DM with the agent", async () => {
+    const src = await inboundAutomation({ kind: "mail", name: "Old inbox", dmDelivery: "same" });
+    const eventId = await receive(src, { subject: "Order #9", bodyText: "Nine." });
+    await drainInbound();
+    expect(await chatsOf(src.automationId)).toEqual([]);
+    expect((await messageRow((await eventRow(eventId)).message_id as string)).conversation_id).toBe(victorDm);
+    const [run] = (await runsOf(src.automationId)) as [Json];
+    expect(await drain()).toBe(1);
+    const [ev] = (await runEvents(run.id)) as [Json];
+    expect(ev.conversation).toMatchObject({ id: victorDm, kind: "dm" });
+    expect((await turnRow(ev.eventId)).tainted).toBe(true);
+  });
+});
+
+describe("escalations follow the run into its chat (07.17 D-08, D-16)", () => {
+  it("Víctor may be named on his own chats, Sam may not; the run's event in its chat carries Víctor", async () => {
+    const refused = await create({ name: "Escalating", escalation: [{ kind: "user", id: s.samId }] });
+    expect(refused.status).toBe(400);
+    expect(codeOf(refused)).toBe("escalation_not_allowed");
+    const res = await ok(create({ name: "Escalating", escalation: [{ kind: "user", id: s.victorId }] }), 201);
+    const runId = await runNow(res.automation.id as string);
+    expect(await drain()).toBe(1);
+    const [chat] = (await chatsOf(res.automation.id as string)) as [Json];
+    const [ev] = (await runEvents(runId)) as [Json];
+    expect(ev.conversation.id).toBe(chat.conversation_id);
+    expect(ev.automationRun.escalation).toEqual([expect.objectContaining({ kind: "user", id: s.victorId })]);
+  });
+});
+
+describe("a draft the agent proposes in an agent chat is approved like one from the DM (D-16)", () => {
+  /** Víctor opens an agent chat with his agent; the delivered turn's event. */
+  async function chatTurn(text: string): Promise<{ eventId: string; conversationId: string }> {
+    const made = await ok(
+      s.victor.request("POST", `/api/v1/agents/${personalId}/chats`, { body: text }) as Promise<Res>,
+    );
+    const conversationId = made.chat.id as string;
+    const messageId = made.message.id as string;
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const rows = (
+        await s.su.query(
+          "select payload from app.stream_events where type = 'agent.mention.v1' and payload->'message'->>'id' = $1",
+          [messageId],
+        )
+      ).rows;
+      if (rows[0]) return { eventId: rows[0].payload.eventId as string, conversationId };
+      if (Date.now() > deadline) throw new Error("no mention delivered");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
+  const propose = (eventId: string, name: string) =>
+    s.cell("/automations/propose", {
+      eventId,
+      agentId: personalId,
+      name,
+      instructions: "Every morning list my meetings.",
+      schedule: { cron: "0 7 * * 1-5", timeZone: "Europe/Madrid" },
+      target: { kind: "here" },
+    });
+
+  const draftsOf = async (eventId: string) =>
+    (await s.su.query("select * from app.automation_drafts where event_id = $1", [eventId])).rows as Json[];
+
+  it("`here` in Víctor's agent chat proposes his chats; approving creates a new-chat-each-run automation", async () => {
+    const turn = await chatTurn("Every weekday at 7 list my meetings");
+    const res = await propose(turn.eventId, "Meeting list");
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const approvalId = res.body?.approvalId as string;
+    const [draft] = (await draftsOf(turn.eventId)) as [Json];
+    expect(draft).toMatchObject({ target_kind: "dm", conversation_id: null, agent_id: personalId });
+    const request = (await s.su.query("select * from app.approval_requests where id = $1", [approvalId]))
+      .rows[0] as Json;
+    // The card is in the agent chat the turn ran in, and says where the runs will go.
+    expect((await messageRow(request.card_message_id as string)).conversation_id).toBe(turn.conversationId);
+    const card = await ok(
+      s.victor.request("GET", `/api/v1/cards/${request.card_message_id}`) as Promise<Res>,
+    );
+    expect((card.fields as Json[]).find((f) => f.label === "Deliver to")?.value).toBe(
+      `Your chats with ${personalName}`,
+    );
+    const decided = await ok(
+      s.victor.request("POST", `/api/v1/approvals/${approvalId}/decision`, {
+        outcome: "approved",
+        actionHash: request.action_hash,
+      }) as Promise<Res>,
+    );
+    expect(decided.status).toBe("applied");
+    const automation = (
+      await s.su.query("select * from app.automations where run_as_user_id = $1 and name = 'Meeting list'", [
+        s.victorId,
+      ])
+    ).rows[0] as Json;
+    expect(automation).toMatchObject({ target_kind: "dm", agent_id: personalId, dm_delivery: "new_chat" });
+  });
+
+  it("a turn of Víctor's agent chat attributed to someone else proposes nothing", async () => {
+    const turn = await chatTurn("Remind me every Friday");
+    await s.su.query("update app.agent_turns set user_id = $2 where event_id = $1", [turn.eventId, s.samId]);
+    const res = await propose(turn.eventId, "Not Sam's");
+    expect(res.status).not.toBe(200);
+    expect(await draftsOf(turn.eventId)).toEqual([]);
+  });
+});
