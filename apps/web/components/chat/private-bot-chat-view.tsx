@@ -22,7 +22,8 @@ import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useLiveActivity } from "@/components/browser/bot-activity";
+import { canStopTurn } from "@/components/agent/model";
+import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -132,6 +133,12 @@ export interface DirectChatBodyProps {
   autoFocus?: boolean;
   /** Attributes of the outer element (`data-testid`, `data-*`). */
   rootProps?: Record<`data-${string}`, string | undefined>;
+  /**
+   * The surface's header carries Stop (the Agent section, the dock, the window: `ctx.typers`), so the typing line and
+   * the live rows offer none (one Stop per surface, UI-SPEC § 5.3). Otherwise the person who started a turn stops it
+   * from there (§ 8).
+   */
+  stopInHeader?: boolean;
 }
 
 export function DirectChatBody({
@@ -155,6 +162,7 @@ export function DirectChatBody({
   onLost,
   autoFocus = true,
   rootProps,
+  stopInHeader = false,
 }: DirectChatBodyProps) {
   const qc = useQueryClient();
   const router = useRouter();
@@ -386,6 +394,17 @@ export function DirectChatBody({
   }
 
   const canDrop = canAttach && filesConfig.data?.enabled === true;
+  // § 8: in a private chat only the person who started the turn stops it here (the server decides again).
+  const liveRows = detached ? [] : live;
+  const liveStop = stopInHeader ? undefined : (row: LiveActivityRow) => canStopTurn(row, { meId: me.id });
+  const typingStop = stopInHeader
+    ? undefined
+    : {
+        conversationId,
+        threadRootId: null,
+        canStop: (t: Typer) => canStopTurn(t, { meId: me.id }),
+        onLiveRow: new Set(liveRows.map((r) => r.eventId)),
+      };
   const ctx: ChatBodyContext = {
     lastSeq,
     latestMessageId: messages.data?.messages.at(-1)?.id ?? null,
@@ -459,7 +478,8 @@ export function DirectChatBody({
                       canUnpinAny
                       dividerAfterSeq={reading.dividerAfterSeq}
                       onMarkUnread={markUnreadFrom}
-                      live={detached ? [] : live}
+                      live={liveRows}
+                      {...(liveStop ? { liveStop } : {})}
                     />
                     {loadingNewer ? (
                       <div className="flex justify-center py-3 text-muted-foreground">
@@ -472,7 +492,7 @@ export function DirectChatBody({
               {detached ? <JumpToLatest newCount={win.newCount} onJump={jumpToLatest} /> : null}
             </div>
 
-            <TypingIndicator typers={typers} />
+            <TypingIndicator typers={typers} {...(typingStop ? { stop: typingStop } : {})} />
             <div className={cn("shrink-0 pb-[max(env(safe-area-inset-bottom),12px)]", gutter)}>
               {inactiveLine ? (
                 inactiveLine
@@ -719,6 +739,7 @@ export function PrivateBotChatView({
       {...(onLost ? { onLost } : {})}
       {...(autoFocus !== undefined ? { autoFocus } : {})}
       {...(rootProps ? { rootProps } : {})}
+      stopInHeader={inSection}
     />
   );
 }

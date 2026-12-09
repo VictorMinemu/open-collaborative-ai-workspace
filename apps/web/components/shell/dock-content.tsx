@@ -7,6 +7,7 @@ import Link from "next/link";
 import { type ReactNode, type Ref, useCallback } from "react";
 import { AgentColorDot } from "@/components/agent/agent-color-dot";
 import { agentChatPath, agentColorVar, chatTitle } from "@/components/agent/model";
+import { TurnActivityLine } from "@/components/agent/turn-activity-line";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { SheetTitle } from "@/components/ui/sheet";
@@ -238,7 +239,18 @@ function AgentChatDock({
         conversationId={chatId}
         bot={{ ...agent, scope: "personal" }}
         chat={row}
-        header={null}
+        // § 7.3: the activity strip sits right under the dock's header, at the top of the body, where the chat's
+        // typing state lives (one Stop for the dock: the body's typing line offers none).
+        header={(ctx) => (
+          <TurnActivityLine
+            conversationId={chatId}
+            agent={agent}
+            typers={ctx.typers}
+            canStop
+            variant="strip"
+            className="h-9 px-3 max-lg:h-11"
+          />
+        )}
         variant="dock"
         linkFor={linkFor}
         markRead={markRead}

@@ -1,7 +1,15 @@
 "use client";
 
 import type { AgentTypingEvent } from "@ocw/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { TurnStopButton } from "@/components/agent/turn-stop-button";
+import {
+  type TurnStops,
+  type TurnStopTarget,
+  turnEnded,
+  turnStopShown,
+  useTurnStops,
+} from "@/lib/agent-queries";
 import { cn } from "@/lib/utils";
 
 export interface Typer {
@@ -107,9 +115,67 @@ export function TypingDots({ className }: { className?: string }) {
   );
 }
 
-/** Fixed-height line under the message list so the layout never jumps. */
-export function TypingIndicator({ typers, inThreadHint }: { typers: Typer[]; inThreadHint?: boolean }) {
-  const label = typingLabel(typers, inThreadHint);
+/**
+ * Stop in the typing line (07.23 D-09, UI-SPEC § 8): where the line is (a conversation's main list or one thread), who
+ * may stop which turn (`canStopTurn`), and the turns whose Stop sits on their live activity row instead (never both).
+ * Absent = no Stop here (the Agent section, the dock and the window: their header carries it).
+ */
+export interface TypingStop {
+  conversationId: string;
+  /** null = the conversation's main list; a thread's typers are stopped from that thread. */
+  threadRootId: string | null;
+  canStop: (t: Typer) => boolean;
+  onLiveRow?: ReadonlySet<string>;
+}
+
+/**
+ * Pure: the Stops the typing line shows, in the typers' order: one per agent turn the viewer may stop here, then any
+ * turn this browser is stopping or just stopped whose typer already left (its "Stopping…" or 3 s "Stopped").
+ */
+export function typingStopTargets(
+  typers: readonly Typer[],
+  stops: TurnStops,
+  stop: TypingStop,
+  now: number,
+): TurnStopTarget[] {
+  const out: TurnStopTarget[] = [];
+  const seen = new Set<string>();
+  for (const t of typers) {
+    if (t.kind !== "agent" || !t.eventId || t.threadRootId !== stop.threadRootId) continue;
+    if (turnEnded(stops, t.eventId) || stop.onLiveRow?.has(t.eventId) || !stop.canStop(t)) continue;
+    seen.add(t.eventId);
+    out.push({
+      eventId: t.eventId,
+      conversationId: stop.conversationId,
+      threadRootId: stop.threadRootId,
+      agentName: t.name,
+    });
+  }
+  for (const e of Object.values(stops)) {
+    if (seen.has(e.eventId) || stop.onLiveRow?.has(e.eventId)) continue;
+    if (e.conversationId !== stop.conversationId || e.threadRootId !== stop.threadRootId) continue;
+    if (turnStopShown(e, now)) out.push(e);
+  }
+  return out;
+}
+
+/**
+ * Fixed-height line under the message list so the layout never jumps. With `stop`, "{Agent} is typing… · Stop" for
+ * each agent the viewer may stop (§ 8); a turn this browser stopped leaves the line at once.
+ */
+export function TypingIndicator({
+  typers,
+  inThreadHint,
+  stop,
+}: {
+  typers: readonly Typer[];
+  inThreadHint?: boolean;
+  stop?: TypingStop;
+}) {
+  const stops = useTurnStops();
+  const shown = typers.filter((t) => !turnEnded(stops, t.eventId));
+  const label = typingLabel(shown, inThreadHint);
+  const targets = stop ? typingStopTargets(shown, stops, stop, Date.now()) : [];
   return (
     <div
       data-testid="typing-indicator"
@@ -118,12 +184,18 @@ export function TypingIndicator({ typers, inThreadHint }: { typers: Typer[]; inT
     >
       {label ? (
         <>
-          <TypingDots className={typers.some((t) => t.kind === "agent") ? "text-primary" : ""} />
-          <span className="truncate">
+          <TypingDots className={shown.some((t) => t.kind === "agent") ? "text-primary" : ""} />
+          <span className="min-w-0 truncate">
             <span className="font-medium text-foreground/80">{label}</span>…
           </span>
         </>
       ) : null}
+      {targets.map((target, i) => (
+        <Fragment key={target.eventId}>
+          {label || i > 0 ? <span aria-hidden="true">·</span> : null}
+          <TurnStopButton target={target} hit="after" />
+        </Fragment>
+      ))}
     </div>
   );
 }

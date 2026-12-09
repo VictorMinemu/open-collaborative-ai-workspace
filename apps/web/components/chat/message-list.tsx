@@ -612,7 +612,7 @@ const MessageRow = memo(function MessageRow({
  * A bot turn that is still running (07.8-20, UI-SPEC Surface 5 "While the turn runs"): the bot's author block with the
  * live label, under the last message. Replaced by the reply (and its collapsed activity) when the reply arrives.
  */
-function LiveActivityRowView({ row }: { row: LiveActivityRow }) {
+function LiveActivityRowView({ row, canStop }: { row: LiveActivityRow; canStop: boolean }) {
   return (
     <div
       data-testid="bot-activity-row"
@@ -641,7 +641,21 @@ function LiveActivityRowView({ row }: { row: LiveActivityRow }) {
             {formatTime(new Date(row.startedAt).toISOString())}
           </time>
         </div>
-        <BotActivityLive bot={row.name} phrase={row.phrase} step={row.step} />
+        <BotActivityLive
+          bot={row.name}
+          phrase={row.phrase}
+          step={row.step}
+          stop={
+            canStop
+              ? {
+                  eventId: row.eventId,
+                  conversationId: row.conversationId,
+                  threadRootId: row.threadRootId,
+                  agentName: row.name,
+                }
+              : null
+          }
+        />
       </div>
     </div>
   );
@@ -738,6 +752,7 @@ export function MessageList({
   onEdit,
   editorFor,
   live = [],
+  liveStop,
 }: {
   messages: Message[];
   pending: PendingMessage[];
@@ -788,6 +803,11 @@ export function MessageList({
   editorFor?: (m: Message) => EditOverride | null | undefined;
   /** Bot turns still running here (07.8-20): each shows its live label under the last message. */
   live?: readonly LiveActivityRow[];
+  /**
+   * Whether a live row offers Stop after its phrase (07.23 D-09, § 8: `canStopTurn` for the viewer). Absent = never
+   * (the Agent section, the dock and the window carry Stop in their header).
+   */
+  liveStop?: (row: LiveActivityRow) => boolean;
 }) {
   // null (not offered) must win over the list default, so `??` would be wrong here.
   const editorOf = (m: Message) => {
@@ -861,7 +881,11 @@ export function MessageList({
     prev = { key: m.replyCount > 0 ? `${key}:thread` : key, at, day };
   }
   useHiddenAnchor(hiddenAnchor ? (anchorId ?? null) : null, neighbour, onAnchorHidden);
-  for (const row of live) rows.push(<LiveActivityRowView key={`live-${row.eventId}`} row={row} />);
+  for (const row of live) {
+    rows.push(
+      <LiveActivityRowView key={`live-${row.eventId}`} row={row} canStop={liveStop?.(row) ?? false} />,
+    );
+  }
   const meKey = `user:${me.id}`;
   for (const p of pending) {
     const at = new Date(p.createdAt).getTime();
