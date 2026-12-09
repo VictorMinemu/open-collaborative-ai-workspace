@@ -437,6 +437,7 @@ const moduleAccess = (userId: string, enabled: boolean) =>
   );
 
 let stan: TestClient;
+let stanId: string;
 let stanBotId: string;
 let stanDmId: string;
 let marta: TestClient;
@@ -444,7 +445,7 @@ let marta: TestClient;
 describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
   beforeAll(async () => {
     await expirePending();
-    ({ client: stan } = await invite(stack, victor, "stan@example.test", "Stan", "standard"));
+    ({ client: stan, userId: stanId } = await invite(stack, victor, "stan@example.test", "Stan", "standard"));
     const personal = await ok(stan.request("POST", "/api/v1/agents/personal", {}));
     stanBotId = personal.agent.id;
     stanDmId = personal.dmId;
@@ -489,10 +490,15 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
     expect(await rowOf("agent_tool_calls", "event_id = $1", [eventId])).toEqual([]);
   });
 
-  it("not_allowed: a standard member, and a developer under a Work Zone module deny (07.3)", async () => {
-    // Stan holds no work_session.create: even a turn forced to carry the tool is refused.
-    const stanEvent = await forceTools(await freshTurn(stan, stanDmId));
-    await refused(stanEvent, {}, "not_allowed", stanBotId);
+  it("not_allowed: a standard member and a developer, each under a Work Zone module deny (07.3)", async () => {
+    // Work Zone off for Stan: even a turn forced to carry the tool is refused, whichever grains his role holds (D-02).
+    await moduleAccess(stanId, false);
+    try {
+      const stanEvent = await forceTools(await freshTurn(stan, stanDmId));
+      await refused(stanEvent, {}, "not_allowed", stanBotId);
+    } finally {
+      await moduleAccess(stanId, true);
+    }
 
     const eventId = await freshTurn();
     await moduleAccess(samId, false);
@@ -806,10 +812,15 @@ describe("turn offering (D-03, P-08): only for a human who may start sessions", 
     expect(mention.payload.turn.tools).toEqual(tools);
   });
 
-  it("a standard member and a developer under a Work Zone module deny get neither", async () => {
-    const stanTurn = await turnOf(await freshTurn(stan, stanDmId));
-    for (const t of WORK_ZONE_TOOLS) expect(stanTurn.tools).not.toContain(t);
-    expect(stanTurn.tools).toContain("ocw_agent_card");
+  it("a standard member and a developer, each under a Work Zone module deny, get neither", async () => {
+    await moduleAccess(stanId, false);
+    try {
+      const stanTurn = await turnOf(await freshTurn(stan, stanDmId));
+      for (const t of WORK_ZONE_TOOLS) expect(stanTurn.tools).not.toContain(t);
+      expect(stanTurn.tools).toContain("ocw_agent_card");
+    } finally {
+      await moduleAccess(stanId, true);
+    }
 
     const { client: dana, userId: danaId } = await invite(
       stack,
