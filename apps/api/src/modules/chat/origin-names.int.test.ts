@@ -28,6 +28,17 @@ let s: SandboxStack;
 let tobiId: string;
 let opsId: string;
 let engId: string;
+/** Messages the earlier cases made, for the batched lookup (Task 3). */
+const made: Record<
+  "automationReply" | "personMessage" | "channelTaskReply" | "dmTaskReply" | "consultReply",
+  string
+> = {
+  automationReply: "",
+  personMessage: "",
+  channelTaskReply: "",
+  dmTaskReply: "",
+  consultReply: "",
+};
 let device: FakeDevice | undefined;
 
 const core = () => s.stack.built.core;
@@ -161,6 +172,7 @@ describe("tracer: a reader of a scheduled task sees its name on the reply; one w
       .rows[0].anchor_message_id as string;
     expect(ev.thread.rootMessageId).toBe(anchorId);
     replyId = await replyTo(ev, "Overnight: two alerts, both resolved.");
+    made.automationReply = replyId;
   });
 
   it("Víctor (its owner) reads the reply named: kind, id, trigger `schedule` and «Morning summary»", async () => {
@@ -226,6 +238,7 @@ describe("tracer: a reader of a scheduled task sees its name on the reply; one w
       )
     ).rows.map((r) => r.payload as Json) as [Json];
     const answer = await replyTo(ev, "Twelve jobs.");
+    made.personMessage = mine.id as string;
     expect((await restMessage(s.victor, opsId, mine.id as string)).origin ?? null).toBeNull();
     expect((await threadReply(s.victor, mine.id as string, answer)).origin).toEqual({
       kind: "mention",
@@ -268,6 +281,7 @@ describe("a task's origin is named for readers of the task's conversation (D-07)
   it("in a channel: every reader of #eng (Víctor, who asked, and Sam) sees the goal on the continuation reply", async () => {
     const { taskId, next } = await continuation(s.victor, engId, "Sort the backlog by impact");
     const replyId = await replyTo(next, "Sorted the first twenty items.");
+    made.channelTaskReply = replyId;
     const root = next.thread.rootMessageId as string;
     for (const who of [s.victor, s.sam]) {
       expect((await threadReply(who, root, replyId)).origin).toEqual({
@@ -282,6 +296,7 @@ describe("a task's origin is named for readers of the task's conversation (D-07)
   it("in Sam's DM with Scout: Sam sees the goal (nobody else reads that chat)", async () => {
     const { taskId, next } = await continuation(s.sam, s.samDm, "Draft the onboarding checklist", null);
     const replyId = await replyTo(next, "First draft is ready.");
+    made.dmTaskReply = replyId;
     expect((await restMessage(s.sam, s.samDm, replyId)).origin).toEqual({
       kind: "task",
       refId: taskId,
@@ -331,12 +346,79 @@ describe("a consult origin is never named (the chip says “Asked by another age
   it("`name: null` for every reader, the chain id kept", async () => {
     const chainId = randomUUID();
     const { rootId, replyId } = await stampedReply("consult", chainId);
+    made.consultReply = replyId;
     for (const who of [s.victor, s.sam]) {
       expect((await threadReply(who, rootId, replyId)).origin).toEqual({
         kind: "consult",
         refId: chainId,
         name: null,
       });
+    }
+  });
+});
+
+// ---------------------------------------------------------------- Task 3: the batched lookup for live messages
+
+const origins = (as: TestClient, ids: string[]) =>
+  as.request("GET", `/api/v1/origins?ids=${ids.join(",")}`) as Promise<Res>;
+
+describe("GET /api/v1/origins: a live message's chip gets its name with one small batched request (R8)", () => {
+  it("as Víctor: his automation reply and the channel task named, the consult null; a person's message and Sam's DM omitted", async () => {
+    const body = await ok(
+      origins(s.victor, [
+        made.automationReply,
+        made.channelTaskReply,
+        made.consultReply,
+        made.personMessage,
+        made.dmTaskReply,
+      ]),
+    );
+    expect(body).toEqual({
+      origins: {
+        [made.automationReply]: { name: "Morning summary" },
+        [made.channelTaskReply]: { name: "Sort the backlog by impact" },
+        [made.consultReply]: { name: null },
+      },
+    });
+  });
+
+  it("as Sam: the automation's name is withheld (null); his own DM task is named", async () => {
+    const body = await ok(origins(s.sam, [made.automationReply, made.dmTaskReply]));
+    expect(body).toEqual({
+      origins: {
+        [made.automationReply]: { name: null },
+        [made.dmTaskReply]: { name: "Draft the onboarding checklist" },
+      },
+    });
+  });
+
+  it("repeated ids collapse; more than 50 distinct ids, none or a malformed one is a 400", async () => {
+    expect(await ok(origins(s.victor, [made.automationReply, made.automationReply]))).toEqual({
+      origins: { [made.automationReply]: { name: "Morning summary" } },
+    });
+    const many = Array.from({ length: 51 }, () => randomUUID());
+    expect((await origins(s.victor, many)).status).toBe(400);
+    expect(((await s.victor.request("GET", "/api/v1/origins?ids=")) as Res).status).toBe(400);
+    expect((await origins(s.victor, ["not-an-id"])).status).toBe(400);
+  });
+
+  it("an unknown id is omitted, and organization B's admin gets nothing for A's messages", async () => {
+    expect(await ok(origins(s.victor, [randomUUID()]))).toEqual({ origins: {} });
+    expect(
+      await ok(origins(s.eve, [made.automationReply, made.channelTaskReply, made.consultReply])),
+    ).toEqual({ origins: {} });
+  });
+
+  it("a member who cannot read a channel gets none of its messages' origins", async () => {
+    await s.su.query("update app.conversations set visibility = 'private' where id = $1", [engId]);
+    await s.su.query(
+      "delete from app.conversation_members where conversation_id = $1 and member_kind = 'user' and member_id = $2",
+      [engId, s.alexId],
+    );
+    try {
+      expect(await ok(origins(s.alex, [made.channelTaskReply, made.consultReply]))).toEqual({ origins: {} });
+    } finally {
+      await s.su.query("update app.conversations set visibility = 'public' where id = $1", [engId]);
     }
   });
 });
