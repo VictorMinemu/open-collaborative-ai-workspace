@@ -127,6 +127,36 @@ ocw-runtime projects-root off              # members can no longer create projec
 - The desktop app needs none of this: it uses `~/OCW Projects` unless you choose another folder in its menu,
   **Runtime › Projects folder…**.
 
+### Copies from a Git URL
+
+A member can also start a project as a copy of a **public** repository on one of the organization's allowed sites
+(Settings › Work Zone policy › Allowed sites for Git copies). The server checks the address again, pins git to it and
+runs git with no credentials, prompts, hooks or submodules, so this server's own git credentials are never used for a
+member's copy. Behind a proxy, `HTTPS_PROXY` (and `NO_PROXY`) in `~/.ocw/service.env` are passed to git, and the proxy
+then looks up the site's address.
+
+Copies need a git with the fix for CVE-2026-111760 (a plain clone from a malicious server): **2.50.2, 2.51.3, 2.52.1,
+2.53.1, 2.54.1, 2.55.1, 2.56.1, or any 2.57 and later**. The runtime decides on the version string alone, so a distro
+build that backports the fix to an older version is still refused. Without such a git this server creates empty
+projects only, and the doctor's `git` line says "Git copies are off". Stock Ubuntu 24.04 (2.43), Debian 12 (2.39) and
+the git of the Apple developer tools are too old. To get a fixed git:
+
+- **Ubuntu:** the git maintainers' PPA.
+
+  ```bash
+  sudo add-apt-repository ppa:git-core/ppa && sudo apt-get update && sudo apt-get install git
+  ```
+
+- **Debian:** `bookworm-backports` when it carries 2.50.2 or newer (`apt-cache policy git` shows the candidate;
+  install with `sudo apt-get install -t bookworm-backports git`), otherwise build a fixed release from source
+  (`https://git-scm.com/downloads` › Source) into `/usr/local`.
+- **macOS:** Homebrew git (`brew install git`).
+
+The service runs with the `PATH` it was installed with. When the new git is not first on that `PATH` (`/usr/local/bin`
+or Homebrew's `bin` after `/usr/bin`), re-run `ocw-runtime service install` from a shell where `git --version` shows the
+new release. Then restart the runtime (`ocw-runtime service restart`) and run `ocw-runtime doctor`: the `git` line reads
+"Git copies: available", and the device announces copies to the workspace.
+
 ## Pairing
 
 `setup` (or `ocw-runtime enroll --server <url>`) prints:
@@ -492,7 +522,7 @@ token, no service.env value and no path outside the home, so you can paste it in
 | `claude-code`, `codex` | Installed, a supported version, signed in as the service's account |
 | `runtimes` | At least one of them is installed and signed in |
 | `browser` | The Work Zone browser: off (ok), on and not yet downloaded (warn), or on and ready; a fail names the one line that fixes it ([Browser](#browser-for-work-zone-sessions)) |
-| `git` | git is installed |
+| `git` | git is installed; whether it can copy repositories from a Git URL ([Copies from a Git URL](#copies-from-a-git-url)) |
 | `projects` | Each registered repository exists and is a git repository |
 | `project-creation` | A usable projects folder is set up (warn when off, with `ocw-runtime projects-root <dir>`); never prints the path |
 | `updates` | The runtime CLI updates level of the running runtime |
