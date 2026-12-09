@@ -433,6 +433,7 @@ export function MembersSection({ unit, readOnlyHint }: { unit: UnitNode; readOnl
           onOpenChange={setAdding}
           unit={unit}
           existing={list.map((m) => m.userId)}
+          projectNote={unit.kind === "project" ? unit.name : undefined}
         />
       ) : null}
     </section>
