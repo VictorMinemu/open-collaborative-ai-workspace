@@ -148,7 +148,7 @@ describe("ocw_work_session_start through the real entry and the Agent Channel AP
     expect(api.toolCalls).toEqual([]);
     expect(api.workZone.proposals).toEqual([]);
     expect(text(r)).toBe(
-      `Started a Work Zone session in billing-api (Supervised · claude-opus-4). Session ${FAKE_WORK_SESSION}. ` +
+      `Started a Work Zone session in billing-api (Ask first · claude-opus-4). Session ${FAKE_WORK_SESSION}. ` +
         "Its card is in this conversation; you'll be told when it changes.",
     );
     expect(r.details).toMatchObject({ ok: true });
@@ -434,7 +434,7 @@ describe("ocw_work_session_start (07.16 D-05, PD-09): a thin, credential-free ca
     const { begin, tool } = setup({ start: async () => ({ ...STARTED, cardMessageId: null }) });
     begin();
     expect(text(await tool(WORK_SESSION_START_TOOL).execute("tc-1", START))).toBe(
-      `Started a Work Zone session in billing-api (Accept edits). Session ${WS}. You'll be told when it changes.`,
+      `Started a Work Zone session in billing-api (Edit without asking). Session ${WS}. You'll be told when it changes.`,
     );
   });
 
@@ -612,7 +612,7 @@ describe("ocw_work_session_prompt, ocw_work_session_read and ocw_work_session_st
     expect(r.details).toMatchObject({ ok: true });
     const lines = out.split("\n");
     expect(lines[0]).toBe(
-      `Session ${WS} · waiting for approval · Claude Code · Supervised · claude-opus-4 · billing-api`,
+      `Session ${WS} · waiting for approval · Claude Code · Ask first · claude-opus-4 · billing-api`,
     );
     expect(out).toContain("Prompts: 1 queued, 1 running, 3 completed, 0 failed, 0 cancelled.");
     expect(out).toContain(`Your prompts: ${PROMPT_ID} running (position 1).`);
