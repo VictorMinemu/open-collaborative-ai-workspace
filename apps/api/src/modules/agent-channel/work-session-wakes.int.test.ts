@@ -432,12 +432,15 @@ describe("tracer: a finished turn wakes Atlas in its card's thread and the card 
     expect(ev.message.text).toBe(ev.workSession.summary);
     expect(ev.turn?.tools).toEqual(expect.arrayContaining([...WORK_SESSION_TOOL_NAMES]));
 
-    // The wake is a recorded turn of Atlas for Ana on the card message (the bot may answer it in the thread).
+    // The wake is a recorded turn of Atlas for Ana on the card message (the bot may answer it in the thread); 07.23-16
+    // (D-07): its origin is the bot's Work Zone session.
     const [turn] = await rowsOf(
-      "select user_id, agent_id, message_id, conversation_id, session_output_read from app.agent_turns where event_id = $1",
+      "select user_id, agent_id, message_id, conversation_id, session_output_read, origin_kind, origin_ref from app.agent_turns where event_id = $1",
       [ev.eventId],
     );
     expect(turn).toMatchObject({
+      origin_kind: "work_session",
+      origin_ref: s.workSessionId,
       user_id: anaId,
       agent_id: atlasId,
       message_id: s.cardMessageId,

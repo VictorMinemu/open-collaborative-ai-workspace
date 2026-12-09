@@ -9,6 +9,7 @@ import {
   cellTopic,
   isFlatKind,
   type ModelRef,
+  type TurnOriginKind,
 } from "@ocw/contracts";
 import {
   type AfterCommit,
@@ -70,6 +71,11 @@ export interface ReplyTarget {
    * for it marks the run answered (`postForTurn`).
    */
   runId: string | null;
+  /**
+   * Phase 07.23 (D-07, R8): the origin of the turn the post answers, as its `agent_turns` row recorded it at delivery,
+   * stored on the post (`PostAgentMessageInput.origin`). Server state only: never anything the cell sends.
+   */
+  origin: { kind: TurnOriginKind; refId: string | null; turnEventId: string };
 }
 
 /** Why a post has no reply target: no live turn (403), or the run it answers lost its automation (409). */
@@ -118,13 +124,21 @@ async function findTurn(
     inReplyToMessageId?: string | undefined;
     eventId?: string | undefined;
   },
-): Promise<{ eventId: string; userId: string; messageId: string } | null> {
+): Promise<{
+  eventId: string;
+  userId: string;
+  messageId: string;
+  originKind: TurnOriginKind;
+  originRef: string | null;
+} | null> {
   const cols = {
     eventId: agentTurns.eventId,
     userId: agentTurns.userId,
     agentId: agentTurns.agentId,
     conversationId: agentTurns.conversationId,
     messageId: agentTurns.messageId,
+    originKind: agentTurns.originKind,
+    originRef: agentTurns.originRef,
   };
   if (body.eventId) {
     const [t] = await tx.select(cols).from(agentTurns).where(eq(agentTurns.eventId, body.eventId));
@@ -214,6 +228,7 @@ export async function resolveReplyTarget(
     root,
     onBehalfOf: run?.runAsUserId ?? turn.userId,
     runId: run?.automationActive ? run.runId : null,
+    origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
   };
 }
 
@@ -426,6 +441,8 @@ export function registerCardRoutes(app: App, ctx: { core: Core }): void {
           inReplyToMessageId: body.inReplyToMessageId,
           onBehalfOfUserId: target.onBehalfOf,
           card: body.card,
+          // 07.23 (D-07): the card says where its turn came from, as the turn's row recorded it.
+          origin: target.origin,
           // 07.7 (D-15, P-09): a card can be a chain turn's first post, so its hop's answer at turn-done.
           ...(eventId
             ? { onInserted: (tx: Tx, messageId: string) => recordChainReply(tx, { eventId, messageId }) }

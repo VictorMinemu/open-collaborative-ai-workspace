@@ -544,6 +544,8 @@ export function createAgentChannelModule(
                     idempotencyKey: body.idempotencyKey,
                     inReplyToMessageId: body.inReplyToMessageId,
                     onBehalfOfUserId: check.onBehalfOf,
+                    // 07.23 (D-07, R8): the reply says where its turn came from (the turn's own row, resolved above).
+                    origin: check.origin,
                     // 07.8-10 (R2): the reply to a turn carries what the bot did in its sandbox (the activity, attached
                     // to the turn's first reply) and the files it shared in that turn, before `message.created`.
                     ...(turnEventId

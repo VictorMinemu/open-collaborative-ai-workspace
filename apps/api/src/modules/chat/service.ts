@@ -12,6 +12,7 @@ import {
   type MessageAuthor,
   type MessageMention,
   type ThreadUpdatedEvent,
+  type TurnOriginKind,
   UNREAD_CAP,
   type Visibility,
 } from "@ocw/contracts";
@@ -728,6 +729,9 @@ export function toMessage(row: MessageRow, dir: Directory, replyParticipants?: M
     editedAt: isoOrNull(row.editedAt),
     deletedAt: isoOrNull(row.deletedAt),
     ...(replyParticipants ? { replyParticipants } : {}),
+    // 07.23 (D-07, R8, Pitfall 10): a bot message's origin, viewer-agnostic (kind and id only, never a name), so it is
+    // the same on REST and on realtime frames. People's messages and rows stored before 07.23 have none.
+    ...(row.originKind ? { origin: { kind: row.originKind, refId: row.originRef } } : {}),
   };
 }
 
@@ -936,6 +940,11 @@ export interface PostInput {
    * that turn), so the event carries both. Not called on an idempotent retry.
    */
   onInserted?: ((tx: Tx, messageId: string) => Promise<void>) | undefined;
+  /**
+   * Phase 07.23 (D-07, R8; agents only): what made the bot post this message, written once on the new row
+   * (`origin_kind`, `origin_ref`, `turn_event_id`) and carried by `message.created` as `{ kind, refId }`.
+   */
+  origin?: { kind: TurnOriginKind; refId: string | null; turnEventId: string | null } | undefined;
 }
 
 export interface PostResult {
@@ -1007,6 +1016,13 @@ export async function postMessage(
       clientKind: input.clientKind,
       sessionId: input.sessionId ?? null,
       clientMessageId: input.clientMessageId ?? null,
+      ...(input.origin
+        ? {
+            originKind: input.origin.kind,
+            originRef: input.origin.refId,
+            turnEventId: input.origin.turnEventId,
+          }
+        : {}),
     })
     .returning();
   if (!row) throw new Error("message insert returned no row");

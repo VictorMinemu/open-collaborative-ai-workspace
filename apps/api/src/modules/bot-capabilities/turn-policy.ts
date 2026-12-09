@@ -33,6 +33,7 @@ import {
   type TurnContext,
   type TurnMemoryFile,
   type TurnNow,
+  type TurnOriginKind,
   type TurnTask,
   type TurnToolFlags,
   type TurnWithheldResource,
@@ -1144,6 +1145,12 @@ export async function turnPolicy(
      * the phase (every other bot).
      */
     hr?: { manager: boolean } | null;
+    /**
+     * Phase 07.23 (D-07, R8): what started this turn and the stable id of its source, written to its `agent_turns` row
+     * (`origin_kind`, `origin_ref`) at this, its single insert. Derived by the caller (`buildMentionEvents`) from the
+     * delivery code's server state, never from message text. Absent = `mention` with no ref.
+     */
+    origin?: { kind: TurnOriginKind; ref: string | null };
   },
   opts: {
     /** AI chat deliveries only (06-10): the chat's readers, for scoped tools and `turn.withheld`. */
@@ -1409,6 +1416,9 @@ export async function turnPolicy(
     tools: turn.tools,
     toolFlags: turn.toolFlags,
     tainted: p.taintedAtStart === true,
+    // Phase 07.23 (D-07): where the turn came from; a person's turn is `mention` (or `reply_mode`) with no ref.
+    originKind: p.origin?.kind ?? "mention",
+    originRef: p.origin?.ref ?? null,
     ...(sticky ? { memberData: true } : {}),
     // Only the task's own turns are linked to it (PD-07): the routes accept a continue or finish from those alone.
     ...(task?.offer === "control" && task.taskId ? { taskId: task.taskId } : {}),

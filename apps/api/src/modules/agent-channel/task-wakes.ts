@@ -313,6 +313,8 @@ async function deliver(tx: Tx, core: Core, deps: TaskWakesDeps, plan: ContinuePl
     createdAt: new Date().toISOString(),
     delivery: direct ? "dm" : "thread",
     trigger: "task",
+    // 07.23 (D-07): the continuation and its replies say which long task they continue.
+    origin: { kind: "task", ref: task.id },
     task: taskFacts,
     taintedAtStart: plan.tainted,
     // The wait's own id: delivered at most once whatever retries or runs concurrently.

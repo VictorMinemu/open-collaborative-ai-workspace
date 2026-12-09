@@ -474,6 +474,8 @@ export async function deliverConsultQuestion(
     createdAt: new Date().toISOString(),
     delivery: "thread",
     trigger: "consult",
+    // 07.23 (D-07): the consulted bot's turn and its answer say which chain they belong to.
+    origin: { kind: "consult", ref: p.chain.id },
     chain: {
       chainId: p.chain.id,
       depth: p.hop.depth as 1 | 2,

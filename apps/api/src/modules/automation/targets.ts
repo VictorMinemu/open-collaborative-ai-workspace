@@ -291,6 +291,8 @@ export async function postAnchor(
       body: card.summary,
       idempotencyKey: `run:${run.id}`,
       onBehalfOfUserId: a.runAsUserId,
+      // 07.23 (D-07): the run's card (the first message of a chat the run opened) says which automation posted it.
+      origin: { kind: "automation", refId: a.id, turnEventId: null },
       cardPlatformOwned: true,
       card: {
         kind: "automation",
