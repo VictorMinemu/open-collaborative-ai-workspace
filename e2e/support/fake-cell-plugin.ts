@@ -1575,8 +1575,8 @@ export class FakeCellPlugin {
    * `ocw_work_zone_projects | ocw_start_work_zone` the way apps/openclaw-channel's work-zone-tools.ts sends them
    * (07.5-10) to `POST /agent-channel/v1/work-zone/projects` and `/work-zone/proposals`: the mention's `eventId` and
    * `agentId`, and for a proposal only `projectId`, `deviceId`, `prompt` and `runtime` from the model's arguments, never
-   * a user id or a mode (the API binds the human to the stored turn and always starts Supervised). Answers `listed`,
-   * `proposed`, `refused (<code>)` for an in-band refusal or an HTTP error.
+   * a user id or a mode (the API binds the human to the stored turn and always starts on Ask first, `default`).
+   * Answers `listed`, `proposed`, `refused (<code>)` for an in-band refusal or an HTTP error.
    */
   private async workZoneCall(m: MentionPayload, tool: WorkZoneTool, args: Record<string, unknown>) {
     const route = `/work-zone/${WORK_ZONE_TOOLS[tool]}`;

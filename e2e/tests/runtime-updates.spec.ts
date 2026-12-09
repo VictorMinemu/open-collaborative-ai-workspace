@@ -139,7 +139,7 @@ test("the phase tracer: on a busy device Claude Code updates between turns, held
       })
       .toEqual({ installedVersion: "2.1.290", advisory: "current", method: "native", state: "idle" });
 
-    // ---- A (Claude, Supervised) asks for an approval: a Claude turn is in flight
+    // ---- A (Claude, Ask first) asks for an approval: a Claude turn is in flight
     const a = await startSession(admin, projectId, "claude-code", `Busy ${run}`, {
       prompt: "Write the release notes",
       mode: "default",

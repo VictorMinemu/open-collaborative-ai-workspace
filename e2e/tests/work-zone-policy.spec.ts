@@ -149,8 +149,11 @@ test("admin: governs permission modes, models per runtime, maximum effort and fa
     for (const mode of ["plan", "default", "acceptEdits", "auto"]) {
       await expect(form.getByTestId(`mode-allow-${mode}`)).toBeChecked();
     }
-    await expect(form.getByText("Supervised", { exact: true })).toBeVisible();
-    await expect(form.getByText("Auto-accept edits", { exact: true })).toBeVisible();
+    // The plain names every mode picker uses (07.22 D-11), never the runtimes' own words.
+    for (const label of ["Plan only", "Ask first", "Edit without asking", "Automatic"]) {
+      await expect(form.getByText(label, { exact: true })).toBeVisible();
+    }
+    await expect(form.getByText("Supervised", { exact: true })).toHaveCount(0);
 
     // ---- models: Claude Code restricted to the chosen list, Codex any model
     const claude = form.getByTestId("models-claude-code");
