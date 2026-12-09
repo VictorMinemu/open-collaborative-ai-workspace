@@ -150,8 +150,15 @@ test("admin: governs permission modes, models per runtime, maximum effort and fa
       await expect(form.getByTestId(`mode-allow-${mode}`)).toBeChecked();
     }
     // The plain names every mode picker uses (07.22 D-11), never the runtimes' own words.
-    for (const label of ["Plan only", "Ask first", "Edit without asking", "Automatic"]) {
-      await expect(form.getByText(label, { exact: true })).toBeVisible();
+    // Each beside its own checkbox (the Runtime updates select also reads "Automatic").
+    for (const [mode, label] of [
+      ["plan", "Plan only"],
+      ["default", "Ask first"],
+      ["acceptEdits", "Edit without asking"],
+      ["auto", "Automatic"],
+    ] as const) {
+      const row = form.getByTestId(`mode-allow-${mode}`).locator("xpath=ancestor::label[1]");
+      await expect(row.getByText(label, { exact: true })).toBeVisible();
     }
     await expect(form.getByText("Supervised", { exact: true })).toHaveCount(0);
 

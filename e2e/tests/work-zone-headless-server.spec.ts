@@ -65,6 +65,7 @@ const DOCTOR_CHECK_IDS = [
   "browser",
   "git",
   "projects",
+  "project-creation",
   "updates",
   "service-env",
 ];

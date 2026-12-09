@@ -4,7 +4,7 @@ import { PERMISSION_MODE_LABELS, type PermissionMode } from "@ocw/contracts";
 import { Check } from "lucide-react";
 import { type KeyboardEvent, useState } from "react";
 import { cn } from "@/lib/utils";
-import { ControlChip, ControlSurface, SurfaceOption } from "../control-surface";
+import { ControlChip, ControlSurface, SurfaceList, SurfaceOption } from "../control-surface";
 import { PERMISSION_MODES } from "../meta";
 import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail, openOnArrowDown } from "./folder-chip";
 import { type ModeOption, nextFocus } from "./model";
@@ -42,40 +42,42 @@ export function ModeSurfaceBody({
 }) {
   return (
     <div role="group" aria-label="Permissions" onKeyDown={onModeKeyDown} className="grid gap-0.5">
-      {options.map((o) => {
-        const meta = PERMISSION_MODES.find((m) => m.value === o.value);
-        const Icon = meta?.icon;
-        const selected = o.value === value;
-        return (
-          <SurfaceOption
-            key={o.value}
-            data-testid="mode-option"
-            data-value={o.value}
-            selected={selected}
-            disabled={!o.available}
-            onSelect={() => onSelect(o.value)}
-            className="max-md:min-h-11"
-            secondary={o.hint}
-            reason={o.reason}
-          >
-            {Icon ? (
-              <Icon
-                aria-hidden
-                className={cn(
-                  "size-4 shrink-0",
-                  !o.available
-                    ? "text-muted-foreground/60"
-                    : meta?.tone === "warning"
-                      ? "text-amber-600 dark:text-amber-400"
-                      : "text-muted-foreground",
-                )}
-              />
-            ) : null}
-            <span className="min-w-0 truncate">{o.label}</span>
-            {selected ? <Check aria-hidden className="ml-auto size-4 shrink-0 text-primary" /> : null}
-          </SurfaceOption>
-        );
-      })}
+      <SurfaceList label="Permissions">
+        {options.map((o) => {
+          const meta = PERMISSION_MODES.find((m) => m.value === o.value);
+          const Icon = meta?.icon;
+          const selected = o.value === value;
+          return (
+            <SurfaceOption
+              key={o.value}
+              data-testid="mode-option"
+              data-value={o.value}
+              selected={selected}
+              disabled={!o.available}
+              onSelect={() => onSelect(o.value)}
+              className="max-md:min-h-11"
+              secondary={o.hint}
+              reason={o.reason}
+            >
+              {Icon ? (
+                <Icon
+                  aria-hidden
+                  className={cn(
+                    "size-4 shrink-0",
+                    !o.available
+                      ? "text-muted-foreground/60"
+                      : meta?.tone === "warning"
+                        ? "text-amber-600 dark:text-amber-400"
+                        : "text-muted-foreground",
+                  )}
+                />
+              ) : null}
+              <span className="min-w-0 truncate">{o.label}</span>
+              {selected ? <Check aria-hidden className="ml-auto size-4 shrink-0 text-primary" /> : null}
+            </SurfaceOption>
+          );
+        })}
+      </SurfaceList>
       {note ? (
         <p
           data-testid="new-session-mode-note"

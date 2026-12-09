@@ -368,11 +368,13 @@ test("admin renames, moves, deletes and staffs units; a Team Lead staffs only th
   // agent-personas.spec adds a "Lena Ortega" to the same stack: search by the whole name so one person matches.
   await addDialog.getByTestId("add-people-search").fill(LENA.name.toLowerCase());
   await expect(addDialog.getByTestId("add-person")).toHaveCount(1);
+  // 07.22 (WZE-05): choose several, then add them in one request; a choice survives a new search.
   await addDialog.getByTestId("add-person").filter({ hasText: LENA.name }).click();
-  await expect(addDialog.getByText(/^No one matches/)).toBeVisible();
+  await expect(addDialog.getByTestId("add-people-count")).toContainText("1 selected");
   await addDialog.getByTestId("add-people-search").fill("alex");
   await addDialog.getByTestId("add-person").filter({ hasText: ALEX.name }).click();
-  await addDialog.getByRole("button", { name: "Done" }).click();
+  await expect(addDialog.getByTestId("add-people-submit")).toHaveText("Add 2 people");
+  await addDialog.getByTestId("add-people-submit").click();
   await expect(addDialog).toBeHidden();
 
   await expect(memberRow(page, LENA.name).getByTestId("unit-role")).toHaveText("Member");

@@ -5,7 +5,7 @@ import { Check, ChevronDown, ChevronRight, Search } from "lucide-react";
 import { useState } from "react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { ControlChip, ControlSurface, SurfaceOption, SurfaceSection } from "../control-surface";
+import { ControlChip, ControlSurface, SurfaceList, SurfaceOption, SurfaceSection } from "../control-surface";
 import { RUNTIMES, RuntimeLogo, RuntimeMark } from "../meta";
 import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail, openOnArrowDown } from "./folder-chip";
 import { afterModelPick, effortOptions, type ModelGroup, modelChipLabel } from "./model";
@@ -149,14 +149,18 @@ export function ModelSurfaceBody({
                 {g.state === "loading" ? `Loading ${g.label}'s models…` : g.note}
               </p>
             ) : g.state === "no-catalog" ? (
-              defaultRow(g, g.note ?? "")
+              <SurfaceList label={g.label}>{defaultRow(g, g.note ?? "")}</SurfaceList>
             ) : (
               <>
                 {g.note ? (
                   <p className={cn("px-2.5 pb-1 text-[12px] leading-snug", TONE_CLASS[g.tone])}>{g.note}</p>
                 ) : null}
-                {q ? null : defaultRow(g, `${g.label} picks`)}
-                {models.map((m) => modelRow(g, m))}
+                {!q || models.length > 0 ? (
+                  <SurfaceList label={g.label}>
+                    {q ? null : defaultRow(g, `${g.label} picks`)}
+                    {models.map((m) => modelRow(g, m))}
+                  </SurfaceList>
+                ) : null}
                 {g.legacy.length > 0 && !q ? (
                   <button
                     type="button"
@@ -173,7 +177,11 @@ export function ModelSurfaceBody({
                     )}
                   </button>
                 ) : null}
-                {showOlder ? legacy.map((m) => modelRow(g, m)) : null}
+                {showOlder && legacy.length > 0 ? (
+                  <SurfaceList label={`Older ${g.label} models`}>
+                    {legacy.map((m) => modelRow(g, m))}
+                  </SurfaceList>
+                ) : null}
               </>
             )}
           </div>

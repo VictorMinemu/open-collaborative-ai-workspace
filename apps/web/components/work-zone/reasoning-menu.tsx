@@ -155,7 +155,7 @@ export function ReasoningMenu({
           </SurfaceSection>
         ) : null}
         {windows.length > 1 || window ? (
-          <SurfaceSection title="Context Window">
+          <SurfaceSection title="Context Window" plain={windows.length <= 1}>
             {windows.length > 1 ? (
               windows.map((w) => (
                 <SurfaceOption

@@ -3,7 +3,7 @@
 import type { Device, Project } from "@ocw/contracts";
 import { Check, Laptop, Server } from "lucide-react";
 import { useState } from "react";
-import { ControlChip, ControlSurface, SurfaceOption } from "../control-surface";
+import { ControlChip, ControlSurface, SurfaceList, SurfaceOption } from "../control-surface";
 import { OnlineDot } from "../meta";
 import { CHIP_CLASS, CHIP_LABEL_CLASS, ChipTail, openOnArrowDown } from "./folder-chip";
 import { deviceLabel, type WhereOption, whereCaption, whereOptions, whereSingleNote } from "./model";
@@ -28,29 +28,31 @@ export function WhereSurfaceBody({
   const only = options.length === 1 ? options[0] : undefined;
   return (
     <div role="group" aria-label="Where it runs" className="grid gap-0.5">
-      {options.map((o) => {
-        const Icon = o.kind === "server" ? Server : Laptop;
-        return (
-          <SurfaceOption
-            key={o.deviceId}
-            data-testid="where-option"
-            data-device-id={o.deviceId}
-            selected={o.selected}
-            onSelect={() => onSelect(o.folderId)}
-            className="max-md:min-h-11"
-            secondary={
-              <span className="flex min-w-0 items-center gap-1.5">
-                <OnlineDot online={o.online} className="size-1.5" />
-                <span className="min-w-0 truncate">{whereCaption(o, now)}</span>
-              </span>
-            }
-          >
-            <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 truncate">{o.label}</span>
-            {o.selected ? <Check aria-hidden className="ml-auto size-4 shrink-0 text-primary" /> : null}
-          </SurfaceOption>
-        );
-      })}
+      <SurfaceList label="Where it runs">
+        {options.map((o) => {
+          const Icon = o.kind === "server" ? Server : Laptop;
+          return (
+            <SurfaceOption
+              key={o.deviceId}
+              data-testid="where-option"
+              data-device-id={o.deviceId}
+              selected={o.selected}
+              onSelect={() => onSelect(o.folderId)}
+              className="max-md:min-h-11"
+              secondary={
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <OnlineDot online={o.online} className="size-1.5" />
+                  <span className="min-w-0 truncate">{whereCaption(o, now)}</span>
+                </span>
+              }
+            >
+              <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 truncate">{o.label}</span>
+              {o.selected ? <Check aria-hidden className="ml-auto size-4 shrink-0 text-primary" /> : null}
+            </SurfaceOption>
+          );
+        })}
+      </SurfaceList>
       {only ? (
         <p className="px-2.5 pt-1 pb-1.5 text-[12px] text-muted-foreground leading-snug">
           {whereSingleNote(only.label)}

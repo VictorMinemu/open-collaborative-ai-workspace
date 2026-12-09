@@ -163,18 +163,42 @@ export function SurfaceSection({
   title,
   children,
   note,
+  plain = false,
 }: {
   title: string;
   children: ReactNode;
   note?: ReactNode;
+  /** The section holds no options (a fixed value): its children are not wrapped in a listbox. */
+  plain?: boolean;
 }) {
   return (
     <div role="group" aria-label={title} className="py-1 [&+&]:mt-1 [&+&]:border-t [&+&]:pt-2">
       <p className="px-2.5 pt-1 pb-1 text-[12px] text-muted-foreground">{title}</p>
-      {children}
+      {plain ? children : <SurfaceList label={title}>{children}</SurfaceList>}
       {note ? (
         <p className="px-2.5 pt-1 pb-1 text-[11.5px] text-muted-foreground leading-snug">{note}</p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The list a run of `SurfaceOption`s lives in: an option needs a listbox around it (axe `aria-required-parent`; a
+ * labelled group alone is not enough). Render it only when it holds at least one option, and keep headers, notes,
+ * searches and commands outside it.
+ */
+export function SurfaceList({
+  label,
+  children,
+  className,
+  ...rest
+}: { label: string; children: ReactNode; className?: string } & Omit<
+  ComponentProps<"div">,
+  "role" | "children" | "className"
+>) {
+  return (
+    <div role="listbox" aria-label={label} className={cn("grid gap-0.5", className)} {...rest}>
+      {children}
     </div>
   );
 }
@@ -194,6 +218,7 @@ export function DefaultTag() {
  */
 export function SurfaceOption({
   selected,
+  action = false,
   disabled = false,
   onSelect,
   children,
@@ -203,6 +228,8 @@ export function SurfaceOption({
   ...rest
 }: {
   selected: boolean;
+  /** A command in the surface ("New project"), not a choice: a plain button outside any list, never selected. */
+  action?: boolean;
   disabled?: boolean;
   onSelect: () => void;
   children: ReactNode;
@@ -213,9 +240,8 @@ export function SurfaceOption({
   return (
     <button
       type="button"
-      role="option"
+      {...(action ? {} : { role: "option", "aria-selected": selected })}
       data-surface-item
-      aria-selected={selected}
       aria-disabled={disabled}
       onClick={() => {
         if (!disabled) onSelect();

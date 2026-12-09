@@ -17,7 +17,7 @@ import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { groupRepos, isStartable } from "@/lib/new-session-groups";
-import { ControlChip, ControlSurface, SurfaceOption } from "../control-surface";
+import { ControlChip, ControlSurface, SurfaceList, SurfaceOption } from "../control-surface";
 import { OnlineDot } from "../meta";
 import { HIDDEN_PROJECT } from "../new-session-sections";
 import { folderCallback } from "../projects/new-project/model";
@@ -190,7 +190,9 @@ export function FolderSurfaceBody({
             <span className="min-w-0 truncate font-semibold text-foreground">{g.project.name}</span>
             {teamNames?.[g.project.id] ? <span className="shrink-0">· {teamNames[g.project.id]}</span> : null}
           </GroupHeader>
-          {[...g.repos].sort(byOnlineThenDevice(label)).map(row)}
+          <SurfaceList label={g.project.name}>
+            {[...g.repos].sort(byOnlineThenDevice(label)).map(row)}
+          </SurfaceList>
         </div>
       ))}
       {groups.hidden.length > 0 ? (
@@ -199,7 +201,7 @@ export function FolderSurfaceBody({
             <Lock aria-hidden className="size-3 shrink-0" />
             <span className="min-w-0 truncate">{HIDDEN_PROJECT}</span>
           </GroupHeader>
-          {groups.hidden.map(row)}
+          <SurfaceList label={HIDDEN_PROJECT}>{groups.hidden.map(row)}</SurfaceList>
         </div>
       ) : null}
       {personal.length > 0 ? (
@@ -207,7 +209,7 @@ export function FolderSurfaceBody({
           <GroupHeader>
             <span className="font-semibold text-foreground">Personal</span>
           </GroupHeader>
-          {personal.map(row)}
+          <SurfaceList label="Personal">{personal.map(row)}</SurfaceList>
         </div>
       ) : null}
 
@@ -228,6 +230,7 @@ export function FolderSurfaceBody({
         <div className="mt-1 border-t pt-1">
           <SurfaceOption
             data-testid="folder-new-project"
+            action
             selected={false}
             onSelect={onNewProject}
             className="max-md:min-h-11"

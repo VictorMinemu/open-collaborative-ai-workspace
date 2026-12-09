@@ -184,7 +184,10 @@ test("new session: grouped repositories, one 'Visible to' line, a draft choice a
     // and their devices
     const folders = await openSurface(page, "folder");
     const group = folders.getByRole("group", { name: portalName, exact: true });
-    await expect(group).toContainText(`${portalName} · ${portalName} department`);
+    // The header is two spans in a flex row (gap, no text space): match the visible "{project} · {team}".
+    await expect(group.locator("p").first()).toHaveText(
+      new RegExp(`^${portalName}\\s*· ${portalName} department$`, "u"),
+    );
     const teamOptions = group.getByTestId("project-option");
     await expect(teamOptions).toHaveCount(2);
     await expect(teamOptions.filter({ hasText: `ns-web-${tag}` })).toContainText(`E2E NS A ${run}`);

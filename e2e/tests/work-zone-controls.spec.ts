@@ -399,7 +399,9 @@ test("New session dialog: only the chosen device's catalog models and the modes 
     const chipModel = dialog.getByTestId("chip-model");
     const chipMode = dialog.getByTestId("chip-mode");
     const chipFolder = dialog.getByTestId("chip-folder");
-    await expect(chipModel).toContainText("Model: Claude Code");
+    // 07.22 polish: the chip names the model the agent runs by default (the device's catalog marks it), the agent in its
+    // accessible name.
+    await expect(chipModel).toHaveAccessibleName(/^Model: Claude Opus 5\.5\s*, Claude Code$/u);
     await expect(chipMode).toContainText("Ask first", { timeout: 15_000 });
     await expect(chipFolder).not.toContainText("separate copy");
     await expect(page.getByTestId("surface-mode")).toBeHidden();
@@ -451,7 +453,7 @@ test("New session dialog: only the chosen device's catalog models and the modes 
     await expect(codex.getByRole("option", { name: "Claude Sonnet 5.5" })).toHaveCount(0);
     await codex.locator('[data-testid="model-option"][data-value="default"]').click();
     await expect(models).toBeHidden();
-    await expect(chipModel).toContainText("Model: Codex");
+    await expect(chipModel).toHaveAccessibleName(/^Model: .+, Codex$/u);
     await expect(chipModel).not.toContainText("Sonnet");
     await bothThemes(page, `wz-new-session-${tag}-codex`);
     await pickAgentModel(page, "claude-code", "sonnet", "high");
