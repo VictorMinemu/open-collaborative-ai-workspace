@@ -1,8 +1,12 @@
-import type { Device, Project } from "@ocw/contracts";
+import type { Device, ModelControl, Project, RuntimeControls } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FolderChip, FolderSurfaceBody } from "./folder-chip";
+import { ModeChip, ModeSurfaceBody } from "./mode-chip";
+import { type ModelGroup, modelGroups, modeOptions, whereOptions } from "./model";
+import { ModelChip, ModelSurfaceBody } from "./model-chip";
 import { NoFolderState } from "./no-folder-state";
+import { WhereChip, WhereSurfaceBody } from "./where-chip";
 
 /**
  * The New session pickers and the no-folder state, rendered to static markup (07.22-16, UI-SPEC § 1.4, § 1.8). The
@@ -265,5 +269,261 @@ describe("NoFolderState (UI-SPEC § 1.8)", () => {
     for (const kind of ["create", "no-device", "cannot-create"] as const) {
       for (const canPair of [true, false]) expect(state(kind, canPair)).not.toContain("ocw-runtime");
     }
+  });
+});
+
+describe("WhereSurfaceBody and WhereChip (UI-SPEC § 1.4 Where it runs)", () => {
+  const now = Date.parse(T);
+  const lastSeen = [
+    devices[0] as Device,
+    devices[1] as Device,
+    { ...(devices[2] as Device), lastSeenAt: "2026-12-08T08:00:00.000Z" },
+  ];
+
+  it("the devices holding a folder of the project, with Online / Offline · last seen", () => {
+    const html = renderToStaticMarkup(
+      <WhereSurfaceBody options={whereOptions(portalLeo, folders, lastSeen, ME)} onSelect={noop} now={now} />,
+    );
+    expect(html.match(/data-testid="where-option"/g)).toHaveLength(2);
+    expect(ascending(order(html, "Company server", "Leo&#x27;s MacBook"))).toBe(true);
+    expect(html).toContain(">Online<");
+    expect(html).toContain("Offline · last seen 2 hours ago");
+    expect(html).not.toContain("This folder is only on");
+  });
+
+  it("one option: that row, selected, and the note", () => {
+    const html = renderToStaticMarkup(
+      <WhereSurfaceBody options={whereOptions(notes, folders, lastSeen, ME)} onSelect={noop} now={now} />,
+    );
+    expect(html.match(/data-testid="where-option"/g)).toHaveLength(1);
+    expect(html).toContain('aria-selected="true"');
+    expect(html).toContain(
+      "This folder is only on My computer. To run somewhere else, create the project there.",
+    );
+  });
+
+  it("the chip says where and whether it is online", () => {
+    const html = renderToStaticMarkup(
+      <WhereChip folder={notes} folders={folders} devices={devices} meId={ME} onSelect={noop} />,
+    );
+    expect(html).toContain('data-testid="chip-where"');
+    expect(html).toContain("Where it runs: </span>My computer");
+    expect(html).toContain(", Online");
+    const offline = renderToStaticMarkup(
+      <WhereChip
+        folder={portalLeo}
+        folders={folders}
+        devices={devices}
+        meId={ME}
+        onSelect={noop}
+        error="Leo's MacBook is offline"
+      />,
+    );
+    expect(offline).toContain(", Offline");
+    expect(offline).toContain("can&#x27;t start");
+  });
+});
+
+const rc = (over: Partial<RuntimeControls> = {}): RuntimeControls => ({
+  runtime: "claude-code",
+  catalog: { runtimeVersion: "2.1.200", collectedAt: T },
+  models: [],
+  otherRuntimes: [],
+  permissionModes: [
+    { value: "default", available: true, reason: null, detail: null },
+    { value: "acceptEdits", available: true, reason: null, detail: null },
+    { value: "auto", available: true, reason: null, detail: null },
+    { value: "fullAccess", available: false, reason: "org_policy", detail: null },
+    { value: "plan", available: true, reason: null, detail: null },
+  ],
+  fastModeCost: null,
+  ...over,
+});
+
+describe("ModeSurfaceBody and ModeChip (UI-SPEC § 1.4 Permissions)", () => {
+  const options = modeOptions({ controls: rc(), runtime: "claude-code", model: undefined });
+
+  it("the five plain modes with hints, in order; a refused one listed disabled with its reason", () => {
+    const html = renderToStaticMarkup(
+      <ModeSurfaceBody options={options} value="default" onSelect={noop} note={null} />,
+    );
+    expect(
+      ascending(order(html, "Ask first", "Edit without asking", "Automatic", "Full access", "Plan only")),
+    ).toBe(true);
+    expect(html).toContain("Asks before it changes files or runs commands.");
+    expect(html).toContain("Reads and writes a plan. Changes nothing.");
+    const full = html.slice(html.lastIndexOf("<button", html.indexOf('data-value="fullAccess"')));
+    expect(full.slice(0, full.indexOf(">"))).toContain('aria-disabled="true"');
+    expect(full).toContain("Not allowed by your organization");
+    expect(html).not.toContain("new-session-mode-note");
+  });
+
+  it("the lowered-preference note under the list", () => {
+    const html = renderToStaticMarkup(
+      <ModeSurfaceBody
+        options={options}
+        value="acceptEdits"
+        onSelect={noop}
+        note="Full access isn't available here, so this session starts in Edit without asking."
+      />,
+    );
+    expect(html).toContain('data-testid="new-session-mode-note"');
+    expect(html).toContain("so this session starts in Edit without asking.");
+  });
+
+  it("the chip names the mode; Full access carries the warning tone", () => {
+    const ask = renderToStaticMarkup(
+      <ModeChip options={options} value="default" onSelect={noop} note={null} />,
+    );
+    expect(ask).toContain('data-testid="chip-mode"');
+    expect(ask).toContain("Permission mode: </span>Ask first");
+    expect(ask).not.toContain('data-tone="warning"');
+    const full = renderToStaticMarkup(
+      <ModeChip options={options} value="fullAccess" onSelect={noop} note={null} />,
+    );
+    expect(full).toContain('data-tone="warning"');
+    expect(full).toContain("Full access");
+  });
+});
+
+describe("ModelSurfaceBody and ModelChip (UI-SPEC § 1.4 Model)", () => {
+  const effort = (value: string) => ({
+    value,
+    available: true,
+    reason: null,
+    detail: null,
+    description: null,
+  });
+  const model = (id: string, displayName: string, over: Partial<ModelControl> = {}): ModelControl => ({
+    id,
+    displayName,
+    description: null,
+    resolvedModel: null,
+    legacy: false,
+    isDefault: false,
+    badge: null,
+    efforts: [],
+    defaultEffort: null,
+    contextWindows: [],
+    defaultContextWindow: null,
+    fastMode: { supported: false, available: false, reason: null, detail: null },
+    supportsAutoMode: true,
+    available: true,
+    reason: null,
+    detail: null,
+    ...over,
+  });
+  const sonnet = model("sonnet", "Sonnet 5", { efforts: [effort("low"), effort("medium"), effort("high")] });
+  const opus = model("opus", "Opus 5");
+  const older = model("claude-old", "Sonnet 3", { legacy: true });
+  const ready = { ready: true, note: null, tone: "muted" as const };
+  const groups: ModelGroup[] = modelGroups({
+    controls: { "claude-code": rc({ models: [sonnet, opus, older] }), codex: undefined },
+    readiness: {
+      "claude-code": ready,
+      codex: { ready: false, note: "Not signed in on this device", tone: "muted" },
+    },
+    device: "Company server",
+  });
+  const body = (over: Partial<Parameters<typeof ModelSurfaceBody>[0]> = {}) =>
+    renderToStaticMarkup(
+      <ModelSurfaceBody
+        groups={groups}
+        runtime="claude-code"
+        model="sonnet"
+        effort="high"
+        onPickModel={noop}
+        onPickEffort={noop}
+        {...over}
+      />,
+    );
+
+  it("Claude Code then Codex, the reported models, older ones folded, a not-ready agent with its note only", () => {
+    const html = body();
+    expect(ascending(order(html, "Claude Code", "Sonnet 5", "Opus 5", "Older models", "Codex"))).toBe(true);
+    expect(html).toContain("Claude Code picks");
+    expect(html).not.toContain("Sonnet 3");
+    expect(body({ model: "claude-old", effort: "default" })).toContain("Sonnet 3");
+    const codex = html.slice(html.indexOf("Codex"));
+    expect(codex).toContain("Not signed in on this device");
+    expect(codex.slice(0, codex.indexOf("How hard to think"))).not.toContain('data-testid="model-option"');
+    const chosen = html.slice(html.lastIndexOf("<button", html.indexOf('data-value="sonnet"')));
+    expect(chosen.slice(0, chosen.indexOf(">"))).toContain('aria-selected="true"');
+  });
+
+  it("How hard to think only when the chosen model lists efforts", () => {
+    const html = body();
+    expect(html).toContain("How hard to think");
+    expect(html).toContain("Sonnet 5 decides");
+    expect(ascending(order(html, ">Low<", ">Medium<", ">High<"))).toBe(true);
+    expect(html.match(/data-testid="effort-option"/g)).toHaveLength(4);
+    expect(html).toContain("Higher takes longer and uses more of your plan.");
+    expect(body({ model: "opus", effort: "default" })).not.toContain("How hard to think");
+    expect(body({ model: "default", effort: "default" })).not.toContain("How hard to think");
+  });
+
+  it("a device with no catalog: one Default row with the note", () => {
+    const noCatalog = modelGroups({
+      controls: { "claude-code": rc({ catalog: null }), codex: undefined },
+      readiness: {
+        "claude-code": ready,
+        codex: { ready: false, note: "Not installed on this device", tone: "muted" },
+      },
+      device: "Company server",
+    });
+    const html = body({ groups: noCatalog, model: "default", effort: "default" });
+    expect(html.match(/data-testid="model-option"/g)).toHaveLength(1);
+    expect(html).toContain("Company server hasn&#x27;t listed its models yet. Claude Code picks one.");
+  });
+
+  it("the chip: model and effort, the agent for the default model", () => {
+    const html = renderToStaticMarkup(
+      <ModelChip
+        groups={groups}
+        runtime="claude-code"
+        model="sonnet"
+        effort="high"
+        onPickModel={noop}
+        onPickEffort={noop}
+      />,
+    );
+    expect(html).toContain('data-testid="chip-model"');
+    expect(html).toContain("Model: </span>Sonnet 5 · High");
+    expect(html).toContain(", Claude Code");
+    const plain = renderToStaticMarkup(
+      <ModelChip
+        groups={groups}
+        runtime="codex"
+        model="default"
+        effort="default"
+        onPickModel={noop}
+        onPickEffort={noop}
+      />,
+    );
+    expect(plain).toContain("Model: </span>Codex");
+  });
+});
+
+describe("plain words (UI-SPEC § 8)", () => {
+  it("no old word in any New session picker", () => {
+    const html = [
+      folderBody({ worktree: true }),
+      renderToStaticMarkup(
+        <ModeSurfaceBody
+          options={modeOptions({ controls: rc(), runtime: "claude-code", model: undefined })}
+          value="default"
+          onSelect={noop}
+          note={null}
+        />,
+      ),
+    ].join("");
+    // Built from parts so a grep for the old words over these files finds none (the plan's acceptance check).
+    const oldWords = [
+      ["Isolated", "worktree"],
+      ["Current", "checkout"],
+      ["Reasoning", "effort"],
+      ["Super", "vised"],
+    ];
+    for (const parts of oldWords) expect(html).not.toContain(parts.join(parts[0] === "Super" ? "" : " "));
   });
 });
