@@ -1980,6 +1980,105 @@ describe("ocw_conversation_open (07.17 D-02, D-05, PD-07, PD-10): self-validated
   });
 });
 
+describe("ocw_chat_open (07.23 D-03, D-14): self-validated like ocw_conversation_open, static flags, the route decides taint", () => {
+  const OPEN = "ocw_chat_open";
+  const SIDE = { untrustedOutput: false, sideEffecting: true };
+  const MCP_READ = { untrustedOutput: true, sideEffecting: false };
+  const CHAT = { title: "Q1 launch plan", emoji: "target", message: "Here is the plan." };
+  const ownerTurn = (over: Partial<TurnContext> = {}) =>
+    turn({
+      tools: ["ocw_memory_save", "ocw_consult_agent", "ocw_connector_call", OPEN],
+      toolFlags: {
+        ocw_memory_save: MEMORY,
+        ocw_consult_agent: SIDE,
+        ocw_connector_call: SIDE,
+        m1a2b3c4d__list_mail: MCP_READ,
+        [OPEN]: SIDE,
+      },
+      ...over,
+    });
+  const begin = (g: ReturnType<typeof createToolGuard>, t: TurnContext = ownerTurn(), tainted = false) =>
+    g.beginTurn(SESSION, {
+      eventId: "evt-1",
+      agentId: "a1",
+      turn: t,
+      connectorTools: ["m1a2b3c4d__list_mail"],
+      tainted,
+    });
+
+  it("is validated by its own route: never sent to /tool-calls, counted against the turn's cap, never taints", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    expect(await g.beforeToolCall(call(OPEN, CHAT), ctx())).toBeUndefined();
+    expect(fake.requests).toHaveLength(0);
+    expect(g.activeTurn(SESSION)?.calls).toBe(1);
+    expect(g.activeTurn(SESSION)?.tainted).toBe(false);
+  });
+
+  it("D-14: after the turn read outside content the call still reaches its route (the new chat inherits the taint); memory and consult stay blocked locally", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    const read = call("ocw_connector_call", { connector: "m1a2b3c4d", tool: "list_mail", arguments: {} });
+    expect(await g.beforeToolCall(read, ctx())).toBeUndefined();
+    expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+    expect(await g.beforeToolCall(call(OPEN, CHAT), ctx())).toBeUndefined();
+    expect((await g.beforeToolCall(call("ocw_memory_save", { text: "x" }), ctx()))?.blockReason).toMatch(
+      /read-only after untrusted content/u,
+    );
+    expect(await g.beforeToolCall(call("ocw_consult_agent", {}), ctx())).toMatchObject({ block: true });
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("a turn delivered tainted (taintedAtStart, e.g. a chat opened after outside content) reaches the route too", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g, ownerTurn(), true);
+    expect(await g.beforeToolCall(call(OPEN, CHAT), ctx())).toBeUndefined();
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("takes its static flags: a turn saying not side-effecting or approvable changes nothing; one saying untrusted only adds", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(
+      g,
+      ownerTurn({
+        toolFlags: { [OPEN]: { untrustedOutput: false, sideEffecting: false, approval: "always" as const } },
+      }),
+    );
+    expect(await g.beforeToolCall(call(OPEN, CHAT), ctx())).toBeUndefined();
+    // Never approvable: no arguments ever leave the cell through /tool-calls.
+    expect(fake.requests).toHaveLength(0);
+    const t = g.activeTurn(SESSION);
+    if (!t) throw new Error("no turn");
+    t.sessionOutputRead = true;
+    // Still side-effecting: after a session's output it is refused locally (the claim refuses it too).
+    expect((await g.beforeToolCall(call(OPEN, CHAT), ctx()))?.blockReason).toMatch(
+      /read-only after untrusted content/u,
+    );
+    begin(g, ownerTurn({ toolFlags: { [OPEN]: { untrustedOutput: true, sideEffecting: true } } }));
+    expect(await g.beforeToolCall(call(OPEN, CHAT), ctx())).toBeUndefined();
+    expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+  });
+
+  it("a turn that does not offer it (a team bot, or a turn not run for the owner) is blocked, and the cap of 8 holds", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g, ownerTurn({ tools: ["ocw_memory_save", "ocw_conversation_open"] }));
+    expect((await g.beforeToolCall(call(OPEN, CHAT), ctx()))?.blockReason).toBe(
+      `Tool ${OPEN} is not allowed on this turn.`,
+    );
+    begin(g, ownerTurn({ maxToolCalls: 1 }));
+    expect(await g.beforeToolCall(call(OPEN, CHAT), ctx())).toBeUndefined();
+    expect((await g.beforeToolCall(call(OPEN, CHAT), ctx()))?.blockReason).toBe(
+      `Tool ${OPEN} blocked: the turn reached its limit of 1 tool calls.`,
+    );
+    expect(fake.requests).toHaveLength(0);
+  });
+});
+
 describe("the task tools (07.17.1.1.2 D-08, D-13, PD-08, E17): self-validated, outside the cap, once per turn, allowed after outside content", () => {
   const START = "ocw_task_start";
   const CONTINUE = "ocw_task_continue";

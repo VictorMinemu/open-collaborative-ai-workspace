@@ -3,7 +3,9 @@
  * against the fake Agent Channel API over HTTP; the renderings and the local refusals use a recording client. The
  * mirror parity block parses the same fixtures with the contracts' schemas (`packages/contracts/src/agent-chats.ts`).
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AGENT_CHAT_EMOJI_KEYS,
   AGENT_CHAT_OPEN_DAILY_CAP,
@@ -36,8 +38,19 @@ import {
   type FakeAgentChannelApi,
   startFakeAgentChannelApi,
 } from "./testing/fake-agent-channel-api.js";
-import { createToolGuard } from "./tool-guard.js";
+import { loadRegistry, type PluginEntry } from "./testing/openclaw-host.js";
+import { createToolGuard, setToolGuardClient, toolGuard } from "./tool-guard.js";
 import { withTurnScopedTools } from "./turn-scoped-tools.js";
+
+vi.mock(
+  "openclaw/plugin-sdk/channel-core",
+  async () => (await import("./testing/openclaw-host.js")).channelCoreModule,
+);
+
+const { default: entry } = (await import("./index.js")) as unknown as { default: PluginEntry };
+const manifest = JSON.parse(
+  readFileSync(path.join(import.meta.dirname, "..", "openclaw.plugin.json"), "utf8"),
+) as { id: string; contracts?: { tools?: string[] } };
 
 const BOT = "0199a6f0-0000-7000-8000-00000000a023";
 const DM = "0199a6f0-0000-7000-8000-00000000c023";
@@ -181,6 +194,44 @@ describe("ocw_chat_open through a real client and the fake Agent Channel API (tr
     expect(text(gone)).toBe(CHAT_OPEN_TOOL_SENTENCES.unknown_turn);
     expect(JSON.stringify(gone)).not.toContain(FAKE_ERROR_CANARY);
     expect(api.chatOpens).toHaveLength(3);
+  });
+
+  it("through the real entry and the real gate: after outside content tainted the turn, the call still reaches /chats/open (D-14), never /tool-calls", async () => {
+    setToolGuardClient(createAgentChannelClient({ apiUrl: api.url, token: () => api.token }));
+    const ctx = { sessionKey: SESSION, agentId: openClawAgentIdFor(BOT) };
+    try {
+      toolGuard.beginTurn(SESSION, {
+        eventId: EVENT,
+        agentId: BOT,
+        turn: ownerTurn(),
+        conversationId: DM,
+        tainted: true,
+      });
+      const call = { toolName: CHAT_OPEN_TOOL, toolCallId: "call_1", params: PLAN };
+      expect(await toolGuard.beforeToolCall(call, ctx)).toBeUndefined();
+      expect(api.toolCalls).toEqual([]);
+      const owned = loadRegistry(entry, manifest, { mode: "full" }).tools.find((t) =>
+        t.names.includes(CHAT_OPEN_TOOL),
+      );
+      if (!owned) throw new Error(`${CHAT_OPEN_TOOL} is not registered`);
+      const r = await (owned.factory as Factory)(ctx).execute("call_1", PLAN);
+      expect(text(r)).toBe("Opened chat «Q1 launch plan».");
+      expect(api.chatOpens).toEqual([
+        { eventId: EVENT, agentId: BOT, key: chatOpenKey(PLAN.title, PLAN.message), ...PLAN },
+      ]);
+      // A turn that does not offer it never reaches the route.
+      toolGuard.beginTurn(SESSION, {
+        eventId: EVENT,
+        agentId: BOT,
+        turn: ownerTurn({ tools: ["ocw_agent_card"] }),
+        conversationId: DM,
+      });
+      expect(await toolGuard.beforeToolCall(call, ctx)).toMatchObject({ block: true });
+      expect(api.chatOpens).toHaveLength(1);
+    } finally {
+      toolGuard.endTurn(SESSION);
+      setToolGuardClient(null);
+    }
   });
 
   it("the fake route is strict like the real one: a person or a conversation in the body is a 400", async () => {

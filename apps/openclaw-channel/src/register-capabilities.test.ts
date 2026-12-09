@@ -1,11 +1,23 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { AgentChannelToolCallRequest, TurnContext } from "./agent-channel-protocol.js";
+import type { AgentChannelClient } from "./api-client.js";
+import { CHAT_OPEN_TOOL } from "./chat-open-tool.js";
 import { registerCapabilities } from "./register-capabilities.js";
+import { registerFull } from "./register-full.js";
+import { loadRegistry, type PluginEntry } from "./testing/openclaw-host.js";
 import { createToolGuard, TOOL_GATE_PRIORITY, TOOL_PIN_PRIORITY } from "./tool-guard.js";
 
 vi.mock(
   "openclaw/plugin-sdk/channel-core",
   async () => (await import("./testing/openclaw-host.js")).channelCoreModule,
 );
+
+const { default: entry } = (await import("./index.js")) as unknown as { default: PluginEntry };
+const manifest = JSON.parse(
+  readFileSync(path.join(import.meta.dirname, "..", "openclaw.plugin.json"), "utf8"),
+) as { id: string; contracts?: { tools?: string[] } };
 
 describe("registerCapabilities", () => {
   it("logs once per mode where the gate and the 07.5 params pin are wired, with their priorities (real-cell smoke)", () => {
@@ -19,5 +31,74 @@ describe("registerCapabilities", () => {
         `[ocw] tool gate registered (discovery-log-test registry; gate priority ${TOOL_GATE_PRIORITY}, params pin priority ${TOOL_PIN_PRIORITY})`,
       ],
     ]);
+  });
+});
+
+describe("ocw_chat_open in both plugin modes (07.23 D-03): personal bots open a chat with their owner; the API decides", () => {
+  const SESSION = "agent:ocw-a1:ocw:direct:dm-1";
+  const ctx = { sessionKey: SESSION, agentId: "ocw-a1", runId: "run-1" };
+  const SIDE = { untrustedOutput: false, sideEffecting: true };
+  const params = { title: "Q1 launch plan", message: "Here is the plan." };
+  const turn = (tools: string[]): TurnContext => ({
+    tools,
+    toolFlags: { ocw_agent_card: SIDE, [CHAT_OPEN_TOOL]: SIDE },
+    memory: [],
+    now: null,
+    maxToolCalls: 8,
+    maxWebCalls: 5,
+  });
+
+  it("the manifest declares it once and the real entry registers it in the full and tool-discovery registries", () => {
+    expect(manifest.contracts?.tools?.filter((t) => t === CHAT_OPEN_TOOL)).toEqual([CHAT_OPEN_TOOL]);
+    for (const mode of ["full", "tool-discovery"] as const) {
+      const names = loadRegistry(entry, manifest, { mode }).tools.flatMap((t) => t.names);
+      expect(
+        names.filter((n) => n === CHAT_OPEN_TOOL),
+        mode,
+      ).toEqual([CHAT_OPEN_TOOL]);
+    }
+    // registerFull registers it right after its 07.17 sibling.
+    const tools: string[] = [];
+    registerFull(
+      { on: () => {}, registerTool: (_f: unknown, o: { name: string }) => tools.push(o.name) } as never,
+      createToolGuard({ client: () => null }),
+    );
+    expect(
+      tools.slice(tools.indexOf("ocw_conversation_open"), tools.indexOf("ocw_conversation_open") + 2),
+    ).toEqual(["ocw_conversation_open", CHAT_OPEN_TOOL]);
+  });
+
+  it("the gate registerCapabilities wires (every registry a turn runs in) blocks it on a turn that does not offer it and lets an offered call through to its route, never /tool-calls", async () => {
+    const hooks: Array<{ name: string; handler: (e: unknown, c: unknown) => unknown }> = [];
+    const api = {
+      registrationMode: "discovery",
+      on: (name: string, handler: (e: unknown, c: unknown) => unknown) => hooks.push({ name, handler }),
+    };
+    const requests: AgentChannelToolCallRequest[] = [];
+    const client = {
+      authorizeToolCall: async (req: AgentChannelToolCallRequest) => {
+        requests.push(req);
+        return { allowed: true, callId: "c1" };
+      },
+    } as unknown as AgentChannelClient;
+    const guard = createToolGuard({ client: () => client });
+    registerCapabilities(api as never, guard);
+    const gate = hooks.find((h) => h.name === "before_tool_call")?.handler;
+    if (!gate) throw new Error("no gate");
+    const call = { toolName: CHAT_OPEN_TOOL, params, toolCallId: "tc-1" };
+    guard.beginTurn(SESSION, { eventId: "evt-1", agentId: "a1", turn: turn(["ocw_agent_card"]) });
+    expect(await gate(call, ctx)).toMatchObject({
+      block: true,
+      blockReason: `Tool ${CHAT_OPEN_TOOL} is not allowed on this turn.`,
+    });
+    guard.beginTurn(SESSION, {
+      eventId: "evt-2",
+      agentId: "a1",
+      turn: turn(["ocw_agent_card", CHAT_OPEN_TOOL]),
+    });
+    expect(await gate(call, ctx)).toBeUndefined();
+    expect(requests).toEqual([]);
+    guard.endTurn(SESSION);
+    expect(await gate(call, ctx)).toMatchObject({ block: true });
   });
 });

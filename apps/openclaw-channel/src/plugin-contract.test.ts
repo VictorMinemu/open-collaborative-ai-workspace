@@ -2285,6 +2285,8 @@ const PLUGIN_TOOLS = [
   "ocw_record_update",
   "ocw_consult_agent",
   "ocw_conversation_open",
+  // 07.23 (D-03): a personal bot opens a chat with its owner, turn-scoped.
+  "ocw_chat_open",
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
