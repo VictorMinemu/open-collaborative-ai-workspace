@@ -172,9 +172,9 @@ export function NewProjectForm({
         repo={clone?.ownerRepo}
       />
     ) : null;
-  // No site allowed: members can only create empty projects, so the disclosure is not offered.
+  // No site allowed (members can only create empty projects) or no computer to copy onto: no disclosure.
   const git =
-    hosts.length > 0 ? (
+    hosts.length > 0 && rows.length > 0 ? (
       <GitUrlDisclosure
         open={draft.gitOpen}
         url={draft.url}

@@ -266,6 +266,7 @@ describe("NewProjectForm (UI-SPEC § 2.1-2.3)", () => {
     expect(out).not.toContain('href="/settings/devices"');
     expect(out).not.toContain('data-testid="new-project-no-folder"');
     expect(out).not.toContain('data-testid="new-project-preview"');
+    expect(out).not.toContain('data-testid="new-project-git-toggle"');
 
     const admin = form({ targets: none, deviceId: null, canManageWorkZone: true });
     expect(admin).toContain('href="/settings/devices"');
