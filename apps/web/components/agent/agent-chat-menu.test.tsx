@@ -250,7 +250,9 @@ describe("the menu's actions", () => {
     });
     const d = deps({ update });
     await agentChatActions(chat(), d).toggleArchive();
-    const options = vi.mocked(toast).mock.calls[0]?.[1] as { action: { onClick: () => Promise<void> } };
+    const options = vi.mocked(toast).mock.calls[0]?.[1] as unknown as {
+      action: { onClick: () => Promise<void> };
+    };
     await options.action.onClick();
     expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe("Couldn't restore the chat");
     expect(d.onRestored).not.toHaveBeenCalled();
