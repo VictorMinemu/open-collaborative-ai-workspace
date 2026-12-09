@@ -2,13 +2,13 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { BASE_URL } from "./actors";
 
 /**
- * The New session dialog "What are we working on?" (Phase 07.22, D-10, D-11; UI-SPEC § 1 and § Test ids, R14) driven the
- * way a person does: one prompt box, then one row of four prefilled chips (Folder · Where it runs · Permission mode ·
- * Model). Each chip opens its surface below it on a desktop (a popover) and as a bottom sheet on a phone; both carry
- * the same `surface-*` test id and both live outside the dialog's DOM (portalled), so surfaces are found on the page.
- * Every spec that starts a session from the web goes through these helpers, so the next change of the dialog is one
- * file. Words are the plain ones (Ask first, Edit without asking, Automatic, Full access, Plan only; How hard to think;
- * Work in a separate copy).
+ * The New session dialog "What are we working on?" (Phase 07.22, D-10, D-11; UI-SPEC § 1 and § Test ids, R14),
+ * driven the way a person does: one prompt box, then one row of four prefilled chips (Folder · Where it runs ·
+ * Permission mode · Model). Each chip opens its surface below it on a desktop (a popover) and as a bottom sheet on a
+ * phone; both carry the same `surface-*` test id and both live outside the dialog's DOM (portalled), so surfaces are
+ * found on the page. Every spec that starts a session from the web goes through these helpers, so the next change of
+ * the dialog is one file. Words are the plain ones (Ask first, Edit without asking, Automatic, Full access, Plan only;
+ * How hard to think; Work in a separate copy).
  */
 
 export type NewSessionChip = "folder" | "where" | "mode" | "model";
@@ -55,7 +55,7 @@ export async function openSurface(page: Page, chip: NewSessionChip): Promise<Loc
   return surface;
 }
 
-/** Closes an open surface with Escape; the dialog stays open. */
+/** Closes a surface that is open (not one already closing itself) with Escape; the dialog stays open. */
 export async function closeSurface(page: Page, chip: NewSessionChip): Promise<void> {
   const surface = newSessionSurface(page, chip);
   if (!(await surface.isVisible())) return;
@@ -105,10 +105,16 @@ export async function pickAgentModel(
   });
   if (!(await option.isVisible())) await older.click();
   await option.click();
+  // A model with efforts keeps the surface open on How hard to think; any other pick closes it, through an exit
+  // transition during which an Escape would reach the dialog itself. Wait until it is one or the other.
+  const efforts = surface.getByRole("group", { name: "How hard to think" });
+  const state = async () =>
+    (await surface.isVisible()) ? ((await efforts.isVisible()) ? "efforts" : "closing") : "closed";
+  await expect.poll(state, { message: "the Model surface settles after the pick" }).not.toBe("closing");
   if (effort !== undefined) {
-    await surface.locator(`[data-testid="effort-option"][data-value="${effort}"]`).click();
+    await efforts.locator(`[data-testid="effort-option"][data-value="${effort}"]`).click();
     await expect(surface).toBeHidden();
-  } else {
+  } else if ((await state()) === "efforts") {
     await closeSurface(page, "model");
   }
 }

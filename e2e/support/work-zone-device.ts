@@ -20,8 +20,8 @@ import { browserEnv, deviceBrowsersRoot } from "./work-zone-browser";
  * 07.13-22: `browser: true` turns the Work Zone browser on for the daemon (the owner's opt-in, `OCW_ALLOW_BROWSER`)
  * with a browsers root of its own that links the pinned build pre-seeded in the shared cache (`work-zone-browser.ts`).
  * 07.22-24: `projectsRoot` gives the daemon a projects folder (`OCW_PROJECTS_ROOT`, project creation, D-04) and `host`
- * says how it runs (`OCW_RUNTIME_HOST`: a `service` server or the `desktop` app); both pass through as given (a spec may
- * point `projectsRoot` at something that is not a folder) and the caller removes any folder it made.
+ * says how it runs (`OCW_RUNTIME_HOST`: a `service` server or the `desktop` app). Both pass through as given (a spec
+ * may point `projectsRoot` at something that is not a folder), and the caller removes any folder it made.
  */
 
 const RUNTIME_BIN = join(import.meta.dirname, "..", "..", "apps", "local-runtime", "bin", "ocw-runtime");
