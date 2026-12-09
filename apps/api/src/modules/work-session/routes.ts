@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   CreatePromptRequest,
   CreateWorkSessionRequest,
+  FLAT_KINDS,
+  isDirectKind,
   Ok,
   onlyRelativePaths,
   ResolveApprovalRequest,
@@ -42,7 +44,7 @@ import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, type AuthContext, authOf, type Core, tenant } from "../../core";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
-import { createConversationAccess, listDms } from "../chat";
+import { agentChatOf, createConversationAccess, listDms } from "../chat";
 import { type DeviceAccess, type DeviceHub, deviceFacts, loadDeviceAccess } from "../device";
 import { AuthzDeniedError, createPermissionService, type ResourceFacts } from "../organization";
 import { decideAssign, registerAssignRoutes } from "./assign";
@@ -100,13 +102,18 @@ const DIFF_TIMEOUT_MS = 20_000;
 /** A session the caller may not know about reads exactly like a missing one (same status, code and message). */
 const SESSION_NOT_FOUND = "Work session not found";
 
-/** The conversation kinds a bot session's origin may be read through (a thread is judged through its channel or DM). */
-const ORIGIN_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
+/**
+ * The conversation kinds a bot session's origin may be read through (a thread is judged through its channel or DM): channels
+ * and every flat kind (`FLAT_KINDS`: DMs, group DMs, AI chats and, 07.23 D-02, agent chats), the list the start reads.
+ */
+const ORIGIN_KINDS = ["channel", ...FLAT_KINDS] as const;
 type OriginKind = (typeof ORIGIN_KINDS)[number];
 const isOriginKind = (kind: string): kind is OriginKind => (ORIGIN_KINDS as readonly string[]).includes(kind);
 
 /** An AI chat nobody titled reads like the AI chat list names it (ai-chat `DEFAULT_CHAT_TITLE`). */
 const UNTITLED_AI_CHAT = "New chat";
+/** An agent chat without its row (never expected: the row is written with the chat) still reads as a chat. */
+const UNTITLED_AGENT_CHAT = "Agent chat";
 
 /** Permissions a session view renders controls for (`WorkSessionDetail.viewerCan`). */
 const SESSION_VIEWER_CAN = [
@@ -179,7 +186,10 @@ export function registerWorkSessionRoutes(
     const kind = conv.kind;
     if (!(await conversationAccess.isReadable(tx, viewerId, conv.id, { kinds: ORIGIN_KINDS }))) return null;
     let name: string;
-    if (kind === "dm" || kind === "group") {
+    if (kind === "agent_chat") {
+      // 07.23 (D-02): the owner's agent chat is named by its chat row, as the Agent section shows it.
+      name = (await agentChatOf(tx, conv.id))?.title ?? UNTITLED_AGENT_CHAT;
+    } else if (isDirectKind(kind)) {
       const [dm] = await listDms(tx, viewerId, { ids: [conv.id] });
       name = dm?.counterpart.name ?? conv.name ?? (kind === "dm" ? "Direct message" : "Group");
     } else if (kind === "ai_chat") {
@@ -189,7 +199,9 @@ export function registerWorkSessionRoutes(
     }
     return {
       conversationId: conv.id,
-      kind,
+      // An agent chat reads as its owner's DM, the kind it is decided as everywhere (D-02): the web links a DM origin
+      // by its permalink, which opens an agent chat in the Agent section (plan 07.23-25).
+      kind: kind === "agent_chat" ? "dm" : kind,
       name: name.slice(0, 200),
       threadRootId: bot.threadRootId,
       messageId: bot.cardMessageId ?? bot.messageId,

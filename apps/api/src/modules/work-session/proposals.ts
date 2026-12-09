@@ -6,6 +6,7 @@ import {
   type ApprovalHeadline,
   ApprovalOrigin,
   type ApprovalView,
+  isPrivateBotChat,
   PERMISSION_MODE_LABELS,
   type RuntimeId,
   RuntimeInfo,
@@ -194,9 +195,12 @@ async function originOf(tx: Tx, conversationId: string): Promise<ApprovalOrigin 
     .where(eq(conversations.id, conversationId))
     .limit(1);
   if (!conv) return null;
+  // A person's private chat with their bot (`isPrivateBotChat`: the DM and, 07.23 D-02, an agent chat) reads as the DM:
+  // unnamed, since its only reader is the person the proposal is for.
+  const privateChat = isPrivateBotChat(conv.kind);
   const parsed = ApprovalOrigin.safeParse({
-    kind: conv.kind,
-    name: conv.kind === "dm" ? null : (conv.name?.slice(0, 200) ?? null),
+    kind: privateChat ? "dm" : conv.kind,
+    name: privateChat ? null : (conv.name?.slice(0, 200) ?? null),
   });
   return parsed.success ? parsed.data : null;
 }
