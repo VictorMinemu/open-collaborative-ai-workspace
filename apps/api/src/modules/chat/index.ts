@@ -72,7 +72,7 @@ import { dmAgentOf, ensureDm, ensureGroup, ensureHumanDm, listDms } from "./dm";
 import { claimMentionAll, isOwnRetry } from "./mention-all";
 import { resolveMentions, unitMentionGate } from "./mentions";
 import { type MessageActionsContext, registerMessageActionRoutes } from "./message-actions";
-import { withOrigin } from "./origin";
+import { taskOriginNames, withOrigin } from "./origin";
 import { registerPinRoutes } from "./pins";
 import { registerReactionRoutes } from "./reactions";
 import { replyModeCandidates } from "./reply-mode";
@@ -884,6 +884,8 @@ export function createChatModule(core: Core): ApiModule {
     register(app) {
       const requireUser = core.identity.requireUser;
       const tags = ["chat"];
+      // 07.23-20 (D-07, R8): a long task's origin chip is named for readers of the task's conversation.
+      core.originNames?.register("task", taskOriginNames(core));
 
       // ---------------------------------------------------------------- channels
       app.get(

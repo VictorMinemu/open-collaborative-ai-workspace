@@ -1,7 +1,10 @@
 import type { Message, TurnOriginKind } from "@ocw/contracts";
-import type { Tx } from "@ocw/db";
+import { botTasks, type Tx } from "@ocw/db";
+import { inArray } from "drizzle-orm";
 import type { Core } from "../../core";
-import type { OriginNameResult, OriginRef } from "../../lib/origin-names";
+import type { OriginNameResolver, OriginNameResult, OriginRef } from "../../lib/origin-names";
+import { createConversationAccess } from "./access";
+import { READABLE_KINDS } from "./readable-kinds";
 
 /**
  * Origin chip names per viewer (07.23 D-07, R8; AGS-06). A bot message's `origin { kind, refId }` is viewer-agnostic
@@ -20,6 +23,32 @@ const NAMED_KINDS: ReadonlySet<TurnOriginKind> = new Set([
 ]);
 /** Kinds whose chip is fixed text ("Asked by another agent"): resolved, never named. */
 const UNNAMED_KINDS: ReadonlySet<TurnOriginKind> = new Set(["consult", "chat_open"]);
+
+/**
+ * Chat's own resolver, for `task` origins: a long task's goal when the viewer reads the task's conversation (the
+ * readable set, every readable kind: channels, DMs, groups, AI chats, agent chats), else null. A task lives in its
+ * conversation, so whoever reads that conversation may know what the task is for. One decision per conversation.
+ */
+export function taskOriginNames(core: Core): OriginNameResolver {
+  const access = createConversationAccess(core);
+  return async (tx, viewerUserId, refIds) => {
+    const out = new Map<string, OriginNameResult>();
+    const rows = await tx
+      .select({ id: botTasks.id, conversationId: botTasks.conversationId, goal: botTasks.goal })
+      .from(botTasks)
+      .where(inArray(botTasks.id, refIds));
+    const readable = new Map<string, boolean>();
+    for (const r of rows) {
+      let reads = readable.get(r.conversationId);
+      if (reads === undefined) {
+        reads = await access.isReadable(tx, viewerUserId, r.conversationId, { kinds: READABLE_KINDS });
+        readable.set(r.conversationId, reads);
+      }
+      out.set(r.id, { name: reads ? r.goal : null });
+    }
+    return out;
+  };
+}
 
 /** A message whose origin gets a per-viewer `name` (person-started origins and tombstones get none). */
 const resolvable = (m: Message): boolean =>

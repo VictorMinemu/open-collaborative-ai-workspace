@@ -1,6 +1,7 @@
 import { type Tx, workSessions } from "@ocw/db";
-import { type SQL, sql } from "drizzle-orm";
-import { type ResourceFacts, uuidArray, workSessionResource } from "../organization";
+import { inArray, type SQL, sql } from "drizzle-orm";
+import type { OriginNameResolver, OriginNameResult } from "../../lib/origin-names";
+import { type PermissionService, type ResourceFacts, uuidArray, workSessionResource } from "../organization";
 
 type SessionRef = Pick<typeof workSessions.$inferSelect, "id" | "createdBy" | "deviceId">;
 
@@ -140,4 +141,42 @@ export async function sessionFactsForSessions(
     out.get(s.id)?.set(r.user_id, sessionResourceOf(fromShape(s, shape, r.access ?? []), r.user_id));
   }
   return out;
+}
+
+/**
+ * 07.23-20 (D-07, R8): the origin chip names of Work Zone sessions (a bot's wake replies carry the session id) for
+ * `viewerUserId`: the session's title when the resolver allows `work_session.read` on it, with the facts of the one
+ * builder above, else null. The lookup runs under the viewer's RLS (the 07.9-12 audience backstop): a session outside
+ * their audience is not even found, and gets `null` like any refusal.
+ */
+export function sessionOriginNames(perms: PermissionService): OriginNameResolver {
+  return async (tx, viewerUserId, refIds) => {
+    const out = new Map<string, OriginNameResult>();
+    for (const id of refIds) out.set(id, { name: null });
+    const rows = await tx
+      .select({
+        id: workSessions.id,
+        createdBy: workSessions.createdBy,
+        deviceId: workSessions.deviceId,
+        title: workSessions.title,
+      })
+      .from(workSessions)
+      .where(inArray(workSessions.id, refIds));
+    if (rows.length === 0) return out;
+    const facts = await sessionFactsForSessions(tx, rows, [viewerUserId]);
+    // A session without facts (not expected: the lookup above is in this tenant) is never named.
+    const decidable = rows.flatMap((r) => {
+      const f = facts.get(r.id)?.get(viewerUserId);
+      return f ? [{ ...r, facts: f }] : [];
+    });
+    const allowed = await perms.filterFor(
+      tx,
+      { kind: "user", userId: viewerUserId },
+      decidable,
+      "work_session.read",
+      (r) => r.facts,
+    );
+    for (const r of allowed) out.set(r.id, { name: r.title });
+    return out;
+  };
 }
