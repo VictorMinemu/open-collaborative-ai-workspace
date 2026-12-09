@@ -2226,7 +2226,7 @@ Plans:
 - [x] 07.23-20-PLAN.md — W5: origin names per viewer through the owning modules (`core.originNames`), `GET /origins` (evidence: `07.23-20-SUMMARY.md`, merged `6c3fbf28c`)
 - [x] 07.23-21-PLAN.md — W5: web chat list: pinned, date groups, dots, times, paging, live, fixed-entries slot (evidence: `07.23-21-SUMMARY.md`, merged `3872ccc2a`)
 - [x] 07.23-22-PLAN.md — W5: web agent colours (tokens, contrast test), switcher, colour field, mark all as read (evidence: `07.23-22-SUMMARY.md`, merged `0cc37c82f`)
-- [ ] 07.23-23-PLAN.md — W5: web chat header: inline rename, emoji picker, chat menu, intro/archived/agent-off states
+- [x] 07.23-23-PLAN.md — W5: web chat header: inline rename, emoji picker, chat menu, intro/archived/agent-off states (evidence: `07.23-23-SUMMARY.md`, merged `6fc4e4ec3`)
 - [x] 07.23-24-PLAN.md — W5: web automation delivery choice and "Message" → Agent section (evidence: `07.23-24-SUMMARY.md`, merged `839262aa`)
 - [x] 07.23-25-PLAN.md — W5: web Chat section moves: sidebar and `/chat/ai` filters, old DM URL and permalink redirects, shared long-press (evidence: `07.23-25-SUMMARY.md`, merged `e694b86bc`)
 - [ ] 07.23-26-PLAN.md — W6: `ocw_chat_open` API: owner turns, 20/day under lock, idempotent, taint carried, audited, opened-chat notification
