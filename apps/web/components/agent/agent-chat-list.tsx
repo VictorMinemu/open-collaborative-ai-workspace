@@ -12,12 +12,19 @@ import { useAgentChatRows } from "@/lib/agent-queries";
 import { type AiChatGroupKey, groupAiChats } from "@/lib/ai-chat-groups";
 import { cn } from "@/lib/utils";
 import { AgentChatRow } from "./agent-chat-row";
+import {
+  AgentChatSearch,
+  AgentChatSearchResults,
+  closeAgentSearch,
+  onSearchShortcut,
+  useAgentSearch,
+} from "./agent-chat-search";
 import { FixedEntries } from "./fixed-entries";
 import { newAgentChatPath, newestFirst, splitPinned } from "./model";
 
-/** One group of the list: Pinned, then the date groups. */
+/** One group of the list: Pinned, then the date groups, then Archived while search browses the archive. */
 export interface AgentChatSection {
-  key: "pinned" | AiChatGroupKey;
+  key: "pinned" | AiChatGroupKey | "archived";
   label: string;
   chats: AgentChatSummary[];
 }
@@ -46,7 +53,11 @@ export function agentChatSections(
  * 07.23), Pinned, the date groups, then Load more while the API has older chats. The rows of all groups live in one
  * `<nav aria-label="Chats with {Agent}">`, each group a `<section>` labelled by its heading; the open chat is
  * `aria-current="page"`. Live updates come from the section's `useAgentChatsLive` (`agent_chat.updated` refetches the
- * pages), and the focused row keeps focus when it moves group. The row menu is plan 28, search plan 29.
+ * pages), and the focused row keeps focus when it moves group. The row menu is plan 28.
+ *
+ * Search (UI-SPEC § 4.5, U-4): while open, the search row replaces New chat; a settled query replaces the groups with
+ * the results; an empty query with Include archived on adds a final Archived group with every archived chat (the way to
+ * browse the archive). `/` with focus in the column opens search.
  */
 export function AgentChatList({
   agent,
@@ -57,15 +68,31 @@ export function AgentChatList({
 }) {
   const { query, pinned, chats } = useAgentChatRows(agent.id);
   const now = useMinuteClock();
-  const sections = useMemo(() => agentChatSections(pinned, chats, now), [pinned, chats, now]);
+  const search = useAgentSearch(agent.id);
+  const searching = search.open && search.debounced !== "";
+  const browseArchive = search.open && search.archived && !searching;
+  const archived = useAgentChatRows(agent.id, { archived: true, enabled: browseArchive });
+  const sections = useMemo(() => {
+    const live = agentChatSections(pinned, chats, now);
+    if (!browseArchive) return live;
+    const rows = archivedSection(archived.pinned, archived.chats);
+    return rows ? [...live, rows] : live;
+  }, [pinned, chats, now, browseArchive, archived.pinned, archived.chats]);
   const canStart = agent.status !== "disabled";
   const baseId = useId();
   const navRef = useRef<HTMLElement>(null);
   const keepFocus = useKeepRowFocus(navRef);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-chat-list">
-      {canStart ? (
+    // biome-ignore lint/a11y/noStaticElementInteractions: `/` from the column's own controls (rows, buttons) opens search; the container itself does nothing
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      data-testid="agent-chat-list"
+      onKeyDown={onSearchShortcut(agent.id)}
+    >
+      {search.open ? (
+        <AgentChatSearch agent={agent} onClose={closeAgentSearch} />
+      ) : canStart ? (
         query.isPending ? (
           <Skeleton className="mx-2 mt-2 h-9 max-lg:h-11" />
         ) : (
@@ -84,7 +111,9 @@ export function AgentChatList({
       ) : null}
 
       <div className="scrollbar-thin relative min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        {query.isPending ? (
+        {searching ? (
+          <AgentChatSearchResults agent={agent} activeChatId={activeChatId} now={now} />
+        ) : query.isPending ? (
           <div className="grid gap-px pt-2" aria-hidden>
             {[0, 1, 2, 3, 4, 5].map((i) => (
               <Skeleton key={i} className="h-9 max-md:h-14" />
@@ -140,6 +169,21 @@ export function AgentChatList({
                           />
                         ))}
                       </div>
+                      {s.key === "archived" && archived.query.hasNextPage ? (
+                        <div className="flex justify-center pt-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            data-testid="agent-archived-more"
+                            className="max-lg:h-11"
+                            disabled={archived.query.isFetchingNextPage}
+                            onClick={() => void archived.query.fetchNextPage()}
+                          >
+                            {archived.query.isFetchingNextPage ? <Spinner /> : null}
+                            Load more
+                          </Button>
+                        </div>
+                      ) : null}
                     </section>
                   );
                 })}
@@ -165,6 +209,18 @@ export function AgentChatList({
       </div>
     </div>
   );
+}
+
+/**
+ * The Archived group (U-4): every loaded archived chat, newest activity first. A row unarchived from it (optimistic)
+ * leaves at once; absent when there is none.
+ */
+export function archivedSection(
+  pinned: readonly AgentChatSummary[],
+  chats: readonly AgentChatSummary[],
+): AgentChatSection | null {
+  const rows = newestFirst(pinned, chats).filter((c) => c.archived);
+  return rows.length > 0 ? { key: "archived", label: "Archived", chats: rows } : null;
 }
 
 /**

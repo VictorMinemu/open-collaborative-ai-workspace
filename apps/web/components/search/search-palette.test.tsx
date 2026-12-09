@@ -1,0 +1,171 @@
+import { Dialog } from "@base-ui/react/dialog";
+import type { AgentChatSummary, SearchMessageHit, SearchOverview } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { rowTime } from "@/components/agent/model";
+import { searchKeys } from "@/lib/search-queries";
+import { PaletteBody, paletteItemPath } from "./search-palette";
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
+});
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined, replace: () => undefined }),
+  usePathname: () => "/chat",
+  useParams: () => ({}),
+}));
+
+/**
+ * The ⌘K palette's Agent chats section (07.23 D-05, UI-SPEC § 9.3): after AI chats, only with a query, up to 5 options
+ * "emoji · title · {Agent} · {time}" (+ " · Archived"), each opening `/agent/c/<id>`; an older API without
+ * `agentChats` renders as before. Rendered to static markup from a seeded overview, as the web project's component
+ * tests do.
+ */
+
+const AGENT = "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f";
+const id = (n: number) => `7a1e2b3c-4d5e-4f60-8a71-92b3c4d5e6${n.toString(16).padStart(2, "0")}`;
+const NOW = new Date(2026, 11, 9, 12, 0).getTime();
+const T = new Date(2026, 11, 9, 8, 0).toISOString();
+
+function chat(n: number, over: Partial<AgentChatSummary> = {}): AgentChatSummary {
+  return {
+    id: id(n),
+    agentId: AGENT,
+    title: `Acme ${n}`,
+    titleSource: "user",
+    emoji: "calendar",
+    pinnedAt: null,
+    archived: false,
+    lastActivityAt: T,
+    unread: false,
+    running: false,
+    openedByAgent: false,
+    isFirstChat: false,
+    ...over,
+  };
+}
+
+const aiChat = {
+  id: id(50),
+  title: "Acme AI",
+  titleSource: "user" as const,
+  lastModel: null,
+  lastModelLabel: null,
+  archived: false,
+  generating: false,
+  createdAt: T,
+  lastActivityAt: T,
+};
+
+function render(overview: SearchOverview, q = "acme"): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc.setQueryData(searchKeys.overview(q), overview);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      {/* The body's Cancel button is a dialog part: it needs the palette's dialog around it. */}
+      <Dialog.Root open>
+        <PaletteBody initialQuery={q} onClose={() => undefined} />
+      </Dialog.Root>
+    </QueryClientProvider>,
+  );
+}
+
+const base: SearchOverview = { messages: [], people: [], channels: [], aiChats: [aiChat] };
+const optionsIn = (html: string, testId: string) => {
+  const start = html.indexOf(`data-testid="${testId}"`);
+  if (start === -1) return [];
+  const end = html.indexOf('role="group"', start + 1);
+  return [...html.slice(start, end === -1 ? undefined : end).matchAll(/role="option"/g)];
+};
+
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
+
+describe("⌘K: Agent chats (UI-SPEC § 9.3)", () => {
+  it("adds the Agent chats section after AI chats, each row an option with emoji, title and caption", () => {
+    const out = render({
+      ...base,
+      agentChats: [{ chat: chat(1), agentName: "Nova" }],
+    });
+    const section = out.indexOf('data-testid="search-section-agent-chats"');
+    expect(section).toBeGreaterThan(-1);
+    expect(out).toContain('aria-label="Agent chats"');
+    expect(out).toContain(">Agent chats<");
+    expect(out.indexOf('aria-label="AI chats"')).toBeLessThan(section);
+    const row = out.slice(section);
+    expect(row).toContain('role="option"');
+    expect(row).toContain('data-kind="agent_chat"');
+    expect(row).toContain("📅");
+    expect(row).toContain("Acme 1");
+    expect(row).toContain(`Nova · ${rowTime(T, NOW).short}<`);
+    expect(row).not.toContain("Archived");
+  });
+
+  it("captions an archived chat with · Archived", () => {
+    const out = render({ ...base, agentChats: [{ chat: chat(1, { archived: true }), agentName: "Nova" }] });
+    expect(out).toContain(`Nova · ${rowTime(T, NOW).short} · Archived<`);
+  });
+
+  it("shows at most 5 agent chats", () => {
+    const agentChats = [1, 2, 3, 4, 5, 6, 7].map((n) => ({ chat: chat(n), agentName: "Nova" }));
+    expect(optionsIn(render({ ...base, agentChats }), "search-section-agent-chats")).toHaveLength(5);
+  });
+
+  it("renders as before against an older API without agentChats", () => {
+    const out = render(base);
+    expect(out).not.toContain("search-section-agent-chats");
+    expect(out).toContain('aria-label="AI chats"');
+  });
+
+  it("has no Agent chats section without a query", () => {
+    const out = render({ ...base, agentChats: [{ chat: chat(1), agentName: "Nova" }] }, "");
+    expect(out).not.toContain("search-section-agent-chats");
+  });
+
+  it("opens an agent chat at /agent/c/<id>", () => {
+    expect(paletteItemPath({ key: "g", type: "agentChat", chat: chat(1), agentName: "Nova" })).toBe(
+      `/agent/c/${id(1)}`,
+    );
+  });
+
+  it("opens a message from an agent chat at /agent/c/<id>?m=<message>, not nowhere", () => {
+    const hit: SearchMessageHit = {
+      messageId: id(60),
+      conversation: {
+        id: id(1),
+        kind: "agent_chat",
+        name: null,
+        label: "Acme 1",
+        visibility: "private",
+        archived: false,
+      },
+      threadRootId: null,
+      seq: 3,
+      author: { kind: "agent", id: AGENT, displayName: "Nova" },
+      createdAt: T,
+      snippet: "Acme",
+    };
+    expect(paletteItemPath({ key: "m", type: "message", hit })).toBe(`/agent/c/${id(1)}?m=${id(60)}`);
+    expect(
+      paletteItemPath({
+        key: "m",
+        type: "message",
+        hit: { ...hit, conversation: { ...hit.conversation, kind: "ai_chat" } },
+      }),
+    ).toBe(`/chat/ai/${id(1)}`);
+    expect(
+      paletteItemPath({
+        key: "m",
+        type: "message",
+        hit: { ...hit, conversation: { ...hit.conversation, kind: "channel" } },
+      }),
+    ).toBe(`/chat/${id(1)}?m=${id(60)}`);
+  });
+});

@@ -22,6 +22,18 @@ export function agentRowClass(active: boolean): string {
 }
 
 /**
+ * The "Archived" pill (UI-SPEC § 4.5, the AI chat header's badge): an archived chat shown in search results or the
+ * Archived group. The row's accessible name says "archived" too (N5).
+ */
+export function AgentArchivedPill() {
+  return (
+    <span className="shrink-0 rounded-[4px] bg-muted px-1.5 font-medium text-[11px] text-muted-foreground">
+      Archived
+    </span>
+  );
+}
+
+/**
  * One chat in the list (UI-SPEC § 4.3, D-05): the emoji (untinted, U-7), the title (600 while unread), one dot (pulsing
  * in the agent's colour while a turn runs, else the unread dot) and the time. The link's name says all of it in words
  * (N5: "{title}{, working | , unread}{, pinned}, {full time}"), so no state is colour or weight alone. The title is a
@@ -71,6 +83,7 @@ export function AgentChatRow({
         >
           {chatTitle(row)}
         </span>
+        {row.archived ? <AgentArchivedPill /> : null}
         {dot ? (
           <span
             aria-hidden

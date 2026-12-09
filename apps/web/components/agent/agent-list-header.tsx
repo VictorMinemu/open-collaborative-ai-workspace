@@ -2,7 +2,7 @@
 
 import type { AgentChatSummary, PersonalAgent, PersonalAgentsResponse } from "@ocw/contracts";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { CheckCheck } from "lucide-react";
+import { CheckCheck, Search } from "lucide-react";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -10,16 +10,28 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { agentKeys, useAgentChatRows, usePersonalAgents, useReadAllAgentChats } from "@/lib/agent-queries";
 import { cn } from "@/lib/utils";
+import {
+  agentSearch,
+  onSearchShortcut,
+  registerAgentSearchToggle,
+  useAgentSearch,
+} from "./agent-chat-search";
 import { AgentSwitcher } from "./agent-switcher";
 import { resolveAgentRoute } from "./model";
 
 /**
- * The list half of the Agent band (UI-SPEC § 1.1, § 4.1 row 1, U-1): the agent switcher, then (`ml-auto`) Mark all as
- * read. The search toggle joins them in plan 29. While the agent loads, the band shows the switcher's skeleton.
+ * The list half of the Agent band (UI-SPEC § 1.1, § 4.1 row 1, U-1): the agent switcher, then (`ml-auto`) Search chats
+ * and Mark all as read. While the agent loads, the band shows the switcher's skeleton. `/` with focus in the band opens
+ * search, as it does from the list below it.
  */
 export function AgentListHeader({ agent }: { agent: PersonalAgent | null }) {
   return (
-    <div data-testid="agent-list-header" className="flex h-14 shrink-0 items-center gap-2 border-b px-2">
+    // biome-ignore lint/a11y/noStaticElementInteractions: `/` from the column's own controls (rows, buttons) opens search; the container itself does nothing
+    <div
+      data-testid="agent-list-header"
+      className="flex h-14 shrink-0 items-center gap-2 border-b px-2"
+      onKeyDown={agent ? onSearchShortcut(agent.id) : undefined}
+    >
       {agent ? (
         <BandControls agent={agent} />
       ) : (
@@ -37,6 +49,7 @@ function BandControls({ agent }: { agent: PersonalAgent }) {
   const agents = usePersonalAgents();
   const { query, pinned, chats } = useAgentChatRows(agent.id);
   const readAll = useReadAllAgentChats(agent.id);
+  const search = useAgentSearch(agent.id);
   const params = useParams<{ slug?: string[] }>();
 
   const rows = [...pinned, ...chats];
@@ -66,6 +79,20 @@ function BandControls({ agent }: { agent: PersonalAgent }) {
         <span className="shrink-0 text-[12px] text-muted-foreground max-sm:sr-only">Turned off</span>
       ) : null}
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        <Tooltip content="Search chats">
+          <Button
+            ref={registerAgentSearchToggle}
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Search chats"
+            aria-expanded={search.open}
+            data-testid="agent-search-toggle"
+            onClick={() => (search.open ? agentSearch.close() : agentSearch.open(agent.id))}
+            className="max-lg:size-11"
+          >
+            <Search />
+          </Button>
+        </Tooltip>
         <Tooltip content={markAllReadHint(unread)}>
           <Button
             variant="ghost"

@@ -1,7 +1,14 @@
 "use client";
 
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import type { AiChatSummary, SearchChannel, SearchMessageHit, SearchPerson } from "@ocw/contracts";
+import {
+  type AgentChatSummary,
+  type AiChatSummary,
+  agentChatEmojiGlyph,
+  type SearchChannel,
+  type SearchMessageHit,
+  type SearchPerson,
+} from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -29,6 +36,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { chatTitle, rowTime } from "@/components/agent/model";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -100,12 +108,41 @@ type Item =
   | { key: string; type: "message"; hit: SearchMessageHit }
   | { key: string; type: "person"; person: SearchPerson }
   | { key: string; type: "channel"; channel: SearchChannel }
-  | { key: string; type: "aiChat"; chat: AiChatSummary };
+  | { key: string; type: "aiChat"; chat: AiChatSummary }
+  | { key: string; type: "agentChat"; chat: AgentChatSummary; agentName: string };
+
+/** Agent chats shown in the palette (UI-SPEC § 9.3: up to 5, like the other sections). */
+const AGENT_CHATS_MAX = 5;
 
 const optionId = (base: string, key: string) => `${base}-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
 function isDirect(kind: string): kind is "dm" | "group" {
   return kind === "dm" || kind === "group";
+}
+
+/**
+ * Where an option opens, or null for the options that do something else (a recent search fills the input, a person
+ * opens their card or the DM). A message opens at its permalink (an agent chat's at `/agent/c/<id>?m=`, 07.23), an AI
+ * chat at its page, an agent chat at `/agent/c/<id>` (its agent comes from the API, UI-SPEC § 9.3).
+ */
+export function paletteItemPath(item: Item): string | null {
+  switch (item.type) {
+    case "message": {
+      const c = item.hit.conversation;
+      if (c.kind === "ai_chat") return `/chat/ai/${c.id}`;
+      const kind =
+        c.kind === "channel" || c.kind === "agent_chat" ? c.kind : isDirect(c.kind) ? c.kind : null;
+      return kind ? permalinkPath({ id: c.id, kind }, item.hit.messageId, item.hit.threadRootId) : null;
+    }
+    case "channel":
+      return `/chat/${item.channel.id}`;
+    case "aiChat":
+      return `/chat/ai/${item.chat.id}`;
+    case "agentChat":
+      return `/agent/c/${encodeURIComponent(item.chat.id)}`;
+    default:
+      return null;
+  }
 }
 
 /** ⌘K command palette: messages, people and channels the caller can read (CHAT-11). Mounted once in AppShell. */
@@ -138,7 +175,7 @@ export function SearchPalette() {
   );
 }
 
-function PaletteBody({ initialQuery, onClose }: { initialQuery: string; onClose: () => void }) {
+export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; onClose: () => void }) {
   const router = useRouter();
   const base = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -174,6 +211,13 @@ function PaletteBody({ initialQuery, onClose }: { initialQuery: string; onClose:
       ...data.channels.map((channel) => ({ key: `c:${channel.id}`, type: "channel" as const, channel })),
       // The member's own AI chats (05-10): only ever theirs, after the shared results.
       ...(data.aiChats ?? []).map((chat) => ({ key: `a:${chat.id}`, type: "aiChat" as const, chat })),
+      // 07.23 (UI-SPEC § 9.3): the member's own agent chats, last; absent from older servers.
+      ...(data.agentChats ?? []).slice(0, AGENT_CHATS_MAX).map(({ chat, agentName }) => ({
+        key: `g:${chat.id}`,
+        type: "agentChat" as const,
+        chat,
+        agentName,
+      })),
     ];
   }, [q, recent, data]);
 
@@ -204,23 +248,14 @@ function PaletteBody({ initialQuery, onClose }: { initialQuery: string; onClose:
           setQ(item.query);
           inputRef.current?.focus();
           return;
-        case "message": {
-          const c = item.hit.conversation;
-          if (c.kind === "ai_chat") {
-            go(`/chat/ai/${c.id}`);
-            return;
-          }
-          const kind = c.kind === "channel" ? "channel" : isDirect(c.kind) ? c.kind : null;
-          if (!kind) return;
-          go(permalinkPath({ id: c.id, kind }, item.hit.messageId, item.hit.threadRootId));
+        case "message":
+        case "channel":
+        case "aiChat":
+        case "agentChat": {
+          const path = paletteItemPath(item);
+          if (path) go(path);
           return;
         }
-        case "channel":
-          go(`/chat/${item.channel.id}`);
-          return;
-        case "aiChat":
-          go(`/chat/ai/${item.chat.id}`);
-          return;
         case "person":
           if (item.person.kind === "agent") {
             openDm.mutate(item.person.id, { onSuccess: (r) => go(`/chat/dm/${r.dmId}`) });
@@ -256,12 +291,13 @@ function PaletteBody({ initialQuery, onClose }: { initialQuery: string; onClose:
 
   const typing = q.trim() !== query;
   const loading = !!q.trim() && (typing || (overview.isFetching && !overview.data));
-  const sections: Array<{ title: string; type: Item["type"] }> = q.trim()
+  const sections: Array<{ title: string; type: Item["type"]; testId?: string }> = q.trim()
     ? [
         { title: "Messages", type: "message" },
         { title: "People", type: "person" },
         { title: "Channels", type: "channel" },
         { title: "AI chats", type: "aiChat" },
+        { title: "Agent chats", type: "agentChat", testId: "search-section-agent-chats" },
       ]
     : [{ title: "Recent searches", type: "recent" }];
   const activeKey = items[active]?.key;
@@ -355,7 +391,7 @@ function PaletteBody({ initialQuery, onClose }: { initialQuery: string; onClose:
             const rows = items.filter((i) => i.type === s.type);
             if (rows.length === 0) return null;
             return (
-              <div key={s.type} role="group" aria-label={s.title} className="pb-1">
+              <div key={s.type} role="group" aria-label={s.title} data-testid={s.testId} className="pb-1">
                 <div className="px-2.5 pt-2 pb-1 font-medium text-[11px] text-muted-foreground uppercase tracking-wide">
                   {s.title}
                 </div>
@@ -598,6 +634,24 @@ function Row({
               Your AI chat{chat.lastModelLabel ? ` · ${chat.lastModelLabel}` : ""} ·{" "}
               {relativeTime(chat.lastActivityAt)}
             </span>
+          </span>
+        </div>
+      );
+    }
+    case "agentChat": {
+      const { chat, agentName } = item;
+      const caption = `${agentName} · ${rowTime(chat.lastActivityAt, Date.now()).short}${chat.archived ? " · Archived" : ""}`;
+      return (
+        <div {...common} data-testid="search-result" data-kind="agent_chat" data-chat-id={chat.id}>
+          <span
+            aria-hidden
+            className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-[16px] leading-none"
+          >
+            {agentChatEmojiGlyph(chat.emoji)}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[14px] leading-5">{chatTitle(chat)}</span>
+            <span className="block truncate text-[12px] text-muted-foreground leading-4">{caption}</span>
           </span>
         </div>
       );
