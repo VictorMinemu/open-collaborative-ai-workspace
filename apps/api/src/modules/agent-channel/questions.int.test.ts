@@ -900,17 +900,26 @@ describe("expiry after 7 days through an ids-only job (D-11; 07.24-15)", () => {
     expect((await s.sam.request("POST", `/api/v1/test/questions/${randomUUID()}/expire`)).status).toBe(404);
   });
 
-  it("the test route is absent when the app is built with any other NODE_ENV", async () => {
+  it("the test route is absent when the app is built with any other NODE_ENV, unless OCW_TEST_ROUTES turns it on (07.24-40)", async () => {
     const path = `/api/v1/test/questions/${randomUUID()}/expire`;
     // Present under test: an anonymous call meets the user check (401), not a missing route.
     expect((await s.stack.built.app.inject({ method: "POST", url: path })).statusCode).toBe(401);
-    for (const NODE_ENV of ["development", "production"] as const) {
+    // Development and production default to off (loadEnv; production refuses on), so the route is missing; the e2e
+    // stack runs a development process with OCW_TEST_ROUTES=on and meets the user check.
+    for (const [NODE_ENV, OCW_TEST_ROUTES, status] of [
+      ["development", "off", 404],
+      ["production", "off", 404],
+      ["development", "on", 401],
+    ] as const) {
       const other = await buildApp(
-        { ...s.stack.env, NODE_ENV, OCW_JOBS_WORKER: "off" },
+        { ...s.stack.env, NODE_ENV, OCW_TEST_ROUTES, OCW_JOBS_WORKER: "off" },
         { logger: false, secretStore: createEnvFileSecretStore({ ...process.env }) },
       );
       try {
-        expect((await other.app.inject({ method: "POST", url: path })).statusCode, NODE_ENV).toBe(404);
+        expect(
+          (await other.app.inject({ method: "POST", url: path })).statusCode,
+          `${NODE_ENV} ${OCW_TEST_ROUTES}`,
+        ).toBe(status);
       } finally {
         await other.close();
       }

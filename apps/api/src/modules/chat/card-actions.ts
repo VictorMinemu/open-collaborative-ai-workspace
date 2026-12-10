@@ -943,12 +943,13 @@ export function registerCardActionRoutes(
   );
 
   /**
-   * TEST-ONLY (07.24-15, registered only when NODE_ENV=test, like `registerChatTestRoutes`): expires a question now,
+   * TEST-ONLY (07.24-15, registered only when `OCW_TEST_ROUTES` is on: by default only when NODE_ENV=test, and on the
+   * e2e stack, which turns it on; refused in production, 07.24-40): expires a question now,
    * with the `question.expire` job's effects, so E2E specs need not wait 7 days. Still decided: a member of the
    * organization (`org.read`), and only a question their tenant transaction sees (RLS: another organization's, or one in a conversation they cannot
-   * read, is 404). Never mounted in development or production builds.
+   * read, is 404). Never mounted in production.
    */
-  if (core.env.NODE_ENV === "test") {
+  if (core.env.OCW_TEST_ROUTES === "on") {
     app.post(
       "/test/questions/:id/expire",
       {

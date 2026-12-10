@@ -53,6 +53,9 @@ variables:
     # 07.13.1.1.5 D-10 (as scripts/e2e-isolated.sh): Groq and OpenAI dictation answer from the fake. TEST-ONLY: the API
     # refuses this variable when NODE_ENV is production.
     OCW_DICTATION_API_BASE_URL: http://127.0.0.1:${PORT_BLOCK}91/v1
+    # 07.24-40 (as scripts/e2e-isolated.sh): the test-only routes the specs call (`POST /test/questions/:id/expire`).
+    # TEST-ONLY: refused in production.
+    OCW_TEST_ROUTES: "on"
     # 07.19 (D-07, as scripts/e2e-isolated.sh): the HR FX sources answer from the fake model server's /fx/ (fake-fx,
     # through the API's egress guard). TEST-ONLY: refused in production.
     OCW_HR_FX_AIRWALLEX_URL: http://fake-fx:${PORT_BLOCK}91/fx/airwallex/liveRate
