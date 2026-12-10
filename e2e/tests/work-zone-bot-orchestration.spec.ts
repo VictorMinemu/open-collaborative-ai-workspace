@@ -443,7 +443,8 @@ test("desktop: the admin saves Atlas's Work Zone profile in its sheet and allows
     await checkBotFileMaxField(s.page);
 
     const sheet = await openBotSheet(s.page, atlas.name);
-    const section = sheet.getByTestId("work-zone-profile");
+    // The loaded section, never the aria-busy skeleton that shares its test id and is swapped out when the profile arrives.
+    const section = sheet.locator('[data-testid="work-zone-profile"]:not([aria-busy])');
     await section.scrollIntoViewIfNeeded();
     await expect(section.getByTestId("work-zone-status")).toContainText("No Work Zone profile yet", {
       timeout: 15_000,
@@ -537,7 +538,8 @@ test("phone: the bot's Work Zone section and the device's bot block are 44 px ta
   const s = await openAs(browser, ADMIN, "mobile");
   try {
     const sheet = await openBotSheet(s.page, atlas.name);
-    const section = sheet.getByTestId("work-zone-profile");
+    // The loaded section, never the aria-busy skeleton that shares its test id and is swapped out when the profile arrives.
+    const section = sheet.locator('[data-testid="work-zone-profile"]:not([aria-busy])');
     await section.scrollIntoViewIfNeeded();
     await expect(section.getByTestId("work-zone-status")).toContainText("Active", { timeout: 15_000 });
     await expect(section.getByTestId("work-zone-device")).toContainText(deviceName);
