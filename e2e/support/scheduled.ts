@@ -33,11 +33,19 @@ export type SeededEndReason = "once" | "end_date" | "missed";
 /**
  * An automation created through `POST /automations` as `api` (the API decides it as for anyone), then ended: only its
  * end columns change (`ended_at`, `end_reason`, and `next_run_at` cleared, which the table's check requires of an ended
- * row), on that one row of that organization, in one statement as the e2e superuser (the `seedRuns` way). Returns its id.
+ * row), on that one row of that organization, in one statement as the e2e superuser (the `seedRuns` way). The API only
+ * takes future instants, so `pastRunOnceAt` / `pastEndsOn` move a one-off's instant or a repeat's last day into the past
+ * in the same statement, which keeps the Done row's dates consistent with how it ended. Returns its id.
  */
 export async function seedEndedAutomation(
   api: APIRequestContext,
-  input: { body: Record<string, unknown>; endReason: SeededEndReason; endedAt: Date },
+  input: {
+    body: Record<string, unknown>;
+    endReason: SeededEndReason;
+    endedAt: Date;
+    pastRunOnceAt?: Date;
+    pastEndsOn?: string;
+  },
 ): Promise<string> {
   const created = await api.post("/api/v1/automations", { data: input.body });
   expect(created.status(), `create ${String(input.body.name)}: ${await created.text()}`).toBe(201);
@@ -46,9 +54,17 @@ export async function seedEndedAutomation(
   expect(me.ok(), "me").toBe(true);
   const orgId = ((await me.json()) as { organization: { id: string } }).organization.id;
   const res = await asSuperuser(
-    `update app.automations set ended_at = $3, end_reason = $4, next_run_at = null
+    `update app.automations set ended_at = $3, end_reason = $4, next_run_at = null,
+        run_once_at = coalesce($5::timestamptz, run_once_at), ends_on = coalesce($6::date, ends_on)
       where id = $1 and organization_id = $2 and ended_at is null`,
-    [id, orgId, input.endedAt.toISOString(), input.endReason],
+    [
+      id,
+      orgId,
+      input.endedAt.toISOString(),
+      input.endReason,
+      input.pastRunOnceAt?.toISOString() ?? null,
+      input.pastEndsOn ?? null,
+    ],
   );
   expect(res.rowCount, `end ${id}`).toBe(1);
   return id;
