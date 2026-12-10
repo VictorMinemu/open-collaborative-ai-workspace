@@ -10,6 +10,9 @@ import { permalinkPath } from "./permalink";
 
 export type OsPermission = "granted" | "denied" | "default" | "unsupported";
 
+/** A frame replayed after a long disconnection is history, not news: no pop-up or toast for anything older than this. */
+export const STALE_MS = 10 * 60_000;
+
 function api(): typeof Notification | undefined {
   if (typeof window === "undefined") return undefined;
   return (window as { Notification?: typeof Notification }).Notification;
