@@ -2236,9 +2236,9 @@ Plans:
 - [x] 07.23-30-PLAN.md — W6: web right dock (push/overlay/collapsed/sheet, keyboard resize, thread-panel collapse) and window mode (evidence: `07.23-30-SUMMARY.md`, merged `09951f393`)
 - [x] 07.23-31-PLAN.md — W7: e2e fake cell (agent chats, chat-open directive, typing `eventId`, after-stop probe) + cell-proof Stop case (evidence: `07.23-31-SUMMARY.md`, merged `5d3337c73`)
 - [x] 07.23-32-PLAN.md — W7: web Stop everywhere a turn runs + origin chips (evidence: `07.23-32-SUMMARY.md`, merged `79765d513`)
-- [ ] 07.23-33-PLAN.md — W8: e2e `agent-section.spec` with `0723-*` screenshots (390/1440, both themes, axe)
-- [ ] 07.23-34-PLAN.md — W8: e2e `agent-dock.spec`: dock, window, Stop in a channel, screenshots
-- [ ] 07.23-35-PLAN.md — W8: e2e regression: personal-bot journeys through the Agent section, untouched suites green
+- [x] 07.23-33-PLAN.md — W8: e2e `agent-section.spec` with `0723-*` screenshots (390/1440, both themes, axe) (evidence: `07.23-33-SUMMARY.md`, merged `640ac93a4`)
+- [x] 07.23-34-PLAN.md — W8: e2e `agent-dock.spec`: dock, window, Stop in a channel, screenshots (evidence: `07.23-34-SUMMARY.md`, merged `5c212df98`)
+- [x] 07.23-35-PLAN.md — W8: e2e regression: personal-bot journeys through the Agent section, untouched suites green (evidence: `07.23-35-SUMMARY.md`, merged `06faff01d`)
 - [ ] 07.23-36-PLAN.md — W9: ADR-0059, AGENTS.md row, STATUS, CODEOWNERS, local gate + real-cell Stop proof, then STOP for the owner's review
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
