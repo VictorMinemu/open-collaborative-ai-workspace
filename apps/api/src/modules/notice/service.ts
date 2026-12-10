@@ -2,10 +2,12 @@ import {
   EventTypes,
   NOTICE_LIMITS,
   type Notice,
+  type NoticeClearAllResult,
   type NoticeCount,
   type NoticeLink,
   type NoticeList,
   type NoticeStateUpdate,
+  type NoticesClearedEvent,
   type NoticeTab,
   type NoticeUpdatedEvent,
 } from "@ocw/contracts";
@@ -18,8 +20,8 @@ import { badRequest, notFound } from "../../lib/errors";
 /**
  * Phase 07.24 (D-05, D-07, D-09): a person's own notices. Every query here runs in the person's tenant transaction AND
  * filters `user_id = <the caller>`: the strict owner-only RLS policy (`notices_owner_only`) is the backstop, never the
- * only filter. Nothing here writes a notice (lib/notices.ts does, through `app.insert_notice`) and nothing is audited:
- * reading and marking one's own notices is personal reading state, like read markers (D-09).
+ * only filter. Nothing here writes a notice (lib/notices.ts does, through `app.insert_notice`). Reading and marking
+ * one's own notices is personal reading state, like read markers, and is not audited; only Clear all is (D-09).
  */
 
 type NoticeRow = typeof notices.$inferSelect;
@@ -157,19 +159,20 @@ export async function countUnseen(tx: Tx, userId: string): Promise<NoticeCount> 
 
 /**
  * `PATCH /me/notices/:id` (D-07): Seen (stays in Open, dimmed: `seen_at` kept from the first time), Done (to the Done
- * tab, `done_at` now) and Open (back to Open from Done or Seen; `done_at` cleared, `seen_at` kept). Snooze is answered
- * 400 here until its branch lands with the unsnooze job (plan 22). Anyone else's id is 404 and changes nothing. The
- * owner's other tabs and devices hear `notice.updated` on her `user:` stream; nothing is audited (D-09).
+ * tab, `done_at` now), Open (Move back from Snoozed or Done; `done_at` and `snoozed_until` cleared, `seen_at` kept) and
+ * Snoozed (to the Snoozed tab until `snoozedUntil`, `seen_at` kept). A snooze schedules one `notice.unsnooze` in the same
+ * transaction, ids only, starting at that instant; a later re-snooze, Move back or Done leaves that job stale and
+ * `app.unsnooze_notice` then changes nothing (plan 07). Anyone else's id is 404 and changes nothing (and queues
+ * nothing). The owner's other tabs and devices hear `notice.updated` on her `user:` stream; nothing is audited (D-09).
  */
 export async function updateState(
   tx: Tx,
-  deps: Pick<Core, "realtime">,
+  deps: Pick<Core, "realtime" | "jobs">,
   userId: string,
   id: string,
   update: NoticeStateUpdate,
 ): Promise<Notice> {
-  if (update.state === "snoozed")
-    throw badRequest("Snoozing a notice is not available yet", "invalid_request");
+  if (update.state === "snoozed") return snooze(tx, deps, userId, id, new Date(update.snoozedUntil));
   const set =
     update.state === "seen"
       ? {
@@ -192,6 +195,45 @@ export async function updateState(
   return toNotice(row);
 }
 
+/**
+ * Snooze (D-07): the contract already bounded `until` (after now, at most `snoozeMaxDays` ahead). It is stored at the
+ * millisecond the job starts at (a client may send microseconds or an offset): a job can then never start before its
+ * notice is due, so `app.unsnooze_notice`'s due check never turns a timely job into a lost return. The singleton key
+ * names the notice and the instant (`<noticeId>:<epoch seconds>`) so each snooze's job is traceable.
+ */
+async function snooze(
+  tx: Tx,
+  deps: Pick<Core, "realtime" | "jobs">,
+  userId: string,
+  id: string,
+  until: Date,
+): Promise<Notice> {
+  const [row] = await tx
+    .update(notices)
+    .set({
+      state: "snoozed",
+      snoozedUntil: until.toISOString(),
+      doneAt: null,
+      updatedAt: sql`now()`,
+    })
+    .where(and(eq(notices.id, id), eq(notices.userId, userId)))
+    .returning();
+  if (!row) throw notFound(NOT_FOUND);
+  // Ids only (T-0724-22-I): the queue's strict schema refuses anything else.
+  await deps.jobs.sendInTx(
+    tx,
+    "notice.unsnooze",
+    { organizationId: row.organizationId, noticeId: row.id },
+    {
+      startAfter: until,
+      singletonKey: `${row.id}:${Math.floor(until.getTime() / 1000)}`,
+    },
+  );
+  const ev: NoticeUpdatedEvent = { noticeId: row.id, state: row.state };
+  await deps.realtime.appendEvent(tx, `user:${userId}`, EventTypes.noticeUpdated, ev);
+  return toNotice(row);
+}
+
 /** One of `userId`'s notices; anyone else's id (or an unknown one) is 404. */
 export async function getNotice(tx: Tx, userId: string, id: string): Promise<Notice> {
   const [row] = await tx
@@ -201,4 +243,36 @@ export async function getNotice(tx: Tx, userId: string, id: string): Promise<Not
     .limit(1);
   if (!row) throw notFound(NOT_FOUND);
   return toNotice(row);
+}
+
+/**
+ * `POST /me/notices/clear-all` (D-07, D-09): every open and seen notice of `userId` is marked done in one statement;
+ * snoozed and done ones and anyone else's are untouched. When something moved, the owner's `user:` stream hears one
+ * `notices.cleared { count }` (her other tabs refetch) and one audit row, actor the owner, records it with the count
+ * only (never an id list, a title or a body). Nothing open answers `{ count: 0 }`: no event, no audit row.
+ */
+export async function clearAll(
+  tx: Tx,
+  deps: Pick<Core, "realtime" | "audit">,
+  userId: string,
+): Promise<NoticeClearAllResult> {
+  const cleared = await tx
+    .update(notices)
+    .set({ state: "done", doneAt: sql`now()`, snoozedUntil: null, updatedAt: sql`now()` })
+    .where(and(eq(notices.userId, userId), inArray(notices.state, ["open", "seen"])))
+    .returning({ id: notices.id });
+  const count = cleared.length;
+  if (count === 0) return { count };
+  const ev: NoticesClearedEvent = { count };
+  await deps.realtime.appendEvent(tx, `user:${userId}`, EventTypes.noticesCleared, ev);
+  await deps.audit.record(tx, {
+    action: "notice.cleared_all",
+    actorKind: "user",
+    actorId: userId,
+    userId,
+    resourceType: "notice",
+    resourceId: null,
+    metadata: { count },
+  });
+  return { count };
 }

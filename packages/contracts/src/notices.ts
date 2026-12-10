@@ -174,6 +174,10 @@ export type NoticeList = z.infer<typeof NoticeList>;
 export const NoticeCount = z.object({ unseen: z.number().int().min(0) });
 export type NoticeCount = z.infer<typeof NoticeCount>;
 
+/** `POST /me/notices/clear-all`: how many of the caller's open and seen notices it marked done (D-07). */
+export const NoticeClearAllResult = z.object({ count: z.number().int().min(0) });
+export type NoticeClearAllResult = z.infer<typeof NoticeClearAllResult>;
+
 const SNOOZE_MAX_MS = NOTICE_LIMITS.snoozeMaxDays * 24 * 60 * 60 * 1000;
 
 /**

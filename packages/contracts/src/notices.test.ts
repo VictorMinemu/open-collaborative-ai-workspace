@@ -10,6 +10,7 @@ import {
   NOTICE_LIMITS,
   NOTICE_SENTENCES,
   Notice,
+  NoticeClearAllResult,
   NoticeCount,
   NoticeCreatedEvent,
   NoticeKind,
@@ -384,5 +385,12 @@ describe("notice events (D-09)", () => {
     expect(NoticeUpdatedEvent.safeParse({ noticeId: ID, state: "done", body: "x" }).success).toBe(false);
     expect(NoticesClearedEvent.safeParse({ count: 4 }).success).toBe(true);
     expect(NoticesClearedEvent.safeParse({ count: -1 }).success).toBe(false);
+  });
+
+  it("Clear all answers its count only (07.24-22)", () => {
+    expect(NoticeClearAllResult.safeParse({ count: 4 }).success).toBe(true);
+    expect(NoticeClearAllResult.safeParse({ count: 0 }).success).toBe(true);
+    expect(NoticeClearAllResult.safeParse({ count: 1.5 }).success).toBe(false);
+    expect(NoticeClearAllResult.safeParse({ count: -1 }).success).toBe(false);
   });
 });
