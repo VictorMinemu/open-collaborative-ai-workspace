@@ -1,0 +1,352 @@
+import { describe, expect, it } from "vitest";
+import {
+  AgentChannelNotice,
+  AgentChannelNoticeResponse,
+  type ComposableNoticeKind,
+  composeNoticeTitle,
+  MUTABLE_NOTICE_KINDS,
+  MutableNoticeKind,
+  NOTICE_KINDS,
+  NOTICE_LIMITS,
+  NOTICE_SENTENCES,
+  Notice,
+  NoticeCount,
+  NoticeCreatedEvent,
+  NoticeKind,
+  NoticeLink,
+  NoticeList,
+  NoticeMuteRequest,
+  NoticePreferences,
+  NoticePreferencesUpdate,
+  NoticeRefusal,
+  NoticeStateUpdate,
+  NoticesClearedEvent,
+  NoticeTab,
+  NoticeUpdatedEvent,
+} from "./notices";
+
+const ID = "6f1c3b8e-2d4a-4b7c-9e1f-0a2b3c4d5e6f";
+const ID2 = "0190f8a4-1b2c-7d3e-8f40-5a6b7c8d9e0f";
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+const notice = (over: Record<string, unknown> = {}) => ({
+  id: ID,
+  kind: "agent.notice",
+  source: "agent",
+  agentId: ID2,
+  title: "Note from Nova",
+  body: "The supplier answered.",
+  link: { kind: "conversation", conversationId: ID2 },
+  state: "open",
+  silent: false,
+  snoozedUntil: null,
+  seenAt: null,
+  doneAt: null,
+  createdAt: "2026-12-10T09:00:00.000Z",
+  ...over,
+});
+
+const COMPOSABLE = NoticeKind.options.filter((k) => k !== "follow_up.due") as ComposableNoticeKind[];
+
+describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
+  it("lists the fourteen kinds of the closed list, each with its source, flags and mute label", () => {
+    expect(NoticeKind.options).toHaveLength(14);
+    expect(Object.keys(NOTICE_KINDS).sort()).toEqual([...NoticeKind.options].sort());
+    expect(NOTICE_KINDS["agent.notice"]).toEqual({
+      source: "agent",
+      mutable: true,
+      digestible: true,
+      label: "Notes from agents",
+    });
+    expect(NOTICE_KINDS.reminder).toEqual({
+      source: "reminder",
+      mutable: false,
+      digestible: false,
+      label: "Reminders",
+    });
+    expect(NOTICE_KINDS["system.agent_chat_opened"].source).toBe("system");
+    expect(NOTICE_KINDS["system.agent_chat_opened"].mutable).toBe(true);
+    for (const kind of NoticeKind.options) {
+      expect(NOTICE_KINDS[kind].label.length).toBeGreaterThan(0);
+      // Only digestible kinds may be muted and vice versa (§ 6.7 has no kind that is one without the other).
+      expect(NOTICE_KINDS[kind].mutable).toBe(NOTICE_KINDS[kind].digestible);
+    }
+  });
+
+  it("non-mutable kinds are exactly reminder, system.account_needs_sign_in, system.setup_token_expiring, digest.daily", () => {
+    const fixed = NoticeKind.options.filter((k) => !NOTICE_KINDS[k].mutable).sort();
+    expect(fixed).toEqual(
+      ["digest.daily", "reminder", "system.account_needs_sign_in", "system.setup_token_expiring"].sort(),
+    );
+    // Derived from the table, never typed by hand.
+    expect([...MUTABLE_NOTICE_KINDS].sort()).toEqual(
+      NoticeKind.options.filter((k) => NOTICE_KINDS[k].mutable).sort(),
+    );
+    expect(MutableNoticeKind.safeParse("automation.paused").success).toBe(true);
+    expect(MutableNoticeKind.safeParse("reminder").success).toBe(false);
+    expect(MutableNoticeKind.safeParse("digest.daily").success).toBe(false);
+  });
+
+  it("follow_up.due is reserved: no title composer is reachable for it", () => {
+    expect(NOTICE_KINDS["follow_up.due"]).toMatchObject({ source: "follow_up", mutable: true, digestible: true });
+    expect(() => composeNoticeTitle("follow_up.due" as ComposableNoticeKind, {})).toThrow(
+      "notice kind has no title",
+    );
+  });
+
+  it("sets the limits exactly", () => {
+    expect(NOTICE_LIMITS).toEqual({
+      titleMax: 120,
+      bodyMax: 500,
+      perBotPerDay: 20,
+      pageSize: 50,
+      doneRetentionDays: 30,
+      snoozeMaxDays: 365,
+    });
+    expect(NoticeTab.options).toEqual(["open", "snoozed", "done"]);
+  });
+});
+
+describe("Notice (D-05, D-25)", () => {
+  it("parses a notice and every link kind", () => {
+    expect(Notice.parse(notice()).title).toBe("Note from Nova");
+    for (const link of [
+      { kind: "conversation", conversationId: ID },
+      { kind: "message", conversationId: ID, messageId: ID2 },
+      { kind: "automation", automationId: ID },
+      { kind: "scheduled", automationId: ID, agentId: ID2 },
+      { kind: "account_pool" },
+    ]) {
+      expect(NoticeLink.safeParse(link).success).toBe(true);
+    }
+    expect(Notice.safeParse(notice({ link: null, agentId: null, body: null })).success).toBe(true);
+    // A link carries only its own ids.
+    expect(NoticeLink.safeParse({ kind: "account_pool", conversationId: ID }).success).toBe(false);
+    expect(NoticeLink.safeParse({ kind: "message", conversationId: ID }).success).toBe(false);
+  });
+
+  it("a title over 120 or a body over 500 is refused", () => {
+    expect(Notice.safeParse(notice({ title: "t".repeat(120) })).success).toBe(true);
+    expect(Notice.safeParse(notice({ title: "t".repeat(121) })).success).toBe(false);
+    expect(Notice.safeParse(notice({ title: "" })).success).toBe(false);
+    expect(Notice.safeParse(notice({ body: "b".repeat(500) })).success).toBe(true);
+    expect(Notice.safeParse(notice({ body: "b".repeat(501) })).success).toBe(false);
+  });
+
+  it("refuses extra keys, a source that is not the kind's, and a state its timestamps contradict", () => {
+    expect(Notice.safeParse(notice({ text: "x" })).success).toBe(false);
+    expect(Notice.safeParse(notice({ source: "system" })).success).toBe(false);
+    expect(Notice.safeParse(notice({ state: "snoozed" })).success).toBe(false);
+    expect(
+      Notice.safeParse(notice({ state: "snoozed", snoozedUntil: "2026-12-11T09:00:00.000Z" })).success,
+    ).toBe(true);
+    expect(Notice.safeParse(notice({ snoozedUntil: "2026-12-11T09:00:00.000Z" })).success).toBe(false);
+    expect(Notice.safeParse(notice({ state: "done" })).success).toBe(false);
+    expect(Notice.safeParse(notice({ state: "done", doneAt: "2026-12-10T10:00:00.000Z" })).success).toBe(true);
+    expect(Notice.safeParse(notice({ state: "seen", seenAt: "2026-12-10T10:00:00.000Z" })).success).toBe(true);
+  });
+
+  it("caps a page at pageSize and counts unseen as a non-negative integer", () => {
+    expect(NoticeList.safeParse({ items: [notice()], nextCursor: null }).success).toBe(true);
+    expect(
+      NoticeList.safeParse({ items: Array.from({ length: 51 }, () => notice()), nextCursor: "c" }).success,
+    ).toBe(false);
+    expect(NoticeCount.safeParse({ unseen: 0 }).success).toBe(true);
+    expect(NoticeCount.safeParse({ unseen: -1 }).success).toBe(false);
+    expect(NoticeCount.safeParse({ unseen: 1.5 }).success).toBe(false);
+  });
+});
+
+describe("NoticeStateUpdate (D-07)", () => {
+  it("a snooze in the past or more than 365 days ahead is refused", () => {
+    const now = Date.now();
+    const snooze = (ms: number) => NoticeStateUpdate.safeParse({ state: "snoozed", snoozedUntil: iso(ms) });
+    expect(snooze(now - MINUTE).success).toBe(false);
+    expect(snooze(now + 366 * DAY).success).toBe(false);
+    expect(snooze(now + 60 * MINUTE).success).toBe(true);
+    expect(snooze(now + 364 * DAY).success).toBe(true);
+  });
+
+  it("seen, open and done stand alone; snoozed needs its instant", () => {
+    for (const state of ["seen", "open", "done"]) {
+      expect(NoticeStateUpdate.safeParse({ state }).success).toBe(true);
+    }
+    expect(NoticeStateUpdate.safeParse({ state: "snoozed" }).success).toBe(false);
+    expect(NoticeStateUpdate.safeParse({ state: "done", snoozedUntil: iso(Date.now() + DAY) }).success).toBe(
+      false,
+    );
+    expect(NoticeStateUpdate.safeParse({ state: "archived" }).success).toBe(false);
+  });
+});
+
+describe("notice preferences and mutes (D-07, D-08)", () => {
+  it("lists only mutable kinds as muted and keeps the zone nullable", () => {
+    const prefs = {
+      digestEnabled: false,
+      digestTime: "09:00",
+      mutedKinds: ["automation.done"],
+      timeZone: "Europe/Madrid",
+    };
+    expect(NoticePreferences.safeParse(prefs).success).toBe(true);
+    expect(NoticePreferences.safeParse({ ...prefs, timeZone: null }).success).toBe(true);
+    expect(NoticePreferences.safeParse({ ...prefs, mutedKinds: ["reminder"] }).success).toBe(false);
+    expect(NoticePreferences.safeParse({ ...prefs, digestTime: "9:00" }).success).toBe(false);
+    expect(NoticePreferences.safeParse({ ...prefs, timeZone: "Mars/Base" }).success).toBe(false);
+  });
+
+  it("an update changes at least one known setting", () => {
+    expect(NoticePreferencesUpdate.safeParse({ digestEnabled: true }).success).toBe(true);
+    expect(NoticePreferencesUpdate.safeParse({ digestTime: "18:30" }).success).toBe(true);
+    expect(NoticePreferencesUpdate.safeParse({}).success).toBe(false);
+    expect(NoticePreferencesUpdate.safeParse({ digestEnabled: true, mutedKinds: [] }).success).toBe(false);
+    expect(NoticePreferencesUpdate.safeParse({ digestTime: "24:00" }).success).toBe(false);
+  });
+
+  it("a mute request names any kind (the route refuses the non-mutable ones with 409)", () => {
+    expect(NoticeMuteRequest.safeParse({ kind: "reminder" }).success).toBe(true);
+    expect(NoticeMuteRequest.safeParse({ kind: "follow_up.due" }).success).toBe(true);
+    expect(NoticeMuteRequest.safeParse({ kind: "chat.message" }).success).toBe(false);
+  });
+});
+
+describe("ocw_notice body (D-06, D-25)", () => {
+  const body = { eventId: ID, agentId: ID2, text: "  The supplier answered.  " };
+
+  it("trims the text and refuses empty text, text over 500 and extra keys", () => {
+    expect(AgentChannelNotice.parse(body).text).toBe("The supplier answered.");
+    expect(AgentChannelNotice.safeParse({ ...body, text: "   " }).success).toBe(false);
+    expect(AgentChannelNotice.safeParse({ ...body, text: "x".repeat(500) }).success).toBe(true);
+    expect(AgentChannelNotice.safeParse({ ...body, text: "x".repeat(501) }).success).toBe(false);
+    expect(AgentChannelNotice.safeParse({ ...body, title: "Hi" }).success).toBe(false);
+    expect(AgentChannelNotice.safeParse({ ...body, userId: ID }).success).toBe(false);
+  });
+
+  it("answers a notice id, null when muted, or one fixed sentence per refusal", () => {
+    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: ID }).success).toBe(true);
+    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: null }).success).toBe(true);
+    expect(
+      AgentChannelNoticeResponse.safeParse({ ok: false, code: "notice_cap", sentence: NOTICE_SENTENCES.notice_cap })
+        .success,
+    ).toBe(true);
+    expect(AgentChannelNoticeResponse.safeParse({ ok: false, code: "cap_reached", sentence: "x" }).success).toBe(
+      false,
+    );
+    expect(Object.keys(NOTICE_SENTENCES).sort()).toEqual([...NoticeRefusal.options].sort());
+    for (const sentence of Object.values(NOTICE_SENTENCES)) {
+      expect(sentence.length).toBeGreaterThan(0);
+      expect(sentence.length).toBeLessThanOrEqual(300);
+      expect(sentence).not.toMatch(/[{}]/);
+    }
+    expect(NOTICE_SENTENCES.notice_cap).toContain(String(NOTICE_LIMITS.perBotPerDay));
+  });
+});
+
+describe("composeNoticeTitle (D-25, D-30, UI-SPEC § 6.7)", () => {
+  it("builds each § 6.7 sentence from names", () => {
+    expect(composeNoticeTitle("agent.notice", { agent: "Nova" })).toBe("Note from Nova");
+    expect(composeNoticeTitle("automation.run_failed", { automation: "Daily sales" })).toBe("«Daily sales» failed");
+    expect(composeNoticeTitle("automation.run_failed", { automation: "Friday call", missed: true })).toBe(
+      "«Friday call» missed its time and won't run",
+    );
+    expect(composeNoticeTitle("automation.paused", { automation: "Daily sales" })).toBe(
+      "«Daily sales» was paused after 3 failed runs",
+    );
+    expect(composeNoticeTitle("automation.budget_hit", { automation: "Inbox sweep" })).toBe(
+      "«Inbox sweep» reached its runs for today",
+    );
+    expect(composeNoticeTitle("automation.model_refused", { automation: "Report" })).toBe(
+      "«Report» didn't run: its model is no longer allowed",
+    );
+    expect(composeNoticeTitle("automation.done", { automation: "Report" })).toBe("«Report» finished its last run");
+    expect(composeNoticeTitle("task.finished", { agent: "Nova", goal: "Compare suppliers" })).toBe(
+      "Nova finished «Compare suppliers»",
+    );
+    expect(composeNoticeTitle("task.stopped", { agent: "Nova", goal: "Compare suppliers" })).toBe(
+      "Nova stopped working on «Compare suppliers»",
+    );
+    expect(composeNoticeTitle("reminder", { name: "Call the bank" })).toBe("Reminder «Call the bank»");
+    expect(composeNoticeTitle("system.account_needs_sign_in", { account: "chatgpt" })).toBe(
+      "A ChatGPT account needs to sign in again",
+    );
+    expect(composeNoticeTitle("system.account_needs_sign_in", { account: "claude" })).toBe(
+      "A Claude account needs to sign in again",
+    );
+    expect(composeNoticeTitle("system.setup_token_expiring", { days: 7 })).toBe(
+      "A Claude setup token expires in 7 days",
+    );
+    expect(composeNoticeTitle("system.setup_token_expiring", { days: 1 })).toBe(
+      "A Claude setup token expires in 1 day",
+    );
+    expect(composeNoticeTitle("system.agent_chat_opened", { agent: "Nova", title: "Supplier contract" })).toBe(
+      "Nova opened «Supplier contract»",
+    );
+    expect(composeNoticeTitle("digest.daily", { count: 12 })).toBe("Daily summary: 12 notices");
+    expect(composeNoticeTitle("digest.daily", { count: 1 })).toBe("Daily summary: 1 notice");
+  });
+
+  it("falls back to a neutral phrase when a name is missing or nothing but markup", () => {
+    expect(composeNoticeTitle("agent.notice", {})).toBe("Note from your agent");
+    expect(composeNoticeTitle("agent.notice", { agent: "**" })).toBe("Note from your agent");
+    expect(composeNoticeTitle("automation.done", {})).toBe("An automation finished its last run");
+    expect(composeNoticeTitle("reminder", { name: "\n\n" })).toBe("Reminder");
+    expect(composeNoticeTitle("system.account_needs_sign_in", {})).toBe("An account needs to sign in again");
+  });
+
+  it("composeNoticeTitle never returns Markdown or more than 120 chars", () => {
+    const hostile = [
+      "**bold** `code` # heading",
+      "[x](https://evil.example)",
+      "line one\nline two\r\nthree",
+      "a".repeat(300),
+      "_under_ ~strike~ <b>tag</b> | pipe \\ back",
+      "zero​width ‮override‬",
+    ];
+    for (const kind of COMPOSABLE) {
+      for (const name of hostile) {
+        const title = composeNoticeTitle(kind, {
+          agent: name,
+          automation: name,
+          goal: name,
+          title: name,
+          name,
+          days: 7,
+          count: 3,
+        });
+        expect(title.length).toBeGreaterThan(0);
+        expect(title.length).toBeLessThanOrEqual(NOTICE_LIMITS.titleMax);
+        expect(title).not.toMatch(/[\r\n*`#[\]<>|\\_~]/);
+        expect(title).not.toMatch(/[​-‏‪-‮⁦-⁩﻿]/);
+        expect(title).not.toMatch(/\s{2,}/);
+        expect(title).toBe(title.trim());
+        expect(Notice.safeParse(notice({ kind, source: NOTICE_KINDS[kind].source, title })).success).toBe(true);
+      }
+    }
+  });
+
+  it("shortens the names, never the sentence, when the title would run over", () => {
+    const long = "Supplier ".repeat(30);
+    const title = composeNoticeTitle("task.stopped", { agent: "Nova", goal: long });
+    expect(title.length).toBe(NOTICE_LIMITS.titleMax);
+    expect(title.startsWith("Nova stopped working on «Supplier")).toBe(true);
+    expect(title.endsWith("…»")).toBe(true);
+    const both = composeNoticeTitle("system.agent_chat_opened", { agent: long, title: long });
+    expect(both.length).toBeLessThanOrEqual(NOTICE_LIMITS.titleMax);
+    expect(both).toContain(" opened «");
+    expect(both.endsWith("…»")).toBe(true);
+  });
+});
+
+describe("notice events (D-09)", () => {
+  it("carry ids, kind, state, silent and count only", () => {
+    expect(NoticeCreatedEvent.safeParse({ noticeId: ID, kind: "reminder", silent: false }).success).toBe(true);
+    expect(
+      NoticeCreatedEvent.safeParse({ noticeId: ID, kind: "reminder", silent: false, title: "x" }).success,
+    ).toBe(false);
+    expect(NoticeUpdatedEvent.safeParse({ noticeId: ID, state: "done" }).success).toBe(true);
+    expect(NoticeUpdatedEvent.safeParse({ noticeId: ID, state: "done", body: "x" }).success).toBe(false);
+    expect(NoticesClearedEvent.safeParse({ count: 4 }).success).toBe(true);
+    expect(NoticesClearedEvent.safeParse({ count: -1 }).success).toBe(false);
+  });
+});
