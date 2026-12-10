@@ -1,0 +1,551 @@
+"use client";
+
+import type { AgentCard, ApprovalDetail, ApprovalSummary, InboxItem } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowUpRight, Check, type LucideIcon, Play, X } from "lucide-react";
+import Link from "next/link";
+import { type RefObject, useId, useRef, useState } from "react";
+import { toast } from "sonner";
+import { runsWithText } from "@/components/approvals/approval-review";
+import { shortToolName } from "@/components/approvals/tool-call-view";
+import {
+  deviceStateOf,
+  failedStartText,
+  liveStartBlock,
+  proposalStartText,
+  startBlockedText,
+} from "@/components/approvals/work-zone-proposal-view";
+import { automationFailedText } from "@/components/chat/agent-card";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  decisionErrorText,
+  failedReason,
+  readerSentence,
+  useApproval,
+  useDecideApproval,
+} from "@/lib/approval-queries";
+import { decideCard } from "@/lib/card-queries";
+import { inboxKeys } from "@/lib/inbox-queries";
+import { useMe } from "@/lib/queries";
+import { cn } from "@/lib/utils";
+import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
+
+/** An inbox entry that is an approval-module request (questions answer with their own options, plan 32). */
+export type InboxApprovalItem = Extract<InboxItem, { type: "approval" }>;
+
+/**
+ * Where a decision goes (D-03): the item's card route when the server pointed at a card the viewer reads, else the
+ * request's own route. Both are the routes the in-chat card and the review already use; nothing else is ever called.
+ */
+export type DecisionTarget = { kind: "card"; messageId: string } | { kind: "approval"; id: string };
+
+export function inboxDecisionTarget(item: InboxApprovalItem): DecisionTarget {
+  return item.pointer
+    ? { kind: "card", messageId: item.pointer.cardMessageId }
+    : { kind: "approval", id: item.approval.id };
+}
+
+/** One kind's buttons, exactly as its in-chat card names them (UI-SPEC § 3.3); "Reject" is this repo's Deny (N1). */
+export interface KindLabels {
+  approve: string;
+  deny: string;
+  icon: LucideIcon;
+  /** The card's own review link, when the card shows one beside its decisions. */
+  review: { label: string; href: (id: string) => string } | null;
+}
+
+const KIND_LABELS: Readonly<Record<string, KindLabels>> = {
+  "tool.call": { approve: "Approve", deny: "Deny", icon: Check, review: null },
+  "memory.write": {
+    approve: "Approve",
+    deny: "Deny",
+    icon: Check,
+    review: { label: "Review changes", href: (id) => `/memory/proposals/${encodeURIComponent(id)}` },
+  },
+  "automation.create": { approve: "Create automation", deny: "Discard", icon: Check, review: null },
+  "work_zone.start": {
+    approve: "Start session",
+    deny: "Dismiss",
+    icon: Play,
+    review: { label: "Review", href: (id) => `/approvals/${encodeURIComponent(id)}` },
+  },
+};
+
+/** The kind's labels, or null for a kind this page cannot decide in place (it then only opens, fail closed). */
+export function decisionLabelsOf(kind: string): KindLabels | null {
+  return KIND_LABELS[kind] ?? null;
+}
+
+/** `/approvals/<id>`: the 07.5 review, which decides every kind (and forwards a memory proposal to its own page). */
+export const openHrefOf = (id: string) => `/approvals/${encodeURIComponent(id)}`;
+
+/** The confirmation of one outcome: the in-chat card's title, sentence and confirm button, and whether it takes a note. */
+export interface DialogCopy {
+  title: string;
+  body: string;
+  confirm: string;
+  note: boolean;
+  placeholder?: string;
+}
+
+/** The kinds whose confirmation needs the request's detail before Approve can be pressed (values, device, project). */
+const NEEDS_DETAIL: ReadonlySet<string> = new Set(["tool.call", "work_zone.start"]);
+
+const fieldOf = (fields: readonly { label: string; value: string }[], label: string) =>
+  fields.find((f) => f.label === label)?.value ?? null;
+
+/** The memory a proposal goes to, from its headline context ("You & Nova · Private"), worded as the linked card does. */
+function memoryScopeText(context: string | null | undefined): string {
+  if (!context) return "memory";
+  const [label = context, tag] = context.split(" · ");
+  if (tag === "Private" && label.startsWith("You & ")) return `your private memory with ${label.slice(6)}`;
+  if (tag === "Bot") return label;
+  return `${label} memory`;
+}
+
+/** The name an automation proposal's title quotes ("Automation “Weekly digest”" → "Weekly digest"). */
+const quotedName = (title: string) => /“(.+)”/.exec(title)?.[1] ?? title;
+
+/** What one item knows for its copy: the summary always, the detail once loaded (never required for a Deny). */
+export interface CopyContext {
+  approval: ApprovalSummary;
+  detail: ApprovalDetail | null;
+  /** The agent's display name ("Nova"); "The agent" for a system request. */
+  agent: string;
+  meId: string | null;
+}
+
+/**
+ * The confirmation copy of each kind, word for word the in-chat card's (`CardDecision`, `LinkedDecisionButtons`), built
+ * from the summary and, where the card reads a field the summary lacks, from the request's detail.
+ */
+export function confirmCopyOf({
+  approval,
+  detail,
+  agent,
+  meId,
+}: CopyContext): Record<"approved" | "denied", DialogCopy> {
+  const view = detail?.view ?? null;
+  const title = approval.headline?.title ?? "Approval request";
+  switch (approval.kind) {
+    case "tool.call": {
+      const tool = view?.type === "tool_call" ? view : null;
+      const bot = tool?.agent.displayName ?? agent;
+      const browser = tool?.browser ?? null;
+      const forId = tool?.requestedFor.id ?? approval.requestedBy.userId;
+      const mine = meId !== null && forId === meId;
+      const person = tool?.requestedFor.displayName ?? "The person who asked";
+      return {
+        approved: {
+          title: "Approve this action?",
+          body: !tool
+            ? ""
+            : browser
+              ? `${bot} does it once, while the page is open${browser.signedIn ? `, signed in to ${browser.host} as you` : ""}.`
+              : `${bot} can run ${shortToolName(tool.tool)} once, with exactly these values, within 15 minutes. ${runsWithText(tool, meId)}`,
+          confirm: "Approve",
+          note: true,
+        },
+        denied: {
+          title: "Deny this action?",
+          body: mine ? `${bot} won't run it.` : `${bot} won't run it. ${person} sees that you denied it.`,
+          confirm: "Deny",
+          note: true,
+          placeholder: "Tell them why",
+        },
+      };
+    }
+    case "memory.write": {
+      const scope = memoryScopeText(approval.headline?.context);
+      const readers = view?.type === "memory_proposal" ? ` ${readerSentence(view.proposal)}.` : "";
+      return {
+        approved: {
+          title: "Approve and apply?",
+          body: `“${title}” is saved to ${scope}.${readers}`,
+          confirm: "Approve and apply",
+          note: true,
+        },
+        denied: {
+          title: "Deny this proposal?",
+          body: `Nothing changes in ${scope}. Everyone in this conversation sees that you denied it.`,
+          confirm: "Deny",
+          note: true,
+          placeholder: "Tell them why",
+        },
+      };
+    }
+    case "automation.create": {
+      const draft = view?.type === "automation_draft" ? view : null;
+      const name = draft?.draft.name ?? quotedName(title);
+      const firstRun = draft ? fieldOf(draft.fields, "First run") : null;
+      const bot = draft?.draft.agent.displayName ?? agent;
+      return {
+        approved: {
+          title: `Create “${name}”?`,
+          body: `It runs as you${firstRun ? ` from ${firstRun}` : ""}, with your permissions. You can pause or delete it in Bots › Automations.`,
+          confirm: "Create automation",
+          note: false,
+        },
+        denied: {
+          title: `Discard “${name}”?`,
+          body: `Nothing is created. ${bot} is told you discarded it.`,
+          confirm: "Discard",
+          note: false,
+        },
+      };
+    }
+    default: {
+      // work_zone.start (the only other kind this page decides in place).
+      const wz = view?.type === "work_zone_proposal" ? view : null;
+      const bot = wz?.agent.displayName ?? agent;
+      return {
+        approved: {
+          title: "Start this session?",
+          body: wz
+            ? proposalStartText({
+                runtime: wz.runtime.label || "The runtime",
+                bot,
+                project: wz.project.name,
+                device: wz.device.name,
+              })
+            : "",
+          confirm: "Start session",
+          note: false,
+        },
+        denied: {
+          title: "Dismiss this proposal?",
+          body: `No session starts. ${bot} is told you dismissed it.`,
+          confirm: "Dismiss",
+          note: true,
+        },
+      };
+    }
+  }
+}
+
+/**
+ * The in-chat card's toast once the server took the decision (UI-SPEC § 3.4 "Decided here"), by the status it answered:
+ * a request approved but not applied (`failed`) says why in the kind's words.
+ */
+function decidedToast(
+  ctx: CopyContext,
+  outcome: "approved" | "denied",
+  status: string | null | undefined,
+  resultCode: string | null | undefined,
+): void {
+  const { approval, detail, agent } = ctx;
+  const view = detail?.view ?? null;
+  const title = approval.headline?.title ?? "Approval request";
+  switch (approval.kind) {
+    case "tool.call":
+      if (outcome === "approved") toast.success(`Approved. ${agent} runs it once.`);
+      else toast(`Denied. ${agent} won't run it.`);
+      return;
+    case "memory.write":
+      if (outcome === "denied") toast("Proposal denied");
+      else if (status === "failed") toast.error(failedReason(resultCode, agent));
+      else toast.success(view?.type === "memory_proposal" ? `Applied to ${view.proposal.path}` : "Applied.");
+      return;
+    case "automation.create": {
+      const draft = view?.type === "automation_draft" ? view : null;
+      const name = draft?.draft.name ?? quotedName(title);
+      const firstRun = draft ? fieldOf(draft.fields, "First run") : null;
+      if (outcome === "denied") toast("Discarded.");
+      else if (status === "failed") {
+        const conversation = (draft && fieldOf(draft.fields, "Deliver to")) ?? "this conversation";
+        toast.error(automationFailedText(resultCode, draft?.draft.agent.displayName ?? agent, conversation));
+      } else toast.success(firstRun ? `Created “${name}”. First run ${firstRun}.` : `Created “${name}”.`);
+      return;
+    }
+    default: {
+      const wz = view?.type === "work_zone_proposal" ? view : null;
+      if (outcome === "denied") toast("Proposal dismissed");
+      else if (status === "failed")
+        toast.error(wz ? failedStartText(resultCode, wz) : "Couldn't start the session.");
+      else toast.success(`Session started on ${wz?.device.name ?? "the device"}`);
+    }
+  }
+}
+
+const ACTION = "max-lg:h-11";
+
+/** Open → the 07.5 review: the only action of a kind that needs more than a yes or a no (D-03). */
+function OpenLink({ id }: { id: string }) {
+  return (
+    <Link
+      href={openHrefOf(id)}
+      data-testid="approval-item-open"
+      className={cn(buttonVariants({ variant: "outline", size: "sm" }), ACTION, "ml-auto max-md:w-full")}
+    >
+      <ArrowUpRight />
+      Open
+    </Link>
+  );
+}
+
+/**
+ * The decision buttons of one item: the card's review link (memory, Work Zone), the deny side (`outline`) and the
+ * approve side (default). Phones: the decisions first, each half the width, the review link under them (DOM order
+ * follows what is seen, never CSS `order`). While deciding, the pressed button spins and every button is disabled. A
+ * blocked approve (Work Zone Start) stays focusable, `aria-disabled` and described by its visible reason.
+ */
+export function DecisionButtons({
+  id,
+  labels,
+  deciding,
+  blockedBy,
+  desktop,
+  onAsk,
+  approveRef,
+  denyRef,
+}: {
+  id: string;
+  labels: KindLabels;
+  deciding: "approved" | "denied" | null;
+  /** The id of the visible reason a blocked approve is described by; null when it may be pressed. */
+  blockedBy: string | null;
+  desktop: boolean;
+  onAsk: (outcome: "approved" | "denied") => void;
+  approveRef?: RefObject<HTMLButtonElement | null>;
+  denyRef?: RefObject<HTMLButtonElement | null>;
+}) {
+  const busy = deciding !== null;
+  const ApproveIcon = labels.icon;
+  const review = labels.review ? (
+    <Link
+      href={labels.review.href(id)}
+      data-testid="approval-item-review"
+      className={cn(buttonVariants({ variant: "ghost", size: "sm" }), ACTION, "max-md:w-full")}
+    >
+      <ArrowUpRight />
+      {labels.review.label}
+    </Link>
+  ) : null;
+  return (
+    <div className="ml-auto flex flex-wrap items-center gap-2 max-md:w-full">
+      {desktop ? review : null}
+      <Button
+        ref={denyRef}
+        size="sm"
+        variant="outline"
+        className={cn(ACTION, "max-md:flex-1")}
+        data-testid="approval-item-deny"
+        disabled={busy}
+        onClick={() => onAsk("denied")}
+      >
+        {deciding === "denied" ? <Spinner /> : <X />}
+        {labels.deny}
+      </Button>
+      <Button
+        ref={approveRef}
+        size="sm"
+        className={cn(ACTION, "max-md:flex-1 aria-disabled:cursor-not-allowed aria-disabled:opacity-50")}
+        data-testid="approval-item-approve"
+        disabled={busy}
+        aria-disabled={blockedBy ? true : undefined}
+        aria-describedby={blockedBy ?? undefined}
+        onClick={() => (blockedBy ? undefined : onAsk("approved"))}
+      >
+        {deciding === "approved" ? <Spinner /> : <ApproveIcon />}
+        {labels.approve}
+      </Button>
+      {desktop ? null : review}
+    </div>
+  );
+}
+
+/** What the decision ended in, for the item: it leaves (decided here) or shows why it could not be decided. */
+export type ItemDecisionResult = "decided";
+
+/**
+ * One approval item's decisions (07.24 D-03; UI-SPEC § 3.3): the kind's own labels, its card's confirmation and its
+ * card's route (`decideCard` with a pointer, `useDecideApproval` without one), always with the summary's `actionHash`
+ * so the server refuses anything that changed since. `decision: "open"`, or a kind this page does not know, only opens.
+ */
+export function ApprovalItemDecision({
+  item,
+  desktop = true,
+  onOutcome,
+}: {
+  item: InboxApprovalItem;
+  desktop?: boolean;
+  onOutcome: (result: ItemDecisionResult) => void;
+}) {
+  const labels = decisionLabelsOf(item.approval.kind);
+  if (item.decision === "open" || !labels) return <OpenLink id={item.approval.id} />;
+  if (item.approval.kind === "work_zone.start") {
+    return <WorkZoneDecision item={item} labels={labels} desktop={desktop} onOutcome={onOutcome} />;
+  }
+  return <InlineDecision item={item} labels={labels} desktop={desktop} block={null} onOutcome={onOutcome} />;
+}
+
+/**
+ * Work Zone Start (UI-SPEC § 3.3): the proposal's detail is read at once, and Start stays `aria-disabled` with the
+ * card's visible reason while the device (live from `useDevices`), its runtime or the project blocks it. The API decides
+ * again on Start whatever this says.
+ */
+function WorkZoneDecision({
+  item,
+  labels,
+  desktop,
+  onOutcome,
+}: {
+  item: InboxApprovalItem;
+  labels: KindLabels;
+  desktop: boolean;
+  onOutcome: (result: ItemDecisionResult) => void;
+}) {
+  useWorkZoneOrgSync();
+  const detail = useApproval(item.approval.id);
+  const devices = useDevices();
+  const view = detail.data?.view.type === "work_zone_proposal" ? detail.data.view : null;
+  let block: string | null = null;
+  if (view) {
+    const live = devices.data?.find((d) => d.id === view.device.id) ?? null;
+    const device = deviceStateOf(view, live, devices.isSuccess);
+    const blocked = liveStartBlock(view, device, item.approval.viewerCan.includes("decide"));
+    block = blocked ? startBlockedText(blocked, view, device) : null;
+  }
+  return <InlineDecision item={item} labels={labels} desktop={desktop} block={block} onOutcome={onOutcome} />;
+}
+
+function InlineDecision({
+  item,
+  labels,
+  desktop,
+  block,
+  onOutcome,
+}: {
+  item: InboxApprovalItem;
+  labels: KindLabels;
+  desktop: boolean;
+  /** Why approve is unavailable now, in words (Work Zone Start); null when it may be pressed. */
+  block: string | null;
+  onOutcome: (result: ItemDecisionResult) => void;
+}) {
+  const qc = useQueryClient();
+  const decide = useDecideApproval();
+  const meId = useMe({ enabled: false }).data?.user.id ?? null;
+  const reasonId = useId();
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const approveRef = useRef<HTMLButtonElement>(null);
+  const denyRef = useRef<HTMLButtonElement>(null);
+  const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const approval = item.approval;
+  const eager = approval.kind === "work_zone.start";
+  // The detail is read when a confirmation opens (Work Zone: at once, for its Start block).
+  const detail = useApproval(asking || eager ? approval.id : null);
+  const agent =
+    approval.headline?.agent?.displayName ??
+    (approval.requestedBy.agentId ? approval.requestedBy.displayName : "The agent");
+  const ctx: CopyContext = { approval, detail: detail.data ?? null, agent, meId };
+  const copy = confirmCopyOf(ctx);
+  const c = asking ? copy[asking] : null;
+  const needsDetail = asking === "approved" && NEEDS_DETAIL.has(approval.kind);
+  const ready = !needsDetail || (detail.isSuccess && detail.data.actionHash === approval.actionHash);
+
+  const confirm = async () => {
+    if (!asking) return;
+    const outcome = asking;
+    const target = inboxDecisionTarget(item);
+    setBusy(true);
+    try {
+      let status: string | null | undefined;
+      let resultCode: string | null | undefined;
+      if (target.kind === "card") {
+        const decided: AgentCard = await decideCard(qc, target.messageId, {
+          outcome,
+          actionHash: approval.actionHash,
+        });
+        status = decided.approval?.status;
+        resultCode = decided.approval?.resultCode;
+      } else {
+        const decided = await decide.mutateAsync({
+          id: approval.id,
+          outcome,
+          actionHash: approval.actionHash,
+        });
+        status = decided.status;
+        resultCode = decided.resultCode;
+      }
+      setAsking(null);
+      decidedToast(ctx, outcome, status, resultCode);
+      onOutcome("decided");
+    } catch (err) {
+      setAsking(null);
+      setBusy(false);
+      toast.error(decisionErrorText(err));
+    } finally {
+      // The server is the truth either way: a decided, expired or changed request leaves or updates on refetch.
+      if (target.kind === "card") void qc.invalidateQueries({ queryKey: inboxKeys.all });
+    }
+  };
+
+  return (
+    <>
+      <DecisionButtons
+        id={approval.id}
+        labels={labels}
+        deciding={busy ? asking : null}
+        blockedBy={block ? reasonId : null}
+        desktop={desktop}
+        onAsk={setAsking}
+        approveRef={approveRef}
+        denyRef={denyRef}
+      />
+      {block ? (
+        <p
+          id={reasonId}
+          data-testid="approval-item-blocked"
+          className="basis-full text-[12px] text-muted-foreground"
+        >
+          {block}
+        </p>
+      ) : null}
+      <Dialog open={asking !== null} onOpenChange={(o) => !busy && !o && setAsking(null)}>
+        <DialogContent
+          data-testid="approval-item-confirm"
+          data-outcome={asking ?? undefined}
+          initialFocus={cancelRef}
+          finalFocus={asking === "denied" ? denyRef : approveRef}
+        >
+          <DialogHeader>
+            <DialogTitle>{c?.title}</DialogTitle>
+            <DialogDescription>{c?.body}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              ref={cancelRef}
+              variant="outline"
+              className={ACTION}
+              disabled={busy}
+              onClick={() => setAsking(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant={asking === "approved" ? "default" : "destructive"}
+              className={ACTION}
+              disabled={busy || !ready}
+              data-testid="approval-item-confirm-submit"
+              onClick={() => void confirm()}
+            >
+              {busy ? <Spinner /> : asking === "approved" ? <labels.icon /> : <X />}
+              {c?.confirm}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
