@@ -2,6 +2,8 @@ import {
   AGENT_CHANNEL_BASE_PATH,
   type AgentChannelApprovalDenial,
   AgentChannelApprovalRefusalDetails,
+  type AgentChannelAsk,
+  AgentChannelAskResponse,
   type AgentChannelAttachmentRead,
   AgentChannelAttachmentReadResponse,
   type AgentChannelAutomationPropose,
@@ -35,6 +37,8 @@ import {
   AgentChannelMemorySaveResponse,
   type AgentChannelMemoryWrite,
   AgentChannelMemoryWriteResponse,
+  type AgentChannelNotice,
+  AgentChannelNoticeResponse,
   type AgentChannelPatchCard,
   AgentChannelPatchCardResponse,
   type AgentChannelPluginReport,
@@ -263,6 +267,15 @@ export const CONVERSATION_OPEN_REQUEST_TIMEOUT_MS = 30_000;
  * budget, under OpenClaw's per-tool budget.
  */
 export const CHAT_OPEN_REQUEST_TIMEOUT_MS = 15_000;
+
+/**
+ * 07.24 (D-10): one `/questions` call stores one question and posts its card in one transaction: the chat-open budget,
+ * under OpenClaw's per-tool budget.
+ */
+export const ASK_REQUEST_TIMEOUT_MS = 15_000;
+
+/** 07.24 (D-05): one `/notices` call writes at most one notice (and its realtime event) in one transaction. */
+export const NOTICE_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * 07.17.1.1.2 (PD-08): a task call is one short transaction (a row lock, a card refresh, a job): 10 s like the other
@@ -906,6 +919,27 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async chatOpen(body: AgentChannelChatOpen, signal?: AbortSignal): Promise<AgentChannelChatOpenResponse> {
       const raw = await request("POST", "/chats/open", body, signal, 1, CHAT_OPEN_REQUEST_TIMEOUT_MS);
       return AgentChannelChatOpenResponse.parse(raw);
+    },
+    /**
+     * `ocw_ask` (07.24 D-10, D-31): the turn's ids and the question's own fields; the API takes the person asked (the
+     * turn's human) from the stored turn, decides (one open question per turn, 5 per conversation), posts the card and
+     * audits. One attempt (the route claims a tool call each time; a call repeated after a lost answer reads
+     * `question_open_in_turn`). Refusals are a 200 `{ok: false, code, sentence}`; an ended turn throws (404
+     * `unknown_turn`). Never logs the question or the options.
+     */
+    async ask(body: AgentChannelAsk, signal?: AbortSignal): Promise<AgentChannelAskResponse> {
+      const raw = await request("POST", "/questions", body, signal, 1, ASK_REQUEST_TIMEOUT_MS);
+      return AgentChannelAskResponse.parse(raw);
+    },
+    /**
+     * `ocw_notice` (07.24 D-05, D-06, D-31): the turn's ids and the note's text; the API takes the owner from the stored
+     * turn, decides (personal bots, owner turns, 20 a day), applies the owner's mutes and audits ids only. One attempt.
+     * `delivered: false` means nothing was written. Refusals are a 200 `{ok: false, code, sentence}`; an ended turn
+     * throws (404 `unknown_turn`). Never logs the text.
+     */
+    async notice(body: AgentChannelNotice, signal?: AbortSignal): Promise<AgentChannelNoticeResponse> {
+      const raw = await request("POST", "/notices", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
+      return AgentChannelNoticeResponse.parse(raw);
     },
     /**
      * `ocw_task_start|continue|finish` (07.17.1.1.2 D-02, PD-04, PD-08): the turn's ids and the bot's own fields only;

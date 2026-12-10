@@ -1,5 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
 import type { AgentChannelClient } from "./api-client.js";
+import { registerAskTool } from "./ask-tool.js";
 import { registerAttachmentTools } from "./attachment-tool.js";
 import { registerAutomationTool } from "./automation-tool.js";
 import { type AutostartGuardDeps, registerAutostartGuard } from "./autostart-guard.js";
@@ -13,6 +14,7 @@ import { registerConversationOpenTool } from "./conversation-open-tool.js";
 import { registerHrTools } from "./hr-tools.js";
 import { registerMemoryFileTools } from "./memory-files-tool.js";
 import { registerMemoryTool } from "./memory-tool.js";
+import { registerNoticeTool } from "./notice-tool.js";
 import { registerRecordTool } from "./record-tool.js";
 import { registerSandboxTools } from "./sandbox-tools.js";
 import { registerTaskTools } from "./task-tools.js";
@@ -30,7 +32,8 @@ import { registerWorkZoneTools } from "./work-zone-tools.js";
  * `ocw_attachment_read` (attachment-tool.ts), the 07.6 tools
  * `ocw_automation_propose` (automation-tool.ts) and `ocw_record_update` (record-tool.ts), the 07.7 consult tool
  * `ocw_consult_agent` (consult-tool.ts), the 07.17 fan-out tool `ocw_conversation_open` (conversation-open-tool.ts),
- * the 07.23 personal bot's chat-open tool `ocw_chat_open` (chat-open-tool.ts),
+ * the 07.23 personal bot's chat-open tool `ocw_chat_open` (chat-open-tool.ts), the 07.24 question tool `ocw_ask`
+ * (ask-tool.ts) and personal bot's notice tool `ocw_notice` (notice-tool.ts),
  * the 07.17.1.1.2 long-task tools `ocw_task_start|continue|finish` (task-tools.ts), the HR agent's fourteen
  * `ocw_hr_*` tools (07.19-07.21, `HR_TOOL_NAMES`, hr-tools.ts), and the restart-loop breaker guard on
  * `gateway_start` (autostart-guard.ts; fired from the boot registry, which is "full"). OpenClaw resolves plugin tools
@@ -60,6 +63,9 @@ export function registerFull(
   registerConversationOpenTool(api, { guard, client });
   // 07.23 (D-03): personal bots open a chat with their owner; the API decides.
   registerChatOpenTool(api, { guard, client });
+  // 07.24 (D-10, D-05, D-31): any bot asks the turn's human with buttons; personal bots notify their owner. The API decides.
+  registerAskTool(api, { guard, client });
+  registerNoticeTool(api, { guard, client });
   registerTaskTools(api, { guard, client });
   registerHrTools(api, { guard, client });
   registerAutostartGuard(api, autostart);

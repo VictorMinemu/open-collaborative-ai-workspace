@@ -1335,6 +1335,27 @@ export const AgentTurnOrigin = z.object({
 });
 export type AgentTurnOrigin = z.infer<typeof AgentTurnOrigin>;
 
+/**
+ * Phase 07.24 (D-15, D-24): contracts `MentionModel`, the model an automation chose for its run turn (the bot catalog's
+ * `{provider, modelId}`, re-checked by the API at every fire); absent = the bot's own. Never an AI SDK model id.
+ */
+export const MentionModel = z.strictObject({
+  provider: z.string().min(1).max(64),
+  modelId: z.string().min(1).max(200),
+});
+export type MentionModel = z.infer<typeof MentionModel>;
+
+/**
+ * Phase 07.24 (D-12, D-35): contracts `AnsweredQuestion`, the question card a turn answers, by stable id, with the
+ * question the agent asked. The answer is the turn's message, authored by the person asked. The question is model
+ * output (possibly written after outside content), so the mapper shows it only as data in its own block.
+ */
+export const AnsweredQuestion = z.strictObject({
+  questionId: Id,
+  question: z.string().min(1).max(500),
+});
+export type AnsweredQuestion = z.infer<typeof AnsweredQuestion>;
+
 export const AgentMentionEvent = z.object({
   eventId: Id,
   seq: z.number().int().positive(),
@@ -1366,6 +1387,16 @@ export const AgentMentionEvent = z.object({
    * malformed origin fails the event (it is skipped), so a question never arrives without who asked and for whom.
    */
   origin: AgentTurnOrigin.optional(),
+  /**
+   * 07.24 (D-15, D-24): the automation's chosen model for this turn. No `.catch`, like the contracts: a malformed model
+   * fails the event, so a run never silently falls back to another model.
+   */
+  model: MentionModel.optional(),
+  /**
+   * 07.24 (D-12): present when the turn answers this question card (origin `question_answer`). No `.catch`: a malformed
+   * block fails the event, so an answer never arrives without the question it answers.
+   */
+  answersQuestion: AnsweredQuestion.optional(),
 });
 export type AgentMentionEvent = z.infer<typeof AgentMentionEvent>;
 
@@ -1634,6 +1665,151 @@ export const AgentChannelChatOpenResponse = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
 ]);
 export type AgentChannelChatOpenResponse = z.infer<typeof AgentChannelChatOpenResponse>;
+
+// ---------------------------------------------------------------- questions and notices (Phase 07.24)
+
+/**
+ * Phase 07.24 (D-10, D-11, D-31): mirror of the contracts' `questions.ts` (`ASK_LIMITS`, `AgentChannelAsk`,
+ * `AgentChannelAskResponse`, `AskRefusal`, `ASK_SENTENCES`) and `bot-capabilities.ts` (`BUILTIN_TOOLS.ask`, `ASK_FLAGS`,
+ * `ASK_TOOL_DESCRIPTION`); parity: plugin-contract.test.ts. A bot asks the turn's human one question with 2–6 options
+ * through `ocw_ask`; the bot names only the question and the options, never the person (the API takes the turn's
+ * human from the stored turn and decides everything).
+ */
+export const ASK_LIMITS = {
+  optionsMin: 2,
+  optionsMax: 6,
+  questionMax: 500,
+  optionMax: 60,
+  /** The "Other…" free text. */
+  otherMax: 2000,
+  /** Open (unanswered, unexpired) questions per conversation; one per turn on top (D-31). */
+  openPerConversation: 5,
+  /** A question expires this many days after its card was posted (D-11). */
+  expiryDays: 7,
+} as const;
+
+/** Contracts `BUILTIN_TOOLS.ask`: offered on every bot turn with a human (team bots too). */
+export const ASK_TOOL = "ocw_ask";
+/** Contracts `ASK_FLAGS`: it posts a card the person answers; the answer is the platform's own ids. */
+export const ASK_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `ASK_TOOL_DESCRIPTION`: what the model is told about the tool. */
+export const ASK_TOOL_DESCRIPTION =
+  "Ask the person you are working for one question with 2 to 6 options when you cannot go on without their choice. They answer on a card in this conversation, and their answer comes back as their next message. Ask one question at a time.";
+
+export const QuestionText = z.string().trim().min(1).max(ASK_LIMITS.questionMax);
+export const QuestionOptionLabel = z.string().trim().min(1).max(ASK_LIMITS.optionMax);
+
+/** Two labels are the same option when they match ignoring case and Unicode compatibility forms (the contracts' rule). */
+export const questionOptionKey = (label: string) => label.normalize("NFKC").toLowerCase();
+
+/** 2–6 trimmed labels, unique ignoring case. */
+export const QuestionOptions = z
+  .array(QuestionOptionLabel)
+  .min(ASK_LIMITS.optionsMin)
+  .max(ASK_LIMITS.optionsMax)
+  .superRefine((options, ctx) => {
+    const seen = new Set<string>();
+    options.forEach((label, i) => {
+      const key = questionOptionKey(label);
+      if (seen.has(key)) ctx.addIssue({ code: "custom", path: [i], message: "options must be unique" });
+      seen.add(key);
+    });
+  });
+
+/** `POST /questions`: strict, the turn's event and bot and the question's own fields; never the person asked. */
+export const AgentChannelAsk = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  question: QuestionText,
+  options: QuestionOptions,
+  allowOther: z.boolean().optional(),
+});
+export type AgentChannelAsk = z.infer<typeof AgentChannelAsk>;
+
+/** The contracts' refusal codes, in their order. */
+export const AskRefusal = z.enum([
+  "not_in_turn",
+  "no_human",
+  "agent_off",
+  "question_open_in_turn",
+  "question_cap",
+]);
+export type AskRefusal = z.infer<typeof AskRefusal>;
+
+/** The contracts' one fixed sentence per refusal; the tool shows these, never the API's own text, for a known code. */
+export const ASK_SENTENCES: Readonly<Record<AskRefusal, string>> = {
+  not_in_turn: "Asking with buttons is not available on this turn.",
+  no_human: "No person is waiting on this turn, so there is nobody to ask. Continue without asking.",
+  agent_off: "This agent is turned off, so it can't ask a question now.",
+  question_open_in_turn:
+    "You already asked a question on this turn. Wait for the answer before asking another one.",
+  question_cap: `This conversation already has ${ASK_LIMITS.openPerConversation} unanswered questions. Wait for an answer before asking another one.`,
+};
+
+/** A refusal code from a newer API stays a string here, so its answer (and one-line sentence) still reaches the model. */
+export const AgentChannelAskResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), questionId: Id, cardMessageId: Id }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelAskResponse = z.infer<typeof AgentChannelAskResponse>;
+
+/**
+ * Phase 07.24 (D-05, D-06, D-31): mirror of the contracts' `notices.ts` (`AgentChannelNotice`,
+ * `AgentChannelNoticeResponse`, `NoticeRefusal`, `NOTICE_SENTENCES`, `NOTICE_LIMITS.bodyMax|perBotPerDay`) and
+ * `bot-capabilities.ts` (`BUILTIN_TOOLS.notice`, `NOTICE_FLAGS`, `NOTICE_TOOL_DESCRIPTION`); parity:
+ * plugin-contract.test.ts. A personal bot leaves its owner a note through `ocw_notice`: the bot names only the text,
+ * never the owner, the title or the kind (the server composes "Note from {Agent}").
+ */
+/** Contracts `NOTICE_LIMITS.bodyMax`: a notice's text, in characters after trimming. */
+export const NOTICE_TEXT_MAX = 500;
+/** Contracts `NOTICE_LIMITS.perBotPerDay`: `ocw_notice` notices one bot may send a day (the API counts them). */
+export const NOTICE_DAILY_CAP = 20;
+
+/** Contracts `BUILTIN_TOOLS.notice`: offered only on a personal bot's turns run for its owner. */
+export const NOTICE_TOOL = "ocw_notice";
+/** Contracts `NOTICE_FLAGS`: it lands in the owner's notices; the answer is the platform's own id. */
+export const NOTICE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `NOTICE_TOOL_DESCRIPTION`: what the model is told about the tool. */
+export const NOTICE_TOOL_DESCRIPTION =
+  "Tell your owner something that needs no reply, such as a result or an update, as a short note in their notices. Only for personal agents. To ask them something, use ocw_ask instead.";
+
+/** `POST /notices`: strict, the turn's event and bot and the note's text; never the owner, a title or a kind. */
+export const AgentChannelNotice = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  text: z.string().trim().min(1).max(NOTICE_TEXT_MAX),
+});
+export type AgentChannelNotice = z.infer<typeof AgentChannelNotice>;
+
+/** The contracts' refusal codes, in their order. */
+export const NoticeRefusal = z.enum([
+  "not_in_turn",
+  "not_personal",
+  "not_owner_turn",
+  "agent_off",
+  "notice_cap",
+]);
+export type NoticeRefusal = z.infer<typeof NoticeRefusal>;
+
+/** The contracts' one fixed sentence per refusal; the tool shows these, never the API's own text, for a known code. */
+export const NOTICE_SENTENCES: Readonly<Record<NoticeRefusal, string>> = {
+  not_in_turn: "Sending a notice is not available on this turn.",
+  not_personal: "Only a personal agent can send its owner a notice. Reply in this conversation instead.",
+  not_owner_turn:
+    "You can send a notice only while working for your owner. Reply in this conversation instead.",
+  agent_off: "This agent is turned off, so it can't send a notice now.",
+  notice_cap: `You already sent ${NOTICE_DAILY_CAP} notices today. Reply in this conversation instead.`,
+};
+
+/**
+ * `delivered: false` (`noticeId: null`, plan 14): nothing was written (the owner muted agent notes, a duplicate, or
+ * the owner is no longer a member); the model is never told which. A refusal code from a newer API stays a string.
+ */
+export const AgentChannelNoticeResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), noticeId: Id.nullable(), delivered: z.boolean() }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelNoticeResponse = z.infer<typeof AgentChannelNoticeResponse>;
 
 /**
  * Phase 07.6 (D-03, C-01): the outside content that started a run (a webhook payload or a mail), composed by the API.
@@ -1995,6 +2171,11 @@ export const CellAgent = z.object({
   updatedAt: z.string().optional(),
   /** Every tool this bot may use for some human (the agent's `alsoAllow`, D-08 layer 2). Absent → none. */
   capabilities: z.object({ tools: z.array(z.string()) }).optional(),
+  /**
+   * 07.24 (D-24): the bot's other allowed models the cell must know so a session can switch to them (an automation's
+   * chosen model), in the `modelRef` format. Absent = none.
+   */
+  extraModelRefs: z.array(z.string().min(3).max(260)).max(20).optional(),
 });
 export type CellAgent = z.infer<typeof CellAgent>;
 

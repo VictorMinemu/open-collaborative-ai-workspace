@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { resolveOcwAccount } from "./account.js";
 import {
   AgentChannelHttpError,
+  ASK_REQUEST_TIMEOUT_MS,
   ATTACHMENT_READ_TIMEOUT_MS,
   createAgentChannelClient,
   HR_REQUEST_TIMEOUT_MS,
   isRetryableStatus,
+  NOTICE_REQUEST_TIMEOUT_MS,
   TASK_REQUEST_TIMEOUT_MS,
   WORK_SESSION_FILE_REQUEST_TIMEOUT_MS,
   WORK_SESSION_REQUEST_TIMEOUT_MS,
@@ -949,6 +951,82 @@ describe("task calls (07.17.1.1.2 D-02, PD-04): one attempt each, the ids and th
     expect(err.code).toBe("unknown_turn");
     await expect(
       client([{ status: 200, body: { ok: true, next: "soon" } }]).c.taskContinue(CONTINUE),
+    ).rejects.toBeDefined();
+  });
+});
+
+describe("question and notice calls (07.24 D-10, D-05): one attempt each, the turn's ids and the model's fields only", () => {
+  const EVENT = "00000000-0000-7000-8000-000000000021";
+  const AGENT = "00000000-0000-7000-8000-000000000022";
+  const QUESTION = "00000000-0000-7000-8000-000000000023";
+  const CARD = "00000000-0000-7000-8000-000000000024";
+  const NOTICE = "00000000-0000-7000-8000-000000000025";
+  const client = (responses: Array<{ status: number; body?: unknown }>) => {
+    const scripted = scriptedFetch(responses);
+    return {
+      calls: scripted.calls,
+      c: createAgentChannelClient({
+        apiUrl: "http://api",
+        token: () => "cell-token",
+        fetch: scripted.fetchImpl,
+        backoff: { baseMs: 1, maxMs: 2 },
+      }),
+    };
+  };
+  const ASK = { eventId: EVENT, agentId: AGENT, question: "Which plan?", options: ["Basic", "Pro"] };
+  const NOTE = { eventId: EVENT, agentId: AGENT, text: "Your invoice is ready." };
+
+  it("ask POSTs /questions and notice POSTs /notices once, with the bearer token and their 15 s budgets, and parse the answer", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const asked = { ok: true, questionId: QUESTION, cardMessageId: CARD };
+      const sent = { ok: true, noticeId: NOTICE, delivered: true };
+      const { c, calls } = client([
+        { status: 200, body: asked },
+        { status: 200, body: sent },
+      ]);
+      await expect(c.ask(ASK)).resolves.toEqual(asked);
+      await expect(c.notice(NOTE)).resolves.toEqual(sent);
+      expect(calls.map((x) => x.url)).toEqual([
+        "http://api/agent-channel/v1/questions",
+        "http://api/agent-channel/v1/notices",
+      ]);
+      expect(calls.map((x) => x.init.method)).toEqual(["POST", "POST"]);
+      expect(calls.map((x) => JSON.parse(String(x.init.body)))).toEqual([ASK, NOTE]);
+      expect((calls[1]?.init.headers as Record<string, string> | undefined)?.authorization).toBe(
+        "Bearer cell-token",
+      );
+      expect(ASK_REQUEST_TIMEOUT_MS).toBe(15_000);
+      expect(NOTICE_REQUEST_TIMEOUT_MS).toBe(15_000);
+      expect(timeout).toHaveBeenCalledWith(ASK_REQUEST_TIMEOUT_MS);
+      expect(timeout).toHaveBeenCalledWith(NOTICE_REQUEST_TIMEOUT_MS);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("a 200 refusal and a not-delivered notice are answers; a 5xx is never retried; a 4xx refusal body rides on the error; a malformed 200 is rejected", async () => {
+    const refusal = { ok: false, code: "question_cap", sentence: "Too many." };
+    await expect(client([{ status: 200, body: refusal }]).c.ask(ASK)).resolves.toEqual(refusal);
+    const muted = { ok: true, noticeId: null, delivered: false };
+    await expect(client([{ status: 200, body: muted }]).c.notice(NOTE)).resolves.toEqual(muted);
+    for (const call of [
+      (c: ReturnType<typeof client>["c"]) => c.ask(ASK),
+      (c: ReturnType<typeof client>["c"]) => c.notice(NOTE),
+    ]) {
+      const down = client([{ status: 503 }, { status: 200, body: muted }]);
+      await expect(call(down.c)).rejects.toBeInstanceOf(AgentChannelHttpError);
+      expect(down.calls).toHaveLength(1);
+    }
+    const coded = client([{ status: 403, body: { ok: false, code: "not_owner_turn", sentence: "No." } }]);
+    const err = (await coded.c.notice(NOTE).catch((e: unknown) => e)) as AgentChannelHttpError;
+    expect(err.status).toBe(403);
+    expect(err.answer).toEqual({ ok: false, code: "not_owner_turn", sentence: "No." });
+    await expect(
+      client([{ status: 200, body: { ok: true, questionId: QUESTION } }]).c.ask(ASK),
+    ).rejects.toBeDefined();
+    await expect(
+      client([{ status: 200, body: { ok: true, noticeId: NOTICE } }]).c.notice(NOTE),
     ).rejects.toBeDefined();
   });
 });

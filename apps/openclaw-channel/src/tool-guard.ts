@@ -31,10 +31,12 @@ import { openClawAgentIdFor } from "./mention-mapper.js";
 import { recordTaintedSentence } from "./record-tool.js";
 // No imports of its own: safe to read while this module loads (work-session-tools.ts imports this module).
 import {
+  ASK_TOOL,
   BOARD_TOOL_NAME,
   CHAT_OPEN_TOOL,
   CONVERSATION_OPEN_TOOL,
   HR_TOOL_NAMES,
+  NOTICE_TOOL,
   TASK_CONTINUE_TOOL,
   TASK_FINISH_TOOL,
   TASK_START_TOOL,
@@ -241,6 +243,11 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // 07.23 (D-03): `/chats/open` re-decides the turn, the tool on it, the personal bot, the owner turn, the daily cap and
   // the idempotency key, claims the call and audits it; never `/tool-calls` (it would count twice).
   CHAT_OPEN_TOOL,
+  // 07.24 (D-10, D-31): `/questions` re-decides the turn, the tool on it, the human asked, one open question per turn
+  // and 5 per conversation; `/notices` the personal bot, the owner turn and 20 a day. Both claim the call and audit it;
+  // never `/tool-calls` (it would count twice).
+  ASK_TOOL,
+  NOTICE_TOOL,
   // 07.17.1.1.2 (PD-08): `/tasks/start|continue|finish` re-decide the turn, the tool on it, the task, the requester,
   // the policy and the budgets, claim the call (not counted) and audit it; never `/tool-calls`.
   ...TASK_TOOL_NAMES,
@@ -297,6 +304,11 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // 07.23 (D-14): the route allows opening a chat on a tainted turn (its target is the owner's own private chat, never
   // named by the model), claims with `outsideContent` and marks the new chat tainted, so its turns start tainted.
   CHAT_OPEN_TOOL,
+  // 07.24 (D-31, D-35): the routes allow asking and a notice on a tainted turn (the person asked is the turn's human, the
+  // notice goes to the owner; neither named by the model) and claim with `outsideContent`; a question asked then makes
+  // its answer turn start tainted.
+  ASK_TOOL,
+  NOTICE_TOOL,
   // 07.17 (D-06, PD-11): the board routes exempt from taint only a move or waiting change of the turn thread's card that
   // this bot's automation opened, when the profile has `actOnOutsideContent`; everything else stays `tainted` there.
   // `create` (and the read) stays refused by the board tool itself on such a turn (board-tool.ts), never posted.
@@ -330,6 +342,15 @@ const CONVERSATION_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEff
  * id, never outside content. A turn's flags only add restrictions.
  */
 const CHAT_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/**
+ * Contracts `ASK_FLAGS` and `NOTICE_FLAGS` (07.24 D-10, D-05): asking posts a card the person answers and a notice lands
+ * in the owner's notices, so both are side-effecting; the answers are the platform's own ids, never outside content. A
+ * turn's flags only add restrictions.
+ */
+const ASK_NOTICE_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
+  [ASK_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  [NOTICE_TOOL]: { untrustedOutput: false, sideEffecting: true },
+};
 /** 07.15: the read tool, counted on its own budget (`ActiveTurn.attachmentReads`). */
 const ATTACHMENT_READ_TOOL = "ocw_attachment_read";
 /** Contracts `ATTACHMENT_READ_FLAGS`: a read returns a person's file (untrusted) and changes nothing. */
@@ -499,6 +520,16 @@ function callFlags(
     return {
       untrustedOutput: CHAT_OPEN_FLAGS.untrustedOutput || delivered?.untrustedOutput === true,
       sideEffecting: CHAT_OPEN_FLAGS.sideEffecting || delivered?.sideEffecting === true,
+    };
+  }
+  const askNotice = ASK_NOTICE_FLAGS[tool];
+  if (askNotice) {
+    // 07.24 (D-10, D-05): the static flags, made stricter (never looser) by the turn's. Never approvable, so a turn's
+    // approval mode is ignored.
+    const delivered = t.turn.toolFlags[tool];
+    return {
+      untrustedOutput: askNotice.untrustedOutput || delivered?.untrustedOutput === true,
+      sideEffecting: askNotice.sideEffecting || delivered?.sideEffecting === true,
     };
   }
   if (HR_TOOLS.has(tool)) {
