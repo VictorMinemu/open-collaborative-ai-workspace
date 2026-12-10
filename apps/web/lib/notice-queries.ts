@@ -6,12 +6,14 @@ import {
   MutableNoticeKind,
   NOTICE_KINDS,
   Notice,
+  NoticeClearAllResult,
   NoticeCount,
   NoticeCreatedEvent,
   type NoticeKind,
   NoticeList,
   type NoticeMuteRequest,
-  type NoticePreferences,
+  NoticePreferences,
+  type NoticePreferencesUpdate,
   type NoticeStateUpdate,
   NoticesClearedEvent,
   type NoticeTab,
@@ -363,6 +365,39 @@ export function useSnoozeNotice() {
   return { snooze, isPending: update.isPending };
 }
 
+// ---------------------------------------------------------------- clear all (D-07; UI-SPEC § 6.5)
+
+/**
+ * Clear all (D-07; UI-SPEC § 6.5): `POST /me/notices/clear-all` moves every open and seen notice to Done (snoozed ones
+ * stay). Optimistic: Open empties and the count drops to 0 before the server answers; a failure puts every cached list
+ * and the count back and toasts "Couldn't clear your notices. Try again." (or the offline sentence). Success toasts
+ * the number the server moved ("Moved 3 notices to Done"), never the number this page had loaded. Every outcome
+ * refreshes the lists.
+ */
+export function useClearAllNotices() {
+  const qc = useQueryClient();
+  return useMutation<NoticeClearAllResult, unknown, void, { snapshot: Snapshot }>({
+    mutationFn: () => api.post("/api/v1/me/notices/clear-all", { schema: NoticeClearAllResult }),
+    onMutate: async () => {
+      await qc.cancelQueries({ queryKey: noticeKeys.all });
+      const snapshot = qc.getQueriesData({ queryKey: noticeKeys.all }) as Snapshot;
+      qc.setQueryData<NoticePages>(noticeKeys.tab("open"), (data) =>
+        data ? { pages: [{ items: [], nextCursor: null }], pageParams: [null] } : data,
+      );
+      qc.setQueryData<NoticeCount>(noticeKeys.count, (c) => (c ? { unseen: 0 } : c));
+      return { snapshot };
+    },
+    onError: (err, _vars, context) => {
+      for (const [key, data] of context?.snapshot ?? []) qc.setQueryData(key, data);
+      toast.error(noticeErrorText(err, "Couldn't clear your notices. Try again."));
+    },
+    onSuccess: ({ count }) => {
+      toast(count === 1 ? "Moved 1 notice to Done" : `Moved ${count} notices to Done`);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: noticeKeys.all }),
+  });
+}
+
 // ---------------------------------------------------------------- mute (D-07; UI-SPEC § 6.4)
 
 /** `mutedKinds` of the cached settings with `kind` added or removed (only a mutable kind is ever listed). */
@@ -428,6 +463,79 @@ export async function unmuteNoticeKind(qc: QueryClient, kind: NoticeKind): Promi
   } finally {
     void qc.invalidateQueries({ queryKey: noticeKeys.preferences });
   }
+}
+
+// ---------------------------------------------------------------- notice settings (D-08; UI-SPEC § 6.6)
+
+/**
+ * The person's notice settings (`GET /me/notice-preferences`): the daily summary's switch and time, the muted kinds and
+ * the zone the summary runs in. Read fresh each time the settings sheet opens (its content mounts with it).
+ */
+export function useNoticePreferences() {
+  return useQuery({
+    queryKey: noticeKeys.preferences,
+    queryFn: ({ signal }) => api.get("/api/v1/me/notice-preferences", { schema: NoticePreferences, signal }),
+    retry: noRetryOn4xx,
+    staleTime: 30_000,
+    refetchOnMount: "always",
+  });
+}
+
+/** The toast after a saved settings change (UI-SPEC § 6.6): the summary's switch, else its new time. */
+function preferencesSavedText(update: NoticePreferencesUpdate): string {
+  if (update.digestEnabled !== undefined)
+    return update.digestEnabled ? "Daily summary on" : "Daily summary off";
+  return `Daily summary at ${update.digestTime}`;
+}
+
+/**
+ * Save one settings change at once (D-08; UI-SPEC § 6.6, no Save button): `PUT /me/notice-preferences` with the
+ * switch or the time, optimistic on the cached settings. The answer (the whole settings) replaces the cache and toasts
+ * "Daily summary on" / "Daily summary off" / "Daily summary at {09:00}"; a failure puts the settings back and toasts
+ * "Couldn't save your notice settings." (or the offline sentence). Mutes have their own routes.
+ */
+export function useUpdateNoticePreferences() {
+  const qc = useQueryClient();
+  return useMutation<
+    NoticePreferences,
+    unknown,
+    NoticePreferencesUpdate,
+    { before: NoticePreferences | undefined }
+  >({
+    mutationFn: (update) => {
+      const body: NoticePreferencesUpdate = update;
+      return api.put("/api/v1/me/notice-preferences", { body, schema: NoticePreferences });
+    },
+    onMutate: async (update) => {
+      await qc.cancelQueries({ queryKey: noticeKeys.preferences });
+      const before = qc.getQueryData<NoticePreferences>(noticeKeys.preferences);
+      if (before) qc.setQueryData<NoticePreferences>(noticeKeys.preferences, { ...before, ...update });
+      return { before };
+    },
+    onError: (err, _update, context) => {
+      if (context?.before) qc.setQueryData(noticeKeys.preferences, context.before);
+      toast.error(noticeErrorText(err, "Couldn't save your notice settings."));
+      void qc.invalidateQueries({ queryKey: noticeKeys.preferences });
+    },
+    onSuccess: (saved, update) => {
+      qc.setQueryData(noticeKeys.preferences, saved);
+      toast(preferencesSavedText(update));
+    },
+  });
+}
+
+/**
+ * The settings sheet's Unmute (D-07, D-08; UI-SPEC § 6.6): `unmuteNoticeKind` (optimistic: the row leaves at once; a
+ * failure brings it back with "Couldn't unmute “{label}”. Try again.") and, once the server agrees, "Unmuted “{label}”.".
+ */
+export function useUnmuteNoticeKind() {
+  const qc = useQueryClient();
+  return useMutation<void, unknown, NoticeKind>({
+    mutationFn: (kind) => unmuteNoticeKind(qc, kind),
+    onSuccess: (_saved, kind) => {
+      toast(`Unmuted “${NOTICE_KINDS[kind].label}”.`);
+    },
+  });
 }
 
 /**
