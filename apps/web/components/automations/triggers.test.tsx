@@ -10,7 +10,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { automationKeys } from "@/lib/automation-queries";
+import { ApiRequestError } from "@/lib/api";
+import { automationErrorText, automationKeys, runReasonSentence } from "@/lib/automation-queries";
 import {
   curlExample,
   deliveryView,
@@ -31,6 +32,7 @@ import {
   secretSetText,
   triggerKeys,
 } from "@/lib/automation-trigger-queries";
+import { botKeys } from "@/lib/bots-queries";
 import { keychainKeys } from "@/lib/keychain-queries";
 import { boardDateLineOf, createRequestOf, editorSectionsOf, triggerOf } from "./automation-editor-sheet";
 import {
@@ -45,6 +47,8 @@ import {
 } from "./board-date-fields";
 import { InboundMapping } from "./inbound-mapping";
 import { MailboxPanel } from "./mailbox-panel";
+import { MODEL_DEFAULT, ModelField, modelFieldStateOf, modelOf, modelOptionsOf } from "./model-field";
+import { EMPTY_TARGET, TargetPicker } from "./target-picker";
 import { TriggerStep } from "./trigger-step";
 import { WebhookEndpointPanel } from "./webhook-endpoint-panel";
 import { WhenKind } from "./when-kind";
@@ -908,5 +912,244 @@ describe("Before a date on a board's date field (07.24 D-17, D-27, D-34; UI-SPEC
       }),
     ).toBe(null);
     expect(boardDateTargetOf(value({ boardId: "" }))).toBe(null);
+  });
+});
+
+// ---------------------------------------------------------------- 07.24-38: Model per automation (D-15, D-24)
+
+describe("Model per automation, only where the API takes one (07.24 D-15, D-24; UI-SPEC § 8.3)", () => {
+  const BOT = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e80";
+  const MADRID = "Europe/Madrid";
+  const MOCK1 = { provider: "mock", modelId: "mock-1", label: "Mock model (E2E)", isDefault: true } as const;
+  const MOCK2 = {
+    provider: "openai-compatible",
+    modelId: "mock-2",
+    label: "Mock 2",
+    isDefault: false,
+  } as const;
+  const CATALOG = [MOCK1, MOCK2];
+  const CHOSEN = { provider: "openai-compatible", modelId: "mock-2" };
+  const GONE = { provider: "openai-compatible", modelId: "gone-9" };
+  const BOT_MODEL = { provider: "mock", modelId: "mock-1" };
+  const NEW_CHAT_REASON = "Not with a model of its own: each run needs its own chat.";
+  const NOTE = "A model of its own needs its own chat, so each run opens a new chat.";
+  const modelField = (props: Partial<Parameters<typeof ModelField>[0]> = {}) =>
+    render(
+      <ModelField
+        value={null}
+        onChange={() => undefined}
+        bot={{ personal: true, model: BOT_MODEL }}
+        saved={null}
+        targetKind="dm"
+        {...props}
+      />,
+      (qc) => qc.setQueryData(botKeys.models, { models: CATALOG }),
+    );
+  const sections = (i: Partial<Parameters<typeof editorSectionsOf>[0]>) =>
+    editorSectionsOf({
+      action: "agent_turn",
+      personal: true,
+      triggerKind: "schedule",
+      whenKind: "repeats",
+      targetKind: "dm",
+      ...i,
+    });
+  const request = (i: Partial<Parameters<typeof createRequestOf>[0]>) =>
+    createRequestOf({
+      name: "Morning summary",
+      agentId: BOT,
+      instructions: "Summarise my inbox.",
+      action: "agent_turn",
+      reminderNote: "",
+      trigger: { kind: "schedule", schedule: { cron: "0 8 * * 1-5", timeZone: MADRID } },
+      target: { kind: "dm" },
+      maxRunsPerDay: 1,
+      inbound: null,
+      fromApprovalId: null,
+      personal: true,
+      dmDelivery: "new_chat",
+      ...i,
+    });
+
+  it("with the flag off there is no Model section anywhere and no request carries a model", () => {
+    for (const personal of [true, false])
+      for (const action of ["agent_turn", "reminder"] as const)
+        for (const whenKind of ["once", "repeats", "board_date"] as const)
+          for (const targetKind of ["dm", "channel", "board"])
+            expect(
+              sections({ personal, action, whenKind, targetKind, modelPerAutomation: false }),
+            ).not.toContain("model");
+    expect(sections({})).not.toContain("model");
+    expect(request({ model: CHOSEN, modelPerAutomation: false })).not.toHaveProperty("model");
+    expect(request({ model: CHOSEN })).not.toHaveProperty("model");
+  });
+
+  it("with the flag on, Model follows Deliver to for a personal agent's run into its chats, and nowhere else", () => {
+    expect(sections({ modelPerAutomation: true })).toEqual([
+      "action",
+      "basics",
+      "when",
+      "deliver",
+      "model",
+      "escalation",
+      "run_as",
+      "limits",
+    ]);
+    // The API takes a model only on a personal agent's DM delivered as a new chat (400 model_needs_new_chat).
+    expect(sections({ modelPerAutomation: true, personal: false, targetKind: "channel" })).not.toContain(
+      "model",
+    );
+    expect(sections({ modelPerAutomation: true, action: "reminder" })).not.toContain("model");
+    expect(sections({ modelPerAutomation: true, whenKind: "board_date" })).not.toContain("model");
+    expect(sections({ modelPerAutomation: true, triggerKind: "webhook" })).not.toContain("model");
+    expect(sections({ modelPerAutomation: true, whenKind: "once" })).toContain("model");
+  });
+
+  it("ModelField: the agent's model first (team bots: the bot's), then the catalog; a choice is sent as provider and id", () => {
+    const html = modelField();
+    expect(html).toContain('data-testid="automation-model"');
+    const t = text(html);
+    expect(t).toContain("The agent's model");
+    expect(t).toContain(
+      "Runs use this model only. If it stops being allowed, the run is skipped and you get a notice.",
+    );
+    expect(t).not.toContain(NOTE);
+    const options = modelOptionsOf({ catalog: CATALOG, saved: null, personal: true, botModel: BOT_MODEL });
+    expect(options.map((o) => o.label)).toEqual(["The agent's model", "Mock model (E2E)", "Mock 2"]);
+    expect(options[0]?.caption).toBe("Mock model (E2E) · Mock");
+    expect(modelOptionsOf({ catalog: CATALOG, saved: null, personal: false, botModel: null })[0]?.label).toBe(
+      "The bot's model",
+    );
+    expect(text(modelField({ bot: { personal: false, model: BOT_MODEL }, targetKind: "channel" }))).toContain(
+      "The bot's model",
+    );
+    expect(modelOf(options[2]?.value ?? "")).toStrictEqual(CHOSEN);
+    expect(modelOf(MODEL_DEFAULT)).toBe(null);
+
+    const chosen = request({ model: CHOSEN, modelPerAutomation: true });
+    expect(chosen).toMatchObject({ model: CHOSEN, dmDelivery: "new_chat", target: { kind: "dm" } });
+    expect(request({ model: null, modelPerAutomation: true })).not.toHaveProperty("model");
+    // Never for a reminder, a team bot or another target, whatever the form holds.
+    expect(request({ model: CHOSEN, modelPerAutomation: true, action: "reminder" })).not.toHaveProperty(
+      "model",
+    );
+    expect(
+      request({
+        model: CHOSEN,
+        modelPerAutomation: true,
+        personal: false,
+        target: { kind: "channel", conversationId: BOT },
+      }),
+    ).not.toHaveProperty("model");
+  });
+
+  it("a model of its own forces A new chat each run on DM targets only, with the reason and the note", () => {
+    expect(modelFieldStateOf({ model: CHOSEN, targetKind: "dm" })).toMatchObject({
+      forcedNewChat: NEW_CHAT_REASON,
+      note: NOTE,
+    });
+    expect(modelFieldStateOf({ model: null, targetKind: "dm" })).toMatchObject({
+      forcedNewChat: null,
+      note: null,
+    });
+    expect(modelFieldStateOf({ model: CHOSEN, targetKind: "channel" })).toMatchObject({
+      forcedNewChat: null,
+      note: null,
+    });
+    // Before a date, each card already opens its own chat (D-34): nothing to force.
+    expect(modelFieldStateOf({ model: CHOSEN, targetKind: "dm", whenKind: "board_date" })).toMatchObject({
+      forcedNewChat: null,
+      note: null,
+    });
+
+    const picker = render(
+      <TargetPicker
+        agent={{ id: BOT, displayName: "Nova", personal: true }}
+        value={{ ...EMPTY_TARGET, kind: "dm" }}
+        onChange={() => undefined}
+        errors={{}}
+        dmDelivery="same"
+        onDmDeliveryChange={() => undefined}
+        forcedNewChat={NEW_CHAT_REASON}
+      />,
+    );
+    const card = (v: string) =>
+      new RegExp(`<label[^>]*data-value="${v}"[\\s\\S]*?</label>`).exec(picker)?.[0] ?? "";
+    expect(card("new_chat")).toMatch(/<input[^>]*checked/);
+    expect(card("same")).toMatch(/<input[^>]*disabled/);
+    expect(card("same")).not.toMatch(/<input[^>]*checked/);
+    expect(text(card("same"))).toBe(`Always the same chat ${NEW_CHAT_REASON}`);
+    expect(text(modelField({ value: CHOSEN }))).toContain(NOTE);
+    expect(text(modelField({ value: CHOSEN, targetKind: "channel" }))).not.toContain(NOTE);
+
+    // Without a model, the choice is the person's, as before.
+    const free = render(
+      <TargetPicker
+        agent={{ id: BOT, displayName: "Nova", personal: true }}
+        value={{ ...EMPTY_TARGET, kind: "dm" }}
+        onChange={() => undefined}
+        errors={{}}
+        dmDelivery="same"
+        onDmDeliveryChange={() => undefined}
+      />,
+    );
+    expect(free).not.toContain(NEW_CHAT_REASON);
+    const freeGroup =
+      /<fieldset[^>]*data-testid="target-dm-delivery"[\s\S]*?<\/fieldset>/.exec(free)?.[0] ?? "";
+    expect(freeGroup).toContain('data-value="same"');
+    expect(freeGroup).not.toMatch(/<input[^>]*disabled/);
+  });
+
+  it("a saved model no longer allowed stays shown with (no longer allowed) and the field error", () => {
+    const html = modelField({ value: GONE, saved: GONE });
+    const t = text(html);
+    expect(t).toContain("gone-9 (no longer allowed)");
+    expect(t).toContain("Pick another model or use the agent's model.");
+    expect(html).toMatch(/role="alert"[^>]*>Pick another model or use the agent(&#x27;|')s model\./);
+    expect(
+      modelOptionsOf({ catalog: CATALOG, saved: GONE, personal: true, botModel: BOT_MODEL }).map(
+        (o) => o.label,
+      ),
+    ).toEqual(["The agent's model", "Mock model (E2E)", "Mock 2", "gone-9 (no longer allowed)"]);
+    expect(
+      modelFieldStateOf({ model: GONE, targetKind: "dm", catalog: CATALOG, personal: false }),
+    ).toMatchObject({
+      notAllowed: true,
+      error: "Pick another model or use the bot's model.",
+    });
+    expect(
+      modelFieldStateOf({ model: CHOSEN, targetKind: "dm", catalog: CATALOG, personal: true }),
+    ).toMatchObject({
+      notAllowed: false,
+      error: null,
+    });
+    // While the catalog loads nothing is judged.
+    expect(modelFieldStateOf({ model: GONE, targetKind: "dm", personal: true })).toMatchObject({
+      notAllowed: false,
+      error: null,
+    });
+  });
+
+  it("run reasons and save refusals about the model, in words", () => {
+    const ctx = { bot: "Nova", conversation: "Inspections", maxRunsPerDay: 3 };
+    expect(runReasonSentence("model_not_allowed", ctx)).toBe(
+      "Last run skipped: its model is no longer allowed. Edit it to pick another.",
+    );
+    expect(runReasonSentence("missed", ctx)).toBe("Missed while the server was down.");
+    expect(runReasonSentence("board_not_readable", ctx)).toBe("You can no longer read Inspections.");
+    expect(runReasonSentence("runs_per_day", ctx)).toBe("This automation reached its 3 runs for today.");
+    const refusal = (code: string) =>
+      automationErrorText(new ApiRequestError(400, code, "x"), { bot: "Nova", conversation: "your DM" });
+    expect(refusal("model_not_allowed")).toBe("Pick another model or use the agent's model.");
+    expect(refusal("model_needs_new_chat")).toBe(
+      "A model of its own needs its own chat. Choose A new chat each run, or use the agent's model.",
+    );
+    expect(refusal("model_per_automation_off")).toBe(
+      "This workspace doesn't offer a model per automation. Use the agent's model.",
+    );
+    expect(refusal("board_not_readable")).toBe("You can't read that board. Pick a board you can open.");
+    expect(refusal("board_date_field_unknown")).toBe(
+      "That board has no such date field. Pick one of its date fields.",
+    );
   });
 });
