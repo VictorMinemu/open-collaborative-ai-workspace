@@ -3,20 +3,37 @@ import {
   Notice,
   NoticeClearAllResult,
   NoticeCount,
+  NoticeKind,
   NoticeList,
+  NoticeMuteRequest,
+  NoticePreferences,
+  NoticePreferencesUpdate,
   NoticeStateUpdate,
   NoticeTab,
 } from "@ocw/contracts";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
-import { clearAll, countUnseen, getNotice, listNotices, updateState } from "./service";
+import {
+  clearAll,
+  countUnseen,
+  getNotice,
+  getPreferences,
+  listNotices,
+  muteKind,
+  unmuteKind,
+  updatePreferences,
+  updateState,
+} from "./service";
 
 /** `GET /me/notices`: a tab (Open by default) and the opaque cursor of the previous page. */
 const NoticeListQuery = z.strictObject({
   tab: NoticeTab.default("open"),
   cursor: z.string().min(1).max(200).optional(),
 });
+
+/** `DELETE /me/notice-mutes/:kind`: any kind parses (an unknown one is 400); the service answers 409 for the others. */
+const NoticeKindParams = z.strictObject({ kind: NoticeKind });
 
 /**
  * Phase 07.24 (D-05, D-07, D-09; UI-SPEC R6): the person's own notices, `/me/*` routes for a signed-in member only (bots
@@ -83,5 +100,51 @@ export function registerNoticeRoutes(app: App, core: Core): void {
         markDecided(req);
         return updateState(tx, core, authOf(req).userId, req.params.id, req.body);
       }),
+  );
+
+  // Preferences (D-08, D-32): the digest's on/off and time, the muted kinds and the zone the digest runs in.
+  app.get(
+    "/me/notice-preferences",
+    { ...user, schema: { tags, response: { 200: NoticePreferences } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        markDecided(req);
+        return getPreferences(tx, authOf(req).userId);
+      });
+    },
+  );
+
+  app.put(
+    "/me/notice-preferences",
+    { ...user, schema: { tags, body: NoticePreferencesUpdate, response: { 200: NoticePreferences } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        markDecided(req);
+        return updatePreferences(tx, core, authOf(req).userId, req.body);
+      });
+    },
+  );
+
+  // Mute this kind (D-07): per person × kind; 409 `notice_kind_not_mutable` for reminders, security kinds, the summary.
+  app.post("/me/notice-mutes", { ...user, schema: { tags, body: NoticeMuteRequest } }, async (req, reply) => {
+    await core.db.withTenant(tenant(req), async (tx) => {
+      markDecided(req);
+      await muteKind(tx, core, authOf(req).userId, req.body.kind);
+    });
+    return reply.code(204).send();
+  });
+
+  app.delete(
+    "/me/notice-mutes/:kind",
+    { ...user, schema: { tags, params: NoticeKindParams } },
+    async (req, reply) => {
+      await core.db.withTenant(tenant(req), async (tx) => {
+        markDecided(req);
+        await unmuteKind(tx, core, authOf(req).userId, req.params.kind);
+      });
+      return reply.code(204).send();
+    },
   );
 }

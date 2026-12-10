@@ -1,21 +1,27 @@
 import {
   EventTypes,
+  MUTABLE_NOTICE_KINDS,
+  MutableNoticeKind,
   NOTICE_LIMITS,
   type Notice,
   type NoticeClearAllResult,
   type NoticeCount,
+  type NoticeKind,
   type NoticeLink,
   type NoticeList,
+  type NoticePreferences,
+  type NoticePreferencesUpdate,
   type NoticeStateUpdate,
   type NoticesClearedEvent,
   type NoticeTab,
   type NoticeUpdatedEvent,
 } from "@ocw/contracts";
-import { notices, type Tx } from "@ocw/db";
+import { noticeMutes, notices, personPreferences, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, count, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
-import { badRequest, notFound } from "../../lib/errors";
+import { badRequest, conflict, notFound } from "../../lib/errors";
+import { personTimeZone } from "../identity";
 
 /**
  * Phase 07.24 (D-05, D-07, D-09): a person's own notices. Every query here runs in the person's tenant transaction AND
@@ -275,4 +281,145 @@ export async function clearAll(
     metadata: { count },
   });
   return { count };
+}
+
+// ---------------------------------------------------------------- preferences and mutes (D-07, D-08, D-09)
+
+/** The digest time when the person never chose one (the column's default, UI-SPEC § 6). */
+const DEFAULT_DIGEST_TIME = "09:00";
+
+/** The digest settings stored for `userId`, the defaults when there is no row yet. */
+async function digestSettings(
+  tx: Tx,
+  userId: string,
+): Promise<{ digestEnabled: boolean; digestTime: string }> {
+  const [row] = await tx
+    .select({ digestEnabled: personPreferences.digestEnabled, digestTime: personPreferences.digestTime })
+    .from(personPreferences)
+    .where(eq(personPreferences.userId, userId))
+    .limit(1);
+  return { digestEnabled: row?.digestEnabled ?? false, digestTime: row?.digestTime ?? DEFAULT_DIGEST_TIME };
+}
+
+/**
+ * `GET /me/notice-preferences` (D-07, D-08, D-32): `userId`'s digest settings (off and 09:00 until she changes them),
+ * her muted kinds in `NoticeKind` order, and the zone the digest runs in (read through identity's one read path; null
+ * until the web sets it). Filtered by `user_id`; the owner backstop policies are the second line.
+ */
+export async function getPreferences(tx: Tx, userId: string): Promise<NoticePreferences> {
+  const settings = await digestSettings(tx, userId);
+  const rows = await tx
+    .select({ kind: noticeMutes.kind })
+    .from(noticeMutes)
+    .where(eq(noticeMutes.userId, userId));
+  const muted = new Set<string>(rows.map((r) => r.kind));
+  return {
+    ...settings,
+    mutedKinds: MUTABLE_NOTICE_KINDS.filter((kind) => muted.has(kind)),
+    timeZone: await personTimeZone(tx, userId),
+  };
+}
+
+/**
+ * `PUT /me/notice-preferences` (D-08, D-09): changes only the digest's on/off and time, creating the person's row when
+ * she has none (the zone and the last digest date keep their values: they are never part of this write). A change is
+ * audited as `notice.digest_settings_updated` with the resulting on/off only, never the time or the zone; a PUT that
+ * changes nothing writes and records nothing. Answers the preferences as `GET` does.
+ */
+export async function updatePreferences(
+  tx: Tx,
+  deps: Pick<Core, "audit">,
+  userId: string,
+  update: NoticePreferencesUpdate,
+): Promise<NoticePreferences> {
+  const before = await digestSettings(tx, userId);
+  const next = {
+    digestEnabled: update.digestEnabled ?? before.digestEnabled,
+    digestTime: update.digestTime ?? before.digestTime,
+  };
+  if (next.digestEnabled !== before.digestEnabled || next.digestTime !== before.digestTime) {
+    const { organizationId } = tenantOf(tx);
+    const updatedAt = new Date().toISOString();
+    await tx
+      .insert(personPreferences)
+      .values({ organizationId, userId, ...next, updatedAt })
+      .onConflictDoUpdate({
+        target: [personPreferences.organizationId, personPreferences.userId],
+        set: { ...next, updatedAt },
+      });
+    await deps.audit.record(tx, {
+      action: "notice.digest_settings_updated",
+      actorKind: "user",
+      actorId: userId,
+      userId,
+      resourceType: "notice",
+      resourceId: null,
+      metadata: { digestEnabled: next.digestEnabled },
+    });
+  }
+  return getPreferences(tx, userId);
+}
+
+/** `kind` when the person may mute it; 409 `notice_kind_not_mutable` for a reminder, a security kind or the summary. */
+function mutableKind(kind: NoticeKind): MutableNoticeKind {
+  const parsed = MutableNoticeKind.safeParse(kind);
+  if (!parsed.success) {
+    throw conflict("Notices of this kind can't be muted", "notice_kind_not_mutable");
+  }
+  return parsed.data;
+}
+
+/**
+ * `POST /me/notice-mutes` (D-07, D-09; T-0724-29-E): from now on no notice of `kind` is created for `userId`
+ * (`app.insert_notice` consults the mutes, for mutable kinds only). Kinds outside `MUTABLE_NOTICE_KINDS` are 409 here,
+ * refused by `notice_mutes_kind_check` in the database and ignored by the insert function. Muting again changes nothing
+ * and records nothing; a new mute is audited `notice.muted { kind }`. Existing notices stay.
+ */
+export async function muteKind(
+  tx: Tx,
+  deps: Pick<Core, "audit">,
+  userId: string,
+  kind: NoticeKind,
+): Promise<void> {
+  const mutable = mutableKind(kind);
+  const { organizationId } = tenantOf(tx);
+  const added = await tx
+    .insert(noticeMutes)
+    .values({ organizationId, userId, kind: mutable })
+    .onConflictDoNothing()
+    .returning({ kind: noticeMutes.kind });
+  if (added.length === 0) return;
+  await deps.audit.record(tx, {
+    action: "notice.muted",
+    actorKind: "user",
+    actorId: userId,
+    userId,
+    resourceType: "notice",
+    resourceId: null,
+    metadata: { kind: mutable },
+  });
+}
+
+/** `DELETE /me/notice-mutes/:kind` (D-07, D-09): notices of `kind` reach `userId` again; audited `notice.unmuted`. */
+export async function unmuteKind(
+  tx: Tx,
+  deps: Pick<Core, "audit">,
+  userId: string,
+  kind: NoticeKind,
+): Promise<void> {
+  const mutable = mutableKind(kind);
+  const removed = await tx
+    .delete(noticeMutes)
+    .where(and(eq(noticeMutes.userId, userId), eq(noticeMutes.kind, mutable)))
+    .returning({ kind: noticeMutes.kind });
+  if (removed.length === 0) return;
+  await deps.audit.record(tx, {
+    action: "notice.unmuted",
+    actorKind: "user",
+    actorId: userId,
+    userId,
+    resourceType: "notice",
+    resourceId: null,
+    metadata: { kind: mutable },
+  });
 }
