@@ -15,26 +15,41 @@ import {
   AutomationRun,
   AutomationRunUpdatedEvent,
   AutomationSchedule,
+  AutomationScheduleKind,
   AutomationTarget,
   AutomationTargetOptions,
   AutomationUpdatedEvent,
+  BOARD_DATE_CARDS_PER_RUN,
+  BOARD_DATE_OFFSET_MAX,
+  BoardDateSchedule,
   CreateAutomationRequest,
   CreateAutomationResponse,
+  CronSchedule,
   DigestPreview,
   DigestSaveRequest,
   DigestSettings,
   DigestTestResponse,
   DigestView,
   digestCron,
+  isCronSchedule,
   JsonPointer,
   Mailbox,
   MailboxConfigInput,
   MailboxTestRequest,
   MailboxTestResult,
+  ONCE_MAX_DAYS,
+  ONCE_MIN_LEAD_MINUTES,
+  ONCE_MISSED_HOURS,
+  OnceSchedule,
+  onceInstant,
+  REMINDER_CAP_PER_BOT,
+  REMINDER_NOTE_MAX,
   RotateWebhookSecretResponse,
   resolveJsonPointer,
+  SchedulePreviewRequest,
   SchedulePreviewResponse,
   scheduleSummary,
+  scheduleTimeCheck,
   UpdateAutomationRequest,
   WebhookEndpoint,
 } from "./automations";
@@ -886,5 +901,164 @@ describe("delivery into agent chats (07.23 D-03, D-15, R12)", () => {
     expect(Automation.parse({ ...view, dmDelivery: "new_chat" }).dmDelivery).toBe("new_chat");
     expect(Automation.safeParse({ ...view, dmDelivery: "maybe" }).success).toBe(false);
     expect(Automation.parse(view).dmDelivery).toBeUndefined();
+  });
+});
+
+describe("run once, end date and board date schedules (07.24 D-13, D-14, D-17, D-26, D-27)", () => {
+  const MADRID = "Europe/Madrid";
+  // 2026-12-10 10:00 in Madrid (CET, UTC+1).
+  const now = new Date("2026-12-10T09:00:00.000Z");
+  const once = (runAt: string) => ({ kind: "once", runAt, timeZone: MADRID }) as const;
+
+  it("the limits are the phase's constants", () => {
+    expect(AutomationScheduleKind.options).toEqual(["cron", "once", "board_date"]);
+    expect(REMINDER_CAP_PER_BOT).toBe(100);
+    expect(ONCE_MIN_LEAD_MINUTES).toBe(5);
+    expect(ONCE_MAX_DAYS).toBe(365);
+    expect(ONCE_MISSED_HOURS).toBe(6);
+    expect(BOARD_DATE_OFFSET_MAX).toBe(60);
+    expect(BOARD_DATE_CARDS_PER_RUN).toBe(50);
+    expect(REMINDER_NOTE_MAX).toBe(500);
+    for (const code of [
+      "once_too_soon",
+      "once_too_far",
+      "ends_before_first_run",
+      "reminder_cap",
+      "reminder_not_allowed",
+      "model_not_allowed",
+      "model_needs_new_chat",
+      "model_per_automation_off",
+      "board_not_readable",
+      "board_date_field_unknown",
+      "automation_ended",
+    ]) {
+      expect(AutomationErrorCode.options, code).toContain(code);
+    }
+  });
+
+  it("a cron schedule without kind still parses as cron", () => {
+    const old = AutomationSchedule.parse({ cron: "0 9 * * 1", timeZone: MADRID });
+    expect(old).toEqual({ cron: "0 9 * * 1", timeZone: MADRID });
+    expect(isCronSchedule(old)).toBe(true);
+    const tagged = AutomationSchedule.parse({ kind: "cron", cron: "0 9 * * 1", timeZone: MADRID });
+    expect(isCronSchedule(tagged)).toBe(true);
+    expect(isCronSchedule(AutomationSchedule.parse(once("2026-12-11T09:00")))).toBe(false);
+    // The preview stays cron-only; an end date travels with a cron schedule.
+    expect(SchedulePreviewRequest.safeParse(once("2026-12-11T09:00")).success).toBe(false);
+    expect(CronSchedule.parse({ cron: "0 9 * * 1", timeZone: MADRID, endsOn: "2027-01-31" }).endsOn).toBe(
+      "2027-01-31",
+    );
+    expect(
+      CronSchedule.safeParse({ cron: "0 9 * * 1", timeZone: MADRID, endsOn: "2027-02-30" }).success,
+    ).toBe(false);
+    expect(
+      CronSchedule.safeParse({ cron: "0 9 * * 1", timeZone: MADRID, endsOn: "31/01/2027" }).success,
+    ).toBe(false);
+  });
+
+  it("a once is a local YYYY-MM-DDTHH:mm in a known zone, never free text", () => {
+    expect(OnceSchedule.parse(once("2026-12-11T09:00"))).toEqual(once("2026-12-11T09:00"));
+    for (const runAt of [
+      "tuesday 9",
+      "2026-02-30T09:00",
+      "2026-12-11T24:00",
+      "2026-12-11T09:60",
+      "2026-12-11 09:00",
+      "2026-12-11T09:00:00",
+      "2026-12-11T09:00Z",
+      "",
+    ]) {
+      expect(AutomationSchedule.safeParse(once(runAt)).success, runAt).toBe(false);
+    }
+    expect(
+      AutomationSchedule.safeParse({ ...once("2026-12-11T09:00"), timeZone: "Mars/Olympus" }).success,
+    ).toBe(false);
+    // Strict: no end date and no cron on a once.
+    expect(OnceSchedule.safeParse({ ...once("2026-12-11T09:00"), endsOn: "2026-12-12" }).success).toBe(false);
+    expect(AutomationSchedule.safeParse({ ...once("2026-12-11T09:00"), cron: "0 9 * * *" }).success).toBe(
+      false,
+    );
+  });
+
+  it("onceInstant turns a local wall time in a zone into one instant, DST included", () => {
+    expect(onceInstant("2026-12-10T09:00", MADRID).toISOString()).toBe("2026-12-10T08:00:00.000Z");
+    expect(onceInstant("2026-07-01T09:00", MADRID).toISOString()).toBe("2026-07-01T07:00:00.000Z");
+    expect(onceInstant("2026-12-10T09:00", "UTC").toISOString()).toBe("2026-12-10T09:00:00.000Z");
+    expect(onceInstant("2026-12-10T09:00", "America/New_York").toISOString()).toBe(
+      "2026-12-10T14:00:00.000Z",
+    );
+    // Spring forward: 02:00-02:59 does not exist on 2026-03-29 in Madrid; it moves to the first valid minute (03:00 CEST).
+    expect(onceInstant("2026-03-29T02:30", MADRID).toISOString()).toBe("2026-03-29T01:00:00.000Z");
+    // Fall back: 02:30 happens twice on 2026-10-25; the earlier one (CEST) wins.
+    expect(onceInstant("2026-10-25T02:30", MADRID).toISOString()).toBe("2026-10-25T00:30:00.000Z");
+    expect(() => onceInstant("tuesday 9", MADRID)).toThrow();
+    expect(() => onceInstant("2026-02-30T09:00", MADRID)).toThrow();
+  });
+
+  it("once at 4 min ahead refused once_too_soon", () => {
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2026-12-10T10:04")), now, null)).toBe("once_too_soon");
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2026-12-10T09:00")), now, null)).toBe("once_too_soon");
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2026-12-10T10:05")), now, null)).toBeNull();
+  });
+
+  it("once 366 days ahead refused once_too_far", () => {
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2027-12-11T10:00")), now, null)).toBe("once_too_far");
+    expect(scheduleTimeCheck(OnceSchedule.parse(once("2027-12-10T10:00")), now, null)).toBeNull();
+  });
+
+  it("endsOn before the first run refused ends_before_first_run", () => {
+    const daily = (endsOn?: string) =>
+      CronSchedule.parse({ cron: "0 9 * * *", timeZone: MADRID, ...(endsOn ? { endsOn } : {}) });
+    const tomorrowNine = new Date("2026-12-11T08:00:00.000Z");
+    // Yesterday in the schedule's zone.
+    expect(scheduleTimeCheck(daily("2026-12-09"), now, null)).toBe("ends_before_first_run");
+    // Today, but the first run is tomorrow.
+    expect(scheduleTimeCheck(daily("2026-12-10"), now, tomorrowNine)).toBe("ends_before_first_run");
+    // Inclusive: the first run's own day passes.
+    expect(scheduleTimeCheck(daily("2026-12-11"), now, tomorrowNine)).toBeNull();
+    expect(scheduleTimeCheck(daily(), now, tomorrowNine)).toBeNull();
+    // The day is read in the schedule's zone: 23:30Z on the 10th is already the 11th in Madrid.
+    expect(scheduleTimeCheck(daily("2026-12-10"), now, new Date("2026-12-10T23:30:00.000Z"))).toBe(
+      "ends_before_first_run",
+    );
+    const board = BoardDateSchedule.parse({
+      kind: "board_date",
+      fieldKey: "inspection_date",
+      offsetDays: 5,
+      time: "09:00",
+      timeZone: MADRID,
+      endsOn: "2026-12-09",
+    });
+    expect(scheduleTimeCheck(board, now, null)).toBe("ends_before_first_run");
+  });
+
+  it("board_date offset 61 refused", () => {
+    const base = {
+      kind: "board_date",
+      fieldKey: "inspection_date",
+      time: "09:00",
+      timeZone: MADRID,
+    } as const;
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 0 }).success).toBe(true);
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 60 }).success).toBe(true);
+    for (const offsetDays of [61, -1, 1.5]) {
+      expect(AutomationSchedule.safeParse({ ...base, offsetDays }).success, String(offsetDays)).toBe(false);
+    }
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 5, time: "8:00" }).success).toBe(false);
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 5, fieldKey: "" }).success).toBe(false);
+    expect(
+      AutomationSchedule.safeParse({ ...base, offsetDays: 5, fieldKey: "Inspection Date" }).success,
+    ).toBe(false);
+    expect(AutomationSchedule.safeParse({ ...base, offsetDays: 5, cron: "0 9 * * *" }).success).toBe(false);
+    expect(isCronSchedule(AutomationSchedule.parse({ ...base, offsetDays: 5 }))).toBe(false);
+  });
+
+  it("a schedule trigger carries any of the three kinds", () => {
+    const parsed = CreateAutomationRequest.parse({
+      ...weekly,
+      target: { kind: "dm" },
+      trigger: { kind: "schedule", schedule: once("2026-12-11T09:00") },
+    });
+    expect(parsed.trigger).toEqual({ kind: "schedule", schedule: once("2026-12-11T09:00") });
   });
 });

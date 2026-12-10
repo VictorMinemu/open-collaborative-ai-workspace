@@ -8,7 +8,7 @@ import {
   EscalationTargetView,
   FAN_OUT_LIMITS,
 } from "./automation-fan-out";
-import { BoardColumnCategory } from "./board";
+import { BoardColumnCategory, BoardFieldKey } from "./board";
 import { Id, IsoDateTime } from "./common";
 
 /**
@@ -49,6 +49,23 @@ export const AUTOMATION_LIMITS = {
   pointerMax: 200,
   cronMax: 100,
 } as const;
+
+// ---------------------------------------------------------------- 07.24 limits (D-13, D-14, D-16, D-17, D-23)
+
+/** Active reminders and one-offs per person per bot (D-23), counted under the `automations:cap:<user>` lock. */
+export const REMINDER_CAP_PER_BOT = 100;
+/** A run-once is at least this far ahead when it is saved (D-13). */
+export const ONCE_MIN_LEAD_MINUTES = 5;
+/** …and at most this far (D-13). */
+export const ONCE_MAX_DAYS = 365;
+/** A run-once missed by more than this (the server was down) ends as `missed` (D-26). */
+export const ONCE_MISSED_HOURS = 6;
+/** "N days before a date": N is 0 (on the day) to this (D-17). */
+export const BOARD_DATE_OFFSET_MAX = 60;
+/** Cards one "N days before a date" run acts on at most (D-17). */
+export const BOARD_DATE_CARDS_PER_RUN = 50;
+/** Characters of a reminder's note (plain text, shown in the notice, never audited; D-25). */
+export const REMINDER_NOTE_MAX = 500;
 
 // ---------------------------------------------------------------- closed vocabularies
 
@@ -129,6 +146,28 @@ export const AutomationErrorCode = z.enum([
   "escalation_not_allowed",
   /** 07.23 (D-15): `dmDelivery` was sent for an automation whose target is not the bot's DM. */
   "delivery_needs_dm",
+  /** 07.24 (D-13): a run-once less than `ONCE_MIN_LEAD_MINUTES` ahead. */
+  "once_too_soon",
+  /** 07.24 (D-13): a run-once more than `ONCE_MAX_DAYS` ahead. */
+  "once_too_far",
+  /** 07.24 (D-14): an end date before today, or before the first run (in the schedule's zone). */
+  "ends_before_first_run",
+  /** 07.24 (D-23): `REMINDER_CAP_PER_BOT` active reminders and one-offs for this person and bot. */
+  "reminder_cap",
+  /** 07.24 (D-16): a reminder where reminders are not served (a team bot, another trigger or target). */
+  "reminder_not_allowed",
+  /** 07.24 (D-15, D-24): the model is not in the bot's allowed catalog. */
+  "model_not_allowed",
+  /** 07.24 (D-24): a model of its own needs a DM target delivered as a new chat each run. */
+  "model_needs_new_chat",
+  /** 07.24 (D-24): the per-automation model is off on this server (`MODEL_PER_AUTOMATION_ENABLED`). */
+  "model_per_automation_off",
+  /** 07.24 (D-17): the creator can't read that board. */
+  "board_not_readable",
+  /** 07.24 (D-17): that board's record template has no date field with this key. */
+  "board_date_field_unknown",
+  /** 07.24 (D-26): the automation already ended (once, end date, missed or cancelled). */
+  "automation_ended",
 ]);
 export type AutomationErrorCode = z.infer<typeof AutomationErrorCode>;
 
@@ -232,8 +271,181 @@ export const AutomationTimeZone = z
   .refine(isKnownTimeZone, { message: "unknown time zone" });
 export type AutomationTimeZone = z.infer<typeof AutomationTimeZone>;
 
-export const AutomationSchedule = z.object({ cron: CronExpression, timeZone: AutomationTimeZone });
+/** `HH:MM`, 24-hour. */
+export const ClockTime = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:MM");
+export type ClockTime = z.infer<typeof ClockTime>;
+
+// 07.24 (D-13, D-14, D-17, D-18): every time travels as a local wall time plus an IANA zone, never as free text. The
+// server never parses natural language ("Tuesday at 9"): the model and the browser send `YYYY-MM-DDTHH:mm` (or a
+// `YYYY-MM-DD` day, or `HH:MM`) and the zone, and these helpers turn them into instants with `Intl` only.
+
+const LOCAL_DATE_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
+const LOCAL_DATE_TIME_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9])$/;
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+
+/** Whether year-month-day names a real calendar day (no 30 February). */
+function isCalendarDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const d = new Date(0);
+  d.setUTCFullYear(year, month - 1, day);
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+/** The wall time of a local `YYYY-MM-DDTHH:mm`, as if it were UTC (ms), or null when it is not one. */
+function wallOf(runAt: string): number | null {
+  const m = LOCAL_DATE_TIME_RE.exec(runAt);
+  if (!m) return null;
+  const [year, month, day, hour, minute] = m.slice(1).map(Number) as [number, number, number, number, number];
+  if (!isCalendarDay(year, month, day)) return null;
+  const d = new Date(0);
+  d.setUTCFullYear(year, month - 1, day);
+  d.setUTCHours(hour, minute, 0, 0);
+  return d.getTime();
+}
+
+const isLocalDate = (v: string) => {
+  const m = LOCAL_DATE_RE.exec(v);
+  return m !== null && isCalendarDay(Number(m[1]), Number(m[2]), Number(m[3]));
+};
+
+/** A local day, `YYYY-MM-DD` (an end date is inclusive, read in the schedule's zone). */
+const LocalDate = z
+  .string()
+  .regex(LOCAL_DATE_RE, "must be YYYY-MM-DD")
+  .refine(isLocalDate, { message: "must be a real date" });
+
+/** A local wall time, `YYYY-MM-DDTHH:mm` (no seconds, no offset: the zone travels beside it). */
+const LocalDateTime = z
+  .string()
+  .regex(LOCAL_DATE_TIME_RE, "must be YYYY-MM-DDTHH:mm")
+  .refine((v) => wallOf(v) !== null, { message: "must be a real date" });
+
+const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** The zone's wall clock at `instant` (ms), as if it were UTC (ms, whole seconds). */
+function zoneWall(instant: number, zone: string): number {
+  let f = zoneFormatters.get(zone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    zoneFormatters.set(zone, f);
+  }
+  const p: Record<string, number> = {};
+  for (const part of f.formatToParts(new Date(instant))) {
+    if (part.type !== "literal") p[part.type] = Number(part.value);
+  }
+  const d = new Date(0);
+  d.setUTCFullYear(p.year as number, (p.month as number) - 1, p.day as number);
+  d.setUTCHours((p.hour as number) % 24, p.minute as number, p.second as number, 0);
+  return d.getTime();
+}
+
+/** The local day (`YYYY-MM-DD`) of `instant` in `zone`. */
+function localDay(instant: Date, zone: string): string {
+  return new Date(zoneWall(instant.getTime(), zone)).toISOString().slice(0, 10);
+}
+
+/**
+ * The instant a local wall time `runAt` (`YYYY-MM-DDTHH:mm`) names in the IANA `timeZone`, DST included: a wall time
+ * that happens twice (fall back) takes the earlier instant; one that never happens (spring forward) moves forward to
+ * the first valid minute after the gap (02:30 on 2026-03-29 in Europe/Madrid → 03:00 CEST). Throws on anything that
+ * is not a real local date-time or a known zone (callers parse with `OnceSchedule` first).
+ */
+export function onceInstant(runAt: string, timeZone: string): Date {
+  const wall = wallOf(runAt);
+  if (wall === null) throw new Error("onceInstant: runAt must be a real YYYY-MM-DDTHH:mm");
+  if (!isKnownTimeZone(timeZone)) throw new Error("onceInstant: unknown time zone");
+  // The offsets in force a day either side cover any transition near this wall time.
+  const offsets = new Set([wall - DAY_MS, wall, wall + DAY_MS].map((t) => zoneWall(t, timeZone) - t));
+  const candidates = [...offsets].map((offset) => wall - offset);
+  const exact = candidates.filter((t) => zoneWall(t, timeZone) === wall);
+  if (exact.length > 0) return new Date(Math.min(...exact));
+  // In a gap: the wall clock jumps over `wall` between the two candidates; find the first minute at or past it.
+  let lo = Math.floor(Math.min(...candidates) / MINUTE_MS);
+  let hi = Math.ceil(Math.max(...candidates) / MINUTE_MS);
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (zoneWall(mid * MINUTE_MS, timeZone) >= wall) hi = mid;
+    else lo = mid;
+  }
+  return new Date(hi * MINUTE_MS);
+}
+
+export const AutomationScheduleKind = z.enum(["cron", "once", "board_date"]);
+export type AutomationScheduleKind = z.infer<typeof AutomationScheduleKind>;
+
+/**
+ * A repeating schedule: five cron fields in an IANA zone (P-07), optionally ending on a local day (inclusive, D-14).
+ * `kind` is optional so every 07.6 body (`{cron, timeZone}`) still parses as cron.
+ */
+export const CronSchedule = z.object({
+  kind: z.literal("cron").optional(),
+  cron: CronExpression,
+  timeZone: AutomationTimeZone,
+  endsOn: LocalDate.optional(),
+});
+export type CronSchedule = z.infer<typeof CronSchedule>;
+
+/** Run once at a local wall time in an IANA zone (D-13): `ONCE_MIN_LEAD_MINUTES` to `ONCE_MAX_DAYS` ahead. */
+export const OnceSchedule = z.strictObject({
+  kind: z.literal("once"),
+  runAt: LocalDateTime,
+  timeZone: AutomationTimeZone,
+});
+export type OnceSchedule = z.infer<typeof OnceSchedule>;
+
+/**
+ * "N days before a date" on a board (D-17, D-27): once a day at `time` in `timeZone`, the cards whose date field
+ * `fieldKey` is today + `offsetDays`. Optionally ending on a local day (inclusive).
+ */
+export const BoardDateSchedule = z.strictObject({
+  kind: z.literal("board_date"),
+  fieldKey: BoardFieldKey.min(1).max(64),
+  offsetDays: z.number().int().min(0).max(BOARD_DATE_OFFSET_MAX),
+  time: ClockTime,
+  timeZone: AutomationTimeZone,
+  endsOn: LocalDate.optional(),
+});
+export type BoardDateSchedule = z.infer<typeof BoardDateSchedule>;
+
+/** Cron last, so a body without `kind` is cron (07.6 compatibility). */
+export const AutomationSchedule = z.union([OnceSchedule, BoardDateSchedule, CronSchedule]);
 export type AutomationSchedule = z.infer<typeof AutomationSchedule>;
+
+export function isCronSchedule(s: AutomationSchedule): s is CronSchedule {
+  return s.kind === undefined || s.kind === "cron";
+}
+
+/**
+ * The time limits of a schedule at save, in its own zone (D-13, D-14): a once `ONCE_MIN_LEAD_MINUTES` to
+ * `ONCE_MAX_DAYS` ahead of `now`; an end date not before today and not before `firstRun`'s day (null = not known yet).
+ * The first failing code, or null. The cron's meaning and minimum interval are the API's `validateSchedule`.
+ */
+export function scheduleTimeCheck(
+  s: AutomationSchedule,
+  now: Date,
+  firstRun: Date | null,
+): Extract<AutomationErrorCode, "once_too_soon" | "once_too_far" | "ends_before_first_run"> | null {
+  if (s.kind === "once") {
+    const lead = onceInstant(s.runAt, s.timeZone).getTime() - now.getTime();
+    if (lead < ONCE_MIN_LEAD_MINUTES * MINUTE_MS) return "once_too_soon";
+    if (lead > ONCE_MAX_DAYS * DAY_MS) return "once_too_far";
+    return null;
+  }
+  if (s.endsOn === undefined) return null;
+  if (s.endsOn < localDay(now, s.timeZone)) return "ends_before_first_run";
+  if (firstRun && localDay(firstRun, s.timeZone) > s.endsOn) return "ends_before_first_run";
+  return null;
+}
 
 const WEEKDAY_PLURALS = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
 const MINUTE_RE = /^(?:[0-9]|[1-5][0-9])$/;
@@ -518,7 +730,8 @@ export const Automation = z.object({
   instructions: z.string().max(AUTOMATION_LIMITS.instructionsMax),
   trigger: z.object({
     kind: AutomationTriggerKind,
-    schedule: AutomationSchedule.nullable(),
+    /** The repeating (cron) schedule; null for a once or board-date schedule (07.24: see `schedule`) and other triggers. */
+    schedule: CronSchedule.nullable(),
     webhook: z.object({ publicId: WebhookPublicId, url: z.string().max(2048) }).nullable(),
     mailbox: Mailbox.nullable(),
   }),
@@ -635,8 +848,8 @@ export type AutomationRunList = z.infer<typeof AutomationRunList>;
 export const RunAutomationResponse = z.object({ runId: Id });
 export type RunAutomationResponse = z.infer<typeof RunAutomationResponse>;
 
-/** `POST /automations/schedule-preview` (R13): the same code path as save. */
-export const SchedulePreviewRequest = AutomationSchedule;
+/** `POST /automations/schedule-preview` (R13): the same code path as save; repeating (cron) schedules only. */
+export const SchedulePreviewRequest = CronSchedule;
 export type SchedulePreviewRequest = z.infer<typeof SchedulePreviewRequest>;
 
 export const SchedulePreviewResponse = z.discriminatedUnion("ok", [
@@ -655,10 +868,6 @@ export const Weekday = z.enum(["mon", "tue", "wed", "thu", "fri", "sat", "sun"])
 export type Weekday = z.infer<typeof Weekday>;
 
 const CRON_DAY: Record<Weekday, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
-
-/** `HH:MM`, 24-hour. */
-export const ClockTime = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:MM");
-export type ClockTime = z.infer<typeof ClockTime>;
 
 /**
  * The digest's cron, derived from its days and time (never typed by the person): `["mon","fri"], "08:30"` →
