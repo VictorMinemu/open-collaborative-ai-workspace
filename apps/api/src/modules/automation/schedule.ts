@@ -110,7 +110,7 @@ export function localWallTime(at: Date, zone: string): string {
 }
 
 /** The repeating grid of a cron or board-date schedule (a board-date trigger fires daily at its `time`). */
-function gridOf(s: Exclude<AutomationSchedule, { kind: "once" }>): CronSchedule {
+export function gridOf(s: Exclude<AutomationSchedule, { kind: "once" }>): CronSchedule {
   if (s.kind === "board_date") {
     const [hour, minute] = s.time.split(":").map(Number) as [number, number];
     return { cron: `${minute} ${hour} * * *`, timeZone: s.timeZone };

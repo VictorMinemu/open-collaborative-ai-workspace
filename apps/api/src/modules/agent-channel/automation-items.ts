@@ -28,7 +28,7 @@ import { and, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { findAgent } from "../agent";
-import { createConversationAccess } from "../chat";
+import { cardDateLine, createConversationAccess } from "../chat";
 import type { MemoryService } from "../memory";
 import { memberDirectory, type PermissionService } from "../organization";
 import { ACTIVE_STATES, loadBotProfile } from "../work-session";
@@ -53,7 +53,7 @@ import { buildMentionEvents } from "./mentions";
  *    event id is derived from the item (`eventId`, the 07.16 WR-09 construction); no event means the bot's daily limit
  *    (`agent_daily_limit`, its usual notice in the thread);
  * 4. the item travels only in `automationItem.item`, read from the root (a board card's title and description, a
- *    channel message's body), bounded; the row becomes `delivered` with the event id, the event is appended to
+ *    channel message's body; 07.24: a board-date item's text starts with its date line), bounded; the row becomes `delivered` with the event id, the event is appended to
  *    `cell:<org>` and `automation.item_delivered` audited with ids only (P1: never the title or the text).
  */
 
@@ -385,8 +385,19 @@ export async function deliverAutomationItem(
     .from(boardCards)
     .where(eq(boardCards.messageId, root.id))
     .limit(1);
+  // 07.24 (D-17, D-27): a board-date item is a person's existing card; its text starts with the date that woke the bot
+  // ("Inspection: 2026-12-15"), read from the card now (still outside content, still bounded below).
+  const dateLine =
+    card && a.scheduleKind === "board_date" && a.boardDateField
+      ? await cardDateLine(tx, { messageId: root.id, fieldKey: a.boardDateField })
+      : null;
   const itemView = card
-    ? { title: card.title.slice(0, FAN_OUT_LIMITS.titleMax), text: card.description }
+    ? {
+        title: card.title.slice(0, FAN_OUT_LIMITS.titleMax),
+        text: dateLine
+          ? `${dateLine.label}: ${dateLine.date}${card.description ? `\n\n${card.description}` : ""}`
+          : card.description,
+      }
     : { title: firstLine(root.body), text: root.body };
 
   const mention: AgentMention = {

@@ -39,6 +39,8 @@ const ACCESS_REASONS: ReadonlySet<AutomationRunReason> = new Set<AutomationRunRe
   "run_as_not_allowed",
   "bot_not_readable",
   "delivery_failed",
+  // 07.24 (D-17): the person lost the board of "N days before a date".
+  "board_not_readable",
 ]);
 
 export function outcomeOf(status: AutomationRunStatus, reason: AutomationRunReason | null): RunOutcome {
@@ -194,6 +196,8 @@ export async function decideAccess(
     agentId: a.agentId,
     userId: a.runAsUserId,
     target: targetOf(a),
+    // 07.24 (D-34): a board-date automation's board is its date source (a personal bot's only non-DM target).
+    boardDateSource: a.scheduleKind === "board_date",
   });
   if (!target.ok) return { ok: false, reason: TARGET_REASONS[target.code] };
   return { ok: true };

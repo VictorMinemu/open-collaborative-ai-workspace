@@ -12,6 +12,7 @@ import type {
   RunRow,
   SettledFireResult,
 } from "./actions";
+import { boardDateFire, decideBoardDate } from "./board-date";
 import {
   decideFire,
   localDate,
@@ -445,7 +446,11 @@ export async function fireRun(
         .where(eq(automations.id, run.automationId))
         .for("update");
       if (!a) return null;
-      const decision = await decideFire(tx, deps.perms, a, run, now);
+      // 07.24 (D-17, D-22): a board-date run re-decides its board's readability too, before any card is read.
+      const boardDate = a.scheduleKind === "board_date";
+      const decision = boardDate
+        ? await decideBoardDate(tx, { core, perms: deps.perms }, { automation: a, run, now })
+        : await decideFire(tx, deps.perms, a, run, now);
       if (!decision.ok) {
         await settleRun(core, tx, a, run, { status: "skipped", reason: decision.reason }, now);
         return null;
@@ -459,10 +464,17 @@ export async function fireRun(
         return null;
       }
       await tx.update(automations).set({ lastRunAt: sql`now()` }).where(eq(automations.id, a.id));
-      const handler = deps.service.actionKind(a.actionKind);
-      const result: FireResult = handler
-        ? await handler.fire(tx, { run, automation: a })
-        : { status: "failed", reason: "delivery_failed" };
+      // 07.24 (D-17, D-27): "N days before a date" acts on the board's due cards instead of the action kind's run.
+      const handler = boardDate ? null : deps.service.actionKind(a.actionKind);
+      const result: FireResult = boardDate
+        ? await boardDateFire(
+            tx,
+            { core, perms: deps.perms, service: deps.service },
+            { run, automation: a, now },
+          )
+        : handler
+          ? await handler.fire(tx, { run, automation: a })
+          : { status: "failed", reason: "delivery_failed" };
       if (result.status === "continue") return result.after;
       if (result.status === "skipped" || result.status === "failed") {
         await settleRun(core, tx, a, run, result);

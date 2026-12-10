@@ -270,7 +270,7 @@ describe("end dates, missed one-offs and ended automations (D-13, D-14, D-26)", 
       400,
       "schedule_too_frequent",
     );
-    // "N days before a date" stays refused until plan 07.24-30 serves it.
+    // "N days before a date" (07.24-30) needs one of the board's template date fields: a board without a template has none.
     const board = (
       await ok(
         s.victor.request("POST", "/api/v1/channels", {
@@ -300,7 +300,7 @@ describe("end dates, missed one-offs and ended automations (D-13, D-14, D-26)", 
         }),
       ) as Promise<Res>,
       400,
-      "invalid_cron",
+      "board_date_field_unknown",
     );
   });
 
