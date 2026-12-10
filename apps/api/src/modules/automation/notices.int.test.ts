@@ -521,12 +521,6 @@ describe("a one-off or end-dated automation says it finished; recurring ones and
       markRunAnswered(tx, { core: core() }, runId),
     );
     expect(await doneNotices(a.id)).toHaveLength(1);
-
-    // Run now on the ended automation: that run did not end it, so it says nothing more.
-    const manual = await runNow(a.id);
-    expect(await drain()).toBe(1);
-    await answer(manual);
-    expect(await doneNotices(a.id)).toHaveLength(1);
   });
 
   it("an end-dated daily automation's last run (ended `end_date` by its tick) answered → one automation.done", async () => {
@@ -556,6 +550,12 @@ describe("a one-off or end-dated automation says it finished; recurring ones and
     expect((await doneNotices(a.id)).map((n) => [n.title, n.dedupe_key])).toEqual([
       ["«Quarter close» finished its last run", `run:${runId}:done`],
     ]);
+
+    // Run now on the ended automation: that run did not end it, so it says nothing more.
+    const manual = await runNow(a.id);
+    expect(await drain()).toBe(1);
+    await answer(manual);
+    expect(await doneNotices(a.id)).toHaveLength(1);
   });
 
   it("a recurring automation that has not ended gets none", async () => {
