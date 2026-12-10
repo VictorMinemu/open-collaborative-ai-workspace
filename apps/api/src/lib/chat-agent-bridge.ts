@@ -9,6 +9,7 @@ import type {
   ApprovalSummary,
   BotTaskWakeReason,
   QuestionAnswerRequest,
+  QuestionState,
   QuestionView,
   TaskProcessFact,
   TurnOriginKind,
@@ -319,6 +320,12 @@ export interface QuestionCards {
   recordAnswer(tx: Tx, input: { questionId: string; messageId: string }): Promise<void>;
   /** The viewer's open questions (asked of them, unanswered, not expired), expiring soonest first. */
   pendingFor(tx: Tx, viewerId: string, opts: { limit: number }): Promise<PendingQuestion[]>;
+  /**
+   * 07.24-15 (D-11): expires the question now, with the `question.expire` job's effects (card, `question.updated`,
+   * audit) but without its due check; for the NODE_ENV=test route only. The question's state afterwards (an answered
+   * one stays answered); null when the caller's transaction sees no such question.
+   */
+  expire(tx: Tx, questionId: string): Promise<QuestionState | null>;
 }
 
 /** The approval a platform-owned card mirrors, as chat shows it (no viewer fields): the 07.2 link. */
