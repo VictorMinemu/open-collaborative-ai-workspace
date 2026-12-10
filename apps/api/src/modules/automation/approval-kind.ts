@@ -130,7 +130,14 @@ function draftTarget(d: DraftRow): AutomationTarget {
   return { kind: "channel", conversationId: d.conversationId as string };
 }
 
-const draftSchedule = (d: DraftRow): CronSchedule => ({ cron: d.scheduleCron, timeZone: d.timeZone });
+/**
+ * A draft's schedule. Every draft written today is a cron one; run-once and board-date drafts (`schedule_cron` null
+ * since the 07.24 migration) arrive with 07.24-25, which replaces this with the full schedule union.
+ */
+function draftSchedule(d: DraftRow): CronSchedule {
+  if (d.scheduleCron === null) throw new Error("automation draft without a cron schedule");
+  return { cron: d.scheduleCron, timeZone: d.timeZone };
+}
 
 /** The create request a confirmed draft becomes: exactly the stored proposal, always a schedule. */
 export function draftToRequest(d: DraftRow): CreateAutomationRequest {
@@ -208,7 +215,7 @@ async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
     deliverTo: d.targetKind === "dm" ? dm : d.targetKind === "thread" ? "This thread" : `#${channel}`,
     targetLabel:
       d.targetKind === "dm" ? dm : d.targetKind === "thread" ? `Thread in #${channel}` : `#${channel}`,
-    when: `${scheduleSummary(d.scheduleCron)} · ${d.timeZone}`,
+    when: `${scheduleSummary(draftSchedule(d).cron)} · ${d.timeZone}`,
     firstRun: firstRunWords(draftSchedule(d)),
   };
 }
