@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
-import { SAM } from "./actors";
-import { exchange, freshPersonalAgent, samApi } from "./agent-section";
+import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { shot } from "../tests/env";
+import { type Actor, SAM } from "./actors";
+import { exchange, freshPersonalAgent, samApi, screenChecks, tagOf } from "./agent-section";
 import { listApprovalPolicies, proposeWorkZoneFromDm, seedApprovalMcp, setApprovalPolicy } from "./approvals";
+import { postAs } from "./chat";
 import type { FakeCellPlugin, TurnToolRequest } from "./fake-cell-plugin";
 
 /**
@@ -25,6 +27,9 @@ export async function samWithFreshAgent(): Promise<{
   const { sam, samId } = await samApi();
   return { sam, samId, agent: await freshPersonalAgent(SAM, samId) };
 }
+
+/** A standard member who reads the channels a team bot asks in (07.24-40, UI-SPEC § 5.4 "Waiting for {name}."). */
+export const ANA: Actor = { name: "Ana Ruiz", email: "ana@ocw.test", password: "ana-e2e-password-123" };
 
 /** The first request `log` gets after index `from` for `agentId` (polled: the cell logs it once the API answered). */
 async function nextRequest(
@@ -225,4 +230,157 @@ export function inboxItem(page: Page, id: string): Locator {
 /** One row of the Notices page by the notice's id (`notice-row`, `data-id`). */
 export function noticeRow(page: Page, id: string): Locator {
   return page.locator(`[data-testid="notice-row"][data-id="${id}"]`);
+}
+
+/**
+ * A team bot asks Sam in a channel thread (D-31: the asked person is the turn's human): Sam's root post mentions the bot
+ * with `[[call ocw_ask …]]`, the fake cell posts it to `POST /agent-channel/v1/questions`, and the API posts the card in
+ * the root's thread. Returns the ids the API answered and the root's id (the thread: `/chat/<channel>?thread=<root>`).
+ */
+export async function askInThread(
+  sam: APIRequestContext,
+  input: {
+    cell: FakeCellPlugin;
+    agentId: string;
+    channelId: string;
+    question: string;
+    options: string[];
+    allowOther?: boolean;
+  },
+): Promise<{ questionId: string; cardMessageId: string; rootId: string }> {
+  const args = {
+    question: input.question,
+    options: input.options,
+    ...(input.allowOther !== undefined ? { allowOther: input.allowOther } : {}),
+  };
+  const from = input.cell.askRequests.length;
+  const root = await postAs(
+    sam,
+    input.channelId,
+    `Pick one for me [[call ocw_ask ${JSON.stringify(args)}]]`,
+    {
+      mentions: [{ kind: "agent", id: input.agentId }],
+    },
+  );
+  const { body } = await nextRequest(input.cell.askRequests, from, input.agentId, "ocw_ask");
+  return {
+    questionId: String(body?.questionId),
+    cardMessageId: String(body?.cardMessageId),
+    rootId: root.id,
+  };
+}
+
+/**
+ * An agent run proposal (`automation.create`): `[[call ocw_reminder_create {kind: "agent_run", …}]]` from `chatId`, a
+ * weekly run the owner approves (D-19). Returns the approval id the API answered the cell.
+ */
+export async function seedAutomationProposal(
+  sam: APIRequestContext,
+  input: { cell: FakeCellPlugin; agentId: string; chatId: string; name?: string },
+): Promise<string> {
+  const args = {
+    kind: "agent_run",
+    name: input.name ?? `Monday supplier check ${randomUUID().slice(0, 4)}`,
+    prompt: "Check which supplier invoices are still unpaid and tell me.",
+    when: { kind: "cron", cron: "0 9 * * 1", timeZone: "Europe/Madrid" },
+  };
+  const from = input.cell.reminderRequests.length;
+  await exchange(
+    sam,
+    input.chatId,
+    `Do this every week [[call ocw_reminder_create ${JSON.stringify(args)}]]`,
+  );
+  const { body } = await nextRequest(input.cell.reminderRequests, from, input.agentId, "ocw_reminder_create");
+  expect(body?.status, `ocw_reminder_create: ${JSON.stringify(body)}`).toBe("proposed");
+  return String(body?.approvalId);
+}
+
+/** The test-only expiry (07.24-15, `NODE_ENV=test` only): the question reads "No answer — expired" for everyone. */
+export async function expireQuestion(api: APIRequestContext, questionId: string): Promise<void> {
+  const res = await api.post(`/api/v1/test/questions/${questionId}/expire`);
+  expect(res.status(), `expire ${questionId}: ${await res.text()}`).toBe(200);
+  expect(((await res.json()) as { state: string }).state).toBe("expired");
+}
+
+/**
+ * Expires every open question the caller's inbox holds (`GET /approvals-inbox`, then the test-only expire route), so a
+ * test that counts the list or expects it empty does not see a question an earlier test (or project) left open.
+ */
+export async function clearOpenQuestions(api: APIRequestContext): Promise<void> {
+  const res = await api.get("/api/v1/approvals-inbox");
+  expect(res.ok(), `inbox: ${res.status()}`).toBe(true);
+  const { items } = (await res.json()) as { items: Array<{ type: string; question?: { id: string } }> };
+  for (const item of items)
+    if (item.type === "question" && item.question) await expireQuestion(api, item.question.id);
+}
+
+/** Moves every open notice of the caller to Done (`POST /me/notices/clear-all`), so the Notices count starts at 0. */
+export async function clearNotices(api: APIRequestContext): Promise<void> {
+  const res = await api.post("/api/v1/me/notices/clear-all");
+  expect(res.ok(), `clear notices: ${res.status()}`).toBe(true);
+}
+
+/**
+ * One reviewed screen whose state lasts seconds (UI-SPEC § 3.4, § 5.4: "Already decided" / "Already answered" for 3 s,
+ * a toast, a dialog mid-flow). The page must have called `page.clock.install()` before it navigated. The clock pauses
+ * 100 ms ahead, so no page timer fires (the 3-second hold, the toast's dismissal); `screenChecks` runs in light and dark
+ * and `shot` writes `<name>-<tag>.png` and `-dark.png` with the toast still up; then the clock resumes.
+ *
+ * axe yields between its rules with zero-delay `setTimeout`, which a paused clock never fires: for the checks only,
+ * zero-delay timers run on a `MessageChannel` turn instead (every timer with a delay, the page's holds among them,
+ * stays paused), then the page's own `setTimeout` is restored.
+ */
+export async function captureHeld(
+  page: Page,
+  name: string,
+  opts: { root?: string; touch?: string | Locator | false } = {},
+): Promise<void> {
+  const tag = tagOf(test.info().project.name);
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(now + 100);
+  try {
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        setTimeout: typeof setTimeout;
+        __ocwPausedSetTimeout?: typeof setTimeout;
+      };
+      if (w.__ocwPausedSetTimeout) return;
+      const paused = w.setTimeout;
+      w.__ocwPausedSetTimeout = paused;
+      w.setTimeout = ((cb: TimerHandler, ms?: number, ...args: unknown[]) => {
+        if (typeof cb === "function" && !(Number(ms) > 0)) {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => {
+            channel.port1.close();
+            (cb as (...a: unknown[]) => void)(...args);
+          };
+          channel.port2.postMessage(null);
+          return 0;
+        }
+        return paused(cb, ms, ...args);
+      }) as typeof setTimeout;
+    });
+    try {
+      for (const theme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await screenChecks(page, `${name} (${theme})`, opts);
+      }
+    } finally {
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          setTimeout: typeof setTimeout;
+          __ocwPausedSetTimeout?: typeof setTimeout;
+        };
+        if (w.__ocwPausedSetTimeout) w.setTimeout = w.__ocwPausedSetTimeout;
+        delete w.__ocwPausedSetTimeout;
+      });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot(page, `${name}-${tag}`);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await shot(page, `${name}-${tag}-dark`);
+    await page.emulateMedia({ colorScheme: "light" });
+  } finally {
+    await page.clock.resume();
+  }
 }
