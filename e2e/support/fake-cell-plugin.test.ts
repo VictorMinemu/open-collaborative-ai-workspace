@@ -2440,4 +2440,30 @@ describe("FakeCellPlugin agent chats, ocw_chat_open and Stop (07.23-31, D-02, D-
     ).resolves.toBeUndefined();
     expect(since(from)).toEqual([]);
   });
+
+  it("07.23-33 bareReplies: a mention's and a run's reply carry no turn suffixes; without it they do (unchanged)", async () => {
+    const bare = new FakeCellPlugin({
+      apiUrl,
+      token: "cell-token",
+      autoReply: true,
+      bareReplies: true,
+      replyText: (m) => `On it: ${m.message.text}`,
+    });
+    await bare.onEvent("agent.mention.v1", asEvent(novaTurn()));
+    expect(String(seen.at(-1)?.body.text)).toBe("On it: Plan Q1");
+    await bare.onEvent("agent.automation_run.v1", fanOutRun({ turn: { tools: ["web_search"] } }));
+    expect(String(seen.at(-1)?.body.text)).not.toContain("[turn tools:");
+    expect(String(seen.at(-1)?.body.text)).not.toContain("[memory:");
+
+    const suffixed = new FakeCellPlugin({
+      apiUrl,
+      token: "cell-token",
+      autoReply: true,
+      replyText: (m) => `On it: ${m.message.text}`,
+    });
+    await suffixed.onEvent("agent.mention.v1", asEvent(novaTurn()));
+    expect(String(seen.at(-1)?.body.text)).toBe(
+      "On it: Plan Q1 [turn tools: ocw_chat_open,web_search] [memory: 0] [now: none]",
+    );
+  });
 });
