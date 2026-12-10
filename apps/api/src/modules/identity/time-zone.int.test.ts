@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+// The public interface, as reminders, scheduled tasks, the digest and agent turns import it.
+import { personTimeZone } from "../identity";
 
 /**
  * 07.24-11 (D-18, D-32, AGS2-05): the person's IANA time zone, one `app.person_preferences` row per person ×
@@ -201,5 +203,30 @@ describe("the person's time zone (07.24-11, D-18, D-32)", () => {
       ]);
     }
     expect(body(await sam.request("GET", "/api/v1/me")).timeZone).toBe("America/New_York");
+  });
+
+  it("other modules read it through identity's public personTimeZone, in a user-less transaction and as the person", async () => {
+    const { db } = stack.built.core;
+    // The jobs' and the Agent Channel's context: the organization, no user.
+    expect(
+      await db.withTenant({ organizationId: orgId, userId: null }, (tx) => personTimeZone(tx, samId)),
+    ).toBe("America/New_York");
+    expect(
+      await db.withTenant({ organizationId: orgId, userId: samId }, (tx) => personTimeZone(tx, samId)),
+    ).toBe("America/New_York");
+    // Unset reads null; another organization never sees this one's row.
+    expect(
+      await db.withTenant({ organizationId: orgId, userId: null }, (tx) => personTimeZone(tx, anaId)),
+    ).toBeNull();
+    const orgB = (
+      await su.query("select organization_id from auth.member where user_id = $1 and organization_id <> $2", [
+        samId,
+        orgId,
+      ])
+    ).rows[0]?.organization_id as string;
+    expect(orgB).toBeTruthy();
+    expect(
+      await db.withTenant({ organizationId: orgB, userId: null }, (tx) => personTimeZone(tx, samId)),
+    ).toBeNull();
   });
 });
