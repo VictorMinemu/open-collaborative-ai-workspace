@@ -157,19 +157,20 @@ export async function countUnseen(tx: Tx, userId: string): Promise<NoticeCount> 
 
 /**
  * `PATCH /me/notices/:id` (D-07): Seen (stays in Open, dimmed: `seen_at` kept from the first time), Done (to the Done
- * tab, `done_at` now) and Open (back to Open from Done or Seen; `done_at` cleared, `seen_at` kept). Snooze is answered
- * 400 here until its branch lands with the unsnooze job (plan 22). Anyone else's id is 404 and changes nothing. The
- * owner's other tabs and devices hear `notice.updated` on her `user:` stream; nothing is audited (D-09).
+ * tab, `done_at` now), Open (Move back from Snoozed or Done; `done_at` and `snoozed_until` cleared, `seen_at` kept) and
+ * Snoozed (to the Snoozed tab until `snoozedUntil`, `seen_at` kept). A snooze schedules one `notice.unsnooze` in the same
+ * transaction, ids only, starting at that instant; a later re-snooze, Move back or Done leaves that job stale and
+ * `app.unsnooze_notice` then changes nothing (plan 07). Anyone else's id is 404 and changes nothing (and queues
+ * nothing). The owner's other tabs and devices hear `notice.updated` on her `user:` stream; nothing is audited (D-09).
  */
 export async function updateState(
   tx: Tx,
-  deps: Pick<Core, "realtime">,
+  deps: Pick<Core, "realtime" | "jobs">,
   userId: string,
   id: string,
   update: NoticeStateUpdate,
 ): Promise<Notice> {
-  if (update.state === "snoozed")
-    throw badRequest("Snoozing a notice is not available yet", "invalid_request");
+  if (update.state === "snoozed") return snooze(tx, deps, userId, id, new Date(update.snoozedUntil));
   const set =
     update.state === "seen"
       ? {
@@ -187,6 +188,45 @@ export async function updateState(
     .where(and(eq(notices.id, id), eq(notices.userId, userId)))
     .returning();
   if (!row) throw notFound(NOT_FOUND);
+  const ev: NoticeUpdatedEvent = { noticeId: row.id, state: row.state };
+  await deps.realtime.appendEvent(tx, `user:${userId}`, EventTypes.noticeUpdated, ev);
+  return toNotice(row);
+}
+
+/**
+ * Snooze (D-07): the contract already bounded `until` (after now, at most `snoozeMaxDays` ahead). It is stored at the
+ * millisecond the job starts at (a client may send microseconds or an offset): a job can then never start before its
+ * notice is due, so `app.unsnooze_notice`'s due check never turns a timely job into a lost return. The singleton key
+ * names the notice and the instant (`<noticeId>:<epoch seconds>`) so each snooze's job is traceable.
+ */
+async function snooze(
+  tx: Tx,
+  deps: Pick<Core, "realtime" | "jobs">,
+  userId: string,
+  id: string,
+  until: Date,
+): Promise<Notice> {
+  const [row] = await tx
+    .update(notices)
+    .set({
+      state: "snoozed",
+      snoozedUntil: until.toISOString(),
+      doneAt: null,
+      updatedAt: sql`now()`,
+    })
+    .where(and(eq(notices.id, id), eq(notices.userId, userId)))
+    .returning();
+  if (!row) throw notFound(NOT_FOUND);
+  // Ids only (T-0724-22-I): the queue's strict schema refuses anything else.
+  await deps.jobs.sendInTx(
+    tx,
+    "notice.unsnooze",
+    { organizationId: row.organizationId, noticeId: row.id },
+    {
+      startAfter: until,
+      singletonKey: `${row.id}:${Math.floor(until.getTime() / 1000)}`,
+    },
+  );
   const ev: NoticeUpdatedEvent = { noticeId: row.id, state: row.state };
   await deps.realtime.appendEvent(tx, `user:${userId}`, EventTypes.noticeUpdated, ev);
   return toNotice(row);

@@ -463,13 +463,16 @@ describe("Seen keeps it in Open, dimmed; Done moves it to Done; Open brings it b
     expect(audits).toBe(0);
   });
 
-  it("snoozed is not this plan's (400 invalid_request); an unknown state or an extra key is 400; nothing changes", async () => {
+  it("a snooze in the past (snooze itself: snooze.int.test.ts), an unknown state or an extra key is 400; nothing changes", async () => {
     const before = await noticeRow(id);
     const at = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-    const snooze = await patch(s.sam, id, { state: "snoozed", snoozedUntil: at });
-    expect(snooze.status).toBe(400);
-    expect(codeOf(snooze)).toBe("invalid_request");
-    for (const bad of [{ state: "archived" }, { state: "done", doneAt: at }, {}]) {
+    const past = new Date(Date.now() - 60 * 1000).toISOString();
+    for (const bad of [
+      { state: "snoozed", snoozedUntil: past },
+      { state: "archived" },
+      { state: "done", doneAt: at },
+      {},
+    ]) {
       expect((await patch(s.sam, id, bad)).status, JSON.stringify(bad)).toBe(400);
     }
     expect(await noticeRow(id)).toEqual(before);
