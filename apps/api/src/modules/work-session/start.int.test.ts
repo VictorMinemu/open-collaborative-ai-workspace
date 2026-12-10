@@ -285,6 +285,20 @@ async function seedDevice(o: {
 
 const CLAUDE_READY = { id: "claude-code", installed: true, version: "2.1.287", loggedIn: true };
 
+/**
+ * An explicit user deny rule for `permission` on `userId`, written through `POST /permission-rules`: the refusal it
+ * causes holds whichever grains the person's role holds (D-02 gives the standard role Work Zone).
+ */
+async function denyGrain(userId: string, permission: string) {
+  const rule = await admin.request("POST", "/api/v1/permission-rules", {
+    subjectKind: "user",
+    subjectId: userId,
+    permission,
+    effect: "deny",
+  });
+  expect(rule.status, JSON.stringify(rule.body)).toBe(200);
+}
+
 let stanId: string;
 let danaId: string;
 let rexId: string;
@@ -293,11 +307,12 @@ let rex: TestClient;
 describe("failures are result codes with no partial writes (D-04, Pitfall 9)", () => {
   beforeAll(async () => {
     ({ userId: stanId } = await invite(stack, admin, "stan@example.test", "Stan", "standard"));
+    await denyGrain(stanId, "work_session.create");
     ({ userId: danaId } = await invite(stack, admin, "dana@example.test", "Dana", "developer"));
     ({ client: rex, userId: rexId } = await invite(stack, admin, "rex@example.test", "Rex", "developer"));
   });
 
-  it("not_allowed: a standard member without work_session.create", async () => {
+  it("not_allowed: a standard member denied work_session.create", async () => {
     const r = await refusedWith(stanId, proposal(), "not_allowed");
     expect(r).toMatchObject({ denial: { permission: "work_session.create" } });
   });
@@ -426,8 +441,10 @@ describe("POST /work-sessions keeps today's error for every code", () => {
   };
 
   it("maps each refusal to the same status, code and message as before the extraction", async () => {
-    const stan = (await invite(stack, admin, "stella@example.test", "Stella", "standard")).client;
-    expect(errorOf(await post(stan, { projectId }))).toEqual([
+    // Stella (standard) is denied work_session.create: the resolver's not_allowed, whichever grains her role holds.
+    const invitedStella = await invite(stack, admin, "stella@example.test", "Stella", "standard");
+    await denyGrain(invitedStella.userId, "work_session.create");
+    expect(errorOf(await post(invitedStella.client, { projectId }))).toEqual([
       403,
       "forbidden",
       "You do not have permission to do this",

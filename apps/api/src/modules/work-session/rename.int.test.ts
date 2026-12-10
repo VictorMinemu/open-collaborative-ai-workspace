@@ -22,7 +22,8 @@ import {
  * live on `ws:`; the device's automatic title never replaces it afterwards (03.2 D-19). Real PostgreSQL and Redis.
  *
  * Organization A. Víctor (admin). Ana (developer) owns "Ana's Mac" with `atlas`, linked to team project Atlas (Ana,
- * Sam). Sam has the standard role: he is in the project but his role controls no session. Olga (developer) is in nothing.
+ * Sam). Sam (standard) is in the project but an explicit user rule denies him `work_session.configure`, the rename's
+ * grain, whichever grains his role holds (D-02 gives the standard role Work Zone). Olga (developer) is in nothing.
  * Organization B: Eve (admin).
  */
 
@@ -118,6 +119,14 @@ beforeAll(async () => {
   ));
   const samInvite = await invite(stack, admin, "sam@example.test", "Sam Soto", "standard");
   sam = samInvite.client;
+  await ok(
+    admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: samInvite.userId,
+      permission: "work_session.configure",
+      effect: "deny",
+    }),
+  );
   ({ client: olga, userId: olgaId } = await invite(
     stack,
     admin,
@@ -213,9 +222,9 @@ describe("a person renames a session (D-06, D-14, PD-07)", () => {
     expect(generated.rows[0].n).toBe(0);
   });
 
-  it("refuses a reader without the grain, an outsider, another organization, an archived session and a bad title", async () => {
+  it("refuses a reader denied work_session.configure, an outsider, another organization, an archived session and a bad title", async () => {
     const id = await startSession(ana, device, projectId, { title: "Keep me" });
-    // Sam is in the project (in the audience) but his role holds no Work Zone control: the resolver's 403.
+    // Sam is in the project (in the audience) but denied the rename's grain by a user rule: the resolver's 403.
     await fails(rename(sam, id, { title: "Mine now" }), 403);
     const missing = (await olga.request("PATCH", `/api/v1/work-sessions/${randomUUID()}`, { title: "x" }))
       .body;

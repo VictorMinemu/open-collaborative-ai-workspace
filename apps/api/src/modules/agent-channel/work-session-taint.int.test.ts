@@ -483,7 +483,7 @@ describe("tracer: without the admin's flag a tainted start becomes a proposal a 
       { label: "Project", value: "billing-api" },
       { label: "Device", value: "billing-server · Online" },
       { label: "Runtime", value: "Claude Code" },
-      { label: "Mode", value: "Supervised" },
+      { label: "Mode", value: "Ask first" },
       { label: "For", value: "Ana Gil · proposed by Atlas" },
       { label: "Prompt", value: PROMPT },
     ]);

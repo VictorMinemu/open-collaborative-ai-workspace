@@ -33,7 +33,6 @@ let sam: TestClient;
 let samId: string;
 let alex: TestClient;
 let alexId: string;
-let stan: TestClient;
 let dana: TestClient;
 let danaId: string;
 let orgId: string;
@@ -79,7 +78,6 @@ beforeAll(async () => {
   orgId = (setup.body!.organization as { id: string }).id;
   ({ client: sam, userId: samId } = await invite(stack, admin, "sam@example.test", "Sam", "developer"));
   ({ client: alex, userId: alexId } = await invite(stack, admin, "alex@example.test", "Alex", "developer"));
-  ({ client: stan } = await invite(stack, admin, "stan@example.test", "Stan", "standard"));
   ({ client: dana, userId: danaId } = await invite(stack, admin, "dana@example.test", "Dana", "developer"));
   // Another organization's member with a saved preference (seeded as the superuser).
   await su.query("insert into auth.organization (id, name, slug) values ($1, 'Other', $2)", [
@@ -201,14 +199,9 @@ describe("GET / PUT /me/work-zone-preferences (07.13.1.1.3 D-02)", () => {
     });
   });
 
-  it("403 for a standard member, and under a Work Zone module deny until the module is back on", async () => {
-    for (const [method, body] of [
-      ["GET", undefined],
-      ["PUT", { defaultPermissionMode: "auto" }],
-    ] as const) {
-      const res = await stan.request(method, PATH, body);
-      expect(res.status, `${method} ${JSON.stringify(res.body)}`).toBe(403);
-    }
+  // Phase 07.22 (D-02): the standard role holds `work_session.create`, so "no Work Zone" is a module deny (ADR-0024);
+  // a standard member's 200 is proven in standard-workzone.int.test.ts.
+  it("403 under a Work Zone module deny until the module is back on", async () => {
     const off = await admin.request("PUT", "/api/v1/module-access", {
       module: "work_zone",
       scopeUnitId: null,

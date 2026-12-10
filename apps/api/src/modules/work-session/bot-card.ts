@@ -2,6 +2,7 @@ import {
   type AgentCardField,
   type AgentCardNotice,
   type AgentCardStatus,
+  PERMISSION_MODE_LABELS,
   type PermissionMode,
   type RuntimeId,
   WORK_SESSION_CARD_LABELS,
@@ -16,19 +17,11 @@ import { eq } from "drizzle-orm";
  * Phase 07.16 (D-12, PD-12; ADR-0031): the live card of a bot-started session, composed by the server. It is posted in
  * the asker's thread and read by every reader of the conversation (the `conv:` stream is shared), so every field is
  * viewer-neutral: the runtime, the repository's own name (never the team project's name, a per-viewer field), the
- * device's name, the effective model, the mode's label, a coarse step and the time it was composed. Never a prompt,
- * output, tool summary, error text or title (titles are prompt-derived). The start route (15) posts it; the `bot_sync`
- * handler (20) refreshes it.
+ * device's name, the effective model, the mode's plain word (`PERMISSION_MODE_LABELS`, the same map as the web; 07.22
+ * D-11), a coarse step and the time it was composed. Never a prompt, output, tool summary, error text or title (titles
+ * are prompt-derived). The start route (15) posts it; the `bot_sync` handler (20) refreshes it. Cards posted before
+ * 07.22 keep their stored word (history is not rewritten; `workSessionCardOf` reads either).
  */
-
-/** `permissionModeMeta(mode).label` of the web (apps/web/components/work-zone/meta.tsx): one label per mode. */
-const MODE_LABEL: Readonly<Record<PermissionMode, string>> = {
-  default: "Supervised",
-  acceptEdits: "Auto-accept edits",
-  plan: "Plan",
-  auto: "Auto",
-  fullAccess: "Full access",
-};
 
 const RUNTIME_LABEL: Readonly<Record<RuntimeId, string>> = { "claude-code": "Claude Code", codex: "Codex" };
 
@@ -78,7 +71,7 @@ export async function composeWorkSessionCard(
     { label: L.project, value: projectName },
     { label: L.device, value: device?.name ?? "Device" },
     { label: L.model, value: s.model ?? DEFAULT_MODEL_LABEL },
-    { label: L.mode, value: MODE_LABEL[s.permissionMode] },
+    { label: L.mode, value: PERMISSION_MODE_LABELS[s.permissionMode] },
     {
       label: L.step,
       value: workSessionStepLabel({ status: s.status, turn: p.turn, pendingApprovals: p.pendingApprovals }),

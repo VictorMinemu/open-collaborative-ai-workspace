@@ -7,6 +7,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { closeSurface, newSessionDialog, openSurface } from "../support/new-session";
 import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { shareDevice } from "../support/work-zone-projects";
@@ -16,11 +17,13 @@ import { ADMIN, shot } from "./env";
  * The Work Zone sidebar's actions (Phase 07.10-05, D-07, D-08, UI-SPEC § 2, § 5, § 7, § 9, States, R3, R5, R6) on the
  * real stack with the real local-runtime daemon in fake mode, at 1440 and 390, light and dark:
  * - the section "+": Leo, lead of Web (in Engineering) and of nothing in Operations, creates a project from
- *   ENGINEERING's "+", preselected on Web, and finds it in that section; OPERATIONS has no "+".
+ *   ENGINEERING's "+", preselected on Web, and finds it in that section; OPERATIONS has no "+". No computer here can
+ *   create projects (no device has a projects folder), so New project says so and he creates without a folder (07.22).
  * - the project "+" (pointer only, in the live count's slot) and the repository "+" (visible on touch, 44 px) open the
- *   new-session dialog on that project's or repository's repository; the header "+" opens it as before.
- * - onboarding (D-08): with no team project, one quiet line, with "Create project" for someone who may create and a
- *   plain line for anyone else; it goes away once a project exists.
+ *   new-session dialog on that project's or repository's folder (its Folder surface marks it); the header "+" opens it
+ *   as before.
+ * - onboarding (D-08): with no team project, one quiet line, with "Create project" for someone who may create (the
+ *   New project dialog, 07.22 D-01) and a plain line for anyone else; it goes away once a project exists.
  * - a failing projects request shows "Couldn't load projects." with Try again and its active sessions grouped below,
  *   none lost and none twice; Try again brings the sections back.
  * Every screen: axe clean on the nav in light and dark, every control named, no sideways scroll, 44 px targets at 390.
@@ -238,9 +241,16 @@ test("section +: Leo creates a project from his department, preselected on his t
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId("new-project-parent")).toContainText(N.web);
     await dialog.getByLabel("Name").fill(N.mobileApp);
-    await dialog.getByTestId("new-project-submit").click();
+    // No device here has a projects folder: New project says so, and Leo (who manages Web) creates without a folder.
+    await expect(dialog.getByText("No computer can create projects right now.", { exact: true })).toBeVisible(
+      {
+        timeout: 15_000,
+      },
+    );
+    await expect(dialog.getByTestId("new-project-submit")).toBeDisabled();
+    await dialog.getByTestId("new-project-no-folder").click();
 
-    // The dialog's existing navigation: the new project's Settings tab.
+    // Created without a folder: the new project's Settings tab, as before.
     await expect(page).toHaveURL(/\/work-zone\/projects\/[0-9a-f-]{36}\?tab=settings$/, { timeout: 30_000 });
     const created = new URL(page.url()).pathname.split("/").at(-1) ?? "";
     units.unshift(created);
@@ -256,13 +266,23 @@ test("section +: Leo creates a project from his department, preselected on his t
   }
 });
 
-/** The new-session dialog, and the one repository it has chosen. */
-async function sessionDialog(page: Page): Promise<{ dialog: Locator; chosen: Locator }> {
-  const dialog = page.getByTestId("new-session-dialog");
+/**
+ * The new-session dialog, and the one folder it has chosen, read in its Folder surface (`expectChosen` runs while the
+ * surface is open; the surface is closed again before this returns, the dialog stays open).
+ */
+async function sessionDialog(
+  page: Page,
+  expectChosen: (chosen: Locator, folders: Locator) => Promise<void> = async () => undefined,
+): Promise<Locator> {
+  const dialog = newSessionDialog(page);
   await expect(dialog).toBeVisible();
-  const chosen = dialog.locator('[data-testid="project-option"][aria-checked="true"]');
+  await expect(dialog.getByTestId("chip-folder")).toBeVisible({ timeout: 30_000 });
+  const folders = await openSurface(page, "folder");
+  const chosen = folders.locator('[data-testid="project-option"][aria-selected="true"]');
   await expect(chosen).toHaveCount(1, { timeout: 30_000 });
-  return { dialog, chosen };
+  await expectChosen(chosen, folders);
+  await closeSurface(page, "folder");
+  return dialog;
 }
 
 /** Cancel, as a person on a phone would (an early Escape can reach the drawer before focus enters the dialog). */
@@ -310,11 +330,12 @@ test("project + and repository +: a session starts where the row is; the header 
       // It opens the dialog, never navigates, on Customer portal's repository, with the project's default audience.
       await plus.click();
       await expect(page).toHaveURL(/\/work-zone$/);
-      const { dialog, chosen } = await sessionDialog(page);
-      await expect(chosen).toContainText(`wza-web-${tag}`);
-      await expect(
-        dialog.getByTestId(`project-group-${U.portal}`).locator('[aria-checked="true"]'),
-      ).toHaveCount(1);
+      await sessionDialog(page, async (chosen, folders) => {
+        await expect(chosen).toContainText(`wza-web-${tag}`);
+        await expect(
+          folders.getByRole("group", { name: N.portal, exact: true }).locator('[aria-selected="true"]'),
+        ).toHaveCount(1);
+      });
       await expect(page.getByTestId("new-session-visibility")).toContainText(
         `Visible to: Everyone in ${N.portal}`,
       );
@@ -336,11 +357,10 @@ test("project + and repository +: a session starts where the row is; the header 
     }
     await checkSidebar(page);
     await repoPlus.click();
-    {
-      const { chosen } = await sessionDialog(page);
+    await sessionDialog(page, async (chosen) => {
       await expect(chosen).toContainText(`wza-scratch-${tag}`);
-      await closeDialog(page);
-    }
+    });
+    await closeDialog(page);
 
     // The header "+": the dialog as before, on the default repository (no preselection).
     await openSidebar(page, mobile);
@@ -419,12 +439,19 @@ test("onboarding: one quiet line, Create project for someone who may create; it 
     await checkSidebar(page);
     await captureReview(page, `sidebar-onboarding-${tag}`);
 
+    // It opens the one New project dialog (07.22): no computer can create projects here, so Nova, the lead of her team,
+    // creates without a folder.
     await line.getByRole("button", { name: "Create project" }).click();
     const dialog = page.getByTestId("new-project-dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId("new-project-parent")).toContainText(`Nova team ${run}`);
     await dialog.getByLabel("Name").fill(`Nova app ${run}`);
-    await dialog.getByTestId("new-project-submit").click();
+    await expect(dialog.getByText("No computer can create projects right now.", { exact: true })).toBeVisible(
+      {
+        timeout: 15_000,
+      },
+    );
+    await dialog.getByTestId("new-project-no-folder").click();
     await expect(page).toHaveURL(/\/work-zone\/projects\/[0-9a-f-]{36}\?tab=settings$/, { timeout: 30_000 });
     const created = new URL(page.url()).pathname.split("/").at(-1) ?? "";
     units.unshift(created);

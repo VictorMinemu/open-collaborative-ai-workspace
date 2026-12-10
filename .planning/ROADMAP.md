@@ -2133,6 +2133,68 @@ Plans:
 - [ ] 07.21-17-PLAN.md — W6: CI e2e `hr-onboarding.spec.ts` with `0721-*` screenshots (390/1440, both themes) and CI wiring
 - [ ] 07.21-18-PLAN.md — W7: ADR-0056, AGENTS.md HR row, STATUS, v0.6.0 release notes draft, CODEOWNERS, VALIDATION, ticks, phase gate
 
+### Phase 07.22: Work Zone for everyone and teams in view: a project and its folder in one step (also on a server, under a managed root), a plain-language New session, Work Zone for the standard role, a visible Teams page (INSERTED)
+
+**Goal**: A non-technical member creates a project with its folder on the company server or their computer without
+calling IT, starts a session by typing, understands every word on the screen, and finds and manages teams in plain
+sight (owner request 2026-12-08, report items K1–K4, K7, K8; K5 and K6 follow in the agents wave 2)
+**Requirements**: WZE-01, WZE-02, WZE-03, WZE-04, WZE-05, WZE-06
+**Depends on:** Phase 07.21
+**Success Criteria** (what must be TRUE):
+
+  1. A member with the standard role opens Work Zone, creates "Spring campaign" for their team on the server device and
+     gets a folder under that device's managed root (git-initialised, or cloned from an allowed Git URL) linked to the
+     team project, without a console; the lead is notified; the audit has the creation and no absolute path
+  2. New session is a "What are we working on?" box with one prefilled summary line; attachments and dictation work in
+     the first prompt; no "repository", "worktree", "Supervised" or "Reasoning effort" left on the screen
+  3. A Teams page in the main navigation lists teams with people and lead; New team, add several people, invite link;
+     a lead creates a sub-team inside their unit; the project page has Add people and Add team
+  4. Cross-tenant and permission tests prove a member cannot create outside their units, a path cannot escape the
+     managed root, and module access still switches Work Zone off per unit
+  5. Proven by real-PostgreSQL and daemon tests and a CI e2e with `0722-*` screenshots; ADR, STATUS updated
+
+**Plans:** 33 plans (7 waves)
+
+Waves: W1 01-06, 08, 21 · W2 07, 09, 10, 11, 29, 30 · W3 12-17, 19 · W4 18, 20, 31 · W5 22, 23, 24, 32 · W6 25, 26, 27, 33 · W7 28
+
+Plans:
+
+- [x] 07.22-01-PLAN.md — W1: resolver grains `work_project.create` (direct members, D-16) and `unit.subunits.manage`, `project_creator` relation, Work Zone module pattern (evidence: `07.22-01-SUMMARY.md`, merged `9ee7ab19`)
+- [x] 07.22-02-PLAN.md — W1: creation contracts: `folderSlug`, clone URL shape, creation request/state/targets, `project.create` frames and `hello.projectCreate`, device capability, allowed clone hosts, archive/detail fields (evidence: `07.22-02-SUMMARY.md`, merged `1b21f0fc`)
+- [x] 07.22-03-PLAN.md — W1: people and wording contracts: `PERMISSION_MODE_LABELS`, unit membership and lead/member previews, batch add, invitation unit, event names (evidence: `07.22-03-SUMMARY.md`, merged `1e4c0de8`)
+- [x] 07.22-04-PLAN.md — W1: the one migration (creations, invitation units, device capability/switch, allowed clone hosts, archive), requester-only RLS, expiry queue, [BLOCKING] ephemeral apply + upgrade path (evidence: `07.22-04-SUMMARY.md`, merged `ef6daa94`)
+- [x] 07.22-05-PLAN.md — W1: daemon managed root (config, env, `projects-root` CLI, setup flag, doctor), desktop Runtime › Projects folder…, SERVER docs (evidence: `07.22-05-SUMMARY.md`, merged `9d1534c7`)
+- [x] 07.22-06-PLAN.md — W1: web foundations: `ControlSurface side`, model/effort memory, one `InviteForm` (evidence: `07.22-06-SUMMARY.md`, merged `68f545f2`)
+- [x] 07.22-07-PLAN.md — W2: TRACER: member request → device creates the folder under its managed root (git init + commit) → team project linked and listed (`createWorkProject`, hub routing, daemon command) (evidence: `07.22-07-SUMMARY.md`, merged `89cd5fb5`)
+- [x] 07.22-08-PLAN.md — W1: D-02 prep: integration tests that used "standard = no Work Zone" rewritten to module/explicit denies (green before and after) (evidence: `07.22-08-SUMMARY.md`, merged `a45e4a0f`)
+- [x] 07.22-09-PLAN.md — W2: Teams API: leads create sub-teams below their unit, unit previews, batch add, creator adds people, invitation brings the person into the team (evidence: `07.22-09-SUMMARY.md`, merged `85384149`)
+- [x] 07.22-10-PLAN.md — W2: devices API (capability, "Members can create projects here" switch) and allowed clone hosts with egress checks (evidence: `07.22-10-SUMMARY.md`, merged `a077d567`)
+- [x] 07.22-11-PLAN.md — W2: web plain words on Work Zone controls and settings: one mode vocabulary, How hard to think, device sharing sentence (evidence: `07.22-11-SUMMARY.md`, merged `1e378daa`)
+- [x] 07.22-12-PLAN.md — W3: creation API expansion: standard members, lead notice, every failure path and expiry, clone validation through egress (evidence: `07.22-12-SUMMARY.md`, merged `8006967a`)
+- [x] 07.22-13-PLAN.md — W3: daemon hardening: pinned hermetic clone (netrc/credential falsification, size/time caps), containment, per-team cap, sweep, re-announce (evidence: `07.22-13-SUMMARY.md`, merged `fd3461fd`)
+- [x] 07.22-14-PLAN.md — W3: projects API: parents by `work_project.create`, creator rights and Add team, lead names, archive/restore with start refusal (evidence: `07.22-14-SUMMARY.md`, merged `f2b8f36a`)
+- [x] 07.22-15-PLAN.md — W3: API plain words in bot cards, slash replies and proposals (evidence: `07.22-15-SUMMARY.md`, merged `4b5cde0b`)
+- [x] 07.22-16-PLAN.md — W3: web New session logic and pickers: pure helpers, Folder/Where/Mode/Model chips, no-folder state, creation-targets hook (evidence: `07.22-16-SUMMARY.md`, merged `02c3875e`)
+- [x] 07.22-17-PLAN.md — W3: web Teams list in the main navigation, New team through the one create dialog (evidence: `07.22-17-SUMMARY.md`, merged `44224678`)
+- [x] 07.22-18-PLAN.md — W4: web team page: people, sub-teams, projects, multi-select Add people, invite by link (evidence: `07.22-18-SUMMARY.md`, merged `7a942536`)
+- [x] 07.22-19-PLAN.md — W3: web Settings: devices "New projects" fact and allowed Git sites card (evidence: `07.22-19-SUMMARY.md`, merged `cd6dbae1`)
+- [x] 07.22-20-PLAN.md — W4: web New project dialog (D-05: name, own team, servers then My computer, preview line, Git URL) and its return into New session (evidence: `07.22-20-SUMMARY.md`, merged `caa6c074`)
+- [x] 07.22-21-PLAN.md — W1: first-prompt files mechanism: create → upload → prompt with no-loss hand-over to the session composer (evidence: `07.22-21-SUMMARY.md`, merged `dba4e94a`)
+- [x] 07.22-22-PLAN.md — W5: web project page: Add people / Add team, named contacts, archive UI, folder words (evidence: `07.22-22-SUMMARY.md`, merged `1d075bf7`)
+- [x] 07.22-23-PLAN.md — W5: web lead notice toast and "New in your teams" (evidence: `07.22-23-SUMMARY.md`, merged `273c7de1`)
+- [x] 07.22-24-PLAN.md — W5: e2e helper for the new New session, `startFakeDevice` projects folder, core Work Zone/controls/start-mode specs (evidence: `07.22-24-SUMMARY.md`, merged `bdb848a0`)
+- [x] 07.22-25-PLAN.md — W6: e2e regression B: cards, projects, policy, runtime updates, account pool (evidence: `07.22-25-SUMMARY.md`, merged `4d74cee5`)
+- [x] 07.22-26-PLAN.md — W6: CI e2e `work-zone-for-everyone.spec.ts` with real daemon and `0722-*` screenshots (390/1440, both themes) (evidence: `07.22-26-SUMMARY.md`, merged `b5afc85a`)
+- [x] 07.22-27-PLAN.md — W6: CI e2e `teams.spec.ts` with `0722-*` screenshots and CI wiring (GitHub Actions, Woodpecker) (evidence: `07.22-27-SUMMARY.md`, merged `74348aa9`)
+- [x] 07.22-28-PLAN.md — W7: ADR-0058 (supersedes only ADR-0033's cloning clause, records D-01…D-03), AGENTS.md rows, STATUS, v0.7.0 notes, CODEOWNERS, VALIDATION, ticks, phase gate (evidence: `07.22-28-SUMMARY.md`, gate in `07.22-VALIDATION.md`)
+- [x] 07.22-29-PLAN.md — W2: D-02 flip: standard role gets Work Zone (module access is the off switch, pairing stays developer+), proven on real PostgreSQL (evidence: `07.22-29-SUMMARY.md`, merged `618b5751`)
+- [x] 07.22-30-PLAN.md — W2: web plain words in the bot Work Zone profile, Agent Cards and approvals (evidence: `07.22-30-SUMMARY.md`, merged `de47973a`)
+- [x] 07.22-31-PLAN.md — W4: web New session dialog assembly: "What are we working on?" box, four chips, account line, first-prompt files, no console command (evidence: `07.22-31-SUMMARY.md`, merged `7824d5f0`)
+- [x] 07.22-32-PLAN.md — W5: web New project progress, plain errors and success panel; Work Zone home and sidebar "Create your first project" (evidence: `07.22-32-SUMMARY.md`, merged `884b1880`)
+- [x] 07.22-33-PLAN.md — W6: e2e regression A2: layout, visibility, images, steer, headless, shared devices, sidebar, pairing specs (evidence: `07.22-33-SUMMARY.md`, merged `4b18f77f`)
+
+Also merged outside the plan list: 07.22-01b (the Work Zone-off `work_project.create` backfill, `f0044000`) and the 07.22 fix-ups (plain words in the plugin and `/effort`, the per-line clone git gate after CVE-2026-111760, `b0f0fe56`; `07.22-fixups-SUMMARY.md`, `07.22-CLONE-GIT-VERSION.md`).
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed

@@ -12,6 +12,9 @@
 //   confirmation. Web content never sees or sets it.
 // - Browser opt-in (07.13, D-10, PD-27): "Allow the browser on this computer" in the Runtime menu / tray, after a
 //   native confirmation, written to runtime.json like Full access. Web content never sees or sets it.
+// - Projects folder (07.22, D-04): "Projects folder…" in the Runtime menu / tray opens a native folder chooser; the
+//   main process checks the folder, writes `projects.root` to runtime.json and asks the daemon to `reloadConfig`. No
+//   IPC channel, preload API or web route can set it, and its path never leaves this computer.
 // - The app's own update (07.13.1, ADR-0046): the platform's one updater (NSIS, AppImage or the ad-hoc macOS updater,
 //   platform-updater.ts; release builds only) is driven by one AppUpdateController at the org ∩ device 07.11 level.
 //   "Check for updates…", progress, "Restart to update" and the wait for running sessions live in the tray and the
@@ -100,11 +103,14 @@ import {
 import { pidfilePath, reapStaleDaemon, removePidfile, removePidfileIfOwner, writePidfile } from "./pidfile";
 import { createPlatformUpdater, type UpdaterMode, updaterMode } from "./platform-updater";
 import {
+  checkProjectsFolder,
   readDaemonBrowser,
   readDaemonFullAccess,
+  readDaemonProjectsRoot,
   readDaemonRuntimeUpdates,
   writeDaemonBrowser,
   writeDaemonFullAccess,
+  writeDaemonProjectsRoot,
   writeDaemonRuntimeUpdates,
 } from "./runtime-config";
 import { hardenedPreferences, installGlobalGuards, isTrustedSender, restrictNavigation } from "./security";
@@ -662,6 +668,52 @@ async function addProjectFlow(name?: string): Promise<AddProjectResult> {
   }
 }
 
+/**
+ * 07.22 (D-04, T-07.22-05-03) "Projects folder…": where members' new projects are created on this computer (one
+ * subfolder per team). Main process only: a native chooser, the daemon's folder rule, runtime.json, `reloadConfig`.
+ * Without a choice the daemon uses ~/OCW Projects. The path is never logged and never leaves this computer.
+ */
+async function chooseProjectsFolder(): Promise<void> {
+  const failed = (detail: string) => dialog.showErrorBox("The projects folder was not changed", detail);
+  let current: string | null;
+  try {
+    current = await readDaemonProjectsRoot(ocwHome);
+  } catch (err) {
+    failed(err instanceof Error ? err.message : "The runtime configuration could not be read.");
+    return;
+  }
+  const parent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
+  const options: Electron.OpenDialogOptions = {
+    title: "Projects folder",
+    buttonLabel: "Use this folder",
+    message:
+      "Projects members create from the web are made in this folder, one subfolder per team. It stays on this computer; the server never sees its path.",
+    defaultPath: current ?? join(app.getPath("home"), "OCW Projects"),
+    properties: ["openDirectory", "createDirectory"],
+  };
+  const picked = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+  const chosen = picked.filePaths[0];
+  if (picked.canceled || !chosen) return;
+  const checked = await checkProjectsFolder(chosen, {
+    home: app.getPath("home"),
+    forbidden: [ocwHome, app.getPath("userData")],
+  }).catch(() => ({ ok: false as const, error: "That folder could not be checked." }));
+  if (!checked.ok) {
+    failed(checked.error);
+    return;
+  }
+  try {
+    // The folder as chosen (like `ocw-runtime projects-root`); the daemon resolves and re-checks it before each use.
+    await writeDaemonProjectsRoot(ocwHome, chosen);
+  } catch (err) {
+    failed(err instanceof Error ? err.message : "The runtime configuration could not be written.");
+    return;
+  }
+  await controlRequest(socketPath, { cmd: "reloadConfig" }).catch(() => undefined); // daemon down: read at start
+  log("projects folder changed on this computer");
+  notify("Projects folder set", `New projects from the web are created in “${basename(chosen)}”.`);
+}
+
 async function listProjects(): Promise<PublicProject[]> {
   const raw = await controlRequest(socketPath, { cmd: "listProjects" });
   return LocalProject.array().parse(raw).map(toPublicProject);
@@ -1121,6 +1173,7 @@ function runtimeItems(s: DesktopStatus): MenuItemConstructorOptions[] {
     ...(s.state === "needs_pairing" ? [{ label: "Pair this computer…", click: () => openOnboarding() }] : []),
     { label: "Open workspace", accelerator: "CmdOrCtrl+O", click: () => openMain() },
     { label: "Add project…", click: () => void addProjectFlow() },
+    { label: "Projects folder…", click: () => void chooseProjectsFolder() },
     {
       label: paused ? "Resume runtime" : "Pause runtime",
       enabled: !externalDaemon,

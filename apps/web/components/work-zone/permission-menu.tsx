@@ -8,7 +8,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useUpdateSessionSettings } from "@/lib/workzone-queries";
-import { ControlChip, ControlSurface, SurfaceOption } from "./control-surface";
+import { ControlChip, ControlSurface, SurfaceList, SurfaceOption } from "./control-surface";
 import { controlReasonText, isShown, PERMISSION_MODES, permissionModeMeta } from "./meta";
 
 /** The mode the session is set to: the requested one while a change is pending, the authorized one otherwise. */
@@ -17,8 +17,8 @@ export function sessionPermissionMode(session: WorkSession): PermissionMode {
 }
 
 /**
- * Permission menu (D-12; owner's reference ref-1): Supervised, Auto-accept edits, Auto, Full access with their
- * one-line descriptions, plus Plan. Every option the API refused is disabled with its reason; options the
+ * Permission menu (D-12; owner's reference ref-1): Ask first, Edit without asking, Automatic, Full access with their
+ * one-line descriptions, plus Plan only (07.22 D-11: the words of `PERMISSION_MODES`). Every option the API refused is disabled with its reason; options the
  * inventory has not confirmed are not shown at all (WZC-06). In Full access the chip turns to the warning tone
  * for every controller (D-04).
  */
@@ -86,7 +86,7 @@ export function PermissionMenu({
       onOpenChange={setOpen}
       className="w-[min(24.5rem,calc(100vw-1.5rem))]"
     >
-      <div className="grid gap-0.5 py-0.5">
+      <SurfaceList label="Permissions" className="py-0.5">
         {rows.map(({ meta, option }) => {
           const ModeIcon = meta.icon;
           const warning = meta.tone === "warning";
@@ -115,7 +115,7 @@ export function PermissionMenu({
             </Fragment>
           );
         })}
-      </div>
+      </SurfaceList>
     </ControlSurface>
   );
 }

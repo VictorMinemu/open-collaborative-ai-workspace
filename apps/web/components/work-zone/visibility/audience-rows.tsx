@@ -45,7 +45,7 @@ export function AudienceRows({
   sheet,
   onChoose,
   pickers,
-  assignTeamsHref,
+  addTeamsLink,
 }: {
   choice: SessionVisibilityKind;
   lines: ChoiceLines;
@@ -56,8 +56,8 @@ export function AudienceRows({
   sheet: boolean;
   onChoose: (kind: SessionVisibilityKind, viaArrow: boolean) => void;
   pickers: Partial<Record<"teams" | "people", ReactNode>>;
-  /** Editors of a team project without teams get a way to assign some. */
-  assignTeamsHref: string | null;
+  /** Editors of a team project without teams get a way to add some (the label is the panel's copy). */
+  addTeamsLink: { href: string; label: string } | null;
 }) {
   const name = useId();
   const arrow = useRef(false);
@@ -131,13 +131,13 @@ export function AudienceRows({
                 <span />
               )}
             </label>
-            {kind === "teams" && disabled && assignTeamsHref ? (
+            {kind === "teams" && disabled && addTeamsLink ? (
               <div className="pr-4 pb-1 pl-16">
                 <Link
-                  href={assignTeamsHref}
+                  href={addTeamsLink.href}
                   className={cn(buttonVariants({ variant: "link", size: "sm" }), "h-8 text-xs max-md:h-11")}
                 >
-                  Assign teams
+                  {addTeamsLink.label}
                 </Link>
               </div>
             ) : null}

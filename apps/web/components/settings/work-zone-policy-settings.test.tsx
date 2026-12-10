@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BOT_WORK_ZONE_LIMITS, DEFAULT_WORK_ZONE_POLICY, type WorkZonePolicyView } from "@ocw/contracts";
+import {
+  BOT_WORK_ZONE_LIMITS,
+  DEFAULT_WORK_ZONE_POLICY,
+  PERMISSION_MODE_HINTS,
+  PERMISSION_MODE_LABELS,
+  type WorkZonePolicyView,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -12,6 +18,7 @@ import {
   botSessionsError,
   PolicyForm,
   policyFieldError,
+  sortGovernedModes,
   toDraft,
   toPolicyBody,
 } from "./work-zone-policy-settings";
@@ -57,6 +64,44 @@ const text = (markup: string) =>
 
 const tagsOf = (html: string, id: string) =>
   html.match(new RegExp(`<[a-z]+[^>]*data-testid="${id}"[^>]*>`, "g")) ?? [];
+
+/** The markup of one mode's checkbox card (labels are never nested). */
+const modeCardOf = (html: string, mode: string) =>
+  html.match(
+    new RegExp(`<label[^>]*>(?:(?!</label>)[\\s\\S])*data-testid="mode-allow-${mode}"[\\s\\S]*?</label>`),
+  )?.[0] ?? "";
+
+describe("Permission modes (07.22-11, D-11)", () => {
+  it("lists the governed modes in the composer's order with the plain names and hints", () => {
+    const html = render(policy());
+    const order = [...html.matchAll(/data-testid="mode-allow-([a-zA-Z]+)"/g)].map((m) => m[1]);
+    // Full access keeps its own switch (ADR-0012); the other four read in the order every picker uses.
+    expect(order).toEqual(["default", "acceptEdits", "auto", "plan"]);
+    for (const mode of ["default", "acceptEdits", "auto", "plan"] as const) {
+      const card = text(modeCardOf(html, mode));
+      expect(card.startsWith(PERMISSION_MODE_LABELS[mode])).toBe(true);
+      expect(card).toContain(PERMISSION_MODE_HINTS[mode]);
+    }
+    expect(text(modeCardOf(html, "default"))).toContain("Ask first");
+    expect(text(modeCardOf(html, "acceptEdits"))).toContain("Edit without asking");
+    expect(text(modeCardOf(html, "auto"))).toContain("Automatic");
+    expect(text(modeCardOf(html, "plan"))).toContain("Plan only");
+    expect(text(html)).not.toMatch(/Supervised|Auto-accept edits/);
+  });
+
+  it("still tells the admin that Automatic needs a model that supports it", () => {
+    expect(text(modeCardOf(render(policy()), "auto"))).toContain("Only on models that support it.");
+  });
+
+  it("keeps the allowed modes in ladder order, whatever order they are listed in", () => {
+    expect(sortGovernedModes(["auto", "acceptEdits", "plan", "default"])).toEqual([
+      "plan",
+      "default",
+      "acceptEdits",
+      "auto",
+    ]);
+  });
+});
 
 describe("Bot sessions at once (Task 3)", () => {
   it("shows the stored value, with the hint", () => {
@@ -114,8 +159,11 @@ describe("Bot sessions at once (Task 3)", () => {
       allowBrowser: false,
       // 07.13.1.1 D-08: and the naming rule (none); the draft carries the API's value through.
       sessionNamingRule: null,
+      // 07.22-19 D-06: never the allowed Git sites; their card saves them on its own, so Save never sends a stale list.
       botSessionsMax: 0,
     });
+    expect(body).not.toHaveProperty("allowedCloneHosts");
+    expect(toDraft(policy())).not.toHaveProperty("allowedCloneHosts");
     // The form's Save sends exactly that body, and refuses an invalid value first.
     const source = readFileSync(join(__dirname, "work-zone-policy-settings.tsx"), "utf8");
     expect(source).toContain("save.mutateAsync(toPolicyBody(draft, restrict, saved))");

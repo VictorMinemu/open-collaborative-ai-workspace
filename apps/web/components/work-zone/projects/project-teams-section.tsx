@@ -1,7 +1,7 @@
 "use client";
 
 import type { WorkProjectDetail, WorkProjectTeam } from "@ocw/contracts";
-import { Trash2, UserPlus } from "lucide-react";
+import { Trash2, Users } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { SectionHeader } from "@/components/organization/unit-detail";
@@ -25,9 +25,9 @@ import { ListEmpty } from "./settings-list";
 export const TEAMS_COPY = {
   title: "Teams",
   description: (project: string) => `Everyone in these teams can open ${project} and its sessions.`,
-  assign: "Assign teams",
-  emptyEditor: "No teams assigned. Assign one so its people join without being added one by one.",
-  emptyOther: "No teams assigned.",
+  assign: "Add team",
+  emptyEditor: "No teams yet. Add one so its people join without being added one by one.",
+  emptyOther: "No teams yet.",
   removeLabel: (team: string, project: string) => `Remove ${team} from ${project}`,
   removeTitle: (team: string, project: string) => `Remove ${team} from ${project}?`,
   removeBody: (team: string, project: string) =>
@@ -41,15 +41,27 @@ type TeamsProject = Pick<WorkProjectDetail, "id" | "name" | "teams" | "viewerCan
 /**
  * The project's assigned teams and departments (D-01, D-10, UI-SPEC § 4.3). Assigning and removing are
  * `viewerCan.assignTeams` (the API's `work_project.manage` on the parent); everyone else sees the same rows without
- * actions. Shared by the project page and Settings › Organization, so both places change together.
+ * actions. Shared by the project page and Settings › Organization, so both places change together. `readOnlyHint`
+ * (07.22 P5) replaces the description for viewers who may not add teams ("Ask Ana Ruiz to add a team.").
  */
-export function ProjectTeamsSection({ project }: { project: TeamsProject }) {
+export function ProjectTeamsSection({
+  project,
+  readOnlyHint,
+}: {
+  project: TeamsProject;
+  readOnlyHint?: string;
+}) {
   const [assigning, setAssigning] = useState(false);
   const [removing, setRemoving] = useState<WorkProjectTeam | null>(null);
   const remove = useRemoveTeam(project.id);
   return (
     <>
-      <ProjectTeamsBody project={project} onAssign={() => setAssigning(true)} onRemove={setRemoving} />
+      <ProjectTeamsBody
+        project={project}
+        readOnlyHint={readOnlyHint}
+        onAssign={() => setAssigning(true)}
+        onRemove={setRemoving}
+      />
       {project.viewerCan.assignTeams ? (
         <>
           <AssignTeamsDialog project={project} open={assigning} onOpenChange={setAssigning} />
@@ -79,10 +91,12 @@ export function ProjectTeamsSection({ project }: { project: TeamsProject }) {
 /** The section over its inputs (editable and read-only), for the unit tests. */
 export function ProjectTeamsBody({
   project,
+  readOnlyHint,
   onAssign,
   onRemove,
 }: {
   project: TeamsProject;
+  readOnlyHint?: string | undefined;
   onAssign: () => void;
   onRemove: (team: WorkProjectTeam) => void;
 }) {
@@ -92,7 +106,7 @@ export function ProjectTeamsBody({
       <SectionHeader
         title={TEAMS_COPY.title}
         count={project.teams.length}
-        description={TEAMS_COPY.description(project.name)}
+        description={!edit && readOnlyHint ? readOnlyHint : TEAMS_COPY.description(project.name)}
         action={
           edit ? (
             <Button
@@ -102,7 +116,7 @@ export function ProjectTeamsBody({
               className="max-md:h-11"
               onClick={onAssign}
             >
-              <UserPlus /> {TEAMS_COPY.assign}
+              <Users /> {TEAMS_COPY.assign}
             </Button>
           ) : null
         }

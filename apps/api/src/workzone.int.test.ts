@@ -698,34 +698,72 @@ describe("devices and Work Zone on the permission resolver", () => {
       .map((p) => p.name)
       .sort();
 
-  it("a standard user cannot pair, list, start or follow sessions", async () => {
+  /** The member's id, from the admin's member list. */
+  const memberId = async (email: string) => {
+    const members = (await admin.request("GET", "/api/v1/members")).body!.members as Array<{
+      userId: string;
+      email: string | null;
+    }>;
+    return members.find((m) => m.email === email)!.userId;
+  };
+
+  /**
+   * A department holding only `email`'s member and the Work Zone switch for it through module access (ADR-0024): the
+   * way an admin turns Work Zone off per unit (D-02).
+   */
+  async function workZoneSwitchForUnitOf(email: string, name: string) {
+    const unit = await admin.request("POST", "/api/v1/units", { kind: "department", name, parentId: null });
+    expect(unit.status, JSON.stringify(unit.body)).toBe(200);
+    const unitId = unit.body!.id as string;
+    const joined = await admin.request("POST", `/api/v1/units/${unitId}/members`, {
+      userId: await memberId(email),
+    });
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+    return async (enabled: boolean) => {
+      const res = await admin.request("PUT", "/api/v1/module-access", {
+        module: "work_zone",
+        scopeUnitId: unitId,
+        subject: { kind: "everyone" },
+        enabled,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    };
+  }
+
+  it("a standard member cannot pair (device.pair stays developer and up, D-02)", async () => {
     const enroll = await stan.request("POST", "/api/v1/devices/enrollments");
     expect(enroll.status).toBe(403);
     expect((enroll.body!.error as { details: unknown }).details).toMatchObject({
       permission: "device.pair",
       layer: "role",
     });
-    expect((await stan.request("POST", "/api/v1/work-sessions", { projectId })).status).toBe(403);
-    expect((await stan.request("GET", "/api/v1/work-sessions")).status).toBe(403);
-    expect((await stan.request("GET", "/api/v1/projects")).status).toBe(403);
-    expect((await stan.request("GET", "/api/v1/devices")).status).toBe(403);
+  });
 
+  it("a member with Work Zone off for their unit (module deny) cannot list, start or follow sessions", async () => {
     const sessions = (await admin.request("GET", "/api/v1/work-sessions")).body!.sessions as Array<{
       id: string;
     }>;
     const topic = `ws:${sessions[0]!.id}`;
-    expect(await subscribe(stan, topic)).toMatchObject({ op: "err", code: "forbidden" });
+    const workZone = await workZoneSwitchForUnitOf("stan@example.test", "Support");
+    await workZone(false);
+    try {
+      expect((await stan.request("POST", "/api/v1/work-sessions", { projectId })).status).toBe(403);
+      expect((await stan.request("GET", "/api/v1/work-sessions")).status).toBe(403);
+      expect((await stan.request("GET", `/api/v1/work-sessions/${sessions[0]!.id}`)).status).toBe(404);
+      expect(await subscribe(stan, topic)).toMatchObject({ op: "err", code: "forbidden" });
+      const held = (await stan.request("GET", "/api/v1/me/permissions")).body!.permissions as string[];
+      expect(held.filter((p) => p.startsWith("work_session."))).toEqual([]);
+      expect(held).not.toContain("device.pair");
+    } finally {
+      await workZone(true);
+    }
     expect(await subscribe(alex, topic)).toMatchObject({ op: "subscribed" });
   });
 
-  it("a role downgrade revokes a live Work Zone stream within a second (RT-01, D-05)", async () => {
+  it("turning Work Zone off for a member's unit (module deny) revokes a live Work Zone stream within a second (RT-01, D-05)", async () => {
     const { id } = await newSession({ title: "Live access" });
     const topic = `ws:${id}`;
-    const members = (await admin.request("GET", "/api/v1/members")).body!.members as Array<{
-      userId: string;
-      email: string | null;
-    }>;
-    const alexId = members.find((m) => m.email === "alex@example.test")!.userId;
+    const workZone = await workZoneSwitchForUnitOf("alex@example.test", "Field team");
     const ws = new WebSocket(
       `${stack.baseUrl.replace(/^http/, "ws")}/ws`,
       [WS_PROTOCOL, `${WS_AUTH_PROTOCOL_PREFIX}${await alex.token()}`],
@@ -738,18 +776,16 @@ describe("devices and Work Zone on the permission resolver", () => {
       ws.send(JSON.stringify({ op: "sub", topic }));
       await eventually(async () => got.find((f) => f.op === "subscribed" && f.topic === topic));
       const t0 = Date.now();
-      const res = await admin.request("PATCH", `/api/v1/members/${alexId}/role`, { role: "standard" });
-      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      await workZone(false);
       const revoked = await eventually(
         async () => got.find((f) => f.op === "revoked" && f.topic === topic),
         1000,
       );
       expect(revoked).toMatchObject({ reason: "forbidden" });
-      console.info(`work zone revocation after role change: ${revoked.at - t0} ms`);
+      console.info(`work zone revocation after Work Zone off for the unit: ${revoked.at - t0} ms`);
     } finally {
       ws.close();
-      const restored = await admin.request("PATCH", `/api/v1/members/${alexId}/role`, { role: "developer" });
-      expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+      await workZone(true);
     }
     expect(await subscribe(alex, topic)).toMatchObject({ op: "subscribed" });
   });

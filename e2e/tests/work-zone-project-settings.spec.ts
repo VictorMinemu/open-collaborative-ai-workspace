@@ -25,12 +25,13 @@ import { ADMIN } from "./env";
  * and dark:
  * - Leo leads the Web team and created "Portal" under it: he turns the project default off (toast), and the next
  *   session he starts there is Only me (the tracer);
- * - Pia (a plain member) sees every section read-only, with the switch's state and the one line saying who changes it;
- * - Leo assigns the team he leads (never Design, which he does not), the dialog stays open; Quinn (in that team) gets
+ * - Pia (a plain member) sees every section read-only, with the switch's state and the lines naming whom to ask (the
+ *   project's lead, Leo; 07.22 D-15), and no Add people or Add team in the header;
+ * - Leo adds the team he leads (never Design, which he does not), the dialog stays open; Quinn (in that team) gets
  *   the project page, and loses it live when Leo removes the team after a confirmation that says who loses access;
- * - Leo links a repository from a device he can use (a repository in another project is shown where it is, disabled,
- *   by name only), then unlinks one with a session: the dialog states the server's count, and Pia stops seeing it;
- * - the admin finds Teams and Work Zone on the project unit in Settings › Organization, assigns a department there and
+ * - Leo links a folder from a device he can use (a folder in another project is shown where it is, disabled, by name
+ *   only), then unlinks one with a session: the dialog states the server's count, and Pia stops seeing it;
+ * - the admin finds Teams and Work Zone on the project unit in Settings › Organization, adds a department there and
  *   the project page shows it; the remove-member dialog adds the sessions sentence;
  * - Leo, a manager outside another project (D-14), reads why no session shows and reaches its complete Settings tab.
  * Every unit, project, device and session the spec makes is removed in `afterAll`.
@@ -196,7 +197,7 @@ test("tracer: Leo turns the default off from the Settings tab, and his next sess
       "Its members, people in its teams, and admins.",
     );
     await expect(page.getByTestId("project-settings-readonly")).toHaveCount(0);
-    // Order (UI-SPEC § 4.3): Access, New sessions, People, Teams, Repositories.
+    // Order (UI-SPEC § 4.3): Access, New sessions, People, Teams, Folders.
     const tops = await Promise.all(
       ["project-access", "project-default", "unit-members", "project-teams", "project-repos"].map(
         async (id) => (await page.getByTestId(id).boundingBox())?.y ?? -1,
@@ -217,7 +218,7 @@ test("tracer: Leo turns the default off from the Settings tab, and his next sess
       timeout: 30_000,
     });
 
-    // The next session on a linked repository takes the new default (D-03).
+    // The next session on a linked folder takes the new default (D-03).
     const s = await startSession(leo, repoA.projectId, `Private by default ${run}`);
     expect(s.visibility?.kind).toBe("owner");
     await page.goto(`/work-zone/${s.id}`);
@@ -252,9 +253,16 @@ test("Pia, a plain member, reads every section without actions and the switch's 
   try {
     await patch(admin, `/api/v1/work-projects/${U.portal}`, { defaultVisibility: "owner" });
     await openSettings(page, U.portal);
+    // Leo created Portal and leads it: read-only viewers are told whom to ask, by name (07.22 D-15, P5).
     await expect(page.getByTestId("project-settings-readonly")).toHaveText(
-      "Only project leads and admins change these settings.",
+      `Only ${LEO.name} and admins change these settings.`,
     );
+    await expect(page.getByTestId("unit-members")).toContainText(`Ask ${LEO.name} to add people.`);
+    await expect(page.getByTestId("project-teams")).toContainText(`Ask ${LEO.name} to add a team.`);
+    // Nor does the header offer what she can't do (D-15).
+    for (const id of ["project-add-people", "project-add-team", "project-add-menu"]) {
+      await expect(page.getByTestId("project-page").getByTestId(id)).toHaveCount(0);
+    }
     const toggle = page.getByTestId("project-default-switch");
     await expect(toggle).toHaveAttribute("aria-checked", "false");
     await expect(toggle).toHaveAttribute("aria-disabled", "true");
@@ -268,7 +276,7 @@ test("Pia, a plain member, reads every section without actions and the switch's 
     ]) {
       await expect(page.getByTestId(id)).toHaveCount(0);
     }
-    await expect(page.getByTestId("project-teams")).toContainText("No teams assigned.");
+    await expect(page.getByTestId("project-teams")).toContainText("No teams yet.");
     await expect(page.getByTestId(`project-repo-row-${repoA.projectId}`)).toContainText(`wzs-web-${tag}`);
     await expect(page.getByTestId(`project-repo-row-${repoA.projectId}`)).toContainText("Online");
     await expect(page.getByTestId(`project-repo-row-${repoA.projectId}`)).toContainText("main");
@@ -280,7 +288,7 @@ test("Pia, a plain member, reads every section without actions and the switch's 
   }
 });
 
-test("teams: Leo assigns the team he leads (never one he does not), Quinn gets the project, and loses it live when Leo removes it", async ({
+test("teams: Leo adds the team he leads (never one he does not), Quinn gets the project, and loses it live when Leo removes it", async ({
   browser,
 }, info) => {
   test.setTimeout(240_000);
@@ -293,7 +301,7 @@ test("teams: Leo assigns the team he leads (never one he does not), Quinn gets t
     await page.getByTestId("assign-teams").click();
     const dialog = page.getByTestId("assign-teams-dialog");
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText(`Assign teams to ${N.portal}`);
+    await expect(dialog).toContainText(`Add teams to ${N.portal}`);
     await expect(dialog.getByTestId(`assign-team-option-${U.qa}`)).toContainText("Team · 1 person");
     await expect(dialog.getByTestId(`assign-team-option-${U.web}`)).toBeVisible();
     // D-14: the department Leo does not lead is never offered to him.
@@ -307,8 +315,8 @@ test("teams: Leo assigns the team he leads (never one he does not), Quinn gets t
     if (mobile) await captureReview(page, "project-assign-teams-390");
 
     await dialog.getByTestId(`assign-team-option-${U.qa}`).click();
-    await expect(page.getByText(`${N.qa} assigned to ${N.portal}`)).toBeVisible();
-    // The dialog stays open for more; the assigned team leaves the list.
+    await expect(page.getByText(`${N.qa} added to ${N.portal}`)).toBeVisible();
+    // The dialog stays open for more; the added team leaves the list.
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId(`assign-team-option-${U.qa}`)).toHaveCount(0);
     await dialog.getByRole("button", { name: "Done" }).click();
@@ -342,7 +350,7 @@ test("teams: Leo assigns the team he leads (never one he does not), Quinn gets t
   }
 });
 
-test("repositories: Leo links one from a device he can use, then unlinks one whose session becomes personal", async ({
+test("folders: Leo links one from a device he can use, then unlinks one whose session becomes personal", async ({
   browser,
 }, info) => {
   test.setTimeout(240_000);
@@ -355,12 +363,13 @@ test("repositories: Leo links one from a device he can use, then unlinks one who
     await openSettings(page, U.portal);
     await page.getByTestId("link-repo").click();
     const dialog = page.getByTestId("link-repo-dialog");
-    await expect(dialog).toContainText(`Link a repository to ${N.portal}`);
-    await expect(dialog).toContainText("Its path never leaves the device.");
+    await expect(dialog).toContainText(`Link a folder to ${N.portal}`);
+    // Only the folder's name crosses the wire, never its path (principle 7), and the dialog says so.
+    await expect(dialog).toContainText("Only its name is shared.");
     const option = (id: string) => dialog.getByTestId(`link-repo-option-${id}`);
     await expect(option(repoA.projectId)).toContainText("Already linked");
     await expect(option(repoA.projectId)).toBeDisabled();
-    // Other's repository: Leo manages Other but cannot open it, so it is never named to him (D-14).
+    // Other's folder: Leo manages Other but cannot open it, so it is never named to him (D-14).
     await expect(option(repoC.projectId)).toContainText("In another project");
     await expect(option(repoC.projectId)).toBeDisabled();
     await expect(option(repoB.projectId)).toBeEnabled();
@@ -376,7 +385,7 @@ test("repositories: Leo links one from a device he can use, then unlinks one who
     // No host path ever reaches the browser (principle 7): the fake devices live under the OS temp directory.
     for (const body of await bodies()) expect(body).not.toMatch(/ocw-e2e-repo-/);
 
-    // A session on the linked repository, visible to the project: Pia follows it.
+    // A session on the linked folder, visible to the project: Pia follows it.
     const title = `Shared on web ${run}`;
     await startSession(admin, repoA.projectId, title);
     await pia.page.goto(`/work-zone/projects/${U.portal}`);
@@ -450,12 +459,12 @@ test("Settings › Organization shows Teams and Work Zone on the project unit; a
     await remove.getByRole("button", { name: "Cancel" }).click();
     await expect(remove).toBeHidden();
 
-    // The admin may assign any department (D-14): Design, from here.
+    // The admin may add any department (D-14): Design, from here.
     await teams.getByTestId("assign-teams").click();
     const dialog = page.getByTestId("assign-teams-dialog");
     await dialog.getByTestId("assign-teams-search").fill(N.design);
     await dialog.getByTestId(`assign-team-option-${U.design}`).click();
-    await expect(page.getByText(`${N.design} assigned to ${N.portal}`)).toBeVisible();
+    await expect(page.getByText(`${N.design} added to ${N.portal}`)).toBeVisible();
     await dialog.getByRole("button", { name: "Done" }).click();
     await expect(teams.getByTestId(`project-team-row-${U.design}`)).toContainText("Department · 0 people");
     await checkScreen(page, "unit-detail", ["project-teams", "org-unit-workzone"]);

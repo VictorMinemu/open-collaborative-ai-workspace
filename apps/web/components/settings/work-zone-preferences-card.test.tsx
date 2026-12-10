@@ -1,4 +1,9 @@
-import { DEFAULT_WORK_ZONE_USER_PREFERENCES, type WorkZoneUserPreferences } from "@ocw/contracts";
+import {
+  DEFAULT_WORK_ZONE_USER_PREFERENCES,
+  PERMISSION_MODE_HINTS,
+  PERMISSION_MODE_LABELS,
+  type WorkZoneUserPreferences,
+} from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { PERMISSION_MODES } from "@/components/work-zone/meta";
@@ -33,11 +38,11 @@ const tagOf = (html: string, id: string) =>
 const elementOf = (html: string, id: string) =>
   html.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>[\\s\\S]*?</button>`))?.[0] ?? "";
 
-const FULL_ACCESS_HINT =
-  "Commands and edits run without prompts. Your organization and each device must still allow it.";
+/** Full access in Settings: the mode's one hint (07.22 D-11) plus what still decides it (D-05). */
+const FULL_ACCESS_HINT = `${PERMISSION_MODE_HINTS.fullAccess} Your organization and each device must still allow it.`;
 
 describe("WorkZonePreferencesForm", () => {
-  it("offers the five modes in the composer's order, named and hinted, Supervised checked by default", () => {
+  it("offers the five modes in the composer's order, named and hinted, Ask first checked by default", () => {
     const html = render(prefs());
     expect(html).toMatch(
       /role="radiogroup"[^>]*aria-label="Default permission mode"|aria-label="Default permission mode"[^>]*role="radiogroup"/,
@@ -49,15 +54,19 @@ describe("WorkZonePreferencesForm", () => {
       expect(tagOf(html, `wz-prefs-mode-${v}`)).toContain('aria-checked="false"');
     for (const m of PERMISSION_MODES) {
       const row = text(elementOf(html, `wz-prefs-mode-${m.value}`));
-      expect(row).toContain(m.label);
-      if (m.value !== "fullAccess") expect(row).toContain(m.hint);
+      // 07.22 D-11: each row opens with the plain name from the one contracts map, then its hint.
+      expect(row.startsWith(PERMISSION_MODE_LABELS[m.value])).toBe(true);
+      expect(row).toContain(m.hint);
     }
+    for (const name of ["Ask first", "Edit without asking", "Automatic", "Full access", "Plan only"])
+      expect(text(html)).toContain(name);
+    expect(text(html)).not.toMatch(/Supervised|Auto-accept edits/);
   });
 
   it("words Full access in the warning tone with what still decides it", () => {
     const row = elementOf(render(prefs()), "wz-prefs-mode-fullAccess");
     expect(text(row)).toContain(FULL_ACCESS_HINT);
-    expect(text(row)).not.toContain("Allow commands and edits without prompts.");
+    expect(text(row)).not.toContain("Commands and edits run without prompts.");
     expect(row).toMatch(/text-amber-/);
   });
 
@@ -72,10 +81,10 @@ describe("WorkZonePreferencesForm", () => {
     );
   });
 
-  it('reads "Last used: Auto" once a mode was used', () => {
+  it('reads "Last used: Automatic" once a mode was used', () => {
     const html = render(prefs({ lastPermissionMode: "auto" }));
     expect(text(html.match(/<[a-z]+[^>]*data-testid="wz-prefs-last-used"[^>]*>[^<]*/)?.[0] ?? "")).toBe(
-      "Last used: Auto",
+      "Last used: Automatic",
     );
   });
 
@@ -119,7 +128,7 @@ describe("PreferencesLoadError", () => {
 describe("lastUsedLine", () => {
   it("names the last mode, or says none was used", () => {
     expect(lastUsedLine(prefs())).toBe("Not used yet");
-    expect(lastUsedLine(prefs({ lastPermissionMode: "auto" }))).toBe("Last used: Auto");
+    expect(lastUsedLine(prefs({ lastPermissionMode: "auto" }))).toBe("Last used: Automatic");
     expect(lastUsedLine(prefs({ lastPermissionMode: "fullAccess" }))).toBe("Last used: Full access");
   });
 });

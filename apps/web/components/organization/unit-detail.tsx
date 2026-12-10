@@ -140,11 +140,7 @@ export function UnitDetail({
         </div>
       </header>
 
-      <dl className="grid grid-cols-3 divide-x rounded-xl border bg-card shadow-xs">
-        <Stat label="Members" value={unit.memberCount} />
-        <Stat label="Leads" value={unit.leadCount} />
-        <Stat label="Inside" value={unit.children.length} />
-      </dl>
+      <UnitStats unit={unit} insideLabel="Inside" insideCount={unit.children.length} />
 
       {unit.children.length > 0 || (canManageUnit(unit) && createKinds.length > 0) ? (
         <ChildrenSection unit={unit} createKinds={createKinds} onSelect={onSelect} />
@@ -214,15 +210,39 @@ function ProjectUnitSections({ unit }: { unit: UnitNode }) {
   );
 }
 
+/** The Stat strip: members, leads and what the unit holds (Settings: "Inside"; the team page: "Sub-teams"). */
+export function UnitStats({
+  unit,
+  insideLabel,
+  insideCount,
+}: {
+  unit: UnitNode;
+  insideLabel: string;
+  insideCount: number;
+}) {
+  return (
+    <dl className="grid grid-cols-3 divide-x rounded-xl border bg-card shadow-xs">
+      <Stat label="Members" value={unit.memberCount} />
+      <Stat label="Leads" value={unit.leadCount} />
+      <Stat label={insideLabel} value={insideCount} />
+    </dl>
+  );
+}
+
 function Stat({ label, value }: { label: string; value: number }) {
   return (
-    <div className="px-4 py-3">
-      <dt className="text-muted-foreground text-xs">{label}</dt>
+    <div className="min-w-0 px-4 py-3 max-sm:px-3">
+      <dt className="truncate text-muted-foreground text-xs">{label}</dt>
       <dd className="mt-0.5 font-semibold text-lg tabular-nums tracking-tight">{value}</dd>
     </div>
   );
 }
 
+/**
+ * A section's heading row (07.22 polish): the title and its count on the left and the action right-aligned on the same
+ * row, the description below across the full width. In a container too narrow for both (under 18rem, e.g. 200 % zoom
+ * on a phone) the action drops below the description as a full-width button. Same rule for every section.
+ */
 export function SectionHeader({
   title,
   description,
@@ -235,19 +255,26 @@ export function SectionHeader({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
-      <div className="min-w-0">
-        <h3 className="flex items-center gap-2 font-semibold text-[15px] tracking-tight">
-          {title}
+    <div className="@container">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 @max-2xs:grid-cols-1">
+        <h3 className="flex min-w-0 items-center gap-2 font-semibold text-[15px] tracking-tight">
+          <span className="truncate">{title}</span>
           {count !== undefined ? (
-            <span className="rounded-full bg-muted px-1.5 py-0.5 font-medium text-[11px] text-muted-foreground tabular-nums">
+            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-medium text-[11px] text-muted-foreground tabular-nums">
               {count}
             </span>
           ) : null}
         </h3>
-        {description ? <p className="mt-0.5 text-muted-foreground text-sm">{description}</p> : null}
+        {action ? (
+          <div
+            data-section-action
+            className="flex shrink-0 justify-end gap-2 @max-2xs:row-start-3 @max-2xs:mt-1.5 @max-2xs:[&>*]:flex-1"
+          >
+            {action}
+          </div>
+        ) : null}
+        {description ? <p className="col-span-full text-muted-foreground text-sm">{description}</p> : null}
       </div>
-      {action ? <div className="flex shrink-0 gap-2">{action}</div> : null}
     </div>
   );
 }
@@ -334,7 +361,11 @@ function AddChildMenu({ unit, kinds }: { unit: UnitNode; kinds: ReturnType<typeo
   );
 }
 
-export function MembersSection({ unit }: { unit: UnitNode }) {
+/**
+ * `readOnlyHint` (07.22 P5) replaces the section description for viewers without `unit.members.manage`, naming whom
+ * to ask ("Ask Ana Ruiz to add people."); Settings › Organization passes none and keeps the description.
+ */
+export function MembersSection({ unit, readOnlyHint }: { unit: UnitNode; readOnlyHint?: string }) {
   const members = useUnitMembers(unit.id);
   const me = useMe({ enabled: false });
   const [adding, setAdding] = useState(false);
@@ -348,7 +379,11 @@ export function MembersSection({ unit }: { unit: UnitNode }) {
       <SectionHeader
         title="People"
         count={members.data ? list.length : undefined}
-        description={`Direct members of this ${KIND_META[unit.kind].label.toLowerCase()} and who leads it.`}
+        description={
+          !staff && readOnlyHint
+            ? readOnlyHint
+            : `Direct members of this ${KIND_META[unit.kind].label.toLowerCase()} and who leads it.`
+        }
         action={
           staff ? (
             <Button
@@ -410,6 +445,7 @@ export function MembersSection({ unit }: { unit: UnitNode }) {
           onOpenChange={setAdding}
           unit={unit}
           existing={list.map((m) => m.userId)}
+          projectNote={unit.kind === "project" ? unit.name : undefined}
         />
       ) : null}
     </section>
@@ -426,6 +462,9 @@ function MemberRow({ unit, member: m, isMe }: { unit: UnitNode; member: UnitMemb
   const canRemove = canStaffUnit(unit) && (!isLead || manage);
   // D-06 target eligibility (data about the member, not the viewer); the API answers lead_requires_role.
   const eligible = ROLE_RANK[m.orgRole] >= ROLE_RANK.lead;
+  // The team badge is the row's only role label (07.22 polish): the organization role, labelled as such, shows only
+  // where it decides something, next to the Lead switch (only Team Leads and Admins can lead).
+  const deactivated = m.status === "deactivated";
 
   const toggle = (lead: boolean) =>
     update.mutate(
@@ -470,10 +509,18 @@ function MemberRow({ unit, member: m, isMe }: { unit: UnitNode; member: UnitMemb
             {isLead ? "Lead" : "Member"}
           </Badge>
         </div>
-        <p className="truncate text-muted-foreground text-xs">
-          {ROLE_LABELS[m.orgRole]}
-          {m.status === "deactivated" ? " · Deactivated" : ""}
-        </p>
+        {manage || deactivated ? (
+          // Wraps rather than truncates (on a phone the Lead switch leaves ~140 px), never inside the role's name.
+          <p className="mt-0.5 text-muted-foreground text-xs leading-snug">
+            {manage ? (
+              <>
+                Organization role: <span className="whitespace-nowrap">{ROLE_LABELS[m.orgRole]}</span>
+              </>
+            ) : null}
+            {manage && deactivated ? " · " : null}
+            {deactivated ? "Deactivated" : null}
+          </p>
+        ) : null}
       </div>
       {manage ? (
         <div className="flex shrink-0 items-center gap-2">

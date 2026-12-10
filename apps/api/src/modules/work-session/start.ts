@@ -40,7 +40,7 @@ import {
   storedSettings,
 } from "./controls";
 import { recordLastPermissionMode } from "./preferences";
-import { defaultVisibilityOf } from "./projects";
+import { defaultVisibilityOf, isProjectArchived, PROJECT_ARCHIVED_MESSAGE } from "./projects";
 import { decidePromptAttachments } from "./prompt-files";
 import type { SessionRow, WorkSessionService } from "./service";
 import { heuristicTitle } from "./title";
@@ -65,7 +65,8 @@ export type WorkSessionStartCode =
   | "not_in_project"
   | "audience_outside_project"
   | "team_not_assigned"
-  | "no_account";
+  | "no_account"
+  | "project_archived";
 
 export type WorkSessionStartFailure =
   | {
@@ -100,6 +101,12 @@ export type WorkSessionStartFailure =
       ok: false;
       /** 07.18 `no_account` (PD-16): no pool account can serve and the device's own login may not (fallback off or not signed in). */
       code: "device_offline" | "runtime_unavailable" | "prompt_not_allowed" | "no_account";
+      message: string;
+    }
+  | {
+      ok: false;
+      /** Phase 07.22 (D-17): the repository's team project is archived: no new session until it is restored. */
+      code: "project_archived";
       message: string;
     }
   | { ok: false; code: "settings_denied"; message: string; field: string; reason: ControlDenialReason };
@@ -270,6 +277,11 @@ export async function createWorkSession(
   if (target.unit) {
     const denial = await projectAccessDenial(tx, perms, actor.userId, target.unit);
     if (denial) return { ok: false, code: "not_in_project", message: NOT_IN_PROJECT_MESSAGE, denial };
+    // Phase 07.22 (D-17): an archived project takes no new session, a person's or a bot's (this is the one start
+    // path); decided after project access, so only its people learn it is archived, and before any device command.
+    if (await isProjectArchived(tx, target.unit.id)) {
+      return { ok: false, code: "project_archived", message: PROJECT_ARCHIVED_MESSAGE };
+    }
   }
   if (d.status !== "online") {
     return { ok: false, code: "device_offline", message: `${d.name} is offline. Start the desktop app.` };

@@ -1,7 +1,7 @@
 "use client";
 
 import { type UpdateWorkZonePolicyRequest, WorkZonePolicyView } from "@ocw/contracts";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError } from "./api";
 
 /**
@@ -35,4 +35,44 @@ export function useUpdateWorkZonePolicy() {
       void qc.invalidateQueries({ queryKey: ["wz", "controls"] });
     },
   });
+}
+
+/**
+ * 07.22-19 (D-06, D-20): the allowed Git sites, saved on their own (one `PUT` carrying only `allowedCloneHosts`), so
+ * the policy form's Save never sends a stale list. Optimistic: the cached list changes at once, is put back on a
+ * refusal and replaced by the API's answer, which checked every entry against the egress rules.
+ */
+export function cloneHostsMutation(qc: QueryClient) {
+  return {
+    mutationFn: (hosts: string[]) =>
+      api.put("/api/v1/work-zone-policy", {
+        body: { allowedCloneHosts: hosts } satisfies UpdateWorkZonePolicyRequest,
+        schema: WorkZonePolicyView,
+      }),
+    onMutate: async (hosts: string[]) => {
+      await qc.cancelQueries({ queryKey: workZonePolicyKeys.policy });
+      const previous = qc.getQueryData<WorkZonePolicyView>(workZonePolicyKeys.policy);
+      if (previous)
+        qc.setQueryData<WorkZonePolicyView>(workZonePolicyKeys.policy, {
+          ...previous,
+          allowedCloneHosts: hosts,
+        });
+      return { previous };
+    },
+    onError: (
+      _err: unknown,
+      _hosts: string[],
+      ctx: { previous: WorkZonePolicyView | undefined } | undefined,
+    ) => {
+      if (ctx?.previous) qc.setQueryData(workZonePolicyKeys.policy, ctx.previous);
+    },
+    onSuccess: (policy: WorkZonePolicyView) => {
+      qc.setQueryData(workZonePolicyKeys.policy, policy);
+    },
+  };
+}
+
+export function useSaveCloneHosts() {
+  const qc = useQueryClient();
+  return useMutation(cloneHostsMutation(qc));
 }

@@ -601,6 +601,14 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
       )
     ).id as string;
     const repo = lenaMac.repo["web-app"]!;
+    // 07.22-07: a project creation of organization A (Lena's, on her Mac), invisible to B.
+    const aCreation = (
+      await su.query(
+        `insert into app.work_project_creations (organization_id, requested_by, parent_unit_id, device_id, name, slug, source, expires_at)
+           values ($1, $2, $3, $4, 'Secret plan', 'secret-plan', 'empty', now() + interval '1 hour') returning id`,
+        [orgA, lenaId, web, lenaMac.deviceId],
+      )
+    ).rows[0].id as string;
     const snapshot = async () =>
       JSON.stringify(
         (
@@ -608,7 +616,9 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
             `select (select json_agg(t order by t.project_unit_id, t.team_unit_id) from app.work_project_teams t where organization_id = $1) as teams,
                     (select json_agg(r order by r.project_id) from app.work_project_repos r where organization_id = $1) as repos,
                     (select json_agg(s order by s.unit_id) from app.work_project_settings s where organization_id = $1) as settings,
-                    (select count(*) from app.org_units where organization_id = $1) as units`,
+                    (select count(*) from app.org_units where organization_id = $1) as units,
+                    (select json_agg(c order by c.id) from app.work_project_creations c where organization_id = $1) as creations,
+                    (select count(*) from app.device_commands where organization_id = $1) as commands`,
             [orgA],
           )
         ).rows[0],
@@ -665,6 +675,54 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
         notFound(eve.request("GET", `${P}/repos/${repo}/impact`)),
       "DELETE /api/v1/work-projects/:unitId/repos/:projectId": async () =>
         notFound(eve.request("DELETE", `${P}/repos/${repo}`)),
+      // 07.22 (D-17): archiving or restoring A's project (the settings snapshot below proves nothing changed).
+      "POST /api/v1/work-projects/:unitId/archive": async () => notFound(eve.request("POST", `${P}/archive`)),
+      "POST /api/v1/work-projects/:unitId/restore": async () => notFound(eve.request("POST", `${P}/restore`)),
+      // 07.22-07 (D-07): creating in A's team or on A's device, reading A's creation or listing A's devices.
+      "POST /api/v1/work-projects/creations": async () => {
+        const create = (parentId: string, deviceId: string) =>
+          eve.request("POST", "/api/v1/work-projects/creations", {
+            name: "Evil project",
+            parentId,
+            deviceId,
+            source: { kind: "empty" },
+          });
+        // 07.22-12: unknown and foreign ids answer the same 404 as POST /work-projects.
+        expect(await notFound(create(web, eveBox.deviceId))).toBe("unit_not_found");
+        expect(await notFound(create(eveUnit, lenaMac.deviceId))).toBe("device_not_found");
+      },
+      "GET /api/v1/work-projects/creations/:id": async () =>
+        expect(await notFound(eve.request("GET", `/api/v1/work-projects/creations/${aCreation}`))).toBe(
+          "not_found",
+        ),
+      "GET /api/v1/work-projects/creation-targets": async () => {
+        // Even a capable, shared server of A is never B's target.
+        const was = (
+          await su.query(
+            "select host_kind, shared, project_create_version, project_root_configured from app.devices where id = $1",
+            [lenaMac.deviceId],
+          )
+        ).rows[0];
+        await su.query(
+          "update app.devices set host_kind = 'service', shared = true, project_create_version = 1, project_root_configured = true where id = $1",
+          [lenaMac.deviceId],
+        );
+        try {
+          const targets = await ok(eve.request("GET", "/api/v1/work-projects/creation-targets"));
+          expect(targets.devices).toEqual([]);
+        } finally {
+          await su.query(
+            "update app.devices set host_kind = $2, shared = $3, project_create_version = $4, project_root_configured = $5 where id = $1",
+            [
+              lenaMac.deviceId,
+              was.host_kind,
+              was.shared,
+              was.project_create_version,
+              was.project_root_configured,
+            ],
+          );
+        }
+      },
     };
     const routes = stack.built.authz.routes;
     const registered = [...routes.keys()].filter((k) => / \/api\/v1\/work-projects/u.test(k)).sort();
@@ -773,11 +831,39 @@ describe("the projects index, the creatable parents and Project.teamProject (D-0
     const plain = await ok(dana.request("GET", "/api/v1/work-projects"));
     expect(plain.teamProjects).toEqual([]);
     expect(names(plain.personalRepos)).toEqual(["web-app"]);
-    expect(plain.viewerCan).toEqual({ create: false });
+    // Phase 07.22 (D-01, D-16): Dana is a direct member of Web, so she may create a project there (it was
+    // `work_project.manage` holders only before this phase).
+    expect(plain.viewerCan).toEqual({ create: true });
 
-    expect((await fails(sam.request("GET", "/api/v1/work-projects"), 403)).details).toMatchObject({
-      permission: "work_session.read",
+    // Phase 07.22 (D-02): "no Work Zone" is a module deny (ADR-0024), never the standard role.
+    const off = await victor.request("PUT", "/api/v1/module-access", {
+      module: "work_zone",
+      scopeUnitId: null,
+      subject: { kind: "user", userId: danaId },
+      enabled: false,
     });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    try {
+      expect((await fails(dana.request("GET", "/api/v1/work-projects"), 403)).details).toMatchObject({
+        permission: "work_session.read",
+        layer: "user",
+        reason: "denied_by_rule",
+      });
+    } finally {
+      const on = await victor.request("PUT", "/api/v1/module-access", {
+        module: "work_zone",
+        scopeUnitId: null,
+        subject: { kind: "user", userId: danaId },
+        enabled: true,
+      });
+      expect(on.status, JSON.stringify(on.body)).toBe(200);
+    }
+    await ok(dana.request("GET", "/api/v1/work-projects"));
+    // Phase 07.22 (D-02): a standard member has Work Zone: Sam (in no unit) sees what Dana sees outside a team.
+    const standard = await ok(sam.request("GET", "/api/v1/work-projects"));
+    expect(standard.teamProjects).toEqual([]);
+    expect(names(standard.personalRepos)).toEqual(["web-app"]);
+    expect(standard.viewerCan).toEqual({ create: false });
     expect(
       (await ok(eve.request("GET", "/api/v1/work-projects"))).teamProjects.map((p: { id: string }) => p.id),
     ).not.toContain(billing);
@@ -808,18 +894,49 @@ describe("the projects index, the creatable parents and Project.teamProject (D-0
   });
 
   it("lists the teams and departments where the caller may create a project, never a project", async () => {
-    // 07.10 (R3): `topId` is the parent's top-level unit, a department's own id.
+    // 07.10 (R3): `topId` is the parent's top-level unit, a department's own id. Phase 07.22 (D-01, D-16, R7, U-4):
+    // the list is `work_project.create` (direct memberships, the subtree a lead leads, every unit for admins), not
+    // `work_project.manage` as before; `viewerIsMember` names the viewer's own units and `viewerCanManage` where they
+    // may also create a project without a folder.
     expect((await ok(lena.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: web, name: "Web", kind: "team", trail: ["Engineering"], topId: engineering },
+      {
+        id: web,
+        name: "Web",
+        kind: "team",
+        trail: ["Engineering"],
+        topId: engineering,
+        viewerIsMember: true,
+        viewerCanManage: true,
+      },
     ]);
+    const all = { viewerIsMember: false, viewerCanManage: true };
     expect((await ok(victor.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: engineering, name: "Engineering", kind: "department", trail: [], topId: engineering },
-      { id: mobile, name: "Mobile", kind: "team", trail: ["Engineering"], topId: engineering },
-      { id: web, name: "Web", kind: "team", trail: ["Engineering"], topId: engineering },
+      { id: engineering, name: "Engineering", kind: "department", trail: [], topId: engineering, ...all },
+      { id: mobile, name: "Mobile", kind: "team", trail: ["Engineering"], topId: engineering, ...all },
+      { id: web, name: "Web", kind: "team", trail: ["Engineering"], topId: engineering, ...all },
     ]);
-    expect((await ok(dana.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([]);
+    // D-01: Dana, a plain member of Web, now creates there (she still may not create without a folder).
+    expect((await ok(dana.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
+      {
+        id: web,
+        name: "Web",
+        kind: "team",
+        trail: ["Engineering"],
+        topId: engineering,
+        viewerIsMember: true,
+        viewerCanManage: false,
+      },
+    ]);
     expect((await ok(otto.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: mobile, name: "Mobile", kind: "team", trail: ["Engineering"], topId: engineering },
+      {
+        id: mobile,
+        name: "Mobile",
+        kind: "team",
+        trail: ["Engineering"],
+        topId: engineering,
+        viewerIsMember: true,
+        viewerCanManage: true,
+      },
     ]);
     const eveParents = (await ok(eve.request("GET", "/api/v1/work-projects/parents"))).parents;
     expect(eveParents.map((p: { id: string }) => p.id)).toEqual([eveUnit]);
@@ -1072,7 +1189,15 @@ describe("07.10: the index says where each project sits and how the viewer belon
 
   it("each creatable parent says its top-level unit (R3)", async () => {
     expect((await ok(ivy.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: operations, name: "Operations", kind: "department", trail: [], topId: operations },
+      {
+        id: operations,
+        name: "Operations",
+        kind: "department",
+        trail: [],
+        topId: operations,
+        viewerIsMember: true,
+        viewerCanManage: true,
+      },
     ]);
     const admin = (await ok(victor.request("GET", "/api/v1/work-projects/parents"))).parents as Array<{
       id: string;
@@ -1084,9 +1209,242 @@ describe("07.10: the index says where each project sits and how the viewer belon
     expect(topOf(web)).toBe(engineering);
     // Lena leads Web: its section is Engineering.
     expect((await ok(lena.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([
-      { id: web, name: "Web", kind: "team", trail: ["Engineering"], topId: engineering },
+      {
+        id: web,
+        name: "Web",
+        kind: "team",
+        trail: ["Engineering"],
+        topId: engineering,
+        viewerIsMember: true,
+        viewerCanManage: true,
+      },
     ]);
     // A project lead alone creates nowhere.
     expect((await ok(leo.request("GET", "/api/v1/work-projects/parents"))).parents).toEqual([]);
+  });
+});
+
+describe("Phase 07.22: a member creates projects in exactly the units they belong to (D-01, D-16, R7, U-4)", () => {
+  // Engineering › Web, Mobile; Operations. Sia (standard) is a direct member of Mobile; Nia (standard) of no unit; Lex
+  // (lead role) leads Engineering and belongs to no team below it.
+  let sia: TestClient;
+  let siaId = "";
+  let nia: TestClient;
+  let lex: TestClient;
+
+  type Parent = { id: string; viewerIsMember: boolean; viewerCanManage: boolean };
+  const parentsOf = async (as: TestClient) =>
+    (await ok(as.request("GET", "/api/v1/work-projects/parents"))).parents as Parent[];
+  const createOf = async (as: TestClient) =>
+    (await ok(as.request("GET", "/api/v1/work-projects"))).viewerCan.create as boolean;
+
+  beforeAll(async () => {
+    ({ client: sia, userId: siaId } = await invite(stack, victor, "sia@example.test", "Sia", "standard"));
+    ({ client: nia } = await invite(stack, victor, "nia@example.test", "Nia", "standard"));
+    const { client: lexClient, userId: lexId } = await invite(
+      stack,
+      victor,
+      "lex@example.test",
+      "Lex",
+      "lead",
+    );
+    lex = lexClient;
+    await ok(victor.request("POST", `/api/v1/units/${mobile}/members`, { userId: siaId }));
+    await ok(victor.request("POST", `/api/v1/units/${engineering}/members`, { userId: lexId, role: "lead" }));
+  });
+
+  it("a standard member of a team sees exactly that team, and may create", async () => {
+    expect(await parentsOf(sia)).toEqual([
+      expect.objectContaining({ id: mobile, viewerIsMember: true, viewerCanManage: false }),
+    ]);
+    expect(await createOf(sia)).toBe(true);
+    // U-4: creating a project without a folder keeps its rule (`work_project.manage` on the parent).
+    expect(
+      (await fails(sia.request("POST", "/api/v1/work-projects", { name: "Side", parentId: mobile }), 403))
+        .code,
+    ).toBe("forbidden");
+  });
+
+  it("a member of no unit sees no parent and may not create", async () => {
+    expect(await parentsOf(nia)).toEqual([]);
+    expect(await createOf(nia)).toBe(false);
+  });
+
+  it("a lead sees the unit they lead and every team below it, a member only where they belong", async () => {
+    expect(await parentsOf(lex)).toEqual([
+      expect.objectContaining({ id: engineering, viewerIsMember: true, viewerCanManage: true }),
+      expect.objectContaining({ id: mobile, viewerIsMember: false, viewerCanManage: true }),
+      expect.objectContaining({ id: web, viewerIsMember: false, viewerCanManage: true }),
+    ]);
+    expect(await createOf(lex)).toBe(true);
+  });
+
+  it("Work Zone off for a member's team (module deny) takes that team out of the list (ADR-0024)", async () => {
+    const set = (enabled: boolean) =>
+      ok(
+        victor.request("PUT", "/api/v1/module-access", {
+          module: "work_zone",
+          scopeUnitId: mobile,
+          subject: { kind: "user", userId: siaId },
+          enabled,
+        }),
+      );
+    await set(false);
+    try {
+      expect(await parentsOf(sia)).toEqual([]);
+    } finally {
+      await set(true);
+    }
+    expect((await parentsOf(sia)).map((p) => p.id)).toEqual([mobile]);
+  });
+});
+
+describe("Phase 07.22: the project's creator adds people and their own teams; the page names its leads (D-15, R12)", () => {
+  // Cy (standard) belongs to Mobile and to Guild (a team under Engineering) and created "Cy app" under Mobile (seeded:
+  // an admin creates it and the row names Cy as its creator, as the creation flow records it). Mo (standard) is a plain
+  // member of the project. Web is a team Cy does not belong to.
+  let cy: TestClient;
+  let cyId = "";
+  let mo: TestClient;
+  let guild = "";
+  let cyApp = "";
+
+  type Detail = {
+    viewerCan: { manage: boolean; assignTeams: boolean; members: boolean; open?: boolean };
+    leads?: Array<{ userId: string; displayName: string }>;
+    teams: Array<{ id: string }>;
+  };
+  const detail = async (as: TestClient) =>
+    (await ok(as.request("GET", `/api/v1/work-projects/${cyApp}`))) as Detail;
+  const assignable = async (as: TestClient) =>
+    (
+      (await ok(as.request("GET", `/api/v1/work-projects/${cyApp}/assignable-teams`))).teams as Array<{
+        id: string;
+      }>
+    ).map((t) => t.id);
+
+  beforeAll(async () => {
+    ({ client: cy, userId: cyId } = await invite(stack, victor, "cy@example.test", "Cy", "standard"));
+    const { client: moClient, userId: moId } = await invite(
+      stack,
+      victor,
+      "mo@example.test",
+      "Mo",
+      "standard",
+    );
+    mo = moClient;
+    guild = await unit("team", "Guild", engineering);
+    await ok(victor.request("POST", `/api/v1/units/${mobile}/members`, { userId: cyId }));
+    await ok(victor.request("POST", `/api/v1/units/${guild}/members`, { userId: cyId }));
+    const victorId = (
+      await su.query("select user_id from app.org_members where display_name = 'Víctor Ruiz'")
+    ).rows[0].user_id as string;
+    cyApp = (await ok(victor.request("POST", "/api/v1/work-projects", { name: "Cy app", parentId: mobile })))
+      .id as string;
+    await su.query("update app.org_units set created_by = $2 where id = $1", [cyApp, cyId]);
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: cyId }));
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: moId }));
+    await ok(victor.request("DELETE", `/api/v1/units/${cyApp}/members/${victorId}`));
+  });
+
+  it("the creator manages the project's people and may add teams; a plain member may do neither", async () => {
+    // D-17 (A7): the creator does not archive; that stays the managers' (`work_project.manage`).
+    expect((await detail(cy)).viewerCan).toEqual({
+      manage: false,
+      assignTeams: true,
+      members: true,
+      open: true,
+      archive: false,
+    });
+    expect((await detail(mo)).viewerCan).toEqual({
+      manage: false,
+      assignTeams: false,
+      members: false,
+      open: true,
+      archive: false,
+    });
+    // Mo opens the project (403, not 404) but assigns nothing and lists nothing to assign.
+    expect(
+      (await fails(mo.request("GET", `/api/v1/work-projects/${cyApp}/assignable-teams`), 403)).code,
+    ).toBe("forbidden");
+    expect(
+      (await fails(mo.request("POST", `/api/v1/work-projects/${cyApp}/teams`, { unitId: mobile }), 403)).code,
+    ).toBe("forbidden");
+  });
+
+  it("the creator lists and adds only teams they belong to, never an unrelated one (T-07.22-14-01)", async () => {
+    expect(await assignable(cy)).toEqual([guild, mobile]);
+    const before = (await audits("work_project.team_assigned", cyApp)).length;
+    const after = (await ok(
+      cy.request("POST", `/api/v1/work-projects/${cyApp}/teams`, { unitId: mobile }),
+    )) as Detail;
+    expect(after.teams.map((t) => t.id)).toEqual([mobile]);
+    expect((await audits("work_project.team_assigned", cyApp)).slice(before).map((a) => a.metadata)).toEqual([
+      { teamId: mobile },
+    ]);
+    expect(await assignable(cy)).toEqual([guild]);
+    // Web: Cy is not in it, so she may not open the project to its people (the resolver's precondition answers).
+    expect(
+      await fails(cy.request("POST", `/api/v1/work-projects/${cyApp}/teams`, { unitId: web }), 403),
+    ).toMatchObject({
+      code: "not_in_unit",
+      details: { permission: "work_project.create", layer: "resource", reason: "not_in_unit" },
+    });
+    expect(
+      (await su.query("select team_unit_id from app.work_project_teams where project_unit_id = $1", [cyApp]))
+        .rows,
+    ).toEqual([{ team_unit_id: mobile }]);
+    // Removing a team keeps its rule (`work_project.manage` on the parent): not the creator's.
+    await fails(cy.request("DELETE", `/api/v1/work-projects/${cyApp}/teams/${mobile}`), 403);
+  });
+
+  it("a creator who left the project keeps none of it, even while Mobile still opens it to them", async () => {
+    await ok(victor.request("DELETE", `/api/v1/units/${cyApp}/members/${cyId}`));
+    try {
+      expect((await detail(cy)).viewerCan).toMatchObject({ assignTeams: false, members: false, open: true });
+      expect(
+        (await fails(cy.request("POST", `/api/v1/work-projects/${cyApp}/teams`, { unitId: guild }), 403))
+          .code,
+      ).toBe("forbidden");
+      await fails(cy.request("GET", `/api/v1/work-projects/${cyApp}/assignable-teams`), 403);
+    } finally {
+      await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: cyId }));
+    }
+    expect((await detail(cy)).viewerCan.assignTeams).toBe(true);
+  });
+
+  it("leads and admins keep their rights on the creator's project", async () => {
+    // Otto leads Mobile (the parent): he assigns as before; the admin too.
+    expect((await detail(otto)).viewerCan).toMatchObject({ manage: true, assignTeams: true, members: true });
+    expect((await detail(victor)).viewerCan).toMatchObject({
+      manage: true,
+      assignTeams: true,
+      members: true,
+    });
+  });
+
+  it("the page names up to three of the project's leads by name; none = []", async () => {
+    expect((await detail(cy)).leads).toEqual([]);
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: ottoId, role: "lead" }));
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: lenaId, role: "lead" }));
+    expect((await detail(mo)).leads).toEqual([
+      { userId: lenaId, displayName: "Lena Lead" },
+      { userId: ottoId, displayName: "Otto Other" },
+    ]);
+    // A third and a fourth lead (Dana's row written directly: her developer role cannot lead through the API).
+    const victorId = (
+      await su.query("select user_id from app.org_members where display_name = 'Víctor Ruiz'")
+    ).rows[0].user_id as string;
+    await ok(victor.request("POST", `/api/v1/units/${cyApp}/members`, { userId: victorId, role: "lead" }));
+    await su.query(
+      "insert into app.unit_memberships (organization_id, unit_id, user_id, role) values ($1, $2, $3, 'lead')",
+      [orgA, cyApp, danaId],
+    );
+    const leads = (await detail(cy)).leads;
+    expect(leads).toEqual([
+      { userId: danaId, displayName: "Dana Dev" },
+      { userId: lenaId, displayName: "Lena Lead" },
+      { userId: ottoId, displayName: "Otto Other" },
+    ]);
   });
 });

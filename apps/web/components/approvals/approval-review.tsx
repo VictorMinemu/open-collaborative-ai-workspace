@@ -61,6 +61,7 @@ import {
   deviceStateOf,
   failedStartText,
   liveStartBlock,
+  proposalStartText,
   runtimeAccountOf,
   startBlockedText,
   WorkZoneProposalView,
@@ -994,7 +995,12 @@ function ConfirmWorkZone({
           <DialogTitle>{starting ? "Start this session?" : "Dismiss this proposal?"}</DialogTitle>
           <DialogDescription>
             {starting
-              ? `${view.runtime.label} runs ${bot}'s prompt in ${view.project.name} on ${view.device.name}, as you. It starts in Supervised mode: it asks before edits and commands.`
+              ? proposalStartText({
+                  runtime: view.runtime.label,
+                  bot,
+                  project: view.project.name,
+                  device: view.device.name,
+                })
               : `No session starts. ${bot} is told you dismissed it.`}
           </DialogDescription>
         </DialogHeader>

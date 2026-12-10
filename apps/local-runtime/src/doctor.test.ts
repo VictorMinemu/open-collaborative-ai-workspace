@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -191,6 +191,7 @@ function deps(
     osRelease: async () => ({ id: "ubuntu", versionId: "24.04", idLike: ["debian"] }),
     appArmorFix: async () => null,
     inContainer: () => false,
+    projectsRoot: async () => ({ state: "set_up", source: "config" }),
   };
   return { ...base, ...over, fetch: over.fetch ?? fetch, requests };
 }
@@ -334,11 +335,11 @@ function brokenAround(version: string): RuntimeCompatibilityManifest {
 }
 
 describe("ocw-runtime doctor: every other check with its fix line (07.12, D-05, D-12, PD-12)", () => {
-  it("reports all fourteen checks in the PD-12 order (07.13 adds browser), all ok on a ready server", async () => {
+  it("reports all fifteen checks in the PD-12 order (07.13 adds browser, 07.22 project-creation), all ok on a ready server", async () => {
     const report = await runDoctor(deps());
     expect(report.checks.map((c) => c.id)).toEqual([...DOCTOR_CHECK_IDS]);
     expect(report.checks.filter((c) => c.status !== "ok")).toEqual([]);
-    expect(report.counts).toEqual({ ok: 14, warn: 0, fail: 0 });
+    expect(report.counts).toEqual({ ok: 15, warn: 0, fail: 0 });
   });
 
   it("daemon: connected ok, not connected warn, not running fail with a service and warn without", async () => {
@@ -592,6 +593,26 @@ describe("ocw-runtime doctor: every other check with its fix line (07.12, D-05, 
     expect(doctorExitCode(report)).toBe(1);
   });
 
+  it("git: the version line and whether members can copy repositories from Git (07.22-13, Pitfall 6)", async () => {
+    const recent = check(await runDoctor(deps({ git: async () => "2.57.0" })), "git");
+    expect(recent).toMatchObject({ status: "ok", summary: "git 2.57.0 · Git copies: available", fix: null });
+    const exact = check(await runDoctor(deps({ git: async () => "2.56.1" })), "git");
+    expect(exact.summary).toBe("git 2.56.1 · Git copies: available");
+    // An older line's fixed release copies too (CVE-2026-111760 backports).
+    const line = check(await runDoctor(deps({ git: async () => "2.50.2" })), "git");
+    expect(line.summary).toBe("git 2.50.2 · Git copies: available");
+    const old = check(await runDoctor(deps({ git: async () => "2.54.0" })), "git");
+    expect(old.status).toBe("ok");
+    expect(old.summary).toBe("git 2.54.0 · Git copies are off: git 2.56.1 or newer is needed");
+    expect(old.fix).toBe(
+      "Update git to 2.56.1 or newer (or 2.50.2, 2.51.3, 2.52.1, 2.53.1, 2.54.1 or 2.55.1 on those lines), then restart the runtime, to let members copy repositories",
+    );
+    const distro = check(await runDoctor(deps({ git: async () => "2.43.0" })), "git");
+    expect(distro.summary).toBe("git 2.43.0 · Git copies are off: git 2.56.1 or newer is needed");
+    const unknown = check(await runDoctor(deps({ git: async () => "(unknown version)" })), "git");
+    expect(unknown.summary).toBe("git (unknown version) · Git copies are off: git 2.56.1 or newer is needed");
+  });
+
   it("git, projects, updates and service-env", async () => {
     const git = check(await runDoctor(deps({ git: async () => null })), "git");
     expect(git.status).toBe("fail");
@@ -796,6 +817,81 @@ describe("createDoctorDeps (07.12, PD-12)", () => {
   });
 });
 
+// ---------------------------------------------------------------- 07.22 (D-04, D-12, T-07.22-05-02)
+
+describe("doctor project-creation: whether this device creates project folders, never where (07.22-05)", () => {
+  it("set up (runtime.json or the environment), off with the command, or the refusal with its way out", async () => {
+    expect(check(await runDoctor(deps()), "project-creation")).toEqual({
+      id: "project-creation",
+      status: "ok",
+      summary: "Project creation: set up",
+      fix: null,
+    });
+    const fromEnv = await runDoctor(deps({ projectsRoot: async () => ({ state: "set_up", source: "env" }) }));
+    expect(check(fromEnv, "project-creation").summary).toBe(
+      "Project creation: set up (set by OCW_PROJECTS_ROOT)",
+    );
+    const off = check(
+      await runDoctor(deps({ projectsRoot: async () => ({ state: "off" }) })),
+      "project-creation",
+    );
+    expect(off.status).toBe("warn");
+    expect(off.summary).toBe("Project creation is off: run `ocw-runtime projects-root <dir>`");
+    const refused = check(
+      await runDoctor(
+        deps({ projectsRoot: async () => ({ state: "refused", source: "config", reason: "not_writable" }) }),
+      ),
+      "project-creation",
+    );
+    expect(refused.status).toBe("warn");
+    expect(refused.summary).toBe(
+      "This device cannot write to that folder: pick a folder its user can write to.",
+    );
+    expect(refused.fix).toContain("ocw-runtime projects-root <dir>");
+    const envRefused = check(
+      await runDoctor(
+        deps({ projectsRoot: async () => ({ state: "refused", source: "env", reason: "missing" }) }),
+      ),
+      "project-creation",
+    );
+    expect(envRefused.fix).toContain("OCW_PROJECTS_ROOT");
+  });
+
+  it("the real probe reads runtime.json and the environment, and the output never names the folder", async () => {
+    const userHome = realpathSync(mkdtempSync(join(tmpdir(), "ocw-doctor-proot-")));
+    try {
+      const home = join(userHome, ".ocw");
+      const root = join(userHome, "ocw-projects");
+      mkdirSync(home);
+      mkdirSync(root);
+      writeFileSync(join(home, "runtime.json"), JSON.stringify({ serverUrl: SERVER, projects: { root } }));
+      const probes = {
+        service: async () => ({ ...serviceActive, manager: "none" as const, installed: false, active: null }),
+        serviceEnv: async (): Promise<ServiceEnvSummary> => ({ status: "absent", keys: [], invalidLines: 0 }),
+        detectClaude: async () => claudeReady,
+        detectCodex: async () => codexReady,
+        fetch: fakeFetch().fetch,
+        homeDir: () => userHome,
+      };
+      const set = await runDoctor(createDoctorDeps(home, probes, { OCW_RUNTIME_HOST: "service" }));
+      expect(check(set, "project-creation").summary).toBe("Project creation: set up");
+      for (const out of [formatDoctorText(set), formatDoctorJson(set)]) expect(out).not.toContain(root);
+      writeFileSync(join(home, "runtime.json"), JSON.stringify({ serverUrl: SERVER }));
+      const off = await runDoctor(createDoctorDeps(home, probes, { OCW_RUNTIME_HOST: "service" }));
+      expect(check(off, "project-creation").status).toBe("warn");
+      const env = await runDoctor(
+        createDoctorDeps(home, probes, { OCW_RUNTIME_HOST: "service", OCW_PROJECTS_ROOT: root }),
+      );
+      expect(check(env, "project-creation").summary).toBe(
+        "Project creation: set up (set by OCW_PROJECTS_ROOT)",
+      );
+      for (const out of [formatDoctorText(env), formatDoctorJson(env)]) expect(out).not.toContain(root);
+    } finally {
+      rmSync(userHome, { recursive: true, force: true });
+    }
+  });
+});
+
 // ---------------------------------------------------------------- 07.17.1 (runtime self-update, D-07, PD-20)
 
 const PREVIOUS_SHA = `0123456789ab${"c".repeat(52)}`;
@@ -902,6 +998,7 @@ describe("ocw-runtime doctor names an update that did not come back (07.17.1, D-
       "browser",
       "git",
       "projects",
+      "project-creation",
       "updates",
       "service-env",
     ]);

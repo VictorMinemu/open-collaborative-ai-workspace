@@ -62,6 +62,7 @@ import {
 } from "@/lib/workzone-queries";
 import { CopyLine } from "./copy-line";
 import { DeviceBotConsents, showsBotConsents } from "./device-bot-consents";
+import { DeviceProjectsFact } from "./device-projects-fact";
 import { DeviceSharing } from "./device-sharing";
 import { PairApproveDialog, PairCodeField, PLATFORM_LABEL } from "./pair-approve-dialog";
 import { compatFlag, DeviceRuntimeUpdates } from "./runtime-updates";
@@ -217,7 +218,6 @@ export function DevicesSettings() {
       <AddDeviceDialog
         open={adding && canPair}
         onOpenChange={setAdding}
-        known={(devices.data ?? []).map((d) => d.id)}
         initialTab={addTab}
         onPairCode={(code) => {
           setAdding(false);
@@ -281,7 +281,7 @@ function DeviceCard({ device: d, owned }: { device: Device; owned: boolean }) {
             size="icon-sm"
             variant="ghost"
             aria-label={`Revoke ${d.name}`}
-            className="text-muted-foreground hover:text-destructive"
+            className="text-muted-foreground hover:text-destructive max-md:size-11"
             onClick={() => setConfirm(true)}
             data-testid="revoke-device"
           >
@@ -378,7 +378,8 @@ const LOGIN: Record<RuntimeId, string> = { "claude-code": "Claude login", codex:
 /**
  * Whose runtime subscription the device uses (D-06) and its Full access opt-in, which is set on the device itself
  * and only shown here (ADR-0012 §5). 07.16 (D-19, PD-18): on a headless server, also its Isolated server mark, set
- * only on the server (`ocw-runtime isolated-server on`) and shown here read-only.
+ * only on the server (`ocw-runtime isolated-server on`) and shown here read-only. 07.22-19 (D-04): between the two,
+ * whether members can create projects on it (`DeviceProjectsFact`).
  */
 export function DeviceFacts({ device: d, owned }: { device: Device; owned: boolean }) {
   const whose = owned ? "your" : `${d.ownerName ?? "the owner"}'s`;
@@ -386,6 +387,10 @@ export function DeviceFacts({ device: d, owned }: { device: Device; owned: boole
   const served = d.runtimes
     .map((r) => ({ r, state: runtimeAccountState(r, d.accountSources?.[r.id]) }))
     .filter(({ state }) => runtimeCanStart(state));
+  // 07.22-19 (D-04, R1): the New projects switch is the device owner's (`device.update`) or a Work Zone admin's; the
+  // API decides each change again.
+  const canManageWorkZone = useCan("work_zone.manage");
+  const canChangeProjects = (d.viewerCan?.includes("device.update") ?? false) || canManageWorkZone;
   return (
     <div className="grid gap-3 border-t px-4 py-3">
       {served.length > 0 ? (
@@ -445,6 +450,7 @@ export function DeviceFacts({ device: d, owned }: { device: Device; owned: boole
           </p>
         </div>
       </div>
+      <DeviceProjectsFact device={d} canChange={canChangeProjects} />
       {d.hostKind === "service" ? <IsolatedServerFact on={d.isolatedServer === true} /> : null}
       {d.runtimeMaintenance ? <DeviceRuntimeUpdates device={d} /> : null}
     </div>
@@ -508,13 +514,11 @@ const ADD_TABS = [
 function AddDeviceDialog({
   open,
   onOpenChange,
-  known,
   initialTab = "desktop",
   onPairCode,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  known: string[];
   initialTab?: AddTab;
   /** The Server tab's Continue: the code the server shows, opened in the approve dialog. */
   onPairCode: (code: string) => void;
@@ -528,21 +532,26 @@ function AddDeviceDialog({
   // one-time code is created for it; a closing dialog keeps its tab during the fade.
   const [picked, setPicked] = useState<AddTab | null>(null);
   const [wasOpen, setWasOpen] = useState(open);
+  // The devices that existed when this opening began; a device outside it is the one just paired. Taken from the
+  // loaded list only: a page opened at `?add=server` renders before the list arrives, and an empty baseline would
+  // call every existing device "connected".
+  const [baseline, setBaseline] = useState<ReadonlySet<string> | null>(null);
   if (open !== wasOpen) {
     setWasOpen(open);
+    setBaseline(null);
     if (open) setPicked(null);
+  } else if (open && baseline === null && devices.data) {
+    setBaseline(new Set(devices.data.map((d) => d.id)));
   }
   const tab = picked ?? initialTab;
   const [now, setNow] = useState(Date.now());
-  const baseline = useRef<Set<string>>(new Set());
   // One one-time code per opening, created only once the Desktop app or Command line tab is shown (07.12, D-01): the
   // Server tab pairs by the code the server prints instead.
   const coded = useRef(false);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a fresh start each time the dialog opens
+  // A fresh one-time code each time the dialog opens.
   useEffect(() => {
     if (!open) return;
-    baseline.current = new Set(known);
     coded.current = false;
   }, [open]);
 
@@ -574,7 +583,7 @@ function AddDeviceDialog({
   const code = create.data?.code;
   const remaining = create.data ? Math.max(0, new Date(create.data.expiresAt).getTime() - now) : 0;
   const expired = !!create.data && remaining === 0;
-  const paired = open ? (devices.data ?? []).find((d) => !baseline.current.has(d.id)) : undefined;
+  const paired = open && baseline ? (devices.data ?? []).find((d) => !baseline.has(d.id)) : undefined;
   const cli = `ocw-runtime enroll --server ${apiUrl} --code ${code ?? "XXXX-XXXX"}`;
 
   return (

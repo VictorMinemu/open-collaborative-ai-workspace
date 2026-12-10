@@ -2500,8 +2500,8 @@ const ok =
   [...ws.starts, ...ws.prompts, ...ws.reads, ...ws.stops].every((b) => forbidden.every((k) => !(k in b))) &&
   // Self-validated: none of the four ever goes to /tool-calls.
   s.toolCalls.filter((c) => c.eventId === EV).length === 0 &&
-  m.text.includes(`Tool ocw_work_session_start said: Started a Work Zone session in billing-api (Supervised). Session ${WS}. Its card is in this conversation`) &&
-  m.text.includes(`Tool ocw_work_session_read said: Session ${WS} · idle · Claude Code · Supervised · claude-opus-4 · billing-api`);
+  m.text.includes(`Tool ocw_work_session_start said: Started a Work Zone session in billing-api (Ask first). Session ${WS}. Its card is in this conversation`) &&
+  m.text.includes(`Tool ocw_work_session_read said: Session ${WS} · idle · Claude Code · Ask first · claude-opus-4 · billing-api`);
 if (!ok) { console.log("FAIL: expected one start and one read with the turn ids and the tool fields only, relayed in the reply"); process.exit(1); }
 '
 # The fixture as another DM (`…c0f<n>`, mention `…d0f<n>`, event `…e0f<n>`): its own conversation, so its model requests

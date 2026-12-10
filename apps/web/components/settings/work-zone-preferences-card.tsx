@@ -1,6 +1,10 @@
 "use client";
 
-import type { UpdateWorkZoneUserPreferencesRequest, WorkZoneUserPreferences } from "@ocw/contracts";
+import {
+  PERMISSION_MODE_HINTS,
+  type UpdateWorkZoneUserPreferencesRequest,
+  type WorkZoneUserPreferences,
+} from "@ocw/contracts";
 import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
@@ -90,9 +94,8 @@ export function lastUsedLine(prefs: WorkZoneUserPreferences): string {
   return last ? `Last used: ${permissionModeMeta(last)?.label ?? last}` : "Not used yet";
 }
 
-/** Full access in Settings: what it does and what still decides it (D-05). */
-const FULL_ACCESS_HINT =
-  "Commands and edits run without prompts. Your organization and each device must still allow it.";
+/** Full access in Settings: the mode's one hint (07.22 D-11) and what still decides it (D-05). */
+const FULL_ACCESS_HINT = `${PERMISSION_MODE_HINTS.fullAccess} Your organization and each device must still allow it.`;
 
 /**
  * The form: a local draft so a choice shows at once; each change saves only the changed key with the toast "Saved",

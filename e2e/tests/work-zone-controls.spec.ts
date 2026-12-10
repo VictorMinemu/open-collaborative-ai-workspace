@@ -2,8 +2,17 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 // The inventory is code (WZC-06): the spec asserts what the UI offers against it, not against a copy.
 import { isExposed } from "../../packages/contracts/src/runtime-controls/index.ts";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import {
+  closeSurface,
+  openNewSession,
+  openSurface,
+  pickAgentModel,
+  pickFolder,
+  pickMode,
+  startSession,
+} from "../support/new-session";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
-import { opensOnSupervised, restoreStartMode } from "../support/work-zone-preferences";
+import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
 import {
   createTeamProject,
   linkRepo,
@@ -258,7 +267,7 @@ test("Work Zone reasoning and permission menus (ref): only real options, reasons
     const reasoningChip = page.getByTestId("reasoning-chip");
     const permissionChip = page.getByTestId("permission-chip");
     await expect(reasoningChip).toHaveText(claudeEffort ? /Medium · 1M/ : /1M/, { timeout: 15_000 });
-    await expect(permissionChip).toContainText("Plan");
+    await expect(permissionChip).toContainText("Plan only");
     const attach = page.getByTestId("attach");
     await expect(attach).toBeEnabled();
     await expect(attach).toHaveAttribute("aria-label", /Attach files/);
@@ -267,7 +276,9 @@ test("Work Zone reasoning and permission menus (ref): only real options, reasons
     await reasoningChip.click();
     const reasoning = page.getByTestId("reasoning-menu");
     await expectSurface(page, reasoning, mobile);
-    await expect(reasoning.getByRole("group", { name: "Reasoning" })).toHaveCount(claudeEffort ? 1 : 0);
+    await expect(reasoning.getByRole("group", { name: "How hard to think" })).toHaveCount(
+      claudeEffort ? 1 : 0,
+    );
     const efforts = reasoning.locator('[data-testid="reasoning-option"][data-kind="effort"]');
     if (claudeEffort) {
       await expect(efforts).toHaveText([/^Low/, /^Medium\s*Default/, /^High/, /^Extra High/, /^Max/]);
@@ -290,18 +301,20 @@ test("Work Zone reasoning and permission menus (ref): only real options, reasons
       await expect(sam.page.getByTestId("reasoning-chip")).toHaveText(/Extra High · 1M/, { timeout: 10_000 });
     } else await page.keyboard.press("Escape");
 
-    // ---- permission menu (ref-1) plus Plan: descriptions, Full access refused by the org with its reason
+    // ---- permission menu (ref-1) plus Plan only: hints, Full access refused by the org with its reason (D-11 words)
     await permissionChip.click();
     const permission = page.getByTestId("permission-menu");
     await expectSurface(page, permission, mobile);
     const modes = permission.getByTestId("permission-option");
     await expect(modes.locator("[data-label]")).toHaveText(
       claudeAuto
-        ? ["Supervised", "Auto-accept edits", "Auto", "Full access", "Plan"]
-        : ["Supervised", "Auto-accept edits", "Full access", "Plan"],
+        ? ["Ask first", "Edit without asking", "Automatic", "Full access", "Plan only"]
+        : ["Ask first", "Edit without asking", "Full access", "Plan only"],
     );
-    await expect(permission).toContainText("Ask before commands and file changes.");
-    await expect(permission).toContainText("Allow commands and edits without prompts.");
+    await expect(permission).toContainText("Asks before it changes files or runs commands.");
+    await expect(permission).toContainText(
+      "Changes files and runs commands without asking. Only on a computer set aside for this.",
+    );
     const full = permission.locator('[data-testid="permission-option"][data-value="fullAccess"]');
     await expect(full).toHaveAttribute("aria-disabled", "true");
     await expect(full).toContainText("Not allowed by your organization");
@@ -313,11 +326,11 @@ test("Work Zone reasoning and permission menus (ref): only real options, reasons
     await expect(permission.locator('[data-value="plan"]')).toHaveAttribute("aria-selected", "true");
     await bothThemes(page, `wz-permission-menu-${tag}`);
 
-    // ---- Supervised: the fake asks before writing, so the turn waits; a change now applies to the next turn
+    // ---- Ask first: the fake asks before writing, so the turn waits; a change now applies to the next turn
     await permission.locator('[data-value="default"]').click();
     await expect(permission).toBeHidden();
-    await expect(permissionChip).toContainText("Supervised", { timeout: 10_000 });
-    await expect(sam.page.getByTestId("permission-chip")).toContainText("Supervised", { timeout: 10_000 });
+    await expect(permissionChip).toContainText("Ask first", { timeout: 10_000 });
+    await expect(sam.page.getByTestId("permission-chip")).toContainText("Ask first", { timeout: 10_000 });
     await page.getByTestId("composer").fill("Add a short CONTRIBUTING guide for new teammates");
     await page.getByTestId("send-prompt").click();
     const banner = page.getByTestId("approval-banner");
@@ -340,7 +353,7 @@ test("Work Zone reasoning and permission menus (ref): only real options, reasons
     await expect(view).toHaveAttribute("data-status", "idle", { timeout: 30_000 });
     await expect(page.getByTestId("settings-pending")).toHaveCount(0, { timeout: 15_000 });
     await expect(sam.page.getByTestId("settings-pending")).toHaveCount(0, { timeout: 15_000 });
-    await expect(permissionChip).toContainText("Auto-accept edits");
+    await expect(permissionChip).toContainText("Edit without asking");
 
     // ---- switching to a model without efforts, windows or fast mode resets the reasoning chip (WZC-02)
     await page.getByTestId("model-chip").click();
@@ -375,87 +388,84 @@ test("New session dialog: only the chosen device's catalog models and the modes 
     expect(policy.ok(), await policy.text()).toBe(true);
     device = await startFakeDevice(adminApi, { name: `E2E New session ${tag}`, projectName });
 
-    // The admin's earlier sessions recorded a last mode; this test reads the dialog opening on Supervised (07.13.1.1.3).
-    await opensOnSupervised(adminApi);
+    // The admin's earlier sessions recorded a last mode; this test reads the dialog opening on Ask first (07.13.1.1.3).
+    await opensOnAskFirst(adminApi);
     await signIn(page);
-    await page.goto("/work-zone");
-    await page.getByTestId("new-session").click();
-    const dialog = page.getByTestId("new-session-dialog");
-    await expect(dialog).toBeVisible();
-    await dialog.getByTestId("project-option").filter({ hasText: projectName }).click();
-    await dialog.getByTestId("runtime-claude-code").click();
-    // Model, effort, permissions and worktree are one summary row until opened (owner feedback 2026-11-06).
-    const settings = dialog.getByTestId("new-session-settings-toggle");
-    await expect(settings).toHaveAttribute("aria-expanded", "false");
-    await expect(dialog.getByTestId("new-session-settings-summary")).toHaveText(
-      "Default model · Supervised · Current checkout",
-    );
-    await expect(dialog.getByTestId("mode-default")).toHaveCount(0);
-    await settings.click();
-    await expect(settings).toHaveAttribute("aria-expanded", "true");
+    const dialog = await openNewSession(page);
+    await pickFolder(page, projectName);
+    await pickAgentModel(page, "claude-code");
+    // Model, effort, permissions and the separate copy are one row of chips, each closed until opened (owner feedback
+    // 2026-11-06; 07.22 D-10): the agent's default model, Ask first, no separate copy.
+    const chipModel = dialog.getByTestId("chip-model");
+    const chipMode = dialog.getByTestId("chip-mode");
+    const chipFolder = dialog.getByTestId("chip-folder");
+    // 07.22 polish: the chip names the model the agent runs by default (the device's catalog marks it), the agent in its
+    // accessible name.
+    await expect(chipModel).toHaveAccessibleName(/^Model: Claude Opus 5\.5\s*, Claude Code$/u);
+    await expect(chipMode).toContainText("Ask first", { timeout: 15_000 });
+    await expect(chipFolder).not.toContainText("separate copy");
+    await expect(page.getByTestId("surface-mode")).toBeHidden();
+    const modes = await openSurface(page, "mode");
+    const mode = (value: string) => modes.locator(`[data-testid="mode-option"][data-value="${value}"]`);
 
-    // ---- modes: the five, with descriptions; Full access disabled with the device's reason
+    // ---- modes: the five, with hints; Full access disabled with the device's reason
     for (const m of ["default", "acceptEdits", "auto", "fullAccess", "plan"])
-      await expect(dialog.getByTestId(`mode-${m}`)).toBeVisible({ timeout: 15_000 });
-    const full = dialog.getByTestId("mode-fullAccess");
-    await expect(full).toBeDisabled();
+      await expect(mode(m)).toBeVisible({ timeout: 15_000 });
+    const full = mode("fullAccess");
+    await expect(full).toHaveAttribute("aria-disabled", "true");
     await expect(full).toContainText("Full access is off on this device");
-    await expect(dialog.getByTestId("mode-default")).toHaveAttribute("aria-checked", "true");
-    await expect(dialog.getByTestId("mode-default")).toContainText("Ask before commands and file changes.");
+    await expect(mode("default")).toHaveAttribute("aria-selected", "true");
+    await expect(mode("default")).toContainText("Asks before it changes files or runs commands.");
+    await closeSurface(page, "mode");
 
     // ---- models: Default plus what the device's runtime reported (never the old static list)
-    const modelSelect = dialog.getByTestId("new-session-model");
-    await modelSelect.click();
-    const options = page.getByRole("option");
-    await expect(options.first()).toHaveText("Default");
-    await expect(page.getByRole("option", { name: "Claude Sonnet 5.5" })).toBeVisible();
-    await expect(page.getByRole("option", { name: "Claude Opus 4.6" })).toBeVisible();
-    await expect(page.getByRole("option", { name: "Opus", exact: true })).toHaveCount(0);
-    await page.getByRole("option", { name: "Claude Haiku 4.5" }).click();
-    // Haiku reports no efforts: no effort choice.
-    await expect(dialog.getByTestId("new-session-effort")).toHaveCount(0);
-    await modelSelect.click();
-    await page.getByRole("option", { name: "Claude Sonnet 5.5" }).click();
-    const effortSelect = dialog.getByTestId("new-session-effort");
-    await expect(effortSelect).toBeVisible();
-    await effortSelect.click();
-    await expect(page.getByRole("option")).toHaveText([
-      "Default",
-      "Low",
-      "Medium",
-      "High",
-      "Extra High",
-      "Max",
-    ]);
-    await page.getByRole("option", { name: "High", exact: true }).click();
-    await dialog.getByTestId("mode-acceptEdits").click();
-    await dialog.getByTestId("mode-acceptEdits").scrollIntoViewIfNeeded();
+    let models = await openSurface(page, "model");
+    const claude = models.getByRole("group", { name: "Claude Code", exact: true });
+    const claudeModel = (name: string) => claude.getByRole("option", { name, exact: true });
+    await expect(claudeModel("Claude Sonnet 5.5")).toBeVisible({ timeout: 15_000 });
+    await expect(claude.getByTestId("model-option").first()).toHaveText(/^Default/);
+    // Older models fold under "Older models" (UI-SPEC § 1.4); the reported legacy model is there.
+    await claude.getByRole("button", { name: "Older models" }).click();
+    await expect(claudeModel("Claude Opus 4.6")).toBeVisible();
+    await expect(models.getByRole("option", { name: "Opus", exact: true })).toHaveCount(0);
+    await claudeModel("Claude Haiku 4.5").click();
+    // Haiku reports no efforts: no How hard to think (the surface closes on the pick).
+    await expect(models).toBeHidden();
+    await expect(chipModel).toContainText("Claude Haiku 4.5");
+    models = await openSurface(page, "model");
+    await expect(models.getByTestId("effort-option")).toHaveCount(0);
+    await expect(models.getByRole("group", { name: "How hard to think" })).toHaveCount(0);
+    await claudeModel("Claude Sonnet 5.5").click();
+    // Sonnet lists efforts: the surface stays open on How hard to think.
+    const efforts = models.getByRole("group", { name: "How hard to think" }).getByTestId("effort-option");
+    await expect(efforts).toHaveText([/^Default/, "Low", "Medium", "High", "Extra High", "Max"]);
+    await models.locator('[data-testid="effort-option"][data-value="high"]').click();
+    await expect(models).toBeHidden();
+    await pickMode(page, "Edit without asking");
     await bothThemes(page, `wz-new-session-${tag}`);
 
-    // ---- switching runtime reloads the options from that runtime's catalog and resets the model
-    await dialog.getByTestId("runtime-codex").click();
-    await expect(modelSelect).toHaveText(/Default/);
-    await modelSelect.click();
-    await expect(page.getByRole("option", { name: "GPT-6.1 Sol" })).toBeVisible();
-    await expect(page.getByRole("option", { name: "Claude Sonnet 5.5" })).toHaveCount(0);
-    await page.keyboard.press("Escape");
+    // ---- choosing the other agent lists that agent's catalog and resets the model
+    models = await openSurface(page, "model");
+    const codex = models.getByRole("group", { name: "Codex", exact: true });
+    await expect(codex.getByRole("option", { name: "GPT-6.1 Sol", exact: true })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(codex.getByRole("option", { name: "Claude Sonnet 5.5" })).toHaveCount(0);
+    await codex.locator('[data-testid="model-option"][data-value="default"]').click();
+    await expect(models).toBeHidden();
+    await expect(chipModel).toHaveAccessibleName(/^Model: .+, Codex$/u);
+    await expect(chipModel).not.toContainText("Sonnet");
     await bothThemes(page, `wz-new-session-${tag}-codex`);
-    await dialog.getByTestId("runtime-claude-code").click();
-    await modelSelect.click();
-    await page.getByRole("option", { name: "Claude Sonnet 5.5" }).click();
-    await dialog.getByTestId("new-session-effort").click();
-    await page.getByRole("option", { name: "High", exact: true }).click();
-    await dialog.getByTestId("mode-acceptEdits").click();
+    await pickAgentModel(page, "claude-code", "sonnet", "high");
+    await pickMode(page, "Edit without asking");
 
-    // The summary row says what was chosen.
-    await expect(dialog.getByTestId("new-session-settings-summary")).toHaveText(
-      "Claude Sonnet 5.5 · High · Auto-accept edits · Current checkout",
-    );
+    // The chips say what was chosen.
+    await expect(chipModel).toContainText("Claude Sonnet 5.5 · High");
+    await expect(chipMode).toContainText("Edit without asking");
+    await expect(chipFolder).not.toContainText("separate copy");
 
     // ---- the request carries model, mode and effort
-    await dialog.getByTestId("start-session").click();
-    await expect(page).toHaveURL(/\/work-zone\/[0-9a-f-]{36}$/, { timeout: 15_000 });
-    sessionId = page.url().split("/").pop()!;
+    sessionId = await startSession(page);
     const detail = (await (await adminApi.get(`/api/v1/work-sessions/${sessionId}`)).json()) as {
       session: { model: string | null; permissionMode: string; settings: { requested: { effort?: string } } };
     };
@@ -463,7 +473,7 @@ test("New session dialog: only the chosen device's catalog models and the modes 
     expect(detail.session.settings.requested.effort).toBe("high");
     await expect(page.getByTestId("model-chip")).toContainText("Claude Sonnet 5.5", { timeout: 15_000 });
     await expect(page.getByTestId("reasoning-chip")).toContainText("High");
-    await expect(page.getByTestId("permission-chip")).toContainText("Auto-accept edits");
+    await expect(page.getByTestId("permission-chip")).toContainText("Edit without asking");
   } finally {
     if (sessionId) await adminApi.post(`/api/v1/work-sessions/${sessionId}/archive`, { data: {} });
     await device?.stop();

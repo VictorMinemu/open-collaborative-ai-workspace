@@ -10,6 +10,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { closeSurface, newSessionChip, newSessionDialog, openSurface } from "../support/new-session";
 import { apiRequests, finishedBodies } from "../support/responses";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { shareDevice } from "../support/work-zone-projects";
@@ -18,13 +19,16 @@ import { ADMIN } from "./env";
 /**
  * The Work Zone project pages (07.9-11, UI-SPEC Surface 4 part 1, WZP-10; D-01, D-07, D-10, D-13, D-14, R8, R10) on
  * the real stack, at 1440 and 390 in light and dark:
- * - Pia (a developer in "Customer portal", which has two linked repositories) reaches it from the sidebar's Projects
+ * - Pia (a developer in "Customer portal", which has two linked folders) reaches it from the sidebar's Projects
  *   link, and its page lists exactly the sessions she may see: never the admin's "Only me" one, not even in a response
- *   body; her personal repository (a shared device) sits under Personal projects;
- * - the admin's New session opens the dialog on the project's first online repository;
- * - a fresh member sees the empty index without New project; a project they are not in and an unknown id read as the
- *   same "You're not in this project";
- * - Leo, who leads the parent team, creates a project inside it (only the units he leads are offered) and lands on it;
+ *   body; her personal folder (a shared device) sits under Personal folders; she may not add people or teams (07.22
+ *   D-15), so the header has neither;
+ * - the admin's New session opens the dialog on one of the project's online folders; the admin also has Add people and
+ *   Add team (D-15);
+ * - a fresh member (in no team, so nothing to create in, 07.22 D-01) sees the empty index without New project; a
+ *   project they are not in and an unknown id read as the same generic "You're not in this project" (D-20);
+ * - Leo, who leads the parent team, creates a project inside it with "Create without a folder" (no computer on this
+ *   stack creates projects; 07.22 D-20 offers it to the team's managers) and lands on it with Add people and Add team;
  *   he also opens Customer portal without being in it (D-14), where he sees none of its sessions;
  * - removing Pia from the project swaps her open page to the no-access state live;
  * - with Work Zone off, the projects pages show the off state at once (R8: they are not sessions kept open).
@@ -91,6 +95,26 @@ async function checkScreen(page: Page, testId: string) {
   expect(await unnamedControls(page)).toEqual([]);
   await expectNoSidewaysScroll(page, testId);
   await expectTouchTargets(page, `[data-testid="${testId}"]`);
+}
+
+/**
+ * D-15 (UI-SPEC § 5.1): whether the header offers Add people and Add team. Desktop shows both buttons; a phone folds
+ * them into the one 44 px `project-add-menu`, named "Add people or teams" when both rights are there.
+ */
+async function expectAddActions(page: Page, mobile: boolean, shown: boolean) {
+  const header = page.getByTestId("project-page");
+  if (!shown) {
+    for (const id of ["project-add-people", "project-add-team", "project-add-menu"]) {
+      await expect(header.getByTestId(id)).toHaveCount(0);
+    }
+    return;
+  }
+  if (mobile) {
+    await expect(header.getByTestId("project-add-menu")).toHaveAccessibleName("Add people or teams");
+  } else {
+    await expect(header.getByTestId("project-add-people")).toHaveText("Add people");
+    await expect(header.getByTestId("project-add-team")).toHaveText("Add team");
+  }
 }
 
 /** A browser signed in as `who`, sized like the Playwright project (1440×900 or 390×844 with touch). */
@@ -196,12 +220,12 @@ test("Pia reaches her team project from the sidebar and sees exactly the session
     // The index's row (the sidebar has a project row of the same id since 07.10).
     const row = index.getByTestId(`project-row-${portal}`);
     await expect(row).toContainText(portalName);
-    await expect(row).toContainText(`Engineering ${run} › Web ${run} · 2 people · 2 repositories`);
+    await expect(row).toContainText(`Engineering ${run} › Web ${run} · 2 people · 2 folders`);
     await expect(row).toHaveAttribute("title", portalName);
     const personal = page.getByTestId(`personal-row-${scratch.projectId}`);
     await expect(personal).toContainText(`wzp-scratch-${tag}`);
     await expect(personal.getByRole("button", { name: `New session in wzp-scratch-${tag}` })).toBeVisible();
-    // A developer who leads nothing never sees New project.
+    // Pia is in no team or department, only in a project, so there is nowhere she may create one (07.22 D-01, D-16).
     await expect(page.getByTestId("new-project")).toHaveCount(0);
     if (!mobile) await expect(page.getByTestId("sidebar-projects")).toHaveAttribute("aria-current", "page");
     await checkScreen(page, "projects-index");
@@ -231,6 +255,8 @@ test("Pia reaches her team project from the sidebar and sees exactly the session
     // page: since 07.10-05 the sidebar's project "+" carries the same test id (and is absent for her too).
     await expect(project.getByTestId("project-new-session")).toHaveCount(0);
     await expect(page.getByTestId("project-new-session")).toHaveCount(0);
+    // A member who manages nothing here: no Add people, no Add team (D-15); Settings names whom to ask instead.
+    await expectAddActions(page, mobile, false);
     await checkScreen(page, "project-page");
     await captureReview(page, `project-sessions-${tag}`);
 
@@ -245,9 +271,10 @@ test("Pia reaches her team project from the sidebar and sees exactly the session
   }
 });
 
-test("the admin's New session opens the dialog on the project's first online repository", async ({
+test("the admin's New session opens the dialog on one of the project's online folders", async ({
   browser,
 }, info) => {
+  const mobile = info.project.name === "mobile";
   const { context, page } = await open(browser, ADMIN, info.project.name);
   try {
     await page.goto(`/work-zone/projects/${portal}`);
@@ -256,13 +283,20 @@ test("the admin's New session opens the dialog on the project's first online rep
     await expect(page.getByTestId("project-session-row").filter({ hasText: T.spike })).toHaveCount(1, {
       timeout: 30_000,
     });
+    // Admins may add people and teams to any project (D-15).
+    await expectAddActions(page, mobile, true);
     // The page's New session (the sidebar's project "+" shares the test id since 07.10-05).
     await page.getByTestId("project-page").getByTestId("project-new-session").click();
-    const dialog = page.getByTestId("new-session-dialog");
+    const dialog = newSessionDialog(page);
     await expect(dialog).toBeVisible();
-    const selected = dialog.locator('[data-testid="project-option"][aria-checked="true"]');
+    // The Folder chip is prefilled with one of the project's two folders: "{project} / {folder}" (07.22 D-10).
+    const chip = newSessionChip(page, "folder");
+    await expect(chip).toContainText(new RegExp(`${portalName} / wzp-(web|api)-${tag}`), { timeout: 15_000 });
+    const surface = await openSurface(page, "folder");
+    const selected = surface.locator('[data-testid="project-option"][aria-selected="true"]');
     await expect(selected).toHaveCount(1);
     await expect(selected).toContainText(/wzp-(web|api)-/);
+    await closeSurface(page, "folder");
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   } finally {
@@ -278,10 +312,9 @@ test("a fresh member: the empty index without New project, and one no-access sta
     await page.goto("/work-zone/projects");
     const index = page.getByTestId("projects-index");
     await expect(index).toContainText("No team projects yet");
-    await expect(index).toContainText(
-      "A team project lets everyone in it see and steer sessions together. Admins and team leads create them.",
-    );
-    await expect(index).toContainText("No personal repositories. Add one from the desktop app.");
+    // Fay may create nowhere, so the index tells her whom to ask rather than offering what she can't do.
+    await expect(index).toContainText("Ask your team lead to add you to a project.");
+    await expect(index).toContainText("No personal folders yet.");
     await expect(page.getByTestId("new-project")).toHaveCount(0);
     await checkScreen(page, "projects-index");
     await captureReview(page, `projects-index-empty-${tag}`);
@@ -289,6 +322,7 @@ test("a fresh member: the empty index without New project, and one no-access sta
     await page.goto(`/work-zone/projects/${portal}`);
     const denied = page.getByTestId("project-no-access");
     await expect(denied).toContainText("You're not in this project");
+    // Generic on purpose (D-20): naming a lead would tell a non-member the project exists.
     await expect(denied).toContainText("Ask a project lead to add you.");
     const deniedText = await denied.innerText();
     await expect(page.getByTestId("project-page")).toHaveCount(0);
@@ -310,6 +344,7 @@ test("Leo, a team lead, creates a project inside the team he leads and opens the
   browser,
 }, info) => {
   test.setTimeout(180_000);
+  const mobile = info.project.name === "mobile";
   const { context, page } = await open(browser, LEO, info.project.name);
   const leo = await apiAs(LEO);
   let created = "";
@@ -326,7 +361,13 @@ test("Leo, a team lead, creates a project inside the team he leads and opens the
     const dialog = page.getByTestId("new-project-dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.getByLabel("Name")).toBeFocused();
-    await dialog.getByTestId("new-project-submit").click();
+    // No computer on this stack creates projects (none announces it), so Create project waits for a Where and the
+    // team's managers get "Create without a folder" (07.22 D-20, U-4).
+    await expect(dialog.getByTestId("new-project-submit")).toBeDisabled();
+    await expect(dialog).toContainText("No computer can create projects right now.");
+    const withoutFolder = dialog.getByTestId("new-project-no-folder");
+    await expect(withoutFolder).toHaveText("Create without a folder");
+    await withoutFolder.click();
     await expect(dialog.getByRole("alert")).toHaveText("Enter a name");
     const name = `Mobile app ${run}`;
     await dialog.getByLabel("Name").fill(name);
@@ -337,7 +378,7 @@ test("Leo, a team lead, creates a project inside the team he leads and opens the
     await options.filter({ hasText: `Web ${run}` }).click();
     await expect(dialog.getByTestId("new-project-parent")).toContainText(`Web ${run}`);
     await checkScreen(page, "new-project-dialog");
-    await dialog.getByTestId("new-project-submit").click();
+    await withoutFolder.click();
 
     await expect(page).toHaveURL(/\/work-zone\/projects\/[0-9a-f-]{36}\?tab=settings$/);
     created = new URL(page.url()).pathname.split("/").at(-1) ?? "";
@@ -345,15 +386,17 @@ test("Leo, a team lead, creates a project inside the team he leads and opens the
     const project = page.getByTestId("project-page");
     await expect(project.getByRole("heading", { level: 1 })).toHaveText(name);
     await expect(page.getByText(`${name} created`)).toBeVisible();
-    // It opens on its Settings tab (07.9-13), where a new project's editor links a repository first.
+    // It opens on its Settings tab (07.9-13), where a new project's editor links a folder first.
     await expect(page.getByTestId("project-tab-settings")).toHaveAttribute("aria-selected", "true");
     await expect(page.getByTestId("project-repos")).toContainText(
-      "No repositories linked. Link one from a device you can use.",
+      "No folders yet. Link one from a computer you can use.",
     );
+    // Its creator and the team's lead adds people and teams (D-15).
+    await expectAddActions(page, mobile, true);
     await page.getByTestId("project-tab-sessions").click();
-    // A new project has no repositories: its editor reads how to start (UI-SPEC § Copy).
-    await expect(project).toContainText("No repositories yet");
-    await expect(project).toContainText("Link a repository so the team can start sessions here.");
+    // A new project has no folders: its editor reads how to start (UI-SPEC § 8).
+    await expect(project).toContainText("No folders yet");
+    await expect(project).toContainText("Add a folder so the team can start sessions here.");
     await expect(project.getByTestId("project-new-session")).toHaveCount(0);
     await checkScreen(page, "project-page");
     await captureReview(page, `project-empty-${tag}`);
@@ -368,6 +411,8 @@ test("Leo, a team lead, creates a project inside the team he leads and opens the
     await expect(other).toContainText("You manage this project but aren't in it.");
     await expect(page.getByTestId("project-session-row")).toHaveCount(0);
     await expect(other.getByTestId("project-new-session")).toHaveCount(0);
+    // A lead of the project's team manages its people and teams without being in it (D-15).
+    await expectAddActions(page, mobile, true);
   } finally {
     if (created) {
       await del(admin, `/api/v1/units/${created}`);

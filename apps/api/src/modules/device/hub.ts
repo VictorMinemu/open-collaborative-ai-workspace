@@ -18,6 +18,7 @@ import {
   EventTypes,
   type HelloFrame,
   type ModelProxyCredential,
+  type ProjectCreateResultFrame,
   RUNTIME_COMPATIBILITY_MANIFEST,
   type RuntimeCompatibilityManifest,
   type RuntimeId,
@@ -135,6 +136,28 @@ export interface DeviceAccountHandler {
 }
 
 /**
+ * 07.22 (D-07, D-21): the device's project creation frames, registered with `hub.setProjectHandler` by the work-session
+ * module. Every method is optional: a frame without its method is ignored. Called sequentially per device socket, in
+ * frame order, with the device the link authenticated (never an organization the frame names), so a device's
+ * `project.create.result` is always handled before the ack that follows it.
+ */
+export interface DeviceProjectHandler {
+  /** The folder a `project.create` command created; the handler accepts it only for a pending creation of `device`. */
+  onProjectCreateResult?(device: DeviceRef, frame: ProjectCreateResultFrame): Promise<void>;
+  /**
+   * The outcome of a `project.create` command: the device's ack (`origin: "device"`), or the hub failing it before it
+   * was sent (`origin: "hub"`: `error` is then the hub's reason, e.g. `frame_too_large`; never device text).
+   */
+  onProjectCommandResult?(
+    device: DeviceRef,
+    command: DeviceCommandRow,
+    ok: boolean,
+    error: string | null,
+    origin: "device" | "hub",
+  ): Promise<void>;
+}
+
+/**
  * 07.13 (D-14, D-15, D-20, D-24, PD-12, PD-16, PD-25): the device's Work Zone browser frames, registered with
  * `hub.setBrowserHandler` by the work-browser module. Every method is optional: a frame without its method is ignored.
  * Called with the device the link authenticated (never an organization the frame names).
@@ -237,6 +260,9 @@ const isFileCommand = (row: Pick<DeviceCommandRow, "kind">) => FILE_COMMAND_KIND
 /** 07.18: the device-level account commands: their ack goes to the account handler, never to the session handler. */
 const ACCOUNT_COMMAND_KINDS: ReadonlySet<string> = new Set<CommandKind>(["account.login", "account.logout"]);
 const isAccountCommand = (row: Pick<DeviceCommandRow, "kind">) => ACCOUNT_COMMAND_KINDS.has(row.kind);
+/** 07.22: the device-level project commands: their ack goes to the project handler, never to the session handler. */
+const PROJECT_COMMAND_KINDS: ReadonlySet<string> = new Set<CommandKind>(["project.create"]);
+const isProjectCommand = (row: Pick<DeviceCommandRow, "kind">) => PROJECT_COMMAND_KINDS.has(row.kind);
 
 /** The outcome of a file command as the waiting route reads it: the device's ack, or the hub's failure reason. */
 export interface FileCommandAck {
@@ -359,6 +385,7 @@ export class DeviceHub {
   private accounts: DeviceAccountHandler | null = null;
   private browsers: DeviceBrowserHandler | null = null;
   private sessionTools: DeviceSessionToolHandler | null = null;
+  private projects: DeviceProjectHandler | null = null;
   readonly offlineGraceMs: number;
   private readonly maxFrameBytes: number;
   /** What session start and the device DTO decide compatibility with (07.11 D-04, PD-12, PD-13). */
@@ -423,6 +450,15 @@ export class DeviceHub {
     return this.sessionTools;
   }
 
+  /** 07.22: where the device's project creation frames and the acks of its `project.create` commands go. */
+  setProjectHandler(handler: DeviceProjectHandler): void {
+    this.projects = handler;
+  }
+
+  get projectHandler(): DeviceProjectHandler | null {
+    return this.projects;
+  }
+
   /**
    * 07.11 (D-02): where the organization's runtime updates level comes from. The work-session module registers its
    * Work Zone policy here, so the device module never imports its internals.
@@ -479,13 +515,18 @@ export class DeviceHub {
    * 07.17.1 PD-27: close commands of this device the daemon never acked, in the caller's transaction, so they are never
    * redelivered: `failed` with `COMMAND_SUPERSEDED_RESTART`, and no `onCommandResult` (the caller already decided what
    * replaces them, e.g. a prompt re-queued after a daemon restart). Acked or already closed commands are left alone.
-   * Returns the ids it closed.
+   * Returns the ids it closed. `reason` is the stored error (07.22-12: an expired project creation names its own).
    */
-  async supersedeCommands(tx: Tx, deviceId: string, commandIds: readonly string[]): Promise<string[]> {
+  async supersedeCommands(
+    tx: Tx,
+    deviceId: string,
+    commandIds: readonly string[],
+    reason: string = COMMAND_SUPERSEDED_RESTART,
+  ): Promise<string[]> {
     if (commandIds.length === 0) return [];
     const rows = await tx
       .update(deviceCommands)
-      .set({ status: "failed", error: COMMAND_SUPERSEDED_RESTART, ackedAt: sql`now()` })
+      .set({ status: "failed", error: reason, ackedAt: sql`now()` })
       .where(
         and(
           eq(deviceCommands.deviceId, deviceId),
@@ -721,6 +762,9 @@ export class DeviceHub {
           browserOptIn: hello.browser?.optIn ?? false,
           // ADR-0045: likewise only from the device's own hello; null never gets a prompt file.
           promptFilesVersion: hello.promptFiles ?? null,
+          // 07.22 (D-04): likewise only from the device's own hello; null never gets a `project.create`. Whether a root
+          // is set up, never which one (principle 7).
+          ...projectCreateColumns(hello.projectCreate),
         })
         .where(eq(devices.id, device.deviceId));
       await this.opts.realtime.appendEvent(tx, `org:${device.organizationId}`, EventTypes.deviceUpdated, {
@@ -800,6 +844,8 @@ export class DeviceHub {
             isolatedServer,
             // 07.13 (PD-20): the owner's local browser opt-in, re-sent when it changes; absent leaves it as it was.
             ...(frame.browser ? { browserOptIn: frame.browser.optIn } : {}),
+            // 07.22 (R1): the project creation report again (root or git changed); absent leaves it as it was.
+            ...(frame.projectCreate ? projectCreateColumns(frame.projectCreate) : {}),
           })
           .where(eq(devices.id, device.deviceId))
           .returning({ status: devices.status });
@@ -895,6 +941,11 @@ export class DeviceHub {
     // 07.18: a device-level account command (a Codex slot's sign-in or sign-out) has no session.
     if (isAccountCommand(row)) {
       await this.accounts?.onAccountCommandResult?.(device, row, ok, error);
+      return;
+    }
+    // 07.22: a device-level project creation has no session either.
+    if (isProjectCommand(row)) {
+      await this.projects?.onProjectCommandResult?.(device, row, ok, error, "device");
       return;
     }
     await this.handler?.onCommandResult(device, row, ok, error);
@@ -1165,6 +1216,10 @@ export class DeviceHub {
           await this.publishFileAck(row.id, { ok: false, error: row.error });
           continue;
         }
+        if (isProjectCommand(row)) {
+          await this.projects?.onProjectCommandResult?.(device, row, false, row.error, "hub");
+          continue;
+        }
         await this.handler?.onCommandResult(device, row, false, row.error, "hub");
       } catch (err) {
         this.opts.log.error({ err, commandId: row.id }, "device command failure handling failed");
@@ -1201,6 +1256,18 @@ export class DeviceHub {
     );
     if (changed) await this.handler?.onOffline(device);
   }
+}
+
+/**
+ * 07.22 (D-04, R1): the device columns a project creation report sets, from the device's own hello or capabilities
+ * only (never a web route). Absent (an older daemon's hello) = no capability.
+ */
+function projectCreateColumns(report: HelloFrame["projectCreate"]) {
+  return {
+    projectCreateVersion: report?.version ?? null,
+    projectRootConfigured: report?.root ?? false,
+    projectCloneSupported: report?.clone ?? false,
+  };
 }
 
 /** A published file ack (07.17.1.1), or null for anything else on the channel. */

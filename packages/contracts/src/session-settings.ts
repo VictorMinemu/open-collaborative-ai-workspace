@@ -31,6 +31,41 @@ export const EFFORT_LABELS: Readonly<Record<string, string>> = {
   max: "Max",
 };
 
+// ---------------------------------------------------------------- permission mode words
+
+/*
+ * Phase 07.22 (D-11, ADR-0058): the one place the product names a permission mode; the web controls, the settings
+ * default, the bot profile, Agent Cards, slash replies and proposals read these. Stored cards keep the words they
+ * were posted with.
+ */
+
+/** Plain name of each permission mode (UI-SPEC § 1.4). */
+export const PERMISSION_MODE_LABELS: Readonly<Record<PermissionMode, string>> = Object.freeze({
+  default: "Ask first",
+  acceptEdits: "Edit without asking",
+  auto: "Automatic",
+  fullAccess: "Full access",
+  plan: "Plan only",
+});
+
+/** One-line hint under each mode (UI-SPEC § 1.4). */
+export const PERMISSION_MODE_HINTS: Readonly<Record<PermissionMode, string>> = Object.freeze({
+  default: "Asks before it changes files or runs commands.",
+  acceptEdits: "Changes files on its own. Asks before running commands.",
+  auto: "Handles routine steps on its own. Asks when something looks risky.",
+  fullAccess: "Changes files and runs commands without asking. Only on a computer set aside for this.",
+  plan: "Reads and writes a plan. Changes nothing.",
+});
+
+/** The order every surface lists the modes in (UI-SPEC § 1.4); a permutation of `PermissionMode.options`. */
+export const PERMISSION_MODE_ORDER: readonly PermissionMode[] = Object.freeze([
+  "default",
+  "acceptEdits",
+  "auto",
+  "fullAccess",
+  "plan",
+] as const);
+
 /** Efforts the runtimes report but the platform does not offer yet (D-09: multi-agent phase). */
 export const DEFERRED_EFFORTS: readonly string[] = ["ultra"];
 

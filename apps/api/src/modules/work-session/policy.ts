@@ -1,7 +1,10 @@
+import { isIP } from "node:net";
 import {
   BOT_FILE_LIMITS,
   BOT_WORK_ZONE_LIMITS,
   type BotFileLimit,
+  CloneHostEntry,
+  DEFAULT_CLONE_HOSTS,
   DEFAULT_WORK_ZONE_POLICY,
   EffortLevel,
   effectiveBotFileMaxBytes,
@@ -10,10 +13,12 @@ import {
   type RuntimeId,
   RuntimeUpdatesLevel,
   type UpdateWorkZonePolicyRequest,
+  WORK_PROJECT_LIMITS,
   type WorkZonePolicy,
   type WorkZonePolicyView,
 } from "@ocw/contracts";
 import { devices, type Tx, tenantOf, workZonePolicies } from "@ocw/db";
+import { isRefusedName, normalizeHost, PLATFORM_SERVICE_NAMES, REFUSED_NAMES } from "@ocw/egress-policy";
 import { isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Env } from "../../config/env";
@@ -38,6 +43,59 @@ const ModelIds = z.array(z.string().max(200)).max(100);
 export function storedRule(rule: string | null | undefined): string | null {
   const text = (rule ?? "").trim();
   return text.length === 0 ? null : text;
+}
+
+/**
+ * 07.22 (D-06; T-07.22-10-01): whether a Git site entry is one the shared egress rule (`@ocw/egress-policy`) refuses, so
+ * an admin can never point members' devices at a local, metadata or platform host. The contract's grammar
+ * (`CloneHostEntry`) already refuses single labels, IPv4 forms and a last label `localhost`; this is the API's own
+ * check behind it, for whatever reaches it:
+ * - an address literal of any class (a Git site is a name; private, loopback and metadata addresses are what
+ *   `classifyAddress` refuses, and a public literal is refused as well, which is stricter);
+ * - `localhost`, `*.localhost` and the cloud metadata names (`isRefusedName`), and the platform's compose service
+ *   names (`PLATFORM_SERVICE_NAMES`), after a leading `*.` is stripped;
+ * - a wildcard whose suffix covers a refused name (`*.google.internal` would reach `metadata.google.internal`).
+ */
+export function cloneHostRefused(entry: string): boolean {
+  const host = normalizeHost(entry);
+  // Any address literal, public ones too: a Git site is a name, and an address would skip the name checks below.
+  if (isIP(host) !== 0) return true;
+  const wildcard = host.startsWith("*.");
+  const name = wildcard ? host.slice(2) : host;
+  if (name.length === 0 || isRefusedName(name)) return true;
+  if ((PLATFORM_SERVICE_NAMES as readonly string[]).includes(name)) return true;
+  if (wildcard) {
+    for (const refused of [...REFUSED_NAMES, ...PLATFORM_SERVICE_NAMES]) {
+      if (refused.endsWith(`.${name}`)) return true;
+    }
+  }
+  return false;
+}
+
+/** 400 `clone_host_refused` with the first refused entry (host name only); nothing is written. */
+function assertCloneHostsAllowed(hosts: readonly string[]): void {
+  const refused = hosts.find(cloneHostRefused);
+  if (refused !== undefined) {
+    throw new HttpError(400, "clone_host_refused", "Private and local addresses can't be added", {
+      host: refused,
+    });
+  }
+}
+
+/**
+ * Tolerant, fail-closed read of the stored Git sites: an entry that no longer parses or passes the egress check is
+ * dropped (never replaced by the defaults, which could widen the list); duplicates and anything past the bound go too.
+ */
+function storedCloneHosts(value: unknown): string[] {
+  if (!Array.isArray(value)) return [...DEFAULT_CLONE_HOSTS];
+  const out: string[] = [];
+  for (const raw of value) {
+    const entry = CloneHostEntry.safeParse(raw);
+    if (!entry.success || cloneHostRefused(entry.data) || out.includes(entry.data)) continue;
+    if (out.length >= WORK_PROJECT_LIMITS.cloneHostsMax) break;
+    out.push(entry.data);
+  }
+  return out;
 }
 
 /** Tolerant read: every stored key that no longer parses falls back to its default. */
@@ -73,6 +131,8 @@ function fromRow(row: PolicyRow | undefined): WorkZonePolicy {
     allowBrowser: row.allowBrowser,
     // 07.13.1.1 (D-08, PD-16): the organization's naming rule for session titles; null = none.
     sessionNamingRule: storedRule(row.sessionNamingRule),
+    // 07.22 (D-06): the Git sites members may copy from; the column defaults to the four public hosts.
+    allowedCloneHosts: storedCloneHosts(row.allowedCloneHosts),
     updatedAt: new Date(row.updatedAt).toISOString(),
   };
 }
@@ -101,7 +161,25 @@ function changedKeys(before: WorkZonePolicy, after: WorkZonePolicy): string[] {
   if ((before.allowBrowser ?? false) !== (after.allowBrowser ?? false)) out.push("allowBrowser");
   // 07.13.1.1 (D-08): the key only; the audit never carries the rule's text.
   if ((before.sessionNamingRule ?? null) !== (after.sessionNamingRule ?? null)) out.push("sessionNamingRule");
+  // 07.22 (D-06): order does not matter; the audit carries the added and removed host names (`cloneHostChanges`).
+  if (
+    !sameList(before.allowedCloneHosts ?? DEFAULT_CLONE_HOSTS, after.allowedCloneHosts ?? DEFAULT_CLONE_HOSTS)
+  )
+    out.push("allowedCloneHosts");
   return out;
+}
+
+/** 07.22 (D-06): the Git sites a change adds and removes, host names only, in list order. */
+export interface CloneHostChanges {
+  added: string[];
+  removed: string[];
+}
+
+function cloneHostChanges(before: readonly string[], after: readonly string[]): CloneHostChanges {
+  return {
+    added: after.filter((h) => !before.includes(h)),
+    removed: before.filter((h) => !after.includes(h)),
+  };
 }
 
 /** 07.17.1.1 (D-07, PD-11): this server's ceiling for every bot file limit, `OCW_ATTACHMENT_MAX_BYTES`. */
@@ -130,14 +208,17 @@ export async function loadBotFileLimit(
  * Upsert the policy. Returns the new policy and the changed top-level keys (empty = nothing written). 400
  * `empty_modes` when no mode would remain (the contract already refuses `[]`; kept as the domain rule). 400
  * `invalid_work_zone_policy` with `details.field` when `botFileMaxBytes` is above this server's ceiling (PD-11): the
- * contract only knows the 1 GiB maximum; `OCW_ATTACHMENT_MAX_BYTES` is known to the API alone. Nothing is written.
+ * contract only knows the 1 GiB maximum; `OCW_ATTACHMENT_MAX_BYTES` is known to the API alone. 07.22 (D-06): 400
+ * `clone_host_refused` with `details.host` when a Git site is one the egress rule refuses, and `cloneHosts` (the added
+ * and removed host names, for the audit) when the list changed. Nothing is written on a refusal.
  */
 export async function saveWorkZonePolicy(
   tx: Tx,
   patch: UpdateWorkZonePolicyRequest,
   actorUserId: string | null,
   opts: { serverFileMaxBytes: number },
-): Promise<{ policy: WorkZonePolicy; changed: string[] }> {
+): Promise<{ policy: WorkZonePolicy; changed: string[]; cloneHosts?: CloneHostChanges }> {
+  if (patch.allowedCloneHosts !== undefined) assertCloneHostsAllowed(patch.allowedCloneHosts);
   if (patch.botFileMaxBytes !== undefined && patch.botFileMaxBytes > opts.serverFileMaxBytes) {
     throw new HttpError(
       400,
@@ -176,6 +257,10 @@ export async function saveWorkZonePolicy(
       patch.sessionNamingRule === undefined
         ? (before.sessionNamingRule ?? null)
         : storedRule(patch.sessionNamingRule),
+    // 07.22 (D-06): absent = unchanged; `[]` = copying off.
+    allowedCloneHosts: patch.allowedCloneHosts
+      ? [...patch.allowedCloneHosts]
+      : (before.allowedCloneHosts ?? [...DEFAULT_CLONE_HOSTS]),
     updatedAt: before.updatedAt,
   };
   if (next.allowedPermissionModes.length === 0) {
@@ -195,6 +280,7 @@ export async function saveWorkZonePolicy(
     botFileMaxBytes: next.botFileMaxBytes ?? BOT_FILE_LIMITS.defaultMaxBytes,
     allowBrowser: next.allowBrowser ?? false,
     sessionNamingRule: next.sessionNamingRule ?? null,
+    allowedCloneHosts: next.allowedCloneHosts ?? [...DEFAULT_CLONE_HOSTS],
     updatedBy: actorUserId,
     updatedAt: new Date().toISOString(),
   };
@@ -203,7 +289,10 @@ export async function saveWorkZonePolicy(
     .values({ organizationId: tenantOf(tx).organizationId, ...values })
     .onConflictDoUpdate({ target: workZonePolicies.organizationId, set: values })
     .returning();
-  return { policy: fromRow(row), changed };
+  const cloneHosts = changed.includes("allowedCloneHosts")
+    ? cloneHostChanges(before.allowedCloneHosts ?? DEFAULT_CLONE_HOSTS, next.allowedCloneHosts ?? [])
+    : undefined;
+  return { policy: fromRow(row), changed, ...(cloneHosts ? { cloneHosts } : {}) };
 }
 
 /** Every model the organization's (non-revoked) devices reported, per runtime, by id (for the admin page). */

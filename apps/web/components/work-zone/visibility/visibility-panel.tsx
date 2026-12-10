@@ -58,6 +58,9 @@ import { PeoplePicker, type PeopleSearch, type PickerPerson } from "./people-pic
 import { type PickerTeam, TeamPicker } from "./team-picker";
 import { WhoCanSee, WhoCanSeeList } from "./who-can-see";
 
+/** The editor's link to the project's Settings when it has no teams yet (UI-SPEC § 8: "Add teams", never "assign"). */
+export const ADD_TEAMS_LINK = "Add teams";
+
 /** Where the panel renders: the header's popover (≥ 640), the bottom sheet (< 640) or plainly (tests, dialogs). */
 export type PanelSurface = "popover" | "sheet" | "inline";
 
@@ -74,7 +77,7 @@ export interface PanelModel {
   kind: SessionVisibilityKind;
   defaultKind: SessionVisibilityKind;
   place: PlaceContext;
-  /** The team project, for the Assign teams link; null for a personal repository. */
+  /** The team project, for the Add teams link; null for a personal repository. */
   unitId: string | null;
   owner: { userId: string; name: string | null; viewerIsOwner: boolean };
   /** The signed-in viewer ("(you)" in See all). */
@@ -462,9 +465,9 @@ export function PanelBody({
         busy={busyKind}
         sheet={sheet}
         onChoose={onChoose}
-        assignTeamsHref={
+        addTeamsLink={
           model.mode === "edit" && model.unitId && !model.place.personal
-            ? `/work-zone/projects/${model.unitId}?tab=settings`
+            ? { href: `/work-zone/projects/${model.unitId}?tab=settings`, label: ADD_TEAMS_LINK }
             : null
         }
         pickers={{

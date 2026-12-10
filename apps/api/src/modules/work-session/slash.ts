@@ -1,6 +1,6 @@
 import {
   EFFORT_LABELS,
-  type PermissionMode,
+  PERMISSION_MODE_LABELS,
   type SessionCommandResult,
   type SessionSettingsPatch,
   settingsFromSlash,
@@ -41,14 +41,6 @@ export interface SessionCommandDeps {
   submitPrompt(req: FastifyRequest, tx: Tx, s: SessionRow, body: string): Promise<WorkPrompt>;
 }
 
-const MODE_LABEL: Record<PermissionMode, string> = {
-  default: "Supervised",
-  acceptEdits: "Auto-accept edits",
-  auto: "Auto",
-  plan: "Plan",
-  fullAccess: "Full access",
-};
-
 const RUNTIME_LABEL = { "claude-code": "Claude Code", codex: "Codex" } as const;
 
 const NEXT_TURN = "applies to the next turn";
@@ -56,25 +48,27 @@ const NEXT_TURN = "applies to the next turn";
 /** The command name as stored and returned (bounded, `SessionCommandResult.command`). */
 const nameOf = (name: string) => name.slice(0, 64);
 
-/** One-line notice of an applied settings command. */
-function settingsNotice(
+/**
+ * One-line notice of an applied settings command. `modelName` turns a model id into the name the runtime catalog
+ * shows. 07.22 D-11: effort reads "How hard to think", the words of the web Model picker.
+ */
+export function settingsNotice(
   patch: SessionSettingsPatch,
-  s: SessionRow,
-  ctx: ControlsContext,
   changed: boolean,
+  modelName: (id: string) => string,
 ): string {
   const suffix = changed ? ` — ${NEXT_TURN}` : " (unchanged)";
   if (patch.model !== undefined) {
-    const model = buildRuntimeControls(s.runtime, ctx, patch.model).models.find((m) => m.id === patch.model);
-    return `Model set to ${model?.displayName ?? patch.model}${suffix}`;
+    return `Model set to ${patch.model === null ? "Default" : modelName(patch.model)}${suffix}`;
   }
   if (patch.effort !== undefined) {
     const label = patch.effort === null ? "Default" : (EFFORT_LABELS[patch.effort] ?? patch.effort);
-    return `Reasoning set to ${label}${suffix}`;
+    return `How hard to think: ${label}${suffix}`;
   }
   if (patch.fastMode !== undefined) return `Fast mode ${patch.fastMode ? "on" : "off"}${suffix}`;
   if (patch.permissionMode !== undefined) {
-    return `Permission mode set to ${MODE_LABEL[patch.permissionMode]}${suffix}`;
+    // 07.22 D-11: the same plain word the web shows for the mode (one map in @ocw/contracts).
+    return `Permission mode set to ${PERMISSION_MODE_LABELS[patch.permissionMode]}${suffix}`;
   }
   return `Settings updated${suffix}`;
 }
@@ -100,7 +94,12 @@ export async function runSessionCommand(
     return {
       kind: "settings",
       command,
-      notice: settingsNotice(parsed.patch, s, applied.ctx, applied.changed),
+      notice: settingsNotice(
+        parsed.patch,
+        applied.changed,
+        (id) =>
+          buildRuntimeControls(s.runtime, applied.ctx, id).models.find((m) => m.id === id)?.displayName ?? id,
+      ),
       session: applied.session,
     };
   }

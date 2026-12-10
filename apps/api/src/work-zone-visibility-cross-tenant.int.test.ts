@@ -21,7 +21,7 @@ let eve: TestClient;
 let device: FakeDevice | null = null;
 
 /** Organization A's objects every case names. */
-const a = { org: "", dept: "", team: "", project: "", repo: "", session: "", deviceId: "" };
+const a = { org: "", dept: "", team: "", project: "", repo: "", session: "", deviceId: "", creation: "" };
 /** Organization B's own team project (to mix B's ids with A's) and the department it sits under. */
 let bProject = "";
 let bDept = "";
@@ -112,6 +112,16 @@ beforeAll(async () => {
     }),
   );
 
+  // 07.22-07: a pending project creation of organization A (Víctor's, on his Mac).
+  a.creation = (
+    await su.query(
+      `insert into app.work_project_creations (organization_id, requested_by, parent_unit_id, device_id, name, slug, source, expires_at)
+         select $1, user_id, $2, $3, 'Atlas copy', 'atlas-copy', 'empty', now() + interval '1 hour'
+           from app.org_members where organization_id = $1 and role = 'admin' limit 1 returning id`,
+      [a.org, a.dept, a.deviceId],
+    )
+  ).rows[0].id as string;
+
   // Organization B's own team project.
   bDept = (
     await ok(eve.request("POST", "/api/v1/units", { kind: "department", name: "B dept", parentId: null }))
@@ -137,7 +147,7 @@ async function snapshotOfA(): Promise<string> {
       "select unit_id, user_id, role from app.unit_memberships where organization_id = $1 order by unit_id, user_id",
     ),
     settings: await rows(
-      "select unit_id, default_visibility from app.work_project_settings where organization_id = $1",
+      "select unit_id, default_visibility, archived_at, archived_by from app.work_project_settings where organization_id = $1",
     ),
     teams: await rows(
       "select project_unit_id, team_unit_id from app.work_project_teams where organization_id = $1 order by team_unit_id",
@@ -202,6 +212,47 @@ const CASES: Record<string, Case> = {
     () => ({ name: "Intruder", parentId: a.dept }),
   ),
   "GET /api/v1/work-projects/:unitId": notFound("GET", () => `/api/v1/work-projects/${a.project}`),
+  // ---- project creation (07.22-07): A's unit and A's device are not found in B; A's creation is not B's to read.
+  "POST /api/v1/work-projects/creations": async (key) => {
+    const create = (parentId: string) =>
+      eve.request("POST", "/api/v1/work-projects/creations", {
+        name: "Intruder",
+        parentId,
+        deviceId: a.deviceId,
+        source: { kind: "empty" },
+      });
+    // 07.22-12: unknown and foreign ids answer the same 404 as POST /work-projects.
+    const inA = await create(a.dept);
+    expect(inA.status, key).toBe(404);
+    expect((inA.body as { error: { code: string } }).error.code).toBe("unit_not_found");
+    expectNoLeak(key, inA);
+    const onA = await create(bDept);
+    expect(onA.status, key).toBe(404);
+    expect((onA.body as { error: { code: string } }).error.code).toBe("device_not_found");
+    expectNoLeak(key, onA);
+  },
+  "GET /api/v1/work-projects/creations/:id": notFound(
+    "GET",
+    () => `/api/v1/work-projects/creations/${a.creation}`,
+  ),
+  "GET /api/v1/work-projects/creation-targets": async (key) => {
+    // Even while A's Mac is a capable server shared with everyone, it is never a target in B.
+    await su.query(
+      "update app.devices set host_kind = 'service', shared = true, project_create_version = 1, project_root_configured = true where id = $1",
+      [a.deviceId],
+    );
+    try {
+      const r = await eve.request("GET", "/api/v1/work-projects/creation-targets");
+      expect(r.status, key).toBe(200);
+      expectNoLeak(key, r);
+      expect((r.body as { devices: unknown[] }).devices).toEqual([]);
+    } finally {
+      await su.query(
+        "update app.devices set host_kind = null, shared = false, project_create_version = null, project_root_configured = false where id = $1",
+        [a.deviceId],
+      );
+    }
+  },
   "PATCH /api/v1/work-projects/:unitId": notFound(
     "PATCH",
     () => `/api/v1/work-projects/${a.project}`,
@@ -253,6 +304,15 @@ const CASES: Record<string, Case> = {
     await notFound("DELETE", () => `/api/v1/work-projects/${a.project}/repos/${a.repo}`)(key);
     await notFound("DELETE", () => `/api/v1/work-projects/${bProject}/repos/${a.repo}`)(key);
   },
+  // ---- archive (07.22, D-17)
+  "POST /api/v1/work-projects/:unitId/archive": notFound(
+    "POST",
+    () => `/api/v1/work-projects/${a.project}/archive`,
+  ),
+  "POST /api/v1/work-projects/:unitId/restore": notFound(
+    "POST",
+    () => `/api/v1/work-projects/${a.project}/restore`,
+  ),
   // ---- session audiences (07.9-06)
   "GET /api/v1/work-sessions/:id/visibility": notFound(
     "GET",

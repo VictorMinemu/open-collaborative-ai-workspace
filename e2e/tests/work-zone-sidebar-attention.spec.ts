@@ -93,7 +93,7 @@ async function link(unitId: string, repo: string) {
   linked.push({ unit: unitId, repo });
 }
 
-/** A session; with a prompt in Supervised mode the fake device asks for an approval before writing. */
+/** A session; with a prompt on Ask first (`default`) the fake device asks for an approval before writing. */
 async function startSession(
   api: APIRequestContext,
   projectId: string,

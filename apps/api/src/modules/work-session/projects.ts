@@ -9,8 +9,10 @@ import {
   RepoUnlinkImpact,
   UpdateWorkProjectRequest,
   WORK_PROJECT_LIMITS,
+  type WorkProjectArchived,
   WorkProjectDetail,
   WorkProjectIndex,
+  type WorkProjectLead,
   type WorkProjectMembership,
   WorkProjectParents,
   type WorkProjectPerson,
@@ -96,7 +98,13 @@ async function repoSessionCount(tx: Tx, projectId: string): Promise<number> {
   return Number((res.rows[0] as { n: number | string }).n);
 }
 
-type ProjectUnit = Pick<UnitRow, "id" | "name" | "path" | "parentId">;
+/**
+ * A team project as the routes decide on it. Phase 07.22 (D-15): `createdBy` and whether the caller is a direct member
+ * (`viewerIsMember`) are the facts of the `project_creator` relation; the resolver decides what it grants.
+ */
+type ProjectUnit = Pick<UnitRow, "id" | "name" | "path" | "parentId" | "createdBy"> & {
+  viewerIsMember: boolean;
+};
 
 /** A team project and the caller's access to it (one query); null when the id is not a project of the tenant. */
 async function loadProject(
@@ -111,14 +119,30 @@ async function loadProject(
       path: orgUnits.path,
       parentId: orgUnits.parentId,
       kind: orgUnits.kind,
+      createdBy: orgUnits.createdBy,
       access: sql<string | null>`app.work_project_access(${orgUnits.id}, ${userId}::uuid)`,
+      viewerIsMember: sql<boolean>`exists (select 1 from app.unit_memberships um
+        where um.unit_id = ${orgUnits.id} and um.user_id = ${userId}::uuid)`,
     })
     .from(orgUnits)
     .where(eq(orgUnits.id, unitId))
     .limit(1);
   if (row?.kind !== "project") return null;
-  const unit = { id: row.id, name: row.name, path: row.path, parentId: row.parentId };
-  return { unit, facts: workProjectResource({ id: row.id, path: row.path, access: row.access }, userId) };
+  const unit = {
+    id: row.id,
+    name: row.name,
+    path: row.path,
+    parentId: row.parentId,
+    createdBy: row.createdBy,
+    viewerIsMember: row.viewerIsMember === true,
+  };
+  return {
+    unit,
+    facts: workProjectResource(
+      { id: row.id, path: row.path, access: row.access, createdBy: row.createdBy },
+      userId,
+    ),
+  };
 }
 
 /**
@@ -143,6 +167,40 @@ const parentResource = (unit: ProjectUnit) =>
   unitResource({ id: unit.parentId ?? unit.id, path: unit.path.slice(0, -1) });
 
 /**
+ * The project as a `unit` resource, where `unit.members.manage` is decided (the unit routes decide the same way). Phase
+ * 07.22 (D-15): with the creator facts, so a creator who still belongs to it manages its people.
+ */
+const projectUnitResource = (unit: ProjectUnit, userId: string) =>
+  unitResource(
+    {
+      id: unit.id,
+      path: unit.path,
+      kind: "project",
+      createdBy: unit.createdBy,
+      viewerIsMember: unit.viewerIsMember,
+    },
+    userId,
+  );
+
+type LoadedProject = { unit: ProjectUnit; facts: ResourceFacts };
+
+/**
+ * Refuses `permission` on `resource` for a project the caller was already refused: 404 when they cannot open the project
+ * (its existence never leaks), else 403 with the resolver's denial.
+ */
+async function refuseOnProject(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  project: LoadedProject,
+  permission: Permission,
+  resource: ResourceFacts,
+): Promise<void> {
+  const opens = await perms.can(req, tx, "work_session.read", project.facts);
+  await perms.assertCan(req, tx, permission, resource, opens ? {} : { hideAs404: true });
+}
+
+/**
  * The project for a write: 404 when it is not a team project of the tenant; a denied `permission` answers 404 too when
  * the caller cannot open the project (its existence never leaks), else 403 with the denial.
  */
@@ -158,10 +216,77 @@ async function projectFor(
   if (!project) throw notFound();
   const resource = on === "project" ? project.facts : parentResource(project.unit);
   if (!(await perms.can(req, tx, permission, resource))) {
-    const opens = await perms.can(req, tx, "work_session.read", project.facts);
-    await perms.assertCan(req, tx, permission, resource, opens ? {} : { hideAs404: true });
+    await refuseOnProject(req, tx, perms, project, permission, resource);
   }
   return project;
+}
+
+/**
+ * Who may open a team project to more people (D-10, D-14; Phase 07.22, D-15): `parent` = `work_project.manage` on its
+ * parent (admins, the leads of the parent's subtree); `creator` = the project's creator who still belongs to it and
+ * whom the resolver grants its people (`unit.members.manage` through `project_creator`, a deny still wins).
+ */
+interface AssignRights {
+  parent: boolean;
+  creator: boolean;
+}
+
+async function assignRights(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  unit: ProjectUnit,
+): Promise<AssignRights> {
+  const userId = authOf(req).userId;
+  const parent = await perms.can(req, tx, "work_project.manage", parentResource(unit));
+  const creator =
+    unit.createdBy === userId &&
+    unit.viewerIsMember &&
+    (await perms.can(req, tx, "unit.members.manage", projectUnitResource(unit, userId)));
+  return { parent, creator };
+}
+
+/** Teams and departments not assigned to the project yet, optionally matching `q` (never a project, D-13). */
+async function assignableCandidates(tx: Tx, projectUnitId: string, q: string) {
+  return tx
+    .select({ id: orgUnits.id, name: orgUnits.name, kind: orgUnits.kind, path: orgUnits.path })
+    .from(orgUnits)
+    .where(
+      and(
+        inArray(orgUnits.kind, ["team", "department"]),
+        q === "" ? undefined : sql`position(${q} in lower(${orgUnits.name})) > 0`,
+        sql`not exists (select 1 from app.work_project_teams t where t.project_unit_id = ${projectUnitId}::uuid and t.team_unit_id = ${orgUnits.id})`,
+      ),
+    )
+    .orderBy(asc(sql`lower(${orgUnits.name})`), asc(orgUnits.id));
+}
+
+/**
+ * The units the caller may assign, as the write decides each one: with `parent`, the units they manage
+ * (`work_project.manage`: every team and department for admins, the subtree they lead for leads, D-14); with `creator`,
+ * the units they may create projects in (`work_project.create`: the teams they belong to, D-15, D-16), never an
+ * unrelated team (T-07.22-14-01). Order kept.
+ */
+async function assignableBy<T extends { id: string; path: string[] }>(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  rights: AssignRights,
+  candidates: readonly T[],
+): Promise<T[]> {
+  const allowed = new Set<string>();
+  if (rights.parent) {
+    for (const u of await perms.filter(req, tx, candidates, "work_project.manage", (u) => unitResource(u))) {
+      allowed.add(u.id);
+    }
+  }
+  if (rights.creator) {
+    const rest = candidates.filter((u) => !allowed.has(u.id));
+    for (const u of await perms.filter(req, tx, rest, "work_project.create", (u) => unitResource(u))) {
+      allowed.add(u.id);
+    }
+  }
+  return candidates.filter((u) => allowed.has(u.id));
 }
 
 /** Durable `work_project.updated` on `org:<id>`, ids only (D-08, T-07.9-04-06). */
@@ -232,6 +357,37 @@ async function memberUnitIds(tx: Tx, userId: string): Promise<Set<string>> {
  */
 function membershipOf(access: string | null): WorkProjectMembership {
   return access === "lead" || access === "member" || access === "team" ? access : "manager";
+}
+
+/** The units the caller is a direct member of (lead or member): D-16's "units they belong to", R7's own team. */
+async function directUnitIds(tx: Tx, userId: string): Promise<Set<string>> {
+  const rows = await tx
+    .select({ unitId: unitMemberships.unitId })
+    .from(unitMemberships)
+    .where(eq(unitMemberships.userId, userId));
+  return new Set(rows.map((r) => r.unitId));
+}
+
+type UnitListRow = { id: string; name: string; kind: "department" | "team" | "project"; path: string[] };
+
+/**
+ * Phase 07.22 (D-01, D-16): the teams and departments where the caller may create a team project, decided by the
+ * resolver as `work_project.create` on each unit (direct memberships, the subtree a lead leads, every unit for an
+ * admin; Work Zone off on a unit takes it out). Never a project (D-13).
+ */
+async function creatableParents(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  units: readonly UnitListRow[],
+): Promise<UnitListRow[]> {
+  return perms.filter(
+    req,
+    tx,
+    units.filter((u) => u.kind !== "project"),
+    "work_project.create",
+    (u) => unitResource(u),
+  );
 }
 
 /** Active people with access to the project (`app.work_project_people`: members ∪ team members, never admins). */
@@ -317,6 +473,40 @@ export async function defaultVisibilityOf(tx: Tx, unitId: string): Promise<"proj
 }
 
 /**
+ * Phase 07.22 (D-17): when and by whom the project was archived, or null while it is active (no settings row, or
+ * restored). A person who has since left the organization is named "A former member".
+ */
+export async function projectArchiveOf(tx: Tx, unitId: string): Promise<WorkProjectArchived | null> {
+  const res = await tx.execute(sql`
+    select s.archived_at, s.archived_by, m.display_name
+      from app.work_project_settings s
+      left join app.org_members m on m.user_id = s.archived_by
+     where s.unit_id = ${unitId}::uuid and s.archived_at is not null`);
+  const row = res.rows[0] as
+    | { archived_at: Date | string; archived_by: string | null; display_name: string | null }
+    | undefined;
+  if (!row || row.archived_by === null) return null;
+  return {
+    at: new Date(row.archived_at).toISOString(),
+    byUserId: row.archived_by,
+    byName: row.display_name ?? "A former member",
+  };
+}
+
+/** Phase 07.22 (D-17): an archived project takes no new session and no new folder. */
+export async function isProjectArchived(tx: Tx, unitId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ at: workProjectSettings.archivedAt })
+    .from(workProjectSettings)
+    .where(eq(workProjectSettings.unitId, unitId))
+    .limit(1);
+  return row?.at != null;
+}
+
+/** 409 `project_archived`: what a new session or a new folder on an archived project is told (D-17). */
+export const PROJECT_ARCHIVED_MESSAGE = "This project is archived. Ask one of its leads to restore it.";
+
+/**
  * 07.13.1.1 (D-08, PD-16): the project's naming rule for its sessions' titles, or null (no settings row, or none set).
  * Untrusted wording data: returned as plain text, never logged or audited.
  */
@@ -327,6 +517,24 @@ export async function projectNamingRuleOf(tx: Tx, unitId: string): Promise<strin
     .where(eq(workProjectSettings.unitId, unitId))
     .limit(1);
   return storedRule(row?.rule);
+}
+
+/**
+ * Phase 07.22 (R12): the project's first active leads by name (case-insensitive, then id), so the page can say whom to
+ * ask. Ids and display names only.
+ */
+async function projectLeads(tx: Tx, unitId: string): Promise<WorkProjectLead[]> {
+  const res = await tx.execute(sql`
+    select um.user_id, m.display_name
+      from app.unit_memberships um
+      join app.org_members m on m.user_id = um.user_id and m.deactivated_at is null
+     where um.unit_id = ${unitId}::uuid and um.role = 'lead'
+     order by lower(m.display_name), um.user_id
+     limit ${WORK_PROJECT_LIMITS.leadsMax}`);
+  return (res.rows as Array<{ user_id: string; display_name: string }>).map((r) => ({
+    userId: r.user_id,
+    displayName: r.display_name,
+  }));
 }
 
 /** The project page's model, decided for the request's principal (`viewerCan` gates the UI only). */
@@ -340,8 +548,27 @@ async function projectDetail(
   if (unit.parentId === null) throw new Error("a team project always has a parent unit (D-13)");
   const people = await projectPeople(tx, unit.id);
   const manage = await perms.can(req, tx, "work_project.manage", facts);
-  const assignTeams = await perms.can(req, tx, "work_project.manage", parentResource(unit));
-  const members = await perms.can(req, tx, "unit.members.manage", unitResource(unit));
+  // Phase 07.22 (D-15): the creator who still belongs to the project manages its people and adds the teams they
+  // belong to (offered only while one of them is left to add).
+  const rights = await assignRights(req, tx, perms, unit);
+  const assignTeams =
+    rights.parent ||
+    (rights.creator &&
+      (
+        await assignableBy(
+          req,
+          tx,
+          perms,
+          { parent: false, creator: true },
+          await assignableCandidates(tx, unit.id, ""),
+        )
+      ).length > 0);
+  const members = await perms.can(
+    req,
+    tx,
+    "unit.members.manage",
+    projectUnitResource(unit, authOf(req).userId),
+  );
   // D-14: a manager may lack project access; the page then says why none of its sessions shows (07.9-13).
   const open = await perms.can(req, tx, "work_session.read", facts);
   return WorkProjectDetail.parse({
@@ -355,7 +582,10 @@ async function projectDetail(
     access: { count: people.length, people: people.slice(0, WORK_PROJECT_LIMITS.accessPeople) },
     teams: await assignedTeams(tx, unit.id),
     repos: await linkedRepos(tx, unit.id),
-    viewerCan: { manage, assignTeams, members, open },
+    // D-17: archiving is `work_project.manage` on the project (its leads, leads above it, admins; not its creator).
+    viewerCan: { manage, assignTeams, members, open, archive: manage },
+    leads: await projectLeads(tx, unit.id),
+    archived: await projectArchiveOf(tx, unit.id),
   });
 }
 
@@ -389,7 +619,9 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
             access: sql<string | null>`app.work_project_access(${orgUnits.id}, ${userId}::uuid)`,
           })
           .from(orgUnits)
-          .where(eq(orgUnits.kind, "project"))
+          // Phase 07.22 (D-17): an archived project leaves the lists (its page still opens by its id).
+          .leftJoin(workProjectSettings, eq(workProjectSettings.unitId, orgUnits.id))
+          .where(and(eq(orgUnits.kind, "project"), isNull(workProjectSettings.archivedAt)))
           .orderBy(asc(sql`lower(${orgUnits.name})`), asc(orgUnits.id));
         // Only the projects the caller can open (D-02) or manage (D-14: a lead of the parent opens its page): the
         // others are absent, never named (T-07.9-04-03).
@@ -454,13 +686,8 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
         const personal = await perms.filter(req, tx, unlinked, "device.use", ({ d }) =>
           deviceFacts(d, userId, access),
         );
-        const parents = await perms.filter(
-          req,
-          tx,
-          units.filter((u) => u.kind !== "project"),
-          "work_project.manage",
-          (u) => unitResource(u),
-        );
+        // Phase 07.22 (D-01, D-16): "New project" wherever the caller may create one (was `work_project.manage`).
+        const parents = await creatableParents(req, tx, perms, units);
         return {
           teamProjects: open.map((r) => ({
             id: r.id,
@@ -491,14 +718,16 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
           .select({ id: orgUnits.id, name: orgUnits.name, kind: orgUnits.kind, path: orgUnits.path })
           .from(orgUnits);
         const trail = trailFrom(units);
-        // D-10, D-13: the teams and departments where the caller may create (admins: all); never a project.
-        const parents = await perms.filter(
-          req,
-          tx,
-          units.filter((u) => u.kind !== "project"),
-          "work_project.manage",
-          (u) => unitResource(u),
+        // D-13, Phase 07.22 (D-01, D-16): the teams and departments where the caller may create (admins: all); never
+        // a project. R7: `viewerIsMember` from the caller's direct memberships (the dialog preselects their own team);
+        // U-4: `viewerCanManage` where they may also create without a folder (`POST /work-projects`'s own rule).
+        const parents = await creatableParents(req, tx, perms, units);
+        const manageable = new Set(
+          (await perms.filter(req, tx, parents, "work_project.manage", (u) => unitResource(u))).map(
+            (u) => u.id,
+          ),
         );
+        const direct = await directUnitIds(tx, authOf(req).userId);
         // Sorted as the tree reads: by trail, then name (case-insensitive), then id.
         const label = (u: { name: string; trail: readonly string[] }) =>
           [...u.trail, u.name].join("\u0000").toLowerCase();
@@ -513,7 +742,17 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
               u.kind === "project"
                 ? []
                 : // 07.10 (R3): the section a parent belongs to is the top-level unit of its path.
-                  [{ id: u.id, name: u.name, kind: u.kind, trail: trail(u.path), topId: u.path[0] ?? u.id }],
+                  [
+                    {
+                      id: u.id,
+                      name: u.name,
+                      kind: u.kind,
+                      trail: trail(u.path),
+                      topId: u.path[0] ?? u.id,
+                      viewerIsMember: direct.has(u.id),
+                      viewerCanManage: manageable.has(u.id),
+                    },
+                  ],
             )
             .sort(order),
         };
@@ -617,6 +856,56 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
       }),
   );
 
+  // ---------------------------------------------------------------- archive (Phase 07.22, D-17)
+
+  /**
+   * D-17: archive or restore a team project. `work_project.manage` on the project (its leads, leads above it, admins;
+   * never its creator alone, A7). Only `archived_at` / `archived_by` change: no unit, membership, team, folder link or
+   * session is deleted or unlinked. A repeat changes nothing and records nothing; a change is audited and announced.
+   */
+  const setArchived = (archive: boolean) => async (req: FastifyRequest<{ Params: { unitId: string } }>) =>
+    core.db.withTenant(tenant(req), async (tx) => {
+      const { userId } = authOf(req);
+      const project = await projectFor(req, tx, perms, req.params.unitId, "work_project.manage", "project");
+      if ((await isProjectArchived(tx, project.unit.id)) !== archive) {
+        const set = archive
+          ? { archivedAt: sql`now()`, archivedBy: userId }
+          : { archivedAt: null, archivedBy: null };
+        await tx
+          .insert(workProjectSettings)
+          .values({
+            organizationId: tenantOf(tx).organizationId,
+            unitId: project.unit.id,
+            updatedBy: userId,
+            ...set,
+          })
+          .onConflictDoUpdate({
+            target: workProjectSettings.unitId,
+            set: { ...set, updatedBy: userId, updatedAt: sql`now()` },
+          });
+        await core.audit.record(tx, {
+          action: archive ? "work_project.archived" : "work_project.restored",
+          resourceType: "org_unit",
+          resourceId: project.unit.id,
+          metadata: { unitId: project.unit.id },
+        });
+        await projectChanged(core, tx, project.unit.id);
+      }
+      return projectDetail(req, tx, perms, project);
+    });
+
+  app.post(
+    "/work-projects/:unitId/archive",
+    { ...user, schema: { tags, params: ProjectParams, response: { 200: WorkProjectDetail } } },
+    setArchived(true),
+  );
+
+  app.post(
+    "/work-projects/:unitId/restore",
+    { ...user, schema: { tags, params: ProjectParams, response: { 200: WorkProjectDetail } } },
+    setArchived(false),
+  );
+
   // ---------------------------------------------------------------- assigned teams (D-01, D-10)
 
   app.get(
@@ -632,24 +921,16 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
     },
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
-        const project = await projectFor(req, tx, perms, req.params.unitId, "work_project.manage", "parent");
+        const project = await loadProject(tx, authOf(req).userId, req.params.unitId);
+        if (!project) throw notFound();
+        const rights = await assignRights(req, tx, perms, project.unit);
+        if (!rights.parent && !rights.creator) {
+          await refuseOnProject(req, tx, perms, project, "work_project.manage", parentResource(project.unit));
+        }
         const q = req.query.q?.toLowerCase() ?? "";
-        const candidates = await tx
-          .select({ id: orgUnits.id, name: orgUnits.name, kind: orgUnits.kind, path: orgUnits.path })
-          .from(orgUnits)
-          .where(
-            and(
-              inArray(orgUnits.kind, ["team", "department"]),
-              q === "" ? undefined : sql`position(${q} in lower(${orgUnits.name})) > 0`,
-              sql`not exists (select 1 from app.work_project_teams t where t.project_unit_id = ${project.unit.id}::uuid and t.team_unit_id = ${orgUnits.id})`,
-            ),
-          )
-          .orderBy(asc(sql`lower(${orgUnits.name})`), asc(orgUnits.id));
-        // D-14: only the units the caller may assign, as the write decides them (`work_project.manage` on the unit):
-        // every team and department for admins, the subtree they lead for leads.
-        const rows = (
-          await perms.filter(req, tx, candidates, "work_project.manage", (u) => unitResource(u))
-        ).slice(0, ASSIGNABLE_MAX);
+        const candidates = await assignableCandidates(tx, project.unit.id, q);
+        // D-14, D-15: only the units the caller may assign, as the write decides them.
+        const rows = (await assignableBy(req, tx, perms, rights, candidates)).slice(0, ASSIGNABLE_MAX);
         const counts = await subtreeMemberCounts(
           tx,
           rows.map((r) => r.id),
@@ -678,14 +959,30 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
         const { userId } = authOf(req);
-        // D-10, P-11: admins and the leads of the parent's subtree, never a project lead alone.
-        const project = await projectFor(req, tx, perms, req.params.unitId, "work_project.manage", "parent");
+        // D-10, P-11: admins and the leads of the parent's subtree, never a project lead alone; Phase 07.22 (D-15):
+        // also the project's creator while they belong to it.
+        const project = await loadProject(tx, userId, req.params.unitId);
+        if (!project) throw notFound();
+        const rights = await assignRights(req, tx, perms, project.unit);
+        if (!rights.parent && !rights.creator) {
+          await refuseOnProject(req, tx, perms, project, "work_project.manage", parentResource(project.unit));
+        }
         // Loaded inside the tenant: a unit of another organization is simply not found (T-07.9-04-04).
         const team = await requireUnit(tx, req.body.unitId);
         if (team.kind === "project" || team.id === project.unit.id) throw invalidTeamKind();
         // D-14: assigning a unit opens the project to its people, so the caller must manage that unit too (admins:
-        // any; leads: the subtree they lead). The list above offers exactly these.
-        await perms.assertCan(req, tx, "work_project.manage", unitResource(team));
+        // any; leads: the subtree they lead). D-15 (T-07.22-14-01): a creator assigns only a unit they may create
+        // projects in (one they belong to), never an unrelated team. The list above offers exactly these.
+        const [may] = await assignableBy(req, tx, perms, rights, [team]);
+        if (!may) {
+          await perms.assertCan(
+            req,
+            tx,
+            rights.parent ? "work_project.manage" : "work_project.create",
+            unitResource(team),
+          );
+          throw new Error("assignableBy and the resolver disagree");
+        }
         try {
           await tx.insert(workProjectTeams).values({
             organizationId: tenantOf(tx).organizationId,
@@ -823,6 +1120,10 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
       core.db.withTenant(tenant(req), async (tx) => {
         const { userId } = authOf(req);
         const project = await projectFor(req, tx, perms, req.params.unitId, "work_project.manage", "project");
+        // Phase 07.22 (D-17): an archived project takes no new folder until it is restored.
+        if (await isProjectArchived(tx, project.unit.id)) {
+          throw conflict(PROJECT_ARCHIVED_MESSAGE, "project_archived");
+        }
         const [repo] = await tx
           .select({ p: projects, d: devices })
           .from(projects)

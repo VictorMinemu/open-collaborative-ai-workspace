@@ -8,6 +8,8 @@ import {
   type Device,
   type ModelControl,
   OUTSIDE_CONTENT_WARNING,
+  PERMISSION_MODE_HINTS,
+  PERMISSION_MODE_LABELS,
   type Project,
   type RuntimeControls,
 } from "@ocw/contracts";
@@ -433,7 +435,23 @@ describe("the offer: the caller's live controls for the device and runtime (Task
     expect(full?.reason).toBe(
       "Full access is off on this device. Its owner can turn it on in the desktop app.",
     );
-    expect(modes.find((m) => m.value === "default")?.label).toBe("Supervised");
+    expect(modes.find((m) => m.value === "default")?.label).toBe("Ask first");
+  });
+
+  it("names every mode with the contracts' plain words and hints, in their order (07.22 D-11)", () => {
+    const modes = offerFrom(RICH).modes;
+    expect(modes.map((m) => [m.label, m.hint])).toEqual(
+      (["default", "acceptEdits", "fullAccess", "plan"] as const).map((v) => [
+        PERMISSION_MODE_LABELS[v],
+        PERMISSION_MODE_HINTS[v],
+      ]),
+    );
+    expect(modes.map((m) => m.label)).toEqual([
+      "Ask first",
+      "Edit without asking",
+      "Full access",
+      "Plan only",
+    ]);
   });
 
   it("“Bot may also use” never offers an unavailable value, the default or one already chosen", () => {
@@ -513,10 +531,32 @@ describe("the form (Task 2)", () => {
     }
     expect(text(from(html, "work-zone-default-model"))).toContain("Runtime default");
     expect(text(from(html, "work-zone-fast"))).toContain("Off");
-    expect(text(from(html, "work-zone-default-mode"))).toContain("Supervised");
+    expect(text(from(html, "work-zone-default-mode"))).toContain("Ask first");
     // No default and nothing listed: the API lets the bot use any model the device offers.
     expect(text(html)).toContain("Any model this device offers");
     expect(tagsOf(html, "work-zone-worktree")[0]).toContain('aria-checked="true"');
+  });
+
+  it("speaks the plain words: Work in a separate copy, How hard to think, the five mode names (07.22 D-11)", () => {
+    const html = editor(active());
+    const words = text(html);
+    expect(words).toContain("Work in a separate copy");
+    expect(words).toContain("Each session works on its own copy. The folder stays as it is until you merge.");
+    expect(words).toContain("How hard to think");
+    expect(words).not.toMatch(/Isolated worktree|Reasoning|reasoning level|Supervised|Auto-accept edits/);
+    // The switch is still named by its label and described by its hint.
+    const sw = tagsOf(html, "work-zone-worktree")[0] ?? "";
+    const labelledBy = sw.match(/aria-labelledby="([^"]+)"/)?.[1] ?? "";
+    expect(html).toMatch(new RegExp(`id="${labelledBy}"[^>]*>\\s*Work in a separate copy`));
+  });
+
+  it("a saved mode the device no longer lists still shows its plain name (07.22 D-11)", () => {
+    const noPlan = { ...RICH, permissionModes: RICH.permissionModes.filter((m) => m.value !== "plan") };
+    const view = active();
+    if (!view.profile) throw new Error("no profile");
+    view.profile = { ...view.profile, defaultMode: "plan", maxMode: "plan" };
+    const html = editor(view, undefined, noPlan);
+    expect(text(from(html, "work-zone-default-mode"))).toContain("Plan only");
   });
 
   it("the limits are number fields bounded by BOT_WORK_ZONE_LIMITS", () => {

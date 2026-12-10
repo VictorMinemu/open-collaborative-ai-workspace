@@ -92,6 +92,8 @@ export class FakeDevice {
       browserPages?: Array<{ sessionId: string; signedIn: boolean }>;
       /** ADR-0045: the daemon copies prompt files into the tree (`hello.promptFiles`); sent only when given. */
       promptFiles?: 1;
+      /** 07.22 (R1): the daemon creates project folders (`hello.projectCreate`); sent only when given. */
+      projectCreate?: { version: 1; root: boolean; clone: boolean };
       /**
        * 07.13.1.1.4 (D-02): the daemon steers a running turn (`steer: 1` on a hello runtime entry); sent only when given.
        * `1` announces it for both runtimes, `{ runtimes }` for the listed ones only.
@@ -136,6 +138,7 @@ export class FakeDevice {
       ...(opts.browser ? { browser: opts.browser } : {}),
       ...(opts.browserPages ? { browserPages: opts.browserPages } : {}),
       ...(opts.promptFiles !== undefined ? { promptFiles: opts.promptFiles } : {}),
+      ...(opts.projectCreate ? { projectCreate: opts.projectCreate } : {}),
     });
     await d.next((f) => f.type === "welcome");
     return d;
@@ -266,6 +269,31 @@ export class FakeDevice {
   /** Answer a `session.title` command (P-15); the ack follows separately. */
   titleResult(requestId: string, sessionId: string, title: string, model: string) {
     this.send({ type: "title.result", requestId, sessionId, title, model });
+  }
+
+  /**
+   * 07.22 (D-07): answer a `project.create` command as the daemon does, before its ok ack (sent separately): the folder
+   * it created (relative to its managed root) and its announcement. `project` defaults: no remote, branch `main`, git.
+   */
+  answerProjectCreate(
+    requestId: string,
+    project: {
+      localId: string;
+      name: string;
+      gitRemote?: string | null;
+      defaultBranch?: string | null;
+      git?: boolean;
+    },
+    folder: string,
+    suffixed = false,
+  ) {
+    this.send({
+      type: "project.create.result",
+      requestId,
+      project: { gitRemote: null, defaultBranch: "main", git: true, ...project },
+      folder,
+      suffixed,
+    });
   }
 
   /**

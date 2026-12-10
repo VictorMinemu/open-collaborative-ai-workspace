@@ -5,14 +5,18 @@ import type { WorkSessionStatus, WorkZonePermissionMode } from "./agent-channel-
  * (mention-mapper.ts). Type imports only, so either module can load it without an import cycle.
  */
 
-/** The permission modes as people read them in the Work Zone (apps/web work-zone/meta.tsx labels). */
-export const WORK_ZONE_MODE_LABELS: Readonly<Record<WorkZonePermissionMode, string>> = {
-  default: "Supervised",
-  acceptEdits: "Accept edits",
-  plan: "Plan",
-  auto: "Auto",
+/**
+ * The permission modes as people read them in the Work Zone: a mirror of `PERMISSION_MODE_LABELS` in
+ * packages/contracts session-settings.ts (07.22 D-11, ADR-0058), the one place the product names a mode. The cell image
+ * builds this plugin alone, so the words are copied; work-zone-labels.test.ts fails the build when they drift.
+ */
+export const WORK_ZONE_MODE_LABELS: Readonly<Record<WorkZonePermissionMode, string>> = Object.freeze({
+  default: "Ask first",
+  acceptEdits: "Edit without asking",
+  auto: "Automatic",
   fullAccess: "Full access",
-};
+  plan: "Plan only",
+});
 
 export const WORK_ZONE_RUNTIME_LABELS: Readonly<Record<"claude-code" | "codex", string>> = {
   "claude-code": "Claude Code",

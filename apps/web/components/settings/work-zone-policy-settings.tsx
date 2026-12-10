@@ -6,7 +6,7 @@ import {
   EFFORT_LABELS,
   fileSizeLabel,
   KNOWN_EFFORTS,
-  type PermissionMode,
+  PERMISSION_MODE_RANK,
   type RuntimeId,
   type RuntimeUpdatesLevel,
   type UpdateWorkZonePolicyRequest,
@@ -14,17 +14,13 @@ import {
 } from "@ocw/contracts";
 import {
   Bot,
-  ClipboardList,
-  FilePen,
   FileUp,
   Globe,
-  Hand,
   type LucideIcon,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
-  Sparkles,
   Tags,
   Zap,
 } from "lucide-react";
@@ -37,6 +33,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { PERMISSION_MODES } from "@/components/work-zone/meta";
 import {
   NAMING_RULE_COPY,
   NamingRuleField,
@@ -47,8 +44,16 @@ import { errorMessage, isApiError } from "@/lib/api";
 import { useCan, usePermissions } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { useUpdateWorkZonePolicy, useWorkZonePolicy } from "@/lib/workzone-policy-queries";
+import { CloneHostsCard } from "./clone-hosts-card";
 
-type Draft = Omit<WorkZonePolicyView, "updatedAt" | "knownModels" | "botSessionsMax" | "botFileMaxBytes"> & {
+/**
+ * 07.22-19 (D-06): `allowedCloneHosts` is not in the draft. The allowed Git sites card saves it on its own, so this
+ * form's Save never sends a list the card has changed since the page loaded.
+ */
+type Draft = Omit<
+  WorkZonePolicyView,
+  "updatedAt" | "knownModels" | "botSessionsMax" | "botFileMaxBytes" | "allowedCloneHosts"
+> & {
   /** 07.16 (D-15, PD-22): always a number in the form (absent on the API = the default). */
   botSessionsMax: number;
   /**
@@ -65,35 +70,34 @@ const RUNTIME_IDS: readonly RuntimeId[] = ["claude-code", "codex"];
 const ALLOW_BROWSER = "Allow the browser in Work Zone sessions";
 const RUNTIME_LABELS: Record<RuntimeId, string> = { "claude-code": "Claude Code", codex: "Codex" };
 
-/** D-12: the menu a controller sees, in ladder order. Full access has its own switch (ADR-0012). */
-const MODES: Array<{ value: GovernedMode; label: string; description: string; icon: LucideIcon }> = [
-  {
-    value: "plan",
-    label: "Plan",
-    description: "Read-only: proposes a plan and changes nothing.",
-    icon: ClipboardList,
-  },
-  {
-    value: "default",
-    label: "Supervised",
-    description: "Asks before every file edit and every command.",
-    icon: Hand,
-  },
-  {
-    value: "acceptEdits",
-    label: "Auto-accept edits",
-    description: "File edits run without asking; commands still ask.",
-    icon: FilePen,
-  },
-  {
-    value: "auto",
-    label: "Auto",
-    description:
-      "The runtime approves what it judges safe and asks for the rest. Only on models that support it.",
-    icon: Sparkles,
-  },
-];
-const MODE_ORDER = MODES.map((m) => m.value as PermissionMode);
+/**
+ * D-12: the menu a controller sees. Full access has its own switch (ADR-0012). 07.22 D-11: the same names, hints,
+ * icons and order as every other mode picker (`PERMISSION_MODES`); Automatic adds what only an admin needs to know.
+ */
+const MODES: ReadonlyArray<{
+  value: GovernedMode;
+  label: string;
+  hint: string;
+  note?: string;
+  icon: LucideIcon;
+}> = PERMISSION_MODES.flatMap((m) =>
+  m.value === "fullAccess"
+    ? []
+    : [
+        {
+          value: m.value,
+          label: m.label,
+          hint: m.hint,
+          icon: m.icon,
+          ...(m.value === "auto" ? { note: "Only on models that support it." } : {}),
+        },
+      ],
+);
+
+/** The allowed modes as stored: in ladder order (least permissive first), whatever order the page lists them in. */
+export function sortGovernedModes(modes: readonly GovernedMode[]): GovernedMode[] {
+  return [...modes].sort((x, y) => PERMISSION_MODE_RANK[x] - PERMISSION_MODE_RANK[y]);
+}
 
 /** ADR-0012: the organization switch is only one of the three conditions Full access needs. */
 const FULL_ACCESS_LEGS = [
@@ -128,6 +132,7 @@ const fileCeilingMb = (serverBytes: number | undefined) =>
 export const toDraft = ({
   updatedAt: _u,
   knownModels: _k,
+  allowedCloneHosts: _c,
   botFileMaxBytes,
   ...rest
 }: WorkZonePolicyView): Draft => ({
@@ -252,7 +257,13 @@ export function WorkZonePolicySettings() {
       </div>
     );
   }
-  return <PolicyForm policy={policy.data} />;
+  return (
+    <div className="grid gap-8">
+      <PolicyForm policy={policy.data} />
+      {/* 07.22-19 (D-06): an older API that does not report the list cannot store it either. */}
+      {policy.data.allowedCloneHosts ? <CloneHostsCard hosts={policy.data.allowedCloneHosts} /> : null}
+    </div>
+  );
 }
 
 /**
@@ -306,13 +317,10 @@ export function PolicyForm({
 
   function toggleMode(mode: GovernedMode, on: boolean) {
     setDraft((d) => {
-      const set = new Set<PermissionMode>(d.allowedPermissionModes);
+      const set = new Set<GovernedMode>(d.allowedPermissionModes);
       if (on) set.add(mode);
       else set.delete(mode);
-      return {
-        ...d,
-        allowedPermissionModes: MODE_ORDER.filter((m): m is GovernedMode => set.has(m)),
-      };
+      return { ...d, allowedPermissionModes: sortGovernedModes([...set]) };
     });
   }
 
@@ -416,7 +424,8 @@ export function PolicyForm({
                     {m.label}
                   </span>
                   <span className="mt-0.5 block text-muted-foreground text-xs leading-snug">
-                    {m.description}
+                    {m.hint}
+                    {m.note ? ` ${m.note}` : null}
                   </span>
                 </span>
               </label>

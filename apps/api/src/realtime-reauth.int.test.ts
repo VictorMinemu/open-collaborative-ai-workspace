@@ -827,9 +827,18 @@ describe("narrowing a Work Zone session re-decides its live subscribers, with a 
     for (const name of ["Dora", "Ana", "Pia", "Rae"]) keeps(name, team);
   });
 
-  it("downgrading Rae to standard revokes her (role)", async () => {
+  it("an explicit work_session.read deny on Rae (not a module deny) revokes her (role)", async () => {
+    // One grain denied by a hand-written rule is not a module catalog row, so the cause is `role`, not `module` (the
+    // Wes case above): the same live re-decision, whichever grains her role holds (D-02).
     const t0 = Date.now();
-    await ok(admin.request("PATCH", `/api/v1/members/${who("Rae").userId}/role`, { role: "standard" }));
+    await ok(
+      admin.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: who("Rae").userId,
+        permission: "work_session.read",
+        effect: "deny",
+      }),
+    );
     await lostWithin("Rae", team, "role", t0);
     await sleep(300);
     for (const name of ["Dora", "Ana", "Pia"]) keeps(name, team);

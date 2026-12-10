@@ -610,7 +610,7 @@ describe("every meaningful transition wakes Atlas once; the card always shows th
   it("WR-07: a mode change without a status change refreshes the card (a person's settings, then a downgrade sweep)", async () => {
     const s = await botSession();
     await drainWakes();
-    expect(fieldOf(await cardOf(s.cardMessageId), WORK_SESSION_CARD_LABELS.mode)).toBe("Supervised");
+    expect(fieldOf(await cardOf(s.cardMessageId), WORK_SESSION_CARD_LABELS.mode)).toBe("Ask first");
     // Víctor (in the audience) raises the session to Full access: the status stays running.
     await ok(
       victor.request("PATCH", `/api/v1/work-sessions/${s.workSessionId}/settings`, {

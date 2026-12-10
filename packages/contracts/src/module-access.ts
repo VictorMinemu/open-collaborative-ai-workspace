@@ -40,7 +40,14 @@ export const MODULE_CATALOG: Record<ModuleId, ModuleDefinition> = {
     label: "Work Zone",
     description: "Coding sessions on paired devices",
     entry: "work_session.read",
-    patterns: ["work_session.*", "device.pair", "device.use", "device.full_access"],
+    patterns: [
+      "work_session.*",
+      "device.pair",
+      "device.use",
+      "device.full_access",
+      // Phase 07.22 (07.22-01, D-01, ADR-0058): Work Zone off for a unit also stops creating projects there.
+      "work_project.create",
+    ],
   },
   ai_chats: {
     label: "AI chats",

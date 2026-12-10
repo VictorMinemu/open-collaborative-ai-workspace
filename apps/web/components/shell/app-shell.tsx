@@ -11,12 +11,14 @@ import { AppRail } from "./app-rail";
 import { MOBILE_NAV_SELECTOR, MobileTopBar } from "./mobile-nav";
 import { PoolAlertBanner } from "./pool-alert-banner";
 import { ShellContext, type ShellContextValue } from "./shell-context";
+import { WorkProjectNotices } from "./work-project-notices";
 
 /**
  * Workspace chrome: rail (desktop) or top bar + drawer (mobile), and a flex main area that pages fill.
  * Pages render `<SectionSidebar>` (optional) followed by their content. `OsNotifier` runs once here, on every page
  * (OS notifications, title count and the desktop badge, CHAT-10). `PoolAlertBanner` sits above every page for admins
- * while a pool account needs them (07.13.1.1.1, D-08).
+ * while a pool account needs them (07.13.1.1.1, D-08). `WorkProjectNotices` tells a lead, by toast, when someone creates
+ * a project in a unit they lead (07.22 D-01).
  */
 export function AppShell({ me, children }: { me: MeResponse; children: ReactNode }) {
   const isDesktop = useIsDesktop();
@@ -69,6 +71,7 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
         <LiveViewProvider>
           <SearchHotkey />
           <OsNotifier />
+          <WorkProjectNotices />
           {/* `relative`: absolutely positioned descendants (every `sr-only` text) resolve against the shell, which clips
             them, instead of the page, which they would make scrollable (07.1 gate). */}
           <div data-testid="app-shell" className="relative flex h-dvh w-full overflow-hidden bg-background">

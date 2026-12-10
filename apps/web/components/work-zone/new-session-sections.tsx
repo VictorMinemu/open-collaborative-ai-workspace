@@ -1,18 +1,18 @@
 "use client";
 
 import type { Project } from "@ocw/contracts";
-import { Check, FolderGit2, FolderKanban, FolderPlus, KeyRound, Laptop, Lock, Server } from "lucide-react";
+import { Check, FolderGit2, FolderKanban, Laptop, Lock, Server } from "lucide-react";
 import Link from "next/link";
 import type { KeyboardEvent, ReactNode } from "react";
-import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isStartable, type RepoGroups } from "@/lib/new-session-groups";
 import { cn } from "@/lib/utils";
 import { OnlineDot } from "./meta";
 
 /**
- * The New session dialog's building blocks (owner feedback 2026-11-06): the Project list, its loading and empty states,
- * the radio-row look shared with the permission modes, and arrow-key movement inside a radio group.
+ * Building blocks first made for the New session dialog (owner feedback 2026-11-06) and shared since: the Project list
+ * and its loading state, the radio-row look, arrow-key movement inside a radio group, and the way to a server. The
+ * dialog's no-folder state lives in `new-session/no-folder-state.tsx` (07.22 D-12): never a console command.
  */
 
 /** D-14: a repository of the caller's device linked to a team project they can't open (the API names no project). */
@@ -64,23 +64,6 @@ export const radioRowClass = cn(
   "disabled:cursor-not-allowed disabled:hover:bg-transparent aria-checked:bg-brand-soft/60 dark:aria-checked:bg-brand-soft/40",
   TOUCH,
 );
-
-/**
- * 07.18 (D-11, D-15): under the agent cards, which account a new session will use ("Account: pool (failover)", "This
- * device's login", "No pool account is ready · resets at 15:40"). Only words: the pool is the default and there is no
- * choice to make here. Wraps on a phone rather than truncating.
- */
-export function AccountLine({ text }: { text: string }) {
-  return (
-    <p
-      data-testid="new-session-account"
-      className="flex min-w-0 items-start gap-1.5 text-[13px] text-muted-foreground leading-snug"
-    >
-      <KeyRound aria-hidden className="mt-[3px] size-3.5 shrink-0" />
-      <span className="min-w-0 break-words">{text}</span>
-    </p>
-  );
-}
 
 export function RowCheck({ checked }: { checked: boolean }) {
   return (
@@ -302,84 +285,5 @@ export function AddServerLink({ className, onClick }: { className?: string; onCl
       <Server aria-hidden className="size-3.5 shrink-0" />
       Run sessions on a server
     </Link>
-  );
-}
-
-/**
- * Nothing to start a session on yet, with the way forward: pair a computer (or ask for one when the caller may not
- * pair), or add a repository to a paired one.
- */
-export function ProjectsEmpty({
-  kind,
-  canPair,
-  desktop,
-  onAddFromDesktop,
-  onNavigate,
-}: {
-  kind: "no-devices" | "no-projects";
-  canPair: boolean;
-  /** Inside the desktop app, which can add a repository of this computer directly. */
-  desktop: boolean;
-  onAddFromDesktop?: () => void;
-  /** A link leaves the dialog: close it first. */
-  onNavigate?: () => void;
-}) {
-  const noDevices = kind === "no-devices";
-  const Icon = noDevices ? Laptop : FolderGit2;
-  return (
-    <div
-      data-testid={noDevices ? "new-session-empty-devices" : "new-session-empty-projects"}
-      className="grid justify-items-center gap-3 rounded-lg border border-dashed px-5 py-7 text-center"
-    >
-      <span className="flex size-10 items-center justify-center rounded-xl border bg-card text-primary shadow-xs">
-        <Icon aria-hidden className="size-5" />
-      </span>
-      <div className="grid max-w-sm gap-1">
-        <p className="font-medium text-sm">{noDevices ? "Connect a computer first" : "Add a project"}</p>
-        <p className="text-[13px] text-muted-foreground leading-relaxed">
-          {noDevices ? (
-            canPair ? (
-              "Sessions run on a paired computer, with your own Claude or ChatGPT subscription."
-            ) : (
-              "Ask someone on your team to share a computer with you."
-            )
-          ) : (
-            <>
-              Add a repository from the desktop app, or run{" "}
-              <code className="rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground">
-                ocw-runtime add-project .
-              </code>{" "}
-              inside one on a paired device. Only its name is shared, never its path.
-            </>
-          )}
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center justify-center gap-2">
-        {noDevices && canPair ? (
-          <Link
-            href="/settings/devices?add=1"
-            onClick={onNavigate}
-            className={buttonVariants({ size: "sm", className: TOUCH })}
-          >
-            <Laptop aria-hidden /> Add a device
-          </Link>
-        ) : null}
-        {!noDevices && desktop ? (
-          <Button type="button" size="sm" onClick={onAddFromDesktop} className={TOUCH}>
-            <FolderPlus aria-hidden /> Add project from this computer
-          </Button>
-        ) : null}
-        {!noDevices ? (
-          <Link
-            href="/settings/devices"
-            onClick={onNavigate}
-            className={buttonVariants({ size: "sm", variant: "outline", className: TOUCH })}
-          >
-            <Laptop aria-hidden /> Manage devices
-          </Link>
-        ) : null}
-      </div>
-      {canPair ? <AddServerLink onClick={onNavigate} /> : null}
-    </div>
   );
 }

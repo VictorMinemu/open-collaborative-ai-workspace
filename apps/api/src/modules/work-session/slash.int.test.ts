@@ -128,7 +128,7 @@ describe("settings commands go through the settings path (Task 1, D-13, WZC-01)"
     expect(body).toMatchObject({
       kind: "settings",
       command: "effort",
-      notice: "Reasoning set to High — applies to the next turn",
+      notice: "How hard to think: High — applies to the next turn",
     });
     expect(body.session?.settings.requested.effort).toBe("high");
     const cmd = await device.command("session.configure", sessionId);
@@ -229,11 +229,21 @@ describe("slash commands can never raise the mode (Task 2, WZC-04, ADR-0012 §4)
     expect(ok.body).toMatchObject({
       kind: "settings",
       command: "permissions",
-      notice: "Permission mode set to Auto-accept edits — applies to the next turn",
+      notice: "Permission mode set to Edit without asking — applies to the next turn",
     });
     const cmd = await device.command("session.configure", sessionId);
     expect(cmd.payload).toEqual({ settings: { permissionMode: "acceptEdits" }, reason: "slash_command" });
     device.ack(cmd.id);
+    // Back to the default mode: the notice names it with the same plain word as the web (07.22 D-11).
+    const back = await command(sam, sessionId, "/permissions default");
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    expect(back.body).toMatchObject({
+      kind: "settings",
+      notice: "Permission mode set to Ask first — applies to the next turn",
+    });
+    const reset = await device.command("session.configure", sessionId);
+    expect(reset.payload).toEqual({ settings: { permissionMode: "default" }, reason: "slash_command" });
+    device.ack(reset.id);
   });
 });
 
@@ -291,8 +301,15 @@ describe("refused and passthrough commands (Task 2, D-13)", () => {
       "standard",
     );
     // Explicit access (07.9-03, D-06): Stan sees the session as a fellow member of a team project its repo is linked
-    // to, so his role (no work_session.prompt), not a missing audience, is what refuses him. Sam (a grantee above)
-    // joins too and keeps his grant.
+    // to, so an explicit deny on work_session.prompt (since 07.22 D-02 the standard role holds the grain), not a
+    // missing audience, is what refuses him. Sam (a grantee above) joins too and keeps his grant.
+    const deny = await admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: stanId,
+      permission: "work_session.prompt",
+      effect: "deny",
+    });
+    expect(deny.status, JSON.stringify(deny.body)).toBe(200);
     const adminId = (await su.query("select id from auth.user where email = $1", [ADMIN.email])).rows[0]
       .id as string;
     const { unitId } = await createTeamProject(stack, admin, {

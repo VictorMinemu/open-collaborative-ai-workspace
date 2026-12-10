@@ -1,4 +1,8 @@
-import type { ApprovalSummary, WorkZoneProposalView as WorkZoneProposal } from "@ocw/contracts";
+import {
+  type ApprovalSummary,
+  PERMISSION_MODE_LABELS,
+  type WorkZoneProposalView as WorkZoneProposal,
+} from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalPill, pillOf, waitingLine } from "./approval-review";
@@ -8,6 +12,7 @@ import {
   deviceStateOf,
   failedStartText,
   liveStartBlock,
+  proposalStartText,
   runtimeAccountOf,
   startBlockedText,
   WorkZoneProposalView,
@@ -189,11 +194,26 @@ describe("Work Zone proposal review", () => {
     );
   });
 
-  it("shows the mode as Supervised, never Default or Full access", () => {
+  it("shows the mode as Ask first, never Default or Full access (07.22 D-11)", () => {
     const html = renderToStaticMarkup(<WorkZoneProposalView view={view()} device="online" />);
-    expect(html).toContain("Supervised");
-    expect(html).toContain("asks before edits and commands");
+    expect(html).toContain(PERMISSION_MODE_LABELS.default);
+    expect(html).toContain("Ask first");
+    expect(html).toContain("asks before it changes files or runs commands");
+    expect(html).not.toContain("Supervised");
     expect(html).not.toMatch(/Full access<\/dd>|>Default</);
+  });
+
+  it("the Start confirmation says the session starts on Ask first (07.22 D-11)", () => {
+    expect(
+      proposalStartText({
+        runtime: "Claude Code",
+        bot: "Scout",
+        project: "billing-api",
+        device: "MacBook Pro",
+      }),
+    ).toBe(
+      "Claude Code runs Scout's prompt in billing-api on MacBook Pro, as you. It starts on Ask first: it asks before it changes files or runs commands.",
+    );
   });
 
   it("words every device state, with the dot hidden from assistive tech", () => {

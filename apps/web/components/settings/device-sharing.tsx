@@ -20,20 +20,24 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { PERMISSION_MODES } from "@/components/work-zone/meta";
 import { errorMessage } from "@/lib/api";
 import { useDeleteDeviceGrant, usePutDeviceGrant } from "@/lib/device-queries";
 import { useUnits } from "@/lib/org-queries";
 import { useMembers } from "@/lib/queries";
 import { useUpdateDevice } from "@/lib/workzone-queries";
 
-/** The modes an owner can cap someone at, in the order people think about them (D-05). */
-export const MODE_ITEMS: Array<{ value: PermissionMode; label: string }> = [
-  { value: "default", label: "Supervised" },
-  { value: "acceptEdits", label: "Auto-accept edits" },
-  { value: "auto", label: "Auto" },
-  { value: "fullAccess", label: "Full access" },
-  { value: "plan", label: "Plan" },
-];
+/**
+ * The modes an owner can cap someone at, in the order people think about them (D-05), named like every other mode
+ * picker (07.22 D-11: `PERMISSION_MODES`).
+ */
+export const MODE_ITEMS: ReadonlyArray<{ value: PermissionMode; label: string }> = PERMISSION_MODES.map(
+  ({ value, label }) => ({ value, label }),
+);
+
+/** The Share dialog's line: a new grant starts on the default mode (Ask first). */
+export const SHARE_DIALOG_DESCRIPTION =
+  "They start on Ask first. Raise their maximum mode from the list afterwards.";
 
 const FULL_ACCESS_OFF = "Turn on Full access on the device first";
 
@@ -62,7 +66,7 @@ function ModeSelect({
       <SelectTrigger
         aria-label={label}
         data-testid={testId}
-        className="h-9 w-full text-[13px] sm:h-8 sm:w-44"
+        className="h-9 w-full text-[13px] max-md:h-11 sm:w-44 md:h-8"
       />
       <SelectContent>
         {MODE_ITEMS.map((m) => {
@@ -135,7 +139,13 @@ export function DeviceSharing({ device }: { device: Device }) {
       <div className="grid gap-2 border-t px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium text-sm">Specific people and teams</span>
-          <Button size="sm" variant="outline" onClick={() => setAdding(true)} data-testid="add-grant">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setAdding(true)}
+            data-testid="add-grant"
+            className="max-md:h-11"
+          >
             <UserPlus /> Add people or teams
           </Button>
         </div>
@@ -192,7 +202,7 @@ export function DeviceSharing({ device }: { device: Device }) {
                       size="icon-sm"
                       variant="ghost"
                       aria-label={`Remove ${name}`}
-                      className="shrink-0 text-muted-foreground hover:text-destructive"
+                      className="shrink-0 text-muted-foreground hover:text-destructive max-md:size-11"
                       onClick={() => setRemoving(g)}
                       data-testid="grant-remove"
                     >
@@ -267,7 +277,7 @@ export function DeviceSharing({ device }: { device: Device }) {
   );
 }
 
-/** Searchable list of members and units not yet listed (the owner excluded); one click adds as Supervised. */
+/** Searchable list of members and units not yet listed (the owner excluded); one click adds as Ask first. */
 function AddGrantDialog({
   open,
   onOpenChange,
@@ -310,9 +320,7 @@ function AddGrantDialog({
       <DialogContent className="sm:max-w-lg" data-testid="add-grant-dialog">
         <DialogHeader>
           <DialogTitle className="break-words">Share {device.name}</DialogTitle>
-          <DialogDescription>
-            They start as Supervised. Raise their maximum mode from the list afterwards.
-          </DialogDescription>
+          <DialogDescription>{SHARE_DIALOG_DESCRIPTION}</DialogDescription>
         </DialogHeader>
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />

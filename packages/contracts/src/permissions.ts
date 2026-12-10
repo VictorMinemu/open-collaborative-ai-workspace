@@ -108,6 +108,9 @@ export const Permission = z.enum([
   // an admin default that an allow rule may delegate. Neither is a lead or an agent grain.
   "hr.read",
   "hr.manage",
+  // Phase 07.22 (D-01, D-03, D-16, ADR-0058): project creation in your own units; sub-teams below the units you lead.
+  "work_project.create",
+  "unit.subunits.manage",
 ]);
 export type Permission = z.infer<typeof Permission>;
 
@@ -197,10 +200,12 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
   "dictation.use": "chat",
   "hr.read": "account",
   "hr.manage": "team",
+  "work_project.create": "workzone",
+  "unit.subunits.manage": "team",
 };
 
 export const ROLE_SURFACES: Record<OrgRole, PermissionSurface[]> = {
-  standard: ["account", "chat", "bots"],
+  standard: ["account", "chat", "bots", "workzone"],
   developer: ["account", "chat", "bots", "workzone"],
   lead: ["account", "chat", "bots", "workzone", "team"],
   admin: ["account", "chat", "bots", "workzone", "team", "admin"],
@@ -246,17 +251,18 @@ const STANDARD: readonly Permission[] = [
   "dictation.use",
   // Phase 07.19 (D-25): every member reads their own HR record; the HR module can take it away.
   "hr.read",
-];
-const DEVELOPER: readonly Permission[] = [
-  ...STANDARD,
+  // Phase 07.22 (D-02, ADR-0058): Work Zone is on for every member; admins switch it off per unit with module access
+  // (ADR-0024), never a flag. Pairing a machine stays developer+.
   "device.read",
-  "device.pair",
   "work_session.read",
   "work_session.create",
   "work_session.prompt",
   "work_session.interrupt",
   "work_session.configure",
+  // Phase 07.22 (D-01, D-16): create projects in the units you belong to (the resolver binds it to direct memberships).
+  "work_project.create",
 ];
+const DEVELOPER: readonly Permission[] = [...STANDARD, "device.pair"];
 // Phase 07.6 (D-07): webhook endpoints are a lead and admin default; an allow rule may grant them to others.
 const LEAD: readonly Permission[] = [
   ...DEVELOPER,
@@ -299,6 +305,8 @@ const ADMIN: readonly Permission[] = [
   "automation.manage",
   // Phase 07.19 (D-25): the HR panel; an allow rule hands it to a non-admin (team surface, delegable).
   "hr.manage",
+  // Phase 07.22 (D-03): sub-teams anywhere; leads hold it on the subtree they lead (LEAD_PERMISSIONS).
+  "unit.subunits.manage",
 ];
 
 /**
@@ -318,7 +326,7 @@ export const ROLE_PERMISSIONS: Record<OrgRole, readonly Permission[]> = {
  * Granted to a unit lead on the lead's unit subtree (Phase 6, P-04: also the bots of that subtree; Phase 07.3,
  * ADR-0024: module access for the subtree and its people; Phase 07.2: the subtree's shared memory; Phase 07.4: the
  * subtree's keychain keys and agent templates; Phase 07.5: the subtree's approval policies; Phase 07.9: who sees a
- * session in the subtree's projects and the projects' settings).
+ * session in the subtree's projects and the projects' settings; Phase 07.22: sub-teams).
  */
 export const LEAD_PERMISSIONS: readonly Permission[] = [
   "unit.members.manage",
@@ -332,6 +340,9 @@ export const LEAD_PERMISSIONS: readonly Permission[] = [
   "tool_approval.manage",
   "work_session.visibility",
   "work_project.manage",
+  // Phase 07.22 (D-03): decided on the parent unit by the units routes, so a lead acts strictly below the unit they
+  // lead (the led unit's own parent is not led), never on that unit itself or beside it.
+  "unit.subunits.manage",
 ];
 /**
  * Upper bound for an agent principal (intersected with the triggering human). Agents never hold `memory.promote`:
@@ -538,6 +549,8 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "dictation.use": "Dictate messages instead of typing them",
   "hr.read": "See your own HR record and payments",
   "hr.manage": "Manage people, pay terms and the monthly pay run",
+  "work_project.create": "Create projects in the teams you belong to",
+  "unit.subunits.manage": "Create, rename and delete teams inside the units you lead",
 };
 
 // ---------------------------------------------------------------- tokens (AUTH-06)

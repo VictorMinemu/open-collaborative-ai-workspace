@@ -6,6 +6,7 @@ import { type BuiltApp, buildApp } from "./app";
 import { type Env, loadEnv } from "./config/env";
 import { createEnvFileSecretStore } from "./lib/secret-store";
 import type { BrowserBudgets, SandboxBudgets } from "./modules/agent-channel";
+import type { CloneLookup } from "./modules/work-session";
 
 export const TEST_SETUP_TOKEN = "test-setup-token-0123456789";
 export const WEB_ORIGIN = "http://localhost:3999";
@@ -36,6 +37,8 @@ export interface TestStackOptions {
   botFileDeadlineMs?: (bytes: number) => number;
   /** A shorter idle cut for a bot file transfer stream (07.17.1.1 review WR-01 tests). */
   botFileTransferIdleMs?: number;
+  /** A fixed resolver for clone checks (07.22-12, D-18): no test resolves a real name. */
+  cloneLookup?: CloneLookup;
 }
 
 /** Real PostgreSQL 18 + Redis 8 (testcontainers) and the full API listening on a random port. */
@@ -82,6 +85,7 @@ async function buildStack(
     ...(opts.sandboxBudgetsMs ? { sandboxBudgetsMs: opts.sandboxBudgetsMs } : {}),
     ...(opts.botFileDeadlineMs ? { botFileDeadlineMs: opts.botFileDeadlineMs } : {}),
     ...(opts.botFileTransferIdleMs ? { botFileTransferIdleMs: opts.botFileTransferIdleMs } : {}),
+    ...(opts.cloneLookup ? { cloneLookup: opts.cloneLookup } : {}),
   });
   try {
     await built.app.listen({ host: "127.0.0.1", port: 0 });

@@ -944,6 +944,17 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.hr_agenda_runs (organization_id, kind, ref, period, user_id, route_id) values ($1, 'chase', $2, '2026-11', $3, $4)",
     [org, `chase:2026-11:${hrRoute}:${user}`, user, hrRoute],
   );
+
+  // Phase 07.22 (D-14, D-21): the member's pending creation of a project under the team on the seeded device (the name
+  // reservation), and an invitation from the Teams page that joins the team.
+  await q(
+    "insert into app.work_project_creations (organization_id, requested_by, parent_unit_id, device_id, name, slug, source, expires_at) values ($1, $2, $3, $4, 'Spring campaign', 'spring-campaign', 'empty', now() + interval '2 minutes')",
+    [org, user, team, device],
+  );
+  await q(
+    "insert into app.invitation_units (organization_id, invitation_id, unit_id, created_by) values ($1, $2, $3, $4)",
+    [org, randomUUID(), team, user],
+  );
 }
 
 /**
@@ -1050,6 +1061,9 @@ const WORK_ZONE_VISIBILITY_TABLES = [
   "app.work_project_repos",
   "app.work_session_grants",
 ] as const;
+
+/** Phase 07.22: project creations (requester-only on top of the tenant's) and the unit an invitation joins. */
+const WORK_ZONE_EVERYONE_TABLES = ["app.work_project_creations", "app.invitation_units"] as const;
 
 const AI_CHAT_TABLES = [
   "app.ai_chats",
@@ -3462,6 +3476,54 @@ describe("tenant isolation (RLS)", () => {
         `truncate ${tbl}`,
       ).rejects.toThrow(/permission denied/);
     }
+  });
+
+  it("Phase 07.22: project creations and invitation units are org-scoped, forced, seeded, invisible across tenants with or without a user, creations are their requester's alone, and neither is truncated (D-14, D-21)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    const requesterOf = async (org: string) =>
+      (
+        await migrator.query(
+          "select requested_by from app.work_project_creations where organization_id = $1",
+          [org],
+        )
+      ).rows[0].requested_by as string;
+    const userA = await requesterOf(A);
+    const userB = await requesterOf(B);
+    for (const tbl of WORK_ZONE_EVERYONE_TABLES) {
+      expect(scoped.get(tbl), tbl).toMatchObject({
+        rls: true,
+        force: true,
+        policies: tbl === "app.work_project_creations" ? 2 : 1,
+      });
+      for (const [org, user] of [
+        [A, userA],
+        [B, userB],
+      ] as const) {
+        for (const as of [null, user]) {
+          const own = await inTenant(org, () => app.query(`select count(*)::int as n from ${tbl}`), as);
+          expect(own.rows[0].n, `${tbl} seeded for ${org} as ${as ?? "user-less"}`).toBe(1);
+        }
+      }
+      for (const as of [null, userB]) {
+        const cross = await inTenant(
+          B,
+          () => app.query(`select count(*)::int as n from ${tbl} where organization_id = $1`, [A]),
+          as,
+        );
+        expect(cross.rows[0].n, `${tbl} cross-tenant select as ${as ?? "user-less"}`).toBe(0);
+      }
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl}`)),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
+    // Another member of tenant A (any user but the requester) reads none of the requester's creations.
+    const other = await inTenant(
+      A,
+      () => app.query("select count(*)::int as n from app.work_project_creations"),
+      randomUUID(),
+    );
+    expect(other.rows[0].n).toBe(0);
   });
 
   it("Phase 07.18: the account pool tables are org-scoped, forced, seeded, invisible across tenants and never truncated by the app role (D-03, D-13)", async () => {

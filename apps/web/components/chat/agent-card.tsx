@@ -68,6 +68,7 @@ import {
   failedStartText,
   liveStartBlock,
   PROPOSAL_MODE,
+  proposalStartText,
   startBlockedText,
 } from "@/components/approvals/work-zone-proposal-view";
 import { HostChip } from "@/components/browser/host-chip";
@@ -1647,12 +1648,7 @@ function WorkZoneProposalCard({
             </span>,
           )}
           {field("Runtime", "agent-card-wz-runtime", null, <span className="min-w-0">{runtimeLabel}</span>)}
-          {field(
-            "Mode",
-            "agent-card-wz-mode",
-            Lock,
-            <span className="min-w-0">{PROPOSAL_MODE?.label ?? "Supervised"}</span>,
-          )}
+          {field("Mode", "agent-card-wz-mode", Lock, <span className="min-w-0">{PROPOSAL_MODE.label}</span>)}
           {forValue ? field("For", "agent-card-wz-for", null, forValue, true) : null}
         </dl>
         {prompt ? (
@@ -1668,7 +1664,7 @@ function WorkZoneProposalCard({
         ) : null}
         {link.status === "pending" || link.status === "approved" ? (
           <p data-testid="agent-card-wz-mode-line" className="text-muted-foreground text-xs leading-4">
-            Asks before edits and commands. Bots never choose Full access.
+            {PROPOSAL_MODE.hint} Bots never choose Full access.
           </p>
         ) : null}
         {showButtons && block ? (
@@ -1716,7 +1712,12 @@ function WorkZoneProposalCard({
                 copy={{
                   approved: {
                     title: "Start this session?",
-                    body: `${runtimeLabel || "The runtime"} runs ${bot}'s prompt in ${project} on ${deviceName}, as you. It starts in Supervised mode: it asks before edits and commands.`,
+                    body: proposalStartText({
+                      runtime: runtimeLabel || "The runtime",
+                      bot,
+                      project,
+                      device: deviceName,
+                    }),
                     confirm: "Start session",
                     note: false,
                   },

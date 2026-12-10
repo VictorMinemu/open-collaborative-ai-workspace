@@ -96,7 +96,7 @@ export function AssignReasonItem({ text, testId }: { text: string; testId: strin
     <DropdownMenuItem
       disabled
       data-testid={testId}
-      className="max-w-64 whitespace-normal text-muted-foreground text-xs leading-snug data-disabled:opacity-100"
+      className="max-w-64 whitespace-normal text-muted-foreground text-xs leading-snug data-disabled:opacity-100 max-md:min-h-11"
     >
       {text}
     </DropdownMenuItem>

@@ -23,10 +23,10 @@ import { LinkRepoDialog } from "./link-repo-dialog";
 import { ListEmpty, ListError } from "./settings-list";
 
 export const REPOS_COPY = {
-  title: "Repositories",
-  link: "Link a repository",
-  emptyEditor: "No repositories linked. Link one from a device you can use.",
-  emptyOther: "No repositories linked.",
+  title: "Folders",
+  link: "Link a folder",
+  emptyEditor: "No folders yet. Link one from a computer you can use.",
+  emptyOther: "No folders yet.",
   unavailable: "Not on the device anymore",
   unlink: "Unlink",
   unlinkLabel: (repo: string) => `Unlink ${repo}`,
@@ -43,12 +43,13 @@ export function unlinkConsequence(sessions: number, deviceName: string): string 
   return `${sessions} sessions on it become personal: only people who can use ${deviceName} will see them.`;
 }
 
-type ReposProject = Pick<WorkProjectDetail, "id" | "name" | "repos" | "viewerCan">;
+type ReposProject = Pick<WorkProjectDetail, "id" | "name" | "repos" | "viewerCan" | "archived">;
 
 /**
- * The repositories linked to the project (D-01, D-10, UI-SPEC § 4.3): names, devices and branches, never a path
- * (principle 7). Linking and unlinking are `viewerCan.manage`; unlinking confirms first with the server's count of the
- * sessions that become personal (U-7). Shared by the project page and Settings › Organization.
+ * The folders (device repositories) linked to the project (D-01, D-10, UI-SPEC § 4.3 and § 8): names, devices and
+ * branches, never a path (principle 7). Linking and unlinking are `viewerCan.manage`; an archived project takes no new
+ * folder (D-17). Unlinking confirms first with the server's count of the sessions that become personal (U-7). Shared by
+ * the project page and Settings › Organization.
  */
 export function ProjectReposSection({ project }: { project: ReposProject }) {
   const [linking, setLinking] = useState(false);
@@ -77,13 +78,15 @@ export function ProjectReposBody({
   onUnlink: (repo: WorkProjectRepo) => void;
 }) {
   const edit = project.viewerCan.manage;
+  // D-17: the API refuses a new folder on an archived project (409 project_archived), so the action is not offered.
+  const canLink = edit && !project.archived;
   return (
     <section className="grid gap-3" data-testid="project-repos" aria-label={REPOS_COPY.title}>
       <SectionHeader
         title={REPOS_COPY.title}
         count={project.repos.length}
         action={
-          edit ? (
+          canLink ? (
             <Button
               size="sm"
               variant="outline"

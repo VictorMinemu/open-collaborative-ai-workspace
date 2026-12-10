@@ -19,6 +19,14 @@ export function ocwHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.OCW_HOME ? resolve(env.OCW_HOME) : join(homedir(), ".ocw");
 }
 
+/**
+ * 07.22 (D-04, D-19): the defaults of runtime.json's `projects` section. Defined here (not in projects-root.ts, which
+ * re-exports them in `PROJECTS_DEFAULTS`) so the schema below never depends on a module that imports this one.
+ */
+export const PROJECTS_CONFIG_DEFAULTS = { maxPerTeam: 200, cloneMaxBytes: 1024 ** 3 } as const;
+/** The largest clone a device accepts, whatever runtime.json says (8 GiB). */
+const PROJECTS_CLONE_MAX_BYTES_CEILING = 8 * 1024 ** 3;
+
 export const RuntimeConfigSchema = z.object({
   serverUrl: z.string().url().default("http://localhost:4000"),
   /** File holding the device token. Defaults to `<OCW_HOME>/device-token`. */
@@ -81,6 +89,24 @@ export const RuntimeConfigSchema = z.object({
   browser: z
     .object({ optIn: z.boolean().default(false), sandbox: z.enum(["on", "container"]).default("on") })
     .default({ optIn: false, sandbox: "on" }),
+  /**
+   * 07.22 D-04: the device's managed root for member-created projects; device-only, never sent. Set only on this
+   * device (`ocw-runtime projects-root <dir>|off`, `setup --projects-root`, the desktop Runtime menu, or
+   * `OCW_PROJECTS_ROOT`); `resolveProjectsRoot` decides (a desktop host defaults to `~/OCW Projects`, a service host
+   * without a root creates nothing). `maxPerTeam` (D-19) caps the folders per team; `cloneMaxBytes` caps one clone.
+   */
+  projects: z
+    .object({
+      root: z.string().max(4096).optional(),
+      maxPerTeam: z.number().int().min(1).max(10_000).default(PROJECTS_CONFIG_DEFAULTS.maxPerTeam),
+      cloneMaxBytes: z
+        .number()
+        .int()
+        .min(1)
+        .max(PROJECTS_CLONE_MAX_BYTES_CEILING)
+        .default(PROJECTS_CONFIG_DEFAULTS.cloneMaxBytes),
+    })
+    .default({ ...PROJECTS_CONFIG_DEFAULTS }),
 });
 export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;
 
@@ -227,10 +253,14 @@ export async function setBrowserOptIn(home: string, on: boolean): Promise<void> 
   await patchRuntimeJsonSection(home, "browser", { optIn: on });
 }
 
-/** Merges `patch` into one object section of runtime.json; a malformed file is never overwritten. */
-async function patchRuntimeJsonSection(
+/**
+ * Merges `patch` into one object section of runtime.json (atomic, 0600); a malformed file is never overwritten. A key
+ * patched to `undefined` is removed (JSON has no undefined). Local callers only: this module's setters and
+ * `setProjectsRoot` (projects-root.ts).
+ */
+export async function patchRuntimeJsonSection(
   home: string,
-  section: "fullAccess" | "runtimeUpdates" | "isolatedServer" | "browser",
+  section: "fullAccess" | "runtimeUpdates" | "isolatedServer" | "browser" | "projects",
   patch: Record<string, unknown>,
 ): Promise<void> {
   await ensureOcwHome(home);
@@ -324,13 +354,28 @@ export const LocalProjectSchema = z.object({
   /** False when the folder is in no git repository (registered as it is). Absent on entries written before it. */
   git: z.boolean().optional(),
   addedAt: z.string(),
+  /**
+   * 07.22 (D-07): the server's creation id when this device created the folder for a `project.create` command; a
+   * redelivered command finds it here and is answered again instead of creating a second folder. Absent otherwise.
+   */
+  creationId: z.string().optional(),
+  /** 07.22 (D-04): the team (unit id) the folder was created for; its team folder is `teamFolders[unitId]`. */
+  unitId: z.string().optional(),
 });
 export type LocalProject = z.infer<typeof LocalProjectSchema>;
 
-const RegistryFileSchema = z.object({ projects: z.array(LocalProjectSchema).default([]) });
+const RegistryFileSchema = z.object({
+  projects: z.array(LocalProjectSchema).default([]),
+  /**
+   * 07.22 (D-04): unit id → the folder under the managed root holding that team's projects, allocated once from the
+   * team's name and kept when the team is renamed (a rename never moves folders).
+   */
+  teamFolders: z.record(z.string(), z.string()).default({}),
+});
 
 export class ProjectRegistry {
   private projects: LocalProject[] = [];
+  private teamFolderMap: Record<string, string> = {};
   private readonly file: string;
 
   constructor(home: string) {
@@ -339,7 +384,9 @@ export class ProjectRegistry {
 
   async load(): Promise<void> {
     const raw = await readJson(this.file);
-    this.projects = raw === undefined ? [] : RegistryFileSchema.parse(raw).projects;
+    const parsed = raw === undefined ? undefined : RegistryFileSchema.parse(raw);
+    this.projects = parsed?.projects ?? [];
+    this.teamFolderMap = parsed?.teamFolders ?? {};
   }
 
   list(): LocalProject[] {
@@ -348,6 +395,28 @@ export class ProjectRegistry {
 
   get(localId: string): LocalProject | undefined {
     return this.projects.find((p) => p.localId === localId);
+  }
+
+  /** 07.22 (D-07): the folder this device created for the server's creation `creationId`, if any. */
+  findByCreationId(creationId: string): LocalProject | undefined {
+    return this.projects.find((p) => p.creationId === creationId);
+  }
+
+  /** 07.22 (D-04): the team folder allocated for `unitId`, if any. */
+  teamFolder(unitId: string): string | undefined {
+    return Object.hasOwn(this.teamFolderMap, unitId) ? this.teamFolderMap[unitId] : undefined;
+  }
+
+  /** 07.22 (D-04): every allocated team folder name. */
+  teamFolderNames(): string[] {
+    return Object.values(this.teamFolderMap);
+  }
+
+  /** 07.22 (D-04): records `unitId`'s team folder once (an allocated one never changes). */
+  async setTeamFolder(unitId: string, folder: string): Promise<void> {
+    if (this.teamFolder(unitId) !== undefined) throw new Error("team folder already allocated");
+    this.teamFolderMap = { ...this.teamFolderMap, [unitId]: folder };
+    await this.save();
   }
 
   /** What the server is allowed to see: no paths. */
@@ -387,7 +456,15 @@ export class ProjectRegistry {
     return changed;
   }
 
-  async add(path: string, name?: string): Promise<LocalProject> {
+  /**
+   * Registers a folder (idempotent by its real path). 07.22: `origin` marks a folder this device created for a server
+   * creation (`creationId`) of a team (`unitId`).
+   */
+  async add(
+    path: string,
+    name?: string,
+    origin?: { creationId: string; unitId: string },
+  ): Promise<LocalProject> {
     const abs = await realpath(resolve(path)).catch(() => {
       throw new Error("path does not exist");
     });
@@ -404,6 +481,7 @@ export class ProjectRegistry {
       // A folder without git is a valid project (the Work Zone works without it); nothing is created in it.
       git: info !== null,
       addedAt: new Date().toISOString(),
+      ...(origin ? { creationId: origin.creationId, unitId: origin.unitId } : {}),
     };
     this.projects.push(project);
     await this.save();
@@ -451,6 +529,6 @@ export class ProjectRegistry {
   }
 
   private async save(): Promise<void> {
-    await writeJsonAtomic(this.file, { projects: this.projects });
+    await writeJsonAtomic(this.file, { projects: this.projects, teamFolders: this.teamFolderMap });
   }
 }

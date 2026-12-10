@@ -56,6 +56,18 @@ export type MemberDetailList = z.infer<typeof MemberDetailList>;
 export const UnitName = z.string().trim().min(1).max(80);
 export type UnitName = z.infer<typeof UnitName>;
 
+/** 07.22 (R13): a person shown on a Teams row: id, name and avatar only (never an email). */
+export const UnitPersonPreview = z.object({
+  userId: Id,
+  displayName: z.string(),
+  avatarUrl: z.string().nullable(),
+});
+export type UnitPersonPreview = z.infer<typeof UnitPersonPreview>;
+
+/** 07.22 (R13): at most this many leads and members are previewed per unit. */
+export const UNIT_LEAD_PREVIEW_MAX = 2;
+export const UNIT_MEMBER_PREVIEW_MAX = 3;
+
 /** A department, team or project (hierarchy projects; not `app.projects`, Pitfall 12). */
 export const OrgUnit = z.object({
   id: Id,
@@ -77,6 +89,14 @@ export const OrgUnit = z.object({
   reach: z.number().int().nonnegative().optional(),
   /** 07.17 (D-07): the viewer is among them (present from 07.17). */
   viewerInReach: z.boolean().optional(),
+  /** 07.22 (R7/R13): from the same `GET /units` query; direct membership, never the subtree. The viewer is a member. */
+  viewerIsMember: z.boolean().optional(),
+  /** 07.22 (R7/R13): from the same `GET /units` query; direct membership, never the subtree. The viewer leads it. */
+  viewerIsLead: z.boolean().optional(),
+  /** 07.22 (R7/R13): from the same `GET /units` query; direct membership, never the subtree. Up to 2 leads. */
+  leadPreview: z.array(UnitPersonPreview).max(UNIT_LEAD_PREVIEW_MAX).optional(),
+  /** 07.22 (R7/R13): from the same `GET /units` query; direct membership, never the subtree. Up to 3 members. */
+  memberPreview: z.array(UnitPersonPreview).max(UNIT_MEMBER_PREVIEW_MAX).optional(),
 });
 export type OrgUnit = z.infer<typeof OrgUnit>;
 
@@ -109,6 +129,34 @@ export type UnitMemberList = z.infer<typeof UnitMemberList>;
 
 export const AddUnitMemberRequest = z.object({ userId: Id, role: UnitRole.default("member") });
 export type AddUnitMemberRequest = z.infer<typeof AddUnitMemberRequest>;
+
+/** 07.22 (R10): at most this many people are added in one `POST /units/:id/members`. */
+export const ADD_UNIT_MEMBERS_MAX = 50;
+
+/** 07.22 (R10): several people in one request; each is decided on its own (one result per person). */
+export const AddUnitMembersRequest = z
+  .strictObject({ members: z.array(AddUnitMemberRequest).min(1).max(ADD_UNIT_MEMBERS_MAX) })
+  .refine((body) => new Set(body.members.map((m) => m.userId)).size === body.members.length, {
+    message: "Each person may appear only once",
+    path: ["members"],
+  });
+export type AddUnitMembersRequest = z.infer<typeof AddUnitMembersRequest>;
+
+/** 07.22 (R10): the body `POST /units/:id/members` takes: one person (unchanged) or a batch. */
+export const AddUnitMembersBody = z.union([AddUnitMemberRequest, AddUnitMembersRequest]);
+export type AddUnitMembersBody = z.infer<typeof AddUnitMembersBody>;
+
+/** 07.22 (R10): one outcome per requested person, so a partial failure can be shown. */
+export const AddUnitMemberOutcome = z.object({
+  userId: Id,
+  ok: z.boolean(),
+  /** Short machine code when `ok` is false (`already_member`, `forbidden`, …). */
+  code: z.string().max(40).optional(),
+});
+export type AddUnitMemberOutcome = z.infer<typeof AddUnitMemberOutcome>;
+
+export const AddUnitMembersResult = z.object({ results: z.array(AddUnitMemberOutcome) });
+export type AddUnitMembersResult = z.infer<typeof AddUnitMembersResult>;
 
 export const UpdateUnitMemberRequest = z.object({ role: UnitRole });
 export type UpdateUnitMemberRequest = z.infer<typeof UpdateUnitMemberRequest>;

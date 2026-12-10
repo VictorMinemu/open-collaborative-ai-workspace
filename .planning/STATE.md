@@ -1,19 +1,19 @@
 ---
 gsd_state_version: 1.0
 milestone: v1.0
-current_phase: 07.18.1
-current_phase_name: model-proxy-for-the-account-pool-codex-and-claude-code-on-an
-status: verifying
-stopped_at: Completed 07.18.1-17-PLAN.md
-last_updated: "2026-12-08T20:37:55.278Z"
-last_activity: 2026-12-08
-last_activity_desc: Phase 07.18.1 execution started
-state_head: d868a423b048780fc11aef272afcdc5ca547df39
+current_phase: 07.13
+current_phase_name: MVP 0 — Collaborative Workspace Demo Slice
+status: executing
+stopped_at: Phase 07.17 complete, ready to plan Phase 1
+last_updated: "2026-12-09T00:18:26.778Z"
+last_activity: 2026-11-11
+last_activity_desc: Phase 07.17 complete, transitioned to Phase 1
+state_head: 645813fccc549ed3078506e8fe7e04bc8990143e
 progress:
   total_phases: 12
   completed_phases: 8
-  total_plans: 546
-  completed_plans: 527
+  total_plans: 547
+  completed_plans: 547
 ---
 
 # Project State
@@ -164,6 +164,7 @@ Recent decisions affecting current work:
 - Phase 07.18 inserted after Phase 07: Subscription account pool for Work Zone runtimes and bots (owner request 2026-11-24)
 - Phase 07.13.1 inserted after Phase 07.13: Desktop auto-update on macOS, Windows and Linux (owner request 2026-11-26) (URGENT)
 - Phase 07.18.1 inserted after Phase 07.18: Model proxy: Codex and Claude Code on any device use the org pool with no sign-in; the server holds, refreshes and sends every account's credential (Victor, 2026-12-08) (URGENT)
+- Phase 07.22 inserted after Phase 07.21: Work Zone for everyone and teams in view (K1-K4, K7, K8), owner 2026-12-08 (URGENT)
 
 ## Deferred Items
 

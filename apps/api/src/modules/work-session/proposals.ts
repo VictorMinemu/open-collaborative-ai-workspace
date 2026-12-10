@@ -6,6 +6,7 @@ import {
   type ApprovalHeadline,
   ApprovalOrigin,
   type ApprovalView,
+  PERMISSION_MODE_LABELS,
   type RuntimeId,
   RuntimeInfo,
   WORK_ZONE_PROPOSAL_LIMITS,
@@ -95,8 +96,6 @@ export interface WorkZoneProposalService {
 const RUNTIME_LABEL: Record<RuntimeId, string> = { "claude-code": "Claude Code", codex: "Codex" };
 /** The proposal input has no runtime: the default runtime of a session start (`createWorkSession`). */
 const DEFAULT_RUNTIME: RuntimeId = "claude-code";
-/** `permissionModeMeta("default").label` (UI-SPEC R8): the only mode a proposal ever starts in. */
-const MODE_LABEL = "Supervised";
 const GONE_TITLE = "This proposal no longer exists.";
 /** 07.16 D-18 (PD-15): the notice of a proposal made after the bot read outside content. */
 export const TAINTED_PROPOSAL_NOTICE =
@@ -357,7 +356,8 @@ export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "st
         { label: "Project", value: live.project.name },
         { label: "Device", value: `${live.device.name} · ${live.device.online ? "Online" : "Offline"}` },
         { label: "Runtime", value: live.runtime.label },
-        { label: "Mode", value: MODE_LABEL },
+        // UI-SPEC R8: a proposal only ever starts in `default`, named with the web's plain word (07.22 D-11).
+        { label: "Mode", value: PERMISSION_MODE_LABELS.default },
         { label: "For", value: `${who.person} · proposed by ${who.bot}`.slice(0, 500) },
         { label: "Prompt", value: shown },
       ];

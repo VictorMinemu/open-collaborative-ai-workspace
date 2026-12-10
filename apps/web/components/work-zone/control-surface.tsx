@@ -43,8 +43,17 @@ export function moveSurfaceFocus(e: KeyboardEvent<HTMLElement>) {
 }
 
 /**
+ * Where the desktop popover sits relative to its chip. Above by default (the composer sits at the bottom of the
+ * screen); the New session chips ask for below so the surface never covers the prompt (07.22 UI-SPEC R3).
+ */
+export function surfacePositioning(side: "top" | "bottom" = "top", align: "start" | "center" = "start") {
+  return { side, align, sideOffset: 8, collisionPadding: 12 } as const;
+}
+
+/**
  * The one container for the composer's model, reasoning and permission menus: a popover above its chip on a
- * desktop, a bottom sheet with the same content on a phone (D-16). Controlled by the caller so a pick can close it.
+ * desktop (or below it with `side="bottom"`), a bottom sheet with the same content on a phone (D-16). Controlled by
+ * the caller so a pick can close it.
  */
 export function ControlSurface({
   trigger,
@@ -54,6 +63,7 @@ export function ControlSurface({
   open,
   onOpenChange,
   align = "start",
+  side = "top",
   className,
   sheetClassName,
   initialFocus,
@@ -66,6 +76,8 @@ export function ControlSurface({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   align?: "start" | "center";
+  /** Which side of the chip the desktop popover opens on (default above). The phone sheet ignores it. */
+  side?: "top" | "bottom";
   /** Popover popup (desktop). */
   className?: string;
   /** Sheet body (phone). */
@@ -103,13 +115,7 @@ export function ControlSurface({
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger render={trigger} />
       <Popover.Portal>
-        <Popover.Positioner
-          side="top"
-          align={align}
-          sideOffset={8}
-          collisionPadding={12}
-          className="z-50 outline-none"
-        >
+        <Popover.Positioner {...surfacePositioning(side, align)} className="z-50 outline-none">
           <Popover.Popup
             data-testid={testId}
             data-surface="popover"
@@ -157,18 +163,42 @@ export function SurfaceSection({
   title,
   children,
   note,
+  plain = false,
 }: {
   title: string;
   children: ReactNode;
   note?: ReactNode;
+  /** The section holds no options (a fixed value): its children are not wrapped in a listbox. */
+  plain?: boolean;
 }) {
   return (
     <div role="group" aria-label={title} className="py-1 [&+&]:mt-1 [&+&]:border-t [&+&]:pt-2">
       <p className="px-2.5 pt-1 pb-1 text-[12px] text-muted-foreground">{title}</p>
-      {children}
+      {plain ? children : <SurfaceList label={title}>{children}</SurfaceList>}
       {note ? (
         <p className="px-2.5 pt-1 pb-1 text-[11.5px] text-muted-foreground leading-snug">{note}</p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The list a run of `SurfaceOption`s lives in: an option needs a listbox around it (axe `aria-required-parent`; a
+ * labelled group alone is not enough). Render it only when it holds at least one option, and keep headers, notes,
+ * searches and commands outside it.
+ */
+export function SurfaceList({
+  label,
+  children,
+  className,
+  ...rest
+}: { label: string; children: ReactNode; className?: string } & Omit<
+  ComponentProps<"div">,
+  "role" | "children" | "className"
+>) {
+  return (
+    <div role="listbox" aria-label={label} className={cn("grid gap-0.5", className)} {...rest}>
+      {children}
     </div>
   );
 }
@@ -188,6 +218,7 @@ export function DefaultTag() {
  */
 export function SurfaceOption({
   selected,
+  action = false,
   disabled = false,
   onSelect,
   children,
@@ -197,6 +228,8 @@ export function SurfaceOption({
   ...rest
 }: {
   selected: boolean;
+  /** A command in the surface ("New project"), not a choice: a plain button outside any list, never selected. */
+  action?: boolean;
   disabled?: boolean;
   onSelect: () => void;
   children: ReactNode;
@@ -207,9 +240,8 @@ export function SurfaceOption({
   return (
     <button
       type="button"
-      role="option"
+      {...(action ? {} : { role: "option", "aria-selected": selected })}
       data-surface-item
-      aria-selected={selected}
       aria-disabled={disabled}
       onClick={() => {
         if (!disabled) onSelect();

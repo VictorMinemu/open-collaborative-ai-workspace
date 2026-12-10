@@ -58,6 +58,8 @@ export const JOB_QUEUE_NAMES = [
   // tick reads `app.due_server_chatgpt_accounts`; one job per account through the serialized refresh), ids only.
   "account_pool.server_chatgpt_keepalive_tick",
   "account_pool.server_chatgpt_keepalive",
+  // 07.22 (D-21, ADR-0058): fail a creation the device never answered (ids only).
+  "work_project.creation_expire",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 
