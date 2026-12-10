@@ -1,4 +1,10 @@
-import { isKnownTimeZone } from "@ocw/contracts";
+import {
+  type AutomationSchedule,
+  scheduleSummary as cronSentence,
+  isCronSchedule,
+  isKnownTimeZone,
+  onceInstant,
+} from "@ocw/contracts";
 
 /**
  * Time in the person's zone (07.24 D-07, D-18; UI-SPEC § 6.2, § 6.3, § 10.3). Snoozes, reminders and the notice list
@@ -193,4 +199,78 @@ export function noticeTime(
   if (daysAgo === 1) return "Yesterday";
   if (daysAgo > 1 && daysAgo <= 7) return formatter(zone, "weekday").format(instant);
   return formatter(zone, at.year === today.year ? "dayMonth" : "dayMonthYear").format(instant);
+}
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+const LOCAL_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * A local calendar date (`YYYY-MM-DD`) in words (UI-SPEC § 7.3, § 8.2): "Tue 16 Dec", with the year when it is not
+ * `currentYear` ("Tue 3 Feb 2026"). The date is already local to some zone, so no zone is involved. Anything that is not
+ * a `YYYY-MM-DD` comes back as given.
+ */
+export function calendarDayLabel(date: string, currentYear?: number): string {
+  const m = LOCAL_DATE_RE.exec(date);
+  if (!m) return date;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  const label = `${WEEKDAYS[weekday]} ${day} ${MONTHS[month - 1] ?? ""}`;
+  return currentYear === undefined || currentYear === year ? label : `${label} ${year}`;
+}
+
+/** The local calendar date (`YYYY-MM-DD`) of `instant` in `timeZone`. */
+export function localDateOf(instant: Date, timeZone: string): string {
+  const p = inPersonZone(instant, timeZone);
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
+}
+
+/** "31 Dec" for a local date (`YYYY-MM-DD`), with the year when it is not `currentYear` ("30 Jan 2026"). */
+function dayMonthLabel(date: string, currentYear: number): string {
+  const m = LOCAL_DATE_RE.exec(date);
+  if (!m) return date;
+  const label = `${Number(m[3])} ${MONTHS[Number(m[2]) - 1] ?? ""}`;
+  return Number(m[1]) === currentYear ? label : `${label} ${m[1]}`;
+}
+
+/** What `scheduleSummary` needs besides the schedule: the person's zone and clock, and the names a board date holds ids of. */
+export interface ScheduleSummaryOptions {
+  /** The person's IANA zone (`me.timeZone`, D-18). */
+  personZone: string;
+  now: Date;
+  /** The browser's zone: a time of day adds " ({city})" when it differs (UI-SPEC § 10.3). */
+  browserZone?: string | undefined;
+  /** A board date's field label and board name (the schedule holds the field key and the target the board id). */
+  fieldLabel?: string | undefined;
+  boardName?: string | undefined;
+}
+
+/**
+ * A schedule in words (07.24 D-13, D-14, D-17, D-18; UI-SPEC § 7.3, § 8.5), shared by the automations list, the
+ * Scheduled page and the editor: a once reads "Once on Tue 16 Dec, 09:00" in the person's zone (whatever zone it was set
+ * in); a repeating schedule is the contracts' cron sentence (`cronSentence`, the run card's words) plus " · until 31 Dec"
+ * with an end day; a board date reads "5 days before «Inspection date» · Inspections" ("1 day before", "On «…»" at 0),
+ * plus its end day. Dates carry the year only when it is not this year in the person's zone.
+ */
+export function scheduleSummary(schedule: AutomationSchedule, opts: ScheduleSummaryOptions): string {
+  const zone = zoneOf(opts.personZone);
+  const year = inPersonZone(opts.now, zone).year;
+  const until = (endsOn: string | undefined) => (endsOn ? ` · until ${dayMonthLabel(endsOn, year)}` : "");
+  if (schedule.kind === "once") {
+    let at: Date;
+    try {
+      at = onceInstant(schedule.runAt, schedule.timeZone);
+    } catch {
+      return `Once on ${schedule.runAt.replace("T", ", ")}`;
+    }
+    const day = localDateOf(at, zone);
+    const p = inPersonZone(at, zone);
+    const city = opts.browserZone !== undefined && opts.browserZone !== zone ? ` (${zoneCity(zone)})` : "";
+    return `Once on ${calendarDayLabel(day, year)}, ${pad(p.hour)}:${pad(p.minute)}${city}`;
+  }
+  if (isCronSchedule(schedule)) return `${cronSentence(schedule.cron)}${until(schedule.endsOn)}`;
+  const field = `«${opts.fieldLabel ?? schedule.fieldKey}»`;
+  const n = schedule.offsetDays;
+  const when = n === 0 ? `On ${field}` : `${n} ${n === 1 ? "day" : "days"} before ${field}`;
+  return `${when}${opts.boardName ? ` · ${opts.boardName}` : ""}${until(schedule.endsOn)}`;
 }

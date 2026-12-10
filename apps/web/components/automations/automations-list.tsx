@@ -1,9 +1,10 @@
 "use client";
 
-import { type Automation, scheduleSummary } from "@ocw/contracts";
+import { type Automation, isKnownTimeZone } from "@ocw/contracts";
 import {
   Bot,
   CalendarClock,
+  ChevronRight,
   CircleAlert,
   Mail,
   MessageSquare,
@@ -14,8 +15,9 @@ import {
   Zap,
 } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { scheduleSummary } from "@/components/agent/time";
 import { BotAvatar } from "@/components/bots/bot-bits";
 import { BotsSectionNav } from "@/components/bots/bots-section-nav";
 import { EmptyState } from "@/components/common/empty-state";
@@ -35,11 +37,13 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage } from "@/lib/api";
 import {
   type AutomationScope,
+  browserTimeZone,
   nextRelative,
   RESULT_TONE,
   resumedText,
   rowOpenTarget,
   runResult,
+  scheduleOf,
   statusWord,
   targetName,
   triggerSummary,
@@ -218,23 +222,18 @@ export function AutomationsPage() {
                 <span>Status</span>
                 <span />
               </div>
-              <ul aria-label="Automations" className="divide-y">
-                {rows.map((a) => (
-                  <AutomationRow
-                    key={a.id}
-                    automation={a}
-                    me={me}
-                    everyone={scope === "all"}
-                    highlight={fresh === a.id}
-                    onOpen={() => {
-                      const to = rowOpenTarget(a, me);
-                      if (to.kind === "digest_settings") router.push("/settings/digest");
-                      else go(to.tab ? { edit: to.id, tab: to.tab } : { edit: to.id });
-                    }}
-                    onRuns={() => go({ edit: a.id, tab: "runs" })}
-                  />
-                ))}
-              </ul>
+              <AutomationListRows
+                rows={rows}
+                me={me}
+                everyone={scope === "all"}
+                fresh={fresh}
+                onOpen={(a) => {
+                  const to = rowOpenTarget(a, me);
+                  if (to.kind === "digest_settings") router.push("/settings/digest");
+                  else go(to.tab ? { edit: to.id, tab: to.tab } : { edit: to.id });
+                }}
+                onRuns={(a) => go({ edit: a.id, tab: "runs" })}
+              />
             </div>
           )}
         </div>
@@ -271,6 +270,89 @@ function sortRows(rows: Automation[], scope: AutomationScope): Automation[] {
       STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
       a.runAs.displayName.localeCompare(b.runAs.displayName) ||
       a.name.localeCompare(b.name),
+  );
+}
+
+/**
+ * 07.24 (D-26, UI-SPEC § 8.5, R15): ended automations (a once that ran, an end date passed, missed, cancelled) leave the
+ * list for an Ended group at its end, latest first, so the list stops growing with them. Active rows keep their order.
+ * An older server sends no `endedAt`: nothing is ended.
+ */
+export function splitEnded(rows: readonly Automation[]): { active: Automation[]; ended: Automation[] } {
+  const active = rows.filter((a) => !a.endedAt);
+  const ended = rows
+    .filter((a) => !!a.endedAt)
+    .sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? ""));
+  return { active, ended };
+}
+
+/**
+ * The list's rows (UI-SPEC Surface 1): the active ones, then the Ended group collapsed behind "Show {n} ended" (an
+ * inline expansion with `aria-expanded`, never a navigation) and "Hide ended".
+ */
+export function AutomationListRows({
+  rows,
+  me,
+  everyone,
+  fresh,
+  onOpen,
+  onRuns,
+  defaultShowEnded = false,
+}: {
+  rows: readonly Automation[];
+  me: string | null;
+  everyone: boolean;
+  /** The row just created (ringed and focused once). */
+  fresh: string | null;
+  onOpen: (a: Automation) => void;
+  onRuns: (a: Automation) => void;
+  defaultShowEnded?: boolean;
+}) {
+  const [showEnded, setShowEnded] = useState(defaultShowEnded);
+  const endedId = useId();
+  const { active, ended } = splitEnded(rows);
+  const row = (a: Automation) => (
+    <AutomationRow
+      key={a.id}
+      automation={a}
+      me={me}
+      everyone={everyone}
+      highlight={fresh === a.id}
+      onOpen={() => onOpen(a)}
+      onRuns={() => onRuns(a)}
+    />
+  );
+  return (
+    <>
+      {active.length > 0 ? (
+        <ul aria-label="Automations" className="divide-y">
+          {active.map(row)}
+        </ul>
+      ) : null}
+      {ended.length > 0 ? (
+        <div className={cn(active.length > 0 && "border-t")} data-testid="automations-ended">
+          <button
+            type="button"
+            data-testid="automations-ended-toggle"
+            aria-expanded={showEnded}
+            aria-controls={showEnded ? endedId : undefined}
+            onClick={() => setShowEnded((v) => !v)}
+            className="flex h-9 w-full items-center gap-1.5 px-4 text-left text-muted-foreground text-xs outline-none transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset max-md:h-11 sm:px-5"
+          >
+            <ChevronRight
+              aria-hidden
+              className={cn("size-3.5 shrink-0 motion-safe:transition-transform", showEnded && "rotate-90")}
+            />
+            {showEnded ? "Hide ended" : `Show ${ended.length} ended`}
+          </button>
+          {showEnded ? (
+            <ul id={endedId} aria-label="Ended automations" className="divide-y border-t">
+              {ended.map(row)}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -314,6 +396,7 @@ export function AutomationRow({
   onRuns: () => void;
 }) {
   const avatars = useAgents().data?.agents;
+  const meZone = useMe({ enabled: false }).data?.timeZone;
   const openRef = useRef<HTMLButtonElement>(null);
   // A row just created takes the focus once, when it first renders (UI-SPEC Focus management): never later, so it
   // cannot pull focus out of a menu the person already opened.
@@ -322,18 +405,30 @@ export function AutomationRow({
   }, [highlight]);
   const avatar = avatars?.find((x) => x.id === a.agent.id)?.avatarUrl ?? null;
   const digest = a.actionKind === "digest";
+  const reminder = a.actionKind === "reminder";
+  const ended = !!a.endedAt;
   const TriggerIcon = TRIGGER_ICON[a.trigger.kind];
   const TargetIcon = TARGET_ICON[a.target.kind];
-  const summary = triggerSummary(a, scheduleSummary);
-  const zone = a.trigger.schedule?.timeZone ?? null;
+  // 07.24 (D-18): once times read in the person's zone; repeating ones keep the 07.6 words (+ "until …").
+  const browserZone = browserTimeZone();
+  const personZone = meZone && isKnownTimeZone(meZone) ? meZone : browserZone;
+  const summary = triggerSummary(a, (s) =>
+    scheduleSummary(s, {
+      personZone,
+      now: new Date(),
+      browserZone,
+      ...(a.target.kind === "board" ? { boardName: a.target.label } : {}),
+    }),
+  );
+  const zone = scheduleOf(a)?.timeZone ?? null;
   const whenLine =
     a.trigger.kind === "schedule" && zone
-      ? `${zone}${a.status === "active" && a.nextRunAt ? ` · next ${nextRelative(a.nextRunAt, zone)}` : ""}`
+      ? `${zone}${a.status === "active" && !ended && a.nextRunAt ? ` · next ${nextRelative(a.nextRunAt, zone)}` : ""}`
       : a.trigger.kind === "mail" && a.trigger.mailbox?.lastPolledAt
         ? `checked ${relativeTime(a.trigger.mailbox.lastPolledAt)}`
         : null;
   const result = a.lastRun ? runResult(a.lastRun.status, digest) : null;
-  const status = statusWord(a.status);
+  const status = ended ? "Ended" : statusWord(a.status);
   const name = `${a.name}, ${status}, ${summary}, ${
     result && a.lastRun ? `last run ${result.label} ${shortAge(a.lastRun.at)}` : "not run yet"
   }`;
@@ -343,6 +438,7 @@ export function AutomationRow({
       data-testid="automation-row"
       data-automation-id={a.id}
       data-status={a.status}
+      data-ended={ended || undefined}
       className={cn(
         "relative grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-4 py-3 sm:px-5",
         "[grid-template-areas:'name_menu'_'when_when'_'zone_zone'_'bot_bot'_'result_status'_'reason_reason']",
@@ -368,6 +464,10 @@ export function AutomationRow({
         {digest ? (
           <Badge variant="outline" className="shrink-0">
             Digest
+          </Badge>
+        ) : reminder ? (
+          <Badge variant="outline" className="shrink-0" data-testid="automation-reminder-badge">
+            Reminder
           </Badge>
         ) : null}
       </div>
@@ -422,9 +522,9 @@ export function AutomationRow({
         )}
       </p>
       <div className="pointer-events-none relative flex items-center justify-end [grid-area:status] md:justify-start">
-        <StatusMark status={a.status} />
+        <StatusMark status={a.status} ended={ended} />
       </div>
-      {a.status === "needs_attention" ? (
+      {a.status === "needs_attention" && !ended ? (
         <p
           className="pointer-events-none relative text-amber-800 text-xs dark:text-amber-300 [grid-area:reason]"
           data-testid="automation-reason"
@@ -439,8 +539,22 @@ export function AutomationRow({
   );
 }
 
-/** Active: a dot and the word (a column of green pills is noise). Paused: muted pill. Needs attention: amber pill. */
-export function StatusMark({ status }: { status: Automation["status"] }) {
+/**
+ * Active: a dot and the word (a column of green pills is noise). Paused: muted pill. Needs attention: amber pill.
+ * 07.24 (D-26): an ended automation keeps its status value, so it reads Ended in the muted pill whatever it is.
+ */
+export function StatusMark({ status, ended = false }: { status: Automation["status"]; ended?: boolean }) {
+  if (ended) {
+    return (
+      <span
+        data-testid="automation-status"
+        data-ended
+        className="inline-flex h-6 items-center rounded-full bg-muted px-2.5 font-medium text-muted-foreground text-xs"
+      >
+        Ended
+      </span>
+    );
+  }
   if (status === "active") {
     return (
       <span
@@ -496,6 +610,8 @@ function RowMenu({
   const own = me !== null && a.runAs.id === me;
   const can = (x: Automation["viewerCan"][number]) => a.viewerCan.includes(x);
   const digest = a.actionKind === "digest";
+  // 07.24 (D-26): an ended automation never runs, pauses or resumes again; it can be opened and deleted.
+  const ended = !!a.endedAt;
   const active = a.status === "active";
 
   const doPause = () =>
@@ -543,7 +659,7 @@ function RowMenu({
         {can("edit") ? "Edit…" : "Open"}
       </DropdownMenuItem>,
     );
-    if (can("run")) {
+    if (can("run") && !ended) {
       items.push(
         <DropdownMenuItem key="run" onClick={doRun} data-testid="automation-menu-run">
           Run now
@@ -557,14 +673,14 @@ function RowMenu({
       </DropdownMenuItem>,
     );
   }
-  if (active && can("pause")) {
+  if (active && !ended && can("pause")) {
     items.push(
       <DropdownMenuItem key="pause" onClick={doPause} data-testid="automation-menu-pause">
         Pause
       </DropdownMenuItem>,
     );
   }
-  if (!active && own) {
+  if (!active && !ended && own) {
     items.push(
       <DropdownMenuItem key="resume" onClick={doResume} data-testid="automation-menu-resume">
         Resume

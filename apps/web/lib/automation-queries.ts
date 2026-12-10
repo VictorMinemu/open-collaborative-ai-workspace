@@ -11,6 +11,7 @@ import {
   AutomationRunList,
   type AutomationRunReason,
   type AutomationRunStatus,
+  type AutomationSchedule,
   Automation as AutomationSchema,
   AutomationTargetOptions,
   type AutomationTargetView,
@@ -21,6 +22,8 @@ import {
   EventTypes,
   isCronSchedule,
   isKnownTimeZone,
+  ONCE_MIN_LEAD_MINUTES,
+  REMINDER_CAP_PER_BOT,
   RunAutomationResponse,
   SchedulePreviewResponse,
   topic,
@@ -709,14 +712,26 @@ export function resumedText(a: Automation): string {
     : `Resumed “${a.name}”.`;
 }
 
+/**
+ * An automation's full schedule (07.24): `schedule` (cron with its end date, once or board date) from a 07.24 server,
+ * else the 07.6 `trigger.schedule` (cron); null for webhook and mail triggers.
+ */
+export function scheduleOf(a: Pick<Automation, "schedule" | "trigger">): AutomationSchedule | null {
+  return a.schedule ?? a.trigger.schedule ?? null;
+}
+
 /** An automation's status word (Active · Paused · Needs attention). */
 export function statusWord(status: Automation["status"]): string {
   return status === "active" ? "Active" : status === "paused" ? "Paused" : "Needs attention";
 }
 
-/** The trigger's summary for the list and the editor (`Fridays at 5:00 PM`, `Webhook · 41 today`). */
-export function triggerSummary(a: Automation, summary: (cron: string) => string): string {
-  if (a.trigger.kind === "schedule" && a.trigger.schedule) return summary(a.trigger.schedule.cron);
+/**
+ * The trigger's summary for the list and the editor (`Fridays at 5:00 PM`, `Once on Tue 16 Dec, 09:00`, `Webhook · 41
+ * today`); `summary` words the schedule (07.24: `scheduleSummary` of `components/agent/time`, in the person's zone).
+ */
+export function triggerSummary(a: Automation, summary: (schedule: AutomationSchedule) => string): string {
+  const schedule = a.trigger.kind === "schedule" ? scheduleOf(a) : null;
+  if (schedule) return summary(schedule);
   if (a.trigger.kind === "webhook") return `Webhook · ${a.inboundToday} today`;
   const m = a.trigger.mailbox;
   return m ? `${m.vaultItemName} · every ${m.pollIntervalMinutes} min` : "Mail";
@@ -778,6 +793,19 @@ export function automationErrorText(
     case "escalation_not_allowed":
       // The editor shows it under "When it needs people" (07.17, PD-15); the API names no one.
       return `Someone here can't read ${ctx.conversation} or left the workspace.`;
+    // 07.24 (D-13, D-14, D-16, D-23, D-26; UI-SPEC § 7.5, § 8.2). The editor shows the time ones under their field.
+    case "once_too_soon":
+      return `Pick a time at least ${ONCE_MIN_LEAD_MINUTES} minutes from now.`;
+    case "once_too_far":
+      return "Pick a date within a year.";
+    case "ends_before_first_run":
+      return "Pick a day after the first run.";
+    case "reminder_cap":
+      return `You have ${detail(err, "max") ?? REMINDER_CAP_PER_BOT} active reminders and tasks for ${ctx.bot}. Cancel one to add another.`;
+    case "reminder_not_allowed":
+      return "Reminders are only for your personal agent.";
+    case "automation_ended":
+      return "This automation has ended. Create a new one.";
     default:
       return "Couldn't save the automation. Try again.";
   }
@@ -790,6 +818,13 @@ export interface AutomationDraftDefaults {
   name: string;
   agentId: string;
   instructions: string;
+  /** 07.24 (D-16, D-19): a proposed reminder opens as Remind me, with its note. */
+  action: "agent_turn" | "reminder";
+  reminderNote: string;
+  /** 07.24 (D-13, D-14): a proposed run-once opens on Once; a repeating one on Repeats with its end day ("" = none). */
+  whenKind: "once" | "repeats";
+  once: { date: string; time: string; timeZone: string } | null;
+  endsOn: string;
   schedule: ScheduleValue;
   target: {
     kind: AutomationTargetView["kind"];
@@ -829,16 +864,23 @@ export function automationDraftOf(detail: ApprovalDetail): Exclude<AutomationDra
   if (detail.status !== "pending" || d.status !== "pending")
     return { state: "gone", automationId: d.automationId };
   const t = d.target;
+  const s = d.schedule;
   return {
     state: "ready",
     defaults: {
       name: d.name,
       agentId: d.agent.id,
       instructions: d.instructions,
-      // 07.24: a run-once or date draft opens on the default schedule until plan 07.24-34 adds those editors.
-      schedule: isCronSchedule(d.schedule)
-        ? cronToSchedule(d.schedule.cron, d.schedule.timeZone)
-        : defaultSchedule(d.schedule.timeZone),
+      action: d.actionKind === "reminder" ? "reminder" : "agent_turn",
+      reminderNote: d.reminderNote ?? "",
+      whenKind: s.kind === "once" ? "once" : "repeats",
+      once:
+        s.kind === "once"
+          ? { date: s.runAt.slice(0, 10), time: s.runAt.slice(11, 16), timeZone: s.timeZone }
+          : null,
+      endsOn: s.kind !== "once" ? (s.endsOn ?? "") : "",
+      // A date draft opens on the default schedule until plan 07.24-38 adds Before a date.
+      schedule: isCronSchedule(s) ? cronToSchedule(s.cron, s.timeZone) : defaultSchedule(s.timeZone),
       target: {
         kind: t.kind,
         conversationId: "conversationId" in t ? t.conversationId : "",
