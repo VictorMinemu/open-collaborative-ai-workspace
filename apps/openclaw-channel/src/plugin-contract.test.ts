@@ -98,6 +98,7 @@ import {
 } from "./testing/fake-agent-channel-api.js";
 import { createHostPluginApi, createTurnHookRunner, type HostRegistry } from "./testing/openclaw-host.js";
 import { APPROVAL_SENTENCES, createToolGuard } from "./tool-guard.js";
+import { withTurnScopedTools } from "./turn-scoped-tools.js";
 import { WORK_ZONE_TOOL_NAMES } from "./work-zone-tools.js";
 
 const ARCHIE: CellAgent = {
@@ -2306,6 +2307,9 @@ const PLUGIN_TOOLS = [
   "ocw_conversation_open",
   // 07.23 (D-03): a personal bot opens a chat with its owner, turn-scoped.
   "ocw_chat_open",
+  // 07.24 (D-10, D-05, D-31): a bot asks the turn's human with buttons; a personal bot leaves its owner a notice.
+  "ocw_ask",
+  "ocw_notice",
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
@@ -2427,6 +2431,8 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_work_session_download",
         "ocw_conversation_open",
         "ocw_chat_open",
+        "ocw_ask",
+        "ocw_notice",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
@@ -5773,6 +5779,70 @@ describe("questions and notices mirror parity (07.24-13: plugin ↔ packages/con
       if (a.success)
         expect(a.data.extraModelRefs, label).toEqual((v as { extraModelRefs?: string[] }).extraModelRefs);
     }
+  });
+
+  it("both tools are turn-scoped, declared in the manifest and registered with the contracts' names; through the real gate a tainted turn still reaches /questions and /notices (D-31), never /tool-calls", async () => {
+    const { caps } = await load();
+    const names = [caps.BUILTIN_TOOLS.ask, caps.BUILTIN_TOOLS.notice];
+    expect(names).toEqual(["ocw_ask", "ocw_notice"]);
+    expect(withTurnScopedTools(["ocw_agent_card"])).toEqual(expect.arrayContaining(names));
+    expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
+    const manifest = JSON.parse(
+      readFileSync(path.join(import.meta.dirname, "..", "openclaw.plugin.json"), "utf8"),
+    ) as { contracts?: { tools?: string[] } };
+    for (const name of names) expect(manifest.contracts?.tools?.filter((t) => t === name)).toEqual([name]);
+
+    const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
+    const guard = createToolGuard({ client: () => client });
+    type Factory = (ctx: Record<string, unknown>) => {
+      execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }> }>;
+    };
+    const registered: Array<{ factory: Factory; name: string }> = [];
+    registerFull(
+      {
+        on: () => undefined,
+        registerTool: (factory: Factory, opts: { name: string }) =>
+          registered.push({ factory, name: opts.name }),
+      } as never,
+      guard,
+      () => client,
+    );
+    const SIDE = { untrustedOutput: false, sideEffecting: true };
+    guard.beginTurn("s-ask", {
+      eventId: U(1),
+      agentId: U(2),
+      turn: {
+        tools: ["ocw_agent_card", "ocw_ask", "ocw_notice"],
+        toolFlags: { ocw_agent_card: SIDE, ocw_ask: SIDE, ocw_notice: SIDE },
+        memory: [],
+        now: null,
+        maxToolCalls: 8,
+        maxWebCalls: 5,
+      },
+      conversationId: U(3),
+      tainted: true,
+    });
+    const ctx = { sessionKey: "s-ask" };
+    const ask = { question: "Which plan?", options: ["Basic", "Pro"] };
+    const note = { text: "Your invoice is ready." };
+    expect(
+      await guard.beforeToolCall({ toolName: "ocw_ask", toolCallId: "tc-1", params: ask }, ctx),
+    ).toBeUndefined();
+    expect(
+      await guard.beforeToolCall({ toolName: "ocw_notice", toolCallId: "tc-2", params: note }, ctx),
+    ).toBeUndefined();
+    const tool = (name: string) => {
+      const r = registered.find((x) => x.name === name);
+      if (!r) throw new Error(`${name} is not registered`);
+      return r.factory(ctx);
+    };
+    expect((await tool("ocw_ask").execute("tc-1", ask)).content[0]?.text).toMatch(/^Asked question /u);
+    expect((await tool("ocw_notice").execute("tc-2", note)).content[0]?.text).toBe(
+      "Sent the note to your owner's notices.",
+    );
+    expect(api.questions).toEqual([{ eventId: U(1), agentId: U(2), ...ask }]);
+    expect(api.notices).toEqual([{ eventId: U(1), agentId: U(2), ...note }]);
+    expect(api.toolCalls).toEqual([]);
   });
 
   it("a delivered answer reaches OpenClaw with the question_answer block (D-12): the body is the person's message, the question only data", async () => {

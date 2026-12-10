@@ -124,6 +124,8 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_consult_agent",
       "ocw_conversation_open",
       "ocw_chat_open",
+      "ocw_ask",
+      "ocw_notice",
       "ocw_task_start",
       "ocw_task_continue",
       "ocw_task_finish",
