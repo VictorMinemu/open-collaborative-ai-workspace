@@ -725,6 +725,33 @@ export const BUILTIN_TOOLS = {
    */
   chatOpen: "ocw_chat_open",
   /**
+   * 07.24 (D-10, D-11, D-31): ask the turn's human one question with 2–6 options through `POST /questions`, which
+   * decides (a live turn with a human; the person asked is always that human, never chosen by the model; one open
+   * question per turn, 5 per conversation), posts the platform-owned `question` card and audits each call; the answer
+   * comes back as that person's next turn (`question_answer`). Offered on every bot turn with a human, team bots too;
+   * allowed after outside content (the route claims the call with the turn's `outsideContent`, like `ocw_chat_open`).
+   * Turn-scoped (never in `GET /cell`), self-validated in the cell, never approvable (not in `APPROVABLE_BUILTINS`).
+   */
+  ask: "ocw_ask",
+  /**
+   * 07.24 (D-05, D-31): a personal bot tells its owner something that needs no reply, as an `agent` notice, through
+   * `POST /notices`, which decides (personal bots, owner turns only, 20 a day per bot), applies the owner's mute and
+   * audits ids only. Allowed after outside content (claimed with the turn's `outsideContent`). Turn-scoped, self-validated
+   * in the cell, never approvable.
+   */
+  notice: "ocw_notice",
+  /**
+   * 07.24 (D-16, D-19, D-31): a personal bot's reminders and scheduled tasks for its owner, through
+   * `POST /reminders`, `/reminders/list` and `/reminders/cancel`, decided as the asker (personal bots, owner turns only,
+   * 100 active per person per bot, ids-only audit). A notice-only reminder is created directly; anything that starts an
+   * agent run later goes through the automation proposal the person approves, and is refused after outside content
+   * (403 `tainted`); list and cancel only narrow, so they stay allowed. Turn-scoped, self-validated in the cell, never
+   * approvable.
+   */
+  reminderCreate: "ocw_reminder_create",
+  reminderList: "ocw_reminder_list",
+  reminderCancel: "ocw_reminder_cancel",
+  /**
    * 07.17.1.1.2 (D-02, ADR-0042): the bot's long tasks. `ocw_task_start` starts one in the turn's thread (one active
    * task per bot per thread), `ocw_task_continue` schedules this bot's own next turn there for the same person,
    * `ocw_task_finish` ends it, through `POST /tasks/start|continue|finish`, which decide, claim and audit each call from
@@ -899,6 +926,53 @@ export const CHAT_OPEN_TOOL_DESCRIPTION =
   "Open a new chat with your owner for a new piece of work: give it a short title, optionally an emoji key, and the first message. Returns the chat id. Use it for new work, not to continue this chat.";
 
 /**
+ * 07.24 (D-10, D-19, D-31): the question, notice and reminder tools, in this order. Each keeps its own reserved slot
+ * in a turn (`TURN_PLATFORM_RESERVE`).
+ */
+export const ASK_NOTICE_REMINDER_TOOL_NAMES = [
+  BUILTIN_TOOLS.ask,
+  BUILTIN_TOOLS.notice,
+  BUILTIN_TOOLS.reminderCreate,
+  BUILTIN_TOOLS.reminderList,
+  BUILTIN_TOOLS.reminderCancel,
+] as const;
+export type AskNoticeReminderToolName = (typeof ASK_NOTICE_REMINDER_TOOL_NAMES)[number];
+
+/**
+ * 07.24 (D-10): asking posts a card the person answers, so it is side-effecting; the answer is the platform's own ids,
+ * never outside content (the person's answer arrives later as their own turn).
+ */
+export const ASK_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** 07.24 (D-05): a notice lands in the owner's notices, so it is side-effecting; the answer is the platform's own id. */
+export const NOTICE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** 07.24 (D-19): creating a reminder or a task schedules something for the owner; the answer is the platform's ids. */
+export const REMINDER_CREATE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/**
+ * 07.24 (D-19): the list reads the platform's own records of this owner with this bot (names and times they or the
+ * bot set through these tools), so it is neither side-effecting nor untrusted output.
+ */
+export const REMINDER_LIST_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
+/** 07.24 (D-19): cancelling ends one of the owner's reminders or tasks, so it is side-effecting. */
+export const REMINDER_CANCEL_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+
+/** 07.24 (D-10, D-12): what the model is told about `ocw_ask` (the plugin registers the tool with it). */
+export const ASK_TOOL_DESCRIPTION =
+  "Ask the person you are working for one question with 2 to 6 options when you cannot go on without their choice. They answer on a card in this conversation, and their answer comes back as their next message. Ask one question at a time.";
+
+/** 07.24 (D-05, D-31): what the model is told about `ocw_notice`. */
+export const NOTICE_TOOL_DESCRIPTION =
+  "Tell your owner something that needs no reply, such as a result or an update, as a short note in their notices. Only for personal agents. To ask them something, use ocw_ask instead.";
+
+/** 07.24 (D-18, D-19): what the model is told about the three reminder tools. */
+export const REMINDER_TOOL_DESCRIPTIONS = {
+  create:
+    "Create a reminder or a scheduled task for your owner. Give the local date and time as YYYY-MM-DDTHH:mm and their IANA time zone, for example Europe/Madrid, never free text like tuesday 9. A reminder only notifies them; a task that has you act later waits for their approval.",
+  list: "List your owner's upcoming and done reminders and scheduled tasks with you, with the id of each.",
+  cancel:
+    "Cancel one of your owner's reminders or scheduled tasks with you, by the id ocw_reminder_list gives.",
+} as const;
+
+/**
  * 07.15 (D-08, PD-08): a read returns a person's file, third-party content: it taints the turn (and its return turns).
  * Nothing leaves the platform, so it is not side-effecting.
  */
@@ -944,7 +1018,9 @@ export const TURN_PLATFORM_RESERVE =
   BROWSER_TOOL_NAMES.length +
   WORK_SESSION_TOOL_NAMES.length +
   TASK_TOOL_NAMES.length +
-  3;
+  3 +
+  // 07.24 D-19, D-31: question, notice and reminder tools.
+  ASK_NOTICE_REMINDER_TOOL_NAMES.length;
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */
 export const TURN_CATALOG_TOOLS_MAX = TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE;
