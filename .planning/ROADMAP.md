@@ -2263,14 +2263,14 @@ Plans:
 - [x] 07.24-11-PLAN.md — W2: time zone API (evidence: `07.24-11-SUMMARY.md`, merged `bf0428c9e`)
 - [x] 07.24-12-PLAN.md — W2: e2e fake-cell directives and support helpers (evidence: `07.24-12-SUMMARY.md`, merged `3ac7f259a`)
 - [x] 07.24-13-PLAN.md — W2: plugin protocol mirror, `ocw_ask`, `ocw_notice`, answer context block (evidence: `07.24-13-SUMMARY.md`, merged `f1272a9f2`)
-- [ ] 07.24-14-PLAN.md — W3: TRACER notices: writer, owner API, `ocw_notice`
-- [ ] 07.24-15-PLAN.md — W3: questions: caps, race, expiry, Other…, per-viewer view
+- [x] 07.24-14-PLAN.md — W3: TRACER notices: writer, owner API, `ocw_notice` (evidence: `07.24-14-SUMMARY.md`, merged `9120b3412`)
+- [x] 07.24-15-PLAN.md — W3: questions: caps, race, expiry, Other…, per-viewer view (evidence: `07.24-15-SUMMARY.md`, merged `1b6253967`)
 - [ ] 07.24-16-PLAN.md — W4: inbox: questions, pointers, per-conversation counts, decision race
-- [ ] 07.24-17-PLAN.md — W3: model per automation API, checked at every fire (spike branch)
-- [ ] 07.24-18-PLAN.md — W3: Scheduled list and cancel API
-- [ ] 07.24-19-PLAN.md — W3: WEB TRACER Approvals entry → page → decide
-- [ ] 07.24-20-PLAN.md — W3: web time zone (silent first set, profile field)
-- [ ] 07.24-21-PLAN.md — W3: plugin `ocw_reminder_create/list/cancel`
+- [x] 07.24-17-PLAN.md — W3: model per automation API, checked at every fire (spike branch) (evidence: `07.24-17-SUMMARY.md`, merged `8d49c5c3e`)
+- [x] 07.24-18-PLAN.md — W3: Scheduled list and cancel API (evidence: `07.24-18-SUMMARY.md`, merged `9b2c1ebbf`)
+- [x] 07.24-19-PLAN.md — W3: WEB TRACER Approvals entry → page → decide (evidence: `07.24-19-SUMMARY.md`, merged `4219fd245`)
+- [x] 07.24-20-PLAN.md — W3: web time zone (silent first set, profile field) (evidence: `07.24-20-SUMMARY.md`, merged `bb79b1114`)
+- [x] 07.24-21-PLAN.md — W3: plugin `ocw_reminder_create/list/cancel` (evidence: `07.24-21-SUMMARY.md`, merged `40eb575c4`)
 - [ ] 07.24-22-PLAN.md — W4: notices: snooze, unsnooze job, Move back, Clear all
 - [ ] 07.24-23-PLAN.md — W4: producers: tasks, subscription accounts, agent opened a chat; direct-write guard
 - [ ] 07.24-24-PLAN.md — W4: automation notices (failed, missed, paused, budget, model refused, done)
