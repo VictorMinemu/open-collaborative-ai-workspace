@@ -6,11 +6,13 @@ import {
   type AutomationActionKind,
   type AutomationDmDelivery,
   type AutomationFanOutInput,
+  type AutomationModel,
   type AutomationOptions,
   type AutomationTarget,
   type AutomationTargetOptions,
   type AutomationTriggerInput,
   type AutomationTriggerKind,
+  BOARD_DATE_CARDS_PER_RUN,
   type CreateAutomationRequest,
   type CreateAutomationResponse,
   type EscalationTarget,
@@ -88,11 +90,20 @@ import {
   mailboxErrors,
   mailboxValueOf,
 } from "@/lib/automation-trigger-queries";
-import { useAgents } from "@/lib/bots-queries";
+import { useAgents, useModels } from "@/lib/bots-queries";
 import { useUnits } from "@/lib/org-queries";
 import { useMe, useMembers } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { ActionStep, type ActionValue } from "./action-step";
+import {
+  type BoardDateErrors,
+  type BoardDateValue,
+  boardDateErrors,
+  boardDateScheduleOf,
+  boardDateTargetOf,
+  boardDateValueOf,
+  defaultBoardDate,
+} from "./board-date-fields";
 import { endsOnError } from "./ends-on-field";
 import { EscalationPicker, escalationForSave } from "./escalation-picker";
 import {
@@ -105,6 +116,7 @@ import {
   fanOutPerDayOf,
   fanOutValueOf,
 } from "./fan-out-section";
+import { ModelField, modelFieldStateOf } from "./model-field";
 import {
   defaultOnce,
   ONCE_TOO_FAR,
@@ -135,6 +147,8 @@ interface Values {
   once: OnceValue;
   /** Repeats' inclusive end day in the schedule's zone (`YYYY-MM-DD`), "" = none. */
   endsOn: string;
+  /** 07.24 (D-17, D-34): Before a date's board, date field, days before and daily time. */
+  boardDate: BoardDateValue;
   schedule: ScheduleValue;
   target: TargetValue;
   /** 07.23 (D-03, D-15): where a personal agent's runs go; offered and sent only for its `dm` target of a bot turn. */
@@ -147,13 +161,16 @@ interface Values {
   fanOut: FanOutValue;
   /** 07.17 (D-08, PD-15): people and teams the bot mentions when it finishes or needs help, in chip order. */
   escalation: EscalationTargetView[];
+  /** 07.24 (D-15, D-24): the automation's own model from the bot catalog; null = the agent's (the bot's) model. */
+  model: AutomationModel | null;
 }
 
 type Errors = Partial<
-  Record<"name" | "agent" | "instructions" | "reminderNote" | "maxRunsPerDay" | "endsOn", string>
+  Record<"name" | "agent" | "instructions" | "reminderNote" | "maxRunsPerDay" | "endsOn" | "model", string>
 > & {
   schedule?: ScheduleErrors;
   once?: OnceErrors;
+  boardDate?: BoardDateErrors;
   target?: TargetErrors;
   inbound?: InboundErrors;
   mailbox?: MailboxErrors;
@@ -212,10 +229,15 @@ function valuesOf(a: Automation): Values {
     reminderNote: a.reminderNote ?? "",
     triggerKind: a.trigger.kind,
     // An existing automation opens on its own kind (UI-SPEC § 8.2).
-    whenKind: s?.kind === "once" ? "once" : "repeats",
+    whenKind: s?.kind === "once" ? "once" : s?.kind === "board_date" ? "board_date" : "repeats",
     once:
       s?.kind === "once" ? onceValueOf(s.runAt, s.timeZone) : defaultOnce(s?.timeZone ?? browserTimeZone()),
     endsOn: s && s.kind !== "once" ? (s.endsOn ?? "") : "",
+    // A date trigger's board is its target (D-27): the board without a column.
+    boardDate:
+      s?.kind === "board_date"
+        ? boardDateValueOf(s, "conversationId" in a.target ? a.target.conversationId : "")
+        : defaultBoardDate(s?.timeZone ?? browserTimeZone()),
     schedule: s && isCronSchedule(s) ? cronToSchedule(s.cron, s.timeZone) : defaultSchedule(s?.timeZone),
     target: targetValueOf(a.target),
     dmDelivery: dmDeliveryOf(a),
@@ -224,6 +246,7 @@ function valuesOf(a: Automation): Values {
     mailbox: mailboxValueOf(a.trigger.mailbox),
     fanOut: fanOutValueOf(a.fanOut),
     escalation: a.escalation ?? [],
+    model: a.model ?? null,
   };
 }
 
@@ -231,12 +254,14 @@ function valuesOfDraft(d: AutomationDraftDefaults): Values {
   return {
     ...d,
     once: d.once ?? defaultOnce(d.schedule.timeZone),
+    boardDate: d.boardDate ?? defaultBoardDate(d.schedule.timeZone),
     dmDelivery: dmDeliveryOf(null),
     triggerKind: "schedule",
     inbound: EMPTY_INBOUND,
     mailbox: EMPTY_MAILBOX,
     fanOut: FAN_OUT_DEFAULT,
     escalation: [],
+    model: null,
   };
 }
 
@@ -289,6 +314,7 @@ function blank(p: BlankPresets = { zone: browserTimeZone() }): Values {
     whenKind: p.whenKind ?? "repeats",
     once: defaultOnce(p.zone),
     endsOn: "",
+    boardDate: defaultBoardDate(p.zone),
     schedule: defaultSchedule(p.zone),
     // A reminder is the person's own (their DM); a fixed agent's kind is applied once the bots load (`withBotKind`).
     target: reminder || p.agentId ? { ...EMPTY_TARGET, kind: "dm" } : EMPTY_TARGET,
@@ -298,6 +324,7 @@ function blank(p: BlankPresets = { zone: browserTimeZone() }): Values {
     mailbox: EMPTY_MAILBOX,
     fanOut: FAN_OUT_DEFAULT,
     escalation: [],
+    model: null,
   };
 }
 
@@ -321,6 +348,16 @@ function targetOf(t: TargetValue): AutomationTarget | null {
 }
 
 /**
+ * The target a save sends (07.24 D-17, D-27, D-34): Before a date's board (no column) for every bot kind and action, a
+ * reminder's person, else the chosen Deliver to. Null while a field it needs is missing.
+ */
+function formTargetOf(v: Values, reminder: boolean): AutomationTarget | null {
+  if (v.triggerKind === "schedule" && v.whenKind === "board_date") return boardDateTargetOf(v.boardDate);
+  if (reminder) return { kind: "dm" };
+  return targetOf(v.target);
+}
+
+/**
  * The target's names for the editor's copy (`#orders`, the board column `Backlog`): from the bot's target options, else
  * from the stored label (`#orders`, `Fleet · Backlog`, `Thread in #orders`) while they load or for a read-only viewer.
  */
@@ -337,19 +374,25 @@ export function targetNamesOf(
   return { conversation, column };
 }
 
-/** The form values `triggerOf` reads. */
+/** The form values `triggerOf` reads (`boardDate` only for Before a date). */
 export type TriggerValues = Pick<
   Values,
   "triggerKind" | "whenKind" | "once" | "schedule" | "endsOn" | "mailbox"
->;
+> & { boardDate?: BoardDateValue | undefined };
 
 /**
- * The trigger a save sends (07.24 D-13, D-14): Once → `{ kind: "once", runAt, timeZone }`; Repeats → the 07.6
- * `{ cron, timeZone }` (no `kind`), plus `endsOn` only when an end day is set, so an untouched form sends what it sent
- * before this phase. Null while a field it needs is missing.
+ * The trigger a save sends (07.24 D-13, D-14, D-17): Once → `{ kind: "once", runAt, timeZone }`; Before a date → the
+ * `BoardDateSchedule`, with `endsOn` when set (its board travels as the target, `boardDateTargetOf`); Repeats → the
+ * 07.6 `{ cron, timeZone }` (no `kind`), plus `endsOn` only when an end day is set, so an untouched form sends what it
+ * sent before this phase. Null while a field it needs is missing.
  */
 export function triggerOf(v: TriggerValues): AutomationTriggerInput | null {
   if (v.triggerKind === "schedule") {
+    if (v.whenKind === "board_date") {
+      const schedule = v.boardDate ? boardDateScheduleOf(v.boardDate) : null;
+      if (!schedule) return null;
+      return { kind: "schedule", schedule: v.endsOn ? { ...schedule, endsOn: v.endsOn } : schedule };
+    }
     if (v.whenKind === "once") {
       return v.once.date && v.once.time
         ? {
@@ -371,12 +414,14 @@ export function triggerOf(v: TriggerValues): AutomationTriggerInput | null {
   return mailbox ? { kind: "mail", mailbox } : null;
 }
 
-/** The editor's sections, in order (UI-SPEC § 8.1). Plan 07.24-38 adds Model and the Before a date lines. */
+/** The editor's sections, in order (UI-SPEC § 8.1, § 8.2). */
 export type EditorSection =
   | "action"
   | "basics"
   | "when"
   | "deliver"
+  | "board_date_line"
+  | "model"
   | "fan_out"
   | "escalation"
   | "run_as"
@@ -384,9 +429,13 @@ export type EditorSection =
   | "limits";
 
 /**
- * Which sections the editor shows (07.24 D-16, UI-SPEC § 8.1): Action first for a personal agent only (a reminder is a
- * per-person notice); a reminder then shows Basics, When and "Only you get this reminder, in Notices." and hides Deliver
- * to, For each new item, When it needs people, Runs as and Limits. Every other automation keeps its 07.23 sections.
+ * Which sections the editor shows (07.24 D-16, D-17, D-34, UI-SPEC § 8.1, § 8.2): Action first for a personal agent
+ * only (a reminder is a per-person notice); a reminder then shows Basics, When and "Only you get this reminder, in
+ * Notices." and hides Deliver to, For each new item, When it needs people, Runs as and Limits. Before a date replaces
+ * Deliver to with one line (`boardDateLineOf`) and opens nothing per item (its cards are the items). Model (D-15,
+ * D-24) follows Deliver to only while the server offers it (`modelPerAutomation`) and only where the API takes a model:
+ * a personal agent's scheduled run into its chats (a new chat each run; 400 `model_needs_new_chat` anywhere else, so
+ * team bots, reminders and Before a date never show it). Every other automation keeps its 07.23 sections.
  */
 export function editorSectionsOf(i: {
   action: AutomationActionKind;
@@ -394,6 +443,8 @@ export function editorSectionsOf(i: {
   triggerKind: AutomationTriggerKind;
   whenKind: WhenKindValue;
   targetKind?: string | undefined;
+  /** `GET /automations/options`' `modelPerAutomation` (absent = off). */
+  modelPerAutomation?: boolean | undefined;
 }): EditorSection[] {
   const sections: EditorSection[] = [];
   if (i.personal && i.action !== "digest") sections.push("action");
@@ -402,13 +453,47 @@ export function editorSectionsOf(i: {
     sections.push("reminder_line");
     return sections;
   }
-  sections.push("deliver");
-  if (fanOutAllowed({ actionKind: i.action, triggerKind: i.triggerKind, targetKind: i.targetKind ?? "" })) {
+  const boardDate = i.triggerKind === "schedule" && i.whenKind === "board_date";
+  sections.push(boardDate ? "board_date_line" : "deliver");
+  if (modelAllowed({ ...i, boardDate })) sections.push("model");
+  if (
+    !boardDate &&
+    fanOutAllowed({ actionKind: i.action, triggerKind: i.triggerKind, targetKind: i.targetKind ?? "" })
+  ) {
     sections.push("fan_out");
   }
   if (i.action === "agent_turn") sections.push("escalation");
   sections.push("run_as", "limits");
   return sections;
+}
+
+/** Where the API takes a model of its own (D-24): a personal agent's scheduled run into its chats, while on. */
+function modelAllowed(i: {
+  action: AutomationActionKind;
+  personal: boolean;
+  triggerKind: AutomationTriggerKind;
+  targetKind?: string | undefined;
+  boardDate: boolean;
+  modelPerAutomation?: boolean | undefined;
+}): boolean {
+  return (
+    i.modelPerAutomation === true &&
+    i.action === "agent_turn" &&
+    i.personal &&
+    i.triggerKind === "schedule" &&
+    !i.boardDate &&
+    i.targetKind === "dm"
+  );
+}
+
+/**
+ * The line that replaces Deliver to with Before a date (D-17, D-34): a team bot runs in each card's thread; a personal
+ * agent opens a new chat with its owner per card (the board is only the source, it never posts there). A reminder has
+ * none: its preview already says it reminds the person once for each card.
+ */
+export function boardDateLineOf(i: { personal: boolean; action: AutomationActionKind }): string | null {
+  if (i.action !== "agent_turn") return null;
+  return i.personal ? "Each card opens a new chat with you." : "Each run posts in the card's thread.";
 }
 
 /** What `createRequestOf` builds a create body from: the validated trigger, target and limits, and the form's words. */
@@ -428,19 +513,25 @@ export interface CreateRequestInput {
   escalation?: EscalationTarget[] | undefined;
   personal: boolean;
   dmDelivery: AutomationDmDelivery;
+  /** 07.24 (D-15, D-24): the form's model; null or absent = the agent's. */
+  model?: AutomationModel | null | undefined;
+  /** `GET /automations/options`' `modelPerAutomation`: without it no body carries a model. */
+  modelPerAutomation?: boolean | undefined;
 }
 
 /**
  * The create body (`POST /automations`). An agent run sends the same keys in the same conditions as before 07.24 (a
  * team bot's untouched schedule form is the 07.23 body, key for key). A reminder (D-16) sends `actionKind` and its
- * trimmed note (when there is one), the person's DM and its schedule, and never instructions, a delivery choice,
- * fan-out, people to mention or a model: it starts no agent run. The API re-validates every field.
+ * trimmed note (when there is one), the person's DM (or, before a date, the board whose cards it reminds of) and its
+ * schedule, and never instructions, a delivery choice, fan-out, people to mention or a model: it starts no agent run.
+ * The API re-validates every field.
  */
 export function createRequestOf(i: CreateRequestInput): CreateAutomationRequest {
   const name = i.name.trim();
   const fromApproval = i.fromApprovalId ? { fromApprovalId: i.fromApprovalId } : {};
   if (i.action === "reminder") {
     const note = i.reminderNote.trim();
+    const boardDate = i.trigger.kind === "schedule" && i.trigger.schedule.kind === "board_date";
     return {
       name,
       agentId: i.agentId,
@@ -448,7 +539,7 @@ export function createRequestOf(i: CreateRequestInput): CreateAutomationRequest 
       actionKind: "reminder",
       ...(note ? { reminderNote: note } : {}),
       trigger: i.trigger,
-      target: { kind: "dm" },
+      target: boardDate && i.target.kind === "board" ? i.target : { kind: "dm" },
       maxRunsPerDay: i.maxRunsPerDay,
       ...fromApproval,
     };
@@ -475,6 +566,21 @@ export function createRequestOf(i: CreateRequestInput): CreateAutomationRequest 
     stored: null,
   });
   if (dmDelivery) body.dmDelivery = dmDelivery;
+  // A model of its own only where the API takes one (D-24); its run then opens a new chat each time.
+  if (
+    i.model &&
+    modelAllowed({
+      action: "agent_turn",
+      personal: i.personal,
+      triggerKind: i.trigger.kind,
+      targetKind: i.target.kind,
+      boardDate: i.trigger.kind === "schedule" && i.trigger.schedule.kind === "board_date",
+      modelPerAutomation: i.modelPerAutomation,
+    })
+  ) {
+    body.model = { provider: i.model.provider, modelId: i.model.modelId };
+    body.dmDelivery = "new_chat";
+  }
   return body;
 }
 
@@ -627,20 +733,37 @@ export function AutomationEditorSheet({
   const action: AutomationActionKind = automation ? automation.actionKind : values.action;
   const agentTurn = action === "agent_turn";
   const reminder = action === "reminder";
-  // "For each new item" shows only where the API allows fan-out (PD-05); the API still decides.
-  const fanOutOn = fanOutAllowed({
-    actionKind: action,
-    triggerKind: values.triggerKind,
-    targetKind: values.target.kind,
-  });
+  const boardDateWhen = values.triggerKind === "schedule" && values.whenKind === "board_date";
+  // "For each new item" shows only where the API allows fan-out (PD-05; never before a date: its cards are the items).
+  const fanOutOn =
+    !boardDateWhen &&
+    fanOutAllowed({
+      actionKind: action,
+      triggerKind: values.triggerKind,
+      targetKind: values.target.kind,
+    });
+  // D-24: the server says whether a model per automation ships (the 07.24-05 spike); without it Model never renders.
+  const modelPerAutomation = options.data?.modelPerAutomation === true;
   const sections = editorSectionsOf({
     action,
     personal: !!bot?.personal,
     triggerKind: values.triggerKind,
     whenKind: values.whenKind,
     targetKind: values.target.kind,
+    modelPerAutomation,
   });
   const has = (s: EditorSection) => sections.includes(s);
+  const catalog = useModels().data?.models;
+  const agentRow = agents?.find((x) => x.id === values.agentId);
+  const botModel = agentRow ? { provider: agentRow.modelProvider, modelId: agentRow.modelId } : null;
+  const formModel = has("model") ? values.model : null;
+  const modelState = modelFieldStateOf({
+    model: formModel,
+    targetKind: values.target.kind,
+    whenKind: values.whenKind,
+    catalog,
+    personal: !!bot?.personal,
+  });
   const targetOptions = useTargetOptions(open && !readonly && values.agentId ? values.agentId : null);
   const names = targetNamesOf(values.target, targetOptions.data?.conversations);
 
@@ -679,8 +802,21 @@ export function AutomationEditorSheet({
       agentId,
       target,
       dmDelivery,
+      // Another bot lists other boards (a team bot only those it is a member of): Before a date re-picks its board.
+      boardDate: { ...values.boardDate, boardId: "", fieldKey: "" },
       ...(next && !next.personal ? { action: "agent_turn" as const } : {}),
     });
+  }
+
+  /** A model of its own on a DM forces a new chat each run (D-24); back to the agent's model keeps the choice. */
+  function pickModel(model: AutomationModel | null) {
+    set(model && values.target.kind === "dm" ? { model, dmDelivery: "new_chat" } : { model });
+  }
+
+  /** Leaving Before a date, a personal agent's form goes back to its chats (its board was only the source, D-34). */
+  function pickWhenKind(whenKind: WhenKindValue) {
+    const back = bot?.personal && whenKind !== "board_date" && values.target.kind !== "dm";
+    set(back ? { whenKind, target: { ...EMPTY_TARGET, kind: "dm" } } : { whenKind });
   }
 
   /** Remind me is always a schedule to the person (D-16); the other sections keep their values for Have the agent do it. */
@@ -726,9 +862,16 @@ export function AutomationEditorSheet({
         e.instructions = "Keep them under 4000 characters";
     }
     const s: ScheduleErrors = {};
+    const boardDate = values.triggerKind === "schedule" && values.whenKind === "board_date";
     if (values.triggerKind === "schedule" && values.whenKind === "once") {
       const oe = onceErrors(values.once, new Date());
       if (Object.keys(oe).length > 0) e.once = oe;
+    } else if (boardDate) {
+      const be = boardDateErrors(values.boardDate);
+      if (Object.keys(be).length > 0) e.boardDate = be;
+      const zone = values.boardDate.timeZone;
+      const ends = endsOnError(values.endsOn, isKnownTimeZone(zone) ? localDateOf(new Date(), zone) : null);
+      if (ends) e.endsOn = ends;
     } else if (values.triggerKind === "schedule") {
       const v = values.schedule;
       if (v.preset === "weekly" && v.days.length === 0) s.days = "Pick at least one day";
@@ -755,14 +898,16 @@ export function AutomationEditorSheet({
       if (Object.keys(me).length > 0) e.mailbox = me;
     }
     const t: TargetErrors = {};
-    // A reminder is the person's own: their DM, whatever the hidden Deliver to holds (D-16).
-    const target: AutomationTarget | null = reminder ? { kind: "dm" } : targetOf(values.target);
-    if (!target) {
+    // A reminder is the person's own: their DM, whatever the hidden Deliver to holds (D-16); before a date, the board.
+    const target = formTargetOf(values, reminder);
+    if (!target && !boardDate) {
       if (!values.target.conversationId)
         t.conversation = values.target.kind === "board" ? "Pick a board" : "Pick a channel";
       else t.column = "Pick a column";
       e.target = t;
     }
+    // A saved model the organization removed: saving needs another choice (UI-SPEC § 8.3).
+    if (modelState.error) e.model = modelState.error;
     const raw = values.maxRunsPerDay.trim();
     const typed = Number(raw);
     const runsOk = /^\d+$/.test(raw) && typed >= 1 && typed <= maxRuns;
@@ -849,6 +994,8 @@ export function AutomationEditorSheet({
           escalation: ok.escalation,
           personal: !!bot?.personal,
           dmDelivery: values.dmDelivery,
+          model: formModel,
+          modelPerAutomation,
         });
         const res = await save.mutateAsync({ body });
         // A webhook's secret leaves the mutation cache at once (07.6-18): it lives only in this sheet's state.
@@ -892,14 +1039,21 @@ export function AutomationEditorSheet({
         values.whenKind !== initial.whenKind ||
         (values.whenKind === "once"
           ? !same(values.once, initial.once)
-          : !same(values.schedule, initial.schedule) || values.endsOn !== initial.endsOn);
+          : values.whenKind === "board_date"
+            ? !same(values.boardDate, initial.boardDate) || values.endsOn !== initial.endsOn
+            : !same(values.schedule, initial.schedule) || values.endsOn !== initial.endsOn);
       if (
         values.triggerKind !== initial.triggerKind ||
         (values.triggerKind === "schedule" && scheduleChanged) ||
         (values.triggerKind === "mail" && !same(values.mailbox, initial.mailbox))
       )
         body.trigger = ok.trigger;
-      if (!same(values.target, initial.target) || body.agentId) body.target = ok.target;
+      if (
+        !same(formTargetOf(values, reminder), formTargetOf(initial, reminder)) ||
+        (!reminder && !boardDateWhen && !same(values.target, initial.target)) ||
+        body.agentId
+      )
+        body.target = ok.target;
       if (ok.trigger.kind === "schedule") {
         if (initial.triggerKind !== "schedule") body.inbound = null;
       } else if (body.trigger || body.target || !same(values.inbound, initial.inbound)) {
@@ -916,6 +1070,8 @@ export function AutomationEditorSheet({
         stored: { dmDelivery: initial.dmDelivery, retargeted: !!body.agentId || !!body.target },
       });
       if (dmDelivery) body.dmDelivery = dmDelivery;
+      // D-24: only while the server offers it; null goes back to the agent's model (also when Model no longer applies).
+      if (modelPerAutomation && !same(formModel, initial.model)) body.model = formModel;
       const res = await save.mutateAsync({ id: automation.id, body });
       if (res.webhookSecret) save.reset();
       setLastSave(res);
@@ -953,6 +1109,20 @@ export function AutomationEditorSheet({
       }
       if (isApiError(err, 400) && err.code === "ends_before_first_run") {
         setErrors({ endsOn: automationErrorText(err, errorCtx()) });
+        return;
+      }
+      // 07.24 (D-15, D-17): a removed model, an unreadable board or an unknown date field, under their field.
+      if (isApiError(err, 400) && err.code === "model_not_allowed" && has("model")) {
+        // Model shows only for a personal agent, so the sentence names the agent's model.
+        setErrors({ model: automationErrorText(err, errorCtx()) });
+        return;
+      }
+      if (isApiError(err, 400) && err.code === "board_not_readable" && boardDateWhen) {
+        setErrors({ boardDate: { board: automationErrorText(err, errorCtx()) } });
+        return;
+      }
+      if (isApiError(err, 400) && err.code === "board_date_field_unknown" && boardDateWhen) {
+        setErrors({ boardDate: { field: automationErrorText(err, errorCtx()) } });
         return;
       }
       setFormError(automationErrorText(err, errorCtx()));
@@ -1016,8 +1186,12 @@ export function AutomationEditorSheet({
   const ownerName = automation?.runAs.displayName ?? me?.name ?? "";
   const dailyLimit = values.agentId ? options.data?.botDailyLimit[values.agentId] : undefined;
   const runsRaw = values.maxRunsPerDay.trim();
-  const expectedTurns =
-    /^\d+$/.test(runsRaw) && Number(runsRaw) >= 1
+  const expectedTurns = boardDateWhen
+    ? // Before a date runs once a day on up to BOARD_DATE_CARDS_PER_RUN cards, one turn each (a reminder starts none).
+      agentTurn
+      ? BOARD_DATE_CARDS_PER_RUN
+      : null
+    : /^\d+$/.test(runsRaw) && Number(runsRaw) >= 1
       ? expectedTurnsPerDay({
           schedule: values.triggerKind === "schedule" ? values.schedule : null,
           maxRunsPerDay: Number(runsRaw),
@@ -1301,7 +1475,7 @@ export function AutomationEditorSheet({
                       botName,
                       dropSecret: () => setLastSave((s) => (s ? { automation: s.automation } : s)),
                       whenKind: values.whenKind,
-                      setWhenKind: (whenKind) => set({ whenKind }),
+                      setWhenKind: pickWhenKind,
                       once: values.once,
                       setOnce: (once) => set({ once }),
                       onceErrors: errors.once ?? {},
@@ -1309,6 +1483,11 @@ export function AutomationEditorSheet({
                       setEndsOn: (endsOn) => set({ endsOn }),
                       endsOnError: errors.endsOn,
                       reminder,
+                      boardDate: values.boardDate,
+                      setBoardDate: (boardDate) => set({ boardDate }),
+                      boardDateErrors: errors.boardDate ?? {},
+                      agentId: readonly ? null : values.agentId || null,
+                      personal: !!bot?.personal,
                     }}
                     canWebhook={options.data?.canWebhook ?? false}
                     lastSave={lastSave}
@@ -1319,6 +1498,12 @@ export function AutomationEditorSheet({
                 {has("reminder_line") ? (
                   <p className="text-[13px] text-muted-foreground" data-testid="automation-reminder-line">
                     Only you get this reminder, in Notices.
+                  </p>
+                ) : null}
+
+                {has("board_date_line") && boardDateLineOf({ personal: !!bot?.personal, action }) ? (
+                  <p className="text-[13px] text-muted-foreground" data-testid="automation-board-date-line">
+                    {boardDateLineOf({ personal: !!bot?.personal, action })}
                   </p>
                 ) : null}
 
@@ -1337,8 +1522,24 @@ export function AutomationEditorSheet({
                         ? {
                             dmDelivery: values.dmDelivery,
                             onDmDeliveryChange: (dmDelivery: AutomationDmDelivery) => set({ dmDelivery }),
+                            forcedNewChat: modelState.forcedNewChat,
                           }
                         : {})}
+                    />
+                  </SheetSection>
+                ) : null}
+
+                {has("model") ? (
+                  <SheetSection title="Model">
+                    <ModelField
+                      value={values.model}
+                      onChange={pickModel}
+                      bot={{ personal: !!bot?.personal, model: botModel }}
+                      saved={initial.model}
+                      targetKind={values.target.kind}
+                      whenKind={values.whenKind}
+                      error={errors.model}
+                      disabled={readonly}
                     />
                   </SheetSection>
                 ) : null}

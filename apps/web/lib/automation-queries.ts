@@ -648,7 +648,7 @@ export function runReasonSentence(
       return "Sent without the AI summary: it couldn't be written.";
     // 07.24 (D-15, D-17; UI-SPEC § 7.3 reason line).
     case "model_not_allowed":
-      return "Its model is no longer allowed. Edit it to pick another.";
+      return "Last run skipped: its model is no longer allowed. Edit it to pick another.";
     case "board_not_readable":
       return `You can no longer read ${ctx.conversation}.`;
   }
@@ -806,6 +806,18 @@ export function automationErrorText(
       return "Reminders are only for your personal agent.";
     case "automation_ended":
       return "This automation has ended. Create a new one.";
+    // 07.24 (D-15, D-24; UI-SPEC § 8.3): the editor shows `model_not_allowed` under the Model field.
+    case "model_not_allowed":
+      return "Pick another model or use the agent's model.";
+    case "model_needs_new_chat":
+      return "A model of its own needs its own chat. Choose A new chat each run, or use the agent's model.";
+    case "model_per_automation_off":
+      return "This workspace doesn't offer a model per automation. Use the agent's model.";
+    // 07.24 (D-17): the editor shows these under Before a date's fields.
+    case "board_not_readable":
+      return "You can't read that board. Pick a board you can open.";
+    case "board_date_field_unknown":
+      return "That board has no such date field. Pick one of its date fields.";
     default:
       return "Couldn't save the automation. Try again.";
   }
@@ -821,9 +833,13 @@ export interface AutomationDraftDefaults {
   /** 07.24 (D-16, D-19): a proposed reminder opens as Remind me, with its note. */
   action: "agent_turn" | "reminder";
   reminderNote: string;
-  /** 07.24 (D-13, D-14): a proposed run-once opens on Once; a repeating one on Repeats with its end day ("" = none). */
-  whenKind: "once" | "repeats";
+  /**
+   * 07.24 (D-13, D-14, D-17): a proposed run-once opens on Once; a date trigger on Before a date with its board and
+   * field; a repeating one on Repeats with its end day ("" = none).
+   */
+  whenKind: "once" | "repeats" | "board_date";
   once: { date: string; time: string; timeZone: string } | null;
+  boardDate: { boardId: string; fieldKey: string; offsetDays: string; time: string; timeZone: string } | null;
   endsOn: string;
   schedule: ScheduleValue;
   target: {
@@ -873,13 +889,23 @@ export function automationDraftOf(detail: ApprovalDetail): Exclude<AutomationDra
       instructions: d.instructions,
       action: d.actionKind === "reminder" ? "reminder" : "agent_turn",
       reminderNote: d.reminderNote ?? "",
-      whenKind: s.kind === "once" ? "once" : "repeats",
+      whenKind: s.kind === "once" ? "once" : s.kind === "board_date" ? "board_date" : "repeats",
       once:
         s.kind === "once"
           ? { date: s.runAt.slice(0, 10), time: s.runAt.slice(11, 16), timeZone: s.timeZone }
           : null,
+      // A date draft names its board as the target (D-27); the form keeps it with the field and the offset.
+      boardDate:
+        s.kind === "board_date"
+          ? {
+              boardId: "conversationId" in t ? t.conversationId : "",
+              fieldKey: s.fieldKey,
+              offsetDays: String(s.offsetDays),
+              time: s.time,
+              timeZone: s.timeZone,
+            }
+          : null,
       endsOn: s.kind !== "once" ? (s.endsOn ?? "") : "",
-      // A date draft opens on the default schedule until plan 07.24-38 adds Before a date.
       schedule: isCronSchedule(s) ? cronToSchedule(s.cron, s.timeZone) : defaultSchedule(s.timeZone),
       target: {
         kind: t.kind,

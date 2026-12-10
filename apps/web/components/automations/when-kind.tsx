@@ -1,20 +1,22 @@
 "use client";
 
-import { CalendarCheck, Repeat } from "lucide-react";
+import { CalendarCheck, CalendarDays, Repeat } from "lucide-react";
 import { useId } from "react";
 import { cn } from "@/lib/utils";
 
-/** How a schedule runs (07.24 D-13, D-14; UI-SPEC § 8.2). Plan 07.24-38 adds `board_date` (Before a date). */
-export type WhenKindValue = "once" | "repeats";
+/** How a schedule runs (07.24 D-13, D-14, D-17; UI-SPEC § 8.2): once, repeating, or N days before a board's date. */
+export type WhenKindValue = "once" | "repeats" | "board_date";
 
 const KINDS = [
   { value: "once", label: "Once", icon: CalendarCheck },
   { value: "repeats", label: "Repeats", icon: Repeat },
+  { value: "board_date", label: "Before a date", icon: CalendarDays },
 ] as const;
 
 /**
- * Once · Repeats (UI-SPEC § 8.2) in the segmented look: a native radio group, so arrows move between the options and
- * the checked one is announced. Under the Schedule card for every schedule automation, team bots included.
+ * Once · Repeats · Before a date (UI-SPEC § 8.2) in the segmented look: a native radio group, so arrows move between
+ * the options and the checked one is announced. Under the Schedule card for every schedule automation, team bots
+ * included.
  */
 export function WhenKind({
   value,
