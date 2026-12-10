@@ -1,6 +1,7 @@
 import {
   type ApprovalDetail,
   type ApprovalSummary,
+  type Device,
   type InboxItem,
   type InboxList,
   type InboxPointer,
@@ -17,6 +18,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { ApiRequestError, api } from "@/lib/api";
 import { approvalKeys, useDecideApproval } from "@/lib/approval-queries";
 import { inboxKeys } from "@/lib/inbox-queries";
+import { wzKeys } from "@/lib/workzone-queries";
 import { ApprovalItem } from "./approval-item";
 import {
   type CopyContext,
@@ -326,6 +328,32 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
         `<p[^>]*id="${reasonId}"[^>]*>MacBook Pro is offline. You can start it when the device is back.</p>`,
       ),
     );
+  });
+
+  it("a Work Zone item's device chip reads the live device, as Start's reason does (07.24-40)", () => {
+    // The list was read while the device was online; it went offline since (live `useDevices`): the chip must not
+    // keep saying Online beside "is offline".
+    const stale = workZone(3, null);
+    const live = (status: "online" | "offline") =>
+      ({ id: id(701), name: "MacBook Pro", status, revokedAt: null, runtimes: [] }) as unknown as Device;
+    const offline = render({ data: list([stale.entry]) }, (qc) => {
+      stale.seed(qc);
+      qc.setQueryData(wzKeys.devices, { devices: [live("offline")] });
+    });
+    expect(offline).toContain("MacBook Pro is offline.");
+    expect(offline).toContain("MacBook Pro · Offline");
+    expect(offline).not.toContain("MacBook Pro · Online");
+
+    // And back: a device the list read offline that is online now reads Online.
+    const back = workZone(4, "device_offline");
+    const online = render({ data: list([back.entry]) }, (qc) => {
+      back.seed(qc);
+      qc.setQueryData(wzKeys.devices, { devices: [live("online")] });
+    });
+    expect(online).toContain("MacBook Pro · Online");
+    // Without a live list (not loaded) the chip keeps the server's word.
+    const plain = render({ data: list([back.entry]) }, back.seed);
+    expect(plain).toContain("MacBook Pro · Offline");
   });
 
   it("HR and unknown kinds the server marks open offer only Open", () => {
