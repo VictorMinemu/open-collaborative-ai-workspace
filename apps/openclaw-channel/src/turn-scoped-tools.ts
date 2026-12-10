@@ -72,6 +72,17 @@ export const CONVERSATION_OPEN_TOOL = "ocw_conversation_open";
  */
 export const CHAT_OPEN_TOOL = "ocw_chat_open";
 /**
+ * 07.24 (D-10, D-31): `ocw_ask`, offered by 07.24-08 on every bot turn with a human (team bots too: the person asked is
+ * always the turn's human, decided by the API); never in `GET /cell`. Same value as the mirror's `ASK_TOOL`
+ * (agent-channel-protocol.ts), declared here without imports for the gate's sets.
+ */
+export const ASK_TOOL = "ocw_ask";
+/**
+ * 07.24 (D-05, D-31): `ocw_notice`, offered by 07.24-14 only on a personal bot's turns run for its owner; never in
+ * `GET /cell`. Same value as the mirror's `NOTICE_TOOL` (agent-channel-protocol.ts), declared here without imports.
+ */
+export const NOTICE_TOOL = "ocw_notice";
+/**
  * 07.17.1.1.2 (D-02, PD-07): the bot's own long-task tools. The API offers all three on a turn that may start a task
  * (a person's mention, reply mode, a Work Zone wake or an automation item, outside AI chats, with "Allow long tasks"
  * on) and continue and finish on its task's own turns; never in `GET /cell`. Same values as the mirror's
