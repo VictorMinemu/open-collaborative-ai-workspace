@@ -12,6 +12,7 @@ import {
   AgentCardRoute,
   AgentCellStatus,
   AgentChannelRuntimeReport,
+  ASK_LIMITS,
   AuthCapabilities,
   AvatarRef,
   AWAY_AFTER_IDLE_MS,
@@ -24,6 +25,7 @@ import {
   CreatePersonalBotRequest,
   CreatePersonalBotResponse,
   CreateUnitRequest,
+  composeNoticeTitle,
   DeviceToServerFrame,
   DmList,
   DmSummary,
@@ -32,14 +34,19 @@ import {
   extractMentionHandles,
   HrClockUpdatedEvent,
   IanaTimeZone,
+  INBOX_LIMIT,
   Invitation,
   isAgentCardRoute,
   isPresenceTopic,
   MENTION_KINDS,
   MemberDetailList,
+  MeResponse,
   Message,
   MoveUnitRequest,
   NOTIFICATION_KIND_RANK,
+  NoticeCreatedEvent,
+  NoticesClearedEvent,
+  NoticeUpdatedEvent,
   NotificationKind,
   onlyRelativePaths,
   PasswordResetLink,
@@ -49,6 +56,7 @@ import {
   PRESENCE_TOPIC_PREFIXES,
   PresenceState,
   parseTopic,
+  QuestionUpdatedEvent,
   RelativePath,
   RenameUnitRequest,
   RequestPasswordResetRequest,
@@ -61,6 +69,7 @@ import {
   SessionTitlePayload,
   StatusEmoji,
   StatusText,
+  TimeZoneUpdate,
   TurnActivityEvent,
   UnitMemberParams,
   UpdateMemberRoleRequest,
@@ -1081,5 +1090,69 @@ describe("Phase 07.6 realtime event types (07.6-01)", () => {
     expect(EventTypes.workProjectUpdated).toBe("work_project.updated");
     const values = Object.values(EventTypes);
     expect(new Set(values).size).toBe(values.length);
+  });
+});
+
+describe("Phase 07.24 time zone, notice and question events (07.24-01, D-09, D-18, D-32, D-33)", () => {
+  const noticeId = "6f1c3b8e-2d4a-4b7c-9e1f-0a2b3c4d5e6f";
+
+  it("the four 07.24 events carry no title, body or text field", () => {
+    expect(EventTypes.noticeCreated).toBe("notice.created");
+    expect(EventTypes.noticeUpdated).toBe("notice.updated");
+    expect(EventTypes.noticesCleared).toBe("notices.cleared");
+    expect(EventTypes.questionUpdated).toBe("question.updated");
+    for (const values of [Object.values(EventTypes), Object.values(EphemeralTypes)]) {
+      expect(new Set(values).size).toBe(values.length);
+    }
+    expect(Object.values(EphemeralTypes)).not.toContain("notice.created");
+    const shapes = {
+      created: NoticeCreatedEvent,
+      updated: NoticeUpdatedEvent,
+      cleared: NoticesClearedEvent,
+      question: QuestionUpdatedEvent,
+    };
+    for (const schema of Object.values(shapes)) {
+      const keys = Object.keys(schema.shape);
+      for (const forbidden of ["title", "body", "text", "question", "answer", "label"]) {
+        expect(keys).not.toContain(forbidden);
+      }
+    }
+    const valid = {
+      created: { noticeId, kind: "agent.notice", silent: false },
+      updated: { noticeId, state: "seen" },
+      cleared: { count: 3 },
+      question: { questionId: noticeId, state: "expired" },
+    };
+    for (const [name, schema] of Object.entries(shapes)) {
+      const payload = valid[name as keyof typeof valid];
+      expect(schema.safeParse(payload).success).toBe(true);
+      expect(schema.safeParse({ ...payload, title: "Note from Nova" }).success).toBe(false);
+    }
+  });
+
+  it("MeResponse carries the person's zone: a known IANA zone, null, or absent from older servers", () => {
+    const me = {
+      user: { id, name: "Ana", email: "ana@example.com", image: null },
+      organization: { id, name: "Acme", slug: "acme", role: "standard" },
+      sessionId: "s1",
+    };
+    expect(MeResponse.parse({ ...me, timeZone: "Europe/Madrid" }).timeZone).toBe("Europe/Madrid");
+    expect(MeResponse.parse({ ...me, timeZone: null }).timeZone).toBeNull();
+    expect(MeResponse.parse(me).timeZone).toBeUndefined();
+    expect(MeResponse.safeParse({ ...me, timeZone: "Mars/Base" }).success).toBe(false);
+    expect(MeResponse.safeParse({ ...me, timeZone: "+02:00" }).success).toBe(false);
+  });
+
+  it("TimeZoneUpdate takes one known zone and nothing else", () => {
+    expect(TimeZoneUpdate.parse({ timeZone: "America/New_York" })).toEqual({ timeZone: "America/New_York" });
+    expect(TimeZoneUpdate.safeParse({ timeZone: "Mars/Base" }).success).toBe(false);
+    expect(TimeZoneUpdate.safeParse({ timeZone: null }).success).toBe(false);
+    expect(TimeZoneUpdate.safeParse({ timeZone: "UTC", userId: id }).success).toBe(false);
+  });
+
+  it("exports the notice, question and inbox contracts from the package index", () => {
+    expect(composeNoticeTitle("agent.notice", { agent: "Nova" })).toBe("Note from Nova");
+    expect(ASK_LIMITS.optionsMax).toBe(6);
+    expect(INBOX_LIMIT).toBe(100);
   });
 });
