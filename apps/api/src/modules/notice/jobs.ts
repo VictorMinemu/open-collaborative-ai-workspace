@@ -2,6 +2,7 @@ import { EventTypes, type NoticeUpdatedEvent } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { JobData } from "../../lib/jobs";
+import { runDigestSweep } from "./digest";
 
 /**
  * The `notice.unsnooze` worker (D-07, T-0724-22-T): a snoozed notice comes back at its time. The job carries ids only
@@ -25,7 +26,15 @@ export async function runUnsnooze(
   });
 }
 
-/** Registers the notice module's workers; they run only where workers are on (`OCW_JOBS_WORKER`). */
-export function registerNoticeJobs(core: Pick<Core, "db" | "realtime" | "jobs">): void {
+/**
+ * Registers the notice module's workers and crons; they run only where workers are on (`OCW_JOBS_WORKER`). Every
+ * payload is ids only: the crons carry none at all (D-33).
+ * - `notice.digest` every 15 minutes: the daily summaries now due in each person's own zone (digest.ts).
+ */
+export function registerNoticeJobs(core: Pick<Core, "db" | "log" | "realtime" | "jobs" | "notices">): void {
   core.jobs.work("notice.unsnooze", (data) => runUnsnooze(core, data));
+  core.jobs.schedule("notice.digest", "*/15 * * * *");
+  core.jobs.work("notice.digest", async () => {
+    await runDigestSweep(core);
+  });
 }

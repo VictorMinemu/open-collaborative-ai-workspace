@@ -1,8 +1,18 @@
-import { type ComposableNoticeKind, composeNoticeTitle, NoticePreferences } from "@ocw/contracts";
+import {
+  type ComposableNoticeKind,
+  composeNoticeTitle,
+  NOTICE_LIMITS,
+  NoticeCount,
+  NoticeList,
+  NoticePreferences,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { JOB_QUEUES } from "../../lib/jobs";
 import type { TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { runDigestSweep } from "./digest";
+import { registerNoticeJobs } from "./jobs";
 
 /**
  * 07.24-29 (AGS2-02; D-07, D-08, D-09, D-33; T-0724-29-*): the person's control over her notices (mute a kind, a daily
@@ -263,5 +273,231 @@ describe("Sam's notice preferences (D-08, D-32)", () => {
       mutedKinds: [],
       timeZone: null,
     });
+  });
+});
+
+// ================================================================ Task 2
+
+/** `zone`'s wall clock `offsetMin` minutes from now, as `HH:MM`. */
+function clockIn(zone: string, offsetMin = 0): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: zone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(Date.now() + offsetMin * 60_000));
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "00";
+  return `${part("hour")}:${part("minute")}`;
+}
+
+/** Today's date (`YYYY-MM-DD`) in `zone`. */
+const dateIn = (zone: string) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+const minutesOf = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3));
+
+/**
+ * The digest's clock is PostgreSQL's `now()` in the person's zone, which a test cannot move: the cases "09:05 with the
+ * summary at 09:00" and "08:50" are a summary time five minutes behind and ten minutes ahead of her local clock. Madrid,
+ * unless Madrid is within 20 minutes of midnight (where "ahead" or "behind" would cross the date): then Tokyo.
+ */
+const ZONE = (() => {
+  const m = minutesOf(clockIn("Europe/Madrid"));
+  return m >= 20 && m < 23 * 60 + 40 ? "Europe/Madrid" : "Asia/Tokyo";
+})();
+
+const countOf = async (who: TestClient) =>
+  NoticeCount.parse(await ok(who.request("GET", "/api/v1/me/notices/count") as Promise<Res>)).unseen;
+
+const digestsOf = async (userId: string) =>
+  (
+    await s.su.query(
+      "select id, title, body, silent, source, agent_id, link_kind, dedupe_key, state from app.notices where user_id = $1 and kind = 'digest.daily' order by created_at",
+      [userId],
+    )
+  ).rows as Json[];
+
+const lastDigestOn = async (userId: string) =>
+  (
+    await s.su.query("select last_digest_on::text as d from app.person_preferences where user_id = $1", [
+      userId,
+    ])
+  ).rows[0]?.d as string | null | undefined;
+
+/** `n` silent-eligible agent notes for `userId`, oldest first, `minutes` apart (newest one minute ago). */
+async function notesFor(userId: string, titles: string[], organizationId = s.orgA): Promise<string[]> {
+  const ids: string[] = [];
+  for (const title of titles) {
+    const written = await writeFor(userId, "agent.notice", title, organizationId);
+    if (!written) throw new Error("the writer wrote nothing");
+    ids.push(written.id);
+  }
+  // Distinct instants, the last written the newest.
+  for (const [i, id] of ids.entries()) {
+    await s.su.query("update app.notices set created_at = now() - make_interval(mins => $2) where id = $1", [
+      id,
+      ids.length - i,
+    ]);
+  }
+  return ids;
+}
+
+describe("The daily summary gathers the quiet notices once a day at the person's time (D-08, D-33)", () => {
+  beforeAll(async () => {
+    await s.su.query("delete from app.notices where user_id = any($1)", [[s.samId, s.alexId]]);
+    await s.su.query("delete from app.notice_mutes where user_id = $1", [s.samId]);
+    await setZone(s.sam, ZONE);
+    await setZone(s.alex, ZONE);
+    await ok(putPrefs(s.sam, { digestEnabled: true, digestTime: clockIn(ZONE, 10) }));
+  });
+
+  it("with the summary on, digestible notices arrive silent (notice.created silent, not counted, still in Open); reminders still arrive live", async () => {
+    const before = await countOf(s.sam);
+    const ids = await notesFor(s.samId, ["Note one", "Note two", "Note three"]);
+    for (const id of ids) {
+      const ev = await s.su.query(
+        "select stream_id, payload from app.stream_events where type = 'notice.created' and payload->>'noticeId' = $1",
+        [id],
+      );
+      expect(ev.rows).toEqual([
+        { stream_id: `user:${s.samId}`, payload: { noticeId: id, kind: "agent.notice", silent: true } },
+      ]);
+    }
+    expect(await countOf(s.sam)).toBe(before);
+    const open = NoticeList.parse(
+      await ok(s.sam.request("GET", "/api/v1/me/notices?tab=open") as Promise<Res>),
+    );
+    expect(open.items.filter((n) => ids.includes(n.id)).every((n) => n.silent)).toBe(true);
+
+    const reminder = await writeFor(s.samId, "reminder", composeNoticeTitle("reminder", { name: "Call" }));
+    expect(reminder).toMatchObject({ silent: false });
+    expect(await countOf(s.sam)).toBe(before + 1);
+  });
+
+  it("before the summary time (08:50 for 09:00) the sweep writes nothing", async () => {
+    await runDigestSweep(core());
+    expect(await digestsOf(s.samId)).toEqual([]);
+    expect(await lastDigestOn(s.samId)).toBeNull();
+  });
+
+  it("after the time, one non-silent digest.daily 'Daily summary: 7 notices': five '• {title}' lines newest first, 'and 2 more', within 500 characters, only Sam's", async () => {
+    await s.su.query("delete from app.notices where user_id = $1", [s.samId]);
+    const long = (i: number) =>
+      `Note ${i} ${"y".repeat(NOTICE_LIMITS.titleMax)}`.slice(0, NOTICE_LIMITS.titleMax);
+    await notesFor(
+      s.samId,
+      [0, 1, 2, 3, 4, 5, 6].map((i) => long(i)),
+    );
+    await ok(putPrefs(s.alex, { digestEnabled: true, digestTime: clockIn(ZONE, -5) }));
+    await notesFor(s.alexId, ["Alex private 0", "Alex private 1"]);
+    await ok(putPrefs(s.sam, { digestTime: clockIn(ZONE, -5) }));
+    const before = await countOf(s.sam);
+
+    await runDigestSweep(core());
+
+    const [digest, ...more] = await digestsOf(s.samId);
+    expect(more).toEqual([]);
+    expect(digest).toMatchObject({
+      title: "Daily summary: 7 notices",
+      silent: false,
+      source: "system",
+      agent_id: null,
+      link_kind: null,
+      state: "open",
+      dedupe_key: `digest:${dateIn(ZONE)}`,
+    });
+    const body = digest?.body as string;
+    expect(body.length).toBeLessThanOrEqual(NOTICE_LIMITS.bodyMax);
+    const lines = body.split("\n");
+    expect(lines).toHaveLength(6);
+    [6, 5, 4, 3, 2].forEach((i, k) => {
+      expect(lines[k]?.startsWith(`• Note ${i} yyy`)).toBe(true);
+      expect(lines[k]?.endsWith("…")).toBe(true);
+    });
+    expect(lines[5]).toBe("and 2 more");
+    expect(body).not.toContain("Alex");
+    expect(await lastDigestOn(s.samId)).toBe(dateIn(ZONE));
+
+    // It is announced live on Sam's stream only, and counts as one new notice.
+    const ev = await s.su.query(
+      "select stream_id, payload from app.stream_events where type = 'notice.created' and payload->>'noticeId' = $1",
+      [digest?.id],
+    );
+    expect(ev.rows).toEqual([
+      {
+        stream_id: `user:${s.samId}`,
+        payload: { noticeId: digest?.id, kind: "digest.daily", silent: false },
+      },
+    ]);
+    expect(await countOf(s.sam)).toBe(before + 1);
+
+    // Alex's summary has only Alex's notices, newest first, and no "more" line.
+    const [alexDigest] = await digestsOf(s.alexId);
+    expect(alexDigest).toMatchObject({
+      title: "Daily summary: 2 notices",
+      body: "• Alex private 1\n• Alex private 0",
+    });
+  });
+
+  it("a second sweep the same local date writes nothing, even with new quiet notices", async () => {
+    await notesFor(s.samId, ["Later the same day"]);
+    await runDigestSweep(core());
+    expect(await digestsOf(s.samId)).toHaveLength(1);
+    expect(await lastDigestOn(s.samId)).toBe(dateIn(ZONE));
+  });
+
+  it("nothing quiet since the last summary → no summary, and the day is still recorded so the sweep stops asking", async () => {
+    // Víctor has no zone: UTC. His summary time is midnight, always past.
+    await ok(putPrefs(s.victor, { digestEnabled: true, digestTime: "00:00" }));
+    await runDigestSweep(core());
+    expect(await digestsOf(s.victorId)).toEqual([]);
+    expect(await lastDigestOn(s.victorId)).toBe(dateIn("UTC"));
+    await ok(putPrefs(s.victor, { digestEnabled: false }));
+  });
+
+  it("one quiet notice → 'Daily summary: 1 notice'; done ones and ones from before the window are left out", async () => {
+    // A fresh day for Sam: no summary yet, everything so far done, one quiet notice from 25 hours ago still open.
+    await s.su.query("delete from app.notices where user_id = $1 and kind = 'digest.daily'", [s.samId]);
+    await s.su.query("update app.person_preferences set last_digest_on = null where user_id = $1", [s.samId]);
+    await s.su.query("update app.notices set state = 'done', done_at = now() where user_id = $1", [s.samId]);
+    const [old] = await notesFor(s.samId, ["Too old"]);
+    await s.su.query("update app.notices set created_at = now() - interval '25 hours' where id = $1", [old]);
+    await notesFor(s.samId, ["Only one"]);
+
+    await runDigestSweep(core());
+
+    const [digest, ...more] = await digestsOf(s.samId);
+    expect(more).toEqual([]);
+    expect(digest).toMatchObject({ title: "Daily summary: 1 notice", body: "• Only one", silent: false });
+  });
+
+  it("the notice.digest cron runs every 15 minutes with an empty payload; its worker is the sweep (ids-only jobs, D-33)", async () => {
+    const schedules: [string, string][] = [];
+    const workers = new Map<string, (data: unknown) => Promise<void>>();
+    registerNoticeJobs({
+      ...core(),
+      jobs: {
+        ...core().jobs,
+        schedule: (queue: string, cron: string) => void schedules.push([queue, cron]),
+        work: (queue: string, handler: (data: unknown) => Promise<void>) => void workers.set(queue, handler),
+      } as unknown as ReturnType<typeof core>["jobs"],
+    });
+    expect(schedules).toEqual(expect.arrayContaining([["notice.digest", "*/15 * * * *"]]));
+    expect(workers.has("notice.digest")).toBe(true);
+    expect(JOB_QUEUES["notice.digest"].parse({})).toEqual({});
+    expect(() => JOB_QUEUES["notice.digest"].parse({ userId: s.samId })).toThrow();
+
+    // The worker is the sweep: Alex's next day, simulated by forgetting today's summary.
+    await s.su.query("delete from app.notices where user_id = $1 and kind = 'digest.daily'", [s.alexId]);
+    await s.su.query("update app.person_preferences set last_digest_on = null where user_id = $1", [
+      s.alexId,
+    ]);
+    await workers.get("notice.digest")?.({});
+    expect(await digestsOf(s.alexId)).toHaveLength(1);
   });
 });
