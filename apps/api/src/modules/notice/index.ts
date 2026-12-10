@@ -18,8 +18,9 @@ export function createNoticeModule(core: Core): ApiModule {
     register(app: App) {
       registerNoticeRoutes(app, core);
       registerNoticeJobs(core);
-      // TEST-ONLY (T-0724-29-E2): never mounted in development or production builds.
-      if (core.env.NODE_ENV === "test") registerNoticeTestRoutes(app, core);
+      // TEST-ONLY (T-0724-29-E2): mounted only where OCW_TEST_ROUTES is on (by default only under NODE_ENV=test; the e2e
+      // stack's development process turns it on; refused in production, 07.24-40/42).
+      if (core.env.OCW_TEST_ROUTES === "on") registerNoticeTestRoutes(app, core);
     },
   };
 }

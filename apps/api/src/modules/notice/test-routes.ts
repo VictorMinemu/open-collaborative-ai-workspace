@@ -23,8 +23,9 @@ function localDateIn(timeZone: string | null, now: Date): string {
 }
 
 /**
- * TEST-ONLY routes (registered only when NODE_ENV=test, T-0724-29-E2): let E2E specs (plan 42) see the daily summary
- * without waiting for the clock. Never mounted in development or production builds.
+ * TEST-ONLY routes (registered only when `OCW_TEST_ROUTES` is on: by default only when NODE_ENV=test, and on the e2e
+ * stack, which turns it on; refused in production, T-0724-29-E2, 07.24-42): let E2E specs (plan 42) see the daily
+ * summary without waiting for the clock. Never mounted in production.
  *
  * `POST /test/notices/digest-now`: composes the caller's own summary now, for her local date (her zone, else UTC),
  * whatever the time and whether her summary is on: the same `composeDigest` the sweep runs, as her, so it gathers only
