@@ -12,7 +12,7 @@ import {
   EventTypes,
 } from "@ocw/contracts";
 import { approvalRequests, messages, type Tx, tenantOf, withSavepoint } from "@ocw/db";
-import { and, desc, eq, inArray, isNull, lt, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { CardAction, LinkedCardInfo, LinkedCards } from "../../lib/chat-agent-bridge";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
@@ -95,6 +95,18 @@ export type ConsumeGrantResult =
         | "approval_action_changed";
     };
 
+/**
+ * 07.24 (D-02, D-03): a pending request the viewer may decide, for the viewer-wide approvals inbox. `decision` says
+ * whether the request can be decided in place (`inline`: the kind's own card decides it there) or only on its review
+ * (`open`). `cardMessageId` (the card that mirrors it, if any) stays inside the API: the inbox turns it into a pointer
+ * only for a viewer who reads that conversation (D-36), and never serializes it.
+ */
+export interface PendingApproval {
+  summary: ApprovalSummary;
+  decision: "inline" | "open";
+  cardMessageId: string | null;
+}
+
 export interface ApprovalService {
   register(kind: ApprovalKind): void;
   request(
@@ -128,6 +140,19 @@ export interface ApprovalService {
    */
   closeGone(tx: Tx, which: { ids: readonly string[] } | { requestedByAgentId: string }): Promise<string[]>;
   list(tx: Tx, viewerUserId: string, q: ApprovalListQuery): Promise<ApprovalList>;
+  /**
+   * 07.24 (D-02): the pending, unexpired requests of every registered kind the viewer may decide now (each kind's live
+   * `canDecide`, the same rule as `list` and `decide`; never the requester or a past decider), expiring soonest first,
+   * at most `limit` of them with their summary and decision mode; `total` counts every one of them. At most
+   * `TOTAL_SCAN_LIMIT` rows are read (past that, `total` is a lower bound). Read-only.
+   */
+  pendingForViewer(
+    tx: Tx,
+    viewerUserId: string,
+    opts: { limit: number },
+  ): Promise<{ items: PendingApproval[]; total: number }>;
+  /** 07.24 (D-01): how many requests `pendingForViewer` would count (the badge), without composing any of them. */
+  pendingCountForViewer(tx: Tx, viewerUserId: string): Promise<number>;
   /** The provider chat's card routes use through the bridge (registered by `createApprovalModule`). */
   linkedCards: LinkedCards;
 }
@@ -201,6 +226,17 @@ const LinkExtras = AgentCardApprovalLink.pick({
 const TOTAL_CAP = 100;
 /** How many pending rows one total may scan (a lower bound past it, like a short page with a cursor). */
 const TOTAL_SCAN_LIMIT = 1000;
+
+/**
+ * 07.24 (D-03): the kinds whose in-chat card decides with a yes or a no, so the inbox may decide them in place too.
+ * Every other kind (HR's, any later one) needs its own screen: the inbox only opens it.
+ */
+const INLINE_KINDS: ReadonlySet<string> = new Set([
+  "memory.write",
+  "tool.call",
+  "work_zone.start",
+  "automation.create",
+]);
 
 export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "chatAgent">): ApprovalService {
   const registry: ApprovalRegistry = createApprovalRegistry();
@@ -815,7 +851,92 @@ export function createApprovalService(core: Pick<Core, "audit" | "realtime" | "c
           : await pendingTotal(tx, viewerUserId, q.role, scope);
       return { items, nextCursor, total };
     },
+
+    pendingForViewer: (tx, viewerUserId, opts) => decidablePending(tx, viewerUserId, opts.limit),
+
+    async pendingCountForViewer(tx, viewerUserId) {
+      return (await decidablePending(tx, viewerUserId, 0)).total;
+    },
   };
+
+  /**
+   * The inbox scan (07.24, D-02): pending, unexpired rows of registered kinds in expiry order (then id), in batches,
+   * at most `TOTAL_SCAN_LIMIT` rows; a row counts only when its kind's live `canDecide` says the viewer decides it now.
+   * The first `limit` decidable rows are composed exactly as `list` composes them; the rest are only counted.
+   */
+  async function decidablePending(
+    tx: Tx,
+    viewerUserId: string,
+    limit: number,
+  ): Promise<{ items: PendingApproval[]; total: number }> {
+    const kinds = registry.kinds();
+    const items: PendingApproval[] = [];
+    let total = 0;
+    if (kinds.length === 0) return { items, total };
+    let dir: Directory | null = null;
+    let after: { expiresAt: string; id: string } | null = null;
+    let scanned = 0;
+    scan: while (scanned < TOTAL_SCAN_LIMIT) {
+      const batch = await tx
+        .select(withExpiry)
+        .from(approvalRequests)
+        .where(
+          and(
+            inArray(approvalRequests.kind, kinds),
+            eq(approvalRequests.status, "pending"),
+            sql`${approvalRequests.expiresAt} > now()`,
+            ...(after
+              ? [
+                  sql`(${approvalRequests.expiresAt}, ${approvalRequests.id}) > (${after.expiresAt}::timestamptz, ${after.id}::uuid)`,
+                ]
+              : []),
+          ),
+        )
+        .orderBy(asc(approvalRequests.expiresAt), asc(approvalRequests.id))
+        .limit(BATCH);
+      for (const r of batch) {
+        if (scanned === TOTAL_SCAN_LIMIT) break scan;
+        scanned += 1;
+        after = { expiresAt: r.row.expiresAt, id: r.row.id };
+        const row: Locked = { ...r.row, expired: r.expired };
+        const kind = registry.get(row.kind);
+        if (!kind) continue;
+        // The decider rule alone: a requester or a past decider who may not decide it now is not asked anything.
+        const { canDecide } = await visibility(tx, kind, row, viewerUserId);
+        if (!canDecide) continue;
+        total += 1;
+        if (items.length >= limit) continue;
+        dir ??= await loadDirectory(tx);
+        items.push({
+          summary: { ...summaryOf(row, dir, true), headline: await headlineOf(tx, kind, row, viewerUserId) },
+          decision: await decisionOf(tx, kind, row),
+          cardMessageId: row.cardMessageId,
+        });
+      }
+      if (batch.length < BATCH) break;
+    }
+    return { items, total };
+  }
+
+  /**
+   * D-03: whether the inbox may decide this request in place. Only a kind of `INLINE_KINDS`, and only when its card,
+   * composed for this row exactly as `postMirror` composes it, offers the in-card decision (`inlineDecision` not
+   * false: a tool call shown as a summary has none) and shows the exact action (the card route's own rule: a linked
+   * kind whose display is not `exact` is approved only on the review). Anything else, or a composition that fails,
+   * only opens (fail closed). Read-only: the hooks read the stored action and write nothing.
+   */
+  async function decisionOf(tx: Tx, kind: ApprovalKind, row: Locked): Promise<"inline" | "open"> {
+    if (!INLINE_KINDS.has(kind.kind) || !kind.card) return "open";
+    try {
+      const composed = await kind.card(tx, row);
+      if (composed.inlineDecision === false) return "open";
+      const link = await linkOf(tx, row);
+      const exact = link.display === "exact" || (link.display === undefined && link.kind === undefined);
+      return exact ? "inline" : "open";
+    } catch {
+      return "open";
+    }
+  }
 
   /**
    * How many pending (not expired) requests in `scope` the viewer would list in `role`, by the same live visibility

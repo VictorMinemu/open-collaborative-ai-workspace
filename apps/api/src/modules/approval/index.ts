@@ -20,6 +20,7 @@ export type {
   ApprovalService,
   ConsumeGrantResult,
   DecideInput,
+  PendingApproval,
   RequestApprovalInput,
 } from "./service";
 
