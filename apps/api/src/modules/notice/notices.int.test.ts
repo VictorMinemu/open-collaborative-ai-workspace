@@ -536,6 +536,33 @@ describe("the unseen count: open, unseen and not silent (D-05, D-08)", () => {
     expect(await unseenOf(s.victor)).toBe(0);
     expect(await unseenOf(s.eve)).toBe(0);
   });
+
+  it("Mark as new: open on a notice in Open forgets it was seen and counts it again; a move back from Done or Snoozed keeps it seen", async () => {
+    const start = await unseenOf(s.sam);
+    const [a, b, c] = (await writeFor(s.samId, 3)) as [string, string, string];
+    for (const n of [a, b, c]) await ok(patch(s.sam, n, { state: "seen" }));
+    expect(await unseenOf(s.sam)).toBe(start);
+
+    // Mark as new on a seen notice: unseen again, counted again.
+    const fresh = Notice.parse(await ok(patch(s.sam, a, { state: "open" })));
+    expect(fresh).toMatchObject({ id: a, state: "open", seenAt: null, doneAt: null, snoozedUntil: null });
+    expect((await noticeRow(a)).seen_at).toBeNull();
+    expect(await unseenOf(s.sam)).toBe(start + 1);
+
+    // Done, then Move back to Open: still seen (dimmed), not counted.
+    await ok(patch(s.sam, b, { state: "done" }));
+    const back = Notice.parse(await ok(patch(s.sam, b, { state: "open" })));
+    expect(back.seenAt).not.toBeNull();
+    // Mark as new on that dimmed open notice forgets it too.
+    expect(Notice.parse(await ok(patch(s.sam, b, { state: "open" }))).seenAt).toBeNull();
+
+    // Snoozed, then Unsnooze by hand: still seen.
+    const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    await ok(patch(s.sam, c, { state: "snoozed", snoozedUntil: until }));
+    expect(Notice.parse(await ok(patch(s.sam, c, { state: "open" }))).seenAt).not.toBeNull();
+
+    expect(await unseenOf(s.sam)).toBe(start + 2);
+  });
 });
 
 const refusalOf = (code: NoticeRefusal) => ({ ok: false, code, sentence: NOTICE_SENTENCES[code] });

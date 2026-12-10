@@ -2,10 +2,16 @@
 
 import {
   EventTypes,
+  isKnownTimeZone,
+  MutableNoticeKind,
+  NOTICE_KINDS,
   Notice,
   NoticeCount,
   NoticeCreatedEvent,
+  type NoticeKind,
   NoticeList,
+  type NoticeMuteRequest,
+  type NoticePreferences,
   type NoticeStateUpdate,
   NoticesClearedEvent,
   type NoticeTab,
@@ -22,11 +28,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { toast } from "sonner";
 import { api, isApiError } from "./api";
 import { permalinkPath } from "./permalink";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
+import { deviceTimeZone } from "./time-zone";
 
 /**
  * The person's notices on the web (07.24 D-05 … D-09, D-25; UI-SPEC § 1, § 6, R6). Everything reads the caller's own
@@ -40,6 +48,8 @@ export const noticeKeys = {
   tab: (tab: NoticeTab) => ["notices", tab] as const,
   count: ["notices", "count"] as const,
   one: (id: string) => ["notices", "one", id] as const,
+  /** The person's notice settings (`GET /me/notice-preferences`): outside `all`, so notice frames never refetch it. */
+  preferences: ["notice-preferences"] as const,
 };
 
 type NoticePages = InfiniteData<NoticeList, string | null>;
@@ -166,7 +176,14 @@ export function applyNoticeUpdate(n: Notice, update: NoticeStateUpdate, now: Dat
     case "snoozed":
       return { ...n, state: "snoozed", snoozedUntil: update.snoozedUntil, doneAt: null };
     default:
-      return { ...n, state: "open", doneAt: null, snoozedUntil: null };
+      // Mark as new (already in Open) forgets the seen time; a move back from Snoozed or Done keeps it.
+      return {
+        ...n,
+        state: "open",
+        seenAt: n.state === "open" || n.state === "seen" ? null : n.seenAt,
+        doneAt: null,
+        snoozedUntil: null,
+      };
   }
 }
 
@@ -233,8 +250,10 @@ export function restoreUpdate(previous: Notice, now: Date): NoticeStateUpdate {
 export interface NoticeUpdateInput {
   notice: Notice;
   update: NoticeStateUpdate;
-  /** An Undo: no "Moved to Done" toast of its own. */
+  /** An Undo: no "Moved to Done" or "Snoozed until" toast of its own. */
   undo?: boolean;
+  /** A snooze's return in the person's words ("11 Dec, 09:00"), for its "Snoozed until {when}" toast. */
+  when?: string;
 }
 
 type Snapshot = ReadonlyArray<readonly [readonly unknown[], unknown]>;
@@ -260,10 +279,11 @@ function moveInCache(qc: QueryClient, notice: Notice, next: Notice): void {
 }
 
 /**
- * `PATCH /me/notices/:id` for Seen, Done, Mark as new, Unsnooze and Move back to Open (D-07; UI-SPEC § 6.2), optimistic:
- * the row moves between the cached tabs and the count follows before the server answers; a failure restores every
- * cached list and the count and toasts the action's sentence (offline: the offline sentence, `noticeErrorText`). Done
- * toasts "Moved to Done" with Undo, which puts the notice back as it was. Every outcome refreshes the lists. The options
+ * `PATCH /me/notices/:id` for Seen, Done, Snooze, Mark as new, Unsnooze and Move back to Open (D-07; UI-SPEC § 6.2,
+ * § 6.3), optimistic: the row moves between the cached tabs and the count follows before the server answers; a failure
+ * restores every cached list and the count and toasts the action's sentence (offline: the offline sentence,
+ * `noticeErrorText`). Done toasts "Moved to Done" and a snooze "Snoozed until {when}", each with Undo, which puts the
+ * notice back as it was. Every outcome refreshes the lists. The options
  * live outside the hook so an Undo still runs after its row (and the component that asked) has left the page.
  */
 export function noticeMutationOptions(
@@ -284,9 +304,16 @@ export function noticeMutationOptions(
       for (const [key, data] of context?.snapshot ?? []) qc.setQueryData(key, data);
       toast.error(noticeErrorText(err, failureText(notice, update)));
     },
-    onSuccess: (saved, { notice, update, undo }) => {
-      if (update.state !== "done" || undo) return;
-      toast("Moved to Done", {
+    onSuccess: (saved, { notice, update, undo, when }) => {
+      if (undo) return;
+      const message =
+        update.state === "done"
+          ? "Moved to Done"
+          : update.state === "snoozed" && when
+            ? `Snoozed until ${when}`
+            : null;
+      if (!message) return;
+      toast(message, {
         action: {
           label: "Undo",
           onClick: () => {
@@ -310,6 +337,109 @@ export function noticeMutationOptions(
 export function useUpdateNotice() {
   const qc = useQueryClient();
   return useMutation(noticeMutationOptions(qc));
+}
+
+/** One snooze: the notice and the instant it comes back, with that instant in the person's words for the toast. */
+export interface SnoozeInput {
+  notice: Notice;
+  until: Date;
+  when: string;
+}
+
+/**
+ * Snooze (D-07; UI-SPEC § 6.3): `PATCH /me/notices/:id { state: "snoozed", snoozedUntil }`, optimistic like every notice
+ * action (the row leaves its tab for Snoozed at once, the count follows), "Snoozed until {when}" with Undo, and on
+ * failure the row comes back with "Couldn't snooze the notice. Try again." (or the offline sentence). The server checks
+ * the same bounds (after now, within `snoozeMaxDays`) and brings the notice back itself (`notice.unsnooze`).
+ */
+export function useSnoozeNotice() {
+  const update = useUpdateNotice();
+  const { mutate } = update;
+  const snooze = useCallback(
+    ({ notice, until, when }: SnoozeInput) =>
+      mutate({ notice, update: { state: "snoozed", snoozedUntil: until.toISOString() }, when }),
+    [mutate],
+  );
+  return { snooze, isPending: update.isPending };
+}
+
+// ---------------------------------------------------------------- mute (D-07; UI-SPEC § 6.4)
+
+/** `mutedKinds` of the cached settings with `kind` added or removed (only a mutable kind is ever listed). */
+function withMuted(prefs: NoticePreferences, kind: NoticeKind, muted: boolean): NoticePreferences {
+  const rest = prefs.mutedKinds.filter((k) => k !== kind);
+  const parsed = MutableNoticeKind.safeParse(kind);
+  return { ...prefs, mutedKinds: muted && parsed.success ? [...rest, parsed.data] : rest };
+}
+
+/**
+ * Mute a kind (D-07; UI-SPEC § 6.4): `POST /me/notice-mutes { kind }` (204). Optimistic on the cached notice settings
+ * when they are loaded; "You won't get “{label}” notices." with Undo (`unmuteNoticeKind`); on failure the settings come
+ * back and "Couldn't mute “{label}” notices. Try again." (or the offline sentence). Notices already here stay. The label
+ * is `NOTICE_KINDS[kind].label`, never composed. The server refuses a kind that can't be muted (409
+ * `notice_kind_not_mutable`) whatever the menu shows.
+ */
+export function useMuteNoticeKind() {
+  const qc = useQueryClient();
+  return useMutation<unknown, unknown, NoticeKind, { before: NoticePreferences | undefined }>({
+    mutationFn: (kind) => {
+      const body: NoticeMuteRequest = { kind };
+      return api.post("/api/v1/me/notice-mutes", { body });
+    },
+    onMutate: async (kind) => {
+      await qc.cancelQueries({ queryKey: noticeKeys.preferences });
+      const before = qc.getQueryData<NoticePreferences>(noticeKeys.preferences);
+      if (before) qc.setQueryData(noticeKeys.preferences, withMuted(before, kind, true));
+      return { before };
+    },
+    onError: (err, kind, context) => {
+      if (context?.before) qc.setQueryData(noticeKeys.preferences, context.before);
+      const label = NOTICE_KINDS[kind].label;
+      toast.error(noticeErrorText(err, `Couldn't mute “${label}” notices. Try again.`));
+    },
+    onSuccess: (_saved, kind) => {
+      toast(`You won't get “${NOTICE_KINDS[kind].label}” notices.`, {
+        action: {
+          label: "Undo",
+          // Its failure is told by unmuteNoticeKind itself.
+          onClick: () => void unmuteNoticeKind(qc, kind).catch(() => undefined),
+        },
+      });
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: noticeKeys.preferences }),
+  });
+}
+
+/**
+ * Unmute a kind (Mute's Undo; the settings sheet's Unmute wraps it): `DELETE /me/notice-mutes/:kind` (204), optimistic
+ * on the cached settings. A failure puts them back, toasts "Couldn't unmute “{label}”. Try again." (or the offline
+ * sentence) and rejects, so a caller can keep its own row; success toasts nothing here.
+ */
+export async function unmuteNoticeKind(qc: QueryClient, kind: NoticeKind): Promise<void> {
+  await qc.cancelQueries({ queryKey: noticeKeys.preferences });
+  const before = qc.getQueryData<NoticePreferences>(noticeKeys.preferences);
+  if (before) qc.setQueryData(noticeKeys.preferences, withMuted(before, kind, false));
+  try {
+    await api.del(`/api/v1/me/notice-mutes/${encodeURIComponent(kind)}`);
+  } catch (err) {
+    if (before) qc.setQueryData(noticeKeys.preferences, before);
+    toast.error(noticeErrorText(err, `Couldn't unmute “${NOTICE_KINDS[kind].label}”. Try again.`));
+    throw err;
+  } finally {
+    void qc.invalidateQueries({ queryKey: noticeKeys.preferences });
+  }
+}
+
+/**
+ * The person's zone for notice times (D-18; UI-SPEC § 10.3): the stored zone when this browser knows it, else the
+ * browser's, else UTC; and the browser's own zone, so a time of day can say whose clock it is.
+ */
+export function useNoticeZone(): { timeZone: string; browserZone: string | undefined } {
+  const me = useMe({ enabled: false });
+  const browserZone = deviceTimeZone() ?? undefined;
+  const stored = me.data?.timeZone;
+  const timeZone = stored && isKnownTimeZone(stored) ? stored : (browserZone ?? "UTC");
+  return { timeZone, browserZone };
 }
 
 /** The toast after a failed notice action: the offline sentence when the browser can't reach the server. */

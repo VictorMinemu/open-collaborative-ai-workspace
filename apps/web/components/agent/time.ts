@@ -201,6 +201,21 @@ export function noticeTime(
   return formatter(zone, at.year === today.year ? "dayMonth" : "dayMonthYear").format(instant);
 }
 
+/**
+ * When a snooze ends, in the person's zone: today "11:42"; another day its date and time ("11 Dec, 09:00"), so the
+ * hour it comes back is never hidden.
+ */
+export function untilText(
+  instant: Date,
+  opts: { timeZone: string; now: Date; browserZone?: string },
+): string {
+  const day = noticeTime(instant, opts);
+  const at = inPersonZone(instant, opts.timeZone);
+  const today = inPersonZone(opts.now, opts.timeZone);
+  if (at.year === today.year && at.month === today.month && at.day === today.day) return day;
+  return `${day}, ${String(at.hour).padStart(2, "0")}:${String(at.minute).padStart(2, "0")}`;
+}
+
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 const LOCAL_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;

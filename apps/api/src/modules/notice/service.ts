@@ -165,7 +165,8 @@ export async function countUnseen(tx: Tx, userId: string): Promise<NoticeCount> 
 
 /**
  * `PATCH /me/notices/:id` (D-07): Seen (stays in Open, dimmed: `seen_at` kept from the first time), Done (to the Done
- * tab, `done_at` now), Open (Move back from Snoozed or Done; `done_at` and `snoozed_until` cleared, `seen_at` kept) and
+ * tab, `done_at` now), Open (Mark as new on a notice already in Open: `seen_at` cleared, so it is unseen and counted
+ * again; Move back from Snoozed or Done: `done_at` and `snoozed_until` cleared, `seen_at` kept) and
  * Snoozed (to the Snoozed tab until `snoozedUntil`, `seen_at` kept). A snooze schedules one `notice.unsnooze` in the same
  * transaction, ids only, starting at that instant; a later re-snooze, Move back or Done leaves that job stale and
  * `app.unsnooze_notice` then changes nothing (plan 07). Anyone else's id is 404 and changes nothing (and queues
@@ -189,7 +190,13 @@ export async function updateState(
         }
       : update.state === "done"
         ? { state: "done" as const, doneAt: sql`coalesce(${notices.doneAt}, now())`, snoozedUntil: null }
-        : { state: "open" as const, doneAt: null, snoozedUntil: null };
+        : {
+            state: "open" as const,
+            // Mark as new (the notice is already in Open): forget it was seen. A move back from Snoozed or Done keeps it.
+            seenAt: sql`case when ${notices.state} in ('open', 'seen') then null else ${notices.seenAt} end`,
+            doneAt: null,
+            snoozedUntil: null,
+          };
   const [row] = await tx
     .update(notices)
     .set({ ...set, updatedAt: sql`now()` })

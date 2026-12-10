@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  type AgentColor,
-  type AgentList,
-  agentColorOf,
-  isKnownTimeZone,
-  type Notice,
-  type NoticeTab,
-} from "@ocw/contracts";
+import { type AgentColor, type AgentList, agentColorOf, type Notice, type NoticeTab } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlarmClock,
@@ -23,21 +16,24 @@ import {
   Workflow,
 } from "lucide-react";
 import Link from "next/link";
-import { type ComponentProps, type ReactNode, useId, useMemo, useRef } from "react";
+import { type ComponentProps, type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { useMinuteClock } from "@/components/chat/views/all-view";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { usePersonalAgents } from "@/lib/agent-queries";
 import { botKeys } from "@/lib/bots-queries";
 import { useChannels } from "@/lib/chat-queries";
-import { noticeHref, useUpdateNotice } from "@/lib/notice-queries";
-import { useMe } from "@/lib/queries";
-import { deviceTimeZone } from "@/lib/time-zone";
+import { noticeHref, useNoticeZone, useUpdateNotice } from "@/lib/notice-queries";
 import { cn } from "@/lib/utils";
 import { AgentColorDot } from "../agent-color-dot";
-import { inPersonZone, noticeTime } from "../time";
+import { noticeTime, untilText } from "../time";
+import { NoticeRowMenu, WIDE_ROW_QUERY } from "./notice-row-menu";
+import { SnoozeMenu } from "./snooze-menu";
+
+export { untilText };
 
 /** The security system kinds: an amber shield, never muted (UI-SPEC § 6.2, § 6.4). */
 const SECURITY_KINDS: ReadonlySet<Notice["kind"]> = new Set([
@@ -131,21 +127,6 @@ function fullTime(instant: Date, timeZone: string): string {
 }
 
 /**
- * When a snooze ends, in the person's zone: today "11:42"; another day its date and time ("11 Dec, 09:00"), so the
- * hour it comes back is never hidden.
- */
-export function untilText(
-  instant: Date,
-  opts: { timeZone: string; now: Date; browserZone?: string },
-): string {
-  const day = noticeTime(instant, opts);
-  const at = inPersonZone(instant, opts.timeZone);
-  const today = inPersonZone(opts.now, opts.timeZone);
-  if (at.year === today.year && at.month === today.month && at.day === today.day) return day;
-  return `${day}, ${String(at.hour).padStart(2, "0")}:${String(at.minute).padStart(2, "0")}`;
-}
-
-/**
  * Before a row leaves its tab: when focus is inside it, move focus to the next row's focus target (its title link, else
  * its main action), else the previous row's, else the selected tab (UI-SPEC Interaction Contract § Notices).
  */
@@ -160,6 +141,13 @@ function focusAfterLeave(article: HTMLElement | null): void {
     document.querySelector<HTMLElement>('[data-testid="notices-tabs"] [aria-selected="true"]');
   target?.focus();
 }
+
+/**
+ * Desktop row actions other than the main one appear on hover, focus within the row, or while their menu is open
+ * (UI-SPEC § 6.2); below 1024 the row's actions are always shown.
+ */
+const REVEAL =
+  "lg:opacity-0 lg:focus-visible:opacity-100 lg:group-focus-within/notice:opacity-100 lg:group-hover/notice:opacity-100 lg:data-popup-open:opacity-100";
 
 /** An icon action with its tooltip on desktop (the accessible name says the notice it acts on). */
 function IconAction({
@@ -181,8 +169,10 @@ function IconAction({
  * title; seen ones are dimmed. The title is a link when the notice leads somewhere (in-app paths from ids only); the
  * whole text area follows it and following it marks the notice seen. The body (agents, reminders and the daily summary
  * only) is plain text, never Markdown or HTML, clamped to two lines with Show more. The time is the person's. Actions
- * by tab: Open — Mark as seen (unseen only), Done; Snoozed — Unsnooze, Done; Done — Move back to Open. Each is
- * optimistic (`useUpdateNotice`). Plan 35 adds Snooze and More to the same action row.
+ * by tab, from 1024: Open — Mark as seen (unseen only), Snooze, Done, More; Snoozed — Unsnooze, Snooze, Done, More;
+ * Done — Move back to Open. Below 1024 the row keeps Done and More (44 × 44, plus Unsnooze on Snoozed rows) and More
+ * holds Open, Mark as seen / Mark as new and Snooze… (`NoticeRowMenu`, which also holds Mute everywhere). Each is
+ * optimistic (`useUpdateNotice`, `useSnoozeNotice`).
  */
 export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
   const titleId = `notice-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -190,11 +180,10 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
   const update = useUpdateNotice();
   const agent = useNoticeAgent(notice.agentId);
   const href = noticeHref(notice, useIsChannel());
-  const me = useMe({ enabled: false });
-  const browserZone = deviceTimeZone() ?? undefined;
-  const stored = me.data?.timeZone;
-  const timeZone = stored && isKnownTimeZone(stored) ? stored : (browserZone ?? "UTC");
+  const { timeZone, browserZone } = useNoticeZone();
   const now = new Date(useMinuteClock());
+  const [snoozing, setSnoozing] = useState(false);
+  const wide = useMediaQuery(WIDE_ROW_QUERY, true);
 
   const unseen = notice.state === "open" && notice.seenAt === null;
   const security = SECURITY_KINDS.has(notice.kind);
@@ -319,12 +308,12 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
         </time>
 
         <div className="relative z-10 col-span-2 col-start-2 row-start-2 flex items-center justify-end gap-1 lg:col-span-1 lg:col-start-3 lg:gap-0.5">
-          {tab === "open" && unseen ? (
+          {wide && tab === "open" && unseen ? (
             <IconAction
               tip="Mark as seen"
               data-testid="notice-seen"
               aria-label={`Mark ${notice.title} as seen`}
-              className="max-lg:size-11 lg:opacity-0 lg:focus-visible:opacity-100 lg:group-focus-within/notice:opacity-100 lg:group-hover/notice:opacity-100"
+              className={REVEAL}
               onClick={markSeen}
             >
               <Eye />
@@ -341,6 +330,29 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
             >
               Unsnooze
             </Button>
+          ) : null}
+          {tab !== "done" ? (
+            <SnoozeMenu
+              notice={notice}
+              open={snoozing}
+              onOpenChange={setSnoozing}
+              onSnoozed={() => focusAfterLeave(article.current)}
+              sheet={!wide}
+              trigger={
+                wide ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    title="Snooze"
+                    data-testid="notice-snooze"
+                    aria-label={`Snooze ${notice.title}`}
+                    className={REVEAL}
+                  >
+                    <AlarmClock />
+                  </Button>
+                ) : undefined
+              }
+            />
           ) : null}
           {tab === "done" ? (
             <IconAction
@@ -365,6 +377,15 @@ export function NoticeRow({ notice, tab }: { notice: Notice; tab: NoticeTab }) {
               <Check />
             </IconAction>
           )}
+          {tab !== "done" ? (
+            <NoticeRowMenu
+              notice={notice}
+              tab={tab}
+              href={href}
+              onSnooze={() => setSnoozing(true)}
+              className={REVEAL}
+            />
+          ) : null}
         </div>
       </article>
     </li>
