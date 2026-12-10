@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { ApprovalList, type ApprovalSummary, InboxList } from "@ocw/contracts";
+import { AgentCard, ApprovalList, type ApprovalSummary, BUILTIN_TOOLS, InboxList } from "@ocw/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { TestClient } from "../../testing";
+import type { FakeDevice } from "../../testing-device";
 import {
   approvalRow,
+  CELL_TOKEN,
   callFor,
   clearRequests,
   decideAs,
   type Fixture,
+  type Json,
   ok,
   requiredId,
   seedTurn,
@@ -15,6 +18,7 @@ import {
   startToolApprovalFixture,
   stopToolApprovalFixture,
 } from "../../testing-tool-approvals";
+import { CLAUDE_CATALOG, CODEX_CATALOG, connectWithProject, pairDevice } from "../../testing-workzone";
 import type { ApprovalKind } from "../approval";
 
 /**
@@ -31,6 +35,13 @@ import type { ApprovalKind } from "../approval";
 let f: Fixture;
 /** A private channel Sam and Keeper are in and Marta is not (D-36). */
 let legal: string;
+/** A public channel with Sam, Marta and Keeper: a request raised there shows a summary card (07.5 P-07). */
+let ops: string;
+/** Luis's paired device (he is a developer here), its project and his DM with Keeper: a Work Zone proposal for him. */
+let device: FakeDevice | undefined;
+let deviceId: string;
+let projectId: string;
+let luisDm: string;
 
 const inbox = async (as: TestClient) =>
   InboxList.parse(await ok(as.request("GET", "/api/v1/approvals-inbox")));
@@ -99,9 +110,76 @@ async function memoryProposal(): Promise<string> {
 }
 
 /** A pending `tool.call` request from a fresh turn of Keeper for Sam (his DM unless `turn` says where). */
-async function toolCall(turn: Parameters<typeof seedTurn>[1] = {}): Promise<string> {
-  return requiredId(await callFor(f, await seedTurn(f, turn), { text: `note ${randomUUID().slice(0, 6)}` }));
+async function toolCall(
+  turn: Parameters<typeof seedTurn>[1] = {},
+  args: Record<string, unknown> = { text: `note ${randomUUID().slice(0, 6)}` },
+): Promise<string> {
+  return requiredId(await callFor(f, await seedTurn(f, turn), args));
 }
+
+/** The fake cell's call to the Agent Channel API, as the plugin makes it. */
+async function cell(path: string, body: unknown): Promise<Json> {
+  const res = await fetch(`${f.stack.baseUrl}/agent-channel/v1${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${CELL_TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json()) as Json;
+  if (res.status !== 200) throw new Error(`${path}: ${res.status} ${JSON.stringify(json)}`);
+  return json;
+}
+
+/** A turn of Keeper that was offered `tool` (seeded turns are offered the Notes tool only). */
+async function turnWith(tool: string, turn: Parameters<typeof seedTurn>[1] = {}) {
+  const t = await seedTurn(f, turn);
+  await f.su.query("update app.agent_turns set tools = tools || $2::text[] where event_id = $1", [
+    t.eventId,
+    [tool],
+  ]);
+  return t;
+}
+
+/** Keeper proposes a weekly automation for Sam from his DM (`ocw_automation_propose`): Sam decides it. */
+async function automationProposal(): Promise<string> {
+  const t = await turnWith(BUILTIN_TOOLS.automationPropose);
+  const r = await cell("/automations/propose", {
+    eventId: t.eventId,
+    agentId: f.keeperId,
+    name: `Weekly notes ${randomUUID().slice(0, 4)}`,
+    instructions: "Every Friday, list this week's notes.",
+    schedule: { cron: "0 17 * * 5", timeZone: "Europe/Madrid" },
+    target: { kind: "here" },
+  });
+  return r.approvalId as string;
+}
+
+/** Keeper proposes a Work Zone session on Luis's device from Luis's DM (`ocw_start_work_zone`): Luis starts it. */
+async function workZoneProposal(): Promise<string> {
+  const t = await turnWith(BUILTIN_TOOLS.startWorkZone, {
+    conversationId: luisDm,
+    userId: f.luisId,
+    userClient: f.luis,
+  });
+  const r = await cell("/work-zone/proposals", {
+    eventId: t.eventId,
+    agentId: f.keeperId,
+    projectId,
+    deviceId,
+    prompt: "Fix the ledger rounding",
+  });
+  if (!r.approvalId) throw new Error(`work zone proposal refused: ${JSON.stringify(r)}`);
+  return r.approvalId as string;
+}
+
+/** The display of a request's card as its reader sees it (07.5 P-07: `exact`, `summary` or `review_only`). */
+async function displayOf(as: TestClient, approvalId: string): Promise<string | undefined> {
+  const card = AgentCard.parse(
+    await ok(as.request("GET", `/api/v1/cards/${(await approvalRow(f, approvalId)).card_message_id}`)),
+  );
+  return card.approval?.display;
+}
+
+const decisionOf = (list: InboxList, id: string) => approvalOf(list, id).decision;
 
 /** What `/approvals` lists, minus the where-raised fields the inbox drops for a pointer-less item (D-36). */
 function withoutOrigin(s: ApprovalSummary): ApprovalSummary {
@@ -128,9 +206,35 @@ beforeAll(async () => {
   ]) {
     await ok(f.victor.request("POST", `/api/v1/channels/${legal}/members`, member));
   }
+  ops = (await ok(f.victor.request("POST", "/api/v1/channels", { name: "ops" }))).id as string;
+  for (const member of [
+    { kind: "user", id: f.samId },
+    { kind: "user", id: f.martaId },
+    { kind: "agent", id: f.keeperId },
+  ]) {
+    await ok(f.victor.request("POST", `/api/v1/channels/${ops}/members`, member));
+  }
+  // Pairing a device is developer+ (ADR-0058): Luis is a developer in this file.
+  await f.su.query("update app.org_members set role = 'developer' where user_id = $1", [f.luisId]);
+  const paired = await pairDevice(f.stack, f.luis, "Luis's laptop");
+  deviceId = paired.deviceId;
+  ({ device, projectId } = await connectWithProject(f.stack, f.luis, paired.token, {
+    localId: "lp_ledger",
+    name: "ledger-api",
+  }));
+  device.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], false);
+  for (let i = 0; i < 100; i++) {
+    const r = await f.su.query("select runtime_catalog from app.devices where id = $1", [deviceId]);
+    if ((r.rows[0].runtime_catalog as unknown[]).length === 2) break;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  luisDm = (
+    await ok(f.luis.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: f.keeperId }] }))
+  ).id as string;
 }, 240_000);
 
 afterAll(async () => {
+  await device?.close().catch(() => {});
   await stopToolApprovalFixture(f);
 });
 
@@ -244,5 +348,116 @@ describe("tracer: Sam sees exactly the requests he decides (Task 1, D-01, D-02)"
     const listed = (await pendingAsDecider(f.marta)).items.find((s) => s.id === id);
     expect(listed?.headline?.origin).toEqual({ kind: "channel", name: "legal-private" });
     expect(listed?.headline?.context).toBe("# legal-private");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------- Task 2
+
+describe("order, cap and decision mode (Task 2, D-02, D-03, UI-SPEC § 3.1, § 3.3, § 3.5)", () => {
+  it("lists expiring soonest first", async () => {
+    const [inTwoHours, inTenMinutes, inThreeDays] = [
+      await testRequest("test.inbox", f.samId),
+      await testRequest("test.inbox", f.samId),
+      await testRequest("test.inbox", f.samId),
+    ];
+    for (const [id, interval] of [
+      [inTwoHours, "2 hours"],
+      [inTenMinutes, "10 minutes"],
+      [inThreeDays, "3 days"],
+    ] as const) {
+      await f.su.query("update app.approval_requests set expires_at = now() + $2::interval where id = $1", [
+        id,
+        interval,
+      ]);
+    }
+    expect(ids(await inbox(f.sam))).toEqual([inTenMinutes, inTwoHours, inThreeDays]);
+  });
+
+  it("returns at most 100 items while total is the real count (101), the latest expiry left out", async () => {
+    const created = await f.stack.built.core.db.withTenant(
+      { organizationId: f.orgA, userId: f.samId },
+      async (tx) => {
+        const out: string[] = [];
+        for (let i = 0; i < 101; i++) {
+          out.push(
+            (
+              await f.stack.built.approvals.request(tx, {
+                kind: "test.inbox",
+                resourceId: randomUUID(),
+                requestedByAgentId: null,
+                requestedForUserId: f.samId,
+                eventId: null,
+              })
+            ).id,
+          );
+        }
+        return out;
+      },
+    );
+    const last = created[17] as string;
+    await f.su.query(
+      "update app.approval_requests set expires_at = now() + interval '5 hours' where id = $1",
+      [last],
+    );
+    const sam = await inbox(f.sam);
+    expect(sam.items).toHaveLength(100);
+    expect(sam.total).toBe(101);
+    expect(ids(sam)).not.toContain(last);
+    expect(new Set(ids(sam))).toEqual(new Set(created.filter((id) => id !== last)));
+    // The badge's count is the same rule without composing anything.
+    const count = await f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: f.samId }, (tx) =>
+      f.stack.built.approvals.pendingCountForViewer(tx, f.samId),
+    );
+    expect(count).toBe(101);
+    expect((await inbox(f.dana)).total).toBe(0);
+  });
+
+  it("decides inline what the in-chat card decides in place, and only opens the rest", async () => {
+    await setRule(f, { mode: "always", approverKind: "requester" });
+    const memory = await memoryProposal();
+    const exact = await toolCall();
+    // A value with surrounding spaces is not shown as is: the card shows `review_only` and approves only on the review.
+    const reviewOnly = await toolCall({}, { text: "  padded note  " });
+    // Raised in #ops: the card shows a summary (no values), so it has no in-card decision.
+    const summary = await toolCall({ conversationId: ops, conversationKind: "channel" });
+    const automation = await automationProposal();
+    const hrStyle = await testRequest("hr.inbox_probe", f.samId);
+    const other = await testRequest("test.inbox", f.samId);
+    const workZone = await workZoneProposal();
+
+    expect(await displayOf(f.sam, exact)).toBe("exact");
+    expect(await displayOf(f.sam, reviewOnly)).toBe("review_only");
+    expect(await displayOf(f.sam, summary)).toBe("summary");
+
+    const sam = await inbox(f.sam);
+    expect(sam.total).toBe(7);
+    expect(decisionOf(sam, memory)).toBe("inline");
+    expect(decisionOf(sam, exact)).toBe("inline");
+    expect(decisionOf(sam, automation)).toBe("inline");
+    expect(decisionOf(sam, reviewOnly)).toBe("open");
+    expect(decisionOf(sam, summary)).toBe("open");
+    expect(decisionOf(sam, hrStyle)).toBe("open");
+    expect(decisionOf(sam, other)).toBe("open");
+
+    const luis = await inbox(f.luis);
+    expect(ids(luis)).toEqual([workZone]);
+    expect(decisionOf(luis, workZone)).toBe("inline");
+  });
+
+  it("has no pointer until plan 16: every item is pointer-less and drops where it was raised (D-36)", async () => {
+    await setRule(f, { mode: "always", approverKind: "requester" });
+    await toolCall({ conversationId: ops, conversationKind: "channel" });
+    await toolCall();
+    const sam = await inbox(f.sam);
+    expect(sam.items).toHaveLength(2);
+    expect(sam.byConversation).toEqual({});
+    for (const item of sam.items) {
+      expect(item.pointer).toBeNull();
+      if (item.type !== "approval") throw new Error("approval items only in this plan");
+      expect(item.approval.headline?.origin).toBeUndefined();
+      expect(item.approval.headline?.context).toBeNull();
+    }
+    expect(JSON.stringify(sam)).not.toContain(ops);
+    expect(JSON.stringify(sam)).not.toContain("# ops");
   });
 });
