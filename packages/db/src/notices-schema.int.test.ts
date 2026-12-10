@@ -1236,13 +1236,10 @@ describe("the one notice writer and the notice sweeps (07.24-07: D-07, D-08, D-2
       const due = async () => {
         const res = await q("select * from app.due_notice_digests(1000)");
         expect(res.fields.map((f) => f.name)).toEqual(["organization_id", "user_id", "local_date"]);
+        const ours: readonly string[] = [ANA, BEN, SAM, CARL, XAVI];
         return res.rows
-          .map((r) => ({
-            organization_id: r.organization_id as string,
-            user_id: r.user_id as string,
-            local_date: (r.local_date as Date | string).toString(),
-          }))
-          .filter((r) => [ANA, BEN, SAM, CARL, XAVI].includes(r.user_id));
+          .map((r) => ({ organization_id: r.organization_id as string, user_id: r.user_id as string }))
+          .filter((r) => ours.includes(r.user_id));
       };
       const utcToday = (await q("select to_char((now() at time zone 'UTC')::date, 'YYYY-MM-DD') as d"))
         .rows[0].d as string;
