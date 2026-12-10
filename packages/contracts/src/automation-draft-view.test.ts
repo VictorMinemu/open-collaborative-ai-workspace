@@ -42,6 +42,43 @@ describe("AutomationDraftView (07.6-12)", () => {
     ).toBe("dm");
   });
 
+  it("07.24: a once reminder draft carries its action, note and local schedule; a 07.6 draft is unchanged", () => {
+    const reminder = {
+      ...view,
+      draft: {
+        ...view.draft,
+        name: "Call the accountant",
+        instructions: "",
+        actionKind: "reminder",
+        reminderNote: "Bring the Q4 invoices.",
+        schedule: { kind: "once", runAt: "2026-12-16T09:00", timeZone: "Europe/Madrid" },
+        target: { kind: "dm", label: "Your first chat with Scout" },
+        maxRunsPerDay: 1,
+      },
+    };
+    const parsed = AutomationDraftView.parse(reminder).draft;
+    expect(parsed.schedule).toEqual({ kind: "once", runAt: "2026-12-16T09:00", timeZone: "Europe/Madrid" });
+    expect(parsed.actionKind).toBe("reminder");
+    expect(parsed.reminderNote).toBe("Bring the Q4 invoices.");
+    expect(ApprovalView.parse(reminder).type).toBe("automation_draft");
+    const old = AutomationDraftView.parse(view).draft;
+    expect(old.actionKind).toBeUndefined();
+    expect(old.reminderNote).toBeUndefined();
+    // An agent-turn draft still needs its instructions; free text is never a schedule.
+    expect(
+      AutomationDraftView.safeParse({ ...view, draft: { ...view.draft, instructions: "" } }).success,
+    ).toBe(false);
+    expect(
+      AutomationDraftView.safeParse({
+        ...reminder,
+        draft: {
+          ...reminder.draft,
+          schedule: { kind: "once", runAt: "tuesday 9", timeZone: "Europe/Madrid" },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
   it("refuses an unknown status and a draft without its schedule", () => {
     expect(
       AutomationDraftView.safeParse({ ...view, draft: { ...view.draft, status: "approved" } }).success,

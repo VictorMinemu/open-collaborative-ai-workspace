@@ -139,7 +139,7 @@ function targetValueOf(t: Automation["target"]): TargetValue {
   return {
     kind: t.kind,
     conversationId: "conversationId" in t ? t.conversationId : "",
-    columnId: t.kind === "board" ? t.columnId : "",
+    columnId: t.kind === "board" ? (t.columnId ?? "") : "",
     threadRootMessageId: t.kind === "thread" ? t.threadRootMessageId : "",
     label: t.label,
   };

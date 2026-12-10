@@ -11,14 +11,15 @@ import {
   AutomationRunList,
   type AutomationRunReason,
   type AutomationRunStatus,
-  AutomationSchedule,
   Automation as AutomationSchema,
   AutomationTargetOptions,
   type AutomationTargetView,
   type CreateAutomationRequest,
   CreateAutomationResponse,
+  CronSchedule,
   DigestTestResponse,
   EventTypes,
+  isCronSchedule,
   isKnownTimeZone,
   RunAutomationResponse,
   SchedulePreviewResponse,
@@ -148,7 +149,7 @@ export function useSchedulePreview(
 ): SchedulePreviewState {
   const settled = useDebounced(schedule ? `${schedule.cron}\u0000${schedule.timeZone}` : "", 400);
   const [cron = "", timeZone = ""] = settled.split("\u0000");
-  const shape = settled ? AutomationSchedule.safeParse({ cron, timeZone }) : null;
+  const shape = settled ? CronSchedule.safeParse({ cron, timeZone }) : null;
   const query = useQuery({
     queryKey: automationKeys.preview(cron, timeZone),
     queryFn: ({ signal }) =>
@@ -642,6 +643,11 @@ export function runReasonSentence(
       return "Sent without the AI summary: your AI chat limit was reached.";
     case "summary_failed":
       return "Sent without the AI summary: it couldn't be written.";
+    // 07.24 (D-15, D-17; UI-SPEC § 7.3 reason line).
+    case "model_not_allowed":
+      return "Its model is no longer allowed. Edit it to pick another.";
+    case "board_not_readable":
+      return `You can no longer read ${ctx.conversation}.`;
   }
 }
 
@@ -829,11 +835,14 @@ export function automationDraftOf(detail: ApprovalDetail): Exclude<AutomationDra
       name: d.name,
       agentId: d.agent.id,
       instructions: d.instructions,
-      schedule: cronToSchedule(d.schedule.cron, d.schedule.timeZone),
+      // 07.24: a run-once or date draft opens on the default schedule until plan 07.24-34 adds those editors.
+      schedule: isCronSchedule(d.schedule)
+        ? cronToSchedule(d.schedule.cron, d.schedule.timeZone)
+        : defaultSchedule(d.schedule.timeZone),
       target: {
         kind: t.kind,
         conversationId: "conversationId" in t ? t.conversationId : "",
-        columnId: t.kind === "board" ? t.columnId : "",
+        columnId: t.kind === "board" ? (t.columnId ?? "") : "",
         threadRootMessageId: t.kind === "thread" ? t.threadRootMessageId : "",
         label: t.label,
       },

@@ -232,12 +232,15 @@ export async function decideTarget(
   if (target.kind === "channel" && conv.layout !== "text") return { ok: false, code: "target_not_postable" };
   if (target.kind === "board") {
     if (conv.layout !== "board") return { ok: false, code: "target_not_postable" };
-    const [column] = await tx
-      .select({ id: boardColumns.id })
-      .from(boardColumns)
-      .where(and(eq(boardColumns.id, target.columnId), eq(boardColumns.conversationId, conv.id)))
-      .limit(1);
-    if (!column) return { ok: false, code: "target_not_postable" };
+    // 07.24 (D-27): a date trigger's board has no column (the service refuses one until plan 07.24-30 serves it).
+    if (target.columnId !== undefined) {
+      const [column] = await tx
+        .select({ id: boardColumns.id })
+        .from(boardColumns)
+        .where(and(eq(boardColumns.id, target.columnId), eq(boardColumns.conversationId, conv.id)))
+        .limit(1);
+      if (!column) return { ok: false, code: "target_not_postable" };
+    }
   }
   if (target.kind === "thread") {
     const [root] = await tx
