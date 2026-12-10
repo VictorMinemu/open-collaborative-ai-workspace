@@ -50,6 +50,7 @@ const TURN_ORIGIN_KINDS = [
   "work_session",
   "task",
   "chat_open",
+  "question_answer",
 ] as const;
 const TURN_ORIGIN_KINDS_SQL = sql.raw(`(${TURN_ORIGIN_KINDS.map((k) => `'${k}'`).join(",")})`);
 /** Phase 07.23 (D-08): the closed palette of agent colours, the eight keys of `@ocw/contracts` `AGENT_COLORS`. */
@@ -3597,6 +3598,7 @@ export const messageCards = appSchema.table(
         "browser",
         "task",
         "hr",
+        "question",
       ],
     }).notNull(),
     title: text("title").notNull(),
