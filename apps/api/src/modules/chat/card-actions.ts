@@ -10,10 +10,12 @@ import {
   AgentCardStatus,
   type AgentCardTaskLink,
   EventTypes,
+  Id,
   type Message,
   type PostMessageRequest,
   QuestionAnswerRequest,
   QuestionAnswerResponse,
+  QuestionState,
   type QuestionView,
 } from "@ocw/contracts";
 import { conversations, messageCardFollows, messageCards, messages, type Tx, tenantOf } from "@ocw/db";
@@ -939,6 +941,35 @@ export function registerCardActionRoutes(
         return { question: view, messageId: posted.id };
       }),
   );
+
+  /**
+   * TEST-ONLY (07.24-15, registered only when NODE_ENV=test, like `registerChatTestRoutes`): expires a question now,
+   * with the `question.expire` job's effects, so E2E specs need not wait 7 days. Still decided: a member of the
+   * organization (`org.read`), and only a question their tenant transaction sees (RLS: another organization's, or one in a conversation they cannot
+   * read, is 404). Never mounted in development or production builds.
+   */
+  if (core.env.NODE_ENV === "test") {
+    app.post(
+      "/test/questions/:id/expire",
+      {
+        ...user,
+        // Test-only, but still decided: any signed-in member of the organization (`org.read`), as the chat test routes.
+        preHandler: perms.requirePermission("org.read"),
+        schema: {
+          hide: true,
+          tags: ["test"],
+          params: z.object({ id: Id }),
+          response: { 200: z.object({ questionId: Id, state: QuestionState }) },
+        },
+      },
+      async (req) =>
+        core.db.withTenant(tenant(req), async (tx) => {
+          const state = await bridge?.questionCards()?.expire(tx, req.params.id);
+          if (!state) throw notFound("Question not found", "question_not_found");
+          return { questionId: req.params.id, state };
+        }),
+    );
+  }
 
   /**
    * One decision per card, decided by the server (the client only says approved or denied): the caller reads the

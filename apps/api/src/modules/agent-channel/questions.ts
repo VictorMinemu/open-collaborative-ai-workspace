@@ -6,15 +6,18 @@ import {
   ASK_SENTENCES,
   type AskRefusal,
   BUILTIN_TOOLS,
+  EventTypes,
   type QuestionState,
+  type QuestionUpdatedEvent,
   type QuestionView,
 } from "@ocw/contracts";
-import { agentQuestions, agents, agentTurns, type Tx } from "@ocw/db";
+import { agentQuestions, agents, agentTurns, type Tx, withSavepoint } from "@ocw/db";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import type { PendingQuestion, QuestionAnswerClaim, QuestionCards } from "../../lib/chat-agent-bridge";
 import { notFound } from "../../lib/errors";
-import { announceCardMessage } from "../chat";
+import type { JobData } from "../../lib/jobs";
+import { announceCardMessage, convTopic } from "../chat";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, liveTurn } from "./claim";
 import { postQuestionCard, updateQuestionCard } from "./question-card";
@@ -31,10 +34,12 @@ import { postQuestionCard, updateQuestionCard } from "./question-card";
  *   else 404 `unknown_turn`, recorded by `auditUnknownTurn`); a turn with nobody to ask is `no_human`.
  * - tx1, AS the turn's human: the live turn (stopped or unreadable = 404) → the tool on the turn (`not_in_turn`) → an
  *   enabled agent (`agent_off`) → under the conversation's ask lock: no open question of this agent on this turn
- *   (`question_open_in_turn`) → the claim (`ASK_FLAGS`; on a turn that read outside content `outsideContent`, D-31:
- *   asking is not acting) → the question row (`outside_content` = the turn's taint, D-35; expires in 7 days) → the
- *   platform card in the turn's place → the row points at its card → `agent.question.asked`. One transaction: no
- *   committed question lacks its card.
+ *   (`question_open_in_turn`), fewer than `ASK_LIMITS.openPerConversation` open questions in the conversation
+ *   (`question_cap`, 07.24-15) → the claim (`ASK_FLAGS`; on a turn that read outside content `outsideContent`, D-31:
+ *   asking is not acting) → the question row (`outside_content` = the turn's taint, D-35; expires in 7 days; the
+ *   per-turn unique index is the backstop, mapped to `question_open_in_turn`) → the platform card in the turn's place →
+ *   the row points at its card → `agent.question.asked` → its `question.expire` job, due at its expiry. One
+ *   transaction: no committed question lacks its card or its expiry.
  *
  * A refusal before the claim is a denied `agent_tool_calls` row (the turn is not counted) and its `bot.tool_call` audit;
  * every refusal answers 200 `{ ok: false, code, sentence }` with the fixed sentence. Ids and codes only in every record
@@ -76,6 +81,22 @@ export function askedAuditMetadata(p: {
   };
 }
 
+/** `agent.question.expired`'s metadata: ids only. */
+export function expiredAuditMetadata(p: { questionId: string; agentId: string }): Record<string, unknown> {
+  return { agentId: p.agentId, questionId: p.questionId };
+}
+
+/** The per-turn backstop index (`question_open_in_turn` raced past the conversation's ask lock). */
+const OPEN_PER_TURN_UQ = "agent_questions_open_per_turn_uq";
+
+/** True for the per-turn index's unique violation, direct or wrapped by Drizzle (whose message lists parameters). */
+function openPerTurnViolation(err: unknown): boolean {
+  const e = err as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+  const code = e?.code ?? e?.cause?.code;
+  const constraint = e?.constraint ?? e?.cause?.constraint;
+  return code === "23505" && constraint === OPEN_PER_TURN_UQ;
+}
+
 /** `agent.question.answer`'s metadata: ids and how it was answered only (never the label or the "Other…" text). */
 export function answerAuditMetadata(p: {
   questionId: string;
@@ -95,6 +116,8 @@ export function answerAuditMetadata(p: {
 
 export function registerQuestionRoutes(scope: App, core: Core): void {
   core.chatAgent.registerQuestionCards(createQuestionCards(core));
+  // D-11: a question nobody answered expires after 7 days (ids-only job; registered once, with this scope).
+  core.jobs.work("question.expire", (data) => runQuestionExpire(core, data));
 
   /** A refusal decided before the claim: recorded and audited, the turn not counted. */
   async function refuse(
@@ -188,6 +211,22 @@ export function registerQuestionRoutes(scope: App, core: Core): void {
             )
             .limit(1);
           if (open) return refuse(tx, { ...base, code: "question_open_in_turn" });
+          // D-31: at most `openPerConversation` open questions in the conversation, of any bot (open = not answered,
+          // not marked expired and not past its expiry; the job marks a past one later).
+          const [counted] = await tx
+            .select({ n: sql<number>`count(*)::int` })
+            .from(agentQuestions)
+            .where(
+              and(
+                eq(agentQuestions.conversationId, turn.conversationId),
+                isNull(agentQuestions.answeredAt),
+                isNull(agentQuestions.expiredAt),
+                gt(agentQuestions.expiresAt, sql`now()`),
+              ),
+            );
+          if ((counted?.n ?? 0) >= ASK_LIMITS.openPerConversation) {
+            return refuse(tx, { ...base, code: "question_cap" });
+          }
 
           // D-31, D-35: the turn's taint as it stands, under its row lock (a concurrent call of this turn that read
           // outside content either committed before, and is seen here, or waits until this one commits).
@@ -197,44 +236,60 @@ export function registerQuestionRoutes(scope: App, core: Core): void {
             .where(eq(agentTurns.eventId, turn.eventId))
             .for("update");
           const outsideContent = fresh?.tainted === true;
-          const claimed = await claimToolCall(tx, core, {
-            cell,
-            turn,
-            tool: ASK,
-            flags: ASK_FLAGS,
-            web: false,
-            sourceKind: "builtin",
-            sourceId: null,
-            target: null,
-            reason: null,
-            metadata,
-            // D-31: asking is allowed after outside content (the asked person decides); the audit says so.
-            ...(outsideContent ? { outsideContent: true } : {}),
-          });
-          if (!claimed.allowed) {
+          // The claim and the row in one savepoint: a per-turn unique violation (raced past the lock) undoes both and
+          // becomes the per-turn refusal, recorded uncounted like every refusal before the claim.
+          let claim: Awaited<ReturnType<typeof claimToolCall>>;
+          let row: { id: string; expiresAt: string } | undefined;
+          try {
+            ({ claim, row } = await withSavepoint(
+              tx,
+              async (sp) => {
+                const claimed = await claimToolCall(sp, core, {
+                  cell,
+                  turn,
+                  tool: ASK,
+                  flags: ASK_FLAGS,
+                  web: false,
+                  sourceKind: "builtin",
+                  sourceId: null,
+                  target: null,
+                  reason: null,
+                  metadata,
+                  // D-31: asking is allowed after outside content (the asked person decides); the audit says so.
+                  ...(outsideContent ? { outsideContent: true } : {}),
+                });
+                if (!claimed.allowed) return { claim: claimed, row: undefined };
+                // Write order (with plan 04's schema): the row without its card, the card, then the row points at it.
+                const [inserted] = await sp
+                  .insert(agentQuestions)
+                  .values({
+                    organizationId: turn.organizationId,
+                    agentId: turn.agentId,
+                    askedUserId: turn.userId,
+                    conversationId: turn.conversationId,
+                    eventId: turn.eventId,
+                    question: body.question,
+                    options: body.options,
+                    allowOther: body.allowOther === true,
+                    outsideContent,
+                    expiresAt: sql`now() + make_interval(days => ${ASK_LIMITS.expiryDays})`,
+                  })
+                  .returning({ id: agentQuestions.id, expiresAt: agentQuestions.expiresAt });
+                if (!inserted) throw new Error("agent_questions insert returned no row");
+                return { claim: claimed, row: inserted };
+              },
+              () => true,
+            ));
+          } catch (err) {
+            if (openPerTurnViolation(err)) return refuse(tx, { ...base, code: "question_open_in_turn" });
+            throw err;
+          }
+          if (!claim.allowed || !row) {
             // Stopped after `liveTurn` read it: the turn is gone for every route.
-            if (claimed.reason === "turn_stopped") return UNKNOWN;
+            if (!claim.allowed && claim.reason === "turn_stopped") return UNKNOWN;
             // The per-turn cap or a Work Zone session read: the tool is not for this turn any more.
             return refusal("not_in_turn");
           }
-
-          // Write order (with plan 04's schema): the row without its card, the card, then the row points at it.
-          const [row] = await tx
-            .insert(agentQuestions)
-            .values({
-              organizationId: turn.organizationId,
-              agentId: turn.agentId,
-              askedUserId: turn.userId,
-              conversationId: turn.conversationId,
-              eventId: turn.eventId,
-              question: body.question,
-              options: body.options,
-              allowOther: body.allowOther === true,
-              outsideContent,
-              expiresAt: sql`now() + make_interval(days => ${ASK_LIMITS.expiryDays})`,
-            })
-            .returning({ id: agentQuestions.id });
-          if (!row) throw new Error("agent_questions insert returned no row");
           const card = await postQuestionCard(
             tx,
             core,
@@ -274,6 +329,15 @@ export function registerQuestionRoutes(scope: App, core: Core): void {
               outsideContent,
             }),
           });
+          // D-11: the question expires after 7 days unless answered first (ids only; the job re-checks under the lock).
+          const expiry: JobData<"question.expire"> = {
+            organizationId: turn.organizationId,
+            questionId: row.id,
+          };
+          await core.jobs.sendInTx(tx, "question.expire", expiry, {
+            startAfter: new Date(row.expiresAt),
+            singletonKey: row.id,
+          });
           return { ok: true, questionId: row.id, cardMessageId: card.messageId };
         },
       );
@@ -281,6 +345,95 @@ export function registerQuestionRoutes(scope: App, core: Core): void {
       return out;
     },
   );
+}
+
+/** What one expiry attempt found: no such question here, already settled, not due yet, or expired now. */
+export type QuestionExpireOutcome =
+  | { kind: "missing" }
+  | { kind: "settled"; state: Exclude<QuestionState, "pending"> }
+  | { kind: "early"; expiresAt: string }
+  | { kind: "expired" };
+
+/**
+ * Phase 07.24 (D-11; 07.24-15): settles one unanswered question as expired, in the caller's tenant transaction (the job's
+ * user-less one, or a reader's for the test route; RLS hides another organization's question = `missing`). Under the
+ * question's row lock: an answered or already expired question changes nothing; with `now: false` (the job) a question
+ * whose expiry is still ahead changes nothing either (`early`: an early or replayed job). Otherwise `expired_at` is set,
+ * the card reads "No answer — expired" for every reader, the asked person's `user:` stream gets `question.updated`
+ * (ids and state only) and `agent.question.expired` is audited with ids only.
+ */
+export async function expireQuestion(
+  tx: Tx,
+  core: Core,
+  questionId: string,
+  opts: { now: boolean },
+): Promise<QuestionExpireOutcome> {
+  const [row] = await tx
+    .select({
+      id: agentQuestions.id,
+      agentId: agentQuestions.agentId,
+      askedUserId: agentQuestions.askedUserId,
+      conversationId: agentQuestions.conversationId,
+      answeredAt: agentQuestions.answeredAt,
+      expiredAt: agentQuestions.expiredAt,
+      expiresAt: agentQuestions.expiresAt,
+      due: sql<boolean>`${agentQuestions.expiresAt} <= now()`,
+    })
+    .from(agentQuestions)
+    .where(eq(agentQuestions.id, questionId))
+    .limit(1)
+    .for("update");
+  if (!row) return { kind: "missing" };
+  if (row.answeredAt) return { kind: "settled", state: "answered" };
+  if (row.expiredAt) return { kind: "settled", state: "expired" };
+  if (!opts.now && !row.due) return { kind: "early", expiresAt: row.expiresAt };
+  // Stream lock order of a post: the card's conversation, then the asked person's stream.
+  await core.realtime.lockStreams(tx, [convTopic(row.conversationId), `user:${row.askedUserId}`]);
+  await tx
+    .update(agentQuestions)
+    .set({ expiredAt: sql`now()` })
+    .where(
+      and(eq(agentQuestions.id, row.id), isNull(agentQuestions.answeredAt), isNull(agentQuestions.expiredAt)),
+    );
+  await updateQuestionCard(tx, core, row.id);
+  await emitQuestionUpdated(tx, core, { questionId: row.id, askedUserId: row.askedUserId, state: "expired" });
+  await core.audit.record(tx, {
+    action: "agent.question.expired",
+    actorKind: "system",
+    agentId: row.agentId,
+    resourceType: "agent_question",
+    resourceId: row.id,
+    result: "success",
+    metadata: expiredAuditMetadata({ questionId: row.id, agentId: row.agentId }),
+  });
+  return { kind: "expired" };
+}
+
+/**
+ * The `question.expire` job (D-11): in a user-less tenant transaction of the payload's organization, expires the
+ * question if it is still open and due. A job that runs before the question's expiry (a clock step, a replay) changes
+ * nothing and queues itself again at the expiry.
+ */
+export async function runQuestionExpire(core: Core, data: JobData<"question.expire">): Promise<void> {
+  await core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
+    const out = await expireQuestion(tx, core, data.questionId, { now: false });
+    if (out.kind === "early") {
+      await core.jobs.sendInTx(tx, "question.expire", data, {
+        startAfter: new Date(out.expiresAt),
+        singletonKey: data.questionId,
+      });
+    }
+  });
+}
+
+/** `question.updated` on the asked person's `user:` stream only: ids and state, never a question or an answer. */
+async function emitQuestionUpdated(
+  tx: Tx,
+  core: Core,
+  p: { questionId: string; askedUserId: string; state: QuestionState },
+): Promise<void> {
+  const payload: QuestionUpdatedEvent = { questionId: p.questionId, state: p.state };
+  await core.realtime.appendEvent(tx, `user:${p.askedUserId}`, EventTypes.questionUpdated, payload);
 }
 
 type QuestionRow = typeof agentQuestions.$inferSelect;
@@ -448,6 +601,14 @@ export function createQuestionCards(core: Core): QuestionCards {
           answer: row.answerOption === null ? "other" : "option",
         }),
       });
+    },
+
+    async expire(tx, questionId) {
+      // The test route's path (NODE_ENV=test only): the job's effects now, whatever the expiry says.
+      const out = await expireQuestion(tx, core, questionId, { now: true });
+      if (out.kind === "missing") return null;
+      if (out.kind === "settled") return out.state;
+      return "expired";
     },
 
     async pendingFor(tx, viewerId, { limit }): Promise<PendingQuestion[]> {

@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { ASK_FLAGS, ASK_LIMITS, ASK_SENTENCES, type AskRefusal, BUILTIN_TOOLS } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { buildApp } from "../../app";
 import { sha256Hex } from "../../lib/crypto";
+import { createEnvFileSecretStore } from "../../lib/secret-store";
 import type { TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { runQuestionExpire } from "./questions";
 
 /**
  * 07.24-08 (AGS2-03; D-10, D-11, D-12, D-31, D-35; T-0724-08-*): `POST /agent-channel/v1/questions` (`ocw_ask`) and the
@@ -656,6 +659,322 @@ describe("refusals re-decide every term at call time", () => {
   });
 });
 
+// ================================================================ 07.24-15 Task 2: caps, expiry, "Other…", D-35
+
+/** Ends every open question of `conversationId` (expired), so the per-conversation cap never couples two cases. */
+const closeOpen = (conversationId: string) =>
+  s.su.query(
+    "update app.agent_questions set expired_at = now() where conversation_id = $1 and answered_at is null and expired_at is null",
+    [conversationId],
+  );
+
+/** The `question.expire` jobs queued for `questionId`. */
+const expireJobs = async (questionId: string) =>
+  (
+    await s.su.query(
+      "select data, singleton_key, start_after, state from pgboss.job where name = 'question.expire' and data->>'questionId' = $1",
+      [questionId],
+    )
+  ).rows as Json[];
+
+/** The `question.updated` events about `questionId`, with the stream each landed on. */
+const questionEvents = async (questionId: string) =>
+  (
+    await s.su.query(
+      "select stream_id, payload from app.stream_events where type = 'question.updated' and payload->>'questionId' = $1 order by seq",
+      [questionId],
+    )
+  ).rows as Json[];
+
+const expiredAudits = async (questionId: string) =>
+  (
+    await s.su.query(
+      "select actor_kind, agent_id, resource_type, resource_id, result, metadata from app.audit_events where action = 'agent.question.expired' and resource_id = $1",
+      [questionId],
+    )
+  ).rows as Json[];
+
+describe("caps: 5 open questions per conversation, one per turn (D-10, D-31; 07.24-15)", () => {
+  it("a 6th open question in one conversation → refusal question_cap, no card, not counted; once one is answered a new ask succeeds", async () => {
+    await closeOpen(novaDm);
+    const asked: Json[] = [];
+    for (let i = 0; i < ASK_LIMITS.openPerConversation; i++) {
+      asked.push(await askOk(await turnIn(s.sam, novaDm, novaId), { question: `Cap question ${i + 1}?` }));
+    }
+    const sixth = await turnIn(s.sam, novaDm, novaId);
+    const before = (await turnRow(sixth.eventId)).tool_calls as number;
+    expect(await ok(ask(sixth, { question: "One too many?" }))).toEqual(refusalOf("question_cap"));
+    expect((await turnRow(sixth.eventId)).tool_calls).toBe(before);
+    expect(await toolCalls(sixth.eventId)).toEqual([{ decision: "denied", reason: "question_cap" }]);
+    expect(
+      (
+        await s.su.query("select count(*)::int as n from app.agent_questions where event_id = $1", [
+          sixth.eventId,
+        ])
+      ).rows[0].n,
+    ).toBe(0);
+
+    // A question of another conversation does not count here: Scout's question in Sam's DM with Scout still asks.
+    const elsewhere = await askOk(await turnIn(s.sam, s.samDm, s.scoutId), { question: "Elsewhere?" });
+    expect(elsewhere.ok).toBe(true);
+
+    await ok(answer(s.sam, (asked[0] as Json).cardMessageId, { option: 0 }));
+    const after = await askOk(sixth, { question: "Now there is room?" });
+    expect((await questionRow(after.questionId))?.event_id).toBe(sixth.eventId);
+    await closeOpen(novaDm);
+    await closeOpen(s.samDm);
+  });
+
+  it("a question past its expiry that the job has not marked yet no longer counts as open", async () => {
+    await closeOpen(novaDm);
+    const asked: Json[] = [];
+    for (let i = 0; i < ASK_LIMITS.openPerConversation; i++) {
+      asked.push(await askOk(await turnIn(s.sam, novaDm, novaId), { question: `Aging question ${i + 1}?` }));
+    }
+    await s.su.query(
+      "update app.agent_questions set expires_at = now() - interval '1 second' where id = $1",
+      [(asked[0] as Json).questionId],
+    );
+    expect((await askOk(await turnIn(s.sam, novaDm, novaId), { question: "Room again?" })).ok).toBe(true);
+    await closeOpen(novaDm);
+  });
+
+  it("a second ask in the same turn → question_open_in_turn while the first is open; after it is answered the same turn asks again", async () => {
+    await closeOpen(novaDm);
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    const first = await askOk(ev, { question: "First of the turn?" });
+    expect(await ok(ask(ev, { question: "Second of the turn?" }))).toEqual(
+      refusalOf("question_open_in_turn"),
+    );
+    await ok(answer(s.sam, first.cardMessageId, { option: 1 }));
+    const again = await askOk(ev, { question: "Second of the turn?" });
+    expect((await questionRow(again.questionId))?.event_id).toBe(ev.eventId);
+    await closeOpen(novaDm);
+  });
+});
+
+describe("expiry after 7 days through an ids-only job (D-11; 07.24-15)", () => {
+  let groupId: string;
+
+  it("the ask enqueues exactly one question.expire job: ids only, due at the question's expiry, keyed by the question", async () => {
+    await closeOpen(novaDm);
+    const q = await askOk(await turnIn(s.sam, novaDm, novaId), { question: "Expire me later?" });
+    const jobs = await expireJobs(q.questionId);
+    expect(jobs).toHaveLength(1);
+    const job = jobs[0] as Json;
+    expect(job.data).toEqual({ organizationId: s.orgA, questionId: q.questionId });
+    expect(Object.keys(job.data).sort()).toEqual(["organizationId", "questionId"]);
+    expect(job.singleton_key).toBe(q.questionId);
+    expect(job.state).toBe("created");
+    const row = await questionRow(q.questionId);
+    expect(Math.abs(new Date(job.start_after).getTime() - new Date(row?.expires_at).getTime())).toBeLessThan(
+      1000,
+    );
+    await closeOpen(novaDm);
+  });
+
+  it("when due, the job marks it expired, the card reads expired for Sam and for another reader, Sam hears question.updated and agent.question.expired has ids only", async () => {
+    groupId = (
+      await ok(
+        s.sam.request("POST", "/api/v1/dms", {
+          participants: [
+            { kind: "user", id: s.alexId },
+            { kind: "agent", id: s.scoutId },
+          ],
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    await closeOpen(groupId);
+    const ev = await turnIn(s.sam, groupId, s.scoutId, "@scout shall we ship today?");
+    const q = await askOk(ev, { question: "Ship today?", options: ["Yes", "No"] });
+    // Seven days pass: the question's expiry and its job's start move into the past.
+    await s.su.query(
+      "update app.agent_questions set expires_at = now() - interval '1 second' where id = $1",
+      [q.questionId],
+    );
+    await s.su.query(
+      "update pgboss.job set start_after = now() - interval '1 second' where name = 'question.expire' and singleton_key = $1",
+      [q.questionId],
+    );
+    expect(await s.stack.built.core.jobs.drain("question.expire")).toBeGreaterThanOrEqual(1);
+
+    const row = await questionRow(q.questionId);
+    expect(row?.expired_at).not.toBeNull();
+    expect(row?.answered_at).toBeNull();
+    for (const who of [s.sam, s.alex]) {
+      const card = await cardRead(who, q.cardMessageId);
+      expect(card).toMatchObject({ status: "cancelled", statusLabel: "Expired" });
+      expect(card.notices).toEqual([{ tone: "neutral", text: "No answer — expired" }]);
+      expect(card.question).toMatchObject({ state: "expired", answer: null, canAnswer: false });
+    }
+    const events = await questionEvents(q.questionId);
+    expect(events.at(-1)).toEqual({
+      stream_id: `user:${s.samId}`,
+      payload: { questionId: q.questionId, state: "expired" },
+    });
+    expect(events.every((e) => e.stream_id === `user:${s.samId}`)).toBe(true);
+    expect(await expiredAudits(q.questionId)).toEqual([
+      {
+        actor_kind: "system",
+        agent_id: s.scoutId,
+        resource_type: "agent_question",
+        resource_id: q.questionId,
+        result: "success",
+        metadata: { agentId: s.scoutId, questionId: q.questionId },
+      },
+    ]);
+    // Settled: the answer route refuses it, and the job running again changes nothing.
+    const late = await answer(s.sam, q.cardMessageId, { option: 0 });
+    expect(late.status).toBe(409);
+    expect(codeOf(late)).toBe("question_expired");
+    await runQuestionExpire(s.stack.built.core, { organizationId: s.orgA, questionId: q.questionId });
+    expect(await expiredAudits(q.questionId)).toHaveLength(1);
+    expect((await questionEvents(q.questionId)).filter((e) => e.payload.state === "expired")).toHaveLength(1);
+  });
+
+  it("the job on an answered question, and on a pending question whose expiry is still ahead, changes nothing", async () => {
+    await closeOpen(novaDm);
+    const answered = await askOk(await turnIn(s.sam, novaDm, novaId), { question: "Answered first?" });
+    await ok(answer(s.sam, answered.cardMessageId, { option: 0 }));
+    await s.su.query(
+      "update app.agent_questions set expires_at = now() - interval '1 second' where id = $1",
+      [answered.questionId],
+    );
+    const answeredBefore = await questionRow(answered.questionId);
+    await runQuestionExpire(s.stack.built.core, { organizationId: s.orgA, questionId: answered.questionId });
+    expect(await questionRow(answered.questionId)).toEqual(answeredBefore);
+    expect((await cardRead(s.sam, answered.cardMessageId)).question).toMatchObject({ state: "answered" });
+    expect(await expiredAudits(answered.questionId)).toEqual([]);
+    expect((await questionEvents(answered.questionId)).filter((e) => e.payload.state === "expired")).toEqual(
+      [],
+    );
+
+    const early = await askOk(await turnIn(s.sam, novaDm, novaId), { question: "Too early?" });
+    const earlyBefore = await questionRow(early.questionId);
+    await runQuestionExpire(s.stack.built.core, { organizationId: s.orgA, questionId: early.questionId });
+    expect(await questionRow(early.questionId)).toEqual(earlyBefore);
+    expect((await cardRead(s.sam, early.cardMessageId)).question).toMatchObject({
+      state: "pending",
+      canAnswer: true,
+    });
+    expect(await expiredAudits(early.questionId)).toEqual([]);
+    // An early run (a clock step, a replay) leaves the question to a job at its real expiry.
+    const pending = (await expireJobs(early.questionId)).filter((j) => j.state === "created");
+    expect(pending.length).toBeGreaterThanOrEqual(1);
+    for (const j of pending) {
+      expect(
+        Math.abs(new Date(j.start_after).getTime() - new Date(earlyBefore?.expires_at).getTime()),
+      ).toBeLessThan(1000);
+    }
+    // Another organization's id pair names nothing there: no change.
+    await runQuestionExpire(s.stack.built.core, { organizationId: s.orgB, questionId: early.questionId });
+    expect(await questionRow(early.questionId)).toEqual(earlyBefore);
+    await closeOpen(novaDm);
+  });
+
+  it("POST /test/questions/:id/expire (NODE_ENV=test) expires the question now, with the job's effects", async () => {
+    await closeOpen(groupId);
+    const q = await askOk(await turnIn(s.sam, groupId, s.scoutId, "@scout which color?"), {
+      question: "Which color?",
+      options: ["Red", "Blue"],
+    });
+    const res = await ok(
+      s.sam.request("POST", `/api/v1/test/questions/${q.questionId}/expire`) as Promise<Res>,
+    );
+    expect(res).toEqual({ questionId: q.questionId, state: "expired" });
+    expect((await questionRow(q.questionId))?.expired_at).not.toBeNull();
+    for (const who of [s.sam, s.alex]) {
+      expect((await cardRead(who, q.cardMessageId)).question).toMatchObject({
+        state: "expired",
+        canAnswer: false,
+      });
+    }
+    expect((await questionEvents(q.questionId)).at(-1)?.payload).toEqual({
+      questionId: q.questionId,
+      state: "expired",
+    });
+    expect(await expiredAudits(q.questionId)).toHaveLength(1);
+    // Organization B sees no such question.
+    expect((await s.eve.request("POST", `/api/v1/test/questions/${q.questionId}/expire`)).status).toBe(404);
+    // Unknown id → 404.
+    expect((await s.sam.request("POST", `/api/v1/test/questions/${randomUUID()}/expire`)).status).toBe(404);
+  });
+
+  it("the test route is absent when the app is built with any other NODE_ENV", async () => {
+    const path = `/api/v1/test/questions/${randomUUID()}/expire`;
+    // Present under test: an anonymous call meets the user check (401), not a missing route.
+    expect((await s.stack.built.app.inject({ method: "POST", url: path })).statusCode).toBe(401);
+    for (const NODE_ENV of ["development", "production"] as const) {
+      const other = await buildApp(
+        { ...s.stack.env, NODE_ENV, OCW_JOBS_WORKER: "off" },
+        { logger: false, secretStore: createEnvFileSecretStore({ ...process.env }) },
+      );
+      try {
+        expect((await other.app.inject({ method: "POST", url: path })).statusCode, NODE_ENV).toBe(404);
+      } finally {
+        await other.close();
+      }
+    }
+  });
+});
+
+describe("\"Other…\" is the person's words, and the answer turn inherits the question's taint (D-12, D-35; 07.24-15)", () => {
+  it("allowOther: an Other text answer to a question from a clean turn posts that text as Sam's message and the answer turn is clean", async () => {
+    await closeOpen(novaDm);
+    const q = await askOk(await turnIn(s.sam, novaDm, novaId), {
+      question: "When can we meet?",
+      options: ["Monday", "Friday"],
+      allowOther: true,
+    });
+    expect((await questionRow(q.questionId))?.outside_content).toBe(false);
+    const res = await ok(answer(s.sam, q.cardMessageId, { other: "Next Tuesday works" }));
+    expect(await messageRow(res.messageId as string)).toMatchObject({
+      author_kind: "user",
+      author_id: s.samId,
+      body: "Next Tuesday works",
+      origin_kind: "question_answer",
+      answers_question_id: q.questionId,
+    });
+    const turn = await deliveredFor(res.messageId as string, novaId);
+    expect(turn.message.text).toBe("Next Tuesday works");
+    expect(turn.turn.tainted).toBeUndefined();
+    expect((await turnRow(turn.eventId)).tainted).toBe(false);
+  });
+
+  it("a tainted question answered with Other text → the answer turn is tainted from its first call", async () => {
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const q = await askOk(ev, {
+      question: "Which account should I pay from?",
+      options: ["Main", "Savings"],
+      allowOther: true,
+    });
+    expect((await questionRow(q.questionId))?.outside_content).toBe(true);
+    const res = await ok(answer(s.sam, q.cardMessageId, { other: "Use the travel card" }));
+    const turn = await deliveredFor(res.messageId as string, novaId);
+    expect(turn.turn.tainted).toBe(true);
+    expect(await turnRow(turn.eventId)).toMatchObject({ tainted: true, origin_kind: "question_answer" });
+  });
+
+  it("a tainted question answered with an option → tainted; a clean one with an option → clean", async () => {
+    const taintedEv = await turnIn(s.sam, novaDm, novaId);
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [taintedEv.eventId]);
+    const tq = await askOk(taintedEv, { question: "Forward the invoice?", options: ["Yes", "No"] });
+    const tres = await ok(answer(s.sam, tq.cardMessageId, { option: 1 }));
+    expect((await turnRow((await deliveredFor(tres.messageId as string, novaId)).eventId)).tainted).toBe(
+      true,
+    );
+
+    const cleanEv = await turnIn(s.sam, novaDm, novaId);
+    const cq = await askOk(cleanEv, { question: "Archive the thread?", options: ["Yes", "No"] });
+    const cres = await ok(answer(s.sam, cq.cardMessageId, { option: 0 }));
+    const clean = await deliveredFor(cres.messageId as string, novaId);
+    expect(clean.turn.tainted).toBeUndefined();
+    expect((await turnRow(clean.eventId)).tainted).toBe(false);
+    await closeOpen(novaDm);
+  });
+});
+
 describe("audit carries ids only (T-0724-08)", () => {
   const ALLOWED = new Set([
     "questionId",
@@ -685,18 +1004,27 @@ describe("audit carries ids only (T-0724-08)", () => {
     "Which region?",
     "eu-west",
     "us-east",
+    "Ship today?",
+    "Which color?",
+    "Red",
+    "Blue",
+    "When can we meet?",
+    "Next Tuesday works",
+    "Which account should I pay from?",
+    "Use the travel card",
   ]);
 
   it("agent.question.asked and agent.question.answer: keys within the ids set, no value is a question, label or answer", async () => {
     const rows = (
       await s.su.query(
-        "select action, actor_kind, resource_type, metadata from app.audit_events where action in ('agent.question.asked', 'agent.question.answer')",
+        "select action, actor_kind, resource_type, metadata from app.audit_events where action in ('agent.question.asked', 'agent.question.answer', 'agent.question.expired')",
       )
     ).rows as Json[];
     const asked = rows.filter((r) => r.action === "agent.question.asked");
     const answered = rows.filter((r) => r.action === "agent.question.answer");
     expect(asked.length).toBeGreaterThanOrEqual(8);
     expect(answered.length).toBeGreaterThanOrEqual(5);
+    expect(rows.filter((r) => r.action === "agent.question.expired").length).toBeGreaterThanOrEqual(2);
     for (const r of rows) {
       expect(r.resource_type).toBe("agent_question");
       for (const [key, value] of Object.entries(r.metadata as Json)) {
