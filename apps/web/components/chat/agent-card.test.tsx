@@ -1384,6 +1384,14 @@ describe("AgentCardView: the question card (07.24 D-10, UI-SPEC § 5.1)", () => 
     question: q,
   });
 
+  it("on a narrow card the long pill drops under the kind and the workspace badge instead of covering it (07.24-40)", () => {
+    // At 390 px "Waiting for you" overlapped "Created by the workspace": a header with the badge wraps.
+    const html = render(questionCard(question()), "q", { me: SAM });
+    expect(html).toContain('data-testid="agent-card-workspace"');
+    // The header row (kind + badge, then the pill) is the one `justify-between` row of the frame.
+    expect(html).toContain('class="flex min-w-0 items-center justify-between gap-2 flex-wrap gap-y-1.5"');
+  });
+
   it("renders QuestionCard inside the Agent Card frame, with the asked person's pill and no fallback fields", () => {
     const html = render(questionCard(question()), "Which supplier should I contact first?", { me: SAM });
     expect(html).toContain('data-testid="agent-card"');
