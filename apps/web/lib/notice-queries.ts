@@ -1,0 +1,319 @@
+"use client";
+
+import {
+  EventTypes,
+  Notice,
+  NoticeCount,
+  NoticeCreatedEvent,
+  NoticeList,
+  type NoticeStateUpdate,
+  NoticesClearedEvent,
+  type NoticeTab,
+  NoticeUpdatedEvent,
+  topic,
+} from "@ocw/contracts";
+import {
+  type InfiniteData,
+  MutationObserver,
+  type MutationOptions,
+  type QueryClient,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { toast } from "sonner";
+import { api, isApiError } from "./api";
+import { permalinkPath } from "./permalink";
+import { useMe } from "./queries";
+import { useTopic } from "./realtime";
+
+/**
+ * The person's notices on the web (07.24 D-05 … D-09, D-25; UI-SPEC § 1, § 6, R6). Everything reads the caller's own
+ * `/me/notices*` routes (owner-only on the server, T-0724-33-I); realtime frames carry ids and states only, so a frame
+ * never puts a title on screen: it refreshes the lists, which are fetched under the person's session. Actions are
+ * optimistic (`useUpdateNotice`): the row moves at once and moves back, with a sentence, when the server says no.
+ */
+
+export const noticeKeys = {
+  all: ["notices"] as const,
+  tab: (tab: NoticeTab) => ["notices", tab] as const,
+  count: ["notices", "count"] as const,
+  one: (id: string) => ["notices", "one", id] as const,
+};
+
+type NoticePages = InfiniteData<NoticeList, string | null>;
+
+/** 4xx answers are decisions, never retried; a network or server error is tried once more. */
+function noRetryOn4xx(failureCount: number, err: unknown): boolean {
+  if (isApiError(err) && err.status >= 400 && err.status < 500) return false;
+  return failureCount < 1;
+}
+
+/** One tab of the Notices page (`GET /me/notices?tab=&cursor=`), 50 a page, in the server's order. */
+export function useNotices(tab: NoticeTab) {
+  return useInfiniteQuery({
+    queryKey: noticeKeys.tab(tab),
+    queryFn: ({ pageParam, signal }) => {
+      const p = new URLSearchParams({ tab });
+      if (pageParam) p.set("cursor", pageParam);
+      return api.get(`/api/v1/me/notices?${p.toString()}`, { schema: NoticeList, signal });
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor,
+    retry: noRetryOn4xx,
+    staleTime: 30_000,
+    refetchOnMount: "always",
+  });
+}
+
+/**
+ * The Notices entry's count (`GET /me/notices/count`): open notices not seen yet, never the silent ones (D-08). Read
+ * fresh whenever a surface showing it mounts (a phone drawer unmounts with its count), then kept live.
+ */
+export function useNoticeCount() {
+  return useQuery({
+    queryKey: noticeKeys.count,
+    queryFn: ({ signal }) => api.get("/api/v1/me/notices/count", { schema: NoticeCount, signal }),
+    retry: noRetryOn4xx,
+    staleTime: 30_000,
+    refetchOnMount: "always",
+  });
+}
+
+/** One of the caller's notices by id (`GET /me/notices/:id`): what a toast or a popup reads after a frame. */
+export async function fetchNotice(id: string, signal?: AbortSignal): Promise<Notice> {
+  return api.get(`/api/v1/me/notices/${encodeURIComponent(id)}`, { schema: Notice, signal });
+}
+
+/**
+ * `notice.created`, `notice.updated` and `notices.cleared` on the person's own `user:` topic (ids, kinds and states
+ * only, D-09) refresh every notice list and the count. Frames that do not parse are ignored.
+ */
+export function useNoticeLiveUpdates() {
+  const qc = useQueryClient();
+  const me = useMe({ enabled: false });
+  const userId = me.data?.user.id ?? null;
+  useTopic(userId ? topic("user", userId) : null, (frame) => {
+    if (frame.op !== "ev") return;
+    const ok =
+      frame.type === EventTypes.noticeCreated
+        ? NoticeCreatedEvent.safeParse(frame.data).success
+        : frame.type === EventTypes.noticeUpdated
+          ? NoticeUpdatedEvent.safeParse(frame.data).success
+          : frame.type === EventTypes.noticesCleared
+            ? NoticesClearedEvent.safeParse(frame.data).success
+            : false;
+    if (ok) void qc.invalidateQueries({ queryKey: noticeKeys.all });
+  });
+}
+
+/**
+ * Where a notice leads (UI-SPEC § 6.7), built only from the ids of its `NoticeLink`, never from its text
+ * (T-0724-33-S): a chat → its page (an agent's chat in the Agent section, a channel at `/chat/<id>`, any other direct
+ * conversation at `/chat/dm/<id>`, which forwards an agent chat), a message → its permalink, an automation → its
+ * editor, a reminder or task of a personal agent → that agent's Scheduled page, a pool account → Settings › Account
+ * pool; none → null. `isChannel` tells a channel from a direct conversation when the caller knows the person's channels
+ * (a task may run in either); without it, agent and system notices lead to the Agent section and the rest to DMs.
+ */
+export function noticeHref(
+  notice: Pick<Notice, "link" | "source">,
+  isChannel?: (conversationId: string) => boolean,
+): string | null {
+  const link = notice.link;
+  if (!link) return null;
+  switch (link.kind) {
+    case "conversation":
+    case "message": {
+      const channel = isChannel?.(link.conversationId) === true;
+      const agentChat = !channel && (notice.source === "agent" || notice.source === "system");
+      const kind = channel ? "channel" : agentChat ? "agent_chat" : "dm";
+      if (link.kind === "message") return permalinkPath({ id: link.conversationId, kind }, link.messageId);
+      const id = encodeURIComponent(link.conversationId);
+      return kind === "channel" ? `/chat/${id}` : kind === "agent_chat" ? `/agent/c/${id}` : `/chat/dm/${id}`;
+    }
+    case "automation":
+      return `/bots/automations?edit=${encodeURIComponent(link.automationId)}`;
+    case "scheduled":
+      return `/agent/${encodeURIComponent(link.agentId)}/scheduled`;
+    case "account_pool":
+      return "/settings/account-pool";
+    default:
+      return null;
+  }
+}
+
+// ---------------------------------------------------------------- optimistic state changes (D-07)
+
+/** Whether the notice counts as new: open, never seen, and not swallowed by the daily summary (the count's rule). */
+export function isUnseen(n: Pick<Notice, "state" | "seenAt" | "silent">): boolean {
+  return n.state === "open" && n.seenAt === null && !n.silent;
+}
+
+/** The tab a notice is listed in (seen notices stay in Open, dimmed). */
+export function tabOf(n: Pick<Notice, "state">): NoticeTab {
+  return n.state === "snoozed" ? "snoozed" : n.state === "done" ? "done" : "open";
+}
+
+/** The notice as the server will answer after `update` (the PATCH semantics of `updateState`), at `now`. */
+export function applyNoticeUpdate(n: Notice, update: NoticeStateUpdate, now: Date): Notice {
+  const at = now.toISOString();
+  switch (update.state) {
+    case "seen":
+      return { ...n, state: "seen", seenAt: n.seenAt ?? at, doneAt: null, snoozedUntil: null };
+    case "done":
+      return { ...n, state: "done", doneAt: n.doneAt ?? at, snoozedUntil: null };
+    case "snoozed":
+      return { ...n, state: "snoozed", snoozedUntil: update.snoozedUntil, doneAt: null };
+    default:
+      return { ...n, state: "open", doneAt: null, snoozedUntil: null };
+  }
+}
+
+/** Each tab's order (the server's): Open newest first, Snoozed soonest back first, Done latest done first. */
+function before(tab: NoticeTab, a: Notice, b: Notice): boolean {
+  if (tab === "snoozed") return (a.snoozedUntil ?? "") < (b.snoozedUntil ?? "");
+  if (tab === "done") return (a.doneAt ?? "") > (b.doneAt ?? "");
+  return a.createdAt > b.createdAt;
+}
+
+/** `data` without the notice `id`. */
+function without(data: NoticePages, id: string): NoticePages {
+  return { ...data, pages: data.pages.map((p) => ({ ...p, items: p.items.filter((x) => x.id !== id) })) };
+}
+
+/**
+ * `data` with `notice` in its place: replaced where it is, else inserted where the tab's order puts it among the loaded
+ * rows (after the last loaded row only when no page is left to load; otherwise the next page brings it).
+ */
+function placed(data: NoticePages, tab: NoticeTab, notice: Notice): NoticePages {
+  if (data.pages.some((p) => p.items.some((x) => x.id === notice.id))) {
+    return {
+      ...data,
+      pages: data.pages.map((p) => ({ ...p, items: p.items.map((x) => (x.id === notice.id ? notice : x)) })),
+    };
+  }
+  const pages = data.pages.map((p) => ({ ...p, items: [...p.items] }));
+  for (const page of pages) {
+    const at = page.items.findIndex((x) => before(tab, notice, x));
+    if (at !== -1) {
+      page.items.splice(at, 0, notice);
+      return { ...data, pages };
+    }
+  }
+  const last = pages.at(-1);
+  if (last && last.nextCursor === null) last.items.push(notice);
+  return { ...data, pages };
+}
+
+/** The sentence a failed action shows (UI-SPEC § 6.2), chosen by what the person did. */
+function failureText(from: Notice, update: NoticeStateUpdate): string {
+  if (update.state === "done") return "Couldn't move the notice to Done. Try again.";
+  if (update.state === "snoozed") return "Couldn't snooze the notice. Try again.";
+  if (update.state === "open" && from.state !== "open" && from.state !== "seen") {
+    return "Couldn't move the notice back to Open. Try again.";
+  }
+  return "Couldn't update the notice. Try again.";
+}
+
+/** The change that puts a notice back where it was before an action (Undo), or "open" when that moment has passed. */
+export function restoreUpdate(previous: Notice, now: Date): NoticeStateUpdate {
+  if (previous.state === "seen") return { state: "seen" };
+  if (previous.state === "done") return { state: "done" };
+  if (
+    previous.state === "snoozed" &&
+    previous.snoozedUntil &&
+    Date.parse(previous.snoozedUntil) > now.getTime()
+  ) {
+    return { state: "snoozed", snoozedUntil: previous.snoozedUntil };
+  }
+  return { state: "open" };
+}
+
+export interface NoticeUpdateInput {
+  notice: Notice;
+  update: NoticeStateUpdate;
+  /** An Undo: no "Moved to Done" toast of its own. */
+  undo?: boolean;
+}
+
+type Snapshot = ReadonlyArray<readonly [readonly unknown[], unknown]>;
+
+/** Moves `notice` in every cached tab and the count as `next` says (the optimistic half of an action). */
+function moveInCache(qc: QueryClient, notice: Notice, next: Notice): void {
+  const from = tabOf(notice);
+  const to = tabOf(next);
+  for (const tab of ["open", "snoozed", "done"] as const) {
+    qc.setQueryData<NoticePages>(noticeKeys.tab(tab), (data) => {
+      if (!data) return data;
+      if (tab === to) return placed(data, tab, next);
+      if (tab === from) return without(data, notice.id);
+      return data;
+    });
+  }
+  const delta = Number(isUnseen(next)) - Number(isUnseen(notice));
+  if (delta !== 0) {
+    qc.setQueryData<NoticeCount>(noticeKeys.count, (c) =>
+      c ? { unseen: Math.max(0, c.unseen + delta) } : c,
+    );
+  }
+}
+
+/**
+ * `PATCH /me/notices/:id` for Seen, Done, Mark as new, Unsnooze and Move back to Open (D-07; UI-SPEC § 6.2), optimistic:
+ * the row moves between the cached tabs and the count follows before the server answers; a failure restores every
+ * cached list and the count and toasts the action's sentence (offline: the offline sentence, `noticeErrorText`). Done
+ * toasts "Moved to Done" with Undo, which puts the notice back as it was. Every outcome refreshes the lists. The options
+ * live outside the hook so an Undo still runs after its row (and the component that asked) has left the page.
+ */
+export function noticeMutationOptions(
+  qc: QueryClient,
+): MutationOptions<Notice, unknown, NoticeUpdateInput, { snapshot: Snapshot }> {
+  const options: MutationOptions<Notice, unknown, NoticeUpdateInput, { snapshot: Snapshot }> = {
+    mutationFn: ({ notice, update }) => {
+      const body: NoticeStateUpdate = update;
+      return api.patch(`/api/v1/me/notices/${encodeURIComponent(notice.id)}`, { body, schema: Notice });
+    },
+    onMutate: async ({ notice, update }) => {
+      await qc.cancelQueries({ queryKey: noticeKeys.all });
+      const snapshot = qc.getQueriesData({ queryKey: noticeKeys.all }) as Snapshot;
+      moveInCache(qc, notice, applyNoticeUpdate(notice, update, new Date()));
+      return { snapshot };
+    },
+    onError: (err, { notice, update }, context) => {
+      for (const [key, data] of context?.snapshot ?? []) qc.setQueryData(key, data);
+      toast.error(noticeErrorText(err, failureText(notice, update)));
+    },
+    onSuccess: (saved, { notice, update, undo }) => {
+      if (update.state !== "done" || undo) return;
+      toast("Moved to Done", {
+        action: {
+          label: "Undo",
+          onClick: () => {
+            const input: NoticeUpdateInput = {
+              notice: saved,
+              update: restoreUpdate(notice, new Date()),
+              undo: true,
+            };
+            // Its own failure is already told by onError.
+            new MutationObserver(qc, options).mutate(input).catch(() => undefined);
+          },
+        },
+      });
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: noticeKeys.all }),
+  };
+  return options;
+}
+
+/** The notice actions' mutation (`noticeMutationOptions`): `mutate({ notice, update })`. */
+export function useUpdateNotice() {
+  const qc = useQueryClient();
+  return useMutation(noticeMutationOptions(qc));
+}
+
+/** The toast after a failed notice action: the offline sentence when the browser can't reach the server. */
+export function noticeErrorText(err: unknown, fallback: string): string {
+  if (isApiError(err) && err.isNetwork) return "You're offline. Try again when you're back online.";
+  return fallback;
+}

@@ -2,7 +2,7 @@
 
 import { ChevronLeft, type LucideIcon } from "lucide-react";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { ConversationBadge } from "@/components/chat/conversation-badge";
 
 /**
@@ -24,6 +24,7 @@ export function AgentPagePane({
   actions,
   tabs,
   status,
+  scrollerRef,
   children,
 }: {
   page: "approvals" | "notices" | "scheduled";
@@ -37,6 +38,8 @@ export function AgentPagePane({
   tabs?: ReactNode;
   /** The live region's text (empty when there is nothing to announce). */
   status: string;
+  /** The scroller, for a page that reacts to how far down the person is (Notices' new-notices pill). */
+  scrollerRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }) {
   return (
@@ -72,7 +75,7 @@ export function AgentPagePane({
       <p role="status" aria-live="polite" data-testid="agent-page-status" className="sr-only">
         {status}
       </p>
-      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollerRef} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl px-4 py-4 sm:px-6">{children}</div>
       </div>
     </section>
