@@ -55,7 +55,6 @@ let luisDm: string;
 let novaId: string;
 let novaDm: string;
 let novaChat: string;
-let novaChatTitle: string;
 
 const inbox = async (as: TestClient) =>
   InboxList.parse(await ok(as.request("GET", "/api/v1/approvals-inbox")));
@@ -198,6 +197,11 @@ async function question(turn: Parameters<typeof seedTurn>[1] = {}): Promise<{ id
   return { id: r.questionId as string, card: r.cardMessageId as string };
 }
 
+/** An agent chat's title as it stands (the titler may rename a `pending` one). */
+const chatTitle = async (conversationId: string) =>
+  (await f.su.query("select title from app.agent_chats where conversation_id = $1", [conversationId])).rows[0]
+    .title as string;
+
 const questionOf = (list: InboxList, id: string) => {
   const item = list.items.find((i) => i.type === "question" && i.question.id === id);
   if (item?.type !== "question") throw new Error(`no question item ${id}`);
@@ -285,7 +289,6 @@ beforeAll(async () => {
     f.sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "Plan the supplier contract review" }),
   );
   novaChat = (chat.chat as Json).id as string;
-  novaChatTitle = (chat.chat as Json).title as string;
 }, 240_000);
 
 afterAll(async () => {
@@ -514,6 +517,11 @@ describe("order, cap and decision mode (Task 2, D-02, D-03, UI-SPEC § 3.1, § 3
 
 describe("questions and pointers (07.24-16 Task 1, D-02, D-04, D-36)", () => {
   it("Sam's unanswered question appears as a question item with its agent and pointer; answered or expired ones leave", async () => {
+    // The owner's own title (`user`): no automatic titler renames it while the test reads it (07.23 D-04).
+    await f.su.query(
+      "update app.agent_chats set title = 'Supplier review', title_source = 'user' where conversation_id = $1",
+      [novaChat],
+    );
     const asked = await question({ conversationId: novaDm, agentId: novaId });
     const later = await question();
     const inChat = await question({
@@ -541,13 +549,15 @@ describe("questions and pointers (07.24-16 Task 1, D-02, D-04, D-36)", () => {
       color: agentColorOf({ id: novaId }),
       personal: true,
     });
+    // Nova's DM is its first agent chat (07.23 D-02): named by its title, like any of its chats.
+    const dmTitle = await chatTitle(novaDm);
     expect(item.pointer).toEqual({
       conversationId: novaDm,
       cardMessageId: asked.card,
       route: `/chat/dm/${novaDm}?m=${asked.card}`,
-      where: { kind: "dm", name: "Nova" },
+      where: { kind: "agent_chat", name: dmTitle },
     });
-    // A team bot carries no colour dot.
+    // A team bot carries no colour dot; its DM is named by the bot.
     expect(questionOf(sam, later.id).agent).toEqual({
       id: f.keeperId,
       name: "Keeper",
@@ -561,7 +571,7 @@ describe("questions and pointers (07.24-16 Task 1, D-02, D-04, D-36)", () => {
       conversationId: novaChat,
       cardMessageId: inChat.card,
       route: `/chat/dm/${novaChat}?m=${inChat.card}`,
-      where: { kind: "agent_chat", name: novaChatTitle },
+      where: { kind: "agent_chat", name: "Supplier review" },
     });
     expect(sam.byConversation).toEqual({ [novaDm]: 1, [f.dm]: 1, [novaChat]: 1 });
     for (const i of sam.items) expect(isAgentCardRoute(i.pointer?.route ?? "")).toBe(true);
