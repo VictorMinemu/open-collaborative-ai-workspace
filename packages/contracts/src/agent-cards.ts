@@ -10,6 +10,7 @@ import {
 import { AgentCardTaskLink } from "./bot-tasks";
 import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
+import { QuestionView } from "./questions";
 import { WorkZoneStartBlock } from "./work-zone-proposals";
 
 // The route primitives live in a leaf module (Phase 07.5: `tool-approvals.ts` needs `AgentCardRoute` and
@@ -21,7 +22,7 @@ export * from "./browser";
 
 /**
  * Phase 6 Agent Cards (AGENT-04, D-07, P-11): a typed card an agent posts with a message and updates in place.
- * Imports `common`, `approvals`, `agent-card-route`, `work-zone-proposals`, `browser` and `bot-tasks` only: `chat.ts` imports this file for `Message.card`, so importing `chat.ts` here
+ * Imports `common`, `approvals`, `agent-card-route`, `work-zone-proposals`, `browser`, `bot-tasks` and `questions` only: `chat.ts` imports this file for `Message.card`, so importing `chat.ts` here
  * would be a cycle (`approvals` never imports `chat.ts` or this file).
  * Actions are server-decided; an Open action can only point to an internal app route (`AgentCardRoute`).
  */
@@ -269,6 +270,11 @@ export const AgentCard = z.object({
   task: AgentCardTaskLink.nullable().optional(),
   /** Phase 07.19 (D-39, PD-23): the pay-run step this `hr` card mirrors. Absent on every other card. */
   hr: AgentCardHrLink.nullable().optional(),
+  /**
+   * Phase 07.24 (D-10, D-11): the question this `question` card mirrors, as the reader sees it (`canAnswer` only for the
+   * asked person while it is pending; false on realtime events). Absent on every other card.
+   */
+  question: QuestionView.nullable().optional(),
   /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.

@@ -11,6 +11,7 @@ import {
   type AgentCardTaskLink,
   EventTypes,
   type Message,
+  type QuestionView,
 } from "@ocw/contracts";
 import { conversations, messageCardFollows, messageCards, messages, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -66,7 +67,10 @@ let decider: Pick<PermissionService, "decide"> | null = null;
  * The bridge whose `linkedCards()` knows which platform-owned cards mirror an approval (07.2-06). Set with `decider`;
  * unset or without a provider = no card is linked (no `approval`, never `decide`: fail closed).
  */
-let bridge: Pick<ChatAgentBridge, "linkedCards" | "signInCards" | "taskCards" | "hrCards"> | null = null;
+let bridge: Pick<
+  ChatAgentBridge,
+  "linkedCards" | "signInCards" | "taskCards" | "hrCards" | "questionCards"
+> | null = null;
 
 /** The approval links of the platform-owned cards among `rows` (one query through the provider). */
 async function linksOf(tx: Tx, rows: CardRow[]): Promise<Map<string, LinkedCardInfo>> {
@@ -118,6 +122,26 @@ async function hrStepsOf(tx: Tx, rows: CardRow[]): Promise<Map<string, AgentCard
 /** An `hr` step card's link, with the viewer's `canMark` (false on realtime events and for every other reader). */
 const hrLink = (link: AgentCardHrLink | undefined, canMark = false): Pick<AgentCard, "hr"> =>
   link ? { hr: { ...link, canMark } } : {};
+
+/**
+ * The questions of the platform-owned `question` cards among `rows`, as `viewerId` sees them (07.24 D-10, D-11; one read
+ * through agent-channel's provider). No provider = no view (fail closed: nobody is offered an answer). A null viewer (a
+ * realtime frame) never gets `canAnswer`.
+ */
+async function questionsOf(
+  tx: Tx,
+  rows: CardRow[],
+  viewerId: string | null,
+): Promise<Map<string, QuestionView>> {
+  const ids = rows.filter((r) => r.platformOwned && r.kind === "question").map((r) => r.messageId);
+  const provider = bridge?.questionCards();
+  if (ids.length === 0 || !provider) return new Map();
+  return provider.linkOf(tx, ids, viewerId);
+}
+
+/** A question card's view, when there is one (absent on every other card, so their snapshots keep their shape). */
+const questionLink = (view: QuestionView | undefined): Pick<AgentCard, "question"> =>
+  view ? { question: view } : {};
 
 /** The requester of a waiting sign-in may open the live view to sign in (UI-SPEC Surface 2, `viewerCan.sign_in`). */
 const maySignIn = (link: AgentCardBrowserSignInLink | undefined, viewerId: string | null): boolean =>
@@ -186,6 +210,7 @@ export async function cardOf(tx: Tx, messageId: string): Promise<AgentCard | nul
     ...signInLink((await signInsOf(tx, [row])).get(row.messageId)),
     ...taskLink((await tasksOf(tx, [row])).get(row.messageId)),
     ...hrLink((await hrStepsOf(tx, [row])).get(row.messageId)),
+    ...questionLink((await questionsOf(tx, [row], null)).get(row.messageId)),
   };
 }
 
@@ -254,6 +279,8 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
   const signIns = await signInsOf(tx, rows);
   const tasks = await tasksOf(tx, rows);
   const hrSteps = await hrStepsOf(tx, rows);
+  // 07.24 (D-10, D-11): the viewer's view of each question card (`canAnswer` only for the asked person while pending).
+  const questions = await questionsOf(tx, rows, viewerId);
   const linked = bridge?.linkedCards();
   const linkedDeciders =
     viewerId && linked && links.size > 0
@@ -297,6 +324,7 @@ export async function withCards(tx: Tx, list: Message[], viewerId: string | null
       ...signInLink(signIn),
       ...taskLink(task),
       ...hrLink(hrSteps.get(row.messageId), row.platformOwned && markers.has(row.messageId)),
+      ...questionLink(questions.get(row.messageId)),
       following: following.has(row.messageId),
       viewerCan,
     });
@@ -317,10 +345,13 @@ export async function insertCard(
     platformOwned?: boolean;
   },
 ): Promise<AgentCard> {
-  // A sign-in card (07.8-21, UI-SPEC R1), a task card (07.17.1.1.2 D-05) and an HR card (07.19 D-39) are the
-  // platform's alone: never stored as an agent's own card.
+  // A sign-in card (07.8-21, UI-SPEC R1), a task card (07.17.1.1.2 D-05), an HR card (07.19 D-39) and a question card
+  // (07.24 D-10) are the platform's alone: never stored as an agent's own card.
   if (
-    (a.input.kind === "browser" || a.input.kind === "task" || a.input.kind === "hr") &&
+    (a.input.kind === "browser" ||
+      a.input.kind === "task" ||
+      a.input.kind === "hr" ||
+      a.input.kind === "question") &&
     a.platformOwned !== true
   ) {
     throw new Error(`a ${a.input.kind} card is platform-owned`);

@@ -1,0 +1,279 @@
+import { randomUUID } from "node:crypto";
+import { ASK_FLAGS, ASK_LIMITS, ASK_SENTENCES, type AskRefusal, BUILTIN_TOOLS } from "@ocw/contracts";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { TestClient } from "../../testing";
+import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+
+/**
+ * 07.24-08 (AGS2-03; D-10, D-11, D-12, D-31, D-35; T-0724-08-*): `POST /agent-channel/v1/questions` (`ocw_ask`) and the
+ * question card's round trip. A bot asks the person of its turn one structured question; the platform posts a
+ * platform-owned `question` card; only the asked person answers, once; the answer is that person's real message in the
+ * card's place and the asking bot's next turn, tainted exactly when the question was asked after outside content.
+ * Real PostgreSQL + Redis.
+ *
+ * Cast (organization A): Sam Lee owns the personal agent Nova; Scout is the organization's team bot (Sam's DM with it,
+ * a group DM with Sam and Alex Kim, and `#ops` where Sam and Alex read). Organization B (Eve) has its own cell token.
+ */
+
+let s: SandboxStack;
+let novaId: string;
+let novaDm: string;
+
+const ASK = BUILTIN_TOOLS.ask;
+const QUESTION = "Which plan?";
+const OPTIONS = ["Basic", "Pro"];
+
+/** `who` writes in `conversationId`; `agentId`'s one delivered turn for that message. */
+async function turnIn(
+  who: TestClient,
+  conversationId: string,
+  agentId: string,
+  body?: string,
+): Promise<Json> {
+  await s.su.query("delete from app.agent_usage_daily");
+  const msg = await ok(
+    who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
+      body: body ?? `please look into it ${randomUUID().slice(0, 6)}`,
+    }) as Promise<Res>,
+  );
+  return deliveredFor(msg.id as string, agentId);
+}
+
+/** `agentId`'s one delivered turn for `messageId`. */
+async function deliveredFor(messageId: string, agentId: string): Promise<Json> {
+  const rows = await mentionsOf(messageId, agentId);
+  expect(rows, `one delivered turn of ${agentId}`).toHaveLength(1);
+  return rows[0] as Json;
+}
+
+/** Every `agent.mention.v1` the cell got for `messageId` (for `agentId` only, when given). */
+const mentionsOf = async (messageId: string, agentId?: string): Promise<Json[]> =>
+  (
+    await s.su.query(
+      `select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1'
+         and payload->'message'->>'id' = $2 and ($3::text is null or payload->'agent'->>'id' = $3)`,
+      [`cell:${s.orgA}`, messageId, agentId ?? null],
+    )
+  ).rows.map((r) => r.payload as Json);
+
+/** The cell's `ocw_ask` call for the delivered event `ev` (organization A's token by default). */
+const ask = (ev: Json, extra: Json = {}, token?: string) =>
+  s.cell(
+    "/questions",
+    { eventId: ev.eventId, agentId: ev.agent.id, question: QUESTION, options: OPTIONS, ...extra },
+    ...(token ? [token] : []),
+  );
+
+const askOk = async (ev: Json, extra: Json = {}): Promise<Json> => {
+  const body = await ok(ask(ev, extra));
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return body;
+};
+
+const refusalOf = (code: AskRefusal) => ({ ok: false, code, sentence: ASK_SENTENCES[code] });
+
+const questionRow = async (id: string) =>
+  (await s.su.query("select * from app.agent_questions where id = $1", [id])).rows[0] as Json | undefined;
+
+const messageRow = async (id: string) =>
+  (
+    await s.su.query(
+      "select id, conversation_id, author_kind, author_id, body, thread_id, origin_kind, origin_ref, turn_event_id, answers_question_id from app.messages where id = $1",
+      [id],
+    )
+  ).rows[0] as Json | undefined;
+
+const turnRow = async (eventId: string) =>
+  (await s.su.query("select * from app.agent_turns where event_id = $1", [eventId])).rows[0] as Json;
+
+const toolCalls = async (eventId: string) =>
+  (
+    await s.su.query(
+      "select decision, reason from app.agent_tool_calls where event_id = $1 and tool = $2 order by created_at",
+      [eventId, ASK],
+    )
+  ).rows as Json[];
+
+/** The single card read (`GET /api/v1/cards/:messageId`), as `who` sees it. */
+const cardRead = async (who: TestClient, messageId: string): Promise<Json> =>
+  (await ok(who.request("GET", `/api/v1/cards/${messageId}`) as Promise<Res>)) as Json;
+
+/** The card in `who`'s read of a flat conversation's messages. */
+async function cardInList(who: TestClient, conversationId: string, messageId: string): Promise<Json> {
+  const list = (await ok(
+    who.request("GET", `/api/v1/conversations/${conversationId}/messages`) as Promise<Res>,
+  )) as Json;
+  const message = (list.messages as Json[]).find((m) => m.id === messageId);
+  expect(message?.card, `the card ${messageId} in the list`).toBeTruthy();
+  return message?.card as Json;
+}
+
+beforeAll(async () => {
+  s = await startSandboxStack();
+  await s.su.query("update app.agents set status = 'ready' where id = $1", [s.scoutId]);
+  const nova = await ok(s.sam.request("POST", "/api/v1/agents/personal", { name: "Nova" }) as Promise<Res>);
+  novaId = nova.agent.id as string;
+  novaDm = nova.dmId as string;
+  await s.su.query("update app.agents set status = 'ready' where id = $1", [novaId]);
+}, 240_000);
+
+afterAll(async () => {
+  await s?.stop();
+});
+
+afterEach(async () => {
+  await s.su.query("delete from app.agent_usage_daily");
+});
+
+// ================================================================ Task 1 (tracer)
+
+describe("tracer: Nova asks Sam in their DM; the question card shows for every viewer (D-10)", () => {
+  let ev: Json;
+  let asked: Json;
+
+  it("Sam's DM turn to Nova offers ocw_ask with its flags", async () => {
+    ev = await turnIn(s.sam, novaDm, novaId);
+    expect(ev.turn.tools).toContain(ASK);
+    expect(ev.turn.toolFlags[ASK]).toEqual(ASK_FLAGS);
+    expect((await turnRow(ev.eventId)).tools).toContain(ASK);
+  });
+
+  it("the ask stores the question for Sam and posts a platform-owned question card by Nova in the DM", async () => {
+    const before = (await turnRow(ev.eventId)).tool_calls as number;
+    asked = await askOk(ev);
+    expect(asked).toEqual({ ok: true, questionId: expect.any(String), cardMessageId: expect.any(String) });
+
+    const row = await questionRow(asked.questionId);
+    expect(row).toMatchObject({
+      organization_id: s.orgA,
+      agent_id: novaId,
+      asked_user_id: s.samId,
+      conversation_id: novaDm,
+      thread_root_message_id: null,
+      card_message_id: asked.cardMessageId,
+      event_id: ev.eventId,
+      question: QUESTION,
+      options: OPTIONS,
+      allow_other: false,
+      outside_content: false,
+      answered_at: null,
+      expired_at: null,
+    });
+    const days =
+      (new Date(row?.expires_at).getTime() - new Date(row?.created_at).getTime()) / (24 * 3600 * 1000);
+    expect(days).toBeCloseTo(ASK_LIMITS.expiryDays, 3);
+
+    expect(await messageRow(asked.cardMessageId)).toMatchObject({
+      conversation_id: novaDm,
+      author_kind: "agent",
+      author_id: novaId,
+      body: QUESTION,
+      thread_id: null,
+      origin_kind: "mention",
+      turn_event_id: ev.eventId,
+      answers_question_id: null,
+    });
+    const card = (
+      await s.su.query(
+        "select kind, platform_owned, agent_id, status from app.message_cards where message_id = $1",
+        [asked.cardMessageId],
+      )
+    ).rows[0];
+    expect(card).toEqual({ kind: "question", platform_owned: true, agent_id: novaId, status: "pending" });
+    expect((await turnRow(ev.eventId)).tool_calls).toBe(before + 1);
+    expect(await toolCalls(ev.eventId)).toEqual([{ decision: "allowed", reason: null }]);
+  });
+
+  it("Sam reads the card pending with canAnswer, in the list and in the single read", async () => {
+    for (const card of [
+      await cardInList(s.sam, novaDm, asked.cardMessageId),
+      await cardRead(s.sam, asked.cardMessageId),
+    ]) {
+      expect(card).toMatchObject({
+        kind: "question",
+        platformOwned: true,
+        status: "pending",
+        statusLabel: "Waiting",
+      });
+      expect(card.question).toEqual({
+        id: asked.questionId,
+        agentId: novaId,
+        askedUserId: s.samId,
+        question: QUESTION,
+        options: OPTIONS,
+        allowOther: false,
+        state: "pending",
+        answer: null,
+        answeredBy: null,
+        answeredAt: null,
+        expiresAt: expect.any(String),
+        canAnswer: true,
+      });
+    }
+  });
+
+  it("the live frame carries the question without a viewer's canAnswer", async () => {
+    const frames = (
+      await s.su.query(
+        "select type, payload from app.stream_events where stream_id = $1 and payload->'message'->>'id' = $2 order by seq",
+        [`conv:${novaDm}`, asked.cardMessageId],
+      )
+    ).rows as Json[];
+    const last = frames.at(-1);
+    expect(last?.type).toBe("message.updated");
+    expect(last?.payload.message.card.question).toMatchObject({
+      id: asked.questionId,
+      state: "pending",
+      canAnswer: false,
+    });
+  });
+
+  it("a second ask in the same turn while the first is open → question_open_in_turn, not counted", async () => {
+    const before = (await turnRow(ev.eventId)).tool_calls as number;
+    expect(await ok(ask(ev, { question: "And the color?" }))).toEqual(refusalOf("question_open_in_turn"));
+    expect((await turnRow(ev.eventId)).tool_calls).toBe(before);
+    expect((await toolCalls(ev.eventId)).at(-1)).toEqual({
+      decision: "denied",
+      reason: "question_open_in_turn",
+    });
+  });
+
+  it("the asking turn's taint is stored: a turn that read outside content still asks, outside_content = true", async () => {
+    const tainted = await turnIn(s.sam, novaDm, novaId);
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [tainted.eventId]);
+    const body = await askOk(tainted, { question: "Pay the supplier invoice?" });
+    expect((await questionRow(body.questionId))?.outside_content).toBe(true);
+    const claim = (
+      await s.su.query(
+        "select result, metadata from app.audit_events where action = 'bot.tool_call' and resource_id = $1 and metadata->>'eventId' = $2",
+        [ASK, tainted.eventId],
+      )
+    ).rows;
+    expect(claim).toHaveLength(1);
+    expect(claim[0]).toMatchObject({ result: "success", metadata: { outsideContent: true, reason: null } });
+  });
+});
+
+describe("a question in a group DM reads the same for every reader, with buttons only for the asked person", () => {
+  it("Sam asks Scout; Alex reads the card pending without canAnswer", async () => {
+    const groupId = (
+      await ok(
+        s.sam.request("POST", "/api/v1/dms", {
+          participants: [
+            { kind: "user", id: s.alexId },
+            { kind: "agent", id: s.scoutId },
+          ],
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    const ev = await turnIn(s.sam, groupId, s.scoutId, "@scout which plan should we take?");
+    expect(ev.turn.tools).toContain(ASK);
+    const asked = await askOk(ev);
+    expect((await questionRow(asked.questionId))?.asked_user_id).toBe(s.samId);
+    const forSam = await cardInList(s.sam, groupId, asked.cardMessageId);
+    const forAlex = await cardInList(s.alex, groupId, asked.cardMessageId);
+    expect(forSam.question).toMatchObject({ state: "pending", askedUserId: s.samId, canAnswer: true });
+    expect(forAlex.question).toMatchObject({ state: "pending", askedUserId: s.samId, canAnswer: false });
+    expect({ ...forAlex.question, canAnswer: true }).toEqual(forSam.question);
+  });
+});

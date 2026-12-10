@@ -1,6 +1,7 @@
 import {
   A2A_MAX_DEPTH,
   A2A_MAX_TARGETS,
+  ASK_FLAGS,
   ATTACHMENT_READ_FLAGS,
   ATTACHMENT_READ_LIMITS,
   type BotCapabilities,
@@ -1370,6 +1371,28 @@ export async function turnPolicy(
     if (slotsOf(computed) < MAX_TURN_TOOLS) {
       computed.tools.push(BUILTIN_TOOLS.chatOpen);
       computed.toolFlags[BUILTIN_TOOLS.chatOpen] = CHAT_OPEN_FLAGS;
+    }
+  }
+
+  // Phase 07.24 (D-10, D-31): `ocw_ask` on every bot turn that has a human to ask (the turn's human, who is the person
+  // asked), personal and team bots alike, a tainted turn included (asking is not acting: the person decides); never on
+  // the HR agent's locked turn (07.19 D-30: its fixed tool set). Plan 02 reserved its slot in `TURN_PLATFORM_RESERVE`, so
+  // on a full turn it keeps its place the chat-open way: the last organization tool gives its slot and is listed as
+  // withheld `turn_full`; a platform tool is never evicted. The route re-decides every term at call time.
+  if (!hrLocked && p.humanUserId && !computed.toolFlags[BUILTIN_TOOLS.ask]) {
+    if (slotsOf(computed) >= MAX_TURN_TOOLS) {
+      const evict = computed.tools.findLastIndex(evictable(computed));
+      if (evict >= 0) {
+        const [name] = computed.tools.splice(evict, 1);
+        if (name) {
+          delete computed.toolFlags[name];
+          computed.withheld.push({ tool: name, reason: "turn_full" });
+        }
+      }
+    }
+    if (slotsOf(computed) < MAX_TURN_TOOLS) {
+      computed.tools.push(BUILTIN_TOOLS.ask);
+      computed.toolFlags[BUILTIN_TOOLS.ask] = ASK_FLAGS;
     }
   }
 
