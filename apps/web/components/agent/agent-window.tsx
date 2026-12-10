@@ -110,13 +110,14 @@ export function AgentWindow({ conversationId }: { conversationId: string }) {
   }
 
   return (
-    // The live view of a bot's browser (Watch) works here too; it is not a notifier.
+    // The live view of a bot's browser (Watch) works here too; it is not a notifier. `*:min-h-0`: the chat body (a
+    // `flex-1` column child) is held to the window's height, so its message list scrolls and the composer stays in view.
     <LiveViewProvider>
       <main
         aria-label={title}
         data-testid="agent-window"
         style={agent ? { borderTopColor: agentColorVar(agent.color) } : undefined}
-        className="flex h-dvh w-full min-w-0 flex-col overflow-hidden border-t-2 bg-background"
+        className="flex h-dvh w-full min-w-0 flex-col overflow-hidden border-t-2 bg-background *:min-h-0"
       >
         {body}
       </main>
@@ -153,7 +154,10 @@ function AgentWindowHeader({
   });
 
   return (
-    <header data-testid="agent-window-header" className="flex h-12 shrink-0 items-center gap-1 border-b px-2">
+    <header
+      data-testid="agent-window-header"
+      className="flex h-12 shrink-0 items-center gap-1 border-b px-2 max-lg:h-auto max-lg:min-h-12 max-lg:py-1"
+    >
       <AgentEmojiPicker
         value={chat.emoji}
         open={pickerOpen}
@@ -186,7 +190,7 @@ function AgentWindowHeader({
               data-testid="agent-chat-title"
               onClick={() => setEditing(true)}
               className={cn(
-                "min-w-0 truncate rounded-md px-1 text-left font-semibold text-sm leading-5 outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/30",
+                "min-w-0 truncate rounded-md px-1 text-left font-semibold text-sm leading-5 outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/30 max-lg:min-h-11",
                 pending && "text-muted-foreground",
               )}
             >
