@@ -51,7 +51,7 @@ const rowsOf = async (userId: string) =>
 const auditRows = async (userId: string) =>
   (
     await su.query(
-      "select organization_id, user_id, actor_id, resource_type, resource_id, session_id, metadata from app.audit_events where action = 'person.time_zone_updated' and resource_id = $1 order by created_at",
+      "select organization_id, user_id, actor_id, resource_type, resource_id, session_id, metadata from app.audit_events where action = 'person.time_zone_updated' and resource_id = $1 order by occurred_at",
       [userId],
     )
   ).rows as Array<Record<string, unknown> & { metadata: Record<string, unknown> }>;

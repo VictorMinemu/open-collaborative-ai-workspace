@@ -1,21 +1,30 @@
-import { MeResponse, SetupRequest, SetupStatusResponse } from "@ocw/contracts";
+import { MeResponse, SetupRequest, SetupStatusResponse, TimeZoneUpdate } from "@ocw/contracts";
 import { orgMembers, type TenantDb, user } from "@ocw/db";
 import { fromNodeHeaders } from "better-auth/node";
 import { asc, eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
 import type { App, AuthContext } from "../../core";
 import { authOf, tenant } from "../../core";
+import { HttpError } from "../../lib/errors";
 import { personalAgentsSummary } from "../agent";
 import type { AuditService } from "../audit";
-import { createPermissionService } from "../organization";
+import { createPermissionService, userResource } from "../organization";
 import type { RealtimeService } from "../realtime";
 import { headersForAuth } from "./client-ip";
 import { clientFromRequest } from "./client-kind";
 import type { IdentityService } from "./service";
+import { personTimeZone, setPersonTimeZone } from "./time-zone";
 
 const SENSITIVE_RATE = { rateLimit: { max: 30, timeWindow: "1 minute" } };
 /** RFC 5321 caps an address at 320 characters; anything longer is cut before it reaches the audit log. */
 const MAX_AUDITED_EMAIL = 320;
+/**
+ * The wire shape of `PUT /me/time-zone`; the zone itself is checked against the contract's `TimeZoneUpdate` in the
+ * handler, so an unknown, oversized or malformed zone answers one stable code (`invalid_time_zone`), not the generic
+ * `validation_error` a schema failure gets.
+ */
+const TimeZoneBody = z.strictObject({ timeZone: z.string() });
 
 /** What every identity route module receives (identity/index.ts). */
 export interface IdentityRouteDeps {
@@ -183,15 +192,45 @@ export function registerIdentityRoutes(app: App, deps: IdentityRouteDeps) {
       preHandler: [identity.requireUser, perms.requirePermission("org.read")],
       schema: { tags: ["identity"], response: { 200: MeResponse } },
     },
+    async (req) => meWithTenantData(req),
+  );
+
+  // 07.24 (D-18, D-32): the caller's own IANA zone in the current organization. Any member sets their own (the
+  // resolver's `account.manage` on themselves, as the profile); the answer is the same `MeResponse` as `GET /me`.
+  app.put(
+    "/api/v1/me/time-zone",
+    {
+      config: { authz: "user" },
+      onRequest: identity.requireUser,
+      schema: { tags: ["identity"], body: TimeZoneBody, response: { 200: MeResponse } },
+    },
     async (req) => {
+      const parsed = TimeZoneUpdate.safeParse(req.body);
+      if (!parsed.success) throw new HttpError(400, "invalid_time_zone", "Pick a time zone from the list");
       const auth = authOf(req);
-      const me = await identity.me(auth);
-      // 07.23 (D-01, R1): the caller's personal agents in one line, so the Agent entry is decided on first paint.
-      // `me()` reads the auth plane; the summary reads tenant data, so it runs in the caller's tenant transaction.
-      const personalAgents = await deps.db.withTenant(tenant(req), (tx) =>
-        personalAgentsSummary(tx, perms, auth),
-      );
-      return { ...me, personalAgents };
+      await deps.db.withTenant(tenant(req), async (tx) => {
+        await perms.assertCan(req, tx, "account.manage", userResource(auth.userId, auth.userId));
+        await setPersonTimeZone(tx, deps.audit, {
+          userId: auth.userId,
+          organizationId: auth.organizationId,
+          timeZone: parsed.data.timeZone,
+        });
+      });
+      return meWithTenantData(req);
     },
   );
+
+  /**
+   * `me()` reads the auth plane; what the caller holds in the organization (07.23 personal agents, D-01 R1: the Agent
+   * entry is decided on first paint; 07.24 the time zone, D-32) is tenant data, read in the caller's tenant transaction.
+   */
+  async function meWithTenantData(req: FastifyRequest): Promise<MeResponse> {
+    const auth = authOf(req);
+    const me = await identity.me(auth);
+    const { personalAgents, timeZone } = await deps.db.withTenant(tenant(req), async (tx) => ({
+      personalAgents: await personalAgentsSummary(tx, perms, auth),
+      timeZone: await personTimeZone(tx, auth.userId),
+    }));
+    return { ...me, personalAgents, timeZone };
+  }
 }
