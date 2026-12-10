@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ASK_FLAGS, ASK_LIMITS, ASK_SENTENCES, type AskRefusal, BUILTIN_TOOLS } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { sha256Hex } from "../../lib/crypto";
 import type { TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 
@@ -418,5 +419,309 @@ describe("D-35: a question asked after outside content gives a tainted answer tu
     const turn = await deliveredFor(res.messageId as string, novaId);
     expect(turn.turn.tainted).toBeUndefined();
     expect((await turnRow(turn.eventId)).tainted).toBe(false);
+  });
+});
+
+// ================================================================ Task 3
+
+describe("a team bot in a channel thread asks; only the turn's person answers (D-10, D-31)", () => {
+  let opsId: string;
+  let rootId: string;
+  let ev: Json;
+  let asked: Json;
+
+  it("Sam's @mention of Scout in #ops offers ocw_ask; the card lands in Sam's thread", async () => {
+    opsId = (
+      await ok(s.victor.request("POST", "/api/v1/channels", { name: "ops-questions" }) as Promise<Res>)
+    ).id as string;
+    for (const c of [s.sam, s.alex])
+      await ok(c.request("POST", `/api/v1/channels/${opsId}/join`) as Promise<Res>);
+    await ok(
+      s.victor.request("POST", `/api/v1/channels/${opsId}/members`, {
+        kind: "agent",
+        id: s.scoutId,
+      }) as Promise<Res>,
+    );
+    await s.su.query("delete from app.agent_usage_daily");
+    const root = await ok(
+      s.sam.request("POST", `/api/v1/conversations/${opsId}/messages`, {
+        body: "@scout which region do we deploy to?",
+        mentions: [{ kind: "agent", id: s.scoutId }],
+      }) as Promise<Res>,
+    );
+    rootId = root.id as string;
+    ev = await deliveredFor(rootId, s.scoutId);
+    expect(ev.turn.tools).toContain(ASK);
+    expect(ev.turn.toolFlags[ASK]).toEqual(ASK_FLAGS);
+
+    asked = await askOk(ev, { question: "Which region?", options: ["eu-west", "us-east"] });
+    expect(await questionRow(asked.questionId)).toMatchObject({
+      agent_id: s.scoutId,
+      asked_user_id: s.samId,
+      conversation_id: opsId,
+      thread_root_message_id: rootId,
+      card_message_id: asked.cardMessageId,
+    });
+    expect(await messageRow(asked.cardMessageId)).toMatchObject({
+      conversation_id: opsId,
+      author_kind: "agent",
+      author_id: s.scoutId,
+      thread_id: rootId,
+    });
+    expect((await cardRead(s.sam, asked.cardMessageId)).question).toMatchObject({
+      state: "pending",
+      canAnswer: true,
+    });
+    expect((await cardRead(s.alex, asked.cardMessageId)).question).toMatchObject({
+      state: "pending",
+      askedUserId: s.samId,
+      canAnswer: false,
+    });
+  });
+
+  it("Alex, a reader of #ops, answering → 403 not_asked, nothing recorded", async () => {
+    const res = await answer(s.alex, asked.cardMessageId, { option: 0 });
+    expect(res.status).toBe(403);
+    expect(codeOf(res)).toBe("not_asked");
+    expect((await questionRow(asked.questionId))?.answered_at).toBeNull();
+    expect(await answerMessages(asked.questionId)).toHaveLength(0);
+  });
+
+  it("Eve (organization B) answering → 404, nothing recorded", async () => {
+    const res = await answer(s.eve, asked.cardMessageId, { option: 0 });
+    expect(res.status).toBe(404);
+    expect((await questionRow(asked.questionId))?.answered_at).toBeNull();
+    expect(await answerMessages(asked.questionId)).toHaveLength(0);
+  });
+
+  it("Sam answers: a reply in his thread, and Scout gets one question_answer turn without an @mention", async () => {
+    const res = await ok(answer(s.sam, asked.cardMessageId, { option: 1 }));
+    const messageId = res.messageId as string;
+    expect(await messageRow(messageId)).toMatchObject({
+      conversation_id: opsId,
+      author_kind: "user",
+      author_id: s.samId,
+      body: "us-east",
+      thread_id: rootId,
+      origin_kind: "question_answer",
+      answers_question_id: asked.questionId,
+    });
+    const delivered = await mentionsOf(messageId);
+    expect(delivered).toHaveLength(1);
+    const turn = delivered[0] as Json;
+    expect(turn.agent.id).toBe(s.scoutId);
+    expect(turn.thread).toEqual({ rootMessageId: rootId });
+    expect(turn.message.mentions).toEqual([]);
+    expect(turn.answersQuestion).toEqual({ questionId: asked.questionId, question: "Which region?" });
+    expect(await turnRow(turn.eventId)).toMatchObject({
+      user_id: s.samId,
+      conversation_id: opsId,
+      origin_kind: "question_answer",
+      origin_ref: asked.questionId,
+    });
+  });
+});
+
+describe("ocw_ask is offered on every turn with a person except the HR agent's locked turn", () => {
+  it("the HR-locked turn keeps its fixed tool set: no ocw_ask", async () => {
+    await s.su.query(
+      `insert into app.hr_settings (organization_id, agent_id) values ($1, $2)
+       on conflict (organization_id) do update set agent_id = excluded.agent_id`,
+      [s.orgA, novaId],
+    );
+    try {
+      const locked = await turnIn(s.sam, novaDm, novaId);
+      expect(locked.turn.tools).not.toContain(ASK);
+      expect(locked.turn.toolFlags[ASK]).toBeUndefined();
+    } finally {
+      await s.su.query("update app.hr_settings set agent_id = null where organization_id = $1", [s.orgA]);
+    }
+  });
+
+  it("Scout's turn in Sam's DM offers it too (a team bot)", async () => {
+    const ev = await turnIn(s.sam, s.samDm, s.scoutId);
+    expect(ev.turn.tools).toContain(ASK);
+    expect(ev.turn.toolFlags[ASK]).toEqual(ASK_FLAGS);
+  });
+});
+
+describe("refusals re-decide every term at call time", () => {
+  it("the tool taken off the turn → not_in_turn, audited, no question", async () => {
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    await s.su.query("update app.agent_turns set tools = array_remove(tools, $2) where event_id = $1", [
+      ev.eventId,
+      ASK,
+    ]);
+    expect(await ok(ask(ev))).toEqual(refusalOf("not_in_turn"));
+    expect(await toolCalls(ev.eventId)).toEqual([{ decision: "denied", reason: "not_in_turn" }]);
+    expect(
+      (
+        await s.su.query("select count(*)::int as n from app.agent_questions where event_id = $1", [
+          ev.eventId,
+        ])
+      ).rows[0].n,
+    ).toBe(0);
+  });
+
+  it("a turned-off agent → agent_off", async () => {
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    await s.su.query("update app.agents set status = 'disabled' where id = $1", [novaId]);
+    try {
+      expect(await ok(ask(ev))).toEqual(refusalOf("agent_off"));
+    } finally {
+      await s.su.query("update app.agents set status = 'ready' where id = $1", [novaId]);
+    }
+    expect(await toolCalls(ev.eventId)).toEqual([{ decision: "denied", reason: "agent_off" }]);
+  });
+
+  it("a turn Sam stopped → 404 unknown_turn, no question", async () => {
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    await ok(s.sam.request("POST", `/api/v1/agent-turns/${ev.eventId}/stop`) as Promise<Res>);
+    const res = await ask(ev);
+    expect(res.status, JSON.stringify(res.body)).toBe(404);
+    expect(codeOf(res)).toBe("unknown_turn");
+    expect(
+      (
+        await s.su.query("select count(*)::int as n from app.agent_questions where event_id = $1", [
+          ev.eventId,
+        ])
+      ).rows[0].n,
+    ).toBe(0);
+  });
+
+  it("an unknown event, another agent's id or organization B's token → 404 unknown_turn, audited without a person", async () => {
+    const ev = await turnIn(s.sam, novaDm, novaId);
+    const unknown = randomUUID();
+    const res = await ask({ eventId: unknown, agent: { id: novaId } });
+    expect(res.status).toBe(404);
+    expect(codeOf(res)).toBe("unknown_turn");
+    expect(
+      (
+        await s.su.query(
+          "select actor_kind, user_id, result, metadata from app.audit_events where action = 'bot.tool_call' and resource_id = $1 and metadata->>'eventId' = $2",
+          [ASK, unknown],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        actor_kind: "system",
+        user_id: null,
+        result: "denied",
+        metadata: { tool: ASK, reason: "unknown_turn", eventId: unknown },
+      },
+    ]);
+
+    const other = await ask({ eventId: ev.eventId, agent: { id: s.scoutId } });
+    expect(other.status).toBe(404);
+    expect(codeOf(other)).toBe("unknown_turn");
+
+    const tokenB = `ocw_cell_${randomUUID()}${randomUUID()}`;
+    await s.su.query(
+      "insert into app.agent_credentials (organization_id, kind, token_hash) values ($1, 'channel_plugin', $2)",
+      [s.orgB, sha256Hex(tokenB)],
+    );
+    const foreign = await ask(ev, {}, tokenB);
+    expect(foreign.status).toBe(404);
+    expect(codeOf(foreign)).toBe("unknown_turn");
+    expect(
+      (
+        await s.su.query(
+          "select organization_id, actor_kind, result from app.audit_events where action = 'bot.tool_call' and resource_id = $1 and metadata->>'eventId' = $2",
+          [ASK, ev.eventId],
+        )
+      ).rows,
+    ).toEqual(
+      // Scout's id on Nova's turn is audited in A; B's token sees no turn and is audited in B, never A's row.
+      expect.arrayContaining([
+        { organization_id: s.orgA, actor_kind: "system", result: "denied" },
+        { organization_id: s.orgB, actor_kind: "system", result: "denied" },
+      ]),
+    );
+    expect(
+      (
+        await s.su.query(
+          "select count(*)::int as n from app.audit_events where action = 'bot.tool_call' and resource_id = $1 and metadata->>'eventId' = $2",
+          [ASK, ev.eventId],
+        )
+      ).rows[0].n,
+    ).toBe(2);
+    expect(await toolCalls(ev.eventId)).toEqual([]);
+    expect(
+      (
+        await s.su.query("select count(*)::int as n from app.agent_questions where event_id = $1", [
+          ev.eventId,
+        ])
+      ).rows[0].n,
+    ).toBe(0);
+  });
+});
+
+describe("audit carries ids only (T-0724-08)", () => {
+  const ALLOWED = new Set([
+    "questionId",
+    "agentId",
+    "conversationId",
+    "cardMessageId",
+    "messageId",
+    "eventId",
+    "optionCount",
+    "answer",
+    "outsideContent",
+  ]);
+  // Every question, label and answer text this file sent.
+  const TEXTS = new Set([
+    QUESTION,
+    ...OPTIONS,
+    "Which day?",
+    "Which venue?",
+    "Hall A",
+    "Hall B",
+    "Friday",
+    "Neither",
+    "Pay the supplier invoice?",
+    "Book the venue?",
+    "Yes",
+    "No",
+    "Which region?",
+    "eu-west",
+    "us-east",
+  ]);
+
+  it("agent.question.asked and agent.question.answer: keys within the ids set, no value is a question, label or answer", async () => {
+    const rows = (
+      await s.su.query(
+        "select action, actor_kind, resource_type, metadata from app.audit_events where action in ('agent.question.asked', 'agent.question.answer')",
+      )
+    ).rows as Json[];
+    const asked = rows.filter((r) => r.action === "agent.question.asked");
+    const answered = rows.filter((r) => r.action === "agent.question.answer");
+    expect(asked.length).toBeGreaterThanOrEqual(8);
+    expect(answered.length).toBeGreaterThanOrEqual(5);
+    for (const r of rows) {
+      expect(r.resource_type).toBe("agent_question");
+      for (const [key, value] of Object.entries(r.metadata as Json)) {
+        expect(ALLOWED.has(key), `${r.action} key ${key}`).toBe(true);
+        expect(TEXTS.has(value as string), `${r.action} ${key}`).toBe(false);
+      }
+    }
+    for (const r of answered) {
+      expect(r.actor_kind).toBe("user");
+      expect(["option", "other"]).toContain((r.metadata as Json).answer);
+    }
+    expect(answered.some((r) => (r.metadata as Json).answer === "other")).toBe(true);
+  });
+
+  it("the ask's claim (bot.tool_call) carries no question or label either", async () => {
+    const rows = (
+      await s.su.query(
+        "select metadata from app.audit_events where action = 'bot.tool_call' and resource_id = $1",
+        [ASK],
+      )
+    ).rows as Json[];
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) {
+      const text = JSON.stringify(r.metadata);
+      for (const t of TEXTS) expect(text.includes(JSON.stringify(t)), `claim carries ${t}`).toBe(false);
+    }
   });
 });
