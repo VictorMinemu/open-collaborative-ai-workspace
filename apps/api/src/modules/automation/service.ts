@@ -23,9 +23,13 @@ import {
   EventTypes,
   type InboundConfig,
   isCronSchedule,
+  isKnownTimeZone,
   MODEL_PER_AUTOMATION_ENABLED,
+  onceInstant,
+  REMINDER_CAP_PER_BOT,
   type SchedulePreviewRequest,
   type SchedulePreviewResponse,
+  scheduleTimeCheck,
   type UpdateAutomationRequest,
 } from "@ocw/contracts";
 import {
@@ -41,7 +45,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, asc, count, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
@@ -70,7 +74,7 @@ import {
 import { AUTOMATION_CREATE_KIND, closeDraft } from "./approval-kind";
 import { escalationFor, escalationNotAllowed, validateEscalation } from "./escalation";
 import { mailTrigger } from "./mailboxes";
-import { firstRunAt, nextRuns, validateSchedule } from "./schedule";
+import { endReasonOf, firstRunAt, nextInstant, nextRuns, storedSchedule, validateSchedule } from "./schedule";
 import { webhookTrigger } from "./webhooks";
 
 /**
@@ -195,16 +199,79 @@ const versionConflict = () =>
 /** 07.23 (D-15): "A new chat each run" asked for off a personal agent's DM target (or `same` off any DM target). */
 const deliveryNeedsDm = () =>
   new HttpError(400, "delivery_needs_dm", "A new chat each run is only for a personal agent's chats");
+/** 07.24 (D-26): an ended automation is kept (listed under Done) but never edited back to life. */
+const automationEnded = () =>
+  new HttpError(409, "automation_ended", "This automation has ended. Create a new one to run it again.");
+
+/** 07.24 (D-23): `REMINDER_CAP_PER_BOT` active reminders and one-offs for one person and one bot. */
+const reminderCap = () =>
+  new HttpError(
+    409,
+    "reminder_cap",
+    `You have ${REMINDER_CAP_PER_BOT} active reminders and tasks for this agent. Cancel one to add another.`,
+    { max: REMINDER_CAP_PER_BOT },
+  );
+
+/** 07.24 (D-13, D-14): the save-time limits of a schedule, in its own zone (`scheduleTimeCheck`). */
+const TIME_MESSAGES = {
+  once_too_soon: "Pick a time at least 5 minutes from now.",
+  once_too_far: "Pick a date within a year.",
+  ends_before_first_run: "Pick a day after the first run.",
+} as const;
+
 /**
- * 07.24 (D-13, D-14, D-17): a save takes a repeating (cron) schedule without an end date only, with the existing
- * schedule sentence. Plan 07.24-10 serves run-once and end dates, 07.24-30 "N days before a date"; until then nothing
- * of them is stored (an end date silently dropped would never end the automation).
+ * 07.24 (D-22, D-23): one-offs (a once schedule) and reminders count against their own cap per person × bot, never
+ * against the per-person automation count.
  */
-function cronOnly(s: AutomationSchedule): CronSchedule {
-  if (!isCronSchedule(s) || s.endsOn !== undefined) {
-    throw new HttpError(400, "invalid_cron", "That schedule isn't valid");
+function isOneOff(p: {
+  actionKind: AutomationActionKind;
+  scheduleKind: AutomationRow["scheduleKind"];
+}): boolean {
+  return p.actionKind === "reminder" || p.scheduleKind === "once";
+}
+
+/** The stored schedule columns of a trigger (D-13, D-14, D-27): a webhook or mail trigger has none. */
+interface ScheduleColumns {
+  scheduleKind: AutomationRow["scheduleKind"];
+  scheduleCron: string | null;
+  timeZone: string | null;
+  runOnceAt: string | null;
+  endsOn: string | null;
+  nextRunAt: string | null;
+}
+
+const NO_SCHEDULE: ScheduleColumns = {
+  scheduleKind: "cron",
+  scheduleCron: null,
+  timeZone: null,
+  runOnceAt: null,
+  endsOn: null,
+  nextRunAt: null,
+};
+
+/**
+ * 07.24 (D-13, D-14, D-26): the schedule fields of an automation's DTO, from its stored columns. `triggerSchedule` is
+ * the repeating (cron) variant 07.6 clients read in `trigger.schedule` (null for a once or board-date schedule and for
+ * other triggers); `schedule` is the full schedule; `endedAt`/`endReason` say whether and why it ended.
+ */
+export function automationView(
+  row: AutomationRow,
+): Pick<Automation, "schedule" | "endedAt" | "endReason"> & { triggerSchedule: CronSchedule | null } {
+  const schedule = storedSchedule(row);
+  let triggerSchedule: CronSchedule | null = null;
+  if (schedule && isCronSchedule(schedule)) {
+    triggerSchedule = {
+      cron: schedule.cron,
+      timeZone: schedule.timeZone,
+      ...(schedule.endsOn !== undefined ? { endsOn: schedule.endsOn } : {}),
+    };
   }
-  return s;
+  return {
+    triggerSchedule,
+    schedule,
+    endedAt: row.endedAt === null ? null : new Date(row.endedAt).toISOString(),
+    endReason: row.endReason,
+  };
 }
 
 /**
@@ -348,13 +415,66 @@ export function createAutomationService(
     return row ?? DEFAULT_AUTOMATION_CAPS;
   }
 
-  /** The creator's own automations against the cap (the digest is not one of them, P-14). */
+  /**
+   * The creator's own automations against the cap: neither the digest (P-14) nor, 07.24 (D-23), reminders, one-offs and
+   * ended automations, which keep the cap's meaning for recurring agent runs.
+   */
   async function ownCount(tx: Tx, userId: string): Promise<number> {
     const [r] = await tx
       .select({ n: count() })
       .from(automations)
-      .where(and(eq(automations.runAsUserId, userId), ne(automations.actionKind, "digest")));
+      .where(
+        and(
+          eq(automations.runAsUserId, userId),
+          ne(automations.actionKind, "digest"),
+          ne(automations.actionKind, "reminder"),
+          ne(automations.scheduleKind, "once"),
+          isNull(automations.endedAt),
+        ),
+      );
     return Number(r?.n ?? 0);
+  }
+
+  /** 07.24 (D-23): the person's active (not ended) one-offs and reminders with one bot, against `REMINDER_CAP_PER_BOT`. */
+  async function oneOffCount(tx: Tx, userId: string, agentId: string): Promise<number> {
+    const [r] = await tx
+      .select({ n: count() })
+      .from(automations)
+      .where(
+        and(
+          eq(automations.runAsUserId, userId),
+          eq(automations.agentId, agentId),
+          isNull(automations.endedAt),
+          or(eq(automations.scheduleKind, "once"), eq(automations.actionKind, "reminder")),
+        ),
+      );
+    return Number(r?.n ?? 0);
+  }
+
+  /**
+   * The cap a new (or re-kinded) automation counts against, after the creator's advisory lock so concurrent saves count
+   * one after the other: one-offs and reminders per person × bot (D-23), everything else per person.
+   */
+  async function checkCap(
+    tx: Tx,
+    caps: AutomationCaps,
+    p: { userId: string; agentId: string; oneOff: boolean },
+  ): Promise<void> {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`automations:cap:${p.userId}`}, 0))`,
+    );
+    if (p.oneOff) {
+      if ((await oneOffCount(tx, p.userId, p.agentId)) >= REMINDER_CAP_PER_BOT) throw reminderCap();
+      return;
+    }
+    if ((await ownCount(tx, p.userId)) >= caps.maxAutomationsPerUser) {
+      throw new HttpError(
+        409,
+        "automation_cap",
+        `You've reached ${caps.maxAutomationsPerUser} automations. Delete one to add another.`,
+        { max: caps.maxAutomationsPerUser },
+      );
+    }
   }
 
   async function loadRow(tx: Tx, id: string): Promise<AutomationRow | null> {
@@ -428,6 +548,50 @@ export function createAutomationService(
       code,
       code === "invalid_cron" ? "That schedule isn't valid" : "Pick a time zone from the list",
     );
+  }
+
+  /**
+   * The stored columns of a schedule trigger, decided at save (D-13, D-14): a cron in a known zone at most as often as
+   * the organization allows, with an optional inclusive end date not before its first run; a once 5 minutes to a year
+   * ahead (its next run is its instant). `keep` = the same schedule as stored: its next run (the grid, or the once's
+   * instant) is kept and a once is not re-checked against now. "N days before a date" waits for plan 07.24-30.
+   */
+  function scheduleColumns(
+    s: AutomationSchedule,
+    min: number,
+    keep: { nextRunAt: string | null } | null = null,
+  ): ScheduleColumns {
+    const now = new Date();
+    if (s.kind === "board_date") throw new HttpError(400, "invalid_cron", "That schedule isn't valid");
+    if (s.kind === "once") {
+      if (!isKnownTimeZone(s.timeZone)) throw scheduleError("invalid_time_zone", min);
+      const runOnceAt = onceInstant(s.runAt, s.timeZone).toISOString();
+      if (!keep) {
+        const code = scheduleTimeCheck(s, now, null);
+        if (code) throw new HttpError(400, code, TIME_MESSAGES[code]);
+      }
+      return {
+        scheduleKind: "once",
+        scheduleCron: null,
+        timeZone: s.timeZone,
+        runOnceAt,
+        endsOn: null,
+        nextRunAt: keep ? keep.nextRunAt : runOnceAt,
+      };
+    }
+    const check = validateSchedule(s, min, now);
+    if (!check.ok) throw scheduleError(check.code, min);
+    const first = keep?.nextRunAt ? new Date(keep.nextRunAt) : firstRunAt(s, now);
+    const code = scheduleTimeCheck(s, now, first);
+    if (code) throw new HttpError(400, code, TIME_MESSAGES[code]);
+    return {
+      scheduleKind: "cron",
+      scheduleCron: s.cron,
+      timeZone: s.timeZone,
+      runOnceAt: null,
+      endsOn: s.endsOn ?? null,
+      nextRunAt: first.toISOString(),
+    };
   }
 
   /** The person's display names, by user id ("Former member" once they left). */
@@ -550,9 +714,13 @@ export function createAutomationService(
             ? `${convName} board · ${columns.get(target.columnId) ?? "deleted column"}`
             : `${convName} board`;
       }
+      const { triggerSchedule, ...scheduleView } = automationView(row);
       const viewerCan: AutomationViewerAction[] = owner
         ? [
-            ...(creates && row.actionKind === "agent_turn" ? (["edit"] as const) : []),
+            // 07.24 (D-26): an ended automation is not edited (409 `automation_ended`).
+            ...(creates && row.actionKind === "agent_turn" && row.endedAt === null
+              ? (["edit"] as const)
+              : []),
             ...(creates && row.status === "active" ? (["run"] as const) : []),
             "pause",
             "delete",
@@ -568,10 +736,7 @@ export function createAutomationService(
         instructions: row.instructions,
         trigger: {
           kind: row.triggerKind,
-          schedule:
-            row.triggerKind === "schedule"
-              ? { cron: row.scheduleCron as string, timeZone: row.timeZone as string }
-              : null,
+          schedule: triggerSchedule,
           webhook: row.triggerKind === "webhook" ? await webhookTrigger.view(tx, row, triggerDeps) : null,
           mailbox: row.triggerKind === "mail" ? await mailTrigger.view(tx, row, triggerDeps) : null,
         },
@@ -596,6 +761,7 @@ export function createAutomationService(
         fanOut: { enabled: row.fanOutEnabled, perRun: row.fanOutPerRun, perDay: row.fanOutPerDay },
         escalation: await escalationFor(tx, escalationDeps, row),
         dmDelivery: row.dmDelivery,
+        ...scheduleView,
         version: row.version,
         createdAt: new Date(row.createdAt).toISOString(),
         updatedAt: new Date(row.updatedAt).toISOString(),
@@ -675,27 +841,20 @@ export function createAutomationService(
       }
       const caps = await loadCaps(tx);
       if (actionKind !== "digest") {
-        // One creator's concurrent saves count one after the other.
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`automations:cap:${actor.userId}`}, 0))`,
-        );
-        if ((await ownCount(tx, actor.userId)) >= caps.maxAutomationsPerUser) {
-          throw new HttpError(
-            409,
-            "automation_cap",
-            `You've reached ${caps.maxAutomationsPerUser} automations. Delete one to add another.`,
-            { max: caps.maxAutomationsPerUser },
-          );
-        }
+        // One creator's concurrent saves count one after the other (07.24 D-23: one-offs against their own cap).
+        const scheduleKind =
+          trigger.kind === "schedule" && trigger.schedule.kind === "once" ? "once" : "cron";
+        await checkCap(tx, caps, {
+          userId: actor.userId,
+          agentId: input.agentId,
+          oneOff: isOneOff({ actionKind, scheduleKind }),
+        });
       }
       if (input.maxRunsPerDay > caps.maxRunsPerDayCap) throw runsPerDayError(caps.maxRunsPerDayCap);
-      let nextRunAt: string | null = null;
-      const cron = trigger.kind === "schedule" ? cronOnly(trigger.schedule) : null;
-      if (cron) {
-        const check = validateSchedule(cron, caps.minScheduleMinutes);
-        if (!check.ok) throw scheduleError(check.code, caps.minScheduleMinutes);
-        nextRunAt = firstRunAt(cron).toISOString();
-      }
+      const timing =
+        trigger.kind === "schedule"
+          ? scheduleColumns(trigger.schedule, caps.minScheduleMinutes)
+          : NO_SCHEDULE;
       boardNeedsColumn(input.target);
       if (input.inbound?.action === "board_card" && input.target.kind !== "board") {
         throw new HttpError(400, "bad_request", "A board card needs a board target");
@@ -738,15 +897,14 @@ export function createAutomationService(
             actionKind,
             instructions: actionKind === "digest" ? "" : input.instructions,
             triggerKind: trigger.kind,
-            scheduleCron: cron ? cron.cron : null,
-            timeZone: cron ? cron.timeZone : null,
+            ...timing,
             ...targetColumns(input.target, decided.conversationId),
             inboundAction: input.inbound?.action ?? null,
             inboundAskBot: input.inbound?.askBot ?? true,
             inboundConfig: input.inbound?.config ?? {},
             config: opts.config ?? {},
-            maxRunsPerDay: input.maxRunsPerDay,
-            nextRunAt,
+            // 07.24 (D-22): a one-off is one run of its own automation.
+            maxRunsPerDay: timing.scheduleKind === "once" ? 1 : input.maxRunsPerDay,
             // 07.17 (PD-05): absent = off, the column defaults.
             ...(input.fanOut ? fanOutColumns(input.fanOut) : {}),
             ...(input.escalation ? { escalationTargets: input.escalation } : {}),
@@ -813,6 +971,8 @@ export function createAutomationService(
     async update(tx, actor, id, input) {
       await owned(tx, actor, id, "Only its owner can edit an automation");
       const before = await locked(tx, id);
+      // 07.24 (D-26): before any change; pause, resume and delete still work on an ended automation.
+      if (before.endedAt !== null) throw automationEnded();
       if (before.version !== input.expectedVersion) throw versionConflict();
       // 07.17 (PD-05): the resulting row decides, so a fan-out automation never moves to a trigger or a target where
       // outside content arrives with the run (and the database check is never the one to refuse).
@@ -855,23 +1015,29 @@ export function createAutomationService(
       if (input.maxRunsPerDay !== undefined && input.maxRunsPerDay > caps.maxRunsPerDayCap) {
         throw runsPerDayError(caps.maxRunsPerDayCap);
       }
-      let schedule = { cron: before.scheduleCron, timeZone: before.timeZone, nextRunAt: before.nextRunAt };
+      let timing: ScheduleColumns = {
+        scheduleKind: before.scheduleKind,
+        scheduleCron: before.scheduleCron,
+        timeZone: before.timeZone,
+        runOnceAt: before.runOnceAt,
+        endsOn: before.endsOn,
+        nextRunAt: before.nextRunAt,
+      };
       if (trigger?.kind === "schedule") {
-        const cron = cronOnly(trigger.schedule);
-        const check = validateSchedule(cron, caps.minScheduleMinutes);
-        if (!check.ok) throw scheduleError(check.code, caps.minScheduleMinutes);
+        const s = trigger.schedule;
+        // A changed schedule starts from now; an unchanged one keeps its grid (or its once instant).
         const same =
           before.triggerKind === "schedule" &&
-          before.scheduleCron === cron.cron &&
-          before.timeZone === cron.timeZone;
-        schedule = {
-          cron: cron.cron,
-          timeZone: cron.timeZone,
-          // A changed schedule starts from now; an unchanged one keeps its grid.
-          nextRunAt: same ? before.nextRunAt : firstRunAt(cron).toISOString(),
-        };
+          before.timeZone === s.timeZone &&
+          (s.kind === "once"
+            ? before.scheduleKind === "once" &&
+              before.runOnceAt !== null &&
+              isKnownTimeZone(s.timeZone) &&
+              new Date(before.runOnceAt).getTime() === onceInstant(s.runAt, s.timeZone).getTime()
+            : isCronSchedule(s) && before.scheduleKind === "cron" && before.scheduleCron === s.cron);
+        timing = scheduleColumns(s, caps.minScheduleMinutes, same ? { nextRunAt: before.nextRunAt } : null);
       } else if (trigger) {
-        schedule = { cron: null, timeZone: null, nextRunAt: null };
+        timing = NO_SCHEDULE;
       }
       // The inbound rule follows the trigger: kept while the kind stays, required for webhook and mail, none otherwise.
       const inbound =
@@ -887,6 +1053,13 @@ export function createAutomationService(
         throw new HttpError(400, "bad_request", "A board card needs a board target");
       }
       const agentId = input.agentId ?? before.agentId;
+      // 07.24 (D-23): a save that moves the automation into the other cap (once ↔ repeating) or a one-off to another bot
+      // counts it there first, so the caps are never bypassed by creating one kind and editing it into the other.
+      const wasOneOff = isOneOff(before);
+      const oneOff = isOneOff({ actionKind: before.actionKind, scheduleKind: timing.scheduleKind });
+      if (oneOff !== wasOneOff || (oneOff && agentId !== before.agentId)) {
+        await checkCap(tx, caps, { userId: before.runAsUserId, agentId, oneOff });
+      }
       // Every save re-decides the target for the owner and the bot (P-08), whatever changed.
       const decided = await decideTarget(tx, perms, { agentId, userId: actor.userId, target });
       if (!decided.ok) throw targetError(decided.code);
@@ -914,14 +1087,13 @@ export function createAutomationService(
         agentId,
         instructions: input.instructions ?? before.instructions,
         triggerKind: kind,
-        scheduleCron: schedule.cron,
-        timeZone: schedule.timeZone,
-        nextRunAt: schedule.nextRunAt,
+        ...timing,
         ...targetColumns(target, decided.conversationId),
         inboundAction: inbound?.action ?? null,
         inboundAskBot: inbound?.askBot ?? true,
         inboundConfig: inbound?.config ?? {},
-        maxRunsPerDay: input.maxRunsPerDay ?? before.maxRunsPerDay,
+        // 07.24 (D-22): a one-off is one run of its own automation.
+        maxRunsPerDay: timing.scheduleKind === "once" ? 1 : (input.maxRunsPerDay ?? before.maxRunsPerDay),
         ...(fanOut ? fanOutColumns(fanOut) : {}),
         ...(input.escalation ? { escalationTargets: input.escalation } : {}),
         dmDelivery: delivery.dmDelivery,
@@ -1017,18 +1189,31 @@ export function createAutomationService(
       await owned(tx, actor, id, "Only its owner can resume an automation");
       const row = await locked(tx, id);
       if (row.status === "active") return service.toDto(tx, row, actor);
+      // The instants missed while paused are not run: the next one is after now. 07.24 (D-26): an ended automation
+      // stays ended (no next run); one whose schedule has no instant left (a once whose time passed while paused, an
+      // end date gone by) ends now, like the tick would.
+      const schedule = row.endedAt === null ? storedSchedule(row) : null;
+      const next = schedule ? nextInstant(schedule, new Date()) : null;
+      const endReason = schedule && !next ? endReasonOf(schedule, true) : null;
       const after = await bump(tx, row, {
         status: "active",
         pausedBy: null,
         pausedAt: null,
         pausedReason: null,
         consecutiveFailures: 0,
-        // The instants missed while paused are not run: the next one is after now.
-        nextRunAt:
-          row.triggerKind === "schedule"
-            ? firstRunAt({ cron: row.scheduleCron as string, timeZone: row.timeZone as string }).toISOString()
-            : null,
+        nextRunAt: next ? next.toISOString() : null,
+        ...(endReason ? { endedAt: new Date().toISOString(), endReason } : {}),
       });
+      if (endReason) {
+        await core.audit.record(tx, {
+          action: "automation.ended",
+          resourceType: "automation",
+          resourceId: row.id,
+          userId: actor.userId,
+          agentId: row.agentId,
+          metadata: { automationId: row.id, endReason },
+        });
+      }
       await core.audit.record(tx, {
         action: "automation.resumed",
         resourceType: "automation",

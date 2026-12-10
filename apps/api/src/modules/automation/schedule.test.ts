@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { firstRunAt, missedPolicy, nextRunAfter, nextRuns, validateSchedule } from "./schedule";
+import type { AutomationRow } from "./actions";
+import {
+  endReasonOf,
+  firstRunAt,
+  missedPolicy,
+  nextInstant,
+  nextRunAfter,
+  nextRuns,
+  storedSchedule,
+  validateSchedule,
+} from "./schedule";
 
 /**
  * 07.6-05 Task 3 (D-07, P-07, Pitfall 5, A4): the schedule semantics of automations, pinned against cron-parser 5.10.2.
@@ -155,5 +165,161 @@ describe("missedPolicy (P-07: fire once when at most 6 hours late, otherwise ski
   });
   it("skips 7 hours late", () => {
     expect(missedPolicy(scheduled, new Date("2026-11-02T15:00:00Z"))).toBe("skip");
+  });
+});
+
+// ---------------------------------------------------------------- 07.24-10 (D-13, D-14, D-26)
+
+/** Follows `nextInstant` from `from` until it answers null (or `max` instants). */
+function chain(s: Parameters<typeof nextInstant>[0], from: Date, max = 10): string[] {
+  const out: string[] = [];
+  let at: Date | null = from;
+  while (out.length < max) {
+    at = nextInstant(s, at);
+    if (!at) break;
+    out.push(at.toISOString());
+  }
+  return out;
+}
+
+describe("nextInstant: run once (D-13)", () => {
+  const s = { kind: "once" as const, runAt: "2026-12-14T09:30", timeZone: "Europe/Madrid" };
+  it("is its instant while ahead, then none", () => {
+    expect(nextInstant(s, new Date("2026-12-14T08:00:00Z"))?.toISOString()).toBe("2026-12-14T08:30:00.000Z");
+    expect(nextInstant(s, new Date("2026-12-14T08:30:00Z"))).toBeNull();
+    expect(nextInstant(s, new Date("2026-12-15T00:00:00Z"))).toBeNull();
+  });
+
+  it("a once inside the 2027-03-28 spring-forward gap runs at the first valid minute (03:00 CEST)", () => {
+    const gap = { kind: "once" as const, runAt: "2027-03-28T02:30", timeZone: "Europe/Madrid" };
+    expect(nextInstant(gap, new Date("2027-03-27T00:00:00Z"))?.toISOString()).toBe(
+      "2027-03-28T01:00:00.000Z",
+    );
+  });
+});
+
+describe("nextInstant: end dates (D-14), inclusive in the automation's zone", () => {
+  it("endsOn is inclusive in the automation's zone: daily 09:00 Madrid ending 2026-12-12 runs on the 12th, then none", () => {
+    const s = { cron: "0 9 * * *", timeZone: "Europe/Madrid", endsOn: "2026-12-12" };
+    // 09:00 CET on 2026-12-11 → 09:00 CET on 2026-12-12, the last one.
+    expect(nextInstant(s, new Date("2026-12-11T08:00:00Z"))?.toISOString()).toBe("2026-12-12T08:00:00.000Z");
+    expect(nextInstant(s, new Date("2026-12-12T08:00:00Z"))).toBeNull();
+    expect(chain(s, new Date("2026-12-09T12:00:00Z"))).toEqual([
+      "2026-12-10T08:00:00.000Z",
+      "2026-12-11T08:00:00.000Z",
+      "2026-12-12T08:00:00.000Z",
+    ]);
+  });
+
+  it("the end date is read in the zone, not in UTC: 20:00 in Los Angeles on the end date is already the next UTC day", () => {
+    const s = { cron: "0 20 * * *", timeZone: "America/Los_Angeles", endsOn: "2026-12-12" };
+    expect(nextInstant(s, new Date("2026-12-12T12:00:00Z"))?.toISOString()).toBe("2026-12-13T04:00:00.000Z");
+    expect(nextInstant(s, new Date("2026-12-13T04:00:00Z"))).toBeNull();
+  });
+
+  it("DST: a 09:00 cron keeps 09:00 local across 2027-03-28 in Europe/Madrid, and stops at its end date", () => {
+    const s = { cron: "0 9 * * *", timeZone: "Europe/Madrid", endsOn: "2027-03-29" };
+    expect(chain(s, new Date("2027-03-26T12:00:00Z"))).toEqual([
+      "2027-03-27T08:00:00.000Z", // 09:00 CET (+01:00)
+      "2027-03-28T07:00:00.000Z", // 09:00 CEST (+02:00), the transition day
+      "2027-03-29T07:00:00.000Z",
+    ]);
+  });
+
+  it("without an end date the grid never ends", () => {
+    expect(
+      chain({ cron: "0 9 * * *", timeZone: "Europe/Madrid" }, new Date("2026-12-09T12:00:00Z"), 40),
+    ).toHaveLength(40);
+  });
+
+  it("the ≥ 5 minute interval still holds for cron (an end date changes nothing)", () => {
+    expect(
+      validateSchedule(
+        { cron: "*/2 * * * *", timeZone: "Europe/Madrid", endsOn: "2027-01-01" },
+        5,
+        new Date(),
+      ),
+    ).toEqual({ ok: false, code: "schedule_too_frequent" });
+  });
+
+  it("a board-date grid fires daily at its time and stops at its end date", () => {
+    const s = {
+      kind: "board_date" as const,
+      fieldKey: "inspection",
+      offsetDays: 5,
+      time: "08:15",
+      timeZone: "Europe/Madrid",
+      endsOn: "2026-12-11",
+    };
+    expect(chain(s, new Date("2026-12-09T12:00:00Z"))).toEqual([
+      "2026-12-10T07:15:00.000Z",
+      "2026-12-11T07:15:00.000Z",
+    ]);
+  });
+});
+
+describe("endReasonOf (D-26)", () => {
+  it("once (or missed) for a one-off, end_date for a grid", () => {
+    const once = { kind: "once" as const, runAt: "2026-12-14T09:30", timeZone: "UTC" };
+    expect(endReasonOf(once, false)).toBe("once");
+    expect(endReasonOf(once, true)).toBe("missed");
+    expect(endReasonOf({ cron: "0 9 * * *", timeZone: "UTC", endsOn: "2026-12-12" }, false)).toBe("end_date");
+  });
+});
+
+describe("storedSchedule: the row's columns as the contracts union", () => {
+  const base = {
+    triggerKind: "schedule",
+    scheduleKind: "cron",
+    scheduleCron: null,
+    timeZone: "Europe/Madrid",
+    runOnceAt: null,
+    endsOn: null,
+    boardDateField: null,
+    boardDateOffsetDays: null,
+  } as unknown as AutomationRow;
+
+  it("a once renders its instant back to local wall time in its zone", () => {
+    expect(
+      storedSchedule({ ...base, scheduleKind: "once", runOnceAt: "2026-12-14 08:30:00+00" } as AutomationRow),
+    ).toEqual({ kind: "once", runAt: "2026-12-14T09:30", timeZone: "Europe/Madrid" });
+  });
+
+  it("a cron keeps its end date (and has none when not set)", () => {
+    expect(
+      storedSchedule({ ...base, scheduleCron: "0 17 * * 5", endsOn: "2027-01-31" } as AutomationRow),
+    ).toEqual({
+      kind: "cron",
+      cron: "0 17 * * 5",
+      timeZone: "Europe/Madrid",
+      endsOn: "2027-01-31",
+    });
+    expect(storedSchedule({ ...base, scheduleCron: "0 17 * * 5" } as AutomationRow)).toEqual({
+      kind: "cron",
+      cron: "0 17 * * 5",
+      timeZone: "Europe/Madrid",
+    });
+  });
+
+  it("a board date reads its daily time from its cron", () => {
+    expect(
+      storedSchedule({
+        ...base,
+        scheduleKind: "board_date",
+        scheduleCron: "15 8 * * *",
+        boardDateField: "inspection",
+        boardDateOffsetDays: 5,
+      } as AutomationRow),
+    ).toEqual({
+      kind: "board_date",
+      fieldKey: "inspection",
+      offsetDays: 5,
+      time: "08:15",
+      timeZone: "Europe/Madrid",
+    });
+  });
+
+  it("a webhook or mail trigger has none", () => {
+    expect(storedSchedule({ ...base, triggerKind: "webhook", timeZone: null } as AutomationRow)).toBeNull();
   });
 });
