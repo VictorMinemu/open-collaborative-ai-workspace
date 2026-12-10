@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { agentKeys } from "@/lib/agent-queries";
 import { inboxKeys } from "@/lib/inbox-queries";
+import { noticeKeys } from "@/lib/notice-queries";
 import { AgentChatList, agentChatSections } from "./agent-chat-list";
 import { AGENT_ROW_LINK_CLASS, AgentChatRow, agentRowClass } from "./agent-chat-row";
 import { agentSearch } from "./agent-chat-search";
@@ -57,13 +58,14 @@ function chat(n: number, over: Partial<AgentChatSummary> = {}): AgentChatSummary
 }
 
 /**
- * The list over seeded pages (`null`: the chats still load; `"error"`: they failed) and the viewer's inbox total (the
- * Approvals count; `null`: not loaded yet).
+ * The list over seeded pages (`null`: the chats still load; `"error"`: they failed), the viewer's inbox total (the
+ * Approvals count) and unseen notices (the Notices count); `null`: not loaded yet.
  */
 function render(
   pages: AgentChatListResponse[] | null | "error",
   activeChatId: string | null = null,
   approvals: number | null = 0,
+  notices: number | null = 0,
 ): string {
   // `retryOnMount: false`: a seeded error stays an error on this first render instead of reading as a new load.
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
@@ -78,6 +80,7 @@ function render(
     });
   }
   if (approvals !== null) qc.setQueryData(inboxKeys.all, { items: [], total: approvals, byConversation: {} });
+  if (notices !== null) qc.setQueryData(noticeKeys.count, { unseen: notices });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <AgentChatList agent={agent} activeChatId={activeChatId} />
@@ -233,6 +236,25 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
     expect(empty.indexOf('data-testid="agent-entry-approvals"')).toBeLessThan(
       empty.indexOf('data-testid="agent-chats-empty"'),
     );
+  });
+
+  it("lists Approvals then Notices; Notices is named with its new count and active on /agent/notices", () => {
+    const out = render(page, null, 2, 5);
+    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z]+)"/g)].map((m) => m[1]);
+    expect(entries.slice(0, 2)).toEqual(["agent-entry-approvals", "agent-entry-notices"]);
+    const notices = (html: string) =>
+      html.match(/<a [^>]*data-testid="agent-entry-notices"[^>]*>/)?.[0] ?? "";
+    expect(notices(out)).toContain('href="/agent/notices"');
+    expect(notices(out)).toContain('aria-label="Notices, 5 new"');
+    expect(notices(render(page, null, 2, 1))).toContain('aria-label="Notices, 1 new"');
+    expect(notices(render(page, null, 2, 0))).toContain('aria-label="Notices"');
+    expect(notices(render(page, null, 2, null))).toContain('aria-label="Notices"');
+    expect(notices(out)).not.toContain("aria-current");
+
+    nav.pathname = "/agent/notices";
+    const active = render(page, null, 2, 5);
+    expect(notices(active)).toContain('aria-current="page"');
+    expect(active.match(/aria-current="page"/g)).toHaveLength(1);
   });
 
   it("hides the shortcuts while search is open (the results replace the list)", () => {
