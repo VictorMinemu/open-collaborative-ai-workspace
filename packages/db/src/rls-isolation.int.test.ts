@@ -1111,7 +1111,7 @@ const AGENT_SECTION_TABLES = ["app.agent_chats"] as const;
 
 /**
  * Phase 07.24: a person's notices, preferences and mutes, and the agents' questions (tenant policy from the generic
- * loop; plan 07.24-07 adds the owner and audience policies on top).
+ * loop; plan 07.24-07's owner and audience policies on top: two policies each).
  */
 const APPROVALS_NOTICES_TABLES = [
   "app.notices",
@@ -1288,8 +1288,9 @@ describe("tenant isolation (RLS)", () => {
       expect(seeded.rows[0].n, `${tbl} has no fixture row: add one to seedOrg()`).toBeGreaterThan(0);
 
       // Same tenant sees its rows (sanity), minus the personal keys (07.4-07), the member connector connections
-      // (07.4-10), the sealed browser sessions (07.8-02), the Work Zone sign-ins (07.13-03) and the Work Zone start
-      // preferences (07.13.1.1.3) only their owner's session sees …
+      // (07.4-10), the sealed browser sessions (07.8-02), the Work Zone sign-ins (07.13-03), the Work Zone start
+      // preferences (07.13.1.1.3) and the notices (07.24-07, strict: not even a user-less session) only their owner's
+      // session sees …
       const ownerOnly =
         tbl === "app.vault_items"
           ? (
@@ -1302,7 +1303,8 @@ describe("tenant isolation (RLS)", () => {
               tbl === "app.browser_sessions" ||
               tbl === "app.work_browser_signins" ||
               tbl === "app.work_zone_user_preferences" ||
-              tbl === "app.dictation_user_preferences"
+              tbl === "app.dictation_user_preferences" ||
+              tbl === "app.notices"
             ? seeded.rows[0].n
             : tbl === "app.agent_vault_grants"
               ? (
@@ -1360,7 +1362,8 @@ describe("tenant isolation (RLS)", () => {
           ),
         ),
         `${tbl} cross-tenant insert`,
-      ).rejects.toThrow(/row-level security/);
+        // Notices are written only through app.insert_notice (07.24-07, D-29): the app role holds no INSERT at all.
+      ).rejects.toThrow(tbl === "app.notices" ? /permission denied/ : /row-level security/);
     }
   });
 
@@ -3646,7 +3649,7 @@ describe("tenant isolation (RLS)", () => {
     ).rejects.toThrow(/agent_chat_members_fixed/);
   });
 
-  it("Phase 07.24: notices, person preferences, notice mutes and agent questions are org-scoped, forced, under the tenant policy, seeded and invisible across tenants with or without a user (D-05, D-10, D-32)", async () => {
+  it("Phase 07.24: notices, person preferences, notice mutes and agent questions are org-scoped, forced, under the tenant policy, seeded, invisible across tenants with or without a user, owner-only or audience-bound, never truncated (D-05, D-10, D-11, D-29, D-32)", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     const ownerOf = async (org: string) =>
       (await migrator.query("select user_id from app.notices where organization_id = $1", [org])).rows[0]
@@ -3654,8 +3657,8 @@ describe("tenant isolation (RLS)", () => {
     const owners = { [A]: await ownerOf(A), [B]: await ownerOf(B) };
     for (const tbl of APPROVALS_NOTICES_TABLES) {
       const t = scoped.get(tbl);
-      expect(t, tbl).toMatchObject({ rls: true, force: true });
-      expect(t?.policies, tbl).toBeGreaterThanOrEqual(1);
+      // tenant_isolation + the 07.24-07 owner or audience policy (RESTRICTIVE).
+      expect(t, tbl).toMatchObject({ rls: true, force: true, policies: 2 });
       const tenant = await migrator.query(
         "select permissive, cmd from pg_policies where schemaname = 'app' and tablename = $1 and policyname = 'tenant_isolation'",
         [tbl.slice("app.".length)],
@@ -3695,7 +3698,51 @@ describe("tenant isolation (RLS)", () => {
         );
         expect(changed, `${tbl} cross-tenant update as ${as ?? "user-less"}`).toBe(0);
       }
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl}`), owners[A]),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
     }
+    // 07.24-07 (D-05, D-29): a notice is its owner's alone, strictly: a user-less session (jobs go through the SECURITY
+    // DEFINER functions) and another member read 0; preferences and mutes are readable user-less (the digest sweep)
+    // but not by another member; the question in the owner's DM follows the DM's visibility.
+    const readAs = (as: string | null) =>
+      inTenant(
+        A,
+        async () =>
+          Object.fromEntries(
+            await Promise.all(
+              APPROVALS_NOTICES_TABLES.map(async (tbl) => [
+                tbl,
+                (await app.query(`select count(*)::int as n from ${tbl}`)).rows[0].n,
+              ]),
+            ),
+          ),
+        as,
+      );
+    expect(await readAs(null)).toEqual({
+      "app.notices": 0,
+      "app.person_preferences": 1,
+      "app.notice_mutes": 1,
+      "app.agent_questions": 1,
+    });
+    expect(await readAs(randomUUID())).toEqual({
+      "app.notices": 0,
+      "app.person_preferences": 0,
+      "app.notice_mutes": 0,
+      "app.agent_questions": 1,
+    });
+    await expect(
+      inTenant(
+        A,
+        () =>
+          app.query(
+            "insert into app.notices (organization_id, user_id, kind, source, title) values ($1, $2, 'reminder', 'reminder', 'Reminder «Pay rent»')",
+            [A, owners[A]],
+          ),
+        owners[A],
+      ),
+    ).rejects.toThrow(/permission denied/);
   });
 
   it("Phase 07.18: the account pool tables are org-scoped, forced, seeded, invisible across tenants and never truncated by the app role (D-03, D-13)", async () => {

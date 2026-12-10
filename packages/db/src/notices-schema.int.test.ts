@@ -16,6 +16,8 @@ import { startTestDatabase, type TestDatabase } from "./testing";
 
 let tdb: TestDatabase;
 let db: pg.Client;
+/** The API's role (`ocw_app`): no RLS bypass, tenant and user set transaction-locally as withTenant() does. */
+let app: pg.Client;
 
 type Q = (text: string, values?: unknown[]) => Promise<pg.QueryResult>;
 
@@ -67,6 +69,23 @@ const DM = randomUUID();
 const CHANNEL = randomUUID();
 const MSG = randomUUID();
 const TURN = randomUUID();
+
+/**
+ * Plan 07 (D-05, D-11, D-29): committed rows the `ocw_app` probes read. Sam owns the personal agent Sol, an agent chat
+ * with it, a notice from it, preferences and a mute, and a question Sol asked him in that chat; Ada is an admin of the
+ * same organization; Carl is a deactivated member; Xavi is the other tenant's member with the same four rows.
+ */
+const SAM = randomUUID();
+const ADA = randomUUID();
+const CARL = randomUUID();
+const XAVI = randomUUID();
+const SOL = randomUUID();
+const SAM_CHAT = randomUUID();
+const SAM_NOTICE = randomUUID();
+const SAM_QUESTION = randomUUID();
+const CHANNEL_QUESTION = randomUUID();
+const VEGA = randomUUID();
+const XAVI_DM = randomUUID();
 
 /** Inserts one row of `table` from `row` (column → value) and returns it. */
 async function insert(q: Q, table: string, row: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -133,16 +152,27 @@ async function inTx<T>(fn: (q: Q) => Promise<T>): Promise<T> {
 beforeAll(async () => {
   tdb = await startTestDatabase();
   db = new pg.Client({ connectionString: tdb.migratorUrl });
+  app = new pg.Client({ connectionString: tdb.appUrl });
   await db.connect();
+  await app.connect();
   const q: Q = (text, values) => db.query(text, values);
   for (const org of [ORG, OTHER_ORG]) {
     await q("insert into auth.organization (id, name, slug) values ($1, 'O', $2)", [org, `o-${org}`]);
   }
-  for (const u of [ANA, BEN]) {
+  for (const u of [ANA, BEN, SAM, ADA, CARL, XAVI]) {
     await q("insert into auth.user (id, name, email) values ($1, 'U', $2)", [u, `${u}@notices.test`]);
+  }
+  for (const [org, u, role, deactivated] of [
+    [ORG, ANA, "standard", null],
+    [ORG, BEN, "standard", null],
+    [ORG, SAM, "standard", null],
+    [ORG, ADA, "admin", null],
+    [ORG, CARL, "standard", "2026-12-01T00:00:00Z"],
+    [OTHER_ORG, XAVI, "standard", null],
+  ] as const) {
     await q(
-      "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'Person', 'standard')",
-      [ORG, u],
+      "insert into app.org_members (organization_id, user_id, display_name, role, deactivated_at) values ($1, $2, 'Person', $3, $4)",
+      [org, u, role, deactivated],
     );
   }
   await q(
@@ -165,12 +195,94 @@ beforeAll(async () => {
     "insert into app.agent_turns (event_id, organization_id, agent_id, user_id, conversation_id, conversation_kind, message_id) values ($1, $2, $3, $4, $5, 'dm', $6)",
     [TURN, ORG, ATLAS, ANA, DM, MSG],
   );
+
+  // Plan 07 fixture: Sam's agent Sol and their agent chat (its two fixed members), Xavi's agent Vega and their DM.
+  const AGENT =
+    "insert into app.agents (id, organization_id, name, username, instructions, model_provider, model_id, scope, owner_user_id) values ($1, $2, $3, $4, 'x', 'mock', 'mock-1', 'personal', $5)";
+  await q(AGENT, [SOL, ORG, "Sol", `sol-${SOL.slice(0, 8)}`, SAM]);
+  await q(AGENT, [VEGA, OTHER_ORG, "Vega", `vega-${VEGA.slice(0, 8)}`, XAVI]);
+  await q(
+    "insert into app.conversations (id, organization_id, kind, visibility, created_by) values ($1, $2, 'agent_chat', 'private', $3)",
+    [SAM_CHAT, ORG, SAM],
+  );
+  await q(
+    "insert into app.agent_chats (conversation_id, organization_id, agent_id, owner_user_id, title, title_source, emoji, origin_kind) values ($1, $2, $3, $4, 'Trip to Lisbon', 'auto', 'plane', 'human')",
+    [SAM_CHAT, ORG, SOL, SAM],
+  );
+  await q(
+    "insert into app.conversation_members (conversation_id, organization_id, member_kind, member_id, role) values ($1, $2, 'user', $3, 'owner'), ($1, $2, 'agent', $4, 'member')",
+    [SAM_CHAT, ORG, SAM, SOL],
+  );
+  await q(
+    "insert into app.conversations (id, organization_id, kind, visibility, dm_key) values ($1, $2, 'dm', 'private', $3)",
+    [XAVI_DM, OTHER_ORG, `agent:${VEGA}|user:${XAVI}`],
+  );
+  // One notice, preferences row, mute and question per owner and tenant (Sam in ORG, Xavi in OTHER_ORG), and a
+  // question Atlas asked Ben in the team channel.
+  for (const [org, owner, agent, chat, noticeId, questionId] of [
+    [ORG, SAM, SOL, SAM_CHAT, SAM_NOTICE, SAM_QUESTION],
+    [OTHER_ORG, XAVI, VEGA, XAVI_DM, randomUUID(), randomUUID()],
+  ] as const) {
+    await q(
+      "insert into app.notices (id, organization_id, user_id, agent_id, kind, source, title, link_kind, link_conversation_id) values ($1, $2, $3, $4, 'agent.notice', 'agent', 'A note', 'conversation', $5)",
+      [noticeId, org, owner, agent, chat],
+    );
+    await q(
+      "insert into app.person_preferences (organization_id, user_id, time_zone) values ($1, $2, 'Europe/Madrid')",
+      [org, owner],
+    );
+    await q(
+      "insert into app.notice_mutes (organization_id, user_id, kind) values ($1, $2, 'task.finished')",
+      [org, owner],
+    );
+    await q(
+      "insert into app.agent_questions (id, organization_id, agent_id, asked_user_id, conversation_id, event_id, question, options, expires_at) values ($1, $2, $3, $4, $5, $6, 'Window or aisle?', '[\"Window\",\"Aisle\"]', now() + interval '7 days')",
+      [questionId, org, agent, owner, chat, randomUUID()],
+    );
+  }
+  await q(
+    "insert into app.agent_questions (id, organization_id, agent_id, asked_user_id, conversation_id, event_id, question, options, expires_at) values ($1, $2, $3, $4, $5, $6, 'Ship it?', '[\"Yes\",\"No\"]', now() + interval '7 days')",
+    [CHANNEL_QUESTION, ORG, ATLAS, BEN, CHANNEL, randomUUID()],
+  );
 });
 
 afterAll(async () => {
+  await app?.end();
   await db?.end();
   await tdb?.stop();
 });
+
+/** Runs `fn` as ocw_app in the tenant transaction withTenant() would open (user-less when `user` is null); rolled back. */
+async function asApp<T>(org: string, user: string | null, fn: (q: Q) => Promise<T>): Promise<T> {
+  await app.query("begin");
+  try {
+    await app.query(
+      "select set_config('app.organization_id', $1, true), set_config('app.user_id', $2, true)",
+      [org, user ?? ""],
+    );
+    return await fn((text, values) => app.query(text, values));
+  } finally {
+    await app.query("rollback");
+  }
+}
+
+/** Runs `fn` inside a savepoint and returns the PostgreSQL error it failed with, or null when it succeeded. */
+async function failure(q: Q, fn: () => Promise<unknown>): Promise<{ code: string; message: string } | null> {
+  await q("savepoint probe");
+  try {
+    await fn();
+    await q("release savepoint probe");
+    return null;
+  } catch (err) {
+    await q("rollback to savepoint probe");
+    const e = err as { code?: string; message?: string };
+    return { code: e.code ?? "unknown", message: e.message ?? "" };
+  }
+}
+
+/** Counts the rows of `table` the current session sees (optionally narrowed by `where`). */
+const count = async (q: Q, table: string, where = "true", values: unknown[] = []) =>
+  (await q(`select count(*)::int as n from ${table} where ${where}`, values)).rows[0].n as number;
 
 describe("approvals, notices and questions storage (07.24 D-05, D-10, D-11, D-12, D-32, D-35)", () => {
   it("creates the four tables org-scoped, forced and under the tenant policy, with their keys and foreign keys", async () => {
@@ -591,5 +703,185 @@ describe("approvals, notices and questions storage (07.24 D-05, D-10, D-11, D-12
         [card.id, ORG, DM, ATLAS],
       );
     });
+  });
+});
+
+describe("owner-only notices and audience-bound questions (07.24-07: D-05, D-08, D-11, D-29, D-32)", () => {
+  it("the owner reads her notice; another member, an admin of the same org and a user-less session read 0 rows", async () => {
+    expect(await asApp(ORG, SAM, (q) => count(q, "app.notices"))).toBe(1);
+    for (const as of [ANA, ADA, null]) {
+      expect(await asApp(ORG, as, (q) => count(q, "app.notices")), `as ${as ?? "user-less"}`).toBe(0);
+    }
+  });
+
+  it("the owner marks her notice seen and deletes it; another member's UPDATE and DELETE affect 0 rows", async () => {
+    for (const as of [ANA, ADA, null]) {
+      const touched = await asApp(ORG, as, async (q) => ({
+        updated: (
+          await q("update app.notices set state = 'seen', seen_at = now() where id = $1", [SAM_NOTICE])
+        ).rowCount,
+        deleted: (await q("delete from app.notices where id = $1", [SAM_NOTICE])).rowCount,
+      }));
+      expect(touched, `as ${as ?? "user-less"}`).toEqual({ updated: 0, deleted: 0 });
+    }
+    await asApp(ORG, SAM, async (q) => {
+      const seen = await q(
+        "update app.notices set state = 'seen', seen_at = now() where id = $1 returning state",
+        [SAM_NOTICE],
+      );
+      expect(seen.rows).toEqual([{ state: "seen" }]);
+      // The owner cannot hand her notice to someone else.
+      expect(
+        await failure(q, () => q("update app.notices set user_id = $2 where id = $1", [SAM_NOTICE, ANA])),
+      ).toMatchObject({ code: "42501", message: expect.stringMatching(/row-level security/) });
+      expect((await q("delete from app.notices where id = $1", [SAM_NOTICE])).rowCount).toBe(1);
+    });
+  });
+
+  it("INSERT into app.notices as ocw_app fails with permission denied (as the owner, a user-less session and another tenant)", async () => {
+    for (const [org, as] of [
+      [ORG, SAM],
+      [ORG, null],
+      [OTHER_ORG, XAVI],
+    ] as const) {
+      const refused = await asApp(org, as, (q) =>
+        failure(q, () =>
+          q(
+            "insert into app.notices (organization_id, user_id, kind, source, title) values ($1, $2, 'reminder', 'reminder', 'Reminder «Pay rent»')",
+            [org, as ?? SAM],
+          ),
+        ),
+      );
+      expect(refused, `as ${as ?? "user-less"}`).toMatchObject({
+        code: "42501",
+        message: expect.stringMatching(/permission denied/),
+      });
+    }
+  });
+
+  it("a user-less session reads person_preferences and notice_mutes (digest) but another member reads 0", async () => {
+    for (const tbl of ["app.person_preferences", "app.notice_mutes"]) {
+      expect(await asApp(ORG, null, (q) => count(q, tbl)), `${tbl} user-less`).toBe(1);
+      expect(await asApp(ORG, SAM, (q) => count(q, tbl)), `${tbl} owner`).toBe(1);
+      for (const as of [ANA, ADA]) {
+        expect(await asApp(ORG, as, (q) => count(q, tbl)), `${tbl} as ${as}`).toBe(0);
+        const touched = await asApp(ORG, as, async (q) => ({
+          updated: (await q(`update ${tbl} set user_id = user_id where user_id = $1`, [SAM])).rowCount,
+          deleted: (await q(`delete from ${tbl} where user_id = $1`, [SAM])).rowCount,
+        }));
+        expect(touched, `${tbl} written as ${as}`).toEqual({ updated: 0, deleted: 0 });
+      }
+    }
+  });
+
+  it("the owner upserts her own preferences and mutes; nobody writes them for someone else", async () => {
+    await asApp(ORG, SAM, async (q) => {
+      const upsert = await q(
+        `insert into app.person_preferences (organization_id, user_id, digest_enabled, digest_time) values ($1, $2, true, '08:30')
+           on conflict (organization_id, user_id) do update set digest_enabled = excluded.digest_enabled,
+             digest_time = excluded.digest_time, updated_at = now()
+           returning digest_enabled, digest_time, time_zone`,
+        [ORG, SAM],
+      );
+      expect(upsert.rows).toEqual([
+        { digest_enabled: true, digest_time: "08:30", time_zone: "Europe/Madrid" },
+      ]);
+      await q(
+        "insert into app.notice_mutes (organization_id, user_id, kind) values ($1, $2, 'agent.notice')",
+        [ORG, SAM],
+      );
+      expect(await count(q, "app.notice_mutes")).toBe(2);
+    });
+    await asApp(ORG, ANA, async (q) => {
+      for (const sqlText of [
+        "insert into app.person_preferences (organization_id, user_id) values ($1, $2)",
+        "insert into app.notice_mutes (organization_id, user_id, kind) values ($1, $2, 'agent.notice')",
+      ]) {
+        expect(await failure(q, () => q(sqlText, [ORG, BEN])), sqlText).toMatchObject({
+          code: "42501",
+          message: expect.stringMatching(/row-level security/),
+        });
+      }
+    });
+  });
+
+  it("a member who cannot read the conversation reads 0 agent_questions; a team channel's question is readable by the tenant", async () => {
+    const read = (as: string | null) =>
+      asApp(ORG, as, async (q) => ({
+        chat: await count(q, "app.agent_questions", "id = $1", [SAM_QUESTION]),
+        channel: await count(q, "app.agent_questions", "id = $1", [CHANNEL_QUESTION]),
+      }));
+    // Sam's agent chat is his alone (07.23 D-02): Ana and an admin see neither the conversation nor its question.
+    expect(await read(SAM)).toEqual({ chat: 1, channel: 1 });
+    expect(await read(ANA)).toEqual({ chat: 0, channel: 1 });
+    expect(await read(ADA)).toEqual({ chat: 0, channel: 1 });
+    expect(await read(null)).toEqual({ chat: 1, channel: 1 });
+    // Another member can neither settle nor remove a question she cannot see.
+    const touched = await asApp(ORG, ANA, async (q) => ({
+      updated: (await q("update app.agent_questions set expired_at = now() where id = $1", [SAM_QUESTION]))
+        .rowCount,
+      deleted: (await q("delete from app.agent_questions where id = $1", [SAM_QUESTION])).rowCount,
+    }));
+    expect(touched).toEqual({ updated: 0, deleted: 0 });
+    // Nor ask one in someone else's agent chat.
+    const asked = await asApp(ORG, ANA, (q) =>
+      failure(q, () =>
+        q(
+          "insert into app.agent_questions (organization_id, agent_id, asked_user_id, conversation_id, event_id, question, options, expires_at) values ($1, $2, $3, $4, $5, 'Sneaky?', '[\"Yes\",\"No\"]', now() + interval '7 days')",
+          [ORG, SOL, SAM, SAM_CHAT, randomUUID()],
+        ),
+      ),
+    );
+    expect(asked).toMatchObject({ code: "42501", message: expect.stringMatching(/row-level security/) });
+  });
+
+  it("cross-tenant reads 0 on all four tables, with or without a user", async () => {
+    for (const tbl of ["app.notices", "app.person_preferences", "app.notice_mutes", "app.agent_questions"]) {
+      for (const as of [XAVI, null]) {
+        expect(
+          await asApp(OTHER_ORG, as, (q) => count(q, tbl, "organization_id = $1", [ORG])),
+          `${tbl} from the other tenant as ${as ?? "user-less"}`,
+        ).toBe(0);
+      }
+      // Sam's own session in his tenant never reaches the other tenant's row.
+      expect(await asApp(ORG, SAM, (q) => count(q, tbl, "organization_id = $1", [OTHER_ORG])), tbl).toBe(0);
+    }
+  });
+
+  it("the app role never truncates the four tables", async () => {
+    for (const tbl of ["app.notices", "app.person_preferences", "app.notice_mutes", "app.agent_questions"]) {
+      expect(await asApp(ORG, SAM, (q) => failure(q, () => q(`truncate ${tbl}`))), tbl).toMatchObject({
+        code: "42501",
+      });
+    }
+  });
+
+  it("names its four policies RESTRICTIVE, ANDed with the tenant policy", async () => {
+    const res = await db.query(
+      `select tablename, policyname, permissive, cmd from pg_policies
+        where schemaname = 'app' and tablename in ('notices','person_preferences','notice_mutes','agent_questions')
+          and policyname <> 'tenant_isolation' order by 1`,
+    );
+    expect(res.rows).toEqual([
+      {
+        tablename: "agent_questions",
+        policyname: "agent_questions_audience",
+        permissive: "RESTRICTIVE",
+        cmd: "ALL",
+      },
+      {
+        tablename: "notice_mutes",
+        policyname: "notice_mutes_owner_backstop",
+        permissive: "RESTRICTIVE",
+        cmd: "ALL",
+      },
+      { tablename: "notices", policyname: "notices_owner_only", permissive: "RESTRICTIVE", cmd: "ALL" },
+      {
+        tablename: "person_preferences",
+        policyname: "person_preferences_owner_backstop",
+        permissive: "RESTRICTIVE",
+        cmd: "ALL",
+      },
+    ]);
   });
 });

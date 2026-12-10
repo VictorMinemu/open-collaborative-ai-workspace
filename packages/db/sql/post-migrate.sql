@@ -2146,3 +2146,55 @@ REVOKE ALL ON FUNCTION app.agent_chat_agent_guard() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER agent_chat_agent_guard
   BEFORE INSERT OR UPDATE OF organization_id, conversation_id, agent_id, owner_user_id
   ON app.agent_chats FOR EACH ROW EXECUTE FUNCTION app.agent_chat_agent_guard();
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 07.24 Approvals, notices and questions (ADR-0060; D-05, D-07, D-08, D-11, D-29, D-32, D-33; T-0724-07-I, -E, -D).
+-- Layered ON TOP of the tenant loop: the policies here are RESTRICTIVE (they AND with `tenant_isolation`, never widen
+-- it).
+
+-- A notice is its owner's alone (D-05, D-29: "never visible to admins"): only the session whose `app.user_id` is the
+-- owner reads, updates or deletes it, and never hands it to someone else (WITH CHECK). STRICT: unlike the backstops
+-- below, a user-less transaction reads nothing either; the jobs (unsnooze, digest, purge) and the producers that run
+-- with no user or as another person write through the SECURITY DEFINER functions further down, never through a read.
+-- Another member and an admin of the same organization read 0 rows. FK set-null (a deleted agent) is not subject to it.
+DROP POLICY IF EXISTS notices_owner_only ON app.notices;
+CREATE POLICY notices_owner_only ON app.notices AS RESTRICTIVE FOR ALL
+  USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+-- Every notice is written by `app.insert_notice` (D-29), which decides membership, mute, digest silence and dedupe in
+-- one place: the app role inserts none directly. TRUNCATE ignores RLS, so the app role never truncates notices.
+REVOKE INSERT, TRUNCATE ON app.notices FROM ocw_app;
+
+-- A person's notice preferences (zone, digest on/off and time: D-08, D-32) and muted kinds (D-07) are theirs: a member
+-- reads and writes only their own row and inserts one only as themselves; another member and an admin read 0 rows. A
+-- user-less transaction (the digest sweep, `app.insert_notice`'s callers that run with no user) reads every row of its
+-- tenant, as `agent_chats_owner_backstop` allows.
+DROP POLICY IF EXISTS person_preferences_owner_backstop ON app.person_preferences;
+CREATE POLICY person_preferences_owner_backstop ON app.person_preferences AS RESTRICTIVE FOR ALL
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS notice_mutes_owner_backstop ON app.notice_mutes;
+CREATE POLICY notice_mutes_owner_backstop ON app.notice_mutes AS RESTRICTIVE FOR ALL
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- A question follows its conversation (D-11): a user session sees, writes and asks one only where it can see the
+-- question's conversation under `app.conversations`' own policies (evaluated as the caller), so a question asked in
+-- another person's agent chat (07.23 `conversations_agent_chat_owner_backstop`) is invisible to every other member and
+-- to admins. A user-less transaction (the Agent Channel API, the expiry job) sees every question of its tenant. Within
+-- a visible conversation the resolver decides the rest (who answers: only the asked person), as for `message_cards`.
+DROP POLICY IF EXISTS agent_questions_audience ON app.agent_questions;
+CREATE POLICY agent_questions_audience ON app.agent_questions AS RESTRICTIVE FOR ALL
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR EXISTS (SELECT 1 FROM app.conversations c
+                     WHERE c.id = agent_questions.conversation_id
+                       AND c.organization_id = agent_questions.organization_id))
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR EXISTS (SELECT 1 FROM app.conversations c
+                     WHERE c.id = agent_questions.conversation_id
+                       AND c.organization_id = agent_questions.organization_id));
+REVOKE TRUNCATE ON app.person_preferences, app.notice_mutes, app.agent_questions FROM ocw_app;
