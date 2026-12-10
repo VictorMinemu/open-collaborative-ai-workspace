@@ -34,7 +34,14 @@ import {
 } from "@/lib/automation-trigger-queries";
 import { botKeys } from "@/lib/bots-queries";
 import { keychainKeys } from "@/lib/keychain-queries";
-import { boardDateLineOf, createRequestOf, editorSectionsOf, triggerOf } from "./automation-editor-sheet";
+import {
+  boardDateLineOf,
+  createRequestOf,
+  editorSectionsOf,
+  namedTargetOf,
+  targetNamesOf,
+  triggerOf,
+} from "./automation-editor-sheet";
 import {
   BoardDateFields,
   type BoardDateValue,
@@ -800,6 +807,30 @@ describe("Before a date on a board's date field (07.24 D-17, D-27, D-34; UI-SPEC
     });
     expect(reminder).toEqual(["action", "basics", "when", "reminder_line"]);
     expect(boardDateLineOf({ personal: true, action: "reminder" })).toBe(null);
+  });
+
+  it("a team bot's mention hint names the board it posts on, not the Deliver to left behind (07.24-41)", () => {
+    const channel = {
+      kind: "channel" as const,
+      conversationId: SALES,
+      columnId: "",
+      threadRootMessageId: "",
+      label: "",
+    };
+    const form = {
+      triggerKind: "schedule" as const,
+      whenKind: "board_date" as const,
+      boardDate: value(),
+      target: channel,
+    };
+    expect(targetNamesOf(namedTargetOf(form, false), OPTIONS).conversation).toBe("Inspections");
+    // A personal agent's cards open chats with you (D-34): its DM stays the name.
+    const dm = { ...channel, kind: "dm" as const, conversationId: "" };
+    expect(targetNamesOf(namedTargetOf({ ...form, target: dm }, true), OPTIONS).conversation).toBe("your DM");
+    // Any other When keeps the chosen Deliver to.
+    expect(targetNamesOf(namedTargetOf({ ...form, whenKind: "repeats" }, false), OPTIONS).conversation).toBe(
+      "#sales",
+    );
   });
 
   it("days before: a whole number from 0 to 60", () => {
