@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { AgentCard, ApprovalList, type ApprovalSummary, BUILTIN_TOOLS, InboxList } from "@ocw/contracts";
+import {
+  AgentCard,
+  ApprovalList,
+  type ApprovalSummary,
+  agentColorOf,
+  BUILTIN_TOOLS,
+  InboxList,
+  isAgentCardRoute,
+} from "@ocw/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { TestClient } from "../../testing";
 import type { FakeDevice } from "../../testing-device";
@@ -20,6 +28,7 @@ import {
 } from "../../testing-tool-approvals";
 import { CLAUDE_CATALOG, CODEX_CATALOG, connectWithProject, pairDevice } from "../../testing-workzone";
 import type { ApprovalKind } from "../approval";
+import { createConversationAccess, pointersFor } from "../chat";
 
 /**
  * 07.24-09 (AGS2-01; D-01, D-02, D-03, D-28, D-36): `GET /api/v1/approvals-inbox`, every pending request the viewer
@@ -42,6 +51,10 @@ let device: FakeDevice | undefined;
 let deviceId: string;
 let projectId: string;
 let luisDm: string;
+/** Sam's personal agent Nova, its DM with him and one of its agent chats (07.23). */
+let novaId: string;
+let novaDm: string;
+let novaChat: string;
 
 const inbox = async (as: TestClient) =>
   InboxList.parse(await ok(as.request("GET", "/api/v1/approvals-inbox")));
@@ -171,6 +184,43 @@ async function workZoneProposal(): Promise<string> {
   return r.approvalId as string;
 }
 
+/** `turn`'s agent asks Sam (the turn's human) with buttons (`ocw_ask`): the question and its card. */
+async function question(turn: Parameters<typeof seedTurn>[1] = {}): Promise<{ id: string; card: string }> {
+  const t = await turnWith(BUILTIN_TOOLS.ask, turn);
+  const r = await cell("/questions", {
+    eventId: t.eventId,
+    agentId: t.agentId,
+    question: "Which plan?",
+    options: ["Basic", "Pro"],
+  });
+  if (r.ok !== true) throw new Error(`ask refused: ${JSON.stringify(r)}`);
+  return { id: r.questionId as string, card: r.cardMessageId as string };
+}
+
+/** An agent chat's title as it stands (the titler may rename a `pending` one). */
+const chatTitle = async (conversationId: string) =>
+  (await f.su.query("select title from app.agent_chats where conversation_id = $1", [conversationId])).rows[0]
+    .title as string;
+
+const questionOf = (list: InboxList, id: string) => {
+  const item = list.items.find((i) => i.type === "question" && i.question.id === id);
+  if (item?.type !== "question") throw new Error(`no question item ${id}`);
+  return item;
+};
+
+/** A private channel with Sam and Keeper (Marta, Dana out): what Sam loses when he is taken out of it. */
+async function privateChannel(name: string): Promise<string> {
+  const id = (await ok(f.victor.request("POST", "/api/v1/channels", { name, visibility: "private" })))
+    .id as string;
+  for (const member of [
+    { kind: "user", id: f.samId },
+    { kind: "agent", id: f.keeperId },
+  ]) {
+    await ok(f.victor.request("POST", `/api/v1/channels/${id}/members`, member));
+  }
+  return id;
+}
+
 /** The display of a request's card as its reader sees it (07.5 P-07: `exact`, `summary` or `review_only`). */
 async function displayOf(as: TestClient, approvalId: string): Promise<string | undefined> {
   const card = AgentCard.parse(
@@ -231,6 +281,14 @@ beforeAll(async () => {
   luisDm = (
     await ok(f.luis.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: f.keeperId }] }))
   ).id as string;
+  const nova = await ok(f.sam.request("POST", "/api/v1/agents/personal", { name: "Nova" }));
+  novaId = (nova.agent as Json).id as string;
+  novaDm = nova.dmId as string;
+  await f.su.query("update app.agents set status = 'ready' where id = $1", [novaId]);
+  const chat = await ok(
+    f.sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "Plan the supplier contract review" }),
+  );
+  novaChat = (chat.chat as Json).id as string;
 }, 240_000);
 
 afterAll(async () => {
@@ -242,6 +300,7 @@ beforeEach(async () => {
   await clearRequests(f);
   await f.su.query("delete from app.approval_requests where organization_id = any($1)", [[f.orgA, f.orgB]]);
   await f.su.query("delete from app.memory_proposals where organization_id = $1", [f.orgA]);
+  await f.su.query("delete from app.agent_questions where organization_id = $1", [f.orgA]);
   await f.su.query("delete from app.agent_usage_daily");
 });
 
@@ -264,17 +323,26 @@ describe("tracer: Sam sees exactly the requests he decides (Task 1, D-01, D-02)"
     const sam = await inbox(f.sam);
     expect(ids(sam).sort()).toEqual([memory, tool].sort());
     expect(sam.total).toBe(2);
-    expect(sam.byConversation).toEqual({});
-    // Each item is the summary `/approvals` lists for that id (minus where it was raised: no pointer yet, D-36).
+    // Each item is the summary `/approvals` lists for that id (a pointer-less one minus where it was raised, D-36).
     const listed = await pendingAsDecider(f.sam);
     for (const id of [memory, tool]) {
       const item = approvalOf(sam, id);
-      expect(item).toMatchObject({ type: "approval", pointer: null });
-      const summary = listed.items.find((s) => s.id === id);
+      expect(item.type).toBe("approval");
+      const summary = listed.items.find((s) => s.id === id) as ApprovalSummary;
       expect(summary, id).toBeDefined();
-      expect(item.approval).toEqual(withoutOrigin(summary as ApprovalSummary));
+      expect(item.approval).toEqual(item.pointer ? summary : withoutOrigin(summary));
       expect(item.approval.viewerCan).toEqual(["decide"]);
     }
+    // The tool call's card sits in Sam's DM with Keeper, which he reads.
+    const card = (await approvalRow(f, tool)).card_message_id as string;
+    expect(approvalOf(sam, tool).pointer).toEqual({
+      conversationId: f.dm,
+      cardMessageId: card,
+      route: `/chat/dm/${f.dm}?m=${card}`,
+      where: { kind: "dm", name: "Keeper" },
+    });
+    const pointed = sam.items.filter((i) => i.pointer !== null).length;
+    expect(sam.byConversation).toEqual({ [f.dm]: pointed });
     expect(ids(sam)).not.toContain(hr);
 
     for (const other of [f.dana, f.eve]) {
@@ -443,21 +511,181 @@ describe("order, cap and decision mode (Task 2, D-02, D-03, UI-SPEC § 3.1, § 3
     expect(ids(luis)).toEqual([workZone]);
     expect(decisionOf(luis, workZone)).toBe("inline");
   });
+});
 
-  it("has no pointer until plan 16: every item is pointer-less and drops where it was raised (D-36)", async () => {
-    await setRule(f, { mode: "always", approverKind: "requester" });
-    await toolCall({ conversationId: ops, conversationKind: "channel" });
-    await toolCall();
+// ---------------------------------------------------------------------------------------------------- 07.24-16
+
+describe("questions and pointers (07.24-16 Task 1, D-02, D-04, D-36)", () => {
+  it("Sam's unanswered question appears as a question item with its agent and pointer; answered or expired ones leave", async () => {
+    // The owner's own title (`user`): no automatic titler renames it while the test reads it (07.23 D-04).
+    await f.su.query(
+      "update app.agent_chats set title = 'Supplier review', title_source = 'user' where conversation_id = $1",
+      [novaChat],
+    );
+    const asked = await question({ conversationId: novaDm, agentId: novaId });
+    const later = await question();
+    const inChat = await question({
+      conversationId: novaChat,
+      conversationKind: "agent_chat",
+      agentId: novaId,
+    });
+
     const sam = await inbox(f.sam);
-    expect(sam.items).toHaveLength(2);
-    expect(sam.byConversation).toEqual({});
-    for (const item of sam.items) {
-      expect(item.pointer).toBeNull();
-      if (item.type !== "approval") throw new Error("approval items only in this plan");
-      expect(item.approval.headline?.origin).toBeUndefined();
-      expect(item.approval.headline?.context).toBeNull();
-    }
-    expect(JSON.stringify(sam)).not.toContain(ops);
-    expect(JSON.stringify(sam)).not.toContain("# ops");
+    expect(ids(sam).sort()).toEqual([asked.id, later.id, inChat.id].sort());
+    expect(sam.total).toBe(3);
+    const item = questionOf(sam, asked.id);
+    expect(item.question).toMatchObject({
+      id: asked.id,
+      agentId: novaId,
+      askedUserId: f.samId,
+      question: "Which plan?",
+      options: ["Basic", "Pro"],
+      state: "pending",
+      canAnswer: true,
+    });
+    expect(item.agent).toEqual({
+      id: novaId,
+      name: "Nova",
+      color: agentColorOf({ id: novaId }),
+      personal: true,
+    });
+    // Nova's DM is its first agent chat (07.23 D-02): named by its title, like any of its chats.
+    const dmTitle = await chatTitle(novaDm);
+    expect(item.pointer).toEqual({
+      conversationId: novaDm,
+      cardMessageId: asked.card,
+      route: `/chat/dm/${novaDm}?m=${asked.card}`,
+      where: { kind: "agent_chat", name: dmTitle },
+    });
+    // A team bot carries no colour dot; its DM is named by the bot.
+    expect(questionOf(sam, later.id).agent).toEqual({
+      id: f.keeperId,
+      name: "Keeper",
+      color: null,
+      personal: false,
+    });
+    expect(questionOf(sam, later.id).pointer?.where).toEqual({ kind: "dm", name: "Keeper" });
+    // An agent chat is named by its title and opened through the DM permalink the web forwards (07.23-25).
+    const chatPointer = questionOf(sam, inChat.id).pointer;
+    expect(chatPointer).toEqual({
+      conversationId: novaChat,
+      cardMessageId: inChat.card,
+      route: `/chat/dm/${novaChat}?m=${inChat.card}`,
+      where: { kind: "agent_chat", name: "Supplier review" },
+    });
+    expect(sam.byConversation).toEqual({ [novaDm]: 1, [f.dm]: 1, [novaChat]: 1 });
+    for (const i of sam.items) expect(isAgentCardRoute(i.pointer?.route ?? "")).toBe(true);
+    // Only the asked person's inbox holds a question.
+    expect(await inbox(f.dana)).toEqual({ items: [], total: 0, byConversation: {} });
+
+    await ok(f.sam.request("POST", `/api/v1/cards/${asked.card}/answer`, { option: 1 }));
+    await ok(f.sam.request("POST", `/api/v1/test/questions/${later.id}/expire`, {}));
+    const after = await inbox(f.sam);
+    expect(ids(after)).toEqual([inChat.id]);
+    expect(after.total).toBe(1);
+    expect(after.byConversation).toEqual({ [novaChat]: 1 });
+  });
+
+  it("an approval with a card has a pointer only while Sam can read its conversation; then it stays listed with nothing that names it, and a question there leaves (D-36)", async () => {
+    const vault = await privateChannel(`vault-${randomUUID().slice(0, 6)}`);
+    const vaultName = (await f.su.query("select name from app.conversations where id = $1", [vault])).rows[0]
+      .name as string;
+    // Sam decides it whether or not he reads #vault (a named approver).
+    await setRule(f, { mode: "always", approverKind: "users", approverUserIds: [f.samId] });
+    const id = await toolCall({ conversationId: vault, conversationKind: "channel" });
+    const asked = await question({ conversationId: vault, conversationKind: "channel" });
+    const card = (await approvalRow(f, id)).card_message_id as string;
+
+    const before = await inbox(f.sam);
+    const pointer = approvalOf(before, id).pointer;
+    expect(pointer).toEqual({
+      conversationId: vault,
+      cardMessageId: card,
+      route: `/chat/${vault}?thread=${card}&m=${card}`,
+      where: { kind: "channel", name: vaultName },
+    });
+    expect(isAgentCardRoute(pointer?.route ?? "")).toBe(true);
+    expect(questionOf(before, asked.id).pointer?.conversationId).toBe(vault);
+    expect(before.byConversation).toEqual({ [vault]: 2 });
+
+    await ok(f.victor.request("DELETE", `/api/v1/channels/${vault}/members/user/${f.samId}`));
+    expect((await f.sam.request("GET", `/api/v1/cards/${card}`)).status).toBe(404);
+
+    const after = await inbox(f.sam);
+    // The approval is still Sam's to decide (D-36); the question can only be answered from its card, which he can no
+    // longer open, so it is not listed (D-02).
+    expect(ids(after)).toEqual([id]);
+    expect(after.total).toBe(1);
+    const item = approvalOf(after, id);
+    expect(item.pointer).toBeNull();
+    expect(item.approval.headline?.origin).toBeUndefined();
+    expect(item.approval.headline?.context).toBeNull();
+    expect(after.byConversation).toEqual({});
+    const serialized = JSON.stringify(after);
+    expect(serialized).not.toContain(vaultName);
+    expect(serialized).not.toContain(vault);
+  });
+
+  it("byConversation counts items per readable conversation; a pointer-less item is in total only", async () => {
+    await setRule(f, { mode: "always", approverKind: "requester" });
+    const inDm = await toolCall();
+    const asked = await question();
+    const inOps = await toolCall({ conversationId: ops, conversationKind: "channel" });
+    const bare = await testRequest("test.inbox", f.samId);
+
+    const sam = await inbox(f.sam);
+    expect(ids(sam).sort()).toEqual([inDm, asked.id, inOps, bare].sort());
+    expect(sam.total).toBe(4);
+    expect(sam.byConversation).toEqual({ [f.dm]: 2, [ops]: 1 });
+    expect(approvalOf(sam, bare).pointer).toBeNull();
+    const opsPointer = approvalOf(sam, inOps).pointer;
+    expect(opsPointer?.where).toEqual({ kind: "channel", name: "ops" });
+    expect(opsPointer?.route).toBe(
+      `/chat/${ops}?thread=${opsPointer?.cardMessageId}&m=${opsPointer?.cardMessageId}`,
+    );
+    // A pointed item keeps where it was raised (the viewer reads it).
+    expect(approvalOf(sam, inOps).approval.headline?.origin).toEqual({ kind: "channel", name: "ops" });
+  });
+
+  it("approvals and questions are merged expiring soonest first", async () => {
+    await setRule(f, { mode: "always", approverKind: "requester" });
+    const tool = await toolCall();
+    const asked = await question();
+    const bare = await testRequest("test.inbox", f.samId);
+    await f.su.query(
+      "update app.approval_requests set expires_at = now() + interval '3 hours' where id = $1",
+      [tool],
+    );
+    await f.su.query(
+      "update app.approval_requests set expires_at = now() + interval '3 days' where id = $1",
+      [bare],
+    );
+    await f.su.query("update app.agent_questions set expires_at = now() + interval '1 day' where id = $1", [
+      asked.id,
+    ]);
+    expect(ids(await inbox(f.sam))).toEqual([tool, asked.id, bare]);
+  });
+
+  it("another tenant's questions and card ids never appear: pointersFor with them is empty", async () => {
+    await setRule(f, { mode: "always", approverKind: "requester" });
+    const tool = await toolCall();
+    const asked = await question();
+    const cards = [(await approvalRow(f, tool)).card_message_id as string, asked.card];
+    const access = createConversationAccess(f.stack.built.core);
+    // Eve (organization B) asks with organization A's card ids: RLS hides them, nothing comes back.
+    const eves = await f.stack.built.core.db.withTenant({ organizationId: f.orgB, userId: f.eveId }, (tx) =>
+      pointersFor(tx, access, f.eveId, cards),
+    );
+    expect(eves.size).toBe(0);
+    // Dana (same organization) reads neither Sam's DM: no pointer for her either.
+    const danas = await f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: f.danaId }, (tx) =>
+      pointersFor(tx, access, f.danaId, cards),
+    );
+    expect(danas.size).toBe(0);
+    const sams = await f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: f.samId }, (tx) =>
+      pointersFor(tx, access, f.samId, cards),
+    );
+    expect([...sams.keys()].sort()).toEqual([...cards].sort());
+    expect(await inbox(f.eve)).toEqual({ items: [], total: 0, byConversation: {} });
   });
 });
