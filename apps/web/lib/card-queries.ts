@@ -7,13 +7,22 @@ import {
   type Message,
   type MessagePage,
   type PinnedMessageList,
+  type QuestionAnswerRequest,
+  QuestionAnswerResponse,
   type SavedList,
   type ThreadResponse,
 } from "@ocw/contracts";
-import { type InfiniteData, type QueryClient, useQuery } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { mergeCard, shownCard } from "./agent-cards";
 import { api } from "./api";
 import { chatKeys } from "./chat-queries";
+import { inboxKeys } from "./inbox-queries";
 
 /**
  * Agent Cards for people (06-15, AGENT-04, P-11, P-13). The server decides everything: who may follow or decide
@@ -145,4 +154,55 @@ export function refreshCard(qc: QueryClient, messageId: string): Promise<void> {
     })
     .then((fresh) => patchCachedCard(qc, messageId, (c) => mergeCard(c, fresh)))
     .catch(() => {});
+}
+
+/**
+ * Phase 07.24 (D-11, D-12; UI-SPEC § 5.3): answers a question card once, with an option's index or the "Other…" text.
+ * Not optimistic, like a decision: the card reads Answered only once the server took the answer (it may refuse: answered
+ * first on another device, expired, not the person asked). The server's per-viewer view replaces the card's question in
+ * the viewer copy and in every cached conversation copy, and the Approvals inbox is read again (the question leaves it).
+ * The answer itself is the person's own message, which reaches the conversation like any other.
+ */
+export async function answerQuestion(
+  qc: QueryClient,
+  messageId: string,
+  body: QuestionAnswerRequest,
+): Promise<QuestionAnswerResponse> {
+  try {
+    const res = await api.post(`/api/v1/cards/${messageId}/answer`, { body, schema: QuestionAnswerResponse });
+    const withAnswer = (c: AgentCard): AgentCard =>
+      c.kind === "question" ? { ...c, question: res.question } : c;
+    qc.setQueryData<AgentCard>(cardKeys.card(messageId), (prev) => (prev ? withAnswer(prev) : prev));
+    patchCachedCard(qc, messageId, withAnswer);
+    return res;
+  } finally {
+    // Answered here or refused (someone answered first, it expired): either way the inbox shows the truth.
+    void qc.invalidateQueries({ queryKey: inboxKeys.all });
+  }
+}
+
+/** `answerQuestion` as a mutation, for the card in a conversation and for the same card inside Approvals. */
+export function useAnswerQuestion(messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: QuestionAnswerRequest) => answerQuestion(qc, messageId, body),
+  });
+}
+
+/**
+ * The text of a message the page already holds (a conversation page or a thread), or null. Used for an "Other…" answer,
+ * whose words are the person's own message in the card's conversation (D-12): the view carries only its id.
+ */
+export function cachedMessageBody(qc: QueryClient, messageId: string): string | null {
+  for (const [, page] of qc.getQueriesData<MessagePage>({ queryKey: chatKeys.allMessages })) {
+    const hit = page?.messages?.find((m) => m.id === messageId);
+    if (hit) return hit.deletedAt ? null : hit.body;
+  }
+  for (const [, thread] of qc.getQueriesData<ThreadResponse>({ queryKey: chatKeys.threads })) {
+    const hit =
+      thread?.replies?.find((m) => m.id === messageId) ??
+      (thread?.root?.id === messageId ? thread.root : null);
+    if (hit) return hit.deletedAt ? null : hit.body;
+  }
+  return null;
 }
