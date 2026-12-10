@@ -2290,8 +2290,8 @@ Plans:
 - [x] 07.24-38-PLAN.md — W6: web form Before a date and Model (spike branch) (evidence: `07.24-38-SUMMARY.md`, merged `bbd46f9f9`)
 - [x] 07.24-39-PLAN.md — W7: web Clear all and notice settings sheet (evidence: `07.24-39-SUMMARY.md`, merged `c0d3aa072`)
 - [x] 07.24-40-PLAN.md — W7: e2e `approvals-notices.spec` (16 `0724-*` shots) (evidence: `07.24-40-SUMMARY.md`, merged `649012ea1`)
-- [ ] 07.24-41-PLAN.md — W7: e2e `scheduled.spec` (12 `0724-*` shots)
-- [ ] 07.24-42-PLAN.md — W8: e2e `notices.spec` (11 `0724-*` shots)
+- [x] 07.24-41-PLAN.md — W7: e2e `scheduled.spec` (12 `0724-*` shots) (evidence: `07.24-41-SUMMARY.md`, merged `754a0453d`)
+- [x] 07.24-42-PLAN.md — W8: e2e `notices.spec` (11 `0724-*` shots) (evidence: `07.24-42-SUMMARY.md`, merged `f5a0ee552`)
 - [ ] 07.24-43-PLAN.md — W9: regression A (approvals, questions, notifications, agent section)
 - [ ] 07.24-44-PLAN.md — W9: regression B (automations, digest, tasks, boards, pool)
 - [ ] 07.24-45-PLAN.md — W10: ADR-0060, AGENTS.md row, STATUS, CODEOWNERS, local gate, then STOP for the owner's review
