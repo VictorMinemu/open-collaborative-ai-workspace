@@ -1,8 +1,8 @@
-import { IdParams, Notice, NoticeList, NoticeTab } from "@ocw/contracts";
+import { IdParams, Notice, NoticeCount, NoticeList, NoticeStateUpdate, NoticeTab } from "@ocw/contracts";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
-import { getNotice, listNotices } from "./service";
+import { countUnseen, getNotice, listNotices, updateState } from "./service";
 
 /** `GET /me/notices`: a tab (Open by default) and the opaque cursor of the previous page. */
 const NoticeListQuery = z.strictObject({
@@ -27,7 +27,19 @@ export function registerNoticeRoutes(app: App, core: Core): void {
       reply.header("cache-control", "no-store");
       return core.db.withTenant(tenant(req), async (tx) => {
         markDecided(req);
-        return listNotices(tx, authOf(req).userId, { tab: req.query.tab });
+        return listNotices(tx, authOf(req).userId, { tab: req.query.tab, cursor: req.query.cursor });
+      });
+    },
+  );
+
+  app.get(
+    "/me/notices/count",
+    { ...user, schema: { tags, response: { 200: NoticeCount } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        markDecided(req);
+        return countUnseen(tx, authOf(req).userId);
       });
     },
   );
@@ -42,5 +54,15 @@ export function registerNoticeRoutes(app: App, core: Core): void {
         return getNotice(tx, authOf(req).userId, req.params.id);
       });
     },
+  );
+
+  app.patch(
+    "/me/notices/:id",
+    { ...user, schema: { tags, params: IdParams, body: NoticeStateUpdate, response: { 200: Notice } } },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        markDecided(req);
+        return updateState(tx, core, authOf(req).userId, req.params.id, req.body);
+      }),
   );
 }

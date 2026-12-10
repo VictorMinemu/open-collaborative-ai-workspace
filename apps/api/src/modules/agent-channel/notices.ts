@@ -4,11 +4,12 @@ import {
   BUILTIN_TOOLS,
   composeNoticeTitle,
   NOTICE_FLAGS,
+  NOTICE_LIMITS,
   NOTICE_SENTENCES,
   type NoticeRefusal,
 } from "@ocw/contracts";
-import { agents, agentTurns, type Tx } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { agents, agentTurns, notices, type Tx } from "@ocw/db";
+import { and, count, eq, gte, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import { createNoticeWriter } from "../../lib/notices";
@@ -25,7 +26,8 @@ import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, live
  * - tx0, user-less: the delivered turn of THIS agent in the cell's organization (RLS hides another organization's;
  *   else 404 `unknown_turn`, recorded by `auditUnknownTurn`).
  * - tx1, AS the turn's human: the live turn (stopped or unreadable = 404) → the tool on the turn (`not_in_turn`) → a
- *   personal agent (`not_personal`) → a turn run for its owner (`not_owner_turn`) → an enabled agent (`agent_off`) → the
+ *   personal agent (`not_personal`) → a turn run for its owner (`not_owner_turn`) → an enabled agent (`agent_off`) →
+ *   under the agent's notice lock, today's written notices under `NOTICE_LIMITS.perBotPerDay` (`notice_cap`) → the
  *   claim (`NOTICE_FLAGS`; on a turn that read outside content `outsideContent`, D-31: a note to one's own owner is not
  *   acting on the outside world) → the notice through the one writer (`core.notices`, lib/notices.ts; title
  *   "Note from {Agent}", the text as its plain-text body, the turn as its source, linked to the turn's conversation) →
@@ -54,7 +56,7 @@ const refusal = (code: NoticeRefusal): AgentChannelNoticeResponse => ({
 
 export function registerNoticeRoutes(scope: App, core: Core): void {
   // The seam set in app.ts; a hand-built core (tests) gets the same writer.
-  const notices = core.notices ?? createNoticeWriter(core);
+  const writer = core.notices ?? createNoticeWriter(core);
 
   /** A refusal decided before the claim: recorded and audited, the turn not counted. */
   async function refuse(
@@ -138,6 +140,24 @@ export function registerNoticeRoutes(scope: App, core: Core): void {
           if (turn.userId !== agent.ownerUserId) return refuse(tx, { ...base, code: "not_owner_turn" });
           if (agent.status === "disabled") return refuse(tx, { ...base, code: "agent_off" });
 
+          // T-0724-14-D: one agent's notices serialise here, so the daily count below is read under it and two
+          // concurrent calls never both pass the cap. Only notices actually written count (a muted call does not).
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:notice:${turn.agentId}`}))`);
+          const [today] = await tx
+            .select({ n: count() })
+            .from(notices)
+            .where(
+              and(
+                eq(notices.userId, turn.userId),
+                eq(notices.agentId, turn.agentId),
+                eq(notices.kind, "agent.notice"),
+                gte(notices.createdAt, sql`date_trunc('day', now())`),
+              ),
+            );
+          if (Number(today?.n ?? 0) >= NOTICE_LIMITS.perBotPerDay) {
+            return refuse(tx, { ...base, code: "notice_cap" });
+          }
+
           // D-31: the turn's taint as it stands, under its row lock (a concurrent call of this turn that read outside
           // content either committed before, and is seen here, or waits until this one commits).
           const [fresh] = await tx
@@ -168,7 +188,7 @@ export function registerNoticeRoutes(scope: App, core: Core): void {
           }
 
           // D-25: the title is a fixed sentence plus the agent's name; the text is the body, plain text, as given.
-          const written = await notices.write(tx, {
+          const written = await writer.write(tx, {
             userId: turn.userId,
             kind: "agent.notice",
             agentId: turn.agentId,
