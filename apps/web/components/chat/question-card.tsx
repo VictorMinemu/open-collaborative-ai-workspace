@@ -615,7 +615,11 @@ export function QuestionCard({
           setOtherOpen(false);
           setExpiredHere(true);
           void refreshCard(qc, messageId);
-          onSettled?.("expired");
+          // The card reads expired for a moment before Approvals lets the item go.
+          timer.current = window.setTimeout(() => {
+            timer.current = null;
+            onSettled?.("expired");
+          }, QUESTION_ALREADY_MS);
           return;
         }
         // Offline, not the person asked, or anything else: the controls return with the typed text kept.

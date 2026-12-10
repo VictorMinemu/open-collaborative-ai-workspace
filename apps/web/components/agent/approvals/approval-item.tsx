@@ -17,8 +17,11 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useEffect, useRef } from "react";
+import { toast } from "sonner";
 import { expiringMinutes } from "@/components/approvals/approval-review";
+import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { QuestionCard } from "@/components/chat/question-card";
 import { useMinuteClock } from "@/components/chat/views/all-view";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
@@ -173,7 +176,13 @@ function ItemChips({ chips }: { chips: ReturnType<typeof itemFacts>["chips"] }) 
  * decisions with its words: Already decided, Expired and "You can't decide this anymore." until the page lets the item
  * go 3 s later, a changed request with Open (and never Approve) until it is reviewed. Focus moves to that line when it
  * came from this item's own decision. `decision: "open"` is never upgraded: the item offers only Open, to the 07.5
- * review. A question shows its text; its option buttons come with the question card.
+ * review.
+ *
+ * A question (07.24-32, D-11; UI-SPEC § 5.4 Inbox variant) is answered in place by the same `QuestionCard` and the same
+ * `useAnswerQuestion` as its card in the conversation: the question is the item's title, its options replace the
+ * decisions, and Go to message stays. Answered here: the toast "Answer sent." and the item leaves. Answered first
+ * elsewhere: "Already answered" for 3 s, then the item leaves; expired: the card says so, then the item leaves. Without
+ * a pointer (a conversation the viewer can no longer read) the question shows as text only: there is no card to answer.
  */
 export function ApprovalItem({
   item,
@@ -240,6 +249,10 @@ export function ApprovalItem({
     else announce(OUTCOME_WORDS[result]);
   };
 
+  // A question with a card the viewer reads is answered in place; the page keeps the item on screen while an answer
+  // is in flight (`onBusy`) and while its outcome shows (the card reports `onSettled` after its 3 s).
+  const answerable = item.type === "question" && pointer !== null;
+
   let decisions: ReactNode = null;
   if (item.type === "approval") {
     decisions =
@@ -301,12 +314,28 @@ export function ApprovalItem({
           </span>
         </div>
 
-        <div className="grid gap-1">
-          <h2 id={titleId} className="line-clamp-2 break-words font-semibold text-[14px] leading-5">
-            {facts.title}
-          </h2>
-          {facts.context ? <p className="text-[13px] text-muted-foreground">{facts.context}</p> : null}
-        </div>
+        {answerable && item.type === "question" && pointer ? (
+          <QuestionCard
+            messageId={pointer.cardMessageId}
+            question={item.question}
+            variant="inbox"
+            titleId={titleId}
+            onBusy={(busy) => onActive?.(busy)}
+            onAnswered={() => {
+              toast.success("Answer sent.");
+              onLeave(facts.id);
+              announce(`Answered: ${facts.title}`);
+            }}
+            onSettled={() => onLeave(facts.id)}
+          />
+        ) : (
+          <div className="grid gap-1">
+            <h2 id={titleId} className="line-clamp-2 break-words font-semibold text-[14px] leading-5">
+              {item.type === "question" ? <UntrustedText text={facts.title} /> : facts.title}
+            </h2>
+            {facts.context ? <p className="text-[13px] text-muted-foreground">{facts.context}</p> : null}
+          </div>
+        )}
 
         <ItemChips chips={facts.chips} />
 

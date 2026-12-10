@@ -1,8 +1,11 @@
-import type { Message, MessagePage, QuestionView } from "@ocw/contracts";
+import type { AgentCard, InboxItem, Message, MessagePage, QuestionView } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ApiRequestError } from "@/lib/api";
+import { ApprovalItem } from "@/components/agent/approvals/approval-item";
+import { ApiRequestError, api } from "@/lib/api";
+import { cardKeys, useAnswerQuestion } from "@/lib/card-queries";
+import { inboxKeys } from "@/lib/inbox-queries";
 import {
   QuestionCard,
   QuestionCardView,
@@ -11,6 +14,16 @@ import {
   questionExpiresText,
   questionPillOf,
 } from "./question-card";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/agent/approvals",
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
+});
 
 /**
  * The question card (07.24 D-10…D-12, UI-SPEC § 5): the asked person answers with one tap or a short text, everyone else
@@ -322,5 +335,117 @@ describe("questionExpiresText and questionPillOf", () => {
       label: "Expired",
     });
     expect(questionPillOf(view({ expiresAt: at(-1) }), true, NOW).label).toBe("Expired");
+  });
+});
+
+describe("QuestionCard in Approvals (UI-SPEC § 5.4 Inbox variant, D-02)", () => {
+  it("the inbox variant: the question and the buttons, no frame, no kind row, no Only you can answer line", () => {
+    const html = render(view(), SAM, "inbox");
+    expect(html).toContain('data-testid="question-card"');
+    expect(html).not.toContain('data-testid="agent-card"');
+    expect(html).not.toContain("agent-card-kind");
+    expect(html).not.toContain("agent-card-status");
+    expect(textOf(html)).not.toContain("Only you can answer");
+    expect(html).toMatch(/<h2[^>]*>[\s\S]*Which supplier should I contact first\?/);
+    expect(count(html, 'data-testid="question-option"')).toBe(4);
+    expect(html).toContain('data-testid="question-other"');
+  });
+
+  it("the inbox variant's Other… uses the same text box", () => {
+    const html = renderView({ variant: "inbox", otherOpen: true, draft: "Call them both" });
+    expect(html).toContain('data-testid="question-other-input"');
+    expect(html).toContain("Call them both");
+    expect(tagOf(html, "question-other-send")).not.toContain('disabled=""');
+  });
+
+  it("Send answer goes through the one mutation: one POST to the card's answer route with { other }", async () => {
+    const qc = client(SAM);
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    const card = {
+      kind: "question",
+      title: "Which supplier should I contact first?",
+      fields: [],
+      status: "pending",
+      actions: [],
+      version: 1,
+      decision: null,
+      updatedAt: at(-60_000),
+      platformOwned: true,
+      question: view(),
+    } as AgentCard;
+    qc.setQueryData(cardKeys.card(MESSAGE_ID), card);
+    qc.setQueryData(["chat", "messages", CONVERSATION], {
+      messages: [{ id: MESSAGE_ID, card } as unknown as Message],
+      nextBefore: null,
+      lastSeq: 1,
+    } as MessagePage);
+    const hook: { answer: ReturnType<typeof useAnswerQuestion> | null } = { answer: null };
+    function Probe() {
+      hook.answer = useAnswerQuestion(MESSAGE_ID);
+      return null;
+    }
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+    const mutation = hook.answer;
+    if (!mutation) throw new Error("no hook");
+    const done = answered({ answer: { option: null, label: null, messageId: ANSWER_MESSAGE } });
+    vi.mocked(api.post).mockClear();
+    vi.mocked(api.post).mockResolvedValueOnce({ question: done, messageId: ANSWER_MESSAGE });
+    await mutation.mutateAsync({ other: "Call them both" });
+    expect(api.post).toHaveBeenCalledTimes(1);
+    const [path, opts] = vi.mocked(api.post).mock.calls[0] ?? [];
+    expect(path).toBe(`/api/v1/cards/${MESSAGE_ID}/answer`);
+    expect((opts as { body: unknown }).body).toEqual({ other: "Call them both" });
+    // The server's view lands in the viewer copy and in the conversation's copy; the inbox is read again.
+    expect(qc.getQueryData<AgentCard>(cardKeys.card(MESSAGE_ID))?.question?.state).toBe("answered");
+    const page = qc.getQueryData<MessagePage>(["chat", "messages", CONVERSATION]);
+    expect(page?.messages[0]?.card?.question?.state).toBe("answered");
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: inboxKeys.all });
+
+    // A refused answer (someone answered first) still refreshes the inbox and changes no card.
+    invalidate.mockClear();
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "question_already_answered", "x"));
+    await expect(mutation.mutateAsync({ option: 0 })).rejects.toThrow();
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: inboxKeys.all });
+  });
+
+  it("an Approvals question item: the Question meta row, the inbox card and Go to message", () => {
+    const item: InboxItem = {
+      type: "question",
+      question: view(),
+      agent: { id: AGENT, name: "Nova", color: null, personal: false },
+      pointer: {
+        conversationId: CONVERSATION,
+        cardMessageId: MESSAGE_ID,
+        route: `/chat/${CONVERSATION}?message=${MESSAGE_ID}`,
+        where: { kind: "channel", name: "ops" },
+      },
+    };
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client(SAM)}>
+        <ApprovalItem item={item} onLeave={() => {}} announce={() => {}} />
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-testid="approval-item"');
+    expect(html).toContain('data-type="question"');
+    expect(html).toMatch(/<svg[^>]*lucide-message-circle-question[\s\S]*?<\/svg>Question/);
+    expect(html).toContain("Nova");
+    expect(html).toContain("in #ops");
+    const card = html.slice(html.indexOf('data-testid="question-card"'));
+    expect(card).toContain('data-asked="me"');
+    expect(count(html, 'data-testid="question-option"')).toBe(4);
+    expect(html).not.toContain('data-testid="agent-card"');
+    expect(textOf(html)).not.toContain("Only you can answer");
+    // The question is the item's title (aria-labelledby), once.
+    const labelledBy = /aria-labelledby="([^"]+)"/.exec(html)?.[1];
+    expect(html).toMatch(new RegExp(`<h2[^>]*id="${labelledBy}"[^>]*>[\\s\\S]*Which supplier`));
+    expect(html.split("Which supplier should I contact first?")).toHaveLength(2);
+    expect(html).toContain('data-testid="approval-item-go"');
+    expect(html).toContain(`href="/chat/${CONVERSATION}?message=${MESSAGE_ID}"`);
+    // Approval decisions are not offered on a question.
+    expect(html).not.toContain("approval-item-approve");
   });
 });
