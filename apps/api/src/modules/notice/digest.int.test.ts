@@ -6,12 +6,15 @@ import {
   NoticeList,
   NoticePreferences,
 } from "@ocw/contracts";
+import Fastify from "fastify";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { JOB_QUEUES } from "../../lib/jobs";
 import type { TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
-import { runDigestSweep } from "./digest";
+import { runDigestSweep, runPurge } from "./digest";
+import { createNoticeModule } from "./index";
 import { registerNoticeJobs } from "./jobs";
 
 /**
@@ -476,7 +479,7 @@ describe("The daily summary gathers the quiet notices once a day at the person's
     expect(digest).toMatchObject({ title: "Daily summary: 1 notice", body: "• Only one", silent: false });
   });
 
-  it("the notice.digest cron runs every 15 minutes with an empty payload; its worker is the sweep (ids-only jobs, D-33)", async () => {
+  it("the notice.digest (every 15 minutes) and notice.purge (daily) crons carry empty payloads; the digest worker is the sweep (D-33)", async () => {
     const schedules: [string, string][] = [];
     const workers = new Map<string, (data: unknown) => Promise<void>>();
     registerNoticeJobs({
@@ -487,10 +490,17 @@ describe("The daily summary gathers the quiet notices once a day at the person's
         work: (queue: string, handler: (data: unknown) => Promise<void>) => void workers.set(queue, handler),
       } as unknown as ReturnType<typeof core>["jobs"],
     });
-    expect(schedules).toEqual(expect.arrayContaining([["notice.digest", "*/15 * * * *"]]));
-    expect(workers.has("notice.digest")).toBe(true);
+    expect(schedules).toEqual(
+      expect.arrayContaining([
+        ["notice.digest", "*/15 * * * *"],
+        ["notice.purge", "17 3 * * *"],
+      ]),
+    );
+    expect([...workers.keys()].sort()).toEqual(["notice.digest", "notice.purge", "notice.unsnooze"]);
     expect(JOB_QUEUES["notice.digest"].parse({})).toEqual({});
     expect(() => JOB_QUEUES["notice.digest"].parse({ userId: s.samId })).toThrow();
+    expect(JOB_QUEUES["notice.purge"].parse({})).toEqual({});
+    expect(() => JOB_QUEUES["notice.purge"].parse({ organizationId: s.orgA })).toThrow();
 
     // The worker is the sweep: Alex's next day, simulated by forgetting today's summary.
     await s.su.query("delete from app.notices where user_id = $1 and kind = 'digest.daily'", [s.alexId]);
@@ -499,5 +509,132 @@ describe("The daily summary gathers the quiet notices once a day at the person's
     ]);
     await workers.get("notice.digest")?.({});
     expect(await digestsOf(s.alexId)).toHaveLength(1);
+  });
+});
+
+// ================================================================ Task 3
+
+describe("Old done notices are purged (D-07, T-0724-29-D)", () => {
+  const exists = async (id: string) =>
+    ((await s.su.query("select 1 from app.notices where id = $1", [id])).rowCount ?? 0) > 0;
+  const reminder = async (userId: string, organizationId = s.orgA) => {
+    const written = await writeFor(
+      userId,
+      "reminder",
+      composeNoticeTitle("reminder", { name: "Old" }),
+      organizationId,
+    );
+    if (!written) throw new Error("the writer wrote nothing");
+    return written.id;
+  };
+
+  it("runPurge deletes done notices older than 30 days in every organization and keeps recent done, open, seen and snoozed ones", async () => {
+    const done31 = await reminder(s.samId);
+    const done29 = await reminder(s.samId);
+    const open90 = await reminder(s.samId);
+    const seen = await reminder(s.samId);
+    const snoozed = await reminder(s.samId);
+    const eveDone31 = await reminder(s.eveId, s.orgB);
+    await s.su.query(
+      "update app.notices set state = 'done', done_at = now() - interval '31 days' where id = any($1)",
+      [[done31, eveDone31]],
+    );
+    await s.su.query(
+      "update app.notices set state = 'done', done_at = now() - interval '29 days' where id = $1",
+      [done29],
+    );
+    await s.su.query("update app.notices set created_at = now() - interval '90 days' where id = $1", [
+      open90,
+    ]);
+    await s.su.query(
+      "update app.notices set state = 'seen', seen_at = now() - interval '60 days' where id = $1",
+      [seen],
+    );
+    await s.su.query(
+      "update app.notices set state = 'snoozed', snoozed_until = now() + interval '1 day', created_at = now() - interval '60 days' where id = $1",
+      [snoozed],
+    );
+
+    expect(await runPurge(core())).toBeGreaterThanOrEqual(2);
+
+    expect(await exists(done31)).toBe(false);
+    expect(await exists(eveDone31)).toBe(false);
+    for (const kept of [done29, open90, seen, snoozed]) expect(await exists(kept)).toBe(true);
+  });
+
+  it("a backlog larger than one page is purged in bounded rounds", async () => {
+    await s.su.query(
+      `insert into app.notices (organization_id, user_id, kind, source, title, state, done_at)
+       select $1, $2, 'reminder', 'reminder', 'Old reminder', 'done', now() - interval '40 days'
+       from generate_series(1, 1500)`,
+      [s.orgA, s.samId],
+    );
+    expect(await runPurge(core())).toBe(1500);
+    const left = await s.su.query(
+      "select count(*)::int as n from app.notices where state = 'done' and done_at < now() - interval '30 days'",
+    );
+    expect(left.rows[0].n).toBe(0);
+  });
+});
+
+describe("Tests can ask for the summary now (POST /test/notices/digest-now, T-0724-29-E2)", () => {
+  const digestNow = (who: TestClient) =>
+    who.request("POST", "/api/v1/test/notices/digest-now") as Promise<Res>;
+
+  it("composes the caller's summary now, whatever the time and the summary setting, and only hers", async () => {
+    // Alex: everything so far done and no summary today; one quiet note; then the summary time ahead and turned off.
+    await s.su.query("delete from app.notices where user_id = $1 and kind = 'digest.daily'", [s.alexId]);
+    await s.su.query("update app.notices set state = 'done', done_at = now() where user_id = $1", [s.alexId]);
+    await ok(putPrefs(s.alex, { digestEnabled: true, digestTime: clockIn(ZONE, 10) }));
+    await notesFor(s.alexId, ["Ready for review"]);
+    await ok(putPrefs(s.alex, { digestEnabled: false }));
+
+    const body = await ok(digestNow(s.alex));
+    expect(Object.keys(body)).toEqual(["noticeId"]);
+    const [digest, ...more] = await digestsOf(s.alexId);
+    expect(more).toEqual([]);
+    expect(digest).toMatchObject({
+      id: body.noticeId,
+      title: "Daily summary: 1 notice",
+      body: "• Ready for review",
+    });
+
+    // Sam's call composes only Sam's: he has nothing quiet since his summary, so nothing; Alex's stay as they were.
+    expect(await ok(digestNow(s.sam))).toEqual({ noticeId: null });
+    expect(await digestsOf(s.alexId)).toHaveLength(1);
+    expect(await digestsOf(s.samId)).toHaveLength(1);
+  });
+
+  it("needs a signed-in member", async () => {
+    const res = (await s.sam.request("POST", "/api/v1/test/notices/digest-now", undefined, {
+      noCookies: true,
+    })) as Res;
+    expect(res.status).toBe(401);
+  });
+
+  it("exists only when NODE_ENV=test: another build has no such route", async () => {
+    const routeIn = async (nodeEnv: "test" | "production" | "development") => {
+      const app = Fastify().withTypeProvider<ZodTypeProvider>();
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      const stubJobs = { ...core().jobs, work: () => {}, schedule: () => {} };
+      const module = createNoticeModule({
+        ...core(),
+        env: { ...core().env, NODE_ENV: nodeEnv },
+        jobs: stubJobs as unknown as ReturnType<typeof core>["jobs"],
+      });
+      module.register(app as unknown as Parameters<typeof module.register>[0]);
+      await app.ready();
+      try {
+        const has = app.hasRoute({ method: "POST", url: "/test/notices/digest-now" });
+        const res = await app.inject({ method: "POST", url: "/test/notices/digest-now" });
+        return { has, status: res.statusCode };
+      } finally {
+        await app.close();
+      }
+    };
+    expect(await routeIn("production")).toEqual({ has: false, status: 404 });
+    expect(await routeIn("development")).toEqual({ has: false, status: 404 });
+    expect((await routeIn("test")).has).toBe(true);
   });
 });

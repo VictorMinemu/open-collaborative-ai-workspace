@@ -14,6 +14,10 @@ import { createNoticeWriter } from "../../lib/notices";
 const DIGEST_LINES = 5;
 /** People the 15-minute sweep composes for per run (`app.due_notice_digests` caps it at 1000). */
 const SWEEP_BATCH = 200;
+/** Done notices deleted per round: the database function deletes at most 1000 per call, so a full page means more. */
+const PURGE_BATCH = 1000;
+/** Rounds per purge run (at most 10 000 notices a day); what is left waits for the next day. */
+const PURGE_ROUNDS = 10;
 
 /** The first `units` UTF-16 units of `text`, never splitting a code point, without trailing spaces. */
 function cut(text: string, units: number): string {
@@ -149,4 +153,22 @@ export async function runDigestSweep(
     }
   }
   return written;
+}
+
+/**
+ * The daily `notice.purge` (empty payload; D-07): done notices are kept `NOTICE_LIMITS.doneRetentionDays` days, then
+ * deleted across organizations by the purge function (SECURITY DEFINER; open, seen and snoozed notices are never
+ * touched), a page at a time while a page comes back full, for at most `PURGE_ROUNDS` rounds. Answers how many went.
+ */
+export async function runPurge(core: Pick<Core, "db">): Promise<number> {
+  let purged = 0;
+  for (let round = 0; round < PURGE_ROUNDS; round++) {
+    const res = await core.db.pool.query<{ n: number }>("select app.purge_done_notices($1) as n", [
+      PURGE_BATCH,
+    ]);
+    const n = Number(res.rows[0]?.n ?? 0);
+    purged += n;
+    if (n < PURGE_BATCH) break;
+  }
+  return purged;
 }
