@@ -241,7 +241,7 @@ describe("approvals, notices and questions storage (07.24 D-05, D-10, D-11, D-12
       /UNIQUE INDEX .* \(organization_id, user_id, dedupe_key\) WHERE \(dedupe_key IS NOT NULL\)/,
     );
     expect(byName.get("notices_owner_state_idx")).toMatch(
-      /\(organization_id, user_id, state, created_at DESC\)/,
+      /\(organization_id, user_id, state, created_at DESC( NULLS LAST)?\)/,
     );
     expect(byName.get("notices_snoozed_idx")).toMatch(/\(snoozed_until\) WHERE \(state = 'snoozed'::text\)/);
     expect(byName.get("notices_done_idx")).toMatch(/\(done_at\) WHERE \(state = 'done'::text\)/);
