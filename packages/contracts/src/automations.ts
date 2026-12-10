@@ -1239,6 +1239,13 @@ export const ScheduledItem = z.object({
   status: AutomationStatus,
   /** Decided by the API (the owner, not ended). */
   canCancel: z.boolean(),
+  /** 07.24 (D-15, D-24): the item's own model (the row's model label); null or absent = the agent's. */
+  model: AutomationModel.nullable().optional(),
+  /** The last run's outcome (the row's "skipped: its model is no longer allowed" line); null or absent = never ran. */
+  lastRun: z
+    .object({ status: AutomationRunStatus, reason: AutomationRunReason.nullable(), at: IsoDateTime })
+    .nullable()
+    .optional(),
 });
 export type ScheduledItem = z.infer<typeof ScheduledItem>;
 
