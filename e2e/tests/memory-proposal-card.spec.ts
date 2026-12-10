@@ -1,6 +1,7 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
+import { openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { memoryScopes, seedMemory } from "../support/memory";
@@ -187,8 +188,7 @@ test("Sam approves his bot's private-memory proposal in the DM card with a note;
   const sam = await openAs(browser, SAM, project);
   const samApi = await apiAs(SAM);
   try {
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
 
     // ---- the tainted turn: web read → direct write refused → proposal into Sam's private memory
     const reply = await ask(
@@ -304,8 +304,7 @@ test("a requester without the decision right: Sam's proposal into Ventas waits f
   const bot = await freshPersonalBot(samId);
   const sam = await openAs(browser, SAM, project);
   try {
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
     const path = `clients/initech-${w}.md`;
     await ask(
       sam.page,
@@ -357,8 +356,7 @@ test("self-approval with the decision right: the admin approves his own bot's or
   const bot = await freshPersonalBot(adminId, ADMIN);
   const me = await openAs(browser, ADMIN, project);
   try {
-    await me.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(me.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(me.page, bot.id, bot.dmId);
     // The organization's MEMORY.md outlives an attempt (a serial retry or --repeat-each appends again): a line unique
     // to this attempt keeps the viewer assertion strict.
     const run = `${info.retry}${info.repeatEachIndex}-${Math.random().toString(36).slice(2, 8)}`;
@@ -434,8 +432,7 @@ test("a stale rewrite approved after the file changed ends Failed with the reaso
   const sam = await openAs(browser, SAM, project);
   const samApi = await apiAs(SAM);
   try {
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
 
     // ---- the bot reads Sam's private MEMORY.md, then proposes a rewrite on the version it read
     await ask(
@@ -492,7 +489,7 @@ test("a stale rewrite approved after the file changed ends Failed with the reaso
     );
     expect(moved.rowCount).toBe(1);
     await sam.page.reload();
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await expect(sam.page.getByTestId("agent-chat-header")).toBeVisible();
     const expired = linkedCard(sam.page);
     await expect(expired).toHaveAttribute("data-approval-status", "expired", { timeout: 10_000 });
     await expect(expired.getByRole("status", { name: "Status: Expired" })).toBeVisible();

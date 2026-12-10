@@ -45,3 +45,29 @@ describe("groupAiChats (Today / Previous 7 days / Older, local time)", () => {
     expect(groupAiChats([], now)).toEqual([]);
   });
 });
+
+describe("groupAiChats is generic over any row with a last activity (07.23 R4)", () => {
+  const now = new Date(2026, 9, 6, 9, 30).getTime();
+
+  it("groups agent chat rows with the same rules and keeps their own type", () => {
+    const rows = [
+      { id: "p", lastActivityAt: local(2026, 10, 6, 8), emoji: "target" },
+      { id: "q", lastActivityAt: local(2026, 10, 2, 8), emoji: "chat" },
+      { id: "r", lastActivityAt: local(2025, 3, 1), emoji: "code" },
+    ];
+    const groups = groupAiChats(rows, now);
+    expect(groups.map((g) => [g.key, g.label, g.chats.map((c) => `${c.id}:${c.emoji}`)])).toEqual([
+      ["today", "Today", ["p:target"]],
+      ["week", "Previous 7 days", ["q:chat"]],
+      ["older", "Older", ["r:code"]],
+    ]);
+  });
+
+  it("gives AI chats exactly the groups it gave before", () => {
+    const list = [chat("a", local(2026, 10, 6, 8)), chat("e", local(2026, 9, 28, 23))];
+    expect(groupAiChats(list, now)).toEqual([
+      { key: "today", label: "Today", chats: [list[0]] },
+      { key: "older", label: "Older", chats: [list[1]] },
+    ]);
+  });
+});

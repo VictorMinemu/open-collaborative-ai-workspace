@@ -195,6 +195,9 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
         return (await bridge.refreshCell()).lastSeq;
       },
       onEvent: (frame) => bridge.handleFrame(frame),
+      // 07.23 (D-17, Pitfall 3): a Stop reaches its running turn at once, never queued behind the 8 running turns.
+      controlTypes: bridge.controlTypes,
+      onControl: (frame) => bridge.handleControl(frame),
       signal,
       log,
       onStatus: (s) =>

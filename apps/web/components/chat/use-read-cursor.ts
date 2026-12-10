@@ -27,9 +27,16 @@ export function useReadCursor(opts: {
   /** Newest seq of the detached permalink window, or null when the tail is shown. */
   windowLastSeq: number | null;
   scrollRef: RefObject<HTMLDivElement | null>;
+  /**
+   * Moves the server cursor to `seq` (default `markConversationRead`, which needs the conversation's sidebar row). An
+   * agent chat (07.23) has no sidebar row and passes its own; it may change between renders without re-marking.
+   */
+  markRead?: (seq: number) => void;
 }): { dividerAfterSeq: number | null; release: () => void } {
   const { convId, tailLastSeq, windowLastSeq, scrollRef } = opts;
   const qc = useQueryClient();
+  const markReadRef = useRef(opts.markRead);
+  markReadRef.current = opts.markRead;
   const hold = useReadHold(convId);
   const target = windowLastSeq ?? tailLastSeq;
 
@@ -47,7 +54,11 @@ export function useReadCursor(opts: {
 
   useEffect(() => {
     if (!target || hold !== null) return;
-    const mark = () => document.visibilityState === "visible" && markConversationRead(qc, convId, target);
+    const mark = () => {
+      if (document.visibilityState !== "visible") return;
+      if (markReadRef.current) markReadRef.current(target);
+      else markConversationRead(qc, convId, target);
+    };
     mark();
     document.addEventListener("visibilitychange", mark);
     return () => document.removeEventListener("visibilitychange", mark);

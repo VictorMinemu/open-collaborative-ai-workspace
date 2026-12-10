@@ -7,7 +7,9 @@ import {
   AgentChannelPostCard,
   AgentChannelPostCardResponse,
   cellTopic,
+  isFlatKind,
   type ModelRef,
+  type TurnOriginKind,
 } from "@ocw/contracts";
 import {
   type AfterCommit,
@@ -23,7 +25,7 @@ import type { App, Core } from "../../core";
 import type { AgentMention, CardAction, PostAgentMessageInput } from "../../lib/chat-agent-bridge";
 import { badRequest, HttpError, notFound } from "../../lib/errors";
 import { findAgent } from "../agent";
-import { createConversationAccess, patchCard } from "../chat";
+import { BOT_TURN_KINDS, createConversationAccess, patchCard } from "../chat";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
 import { cellOf } from "./auth";
@@ -69,14 +71,29 @@ export interface ReplyTarget {
    * for it marks the run answered (`postForTurn`).
    */
   runId: string | null;
+  /**
+   * Phase 07.23 (D-07, R8): the origin of the turn the post answers, as its `agent_turns` row recorded it at delivery,
+   * stored on the post (`PostAgentMessageInput.origin`). Server state only: never anything the cell sends.
+   */
+  origin: { kind: TurnOriginKind; refId: string | null; turnEventId: string };
 }
 
-/** Why a post has no reply target: no live turn (403), or the run it answers lost its automation (409). */
-export type ReplyRefusal = { refused: "no_trigger" | "automation_inactive" };
+/** 409 `turn_stopped` (07.23 D-09): a person stopped the turn the post answers, so nothing more is posted for it. */
+export const turnStopped = () => new HttpError(409, "turn_stopped", "This turn was stopped");
+
+/**
+ * Why a post has no reply target: no live turn (403), the run it answers lost its automation (409), or a person stopped
+ * the turn (409, 07.23 D-09).
+ */
+export type ReplyRefusal = { refused: "no_trigger" | "automation_inactive" | "turn_stopped" };
 
 /** The reply target, or the refusal as its HTTP error (thrown after the checking transaction committed its audit). */
 export function replyTargetOrThrow(check: ReplyTarget | ReplyRefusal): ReplyTarget {
-  if ("refused" in check) throw check.refused === "automation_inactive" ? automationInactive() : noTrigger();
+  if ("refused" in check) {
+    if (check.refused === "automation_inactive") throw automationInactive();
+    if (check.refused === "turn_stopped") throw turnStopped();
+    throw noTrigger();
+  }
   return check;
 }
 
@@ -117,13 +134,23 @@ async function findTurn(
     inReplyToMessageId?: string | undefined;
     eventId?: string | undefined;
   },
-): Promise<{ eventId: string; userId: string; messageId: string } | null> {
+): Promise<{
+  eventId: string;
+  userId: string;
+  messageId: string;
+  originKind: TurnOriginKind;
+  originRef: string | null;
+  stoppedAt: string | null;
+} | null> {
   const cols = {
     eventId: agentTurns.eventId,
     userId: agentTurns.userId,
     agentId: agentTurns.agentId,
     conversationId: agentTurns.conversationId,
     messageId: agentTurns.messageId,
+    originKind: agentTurns.originKind,
+    originRef: agentTurns.originRef,
+    stoppedAt: agentTurns.stoppedAt,
   };
   if (body.eventId) {
     const [t] = await tx.select(cols).from(agentTurns).where(eq(agentTurns.eventId, body.eventId));
@@ -205,6 +232,8 @@ export async function resolveReplyTarget(
   };
   const turn = await findTurn(tx, body);
   if (!turn) return refuse("no_trigger");
+  // 07.23 (D-09): a person stopped this turn; whatever it still produces is discarded (audited, never stored).
+  if (turn.stoppedAt) return refuse("turn_stopped");
   // Phase 07.6 (D-08, P-03): the one trigger automations add. A turn delivered on a run's anchor is the run-as person's
   // (chat re-checks that they still read the conversation); once the automation is deleted nothing more is posted for it.
   const run = await runAnchorTrigger(tx, turn.messageId);
@@ -213,6 +242,7 @@ export async function resolveReplyTarget(
     root,
     onBehalfOf: run?.runAsUserId ?? turn.userId,
     runId: run?.automationActive ? run.runId : null,
+    origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
   };
 }
 
@@ -280,14 +310,13 @@ export async function emitCardAction(
   const turnUserId = a.turnUserId ?? a.actorUserId;
   if (
     !directory.get(turnUserId) ||
-    !(await createConversationAccess(core).isReadable(tx, turnUserId, conv.id, {
-      kinds: ["channel", "dm", "group", "ai_chat"],
-    }))
+    !(await createConversationAccess(core).isReadable(tx, turnUserId, conv.id, { kinds: BOT_TURN_KINDS }))
   ) {
     return;
   }
   const authorName = directory.get(turnUserId)?.displayName ?? "Former member";
-  const flat = conv.kind === "dm" || conv.kind === "group" || conv.kind === "ai_chat";
+  // 07.23 (D-02, D-16): flat kinds (DMs, group DMs, AI chats, agent chats) answer on the card itself, never in a thread.
+  const flat = isFlatKind(conv.kind);
   const mention: AgentMention = {
     organizationId,
     conversationId: conv.id,
@@ -426,6 +455,8 @@ export function registerCardRoutes(app: App, ctx: { core: Core }): void {
           inReplyToMessageId: body.inReplyToMessageId,
           onBehalfOfUserId: target.onBehalfOf,
           card: body.card,
+          // 07.23 (D-07): the card says where its turn came from, as the turn's row recorded it.
+          origin: target.origin,
           // 07.7 (D-15, P-09): a card can be a chain turn's first post, so its hop's answer at turn-done.
           ...(eventId
             ? { onInserted: (tx: Tx, messageId: string) => recordChainReply(tx, { eventId, messageId }) }

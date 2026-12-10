@@ -34,11 +34,11 @@ export function RailContent({
       {onNavigate ? <ClockControl me={me} placement="sheet" /> : null}
       <div className={cn("grid gap-1.5 px-3 py-2", collapsed && "px-2")}>
         {onNavigate ? null : <RailSearchButton collapsed={collapsed} />}
-        <NavList collapsed={collapsed} onNavigate={onNavigate} />
+        <NavList me={me} collapsed={collapsed} onNavigate={onNavigate} />
       </div>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
       <div className={cn("grid gap-1 border-sidebar-border border-t px-3 pt-2 pb-3", collapsed && "px-2")}>
-        <NavList collapsed={collapsed} secondary onNavigate={onNavigate} />
+        <NavList me={me} collapsed={collapsed} secondary onNavigate={onNavigate} />
         {/* 07.20 (D-02): the clock sits just above the user name in the desktop rail. */}
         {onNavigate ? null : <ClockControl me={me} placement={collapsed ? "collapsed" : "rail"} />}
         <UserMenu me={me} collapsed={collapsed} />

@@ -16,6 +16,11 @@ export const Channels = {
   chatgptLoopbackPrepare: "ocw:chatgpt-loopback-prepare",
   chatgptLoopbackAwait: "ocw:chatgpt-loopback-await",
   chatgptLoopbackCancel: "ocw:chatgpt-loopback-cancel",
+  /**
+   * 07.23 (D-18): "Open in a window" for one agent chat. The renderer passes only the conversation id; the main process
+   * builds the same-origin URL itself and opens (or focuses) one window per chat.
+   */
+  openChatWindow: "ocw:open-chat-window",
   // window.ocwOnboarding (bundled local page)
   onboardingDefaults: "ocw-onboarding:defaults",
   onboardingStatus: "ocw-onboarding:status",

@@ -15,7 +15,8 @@ import { type PermissionService, unitResource } from "../organization";
  * Escalation targets (Phase 07.17, D-08, PD-15): up to five people or teams an automation's bot names when it finishes
  * or needs help. Stored by stable id only (principle 11); validated at save and resolved again at every delivery, so a
  * person who left or lost access to the target and a deleted unit simply drop out. A person qualifies while they are
- * an active member who reads the target conversation (on a DM target only the run-as person, whose DM it is); a unit
+ * an active member who reads the target conversation (on a DM target only the run-as person: the runs land in their
+ * own private chats with the bot, the DM or, 07.23 D-15, each run's own agent chat, which nobody else reads); a unit
  * while it is a team or a department the run-as person may read (`unit.read`). Never audited, logged or stored by name
  * or handle: callers record counts only.
  */
@@ -29,7 +30,7 @@ export interface EscalationDeps {
 export interface EscalationScope {
   runAsUserId: string;
   targetKind: AutomationTargetKind;
-  /** The target conversation (channel, thread, board); null for a DM target. */
+  /** The target conversation (channel, thread, board); null for a DM target (the DM or each run's agent chat). */
   conversationId: string | null;
 }
 

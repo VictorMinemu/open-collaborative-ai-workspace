@@ -2,13 +2,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { freshTeamBot } from "../support/bot-tools";
+import { messageRow } from "../support/chat";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { ADMIN, API_URL, shot } from "./env";
 
 /**
- * Personal bots (03.1-01, SC1): a Developer creates a personal bot in one click, its private chat appears under
- * Bots in the sidebar, and the bot answers a plain message (no @mention) as one flat reply. The fake cell
- * (e2e/support/fake-cell-plugin.ts) stands in for OpenClaw; nobody else, the admin included, can read the chat.
+ * Personal bots (03.1-01, SC1), in the Agent section since 07.23 (D-01, R13, UI-SPEC § 9.1-9.2): a Developer creates a
+ * personal agent in one click from Agent, its first chat (the old private DM) opens there, and the agent answers a
+ * plain message (no @mention) as one flat reply. The chat is listed in the Agent section and no longer in the Chat
+ * sidebar, where a team bot's DM stays; the old `/chat/dm/<id>?m=<msg>` link lands on the same message in the Agent
+ * section. The fake cell (e2e/support/fake-cell-plugin.ts) stands in for OpenClaw; nobody else, the admin included,
+ * can read the chat.
  */
 
 function cellToken(): string {
@@ -31,10 +36,10 @@ async function bothThemes(page: Page, name: string) {
 
 test.describe.configure({ mode: "serial" });
 
-test("personal bot: one click → private chat under Bots → answers without @mention; invisible to others", async ({
+test("personal bot: one click in Agent → its first chat → answers without @mention; out of the Chat sidebar; old links redirect; invisible to others", async ({
   browser,
 }, info) => {
-  test.setTimeout(120_000);
+  test.setTimeout(150_000);
   const project = info.project.name;
   const mobile = project === "mobile";
   const tag = mobile ? "390" : "1440";
@@ -52,27 +57,41 @@ test("personal bot: one click → private chat under Bots → answers without @m
   for (const a of listed.agents.filter((x) => x.scope === "personal" && x.ownerUserId === samId)) {
     expect((await samApi.delete(`/api/v1/agents/${a.id}`)).ok()).toBe(true);
   }
-  await samApi.dispose();
+  // A team bot's DM of Sam's: it stays in the Chat sidebar while the personal agent's leaves (UI-SPEC § 9.1).
+  const teamBot = mobile ? "Front desk mobile" : "Front desk";
+  const teamBotId = await freshTeamBot(admin, teamBot);
+  expect((await samApi.post(`/api/v1/agents/${teamBotId}/dm`)).ok(), "Sam opens the team bot's DM").toBe(
+    true,
+  );
 
   const plugin = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true });
   await plugin.start();
   try {
     const { context, page } = await openAs(browser, SAM, project);
 
-    // ---- Direct messages offers one-click personal bot creation
+    // ---- the Chat sidebar no longer offers the personal bot (D-01); Agent creates it in one click
     if (mobile) await page.getByTestId("mobile-nav-trigger").click();
-    const create = page.getByTestId("create-personal-bot");
-    await expect(create).toBeVisible();
     await expect(page.getByTestId("dm-section")).toContainText("Direct messages");
+    await expect(page.getByTestId("create-personal-bot")).toHaveCount(0);
+    await page.getByTestId("nav-agent").filter({ visible: true }).first().click();
+    await expect(page).toHaveURL(`${BASE_URL}/agent`);
+    await expect(page.getByTestId("agent-empty")).toHaveAttribute("data-case", "create");
+    const create = page.getByTestId("agent-create");
+    await expect(create).toBeVisible();
     await shot(page, `personal-bot-sidebar-empty-${tag}`);
     await create.click();
 
-    // ---- one click → the private chat opens
-    await expect(page).toHaveURL(/\/chat\/dm\/[0-9a-f-]{36}$/, { timeout: 15_000 });
-    const dmId = page.url().match(/\/chat\/dm\/([0-9a-f-]{36})/)?.[1] ?? "";
-    await expect(page.getByTestId("dm-view")).toBeVisible();
-    await expect(page.getByTestId("dm-title")).toHaveText("Sam's assistant");
-    await expect(page.getByTestId("dm-privacy")).toHaveText("Personal bot · only you can see this chat");
+    // ---- one click → its first chat (the private DM) opens in the Agent section
+    await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
+    const [, botId = "", dmId = ""] =
+      new URL(page.url()).pathname.match(/^\/agent\/([0-9a-f-]{36})\/c\/([0-9a-f-]{36})$/) ?? [];
+    await expect(page.getByTestId("agent-chat-header")).toBeVisible();
+    await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
+    const intro = page.getByTestId("dm-intro");
+    await expect(intro.getByRole("heading", { name: "Your personal bot, Sam's assistant" })).toBeVisible();
+    await expect(intro).toContainText(
+      "Nobody else can read this conversation — not other members, not admins.",
+    );
 
     // ---- a plain message (no @) gets one flat reply from the bot
     const box = page.getByTestId("composer");
@@ -90,16 +109,41 @@ test("personal bot: one click → private chat under Bots → answers without @m
         (e.data as { conversation?: { id?: string } }).conversation?.id === dmId,
     );
     expect(delivered).toHaveLength(1);
+    const askedId = await page
+      .locator('[data-testid="message"]:not([data-author-kind="agent"])')
+      .filter({ hasText: "hello there" })
+      .first()
+      .getAttribute("data-message-id");
+    expect(askedId, "Sam's message id").toBeTruthy();
     await bothThemes(page, `personal-bot-dm-${tag}`);
 
-    // ---- the chat is listed under Bots
+    // ---- the chat is listed in the Agent section (the current row on a wide screen, the list screen on a phone)
+    if (mobile) {
+      await page.getByTestId("agent-back").click();
+      await expect(page).toHaveURL(`${BASE_URL}/agent/${botId}`);
+    }
+    const row = page.locator(`[data-testid="agent-chat-row"][data-chat-id="${dmId}"]`);
+    await expect(row).toBeVisible();
+    if (!mobile) await expect(row.getByRole("link")).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("agent-name")).toHaveText("Sam's assistant");
+
+    // ---- … and not in the Chat sidebar, where the team bot's DM stays
+    await page.goto(`${BASE_URL}/chat`);
     if (mobile) await page.getByTestId("mobile-nav-trigger").click();
-    const link = page.getByTestId("dm-link").filter({ hasText: "Sam's assistant" });
-    await expect(link).toBeVisible();
-    await expect(link).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("dm-section")).toBeVisible();
+    await expect(page.getByTestId("dm-link").filter({ hasText: teamBot })).toBeVisible();
+    await expect(page.getByTestId("dm-link").filter({ hasText: "Sam's assistant" })).toHaveCount(0);
     await expect(page.getByTestId("create-personal-bot")).toHaveCount(0);
     await bothThemes(page, `personal-bot-sidebar-${tag}`);
     if (mobile) await page.keyboard.press("Escape");
+
+    // ---- the old DM link, with its message, lands on that message in the Agent section (UI-SPEC § 9.2)
+    await page.goto(`${BASE_URL}/chat/dm/${dmId}?m=${askedId}`);
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${botId}/c/${dmId}?m=${askedId}`, { timeout: 15_000 });
+    const target = messageRow(page, askedId as string);
+    await expect(target).toBeVisible();
+    await expect(target).toHaveAttribute("data-highlighted", "true");
+    await expect(target).toBeInViewport();
     await context.close();
 
     // ---- nobody else sees it, the admin included
@@ -112,11 +156,14 @@ test("personal bot: one click → private chat under Bots → answers without @m
     if (mobile) await asAdmin.page.getByTestId("mobile-nav-trigger").click();
     await expect(asAdmin.page.getByTestId("dm-section")).toBeVisible();
     await expect(asAdmin.page.getByTestId("dm-link").filter({ hasText: "Sam's assistant" })).toHaveCount(0);
+    // The old link of someone else's agent neither opens nor redirects: the same missing state as any unknown id.
     await asAdmin.page.goto(`${BASE_URL}/chat/dm/${dmId}`);
     await expect(asAdmin.page.getByTestId("dm-missing")).toBeVisible();
+    await expect(asAdmin.page).toHaveURL(`${BASE_URL}/chat/dm/${dmId}`);
     await asAdmin.context.close();
   } finally {
     await plugin.stop();
+    await samApi.dispose();
     await admin.dispose();
   }
 });

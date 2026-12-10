@@ -15,7 +15,7 @@ import {
   waitRun,
 } from "../support/automations";
 import { createBoardChannel } from "../support/board";
-import { freshPersonalBot, freshTeamBot } from "../support/bot-tools";
+import { freshPersonalBot, freshTeamBot, openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { freshChannel } from "../support/chat";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
@@ -331,7 +331,7 @@ test("the run card: Running, Done and No reply with its notice, in the channel (
   }
 });
 
-test("the editor explains every rule: board column, not a member, personal bot DM only, limits, frequency, conflicts", async ({
+test("the editor explains every rule: board column, not a member, personal agent chats only, limits, frequency, conflicts", async ({
   browser,
 }, info) => {
   test.setTimeout(240_000);
@@ -389,17 +389,29 @@ test("the editor explains every rule: board column, not a member, personal bot D
     await expect(boardRow.getByTestId("automation-when")).toHaveText("Custom schedule (15 8,12 * * 1-5)");
     await expect(boardRow.getByTestId("automation-target")).toContainText(board.name);
 
-    // ---- Víctor's personal bot: only his DM; Channel and Board are disabled and say why
+    // ---- Víctor's personal agent: only its chats; Channel and Board are disabled and say why (07.23, UI-SPEC § 9.5)
     await page.locator('[data-testid="new-automation"]:visible').click();
     await pick(page, sheet.getByTestId("automation-bot"), /your personal bot/);
     for (const kind of ["channel", "board"]) {
       const card = sheet.getByTestId(`target-kind-${kind}`);
       await expect(card.locator("input")).toBeDisabled();
-      await expect(card).toContainText("Personal bots deliver only to your DMs.");
+      await expect(card).toContainText("Personal agents deliver only to their chats.");
     }
     await expect(sheet.getByTestId("target-kind-dm").locator("input")).toBeChecked();
-    await expect(sheet.getByTestId("target-dm")).toContainText("Delivered in your direct messages with");
+    await expect(sheet.getByTestId("target-kind-dm")).toContainText("Agent chats");
+    // Where each run goes, a new chat each run by default; the team bot's DM note is not shown for a personal agent.
+    await expect(sheet.getByTestId("target-dm")).toHaveCount(0);
+    const delivery = sheet.getByTestId("target-dm-delivery");
+    await expect(delivery.locator("legend")).toHaveText("Where each run goes");
+    await expect(delivery.getByRole("radio", { name: "A new chat each run" })).toBeChecked();
+    await expect(delivery.getByRole("radio", { name: "Always the same chat" })).not.toBeChecked();
+    await expect(delivery.locator('[data-value="new_chat"]')).toContainText(
+      "Each run opens its own chat in Agent, titled with this automation's name.",
+    );
     await sheet.getByTestId("automation-name-input").fill("Morning plan");
+    await expect(delivery.locator('[data-value="new_chat"]')).toContainText(
+      "Each run opens its own chat in Agent, titled «Morning plan».",
+    );
     await sheet.getByTestId("target-picker").scrollIntoViewIfNeeded();
     await review(page, '[data-testid="automation-editor"]', "automation-editor-dm-personal", w);
     // Closing with changes asks first.
@@ -429,6 +441,81 @@ test("the editor explains every rule: board column, not a member, personal bot D
     await sheet.getByTestId("automation-conflict").getByRole("button", { name: "Reload" }).click();
     await expect(sheet.getByTestId("automation-name-input")).toHaveValue("Friday wrap-up v2");
     await expect(sheet.getByTestId("automation-conflict")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a personal agent's automation opens a new chat each run by default; Always the same chat delivers into its first chat", async ({
+  browser,
+}, info) => {
+  test.setTimeout(240_000);
+  const project = info.project.name;
+  const name = `Morning plan ${widthOf(project)}`;
+  // A fresh agent: its chats are only the first chat (the DM) and what these runs open.
+  const personal = await freshPersonalBot(ADMIN, victorId);
+  await waitBotReady(admin, personal.id);
+  const { context, page } = await openAs(browser, ADMIN, project);
+  try {
+    // ---- created in the editor with the default delivery (07.23, D-03, D-15, UI-SPEC § 9.5)
+    await openAutomations(page, "?new=1");
+    const sheet = editor(page);
+    await sheet.getByTestId("automation-name-input").fill(name);
+    await pick(page, sheet.getByTestId("automation-bot"), /your personal bot/);
+    await sheet.getByTestId("automation-instructions").fill("Plan my morning from my calendar.");
+    await sheet.getByTestId("schedule-zone").fill("Europe/Madrid");
+    const delivery = sheet.getByTestId("target-dm-delivery");
+    await expect(delivery.getByRole("radio", { name: "A new chat each run" })).toBeChecked();
+    await sheet.getByTestId("automation-submit").click();
+    await expect(page.getByText(`Created “${name}”`)).toBeVisible();
+    await expect(sheet).toBeHidden();
+    const listed = (await (await admin.get("/api/v1/automations")).json()) as {
+      automations: Array<{ id: string; name: string; dmDelivery?: string }>;
+    };
+    const automation = listed.automations.find((a) => a.name === name);
+    expect(automation?.dmDelivery, "stored delivery").toBe("new_chat");
+    const automationId = (automation as { id: string }).id;
+
+    // ---- each run opens its own chat with the agent, titled with the automation's name, and the agent answers there
+    const answered = (r: { status: string }) => r.status === "answered";
+    const first = await waitRun(admin, automationId, await runNow(admin, automationId), answered);
+    const second = await waitRun(admin, automationId, await runNow(admin, automationId), answered);
+    const firstChat = first.anchor?.conversationId ?? "";
+    const secondChat = second.anchor?.conversationId ?? "";
+    expect(firstChat, "the first run's chat").toBeTruthy();
+    expect(secondChat, "the second run's chat").toBeTruthy();
+    expect(firstChat).not.toBe(personal.dmId);
+    expect(secondChat).not.toBe(personal.dmId);
+    expect(secondChat).not.toBe(firstChat);
+    const chats = (await (await admin.get(`/api/v1/agents/${personal.id}/chats`)).json()) as {
+      pinned: Array<{ id: string }>;
+      chats: Array<{ id: string; title: string; openedByAgent: boolean; isFirstChat: boolean }>;
+    };
+    for (const id of [firstChat, secondChat]) {
+      const chat = chats.chats.find((c) => c.id === id);
+      expect(chat, `run chat ${id} is listed in Agent`).toBeTruthy();
+      expect(chat).toMatchObject({ title: name, openedByAgent: true, isFirstChat: false });
+    }
+    await openPersonalAgentChat(page, personal.id, secondChat);
+    await expect(page.getByTestId("agent-chat-title")).toHaveText(name);
+    await expect(page.locator('[data-testid="message"][data-author-kind="agent"]').first()).toBeVisible();
+
+    // ---- Always the same chat (the behaviour before 07.23, kept as a choice): the next run lands in the first chat
+    await page.goto(`${BASE_URL}/bots/automations?edit=${automationId}`);
+    await expect(sheet.getByTestId("automation-editor-title")).toHaveText(`Edit “${name}”`);
+    await expect(delivery.getByRole("radio", { name: "A new chat each run" })).toBeChecked();
+    await delivery.locator('[data-value="same"]').click();
+    await expect(delivery.getByRole("radio", { name: "Always the same chat" })).toBeChecked();
+    await expect(delivery.locator('[data-value="same"]')).toContainText(
+      /Every run goes to your first chat with .+\./,
+    );
+    await sheet.getByTestId("automation-submit").click();
+    await expect(page.getByText(`Saved “${name}”.`)).toBeVisible();
+    expect((await getAutomation(admin, automationId)) as unknown as { dmDelivery?: string }).toMatchObject({
+      dmDelivery: "same",
+    });
+    const third = await waitRun(admin, automationId, await runNow(admin, automationId), answered);
+    expect(third.anchor?.conversationId).toBe(personal.dmId);
   } finally {
     await context.close();
   }

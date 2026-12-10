@@ -530,13 +530,19 @@ describe("per-turn policy (D-07, SC4)", () => {
    */
   const TASKS: string[] = [...TASK_TOOL_NAMES];
   const DM_TURN = [...DM_TOOLS, ...WORK_ZONE, ...AUTOMATIONS];
+  /**
+   * 07.23-26 (D-03): `ocw_chat_open`, after the task tools, on every turn a personal agent runs for its owner (Sam's
+   * bot in his DM). Turn-scoped: never in the cell-wide view nor in `currentTurnTools`.
+   */
+  const CHAT_OPEN = ["ocw_chat_open"];
+  const TURN_SCOPED = [...TASKS, ...CHAT_OPEN];
 
   it("Sam's DM message carries the effective turn and an agent_turns row in the same transaction", async () => {
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { tools: [] }));
     const messageId = await say(sam, samDmId, "What's new today?");
     const ev = await lastMention(samBotId, messageId);
     expect(ev.turn).toMatchObject({
-      tools: [...DM_TURN, ...TASKS],
+      tools: [...DM_TURN, ...TASKS, ...CHAT_OPEN],
       toolFlags: {
         web_search: WEB_FLAGS,
         web_fetch: WEB_FLAGS,
@@ -567,7 +573,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       conversation_id: samDmId,
       conversation_kind: "dm",
       message_id: messageId,
-      tools: [...DM_TURN, ...TASKS],
+      tools: [...DM_TURN, ...TASKS, ...CHAT_OPEN],
       tool_calls: 0,
       web_calls: 0,
       tainted: false,
@@ -586,10 +592,10 @@ describe("per-turn policy (D-07, SC4)", () => {
         core.env,
       ),
     );
-    // The turn-scoped task tools are decided at delivery only (PD-07); everything else is the same set.
-    const tools = (ev.turn.tools as string[]).filter((t) => !TASKS.includes(t));
+    // The turn-scoped task and chat-open tools are decided at delivery only (PD-07); everything else is the same set.
+    const tools = (ev.turn.tools as string[]).filter((t) => !TURN_SCOPED.includes(t));
     const toolFlags = Object.fromEntries(
-      Object.entries(ev.turn.toolFlags as Record<string, unknown>).filter(([t]) => !TASKS.includes(t)),
+      Object.entries(ev.turn.toolFlags as Record<string, unknown>).filter(([t]) => !TURN_SCOPED.includes(t)),
     );
     expect(now).toEqual({ tools, toolFlags });
   });
@@ -603,10 +609,17 @@ describe("per-turn policy (D-07, SC4)", () => {
     try {
       const messageId = await say(sam, samDmId, "And now?");
       const ev = await lastMention(samBotId, messageId);
-      expect(ev.turn.tools).toEqual([...DM_MEMORY, "ocw_agent_card", ...WORK_ZONE, ...AUTOMATIONS, ...TASKS]);
+      expect(ev.turn.tools).toEqual([
+        ...DM_MEMORY,
+        "ocw_agent_card",
+        ...WORK_ZONE,
+        ...AUTOMATIONS,
+        ...TASKS,
+        ...CHAT_OPEN,
+      ]);
       // jsonb orders object keys by length: compare as a set.
       expect(Object.keys(ev.turn.toolFlags).sort()).toEqual(
-        [...DM_MEMORY, "ocw_agent_card", ...WORK_ZONE, ...AUTOMATIONS, ...TASKS].sort(),
+        [...DM_MEMORY, "ocw_agent_card", ...WORK_ZONE, ...AUTOMATIONS, ...TASKS, ...CHAT_OPEN].sort(),
       );
     } finally {
       await ok(
@@ -688,13 +701,13 @@ describe("per-turn policy (D-07, SC4)", () => {
     );
     const messageId = await say(sam, samDmId, "Echo please");
     const ev = await lastMention(samBotId, messageId);
-    expect(ev.turn.tools).toEqual([...DM_TURN, `${SAFE}__echo`, ...TASKS]);
+    expect(ev.turn.tools).toEqual([...DM_TURN, `${SAFE}__echo`, ...TASKS, ...CHAT_OPEN]);
     expect(ev.turn.toolFlags[`${SAFE}__echo`]).toEqual({ untrustedOutput: true, sideEffecting: false });
 
     const drop = await rule("deny", "user", samId, "bot.tool.use", `${SAFE}__echo`);
     try {
       const denied = await say(sam, samDmId, "Echo again");
-      expect((await lastMention(samBotId, denied)).turn.tools).toEqual([...DM_TURN, ...TASKS]);
+      expect((await lastMention(samBotId, denied)).turn.tools).toEqual([...DM_TURN, ...TASKS, ...CHAT_OPEN]);
     } finally {
       await drop();
     }

@@ -3,7 +3,9 @@
 import type { ActivityStep, BotTurnActivity, Message } from "@ocw/contracts";
 import { ChevronRight, Wrench } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { TurnStopButton } from "@/components/agent/turn-stop-button";
 import { Spinner } from "@/components/ui/spinner";
+import { type TurnStopTarget, turnEnded, useTurnStops } from "@/lib/agent-queries";
 import { useAgents, useLiveTurns } from "@/lib/chat-queries";
 import { cn } from "@/lib/utils";
 import { ActivityStepRow, type StepViewer } from "./activity-step";
@@ -164,8 +166,21 @@ function useAnnouncement(label: string, phrase: string): string {
   return spoken;
 }
 
-/** The running state of a turn: a spinner and the live label, announced politely (throttled). */
-export function BotActivityLive({ bot, phrase, step }: { bot: string; phrase: string; step: number }) {
+/**
+ * The running state of a turn: a spinner and the live label, announced politely (throttled). With `stop` (07.23 D-09,
+ * UI-SPEC § 8: the viewer may stop this turn), "· Stop" follows the phrase; the typing line then offers none for it.
+ */
+export function BotActivityLive({
+  bot,
+  phrase,
+  step,
+  stop,
+}: {
+  bot: string;
+  phrase: string;
+  step: number;
+  stop?: TurnStopTarget | null;
+}) {
   const label = liveLabel(bot, phrase, step);
   const spoken = useAnnouncement(label, phrase);
   return (
@@ -181,6 +196,12 @@ export function BotActivityLive({ bot, phrase, step }: { bot: string; phrase: st
       <span className="sr-only" aria-live="polite" data-testid="bot-activity-announce">
         {spoken}
       </span>
+      {stop ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <TurnStopButton target={stop} />
+        </>
+      ) : null}
     </div>
   );
 }
@@ -188,6 +209,11 @@ export function BotActivityLive({ bot, phrase, step }: { bot: string; phrase: st
 /** One running turn as the message list shows it: the bot's author block with the live label. */
 export interface LiveActivityRow {
   eventId: string;
+  /** Where the turn runs (07.23-32: Stop targets it there). */
+  conversationId: string;
+  threadRootId: string | null;
+  /** The person the bot acts for in this turn, for `canStopTurn`; null when the server named none. */
+  requesterUserId: string | null;
   agentId: string;
   name: string;
   avatarUrl: string | null;
@@ -199,7 +225,7 @@ export interface LiveActivityRow {
 /**
  * The running turns of a conversation (`threadRootId` null) or a thread, named: the bot's name from its latest message
  * here, else the organization's bot list. Ephemeral `turn.activity` only (readers of the conversation); a silent turn
- * expires after `LIVE_ACTIVITY_TIMEOUT_MS`.
+ * expires after `LIVE_ACTIVITY_TIMEOUT_MS`, and a turn this browser stopped goes at once (07.23 D-09).
  */
 export function useLiveActivity(
   convId: string,
@@ -208,21 +234,27 @@ export function useLiveActivity(
 ): LiveActivityRow[] {
   const turns = useLiveTurns(convId, threadRootId);
   const agents = useAgents();
-  return turns.map((t) => {
-    let author: Message["author"];
-    for (let i = messages.length - 1; i >= 0 && !author; i--) {
-      const m = messages[i];
-      if (m?.authorKind === "agent" && m.authorId === t.agentId) author = m.author;
-    }
-    const agent = agents.data?.agents.find((a) => a.id === t.agentId);
-    return {
-      eventId: t.eventId,
-      agentId: t.agentId,
-      name: author?.displayName ?? agent?.name ?? "The bot",
-      avatarUrl: author?.avatarUrl ?? agent?.avatarUrl ?? null,
-      phrase: livePhrase(t.activity, t.phrase),
-      step: stepCount(t.activity),
-      startedAt: t.startedAt,
-    };
-  });
+  const stops = useTurnStops();
+  return turns
+    .filter((t) => !turnEnded(stops, t.eventId))
+    .map((t) => {
+      let author: Message["author"];
+      for (let i = messages.length - 1; i >= 0 && !author; i--) {
+        const m = messages[i];
+        if (m?.authorKind === "agent" && m.authorId === t.agentId) author = m.author;
+      }
+      const agent = agents.data?.agents.find((a) => a.id === t.agentId);
+      return {
+        eventId: t.eventId,
+        conversationId: convId,
+        threadRootId,
+        requesterUserId: t.activity.requester?.id ?? null,
+        agentId: t.agentId,
+        name: author?.displayName ?? agent?.name ?? "The bot",
+        avatarUrl: author?.avatarUrl ?? agent?.avatarUrl ?? null,
+        phrase: livePhrase(t.activity, t.phrase),
+        step: stepCount(t.activity),
+        startedAt: t.startedAt,
+      };
+    });
 }

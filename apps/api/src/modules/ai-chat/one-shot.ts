@@ -5,7 +5,8 @@ import type { ReportedUsage } from "./usage";
 
 /**
  * One model call that is not a chat answer (Phase 07.6, ADR-0018): a Work Zone session's memory summary, or a person's
- * digest summary (07.6-13, opt-in, metered by the digest module). Like the title
+ * digest summary (07.6-13, opt-in, metered by the digest module), or an agent chat's title and emoji (07.23-17, D-04,
+ * metered by `agent-chat-titles.ts`). Like the AI chat title
  * call (titles.ts), it is one of the three doors to the AI SDK (guard.test.ts): the prompt comes only from
  * `buildModelMessages` (a non-chat purpose), the model only from the gateway (`ResolvedModel`, never a string id), no
  * tools, no retries, under a deadline. Both callers call it outside any transaction (a slow provider never holds a
@@ -15,7 +16,7 @@ import type { ReportedUsage } from "./usage";
  */
 export async function runOneShot(
   resolved: ResolvedModel,
-  build: BuildInput & { purpose: "session_summary" | "digest_summary" },
+  build: BuildInput & { purpose: "session_summary" | "digest_summary" | "agent_chat_title" },
   opts: { timeoutMs: number; signal?: AbortSignal },
 ): Promise<{ text: string; usage: ReportedUsage | null; promptText: string }> {
   // A string id would route through the metered Vercel AI Gateway (P-04): never.

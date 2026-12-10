@@ -1,3 +1,4 @@
+import { FLAT_KINDS, isFlatKind } from "@ocw/contracts";
 import { conversations, messages, type Tx } from "@ocw/db";
 import { and, eq, isNull, lte, or, type SQL, sql } from "drizzle-orm";
 import { type AgentReadKind, type AttachmentRow, attachmentKindOf, attachmentRowsByIds } from "../artifact";
@@ -16,18 +17,21 @@ import type { AgentTurnRow } from "./claim";
  * Same rule and semantics as the D-16 hotfix's `importableAttachment` (PR #55, `fix/sandbox-import-attachment-scope`).
  */
 
-/** DMs, group DMs and AI chats are one flat history: a turn there reads the whole conversation (D-04, D-06, P-10). */
-const FLAT_KINDS: ReadonlySet<string> = new Set(["dm", "group", "ai_chat"]);
-/** Conversation kinds a bot turn reads messages in; a Work Zone session's files are never a chat attachment. */
+/**
+ * Conversation kinds a bot turn reads messages in: channels and their threads, and the flat kinds (`FLAT_KINDS`: DMs,
+ * group DMs, AI chats and agent chats, D-04, D-06, P-10, 07.23 D-02). A Work Zone session's files are never a chat
+ * attachment.
+ */
 const TURN_KINDS: ReadonlySet<string> = new Set(["channel", "thread", ...FLAT_KINDS]);
 
 /**
- * The messages a turn of `conv` reads: a DM, group DM or AI chat whole (flat, Pitfall 7); in a channel only the
- * thread of `root` (the root itself and its replies); a thread conversation's own messages besides. Moved verbatim
- * from `buildMentionEvents` (07.15-03), which builds the delivered history with it.
+ * The messages a turn of `conv` reads: a DM, group DM, AI chat or agent chat whole (flat, Pitfall 7; 07.23 Pitfall 1:
+ * one agent chat, never another chat of the same agent); in a channel only the thread of `root` (the root itself and
+ * its replies); a thread conversation's own messages besides. Moved verbatim from `buildMentionEvents` (07.15-03),
+ * which builds the delivered history with it.
  */
 export function messageScopeFilter(conv: { id: string; kind: string }, root: string): SQL {
-  if (FLAT_KINDS.has(conv.kind)) return eq(messages.conversationId, conv.id);
+  if (isFlatKind(conv.kind)) return eq(messages.conversationId, conv.id);
   return (
     or(
       eq(messages.id, root),

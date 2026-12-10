@@ -9,7 +9,7 @@ import {
   NOTHING_NEW,
 } from "./compose";
 import { scheduleOfCron } from "./index";
-import { messageHref } from "./queries";
+import { messageHref, placeOf } from "./queries";
 
 /**
  * 07.6-13 (AUTO-05, D-05, UI-SPEC § Copy › Digest DM headings): the digest's Markdown is deterministic, lists only the
@@ -263,5 +263,18 @@ describe("digest summary prompt (ADR-0018, P-16, T-07.6-13-02)", () => {
     expect(content.startsWith("Summarize this digest.\n<digest>\n")).toBe(true);
     expect(content.endsWith("\n</digest>")).toBe(true);
     expect(content.match(/<\/digest>/g)).toHaveLength(1);
+  });
+});
+
+describe("placeOf (07.23 D-16)", () => {
+  it("names each kind's place and never calls a kind that is not direct a direct message", () => {
+    expect(placeOf({ kind: "channel", name: "sales" })).toBe("#sales");
+    expect(placeOf({ kind: "channel", name: null })).toBe("a channel");
+    expect(placeOf({ kind: "ai_chat", name: "Plan" })).toBe("an AI chat");
+    expect(placeOf({ kind: "group", name: null })).toBe("a group message");
+    expect(placeOf({ kind: "dm", name: null })).toBe("a direct message");
+    expect(placeOf({ kind: "agent_chat", name: null })).toBe("a direct message");
+    expect(placeOf({ kind: "thread", name: null })).toBe("a conversation");
+    expect(placeOf({ kind: "not-a-kind", name: null })).toBe("a conversation");
   });
 });

@@ -2028,3 +2028,121 @@ CREATE POLICY requester_only ON app.work_project_creations AS RESTRICTIVE FOR AL
   WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
          OR requested_by = nullif(current_setting('app.user_id', true), '')::uuid);
 REVOKE TRUNCATE ON app.work_project_creations, app.invitation_units FROM ocw_app;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 07.23 Agent section (ADR-0059; D-02; Pitfall 4; T-07.23-03-02, -03). Layered ON TOP of the tenant loop: the policies
+-- here are RESTRICTIVE (they AND with `tenant_isolation`, never widen it).
+
+-- An agent chat is its owner's business only (D-02: "RLS owner-only … admins get no new read path"): a user reads,
+-- writes and removes only the chats they own, and inserts one only as its owner; another member and an admin of the same
+-- organization read 0 rows. A user-less transaction (the cell's routes, the jobs, the wakes, the bot's posts through the
+-- Agent Channel API) sees and settles every chat of its tenant. FK cascades (a deleted conversation or agent) are not
+-- subject to it. TRUNCATE ignores RLS, so the app role never truncates agent chats; DELETE stays granted for cascades.
+DROP POLICY IF EXISTS agent_chats_owner_backstop ON app.agent_chats;
+CREATE POLICY agent_chats_owner_backstop ON app.agent_chats AS RESTRICTIVE FOR ALL
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+REVOKE TRUNCATE ON app.agent_chats FROM ocw_app;
+
+-- The `agent_chat` conversation row itself is visible only to its owner (and user-less transactions), so a list, a
+-- search or a lookup by id that forgets the resolver still finds nothing of someone else's agent chat.
+-- - SELECT only: the owner's INSERT of the conversation passes (no WITH CHECK), and every later read passes once the
+--   `agent_chats` row exists. PostgreSQL judges an `INSERT … RETURNING` by the SELECT policies too, so a user's insert
+--   of an agent_chat conversation must not ask for RETURNING (it is refused: the chat row does not exist yet);
+--   `createAgentChat` inserts with a pre-generated id. UPDATE and DELETE read the row through it, so another member or
+--   an admin change 0 rows.
+-- - Every other kind short-circuits on `kind <> 'agent_chat'` (no lookup): channels, DMs, groups, AI chats, threads and
+--   Work Zone conversations are exactly as before. The personal agent's first chat is its DM (`kind = 'dm'`, D-02),
+--   which keeps the DM's own protection.
+-- - Admin-run system operations (bot disable or delete, member deactivation, organization cleanup: Pitfall 4) never
+--   need agent chat rows: posting is refused by the bot's status, and cascades are not subject to RLS.
+-- - The messages of an agent chat stay guarded by the resolver like a DM's (`channel.read` on a private conversation
+--   for its members): a `messages` backstop would tax the hottest read path (research A5; T-07.23-03-06 accepted).
+DROP POLICY IF EXISTS conversations_agent_chat_owner_backstop ON app.conversations;
+CREATE POLICY conversations_agent_chat_owner_backstop ON app.conversations AS RESTRICTIVE FOR SELECT
+  USING (kind <> 'agent_chat'
+         OR nullif(current_setting('app.user_id', true), '') IS NULL
+         OR EXISTS (SELECT 1 FROM app.agent_chats ac
+                     WHERE ac.conversation_id = conversations.id
+                       AND ac.owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid));
+
+-- The members of an agent chat are fixed (D-02, Pitfall 4, T-07.23-03-03): its owner (as a user) and its agent (as an
+-- agent), nobody else, for every writer (the owner, another member, a user-less transaction, the migrator). BEFORE INSERT,
+-- and BEFORE an UPDATE that could change who a row is (a read cursor, a pin or a notification level never re-runs it).
+-- The conversation is looked up within the row's own organization, so a conversation of another tenant reveals nothing
+-- (its insert is refused by `tenant_isolation` and the foreign key as before); a conversation of any other kind passes
+-- untouched. An agent_chat conversation without its `agent_chats` row admits nobody (`createAgentChat` writes the chat
+-- row before the members). SECURITY DEFINER (owner ocw_migrator, BYPASSRLS): it reads the conversation and the chat row
+-- whoever the caller is; fixed search_path, no arguments, it only reads.
+CREATE OR REPLACE FUNCTION app.agent_chat_members_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_owner uuid;
+  v_agent uuid;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM app.conversations c
+                  WHERE c.id = NEW.conversation_id AND c.organization_id = NEW.organization_id
+                    AND c.kind = 'agent_chat') THEN
+    RETURN NEW;
+  END IF;
+  SELECT ac.owner_user_id, ac.agent_id INTO v_owner, v_agent FROM app.agent_chats ac
+   WHERE ac.conversation_id = NEW.conversation_id AND ac.organization_id = NEW.organization_id;
+  IF NOT FOUND
+     OR NOT ((NEW.member_kind = 'user' AND NEW.member_id = v_owner)
+             OR (NEW.member_kind = 'agent' AND NEW.member_id = v_agent)) THEN
+    RAISE EXCEPTION 'agent_chat_members_fixed' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.agent_chat_members_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER agent_chat_members_guard
+  BEFORE INSERT OR UPDATE OF organization_id, conversation_id, member_kind, member_id
+  ON app.conversation_members FOR EACH ROW EXECUTE FUNCTION app.agent_chat_members_guard();
+
+-- A chat row names a live personal agent of its owner, and either an `agent_chat` conversation or that agent's DM with
+-- its owner (the backfilled first chat, `dm_key` 'agent:<agent>|user:<owner>'), so the member guard above can never be
+-- pointed at someone else's agent (a member writing a chat row "of their own" with another person's agent, a team bot
+-- or a deleted one is refused). Its identity (organization, conversation, agent, owner) never changes after the insert;
+-- title, emoji, pin, archive, taint and activity stay writable. A row for another tenant passes through to
+-- `tenant_isolation` and a missing conversation to the composite foreign key, so neither reveals anything. SECURITY
+-- DEFINER (owner ocw_migrator) like the guard above; it only reads.
+CREATE OR REPLACE FUNCTION app.agent_chat_agent_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_kind text;
+  v_dm_key text;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF (NEW.organization_id, NEW.conversation_id, NEW.agent_id, NEW.owner_user_id)
+       IS DISTINCT FROM (OLD.organization_id, OLD.conversation_id, OLD.agent_id, OLD.owner_user_id) THEN
+      RAISE EXCEPTION 'agent_chat_agent_mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF nullif(current_setting('app.organization_id', true), '') IS NOT NULL
+     AND NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id', true), '')::uuid THEN
+    RETURN NEW;
+  END IF;
+  SELECT c.kind, c.dm_key INTO v_kind, v_dm_key FROM app.conversations c
+   WHERE c.id = NEW.conversation_id AND c.organization_id = NEW.organization_id;
+  IF NOT FOUND THEN
+    RETURN NEW;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM app.agents a
+                  WHERE a.id = NEW.agent_id AND a.organization_id = NEW.organization_id AND a.scope = 'personal'
+                    AND a.owner_user_id = NEW.owner_user_id AND a.deleted_at IS NULL)
+     OR NOT (v_kind = 'agent_chat'
+             OR (v_kind = 'dm'
+                 AND v_dm_key = 'agent:' || NEW.agent_id::text || '|user:' || NEW.owner_user_id::text)) THEN
+    RAISE EXCEPTION 'agent_chat_agent_mismatch' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.agent_chat_agent_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER agent_chat_agent_guard
+  BEFORE INSERT OR UPDATE OF organization_id, conversation_id, agent_id, owner_user_id
+  ON app.agent_chats FOR EACH ROW EXECUTE FUNCTION app.agent_chat_agent_guard();

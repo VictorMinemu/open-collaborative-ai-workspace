@@ -12,6 +12,7 @@ import {
   type EscalationTargetView,
   EventTypes,
   FAN_OUT_LIMITS,
+  isPrivateBotChat,
   type ModelRef,
 } from "@ocw/contracts";
 import {
@@ -32,6 +33,7 @@ import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { HttpError } from "../../lib/errors";
 import { findAgent } from "../agent";
 import { createConversationAccess } from "../chat";
+import { READABLE_KINDS, type ReadableKind } from "../chat/readable-kinds";
 import type { MemoryService } from "../memory";
 import { memberDirectory, type PermissionService } from "../organization";
 import { updatePlatformCardNotified } from "./card-followers";
@@ -55,8 +57,14 @@ type StoredAutomationRun = Omit<AgentAutomationRunEvent, "seq">;
 export const automationInactive = () =>
   new HttpError(409, "automation_inactive", "This automation no longer exists");
 
-/** The kinds a run may be delivered in: a channel (its thread, a board card's thread) or a DM; never an AI chat. */
-const RUN_KINDS = ["channel", "dm"] as const;
+/**
+ * The kinds a run may be delivered in: a channel (its thread, a board card's thread) or the run-as person's private chat
+ * with the bot (`isPrivateBotChat`: the DM, or the agent chat a "new chat each run" automation opened, 07.23 D-15);
+ * never an AI chat or a group DM.
+ */
+const RUN_KINDS: readonly ReadableKind[] = Object.freeze(
+  READABLE_KINDS.filter((k) => k === "channel" || isPrivateBotChat(k)),
+);
 
 /**
  * The server's sentence for a run (the message the bot reads, and the run card's summary): who it is for and what
@@ -197,6 +205,8 @@ export async function deliverAutomationRun(
     createdAt: new Date().toISOString(),
     delivery: p.delivery,
     trigger: "automation",
+    // 07.23 (D-07): the run's turn and its replies say which automation they came from.
+    origin: { kind: "automation", ref: p.automation.id },
     taintedAtStart: p.taintedAtStart,
     clientTimeZone: p.timeZone,
     ...(p.fanOut ? { conversationOpen: { automationId: p.automation.id, runId: run.id } } : {}),

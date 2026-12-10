@@ -24,6 +24,8 @@
 //
 // Title requests (05-10, fake-responses.mjs `titleReply`): a system/developer message (chat completions) or `system`
 // (Anthropic) asking for a "short title" answers `Title: <first three words of the user text>` ([[title:<text>]] forces it).
+// Agent chat titles (07.23-17): when those instructions also ask for an "emoji key", the answer is
+// `rocket <first three words>` instead ([[title-emoji:<key>]] in the user text forces the key).
 //
 // Attributed prompts (06-03, attribution.mjs): a system/developer message (chat completions) or `system` (Anthropic)
 // carrying a `<participants>` roster, with a `<turn_context>` in the last user message, answers
@@ -376,6 +378,25 @@ function offeredToolNames(body) {
  */
 const PAUSE_RE = /\[\[pause:(\d{1,3})\]\]/u;
 
+/** A user message that is only OpenClaw's internal context block (no text of the human once it is stripped). */
+const isContextOnly = (m) => m.role === "user" && !userBody(contentText(m.content)).trim();
+
+/**
+ * Index of the turn's human message: the newest user message (from `lastUserIdx`) that still has text once the
+ * context block is stripped (OpenClaw appends its context as later, context-only user messages, also after tool
+ * results). A newer human message always wins, so an earlier turn's directives are never re-read. -1 when there is no
+ * user message.
+ */
+function turnBodyIndex(messages, lastUserIdx = messages.findLastIndex((m) => m.role === "user")) {
+  let bodyIdx = lastUserIdx;
+  while (bodyIdx > 0 && isContextOnly(messages[bodyIdx])) {
+    const prev = messages.slice(0, bodyIdx).findLastIndex((m) => m.role === "user");
+    if (prev === -1) break;
+    bodyIdx = prev;
+  }
+  return bodyIdx;
+}
+
 export function planToolStep(messages, offered) {
   const lastUserIdx = messages.findLastIndex((m) => m.role === "user");
   if (lastUserIdx === -1) return null;
@@ -385,13 +406,7 @@ export function planToolStep(messages, offered) {
   // The turn's human message is the newest user message with text once the context block is stripped; any later
   // user messages are context-only (OpenClaw appends its context after tool results too). Directives only ever
   // come from that one message, so an earlier turn's directives are never re-run.
-  const isContextOnly = (m) => m.role === "user" && !userBody(contentText(m.content)).trim();
-  let bodyIdx = lastUserIdx;
-  while (bodyIdx > 0 && isContextOnly(messages[bodyIdx])) {
-    const prev = messages.slice(0, bodyIdx).findLastIndex((m) => m.role === "user");
-    if (prev === -1) break;
-    bodyIdx = prev;
-  }
+  const bodyIdx = turnBodyIndex(messages, lastUserIdx);
   const directives = parseDirectives(userBody(contentText(messages[bodyIdx].content)));
   if (process.env.FAKE_MODEL_DEBUG === "1" && offered?.length) {
     // Diagnose directive parsing inside a real cell: what does the last user turn look like after OpenClaw?
@@ -609,7 +624,7 @@ function anthropicModels() {
 /** The title reply when the instructions ask for a short title (05-10), else null. */
 function titleOf(instructionTexts, lastUserText) {
   if (!fakeResponses?.isTitleRequest(instructionTexts)) return null;
-  return fakeResponses.titleReply(lastUserText);
+  return fakeResponses.titleReply(lastUserText, instructionTexts);
 }
 
 /** The attributed reply of a multiplayer AI chat prompt (06-03, P-06), else null. */
@@ -650,11 +665,13 @@ function fileCount(message) {
 }
 
 /** The last user message's slow flag and ` [images:N]` / ` [files:N]` suffix. */
-function turnFlags(messages) {
+export function turnFlags(messages) {
   const lastUser = [...messages].reverse().find((m) => m.role === "user");
   const images = imageCount(lastUser);
   const files = fileCount(lastUser);
-  const text = contentText(lastUser?.content);
+  // OpenClaw appends its context block as a later user message: the directives are in the human's message (07.23-36).
+  const bodyIdx = turnBodyIndex(messages);
+  const text = contentText((bodyIdx === -1 ? lastUser : messages[bodyIdx])?.content);
   return {
     slow: SLOW_RE.test(text),
     cacheRead: Number(CACHE_RE.exec(text)?.[1] ?? 0),

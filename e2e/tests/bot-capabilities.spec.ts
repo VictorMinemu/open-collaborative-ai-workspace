@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { openAgentSettings, openPersonalAgentChat } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { ADMIN, API_URL, shot } from "./env";
 
@@ -100,9 +101,8 @@ async function ask(page: Page, text: string, expectSuffix: string) {
 }
 
 async function openBotSettings(page: Page) {
-  await page.getByTestId("bot-settings").click();
-  const sheet = page.getByTestId("bot-settings-sheet");
-  await expect(sheet).toBeVisible();
+  // 07.23: Agent settings in the agent chat menu (UI-SPEC § 5.2), where the DM header's Bot settings button moved.
+  const sheet = await openAgentSettings(page);
   await expect(sheet.getByTestId("capabilities-panel")).toBeVisible();
   return sheet;
 }
@@ -141,8 +141,7 @@ test("owner: Bot settings in the DM header toggles internet; the next turn carri
   try {
     // ---- Sam: his bot's DM → Bot settings
     const sam = await openAs(browser, SAM, project);
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
     let sheet = await openBotSettings(sam.page);
     await expect(sheet.getByTestId("capability-internet")).not.toBeChecked();
     await expect(sheet.getByTestId("capability-memory")).toBeChecked();
@@ -168,19 +167,20 @@ test("owner: Bot settings in the DM header toggles internet; the next turn carri
     expect((await saved).ok()).toBe(true);
     await expect(sheet.getByTestId("capability-internet")).toBeChecked();
     await sam.page.reload();
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await expect(sam.page.getByTestId("agent-chat-header")).toBeVisible();
     sheet = await openBotSettings(sam.page);
     await expect(sheet.getByTestId("capability-internet")).toBeChecked();
     await sam.page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
 
-    // ---- the very next turn carries the web tools (and memory, in his DM: notes and memory files, 07.2-11)
+    // ---- the very next turn carries the web tools (and memory, in his DM: notes and memory files, 07.2-11; and, in a
+    // personal agent's chats since 07.23, ocw_chat_open)
     await ask(
       sam.page,
       "what's new?",
-      "[turn tools: ocw_agent_card,ocw_automation_propose,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects,web_fetch,web_search]",
+      "[turn tools: ocw_agent_card,ocw_automation_propose,ocw_chat_open,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects,web_fetch,web_search]",
     );
-    await expect(sam.page.getByTestId("bot-settings")).toBeVisible();
+    await expect(sam.page.getByTestId("agent-chat-menu-button")).toBeVisible();
     await bothThemes(sam.page, `bot-settings-dm-${tag}`);
 
     // ---- a gated web call: the cell asks the real /tool-calls route, which authorizes and audits it
@@ -293,8 +293,7 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
 
     // ---- Sam: the switch is disabled and explained; the next turn has no web tools
     const sam = await openAs(browser, SAM, project);
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
     const sheet = await openBotSettings(sam.page);
     await expect(sheet.getByTestId("capability-internet")).toBeDisabled();
     await expect(sheet.getByTestId("capability-internet")).not.toBeChecked();
@@ -307,7 +306,7 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
     await ask(
       sam.page,
       "anything new today?",
-      "[turn tools: ocw_agent_card,ocw_automation_propose,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
+      "[turn tools: ocw_agent_card,ocw_automation_propose,ocw_chat_open,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_write,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]",
     );
     // The same gated web call is no longer even offered to the bot.
     await ask(sam.page, 'look it up [[call web_search {"query":"ocw"}]]', "Tool web_search: not offered");

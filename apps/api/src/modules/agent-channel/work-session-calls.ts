@@ -3,6 +3,7 @@ import {
   type BotWorkSessionRefusal,
   type BotWorkSessionRefused,
   BUILTIN_TOOLS,
+  FLAT_KINDS,
   WORK_SESSION_TOOL_FLAGS,
 } from "@ocw/contracts";
 import { agentToolCalls, conversations, type Tx } from "@ocw/db";
@@ -23,6 +24,14 @@ import { type AgentTurnRow, cellAuditBase, claimToolCall } from "./claim";
  */
 
 const READ = BUILTIN_TOOLS.workSessionRead;
+
+/**
+ * The conversations a bot's Work Zone session may start from, as the resolver reads them: channels (a thread is judged
+ * through its channel) and every flat kind (`FLAT_KINDS`: DMs, group DMs, AI chats and, 07.23 D-02, agent chats). The
+ * one list of the start (its audience's readers) and of the wakes, so a session started in an agent chat wakes the bot
+ * in that same chat for a person who still reads it.
+ */
+export const WORK_SESSION_ORIGIN_KINDS = ["channel", ...FLAT_KINDS] as const;
 
 /** The tools that claim through these helpers (the read has its own path). */
 export type WorkSessionCallTool =

@@ -5,7 +5,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { MessagesSquare, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useLiveActivity } from "@/components/browser/bot-activity";
+import { canStopTurn } from "@/components/agent/model";
+import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
 import { LiveChip } from "@/components/browser/live-chip";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -74,6 +75,15 @@ function ThreadBody({
   const live = useLiveActivity(channel.id, rootId, replies);
   const myPending = pending.filter((p) => p.threadRootId === rootId);
   const threadTypers = typers.filter((t) => t.threadRootId === rootId);
+  // § 8: the thread's running turns are stopped from here, by their starter or a channel moderator (the API decides).
+  const canModerate = channel.viewerCan?.includes("message.delete_any") ?? false;
+  const liveStop = (row: LiveActivityRow) => canStopTurn(row, { meId: me.id, canModerate });
+  const typingStop = {
+    conversationId: channel.id,
+    threadRootId: rootId,
+    canStop: (t: Typer) => canStopTurn(t, { meId: me.id, canModerate }),
+    onLiveRow: new Set(live.map((r) => r.eventId)),
+  };
   const scroll = useStickToBottom(`${replies.length}:${myPending.length}:${threadTypers.length}`, rootId);
   const participants = thread.data?.participants ?? [];
   // CHAT-02: an open, visible thread is read up to its newest reply (the Threads view and other devices follow
@@ -245,12 +255,13 @@ function ThreadBody({
                 linkFor={linkFor}
                 onAnchorHidden={onReplyHidden}
                 live={live}
+                liveStop={liveStop}
               />
             </>
           ) : null}
         </div>
 
-        <TypingIndicator typers={threadTypers} />
+        <TypingIndicator typers={threadTypers} stop={typingStop} />
         <div className="shrink-0 px-4 pb-[max(env(safe-area-inset-bottom),12px)] sm:px-5">
           <Composer
             testId="thread-composer"
@@ -293,12 +304,18 @@ function ThreadBody({
   );
 }
 
-/** Desktop: side panel next to the channel. Mobile: full-screen sheet. */
+/**
+ * Desktop: side panel next to the channel. Mobile: full-screen sheet. `data-thread-panel` (07.23-30) only tells the
+ * right dock that a thread panel is open, so it collapses beside it (D-06, U-3).
+ */
 export function ThreadPanel(props: ThreadPanelProps) {
   const isDesktop = useIsDesktop();
   if (isDesktop) {
     return (
-      <aside className="flex w-[min(420px,42vw)] shrink-0 flex-col border-l bg-background lg:w-[440px]">
+      <aside
+        data-thread-panel=""
+        className="flex w-[min(420px,42vw)] shrink-0 flex-col border-l bg-background lg:w-[440px]"
+      >
         <ThreadBody {...props} />
       </aside>
     );

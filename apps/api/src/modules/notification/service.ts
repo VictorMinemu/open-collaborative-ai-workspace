@@ -5,6 +5,7 @@ import {
   decideNotify,
   EphemeralTypes,
   EventTypes,
+  isPrivateBotChat,
   type MessageAuthor,
   type MessageNotifyEvent,
   NOTIFICATION_KIND_RANK,
@@ -23,10 +24,11 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, count, eq, inArray, isNull, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { ConversationReadInput, MessageEditedInput, MessagePostedInput } from "../../lib/chat-events";
-import { authorOf, type ConversationAccess, conversationRefs, loadDirectory } from "../chat";
+import { agentChatOf, authorOf, type ConversationAccess, conversationRefs, loadDirectory } from "../chat";
+import { READABLE_KINDS, type ReadableKind } from "../chat/readable-kinds";
 import type { OnlineSet } from "../realtime";
 import { computeRecipients } from "./recipients";
 import { snippetOf } from "./snippet";
@@ -54,10 +56,45 @@ export const MENTIONS_FILTER_KINDS = [
 ] as const satisfies readonly NotificationKind[];
 
 /**
- * Conversation kinds whose notifications exist (06-08: AI chats too). The inbox, its unread count and every
- * recipient check use the readable set with these kinds, so an AI chat's notifications show only while it is readable.
+ * Conversation kinds whose notifications exist: every kind the readable set serves (06-08: AI chats; 07.23 D-02, D-05:
+ * agent chats, whose one human member, their owner, is their only recipient). The inbox, its unread count, the digest
+ * and every recipient check use the readable set with these kinds, so a conversation's notifications show only while
+ * it is readable. The Chat section's other lists keep the default kinds (07.23 Pitfall 11).
  */
-export const NOTIFIABLE_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
+export const NOTIFIABLE_KINDS: readonly ReadableKind[] = READABLE_KINDS;
+
+/**
+ * The kind the notification rules see for a stored conversation kind, as chat's `messageKindOf` reports a posted
+ * message: a person's private chat with their bot (`isPrivateBotChat`: the DM and, 07.23 D-02, an agent chat) follows
+ * the DM's rules, `decideNotify`'s bot-DM popup rule included; a channel, a group and an AI chat are themselves.
+ */
+function ruleKindOf(kind: string): MessagePostedInput["conv"]["kind"] {
+  if (isPrivateBotChat(kind)) return "dm";
+  return kind === "channel" || kind === "group" || kind === "ai_chat" ? kind : "dm";
+}
+
+/**
+ * Phase 07.23 (D-13): `messageId` is the first message of an agent chat its agent opened, by `ocw_chat_open` or for an
+ * automation run. Only direct-rule conversations are looked at (an agent chat posts as `dm`); the agent's DM (its first
+ * chat, `dm` origin) and a person-started chat never qualify. One chat-row read, then the conversation's first message
+ * by `seq` (indexed).
+ */
+async function openedChatFirst(
+  tx: Tx,
+  conv: MessagePostedInput["conv"],
+  messageId: string,
+): Promise<boolean> {
+  if (conv.kind !== "dm") return false;
+  const chat = await agentChatOf(tx, conv.id);
+  if (!chat || (chat.originKind !== "chat_open" && chat.originKind !== "automation")) return false;
+  const [first] = await tx
+    .select({ id: messages.id })
+    .from(messages)
+    .where(eq(messages.conversationId, conv.id))
+    .orderBy(asc(messages.seq))
+    .limit(1);
+  return first?.id === messageId;
+}
 
 /** What the notification writers need outside the module's own service (`notifyUsers`, 06-08). */
 export interface NotificationDeps {
@@ -193,7 +230,8 @@ async function deliver(tx: Tx, deps: NotificationDeps, t: Target): Promise<void>
   );
   const dir = await loadDirectory(tx);
   // A channel's label (and an AI chat's title) is the same for everyone; a DM's or group's names the others, so it
-  // is per recipient.
+  // is per recipient. An agent chat (07.23 D-02) is labelled with its title and keeps its real kind `agent_chat`, so the
+  // web opens the chat; it reaches its owner alone (`eligible`), so the title never leaves them.
   let channelRef: ConversationRef | undefined;
   const refFor = async (userId: string): Promise<ConversationRef | undefined> => {
     if (t.conv.kind === "channel" || t.conv.kind === "ai_chat") {
@@ -282,7 +320,7 @@ export async function notifyUsers(
   await deliver(tx, deps, {
     conv: {
       id: n.conversationId,
-      kind: row.kind === "ai_chat" || row.kind === "channel" || row.kind === "group" ? row.kind : "dm",
+      kind: ruleKindOf(row.kind),
       organizationId: row.organizationId,
     },
     messageId: n.messageId,
@@ -461,6 +499,16 @@ export function createNotificationService(
         isThreadReply: threadRootId !== null,
         teamMentions,
       });
+      // Phase 07.23 (D-13, U-6): the agent reaching out with a chat it opened. The first message of an agent chat the
+      // agent opened (`ocw_chat_open`) or an automation opened for a run ("a new chat each run") is `agent_chat_opened`
+      // for its owner instead of `dm`, so it pops at the default level; every later message follows the DM rules.
+      if (
+        input.author.kind === "agent" &&
+        threadRootId === null &&
+        (await openedChatFirst(tx, conv, message.id))
+      ) {
+        for (const [id, kind] of recipients) if (kind === "dm") recipients.set(id, "agent_chat_opened");
+      }
       const actor = message.author ?? authorOf(dir, input.author.kind, input.author.id);
       if (recipients.size > 0) {
         await deliver(tx, nd, {

@@ -21,7 +21,6 @@ import { ChevronRight, MessageSquarePlus, Plus } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { PersonalBotButton } from "@/components/bots/personal-bot-button";
 import { useModule } from "@/components/shell/module-gate";
 import { SectionSidebar, sectionItemClass } from "@/components/shell/section-sidebar";
 import { Button } from "@/components/ui/button";
@@ -51,7 +50,7 @@ import {
   useReadHold,
   useThreadList,
 } from "@/lib/chat-queries";
-import { withoutBotDms } from "@/lib/modules";
+import { withoutBotDms, withoutPersonalAgentDms } from "@/lib/modules";
 import {
   applyNotificationCreated,
   applyNotificationRead,
@@ -314,16 +313,14 @@ function DmRow({ d, active }: { d: DmSummary; active: boolean }) {
 }
 
 /**
- * "Direct messages" under Channels (CHAT-04): the caller's private chats with bots (personal first), people
- * and groups; "+" opens the New message picker; one-click personal bot creation while the caller has none.
+ * "Direct messages" under Channels (CHAT-04): the caller's private chats with team bots, people and groups; "+" opens
+ * the New message picker. A personal agent's chats, and creating one, live in the Agent section (07.23, D-01).
  */
-function DirectMessagesSection({ activeId, onNew }: { activeId: string | null; onNew: () => void }) {
+export function DirectMessagesSection({ activeId, onNew }: { activeId: string | null; onNew: () => void }) {
   const dms = useDms();
-  // Bot DMs leave the list once Bots is decided off for the member (07.3, D-05 (3)); people and groups stay.
-  const list = withoutBotDms(dms.data?.dms ?? [], useModule("bots") !== "off");
-  const hasPersonal = (dms.data?.dms ?? []).some(
-    (d) => d.counterpart.kind === "agent" && d.counterpart.scope === "personal",
-  );
+  // Bot DMs leave the list once Bots is decided off for the member (07.3, D-05 (3)); people and groups stay. A
+  // personal agent's DM is in the Agent section (07.23, D-01); team bots stay exactly as they were.
+  const list = withoutPersonalAgentDms(withoutBotDms(dms.data?.dms ?? [], useModule("bots") !== "off"));
   return (
     <section aria-labelledby="dm-heading" className="mt-5" data-testid="dm-section">
       <div className="flex h-8 items-center justify-between gap-2 px-2">
@@ -354,7 +351,6 @@ function DirectMessagesSection({ activeId, onNew }: { activeId: string | null; o
           {list.map((d) => (
             <DmRow key={d.id} d={d} active={d.id === activeId} />
           ))}
-          {!hasPersonal ? <PersonalBotButton variant="row" /> : null}
           <button
             type="button"
             onClick={onNew}

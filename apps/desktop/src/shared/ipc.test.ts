@@ -10,6 +10,7 @@ import {
   EnrollArgs,
   FinishArgs,
   NoArgs,
+  OpenChatWindowArgs,
   parseArgs,
   SetBadgeCountArgs,
   toPublicProject,
@@ -50,6 +51,42 @@ describe("IPC argument validation", () => {
     expect(() => parseArgs(CheckServerArgs, { webUrl: 42 })).toThrow();
     expect(parseArgs(FinishArgs, { skipPairing: true })).toEqual({ skipPairing: true });
     expect(() => parseArgs(FinishArgs, {})).toThrow();
+  });
+});
+
+describe("openChatWindow (07.23 D-18, T-07.23-04-01)", () => {
+  const id = "0b6f2a4e-6a1d-4c7e-9a2b-3f1e5d7c9a10";
+
+  it("accepts a conversation id in either letter case", () => {
+    expect(parseArgs(OpenChatWindowArgs, id)).toBe(id);
+    expect(parseArgs(OpenChatWindowArgs, id.toUpperCase())).toBe(id.toUpperCase());
+  });
+
+  it("refuses paths, URLs, a UUID with a query string and anything that is not a string", () => {
+    for (const bad of [
+      "",
+      "../x",
+      "https://evil.example/agent/c/1",
+      `${id}?window=0`,
+      `/agent/c/${id}`,
+      ` ${id}`,
+      42,
+      { conversationId: id },
+      [id],
+      null,
+      undefined,
+    ]) {
+      expect(() => parseArgs(OpenChatWindowArgs, bad)).toThrow();
+    }
+  });
+
+  it("errors never echo the payload", () => {
+    try {
+      parseArgs(OpenChatWindowArgs, "https://evil.example/secret-token-123");
+      expect.unreachable();
+    } catch (err) {
+      expect((err as Error).message).not.toContain("secret");
+    }
   });
 });
 
@@ -154,7 +191,7 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
     expect(deriveStatus({ ...base, report: null, localFullAccess: true }).fullAccessOptIn).toBe(true);
   });
 
-  it("the web origin's preload API has no Full access setter: only the badge count (04-11) and the ChatGPT loopback (05-07) were added", async () => {
+  it("the web origin's preload API has no Full access setter: only the badge count (04-11), the ChatGPT loopback (05-07) and the agent chat window (07.23) were added", async () => {
     let exposed: Record<string, unknown> | null = null;
     const invoke = vi.fn(async () => undefined);
     vi.doMock("electron", () => ({
@@ -176,6 +213,7 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
       "isDesktop",
       "listProjects",
       "onStatus",
+      "openChatWindow",
       "platform",
       "setBadgeCount",
       "status",
@@ -189,6 +227,17 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
     await setBadgeCount("3");
     await setBadgeCount(1.5);
     await setBadgeCount({ n: 1 });
+    expect(invoke).not.toHaveBeenCalled();
+    // openChatWindow (07.23 D-18) forwards only a string on its own channel; anything else is refused before IPC.
+    const openChatWindow = (exposed as unknown as { openChatWindow(id: unknown): Promise<unknown> })
+      .openChatWindow;
+    const id = "0b6f2a4e-6a1d-4c7e-9a2b-3f1e5d7c9a10";
+    await openChatWindow(id);
+    expect(invoke).toHaveBeenLastCalledWith("ocw:open-chat-window", id);
+    invoke.mockClear();
+    for (const bad of [42, { url: "https://evil.example" }, [id], null, undefined]) {
+      await expect(openChatWindow(bad)).rejects.toThrow(TypeError);
+    }
     expect(invoke).not.toHaveBeenCalled();
   });
 });

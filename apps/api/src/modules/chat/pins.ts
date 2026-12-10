@@ -1,6 +1,7 @@
 import {
   EventTypes,
   IdParams,
+  isDirectKind,
   MAX_PINS_PER_CONVERSATION,
   Ok,
   PinnedMessageList,
@@ -15,6 +16,7 @@ import { conflict, gone, notFound } from "../../lib/errors";
 import { channelResource } from "../organization";
 import { authorOf, loadDirectory } from "./directory";
 import type { ChatRouteCtx } from "./index";
+import { MESSAGE_ACTION_KINDS } from "./readable-kinds";
 import { convTopic, hydrateViewer, iso, type MessageRow, replyParticipantsFor, toMessage } from "./service";
 
 /**
@@ -59,9 +61,15 @@ export function registerPinRoutes(app: App, ctx: ChatRouteCtx): void {
     });
   }
 
-  /** The conversation the caller reads (hidden = missing = 404), refused when archived (410). */
+  /**
+   * The conversation the caller reads (hidden = missing = 404), refused when archived (410). An agent chat's owner
+   * pins there like in the DM (07.23 D-02).
+   */
   async function liveConversation(req: FastifyRequest, tx: Tx, id: string) {
-    const r = await access.readable(req, tx, id, { notFoundMessage: CONV_NOT_FOUND });
+    const r = await access.readable(req, tx, id, {
+      kinds: MESSAGE_ACTION_KINDS,
+      notFoundMessage: CONV_NOT_FOUND,
+    });
     if (r.conv.archivedAt) throw gone("This conversation is archived", "channel_archived");
     return r;
   }
@@ -75,7 +83,10 @@ export function registerPinRoutes(app: App, ctx: ChatRouteCtx): void {
     },
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
-        const { conv } = await access.readable(req, tx, req.params.id, { notFoundMessage: CONV_NOT_FOUND });
+        const { conv } = await access.readable(req, tx, req.params.id, {
+          kinds: MESSAGE_ACTION_KINDS,
+          notFoundMessage: CONV_NOT_FOUND,
+        });
         const rows = await tx
           .select({ m: messages, pinnedBy: messagePins.pinnedBy, pinnedAt: messagePins.createdAt })
           .from(messagePins)
@@ -165,8 +176,9 @@ export function registerPinRoutes(app: App, ctx: ChatRouteCtx): void {
           .limit(1)
           .for("update");
         if (!pinRow) return { ok: true as const };
-        // Someone else's pin in a channel: the resolver decides moderation (owner relation or admin).
-        if (pinRow.pinnedBy !== me && conv.kind === "channel") {
+        // Someone else's pin in a channel: the resolver decides moderation (owner relation or admin). A direct
+        // conversation (`isDirectKind`: a DM, a group DM, an agent chat) has no moderation: any participant unpins.
+        if (pinRow.pinnedBy !== me && !isDirectKind(conv.kind)) {
           await perms.assertCan(req, tx, "channel.archive", channelResource(facts));
         }
         await tx

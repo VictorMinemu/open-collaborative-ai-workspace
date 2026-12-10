@@ -4,6 +4,7 @@ import { createConversationAccess } from "../chat";
 import type { MemoryService } from "../memory";
 import type { ModelGateway } from "../model-gateway";
 import type { PermissionService } from "../organization";
+import { automationOriginNames } from "./access";
 import type { AutomationSeamDeps } from "./actions";
 import { type AutomationProposals, registerAutomationApprovalKind } from "./approval-kind";
 import { type AutomationFanOut, createAutomationFanOut, registerFanOutWorker } from "./fan-out";
@@ -89,6 +90,10 @@ export function createAutomationModule(
         registerInbound(core, seams);
         // 07.17 (D-04, PD-09): one bot turn per opened item.
         registerFanOutWorker(core, seams);
+        // 07.23-20 (D-07, R8): origin chips of runs and fan-out items are named only for readers of the automation.
+        const names = automationOriginNames(deps.perms);
+        core.originNames?.register("automation", names);
+        core.originNames?.register("automation_item", names);
       },
     },
   };

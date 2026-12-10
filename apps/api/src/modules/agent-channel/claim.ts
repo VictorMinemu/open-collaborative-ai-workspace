@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { MAX_TOOL_CALLS_PER_TURN, MAX_WEB_CALLS_PER_TURN, type TurnToolFlags } from "@ocw/contracts";
 import { agentChainHops, agentChains, agentToolCalls, agentTurns, conversations, type Tx } from "@ocw/db";
-import { and, eq, lt, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { createConversationAccess } from "../chat";
+import { BOT_TURN_KINDS, createConversationAccess } from "../chat";
 import type { CellPrincipal } from "./auth";
 
 /**
@@ -90,6 +90,9 @@ export async function claimToolCall(
   if (!reason) {
     const conditions: Array<SQL | undefined> = [
       eq(agentTurns.eventId, turn.eventId),
+      // 07.23 (D-09): a stopped turn claims nothing more. In the same conditional UPDATE, so a call racing the person's
+      // Stop either lands before it or is refused `turn_stopped` (the stale row a route read is never trusted).
+      isNull(agentTurns.stoppedAt),
       ...(p.attachmentRead
         ? [
             lt(agentTurns.attachmentReads, p.attachmentRead.maxReads),
@@ -124,12 +127,21 @@ export async function claimToolCall(
     if (updated.length === 0) {
       // Nothing updated: say why from a fresh read (only on the denial path).
       const [after] = await tx
-        .select({ tainted: agentTurns.tainted, sessionOutputRead: agentTurns.sessionOutputRead })
+        .select({
+          tainted: agentTurns.tainted,
+          sessionOutputRead: agentTurns.sessionOutputRead,
+          stoppedAt: agentTurns.stoppedAt,
+        })
         .from(agentTurns)
         .where(eq(agentTurns.eventId, turn.eventId));
       const taintRefused = after?.tainted === true && !p.grantApprovalId && !p.outsideContent;
       const outputRefused = after?.sessionOutputRead === true && !p.grantApprovalId && !p.sessionOutputExempt;
-      reason = flags.sideEffecting && (taintRefused || outputRefused) ? "tainted" : "cap_reached";
+      reason =
+        after?.stoppedAt != null
+          ? "turn_stopped"
+          : flags.sideEffecting && (taintRefused || outputRefused)
+            ? "tainted"
+            : "cap_reached";
     }
   }
 
@@ -292,8 +304,8 @@ export async function finishToolCall(
 
 /**
  * The rule of every agent call (PR #25, 07.2-11): the delivered turn of THIS agent, in the cell's organization (RLS),
- * whose human still reads the turn's conversation (a thread is read through its channel). Anything else is no live
- * turn: the caller answers 403 `no_trigger`.
+ * not stopped (07.23 D-09), whose human still reads the turn's conversation (a thread is read through its channel).
+ * Anything else is no live turn: the caller answers 403 `no_trigger`.
  */
 export async function liveTurn(
   tx: Tx,
@@ -302,6 +314,8 @@ export async function liveTurn(
 ): Promise<AgentTurnRow | null> {
   const [turn] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, p.eventId));
   if (!turn || turn.agentId !== p.agentId) return null;
+  // 07.23 (D-09): a person stopped this turn; it is no longer live for any route (the claim re-checks it race-free).
+  if (turn.stoppedAt) return null;
   // A thread is read through its channel or DM (single-level threads).
   const [conv] = await tx
     .select({ id: conversations.id, kind: conversations.kind, parent: conversations.parentConversationId })
@@ -311,8 +325,9 @@ export async function liveTurn(
   if (!conv) return null;
   const judged = conv.kind === "thread" ? conv.parent : conv.id;
   if (!judged) return null;
+  // 07.23-09 (D-02): an agent chat's turn is live like the DM's (the owner reads it); what it may use is decided per kind.
   const readable = await createConversationAccess(core).isReadable(tx, turn.userId, judged, {
-    kinds: ["channel", "dm", "group", "ai_chat"],
+    kinds: BOT_TURN_KINDS,
   });
   return readable ? turn : null;
 }

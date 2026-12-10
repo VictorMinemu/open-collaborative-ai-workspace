@@ -5,12 +5,14 @@ import {
   dmKeyOf,
   EventTypes,
   MAX_GROUP_PARTICIPANTS,
+  PRIVATE_BOT_CHAT_KINDS,
   userHandle,
 } from "@ocw/contracts";
 import { agents, conversationMembers, conversations, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { conflict, forbidden, notFound } from "../../lib/errors";
 import { agentResource, type PermissionService } from "../organization";
+import { insertFirstChat } from "./agent-chats";
 import { agentFactsOf, loadDirectory } from "./directory";
 import { type ChatDeps, type ConversationRow, iso, notifyListChanged, unreadCountsFor } from "./service";
 
@@ -98,14 +100,15 @@ async function insertOrGet(
 
 /**
  * The DM between `userId` and the bot `agentId`, created on first use. The human is the `owner` (Phase 3.1
- * shape). Callers decide `bot.read` first.
+ * shape). Callers decide `bot.read` first. Phase 07.23 (D-02, R6): the DM of a personal agent with its owner is that
+ * agent's first chat, so its `agent_chats` row ("First chat") is written in the same transaction as the DM.
  */
-export function ensureDm(
+export async function ensureDm(
   tx: Tx,
   deps: ChatDeps,
   p: { agentId: string; userId: string },
 ): Promise<{ conv: ConversationRow; created: boolean }> {
-  return insertOrGet(tx, deps, {
+  const out = await insertOrGet(tx, deps, {
     kind: "dm",
     createdBy: p.userId,
     members: [
@@ -114,6 +117,17 @@ export function ensureDm(
     ],
     audit: { agentId: p.agentId, metadata: { kind: "dm", counterpart: { kind: "agent", id: p.agentId } } },
   });
+  if (out.created) {
+    const [agent] = await tx
+      .select({ scope: agents.scope, ownerUserId: agents.ownerUserId, deletedAt: agents.deletedAt })
+      .from(agents)
+      .where(eq(agents.id, p.agentId))
+      .limit(1);
+    if (agent?.scope === "personal" && agent.ownerUserId === p.userId && agent.deletedAt === null) {
+      await insertFirstChat(tx, { conversationId: out.conv.id, agentId: p.agentId, ownerUserId: p.userId });
+    }
+  }
+  return out;
 }
 
 /**
@@ -211,7 +225,10 @@ export function groupLabel(names: readonly string[]): string {
   return `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
 }
 
-/** The bot of a DM (its only agent member), or null when `convId` is not a DM with a bot. */
+/**
+ * The bot of a private bot chat (its only agent member): a bot DM, or an agent chat (Phase 07.23, D-02:
+ * `PRIVATE_BOT_CHAT_KINDS`). Null when `convId` is neither, or has no bot.
+ */
 export async function dmAgentOf(tx: Tx, convId: string): Promise<string | null> {
   const [row] = await tx
     .select({ id: conversationMembers.memberId })
@@ -221,7 +238,7 @@ export async function dmAgentOf(tx: Tx, convId: string): Promise<string | null> 
       and(
         eq(conversationMembers.conversationId, convId),
         eq(conversationMembers.memberKind, "agent"),
-        eq(conversations.kind, "dm"),
+        inArray(conversations.kind, [...PRIVATE_BOT_CHAT_KINDS]),
       ),
     )
     .limit(1);

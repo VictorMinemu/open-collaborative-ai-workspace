@@ -748,7 +748,7 @@ export function automationErrorText(
     case "target_not_postable":
       return `You can't post in ${ctx.conversation}.`;
     case "personal_bot_target":
-      return "Personal bots deliver only to your DMs.";
+      return "Personal agents deliver only to their chats.";
     case "agent_unavailable":
       return `${ctx.bot} isn't available right now. Pick another bot.`;
     case "not_allowed":

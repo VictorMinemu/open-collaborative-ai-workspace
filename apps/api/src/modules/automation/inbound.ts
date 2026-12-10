@@ -5,6 +5,7 @@ import {
   type AutomationRunReason,
   EventTypes,
   InboundConfig,
+  isPrivateBotChat,
 } from "@ocw/contracts";
 import {
   automationEvents,
@@ -20,7 +21,7 @@ import {
 import { and, asc, count, eq, gte, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { type JobContext, type JobData, lastAttempt } from "../../lib/jobs";
-import { createBoardCard, ensureAgentDm } from "../chat";
+import { agentChatOf, createBoardCard } from "../chat";
 import type { AutomationRow, AutomationSeamDeps, RunRow } from "./actions";
 import { decideAccess } from "./budget";
 import {
@@ -33,7 +34,7 @@ import {
   inboundTitle,
   threadKeyOf,
 } from "./inbound-card";
-import { isRefusal, refusalReason } from "./targets";
+import { isRefusal, privateChatFor, refusalReason } from "./targets";
 
 /**
  * Inbound items (07.6-21; AUTO-02, D-02, D-07, P-09, P-11; research Pattern 6, Pitfalls 2 and 3). A webhook delivery or
@@ -45,10 +46,11 @@ import { isRefusal, refusalReason } from "./targets";
  *    bot, target). A refused item is recorded `not_run` with its reason and nothing is posted.
  * 2. A deterministic post by the platform, never by a model: a platform-owned `automation` card (`Received`, the amber
  *    outside-content notice first) posted as the bot for the run-as person: a thread root in the channel, a reply in
- *    the chosen thread, a flat DM message, or the first reply of a 07.1 board card filed in the chosen column (its
- *    description the fenced text, `external_ref` the thread key). Text beyond the card's 500 characters follows as a
- *    fenced plain-text reply. An item whose thread key matches an earlier posted item of the same automation is a
- *    `Follow-up: …` in that thread (or card).
+ *    the chosen thread, a flat DM message (or, for a personal agent's automation set to "a new chat each run", 07.23
+ *    D-03 and D-15, the first message of a new agent chat opened for the item, tainted), or the first reply of a 07.1
+ *    board card filed in the chosen column (its description the fenced text, `external_ref` the thread key). Text
+ *    beyond the card's 500 characters follows as a fenced plain-text reply. An item whose thread key matches an earlier
+ *    posted item of the same automation is a `Follow-up: …` in that thread (or card, or the earlier item's agent chat).
  * 3. With "Ask {bot} to read it" on: one run (trigger = the source, `inbound_event_id`, anchor = the inbound card,
  *    `tainted`) and its `automation.fire` job in the same transaction. The runner re-decides it like any run and
  *    `agentTurnAction` delivers it through `inboundDelivery`: tainted from the first call, the item only in
@@ -144,13 +146,16 @@ async function postedLastHour(tx: Tx, e: EventRow, now: Date): Promise<number> {
   return Number(r?.n ?? 0);
 }
 
-/** Where an earlier item with the same thread key lives (the oldest posted one), if it is still there. */
+/**
+ * Where an earlier item with the same thread key lives (the oldest posted one), if it is still there: its thread root
+ * and its conversation.
+ */
 async function earlierThread(
   tx: Tx,
   e: EventRow,
   a: AutomationRow,
   key: string,
-): Promise<{ rootId: string } | null> {
+): Promise<{ rootId: string; conversationId: string } | null> {
   const [prev] = await tx
     .select({
       messageId: automationEvents.messageId,
@@ -183,7 +188,7 @@ async function earlierThread(
         ),
       )
       .limit(1);
-    return card ? { rootId: card.id } : null;
+    return card ? { rootId: card.id, conversationId: a.conversationId as string } : null;
   }
   if (!prev.messageId) return null;
   const [m] = await tx
@@ -193,7 +198,7 @@ async function earlierThread(
     .limit(1);
   if (!m) return null;
   if (a.targetKind === "channel" && m.conversationId !== a.conversationId) return null;
-  return { rootId: m.threadId ?? m.id };
+  return { rootId: m.threadId ?? m.id, conversationId: m.conversationId };
 }
 
 interface Posted {
@@ -228,6 +233,8 @@ async function postItem(
       body,
       idempotencyKey: withCard ? `inbound:${e.id}` : `inbound:${e.id}:full`,
       onBehalfOfUserId: a.runAsUserId,
+      // 07.23 (D-07): the item's card (the run's anchor) and its full text say which automation posted them.
+      origin: { kind: "automation", refId: a.id, turnEventId: null },
       ...(withCard ? { cardPlatformOwned: true, card } : {}),
     });
 
@@ -245,13 +252,20 @@ async function postItem(
 
   switch (a.targetKind) {
     case "dm": {
-      const dm = await ensureAgentDm(
-        tx,
-        { audit: core.audit, realtime: core.realtime, perms: deps.perms },
-        { agentId: a.agentId, userId: a.runAsUserId },
-      );
-      // DMs are flat: the card is a message, the full text the next one.
-      return { ...(await cardAndText(dm.conversationId, null, true)), boardCardMessageId: null };
+      // 07.23 (D-03, D-15): a new chat per item, except a follow-up, which joins the chat of the item it follows (still
+      // this agent's chat with this person); else the DM. The chat's open key is the item, so a retried job finds it;
+      // it is tainted (outside content opened it, D-14).
+      const followed =
+        a.dmDelivery === "new_chat" && previous ? await agentChatOf(tx, previous.conversationId) : null;
+      const conversationId =
+        followed && followed.agentId === a.agentId && followed.ownerUserId === a.runAsUserId
+          ? followed.conversationId
+          : await privateChatFor(tx, { core, perms: deps.perms }, a, {
+              key: `inbound:${e.id}`,
+              tainted: true,
+            });
+      // Private bot chats are flat: the card is a message, the full text the next one.
+      return { ...(await cardAndText(conversationId, null, true)), boardCardMessageId: null };
     }
     case "thread":
       return {
@@ -508,13 +522,14 @@ export async function inboundDelivery(
   if (!m || m.deletedAt) return null;
   const item = itemOf(e);
   const config = configOf(a);
-  const dm = m.kind === "dm";
+  // The person's DM with the bot or the item's agent chat (07.23 D-16): flat, delivered like the DM.
+  const flat = isPrivateBotChat(m.kind);
   return {
     anchor: {
       anchorMessageId: m.id,
       conversationId: m.conversationId,
-      threadRootId: dm ? m.id : (m.threadId ?? m.id),
-      delivery: dm ? "dm" : "thread",
+      threadRootId: flat ? m.id : (m.threadId ?? m.id),
+      delivery: flat ? "dm" : "thread",
     },
     inbound: {
       source: e.source,

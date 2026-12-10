@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { apiAs, ensureMember, openAs, SAM } from "../support/actors";
+import { openPersonalAgentChat } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { ADMIN, API_URL, shot } from "./env";
 
@@ -66,8 +67,8 @@ test("daily limit: two replies, then the bot posts the limit notice and the cell
   await plugin.start();
   try {
     const { context, page } = await openAs(browser, SAM, project);
-    await page.goto(`${BASE_URL}/chat/dm/${dmId}`);
-    await expect(page.getByTestId("dm-view")).toBeVisible();
+    // 07.23: the personal bot's first chat (its DM) lives in the Agent section.
+    await openPersonalAgentChat(page, botId, dmId);
 
     const botMessages = page.locator('[data-testid="message"][data-author-kind="agent"]');
     const delivered = () =>

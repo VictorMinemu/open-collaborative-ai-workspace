@@ -10,6 +10,7 @@ import { useIsDesktop } from "@/hooks/use-media-query";
 import { AppRail } from "./app-rail";
 import { MOBILE_NAV_SELECTOR, MobileTopBar } from "./mobile-nav";
 import { PoolAlertBanner } from "./pool-alert-banner";
+import { RightDock, RightDockProvider } from "./right-dock";
 import { ShellContext, type ShellContextValue } from "./shell-context";
 import { WorkProjectNotices } from "./work-project-notices";
 
@@ -18,7 +19,8 @@ import { WorkProjectNotices } from "./work-project-notices";
  * Pages render `<SectionSidebar>` (optional) followed by their content. `OsNotifier` runs once here, on every page
  * (OS notifications, title count and the desktop badge, CHAT-10). `PoolAlertBanner` sits above every page for admins
  * while a pool account needs them (07.13.1.1.1, D-08). `WorkProjectNotices` tells a lead, by toast, when someone creates
- * a project in a unit they lead (07.22 D-01).
+ * a project in a unit they lead (07.22 D-01). `RightDock` keeps a pinned agent chat beside every page (07.23 D-06): a flex
+ * sibling of the page column from 1280 px, an overlay of the shell's right edge below, a sheet on phones.
  */
 export function AppShell({ me, children }: { me: MeResponse; children: ReactNode }) {
   const isDesktop = useIsDesktop();
@@ -69,24 +71,29 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
       <SearchPaletteProvider>
         {/* 07.8-22: the live view of a bot's browser, one at a time, in a portal that survives in-app navigation. */}
         <LiveViewProvider>
-          <SearchHotkey />
-          <OsNotifier />
-          <WorkProjectNotices />
-          {/* `relative`: absolutely positioned descendants (every `sr-only` text) resolve against the shell, which clips
-            them, instead of the page, which they would make scrollable (07.1 gate). */}
-          <div data-testid="app-shell" className="relative flex h-dvh w-full overflow-hidden bg-background">
-            {isDesktop ? <AppRail me={me} /> : null}
-            <div className="flex min-w-0 flex-1 flex-col">
-              {isDesktop ? null : (
-                <MobileTopBar me={me} open={mobileOpen} onOpenChange={setMobileOpen} onSlot={setSlot} />
-              )}
-              {/* 07.13.1.1.1 (D-08): admins only, while a pool account needs them; it takes its own row. */}
-              <PoolAlertBanner />
-              {/* 07.8-26: the phone live dock sets --live-dock-h, so the composer stays above it (UI-SPEC §1.5). */}
-              <main className="flex min-h-0 min-w-0 flex-1 pb-[var(--live-dock-h,0px)]">{children}</main>
+          {/* 07.23-30: the right dock, beside the live view, so a pinned chat survives in-app navigation too. */}
+          <RightDockProvider>
+            <SearchHotkey />
+            <OsNotifier />
+            <WorkProjectNotices />
+            {/* `relative`: absolutely positioned descendants (every `sr-only` text) resolve against the shell, which
+              clips them, instead of the page, which they would make scrollable (07.1 gate). The overlay dock (768-1279)
+              is positioned against it too. */}
+            <div data-testid="app-shell" className="relative flex h-dvh w-full overflow-hidden bg-background">
+              {isDesktop ? <AppRail me={me} /> : null}
+              <div className="flex min-w-0 flex-1 flex-col">
+                {isDesktop ? null : (
+                  <MobileTopBar me={me} open={mobileOpen} onOpenChange={setMobileOpen} onSlot={setSlot} />
+                )}
+                {/* 07.13.1.1.1 (D-08): admins only, while a pool account needs them; it takes its own row. */}
+                <PoolAlertBanner />
+                {/* 07.8-26: the phone live dock sets --live-dock-h, so the composer stays above it (UI-SPEC §1.5). */}
+                <main className="flex min-h-0 min-w-0 flex-1 pb-[var(--live-dock-h,0px)]">{children}</main>
+              </div>
+              <RightDock />
             </div>
-          </div>
-          <SearchPalette />
+            <SearchPalette />
+          </RightDockProvider>
         </LiveViewProvider>
       </SearchPaletteProvider>
     </ShellContext.Provider>

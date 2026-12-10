@@ -195,6 +195,83 @@ describe("direct conversations (D-04)", () => {
   });
 });
 
+describe("agent chats (07.23 D-02, Pitfall 1): a direct chat with its own OpenClaw session", () => {
+  const roster = [
+    { ...VICTOR, role: "owner" as const },
+    { kind: "agent" as const, id: BOT.id, displayName: "Archie", handle: "archie" },
+  ];
+  const privateChat = (conversation: AgentMentionEvent["conversation"], messageId = "msg-3") =>
+    mention({
+      conversation,
+      thread: { rootMessageId: messageId },
+      message: {
+        id: messageId,
+        text: "plan the Q1 launch",
+        createdAt: "2026-12-09T18:00:03.000Z",
+        author: VICTOR,
+        mentions: [{ kind: "agent", id: BOT.id }],
+      },
+      threadHistory: [
+        { id: "msg-1", author: VICTOR, text: "hi", createdAt: "2026-12-09T18:00:01.000Z" },
+        {
+          id: "msg-2",
+          author: { kind: "agent", id: BOT.id, displayName: "Archie" },
+          text: "Hi!",
+          createdAt: "2026-12-09T18:00:02.000Z",
+        },
+      ],
+      roster,
+    });
+  const agentChat = (id: string, name: string | null, messageId?: string) =>
+    privateChat({ id, kind: "agent_chat", name }, messageId);
+  /** The base key OpenClaw builds per conversation id (`sessionKeyOf` in openclaw-port.ts). */
+  const sessionOf = (m: ReturnType<typeof mapMention>) =>
+    sessionKeyFor(`agent:ocw-0199a000-aaaa:ocw:channel:${m.conversationId}`, m);
+
+  it("maps flat like a DM: no thread root, no session thread, kind dm, the conversation history label", () => {
+    const m = mapMention(agentChat("ac-1", "Q1 launch"), BOT);
+    expect(m.threadRootId).toBeNull();
+    expect(m.sessionThreadId).toBeNull();
+    expect(m.conversationKind).toBe("dm");
+    expect(m.target).toBe("conv:ac-1");
+    expect(m.historyLabel).toBe("Conversation history");
+    expect(m.chatWindow.map((c) => c.message_id)).toEqual(["msg-1", "msg-2"]);
+    expect(m.personaPrompt).toContain("private direct conversation");
+  });
+
+  it("is labelled by its title, quotes stripped, or plainly when the event carries none", () => {
+    expect(mapMention(agentChat("ac-1", "Q1 launch"), BOT).conversationLabel).toBe("Agent chat “Q1 launch”");
+    expect(mapMention(agentChat("ac-1", "The “big” plan"), BOT).conversationLabel).toBe(
+      "Agent chat “The big plan”",
+    );
+    expect(mapMention(agentChat("ac-1", null), BOT).conversationLabel).toBe("Agent chat");
+  });
+
+  it("two messages of one agent chat share a session; two agent chats and the DM are three sessions", () => {
+    const first = sessionOf(mapMention(agentChat("ac-1", "Q1 launch", "msg-3"), BOT));
+    const second = sessionOf(mapMention(agentChat("ac-1", "Q1 launch", "msg-9"), BOT));
+    const other = sessionOf(mapMention(agentChat("ac-2", "Weekend", "msg-4"), BOT));
+    const dm = sessionOf(mapMention(privateChat({ id: "dm-1", kind: "dm", name: null }, "msg-5"), BOT));
+    expect(second).toBe(first);
+    expect(new Set([first, other, dm]).size).toBe(3);
+    expect(first).toBe("agent:ocw-0199a000-aaaa:ocw:channel:ac-1");
+  });
+
+  it("an agent chat maps exactly like the DM but for its id and label, and the DM maps as before", () => {
+    const dm = mapMention(privateChat({ id: "dm-1", kind: "dm", name: null }), BOT);
+    expect([dm.threadRootId, dm.sessionThreadId, dm.target, dm.conversationKind, dm.historyLabel]).toEqual([
+      null,
+      null,
+      "conv:dm-1",
+      "dm",
+      "Conversation history",
+    ]);
+    expect(dm.conversationLabel).toBe("Direct chat with Víctor Ruiz");
+    const chat = mapMention(privateChat({ id: "dm-1", kind: "agent_chat", name: null }), BOT);
+    expect({ ...chat, conversationLabel: dm.conversationLabel }).toEqual(dm);
+  });
+});
+
 describe("AI chats (06-10, D-07, P-10)", () => {
   const SYSTEM_MODEL = { kind: "system" as const, id: "chat-1", displayName: "AI assistant (GPT-6 Astra)" };
   const aiChat = (over: Partial<AgentMentionEvent> = {}) =>

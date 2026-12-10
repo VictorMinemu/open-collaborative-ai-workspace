@@ -2,7 +2,7 @@
 
 import { Menu } from "@base-ui/react/menu";
 import { AI_CHAT_TITLE_MAX, type AiChatSummary, type Permission } from "@ocw/contracts";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, ChevronLeft, Ellipsis, Pencil, SquarePen } from "lucide-react";
 import Link from "next/link";
 import {
@@ -16,7 +16,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { buttonVariants } from "@/components/ui/button";
-import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { moveSurfaceFocus, useSheetSurface } from "@/components/work-zone/control-surface";
 import { updateAiChat } from "@/lib/ai-chat-queries";
@@ -74,6 +74,13 @@ export function AiChatMenuItem({
       {children}
     </DropdownMenuItem>
   );
+}
+
+/** A divider between groups of an AI chat menu's rows: a menu separator on a desktop, a hairline in the sheet. */
+export function AiChatMenuSeparator() {
+  const surface = useContext(MenuSurface);
+  if (surface.sheet) return <div role="separator" className="mx-3 my-1 h-px bg-border" />;
+  return <DropdownMenuSeparator />;
 }
 
 /** A chat's menu: a dropdown on a desktop, a bottom sheet on a phone (D-16), controlled by the caller. */
@@ -180,18 +187,46 @@ export function AiChatStandardItems({
 
 // ---------------------------------------------------------------- inline rename
 
+/** What leaving the title field saves: the trimmed title, or null when it is empty or unchanged (nothing to save). */
+export function titleToSave(value: string, current: string): string | null {
+  const title = value.trim();
+  return !title || title === current ? null : title;
+}
+
+/**
+ * Saves a new title: through `onSave` when the caller owns the chat's data (an agent chat, 07.23 R5), else as the AI
+ * chat's rename (`updateAiChat`, unchanged). A refusal toasts "Couldn't rename the chat"; the caller's cache rolls back.
+ */
+export async function commitChatTitle(
+  qc: QueryClient,
+  chatId: string,
+  title: string,
+  onSave?: (title: string) => unknown,
+): Promise<void> {
+  try {
+    if (onSave) await onSave(title);
+    else await updateAiChat(qc, chatId, { title });
+  } catch (err) {
+    toast.error("Couldn't rename the chat", { description: errorMessage(err) });
+  }
+}
+
 /**
  * The title as an input: Enter or leaving the field saves (trimmed; empty or unchanged cancels), Escape cancels.
- * `onDone` runs when editing ends either way.
+ * `onDone` runs when editing ends either way. Without `onSave` it renames an AI chat (`updateAiChat`); with it, the
+ * caller saves (an agent chat's PATCH, 07.23 R5).
  */
 export function AiChatTitleInput({
   chat,
   onDone,
+  onSave,
   className,
   testId = "ai-chat-title-input",
 }: {
-  chat: AiChatSummary;
+  chat: Pick<AiChatSummary, "id" | "title">;
   onDone: () => void;
+  /** Saves the trimmed, changed title instead of the AI chat rename; a rejection toasts the rename failure. */
+  onSave?: (title: string) => unknown;
   className?: string;
   testId?: string;
 }) {
@@ -212,14 +247,10 @@ export function AiChatTitleInput({
   async function save() {
     if (settled.current) return;
     settled.current = true;
-    const title = value.trim();
+    const title = titleToSave(value, chat.title);
     onDone();
-    if (!title || title === chat.title) return;
-    try {
-      await updateAiChat(qc, chat.id, { title });
-    } catch (err) {
-      toast.error("Couldn't rename the chat", { description: errorMessage(err) });
-    }
+    if (title === null) return;
+    await commitChatTitle(qc, chat.id, title, onSave);
   }
 
   return (

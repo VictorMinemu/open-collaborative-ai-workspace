@@ -717,6 +717,14 @@ export const BUILTIN_TOOLS = {
    */
   conversationOpen: "ocw_conversation_open",
   /**
+   * 07.23 (D-03, D-12, ADR-0059): a personal bot opens a new agent chat with its owner and posts the first message
+   * there through `POST /chats/open`, which decides (owner turns only, the daily cap, idempotent per turn and key),
+   * claims and audits each call from the stored turn. It starts no turn in the new chat; the owner's reply continues
+   * the work. Turn-scoped (never in `GET /cell`), self-validated in the cell, never approvable (not in
+   * `APPROVABLE_BUILTINS`). Team bots keep `ocw_conversation_open`.
+   */
+  chatOpen: "ocw_chat_open",
+  /**
    * 07.17.1.1.2 (D-02, ADR-0042): the bot's long tasks. `ocw_task_start` starts one in the turn's thread (one active
    * task per bot per thread), `ocw_task_continue` schedules this bot's own next turn there for the same person,
    * `ocw_task_finish` ends it, through `POST /tasks/start|continue|finish`, which decide, claim and audit each call from
@@ -879,6 +887,16 @@ export const WORK_SESSION_TOOL_FLAGS: Readonly<Record<WorkSessionToolName, TurnT
  * the platform's own ids, never outside content.
  */
 export const CONVERSATION_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+
+/**
+ * 07.23 (D-03): opening a chat posts a message the owner reads, so it is side-effecting; the answer is the platform's
+ * own chat id, never outside content.
+ */
+export const CHAT_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+
+/** 07.23 (D-03, D-12): what the model is told about `ocw_chat_open` (the plugin registers the tool with it). */
+export const CHAT_OPEN_TOOL_DESCRIPTION =
+  "Open a new chat with your owner for a new piece of work: give it a short title, optionally an emoji key, and the first message. Returns the chat id. Use it for new work, not to continue this chat.";
 
 /**
  * 07.15 (D-08, PD-08): a read returns a person's file, third-party content: it taints the turn (and its return turns).

@@ -1,5 +1,6 @@
 import {
   type CreateMemberAccountShareRequest,
+  isDirectKind,
   isPerMemberMode,
   type MemberAccountResourceKind,
   type MemberAccountShare,
@@ -22,7 +23,7 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { authOf, type Core } from "../../core";
 import { conflict, notFound } from "../../lib/errors";
-import { aiAccessSql, type ConversationAccess } from "../chat";
+import { aiAccessSql, BOT_TURN_KINDS, type ConversationAccess } from "../chat";
 import { memberDirectory, orgResource, type PermissionService } from "../organization";
 
 /**
@@ -33,13 +34,14 @@ import { memberDirectory, orgResource, type PermissionService } from "../organiz
  *
  * - The owner is always the session user (never a field); the resource must be theirs and the conversation readable
  *   through the readable set (`ConversationAccess`), else 404 (hidden = missing).
- * - The reader count is computed here, server-side, at grant time (T-07.4-10-08): a DM, group or private channel → its
- *   human members; a public channel → every active member, `unbounded`; an AI chat → every active member its own access
- *   rule (owner + grants, `aiAccessSql`) admits, `unbounded` while a unit or the organization holds a grant (ADR-0019
- *   decision 7); a thread → its channel.
+ * - The reader count is computed here, server-side, at grant time (T-07.4-10-08): a DM, group, agent chat (07.23) or
+ *   private channel → its human members; a public channel → every active member, `unbounded`; an AI chat → every active
+ *   member its own access rule (owner + grants, `aiAccessSql`) admits, `unbounded` while a unit or the organization
+ *   holds a grant (ADR-0019 decision 7); a thread → its channel.
  */
 
-const READABLE_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
+/** Every kind a bot's turn is delivered in, agent chats included (07.23 D-02). */
+const READABLE_KINDS = BOT_TURN_KINDS;
 type ShareRow = typeof memberAccountShares.$inferSelect;
 
 const missing = (what = "Conversation not found") => notFound(what, "not_found");
@@ -147,7 +149,7 @@ export async function readersOf(
   const name =
     conv.kind === "channel"
       ? `#${conv.name}`
-      : conv.kind === "dm" || conv.kind === "group"
+      : isDirectKind(conv.kind)
         ? await directChatName(tx, conv, viewerUserId)
         : null;
   if (conv.kind === "channel" && conv.visibility !== "private") {

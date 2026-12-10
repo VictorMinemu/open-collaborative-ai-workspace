@@ -8,10 +8,12 @@ import {
   BROWSER_TOOL_NAMES,
   type BrowserToolName,
   BUILTIN_TOOLS,
+  CHAT_OPEN_FLAGS,
   CONFINED_TOOL_FLAGS,
   CONVERSATION_OPEN_FLAGS,
   type ConfinedToolName,
   type ConsultTarget,
+  capabilityKindOf,
   HR_TOOL_FLAGS,
   HR_TOOL_NAMES,
   isConnectorLogicalTool,
@@ -32,6 +34,7 @@ import {
   type TurnContext,
   type TurnMemoryFile,
   type TurnNow,
+  type TurnOriginKind,
   type TurnTask,
   type TurnToolFlags,
   type TurnWithheldResource,
@@ -485,6 +488,11 @@ interface ComputedTurn extends AssembledTools {
    * (it could only answer `org_cap`); tasks already running keep their continue and finish.
    */
   longTaskStarts: boolean;
+  /**
+   * Phase 07.23 (D-03): a personal agent working for its owner (`agents.scope = 'personal'` and the turn's human is its
+   * `owner_user_id`), the only turn `ocw_chat_open` is offered on.
+   */
+  personalOwner: boolean;
 }
 
 /**
@@ -496,7 +504,7 @@ interface ComputedTurn extends AssembledTools {
 async function computeTurn(
   tx: Tx,
   perms: PermissionService,
-  p: {
+  input: {
     agentId: string;
     humanUserId: string;
     conversationKind: string;
@@ -522,6 +530,9 @@ async function computeTurn(
   env: SearchEnv,
   audience?: TurnAudience | null,
 ): Promise<ComputedTurn | null> {
+  // Phase 07.23 (D-02, T-07.23-05-03): every capability rule below decides an agent chat exactly like the DM. Applied once
+  // here (delivery and the call-time re-decisions both enter here with the stored kind); the ledger keeps the real kind.
+  const p = { ...input, conversationKind: capabilityKindOf(input.conversationKind) };
   const row = await findBot(tx, p.agentId);
   // A disabled bot does nothing for anyone (deliveries skip it; the tool gate refuses).
   if (!row || row.status === "disabled") return null;
@@ -752,6 +763,7 @@ async function computeTurn(
     imageModel: modelAcceptsImages(row.modelProvider, row.modelId),
     longTasks: taskPolicyFor({ scope: row.scope, caps, policy }).enabled,
     longTaskStarts: policy.tasks.maxRunning > 0,
+    personalOwner: row.scope === "personal" && row.ownerUserId !== null && row.ownerUserId === p.humanUserId,
     ...assembled,
   };
 }
@@ -875,7 +887,8 @@ export function turnNow(clientTimeZone: string | null | undefined, at = new Date
  * memory would otherwise surface to the others.
  */
 async function memoryScopeKind(tx: Tx, conversationId: string, conversationKind: string): Promise<string> {
-  if (conversationKind !== "dm") return conversationKind;
+  // Phase 07.23 (D-02): an agent chat is its owner's private chat with the bot, judged like the DM.
+  if (capabilityKindOf(conversationKind) !== "dm") return conversationKind;
   const [row] = await tx
     .select({ humans: sql<number>`count(*)`.mapWith(Number) })
     .from(conversationMembers)
@@ -961,7 +974,8 @@ async function memberAccountContext(
   judged: { id: string; kind: string };
 }> {
   let judgedId = p.conversationId;
-  let judgedKind = p.conversationKind;
+  // Phase 07.23 (D-02): an agent chat is judged like the DM (one human, the owner, reads it).
+  let judgedKind = capabilityKindOf(p.conversationKind);
   if (p.conversationKind === "thread") {
     const [conv] = await tx
       .select({ parent: conversations.parentConversationId })
@@ -1138,6 +1152,12 @@ export async function turnPolicy(
      * the phase (every other bot).
      */
     hr?: { manager: boolean } | null;
+    /**
+     * Phase 07.23 (D-07, R8): what started this turn and the stable id of its source, written to its `agent_turns` row
+     * (`origin_kind`, `origin_ref`) at this, its single insert. Derived by the caller (`buildMentionEvents`) from the
+     * delivery code's server state, never from message text. Absent = `mention` with no ref.
+     */
+    origin?: { kind: TurnOriginKind; ref: string | null };
   },
   opts: {
     /** AI chat deliveries only (06-10): the chat's readers, for scoped tools and `turn.withheld`. */
@@ -1149,9 +1169,12 @@ export async function turnPolicy(
     memory?: { service: MemoryService; audience: () => Promise<MemoryAudience> } | null;
   } = {},
 ): Promise<TurnDecision> {
+  // Phase 07.23 (D-02, T-07.23-05-03): the capability rules decide an agent chat exactly like the DM (pay rule, daily
+  // limit, taint, memory, files); only the `agent_turns` row below keeps the real kind (never store "dm" for it).
+  const capabilityKind = capabilityKindOf(p.conversationKind);
   // The kind the capability rules see: a "dm" shared by two or more humans is not a private chat (no memory).
-  const scopeKind = await memoryScopeKind(tx, p.conversationId, p.conversationKind);
-  const board = await isBoardChannel(tx, p.conversationId, p.conversationKind);
+  const scopeKind = await memoryScopeKind(tx, p.conversationId, capabilityKind);
+  const board = await isBoardChannel(tx, p.conversationId, capabilityKind);
   const recordUpdate = board && (await inWatchedThread(tx, { messageId: p.messageId, agentId: p.agentId }));
   const computed = await computeTurn(
     tx,
@@ -1205,7 +1228,7 @@ export async function turnPolicy(
   // reader may read it. AI chats carry none (ADR-0019: no memory once shared).
   let memory: TurnContext["memory"] = [];
   let memoryFiles: TurnMemoryFile[] = [];
-  if (computed.effective.memory.effective && opts.memory && p.conversationKind !== "ai_chat" && !hrLocked) {
+  if (computed.effective.memory.effective && opts.memory && capabilityKind !== "ai_chat" && !hrLocked) {
     const loaded = await loadTurnMemory(tx, opts.memory.service, {
       agentId: p.agentId,
       humanUserId: p.humanUserId,
@@ -1236,7 +1259,7 @@ export async function turnPolicy(
   // Phase 07.15 (D-02, D-04, PD-03, PD-04): the files of the messages this turn reads, metadata only, with how this bot
   // can read each; `ocw_attachment_read` is a turn-scoped tool offered only when one of them reads, while object storage
   // is configured. The read route re-decides every call (the one row rule, the asker, the model, the budget).
-  const files = await turnAttachments(tx, core, perms, p, computed);
+  const files = await turnAttachments(tx, core, perms, { ...p, conversationKind: capabilityKind }, computed);
   if (files.offerRead && !computed.toolFlags[BUILTIN_TOOLS.attachmentRead]) {
     computed.tools.push(BUILTIN_TOOLS.attachmentRead);
     computed.toolFlags[BUILTIN_TOOLS.attachmentRead] = ATTACHMENT_READ_FLAGS;
@@ -1327,6 +1350,29 @@ export async function turnPolicy(
     }
   }
 
+  // Phase 07.23 (D-03, D-12, D-14): `ocw_chat_open` on every turn a personal agent runs for its owner, whatever started it
+  // (a tainted turn included: the new chat is the owner's own, and its taint follows the work there), never on a team
+  // bot's or the HR agent's. The route re-decides every term at call time (the stored turn, the agent, the owner, the
+  // cap). Plan 02 left `TURN_PLATFORM_RESERVE` at 27 (no bot's catalog shrinks for it), so on a full turn this tool
+  // keeps its place the conversation-open way: the last organization tool gives its slot and is listed as withheld
+  // `turn_full`; a platform tool is never evicted, so a turn full of them goes without it.
+  if (!hrLocked && computed.personalOwner && !computed.toolFlags[BUILTIN_TOOLS.chatOpen]) {
+    if (slotsOf(computed) >= MAX_TURN_TOOLS) {
+      const evict = computed.tools.findLastIndex(evictable(computed));
+      if (evict >= 0) {
+        const [name] = computed.tools.splice(evict, 1);
+        if (name) {
+          delete computed.toolFlags[name];
+          computed.withheld.push({ tool: name, reason: "turn_full" });
+        }
+      }
+    }
+    if (slotsOf(computed) < MAX_TURN_TOOLS) {
+      computed.tools.push(BUILTIN_TOOLS.chatOpen);
+      computed.toolFlags[BUILTIN_TOOLS.chatOpen] = CHAT_OPEN_FLAGS;
+    }
+  }
+
   // Phase 07.19 (D-30, PD-19): the HR tools come after everything else, all eleven or none. Like the control task offer,
   // a full turn makes room: the last non-platform tools give their places, each listed as withheld `turn_full`. Every
   // HR route re-decides the agent, the human and the audience; the offer itself is not a trust boundary.
@@ -1400,6 +1446,9 @@ export async function turnPolicy(
     tools: turn.tools,
     toolFlags: turn.toolFlags,
     tainted: p.taintedAtStart === true,
+    // Phase 07.23 (D-07): where the turn came from; a person's turn is `mention` (or `reply_mode`) with no ref.
+    originKind: p.origin?.kind ?? "mention",
+    originRef: p.origin?.ref ?? null,
     ...(sticky ? { memberData: true } : {}),
     // Only the task's own turns are linked to it (PD-07): the routes accept a continue or finish from those alone.
     ...(task?.offer === "control" && task.taskId ? { taskId: task.taskId } : {}),
@@ -1441,7 +1490,10 @@ async function turnAttachments(
     covered ??= (async () => {
       const access = createConversationAccess(core);
       const isReadable = (t: Tx, userId: string, conversationId: string) =>
-        access.isReadable(t, userId, conversationId, { kinds: ["channel", "dm", "group", "ai_chat"] });
+        // 07.23 (D-02): an agent chat's readers are decided like the DM's (its owner alone).
+        access.isReadable(t, userId, conversationId, {
+          kinds: ["channel", "dm", "group", "ai_chat", "agent_chat"],
+        });
       const facts = await audienceCoverFacts(
         tx,
         { perms, isReadable },

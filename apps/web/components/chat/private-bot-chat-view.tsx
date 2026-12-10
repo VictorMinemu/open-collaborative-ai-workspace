@@ -1,0 +1,745 @@
+"use client";
+
+import {
+  type AgentChatSummary,
+  type AgentTurnStoppedEvent,
+  type AgentTypingEvent,
+  type Attachment,
+  agentChatEmojiGlyph,
+  EphemeralTypes,
+  EventTypes,
+  type Message,
+  type MessageCreatedEvent,
+  type MessageDeletedEvent,
+  type MessageUpdatedEvent,
+  type PinUpdatedEvent,
+  type ReactionUpdatedEvent,
+  type TurnActivityEvent,
+} from "@ocw/contracts";
+import type { TopicFrame } from "@ocw/realtime-client";
+import { useQueryClient } from "@tanstack/react-query";
+import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import { canStopTurn } from "@/components/agent/model";
+import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
+import { EmptyState } from "@/components/common/empty-state";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { errorMessage, isApiError } from "@/lib/api";
+import { useAttachmentsConfig } from "@/lib/attachment-queries";
+import { capabilityKeys } from "@/lib/capability-queries";
+import {
+  applyMessage,
+  applyMessageDeleted,
+  applyMessageUpdate,
+  applyPinUpdate,
+  applyReactionUpdate,
+  applyTurnActivity,
+  bumpDmLatest,
+  chatKeys,
+  finishTurnActivity,
+  markConversationUnread,
+  markDmRead,
+  postMessage,
+  setReadHold,
+  useMessages,
+  usePins,
+} from "@/lib/chat-queries";
+import { parsePermalink, permalinkPath } from "@/lib/permalink";
+import { useMe } from "@/lib/queries";
+import { useTopic } from "@/lib/realtime";
+import { cn } from "@/lib/utils";
+import { DropZone } from "./attachments/drop-zone";
+import { attachmentLimitsHint, Composer, type ComposerApi, type MentionCandidate } from "./composer";
+import { JumpToLatest } from "./jump-to-latest";
+import { MentionContext } from "./markdown";
+import { MessageList, type PendingMessage } from "./message-list";
+import { MessageUnavailable } from "./message-unavailable";
+import { PinnedSheet } from "./pinned-sheet";
+import { PrincipalAvatar } from "./principal-avatar";
+import { agentTyper, type Typer, TypingIndicator, useTypers } from "./typing";
+import { useOrgDirectory } from "./use-chat-directory";
+import { useCentreOnce, usePermalinkWindow, useWindowPaging } from "./use-permalink-window";
+import { useReadCursor } from "./use-read-cursor";
+import { useStickToBottom } from "./use-stick-to-bottom";
+
+/**
+ * The body of a private chat (07.23 D-02, UI-SPEC § 5.4): extracted from the DM view so the DM route and the Agent
+ * section render ONE body, never a fork. It owns the messages (snapshot + `conv:` stream), typing, the live activity
+ * rows, the permalink window, the read cursor, mark unread, pins, files and the composer; the surface around it brings
+ * its own header (the DM's page header, the Agent band's chat header) and its own intro.
+ *
+ * `DirectChatBody` is the shared body (every DM kind uses it); `PrivateBotChatView` is that body for a private chat
+ * with a bot: a bot DM, or one of a personal agent's chats.
+ */
+
+function newId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/** What the body knows that the surface's header shows (the notify menu, the pinned button). */
+export interface ChatBodyContext {
+  lastSeq: number;
+  latestMessageId: string | null;
+  pinsCount: number;
+  openPins: () => void;
+  /** Who is typing (07.23-32): an agent's running turn drives the header's "Working… · Stop" (§ 5.3). */
+  typers: readonly Typer[];
+}
+
+/** Where the body renders: a page column, the right dock or a window (plan 30); it changes gutters and the intro only. */
+export type ChatBodyVariant = "page" | "dock" | "window";
+
+const GUTTER: Record<ChatBodyVariant, string> = {
+  page: "px-4 sm:px-5",
+  dock: "px-3",
+  window: "px-3 sm:px-4",
+};
+
+export interface DirectChatBodyProps {
+  conversationId: string;
+  /** The header row above the messages; a function gets what only the body knows. */
+  header: ReactNode | ((ctx: ChatBodyContext) => ReactNode);
+  variant?: ChatBodyVariant;
+  /** Shown at the start of the history (the oldest page is loaded). */
+  intro: ReactNode;
+  /** The bot of a private bot chat: its replies refresh its usage and what it remembers. */
+  agentId?: string | null;
+  placeholder: string;
+  /** Messages can't be changed (an archived DM, a turned-off bot, a deactivated person). */
+  readOnly: boolean;
+  /** Replaces the composer (the bot is off, the person left). */
+  inactiveLine?: ReactNode;
+  /** A line above the composer (an archived agent chat). */
+  composerNote?: ReactNode;
+  canAttach: boolean;
+  dropLabel: string;
+  candidates?: MentionCandidate[];
+  mentions?: boolean;
+  /** The pinned sheet's conversation name. */
+  pinsName: string;
+  /** A message's permalink (default: the DM route's). */
+  linkFor?: (m: Message) => string;
+  /** Moves the read cursor (default: the sidebar row's `markConversationRead`). */
+  markRead?: (seq: number) => void;
+  /** Shown when the conversation is gone or no longer readable (never says which, T-04-03-01). */
+  unavailable: ReactNode;
+  /** The stream was revoked (access lost): refresh what lists this conversation. */
+  onLost?: () => void;
+  autoFocus?: boolean;
+  /** Attributes of the outer element (`data-testid`, `data-*`). */
+  rootProps?: Record<`data-${string}`, string | undefined>;
+  /**
+   * The surface's header carries Stop (the Agent section, the dock, the window: `ctx.typers`), so the typing line and
+   * the live rows offer none (one Stop per surface, UI-SPEC § 5.3). Otherwise the person who started a turn stops it
+   * from there (§ 8).
+   */
+  stopInHeader?: boolean;
+}
+
+export function DirectChatBody({
+  conversationId,
+  header,
+  variant = "page",
+  intro,
+  agentId,
+  placeholder,
+  readOnly,
+  inactiveLine,
+  composerNote,
+  canAttach,
+  dropLabel,
+  candidates,
+  mentions = false,
+  pinsName,
+  linkFor: linkForProp,
+  markRead,
+  unavailable,
+  onLost,
+  autoFocus = true,
+  rootProps,
+  stopInHeader = false,
+}: DirectChatBodyProps) {
+  const qc = useQueryClient();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  // A permalink (CHAT-14): private chats are flat, so `m` is always a top-level message.
+  const { messageId: permalinkId } = parsePermalink(searchParams);
+  const meQ = useMe({ enabled: false });
+  const me = useMemo(
+    () => ({ id: meQ.data?.user.id ?? "", name: meQ.data?.user.name ?? "You" }),
+    [meQ.data?.user.id, meQ.data?.user.name],
+  );
+
+  const composerApi = useRef<ComposerApi | null>(null);
+  const filesConfig = useAttachmentsConfig();
+  const directory = useOrgDirectory();
+  // @handles render as chips here too (04-02 open item), from the same org directory as channels.
+  const mentionCtx = useMemo(
+    () => ({
+      handles: directory.handles,
+      myHandle: directory.entries.find((e) => e.kind === "user" && e.id === me.id)?.handle ?? null,
+    }),
+    [directory, me.id],
+  );
+  const [lost, setLost] = useState(false);
+  const messages = useMessages(conversationId, !lost);
+  const pins = usePins(conversationId, !lost);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const { typers, touch, clear, stopTurn } = useTypers();
+  const [pending, setPending] = useState<PendingMessage[]>([]);
+  const markReadRef = useRef(markRead);
+  markReadRef.current = markRead;
+  const markReadNow = useCallback(
+    (seq: number) => (markReadRef.current ? markReadRef.current(seq) : markDmRead(qc, conversationId, seq)),
+    [qc, conversationId],
+  );
+
+  // ---------------------------------------------------------------- permalink window (CHAT-14)
+  const win = usePermalinkWindow({
+    convId: conversationId,
+    tail: messages.data,
+    permalinkId,
+    linkedTop: permalinkId,
+  });
+  const { detached, shown } = win;
+  // 07.8-20: what the bot is doing in its sandbox or browser right now (the live label under the last message).
+  const live = useLiveActivity(conversationId, null, messages.data?.messages ?? []);
+
+  // ---------------------------------------------------------------- realtime
+  const onFrame = (frame: TopicFrame) => {
+    if (frame.op === "eph") {
+      // 07.8-20 (R2): a bot turn's sandbox and browser activity while it runs (readers of this conversation only).
+      if (frame.type === EphemeralTypes.turnActivity) {
+        applyTurnActivity(qc, frame.data as TurnActivityEvent);
+        return;
+      }
+      if (frame.type === EphemeralTypes.agentTyping) {
+        // Private chats are flat: the typer is at the conversation level whatever the frame says.
+        touch({ ...agentTyper(frame.data as AgentTypingEvent), threadRootId: null });
+        return;
+      }
+      // 07.23 D-09: a stopped turn's typing and live activity go at once, for every reader.
+      if (frame.type === EphemeralTypes.agentTurnStopped) {
+        const d = frame.data as AgentTurnStoppedEvent;
+        stopTurn(d.eventId);
+        finishTurnActivity(qc, conversationId, d.eventId);
+      }
+      return;
+    }
+    if (frame.type === EventTypes.messageUpdated) {
+      applyMessageUpdate(qc, (frame.data as MessageUpdatedEvent).message);
+      return;
+    }
+    if (frame.type === EventTypes.messageDeleted) {
+      applyMessageDeleted(qc, frame.data as MessageDeletedEvent);
+      return;
+    }
+    if (frame.type === EventTypes.pinUpdated) {
+      applyPinUpdate(qc, frame.data as PinUpdatedEvent);
+      return;
+    }
+    if (frame.type === EventTypes.reactionUpdated) {
+      applyReactionUpdate(qc, frame.data as ReactionUpdatedEvent, me.id);
+      return;
+    }
+    if (frame.type !== EventTypes.messageCreated) return;
+    const { message } = frame.data as MessageCreatedEvent;
+    applyMessage(qc, message);
+    if (message.authorKind !== "system") clear(message.authorKind, message.authorId);
+    if (message.authorKind === "agent" && agentId && message.authorId === agentId) {
+      // A bot reply is one more turn today (the usage chip), and may come after the bot saved a note.
+      void qc.invalidateQueries({ queryKey: capabilityKeys.bot(agentId) });
+      void qc.invalidateQueries({ queryKey: capabilityKeys.memories(agentId) });
+    }
+    if (!message.threadId) {
+      bumpDmLatest(qc, conversationId, message.seq, message.createdAt, message.body);
+      // Reading old history (a detached window) never reads the live end (CHAT-09).
+      if (!detached && document.visibilityState === "visible") markReadNow(message.seq);
+    }
+  };
+  useTopic(
+    messages.data && !lost ? `conv:${conversationId}` : null,
+    onFrame,
+    messages.data?.lastSeq,
+    () => void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) }),
+    {
+      onRevoked: () => {
+        setLost(true);
+        void qc.invalidateQueries({ queryKey: chatKeys.dms });
+        qc.removeQueries({ queryKey: chatKeys.messages(conversationId) });
+        onLost?.();
+      },
+    },
+  );
+
+  // ---------------------------------------------------------------- sending
+  const scroll = useStickToBottom(
+    `${detached ? "window" : "tail"}:${shown?.messages.length ?? 0}:${pending.length}:${typers.length}`,
+    conversationId,
+    detached,
+  );
+
+  // ---------------------------------------------------------------- read cursor (CHAT-09)
+  const lastSeq = messages.data?.messages.at(-1)?.seq ?? 0;
+  const reading = useReadCursor({
+    convId: conversationId,
+    tailLastSeq: lastSeq,
+    windowLastSeq: detached ? (shown?.messages.at(-1)?.seq ?? null) : null,
+    scrollRef: scroll.ref,
+    ...(markRead ? { markRead } : {}),
+  });
+  const markUnreadFrom = useCallback(
+    (m: Message) =>
+      void markConversationUnread(qc, conversationId, m.id).catch((err) => toast.error(errorMessage(err))),
+    [qc, conversationId],
+  );
+  // A deleted target hidden by P-05 lands on its nearest visible neighbour, without a highlight.
+  const [fallback, setFallback] = useState<{ link: string; target: string | null } | null>(null);
+  const onAnchorHidden = useCallback(
+    (neighbourId: string | null) => {
+      if (!permalinkId) return;
+      toast("This message was deleted");
+      setFallback({ link: permalinkId, target: neighbourId });
+    },
+    [permalinkId],
+  );
+  const fallbackTarget = fallback && fallback.link === permalinkId ? fallback.target : null;
+  useCentreOnce(scroll, permalinkId, fallbackTarget ?? win.centreTarget);
+
+  const { release } = win;
+  const jumpToLatest = useCallback(() => {
+    release();
+    scroll.scrollToBottom();
+    router.replace(pathname, { scroll: false });
+  }, [release, scroll, router, pathname]);
+
+  const defaultLinkFor = useCallback(
+    (m: Message) => permalinkPath({ id: conversationId, kind: "dm" }, m.id),
+    [conversationId],
+  );
+  const linkFor = linkForProp ?? defaultLinkFor;
+
+  const deliver = useCallback(
+    async (p: PendingMessage) => {
+      try {
+        const msg = await postMessage(conversationId, {
+          body: p.body,
+          clientMessageId: p.clientMessageId,
+          ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
+        });
+        applyMessage(qc, msg);
+        setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
+        // Sending ends a "marked unread" hold: the member is reading here (CHAT-09).
+        setReadHold(conversationId, null);
+        markReadNow(msg.seq);
+      } catch (err) {
+        setPending((prev) =>
+          prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: true } : x)),
+        );
+        toast.error(errorMessage(err));
+      }
+    },
+    [conversationId, qc, markReadNow],
+  );
+
+  const send = useCallback(
+    (body: string, attachments: Attachment[] = []) => {
+      const p: PendingMessage = {
+        clientMessageId: newId(),
+        body,
+        threadRootId: null,
+        failed: false,
+        createdAt: new Date().toISOString(),
+        ...(attachments.length ? { attachments } : {}),
+      };
+      // Posting from old history returns to the live tail, where the message appears.
+      if (detached) jumpToLatest();
+      scroll.scrollToBottom();
+      setPending((prev) => [...prev, p]);
+      void deliver(p);
+    },
+    [deliver, scroll, detached, jumpToLatest],
+  );
+
+  const retry = useCallback(
+    (p: PendingMessage) => {
+      setPending((prev) =>
+        prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: false } : x)),
+      );
+      void deliver({ ...p, failed: false });
+    },
+    [deliver],
+  );
+
+  // ---------------------------------------------------------------- older / newer pages
+  const { onScroll, loadingOlder, loadingNewer } = useWindowPaging({
+    convId: conversationId,
+    scroll,
+    shown,
+    windowId: win.windowId,
+    detached,
+  });
+
+  // ---------------------------------------------------------------- render
+  if (lost || win.unavailable) {
+    // A permalink never says whether the conversation exists (T-04-03-01).
+    if (permalinkId && !lost) return <MessageUnavailable />;
+    return <>{unavailable}</>;
+  }
+
+  const canDrop = canAttach && filesConfig.data?.enabled === true;
+  // § 8: in a private chat only the person who started the turn stops it here (the server decides again).
+  const liveRows = detached ? [] : live;
+  const liveStop = stopInHeader ? undefined : (row: LiveActivityRow) => canStopTurn(row, { meId: me.id });
+  const typingStop = stopInHeader
+    ? undefined
+    : {
+        conversationId,
+        threadRootId: null,
+        canStop: (t: Typer) => canStopTurn(t, { meId: me.id }),
+        onLiveRow: new Set(liveRows.map((r) => r.eventId)),
+      };
+  const ctx: ChatBodyContext = {
+    lastSeq,
+    latestMessageId: messages.data?.messages.at(-1)?.id ?? null,
+    pinsCount: pins.data?.pins.length ?? 0,
+    openPins: () => setPinsOpen(true),
+    typers,
+  };
+  const gutter = GUTTER[variant];
+
+  return (
+    <MentionContext.Provider value={mentionCtx}>
+      <div className="flex min-w-0 flex-1" {...rootProps}>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {typeof header === "function" ? header(ctx) : header}
+          <PinnedSheet
+            conversation={{ id: conversationId, kind: "dm", name: pinsName }}
+            open={pinsOpen}
+            onOpenChange={setPinsOpen}
+          />
+
+          <DropZone
+            conversationLabel={dropLabel}
+            enabled={canDrop}
+            hint={attachmentLimitsHint(filesConfig.data)}
+            onFiles={(files) => composerApi.current?.addFiles(files)}
+          >
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <div
+                ref={scroll.ref}
+                onScroll={onScroll}
+                className="scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto"
+                data-testid="dm-scroll"
+                data-detached={detached ? "true" : undefined}
+              >
+                {messages.isPending || win.loading ? (
+                  <div className="flex flex-1 items-end justify-center pb-8 text-muted-foreground">
+                    <Spinner />
+                  </div>
+                ) : messages.isError || win.error ? (
+                  <EmptyState
+                    icon={isApiError(messages.error, 404) ? Lock : Bot}
+                    title="Couldn't load messages"
+                    description={errorMessage(messages.error ?? win.error)}
+                  >
+                    <Button
+                      variant="outline"
+                      onClick={() => (messages.isError ? void messages.refetch() : win.retry())}
+                    >
+                      Try again
+                    </Button>
+                  </EmptyState>
+                ) : (
+                  <div className="mt-auto">
+                    {loadingOlder ? (
+                      <div className="flex justify-center py-3 text-muted-foreground">
+                        <Spinner />
+                      </div>
+                    ) : null}
+                    <MessageList
+                      messages={shown?.messages ?? []}
+                      pending={detached ? [] : pending}
+                      me={me}
+                      typers={typers}
+                      onRetry={retry}
+                      showThreadSummary={false}
+                      intro={shown && shown.nextBefore === null ? intro : null}
+                      readOnly={readOnly}
+                      anchorId={permalinkId}
+                      linkFor={linkFor}
+                      onAnchorHidden={onAnchorHidden}
+                      canUnpinAny
+                      dividerAfterSeq={reading.dividerAfterSeq}
+                      onMarkUnread={markUnreadFrom}
+                      live={liveRows}
+                      {...(liveStop ? { liveStop } : {})}
+                    />
+                    {loadingNewer ? (
+                      <div className="flex justify-center py-3 text-muted-foreground">
+                        <Spinner />
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+              {detached ? <JumpToLatest newCount={win.newCount} onJump={jumpToLatest} /> : null}
+            </div>
+
+            <TypingIndicator typers={typers} {...(typingStop ? { stop: typingStop } : {})} />
+            <div className={cn("shrink-0 pb-[max(env(safe-area-inset-bottom),12px)]", gutter)}>
+              {inactiveLine ? (
+                inactiveLine
+              ) : (
+                <>
+                  {composerNote}
+                  <Composer
+                    placeholder={placeholder}
+                    candidates={candidates ?? []}
+                    mentions={mentions}
+                    conversationId={conversationId}
+                    attachments={canAttach}
+                    apiRef={composerApi}
+                    onSend={(body, _ids, files) => send(body, files)}
+                    autoFocus={autoFocus}
+                    footer={
+                      <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
+                        <kbd className="font-sans font-medium">Enter</kbd> to send ·{" "}
+                        <kbd className="font-sans font-medium">Shift + Enter</kbd> for a new line
+                      </p>
+                    }
+                  />
+                </>
+              )}
+            </div>
+          </DropZone>
+        </div>
+      </div>
+    </MentionContext.Provider>
+  );
+}
+
+/** The read-only line that replaces the composer when the other side can't answer any more. */
+export function InactiveLine({ kind, children }: { kind: "agent" | "user"; children: ReactNode }) {
+  return (
+    <div
+      className="flex items-center gap-3 rounded-xl border bg-muted/40 px-4 py-3 text-muted-foreground text-sm"
+      data-testid="dm-readonly"
+    >
+      {kind === "agent" ? <Bot className="size-4 shrink-0" /> : <UserX className="size-4 shrink-0" />}
+      <span>{children}</span>
+    </div>
+  );
+}
+
+/** The bot fields a private bot chat needs (a bot DM's counterpart, or a personal agent). */
+export interface PrivateBot {
+  id: string;
+  name: string;
+  avatarUrl: string | null;
+  status: string;
+  /** A team bot's private chat reads "private chat", a personal bot's "personal bot". */
+  scope?: "personal" | "team";
+}
+
+/** The start of a bot DM, and of a personal agent's first chat (its DM, R6): unchanged since 3.1. */
+function BotDmIntro({ bot }: { bot: PrivateBot }) {
+  const personal = bot.scope === "personal";
+  return (
+    <div className="px-4 pt-10 pb-4 sm:px-5" data-testid="dm-intro">
+      <PrincipalAvatar
+        kind="agent"
+        name={bot.name}
+        avatarUrl={bot.avatarUrl}
+        seed={bot.id}
+        className="size-14 text-2xl"
+      />
+      <h2 className="mt-3 font-semibold text-xl tracking-tight">
+        {personal ? `Your personal bot, ${bot.name}` : `Your private chat with ${bot.name}`}
+      </h2>
+      <p className="mt-1 max-w-xl text-muted-foreground text-sm">
+        {bot.name} answers every message here, no @mention needed.
+      </p>
+      <p className="mt-3 inline-flex max-w-xl items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-muted-foreground text-xs">
+        <ShieldCheck className="mt-px size-3.5 shrink-0 text-primary" />
+        <span>Nobody else can read this conversation — not other members, not admins.</span>
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The start of any other agent chat (UI-SPEC § 5.4): the emoji, the title, its own context, the agent's shared memory,
+ * who opened it, the privacy line. The dock (plan 30) shows the compact form: the emoji, the title and "Only you can
+ * read this chat."
+ */
+function AgentChatIntro({
+  bot,
+  chat,
+  variant,
+}: {
+  bot: PrivateBot;
+  chat: AgentChatSummary;
+  variant: ChatBodyVariant;
+}) {
+  const title = chat.titleSource === "pending" ? "New chat" : chat.title;
+  if (variant === "dock") {
+    return (
+      <div className={cn("pt-6 pb-3", GUTTER.dock)} data-testid="agent-chat-intro" data-compact="true">
+        <span aria-hidden className="block text-[24px] leading-none">
+          {agentChatEmojiGlyph(chat.emoji)}
+        </span>
+        <h2 className="mt-2 font-semibold text-[15px] leading-5 [overflow-wrap:anywhere]">{title}</h2>
+        <p className="mt-1 flex items-start gap-1.5 text-muted-foreground text-xs">
+          <ShieldCheck className="mt-px size-3.5 shrink-0 text-primary" aria-hidden />
+          <span>Only you can read this chat.</span>
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className={cn("pt-10 pb-4", GUTTER[variant])} data-testid="agent-chat-intro">
+      <span aria-hidden className="block text-[32px] leading-none">
+        {agentChatEmojiGlyph(chat.emoji)}
+      </span>
+      <h2 className="mt-3 font-semibold text-[18px] leading-6 [overflow-wrap:anywhere]">{title}</h2>
+      <p className="mt-1 max-w-xl text-muted-foreground text-sm">
+        This chat keeps its own context. {bot.name} still remembers what you've told it in other chats.
+      </p>
+      {chat.openedByAgent ? (
+        <p className="mt-1 max-w-xl text-muted-foreground text-sm">{bot.name} opened this chat.</p>
+      ) : null}
+      <p className="mt-3 inline-flex max-w-xl items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-muted-foreground text-xs">
+        <ShieldCheck className="mt-px size-3.5 shrink-0 text-primary" />
+        <span>Only you can read this chat — not other members, not admins.</span>
+      </p>
+    </div>
+  );
+}
+
+/**
+ * What a private bot chat says around its messages (UI-SPEC § 1.3, § 5.4): the intro, the composer's placeholder, the
+ * line that replaces the composer when the bot is off, the archived note and whether files and edits are allowed.
+ * Without `chat` (the DM route) everything is as it was before the Agent section.
+ */
+export function privateBotChatParts({
+  bot,
+  chat,
+  variant = "page",
+  archived = false,
+}: {
+  bot: PrivateBot;
+  chat?: AgentChatSummary | null | undefined;
+  variant?: ChatBodyVariant;
+  /** The DM was archived by the system (a bot switched off by an admin): history only. */
+  archived?: boolean;
+}): {
+  intro: ReactNode;
+  placeholder: string;
+  readOnly: boolean;
+  inactiveLine: ReactNode;
+  composerNote: ReactNode;
+  canAttach: boolean;
+} {
+  const off = bot.status === "disabled";
+  const inSection = !!chat;
+  // The dock shows every agent chat compact; on a page the first chat (the DM) keeps the bot intro (R6).
+  const intro =
+    chat && (!chat.isFirstChat || variant === "dock") ? (
+      <AgentChatIntro bot={bot} chat={chat} variant={variant} />
+    ) : (
+      <BotDmIntro bot={bot} />
+    );
+  return {
+    intro,
+    placeholder: `Message ${bot.name}`,
+    readOnly: archived || off,
+    inactiveLine: off ? (
+      <InactiveLine kind="agent">
+        {inSection
+          ? `${bot.name} is turned off. Its chats stay readable here.`
+          : `${bot.name} is turned off. Its history stays readable here.`}
+      </InactiveLine>
+    ) : null,
+    // The owner's archive only hides the chat from the list: sending brings it back (D-05), so the composer stays.
+    composerNote: chat?.archived ? (
+      <p className="px-1 pb-1.5 text-muted-foreground text-xs" data-testid="agent-chat-archived-note">
+        This chat is archived. Sending a message brings it back to your list.
+      </p>
+    ) : null,
+    // Since 07.15 bots read attachments through the Agent Channel API (ADR-0037), with the same limits and upload
+    // path as a person DM (CHAT-12, P-10).
+    canAttach: !off && !archived,
+  };
+}
+
+export interface PrivateBotChatViewProps {
+  conversationId: string;
+  bot: PrivateBot;
+  header: DirectChatBodyProps["header"];
+  variant?: ChatBodyVariant;
+  /**
+   * The agent chat's row when rendered in the Agent section (absent on the DM route): picks the intro, the archived
+   * note and the section's wording.
+   */
+  chat?: AgentChatSummary | null;
+  /** The DM was archived (a bot switched off by an admin): history only. */
+  archived?: boolean;
+  linkFor?: (m: Message) => string;
+  markRead?: (seq: number) => void;
+  unavailable: ReactNode;
+  onLost?: () => void;
+  autoFocus?: boolean;
+  rootProps?: DirectChatBodyProps["rootProps"];
+}
+
+/**
+ * A private chat with a bot (D-02, UI-SPEC § 5.4): the bot answers every message without an @mention and only the
+ * person can read it. The DM route renders it with its page header; the Agent section with the agent chat header.
+ */
+export function PrivateBotChatView({
+  conversationId,
+  bot,
+  header,
+  variant = "page",
+  chat,
+  archived = false,
+  linkFor,
+  markRead,
+  unavailable,
+  onLost,
+  autoFocus,
+  rootProps,
+}: PrivateBotChatViewProps) {
+  const parts = privateBotChatParts({ bot, chat, variant, archived });
+  const inSection = !!chat;
+  return (
+    <DirectChatBody
+      conversationId={conversationId}
+      header={header}
+      variant={variant}
+      intro={parts.intro}
+      agentId={bot.id}
+      placeholder={parts.placeholder}
+      readOnly={parts.readOnly}
+      inactiveLine={parts.inactiveLine}
+      composerNote={parts.composerNote}
+      canAttach={parts.canAttach}
+      dropLabel={`your conversation with ${bot.name}`}
+      pinsName={inSection ? (chat?.title ?? bot.name) : bot.name}
+      {...(linkFor ? { linkFor } : {})}
+      {...(markRead ? { markRead } : {})}
+      unavailable={unavailable}
+      {...(onLost ? { onLost } : {})}
+      {...(autoFocus !== undefined ? { autoFocus } : {})}
+      {...(rootProps ? { rootProps } : {})}
+      stopInHeader={inSection}
+    />
+  );
+}

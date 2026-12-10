@@ -25,6 +25,14 @@ export type EventStreamOptions = {
   baseline: () => Promise<number>;
   /** Handles one durable event. Business failures must not throw; a throw is logged and the event committed. */
   onEvent: (frame: DurableFrame) => Promise<void>;
+  /**
+   * 07.23 (D-17, Pitfall 3): event types handled on the control fast path (`agent.turn_stop.v1`): at admission, never
+   * queued behind the ordered admission chain, never counted against `concurrency`, committed like any event. Absent =
+   * every event is ordinary.
+   */
+  controlTypes?: ReadonlySet<string>;
+  /** Handles one control frame (short: it only signals running work). A throw is logged and the frame committed. */
+  onControl?: (frame: DurableFrame) => Promise<void>;
   signal: AbortSignal;
   log?: EventStreamLogger;
   onStatus?: (status: { connected: boolean; lastError?: string; lastSeq: number }) => void;
@@ -82,7 +90,39 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
   let tracker = new CommitTracker(persisted ?? (await opts.baseline()));
   if (persisted === null) log.info?.(`no cursor for ${opts.topic}; starting live at seq ${tracker.cursor}`);
   const inflight = new Set<Promise<void>>();
+  /** Control frames being handled (outside `inflight`: they never take an event slot). */
+  const controls = new Set<Promise<void>>();
+  const onControl = opts.onControl;
   let attempt = 0;
+
+  /**
+   * Runs one handler and commits its seq unless the account is stopping (then the successor replays it from the
+   * cursor). The cursor only moves past contiguous completed seqs (CommitTracker).
+   */
+  async function runAndCommit(
+    current: CommitTracker,
+    durable: DurableFrame,
+    handle: (frame: DurableFrame) => Promise<void>,
+    kind: "event" | "control",
+  ): Promise<void> {
+    try {
+      await handle(durable);
+    } catch (error) {
+      log.error?.(
+        `${kind} seq=${durable.seq} type=${durable.type} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    // The account is stopping (e.g. OpenClaw replaced the plugin instance): leave the
+    // event uncommitted so the successor instance replays it from the cursor.
+    if (!opts.signal.aborted) {
+      const cursor = current.complete(durable.seq);
+      if (current === tracker) {
+        await opts.cursor.save(opts.topic, cursor).catch((error: unknown) => {
+          log.warn?.(`cursor save failed: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+    }
+  }
 
   while (!opts.signal.aborted) {
     let opened = false;
@@ -154,30 +194,18 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
             if (current.isKnown(frame.seq)) return; // replay overlap / duplicate delivery
             current.begin(frame.seq);
             const durable: DurableFrame = { type: frame.type, seq: frame.seq, data: frame.data };
+            if (onControl && opts.controlTypes?.has(durable.type)) {
+              // 07.23 (D-17, Pitfall 3): a control frame (a Stop) is handled now, at admission: it never waits behind
+              // the admission chain or for a free slot, so it reaches the turn it targets even with every slot taken.
+              const control = runAndCommit(current, durable, onControl, "control");
+              controls.add(control);
+              void control.finally(() => controls.delete(control));
+              return;
+            }
             // Admission is ordered; execution is concurrent up to `concurrency`.
             queue = queue.then(async () => {
               while (inflight.size >= concurrency) await Promise.race(inflight);
-              const task = (async () => {
-                try {
-                  await opts.onEvent(durable);
-                } catch (error) {
-                  log.error?.(
-                    `event seq=${durable.seq} type=${durable.type} failed: ${error instanceof Error ? error.message : String(error)}`,
-                  );
-                }
-                // The account is stopping (e.g. OpenClaw replaced the plugin instance): leave the
-                // event uncommitted so the successor instance replays it from the cursor.
-                if (!opts.signal.aborted) {
-                  const cursor = current.complete(durable.seq);
-                  if (current === tracker) {
-                    await opts.cursor.save(opts.topic, cursor).catch((error: unknown) => {
-                      log.warn?.(
-                        `cursor save failed: ${error instanceof Error ? error.message : String(error)}`,
-                      );
-                    });
-                  }
-                }
-              })();
+              const task = runAndCommit(current, durable, opts.onEvent, "event");
               inflight.add(task);
               void task.finally(() => inflight.delete(task));
             });
@@ -237,6 +265,6 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
       break;
     }
   }
-  // Let in-flight replies finish posting before the account stops.
-  await Promise.allSettled([...inflight]);
+  // Let in-flight replies (and control frames) finish before the account stops.
+  await Promise.allSettled([...inflight, ...controls]);
 }

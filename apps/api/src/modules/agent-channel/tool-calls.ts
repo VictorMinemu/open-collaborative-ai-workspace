@@ -71,6 +71,7 @@ const UNKNOWN_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: tru
 
 export type ToolCallDenial =
   | "unknown_turn"
+  | "turn_stopped"
   | "not_in_turn"
   | "policy_changed"
   | "bad_url"
@@ -273,7 +274,11 @@ export function registerToolCallRoutes(
         let flags = readFlags(turn.toolFlags, body.tool) ?? UNKNOWN_FLAGS;
         let currentApproval: TurnToolFlags["approval"];
 
-        if (HR_NAMES.has(body.tool) || !turn.tools.includes(body.tool)) {
+        if (turn.stoppedAt) {
+          // 07.23 (D-09): a person stopped this turn. Decided first, so no approval is asked or grant consumed for it;
+          // the claim re-checks it in its conditional UPDATE (a Stop landing after this read).
+          reason = "turn_stopped";
+        } else if (HR_NAMES.has(body.tool) || !turn.tools.includes(body.tool)) {
           reason = "not_in_turn";
         } else {
           // Re-decided now, for the human the turn was delivered to: a policy, toggle or rule change bites

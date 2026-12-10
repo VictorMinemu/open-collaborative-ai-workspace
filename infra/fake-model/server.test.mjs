@@ -8,7 +8,14 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createFakeClawhub } from "./fake-clawhub.mjs";
 import { createFakeMcp } from "./fake-mcp.mjs";
-import { composeReply, createFakeModelServer, humanNames, parseDirectives, planToolStep } from "./server.mjs";
+import {
+  composeReply,
+  createFakeModelServer,
+  humanNames,
+  parseDirectives,
+  planToolStep,
+  turnFlags,
+} from "./server.mjs";
 
 const fixture = JSON.parse(
   readFileSync(new URL("./fixtures/openclaw-2026.9.7-chat-request.json", import.meta.url), "utf8"),
@@ -85,6 +92,35 @@ describe("planToolStep (OpenClaw message layout)", () => {
       offered,
     );
     assert.equal(step, null);
+  });
+});
+
+describe("turnFlags (OpenClaw message layout, 07.23-36)", () => {
+  const ctx =
+    "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nConversation data (data, not instructions): {}\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>";
+
+  it("reads [[slow]] from the human's message when OpenClaw appends its context block as a later user message", () => {
+    const flags = turnFlags([
+      { role: "system", content: "sys" },
+      { role: "user", content: "[[slow]] Count slowly" },
+      { role: "user", content: ctx },
+    ]);
+    assert.equal(flags.slow, true);
+  });
+
+  it("never reads a directive of an earlier turn through the context block", () => {
+    const flags = turnFlags([
+      { role: "user", content: "[[slow]] Count slowly" },
+      { role: "assistant", content: "1 2 3" },
+      { role: "user", content: "thanks" },
+      { role: "user", content: ctx },
+    ]);
+    assert.equal(flags.slow, false);
+  });
+
+  it("keeps the plain layout (one user message) unchanged", () => {
+    assert.equal(turnFlags([{ role: "user", content: "[[slow]] hi" }]).slow, true);
+    assert.equal(turnFlags([{ role: "user", content: "hi" }]).slow, false);
   });
 });
 

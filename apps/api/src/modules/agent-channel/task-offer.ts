@@ -1,4 +1,10 @@
-import { BOT_TASK_ACTIVE, BOT_TASK_LIMITS, type TaskProcessFact, type TurnTask } from "@ocw/contracts";
+import {
+  BOT_TASK_ACTIVE,
+  BOT_TASK_LIMITS,
+  isDirectKind,
+  type TaskProcessFact,
+  type TurnTask,
+} from "@ocw/contracts";
 import { botTaskProcesses, botTasks, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
@@ -40,9 +46,12 @@ const START_TRIGGERS: ReadonlySet<Trigger> = new Set<Trigger>([
 /** A person's own message (code review WR-04): the only other turn that may take control of their waiting task. */
 const PERSON_TRIGGERS: ReadonlySet<Trigger> = new Set<Trigger>(["mention", "reply_mode"]);
 
-/** The thread a task lives in: none in a direct conversation (`dm`, `group`), else the thread's root message. */
+/**
+ * The thread a task lives in: none in a direct conversation (`isDirectKind`: `dm`, `group`, and an agent chat, 07.23
+ * D-02: one task per chat, so separate chats run separate tasks), else the thread's root message.
+ */
 export function taskThreadKey(conversationKind: string, threadRootId: string | null): string | null {
-  return conversationKind === "dm" || conversationKind === "group" ? null : threadRootId;
+  return isDirectKind(conversationKind) ? null : threadRootId;
 }
 
 type TaskRow = typeof botTasks.$inferSelect;

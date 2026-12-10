@@ -194,6 +194,15 @@
 /apps/local-runtime/src/project-create.ts                   @VictorMinemu
 /apps/local-runtime/src/project-clone.ts                    @VictorMinemu
 /apps/local-runtime/src/projects-root.ts                    @VictorMinemu
+# Phase 07.23 (ADR-0059): agent chats: the owner-only chat service, the open route with its daily cap and taint, the
+# platform Stop and its refusals, origin names per viewer, and the desktop chat window that builds its own URL.
+/apps/api/src/modules/chat/agent-chats.ts                   @VictorMinemu
+/apps/api/src/modules/chat/origin.ts                        @VictorMinemu
+/apps/api/src/lib/origin-names.ts                           @VictorMinemu
+/apps/api/src/modules/agent-channel/chats-open.ts           @VictorMinemu
+/apps/api/src/modules/agent-channel/turn-stop.ts            @VictorMinemu
+/packages/contracts/src/conversation-kinds.ts               @VictorMinemu
+/apps/desktop/src/main/chat-window.ts                       @VictorMinemu
 
 # The guardrails themselves and the decisions they enforce.
 /.semgrep/                                         @VictorMinemu

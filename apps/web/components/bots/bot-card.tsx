@@ -52,8 +52,29 @@ export function OpenBotPageLink({ agent, className }: { agent: Agent; className?
   );
 }
 
-/** Opens (or creates) the caller's private chat with `agent` and navigates to it (SC2). */
+/**
+ * "Message" on a bot: a personal agent's chats live in the Agent section (07.23 UI-SPEC § 9.4), so it links to
+ * `/agent/<botId>`, which opens its newest chat; a team bot opens (or creates) the caller's DM with it (SC2).
+ */
 export function MessageBotButton({ agent, className }: { agent: Agent; className?: string }) {
+  if (agent.scope === "personal") {
+    return (
+      <Button
+        size="sm"
+        render={<Link href={`/agent/${agent.id}`} />}
+        data-testid="bot-message"
+        className={cn("relative z-10", className)}
+      >
+        <MessageSquare />
+        Message
+      </Button>
+    );
+  }
+  return <OpenDmButton agent={agent} className={className} />;
+}
+
+/** Opens (or creates) the caller's private chat with a team bot and navigates to it (SC2). */
+function OpenDmButton({ agent, className }: { agent: Agent; className?: string }) {
   const router = useRouter();
   const open = useOpenDm();
   return (

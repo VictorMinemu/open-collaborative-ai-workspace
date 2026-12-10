@@ -3,7 +3,7 @@
 import type { AiChatSummary } from "@ocw/contracts";
 import { Archive, Ellipsis, Sparkles, SquarePen } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { AiChatMenu, AiChatStandardItems, AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
 import { PersonalBotButton } from "@/components/bots/personal-bot-button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -14,11 +14,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useSheetSurface } from "@/components/work-zone/control-surface";
 import { shortAgo } from "@/components/work-zone/session-sidebar";
+import { useLongPress } from "@/hooks/use-long-press";
 import { groupAiChats } from "@/lib/ai-chat-groups";
 import { useAiChats, useSharedAiChats } from "@/lib/ai-chat-queries";
 import { errorMessage } from "@/lib/api";
 import { type BotDm, isBotDm, useDms } from "@/lib/chat-queries";
-import { withoutBotDms } from "@/lib/modules";
+import { withoutBotDms, withoutPersonalAgentDms } from "@/lib/modules";
 import { cn, formatDate } from "@/lib/utils";
 import { ConversationBadge } from "../conversation-badge";
 import { PrincipalAvatar } from "../principal-avatar";
@@ -38,7 +39,11 @@ export function AiChatsView() {
   const now = useMinuteClock();
   // Bots turned off for the member (07.3, D-05 (3)): no bot DMs and no way to the Bots page from here.
   const showBots = useModule("bots") !== "off";
-  const bots = withoutBotDms(dms.data?.dms ?? [], showBots).filter(isBotDm);
+  // A personal agent lives in the Agent section (07.23, D-01): the strip and the list show team bots only.
+  const bots = withoutPersonalAgentDms(withoutBotDms(dms.data?.dms ?? [], showBots)).filter(isBotDm);
+  const hasPersonal = (dms.data?.dms ?? []).some(
+    (d) => d.counterpart.kind === "agent" && d.counterpart.scope === "personal",
+  );
   const list = useMemo(() => (chats.data?.pages ?? []).flatMap((p) => p.chats), [chats.data]);
   const groups = useMemo(() => groupAiChats(list, now), [list, now]);
   const sharedQuery = useSharedAiChats();
@@ -82,9 +87,11 @@ export function AiChatsView() {
             icon={Sparkles}
             title="No AI chats yet"
             description={
-              showBots
-                ? "Start a private chat with an AI model, message a bot from the Bots page, or create your own personal bot."
-                : "Start a private chat with an AI model."
+              !showBots
+                ? "Start a private chat with an AI model."
+                : hasPersonal
+                  ? "Start a private chat with an AI model or message a bot from the Bots page."
+                  : "Start a private chat with an AI model, message a bot from the Bots page, or create your own personal bot."
             }
             className="min-h-full"
           >
@@ -92,7 +99,7 @@ export function AiChatsView() {
               <SquarePen />
               New chat
             </Link>
-            <PersonalBotButton variant="row" className="w-auto" />
+            {!hasPersonal ? <PersonalBotButton variant="row" className="w-auto" /> : null}
             {showBots ? (
               <Button variant="outline" render={<Link href="/bots" />}>
                 Browse bots
@@ -157,7 +164,7 @@ function ChatList({
 }: {
   archived: boolean;
   query: ReturnType<typeof useAiChats>;
-  groups: ReturnType<typeof groupAiChats>;
+  groups: ReturnType<typeof groupAiChats<AiChatSummary>>;
   now: number;
   empty: boolean;
 }) {
@@ -222,39 +229,6 @@ function ChatList({
       ) : null}
     </div>
   );
-}
-
-/** Press-and-hold on a phone opens the row's sheet (the click that follows is swallowed). */
-function useLongPress(enabled: boolean, onLongPress: () => void) {
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const fired = useRef(false);
-  const clear = () => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-  };
-  if (!enabled) return {};
-  return {
-    onPointerDown: (e: React.PointerEvent) => {
-      if (e.pointerType === "mouse") return;
-      fired.current = false;
-      clear();
-      timer.current = setTimeout(() => {
-        fired.current = true;
-        onLongPress();
-      }, 500);
-    },
-    onPointerUp: clear,
-    onPointerMove: clear,
-    onPointerCancel: clear,
-    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
-    onClickCapture: (e: React.MouseEvent) => {
-      if (fired.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        fired.current = false;
-      }
-    },
-  };
 }
 
 function AiChatRow({ chat, now }: { chat: AiChatSummary; now: number }) {
@@ -491,7 +465,7 @@ function BotsStrip({ bots }: { bots: BotDm[] }) {
   );
 }
 
-/** The bot DMs (Phase 4), unchanged: personal bot first, then by latest activity, as the sidebar orders them. */
+/** The team bots' DMs (Phase 4), by latest activity as the sidebar orders them; a personal agent is in the Agent section. */
 function BotsList({ dms, bots, now }: { dms: ReturnType<typeof useDms>; bots: BotDm[]; now: number }) {
   if (dms.isPending) {
     return (

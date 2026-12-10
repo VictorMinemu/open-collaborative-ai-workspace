@@ -4,6 +4,7 @@ import {
   type AgentCardNotice,
   type AutomationRunReason,
   type AutomationRunTrigger,
+  ORIGIN_DEFAULT_EMOJI,
   scheduleSummary,
 } from "@ocw/contracts";
 import { agents, automationRuns, automations, conversations, messages, orgMembers, type Tx } from "@ocw/db";
@@ -12,7 +13,7 @@ import type { Core } from "../../core";
 import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
 import { HttpError } from "../../lib/errors";
 import { runSentence } from "../agent-channel";
-import { createBoardCard, ensureAgentDm } from "../chat";
+import { createAgentChat, createBoardCard, ensureAgentDm } from "../chat";
 import { AuthzDeniedError, type PermissionService } from "../organization";
 import type { AutomationRow, RunRow } from "./actions";
 
@@ -21,8 +22,9 @@ import type { AutomationRow, RunRow } from "./actions";
  * platform-owned `automation` card posted by the bot for the run-as person under the key `run:<runId>` (so a retried
  * fire answers the same message, Pitfall 6, and 06's reply rule finds the run from it). Channel: a top-level card.
  * Thread: a reply in the chosen thread. DM: a message in the person's DM with the bot (created on the first run), the
- * bot's answer flat after it. Board: a 07.1 board card "{name} · {date}" in the chosen column, authored by the bot for
- * the person, with the run card as its first reply.
+ * bot's answer flat after it; for a personal agent's automation set to "a new chat each run" (07.23 D-03, D-15), the
+ * first message of a new agent chat opened for that run (`privateChatFor`). Board: a 07.1 board card "{name} · {date}"
+ * in the chosen column, authored by the bot for the person, with the run card as its first reply.
  *
  * Phase 07.17 (D-10, PD-06): a fan-out automation (channel or board) keeps its runs in one "{name} · Runs" thread at its
  * target instead: a platform-owned card posted top-level once (a board channel's Messages view shows it, no board card),
@@ -225,6 +227,49 @@ export async function runLogRoot(tx: Tx, deps: AnchorDeps, a: AutomationRow, run
 }
 
 /**
+ * Where a `dm` target delivers one run or one inbound item (07.23 D-03, D-15, D-16): the run-as person's DM with the bot
+ * (`dm_delivery = 'same'`, created on first use), or a new agent chat of the personal agent with its owner
+ * (`new_chat`) titled after the automation (title source `agent`), with the emoji of its trigger (`calendar` for a
+ * schedule, `bell` for a webhook or a mail), opened by the automation (origin `automation`, ref = its id). `openKey`
+ * makes it idempotent: a retried run or item finds the chat it opened (`open_key`, unique per agent). Runs in the
+ * run-as person's transaction (the fire and the inbound job), so the chat's owner is that person: `createAgentChat`
+ * refuses anyone else and anything but their own live personal agent (T-07.23-13-01). `tainted`: outside content opened
+ * it (a webhook or mail item, D-14).
+ */
+export async function privateChatFor(
+  tx: Tx,
+  deps: AnchorDeps,
+  a: AutomationRow,
+  open: { key: string; tainted: boolean },
+): Promise<string> {
+  const { core } = deps;
+  if (a.dmDelivery === "new_chat") {
+    const chat = await createAgentChat(
+      tx,
+      { audit: core.audit, realtime: core.realtime },
+      {
+        agentId: a.agentId,
+        ownerUserId: a.runAsUserId,
+        title: a.name,
+        titleSource: "agent",
+        emoji: a.triggerKind === "schedule" ? ORIGIN_DEFAULT_EMOJI.automation : ORIGIN_DEFAULT_EMOJI.notice,
+        originKind: "automation",
+        originRef: a.id,
+        openKey: open.key,
+        tainted: open.tainted,
+      },
+    );
+    return chat.conversationId;
+  }
+  const dm = await ensureAgentDm(
+    tx,
+    { audit: core.audit, realtime: core.realtime, perms: deps.perms },
+    { agentId: a.agentId, userId: a.runAsUserId },
+  );
+  return dm.conversationId;
+}
+
+/**
  * Posts (or, on a retry, finds) the run card where the automation delivers, in the fire transaction, as the bot for the
  * run-as person (chat decides the bot's own `channel.post` and agent ∩ person `channel.read` again). Idempotent per
  * run: the card's key is `run:<runId>` and a board run's card `board:run:<runId>`. Throws chat's refusal when the post
@@ -246,6 +291,8 @@ export async function postAnchor(
       body: card.summary,
       idempotencyKey: `run:${run.id}`,
       onBehalfOfUserId: a.runAsUserId,
+      // 07.23 (D-07): the run's card (the first message of a chat the run opened) says which automation posted it.
+      origin: { kind: "automation", refId: a.id, turnEventId: null },
       cardPlatformOwned: true,
       card: {
         kind: "automation",
@@ -282,15 +329,12 @@ export async function postAnchor(
 
   switch (a.targetKind) {
     case "dm": {
-      const dm = await ensureAgentDm(
-        tx,
-        { audit: core.audit, realtime: core.realtime, perms: deps.perms },
-        { agentId: a.agentId, userId: a.runAsUserId },
-      );
-      const posted = await post(dm.conversationId, null);
+      // The DM, or this run's own agent chat (open key = the run id, so a retried fire finds it).
+      const conversationId = await privateChatFor(tx, deps, a, { key: run.id, tainted: run.tainted });
+      const posted = await post(conversationId, null);
       return {
         anchorMessageId: posted.messageId,
-        conversationId: dm.conversationId,
+        conversationId,
         threadRootId: posted.messageId,
         delivery: "dm",
         boardCardMessageId: null,

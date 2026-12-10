@@ -89,7 +89,8 @@ type Totals = AiUsageReport["totals"];
 
 /**
  * The by-model row of each usage kind (P-16): chat answers keep the model's own row; titles, digests and Work Zone
- * session summaries each get theirs, so what they cost shows next to chat. Every kind adds to the totals.
+ * session summaries each get theirs, so what they cost shows next to chat. Every kind adds to the totals. Agent chat
+ * titles (`agent_chat_title`, 07.23-17) are titles too: `reportKind` folds them into the model's titles row.
  */
 const KIND_SUFFIX: Record<AiUsageKind, string> = {
   chat: "",
@@ -150,6 +151,8 @@ export async function usageReport(
   const to = utcDay(now);
   const from = utcDay(new Date(now.getTime() - (i.days - 1) * DAY_MS));
   const r = aiUsageRecords;
+  /** The report kind of a record: an agent chat's title (07.23-17, D-04) counts with the AI chat titles. */
+  const reportKind = sql<AiUsageKind>`case when ${r.kind} = 'agent_chat_title' then 'title' else ${r.kind} end`;
   const where: SQL[] = [
     eq(r.organizationId, tenantOf(tx).organizationId),
     gte(r.createdAt, `${from}T00:00:00.000Z`),
@@ -199,17 +202,18 @@ export async function usageReport(
     }));
   } else {
     const agg = await tx
-      // `work_zone` is filtered out above, so the column is narrowed to the AI chat kinds (KIND_SUFFIX stays exhaustive).
+      // `work_zone` is filtered out above and `agent_chat_title` folded into `title`, so the column is narrowed to the
+      // AI chat kinds (KIND_SUFFIX stays exhaustive).
       .select({
         backend: r.backend,
         provider: r.provider,
         modelId: r.modelId,
-        kind: sql<AiUsageKind>`${r.kind}`,
+        kind: reportKind,
         ...measures,
       })
       .from(r)
       .where(and(...where))
-      .groupBy(r.backend, r.provider, r.modelId, r.kind);
+      .groupBy(r.backend, r.provider, r.modelId, reportKind);
     rows = agg.map((a) => {
       const suffix = KIND_SUFFIX[a.kind];
       return {

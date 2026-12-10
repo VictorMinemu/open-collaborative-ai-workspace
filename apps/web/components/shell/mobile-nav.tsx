@@ -8,8 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { countLabel } from "@/lib/approval-queries";
 import { RailContent } from "./app-rail";
-import { activeItem, type NavItem } from "./nav";
+import { activeItem, isVisible, type NavItem } from "./nav";
 import { countedName, useNavCount } from "./nav-list";
+import { PinnedChatButton } from "./right-dock";
 import { UserMenu } from "./user-menu";
 import { OrgAvatar } from "./workspace-switcher";
 
@@ -29,7 +30,9 @@ export function MobileTopBar({
   onSlot: (el: HTMLElement | null) => void;
 }) {
   const pathname = usePathname();
-  const section = activeItem(pathname);
+  // The title names the section only when its entry shows for this member (07.23: Agent hides with no agents allowed).
+  const active = activeItem(pathname);
+  const section = active && isVisible(active, me) ? active : undefined;
   const close = () => onOpenChange(false);
   const palette = useSearchPalette();
 
@@ -65,6 +68,8 @@ export function MobileTopBar({
         )}
       </div>
 
+      {/* 07.23-30 (§ 7.8): with a chat pinned to the right, the button that opens it as a full-screen sheet. */}
+      <PinnedChatButton />
       <button
         type="button"
         data-testid="open-search"

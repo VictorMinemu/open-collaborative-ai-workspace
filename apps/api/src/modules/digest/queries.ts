@@ -1,4 +1,4 @@
-import type { Permission } from "@ocw/contracts";
+import { isDirectKind, type Permission } from "@ocw/contracts";
 import {
   conversations,
   messageCardFollows,
@@ -44,33 +44,35 @@ export interface DigestQueryDeps {
   access: ConversationAccess;
 }
 
-type ConvKind = "channel" | "dm" | "group" | "ai_chat";
-
-/** A message's in-app path (ids only, the web's permalink shapes). */
+/**
+ * A message's in-app path (ids only, the web's permalink shapes). Phase 07.23 (D-02, D-05): an agent chat opens in the
+ * Agent section (`/agent/c/<id>`, the route that knows only the conversation id), centred on the message.
+ */
 export function messageHref(
   conv: { id: string; kind: string },
   messageId: string,
   threadRootId: string | null,
 ): string {
   if (conv.kind === "ai_chat") return `/chat/ai/${conv.id}`;
+  if (conv.kind === "agent_chat") return `/agent/c/${conv.id}?m=${messageId}`;
   if (conv.kind !== "channel") return `/chat/dm/${conv.id}?m=${messageId}`;
   if (threadRootId && threadRootId !== messageId)
     return `/chat/${conv.id}?thread=${threadRootId}&m=${messageId}`;
   return `/chat/${conv.id}?m=${messageId}`;
 }
 
-/** Where a conversation is, in words (`#sales`, `a direct message`). */
-function placeOf(conv: { kind: string; name: string | null }): string {
-  switch (conv.kind as ConvKind) {
-    case "channel":
-      return conv.name ? `#${conv.name}` : "a channel";
-    case "ai_chat":
-      return "an AI chat";
-    case "group":
-      return "a group message";
-    default:
-      return "a direct message";
-  }
+/**
+ * Where a conversation is, in words (`#sales`, `a direct message`). Phase 07.23 (D-05, D-16): an agent chat is its
+ * owner's private chat with their bot, counted like the DM beside it (a direct kind); a kind that is neither a channel,
+ * an AI chat nor a direct kind is never called a direct message.
+ */
+export function placeOf(conv: { kind: string; name: string | null }): string {
+  if (conv.kind === "channel") return conv.name ? `#${conv.name}` : "a channel";
+  if (conv.kind === "ai_chat") return "an AI chat";
+  if (conv.kind === "group") return "a group message";
+  // A DM, and an agent chat (07.23 D-05).
+  if (isDirectKind(conv.kind)) return "a direct message";
+  return "a conversation";
 }
 
 const at = (v: string | Date) => new Date(v);

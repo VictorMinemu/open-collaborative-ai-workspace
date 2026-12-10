@@ -1,5 +1,12 @@
 // The confined tools' names and refusal codes come from the contracts' source (07.8-08: shared markers, never copied
 // strings). A relative import keeps this file free of package dependencies, so Playwright specs can load it too.
+import { createHash } from "node:crypto";
+import {
+  AgentChannelChatOpen,
+  AgentChatEmojiKey,
+  CHAT_OPEN_SENTENCES,
+  ChatOpenRefusal,
+} from "../../packages/contracts/src/agent-chats";
 import {
   BROWSER_TOOL_NAMES,
   BUILTIN_TOOLS,
@@ -51,6 +58,15 @@ import { SandboxRefusal } from "../../packages/contracts/src/sandbox";
  * HR tools (07.19-10, D-30, PD-18): `[[call ocw_hr_calc {"personId":"…"}]]` (and the other thirteen `ocw_hr_*`) posts
  * exactly the plugin's body (`eventId`, `agentId` and the tool's own fields; `change` and `propose` unchanged) to `POST
  * /agent-channel/v1/hr/<verb>` and relays the API's `text` verbatim; a refusal reads `refused (<code>)`.
+ *
+ * Agent section (07.23-31, D-02, D-03, D-09): an `agent_chat` mention is answered flat in that chat, like a DM;
+ * `[[call ocw_chat_open {"title":"…","emoji":"…","message":"…"}]]` posts exactly the plugin's body (`eventId`,
+ * `agentId`, a key bound to the title and message, `title`, the `emoji` only when it is a key of the list, `message`) to
+ * `POST /agent-channel/v1/chats/open` and reads `Opened chat «title».` or the contracts' refusal sentence; every typing
+ * post names its turn (`eventId`); with `autoDone` every answered turn reports `/turns/:eventId/done`, like the plugin
+ * since 07.23-06. A held turn (`holdAgents`) with `afterStop` types for its turn and, on `agent.turn_stop.v1`, tries one
+ * tool call and one post for it (the API must refuse both), records the answers (`stopProbes()`), types off and reports
+ * done `stopped`; without `afterStop` a stop of a held turn only reports done `stopped` (with `autoDone`).
  */
 
 export interface FakeCellEvent {
@@ -394,6 +410,20 @@ export interface FakeCellOptions {
   /** Never answer (nor report done) for these bot ids: their turns stay open (a Stop or timeout scenario). */
   holdAgents?: ReadonlySet<string>;
   /**
+   * 07.23-31 (D-09, the Stop backstop): a held mention turn (`holdAgents`) posts typing on for its turn, so a person
+   * sees it working and can stop it. On `agent.turn_stop.v1` for that turn the fake acts like a run that keeps going
+   * after the stop: one `POST /tool-calls` (`tool`, default the turn's first offered tool, else `web_search`) and one
+   * `POST /messages` (`text`) for the turn, both recorded with the API's answers in `stopProbes()`; then typing off and
+   * `/turns/:eventId/done` `stopped`. Each held turn is stopped once; a stop naming another bot or a turn the fake does
+   * not hold is ignored, like the plugin.
+   */
+  afterStop?: boolean | { tool?: string; text?: string };
+  /**
+   * 07.23-33: replies carry no turn suffixes (` [turn tools: …] [memory: …] [now: …]`, ` [attachments: …]`), so review
+   * screenshots show what a person would read. Off by default: every spec that reads the suffixes is unchanged.
+   */
+  bareReplies?: boolean;
+  /**
    * The `@handle` of a person by user id (07.16-21), for the Work Zone wake replies that mention the asker. The events
    * carry no person's handle (the roster names only bots'); a person the map does not name is mentioned by the
    * wake's decider of the same id, else by their display name.
@@ -436,6 +466,53 @@ export interface FakeCellOptions {
 /** 07.7: the consult tool (self-validated by `POST /consultations`, never `/tool-calls`). */
 export const CONSULT_TOOL = "ocw_consult_agent";
 const CONSULT_REPLY_EVENT = "agent.consult_reply.v1";
+
+/** 07.23 (D-09): a person stopped one running turn (`{ eventId, agentId }`, ids only). */
+export const TURN_STOP_EVENT = "agent.turn_stop.v1";
+
+/** The conversation kinds answered flat (apps/openclaw-channel's `DIRECT_KINDS` plus the AI chat): no thread root. */
+const FLAT_KINDS: ReadonlySet<string> = new Set(["dm", "agent_chat", "ai_chat"]);
+
+/** The keys `ocw_chat_open` takes from the model (the plugin's closed schema; the turn's ids and the key are added). */
+const CHAT_OPEN_KEYS: ReadonlySet<string> = new Set(["title", "emoji", "message"]);
+
+const normalizedForKey = (value: string) => value.normalize("NFC").replace(/\s+/gu, " ").trim().toLowerCase();
+
+/**
+ * The plugin's `chatOpenKey` (apps/openclaw-channel/src/chat-open-tool.ts): `c-` and 32 hex characters of the SHA-256
+ * of the title and the message (NFC, whitespace collapsed, case folded), so a repeated call carries the same key.
+ */
+export function chatOpenKey(title: string, message: string): string {
+  const digest = createHash("sha256")
+    .update(`${normalizedForKey(title)}\n${normalizedForKey(message)}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+  return `c-${digest}`;
+}
+
+/**
+ * The `/chats/open` body the plugin's `chatOpenOf` builds, or the local refusal code (nothing is sent): any other key is
+ * `extra_keys`; a title or message that is not a string, or is empty or too long after trimming, is `bad_params`; an
+ * emoji that is not a key of the list is left out.
+ */
+export function chatOpenBody(
+  m: { eventId: string; agent: { id: string } },
+  args: Record<string, unknown>,
+): { body: AgentChannelChatOpen } | { code: "extra_keys" | "bad_params" } {
+  if (Object.keys(args).some((k) => !CHAT_OPEN_KEYS.has(k))) return { code: "extra_keys" };
+  const title = typeof args.title === "string" ? args.title.trim() : "";
+  const message = typeof args.message === "string" ? args.message.trim() : "";
+  const emoji = AgentChatEmojiKey.safeParse(args.emoji);
+  const body = AgentChannelChatOpen.safeParse({
+    eventId: m.eventId,
+    agentId: m.agent.id,
+    key: chatOpenKey(title, message),
+    title,
+    ...(emoji.success ? { emoji: emoji.data } : {}),
+    message,
+  });
+  return body.success ? { body: body.data } : { code: "bad_params" };
+}
 
 /**
  * Appended to every simulated reply: ` [turn tools: <sorted turn.tools joined by commas> | none]`. Lets a
@@ -669,6 +746,17 @@ export const confinedRoute = (tool: SandboxTool | BrowserTool): string =>
 // biome-ignore lint/suspicious/noExplicitAny: loose JSON of the confined routes' answers, rendered field by field
 type Loose = Record<string, any>;
 
+/** How a turn ended, as `POST /turns/:eventId/done` reports it (`AgentChannelTurnDone`; `stopped` since 07.23). */
+export type TurnOutcome = "replied" | "failed" | "stopped";
+
+/** 07.23-31 (`afterStop`): what the API answered to a stopped turn's late tool call and late post. */
+export interface StopProbe {
+  eventId: string;
+  agentId: string;
+  toolCall: { tool: string; status: number; body: Loose | null };
+  post: { status: number; body: Loose | null };
+}
+
 /** One line per confined result, deterministic for specs (outputs trimmed, never an image's bytes). */
 function renderSandbox(tool: SandboxTool, b: Loose): string {
   switch (tool) {
@@ -857,15 +945,30 @@ export class FakeCellPlugin {
     return n;
   }
 
-  async reply(m: MentionPayload, text: string) {
-    // DMs and AI chats are flat (D-04, P-10): like apps/openclaw-channel, reply and type with no thread root.
-    const flat = m.conversation.kind === "dm" || m.conversation.kind === "ai_chat";
-    const threadRootMessageId = flat ? null : m.thread.rootMessageId;
-    await this.request("POST", "/typing", {
+  /**
+   * Where a turn's reply and typing go: DMs, agent chats and AI chats are flat (D-04, P-10, 07.23 D-02): like
+   * apps/openclaw-channel's mention mapper, no thread root.
+   */
+  private replyTarget(m: MentionPayload) {
+    return {
       agentId: m.agent.id,
       conversationId: m.conversation.id,
-      threadRootMessageId,
+      threadRootMessageId: FLAT_KINDS.has(m.conversation.kind) ? null : m.thread.rootMessageId,
+    };
+  }
+
+  /** A typing ping for the turn (07.23 R7: always with its `eventId`); `on: false` is the plugin's typing off. */
+  async typing(m: MentionPayload, on = true) {
+    return this.request("POST", "/typing", {
+      ...this.replyTarget(m),
+      eventId: m.eventId,
+      ...(on ? {} : { typing: false }),
     });
+  }
+
+  async reply(m: MentionPayload, text: string) {
+    const { threadRootMessageId } = this.replyTarget(m);
+    await this.typing(m);
     const res = await this.request<{ messageId: string; created: boolean }>("POST", "/messages", {
       agentId: m.agent.id,
       conversationId: m.conversation.id,
@@ -958,19 +1061,19 @@ export class FakeCellPlugin {
     });
   }
 
-  /** Every `POST /turns/:eventId/done` this fake cell sent (07.7 `autoDone`), with the status it got. */
+  /** Every `POST /turns/:eventId/done` this fake cell sent (07.7 `autoDone`, 07.23 `stopped`), with the status it got. */
   readonly doneReports: Array<{
     eventId: string;
     agentId: string;
-    outcome: "replied" | "failed";
+    outcome: TurnOutcome;
     status: number;
   }> = [];
 
   /**
-   * 07.7 (D-04, P-09): reports a chain turn as done, the real bridge's best-effort `finally` (a failure is recorded,
-   * never thrown).
+   * 07.7 (D-04, P-09): reports a turn as done, the real bridge's best-effort `finally` (a failure is recorded, never
+   * thrown). Since 07.23-06 the bridge reports every delivered turn, so `autoDone` does too (07.23-31).
    */
-  async turnDone(m: MentionPayload, outcome: "replied" | "failed"): Promise<void> {
+  async turnDone(m: MentionPayload, outcome: TurnOutcome): Promise<void> {
     let status = 0;
     try {
       status = (await this.request("POST", `/turns/${m.eventId}/done`, { agentId: m.agent.id, outcome }))
@@ -983,17 +1086,14 @@ export class FakeCellPlugin {
 
   /**
    * Answers one mention-like turn (a mention, or a consult reply when `directives` is false) and, with `autoDone`,
-   * reports a chain turn done after its reply, like apps/openclaw-channel's bridge (`mayBelongToChain`).
+   * reports it done after its reply, like apps/openclaw-channel's bridge (every delivered turn since 07.23-06). A held
+   * bot's turn is kept for a stop (`afterStop` types for it).
    */
-  private async answerTurn(m: MentionPayload, type: string, directives: boolean): Promise<void> {
-    if (this.opts.holdAgents?.has(m.agent.id)) return;
-    const tools = m.turn?.tools ?? [];
-    // The bridge's `reportsDone` (PD-17): a turn that can belong to a consult chain, or that was offered a task tool.
-    const doneTurn =
-      tools.includes(CONSULT_TOOL) ||
-      m.origin !== undefined ||
-      type === CONSULT_REPLY_EVENT ||
-      tools.some(isTaskTool);
+  private async answerTurn(m: MentionPayload, directives: boolean): Promise<void> {
+    if (this.opts.holdAgents?.has(m.agent.id)) {
+      await this.holdTurn(m);
+      return;
+    }
     let replied = false;
     try {
       const calls = [
@@ -1007,20 +1107,95 @@ export class FakeCellPlugin {
       // PD-10: a turn whose continue answered quiet posts nothing (only a platform-delivered turn can be quiet).
       if (this.taskOutcomes.get(m.eventId)?.quiet) return;
       const links = memberAccountLinks(m);
-      await this.reply(
-        m,
-        body +
-          (links.length > 0 ? `\n${links.join("\n")}` : "") +
-          turnToolsSuffix(m) +
-          turnContextSuffix(m) +
-          turnAttachmentsSuffix(m),
-      );
+      await this.reply(m, body + (links.length > 0 ? `\n${links.join("\n")}` : "") + this.suffixes(m, true));
       replied = true;
     } finally {
-      if (doneTurn && this.opts.autoDone) {
+      if (this.opts.autoDone) {
         await this.turnDone(m, replied || this.taskAnswered(m.eventId) ? "replied" : "failed");
       }
     }
+  }
+
+  /**
+   * Runs one answered turn that is not mention-like (a run, a wake, an item, a card decision) and, with `autoDone`,
+   * reports it done after: `replied` when `run` posted, else `failed` (the bridge's `finally`).
+   */
+  private async answerWithDone(m: MentionPayload, run: () => Promise<boolean>): Promise<void> {
+    if (this.opts.holdAgents?.has(m.agent.id)) {
+      // A held bot's turn stays open: whatever `run` does for it (nothing, for most kinds), it is never reported done.
+      await run();
+      return;
+    }
+    let replied = false;
+    try {
+      replied = await run();
+    } finally {
+      if (this.opts.autoDone) await this.turnDone(m, replied ? "replied" : "failed");
+    }
+  }
+
+  /**
+   * What follows every simulated reply: the turn tools, the turn context and (`attachments`, mention-like turns only) the
+   * turn's files; nothing with `bareReplies` (07.23-33).
+   */
+  private suffixes(m: MentionPayload, attachments = false): string {
+    if (this.opts.bareReplies) return "";
+    return turnToolsSuffix(m) + turnContextSuffix(m) + (attachments ? turnAttachmentsSuffix(m) : "");
+  }
+
+  /** The mention turns of held bots, by event id, until a stop ends them (07.23-31). */
+  private readonly heldTurns = new Map<string, MentionPayload>();
+
+  /** Every stopped held turn's probe (`afterStop`): what the API answered to its tool call and its post. */
+  private readonly probes: StopProbe[] = [];
+
+  /** The `afterStop` probes so far, in order (07.23-31). */
+  stopProbes(): StopProbe[] {
+    return [...this.probes];
+  }
+
+  /** A held bot's turn: kept for a stop; with `afterStop` it types for its turn, like a run that is working. */
+  private async holdTurn(m: MentionPayload): Promise<void> {
+    this.heldTurns.set(m.eventId, m);
+    if (this.opts.afterStop) await this.typing(m);
+  }
+
+  /**
+   * `agent.turn_stop.v1` (07.23 D-09): like the plugin, only a turn this cell runs (here: holds) for the named bot, and
+   * only once. With `afterStop` the turn behaves like a run that keeps going after the stop: one tool call and one post
+   * for it, both recorded; then typing off. With `afterStop` or `autoDone` it reports done `stopped`.
+   */
+  private async stopTurn(data: FakeCellEvent["data"]): Promise<void> {
+    const eventId = typeof data.eventId === "string" ? data.eventId : "";
+    const m = this.heldTurns.get(eventId);
+    if (!m || m.agent.id !== data.agentId) return;
+    this.heldTurns.delete(eventId);
+    const probe = this.opts.afterStop;
+    if (probe) {
+      const options = typeof probe === "object" ? probe : {};
+      const tool = options.tool ?? m.turn?.tools?.[0] ?? BUILTIN_TOOLS.webSearch;
+      const call = await this.request<Loose | null>("POST", "/tool-calls", {
+        eventId,
+        agentId: m.agent.id,
+        tool,
+        params: {},
+      });
+      const post = await this.request<Loose | null>("POST", "/messages", {
+        ...this.replyTarget(m),
+        inReplyToMessageId: m.message.id,
+        eventId,
+        text: options.text ?? "Still working after the stop.",
+        idempotencyKey: `evt:${eventId}:after-stop`,
+      });
+      this.probes.push({
+        eventId,
+        agentId: m.agent.id,
+        toolCall: { tool, status: call.status, body: call.body },
+        post: { status: post.status, body: post.body },
+      });
+      await this.typing(m, false);
+    }
+    if (probe || this.opts.autoDone) await this.turnDone(m, "stopped");
   }
 
   /** What each turn's task calls achieved, by event id (the plugin's `ActiveTurn.task`). */
@@ -1065,7 +1240,7 @@ export class FakeCellPlugin {
       lines = calls.length > 0 ? await this.simulateToolCalls(t, calls) : [];
       if (this.taskOutcomes.get(t.eventId)?.quiet) return;
       const body = lines.length > 0 ? lines.join("\n") : (this.opts.replyText ?? identityReply)(t);
-      await this.reply(t, body + turnToolsSuffix(t) + turnContextSuffix(t));
+      await this.reply(t, body + this.suffixes(t));
       replied = true;
     } finally {
       this.taskTurns.push({
@@ -1181,15 +1356,20 @@ export class FakeCellPlugin {
         await this.syncProfiles(this.opts.autoAck && this.snapshot ? this.snapshot : await this.fetchCell());
       }
       if (type === "agent.mention.v1" && this.opts.autoReply) {
-        await this.answerTurn(data as unknown as MentionPayload, type, true);
+        await this.answerTurn(data as unknown as MentionPayload, true);
       }
+      if (type === TURN_STOP_EVENT) await this.stopTurn(data);
       if (type === CONSULT_REPLY_EVENT && this.opts.autoReply) {
         // 07.7-06: the asking bot's return turn, in the hop's thread in reply to the answer (or the question). Answered
         // like a mention, except that the answer is another bot's text: its `[[call …]]` directives never run.
-        await this.answerTurn(data as unknown as ConsultReplyPayload, type, false);
+        await this.answerTurn(data as unknown as ConsultReplyPayload, false);
       }
       if (type === WORK_SESSION_EVENT && this.opts.autoReply) {
-        await this.answerWake(data as unknown as WorkSessionWakePayload);
+        const w = data as unknown as WorkSessionWakePayload;
+        await this.answerWithDone(w, async () => {
+          await this.answerWake(w);
+          return true;
+        });
       }
       if (type === TASK_EVENT && this.opts.autoReply) {
         await this.answerTask(data as unknown as TaskEventPayload);
@@ -1202,19 +1382,27 @@ export class FakeCellPlugin {
         const fanOut = (r.turn?.tools ?? []).includes(BUILTIN_TOOLS.conversationOpen)
           ? (this.opts.fanOutFor?.(r) ?? null)
           : null;
-        if (fanOut) {
-          await this.answerFanOutRun(r, fanOut);
-          return;
-        }
-        const calls = this.opts.toolCallsFor?.(r) ?? [];
-        const body =
-          calls.length > 0
-            ? (await this.simulateToolCalls(r, calls)).join("\n")
-            : (this.opts.replyText ?? identityReply)(r);
-        await this.replyToRun(r, body + turnToolsSuffix(r) + turnContextSuffix(r));
+        await this.answerWithDone(r, async () => {
+          if (fanOut) {
+            await this.answerFanOutRun(r, fanOut);
+            return true;
+          }
+          const calls = this.opts.toolCallsFor?.(r) ?? [];
+          const body =
+            calls.length > 0
+              ? (await this.simulateToolCalls(r, calls)).join("\n")
+              : (this.opts.replyText ?? identityReply)(r);
+          await this.replyToRun(r, body + this.suffixes(r));
+          return true;
+        });
+        if (fanOut) return;
       }
       if (type === AUTOMATION_ITEM_EVENT && this.opts.autoReply && this.opts.itemCallsFor) {
-        await this.answerItem(data as unknown as AutomationItemPayload);
+        const item = data as unknown as AutomationItemPayload;
+        await this.answerWithDone(item, async () => {
+          await this.answerItem(item);
+          return true;
+        });
       }
       if (type === "agent.card_action.v1" && this.opts.autoReply) {
         // An approved grant (07.5 D-02): call the granted tool once, with exactly the granted arguments.
@@ -1230,13 +1418,19 @@ export class FakeCellPlugin {
           } catch {
             /* the API sends canonical JSON; anything else re-runs with no arguments and is refused */
           }
-          const lines = await this.simulateToolCalls(a, [{ tool: grant.tool, args }]);
-          this.grantReruns.push({ eventId: a.eventId, tool: grant.tool, lines });
-          await this.reply(a, lines.join("\n") + turnToolsSuffix(a) + turnContextSuffix(a));
+          await this.answerWithDone(a, async () => {
+            const lines = await this.simulateToolCalls(a, [{ tool: grant.tool, args }]);
+            this.grantReruns.push({ eventId: a.eventId, tool: grant.tool, lines });
+            await this.reply(a, lines.join("\n") + this.suffixes(a));
+            return true;
+          });
         } else if (a.cardAction?.outcome === "denied" && this.opts.replyOnDenied) {
           const by = a.cardAction.decidedBy?.displayName ?? "an approver";
           const note = a.cardAction.note ? ` (“${a.cardAction.note}”)` : "";
-          await this.reply(a, `Card ${a.cardAction.title}: denied by ${by}${note}`);
+          await this.answerWithDone(a, async () => {
+            await this.reply(a, `Card ${a.cardAction?.title}: denied by ${by}${note}`);
+            return true;
+          });
         }
       }
       if (this.opts.pluginTools && (type === "plugin.install.v1" || type === "plugin.uninstall.v1")) {
@@ -1319,6 +1513,10 @@ export class FakeCellPlugin {
       }
       if (name === BUILTIN_TOOLS.attachmentRead) {
         lines.push(`Tool ${call.tool}: ${await this.attachmentRead(m, call.args)}`);
+        continue;
+      }
+      if (name === BUILTIN_TOOLS.chatOpen) {
+        lines.push(`Tool ${call.tool}: ${await this.chatOpen(m, call.args)}`);
         continue;
       }
       if (isSandboxTool(name)) {
@@ -1895,6 +2093,33 @@ export class FakeCellPlugin {
     status: number;
     body: Loose | null;
   }> = [];
+
+  /** Every `POST /chats/open` this cell made (07.23-31): the body sent exactly, the status and the answer. */
+  readonly chatOpenRequests: Array<{
+    eventId: string;
+    sent: AgentChannelChatOpen;
+    status: number;
+    body: Loose | null;
+  }> = [];
+
+  /**
+   * `ocw_chat_open` the way apps/openclaw-channel's chat-open-tool.ts sends it (07.23-14, D-03): `POST
+   * /agent-channel/v1/chats/open` with exactly the body of `chatOpenBody` (never a person or a conversation: the API
+   * takes the owner from the stored turn); a local refusal sends nothing. Answers `Opened chat «<title>».` (also for a
+   * chat this call opened before), the contracts' sentence for an in-band refusal (`CHAT_OPEN_SENTENCES`, never the
+   * API's text for a known code), else `refused (<code>)` (the error envelope's code, else the HTTP status).
+   */
+  async chatOpen(m: MentionPayload, args: Record<string, unknown>): Promise<string> {
+    const built = chatOpenBody(m, args);
+    if ("code" in built) return `refused (${built.code})`;
+    const res = await this.request<Loose | null>("POST", "/chats/open", built.body);
+    this.chatOpenRequests.push({ eventId: m.eventId, sent: built.body, status: res.status, body: res.body });
+    const b = res.body;
+    if (res.status === 200 && b?.ok === true) return `Opened chat «${built.body.title}».`;
+    const known = ChatOpenRefusal.safeParse(b?.code);
+    if (b?.ok === false && known.success) return CHAT_OPEN_SENTENCES[known.data];
+    return `refused (${b?.code ?? b?.error?.code ?? res.status})`;
+  }
 
   /** Every item turn this cell answered (07.17-18): its thread root, the item's title and the lines its calls made. */
   readonly itemTurns: Array<{ eventId: string; rootMessageId: string; title: string; lines: string[] }> = [];

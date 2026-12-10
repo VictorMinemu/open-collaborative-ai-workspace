@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  type AgentTurnStoppedEvent,
   type AgentTypingEvent,
   type Attachment,
   ChannelSummary,
@@ -34,7 +35,8 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useLiveActivity } from "@/components/browser/bot-activity";
+import { canStopTurn } from "@/components/agent/model";
+import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
 import { LiveChip } from "@/components/browser/live-chip";
 import { EmptyState } from "@/components/common/empty-state";
 import { PresenceStack, usePresentPeople } from "@/components/presence/presence-stack";
@@ -65,6 +67,7 @@ import {
   applyTurnActivity,
   bumpLatest,
   chatKeys,
+  finishTurnActivity,
   markConversationUnread,
   markRead,
   postMessage,
@@ -104,7 +107,7 @@ import { MoveChannelDialog } from "./move-channel-dialog";
 import { PinnedButton, PinnedSheet } from "./pinned-sheet";
 import { PrincipalAvatar } from "./principal-avatar";
 import { ThreadPanel } from "./thread-panel";
-import { TypingIndicator, useTypers } from "./typing";
+import { agentTyper, type Typer, TypingIndicator, useTypers } from "./typing";
 import { dirKey, useOrgDirectory } from "./use-chat-directory";
 import { useCentreOnce, usePermalinkWindow, useWindowPaging } from "./use-permalink-window";
 import { useReadCursor } from "./use-read-cursor";
@@ -193,7 +196,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
     [pins.data],
   );
   const directory = useOrgDirectory();
-  const { typers, touch, clear } = useTypers();
+  const { typers, touch, clear, stopTurn } = useTypers();
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [membersOpen, setMembersOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
@@ -284,8 +287,12 @@ export function ChannelView({ channelId }: { channelId: string }) {
         return;
       }
       if (frame.type === EphemeralTypes.agentTyping) {
-        const d = frame.data as AgentTypingEvent;
-        touch({ kind: "agent", id: d.agentId, name: d.displayName, threadRootId: d.threadRootId });
+        touch(agentTyper(frame.data as AgentTypingEvent));
+      } else if (frame.type === EphemeralTypes.agentTurnStopped) {
+        // 07.23 D-09: a stopped turn's typing and live activity go at once, for every reader.
+        const d = frame.data as AgentTurnStoppedEvent;
+        stopTurn(d.eventId);
+        finishTurnActivity(qc, channelId, d.eventId);
       } else if (frame.type === EphemeralTypes.userTyping) {
         const d = frame.data as UserTypingEvent;
         if (d.userId && d.userId !== me.id) {
@@ -646,6 +653,16 @@ export function ChannelView({ channelId }: { channelId: string }) {
   const memberHandles = new Set(memberList.map((m) => m.handle));
   const unitMentions = directory.units.filter((u) => !memberHandles.has(u.handle));
   const channelTypers = typers;
+  // § 8: Stop for the turn's starter and the channel's moderators, on the live row when one shows, else in the typing
+  // line (channel-level turns; a thread's turns are stopped from the thread). The server decides every press.
+  const liveRows = detached ? [] : live;
+  const liveStop = (row: LiveActivityRow) => canStopTurn(row, { meId: me.id, canModerate });
+  const typingStop = {
+    conversationId: channelId,
+    threadRootId: null,
+    canStop: (t: Typer) => canStopTurn(t, { meId: me.id, canModerate }),
+    onLiveRow: new Set(liveRows.map((r) => r.eventId)),
+  };
 
   const intro =
     shown && shown.nextBefore === null ? (
@@ -930,7 +947,8 @@ export function ChannelView({ channelId }: { channelId: string }) {
                         dividerAfterSeq={reading.dividerAfterSeq}
                         onMarkUnread={channel.isMember ? markUnreadFrom : undefined}
                         {...(editorFor ? { editorFor } : {})}
-                        live={detached ? [] : live}
+                        live={liveRows}
+                        liveStop={liveStop}
                       />
                       {loadingNewer ? (
                         <div className="flex justify-center py-3 text-muted-foreground">
@@ -943,7 +961,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
                 {detached ? <JumpToLatest newCount={win.newCount} onJump={jumpToLatest} /> : null}
               </div>
 
-              <TypingIndicator typers={channelTypers} inThreadHint />
+              <TypingIndicator typers={channelTypers} inThreadHint stop={typingStop} />
               <div className="shrink-0 px-4 pb-[max(env(safe-area-inset-bottom),12px)] sm:px-5">
                 {channel.archivedAt ? (
                   <div className="flex items-center gap-3 rounded-xl border bg-muted/40 px-4 py-3 text-muted-foreground text-sm">

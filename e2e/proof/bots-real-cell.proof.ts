@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { type APIRequestContext, type Browser, expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
-import { bothThemes, DUCKDUCKGO } from "../support/bot-tools";
+import { bothThemes, DUCKDUCKGO, openAgentSettings, openPersonalAgentChat } from "../support/bot-tools";
 import { ADMIN, shot } from "../tests/env";
 
 /**
@@ -101,8 +101,8 @@ async function askBot(page: Page, text: string, marker: string): Promise<string>
 }
 
 async function openBotSettings(page: Page) {
-  await page.getByTestId("bot-settings").click();
-  const sheet = page.getByTestId("bot-settings-sheet");
+  // 07.23: Agent settings in the agent chat menu, where the DM header's Bot settings button moved.
+  const sheet = await openAgentSettings(page);
   await expect(sheet.getByTestId("capabilities-panel")).toBeVisible();
   return sheet;
 }
@@ -128,8 +128,7 @@ const state: { samId: string; botId: string; dmId: string; installedAt: string; 
 
 async function samInDm(browser: Browser) {
   const sam = await openAs(browser, SAM, PROJECT);
-  await sam.page.goto(`${BASE_URL}/chat/dm/${state.dmId}`);
-  await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+  await openPersonalAgentChat(sam.page, state.botId, state.dmId);
   return sam;
 }
 
@@ -153,10 +152,12 @@ test("b. Sam creates his personal bot and it turns Ready through the real cell",
   await admin.dispose();
 
   const sam = await openAs(browser, SAM, PROJECT);
-  await sam.page.getByTestId("create-personal-bot").click();
-  await expect(sam.page).toHaveURL(/\/chat\/dm\/[0-9a-f-]{36}$/, { timeout: 30_000 });
-  state.dmId = sam.page.url().match(/\/chat\/dm\/([0-9a-f-]{36})/)?.[1] ?? "";
-  await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+  // 07.23: a personal agent is created and lives in the Agent section; its first chat is the private DM.
+  await sam.page.getByTestId("nav-agent").click();
+  await sam.page.getByTestId("agent-create").click();
+  await expect(sam.page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+  state.dmId = sam.page.url().match(/\/c\/([0-9a-f-]{36})$/)?.[1] ?? "";
+  await expect(sam.page.getByTestId("agent-chat-header")).toBeVisible();
 
   const samApi = await apiAs(SAM);
   const mine = async () => {

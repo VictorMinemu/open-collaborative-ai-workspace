@@ -2195,6 +2195,52 @@ Plans:
 
 Also merged outside the plan list: 07.22-01b (the Work Zone-off `work_project.create` backfill, `f0044000`) and the 07.22 fix-ups (plain words in the plugin and `/effort`, the per-line clone git gate after CVE-2026-111760, `b0f0fe56`; `07.22-fixups-SUMMARY.md`, `07.22-CLONE-GIT-VERSION.md`).
 
+### Phase 07.23: Agent section: a top-level Agent page for each person's personal bots with several chats (the agent opens a new chat per new task), auto titles with emoji, chat management, a persistent resizable right panel, origin chips on turns, agent switcher and Stop for bot turns (INSERTED)
+
+**Goal:** Each person's personal agent gets its own "Agent" section (IDEM-like): several chats per agent, the agent opens a new titled chat for new work, chats are managed like an inbox, any chat can be pinned to a persistent resizable right panel or its own window, bot messages show where they came from, and any running bot turn can really be stopped. Wave 1, group 1 of the "Agentes OCW" report (A1, A2, A3, A5, A6, A9, A12, B2); context in `07.23-CONTEXT.md`.
+**Requirements**: AGS-01, AGS-02, AGS-03, AGS-04, AGS-05, AGS-06, AGS-07, AGS-08
+**Depends on:** Phase 07.22
+**Plans:** 36 plans (9 waves; the group stops for the owner's review after plan 36, nothing merged)
+
+Plans:
+
+- [x] 07.23-01-PLAN.md — W1: contracts: kind predicates (`CONVERSATION_KIND_TRAITS`, `agent_chat`), agent chat DTOs, 24-emoji list, 8 colours, origin, personal agents, chat-open schemas, realtime events (evidence: `07.23-01-SUMMARY.md`, merged in wave 1)
+- [x] 07.23-02-PLAN.md — W1: Agent Channel contracts: `agent.turn_stop.v1`, typing `eventId`, done `stopped`, `ocw_chat_open` name/flags, `dmDelivery`, `agent_chat_opened` notification (evidence: `07.23-02-SUMMARY.md`, merged in wave 1)
+- [x] 07.23-03-PLAN.md — W1: the one migration (`agent_chats`, pin, colour, turn origin/stop, message origin, `dm_delivery`, widened checks, DM backfill), owner backstops + member guard, [BLOCKING] ephemeral apply + upgrade path (evidence: `07.23-03-SUMMARY.md`, merged in wave 1)
+- [x] 07.23-04-PLAN.md — W1: desktop "Open in a window": checked IPC, main builds the same-origin URL, one window per chat (evidence: `07.23-04-SUMMARY.md`, merged in wave 1)
+- [x] 07.23-05-PLAN.md — W2: TRACER: create an agent chat and deliver it exactly like the DM (API → agent-channel → plugin session per chat), owner-only on every chat route (evidence: `07.23-05-SUMMARY.md`, merged `3f4c425f`)
+- [x] 07.23-06-PLAN.md — W2: plugin Stop: per-turn AbortController, fast-path stop frame, stopped never failed, done for every turn, typing `eventId` (evidence: `07.23-06-SUMMARY.md`, merged `6cd4f2d3`)
+- [x] 07.23-07-PLAN.md — W3: kind sweep: long tasks per chat, Work Zone wakes, shared memory (DM parity) (evidence: `07.23-07-SUMMARY.md`, merged `718d7cd0`)
+- [x] 07.23-08-PLAN.md — W3: kind sweep: notifications, attachments, digest, message/card actions, pins, saves (evidence: `07.23-08-SUMMARY.md`, merged `0ef96289`)
+- [x] 07.23-09-PLAN.md — W3: kind sweep: live turns, cards, connectors/HTTP keys, approvals, sandbox and browser (evidence: `07.23-09-SUMMARY.md`, merged `abf538dc`)
+- [x] 07.23-10-PLAN.md — W3: agent chat list API (DM first chat, pinned, pages, unread, running), rename/emoji/pin/archive, mark all read, done for every turn (evidence: `07.23-10-SUMMARY.md`, merged `68c70d4d`)
+- [x] 07.23-11-PLAN.md — W3: personal agents API + `/me.personalAgents`, colour on DTOs and updates, bot delete/disable keep agent chats (evidence: `07.23-11-SUMMARY.md`, merged `59ce1556`)
+- [x] 07.23-12-PLAN.md — W4: search over agent chats (titles, content, archived) and the ⌘K overview section (evidence: `07.23-12-SUMMARY.md`, merged `b69fe1f5`)
+- [x] 07.23-13-PLAN.md — W3: automations "A new chat each run" (`dm_delivery`), default for new personal automations, inbound/escalation/approval sweep (evidence: `07.23-13-SUMMARY.md`, merged `d39ae92f`)
+- [x] 07.23-14-PLAN.md — W3: plugin `ocw_chat_open` tool (thin caller, guard, registration) (evidence: `07.23-14-SUMMARY.md`, merged `93126e2d`)
+- [x] 07.23-15-PLAN.md — W8: the kind-switch guard test with a reasoned allowlist (D-16) (evidence: `07.23-15-SUMMARY.md`, merged `1aa59e686`)
+- [x] 07.23-16-PLAN.md — W4: origin per turn and per bot message (every trigger, run anchors) (evidence: `07.23-16-SUMMARY.md`, merged `75b232ac`)
+- [x] 07.23-17-PLAN.md — W4: automatic title + emoji after the first exchange via `runOneShot`, metered to the owner, owner wins (evidence: `07.23-17-SUMMARY.md`, merged `28548dab`)
+- [x] 07.23-18-PLAN.md — W4: WEB TRACER: nav entry, `/agent` routes, section layout and states, `PrivateBotChatView`, New chat, query layer, first e2e (evidence: `07.23-18-SUMMARY.md`, merged `ce62c01a`)
+- [x] 07.23-19-PLAN.md — W5: Stop API: route, who may stop, `stopped_at` refusals in claim/liveTurn/findTurn, typing/activity cleared, task/chain stopped, audit (evidence: `07.23-19-SUMMARY.md`, merged `b79f4dfd0`)
+- [x] 07.23-20-PLAN.md — W5: origin names per viewer through the owning modules (`core.originNames`), `GET /origins` (evidence: `07.23-20-SUMMARY.md`, merged `6c3fbf28c`)
+- [x] 07.23-21-PLAN.md — W5: web chat list: pinned, date groups, dots, times, paging, live, fixed-entries slot (evidence: `07.23-21-SUMMARY.md`, merged `3872ccc2a`)
+- [x] 07.23-22-PLAN.md — W5: web agent colours (tokens, contrast test), switcher, colour field, mark all as read (evidence: `07.23-22-SUMMARY.md`, merged `0cc37c82f`)
+- [x] 07.23-23-PLAN.md — W5: web chat header: inline rename, emoji picker, chat menu, intro/archived/agent-off states (evidence: `07.23-23-SUMMARY.md`, merged `6fc4e4ec3`)
+- [x] 07.23-24-PLAN.md — W5: web automation delivery choice and "Message" → Agent section (evidence: `07.23-24-SUMMARY.md`, merged `839262aa`)
+- [x] 07.23-25-PLAN.md — W5: web Chat section moves: sidebar and `/chat/ai` filters, old DM URL and permalink redirects, shared long-press (evidence: `07.23-25-SUMMARY.md`, merged `e694b86bc`)
+- [x] 07.23-26-PLAN.md — W6: `ocw_chat_open` API: owner turns, 20/day under lock, idempotent, taint carried, audited, opened-chat notification (evidence: `07.23-26-SUMMARY.md`, merged `cce0e9c9c`)
+- [x] 07.23-27-PLAN.md — W7: Stop route enumeration over every eventId cell route + direct-reader fixes (evidence: `07.23-27-SUMMARY.md`, merged `35591b406`)
+- [x] 07.23-28-PLAN.md — W6: web row menu, long-press, inline rename and emoji from the row (evidence: `07.23-28-SUMMARY.md`, merged `d34134b4c`)
+- [x] 07.23-29-PLAN.md — W6: web search (list + ⌘K) and opened-chat notification titles/targets (evidence: `07.23-29-SUMMARY.md`, merged `a236dbafc`)
+- [x] 07.23-30-PLAN.md — W6: web right dock (push/overlay/collapsed/sheet, keyboard resize, thread-panel collapse) and window mode (evidence: `07.23-30-SUMMARY.md`, merged `09951f393`)
+- [x] 07.23-31-PLAN.md — W7: e2e fake cell (agent chats, chat-open directive, typing `eventId`, after-stop probe) + cell-proof Stop case (evidence: `07.23-31-SUMMARY.md`, merged `5d3337c73`)
+- [x] 07.23-32-PLAN.md — W7: web Stop everywhere a turn runs + origin chips (evidence: `07.23-32-SUMMARY.md`, merged `79765d513`)
+- [x] 07.23-33-PLAN.md — W8: e2e `agent-section.spec` with `0723-*` screenshots (390/1440, both themes, axe) (evidence: `07.23-33-SUMMARY.md`, merged `640ac93a4`)
+- [x] 07.23-34-PLAN.md — W8: e2e `agent-dock.spec`: dock, window, Stop in a channel, screenshots (evidence: `07.23-34-SUMMARY.md`, merged `5c212df98`)
+- [x] 07.23-35-PLAN.md — W8: e2e regression: personal-bot journeys through the Agent section, untouched suites green (evidence: `07.23-35-SUMMARY.md`, merged `06faff01d`)
+- [x] 07.23-36-PLAN.md — W9: ADR-0059, AGENTS.md row, STATUS, CODEOWNERS, local gate + real-cell Stop proof, then STOP for the owner's review (evidence: `07.23-36-SUMMARY.md`, merged `a30bce090`)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed

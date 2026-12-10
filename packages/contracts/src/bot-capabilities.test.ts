@@ -17,6 +17,8 @@ import {
   CellAgent,
   CellConfigChangedEvent,
   CellSnapshot,
+  CHAT_OPEN_FLAGS,
+  CHAT_OPEN_TOOL_DESCRIPTION,
   CONFINED_TOOL_FLAGS,
   CONVERSATION_OPEN_FLAGS,
   DANGEROUS_TOOL_NAMES,
@@ -1000,6 +1002,46 @@ describe("the fan-out open tool (07.17 D-02, PD-07)", () => {
       ...turn,
       tools: [...turn.tools, BUILTIN_TOOLS.conversationOpen],
       toolFlags: { ...turn.toolFlags, [BUILTIN_TOOLS.conversationOpen]: CONVERSATION_OPEN_FLAGS },
+    };
+    expect(TurnContext.parse(offered)).toEqual(offered);
+  });
+});
+
+describe("the chat open tool (07.23 D-03, D-12)", () => {
+  it("is a built-in, side-effecting, never untrusted output, named once", () => {
+    expect(BUILTIN_TOOLS.chatOpen).toBe("ocw_chat_open");
+    expect(CHAT_OPEN_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    expect(names.filter((n) => n === "ocw_chat_open")).toHaveLength(1);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it("is never approvable and never a dangerous name, on either host", () => {
+    const name = BUILTIN_TOOLS.chatOpen;
+    expect(isApprovableTool(name)).toBe(false);
+    expect(isApprovableTool(name.toUpperCase())).toBe(false);
+    expect(ToolPattern.safeParse(name).success).toBe(false);
+    expect(isDangerousToolName(name)).toBe(false);
+    expect(isDangerousToolName(name, "sandbox")).toBe(false);
+  });
+
+  it("tells the model it opens a new chat with its owner and posts the first message, for new work only", () => {
+    expect(CHAT_OPEN_TOOL_DESCRIPTION).toBe(
+      "Open a new chat with your owner for a new piece of work: give it a short title, optionally an emoji key, and the first message. Returns the chat id. Use it for new work, not to continue this chat.",
+    );
+    expect(CHAT_OPEN_TOOL_DESCRIPTION).not.toMatch(/[{}]/);
+  });
+
+  it("does not shrink any bot's catalog: the platform reserve and the caps are unchanged", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(27);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(101);
+  });
+
+  it("a turn can offer it with its flags", () => {
+    const offered = {
+      ...turn,
+      tools: [...turn.tools, BUILTIN_TOOLS.chatOpen],
+      toolFlags: { ...turn.toolFlags, [BUILTIN_TOOLS.chatOpen]: CHAT_OPEN_FLAGS },
     };
     expect(TurnContext.parse(offered)).toEqual(offered);
   });

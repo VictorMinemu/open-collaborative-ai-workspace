@@ -13,6 +13,8 @@ import {
   EphemeralTypes,
   EventTypes,
   IdParams,
+  isFlatKind,
+  isPrivateBotChat,
   MAX_GROUP_PARTICIPANTS,
   MarkReadRequest,
   MarkUnreadRequest,
@@ -53,6 +55,8 @@ import {
   createPermissionService,
 } from "../organization";
 import { createConversationAccess } from "./access";
+import { type PostHumanMessageIn, registerAgentChatRoutes } from "./agent-chat-routes";
+import { touchAgentChat } from "./agent-chats";
 import { type AfterHumanPost, registerBoardRoutes } from "./board/routes";
 import { registerRecordTemplateRoutes } from "./board/templates";
 import { registerCardActionRoutes } from "./card-actions";
@@ -68,6 +72,7 @@ import { dmAgentOf, ensureDm, ensureGroup, ensureHumanDm, listDms } from "./dm";
 import { claimMentionAll, isOwnRetry } from "./mention-all";
 import { resolveMentions, unitMentionGate } from "./mentions";
 import { type MessageActionsContext, registerMessageActionRoutes } from "./message-actions";
+import { registerOriginRoutes, taskOriginNames, withOrigin } from "./origin";
 import { registerPinRoutes } from "./pins";
 import { registerReactionRoutes } from "./reactions";
 import { replyModeCandidates } from "./reply-mode";
@@ -109,6 +114,24 @@ import { registerChatTestRoutes } from "./test-routes";
 import { registerThreadRoutes } from "./threads";
 
 export { type ConversationAccess, createConversationAccess } from "./access";
+/** Phase 07.23 (R3): the chat list's row builder (unread, pinned, running), for search (plan 12). */
+export { agentChatSummaries } from "./agent-chat-list";
+/** Phase 07.23 (D-05, R15): the caller's own personal agent or 404, for the per-agent chat search (plan 12). */
+export { ownPersonalAgent } from "./agent-chat-routes";
+/**
+ * Phase 07.23 (D-02, D-03, D-15): agent chats through the chat module's public interface — automations (plan 13) and
+ * `ocw_chat_open` (plan 26) create them, the agent module (plan 11) and the list (plan 10) read their unread counts.
+ */
+export {
+  type AgentChatRow,
+  agentChatOf,
+  agentChatSummary,
+  announceAgentChat,
+  type CreateAgentChatInput,
+  createAgentChat,
+  touchAgentChat,
+  unreadAgentChatCounts,
+} from "./agent-chats";
 /** Board channels (Phase 07.1): the route guards and the board service, for 07.1-05/06/07/10. */
 export { readableBoard, writableBoard } from "./board/access";
 export {
@@ -149,6 +172,7 @@ export {
   setAgentDmsArchived,
 } from "./dm";
 export { resolveMentions } from "./mentions";
+export { BOT_TURN_KINDS } from "./readable-kinds";
 export { REPLY_MODE_PER_MINUTE, replyModeCandidates } from "./reply-mode";
 export { conversationRefs } from "./saves";
 /**
@@ -187,13 +211,13 @@ const zoneOf = (author: { clientTimeZone?: string }) =>
 
 /**
  * Conversation kinds served by the message routes, read markers, the `conv:` topic and bot replies (D-03,
- * D-06: group DMs).
+ * D-06: group DMs; Phase 07.23 D-02: agent chats, read by their owner alone like a bot DM).
  */
-const MESSAGE_KINDS = ["channel", "dm", "group"] as const;
+const MESSAGE_KINDS = ["channel", "dm", "group", "agent_chat"] as const;
 /** Kinds a bot reply may land in (P-10): the message kinds plus AI chats whose owner added the persona. */
 const AGENT_POST_KINDS = [...MESSAGE_KINDS, "ai_chat"] as const;
 /** Kinds whose `conv:<id>` stream a reader may subscribe to: the message kinds plus AI chats (P-03, owner only). */
-const CONV_TOPIC_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
+const CONV_TOPIC_KINDS = ["channel", "dm", "group", "ai_chat", "agent_chat"] as const;
 
 /**
  * The unit a channel is placed in (create or move, CHAT-02, T-04-08-01): it must exist in the tenant (another
@@ -219,15 +243,18 @@ async function placeableUnit(
   return u;
 }
 
-/** The kind of a conversation served by the message routes (they only load MESSAGE_KINDS). */
-const messageKindOf = (conv: ConversationRow): (typeof MESSAGE_KINDS)[number] =>
-  conv.kind === "dm" || conv.kind === "group" ? conv.kind : "channel";
+/**
+ * The kind observers (notifications, CHAT-08) see for a conversation served by the message routes (they only load
+ * MESSAGE_KINDS). Phase 07.23 (D-02): an agent chat is a person's private chat with their bot, so it is a `dm` to them.
+ */
+const messageKindOf = (conv: ConversationRow): "channel" | "dm" | "group" =>
+  conv.kind === "group" ? "group" : isPrivateBotChat(conv.kind) ? "dm" : "channel";
 
 /**
- * Flat conversations: no threads, bot replies at the top level. Direct conversations (1:1 and group, D-04, D-06) and
- * AI chats (P-10; the generic message routes never load them).
+ * Flat conversations: no threads, bot replies at the top level. Direct conversations (1:1 and group, D-04, D-06), AI
+ * chats (P-10; the generic message routes never load them) and agent chats (07.23 D-02): `isFlatKind`.
  */
-const isDirect = (kind: string) => kind === "dm" || kind === "group" || kind === "ai_chat";
+const isDirect = isFlatKind;
 
 /** The `conv:` copy of `conversation.updated` when a channel moved to another unit (PATCH /channels/:id). */
 const ChannelMovedPayload = z.object({ conversationId: z.string(), unitId: z.string().nullable() });
@@ -572,11 +599,68 @@ export function createChatModule(core: Core): ApiModule {
       mentionAll,
       threadRootId: result.root?.id ?? null,
     });
-    if (conv.kind === "dm") await dispatchDmMessage(tx, dir, conv, result, author);
-    else if (conv.kind === "group") await dispatchGroupMentions(tx, dir, conv, result, author);
+    // Phase 07.23 (D-02): a person's private chat with their bot — the DM or one of its agent chats — is delivered
+    // exactly like the DM, and the chat's row (the DM's first-chat row included) records the activity.
+    if (isPrivateBotChat(conv.kind)) {
+      await dispatchDmMessage(tx, dir, conv, result, author);
+      await touchAgentChat(tx, deps, { conversationId: conv.id, by: "user", messageId: result.row.id });
+    } else if (conv.kind === "group") await dispatchGroupMentions(tx, dir, conv, result, author);
     else if ((await dispatchAgentMentions(tx, dir, result, author)).length === 0) {
       await dispatchReplyMode(tx, dir, conv, result, author);
     }
+  };
+
+  /**
+   * A person's post in a conversation the caller already proved readable (`readableChannel`): the post right, the flat
+   * rule, files, `@channel`, the message itself and its side effects (`afterHumanPost`). The body of
+   * `POST /conversations/:id/messages`, shared with the agent chat create route (07.23 D-02: a chat is created by its
+   * first message, which is posted exactly like any later one).
+   */
+  const postHumanMessageIn: PostHumanMessageIn = async (req, tx, conv, facts, body) => {
+    const auth = authOf(req);
+    if (conv.archivedAt) throw gone("This conversation is archived", "channel_archived");
+    await perms.assertCan(req, tx, "channel.post", channelResource(facts));
+    if (isDirect(conv.kind) && body.threadRootId) {
+      throw badRequest("Direct conversations have no threads", "dm_is_flat");
+    }
+    // Files (CHAT-12) need object storage; without it nothing is linkable, so say why (P-10).
+    if (body.attachmentIds?.length && !storageConfigured) {
+      throw new HttpError(503, "attachments_disabled", "File attachments are not configured");
+    }
+    // @channel / @here (CHAT-08, Pitfall 6, P-11): channels only, deny-able, one per channel per minute.
+    const mentionAll = conv.kind === "channel" ? mentionAllOf(body.body) : null;
+    if (mentionAll) {
+      await perms.assertCan(req, tx, "channel.mention_all", channelResource(facts));
+      const retry =
+        body.clientMessageId !== undefined && (await isOwnRetry(tx, auth.userId, body.clientMessageId));
+      if (!retry) await claimMentionAll(core, conv.id);
+    }
+    const dir = await loadDirectory(tx);
+    // Phase 07.17 (PD-13): `@team` resolves on channel posts only, for units the author may read.
+    const unitOpts = await unitMentionGate(tx, perms, {
+      body: body.body,
+      dir,
+      conversationKind: conv.kind,
+      humanUserId: auth.userId,
+      agentAuthor: false,
+    });
+    const result = await postMessage(tx, deps, dir, {
+      conv,
+      author: { kind: "user", id: auth.userId },
+      body: body.body,
+      mentions: resolveMentions(body.body, dir, unitOpts),
+      threadRootId: body.threadRootId,
+      clientMessageId: body.clientMessageId,
+      clientKind: auth.clientKind,
+      sessionId: auth.sessionId,
+      attachmentIds: body.attachmentIds,
+    });
+    if (result.created) {
+      // The zone only travels with this message's deliveries (turn context); it is never stored.
+      const author = { id: auth.userId, clientTimeZone: body.clientTimeZone };
+      await afterHumanPost(tx, conv, dir, result, author, mentionAll);
+    }
+    return result.message;
   };
 
   /**
@@ -643,8 +727,27 @@ export function createChatModule(core: Core): ApiModule {
       card: input.card,
       cardPlatformOwned: input.cardPlatformOwned === true,
       onInserted: input.onInserted,
+      // 07.23 (D-07, R8): the origin of the turn the post answers (or a platform post's own), stored once on the new
+      // row together with the turn's event id; an idempotent retry keeps the stored row as it was.
+      ...(input.origin
+        ? {
+            origin: {
+              kind: input.origin.kind,
+              refId: input.origin.refId,
+              turnEventId: input.origin.turnEventId,
+            },
+          }
+        : {}),
     });
     if (result.created) {
+      // Phase 07.23 (D-02): the agent's post moves its chat's activity (and brings an archived chat back).
+      if (isPrivateBotChat(conv.kind)) {
+        await touchAgentChat(
+          tx,
+          { ...deps, chatEvents: core.chatEvents },
+          { conversationId: conv.id, by: "agent", messageId: result.row.id },
+        );
+      }
       // Observers (notifications) in the same transaction; a bot is never a recipient, only an actor.
       await core.chatEvents.messagePosted(tx, {
         conv: {
@@ -765,12 +868,19 @@ export function createChatModule(core: Core): ApiModule {
     if (bot.status === "disabled") throw badRequest("This bot is disabled", "agent_disabled");
   }
 
-  core.chatAgent.provideAgentTyping(async (ctx: TenantCtx, agentId, conversationId, threadRootId) => {
+  core.chatAgent.provideAgentTyping(async (ctx: TenantCtx, agentId, conversationId, threadRootId, turn) => {
     const data = await core.db.withTenant(ctx, async (tx): Promise<AgentTypingEvent | null> => {
       const dir = await loadDirectory(tx);
       const agent = dir.agents.get(agentId);
       if (!agent) return null;
-      return { agentId, displayName: agent.displayName, avatarUrl: agent.avatarUrl, threadRootId };
+      return {
+        agentId,
+        displayName: agent.displayName,
+        avatarUrl: agent.avatarUrl,
+        threadRootId,
+        // 07.23 (D-09, R7): the running turn and who started it (ids only), when the Agent Channel named it.
+        ...(turn ? { eventId: turn.eventId, requesterUserId: turn.requesterUserId } : {}),
+      };
     });
     if (data)
       await core.realtime.publishEphemeral(convTopic(conversationId), EphemeralTypes.agentTyping, data);
@@ -781,6 +891,8 @@ export function createChatModule(core: Core): ApiModule {
     register(app) {
       const requireUser = core.identity.requireUser;
       const tags = ["chat"];
+      // 07.23-20 (D-07, R8): a long task's origin chip is named for readers of the task's conversation.
+      core.originNames?.register("task", taskOriginNames(core));
 
       // ---------------------------------------------------------------- channels
       app.get(
@@ -1117,14 +1229,21 @@ export function createChatModule(core: Core): ApiModule {
               const anchor = target.threadId ? await getMessage(tx, target.threadId) : target;
               if (!anchor || anchor.conversationId !== conv.id) throw notFound("Message not found");
               const page = await listMessagesAround(tx, conv.id, dir, anchor, q.limit, me);
-              return { ...page, threadRootId: target.threadId ? anchor.id : null, lastSeq };
+              // 07.23-20 (D-07, R8): origin names for this viewer, REST only.
+              const named = await withOrigin(tx, core, me, page.messages);
+              return { ...page, messages: named, threadRootId: target.threadId ? anchor.id : null, lastSeq };
             }
             if (q.after !== undefined) {
               const page = await listMessagesAfter(tx, conv.id, dir, q.after, q.limit, me);
-              return { ...page, nextBefore: null, lastSeq };
+              return {
+                ...page,
+                messages: await withOrigin(tx, core, me, page.messages),
+                nextBefore: null,
+                lastSeq,
+              };
             }
             const page = await listMessages(tx, conv.id, dir, q, me);
-            return { ...page, lastSeq };
+            return { ...page, messages: await withOrigin(tx, core, me, page.messages), lastSeq };
           }),
       );
 
@@ -1137,57 +1256,13 @@ export function createChatModule(core: Core): ApiModule {
         },
         async (req) =>
           core.db.withTenant(tenant(req), async (tx) => {
-            const auth = authOf(req);
             const { conv, facts } = await readableChannel(
               req,
               tx,
               await getConversation(tx, req.params.id, MESSAGE_KINDS),
               "Conversation not found",
             );
-            if (conv.archivedAt) throw gone("This conversation is archived", "channel_archived");
-            await perms.assertCan(req, tx, "channel.post", channelResource(facts));
-            if (isDirect(conv.kind) && req.body.threadRootId) {
-              throw badRequest("Direct conversations have no threads", "dm_is_flat");
-            }
-            // Files (CHAT-12) need object storage; without it nothing is linkable, so say why (P-10).
-            if (req.body.attachmentIds?.length && !storageConfigured) {
-              throw new HttpError(503, "attachments_disabled", "File attachments are not configured");
-            }
-            // @channel / @here (CHAT-08, Pitfall 6, P-11): channels only, deny-able, one per channel per minute.
-            const mentionAll = conv.kind === "channel" ? mentionAllOf(req.body.body) : null;
-            if (mentionAll) {
-              await perms.assertCan(req, tx, "channel.mention_all", channelResource(facts));
-              const retry =
-                req.body.clientMessageId !== undefined &&
-                (await isOwnRetry(tx, auth.userId, req.body.clientMessageId));
-              if (!retry) await claimMentionAll(core, conv.id);
-            }
-            const dir = await loadDirectory(tx);
-            // Phase 07.17 (PD-13): `@team` resolves on channel posts only, for units the author may read.
-            const unitOpts = await unitMentionGate(tx, perms, {
-              body: req.body.body,
-              dir,
-              conversationKind: conv.kind,
-              humanUserId: auth.userId,
-              agentAuthor: false,
-            });
-            const result = await postMessage(tx, deps, dir, {
-              conv,
-              author: { kind: "user", id: auth.userId },
-              body: req.body.body,
-              mentions: resolveMentions(req.body.body, dir, unitOpts),
-              threadRootId: req.body.threadRootId,
-              clientMessageId: req.body.clientMessageId,
-              clientKind: auth.clientKind,
-              sessionId: auth.sessionId,
-              attachmentIds: req.body.attachmentIds,
-            });
-            if (result.created) {
-              // The zone only travels with this message's deliveries (turn context); it is never stored.
-              const author = { id: auth.userId, clientTimeZone: req.body.clientTimeZone };
-              await afterHumanPost(tx, conv, dir, result, author, mentionAll);
-            }
-            return result.message;
+            return postHumanMessageIn(req, tx, conv, facts, req.body);
           }),
       );
 
@@ -1355,10 +1430,17 @@ export function createChatModule(core: Core): ApiModule {
               const a = authorOf(dir, r.authorKind, r.authorId);
               everyone.set(`${a.kind}:${a.id}`, a);
             }
-            const [root, ...replies] = await hydrateViewer(
+            const me = authOf(req).userId;
+            // 07.23-20 (D-07, R8): origin names for this viewer, REST only.
+            const [root, ...replies] = await withOrigin(
               tx,
-              [toMessage(thread.root, dir, participants), ...thread.replies.map((r) => toMessage(r, dir))],
-              authOf(req).userId,
+              core,
+              me,
+              await hydrateViewer(
+                tx,
+                [toMessage(thread.root, dir, participants), ...thread.replies.map((r) => toMessage(r, dir))],
+                me,
+              ),
             );
             return {
               root: root ?? toMessage(thread.root, dir, participants),
@@ -1385,6 +1467,10 @@ export function createChatModule(core: Core): ApiModule {
       registerBoardRoutes(app, { ...routeCtx, afterHumanPost });
       // ---------------------------------------------------------------- record templates (Phase 07.1, BOARD-06)
       registerRecordTemplateRoutes(app, routeCtx);
+      // ---------------------------------------------------------------- agent chats (Phase 07.23, D-02)
+      registerAgentChatRoutes(app, { ...routeCtx, postHumanMessageIn, moveReadCursor });
+      // ---------------------------------------------------------------- origin chip names (07.23-20, R8)
+      registerOriginRoutes(app, { core, access });
 
       if (core.env.NODE_ENV === "test") registerChatTestRoutes(app, core);
     },

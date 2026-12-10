@@ -4,6 +4,7 @@ import type { ObjectStorage } from "../artifact";
 import { createConversationAccess } from "../chat";
 import type { ModelGateway } from "../model-gateway";
 import { createPermissionService } from "../organization";
+import { registerAgentChatTitles } from "./agent-chat-titles";
 import { registerGenerationRoutes } from "./generations";
 import { registerGrantRoutes } from "./grants";
 import { registerMemberRoutes, registerPersonaActivity } from "./members";
@@ -17,6 +18,12 @@ import { createGenerationSweeper } from "./sweeper";
 import { createTitler } from "./titles";
 import { registerUsageRoutes } from "./usage-routes";
 
+/** Phase 07.23 (D-04): agent chat titles and emoji after the first exchange (the module registers the titler). */
+export {
+  type AgentChatTitleOutcome,
+  parseAgentChatTitle,
+  titleAgentChat,
+} from "./agent-chat-titles";
 export {
   AI_IMAGE_ORIGINAL_MAX_BYTES,
   aiAttachmentKind,
@@ -41,7 +48,7 @@ export { loadPreferences, registerPreferenceRoutes } from "./prefs";
 export { type AfterFinalize, createRunLoop, type RunLoop } from "./run-loop";
 export { registerShareRoutes, snapshotOf } from "./shares";
 export { createGenerationSweeper, type GenerationSweeper } from "./sweeper";
-export { createTitler, heuristicTitle, pickTitleModel, type Titler } from "./titles";
+export { createTitler, heuristicTitle, pickTitleModel, summaryModelFor, type Titler } from "./titles";
 export { toolStates, webAllowed } from "./tools-state";
 export { backendClassOf, type ReportedUsage, recordStandaloneUsage } from "./usage";
 export { searxngWebSearchTool } from "./web-tools";
@@ -58,6 +65,11 @@ export function createAiChatModule(
     if (!done.firstAnswer) return;
     const { organizationId, afterCommit } = tenantOf(tx);
     afterCommit(() => titler.schedule(organizationId, done.chatId, done.generation.id));
+  });
+  // Agent chat titles (07.23-17, D-04): a person's new chat with their agent is named after its first exchange.
+  const agentChatTitler = registerAgentChatTitles(core, {
+    gateway: deps.gateway,
+    timeoutMs: core.env.OCW_AI_TITLE_TIMEOUT_MS,
   });
   // Shared chats (06-06, P-08): whatever ended the answer, the next queued turn starts in the same finalize.
   registerQueue({ core, gateway: deps.gateway, runLoop });
@@ -96,6 +108,7 @@ export function createAiChatModule(
       await unsubscribeAbort?.();
       await runLoop.shutdown();
       await titler.close();
+      await agentChatTitler.close();
     },
   };
 }

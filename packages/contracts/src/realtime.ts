@@ -231,6 +231,17 @@ export const EventTypes = {
    * duration): their clock changed, so each of their devices refetches `GET /hr/clock`.
    */
   hrClockUpdated: "hr.clock_updated",
+  // Phase 07.23 (D-05, D-09). Ids only (Pitfall 10).
+  /**
+   * Durable on `user:<owner>`: one of the owner's agent chats changed (created, renamed, emoji, pin, archive, read,
+   * running); the client refetches the list and `me.personalAgents` (AgentChatUpdatedEvent).
+   */
+  agentChatUpdated: "agent_chat.updated",
+  /**
+   * On `conv:<id>`: a bot turn was stopped, so clients clear its typing and activity at once (AgentTurnStoppedEvent).
+   * Sent ephemeral (the same name is `EphemeralTypes.agentTurnStopped`).
+   */
+  agentTurnStopped: "agent.turn_stopped",
 } as const;
 
 export const MemberUpdatedPayload = z.object({ userId: z.uuid(), changed: z.array(z.string()) });
@@ -270,4 +281,6 @@ export const EphemeralTypes = {
    * message list carry the final `activity`), so it reaches only the topic's authorized subscribers.
    */
   turnActivity: "turn.activity",
+  /** On `conv:<id>` (07.23 D-09): a bot turn was stopped (`AgentTurnStoppedEvent`, ids only). */
+  agentTurnStopped: EventTypes.agentTurnStopped,
 } as const;

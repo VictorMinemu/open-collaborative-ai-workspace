@@ -1,6 +1,7 @@
 import {
   detectSensitive,
   hasBlockingFinding,
+  isPrivateBotChat,
   MAX_TOOL_CALLS_PER_TURN,
   MEMORY_LIMITS,
   MEMORY_ROOT_FILE,
@@ -163,8 +164,9 @@ export async function prescanProposal(
 }
 
 /**
- * Whether the turn's conversation is a one-person DM with `userId` (a `dm` whose only human member is them): the only
- * place personal-like memory is used by an agent (ADR-0023 decision 4). A proposal into it anywhere else would show its
+ * Whether the turn's conversation is a one-person DM with `userId` (a private bot chat, `isPrivateBotChat`: a `dm` or,
+ * 07.23 D-02, an agent chat, whose only human member is them): the only place personal-like memory is used by an agent
+ * (ADR-0023 decision 4). A proposal into it anywhere else would show its
  * excerpt to the conversation's other readers on the card.
  */
 async function oneHumanDm(tx: Tx, conversationId: string, userId: string): Promise<boolean> {
@@ -173,7 +175,7 @@ async function oneHumanDm(tx: Tx, conversationId: string, userId: string): Promi
     .from(conversations)
     .where(eq(conversations.id, conversationId))
     .limit(1);
-  if (conv?.kind !== "dm") return false;
+  if (!conv || !isPrivateBotChat(conv.kind)) return false;
   const humans = await tx
     .select({ id: conversationMembers.memberId })
     .from(conversationMembers)
@@ -254,13 +256,26 @@ export async function createMemoryProposal(
       if (input.baseVersion !== existing.version) return refuse("version_conflict");
     }
 
-    // Count the call (never past the turn's cap) and read the taint in one statement. A tainted turn may propose.
+    // Count the call (never past the turn's cap) and read the taint in one statement. A tainted turn may propose; a
+    // stopped one (07.23 D-09) may not: the Agent Channel refused it already, and a Stop racing the call is seen here.
     const [counted] = await tx
       .update(agentTurns)
       .set({ toolCalls: sql`${agentTurns.toolCalls} + 1` })
-      .where(and(eq(agentTurns.eventId, turn.eventId), lt(agentTurns.toolCalls, MAX_TOOL_CALLS_PER_TURN)))
+      .where(
+        and(
+          eq(agentTurns.eventId, turn.eventId),
+          isNull(agentTurns.stoppedAt),
+          lt(agentTurns.toolCalls, MAX_TOOL_CALLS_PER_TURN),
+        ),
+      )
       .returning({ tainted: agentTurns.tainted });
-    if (!counted) return refuse("cap_reached");
+    if (!counted) {
+      const [after] = await tx
+        .select({ stoppedAt: agentTurns.stoppedAt })
+        .from(agentTurns)
+        .where(eq(agentTurns.eventId, turn.eventId));
+      return refuse(after?.stoppedAt ? "unknown_turn" : "cap_reached");
+    }
 
     // Pending proposals per (agent, human), serialised so the cap is exact.
     await tx.execute(

@@ -331,7 +331,7 @@ describe("code review WR-01: a turn whose model already ran is never dispatched 
 });
 
 describe("done reporting and replies for turns offered task tools (07.17.1.1.2 PD-17, P5)", () => {
-  it("a person's mention listing ocw_task_start reports done; one without task tools outside any chain does not", async () => {
+  it("a person's mention listing ocw_task_start reports done; from 07.23 (R7) so does one without task tools outside any chain", async () => {
     const b = await bridge();
     port.script.push(
       { texts: ["Starting: I will read it in batches."], task: outcome({ started: true, continued: true }) },
@@ -346,6 +346,7 @@ describe("done reporting and replies for turns offered task tools (07.17.1.1.2 P
     ]);
     expect(api.turnsDone).toEqual([
       { eventId: "evt-mention-1", agentId: GERTRU.id, outcome: "replied", status: 204 },
+      { eventId: "evt-mention-2", agentId: GERTRU.id, outcome: "replied", status: 204 },
     ]);
   });
 
@@ -379,6 +380,10 @@ describe("done reporting and replies for turns offered task tools (07.17.1.1.2 P
     await b2.handleFrame({ seq: 1, type: "agent.mention.v1", data: mentionEvent(1, []) });
     await b2.handleFrame({ seq: 2, type: "agent.mention.v1", data: mentionEvent(2, []) });
     expect(api.messages.map((m) => m.text)).toEqual([FAILURE_REPLY, "Hi."]);
-    expect(api.turnsDone).toEqual([]);
+    // 07.23 (R7): every turn reports done, an older port's included.
+    expect(api.turnsDone.map((d) => [d.eventId, d.outcome])).toEqual([
+      ["evt-mention-1", "failed"],
+      ["evt-mention-2", "replied"],
+    ]);
   });
 });

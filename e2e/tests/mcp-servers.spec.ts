@@ -14,6 +14,8 @@ import {
   freshPersonalBot,
   freshTeamBot,
   NOTES,
+  openAgentSettings,
+  openPersonalAgentChat,
   openTeamBotSheet,
   PLUGIN_TOOLS,
 } from "../support/bot-tools";
@@ -262,10 +264,9 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
 
     // ---- Sam's personal bot: Docs is listed but off for personal bots
     const personal = await freshPersonalBot(SAM, samId);
-    await sam.page.goto(`${BASE_URL}/chat/dm/${personal.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
-    await sam.page.getByTestId("bot-settings").click();
-    let mine = sam.page.getByTestId("bot-settings-sheet").getByTestId("tools-section");
+    // 07.23: the personal bot lives in the Agent section; Bot settings is the chat menu's Agent settings.
+    await openPersonalAgentChat(sam.page, personal.id, personal.dmId);
+    let mine = (await openAgentSettings(sam.page)).getByTestId("tools-section");
     let myEcho = mine.locator(`[data-testid="tool-row"][data-tool="${echo}"]`);
     await expect(myEcho.getByTestId("tool-switch")).toBeDisabled();
     await expect(
@@ -283,9 +284,8 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
 
     // ---- Sam enables echo himself and uses it in his DM
     await sam.page.reload();
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
-    await sam.page.getByTestId("bot-settings").click();
-    mine = sam.page.getByTestId("bot-settings-sheet").getByTestId("tools-section");
+    await expect(sam.page.getByTestId("agent-chat-header")).toBeVisible();
+    mine = (await openAgentSettings(sam.page)).getByTestId("tools-section");
     myEcho = mine.locator(`[data-testid="tool-row"][data-tool="${echo}"]`);
     // Docs is allowed now; the notes plugin is still off for personal bots.
     await expect(

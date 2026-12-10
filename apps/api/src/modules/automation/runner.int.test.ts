@@ -696,7 +696,12 @@ describe("every target lands where the UI-SPEC shows it (P-08, R2)", () => {
   it("Víctor's personal bot works the same: its runs land in his DM with it", async () => {
     const personal = (await ok(s.victor.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>)).agent
       .id as string;
-    const automationId = await createAutomation({ agentId: personal, target: { kind: "dm" } });
+    // 07.23 (D-15): "Always the same chat"; a new chat each run is new-chat-delivery.int.test.ts.
+    const automationId = await createAutomation({
+      agentId: personal,
+      target: { kind: "dm" },
+      dmDelivery: "same",
+    });
     const runId = await runNow(automationId);
     expect(await drain()).toBe(1);
     const dms = await dmsWith(s.victorId, personal);

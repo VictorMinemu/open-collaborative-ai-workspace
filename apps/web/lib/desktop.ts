@@ -51,7 +51,16 @@ export interface OcwDesktopApi {
   chatgptLoopbackPrepare?(): Promise<DesktopChatgptLoopbackPrepared>;
   chatgptLoopbackAwait?(flowToken: string, authorizeUrl: string): Promise<DesktopChatgptLoopbackResult>;
   chatgptLoopbackCancel?(flowToken: string): Promise<void>;
+  /**
+   * 07.23 (D-18): opens an agent chat in its own window, or focuses the one already open. Only the id crosses; the main
+   * process validates it and builds the same-origin URL. Optional: desktop builds before 07.23 lack it (the web then
+   * opens a popup).
+   */
+  openChatWindow?(conversationId: string): Promise<DesktopOpenChatWindowResult>;
 }
+
+/** Mirrors apps/desktop/src/shared/ipc.ts `OpenChatWindowResult`. */
+export type DesktopOpenChatWindowResult = { ok: true; focused: boolean } | { ok: false; reason: "no_server" };
 
 declare global {
   interface Window {

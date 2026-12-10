@@ -6,11 +6,13 @@ import {
   type ChannelUnit,
   type ConversationNotifyLevel,
   EventTypes,
+  isDirectKind,
   MENTION_KINDS,
   type Message,
   type MessageAuthor,
   type MessageMention,
   type ThreadUpdatedEvent,
+  type TurnOriginKind,
   UNREAD_CAP,
   type Visibility,
 } from "@ocw/contracts";
@@ -77,12 +79,12 @@ export async function getChannel(tx: Tx, id: string): Promise<ConversationRow | 
 /**
  * A conversation of one of `kinds` (D-03: message routes, read markers, the `conv:` topic and the agent reply
  * path accept `channel | dm`; `/channels/*` routes stay channel-only through `getChannel`; the `conv:` topic and
- * the ai-chat module also pass `ai_chat`, P-03).
+ * the ai-chat module also pass `ai_chat`, P-03; Phase 07.23 adds `agent_chat` where the caller asks for it, D-02).
  */
 export async function getConversation(
   tx: Tx,
   id: string,
-  kinds: ReadonlyArray<"channel" | "dm" | "group" | "ai_chat">,
+  kinds: ReadonlyArray<"channel" | "dm" | "group" | "ai_chat" | "agent_chat">,
 ): Promise<ConversationRow | null> {
   const [row] = await tx
     .select()
@@ -457,11 +459,14 @@ export async function channelFacts(
       ? { aiAccess: await aiAccessOf(tx, member.id, channel.id) }
       : {}),
     // Group DMs are direct conversations too: fixed membership, never moderated (D-01, D-06; state dm). An AI chat
-    // is private to its owner (state ai_chat, P-03).
+    // is private to its owner (state ai_chat, P-03). Phase 07.23 (D-02): an agent chat is a direct conversation decided
+    // exactly like the DM (state dm: `DM_FIXED`, no `message.delete_any` moderation).
     kind:
-      channel.kind === "dm" || channel.kind === "group" || channel.kind === "ai_chat"
+      channel.kind === "group" || channel.kind === "ai_chat"
         ? channel.kind
-        : "channel",
+        : isDirectKind(channel.kind)
+          ? "dm"
+          : "channel",
     // Unit-scoped rules apply to the unit's channels (CHAT-02, principle 6).
     unitPath: channel.kind === "channel" ? await unitPathOf(tx, channel.unitId) : [],
   };
@@ -724,6 +729,9 @@ export function toMessage(row: MessageRow, dir: Directory, replyParticipants?: M
     editedAt: isoOrNull(row.editedAt),
     deletedAt: isoOrNull(row.deletedAt),
     ...(replyParticipants ? { replyParticipants } : {}),
+    // 07.23 (D-07, R8, Pitfall 10): a bot message's origin, viewer-agnostic (kind and id only, never a name), so it is
+    // the same on REST and on realtime frames. People's messages and rows stored before 07.23 have none.
+    ...(row.originKind ? { origin: { kind: row.originKind, refId: row.originRef } } : {}),
   };
 }
 
@@ -932,6 +940,11 @@ export interface PostInput {
    * that turn), so the event carries both. Not called on an idempotent retry.
    */
   onInserted?: ((tx: Tx, messageId: string) => Promise<void>) | undefined;
+  /**
+   * Phase 07.23 (D-07, R8; agents only): what made the bot post this message, written once on the new row
+   * (`origin_kind`, `origin_ref`, `turn_event_id`) and carried by `message.created` as `{ kind, refId }`.
+   */
+  origin?: { kind: TurnOriginKind; refId: string | null; turnEventId: string | null } | undefined;
 }
 
 export interface PostResult {
@@ -1003,6 +1016,13 @@ export async function postMessage(
       clientKind: input.clientKind,
       sessionId: input.sessionId ?? null,
       clientMessageId: input.clientMessageId ?? null,
+      ...(input.origin
+        ? {
+            originKind: input.origin.kind,
+            originRef: input.origin.refId,
+            turnEventId: input.origin.turnEventId,
+          }
+        : {}),
     })
     .returning();
   if (!row) throw new Error("message insert returned no row");

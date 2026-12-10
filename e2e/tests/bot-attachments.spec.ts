@@ -1,7 +1,13 @@
 import { type APIRequestContext, expect, type Locator, type Page, request, test } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
-import { bothThemes, cellToken, freshPersonalBot, freshTeamBot } from "../support/bot-tools";
+import {
+  bothThemes,
+  cellToken,
+  freshPersonalBot,
+  freshTeamBot,
+  openPersonalAgentChat,
+} from "../support/bot-tools";
 import { ALEX, freshChannel, postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
 import { dropFiles, type FileSpec, mockup } from "../support/files";
@@ -246,8 +252,7 @@ test("a member attaches an image and a PDF in their personal bot's DM and the bo
   const from = cell.attachmentRequests.length;
   const s = await openAs(browser, SAM, project);
   try {
-    await s.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(s.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(s.page, bot.id, bot.dmId);
     const clip = s.page.getByTestId("attach-button");
     await expect(clip).toBeVisible();
     await expect(clip).toBeEnabled();
@@ -280,7 +285,7 @@ test("a member attaches an image and a PDF in their personal bot's DM and the bo
     await bothThemes(s.page, `bot-dm-attachment-reply-${size}`);
     for (const theme of ["light", "dark"] as const) {
       await s.page.emulateMedia({ colorScheme: theme });
-      await expectNoSeriousA11y(s.page, '[data-testid="dm-view"]');
+      await expectNoSeriousA11y(s.page, '[data-testid="agent-section"]');
       await expectNoSidewaysScroll(s.page, `bot DM ${theme}`);
     }
     await s.page.emulateMedia({ colorScheme: "light" });
@@ -299,7 +304,7 @@ test("a long file name truncates in the tray and on the sent card without wideni
   const bot = await personalBot();
   const s = await openAs(browser, SAM, project);
   try {
-    await s.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
+    await openPersonalAgentChat(s.page, bot.id, bot.dmId);
     await addFiles(s.page, [{ ...INVOICE, name: LONG_NAME }], mobile);
     await expectReady(s.page, 1);
     const chip = s.page.getByTestId("attachment-item").first();
@@ -360,7 +365,7 @@ test("a files-only message (no text) in a bot DM sends and is answered (E2)", as
   const bot = await personalBot();
   const s = await openAs(browser, SAM, project);
   try {
-    await s.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
+    await openPersonalAgentChat(s.page, bot.id, bot.dmId);
     await addFiles(s.page, [csv("notes.csv", "day,item\nmon,coffee\n")], mobile);
     await expectReady(s.page, 1);
     await expect(s.page.getByTestId("composer")).toHaveValue("");
@@ -521,7 +526,7 @@ test("a CSV attached in a personal bot's DM is copied into its sandbox and read 
   await enableBotSandbox(samApi, bot.id, { sandbox: true });
   const s = await openAs(browser, SAM, project);
   try {
-    await s.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
+    await openPersonalAgentChat(s.page, bot.id, bot.dmId);
     await addFiles(s.page, [csv("numbers.csv", "a,b\n1,2\n")], mobile);
     await expectReady(s.page, 1);
     await sendInDm(

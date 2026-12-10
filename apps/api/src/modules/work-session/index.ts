@@ -17,7 +17,7 @@ import { registerBotProfileRoutes } from "./bot-profile";
 import { type BotReadParams, readBotWorkSession } from "./bot-read";
 import { type BotSessions, createBotSessions } from "./bot-sessions";
 import type { CloneLookup } from "./clone-url";
-import { sessionFacts } from "./facts";
+import { sessionFacts, sessionOriginNames } from "./facts";
 import { registerFileTransferRoutes } from "./file-transfer-routes";
 import { loadWorkZonePolicy, serverFileMaxBytes } from "./policy";
 import { registerWorkZonePreferenceRoutes } from "./preferences";
@@ -329,6 +329,8 @@ export function createWorkSessionModule(
     register(app) {
       registerWorkSessionRoutes(app, core, hub, service);
       registerProjectRoutes(app, core, perms);
+      // 07.23-20 (D-07, R8): a Work Zone origin chip is named only for viewers who may read the session.
+      core.originNames?.register("work_session", sessionOriginNames(perms));
       // 07.22 (D-07): `POST /work-projects/creations`, a creation's state, and where the viewer may create.
       // 07.22-12 (D-21, Pitfall 1): a creation its device never answered ends `expired` at its expiry, its command
       // closed. Registered with the routes (once per app), not when a module object is built.

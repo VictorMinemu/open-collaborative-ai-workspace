@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   BUILTIN_TOOLS,
   detectSensitive,
+  isPrivateBotChat,
   MAX_TOOL_CALLS_PER_TURN,
   MEMORY_LIMITS,
   MEMORY_ROOT_FILE,
@@ -10,7 +11,7 @@ import {
   type TurnMemoryFile,
 } from "@ocw/contracts";
 import { agentTurns, type Tx, withSavepoint } from "@ocw/db";
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 // Types only: the memory service is injected (memory → agent → chat → bot-capabilities would be a runtime cycle).
@@ -266,7 +267,8 @@ export async function loadTurnMemory(
 
 /**
  * Saves a note for the human of the delivered turn `eventId`. Checks, in order: the turn exists and belongs to this bot
- * (`unknown_turn`), it is a DM (`dm_only`), the turn offered the tool (`not_in_turn`), memory is still effective now
+ * (`unknown_turn`), it is the person's private chat with the bot (`isPrivateBotChat`: the DM or, 07.23 D-02, an agent
+ * chat; else `dm_only`), the turn offered the tool (`not_in_turn`), memory is still effective now
  * (`memory_off`), the note holds no secret (rejected, never stored), then ONE conditional UPDATE of the turn counts the
  * call unless the turn is tainted (`tainted`) or at its tool cap (`cap_reached`). Saves of one owner are serialised
  * (advisory lock), so the dedupe is exact. The note is appended as `- <note>` to the human's private `MEMORY.md` by the
@@ -284,7 +286,7 @@ export async function saveMemory(
   const chars = p.text.trim().length;
   const [turn] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, p.eventId));
 
-  const deny = async (reason: MemoryRefusal | "secret_detected") => {
+  const deny = async (reason: MemoryRefusal | "secret_detected" | "turn_stopped") => {
     const known = turn && turn.agentId === p.agentId;
     await core.audit.record(tx, {
       action: "agent.memory_saved",
@@ -306,7 +308,13 @@ export async function saveMemory(
 
   // Unknown (or another organization's: RLS hides it) or another bot's delivery.
   if (!turn || turn.agentId !== p.agentId) return refuse("unknown_turn");
-  if (turn.conversationKind !== "dm") return refuse("dm_only");
+  // 07.23 (D-09): a turn a person stopped is no longer live; it answers like an unknown one, audited `turn_stopped`.
+  const stopped = async (): Promise<SaveMemoryResult> => {
+    await deny("turn_stopped");
+    return { refused: "unknown_turn" };
+  };
+  if (turn.stoppedAt) return stopped();
+  if (!isPrivateBotChat(turn.conversationKind)) return refuse("dm_only");
   if (!turn.tools.includes(BUILTIN_TOOLS.memorySave)) return refuse("not_in_turn");
   const now = await currentTurnTools(
     tx,
@@ -329,6 +337,8 @@ export async function saveMemory(
     .where(
       and(
         eq(agentTurns.eventId, turn.eventId),
+        // 07.23 (D-09): a Stop that committed since the read above is seen here.
+        isNull(agentTurns.stoppedAt),
         eq(agentTurns.tainted, false),
         // 07.16 D-20: after a Work Zone session's output was read, the turn writes no memory (as the claim refuses).
         eq(agentTurns.sessionOutputRead, false),
@@ -338,9 +348,14 @@ export async function saveMemory(
     .returning({ eventId: agentTurns.eventId });
   if (counted.length === 0) {
     const [after] = await tx
-      .select({ tainted: agentTurns.tainted, sessionOutputRead: agentTurns.sessionOutputRead })
+      .select({
+        tainted: agentTurns.tainted,
+        sessionOutputRead: agentTurns.sessionOutputRead,
+        stoppedAt: agentTurns.stoppedAt,
+      })
       .from(agentTurns)
       .where(eq(agentTurns.eventId, turn.eventId));
+    if (after?.stoppedAt) return stopped();
     return refuse(after?.tainted || after?.sessionOutputRead ? "tainted" : "cap_reached");
   }
 

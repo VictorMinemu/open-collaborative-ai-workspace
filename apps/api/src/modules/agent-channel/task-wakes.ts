@@ -1,11 +1,13 @@
 import {
   AgentChannelEventTypes,
+  type AgentChannelTurnDone,
   type AgentTaskEvent,
   BOT_TASK_LIMITS,
   type BotTaskWaitKind,
   type BotTaskWakeReason,
   BUILTIN_TOOLS,
   cellTopic,
+  isDirectKind,
   type ModelRef,
   type TaskProcessFact,
   taskContinueSentence,
@@ -41,6 +43,7 @@ import {
   isActiveTask,
   lockTask,
   stopTask,
+  TASK_CONVERSATION_KINDS,
   type TaskStopOutcome,
   taskEventId,
 } from "./tasks";
@@ -79,11 +82,6 @@ export interface TaskWakesDeps {
 
 /** What one `bot_task.continue` run did (for tests and the log). */
 export type TaskContinueOutcome = "delivered" | "stopped" | "none";
-
-/** Direct conversations are flat: the continuation names the card message itself (PD-11). */
-const DIRECT_KINDS = new Set(["dm", "group"]);
-/** The kinds a task may live in (D-10: never an AI chat); a thread is judged through its parent. */
-const READABLE_KINDS = ["channel", "dm", "group"] as const;
 
 /** Why a wait ended, from what it waited for (a session wait past its hour is a timer). */
 const REASON_OF: Readonly<Record<BotTaskWaitKind, BotTaskWakeReason>> = {
@@ -268,7 +266,7 @@ async function deliver(tx: Tx, core: Core, deps: TaskWakesDeps, plan: ContinuePl
     !conv ||
     !judged ||
     !(await createConversationAccess(core).isReadable(tx, task.requesterUserId, judged, {
-      kinds: READABLE_KINDS,
+      kinds: TASK_CONVERSATION_KINDS,
     }))
   ) {
     return { delivered: false, reason: "access_lost" };
@@ -298,7 +296,9 @@ async function deliver(tx: Tx, core: Core, deps: TaskWakesDeps, plan: ContinuePl
     : [];
   if (!card) return { delivered: false, reason: "access_lost" };
 
-  const direct = DIRECT_KINDS.has(conv.kind);
+  // PD-11: a direct conversation (`isDirectKind`: a DM, a group DM, an agent chat, 07.23 D-02) is flat: the
+  // continuation names the card message itself and is delivered as `dm`.
+  const direct = isDirectKind(conv.kind);
   const organizationId = task.organizationId;
   const mention: AgentMention = {
     organizationId,
@@ -313,6 +313,8 @@ async function deliver(tx: Tx, core: Core, deps: TaskWakesDeps, plan: ContinuePl
     createdAt: new Date().toISOString(),
     delivery: direct ? "dm" : "thread",
     trigger: "task",
+    // 07.23 (D-07): the continuation and its replies say which long task they continue.
+    origin: { kind: "task", ref: task.id },
     task: taskFacts,
     taintedAtStart: plan.tainted,
     // The wait's own id: delivered at most once whatever retries or runs concurrently.
@@ -550,7 +552,7 @@ const GAP_MS = BOT_TASK_LIMITS.minGapSeconds * 1_000;
  */
 export async function taskTurnDone(
   core: Core,
-  p: { organizationId: string; eventId: string; agentId: string; outcome: "replied" | "failed" },
+  p: { organizationId: string; eventId: string; agentId: string; outcome: AgentChannelTurnDone["outcome"] },
 ): Promise<void> {
   await core.db.withTenant({ organizationId: p.organizationId, userId: null }, async (tx) => {
     const [turn] = await tx

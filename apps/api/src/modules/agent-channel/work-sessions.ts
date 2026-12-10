@@ -37,6 +37,7 @@ import {
   createWorkSessionCalls,
   judgedConversationId,
   readOnly,
+  WORK_SESSION_ORIGIN_KINDS,
 } from "./work-session-calls";
 
 /**
@@ -90,7 +91,6 @@ const PROMPT = BUILTIN_TOOLS.workSessionPrompt;
 const STOP = BUILTIN_TOOLS.workSessionStop;
 const UNKNOWN_TURN = "No delivered turn of this bot has that id";
 const UNKNOWN: unique symbol = Symbol("unknown_turn");
-const READABLE_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
 
 /** The success audit of the prompt and stop tools (a refusal is always `bot.work_session_refused`). */
 const DONE = {
@@ -270,7 +270,8 @@ export function registerBotWorkSessionRoutes(
             status,
             input: body,
             readers,
-            isReadable: (userId) => access.isReadable(tx, userId, judged, { kinds: READABLE_KINDS }),
+            isReadable: (userId) =>
+              access.isReadable(tx, userId, judged, { kinds: WORK_SESSION_ORIGIN_KINDS }),
             auditBase: cellAuditBase(cell),
           });
           // 07.17 code review WR-02: an opened item's own turn found every session of the bot busy, so the item waits

@@ -1,4 +1,8 @@
 import {
+  AgentChatSearchQuery,
+  AgentChatSearchResponse,
+  IdParams,
+  PRIVATE_BOT_CHAT_KINDS,
   SearchChannelsResult,
   SearchMessagesResult,
   SearchOverview,
@@ -10,12 +14,15 @@ import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { markDecided } from "../../authz";
 import { type ApiModule, type App, authOf, type Core, tenant } from "../../core";
-import { createConversationAccess } from "../chat";
+import { createConversationAccess, ownPersonalAgent } from "../chat";
 import { loadDirectory } from "../chat/directory";
+import { READABLE_KINDS } from "../chat/readable-kinds";
 import { agentResource, createPermissionService } from "../organization";
 import {
   type ModelLabelOf,
   type PersonCandidate,
+  searchAgentChats,
+  searchAgentChatTitles,
   searchAiChats,
   searchChannels,
   searchMessages,
@@ -25,17 +32,27 @@ import {
 export {
   conversationRefs,
   type ModelLabelOf,
+  searchAgentChats,
+  searchAgentChatTitles,
   searchAiChats,
   searchChannels,
   searchMessages,
   searchPeople,
+  snippetRanges,
 } from "./service";
 
 /**
  * Every kind a member can search (P-03): AI chats join the readable set here; the resolver keeps each one to its
- * owner and grantees (admins included in the hidden rule), SQL only narrows.
+ * owner and grantees (admins included in the hidden rule), SQL only narrows. Phase 07.23 (D-05): agent chats too, which
+ * the resolver keeps to their owner alone (no admin, no other member).
  */
-const SEARCH_KINDS = ["channel", "dm", "group", "ai_chat"] as const;
+const SEARCH_KINDS = READABLE_KINDS;
+
+/**
+ * The conversations a person's chats with one personal agent live in: its DM (the first chat) and the agent chats, the
+ * private bot chat kinds (D-16).
+ */
+const AGENT_CHAT_SEARCH_KINDS = PRIVATE_BOT_CHAT_KINDS;
 
 /** Items per section of the ⌘K overview. */
 const OVERVIEW_LIMIT = 5;
@@ -150,7 +167,13 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
               labelOf,
               dir,
             });
-            return { messages: messages.hits, people, channels, aiChats };
+            const agentChats = await searchAgentChatTitles(tx, {
+              readableIds,
+              viewerId: me,
+              q,
+              limit: OVERVIEW_LIMIT,
+            });
+            return { messages: messages.hits, people, channels, aiChats, agentChats };
           }),
       );
 
@@ -177,6 +200,40 @@ export function createSearchModule(core: Core, deps: { modelLabel?: ModelLabelOf
               limit: pageSize,
               dir: await loadDirectory(tx),
               labelOf,
+            });
+          }),
+      );
+
+      // 07.23-12 (D-05, R15, AGS-04): the search of the Agent section's chat list. The agent must be the caller's own
+      // personal agent (anyone else's or a missing one: 404 `agent_not_found`; a team bot: 400); the candidates are the
+      // caller's readable DMs and agent chats (the resolver), narrowed to their chats with that agent.
+      app.get(
+        "/agents/:id/chats/search",
+        {
+          config: { authz: "user" },
+          preHandler,
+          schema: {
+            tags,
+            params: IdParams,
+            querystring: AgentChatSearchQuery,
+            response: { 200: AgentChatSearchResponse },
+          },
+        },
+        async (req) =>
+          core.db.withTenant(tenant(req), async (tx) => {
+            const me = authOf(req).userId;
+            const bot = await ownPersonalAgent(req, tx, perms, req.params.id);
+            const readableIds = await access.readableIds(tx, me, {
+              includeArchived: true,
+              kinds: AGENT_CHAT_SEARCH_KINDS,
+            });
+            markDecided(req);
+            return searchAgentChats(tx, {
+              readableIds,
+              agentId: bot.id,
+              ownerUserId: me,
+              q: req.query.q,
+              archived: req.query.archived,
             });
           }),
       );

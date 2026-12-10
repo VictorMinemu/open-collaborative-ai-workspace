@@ -127,6 +127,8 @@ export const AutomationErrorCode = z.enum([
   "fan_out_not_allowed",
   /** 07.17 (PD-15): a target who left, can't read the automation's target or is not a team or department. */
   "escalation_not_allowed",
+  /** 07.23 (D-15): `dmDelivery` was sent for an automation whose target is not the bot's DM. */
+  "delivery_needs_dm",
 ]);
 export type AutomationErrorCode = z.infer<typeof AutomationErrorCode>;
 
@@ -315,6 +317,25 @@ export const AutomationTargetView = z.discriminatedUnion("kind", [
 ]);
 export type AutomationTargetView = z.infer<typeof AutomationTargetView>;
 
+/**
+ * 07.23 (D-03, D-15, R12): where a `dm` target's runs land. `same` = the run-as person's DM with the bot, as before
+ * (every automation created before 07.23 reads `same`); `new_chat` = each run opens its own agent chat titled after
+ * the automation. Only with a `dm` target. The form's default for a new personal automation (`new_chat`) is decided
+ * by the web and the API, never by this schema.
+ */
+export const AutomationDmDelivery = z.enum(["same", "new_chat"]);
+export type AutomationDmDelivery = z.infer<typeof AutomationDmDelivery>;
+
+/** `dmDelivery` travels only with a `dm` target (an update without a target is re-checked by the API). */
+function checkDmDelivery(
+  target: AutomationTarget | undefined,
+  dmDelivery: AutomationDmDelivery | undefined,
+  ctx: z.RefinementCtx,
+): void {
+  if (dmDelivery === undefined || target === undefined || target.kind === "dm") return;
+  ctx.addIssue({ code: "custom", path: ["dmDelivery"], message: "dmDelivery needs a dm target" });
+}
+
 // ---------------------------------------------------------------- inbound (P-11)
 
 export const InboundConfig = z.object({
@@ -436,8 +457,13 @@ export const CreateAutomationRequest = z
     fanOut: AutomationFanOutInput.optional(),
     /** 07.17 (D-08, PD-15): people and teams the bot mentions when it finishes or needs help; absent = none. */
     escalation: EscalationTargets.optional(),
+    /** 07.23 (D-15): only with a `dm` target; absent = the server decides (`new_chat` for a personal bot). */
+    dmDelivery: AutomationDmDelivery.optional(),
   })
-  .superRefine((body, ctx) => checkInbound(body.trigger, body.inbound, ctx, true));
+  .superRefine((body, ctx) => {
+    checkInbound(body.trigger, body.inbound, ctx, true);
+    checkDmDelivery(body.target, body.dmDelivery, ctx);
+  });
 export type CreateAutomationRequest = z.infer<typeof CreateAutomationRequest>;
 
 export const UpdateAutomationRequest = z
@@ -453,6 +479,8 @@ export const UpdateAutomationRequest = z
     // Code review WR-08: no defaults on update (a cap left out keeps its stored value).
     fanOut: AutomationFanOutUpdate.optional(),
     escalation: EscalationTargets.optional(),
+    /** 07.23 (D-15): applies from the next run; absent = unchanged. */
+    dmDelivery: AutomationDmDelivery.optional(),
   })
   .superRefine((body, ctx) => {
     const { expectedVersion: _version, ...changes } = body;
@@ -460,6 +488,7 @@ export const UpdateAutomationRequest = z
       ctx.addIssue({ code: "custom", message: "nothing to update" });
     }
     checkInbound(body.trigger, body.inbound, ctx, false);
+    checkDmDelivery(body.target, body.dmDelivery, ctx);
   });
 export type UpdateAutomationRequest = z.infer<typeof UpdateAutomationRequest>;
 
@@ -514,6 +543,11 @@ export const Automation = z.object({
   fanOut: AutomationFanOutView.optional(),
   /** 07.17 (D-08, PD-16): resolved per read (gone targets dropped); absent = none. */
   escalation: z.array(EscalationTargetView).max(FAN_OUT_LIMITS.escalationMax).optional(),
+  /**
+   * 07.23 (D-15): where a `dm` target's runs land; 07.23 servers always send it (stored default `same`). Absent only
+   * from an older server, read as `same`.
+   */
+  dmDelivery: AutomationDmDelivery.optional(),
 });
 export type Automation = z.infer<typeof Automation>;
 

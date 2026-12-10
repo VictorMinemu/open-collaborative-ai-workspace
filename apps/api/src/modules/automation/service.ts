@@ -51,6 +51,8 @@ import {
   canWebhook,
   decideConversation,
   decideTarget,
+  dmDeliveryFor,
+  dmTargetLabel,
   type TargetCode,
   usableBots,
 } from "./access";
@@ -186,6 +188,9 @@ const runsPerDayError = (max: number) =>
   new HttpError(400, "bad_request", `Use a whole number from 1 to ${max}`, { max });
 const versionConflict = () =>
   new HttpError(409, "version", "This automation changed while you were editing. Reload it.");
+/** 07.23 (D-15): "A new chat each run" asked for off a personal agent's DM target (or `same` off any DM target). */
+const deliveryNeedsDm = () =>
+  new HttpError(400, "delivery_needs_dm", "A new chat each run is only for a personal agent's chats");
 const fanOutNotAllowed = () =>
   new HttpError(
     400,
@@ -481,7 +486,12 @@ export function createAutomationService(
       let label: string;
       switch (target.kind) {
         case "dm":
-          label = owner ? `Your DM with ${botName}` : `${runAsName}'s DM with ${botName}`;
+          label = dmTargetLabel({
+            personal: bot?.scope === "personal",
+            dmDelivery: row.dmDelivery,
+            bot: botName,
+            whose: owner ? null : runAsName,
+          });
           break;
         case "channel":
           label = `#${convName}`;
@@ -537,6 +547,7 @@ export function createAutomationService(
         inboundToday: inbound.get(row.id) ?? 0,
         fanOut: { enabled: row.fanOutEnabled, perRun: row.fanOutPerRun, perDay: row.fanOutPerDay },
         escalation: await escalationFor(tx, escalationDeps, row),
+        dmDelivery: row.dmDelivery,
         version: row.version,
         createdAt: new Date(row.createdAt).toISOString(),
         updatedAt: new Date(row.updatedAt).toISOString(),
@@ -641,6 +652,14 @@ export function createAutomationService(
         target: input.target,
       });
       if (!decided.ok) throw targetError(decided.code);
+      // 07.23 (D-03, D-15, R12): a new personal agent's DM automation opens a chat each run unless asked otherwise.
+      const delivery = dmDeliveryFor({
+        requested: input.dmDelivery,
+        targetKind: input.target.kind,
+        personal: decided.personal,
+        actionKind,
+      });
+      if (!delivery.ok) throw deliveryNeedsDm();
       // 07.17 (D-08, PD-15): whom the bot may mention, decided against this target and the caller.
       if (input.escalation && input.escalation.length > 0) {
         if (actionKind !== "agent_turn") throw escalationNotAllowed();
@@ -677,6 +696,7 @@ export function createAutomationService(
             // 07.17 (PD-05): absent = off, the column defaults.
             ...(input.fanOut ? fanOutColumns(input.fanOut) : {}),
             ...(input.escalation ? { escalationTargets: input.escalation } : {}),
+            dmDelivery: delivery.dmDelivery,
           })
           .returning(),
       );
@@ -812,6 +832,15 @@ export function createAutomationService(
       // Every save re-decides the target for the owner and the bot (P-08), whatever changed.
       const decided = await decideTarget(tx, perms, { agentId, userId: actor.userId, target });
       if (!decided.ok) throw targetError(decided.code);
+      // 07.23 (D-15): applies from the next run; kept while the automation stays a personal agent's DM automation.
+      const delivery = dmDeliveryFor({
+        requested: input.dmDelivery,
+        stored: before.dmDelivery,
+        targetKind: target.kind,
+        personal: decided.personal,
+        actionKind: before.actionKind,
+      });
+      if (!delivery.ok) throw deliveryNeedsDm();
       // 07.17 (PD-15): new targets are decided against the resulting target; absent = kept (and re-checked at delivery).
       if (input.escalation && input.escalation.length > 0) {
         await validateEscalation(tx, escalationDeps, {
@@ -837,6 +866,7 @@ export function createAutomationService(
         maxRunsPerDay: input.maxRunsPerDay ?? before.maxRunsPerDay,
         ...(fanOut ? fanOutColumns(fanOut) : {}),
         ...(input.escalation ? { escalationTargets: input.escalation } : {}),
+        dmDelivery: delivery.dmDelivery,
         // The run log root is a message of the target conversation (its key carries both): another conversation
         // starts a new thread on its next fan-out run. Turning fan-out off and on again keeps it (PD-05).
         ...(decided.conversationId !== before.conversationId ? { runLogMessageId: null } : {}),

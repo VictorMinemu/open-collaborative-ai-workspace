@@ -9,6 +9,7 @@ import type {
   ApprovalSummary,
   BotTaskWakeReason,
   TaskProcessFact,
+  TurnOriginKind,
 } from "@ocw/contracts";
 import type { AfterCommit, TenantCtx, Tx } from "@ocw/db";
 
@@ -107,6 +108,13 @@ export interface AgentMention {
    * (`{ taskId }` only) and read on `trigger: "work_session"` deliveries. Chat never sets it.
    */
   task?: { taskId: string; reason?: BotTaskWakeReason; process?: TaskProcessFact };
+  /**
+   * Phase 07.23 (D-07, R8): where the delivered turn came from, recorded on its `agent_turns` row and on every post of
+   * that turn: the kind and the stable id of its source (the automation, the consult chain, the bot work session, the
+   * task). Set only by agent-channel's delivery code, from server state (ledger rows), never from message text; chat
+   * never sets it. Absent = a person's turn, derived from `trigger` (`mention` or `reply_mode`, no ref).
+   */
+  origin?: { kind: TurnOriginKind; ref: string | null };
 }
 
 /**
@@ -168,6 +176,13 @@ export interface PostAgentMessageInput {
    * that turn to this reply). Not called on an idempotent retry.
    */
   onInserted?: (tx: Tx, messageId: string) => Promise<void>;
+  /**
+   * Phase 07.23 (D-07, R8): what made the bot post this message, written once on the new row (`messages.origin_kind`,
+   * `origin_ref`, `turn_event_id`) and never on an idempotent retry. The Agent Channel sets it from the turn the post
+   * answers (`agent_turns.origin_kind` / `origin_ref` / `event_id`); a platform post (a run's anchor card) sets it
+   * directly with no turn. Absent = no origin (people's messages, platform task and Work Zone cards).
+   */
+  origin?: { kind: TurnOriginKind; refId: string | null; turnEventId: string | null };
 }
 
 /**
@@ -321,11 +336,20 @@ export type ThreadContextProvider = (
   threadRootId: string,
   limit: number,
 ) => Promise<ThreadContext>;
+/**
+ * The running turn a typing ping names (07.23 D-09, R7): its delivery event id and the person whose message started
+ * it, so a client can offer Stop and drop the typer on `agent.turn_stopped`. Ids only.
+ */
+export interface AgentTypingTurn {
+  eventId: string;
+  requesterUserId: string;
+}
 export type AgentTyping = (
   ctx: TenantCtx,
   agentId: string,
   conversationId: string,
   threadRootId: string | null,
+  turn?: AgentTypingTurn,
 ) => Promise<void>;
 
 export interface ChatAgentBridge {
@@ -397,8 +421,8 @@ export function createChatAgentBridge(): ChatAgentBridge {
     provideAgentTyping(fn) {
       typing = fn;
     },
-    async agentTyping(ctx, agentId, conversationId, threadRootId) {
-      if (typing) await typing(ctx, agentId, conversationId, threadRootId);
+    async agentTyping(ctx, agentId, conversationId, threadRootId, turn) {
+      if (typing) await typing(ctx, agentId, conversationId, threadRootId, turn);
     },
     onCardAction(h) {
       cardHandlers.push(h);

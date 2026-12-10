@@ -147,7 +147,7 @@ const allItemEvents = async () =>
 const turnRow = async (eventId: string) =>
   (
     await s.su.query(
-      "select user_id, agent_id, conversation_id, message_id, tainted, tools from app.agent_turns where event_id = $1",
+      "select user_id, agent_id, conversation_id, message_id, tainted, tools, origin_kind, origin_ref from app.agent_turns where event_id = $1",
       [eventId],
     )
   ).rows[0] as Json | undefined;
@@ -361,9 +361,12 @@ describe("an opened card gets its own tainted turn with the item as outside cont
         escalation: [{ kind: "unit", id: logisticsId, handle: "logistics", displayName: "Logistics" }],
       });
 
-      // The stored turn: Víctor's, in the card, tainted from its first call, unattended (no browser tools).
+      // The stored turn: Víctor's, in the card, tainted from its first call, unattended (no browser tools); 07.23-16
+      // (D-07): its origin is the automation that opened the item.
       const turn = await turnRow(ev.eventId as string);
       expect(turn).toMatchObject({
+        origin_kind: "automation_item",
+        origin_ref: automationId,
         user_id: s.victorId,
         agent_id: atlas.id,
         conversation_id: fleetId,

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  type AgentTurnStoppedEvent,
   type AgentTypingEvent,
   type AiChatAccessChangedEvent,
   AiChatDetail,
@@ -39,7 +40,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { type Typer, useTypers } from "@/components/chat/typing";
+import { agentTyper, type Typer, useTypers } from "@/components/chat/typing";
 import { type AiChatState, displayText, initialAiChatState, reduceAiChat } from "./ai-chat-stream";
 import { api, isApiError } from "./api";
 import { useMe } from "./queries";
@@ -451,7 +452,7 @@ export function useAiChat(chatId: string): AiChatView {
   meRef.current = meId;
   // Names of people typing: the chat's authors and its participants (06-11).
   const nameRef = useRef<(userId: string) => string>(() => "Someone");
-  const { typers, touch, clear } = useTypers();
+  const { typers, touch, clear, stopTurn } = useTypers();
   // A `resync` (too many events to replay) re-reads the snapshot; the query is declared below.
   const resync = useRef<() => void>(() => {});
   const onFrame = useCallback(
@@ -466,8 +467,13 @@ export function useAiChat(chatId: string): AiChatView {
           return;
         }
         if (frame.type === EphemeralTypes.agentTyping) {
-          const d = frame.data as AgentTypingEvent;
-          touch({ kind: "agent", id: d.agentId, name: d.displayName, threadRootId: null });
+          // An AI chat is flat: the typer is at the chat level whatever the frame says.
+          touch({ ...agentTyper(frame.data as AgentTypingEvent), threadRootId: null });
+          return;
+        }
+        // 07.23 D-09: a persona's stopped turn leaves the typing line at once.
+        if (frame.type === EphemeralTypes.agentTurnStopped) {
+          stopTurn((frame.data as AgentTurnStoppedEvent).eventId);
           return;
         }
       } else if (frame.type === EventTypes.messageCreated) {
@@ -488,7 +494,7 @@ export function useAiChat(chatId: string): AiChatView {
       }
       dispatch({ kind: "frame", frame });
     },
-    [touch, clear, qc, chatId],
+    [touch, clear, stopTurn, qc, chatId],
   );
   // The server dropped the stream because the viewer lost access (RT-01, ADR-0009).
   const [revoked, setRevoked] = useState(false);

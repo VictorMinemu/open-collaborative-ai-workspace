@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { openAgentMemory, openPersonalAgentChat } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { ADMIN, API_URL, shot } from "./env";
 
@@ -77,9 +78,8 @@ async function ask(page: Page, text: string, expectText: string) {
 }
 
 async function openMemory(page: Page, botName: string) {
-  await page.getByTestId("bot-memory").click();
-  const panel = page.getByTestId("memory-panel");
-  await expect(panel).toBeVisible();
+  // 07.23: the header's Memory button from 1024 px, the agent chat menu's Memory row on a phone.
+  const panel = await openAgentMemory(page);
   await expect(panel.getByRole("heading", { name: `What ${botName} remembers about you` })).toBeVisible();
   return panel;
 }
@@ -166,8 +166,7 @@ test("Sam's bot remembers what he asks, he sees it in the chat, and deleting it 
   await plugin.start();
   try {
     const sam = await openAs(browser, SAM, project);
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
 
     // ---- nothing yet: the panel says how to start
     let panel = await openMemory(sam.page, bot.name);
@@ -217,8 +216,7 @@ test("Sam's bot remembers what he asks, he sees it in the chat, and deleting it 
     const stored = await samApi.get(`/api/v1/memory/scopes/${privateScopeId}/file?path=MEMORY.md`);
     expect(((await stored.json()) as { content: string }).content).toContain("- My favourite colour is teal");
     await samApi.dispose();
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
     await sam.page.keyboard.press("Escape");
 
     // ---- the next turn carries the note

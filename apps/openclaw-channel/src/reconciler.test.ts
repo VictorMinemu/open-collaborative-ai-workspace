@@ -546,6 +546,7 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_work_session_upload",
         "ocw_work_session_download",
         "ocw_conversation_open",
+        "ocw_chat_open",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",

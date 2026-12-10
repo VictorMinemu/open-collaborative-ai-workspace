@@ -15,11 +15,12 @@ export function PopoverContent({
   align = "center",
   sideOffset = 6,
   collisionPadding = 8,
+  anchor,
   ...props
 }: ComponentProps<typeof PopoverPrimitive.Popup> &
   Pick<
     ComponentProps<typeof PopoverPrimitive.Positioner>,
-    "side" | "align" | "sideOffset" | "collisionPadding"
+    "side" | "align" | "sideOffset" | "collisionPadding" | "anchor"
   >) {
   return (
     <PopoverPrimitive.Portal>
@@ -29,6 +30,7 @@ export function PopoverContent({
         align={align}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
+        anchor={anchor}
       >
         <PopoverPrimitive.Popup
           data-slot="popover-content"

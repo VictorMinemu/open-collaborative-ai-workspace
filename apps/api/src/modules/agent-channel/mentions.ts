@@ -7,6 +7,8 @@ import {
   type AgentChannelRosterEntry,
   type AgentMentionEvent,
   cellTopic,
+  isDirectKind,
+  isPrivateBotChat,
   type Mention,
   type ModelRef,
   principalMentions,
@@ -34,7 +36,7 @@ import {
   recordLimitReached,
   turnPolicy,
 } from "../bot-capabilities";
-import { REPLY_MODE_PER_MINUTE } from "../chat";
+import { agentChatOf, REPLY_MODE_PER_MINUTE } from "../chat";
 import type { HrAgentService } from "../hr";
 import type { MemoryService } from "../memory";
 import { createPermissionService, memberDirectory, type PermissionService } from "../organization";
@@ -262,7 +264,15 @@ export async function buildMentionEvents(
     id: mention.author.id,
     displayName: users.get(mention.author.id)?.displayName ?? mention.author.displayName,
   };
-  const conversationName = conv.kind === "thread" && parent ? parent.name : conv.name;
+  // 07.23 (D-02): an agent chat is named by its chat row (the plugin labels it `Agent chat “<title>”`); the DM keeps its
+  // own (unnamed) shape.
+  const agentChat = conv.kind === "agent_chat" ? await agentChatOf(tx, conv.id) : null;
+  const conversationName =
+    conv.kind === "thread" && parent
+      ? parent.name
+      : conv.kind === "agent_chat"
+        ? (agentChat?.title ?? null)
+        : conv.name;
 
   // D-06, P-10: in an AI chat, scoped tools must be fine for everyone who reads the persona's answer.
   const audience = aiChat ? await audienceOf(tx, conv.id) : null;
@@ -270,8 +280,12 @@ export async function buildMentionEvents(
   // Phase 07.6 (D-02, D-07, P-11): a run started by outside content starts tainted, and so does every turn that reads
   // outside content: a thread rooted in an inbound item (or a tainted run's anchor), or a flat conversation or thread
   // whose history window holds one. One lookup per mention, for every bot it reaches; a person's @mention included.
+  // Phase 07.23 (D-14): the turn's taint carries into the opened chat: an agent chat opened by a tainted turn (or for an
+  // inbound item) is stored `tainted`, and every turn in it starts tainted, whatever its history window still holds.
+  const agentChatTainted = agentChat?.tainted === true;
   const taintedAtStart =
     mention.taintedAtStart === true ||
+    agentChatTainted ||
     (await inboundRooted(
       tx,
       root,
@@ -312,6 +326,11 @@ export async function buildMentionEvents(
       attachments.push(...(byMessage.get(id) ?? []).filter((r) => r.conversationId === conv.id));
     }
   }
+  // Phase 07.23 (D-07, R8): where each turn of this delivery came from, recorded on its `agent_turns` row. The delivery
+  // code that built the mention sets `origin` from its ledger (the automation, the chain, the bot work session, the
+  // task); a person's message carries none, so its kind is its trigger (`mention` or `reply_mode`) with no ref.
+  const originKind = mention.origin?.kind ?? mention.trigger ?? "mention";
+  const originRef = mention.origin?.ref ?? null;
   // Phase 07.7 (D-04, D-08, D-09): consults are offered only where one can succeed: never on a reply-mode turn, only in
   // a channel (or its thread), below the depth limit and on a turn that does not start tainted. The targets are decided
   // per delivered bot with the canonical `agent.message` decision (`consultTargets`).
@@ -402,6 +421,7 @@ export async function buildMentionEvents(
         conversationOpen: mention.trigger === "automation" ? (mention.conversationOpen ?? null) : null,
         task,
         hr,
+        origin: { kind: originKind, ref: originRef },
       },
       {
         audience,
@@ -559,9 +579,10 @@ async function limitReached(
   notice: string,
   limit: number,
 ): Promise<void> {
-  // Direct conversations are flat; a 1:1 DM gets every notice, a group (mentions only) once a day like a channel.
-  const isDm = mention.delivery === "dm" || conv.kind === "dm" || conv.kind === "group";
-  const notified = conv.kind === "dm" || (await claimChannelNotice(tx, agentId, conv.id));
+  // Direct conversations are flat; a person's private chat with the bot (a 1:1 DM, or an agent chat, 07.23 D-02) gets
+  // every notice, a group (mentions only) once a day like a channel.
+  const isDm = mention.delivery === "dm" || isDirectKind(conv.kind);
+  const notified = isPrivateBotChat(conv.kind) || (await claimChannelNotice(tx, agentId, conv.id));
   await recordLimitReached(tx, deps.core, {
     agentId,
     humanUserId: mention.author.id,

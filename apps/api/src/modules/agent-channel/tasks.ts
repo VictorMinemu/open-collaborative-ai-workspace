@@ -7,6 +7,7 @@ import {
   type BotTaskStatus,
   type BotTaskWaitKind,
   type BotTaskWakeReason,
+  DIRECT_KINDS,
   type TaskWaitFor,
   taskQuiet,
   taskStopSentence,
@@ -83,6 +84,14 @@ export const isActiveTask = (t: Pick<BotTaskRow, "status">): boolean =>
   (BOT_TASK_ACTIVE as readonly string[]).includes(t.status);
 
 const orgOf = (tx: Tx) => tenantOf(tx).organizationId;
+
+/**
+ * The conversations a long task lives in, as the resolver reads them (D-10: never an AI chat): channels (a thread is
+ * judged through its channel) and every direct kind (`DIRECT_KINDS`: DMs, group DMs and, 07.23 D-02, agent chats, so a
+ * task in an agent chat is read, continued and stopped exactly like one in the DM). The one list of the task routes,
+ * the end message and the continuation's delivery.
+ */
+export const TASK_CONVERSATION_KINDS = ["channel", ...DIRECT_KINDS] as const;
 
 /** The task row under `FOR UPDATE` (this organization's only, RLS and an explicit filter), or null. */
 export async function lockTask(tx: Tx, id: string): Promise<BotTaskRow | null> {
@@ -642,7 +651,7 @@ async function endTask(
 async function requesterReads(tx: Tx, core: Core, task: BotTaskRow): Promise<boolean> {
   const judged = await judgedConversationId(tx, task.conversationId);
   return createConversationAccess(core).isReadable(tx, task.requesterUserId, judged, {
-    kinds: ["channel", "dm", "group"],
+    kinds: TASK_CONVERSATION_KINDS,
   });
 }
 
@@ -696,15 +705,33 @@ export async function mayStopTask(
   task: Pick<BotTaskRow, "requesterUserId" | "conversationId" | "agentId">,
   userId: string,
 ): Promise<boolean> {
-  if (task.requesterUserId === userId) return true;
+  return mayStopBotWork(tx, perms, task, userId, { includeManagers: true });
+}
+
+/**
+ * The shared rule of who may stop a bot's work in a conversation (a long task, PD-12; a running turn, 07.23 D-09): the
+ * person it runs for (`requesterUserId`); a moderator of its channel (`message.delete_any` on the channel's facts: a
+ * thread is judged on its channel, never in a direct conversation or an AI chat); and, with `includeManagers`, the bot's
+ * manager (`bot.configure` for a personal bot's owner, `bot.manage` or `bot.manage_unit` for a team bot). Every decision
+ * is the resolver's. Reading the conversation is the caller's check (a reader who may not stop is 403, a non-reader 404).
+ */
+export async function mayStopBotWork(
+  tx: Tx,
+  perms: PermissionService,
+  work: { requesterUserId: string; conversationId: string; agentId: string },
+  userId: string,
+  opts: { includeManagers: boolean },
+): Promise<boolean> {
+  if (work.requesterUserId === userId) return true;
   const principal = { kind: "user", userId } as const;
-  const judgedId = await judgedConversationId(tx, task.conversationId);
+  const judgedId = await judgedConversationId(tx, work.conversationId);
   const [conv] = await tx.select().from(conversations).where(eq(conversations.id, judgedId)).limit(1);
   if (conv?.kind === "channel") {
     const channel = channelResource(await channelFacts(tx, conv, { kind: "user", id: userId }));
     if ((await perms.decide(tx, principal, "message.delete_any", channel)).allowed) return true;
   }
-  const agent = await findAgent(tx, task.agentId);
+  if (!opts.includeManagers) return false;
+  const agent = await findAgent(tx, work.agentId);
   if (!agent) return false;
   const unit = await loadAgentUnit(tx, agent.unitId);
   const bot = agentResource(agentFacts(agent, unit?.path ?? []), userId);
