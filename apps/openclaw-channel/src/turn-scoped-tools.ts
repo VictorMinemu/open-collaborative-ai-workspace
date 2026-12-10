@@ -4,8 +4,8 @@
  * proposal tools only on turns whose human holds `work_session.create` (07.5-08), the two 07.6 tools and the 07.7 consult
  * tool only where their own rules hold (below), the 07.16 Work Zone session tools only to a bot with an active Work Zone
  * profile, the 07.17 open tool only on a fan-out automation's run turns, the 07.23 chat-open tool only on a personal
- * bot's turns for its owner, the 07.24 ask tool only on turns with a human and the notice tool only on a personal bot's
- * turns for its owner, the 07.17.1.1.2 task tools only where the
+ * bot's turns for its owner, the 07.24 ask tool only on turns with a human and the notice and reminder tools only on a
+ * personal bot's turns for its owner, the 07.17.1.1.2 task tools only where the
  * bot may start or control its own long task, the 07.19 HR tools only to the organization's HR agent, so `GET /cell`
  * (the bot's tools in any conversation, for no human) never lists them, while OpenClaw can only run a tool the bot's
  * entry configures
@@ -140,6 +140,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     CHAT_OPEN_TOOL,
     ASK_TOOL,
     NOTICE_TOOL,
+    ...REMINDER_TOOL_NAMES,
     ...TASK_TOOL_NAMES,
     ...HR_TOOL_NAMES,
   ]) {

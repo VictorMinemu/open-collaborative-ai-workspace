@@ -2330,6 +2330,10 @@ const PLUGIN_TOOLS = [
   // 07.24 (D-10, D-05, D-31): a bot asks the turn's human with buttons; a personal bot leaves its owner a notice.
   "ocw_ask",
   "ocw_notice",
+  // 07.24 (D-19): a personal bot sets, lists and cancels its owner's reminders and scheduled tasks.
+  "ocw_reminder_create",
+  "ocw_reminder_list",
+  "ocw_reminder_cancel",
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
@@ -2453,6 +2457,9 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_chat_open",
         "ocw_ask",
         "ocw_notice",
+        "ocw_reminder_create",
+        "ocw_reminder_list",
+        "ocw_reminder_cancel",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
@@ -6141,5 +6148,80 @@ describe("reminder mirror parity (07.24-21: plugin ↔ packages/contracts automa
       expect(mirror.safeParse(newer).success).toBe(true);
     }
     expect(automations.AgentChannelReminderCreateResponse.safeParse(newer).success).toBe(false);
+  });
+
+  it("the three tools are turn-scoped, declared in the manifest and registered with the contracts' names; through the real gate a tainted turn still reaches /reminders, /reminders/list and /reminders/cancel (D-31), never /tool-calls", async () => {
+    const { caps } = await load();
+    const names = [REMINDER_CREATE_TOOL, REMINDER_LIST_TOOL, REMINDER_CANCEL_TOOL];
+    expect(names).toEqual([
+      caps.BUILTIN_TOOLS.reminderCreate,
+      caps.BUILTIN_TOOLS.reminderList,
+      caps.BUILTIN_TOOLS.reminderCancel,
+    ]);
+    expect(names).toEqual(["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"]);
+    expect(withTurnScopedTools(["ocw_agent_card"])).toEqual(expect.arrayContaining(names));
+    expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
+    const manifest = JSON.parse(
+      readFileSync(path.join(import.meta.dirname, "..", "openclaw.plugin.json"), "utf8"),
+    ) as { contracts?: { tools?: string[] } };
+    for (const name of names) expect(manifest.contracts?.tools?.filter((t) => t === name)).toEqual([name]);
+
+    const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
+    const guard = createToolGuard({ client: () => client });
+    type Factory = (ctx: Record<string, unknown>) => {
+      execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }> }>;
+    };
+    const registered: Array<{ factory: Factory; name: string }> = [];
+    registerFull(
+      {
+        on: () => undefined,
+        registerTool: (factory: Factory, opts: { name: string }) =>
+          registered.push({ factory, name: opts.name }),
+      } as never,
+      guard,
+      () => client,
+    );
+    const SIDE = { untrustedOutput: false, sideEffecting: true };
+    guard.beginTurn("s-reminder", {
+      eventId: U(1),
+      agentId: U(2),
+      turn: {
+        tools: ["ocw_agent_card", ...names],
+        toolFlags: {
+          ocw_agent_card: SIDE,
+          [REMINDER_CREATE_TOOL]: SIDE,
+          [REMINDER_LIST_TOOL]: { untrustedOutput: false, sideEffecting: false },
+          [REMINDER_CANCEL_TOOL]: SIDE,
+        },
+        memory: [],
+        now: null,
+        maxToolCalls: 8,
+        maxWebCalls: 5,
+      },
+      conversationId: U(3),
+      tainted: true,
+    });
+    const ctx = { sessionKey: "s-reminder" };
+    const params: Record<string, Record<string, unknown>> = {
+      [REMINDER_CREATE_TOOL]: { kind: "notice", name: "Call the accountant", when: ONCE },
+      [REMINDER_LIST_TOOL]: {},
+      [REMINDER_CANCEL_TOOL]: { automationId: U(4) },
+    };
+    const tool = (name: string) => {
+      const r = registered.find((x) => x.name === name);
+      if (!r) throw new Error(`${name} is not registered`);
+      return r.factory(ctx);
+    };
+    for (const [i, name] of names.entries()) {
+      expect(
+        await guard.beforeToolCall({ toolName: name, toolCallId: `tc-${i}`, params: params[name] }, ctx),
+        name,
+      ).toBeUndefined();
+      await tool(name).execute(`tc-${i}`, params[name]);
+    }
+    expect(api.reminderCreates).toEqual([{ eventId: U(1), agentId: U(2), ...params[REMINDER_CREATE_TOOL] }]);
+    expect(api.reminderLists).toEqual([{ eventId: U(1), agentId: U(2) }]);
+    expect(api.reminderCancels).toEqual([{ eventId: U(1), agentId: U(2), automationId: U(4) }]);
+    expect(api.toolCalls).toEqual([]);
   });
 });
