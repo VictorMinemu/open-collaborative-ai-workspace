@@ -1,10 +1,8 @@
 "use client";
 
 import type { ApprovalSummary, InboxItem, InboxWhere } from "@ocw/contracts";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRight,
-  Check,
   Globe,
   Hand,
   type LucideIcon,
@@ -16,30 +14,25 @@ import {
   TriangleAlert,
   Wallet,
   Workflow,
-  X,
 } from "lucide-react";
 import Link from "next/link";
-import { useRef, useState } from "react";
-import { toast } from "sonner";
+import { type ReactNode, useEffect, useRef } from "react";
 import { expiringMinutes } from "@/components/approvals/approval-review";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { useMinuteClock } from "@/components/chat/views/all-view";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Spinner } from "@/components/ui/spinner";
+import { buttonVariants } from "@/components/ui/button";
+import { useIsDesktop } from "@/hooks/use-media-query";
 import { usePersonalAgents } from "@/lib/agent-queries";
-import { decisionErrorText, useDecideApproval } from "@/lib/approval-queries";
-import { inboxKeys } from "@/lib/inbox-queries";
 import { cn } from "@/lib/utils";
 import { AgentColorDot } from "../agent-color-dot";
+import {
+  ApprovalItemDecision,
+  type ItemDecisionResult,
+  ItemOutcome,
+  type ItemOutcomeKind,
+  OUTCOME_WORDS,
+} from "./approval-item-decision";
 
 /** What a kind is called on an item, with its glyph (UI-SPEC § 3.2 "Kind"). Unknown kinds read "Request". */
 export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
@@ -123,6 +116,9 @@ function itemFacts(item: InboxItem) {
   };
 }
 
+/** The item's title as the page announces it ("New: {title}"). */
+export const itemTitle = (item: InboxItem): string => itemFacts(item).title;
+
 const CHIP_ICON: Record<string, LucideIcon> = { plug: Plug, globe: Globe, package: Package };
 
 /** The headline chips with the 07.5 inbox row's Badge markup: source, device with its state, outside content. */
@@ -172,20 +168,32 @@ function ItemChips({ chips }: { chips: ReturnType<typeof itemFacts>["chips"] }) 
  * with a pointer, D-36), how long it has waited or that it expires within the hour, the title as plain text (never
  * Markdown or HTML: it was composed from what an agent asked), the headline's chips, then the actions.
  *
- * Deciding (D-03): an inline item offers Approve and Deny, each behind a confirmation, and decides only through the
- * existing `POST /approvals/:id/decision` with the hash of the summary on screen (`useDecideApproval`), so the server
- * recomputes it and refuses a changed action; on success the item leaves (`onLeave`) and the page announces it. A failure
- * keeps the item and says why. `decision: "open"` is never upgraded: the item offers only Open, to the 07.5 review. A
- * question shows its text; its option buttons come with the question card.
+ * Deciding (D-03, 07.24-27): `ApprovalItemDecision` offers the kind's own decisions through its card's route; on success
+ * the item leaves (`onLeave`) and the page announces it. A refused decision (`outcome`, held by the page) replaces the
+ * decisions with its words: Already decided, Expired and "You can't decide this anymore." until the page lets the item
+ * go 3 s later, a changed request with Open (and never Approve) until it is reviewed. Focus moves to that line when it
+ * came from this item's own decision. `decision: "open"` is never upgraded: the item offers only Open, to the 07.5
+ * review. A question shows its text; its option buttons come with the question card.
  */
 export function ApprovalItem({
   item,
   onLeave,
   announce,
+  outcome = null,
+  onOutcome,
+  onActive,
+  leaving = false,
 }: {
   item: InboxItem;
   onLeave: (id: string) => void;
   announce: (text: string) => void;
+  /** The outcome of a refused decision, kept by the page while the item shows it. */
+  outcome?: ItemOutcomeKind | null;
+  onOutcome?: (outcome: ItemOutcomeKind) => void;
+  /** True while a confirmation is open or a decision is in flight: the page keeps the item on screen meanwhile. */
+  onActive?: (active: boolean) => void;
+  /** The item is leaving (a 150 ms fade, none under reduced motion). */
+  leaving?: boolean;
 }) {
   const now = useMinuteClock();
   const facts = itemFacts(item);
@@ -197,9 +205,60 @@ export function ApprovalItem({
   const minutes = expiringMinutes(facts.expiresAt, now);
   const titleId = `${facts.id}-title`;
   const pointer = item.pointer;
+  // Phones put the decisions first, in the DOM too (focus follows what is seen; never CSS `order`).
+  const desktop = useIsDesktop();
+
+  // D-36: Go to message only with the pointer the server sent for a conversation the viewer reads; nothing else (no
+  // other item, field or cached conversation) ever names or links one.
+  const goToMessage = pointer ? (
+    <Link
+      href={pointer.route}
+      data-testid="approval-item-go"
+      className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "max-lg:h-11 max-md:w-full")}
+    >
+      <ArrowUpRight />
+      Go to message
+    </Link>
+  ) : null;
+  // Focus lands on the outcome line when this item's own decision was refused (the pressed button is gone).
+  const outcomeRef = useRef<HTMLDivElement>(null);
+  const focusOutcome = useRef(false);
+  useEffect(() => {
+    if (outcome && focusOutcome.current) {
+      focusOutcome.current = false;
+      outcomeRef.current?.focus();
+    }
+  }, [outcome]);
+  const onDecision = (result: ItemDecisionResult) => {
+    if (result === "decided") {
+      onLeave(facts.id);
+      announce(`Decided: ${facts.title}`);
+      return;
+    }
+    focusOutcome.current = true;
+    if (onOutcome) onOutcome(result);
+    else announce(OUTCOME_WORDS[result]);
+  };
+
+  let decisions: ReactNode = null;
+  if (item.type === "approval") {
+    decisions =
+      outcome === "changed" ? (
+        <ItemOutcome ref={outcomeRef} outcome="changed" id={facts.id} />
+      ) : (
+        <ApprovalItemDecision item={item} desktop={desktop} onOutcome={onDecision} onActive={onActive} />
+      );
+  }
+  // Already decided, Expired, not yours any more: the whole actions row is that line until the item leaves.
+  const settled = item.type === "approval" && outcome !== null && outcome !== "changed";
 
   return (
-    <li>
+    <li
+      className={cn(
+        "transition-opacity duration-150 motion-reduce:transition-none",
+        leaving && "pointer-events-none opacity-0",
+      )}
+    >
       <article
         aria-labelledby={titleId}
         data-testid="approval-item"
@@ -251,148 +310,18 @@ export function ApprovalItem({
 
         <ItemChips chips={facts.chips} />
 
-        {pointer || item.type === "approval" ? (
+        {settled && outcome ? (
           <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-            {pointer ? (
-              <Link
-                href={pointer.route}
-                data-testid="approval-item-go"
-                className={cn(
-                  buttonVariants({ variant: "ghost", size: "sm" }),
-                  "max-lg:h-11 max-md:order-last max-md:w-full",
-                )}
-              >
-                <ArrowUpRight />
-                Go to message
-              </Link>
-            ) : null}
-            {item.type === "approval" ? (
-              item.decision === "inline" ? (
-                <InlineDecision
-                  approval={item.approval}
-                  title={facts.title}
-                  onLeave={onLeave}
-                  announce={announce}
-                />
-              ) : (
-                <Link
-                  href={`/approvals/${encodeURIComponent(item.approval.id)}`}
-                  data-testid="approval-item-open"
-                  className={cn(
-                    buttonVariants({ variant: "outline", size: "sm" }),
-                    "ml-auto max-lg:h-11 max-md:w-full",
-                  )}
-                >
-                  <ArrowUpRight />
-                  Open
-                </Link>
-              )
-            ) : null}
+            <ItemOutcome ref={outcomeRef} outcome={outcome} id={facts.id} />
+          </div>
+        ) : goToMessage || decisions ? (
+          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+            {desktop ? goToMessage : null}
+            {decisions}
+            {desktop ? null : goToMessage}
           </div>
         ) : null}
       </article>
     </li>
-  );
-}
-
-/**
- * Approve / Deny with a confirmation (Cancel focused first), decided with the summary's hash through the 07.2 decision
- * route. One decision at a time; the dialog cannot close while it is in flight.
- */
-function InlineDecision({
-  approval,
-  title,
-  onLeave,
-  announce,
-}: {
-  approval: ApprovalSummary;
-  title: string;
-  onLeave: (id: string) => void;
-  announce: (text: string) => void;
-}) {
-  const qc = useQueryClient();
-  const decide = useDecideApproval();
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
-  const busy = decide.isPending;
-  const approving = asking === "approved";
-
-  const confirm = async () => {
-    if (!asking) return;
-    try {
-      await decide.mutateAsync({ id: approval.id, outcome: asking, actionHash: approval.actionHash });
-      setAsking(null);
-      onLeave(approval.id);
-      announce(`Decided: ${title}`);
-    } catch (err) {
-      setAsking(null);
-      toast.error(decisionErrorText(err));
-    } finally {
-      // The server is the truth either way: a decided, expired or changed request leaves or updates on refetch.
-      void qc.invalidateQueries({ queryKey: inboxKeys.all });
-    }
-  };
-
-  return (
-    <div className="ml-auto flex gap-2 max-md:w-full">
-      <Button
-        size="sm"
-        variant="outline"
-        className="max-lg:h-11 max-md:flex-1"
-        data-testid="approval-item-deny"
-        disabled={busy}
-        onClick={() => setAsking("denied")}
-      >
-        <X />
-        Deny
-      </Button>
-      <Button
-        size="sm"
-        className="max-lg:h-11 max-md:flex-1"
-        data-testid="approval-item-approve"
-        disabled={busy}
-        onClick={() => setAsking("approved")}
-      >
-        <Check />
-        Approve
-      </Button>
-      <Dialog open={asking !== null} onOpenChange={(o) => !busy && !o && setAsking(null)}>
-        <DialogContent
-          data-testid="approval-item-confirm"
-          data-outcome={asking ?? undefined}
-          initialFocus={cancelRef}
-        >
-          <DialogHeader>
-            <DialogTitle>{approving ? `Approve “${title}”?` : `Deny “${title}”?`}</DialogTitle>
-            <DialogDescription>
-              {approving
-                ? "It's decided once, exactly as shown here. The card in its chat shows your decision."
-                : "Nothing changes. The card in its chat shows your decision."}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              ref={cancelRef}
-              variant="outline"
-              className="max-lg:h-11"
-              disabled={busy}
-              onClick={() => setAsking(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant={approving ? "default" : "destructive"}
-              className="max-lg:h-11"
-              disabled={busy}
-              data-testid="approval-item-confirm-submit"
-              onClick={() => void confirm()}
-            >
-              {busy ? <Spinner /> : approving ? <Check /> : <X />}
-              {approving ? "Approve" : "Deny"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
   );
 }

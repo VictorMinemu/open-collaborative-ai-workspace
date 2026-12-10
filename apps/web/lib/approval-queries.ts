@@ -14,6 +14,7 @@ import {
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api, errorMessage, isApiError } from "./api";
+import { inboxKeys } from "./inbox-queries";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 
@@ -170,6 +171,9 @@ export function useDecideApproval() {
       void qc.invalidateQueries({ queryKey: ["memory"] });
       // A started Work Zone proposal created a session.
       void qc.invalidateQueries({ queryKey: ["wz", "sessions"] });
+      // 07.24 (D-03): the viewer's Approvals inbox (`["approvals-inbox"]`) shows the server's answer at once,
+      // decided or refused.
+      void qc.invalidateQueries({ queryKey: inboxKeys.all });
     },
   });
 }

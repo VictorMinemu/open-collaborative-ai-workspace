@@ -1,9 +1,35 @@
-import type { ApprovalSummary, InboxItem, InboxList } from "@ocw/contracts";
+import {
+  type ApprovalDetail,
+  type ApprovalSummary,
+  type InboxItem,
+  type InboxList,
+  type InboxPointer,
+  type InboxWhere,
+  isAgentCardRoute,
+  type ToolCallApprovalView,
+  type WorkZoneProposalView,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Check } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { Dialog } from "@/components/ui/dialog";
+import { ApiRequestError, api } from "@/lib/api";
+import { approvalKeys, useDecideApproval } from "@/lib/approval-queries";
 import { inboxKeys } from "@/lib/inbox-queries";
-import { ApprovalsPage } from "./approvals-page";
+import { ApprovalItem } from "./approval-item";
+import {
+  type CopyContext,
+  confirmCopyOf,
+  DecisionButtons,
+  DecisionConfirmView,
+  type DecisionConfirmViewProps,
+  decisionLabelsOf,
+  ItemOutcome,
+  inboxDecisionTarget,
+  itemOutcomeOf,
+} from "./approval-item-decision";
+import { ApprovalsPage, approvalsPageReducer, initialPageState, visibleItems } from "./approvals-page";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
@@ -66,9 +92,10 @@ const item = (
 
 type Seed = { data: InboxList } | { error: true } | { pending: true };
 
-function render(seed: Seed): string {
+function render(seed: Seed, more?: (qc: QueryClient) => void): string {
   // `retryOnMount: false`: a seeded error stays an error on this first render instead of reading as a new load.
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  more?.(qc);
   if ("data" in seed) qc.setQueryData(inboxKeys.all, seed.data);
   if ("error" in seed) {
     qc.getQueryCache()
@@ -188,5 +215,485 @@ describe("ApprovalsPage (UI-SPEC § 3.5)", () => {
     const out = render({ data: { items: [evil], total: 1, byConversation: {} } });
     expect(out).not.toContain("<img");
     expect(out).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+});
+
+// ---------------------------------------------------------------- 07.24-27: deciding each kind in place (D-03, D-36)
+
+const list = (items: InboxItem[]): InboxList => ({ items, total: items.length, byConversation: {} });
+
+/** One item's markup: from its article to the next item's (or the end). */
+function itemOf(html: string, n: number): string {
+  const start = html.indexOf(`data-id="${id(n)}"`);
+  const next = html.indexOf('data-testid="approval-item"', start + 1);
+  return html.slice(start, next < 0 ? undefined : next);
+}
+
+/** The opening tag of the element with this test id. */
+const tagOf = (html: string, testId: string) =>
+  new RegExp(`<[a-z]+[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? "";
+
+const pointerOf = (n: number, where: InboxWhere): InboxPointer => ({
+  conversationId: id(500 + n),
+  cardMessageId: id(600 + n),
+  route: `/chat/dm/${id(500 + n)}?m=${id(600 + n)}`,
+  where,
+});
+
+const toolCall = (n: number, pointer: InboxItem["pointer"] = null): InboxItem => ({
+  type: "approval",
+  decision: "inline",
+  pointer,
+  approval: approval(n, {
+    kind: "tool.call",
+    mode: "grant",
+    headline: {
+      title: "Send an email to compras@acme.example with the Q1 report",
+      context: null,
+      requester: "Nova for Sam Lee",
+      tags: [],
+      agent: { id: AGENT, displayName: "Nova" },
+      chips: [
+        { kind: "source", label: "Gmail", icon: "plug" },
+        { kind: "tainted", label: "Outside content" },
+      ],
+    },
+  }),
+});
+
+function workZone(n: number, blocked: WorkZoneProposalView["startBlocked"]) {
+  const summary = approval(n, {
+    kind: "work_zone.start",
+    headline: {
+      title: "Start a session in Website",
+      context: "MacBook Pro · Claude Code",
+      requester: "Nova for Sam Lee",
+      tags: [],
+      agent: { id: AGENT, displayName: "Nova" },
+      chips: [{ kind: "device", label: "MacBook Pro", state: blocked ? "offline" : "online" }],
+    },
+  });
+  const view: WorkZoneProposalView = {
+    type: "work_zone_proposal",
+    title: "Start a session in Website",
+    project: { id: id(700), name: "Website", removed: false },
+    device: { id: id(701), name: "MacBook Pro", online: blocked === null, usable: true },
+    runtime: { id: "claude-code", label: "Claude Code", available: true },
+    mode: "default",
+    prompt: "Fix the footer",
+    agent: { id: AGENT, displayName: "Nova" },
+    requestedFor: { id: id(900), displayName: "Sam Lee" },
+    origin: null,
+    workSessionId: null,
+    startBlocked: blocked,
+  };
+  const detail: ApprovalDetail = { ...summary, view };
+  const entry: InboxItem = { type: "approval", decision: "inline", pointer: null, approval: summary };
+  return { entry, seed: (qc: QueryClient) => qc.setQueryData(approvalKeys.detail(id(n)), detail) };
+}
+
+describe("ApprovalItemDecision: each kind decides in place like its card (07.24-27, D-03)", () => {
+  it("inboxDecisionTarget: the card's route with a pointer, the approval's without", () => {
+    const pointed = toolCall(1, pointerOf(1, { kind: "agent_chat", name: "Supplier contract" }));
+    expect(inboxDecisionTarget(pointed as Extract<InboxItem, { type: "approval" }>)).toEqual({
+      kind: "card",
+      messageId: id(601),
+    });
+    expect(inboxDecisionTarget(toolCall(2) as Extract<InboxItem, { type: "approval" }>)).toEqual({
+      kind: "approval",
+      id: id(2),
+    });
+  });
+
+  it("a Work Zone proposal offers Start session, Dismiss and Review; a blocked Start says why", () => {
+    const free = workZone(1, null);
+    const out = render({ data: list([free.entry]) }, free.seed);
+    expect(out).toMatch(/data-testid="approval-item-approve"[^>]*>.*Start session<\/button>/);
+    expect(out).toMatch(/data-testid="approval-item-deny"[^>]*>.*Dismiss<\/button>/);
+    expect(tagOf(out, "approval-item-review")).toContain(`href="/approvals/${id(1)}"`);
+    expect(out).toMatch(/data-testid="approval-item-review"[^>]*>.*Review<\/a>/);
+    expect(tagOf(out, "approval-item-approve")).not.toContain("aria-disabled=");
+    expect(out).not.toContain("approval-item-blocked");
+
+    const blocked = workZone(2, "device_offline");
+    const html = render({ data: list([blocked.entry]) }, blocked.seed);
+    const start = tagOf(html, "approval-item-approve");
+    expect(start).toContain('aria-disabled="true"');
+    const reasonId = /aria-describedby="([^"]+)"/.exec(start)?.[1];
+    expect(reasonId).toBeTruthy();
+    expect(html).toMatch(
+      new RegExp(
+        `<p[^>]*id="${reasonId}"[^>]*>MacBook Pro is offline. You can start it when the device is back.</p>`,
+      ),
+    );
+  });
+
+  it("HR and unknown kinds the server marks open offer only Open", () => {
+    const hr = item(1, "open", { kind: "hr.month", headline: null });
+    const other = item(2, "open", { kind: "custom.thing" });
+    const out = render({ data: list([hr, other]) });
+    for (const n of [1, 2]) {
+      const one = itemOf(out, n);
+      expect(tagOf(one, "approval-item-open")).toContain(`href="/approvals/${id(n)}"`);
+      expect(one).not.toContain("approval-item-approve");
+      expect(one).not.toContain("approval-item-deny");
+      expect(one).not.toContain("approval-item-review");
+    }
+  });
+
+  it("an inline kind the client doesn't know stays Open (never upgraded)", () => {
+    const out = render({ data: list([item(1, "inline", { kind: "custom.thing" })]) });
+    expect(tagOf(out, "approval-item-open")).toContain(`href="/approvals/${id(1)}"`);
+    expect(out).not.toContain("approval-item-approve");
+  });
+
+  it("tool.call: title, chips, Approve · Deny; memory adds Review changes; automation reads Create automation · Discard", () => {
+    const memory = item(2);
+    const automation = item(3, "inline", {
+      kind: "automation.create",
+      headline: {
+        title: "Automation “Weekly digest”",
+        context: "Every Monday at 9:00 · #ops",
+        requester: "Nova for Sam Lee",
+        tags: [],
+        agent: { id: AGENT, displayName: "Nova" },
+      },
+    });
+    const out = render({ data: list([toolCall(1), memory, automation]) });
+
+    const tool = itemOf(out, 1);
+    expect(tool).toContain("Send an email to compras@acme.example with the Q1 report");
+    expect(tool).toContain("Gmail");
+    expect(tool).toContain("Outside content");
+    expect(tool).toMatch(/data-testid="approval-item-approve"[^>]*>.*Approve<\/button>/);
+    expect(tool).toMatch(/data-testid="approval-item-deny"[^>]*>.*Deny<\/button>/);
+    expect(tool).not.toContain("approval-item-review");
+
+    const mem = itemOf(out, 2);
+    expect(mem).toMatch(/data-testid="approval-item-approve"[^>]*>.*Approve<\/button>/);
+    expect(mem).toMatch(/data-testid="approval-item-deny"[^>]*>.*Deny<\/button>/);
+    expect(tagOf(mem, "approval-item-review")).toContain(`href="/memory/proposals/${id(2)}"`);
+    expect(mem).toMatch(/data-testid="approval-item-review"[^>]*>.*Review changes<\/a>/);
+
+    const auto = itemOf(out, 3);
+    expect(auto).toContain("Every Monday at 9:00 · #ops");
+    expect(auto).toMatch(/data-testid="approval-item-approve"[^>]*>.*Create automation<\/button>/);
+    expect(auto).toMatch(/data-testid="approval-item-deny"[^>]*>.*Discard<\/button>/);
+  });
+
+  it("Go to message links to the pointer's route, and is absent with its where-raised text without one", () => {
+    const pointed = toolCall(1, pointerOf(1, { kind: "channel", name: "ops" }));
+    const out = render({ data: list([pointed, toolCall(2)]) });
+    const one = itemOf(out, 1);
+    expect(tagOf(one, "approval-item-go")).toContain(`href="/chat/dm/${id(501)}?m=${id(601)}"`);
+    expect(one).toContain("in #ops");
+    const two = itemOf(out, 2);
+    expect(two).not.toContain("approval-item-go");
+    expect(two).not.toContain("approval-item-where");
+  });
+
+  it("D-36: an item in a conversation the viewer can't read stays decidable and reveals nothing about it", () => {
+    const readable = toolCall(1, pointerOf(1, { kind: "channel", name: "payroll-leads" }));
+    const unreadable = toolCall(2);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+    qc.setQueryData(inboxKeys.all, list([readable, unreadable]));
+    const out = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <ul>
+          <ApprovalItem item={unreadable} onLeave={() => {}} announce={() => {}} />
+        </ul>
+      </QueryClientProvider>,
+    );
+    expect(out).toContain("Send an email to compras@acme.example with the Q1 report");
+    expect(out).toContain('data-testid="approval-item-approve"');
+    expect(out).toContain('data-testid="approval-item-deny"');
+    expect(out).not.toContain("approval-item-go");
+    expect(out).not.toContain("approval-item-where");
+    expect(out).not.toContain("payroll-leads");
+    for (const where of ["in «", "in #", "in your DM", "in a group DM", "in an AI chat", "in a channel"]) {
+      expect(out).not.toContain(where);
+    }
+    const hrefs = [...out.matchAll(/href="([^"]*)"/g)].map((m) => (m[1] ?? "").replaceAll("&amp;", "&"));
+    expect(hrefs.filter((h) => isAgentCardRoute(h))).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- 07.24-27: every outcome of a decision (UI-SPEC § 3.4)
+
+describe("Item outcomes: a lost race, an expiry, a change, a revoked right, offline (07.24-27, D-03)", () => {
+  it("itemOutcomeOf maps both decision routes' answers", () => {
+    const err = (status: number, code: string) => new ApiRequestError(status, code, "x");
+    expect(itemOutcomeOf(err(409, "approval_already_decided"))).toBe("already");
+    expect(itemOutcomeOf(err(409, "approval_expired"))).toBe("expired");
+    expect(itemOutcomeOf(err(409, "approval_action_changed"))).toBe("changed");
+    expect(itemOutcomeOf(err(403, "not_approver"))).toBe("not_yours");
+    expect(itemOutcomeOf(err(403, "forbidden"))).toBe("not_yours");
+    expect(itemOutcomeOf(err(0, "network_error"))).toBe("offline");
+    expect(itemOutcomeOf(err(500, "internal"))).toBe("error");
+    expect(itemOutcomeOf(err(404, "not_found"))).toBe("error");
+    expect(itemOutcomeOf(new Error("boom"))).toBe("error");
+  });
+
+  it("ItemOutcome says each outcome in words; a changed request offers Open and no Approve", () => {
+    const already = renderToStaticMarkup(<ItemOutcome outcome="already" id={id(1)} />);
+    expect(already).toContain('data-testid="approval-item-already"');
+    expect(already).toContain("lucide-circle-check");
+    expect(already).toContain("Already decided");
+
+    const expired = renderToStaticMarkup(<ItemOutcome outcome="expired" id={id(1)} />);
+    expect(expired).toContain("lucide-hourglass");
+    expect(expired).toContain("Expired");
+
+    const notYours = renderToStaticMarkup(<ItemOutcome outcome="not_yours" id={id(1)} />);
+    expect(notYours).toContain("You can&#x27;t decide this anymore.");
+
+    const changed = renderToStaticMarkup(<ItemOutcome outcome="changed" id={id(1)} />);
+    expect(changed).toContain("This request changed. Open it to review again.");
+    expect(tagOf(changed, "approval-item-open")).toContain(`href="/approvals/${id(1)}"`);
+    expect(changed).not.toContain("approval-item-approve");
+  });
+
+  it("an item showing an outcome replaces its decisions with it", () => {
+    const qc = new QueryClient();
+    const markup = (outcome: "already" | "changed") =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <ul>
+            <ApprovalItem item={toolCall(1)} outcome={outcome} onLeave={() => {}} announce={() => {}} />
+          </ul>
+        </QueryClientProvider>,
+      );
+    const already = markup("already");
+    expect(already).toContain('data-testid="approval-item-already"');
+    expect(already).not.toContain("approval-item-approve");
+    expect(already).not.toContain("approval-item-deny");
+    const changed = markup("changed");
+    expect(changed).toContain('data-testid="approval-item-changed"');
+    expect(changed).not.toContain("approval-item-approve");
+  });
+
+  it("a deciding item spins on the pressed button and disables every decision button", () => {
+    const labels = decisionLabelsOf("tool.call");
+    if (!labels) throw new Error("tool.call has labels");
+    const out = renderToStaticMarkup(
+      <DecisionButtons
+        id={id(1)}
+        labels={labels}
+        deciding="approved"
+        blockedBy={null}
+        desktop
+        onAsk={() => {}}
+      />,
+    );
+    const approve = /<button[^>]*data-testid="approval-item-approve"[^>]*>.*?<\/button>/.exec(out)?.[0] ?? "";
+    const deny = /<button[^>]*data-testid="approval-item-deny"[^>]*>.*?<\/button>/.exec(out)?.[0] ?? "";
+    expect(approve).toContain("animate-spin");
+    expect(approve).toContain("Approve");
+    expect(deny).not.toContain("animate-spin");
+    expect(tagOf(approve, "approval-item-approve")).toMatch(/\sdisabled=""/);
+    expect(tagOf(deny, "approval-item-deny")).toMatch(/\sdisabled=""/);
+  });
+
+  it("the page's status node says the outcome, and an item showing one stays listed after the server dropped it", () => {
+    const one = toolCall(1);
+    const two = toolCall(2);
+    let s = approvalsPageReducer(initialPageState(), { type: "hold", item: one, after: null });
+    s = approvalsPageReducer(s, { type: "outcome", item: one, outcome: "already", after: null });
+    expect(s.status).toBe("Already decided");
+    const ids = (items: InboxItem[]) => items.map((i) => (i.type === "approval" ? i.approval.id : ""));
+    // The refetch no longer lists it: it stays where it was until it leaves.
+    expect(ids(visibleItems([two], s.held, s.left))).toEqual([id(1), id(2)]);
+    // Releasing the decision does not drop an item that is showing an outcome.
+    s = approvalsPageReducer(s, { type: "release", id: id(1) });
+    expect(s.held.has(id(1))).toBe(true);
+    s = approvalsPageReducer(s, { type: "left", id: id(1) });
+    expect(ids(visibleItems([two], s.held, s.left))).toEqual([id(2)]);
+    const after = { item: two, after: null };
+    expect(approvalsPageReducer(s, { type: "outcome", outcome: "expired", ...after }).status).toBe("Expired");
+    expect(approvalsPageReducer(s, { type: "outcome", outcome: "not_yours", ...after }).status).toBe(
+      "You can't decide this anymore.",
+    );
+  });
+});
+
+// ---------------------------------------------------------------- 07.24-27: confirmations with the exact values (U-2)
+
+const toolView: ToolCallApprovalView = {
+  type: "tool_call",
+  title: "Send an email to compras@acme.example with the Q1 report",
+  tool: "m1a2b3c4d__send_email",
+  source: { kind: "connector", name: "Gmail", account: "requester", keyName: null },
+  target: null,
+  preview: [{ key: "to", label: "To", value: "compras@acme.example" }],
+  truncated: false,
+  argumentsJson: '{\n  "to": "compras@acme.example"\n}',
+  argumentsBytes: 33,
+  notices: { hiddenCharacters: false, maskedSecret: false },
+  tainted: false,
+  agent: { id: AGENT, displayName: "Nova" },
+  requestedFor: { id: id(900), displayName: "Sam Lee" },
+  approverLabel: "Waiting for a lead of Sales",
+  policy: null,
+  audience: {
+    origin: { kind: "dm", name: null },
+    conversationReaders: 1,
+    detailReaders: 2,
+    messageRoute: null,
+  },
+  useBy: null,
+  usedAt: null,
+};
+
+const copyCtx = (summary: ApprovalSummary, detail: ApprovalDetail | null = null): CopyContext => ({
+  approval: summary,
+  detail,
+  agent: "Nova",
+  meId: id(901),
+});
+
+function confirmView(p: Partial<DecisionConfirmViewProps> = {}): string {
+  const summary = (toolCall(1) as Extract<InboxItem, { type: "approval" }>).approval;
+  const copy = confirmCopyOf(copyCtx(summary, { ...summary, view: toolView }));
+  const props: DecisionConfirmViewProps = {
+    outcome: "approved",
+    copy: copy.approved,
+    agent: "Nova",
+    approveIcon: Check,
+    gate: { state: "ready" },
+    values: { json: toolView.argumentsJson, bytes: toolView.argumentsBytes },
+    failedText: "Couldn't load the values. Open it to review.",
+    openHref: `/approvals/${id(1)}`,
+    block: null,
+    note: "",
+    onNote: () => {},
+    noteId: "n",
+    busy: false,
+    onCancel: () => {},
+    onConfirm: () => {},
+    ...p,
+  };
+  return renderToStaticMarkup(
+    <Dialog open>
+      <DecisionConfirmView {...props} />
+    </Dialog>,
+  );
+}
+
+const submitOf = (html: string) => tagOf(html, "approval-item-confirm-submit");
+const isDisabled = (tag: string) => /\sdisabled=""/.test(tag);
+
+describe("Confirmations show the card's copy and the exact values (07.24-27, U-2)", () => {
+  it("approving a tool call shows the values Nova will send, and Approve only once they are shown", () => {
+    const out = confirmView();
+    expect(out).toContain("Approve this action?");
+    expect(out).toContain(
+      "Nova can run send_email once, with exactly these values, within 15 minutes. It runs with Sam Lee&#x27;s account.",
+    );
+    const region = tagOf(out, "approval-item-values");
+    expect(region).toContain('role="region"');
+    expect(region).toContain('aria-label="Values Nova will send"');
+    expect(region).toContain("max-h-64 overflow-auto rounded-lg bg-muted/50");
+    expect(out).toContain('data-testid="arguments-view"');
+    expect(out).toContain("compras@acme.example");
+    expect(isDisabled(submitOf(out))).toBe(false);
+    expect(out).toContain("Note (optional)");
+  });
+
+  it("while the values load Approve is disabled under a skeleton; a failed load offers Open instead", () => {
+    const loading = confirmView({ gate: { state: "loading" }, values: null });
+    expect(loading).toMatch(/data-slot="skeleton"[^>]*class="[^"]*h-24/);
+    expect(loading).not.toContain("approval-item-values");
+    expect(isDisabled(submitOf(loading))).toBe(true);
+
+    const failed = confirmView({ gate: { state: "failed" }, values: null });
+    expect(failed).toContain("Couldn&#x27;t load the values. Open it to review.");
+    expect(tagOf(failed, "approval-item-open")).toContain(`href="/approvals/${id(1)}"`);
+    expect(isDisabled(submitOf(failed))).toBe(true);
+
+    const changed = confirmView({ gate: { state: "changed" }, values: null });
+    expect(changed).toContain("This request changed. Open it to review again.");
+    expect(isDisabled(submitOf(changed))).toBe(true);
+  });
+
+  it("each kind asks exactly what its card asks, with a note where the card has one", () => {
+    const tool = confirmCopyOf(copyCtx((toolCall(1) as Extract<InboxItem, { type: "approval" }>).approval));
+    expect(tool.denied).toMatchObject({ title: "Deny this action?", confirm: "Deny", note: true });
+    expect(tool.denied.body).toBe("Nova won't run it. The person who asked sees that you denied it.");
+
+    const memory = confirmCopyOf(copyCtx(approval(2)));
+    expect(memory.approved).toMatchObject({
+      title: "Approve and apply?",
+      confirm: "Approve and apply",
+      note: true,
+    });
+    expect(memory.approved.body).toBe(
+      "“Append to clients/acme-2.md” is saved to your private memory with Nova.",
+    );
+    expect(memory.denied).toMatchObject({ title: "Deny this proposal?", confirm: "Deny", note: true });
+
+    const auto = confirmCopyOf(
+      copyCtx(
+        approval(3, {
+          kind: "automation.create",
+          headline: { title: "Automation “Weekly digest”", context: null, requester: "Nova", tags: [] },
+        }),
+      ),
+    );
+    expect(auto.approved).toMatchObject({
+      title: "Create “Weekly digest”?",
+      confirm: "Create automation",
+      note: false,
+    });
+    expect(auto.denied).toMatchObject({ title: "Discard “Weekly digest”?", confirm: "Discard", note: false });
+    expect(auto.denied.body).toBe("Nothing is created. Nova is told you discarded it.");
+
+    const wz = workZone(4, null);
+    const wzSummary = (wz.entry as Extract<InboxItem, { type: "approval" }>).approval;
+    const start = confirmCopyOf(copyCtx(wzSummary));
+    expect(start.approved).toMatchObject({
+      title: "Start this session?",
+      confirm: "Start session",
+      note: false,
+    });
+    expect(start.denied).toMatchObject({ title: "Dismiss this proposal?", confirm: "Dismiss", note: true });
+
+    // A deny dialog with a note: labelled, bounded, its placeholder the card's.
+    const deny = confirmView({ outcome: "denied", copy: tool.denied, gate: null, values: null });
+    expect(deny).toContain("Deny this action?");
+    expect(deny).toMatch(/<label[^>]*for="n"[^>]*>Note \(optional\)<\/label>/);
+    expect(tagOf(deny, "approval-item-note-input")).toContain('maxLength="280"');
+    expect(tagOf(deny, "approval-item-note-input")).toContain('placeholder="Tell them why"');
+    expect(deny).not.toContain("approval-item-values");
+    expect(isDisabled(submitOf(deny))).toBe(false);
+
+    // No note where the card has none.
+    expect(confirmView({ outcome: "approved", copy: auto.approved, gate: null, values: null })).not.toContain(
+      "Note (optional)",
+    );
+  });
+
+  it("useDecideApproval refreshes the viewer's inbox after every decision, failed ones included", async () => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    const hook: { decide: ReturnType<typeof useDecideApproval> | null } = { decide: null };
+    function Probe() {
+      hook.decide = useDecideApproval();
+      return null;
+    }
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+    const decide = hook.decide;
+    if (!decide) throw new Error("no hook");
+    vi.mocked(api.post).mockResolvedValueOnce(approval(1, { status: "applied" }));
+    await decide.mutateAsync({ id: id(1), outcome: "approved", actionHash: HASH });
+    expect(spy).toHaveBeenCalledWith({ queryKey: inboxKeys.all });
+
+    spy.mockClear();
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "approval_already_decided", "x"));
+    await expect(decide.mutateAsync({ id: id(1), outcome: "denied", actionHash: HASH })).rejects.toThrow();
+    expect(spy).toHaveBeenCalledWith({ queryKey: inboxKeys.all });
   });
 });
