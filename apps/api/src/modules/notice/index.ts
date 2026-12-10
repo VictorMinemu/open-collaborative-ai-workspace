@@ -2,7 +2,7 @@ import type { ApiModule, App, Core } from "../../core";
 import { registerNoticeJobs } from "./jobs";
 import { registerNoticeRoutes } from "./routes";
 
-export { countUnseen, getNotice, listNotices, toNotice, updateState } from "./service";
+export { clearAll, countUnseen, getNotice, listNotices, toNotice, updateState } from "./service";
 
 /**
  * Notices (07.24, D-05 … D-09, ADR-0060; AGS2-02): per-person records, never chat messages, never in search, never

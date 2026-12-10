@@ -2,10 +2,12 @@ import {
   EventTypes,
   NOTICE_LIMITS,
   type Notice,
+  type NoticeClearAllResult,
   type NoticeCount,
   type NoticeLink,
   type NoticeList,
   type NoticeStateUpdate,
+  type NoticesClearedEvent,
   type NoticeTab,
   type NoticeUpdatedEvent,
 } from "@ocw/contracts";
@@ -18,8 +20,8 @@ import { badRequest, notFound } from "../../lib/errors";
 /**
  * Phase 07.24 (D-05, D-07, D-09): a person's own notices. Every query here runs in the person's tenant transaction AND
  * filters `user_id = <the caller>`: the strict owner-only RLS policy (`notices_owner_only`) is the backstop, never the
- * only filter. Nothing here writes a notice (lib/notices.ts does, through `app.insert_notice`) and nothing is audited:
- * reading and marking one's own notices is personal reading state, like read markers (D-09).
+ * only filter. Nothing here writes a notice (lib/notices.ts does, through `app.insert_notice`). Reading and marking
+ * one's own notices is personal reading state, like read markers, and is not audited; only Clear all is (D-09).
  */
 
 type NoticeRow = typeof notices.$inferSelect;
@@ -241,4 +243,36 @@ export async function getNotice(tx: Tx, userId: string, id: string): Promise<Not
     .limit(1);
   if (!row) throw notFound(NOT_FOUND);
   return toNotice(row);
+}
+
+/**
+ * `POST /me/notices/clear-all` (D-07, D-09): every open and seen notice of `userId` is marked done in one statement;
+ * snoozed and done ones and anyone else's are untouched. When something moved, the owner's `user:` stream hears one
+ * `notices.cleared { count }` (her other tabs refetch) and one audit row, actor the owner, records it with the count
+ * only (never an id list, a title or a body). Nothing open answers `{ count: 0 }`: no event, no audit row.
+ */
+export async function clearAll(
+  tx: Tx,
+  deps: Pick<Core, "realtime" | "audit">,
+  userId: string,
+): Promise<NoticeClearAllResult> {
+  const cleared = await tx
+    .update(notices)
+    .set({ state: "done", doneAt: sql`now()`, snoozedUntil: null, updatedAt: sql`now()` })
+    .where(and(eq(notices.userId, userId), inArray(notices.state, ["open", "seen"])))
+    .returning({ id: notices.id });
+  const count = cleared.length;
+  if (count === 0) return { count };
+  const ev: NoticesClearedEvent = { count };
+  await deps.realtime.appendEvent(tx, `user:${userId}`, EventTypes.noticesCleared, ev);
+  await deps.audit.record(tx, {
+    action: "notice.cleared_all",
+    actorKind: "user",
+    actorId: userId,
+    userId,
+    resourceType: "notice",
+    resourceId: null,
+    metadata: { count },
+  });
+  return { count };
 }

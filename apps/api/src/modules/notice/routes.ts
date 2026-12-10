@@ -1,8 +1,16 @@
-import { IdParams, Notice, NoticeCount, NoticeList, NoticeStateUpdate, NoticeTab } from "@ocw/contracts";
+import {
+  IdParams,
+  Notice,
+  NoticeClearAllResult,
+  NoticeCount,
+  NoticeList,
+  NoticeStateUpdate,
+  NoticeTab,
+} from "@ocw/contracts";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
-import { countUnseen, getNotice, listNotices, updateState } from "./service";
+import { clearAll, countUnseen, getNotice, listNotices, updateState } from "./service";
 
 /** `GET /me/notices`: a tab (Open by default) and the opaque cursor of the previous page. */
 const NoticeListQuery = z.strictObject({
@@ -54,6 +62,17 @@ export function registerNoticeRoutes(app: App, core: Core): void {
         return getNotice(tx, authOf(req).userId, req.params.id);
       });
     },
+  );
+
+  // Clear all (D-07): the caller's open and seen notices to Done, in one step; audited with the count (D-09).
+  app.post(
+    "/me/notices/clear-all",
+    { ...user, schema: { tags, response: { 200: NoticeClearAllResult } } },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        markDecided(req);
+        return clearAll(tx, core, authOf(req).userId);
+      }),
   );
 
   app.patch(

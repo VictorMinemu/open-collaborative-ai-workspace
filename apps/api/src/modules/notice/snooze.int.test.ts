@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { composeNoticeTitle, NOTICE_LIMITS, Notice, NoticeList } from "@ocw/contracts";
+import { composeNoticeTitle, NOTICE_LIMITS, Notice, NoticeClearAllResult, NoticeList } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -7,7 +7,8 @@ import { runUnsnooze } from "./jobs";
 
 /**
  * 07.24-22 (AGS2-02; D-07, D-09; T-0724-22-*): Snooze with a return time, the `notice.unsnooze` job that brings a notice
- * back (ids only; `app.unsnooze_notice` alone decides it is due), Move back. Real PostgreSQL + Redis + pg-boss.
+ * back (ids only; `app.unsnooze_notice` alone decides it is due), Move back, and Clear all (audited with the count).
+ * Real PostgreSQL + Redis + pg-boss.
  *
  * Cast (organization A): Sam Lee owns the notices; Alex Kim is another member; Víctor is the organization's admin.
  * Organization B: Eve.
@@ -313,5 +314,112 @@ describe("refusals: bad times and other people's notices (D-07, T-0724-22-E)", (
     expect((await patch(s.sam, randomUUID(), { state: "snoozed", snoozedUntil: inMs(HOUR) })).status).toBe(
       404,
     );
+  });
+});
+
+// ================================================================ Task 2
+
+const clearAll = (who: TestClient) => who.request("POST", "/api/v1/me/notices/clear-all") as Promise<Res>;
+
+/** Every durable `notices.cleared`, wherever it was appended. */
+const clearedEvents = async () =>
+  (
+    await s.su.query(
+      "select stream_id, payload from app.stream_events where type = 'notices.cleared' order by stream_id, seq",
+    )
+  ).rows as Json[];
+
+const clearedAudits = async () =>
+  (
+    await s.su.query(
+      "select organization_id, actor_kind, actor_id, agent_id, user_id, resource_type, resource_id, result, metadata from app.audit_events where action = 'notice.cleared_all' order by occurred_at, id",
+    )
+  ).rows as Json[];
+
+describe("Clear all puts the caller's open notices away in one step (D-07, D-09, T-0724-22-E, T-0724-22-R)", () => {
+  let open: string[];
+  let seen: string;
+  let snoozed: string;
+  let done: string;
+  let alexOpen: string[];
+
+  beforeAll(async () => {
+    // A clean slate for Sam: only this block's notices.
+    await s.su.query("delete from app.notices where user_id = $1", [s.samId]);
+    open = await writeFor(s.samId, 3);
+    [seen, snoozed, done] = (await writeFor(s.samId, 3)) as [string, string, string];
+    await ok(patch(s.sam, seen, { state: "seen" }));
+    await ok(patch(s.sam, snoozed, { state: "snoozed", snoozedUntil: inMs(HOUR) }));
+    await ok(patch(s.sam, done, { state: "done" }));
+    alexOpen = await writeFor(s.alexId, 2);
+  });
+
+  it("POST /me/notices/clear-all marks every open and seen notice of Sam done, emits notices.cleared {count}, audits notice.cleared_all with ids", async () => {
+    const res = NoticeClearAllResult.parse(await ok(clearAll(s.sam)));
+    expect(res).toEqual({ count: 4 });
+
+    expect(await idsIn(s.sam, "open")).toEqual([]);
+    const doneTab = (await listOf(s.sam, "done")).items;
+    for (const id of [...open, seen, done]) {
+      const n = doneTab.find((x) => x.id === id);
+      expect(n, id).toMatchObject({ state: "done", snoozedUntil: null });
+      expect(n?.doneAt, id).not.toBeNull();
+    }
+    expect(doneTab).toHaveLength(5);
+
+    // One event, on Sam's stream only, with the count; no per-notice event for the cleared ones.
+    expect(await clearedEvents()).toEqual([{ stream_id: `user:${s.samId}`, payload: { count: 4 } }]);
+    for (const id of [...open, seen]) {
+      const updates = (await eventsNaming(id)).filter(
+        (e) => e.type === "notice.updated" && e.payload.state === "done",
+      );
+      expect(updates, id).toEqual([]);
+    }
+
+    expect(await clearedAudits()).toEqual([
+      {
+        organization_id: s.orgA,
+        actor_kind: "user",
+        actor_id: s.samId,
+        agent_id: null,
+        user_id: s.samId,
+        resource_type: "notice",
+        resource_id: null,
+        result: "success",
+        metadata: { count: 4 },
+      },
+    ]);
+  });
+
+  it("Alex's notices untouched; snoozed ones stay snoozed", async () => {
+    expect(await noticeRow(snoozed)).toMatchObject({ state: "snoozed", done_at: null });
+    expect(await idsIn(s.sam, "snoozed")).toEqual([snoozed]);
+    for (const id of alexOpen) expect((await noticeRow(id)).state).toBe("open");
+    expect(await idsIn(s.alex, "open")).toEqual(expect.arrayContaining(alexOpen));
+    // The done notice kept its first done instant.
+    const before = await s.su.query("select done_at from app.notices where id = $1", [done]);
+    expect(before.rows[0].done_at).not.toBeNull();
+  });
+
+  it("a second clear-all with nothing open → { count: 0 }, no event, no audit row", async () => {
+    expect(NoticeClearAllResult.parse(await ok(clearAll(s.sam)))).toEqual({ count: 0 });
+    expect(await clearedEvents()).toHaveLength(1);
+    expect(await clearedAudits()).toHaveLength(1);
+  });
+
+  it("each person clears only their own: Alex clears his 2, organization B's Eve clears none of theirs", async () => {
+    expect(NoticeClearAllResult.parse(await ok(clearAll(s.alex)))).toEqual({ count: 2 });
+    expect(NoticeClearAllResult.parse(await ok(clearAll(s.eve)))).toEqual({ count: 0 });
+    expect(await noticeRow(snoozed)).toMatchObject({ state: "snoozed" });
+    const audits = await clearedAudits();
+    expect(audits).toHaveLength(2);
+    expect(audits[1]).toMatchObject({ actor_id: s.alexId, user_id: s.alexId, metadata: { count: 2 } });
+  });
+
+  it("signed out → 401; nothing changes", async () => {
+    const res = (await s.sam.request("POST", "/api/v1/me/notices/clear-all", undefined, {
+      noCookies: true,
+    })) as Res;
+    expect(res.status).toBe(401);
   });
 });
