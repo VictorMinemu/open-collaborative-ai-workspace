@@ -343,6 +343,18 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   },
   // 07.24-14: a stopped turn leaves its owner no note.
   "POST /notices": { body: (t) => ({ ...turn(t), text: "The report is ready." }), expected: UNKNOWN },
+  // 07.24-31: a stopped turn sets, lists and cancels no reminder.
+  "POST /reminders": {
+    body: (t) => ({
+      ...turn(t),
+      kind: "notice",
+      name: "Call the accountant",
+      when: { kind: "once", runAt: "2027-01-15T09:00", timeZone: "Europe/Madrid" },
+    }),
+    expected: UNKNOWN,
+  },
+  "POST /reminders/list": { body: (t) => ({ ...turn(t) }), expected: UNKNOWN },
+  "POST /reminders/cancel": { body: (t) => ({ ...turn(t), automationId: anyId() }), expected: UNKNOWN },
 
   // ---------------------------------------------------------------- long tasks
   "POST /tasks/start": { body: (t) => ({ ...turn(t), goal: "Read the knowledge pack" }), expected: UNKNOWN },

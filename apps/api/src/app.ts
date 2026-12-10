@@ -471,6 +471,12 @@ export async function buildApp(
       storage: artifactModule.storage, // 07.17.1.1 review IN-04: the one storage instance the file moves use
       automations: automation.proposals, // 07.6-12: natural-language automation proposals (AUTO-03)
       fanOut: automation.fanOut, // 07.17-16: a fan-out run opens one conversation per new item (AFO-02)
+      // 07.24-31: the reminder tools (AGS2-05): reminders created for the owner, the owner's Scheduled list and Cancel
+      reminders: {
+        create: automation.reminders.create,
+        list: automation.scheduled.list,
+        cancel: automation.scheduled.cancel,
+      },
       records: createRecordWrites(core), // 07.6-14: compare-and-set writes to watched records (AUTO-04)
       hr: hr.agent, // 07.19-15: the HR agent's tools (D-30), offered to the organization's HR agent only
       toolApproval: toolApproval.service, // 07.5-11: the approval decision of every agent action (D-04)

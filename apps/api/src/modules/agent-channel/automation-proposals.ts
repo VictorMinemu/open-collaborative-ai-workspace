@@ -11,7 +11,7 @@ import { z } from "zod";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 // Types only: the automation module imports this module's index (run delivery), so a value import would be a cycle.
-import type { AutomationProposals } from "../automation";
+import type { AutomationProposals, AutomationProposeInput, ProposingTurn } from "../automation";
 import { type CellPrincipal, cellOf } from "./auth";
 import { auditUnknownTurn, claimToolCall, liveTurn } from "./claim";
 
@@ -59,7 +59,8 @@ const REFUSAL_STATUS: Record<string, Status> = {
   automation_cap: 409,
 };
 
-type Answer = { status: Status; body: AgentChannelAutomationProposeResponse };
+export type ProposalAnswer = { status: Status; body: AgentChannelAutomationProposeResponse };
+type Answer = ProposalAnswer;
 
 async function personName(tx: Tx, userId: string): Promise<string> {
   const [m] = await tx
@@ -120,12 +121,23 @@ async function propose(
       const sentence = (CLAIM_SENTENCES[code] ?? CLAIM_SENTENCES.cap_reached)(await personName(tx, human));
       return { status: CLAIM_STATUS[code] ?? 409, body: { ok: false, code, sentence } };
     }
-    const out = await proposals.propose(tx, { turn, input: body });
-    return {
-      status: out.ok ? 200 : (REFUSAL_STATUS[out.code] ?? 400),
-      body: out,
-    };
+    return proposeInTurn(tx, proposals, { turn, input: body });
   });
+}
+
+/**
+ * The post-claim half of a proposal, shared by `ocw_automation_propose` and the reminder tools (07.24-31, D-19: an
+ * agent run later is always an `automation.create` proposal): inside the transaction opened as the turn's human, after
+ * the route found the live turn and claimed the call as side-effecting, the automation module stores the draft and
+ * requests the approval; a refusal keeps the REST create's status and the module's code and sentence.
+ */
+export async function proposeInTurn(
+  tx: Tx,
+  proposals: AutomationProposals,
+  p: { turn: ProposingTurn; input: AutomationProposeInput },
+): Promise<Answer> {
+  const out = await proposals.propose(tx, p);
+  return { status: out.ok ? 200 : (REFUSAL_STATUS[out.code] ?? 400), body: out };
 }
 
 export function registerAutomationProposalRoutes(
