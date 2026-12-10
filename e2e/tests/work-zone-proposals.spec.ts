@@ -10,6 +10,7 @@ import {
   openApprovals,
   proposeWorkZoneFromDm,
 } from "../support/approvals";
+import { openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
 import {
@@ -235,6 +236,7 @@ test("a bot proposes a session and Sam starts it from the Approvals inbox", asyn
   try {
     const id = await proposeWorkZoneFromDm(sam.page, cell, {
       dmId: bot.dmId,
+      agentId: bot.id,
       projectId: device.projectId,
       deviceId: device.deviceId,
       prompt: PROMPT,
@@ -400,8 +402,7 @@ test("the two inboxes stay disjoint: memory proposals in Memory, Work Zone propo
   const sam = await openAs(browser, SAM, project);
   try {
     // ---- one memory proposal (Sam's private memory: his to decide) and one Work Zone proposal
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
     const memReply = sam.page
       .locator('[data-testid="message"][data-author-kind="agent"]')
       .filter({ hasText: "Tool ocw_memory_propose:" });
@@ -504,6 +505,7 @@ test("a second tab updates live when the proposal is started elsewhere", async (
   try {
     const id = await proposeWorkZoneFromDm(one.page, cell, {
       dmId: bot.dmId,
+      agentId: bot.id,
       projectId: device.projectId,
       deviceId: device.deviceId,
       prompt: PROMPT,
@@ -546,6 +548,7 @@ test("an offline device disables Start with the reason, and it comes back withou
   try {
     const id = await proposeWorkZoneFromDm(sam.page, cell, {
       dmId: bot.dmId,
+      agentId: bot.id,
       projectId: device.projectId,
       deviceId: device.deviceId,
       prompt: PROMPT,
@@ -604,6 +607,7 @@ test("a reviewer who may not open it and another organization see the shared not
   try {
     const id = await proposeWorkZoneFromDm(sam.page, cell, {
       dmId: bot.dmId,
+      agentId: bot.id,
       projectId: device.projectId,
       deviceId: device.deviceId,
       prompt: "Rotate the staging keys. Secret plan Z-0712.",
@@ -668,6 +672,7 @@ test("Start fails when the project was removed: the reason, the Failed pill and 
   try {
     const id = await proposeWorkZoneFromDm(sam.page, cell, {
       dmId: bot.dmId,
+      agentId: bot.id,
       projectId: device.projectId,
       deviceId: device.deviceId,
       prompt: PROMPT,

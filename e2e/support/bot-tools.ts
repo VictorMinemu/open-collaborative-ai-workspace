@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type APIRequestContext, expect, type Page } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import { shot } from "../tests/env";
 import { type Actor, apiAs, BASE_URL } from "./actors";
 import type { FakeCellPlugin } from "./fake-cell-plugin";
@@ -170,4 +170,55 @@ export async function ensurePluginInstalled(
     })
     .toBe("installed");
   return ((await listPlugins(admin)).find((p) => p.packageName === packageName) as PluginRow).id;
+}
+
+// ---------------------------------------------------------------- personal agents live in the Agent section (07.23)
+
+/**
+ * Opens a personal agent the way its owner reaches it since 07.23 (R13, UI-SPEC § Routes): `/agent/<botId>/c/<chatId>`
+ * (one chat; its first chat has the old DM's id), or `/agent/<botId>`, which opens its newest chat from 768 px (a phone
+ * gets the list there, so pass `chatId` on phones). Waits for the chat's header and composer, so the conversation is
+ * loaded. `/chat/dm/<id>` of a personal agent only redirects here.
+ */
+export async function openPersonalAgentChat(page: Page, botId: string, chatId?: string): Promise<void> {
+  await page.goto(`${BASE_URL}/agent/${botId}${chatId ? `/c/${chatId}` : ""}`);
+  if (chatId) await expect(page).toHaveURL(new RegExp(`/agent/${botId}/c/${chatId}(\\?|$)`));
+  await expect(page.getByTestId("agent-chat-header")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("composer")).toBeVisible();
+}
+
+/** The open agent chat's menu (UI-SPEC § 5.2: the header's Chat options). */
+export async function openAgentChatMenu(page: Page): Promise<Locator> {
+  await page.getByTestId("agent-chat-menu-button").click();
+  const menu = page.getByTestId("agent-chat-menu");
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+/**
+ * What the agent remembers about its owner (the memory panel), from the open agent chat: the header's Memory button
+ * from 1024 px, the chat menu's Memory row below (UI-SPEC § 5.4; the DM header showed the button at every width).
+ */
+export async function openAgentMemory(page: Page): Promise<Locator> {
+  if ((page.viewportSize()?.width ?? 1440) >= 1024) {
+    await page.getByTestId("bot-memory").click();
+  } else {
+    await openAgentChatMenu(page);
+    await page.getByTestId("agent-chat-memory").click();
+  }
+  const panel = page.getByTestId("memory-panel");
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+/**
+ * Agent settings from the open agent chat (the chat menu's last row, UI-SPEC § 5.2): the bot settings sheet that the
+ * DM header's Bot settings button opened before 07.23.
+ */
+export async function openAgentSettings(page: Page): Promise<Locator> {
+  await openAgentChatMenu(page);
+  await page.getByTestId("agent-chat-settings").click();
+  const sheet = page.getByTestId("bot-settings-sheet");
+  await expect(sheet).toBeVisible();
+  return sheet;
 }

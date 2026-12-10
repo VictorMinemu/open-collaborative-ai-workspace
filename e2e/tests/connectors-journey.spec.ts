@@ -1,7 +1,7 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, createChannel, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
-import { FAKE_MCP_HOST, FAKE_URL } from "../support/bot-tools";
+import { FAKE_MCP_HOST, FAKE_URL, openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
 import { apiRequests, finishedBodies } from "../support/responses";
@@ -21,8 +21,9 @@ import { ADMIN, API_URL, shot } from "./env";
  *    his own card, never Víctor's account; once connected, his own subject.
  * 2. A shared conversation: in a private #ops the member-account tool is withheld and Relay's reply links to "Allow
  *    Pipeline CRM in #ops"; the dialog says who reads results, the next call works, and after Revoke it is refused.
- * 3. The keychain: Víctor's personal key is used by handle from his personal bot's DM; the fake receives the key, the
- *    bot and the page never see it, Keychain shows "last used just now" and the audit row carries no value.
+ * 3. The keychain: Víctor's personal key is used by handle from his personal agent's first chat (Agent section, 07.23);
+ *    the fake receives the key, the bot and the page never see it, Keychain shows "last used just now" and the audit row
+ *    carries no value.
  */
 
 test.use({ launchOptions: { args: ["--host-resolver-rules=MAP fake-mcp 127.0.0.1"] } });
@@ -424,7 +425,8 @@ test("a personal key used by handle: the provider gets it, the bot and the page 
   try {
     const page = me.page;
     const bodies = finishedBodies(page, apiRequests());
-    await page.goto(`${BASE_URL}/chat/dm/${dm}`);
+    // 07.23: the personal bot lives in the Agent section; its first chat is this DM.
+    await openPersonalAgentChat(page, personalBotId, dm);
     const reply = await askInBrowser(page, "Check my key against the pipeline.");
     // The provider authorized the call: it received the key, which the API injected server-side (SC3, CONN-05).
     await expect(reply).toContainText('Tool ocw_http_request: 200 {"authorized":true,"method":"bearer"}');

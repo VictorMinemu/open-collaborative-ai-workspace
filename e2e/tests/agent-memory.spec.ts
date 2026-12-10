@@ -1,7 +1,7 @@
 import { type APIRequestContext, type BrowserContext, expect, type Page, test } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, openAs, SAM } from "../support/actors";
-import { ask, cellToken, freshPersonalBot } from "../support/bot-tools";
+import { ask, cellToken, freshPersonalBot, openPersonalAgentChat } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { type MemorySeed, memoryScopes, putMemoryFile, seedMemory } from "../support/memory";
 import { ADMIN, API_URL, shot } from "./env";
@@ -210,9 +210,9 @@ test("Sam opens his bot's page: its notebook in place, his private memory in the
   try {
     const page = await signIn(browser, project);
 
-    // ---- Sam saves a note through the DM (ocw_memory_save → his private MEMORY.md)
-    await page.goto(`${BASE_URL}/chat/dm/${scout.dmId}`);
-    await expect(page.getByTestId("dm-view")).toBeVisible();
+    // ---- Sam saves a note through his agent's first chat (ocw_memory_save → his private MEMORY.md); since 07.23 the
+    // personal agent lives in the Agent section
+    await openPersonalAgentChat(page, scout.id, scout.dmId);
     await ask(
       page,
       'Remember this [[call ocw_memory_save {"text":"My favourite colour is teal"}]]',

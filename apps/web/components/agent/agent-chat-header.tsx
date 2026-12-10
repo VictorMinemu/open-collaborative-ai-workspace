@@ -33,7 +33,7 @@ import { TurnActivityLine } from "./turn-activity-line";
  * as one top bar. The back link on phones, the emoji tile (a button: Change emoji, § 6), the `<h1>` title (a button:
  * Rename in place, the owner's title wins for good, D-04), the Archived badge, the Memory button from 1024 px and the
  * chat menu (§ 5.2). From 768 px Pin to the right (a toggle: the chat is the right dock's item, plan 30) and Open in a
- * window; below, Pin to the right is a menu row.
+ * window; below, Pin to the right is a menu row. Below 1024 px Memory is a menu row too.
  *
  * While the agent works in this chat (an `agent.typing` naming its turn) the activity line shows "Working… · Stop"
  * (§ 5.3, D-09): under the title from 1024 px, as a 44 px strip under the header below (on a touch screen the title's
@@ -115,6 +115,7 @@ function OpenChatHeader({
   const qc = useQueryClient();
   const router = useRouter();
   const desktop = useIsDesktop();
+  const wide = useMediaQuery("(min-width: 1024px)", true);
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -147,6 +148,8 @@ function OpenChatHeader({
     onRename: () => setEditing(true),
     // After the menu closed and returned focus to its trigger, so the picker keeps focus.
     onEmoji: () => requestAnimationFrame(() => setPickerOpen(true)),
+    // Below 1024 the Memory button does not show: Memory is a menu row, so a phone still reaches the panel (§ 5.4).
+    onMemory: showMemory && !wide ? () => setMemoryOpen(true) : undefined,
     onSettings: () => {
       setSettingsMounted(true);
       setSettingsOpen(true);

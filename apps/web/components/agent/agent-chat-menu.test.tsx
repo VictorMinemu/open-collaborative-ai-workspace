@@ -134,6 +134,26 @@ describe("the chat menu's items (one shared set)", () => {
     expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(["archive", "settings"]);
   });
 
+  it("below 1024 px the header adds Memory before Agent settings, so a phone still reaches the memory panel (07.23-35)", () => {
+    const memory = vi.fn();
+    const items = agentChatMenuItems(chat(), { ...actionsStub, memory, settings: noop });
+    expect(items.map((i) => i.id)).toEqual([
+      "pin",
+      "rename",
+      "emoji",
+      "unread",
+      "archive",
+      "memory",
+      "settings",
+    ]);
+    const row = items.find((i) => i.id === "memory");
+    expect(row?.label).toBe("Memory");
+    expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(["archive", "memory"]);
+    row?.onSelect();
+    expect(memory).toHaveBeenCalledTimes(1);
+    expect(agentChatMenuTestId("agent-chat", "memory")).toBe("agent-chat-memory");
+  });
+
   it("the row menu has no Agent settings", () => {
     expect(agentChatMenuItems(chat(), actionsStub).map((i) => i.id)).toEqual([
       "pin",

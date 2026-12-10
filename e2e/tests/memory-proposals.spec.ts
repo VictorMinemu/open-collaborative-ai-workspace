@@ -1,6 +1,7 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { type MemorySeed, putMemoryFile, seedMemory } from "../support/memory";
@@ -287,8 +288,7 @@ test("a bot's team-memory proposal reaches the lead's inbox; she reviews and app
   await clearPending(lenaApi);
   try {
     // ---- the bot proposes from Sam's DM (Lena cannot read it)
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
     const id = await propose(
       sam.page,
       {
@@ -424,8 +424,7 @@ test("notes, live updates and races: a denial with a note, a changed proposal, o
   await clearPending(lenaApi);
   await lenaApi.dispose();
   try {
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
     const first = await propose(sam.page, {
       scope: seed.ventasScopeId,
       path: `clients/initech-${w}.md`,
@@ -549,8 +548,7 @@ test("a requester without the decision right, a stale rewrite, a refused secret 
   const lenaApi = await apiAs(LENA);
   await clearPending(lenaApi);
   try {
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
 
     // ---- a secret is refused before anything reaches an inbox
     const secret = await ask(
@@ -680,8 +678,7 @@ test("personal proposals stay private: the owner decides them, an admin never li
   const sam = await openAs(browser, SAM, project);
   const adminPage = await openAs(browser, ADMIN, project);
   try {
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
     const id = await propose(sam.page, {
       scope: "personal",
       path: "MEMORY.md",
@@ -727,8 +724,7 @@ test("extended scan state follows the server: a warning when Presidio does not a
   const sam = await openAs(browser, SAM, project);
   const lena = await openAs(browser, LENA, project);
   try {
-    await sam.page.goto(`${BASE_URL}/chat/dm/${bot.dmId}`);
-    await expect(sam.page.getByTestId("dm-view")).toBeVisible();
+    await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
     const id = await propose(sam.page, {
       scope: seed.ventasScopeId,
       path: `clients/umbrella-${w}.md`,
