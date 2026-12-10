@@ -12,11 +12,18 @@ import type {
   RunRow,
   SettledFireResult,
 } from "./actions";
-import { decideFire, localDayStart, outcomeOf, recordOutcome } from "./budget";
+import {
+  decideFire,
+  localDate,
+  localDayStart,
+  outcomeOf,
+  recordOutcome,
+  writeAutomationNotice,
+} from "./budget";
 import { escalationFor } from "./escalation";
 import { requeueDayWaitingItem } from "./fan-out";
 import { inboundDelivery } from "./inbound";
-import { checkAutomationModel, storedModel } from "./model";
+import { checkAutomationModel, noticeModelRefused, storedModel } from "./model";
 import { endReasonOf, missedPolicy, nextInstant, storedSchedule } from "./schedule";
 import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, runPeople } from "./targets";
 
@@ -118,6 +125,14 @@ async function tickAutomation(
         automationId: a.id,
       });
     }
+    if (endReason === "missed") {
+      // 07.24 (D-06, D-26): the one-off that will never run tells its person, once.
+      await writeAutomationNotice(tx, core, a, {
+        kind: "automation.run_failed",
+        dedupeKey: `automation:${a.id}:missed`,
+        missed: true,
+      });
+    }
     if (onceMissed) return "skipped";
 
     const missed = missedPolicy(scheduledFor, now) === "skip";
@@ -214,6 +229,12 @@ async function markNoReply(
       metadata: { automationId: a.id, runId: run.id, agentId: a.agentId, reason: "no_reply" },
     });
     await announceRun(core, tx, a, run.id);
+    // 07.24 (D-06): an unanswered run is a failed run for its person.
+    await writeAutomationNotice(tx, core, a, {
+      kind: "automation.run_failed",
+      dedupeKey: `run:${run.id}:failed`,
+      runId: run.id,
+    });
     await recordOutcome(tx, { core }, a, "failure", "no_reply");
     return true;
   });
@@ -311,6 +332,8 @@ export async function tickOnce(core: Core, now: Date = new Date()): Promise<Tick
 /**
  * Settles a run that did not reach the cell: `skipped` (decided before anything was posted: no card) or `failed` (the
  * card was posted; it now says Failed with the reason). Audited with ids and the code, announced, fed to the breaker.
+ * 07.24 (D-06): a failed run and the daily run limit (once per local day of `now` in the automation's zone) tell the
+ * person it runs as, after everything else about the run is settled.
  */
 async function settleRun(
   core: Core,
@@ -318,6 +341,7 @@ async function settleRun(
   a: AutomationRow,
   run: RunRow,
   result: { status: "skipped" | "failed"; reason: AutomationRunReason; anchorMessageId?: string },
+  now: Date = new Date(),
 ) {
   await tx
     .update(automationRuns)
@@ -355,6 +379,19 @@ async function settleRun(
     metadata: { automationId: a.id, runId: run.id, trigger: run.trigger, reason: result.reason },
   });
   await announceRun(core, tx, a, run.id);
+  if (result.status === "failed") {
+    await writeAutomationNotice(tx, core, a, {
+      kind: "automation.run_failed",
+      dedupeKey: `run:${run.id}:failed`,
+      runId: run.id,
+    });
+  } else if (result.reason === "runs_per_day") {
+    await writeAutomationNotice(tx, core, a, {
+      kind: "automation.budget_hit",
+      dedupeKey: `automation:${a.id}:budget:${localDate(now, a.timeZone ?? "UTC")}`,
+      runId: run.id,
+    });
+  }
   await recordOutcome(tx, { core }, a, outcomeOf(result.status, result.reason), result.reason);
 }
 
@@ -410,7 +447,7 @@ export async function fireRun(
       if (!a) return null;
       const decision = await decideFire(tx, deps.perms, a, run, now);
       if (!decision.ok) {
-        await settleRun(core, tx, a, run, { status: "skipped", reason: decision.reason });
+        await settleRun(core, tx, a, run, { status: "skipped", reason: decision.reason }, now);
         return null;
       }
       // 07.24 (D-15; T-0724-17-E): the automation's own model, re-checked as the run-as person at every fire. A model the
@@ -418,6 +455,7 @@ export async function fireRun(
       const model = storedModel(a);
       if (model && !(await checkAutomationModel(core, tx, { agentId: a.agentId, model })).ok) {
         await settleRun(core, tx, a, run, { status: "skipped", reason: "model_not_allowed" });
+        await noticeModelRefused(tx, core, a, run.id);
         return null;
       }
       await tx.update(automations).set({ lastRunAt: sql`now()` }).where(eq(automations.id, a.id));

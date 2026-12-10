@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Notice } from "@ocw/contracts";
+import { Notice, NoticeList } from "@ocw/contracts";
 import { automations } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -90,9 +90,8 @@ const noticesAbout = async (automationId: string) =>
 
 /** The person's automation notices, every kind. */
 const automationNoticesOf = async (userId: string) =>
-  (
-    await s.su.query("select id from app.notices where user_id = $1 and source = 'automation'", [userId])
-  ).rows as Json[];
+  (await s.su.query("select id from app.notices where user_id = $1 and source = 'automation'", [userId]))
+    .rows as Json[];
 
 /** The bot's daily turn limit reached: its next delivery fails `agent_daily_limit` (cleared after each test). */
 const exhaust = (agentId: string) =>
@@ -111,9 +110,12 @@ const setAllowedModels = (models: string[]) =>
 
 /** The local date (`YYYY-MM-DD`) of `at` in `zone`. */
 const localDate = (at: Date, zone: string) =>
-  new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(
-    at,
-  );
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(at);
 
 /** The local wall time (`YYYY-MM-DDTHH:mm`) of `at` in Madrid. */
 function madridWall(at: Date): string {
@@ -140,7 +142,11 @@ const once = (name: string, extra: Json = {}): Json => ({
   instructions: "Remind me to call the supplier back.",
   trigger: {
     kind: "schedule",
-    schedule: { kind: "once", runAt: madridWall(new Date(Date.now() + 10 * 60_000)), timeZone: "Europe/Madrid" },
+    schedule: {
+      kind: "once",
+      runAt: madridWall(new Date(Date.now() + 10 * 60_000)),
+      timeZone: "Europe/Madrid",
+    },
   },
   target: { kind: "dm" },
   dmDelivery: "same",
@@ -212,7 +218,11 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
       source_ref_id: failed,
       dedupe_key: `run:${failed}:failed`,
     });
-    expect((await samNotice(notice.id)).link).toEqual({ kind: "scheduled", automationId: a.id, agentId: samBot });
+    expect((await samNotice(notice.id)).link).toEqual({
+      kind: "scheduled",
+      automationId: a.id,
+      agentId: samBot,
+    });
 
     // The same fact written again (a second settle of that run) writes nothing.
     const automation = await automationOf(a.id);
@@ -231,9 +241,10 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
     await s.su.query("delete from app.agent_usage_daily");
     expect(await drain()).toBe(1);
     expect((await runRow(unanswered)).status).toBe("delivered");
-    await s.su.query("update app.automation_runs set delivered_at = now() - interval '16 minutes' where id = $1", [
-      unanswered,
-    ]);
+    await s.su.query(
+      "update app.automation_runs set delivered_at = now() - interval '16 minutes' where id = $1",
+      [unanswered],
+    );
     expect((await tickOnce(core())).noReply).toBeGreaterThanOrEqual(1);
     expect(await runRow(unanswered)).toMatchObject({ status: "no_reply", reason: "no_reply" });
     expect(await auditOf("automation.run_no_reply", unanswered)).toHaveLength(1);
@@ -251,7 +262,11 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
     for (let i = 0; i < 3; i++) await runNow(a.id);
     expect(await drain()).toBe(3);
     const first = await row(a.id);
-    expect(first).toMatchObject({ status: "needs_attention", consecutive_failures: 3, paused_reason: "agent_daily_limit" });
+    expect(first).toMatchObject({
+      status: "needs_attention",
+      consecutive_failures: 3,
+      paused_reason: "agent_daily_limit",
+    });
     const firstEpoch = Math.floor(new Date(first.paused_at).getTime() / 1000);
     const afterFirst = await noticesAbout(a.id);
     expect(afterFirst.filter((n) => n.kind === "automation.run_failed")).toHaveLength(3);
@@ -348,7 +363,12 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
       expect(await drain()).toBe(1);
       expect(await runRow(runId)).toMatchObject({ status: "skipped", reason: "model_not_allowed" });
       const [audit] = (await auditOf("automation.run_skipped", runId)) as [Json];
-      expect(audit.metadata).toEqual({ automationId: a.id, runId, trigger: "manual", reason: "model_not_allowed" });
+      expect(audit.metadata).toEqual({
+        automationId: a.id,
+        runId,
+        trigger: "manual",
+        reason: "model_not_allowed",
+      });
       expect(await noticesAbout(a.id)).toEqual([
         expect.objectContaining({
           user_id: s.samId,
@@ -368,7 +388,10 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
   it("a once missed by more than 6 h → automation.run_failed with the missed title (automation:<id>:missed)", async () => {
     const a = await create(once("Call back"));
     const lateBy = new Date(Date.now() - 7 * 3_600_000).toISOString();
-    await s.su.query("update app.automations set run_once_at = $2, next_run_at = $2 where id = $1", [a.id, lateBy]);
+    await s.su.query("update app.automations set run_once_at = $2, next_run_at = $2 where id = $1", [
+      a.id,
+      lateBy,
+    ]);
     expect((await tickOnce(core())).skipped).toBeGreaterThanOrEqual(1);
     expect(await row(a.id)).toMatchObject({ end_reason: "missed", next_run_at: null, status: "active" });
     expect(await runsOf(a.id)).toEqual([]);
@@ -407,8 +430,10 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
     // Víctor (an admin) and Alex hold none of Sam's automation notices, in the database or through their own API.
     expect(await automationNoticesOf(s.victorId)).toEqual([]);
     expect(await automationNoticesOf(s.alexId)).toEqual([]);
-    const victorList = (await ok(s.victor.request("GET", "/api/v1/me/notices") as Promise<Res>)) as Json;
-    expect((victorList.notices as Json[]).filter((n) => n.source === "automation")).toEqual([]);
+    const victorList = NoticeList.parse(
+      await ok(s.victor.request("GET", "/api/v1/me/notices") as Promise<Res>),
+    );
+    expect(victorList.items.filter((n) => n.source === "automation")).toEqual([]);
     const res = await s.victor.request("GET", `/api/v1/me/notices/${notice.id}`);
     expect(res.status).toBe(404);
   });
