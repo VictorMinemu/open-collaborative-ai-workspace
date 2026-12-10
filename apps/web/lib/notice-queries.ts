@@ -6,6 +6,7 @@ import {
   MutableNoticeKind,
   NOTICE_KINDS,
   Notice,
+  NoticeClearAllResult,
   NoticeCount,
   NoticeCreatedEvent,
   type NoticeKind,
@@ -361,6 +362,39 @@ export function useSnoozeNotice() {
     [mutate],
   );
   return { snooze, isPending: update.isPending };
+}
+
+// ---------------------------------------------------------------- clear all (D-07; UI-SPEC § 6.5)
+
+/**
+ * Clear all (D-07; UI-SPEC § 6.5): `POST /me/notices/clear-all` moves every open and seen notice to Done (snoozed ones
+ * stay). Optimistic: Open empties and the count drops to 0 before the server answers; a failure puts every cached list
+ * and the count back and toasts "Couldn't clear your notices. Try again." (or the offline sentence). Success toasts
+ * the number the server moved ("Moved 3 notices to Done"), never the number this page had loaded. Every outcome
+ * refreshes the lists.
+ */
+export function useClearAllNotices() {
+  const qc = useQueryClient();
+  return useMutation<NoticeClearAllResult, unknown, void, { snapshot: Snapshot }>({
+    mutationFn: () => api.post("/api/v1/me/notices/clear-all", { schema: NoticeClearAllResult }),
+    onMutate: async () => {
+      await qc.cancelQueries({ queryKey: noticeKeys.all });
+      const snapshot = qc.getQueriesData({ queryKey: noticeKeys.all }) as Snapshot;
+      qc.setQueryData<NoticePages>(noticeKeys.tab("open"), (data) =>
+        data ? { pages: [{ items: [], nextCursor: null }], pageParams: [null] } : data,
+      );
+      qc.setQueryData<NoticeCount>(noticeKeys.count, (c) => (c ? { unseen: 0 } : c));
+      return { snapshot };
+    },
+    onError: (err, _vars, context) => {
+      for (const [key, data] of context?.snapshot ?? []) qc.setQueryData(key, data);
+      toast.error(noticeErrorText(err, "Couldn't clear your notices. Try again."));
+    },
+    onSuccess: ({ count }) => {
+      toast(count === 1 ? "Moved 1 notice to Done" : `Moved ${count} notices to Done`);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: noticeKeys.all }),
+  });
 }
 
 // ---------------------------------------------------------------- mute (D-07; UI-SPEC § 6.4)
