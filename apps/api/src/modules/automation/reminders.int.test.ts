@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NoticeList, onceInstant } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -267,5 +268,433 @@ describe("a reminder lands in Notices at its time and starts no agent run (D-16,
       onceInstant(runAt, ZONE).toISOString(),
     );
     expect(await audits("automation.created", out.automationId)).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: rules, end date, drafts, the cap
+
+const patch = (id: string, body: Json, as = s.sam) =>
+  as.request("PATCH", `/api/v1/automations/${id}`, body) as Promise<Res>;
+
+describe("reminders are personal agents' only and land only as notices (D-16)", () => {
+  it("a team bot → 400 reminder_not_allowed; someone else's personal agent reads as unavailable", async () => {
+    await fails(createRes(reminder({ agentId: s.scoutId })), 400, "reminder_not_allowed");
+    await fails(createRes(reminder(), s.alex), 400, "agent_unavailable");
+    expect(
+      await q("select id from app.automations where name = 'Call the accountant' and agent_id = $1", [
+        s.scoutId,
+      ]),
+    ).toEqual([]);
+  });
+
+  it("a reminder with a prompt, a model, fan-out or a channel target → 400", async () => {
+    const channel = randomUUID();
+    for (const extra of [
+      { instructions: "Call them and summarise" },
+      { model: { provider: "mock", modelId: "mock-1" }, dmDelivery: "new_chat" },
+      { fanOut: { enabled: true, perRun: 1, perDay: 1 } },
+      { target: { kind: "channel", conversationId: channel } },
+      { trigger: { kind: "webhook" }, inbound: { action: "post", askBot: true, config: {} } },
+    ]) {
+      const r = await createRes(reminder(extra));
+      expect(r.status, JSON.stringify({ extra, body: r.body })).toBe(400);
+    }
+  });
+
+  it("an update that would add a prompt, a model, fan-out, another target, trigger or action to a reminder → 400 reminder_not_allowed", async () => {
+    const a = await create(reminder({ name: "Book the dentist" }));
+    const channel = randomUUID();
+    for (const change of [
+      { instructions: "Call the dentist for me" },
+      { model: { provider: "mock", modelId: "mock-1" } },
+      { fanOut: { enabled: true } },
+      { target: { kind: "channel", conversationId: channel } },
+      { trigger: { kind: "webhook" }, inbound: { action: "post", askBot: true, config: {} } },
+      { agentId: s.scoutId },
+      { actionKind: "agent_turn", instructions: "Call the dentist for me" },
+      { escalation: [{ kind: "user", id: s.victorId }] },
+    ]) {
+      await fails(patch(a.id, { expectedVersion: a.version, ...change }), 400, "reminder_not_allowed");
+    }
+    expect(await row(a.id)).toMatchObject({ version: a.version, action_kind: "reminder", instructions: "" });
+
+    // The note and the time change like any field.
+    const runAt = localWall(new Date(Date.now() + 40 * 60_000));
+    const changed = (
+      await ok(
+        patch(a.id, {
+          expectedVersion: a.version,
+          reminderNote: "Ask for a cleaning too",
+          trigger: { kind: "schedule", schedule: { kind: "once", runAt, timeZone: ZONE } },
+        }),
+      )
+    ).automation as Json;
+    expect(changed).toMatchObject({
+      reminderNote: "Ask for a cleaning too",
+      schedule: { kind: "once", runAt },
+    });
+    expect(await row(a.id)).toMatchObject({
+      reminder_note: "Ask for a cleaning too",
+      action_kind: "reminder",
+    });
+
+    // An agent run never takes a note or becomes a reminder.
+    const task = await create({
+      name: "Morning summary",
+      agentId: novaId,
+      instructions: "Summarise yesterday.",
+      trigger: { kind: "schedule", schedule: { cron: "0 9 * * *", timeZone: ZONE } },
+      target: { kind: "dm" },
+    });
+    await fails(
+      patch(task.id, { expectedVersion: task.version, reminderNote: "Hi" }),
+      400,
+      "reminder_not_allowed",
+    );
+    await fails(
+      patch(task.id, { expectedVersion: task.version, actionKind: "reminder", instructions: undefined }),
+      400,
+      "reminder_not_allowed",
+    );
+    await s.su.query("delete from app.automations where id = any($1::uuid[])", [[a.id, task.id]]);
+  });
+});
+
+describe("a recurring reminder with an end date (D-14, D-16, D-26)", () => {
+  // Only this reminder is due at the instants ticked below.
+  beforeAll(async () => {
+    await s.su.query("delete from app.automations where organization_id = $1 and run_as_user_id = $2", [
+      s.orgA,
+      s.samId,
+    ]);
+  });
+
+  it("a recurring reminder with endsOn ends after its last notice: a daily one ending tomorrow writes today's and tomorrow's, then ends end_date", async () => {
+    const first = new Date(Date.now() + 10 * 60_000);
+    const a = await create(
+      reminder({
+        name: "Water the plants",
+        reminderNote: "The ficus too",
+        trigger: {
+          kind: "schedule",
+          schedule: { kind: "cron", cron: dailyAt(first), timeZone: ZONE, endsOn: localDay(first, 1) },
+        },
+      }),
+    );
+    expect(a.schedule).toMatchObject({ kind: "cron", endsOn: localDay(first, 1) });
+    const today = Date.parse(a.nextRunAt);
+
+    expect(await tickOnce(core(), new Date(today))).toMatchObject({ fired: 1 });
+    expect(await drain()).toBe(1);
+    const second = Date.parse((await row(a.id)).next_run_at);
+    expect(second - today).toBe(86_400_000);
+    expect((await row(a.id)).ended_at).toBeNull();
+
+    expect(await tickOnce(core(), new Date(second))).toMatchObject({ fired: 1 });
+    expect(await drain()).toBe(1);
+    expect(await row(a.id)).toMatchObject({ end_reason: "end_date", next_run_at: null });
+
+    expect((await tickOnce(core(), new Date(second + 86_400_000))).fired).toBe(0);
+    const runs = await runsOf(a.id);
+    expect(runs.map((r) => r.status)).toEqual(["answered", "answered"]);
+    const notices = await remindersOf(a.id);
+    expect(notices.map((n) => [n.title, n.body, n.source_ref_id])).toEqual(
+      runs.map((r) => ["Reminder «Water the plants»", "The ficus too", r.id]),
+    );
+    await s.su.query("delete from app.automations where id = $1", [a.id]);
+  });
+});
+
+describe("an automation.create draft with action reminder is shown and applied by the approval module (D-16, D-19)", () => {
+  /** Sam writes to Nova in their DM; Nova's delivered turn, as the proposal entry point reads it. */
+  async function novaTurn() {
+    const ev = await s.turnOf(s.sam, novaDm, novaId);
+    return {
+      eventId: ev.eventId as string,
+      agentId: novaId,
+      userId: s.samId,
+      conversationId: novaDm,
+      messageId: ev.message.id as string,
+    };
+  }
+
+  const proposeAs = (turn: Awaited<ReturnType<typeof novaTurn>>, input: Json) =>
+    core().db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
+      s.stack.built.automation.proposals.propose(tx, {
+        turn,
+        input: { eventId: turn.eventId, agentId: turn.agentId, target: { kind: "dm" }, ...input } as never,
+      }),
+    );
+
+  const requestOf = async (approvalId: string) =>
+    (await q("select * from app.approval_requests where id = $1", [approvalId]))[0] as Json;
+  const draftOf = async (approvalId: string) =>
+    (
+      await q(
+        "select d.* from app.automation_drafts d join app.approval_requests r on r.resource_id = d.id where r.id = $1",
+        [approvalId],
+      )
+    )[0] as Json;
+  const decide = (approvalId: string, actionHash: string) =>
+    s.sam.request("POST", `/api/v1/approvals/${approvalId}/decision`, {
+      outcome: "approved",
+      actionHash,
+    }) as Promise<Res>;
+
+  it("a reminder draft with a note and a once schedule shows them in the approval view; approving creates the same reminder", async () => {
+    const runAt = localWall(new Date(Date.now() + 2 * 3_600_000));
+    const turn = await novaTurn();
+    const out = await proposeAs(turn, {
+      name: "Call the accountant",
+      instructions: "",
+      action: "reminder",
+      note: NOTE,
+      schedule: { kind: "once", runAt, timeZone: ZONE },
+    });
+    expect(out).toMatchObject({ ok: true, approvalId: expect.any(String) });
+    const approvalId = (out as Json).approvalId as string;
+    const instant = onceInstant(runAt, ZONE).toISOString();
+    const draft = await draftOf(approvalId);
+    expect(draft).toMatchObject({
+      action_kind: "reminder",
+      reminder_note: NOTE,
+      instructions: "",
+      schedule_kind: "once",
+      schedule_cron: null,
+      time_zone: ZONE,
+      target_kind: "dm",
+      max_runs_per_day: 1,
+      status: "pending",
+    });
+    expect(new Date(draft.run_once_at).toISOString()).toBe(instant);
+
+    const detail = await ok(s.sam.request("GET", `/api/v1/approvals/${approvalId}`) as Promise<Res>);
+    expect(detail.view).toMatchObject({
+      type: "automation_draft",
+      draft: {
+        name: "Call the accountant",
+        instructions: "",
+        actionKind: "reminder",
+        reminderNote: NOTE,
+        schedule: { kind: "once", runAt, timeZone: ZONE },
+        target: { kind: "dm" },
+        maxRunsPerDay: 1,
+        status: "pending",
+      },
+    });
+    const fields = Object.fromEntries((detail.view.fields as Json[]).map((f) => [f.label, f.value]));
+    expect(fields).toMatchObject({ Bot: "Nova", Note: NOTE, "Deliver to": "Your Notices" });
+    expect(fields.When).toContain(ZONE);
+    expect(fields.Instructions).toBeUndefined();
+
+    const request = await requestOf(approvalId);
+    const decided = await ok(decide(approvalId, request.action_hash as string));
+    expect(decided.status).toBe("applied");
+    const applied = await draftOf(approvalId);
+    expect(applied).toMatchObject({ status: "applied", edited: false });
+    expect(await row(applied.automation_id)).toMatchObject({
+      name: "Call the accountant",
+      action_kind: "reminder",
+      reminder_note: NOTE,
+      instructions: "",
+      schedule_kind: "once",
+      target_kind: "dm",
+      agent_id: novaId,
+      run_as_user_id: s.samId,
+      max_runs_per_day: 1,
+    });
+    expect(new Date((await row(applied.automation_id)).next_run_at).toISOString()).toBe(instant);
+    await s.su.query("delete from app.automations where id = $1", [applied.automation_id]);
+  });
+
+  it("the draft hash changes when the note changes: an approval of the old one answers 409 approval_action_changed", async () => {
+    const out = (await proposeAs(await novaTurn(), {
+      name: "Renew the car insurance",
+      instructions: "",
+      action: "reminder",
+      note: "Compare two quotes",
+      schedule: { kind: "once", runAt: localWall(new Date(Date.now() + 3_600_000)), timeZone: ZONE },
+    })) as Json;
+    const request = await requestOf(out.approvalId);
+    await s.su.query("update app.automation_drafts set reminder_note = 'Cancel it' where id = $1", [
+      request.resource_id,
+    ]);
+    const r = await decide(out.approvalId, request.action_hash as string);
+    expect(r.status).toBe(409);
+    expect((r.body as Json).error.code).toBe("approval_action_changed");
+    expect((await draftOf(out.approvalId)).status).toBe("pending");
+  });
+
+  it("an agent-run draft keeps its end date through the approval; a team bot's reminder draft is refused", async () => {
+    const endsOn = localDay(new Date(), 20);
+    const out = (await proposeAs(await novaTurn(), {
+      name: "Weekly plan",
+      instructions: "Plan my week.",
+      schedule: { cron: "0 8 * * 1", timeZone: ZONE, endsOn },
+    })) as Json;
+    expect(out.ok).toBe(true);
+    const detail = await ok(s.sam.request("GET", `/api/v1/approvals/${out.approvalId}`) as Promise<Res>);
+    expect(detail.view.draft).toMatchObject({ schedule: { cron: "0 8 * * 1", timeZone: ZONE, endsOn } });
+    const request = await requestOf(out.approvalId);
+    expect((await ok(decide(out.approvalId, request.action_hash as string))).status).toBe("applied");
+    const [created] = await q(
+      "select id, action_kind, schedule_cron, ends_on::text as ends_on from app.automations where id = $1",
+      [(await draftOf(out.approvalId)).automation_id],
+    );
+    expect(created).toMatchObject({ action_kind: "agent_turn", schedule_cron: "0 8 * * 1", ends_on: endsOn });
+    await s.su.query("delete from app.automations where id = $1", [created!.id]);
+
+    const ev = await s.turnOf(s.sam, s.samDm, s.scoutId);
+    const refused = await core().db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
+      s.stack.built.automation.proposals.propose(tx, {
+        turn: {
+          eventId: ev.eventId,
+          agentId: s.scoutId,
+          userId: s.samId,
+          conversationId: s.samDm,
+          messageId: ev.message.id,
+        },
+        input: {
+          eventId: ev.eventId,
+          agentId: s.scoutId,
+          name: "Call the accountant",
+          instructions: "",
+          action: "reminder",
+          note: NOTE,
+          schedule: { kind: "once", runAt: localWall(new Date(Date.now() + 3_600_000)), timeZone: ZONE },
+          target: { kind: "dm" },
+        },
+      }),
+    );
+    expect(refused).toMatchObject({ ok: false, code: "reminder_not_allowed" });
+    expect(await q("select id from app.automation_drafts where event_id = $1", [ev.eventId])).toEqual([]);
+  });
+
+  it("ocw_automation_propose proposes a once task from a clean turn, and a tainted proposing turn is still refused tainted", async () => {
+    const runAt = localWall(new Date(Date.now() + 3_600_000));
+    const body = (eventId: string) => ({
+      eventId,
+      agentId: s.scoutId,
+      name: "Send the quarterly numbers",
+      instructions: "Post the quarterly numbers in my DM.",
+      schedule: { kind: "once", runAt, timeZone: ZONE },
+      target: { kind: "dm" },
+    });
+    const clean = await s.turnOf(s.sam, s.samDm, s.scoutId);
+    const r = await s.cell("/automations/propose", body(clean.eventId));
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(await draftOf((r.body as Json).approvalId)).toMatchObject({
+      schedule_kind: "once",
+      max_runs_per_day: 1,
+    });
+
+    const tainted = await s.turnOf(s.sam, s.samDm, s.scoutId);
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [tainted.eventId]);
+    const t = await s.cell("/automations/propose", body(tainted.eventId));
+    expect(t.status).toBe(403);
+    expect((t.body as Json).code).toBe("tainted");
+    expect(await q("select id from app.automation_drafts where event_id = $1", [tainted.eventId])).toEqual(
+      [],
+    );
+  });
+});
+
+// ---------------------------------------------------------------- the cap (last: it fills Nova)
+
+/** Rows written directly (as the migrator): `n` automations of one kind for Sam × `agentId`. */
+async function seed(kind: "once" | "reminder" | "ended", n: number, agentId: string): Promise<void> {
+  const inAMonth = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  await s.su.query(
+    `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, action_kind,
+       instructions, reminder_note, trigger_kind, schedule_kind, time_zone, run_once_at, target_kind,
+       max_runs_per_day, next_run_at, ended_at, end_reason)
+     select $1, 'Seeded', $2, $3, $3, $4, $5, $6, 'schedule', 'once', $7, $8::timestamptz, 'dm', 1,
+       $9::timestamptz, $10::timestamptz, $11
+     from generate_series(1, $12)`,
+    [
+      s.orgA,
+      agentId,
+      s.samId,
+      kind === "reminder" || kind === "ended" ? "reminder" : "agent_turn",
+      kind === "once" ? "Post the numbers." : "",
+      kind === "once" ? null : "Call the bank",
+      ZONE,
+      inAMonth,
+      kind === "ended" ? null : inAMonth,
+      kind === "ended" ? new Date().toISOString() : null,
+      kind === "ended" ? "once" : null,
+      n,
+    ],
+  );
+}
+
+const activeOneOffs = async (agentId: string) =>
+  count(
+    `select count(*)::int as n from app.automations where organization_id = $1 and run_as_user_id = $2
+       and agent_id = $3 and ended_at is null and (schedule_kind = 'once' or action_kind = 'reminder')`,
+    [s.orgA, s.samId, agentId],
+  );
+
+describe("the reminder cap per person × bot (D-23)", () => {
+  beforeAll(async () => {
+    await s.su.query("delete from app.automations where organization_id = $1 and run_as_user_id = $2", [
+      s.orgA,
+      s.samId,
+    ]);
+  });
+
+  it("the 101st active reminder/once for Sam × bot → reminder_cap; an ended one frees a slot; another bot counts separately; the 10-automation count is untouched", async () => {
+    await seed("once", 60, novaId);
+    await seed("reminder", 39, novaId);
+    await seed("ended", 5, novaId);
+    expect(await activeOneOffs(novaId)).toBe(99);
+
+    expect((await create(reminder())).actionKind).toBe("reminder");
+    expect(await activeOneOffs(novaId)).toBe(100);
+    const refused = await fails(createRes(reminder()), 409, "reminder_cap");
+    expect(refused.error.details).toEqual({ max: 100 });
+    // The reminder tools' entry point answers the same cap.
+    await expect(
+      core().db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
+        s.stack.built.automation.reminders.create(
+          tx,
+          { userId: s.samId },
+          {
+            agentId: novaId,
+            name: "One more",
+            schedule: { kind: "once", runAt: localWall(new Date(Date.now() + 3_600_000)), timeZone: ZONE },
+          },
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "reminder_cap" });
+
+    // An ended one frees a slot.
+    await s.su.query(
+      `update app.automations set ended_at = now(), end_reason = 'once', next_run_at = null
+        where id = (select id from app.automations where run_as_user_id = $1 and agent_id = $2
+          and action_kind = 'reminder' and ended_at is null limit 1)`,
+      [s.samId, novaId],
+    );
+    await create(reminder());
+    await fails(createRes(reminder()), 409, "reminder_cap");
+
+    // Sam's second personal agent counts separately.
+    const iris = (
+      await ok(s.sam.request("POST", "/api/v1/agents/personal", { name: "Iris" }) as Promise<Res>)
+    ).agent.id as string;
+    expect((await create(reminder({ agentId: iris }))).actionKind).toBe("reminder");
+
+    // Reminders never count toward the 10-automation cap of recurring agent runs.
+    const usage = async () =>
+      ((await ok(s.sam.request("GET", "/api/v1/automations") as Promise<Res>)) as Json).usage as Json;
+    expect(await usage()).toMatchObject({ used: 0, max: 10 });
+    await create({
+      name: "Morning summary",
+      agentId: novaId,
+      instructions: "Summarise yesterday.",
+      trigger: { kind: "schedule", schedule: { cron: "0 9 * * *", timeZone: ZONE } },
+      target: { kind: "dm" },
+    });
+    expect(await usage()).toMatchObject({ used: 1, max: 10 });
   });
 });

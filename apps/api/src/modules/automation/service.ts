@@ -126,6 +126,8 @@ export interface AutomationService {
   ): Promise<CreateAutomationResponse>;
   /** The person's own automations against the cap (digests excluded, P-14). */
   ownCount(tx: Tx, userId: string): Promise<number>;
+  /** 07.24 (D-23): the person's active one-offs and reminders with one bot, against `REMINDER_CAP_PER_BOT`. */
+  oneOffCount(tx: Tx, userId: string, agentId: string): Promise<number>;
   /** The owner only (a manager gets 403, P-04); re-decides the target and the trigger entity in the same tx. */
   update(
     tx: Tx,
@@ -224,6 +226,37 @@ const reminderCap = () =>
     `You have ${REMINDER_CAP_PER_BOT} active reminders and tasks for this agent. Cancel one to add another.`,
     { max: REMINDER_CAP_PER_BOT },
   );
+
+/**
+ * 07.24 (D-16): a reminder is a personal agent's notice for its owner: no prompt, no model, no fan-out, nobody mentioned,
+ * a schedule trigger and the owner's DM (the notice lands in Notices). Anything else, at create or as the state an update
+ * would leave, is refused with this one answer.
+ */
+const reminderNotAllowed = () =>
+  new HttpError(
+    400,
+    "reminder_not_allowed",
+    "Reminders are only for your personal agents: a note at a time, without instructions, a model or another target.",
+  );
+
+/** The fields a reminder may not carry (D-16), as a create or the state after an update has them. */
+function reminderShapeAllowed(p: {
+  instructions: string;
+  model: AutomationModel | null | undefined;
+  fanOutEnabled: boolean;
+  escalationCount: number;
+  triggerKind: AutomationRow["triggerKind"];
+  targetKind: AutomationTargetKind;
+}): boolean {
+  return (
+    p.instructions === "" &&
+    !p.model &&
+    !p.fanOutEnabled &&
+    p.escalationCount === 0 &&
+    p.triggerKind === "schedule" &&
+    p.targetKind === "dm"
+  );
+}
 
 /** 07.24 (D-13, D-14): the save-time limits of a schedule, in its own zone (`scheduleTimeCheck`). */
 const TIME_MESSAGES = {
@@ -817,6 +850,7 @@ export function createAutomationService(
     announce,
     announceRun,
     ownCount,
+    oneOffCount,
 
     async toDto(tx, row, viewer) {
       const [dto] = await toDtos(tx, [row], viewer);
@@ -841,6 +875,31 @@ export function createAutomationService(
       const actionKind = opts.actionKind ?? input.actionKind ?? "agent_turn";
       if (!(await canCreate(perms, tx, actor))) throw notAllowed();
       refuseUnserved(input);
+      if (actionKind === "reminder") {
+        // 07.24 (D-16): the shape first, then the bot: a personal agent of the caller (someone else's reads as any
+        // bot they can't use), before any cap is counted.
+        if (
+          !reminderShapeAllowed({
+            instructions: input.instructions,
+            model: input.model,
+            fanOutEnabled: input.fanOut?.enabled ?? false,
+            escalationCount: input.escalation?.length ?? 0,
+            triggerKind: input.trigger.kind,
+            targetKind: input.target.kind,
+          })
+        ) {
+          throw reminderNotAllowed();
+        }
+        const bot = await decideTarget(tx, perms, {
+          agentId: input.agentId,
+          userId: actor.userId,
+          target: { kind: "dm" },
+        });
+        if (!bot.ok) throw targetError(bot.code);
+        if (!bot.personal) throw reminderNotAllowed();
+      } else if (input.reminderNote !== undefined) {
+        throw reminderNotAllowed();
+      }
       // "Created with changes" (R5, T-07.6-12-04): the proposal must be the caller's own and still pending; it closes as
       // applied with `edited` only once the automation (the caller's edits, under every rule below) exists.
       if (input.fromApprovalId) {
@@ -1020,8 +1079,10 @@ export function createAutomationService(
       if (before.endedAt !== null) throw automationEnded();
       if (before.version !== input.expectedVersion) throw versionConflict();
       // 07.17 (PD-05): the resulting row decides, so a fan-out automation never moves to a trigger or a target where
-      // outside content arrives with the run (and the database check is never the one to refuse).
+      // outside content arrives with the run (and the database check is never the one to refuse). 07.24 (D-16): a
+      // reminder's own refusal says why first.
       if (
+        before.actionKind !== "reminder" &&
         (input.fanOut?.enabled ?? before.fanOutEnabled) &&
         !fanOutAllowed({
           actionKind: before.actionKind,
@@ -1035,6 +1096,24 @@ export function createAutomationService(
         throw new HttpError(400, "bad_request", "Change the digest in its own settings");
       }
       refuseUnserved(input);
+      // 07.24 (D-16): the action is fixed at creation, a note is a reminder's, and a reminder stays a notice.
+      if (input.actionKind !== undefined && input.actionKind !== before.actionKind)
+        throw reminderNotAllowed();
+      const reminder = before.actionKind === "reminder";
+      if (!reminder && input.reminderNote !== undefined) throw reminderNotAllowed();
+      if (
+        reminder &&
+        !reminderShapeAllowed({
+          instructions: input.instructions ?? before.instructions,
+          model: input.model !== undefined ? input.model : storedModel(before),
+          fanOutEnabled: input.fanOut?.enabled ?? before.fanOutEnabled,
+          escalationCount: input.escalation?.length ?? before.escalationTargets.length,
+          triggerKind: input.trigger?.kind ?? before.triggerKind,
+          targetKind: input.target?.kind ?? before.targetKind,
+        })
+      ) {
+        throw reminderNotAllowed();
+      }
       // Code review WR-08: a cap left out keeps its stored value; the merged caps are checked here (the database check
       // would answer a 500).
       const fanOut: AutomationFanOutInput | null = input.fanOut
@@ -1108,6 +1187,8 @@ export function createAutomationService(
       // Every save re-decides the target for the owner and the bot (P-08), whatever changed.
       const decided = await decideTarget(tx, perms, { agentId, userId: actor.userId, target });
       if (!decided.ok) throw targetError(decided.code);
+      // 07.24 (D-16): a reminder stays with one of its owner's personal agents.
+      if (reminder && !decided.personal) throw reminderNotAllowed();
       // 07.23 (D-15): applies from the next run; kept while the automation stays a personal agent's DM automation.
       const delivery = dmDeliveryFor({
         requested: input.dmDelivery,
@@ -1139,6 +1220,12 @@ export function createAutomationService(
         name: input.name ?? before.name,
         agentId,
         instructions: input.instructions ?? before.instructions,
+        // 07.24 (D-16, D-25): absent = kept; an empty note clears it.
+        reminderNote: reminder
+          ? input.reminderNote !== undefined
+            ? input.reminderNote || null
+            : before.reminderNote
+          : null,
         triggerKind: kind,
         ...timing,
         ...targetColumns(target, decided.conversationId),
