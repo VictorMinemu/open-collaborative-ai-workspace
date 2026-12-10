@@ -78,7 +78,13 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
   it("non-mutable kinds are exactly reminder, system.account_needs_sign_in, system.setup_token_expiring, digest.daily, follow_up.due", () => {
     const fixed = NoticeKind.options.filter((k) => !NOTICE_KINDS[k].mutable).sort();
     expect(fixed).toEqual(
-      ["digest.daily", "follow_up.due", "reminder", "system.account_needs_sign_in", "system.setup_token_expiring"].sort(),
+      [
+        "digest.daily",
+        "follow_up.due",
+        "reminder",
+        "system.account_needs_sign_in",
+        "system.setup_token_expiring",
+      ].sort(),
     );
     // Derived from the table, never typed by hand.
     expect([...MUTABLE_NOTICE_KINDS].sort()).toEqual(
@@ -232,9 +238,19 @@ describe("ocw_notice body (D-06, D-25)", () => {
     expect(AgentChannelNotice.safeParse({ ...body, userId: ID }).success).toBe(false);
   });
 
-  it("answers a notice id, null when muted, or one fixed sentence per refusal", () => {
-    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: ID }).success).toBe(true);
-    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: null }).success).toBe(true);
+  it("answers a notice id, null when not delivered, or one fixed sentence per refusal", () => {
+    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: ID, delivered: true }).success).toBe(
+      true,
+    );
+    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: null, delivered: false }).success).toBe(
+      true,
+    );
+    // 07.24-14 (D-07): `delivered` is required, so the model always learns whether the note reached its owner.
+    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: ID }).success).toBe(false);
+    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: null }).success).toBe(false);
+    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: ID, delivered: "yes" }).success).toBe(
+      false,
+    );
     expect(
       AgentChannelNoticeResponse.safeParse({
         ok: false,

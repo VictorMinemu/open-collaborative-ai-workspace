@@ -23,6 +23,7 @@ import {
   MAX_TOOL_CALLS_PER_TURN,
   MAX_WEB_CALLS_PER_TURN,
   modelAcceptsImages,
+  NOTICE_FLAGS,
   openClawToolCount,
   SANDBOX_TOOL_NAMES,
   TASK_TOOL_FLAGS,
@@ -1393,6 +1394,28 @@ export async function turnPolicy(
     if (slotsOf(computed) < MAX_TURN_TOOLS) {
       computed.tools.push(BUILTIN_TOOLS.ask);
       computed.toolFlags[BUILTIN_TOOLS.ask] = ASK_FLAGS;
+    }
+  }
+
+  // Phase 07.24 (D-05, D-06, D-31): `ocw_notice` on every turn a personal agent runs for its owner (the notice is always
+  // the owner's), a tainted turn included (a note to one's own owner is not acting on outside content), never on a team
+  // bot's or the HR agent's. Plan 02 reserved its slot in `TURN_PLATFORM_RESERVE`, so on a full turn it keeps its place
+  // the chat-open way: the last organization tool gives its slot and is listed as withheld `turn_full`; a platform tool
+  // is never evicted. The route re-decides every term at call time (the stored turn, the agent, the owner, the cap).
+  if (!hrLocked && computed.personalOwner && !computed.toolFlags[BUILTIN_TOOLS.notice]) {
+    if (slotsOf(computed) >= MAX_TURN_TOOLS) {
+      const evict = computed.tools.findLastIndex(evictable(computed));
+      if (evict >= 0) {
+        const [name] = computed.tools.splice(evict, 1);
+        if (name) {
+          delete computed.toolFlags[name];
+          computed.withheld.push({ tool: name, reason: "turn_full" });
+        }
+      }
+    }
+    if (slotsOf(computed) < MAX_TURN_TOOLS) {
+      computed.tools.push(BUILTIN_TOOLS.notice);
+      computed.toolFlags[BUILTIN_TOOLS.notice] = NOTICE_FLAGS;
     }
   }
 

@@ -7,6 +7,7 @@ import type { Env } from "./config/env";
 import type { ChatAgentBridge } from "./lib/chat-agent-bridge";
 import type { ChatEvents } from "./lib/chat-events";
 import type { Jobs } from "./lib/jobs";
+import type { NoticeWriter } from "./lib/notices";
 import type { OriginNames } from "./lib/origin-names";
 import type { PoolHealthEvents } from "./lib/pool-health-events";
 import type { RedisBus } from "./lib/redis";
@@ -77,6 +78,11 @@ export interface Core {
    * so a hand-built core (tests) needs none: without it every source shows its kind only.
    */
   originNames?: OriginNames | undefined;
+  /**
+   * 07.24-14 (D-29): every notice insert goes through this writer (lib/notices.ts → `app.insert_notice`), in the
+   * producer's own transaction. Set in app.ts; optional so a hand-built core (tests) needs none.
+   */
+  notices?: NoticeWriter | undefined;
 }
 
 export interface ApiModule {

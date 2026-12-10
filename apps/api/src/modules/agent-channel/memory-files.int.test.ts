@@ -208,6 +208,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_chat_open",
   // 07.24-08 (D-10, D-31): every turn with a human to ask may ask them one structured question.
   "ocw_ask",
+  // 07.24-14 (D-05, D-31): a personal agent's turn for its owner may leave them a note in their notices.
+  "ocw_notice",
 ];
 const READ_FLAGS = { untrustedOutput: false, sideEffecting: false };
 const WRITE_FLAGS = { untrustedOutput: false, sideEffecting: true };

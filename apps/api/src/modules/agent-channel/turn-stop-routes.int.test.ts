@@ -341,6 +341,8 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), question: "Which plan?", options: ["Basic", "Pro"] }),
     expected: UNKNOWN,
   },
+  // 07.24-14: a stopped turn leaves its owner no note.
+  "POST /notices": { body: (t) => ({ ...turn(t), text: "The report is ready." }), expected: UNKNOWN },
 
   // ---------------------------------------------------------------- long tasks
   "POST /tasks/start": { body: (t) => ({ ...turn(t), goal: "Read the knowledge pack" }), expected: UNKNOWN },
