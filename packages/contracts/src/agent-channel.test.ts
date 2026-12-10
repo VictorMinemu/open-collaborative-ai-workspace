@@ -11,14 +11,17 @@ import {
   AgentMentionEvent,
   AgentTurnStopCellEvent,
   AgentWorkSessionEvent,
+  AnsweredQuestion,
   ATTACHMENT_READ_LIMITS,
   ATTACHMENT_READ_SENTENCES,
   AttachmentImageType,
   AttachmentReadRefusal,
   automationItemSentence,
+  CellAgent,
   CellAuthProfileReport,
   CellOAuthHealth,
   CellOAuthRefreshCode,
+  MentionModel,
   POOL_LIMITS,
   poolProfileId,
   SANDBOX_LIMITS,
@@ -464,5 +467,103 @@ describe("turn stop and typing turn id (07.23 D-09, D-17)", () => {
     expect(AgentChannelTyping.parse({ ...body, eventId: EVENT })).toEqual({ ...body, eventId: EVENT });
     expect(AgentChannelTyping.safeParse({ ...body, eventId: "turn-1" }).success).toBe(false);
     expect(AgentChannelTyping.safeParse({ ...body, eventId: null }).success).toBe(false);
+  });
+});
+
+describe("the turn's model and the answered question on a mention (07.24 D-12, D-15, D-24)", () => {
+  const QUESTION = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a70";
+  const MSG = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a71";
+  const PERSON = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a72";
+  /** A 07.23 mention, exactly as an older API sends it. */
+  const mention = {
+    eventId: EVENT,
+    seq: 3,
+    type: "agent.mention.v1",
+    organizationId: FILE,
+    cellId: FILE,
+    agent: { id: AGENT, handle: "nova", displayName: "Nova" },
+    conversation: { id: FILE, kind: "dm", name: null },
+    thread: { rootMessageId: MSG },
+    message: {
+      id: MSG,
+      text: "Friday",
+      createdAt: "2026-12-10T10:00:00.000Z",
+      author: { kind: "user", id: PERSON, displayName: "Ana" },
+      mentions: [],
+    },
+    threadHistory: [],
+    roster: [],
+  };
+  const model = { provider: "anthropic", modelId: "claude-sonnet-5-5" };
+  const answered = { questionId: QUESTION, question: "Which day suits you for the review?" };
+
+  it("a mention without model/answersQuestion still parses", () => {
+    const parsed = AgentMentionEvent.parse(mention);
+    expect(parsed).toEqual(mention);
+    expect("model" in parsed).toBe(false);
+    expect("answersQuestion" in parsed).toBe(false);
+  });
+
+  it("carries the automation's model for this turn and the question the turn answers", () => {
+    const event = { ...mention, model, answersQuestion: answered };
+    expect(AgentMentionEvent.parse(event)).toEqual(event);
+    expect(MentionModel.parse(model)).toEqual(model);
+    expect(AnsweredQuestion.parse(answered)).toEqual(answered);
+  });
+
+  it("a model with an empty modelId fails", () => {
+    expect(
+      AgentMentionEvent.safeParse({ ...mention, model: { provider: "anthropic", modelId: "" } }).success,
+    ).toBe(false);
+    expect(MentionModel.safeParse({ provider: "", modelId: "claude-sonnet-5-5" }).success).toBe(false);
+    expect(MentionModel.safeParse({ provider: "x".repeat(65), modelId: "m" }).success).toBe(false);
+    expect(MentionModel.safeParse({ provider: "anthropic", modelId: "m".repeat(201) }).success).toBe(false);
+    expect(MentionModel.safeParse({ provider: "anthropic", modelId: "m".repeat(200) }).success).toBe(true);
+    // Strict: nothing but the two keys (a backend or an API key never rides along).
+    expect(MentionModel.safeParse({ ...model, backend: "openclaw" }).success).toBe(false);
+    expect(AgentMentionEvent.safeParse({ ...mention, model: { ...model, apiKey: "sk-1" } }).success).toBe(
+      false,
+    );
+  });
+
+  it("an answered question is its id and the question text, at most 500 characters", () => {
+    expect(AnsweredQuestion.safeParse({ ...answered, question: "x".repeat(500) }).success).toBe(true);
+    expect(AnsweredQuestion.safeParse({ ...answered, question: "x".repeat(501) }).success).toBe(false);
+    expect(AnsweredQuestion.safeParse({ ...answered, question: "" }).success).toBe(false);
+    expect(AnsweredQuestion.safeParse({ ...answered, questionId: "q-1" }).success).toBe(false);
+    expect(AnsweredQuestion.safeParse({ ...answered, answer: "Friday" }).success).toBe(false);
+    expect(
+      AgentMentionEvent.safeParse({ ...mention, answersQuestion: { ...answered, question: "x".repeat(501) } })
+        .success,
+    ).toBe(false);
+  });
+
+  it("snapshot agent extraModelRefs is optional", () => {
+    const agent = {
+      id: AGENT,
+      handle: "nova",
+      displayName: "Nova",
+      avatarUrl: null,
+      description: null,
+      instructions: "x",
+      status: "ready",
+      modelRef: "anthropic/claude-sonnet-5-5",
+      model: { provider: "anthropic", providerId: "anthropic", id: "claude-sonnet-5-5" },
+      updatedAt: "2026-12-10T10:00:00.000Z",
+      capabilities: { tools: [] },
+    };
+    const older = CellAgent.parse(agent);
+    expect(older).toEqual(agent);
+    expect("extraModelRefs" in older).toBe(false);
+    const refs = ["openai/gpt-6.2", "anthropic/claude-opus-5-5"];
+    expect(CellAgent.parse({ ...agent, extraModelRefs: refs }).extraModelRefs).toEqual(refs);
+    expect(CellAgent.parse({ ...agent, extraModelRefs: [] }).extraModelRefs).toEqual([]);
+    const twenty = Array.from({ length: 20 }, (_, i) => `fake/mock-${i}`);
+    expect(CellAgent.safeParse({ ...agent, extraModelRefs: twenty }).success).toBe(true);
+    expect(CellAgent.safeParse({ ...agent, extraModelRefs: [...twenty, "fake/mock-20"] }).success).toBe(
+      false,
+    );
+    expect(CellAgent.safeParse({ ...agent, extraModelRefs: ["ab"] }).success).toBe(false);
+    expect(CellAgent.safeParse({ ...agent, extraModelRefs: ["x".repeat(261)] }).success).toBe(false);
   });
 });

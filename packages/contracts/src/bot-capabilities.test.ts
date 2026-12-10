@@ -5,6 +5,9 @@ import {
   AgentChannelToolCallRequest,
   AgentMentionEvent,
   AgentTaskEvent,
+  ASK_FLAGS,
+  ASK_NOTICE_REMINDER_TOOL_NAMES,
+  ASK_TOOL_DESCRIPTION,
   ATTACHMENT_READ_FLAGS,
   ATTACHMENT_READ_LIMITS,
   BOT_CONVERSATION_LIMITS,
@@ -30,7 +33,13 @@ import {
   isConnectorLogicalTool,
   isDangerousToolName,
   MAX_SANDBOX_CALLS_PER_TURN,
+  NOTICE_FLAGS,
+  NOTICE_TOOL_DESCRIPTION,
   openClawToolCount,
+  REMINDER_CANCEL_FLAGS,
+  REMINDER_CREATE_FLAGS,
+  REMINDER_LIST_FLAGS,
+  REMINDER_TOOL_DESCRIPTIONS,
   SANDBOX_REFUSED_TOOL_NAMES,
   SANDBOX_TOOL_NAMES,
   TASK_TOOL_FLAGS,
@@ -374,17 +383,19 @@ describe("agent channel additions are backward compatible", () => {
   });
 
   it("a turn's catalog tools leave room for every turn-scoped platform tool (TURN_PLATFORM_RESERVE)", () => {
-    // Sandbox, browser, Work Zone sessions and long tasks, plus the attachment read, the consult and the conversation open.
+    // Sandbox, browser, Work Zone sessions and long tasks, plus the attachment read, the consult and the conversation
+    // open, plus the 07.24 question, notice and reminder tools.
     expect(TURN_PLATFORM_RESERVE).toBe(
       SANDBOX_TOOL_NAMES.length +
         BROWSER_TOOL_NAMES.length +
         WORK_SESSION_TOOL_NAMES.length +
         TASK_TOOL_NAMES.length +
-        3,
+        3 +
+        ASK_NOTICE_REMINDER_TOOL_NAMES.length,
     );
-    expect(TURN_PLATFORM_RESERVE).toBe(27);
+    expect(TURN_PLATFORM_RESERVE).toBe(32);
     expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(101);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(96);
   });
 
   it("cell agents default to no tools and the snapshot to DuckDuckGo", () => {
@@ -1032,9 +1043,9 @@ describe("the chat open tool (07.23 D-03, D-12)", () => {
     expect(CHAT_OPEN_TOOL_DESCRIPTION).not.toMatch(/[{}]/);
   });
 
-  it("does not shrink any bot's catalog: the platform reserve and the caps are unchanged", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(27);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(101);
+  it("takes no reserved slot of its own: only the five 07.24 tools grew the reserve since", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(27 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(101 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
   });
 
   it("a turn can offer it with its flags", () => {
@@ -1042,6 +1053,95 @@ describe("the chat open tool (07.23 D-03, D-12)", () => {
       ...turn,
       tools: [...turn.tools, BUILTIN_TOOLS.chatOpen],
       toolFlags: { ...turn.toolFlags, [BUILTIN_TOOLS.chatOpen]: CHAT_OPEN_FLAGS },
+    };
+    expect(TurnContext.parse(offered)).toEqual(offered);
+  });
+});
+
+describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () => {
+  it("BUILTIN_TOOLS names the five 07.24 tools", () => {
+    expect(BUILTIN_TOOLS.ask).toBe("ocw_ask");
+    expect(BUILTIN_TOOLS.notice).toBe("ocw_notice");
+    expect(BUILTIN_TOOLS.reminderCreate).toBe("ocw_reminder_create");
+    expect(BUILTIN_TOOLS.reminderList).toBe("ocw_reminder_list");
+    expect(BUILTIN_TOOLS.reminderCancel).toBe("ocw_reminder_cancel");
+    expect([...ASK_NOTICE_REMINDER_TOOL_NAMES]).toEqual([
+      "ocw_ask",
+      "ocw_notice",
+      "ocw_reminder_create",
+      "ocw_reminder_list",
+      "ocw_reminder_cancel",
+    ]);
+    // Each is named once, and no other builtin shares a name with them.
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of ASK_NOTICE_REMINDER_TOOL_NAMES) {
+      expect(
+        names.filter((n) => n === name),
+        name,
+      ).toHaveLength(1);
+    }
+  });
+
+  it("TURN_PLATFORM_RESERVE grows by 5 and the offered list never exceeds TURN_TOOLS_MAX", () => {
+    expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
+    expect(TURN_PLATFORM_RESERVE).toBe(32);
+    expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
+    expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
+  });
+
+  it("ask, notice, reminder create and cancel act with trusted output; reminder list only reads", () => {
+    for (const flags of [ASK_FLAGS, NOTICE_FLAGS, REMINDER_CREATE_FLAGS, REMINDER_CANCEL_FLAGS]) {
+      expect(flags).toEqual({ untrustedOutput: false, sideEffecting: true });
+    }
+    expect(REMINDER_LIST_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: false });
+  });
+
+  it("are never approvable and never a dangerous name, on either host", () => {
+    for (const name of ASK_NOTICE_REMINDER_TOOL_NAMES) {
+      expect(isApprovableTool(name), name).toBe(false);
+      expect(isApprovableTool(name.toUpperCase()), name).toBe(false);
+      expect(ToolPattern.safeParse(name).success, name).toBe(false);
+      expect(isDangerousToolName(name), name).toBe(false);
+      expect(isDangerousToolName(name, "sandbox"), name).toBe(false);
+    }
+  });
+
+  it("tell the model what each does in plain sentences, with local date-times and a zone for reminders", () => {
+    const descriptions = [
+      ASK_TOOL_DESCRIPTION,
+      NOTICE_TOOL_DESCRIPTION,
+      REMINDER_TOOL_DESCRIPTIONS.create,
+      REMINDER_TOOL_DESCRIPTIONS.list,
+      REMINDER_TOOL_DESCRIPTIONS.cancel,
+    ];
+    for (const d of descriptions) {
+      expect(d.length).toBeGreaterThan(20);
+      expect(d.length).toBeLessThanOrEqual(400);
+      expect(d).not.toMatch(/[{}]/);
+    }
+    expect(Object.keys(REMINDER_TOOL_DESCRIPTIONS)).toEqual(["create", "list", "cancel"]);
+    expect(ASK_TOOL_DESCRIPTION).toMatch(/2 to 6 options/);
+    expect(ASK_TOOL_DESCRIPTION).toMatch(/card/);
+    expect(NOTICE_TOOL_DESCRIPTION).toMatch(/owner/);
+    expect(NOTICE_TOOL_DESCRIPTION).toMatch(/no reply/);
+    expect(REMINDER_TOOL_DESCRIPTIONS.create).toMatch(/YYYY-MM-DDTHH:mm/);
+    expect(REMINDER_TOOL_DESCRIPTIONS.create).toMatch(/IANA time zone/);
+    expect(REMINDER_TOOL_DESCRIPTIONS.create).toMatch(/never free text/);
+  });
+
+  it("a turn can offer them with their flags", () => {
+    const offered = {
+      ...turn,
+      tools: [...turn.tools, ...ASK_NOTICE_REMINDER_TOOL_NAMES],
+      toolFlags: {
+        ...turn.toolFlags,
+        [BUILTIN_TOOLS.ask]: ASK_FLAGS,
+        [BUILTIN_TOOLS.notice]: NOTICE_FLAGS,
+        [BUILTIN_TOOLS.reminderCreate]: REMINDER_CREATE_FLAGS,
+        [BUILTIN_TOOLS.reminderList]: REMINDER_LIST_FLAGS,
+        [BUILTIN_TOOLS.reminderCancel]: REMINDER_CANCEL_FLAGS,
+      },
     };
     expect(TurnContext.parse(offered)).toEqual(offered);
   });
@@ -1233,8 +1333,8 @@ describe("07.19 hr: the fourteen HR agent tools (D-30, PD-19; 07.20 D-32; 07.21 
     }
   });
 
-  it("do not shrink any bot's catalog: the platform reserve and the caps are unchanged", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(27);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(101);
+  it("take no reserved slot of their own: only the five 07.24 tools grew the reserve since", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(27 + ASK_NOTICE_REMINDER_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(101 - ASK_NOTICE_REMINDER_TOOL_NAMES.length);
   });
 });
