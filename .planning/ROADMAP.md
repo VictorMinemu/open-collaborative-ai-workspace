@@ -2250,12 +2250,12 @@ Plans:
 
 Plans:
 
-- [ ] 07.24-01-PLAN.md — W1: contracts: notices, questions, approvals inbox, time zone, realtime events
-- [ ] 07.24-02-PLAN.md — W1: contracts: `question` card, `question_answer` origin, five tool names, mention/snapshot fields
-- [ ] 07.24-03-PLAN.md — W1: contracts: once, end date, reminder action, board date, model, Scheduled, reminder tool bodies
-- [ ] 07.24-04-PLAN.md — W1: the one migration [BLOCKING] (notices, preferences, mutes, questions, automation columns)
-- [ ] 07.24-05-PLAN.md — W1: spike D-24: session model switch through `sessions.patch` (verdict line)
-- [ ] 07.24-06-PLAN.md — W1: web pure: person-zone time, Needs you marker, agent routes
+- [x] 07.24-01-PLAN.md — W1: contracts: notices, questions, approvals inbox, time zone, realtime events (evidence: `07.24-01-SUMMARY.md`, merged `ab3ddb217`)
+- [x] 07.24-02-PLAN.md — W1: contracts: `question` card, `question_answer` origin, five tool names, mention/snapshot fields (evidence: `07.24-02-SUMMARY.md`, merged `8b84a82d3`)
+- [x] 07.24-03-PLAN.md — W1: contracts: once, end date, reminder action, board date, model, Scheduled, reminder tool bodies (evidence: `07.24-03-SUMMARY.md`, merged `58850b565`)
+- [x] 07.24-04-PLAN.md — W1: the one migration [BLOCKING] (notices, preferences, mutes, questions, automation columns) (evidence: `07.24-04-SUMMARY.md`, merged `64165795a`)
+- [x] 07.24-05-PLAN.md — W1: spike D-24: session model switch through `sessions.patch` (verdict line) (evidence: `07.24-05-SUMMARY.md`, merged `6a5d6d654`)
+- [x] 07.24-06-PLAN.md — W1: web pure: person-zone time, Needs you marker, agent routes (evidence: `07.24-06-SUMMARY.md`, merged `d1702688e`)
 - [ ] 07.24-07-PLAN.md — W2: RLS, SECURITY DEFINER functions, four queues
 - [ ] 07.24-08-PLAN.md — W2: TRACER ask → question card → answer → the person's next turn
 - [ ] 07.24-09-PLAN.md — W2: TRACER the viewer's approvals inbox API
