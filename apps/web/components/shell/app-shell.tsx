@@ -7,6 +7,7 @@ import { LiveViewProvider } from "@/components/browser/live-view-provider";
 import { OsNotifier } from "@/components/notifications/os-notifier";
 import { SearchPalette, SearchPaletteProvider, useSearchPalette } from "@/components/search/search-palette";
 import { useIsDesktop } from "@/hooks/use-media-query";
+import { useEnsureTimeZone } from "@/lib/time-zone";
 import { AppRail } from "./app-rail";
 import { MOBILE_NAV_SELECTOR, MobileTopBar } from "./mobile-nav";
 import { PoolAlertBanner } from "./pool-alert-banner";
@@ -28,6 +29,8 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
   const [mobileOpen, setMobileOpen] = useState(false);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const navigatedFromDrawer = useRef(false);
+  // 07.24 D-18: a person without a stored zone gets the browser's, once per session, silently.
+  useEnsureTimeZone(me);
 
   // The drawer closes after a navigation the person starts while it is open: an item in it (e.g. picking a channel
   // from the section sidebar) or back/forward. Not after one they did not start: /chat redirects to the default
