@@ -40,6 +40,8 @@ const createdAt = () => ts("created_at").notNull().defaultNow();
  * `mention` (a person's message, a DM, a card action), `reply_mode` (a channel in reply mode), `automation` (a run),
  * `automation_item` (a fan-out or inbound item), `consult` (another agent asked), `work_session` (a bot-started session
  * woke it), `task` (a long task continued) and `chat_open` (reserved: `ocw_chat_open` starts no turn in v1, D-12).
+ * Phase 07.24 (D-12; ADR-0060): `question_answer` (a person's answer to the agent's question card, delivered as that
+ * person's turn; its ref is the question).
  */
 const TURN_ORIGIN_KINDS = [
   "mention",
@@ -412,6 +414,12 @@ export const messages = appSchema.table(
     originRef: uuid("origin_ref"),
     /** Phase 07.23 (D-07, D-09): the bot turn that posted this message (`agent_turns.event_id`), when one did. */
     turnEventId: uuid("turn_event_id"),
+    /**
+     * Phase 07.24 (D-11, D-12; ADR-0060): the question (`agent_questions.id`) this message answers, a structural
+     * reference written once at insert (never a text prefix). One answer message per question. A plain ledger id (no
+     * foreign key): the answer outlives its question.
+     */
+    answersQuestionId: uuid("answers_question_id"),
   },
   (t) => [
     index("messages_conv_seq_idx").on(t.organizationId, t.conversationId, t.seq),
@@ -428,6 +436,10 @@ export const messages = appSchema.table(
       "messages_origin_kind_check",
       sql`${t.originKind} is null or ${t.originKind} in ${TURN_ORIGIN_KINDS_SQL}`,
     ),
+    /** Phase 07.24 (D-11): the first answer wins; a question never gets a second answer message. */
+    uniqueIndex("messages_answers_question_uq")
+      .on(t.answersQuestionId)
+      .where(sql`answers_question_id is not null`),
   ],
 );
 
@@ -2972,6 +2984,267 @@ export const agentChats = appSchema.table(
   ],
 );
 
+// ---------------------------------------------------------------- approvals, notices and questions (Phase 07.24)
+//
+// ADR-0060. The closed lists below mirror `@ocw/contracts` (`NOTICE_KINDS`, `MUTABLE_NOTICE_KINDS`, `NoticeSource`,
+// `NoticeLink`; outline § 3.4). RLS: the generic `tenant_isolation` loop covers the four tables; the owner and audience
+// policies, the INSERT revoke on `notices` and the SECURITY DEFINER writers (`app.insert_notice`, …) are
+// post-migrate.sql's (07.24-07).
+
+/** The notice kinds (§ 3.4): what happened, by source. */
+const NOTICE_KINDS = [
+  "agent.notice",
+  "automation.run_failed",
+  "automation.paused",
+  "automation.budget_hit",
+  "automation.model_refused",
+  "automation.done",
+  "task.finished",
+  "task.stopped",
+  "reminder",
+  "system.account_needs_sign_in",
+  "system.setup_token_expiring",
+  "system.agent_chat_opened",
+  "digest.daily",
+  "follow_up.due",
+] as const;
+const NOTICE_KINDS_SQL = sql.raw(`(${NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
+/**
+ * The kinds a person may mute (D-07): never reminders, the digest, security-relevant system kinds or the reserved
+ * `follow_up.due`.
+ */
+const MUTABLE_NOTICE_KINDS = [
+  "agent.notice",
+  "automation.run_failed",
+  "automation.paused",
+  "automation.budget_hit",
+  "automation.model_refused",
+  "automation.done",
+  "task.finished",
+  "task.stopped",
+  "system.agent_chat_opened",
+] as const;
+const MUTABLE_NOTICE_KINDS_SQL = sql.raw(`(${MUTABLE_NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
+/** The notice sources (D-06); `follow_up` is reserved for E7 (no producer yet). */
+const NOTICE_SOURCES_SQL = sql.raw(`('agent','automation','task','reminder','system','follow_up')`);
+/** What a notice's source reference names, by stable id. */
+const NOTICE_SOURCE_REF_TYPES_SQL = sql.raw(
+  `('agent_turn','automation','automation_run','bot_task','pool_account','conversation')`,
+);
+
+/**
+ * Phase 07.24 (D-05 … D-09, D-25, D-29; ADR-0060): one notice for one person. A record, never a chat message: never in
+ * search, never visible to admins. The title is composed by the server from fixed sentences plus names (1-120); the
+ * body is plain text (≤ 500, an agent's or a reminder's own words), never audited. The link is a closed shape by stable
+ * ids (`conversation` ⇒ the conversation; `message` ⇒ conversation and message; `automation`/`scheduled` ⇒ the
+ * automation; `account_pool` ⇒ none). State: `open` → `seen` / `snoozed` (with its instant) / `done` (with its time,
+ * purged 30 days later). `silent` = it arrived while the person's daily digest was on (no live event). `dedupe_key`
+ * makes producers idempotent per person. The agent is a single-column reference that a deleted agent clears (a
+ * composite `set null` would clear the organization); link and source references carry no foreign key (a notice
+ * outlives what it points at).
+ */
+export const notices = appSchema.table(
+  "notices",
+  {
+    id: id(),
+    organizationId: orgId(),
+    /** The owner: the only person who ever reads, updates or deletes this notice. */
+    userId: uuid("user_id").notNull(),
+    agentId: uuid("agent_id").references(() => agents.id, { onDelete: "set null" }),
+    kind: text("kind", { enum: NOTICE_KINDS }).notNull(),
+    source: text("source", {
+      enum: ["agent", "automation", "task", "reminder", "system", "follow_up"],
+    }).notNull(),
+    sourceRefType: text("source_ref_type", {
+      enum: ["agent_turn", "automation", "automation_run", "bot_task", "pool_account", "conversation"],
+    }),
+    sourceRefId: uuid("source_ref_id"),
+    title: text("title").notNull(),
+    body: text("body"),
+    linkKind: text("link_kind", {
+      enum: ["conversation", "message", "automation", "scheduled", "account_pool"],
+    }),
+    linkConversationId: uuid("link_conversation_id"),
+    linkRefId: uuid("link_ref_id"),
+    state: text("state", { enum: ["open", "seen", "snoozed", "done"] })
+      .notNull()
+      .default("open"),
+    silent: boolean("silent").notNull().default(false),
+    snoozedUntil: ts("snoozed_until"),
+    seenAt: ts("seen_at"),
+    doneAt: ts("done_at"),
+    dedupeKey: text("dedupe_key"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    /** A producer writes a notice at most once per person and key (a retried tick or job adds nothing). */
+    uniqueIndex("notices_dedupe_uq")
+      .on(t.organizationId, t.userId, t.dedupeKey)
+      .where(sql`dedupe_key is not null`),
+    /** The owner's tabs (open / snoozed / done), newest first. */
+    index("notices_owner_state_idx").on(t.organizationId, t.userId, t.state, t.createdAt.desc()),
+    /** The unsnooze job's instant. */
+    index("notices_snoozed_idx").on(t.snoozedUntil).where(sql`state = 'snoozed'`),
+    /** The 30-day purge of done notices. */
+    index("notices_done_idx").on(t.doneAt).where(sql`state = 'done'`),
+    check("notices_kind_check", sql`${t.kind} in ${NOTICE_KINDS_SQL}`),
+    check("notices_source_check", sql`${t.source} in ${NOTICE_SOURCES_SQL}`),
+    check(
+      "notices_source_ref_check",
+      sql`(${t.sourceRefType} is null) = (${t.sourceRefId} is null)
+        and (${t.sourceRefType} is null or ${t.sourceRefType} in ${NOTICE_SOURCE_REF_TYPES_SQL})`,
+    ),
+    check("notices_title_len_check", sql`char_length(${t.title}) between 1 and 120`),
+    check("notices_body_len_check", sql`${t.body} is null or char_length(${t.body}) <= 500`),
+    // NULL-safe: a null `link_kind` matches only the first branch (no ids), never an unknown comparison.
+    check(
+      "notices_link_check",
+      sql`(${t.linkKind} is null and ${t.linkConversationId} is null and ${t.linkRefId} is null)
+        or (${t.linkKind} is not null
+          and ((${t.linkKind} = 'conversation' and ${t.linkConversationId} is not null and ${t.linkRefId} is null)
+            or (${t.linkKind} = 'message' and ${t.linkConversationId} is not null and ${t.linkRefId} is not null)
+            or (${t.linkKind} in ('automation','scheduled') and ${t.linkConversationId} is null
+              and ${t.linkRefId} is not null)
+            or (${t.linkKind} = 'account_pool' and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
+    ),
+    check("notices_state_check", sql`${t.state} in ('open','seen','snoozed','done')`),
+    check("notices_snooze_check", sql`(${t.state} = 'snoozed') = (${t.snoozedUntil} is not null)`),
+    check("notices_done_check", sql`(${t.state} = 'done') = (${t.doneAt} is not null)`),
+    check(
+      "notices_dedupe_len_check",
+      sql`${t.dedupeKey} is null or char_length(${t.dedupeKey}) between 1 and 200`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.24 (D-08, D-18, D-32; ADR-0060): a person's own preferences in one organization. `time_zone` is the IANA
+ * zone every schedule, reminder, snooze and digest of the person uses (validated by the API with `isKnownTimeZone`;
+ * null = not set yet, the web sets it from the browser on first use). The daily digest is off by default, at 09:00 in
+ * that zone; `last_digest_on` is the local date of the last digest composed (the sweep's idempotency).
+ */
+export const personPreferences = appSchema.table(
+  "person_preferences",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    timeZone: text("time_zone"),
+    digestEnabled: boolean("digest_enabled").notNull().default(false),
+    /** `HH:MM`, 24-hour, in the person's zone. */
+    digestTime: text("digest_time").notNull().default("09:00"),
+    lastDigestOn: date("last_digest_on", { mode: "string" }),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId] }),
+    check(
+      "person_preferences_time_zone_len_check",
+      sql`${t.timeZone} is null or char_length(${t.timeZone}) between 1 and 64`,
+    ),
+    check("person_preferences_digest_time_check", sql`${t.digestTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
+  ],
+);
+
+/**
+ * Phase 07.24 (D-07; ADR-0060): "Mute this kind", per person and kind. A muted kind is never created for that person
+ * (`app.insert_notice`); only the mutable kinds can be muted.
+ */
+export const noticeMutes = appSchema.table(
+  "notice_mutes",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    kind: text("kind", { enum: MUTABLE_NOTICE_KINDS }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.kind] }),
+    check("notice_mutes_kind_check", sql`${t.kind} in ${MUTABLE_NOTICE_KINDS_SQL}`),
+  ],
+);
+
+/**
+ * Phase 07.24 (D-10, D-11, D-12, D-31, D-35; ADR-0060): a question an agent asked with buttons (`ocw_ask`), shown as a
+ * platform-owned `question` card. The person asked is the turn's human, decided by the server. At most one open
+ * question per turn (`event_id`, the asking turn's `agent_turns.event_id`); the first answer wins (a conditional update
+ * on `answered_at is null`), by the person asked, with one of the 2-6 options or, where allowed, free text ("Other…",
+ * no option: the text is the answer message). Expires after 7 days; never both answered and expired. `card_message_id`
+ * is set in the same transaction as the insert, right after the card is posted (null only inside it), and unique.
+ * `outside_content` records that the asking turn had read outside content, so the answer turn inherits the taint.
+ * Composite keys to the agent and the conversation (foreign keys bypass RLS), both ON DELETE CASCADE like
+ * `agent_chats`; the card, thread root, answerer and answer message are plain ledger ids.
+ */
+export const agentQuestions = appSchema.table(
+  "agent_questions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    agentId: uuid("agent_id").notNull(),
+    askedUserId: uuid("asked_user_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    /** The thread the card was posted in (channels); null in a DM or an agent chat. */
+    threadRootMessageId: uuid("thread_root_message_id"),
+    cardMessageId: uuid("card_message_id"),
+    eventId: uuid("event_id").notNull(),
+    question: text("question").notNull(),
+    /** The option labels, a JSON array of 2-6 strings (labels validated by `@ocw/contracts` `AgentChannelAsk`). */
+    options: jsonb("options").$type<string[]>().notNull(),
+    allowOther: boolean("allow_other").notNull().default(false),
+    outsideContent: boolean("outside_content").notNull().default(false),
+    answeredAt: ts("answered_at"),
+    answeredBy: uuid("answered_by"),
+    /** The chosen option (0-based); null for an "Other…" answer. */
+    answerOption: integer("answer_option"),
+    answerMessageId: uuid("answer_message_id"),
+    expiresAt: ts("expires_at").notNull(),
+    expiredAt: ts("expired_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "agent_questions_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "agent_questions_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("cascade"),
+    unique("agent_questions_card_message_uq").on(t.cardMessageId),
+    /** One open question per turn (D-31). */
+    uniqueIndex("agent_questions_open_per_turn_uq")
+      .on(t.organizationId, t.agentId, t.eventId)
+      .where(sql`answered_at is null and expired_at is null`),
+    /** The person's pending questions (Approvals). */
+    index("agent_questions_pending_idx")
+      .on(t.organizationId, t.askedUserId)
+      .where(sql`answered_at is null and expired_at is null`),
+    /** The open questions of one conversation (the per-conversation cap, "Needs you"). */
+    index("agent_questions_conversation_open_idx")
+      .on(t.organizationId, t.conversationId)
+      .where(sql`answered_at is null and expired_at is null`),
+    check("agent_questions_question_len_check", sql`char_length(${t.question}) between 1 and 500`),
+    check(
+      "agent_questions_options_check",
+      sql`jsonb_typeof(${t.options}) = 'array' and jsonb_array_length(${t.options}) between 2 and 6`,
+    ),
+    check(
+      "agent_questions_answer_check",
+      sql`(${t.answeredAt} is null) = (${t.answeredBy} is null)
+        and (${t.answerOption} is null or (${t.answeredAt} is not null and ${t.answerOption} >= 0
+          and ${t.answerOption} <= 5 and ${t.answerOption} < jsonb_array_length(${t.options})))
+        and (${t.answeredAt} is null or ${t.answerOption} is not null or ${t.allowOther})
+        and (${t.answerMessageId} is null or ${t.answeredAt} is not null)`,
+    ),
+    check(
+      "agent_questions_closed_check",
+      sql`not (${t.answeredAt} is not null and ${t.expiredAt} is not null)`,
+    ),
+  ],
+);
+
 /** A member's personal AI chat preferences (instructions, default model, web search default). */
 export const aiUserPreferences = appSchema.table(
   "ai_user_preferences",
@@ -3583,7 +3856,8 @@ export const messageCards = appSchema.table(
     /**
      * Phase 07.8 (UI-SPEC R1): `browser` is the platform-owned sign-in card (never an agent's own post). Phase
      * 07.17.1.1.2 (D-05): `task` is the platform-owned live card of a long bot task, likewise. Phase 07.19 (D-26,
-     * D-39): `hr` is the platform-owned card of one HR route step (its rows are payouts and fundings), likewise.
+     * D-39): `hr` is the platform-owned card of one HR route step (its rows are payouts and fundings), likewise. Phase
+     * 07.24 (D-10): `question` is the platform-owned card of an agent's question (`agent_questions`), likewise.
      */
     kind: text("kind", {
       enum: [
@@ -3646,7 +3920,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question')`,
     ),
     check(
       "message_cards_status_check",
@@ -5198,12 +5472,16 @@ export const automations = appSchema.table(
     agentId: uuid("agent_id").notNull(),
     runAsUserId: uuid("run_as_user_id").notNull(),
     createdBy: uuid("created_by").notNull(),
-    actionKind: text("action_kind", { enum: ["agent_turn", "digest"] })
+    /** Phase 07.24 (D-16): `reminder` lands a notice for its owner and starts no agent run (no instructions). */
+    actionKind: text("action_kind", { enum: ["agent_turn", "digest", "reminder"] })
       .notNull()
       .default("agent_turn"),
     instructions: text("instructions").notNull().default(""),
     triggerKind: text("trigger_kind", { enum: ["schedule", "webhook", "mail"] }).notNull(),
-    /** Five-field cron in `time_zone` (an IANA zone); both set exactly for `schedule`. */
+    /**
+     * Five-field cron in `time_zone` (an IANA zone) for a `cron` or `board_date` schedule (a board-date trigger keeps its
+     * daily time as `M H * * *`); null for `once`, which has `run_once_at`. The zone is set for every `schedule`.
+     */
     scheduleCron: text("schedule_cron"),
     timeZone: text("time_zone"),
     targetKind: text("target_kind", { enum: ["channel", "thread", "dm", "board"] }).notNull(),
@@ -5260,6 +5538,36 @@ export const automations = appSchema.table(
     dmDelivery: text("dm_delivery", { enum: ["same", "new_chat"] })
       .notNull()
       .default("same"),
+    /**
+     * Phase 07.24 (D-13, D-17, D-27; ADR-0060): how a `schedule` trigger fires. `cron` (every automation stored before
+     * 07.24, and every webhook or mail one, which have no schedule) = `schedule_cron`; `once` = at `run_once_at`, then
+     * the automation ends; `board_date` = once a day at its `schedule_cron` time, for each live card of the target board
+     * whose `board_date_field` date is `board_date_offset_days` (0-60) days ahead.
+     */
+    scheduleKind: text("schedule_kind", { enum: ["cron", "once", "board_date"] })
+      .notNull()
+      .default("cron"),
+    runOnceAt: ts("run_once_at"),
+    /** Phase 07.24 (D-14): the last local date (inclusive, in `time_zone`) a repeating schedule may run on. */
+    endsOn: date("ends_on", { mode: "string" }),
+    /**
+     * Phase 07.24 (D-26): set at the tick, with `end_reason` and a cleared `next_run_at` in the same row lock, when the
+     * scheduler finds no next instant (`once` fired, `end_date` passed, a one-off `missed` by more than 6 hours) or the
+     * person cancelled it. `status` keeps its values; the UI lists ended automations under "Done".
+     */
+    endedAt: ts("ended_at"),
+    endReason: text("end_reason", { enum: ["once", "end_date", "missed", "cancelled"] }),
+    boardDateField: text("board_date_field"),
+    boardDateOffsetDays: integer("board_date_offset_days"),
+    /**
+     * Phase 07.24 (D-15, D-24): the run's model from the bot catalog (`{provider, modelId}`, re-checked with
+     * `isModelAllowed` at every fire as the run-as person; refused → no run and a notice, never a fallback). Null = the
+     * agent's model. Only agent runs that own their session: a `dm` target with "A new chat each run".
+     */
+    modelProvider: text("model_provider"),
+    modelId: text("model_id"),
+    /** Phase 07.24 (D-16, D-25): a reminder's own words (plain text, ≤ 500), shown as the notice body. */
+    reminderNote: text("reminder_note"),
   },
   (t) => [
     unique("automations_org_id_uq").on(t.organizationId, t.id),
@@ -5295,26 +5603,35 @@ export const automations = appSchema.table(
     check("automations_run_as_creator_check", sql`${t.runAsUserId} = ${t.createdBy}`),
     check("automations_name_len_check", sql`char_length(${t.name}) between 1 and 120`),
     check("automations_instructions_len_check", sql`char_length(${t.instructions}) <= 4000`),
-    check("automations_action_kind_check", sql`${t.actionKind} in ('agent_turn','digest')`),
+    check("automations_action_kind_check", sql`${t.actionKind} in ('agent_turn','digest','reminder')`),
     check("automations_trigger_kind_check", sql`${t.triggerKind} in ${AUTOMATION_TRIGGER_KINDS}`),
     check("automations_target_kind_check", sql`${t.targetKind} in ('channel','thread','dm','board')`),
     check("automations_status_check", sql`${t.status} in ('active','paused','needs_attention')`),
+    // Phase 07.24 (D-13, D-27): a `cron` or `board_date` schedule has its cron and no instant, a `once` its instant and
+    // no cron; webhook and mail have neither (and read `cron`).
     check(
       "automations_schedule_check",
-      sql`(${t.triggerKind} = 'schedule' and ${t.scheduleCron} is not null and ${t.timeZone} is not null
-          and char_length(${t.scheduleCron}) between 9 and 120 and char_length(${t.timeZone}) between 1 and 64)
-        or (${t.triggerKind} <> 'schedule' and ${t.scheduleCron} is null and ${t.timeZone} is null)`,
+      sql`(${t.triggerKind} = 'schedule' and ${t.timeZone} is not null and char_length(${t.timeZone}) between 1 and 64
+          and ((${t.scheduleKind} in ('cron','board_date') and ${t.scheduleCron} is not null
+              and char_length(${t.scheduleCron}) between 9 and 120 and ${t.runOnceAt} is null)
+            or (${t.scheduleKind} = 'once' and ${t.scheduleCron} is null and ${t.runOnceAt} is not null)))
+        or (${t.triggerKind} <> 'schedule' and ${t.scheduleKind} = 'cron' and ${t.scheduleCron} is null
+          and ${t.timeZone} is null and ${t.runOnceAt} is null)`,
     ),
+    // Phase 07.24 (D-27): a `board_date` trigger targets a board and no column (its items are the existing cards); every
+    // other board target names its column.
     check(
       "automations_target_check",
-      sql`(${t.targetKind} = 'dm' and ${t.conversationId} is null and ${t.threadRootMessageId} is null
+      sql`((${t.targetKind} = 'dm' and ${t.conversationId} is null and ${t.threadRootMessageId} is null
           and ${t.boardColumnId} is null)
         or (${t.targetKind} = 'channel' and ${t.conversationId} is not null and ${t.threadRootMessageId} is null
           and ${t.boardColumnId} is null)
         or (${t.targetKind} = 'thread' and ${t.conversationId} is not null and ${t.threadRootMessageId} is not null
           and ${t.boardColumnId} is null)
-        or (${t.targetKind} = 'board' and ${t.conversationId} is not null and ${t.boardColumnId} is not null
-          and ${t.threadRootMessageId} is null)`,
+        or (${t.targetKind} = 'board' and ${t.conversationId} is not null and ${t.threadRootMessageId} is null
+          and ((${t.scheduleKind} <> 'board_date' and ${t.boardColumnId} is not null)
+            or (${t.scheduleKind} = 'board_date' and ${t.boardColumnId} is null))))
+        and (${t.scheduleKind} <> 'board_date' or ${t.targetKind} = 'board')`,
     ),
     check(
       "automations_inbound_check",
@@ -5322,9 +5639,11 @@ export const automations = appSchema.table(
         and (${t.inboundAction} is null or ${t.inboundAction} in ('post','board_card'))
         and (${t.inboundAction} is distinct from 'board_card' or ${t.targetKind} = 'board')`,
     ),
+    // Phase 07.24 (D-24): the digest keeps its own `ModelRef` (config), never a bot-catalog model.
     check(
       "automations_digest_check",
-      sql`${t.actionKind} <> 'digest' or (${t.triggerKind} = 'schedule' and ${t.targetKind} = 'dm')`,
+      sql`${t.actionKind} <> 'digest' or (${t.triggerKind} = 'schedule' and ${t.targetKind} = 'dm'
+          and ${t.modelProvider} is null and ${t.modelId} is null)`,
     ),
     check("automations_max_runs_per_day_check", sql`${t.maxRunsPerDay} between 1 and 288`),
     // Phase 07.17 (D-02, D-16, PD-05): fan-out only where no outside content arrives with the trigger.
@@ -5354,6 +5673,52 @@ export const automations = appSchema.table(
     check(
       "automations_config_check",
       sql`jsonb_typeof(${t.inboundConfig}) = 'object' and jsonb_typeof(${t.config}) = 'object'`,
+    ),
+    // Phase 07.24 (D-17, D-27): the board-date field and offset come together, only on a `board_date` trigger.
+    check(
+      "automations_board_date_check",
+      sql`(${t.scheduleKind} = 'board_date' and ${t.boardDateField} is not null and ${t.boardDateOffsetDays} is not null
+          and char_length(${t.boardDateField}) between 1 and 64 and ${t.boardDateOffsetDays} between 0 and 60)
+        or (${t.scheduleKind} <> 'board_date' and ${t.boardDateField} is null and ${t.boardDateOffsetDays} is null)`,
+    ),
+    // Phase 07.24 (D-16, D-24): a reminder is scheduled, lands in its owner's notices (target `dm`, or a board's cards
+    // on a `board_date` trigger), and starts no run: no prompt, no fan-out, no model. A note belongs to a reminder.
+    check(
+      "automations_reminder_check",
+      sql`(${t.actionKind} <> 'reminder' or (${t.triggerKind} = 'schedule'
+          and (${t.targetKind} = 'dm' or (${t.targetKind} = 'board' and ${t.scheduleKind} = 'board_date'))
+          and not ${t.fanOutEnabled} and ${t.modelProvider} is null and ${t.modelId} is null
+          and ${t.instructions} = ''))
+        and (${t.actionKind} = 'reminder' or ${t.reminderNote} is null)`,
+    ),
+    // Phase 07.24 (D-26): ended ⇔ a reason, and an ended automation has no next run.
+    check(
+      "automations_ended_check",
+      sql`(${t.endedAt} is null) = (${t.endReason} is null)
+        and (${t.endReason} is null or ${t.endReason} in ('once','end_date','missed','cancelled'))
+        and (${t.endedAt} is null or ${t.nextRunAt} is null)`,
+    ),
+    // Phase 07.24 (D-15, D-24): a bot-catalog model is a provider and an id, or neither.
+    check(
+      "automations_model_check",
+      sql`(${t.modelProvider} is null and ${t.modelId} is null)
+        or (${t.modelProvider} is not null and ${t.modelId} is not null
+          and char_length(${t.modelProvider}) between 1 and 64 and char_length(${t.modelId}) between 1 and 200)`,
+    ),
+    // Phase 07.24 (D-24): a model applies only to a run that owns its session: "A new chat each run".
+    check(
+      "automations_model_delivery_check",
+      sql`(${t.modelProvider} is null and ${t.modelId} is null)
+        or (${t.targetKind} = 'dm' and ${t.dmDelivery} = 'new_chat')`,
+    ),
+    // Phase 07.24 (D-14): an end date only on a repeating schedule.
+    check(
+      "automations_ends_on_check",
+      sql`${t.endsOn} is null or (${t.triggerKind} = 'schedule' and ${t.scheduleKind} in ('cron','board_date'))`,
+    ),
+    check(
+      "automations_reminder_note_len_check",
+      sql`${t.reminderNote} is null or char_length(${t.reminderNote}) <= 500`,
     ),
     /** One digest per person (D-05). */
     uniqueIndex("automations_digest_uq")
@@ -5712,7 +6077,10 @@ export const automationConversations = appSchema.table(
 /**
  * A bot's proposal of a scheduled automation (D-03, R5): the stored action of its `automation.create` approval, which
  * only the run-as person decides. Applying it creates the automation (`automation_id`); `edited` records that the person
- * changed it before applying.
+ * changed it before applying. Phase 07.24 (D-13, D-14, D-16, D-17, D-19; ADR-0060): a proposal may also be a one-off
+ * (`once` at `run_once_at`), end on a date, fire N days before a board card's date (`board_date`, a `board` target
+ * without a column) or be a reminder (no instructions, an optional note), with the same rules as `automations`; every
+ * proposal stored before 07.24 reads `cron` and `agent_turn`.
  */
 export const automationDrafts = appSchema.table(
   "automation_drafts",
@@ -5725,9 +6093,10 @@ export const automationDrafts = appSchema.table(
     eventId: uuid("event_id").notNull(),
     name: text("name").notNull(),
     instructions: text("instructions").notNull(),
-    scheduleCron: text("schedule_cron").notNull(),
+    /** Null only for a `once` proposal. */
+    scheduleCron: text("schedule_cron"),
     timeZone: text("time_zone").notNull(),
-    targetKind: text("target_kind", { enum: ["channel", "thread", "dm"] }).notNull(),
+    targetKind: text("target_kind", { enum: ["channel", "thread", "dm", "board"] }).notNull(),
     conversationId: uuid("conversation_id"),
     threadRootMessageId: uuid("thread_root_message_id"),
     maxRunsPerDay: integer("max_runs_per_day").notNull().default(24),
@@ -5738,6 +6107,17 @@ export const automationDrafts = appSchema.table(
     edited: boolean("edited").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
+    scheduleKind: text("schedule_kind", { enum: ["cron", "once", "board_date"] })
+      .notNull()
+      .default("cron"),
+    runOnceAt: ts("run_once_at"),
+    endsOn: date("ends_on", { mode: "string" }),
+    boardDateField: text("board_date_field"),
+    boardDateOffsetDays: integer("board_date_offset_days"),
+    actionKind: text("action_kind", { enum: ["agent_turn", "reminder"] })
+      .notNull()
+      .default("agent_turn"),
+    reminderNote: text("reminder_note"),
   },
   (t) => [
     foreignKey({
@@ -5768,16 +6148,45 @@ export const automationDrafts = appSchema.table(
       .where(sql`conversation_id is not null`),
     index("automation_drafts_automation_idx").on(t.automationId).where(sql`automation_id is not null`),
     check("automation_drafts_name_len_check", sql`char_length(${t.name}) between 1 and 120`),
-    check("automation_drafts_instructions_len_check", sql`char_length(${t.instructions}) between 1 and 4000`),
+    // Phase 07.24 (D-16): a reminder has no instructions; an agent run's are required by the reminder check.
+    check("automation_drafts_instructions_len_check", sql`char_length(${t.instructions}) <= 4000`),
     check(
       "automation_drafts_schedule_len_check",
-      sql`char_length(${t.scheduleCron}) between 9 and 120 and char_length(${t.timeZone}) between 1 and 64`,
+      sql`char_length(${t.timeZone}) between 1 and 64
+        and ((${t.scheduleKind} in ('cron','board_date') and ${t.scheduleCron} is not null
+            and char_length(${t.scheduleCron}) between 9 and 120 and ${t.runOnceAt} is null)
+          or (${t.scheduleKind} = 'once' and ${t.scheduleCron} is null and ${t.runOnceAt} is not null))`,
     ),
     check(
       "automation_drafts_target_check",
-      sql`(${t.targetKind} = 'dm' and ${t.conversationId} is null and ${t.threadRootMessageId} is null)
+      sql`((${t.targetKind} = 'dm' and ${t.conversationId} is null and ${t.threadRootMessageId} is null)
         or (${t.targetKind} = 'channel' and ${t.conversationId} is not null and ${t.threadRootMessageId} is null)
-        or (${t.targetKind} = 'thread' and ${t.conversationId} is not null and ${t.threadRootMessageId} is not null)`,
+        or (${t.targetKind} = 'thread' and ${t.conversationId} is not null and ${t.threadRootMessageId} is not null)
+        or (${t.targetKind} = 'board' and ${t.conversationId} is not null and ${t.threadRootMessageId} is null
+          and ${t.scheduleKind} = 'board_date'))
+        and (${t.scheduleKind} <> 'board_date' or ${t.targetKind} = 'board')`,
+    ),
+    check("automation_drafts_action_kind_check", sql`${t.actionKind} in ('agent_turn','reminder')`),
+    check(
+      "automation_drafts_reminder_check",
+      sql`(${t.actionKind} <> 'reminder' or (${t.instructions} = ''
+          and (${t.targetKind} = 'dm' or (${t.targetKind} = 'board' and ${t.scheduleKind} = 'board_date'))))
+        and (${t.actionKind} <> 'agent_turn' or char_length(${t.instructions}) >= 1)
+        and (${t.actionKind} = 'reminder' or ${t.reminderNote} is null)`,
+    ),
+    check(
+      "automation_drafts_board_date_check",
+      sql`(${t.scheduleKind} = 'board_date' and ${t.boardDateField} is not null and ${t.boardDateOffsetDays} is not null
+          and char_length(${t.boardDateField}) between 1 and 64 and ${t.boardDateOffsetDays} between 0 and 60)
+        or (${t.scheduleKind} <> 'board_date' and ${t.boardDateField} is null and ${t.boardDateOffsetDays} is null)`,
+    ),
+    check(
+      "automation_drafts_ends_on_check",
+      sql`${t.endsOn} is null or ${t.scheduleKind} in ('cron','board_date')`,
+    ),
+    check(
+      "automation_drafts_reminder_note_len_check",
+      sql`${t.reminderNote} is null or char_length(${t.reminderNote}) <= 500`,
     ),
     check("automation_drafts_max_runs_per_day_check", sql`${t.maxRunsPerDay} between 1 and 288`),
     check("automation_drafts_status_check", sql`${t.status} in ('pending','applied','discarded','expired')`),

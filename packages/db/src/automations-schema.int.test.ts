@@ -898,3 +898,355 @@ describe("ids-only SECURITY DEFINER functions (07.6-02, D-07, P-10)", () => {
     expect(r.rows.filter((row) => mine.has(row.id))).toEqual([{ id: old, organization_id: C.id }]);
   });
 });
+
+/**
+ * Phase 07.24 (D-11, D-13, D-14, D-15, D-16, D-17, D-24, D-26, D-27; ADR-0060): run once, end dates and the ended state
+ * decided at the tick, the board-date trigger, the model per automation and the `reminder` action, on `automations` and
+ * on the proposals (`automation_drafts`, D-19). Each bad shape violates exactly one named check (PostgreSQL reports the
+ * first failing check by name, so every row below is otherwise valid).
+ */
+describe("automations schema (07.24)", () => {
+  const RUN_AT = "2026-12-18T08:00:00Z";
+  const dm = { target_kind: "dm", conversation_id: null };
+  const once = { schedule_kind: "once", schedule_cron: null, run_once_at: RUN_AT };
+  const reminder = { action_kind: "reminder", instructions: "", ...dm };
+  const boardDate = () => ({
+    schedule_kind: "board_date",
+    schedule_cron: "0 9 * * *",
+    board_date_field: "inspection_date",
+    board_date_offset_days: 5,
+    target_kind: "board",
+    conversation_id: A.board,
+  });
+  const model = { model_provider: "openai", model_id: "gpt-test" };
+
+  it("an existing-shape automation reads cron, not ended, no model, no note", async () => {
+    const row = await asApp(A.id, async (q) => {
+      const id = await automation(q, A);
+      return (
+        await q(
+          "select schedule_kind, run_once_at, ends_on, ended_at, end_reason, board_date_field, board_date_offset_days, model_provider, model_id, reminder_note, action_kind from app.automations where id = $1",
+          [id],
+        )
+      ).rows[0];
+    });
+    expect(row).toEqual({
+      schedule_kind: "cron",
+      run_once_at: null,
+      ends_on: null,
+      ended_at: null,
+      end_reason: null,
+      board_date_field: null,
+      board_date_offset_days: null,
+      model_provider: null,
+      model_id: null,
+      reminder_note: null,
+      action_kind: "agent_turn",
+    });
+  });
+
+  it("a valid once, board_date, reminder, ended and model row each insert", async () => {
+    const ok = await asApp(A.id, async (q) => [
+      await automation(q, A, once),
+      await automation(q, A, { ...boardDate(), ends_on: "2027-06-30" }),
+      await automation(q, A, { ...boardDate(), board_date_offset_days: 0 }),
+      await automation(q, A, { ...boardDate(), board_date_offset_days: 60 }),
+      await automation(q, A, { ...reminder, ...once, reminder_note: "Call the plumber" }),
+      await automation(q, A, { ...reminder, schedule_cron: "0 9 * * 1", ends_on: "2027-01-31" }),
+      await automation(q, A, { ...reminder, ...boardDate(), reminder_note: "n".repeat(500) }),
+      await automation(q, A, { ends_on: "2027-01-31" }),
+      await automation(q, A, { ...once, ended_at: RUN_AT, end_reason: "once" }),
+      await automation(q, A, { ended_at: RUN_AT, end_reason: "end_date" }),
+      await automation(q, A, { ...once, ended_at: RUN_AT, end_reason: "missed" }),
+      await automation(q, A, { ended_at: RUN_AT, end_reason: "cancelled" }),
+      await automation(q, A, { ...dm, ...model, dm_delivery: "new_chat" }),
+      await automation(q, A, { ...dm, ...once, ...model, dm_delivery: "new_chat" }),
+    ]);
+    expect(ok).toHaveLength(14);
+  });
+
+  it("refuses an unknown action, a once without run_once_at and a cron row with an instant", async () => {
+    await expect(asApp(A.id, (q) => automation(q, A, { action_kind: "notify" }))).rejects.toMatchObject({
+      constraint: "automations_action_kind_check",
+    });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { schedule_kind: "once", schedule_cron: null })),
+    ).rejects.toMatchObject({ constraint: "automations_schedule_check" });
+    await expect(asApp(A.id, (q) => automation(q, A, { run_once_at: RUN_AT }))).rejects.toMatchObject({
+      constraint: "automations_schedule_check",
+    });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...once, schedule_cron: "0 9 * * *" })),
+    ).rejects.toMatchObject({ constraint: "automations_schedule_check" });
+    await expect(asApp(A.id, (q) => automation(q, A, { schedule_kind: "hourly" }))).rejects.toMatchObject({
+      constraint: "automations_schedule_check",
+    });
+    // A webhook automation has no schedule kind of its own.
+    await expect(
+      asApp(A.id, (q) =>
+        automation(q, A, {
+          trigger_kind: "webhook",
+          schedule_cron: null,
+          time_zone: null,
+          inbound_action: "post",
+          schedule_kind: "once",
+        }),
+      ),
+    ).rejects.toMatchObject({ constraint: "automations_schedule_check" });
+  });
+
+  it("board_date without a board target refused automations_target_check; a board target without a column only with board_date", async () => {
+    await expect(
+      asApp(A.id, (q) =>
+        automation(q, A, { ...boardDate(), target_kind: "channel", conversation_id: A.channel }),
+      ),
+    ).rejects.toMatchObject({ constraint: "automations_target_check" });
+    await expect(asApp(A.id, (q) => automation(q, A, { ...boardDate(), ...dm }))).rejects.toMatchObject({
+      constraint: "automations_target_check",
+    });
+    // A board_date trigger names no column (its items are the existing cards).
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...boardDate(), board_column_id: A.column })),
+    ).rejects.toMatchObject({ constraint: "automations_target_check" });
+    // A cron board target still needs its column.
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { target_kind: "board", conversation_id: A.board })),
+    ).rejects.toMatchObject({ constraint: "automations_target_check" });
+  });
+
+  it("the board-date field and offset come together, only with board_date, offset 0..60, field up to 64 characters", async () => {
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...boardDate(), board_date_offset_days: 61 })),
+    ).rejects.toMatchObject({ constraint: "automations_board_date_check" });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...boardDate(), board_date_offset_days: -1 })),
+    ).rejects.toMatchObject({ constraint: "automations_board_date_check" });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...boardDate(), board_date_field: null })),
+    ).rejects.toMatchObject({ constraint: "automations_board_date_check" });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...boardDate(), board_date_field: "f".repeat(65) })),
+    ).rejects.toMatchObject({ constraint: "automations_board_date_check" });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { board_date_field: "due", board_date_offset_days: 3 })),
+    ).rejects.toMatchObject({ constraint: "automations_board_date_check" });
+  });
+
+  it("a reminder with a model refused automations_reminder_check; a reminder starts no run and has no prompt", async () => {
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...reminder, ...model, dm_delivery: "new_chat" })),
+    ).rejects.toMatchObject({ constraint: "automations_reminder_check" });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...reminder, instructions: "Summarise the week" })),
+    ).rejects.toMatchObject({ constraint: "automations_reminder_check" });
+    await expect(
+      asApp(A.id, (q) =>
+        automation(q, A, { ...reminder, target_kind: "channel", conversation_id: A.channel }),
+      ),
+    ).rejects.toMatchObject({ constraint: "automations_reminder_check" });
+    await expect(
+      asApp(A.id, (q) =>
+        automation(q, A, {
+          ...reminder,
+          trigger_kind: "webhook",
+          schedule_cron: null,
+          time_zone: null,
+          inbound_action: "post",
+        }),
+      ),
+    ).rejects.toMatchObject({ constraint: "automations_reminder_check" });
+    // A note belongs to a reminder only.
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { reminder_note: "Bring the keys" })),
+    ).rejects.toMatchObject({
+      constraint: "automations_reminder_check",
+    });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...reminder, reminder_note: "n".repeat(501) })),
+    ).rejects.toMatchObject({ constraint: "automations_reminder_note_len_check" });
+  });
+
+  it("model with dm_delivery 'same' refused automations_model_delivery_check; provider and id come together; never on a digest", async () => {
+    await expect(asApp(A.id, (q) => automation(q, A, { ...dm, ...model }))).rejects.toMatchObject({
+      constraint: "automations_model_delivery_check",
+    });
+    await expect(asApp(A.id, (q) => automation(q, A, model))).rejects.toMatchObject({
+      constraint: "automations_model_delivery_check",
+    });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...dm, dm_delivery: "new_chat", model_provider: "openai" })),
+    ).rejects.toMatchObject({ constraint: "automations_model_check" });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...dm, dm_delivery: "new_chat", model_id: "gpt-test" })),
+    ).rejects.toMatchObject({ constraint: "automations_model_check" });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...dm, dm_delivery: "new_chat", ...model, model_id: "" })),
+    ).rejects.toMatchObject({ constraint: "automations_model_check" });
+    await expect(
+      asApp(A.id, (q) =>
+        automation(q, A, {
+          ...dm,
+          action_kind: "digest",
+          dm_delivery: "new_chat",
+          ...model,
+          run_as_user_id: A.ben,
+          created_by: A.ben,
+        }),
+      ),
+    ).rejects.toMatchObject({ constraint: "automations_digest_check" });
+  });
+
+  it("ended_at comes with its reason and clears the next run; an end date only on a repeating schedule", async () => {
+    await expect(asApp(A.id, (q) => automation(q, A, { ended_at: RUN_AT }))).rejects.toMatchObject({
+      constraint: "automations_ended_check",
+    });
+    await expect(asApp(A.id, (q) => automation(q, A, { end_reason: "once" }))).rejects.toMatchObject({
+      constraint: "automations_ended_check",
+    });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ended_at: RUN_AT, end_reason: "expired" })),
+    ).rejects.toMatchObject({ constraint: "automations_ended_check" });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ended_at: RUN_AT, end_reason: "end_date", next_run_at: RUN_AT })),
+    ).rejects.toMatchObject({ constraint: "automations_ended_check" });
+    await expect(
+      asApp(A.id, (q) => automation(q, A, { ...once, ends_on: "2027-01-01" })),
+    ).rejects.toMatchObject({
+      constraint: "automations_ends_on_check",
+    });
+    await expect(
+      asApp(A.id, (q) =>
+        automation(q, A, {
+          trigger_kind: "mail",
+          schedule_cron: null,
+          time_zone: null,
+          inbound_action: "post",
+          ends_on: "2027-01-01",
+        }),
+      ),
+    ).rejects.toMatchObject({ constraint: "automations_ends_on_check" });
+  });
+
+  /** Inserts a proposal of A's bot for Ana (overridable) and returns its id. */
+  async function draft(q: Q, cols: Record<string, unknown> = {}): Promise<string> {
+    const row: Record<string, unknown> = {
+      id: randomUUID(),
+      organization_id: A.id,
+      agent_id: A.agent,
+      run_as_user_id: A.ana,
+      event_id: randomUUID(),
+      name: "Friday check",
+      instructions: "Check the open orders",
+      schedule_cron: "0 17 * * 5",
+      time_zone: "Europe/Madrid",
+      target_kind: "dm",
+      ...cols,
+    };
+    const keys = Object.keys(row);
+    await q(
+      `insert into app.automation_drafts (${keys.join(", ")}) values (${keys.map((_, i) => `$${i + 1}`).join(", ")})`,
+      keys.map((k) => row[k]),
+    );
+    return row.id as string;
+  }
+
+  it("a proposal can hold a once, board_date or reminder automation; old proposals read cron and agent_turn", async () => {
+    const rows = await asApp(A.id, async (q) => {
+      const old = await draft(q);
+      await draft(q, { ...once });
+      await draft(q, { ...once, action_kind: "reminder", instructions: "", reminder_note: "Call Ana" });
+      await draft(q, { ends_on: "2027-03-31" });
+      await draft(q, {
+        schedule_kind: "board_date",
+        schedule_cron: "0 9 * * *",
+        board_date_field: "inspection_date",
+        board_date_offset_days: 5,
+        target_kind: "board",
+        conversation_id: A.board,
+      });
+      return (
+        await q(
+          "select schedule_kind, action_kind, run_once_at, ends_on, board_date_field, board_date_offset_days, reminder_note from app.automation_drafts where id = $1",
+          [old],
+        )
+      ).rows;
+    });
+    expect(rows).toEqual([
+      {
+        schedule_kind: "cron",
+        action_kind: "agent_turn",
+        run_once_at: null,
+        ends_on: null,
+        board_date_field: null,
+        board_date_offset_days: null,
+        reminder_note: null,
+      },
+    ]);
+  });
+
+  it("a once draft without run_once_at fails; a reminder draft with instructions fails automation_drafts_reminder_check", async () => {
+    await expect(
+      asApp(A.id, (q) => draft(q, { schedule_kind: "once", schedule_cron: null })),
+    ).rejects.toMatchObject({ constraint: "automation_drafts_schedule_len_check" });
+    await expect(asApp(A.id, (q) => draft(q, { schedule_cron: null }))).rejects.toMatchObject({
+      constraint: "automation_drafts_schedule_len_check",
+    });
+    await expect(asApp(A.id, (q) => draft(q, { action_kind: "reminder" }))).rejects.toMatchObject({
+      constraint: "automation_drafts_reminder_check",
+    });
+    // An agent run needs its instructions; a note belongs to a reminder; a reminder goes to the DM or a board date.
+    await expect(asApp(A.id, (q) => draft(q, { instructions: "" }))).rejects.toMatchObject({
+      constraint: "automation_drafts_reminder_check",
+    });
+    await expect(asApp(A.id, (q) => draft(q, { reminder_note: "Keys" }))).rejects.toMatchObject({
+      constraint: "automation_drafts_reminder_check",
+    });
+    await expect(
+      asApp(A.id, (q) =>
+        draft(q, {
+          action_kind: "reminder",
+          instructions: "",
+          target_kind: "channel",
+          conversation_id: A.channel,
+        }),
+      ),
+    ).rejects.toMatchObject({ constraint: "automation_drafts_reminder_check" });
+    await expect(asApp(A.id, (q) => draft(q, { action_kind: "digest" }))).rejects.toMatchObject({
+      constraint: "automation_drafts_action_kind_check",
+    });
+    await expect(
+      asApp(A.id, (q) =>
+        draft(q, { action_kind: "reminder", instructions: "", reminder_note: "n".repeat(501) }),
+      ),
+    ).rejects.toMatchObject({ constraint: "automation_drafts_reminder_note_len_check" });
+    await expect(asApp(A.id, (q) => draft(q, { instructions: "x".repeat(4001) }))).rejects.toMatchObject({
+      constraint: "automation_drafts_instructions_len_check",
+    });
+  });
+
+  it("a proposal's board date needs a board, a field and an offset 0..60; an end date only on a repeating schedule", async () => {
+    const bd = {
+      schedule_kind: "board_date",
+      schedule_cron: "0 9 * * *",
+      board_date_field: "inspection_date",
+      board_date_offset_days: 5,
+      target_kind: "board",
+      conversation_id: A.board,
+    };
+    await expect(
+      asApp(A.id, (q) => draft(q, { ...bd, target_kind: "channel", conversation_id: A.channel })),
+    ).rejects.toMatchObject({ constraint: "automation_drafts_target_check" });
+    await expect(
+      asApp(A.id, (q) => draft(q, { target_kind: "board", conversation_id: A.board })),
+    ).rejects.toMatchObject({ constraint: "automation_drafts_target_check" });
+    await expect(asApp(A.id, (q) => draft(q, { ...bd, board_date_offset_days: 61 }))).rejects.toMatchObject({
+      constraint: "automation_drafts_board_date_check",
+    });
+    await expect(asApp(A.id, (q) => draft(q, { ...bd, board_date_field: null }))).rejects.toMatchObject({
+      constraint: "automation_drafts_board_date_check",
+    });
+    await expect(asApp(A.id, (q) => draft(q, { ...once, ends_on: "2027-01-01" }))).rejects.toMatchObject({
+      constraint: "automation_drafts_ends_on_check",
+    });
+  });
+});
