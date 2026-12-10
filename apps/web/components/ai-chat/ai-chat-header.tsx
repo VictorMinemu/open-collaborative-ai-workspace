@@ -11,12 +11,18 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
 import { toast } from "sonner";
 import { buttonVariants } from "@/components/ui/button";
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { moveSurfaceFocus, useSheetSurface } from "@/components/work-zone/control-surface";
 import { updateAiChat } from "@/lib/ai-chat-queries";
@@ -33,45 +39,86 @@ import { cn } from "@/lib/utils";
 
 const MenuSurface = createContext<{ sheet: boolean; close: () => void }>({ sheet: false, close: () => {} });
 
-/** One row of an AI chat menu (header or list row). */
+/**
+ * One row of an AI chat menu (header or list row). A `disabled` row stays focusable (`aria-disabled`, never acted on)
+ * and says why in `description`, a second line that is also its `aria-describedby`; `trailing` is right-aligned muted
+ * text (a resolved time).
+ */
 export function AiChatMenuItem({
   icon,
   children,
   onSelect,
   testId,
   variant,
+  disabled = false,
+  description,
+  trailing,
 }: {
   icon: ReactNode;
   children: ReactNode;
   onSelect: () => void;
   testId?: string;
   variant?: "default" | "destructive";
+  disabled?: boolean;
+  description?: string | null;
+  trailing?: ReactNode;
 }) {
   const surface = useContext(MenuSurface);
+  const descriptionId = useId();
+  const describedBy = description ? descriptionId : undefined;
+  const label = description ? (
+    <span className="grid min-w-0 flex-1 gap-0.5">
+      <span className={cn(disabled && "text-muted-foreground")}>{children}</span>
+      <span id={descriptionId} className="text-[12px] text-muted-foreground leading-snug">
+        {description}
+      </span>
+    </span>
+  ) : disabled ? (
+    <span className="text-muted-foreground">{children}</span>
+  ) : (
+    children
+  );
+  const end = trailing ? (
+    <span className="ml-auto shrink-0 pl-3 text-[12px] text-muted-foreground tabular-nums">{trailing}</span>
+  ) : null;
   if (surface.sheet) {
     return (
       <button
         type="button"
         data-surface-item
         data-testid={testId}
+        aria-disabled={disabled || undefined}
+        aria-describedby={describedBy}
         onClick={() => {
+          if (disabled) return;
           surface.close();
           onSelect();
         }}
         className={cn(
-          "flex h-12 w-full items-center gap-3 rounded-xl px-3 text-left text-[15px] outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/30 [&_svg]:size-[18px] [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
+          "flex w-full items-center gap-3 rounded-xl px-3 text-left text-[15px] outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/30 [&_svg]:size-[18px] [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
           variant === "destructive" && "text-destructive [&_svg]:text-destructive",
+          disabled && "cursor-not-allowed hover:bg-transparent",
+          description ? "min-h-12 items-start py-2.5 [&_svg]:mt-0.5" : "h-12",
         )}
       >
         {icon}
-        {children}
+        {label}
+        {end}
       </button>
     );
   }
   return (
-    <DropdownMenuItem data-testid={testId} variant={variant} onClick={onSelect}>
+    <DropdownMenuItem
+      data-testid={testId}
+      variant={variant}
+      disabled={disabled}
+      aria-describedby={describedBy}
+      onClick={onSelect}
+      className={cn(disabled && "data-disabled:opacity-100", description && "items-start [&_svg]:mt-0.5")}
+    >
       {icon}
-      {children}
+      {label}
+      {end}
     </DropdownMenuItem>
   );
 }
@@ -83,7 +130,11 @@ export function AiChatMenuSeparator() {
   return <DropdownMenuSeparator />;
 }
 
-/** A chat's menu: a dropdown on a desktop, a bottom sheet on a phone (D-16), controlled by the caller. */
+/**
+ * A chat's menu: a dropdown on a desktop, a bottom sheet on a phone (D-16), controlled by the caller. `sheet` makes it
+ * a sheet at every width (a menu opened from another menu's row, which has no trigger of its own: `trigger` is then
+ * optional). `labelled` repeats the title as the dropdown's first, muted line (the sheet always shows it).
+ */
 export function AiChatMenu({
   trigger,
   title,
@@ -91,22 +142,28 @@ export function AiChatMenu({
   onOpenChange,
   testId,
   align = "end",
+  sheet: forceSheet = false,
+  labelled = false,
+  contentClassName,
   children,
 }: {
-  trigger: ReactElement;
+  trigger?: ReactElement;
   title: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   testId: string;
   align?: "start" | "end";
+  sheet?: boolean;
+  labelled?: boolean;
+  contentClassName?: string;
   children: ReactNode;
 }) {
-  const sheet = useSheetSurface();
+  const narrow = useSheetSurface();
   const close = () => onOpenChange(false);
-  if (sheet) {
+  if (narrow || forceSheet || !trigger) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetTrigger render={trigger} />
+        {trigger ? <SheetTrigger render={trigger} /> : null}
         <SheetContent
           side="bottom"
           data-testid={testId}
@@ -127,8 +184,17 @@ export function AiChatMenu({
   return (
     <Menu.Root open={open} onOpenChange={onOpenChange}>
       <Menu.Trigger render={trigger} />
-      <DropdownMenuContent align={align} data-testid={testId} className="min-w-44">
-        <MenuSurface.Provider value={{ sheet: false, close }}>{children}</MenuSurface.Provider>
+      <DropdownMenuContent align={align} data-testid={testId} className={cn("min-w-44", contentClassName)}>
+        <MenuSurface.Provider value={{ sheet: false, close }}>
+          {labelled ? (
+            <Menu.Group>
+              <DropdownMenuLabel>{title}</DropdownMenuLabel>
+              {children}
+            </Menu.Group>
+          ) : (
+            children
+          )}
+        </MenuSurface.Provider>
       </DropdownMenuContent>
     </Menu.Root>
   );

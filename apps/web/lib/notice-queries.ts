@@ -2,6 +2,7 @@
 
 import {
   EventTypes,
+  isKnownTimeZone,
   Notice,
   NoticeCount,
   NoticeCreatedEvent,
@@ -22,11 +23,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { toast } from "sonner";
 import { api, isApiError } from "./api";
 import { permalinkPath } from "./permalink";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
+import { deviceTimeZone } from "./time-zone";
 
 /**
  * The person's notices on the web (07.24 D-05 … D-09, D-25; UI-SPEC § 1, § 6, R6). Everything reads the caller's own
@@ -233,8 +236,10 @@ export function restoreUpdate(previous: Notice, now: Date): NoticeStateUpdate {
 export interface NoticeUpdateInput {
   notice: Notice;
   update: NoticeStateUpdate;
-  /** An Undo: no "Moved to Done" toast of its own. */
+  /** An Undo: no "Moved to Done" or "Snoozed until" toast of its own. */
   undo?: boolean;
+  /** A snooze's return in the person's words ("11 Dec, 09:00"), for its "Snoozed until {when}" toast. */
+  when?: string;
 }
 
 type Snapshot = ReadonlyArray<readonly [readonly unknown[], unknown]>;
@@ -260,10 +265,11 @@ function moveInCache(qc: QueryClient, notice: Notice, next: Notice): void {
 }
 
 /**
- * `PATCH /me/notices/:id` for Seen, Done, Mark as new, Unsnooze and Move back to Open (D-07; UI-SPEC § 6.2), optimistic:
- * the row moves between the cached tabs and the count follows before the server answers; a failure restores every
- * cached list and the count and toasts the action's sentence (offline: the offline sentence, `noticeErrorText`). Done
- * toasts "Moved to Done" with Undo, which puts the notice back as it was. Every outcome refreshes the lists. The options
+ * `PATCH /me/notices/:id` for Seen, Done, Snooze, Mark as new, Unsnooze and Move back to Open (D-07; UI-SPEC § 6.2,
+ * § 6.3), optimistic: the row moves between the cached tabs and the count follows before the server answers; a failure
+ * restores every cached list and the count and toasts the action's sentence (offline: the offline sentence,
+ * `noticeErrorText`). Done toasts "Moved to Done" and a snooze "Snoozed until {when}", each with Undo, which puts the
+ * notice back as it was. Every outcome refreshes the lists. The options
  * live outside the hook so an Undo still runs after its row (and the component that asked) has left the page.
  */
 export function noticeMutationOptions(
@@ -284,9 +290,16 @@ export function noticeMutationOptions(
       for (const [key, data] of context?.snapshot ?? []) qc.setQueryData(key, data);
       toast.error(noticeErrorText(err, failureText(notice, update)));
     },
-    onSuccess: (saved, { notice, update, undo }) => {
-      if (update.state !== "done" || undo) return;
-      toast("Moved to Done", {
+    onSuccess: (saved, { notice, update, undo, when }) => {
+      if (undo) return;
+      const message =
+        update.state === "done"
+          ? "Moved to Done"
+          : update.state === "snoozed" && when
+            ? `Snoozed until ${when}`
+            : null;
+      if (!message) return;
+      toast(message, {
         action: {
           label: "Undo",
           onClick: () => {
@@ -310,6 +323,42 @@ export function noticeMutationOptions(
 export function useUpdateNotice() {
   const qc = useQueryClient();
   return useMutation(noticeMutationOptions(qc));
+}
+
+/** One snooze: the notice and the instant it comes back, with that instant in the person's words for the toast. */
+export interface SnoozeInput {
+  notice: Notice;
+  until: Date;
+  when: string;
+}
+
+/**
+ * Snooze (D-07; UI-SPEC § 6.3): `PATCH /me/notices/:id { state: "snoozed", snoozedUntil }`, optimistic like every notice
+ * action (the row leaves its tab for Snoozed at once, the count follows), "Snoozed until {when}" with Undo, and on
+ * failure the row comes back with "Couldn't snooze the notice. Try again." (or the offline sentence). The server checks
+ * the same bounds (after now, within `snoozeMaxDays`) and brings the notice back itself (`notice.unsnooze`).
+ */
+export function useSnoozeNotice() {
+  const update = useUpdateNotice();
+  const { mutate } = update;
+  const snooze = useCallback(
+    ({ notice, until, when }: SnoozeInput) =>
+      mutate({ notice, update: { state: "snoozed", snoozedUntil: until.toISOString() }, when }),
+    [mutate],
+  );
+  return { snooze, isPending: update.isPending };
+}
+
+/**
+ * The person's zone for notice times (D-18; UI-SPEC § 10.3): the stored zone when this browser knows it, else the
+ * browser's, else UTC; and the browser's own zone, so a time of day can say whose clock it is.
+ */
+export function useNoticeZone(): { timeZone: string; browserZone: string | undefined } {
+  const me = useMe({ enabled: false });
+  const browserZone = deviceTimeZone() ?? undefined;
+  const stored = me.data?.timeZone;
+  const timeZone = stored && isKnownTimeZone(stored) ? stored : (browserZone ?? "UTC");
+  return { timeZone, browserZone };
 }
 
 /** The toast after a failed notice action: the offline sentence when the browser can't reach the server. */
