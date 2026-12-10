@@ -2256,13 +2256,13 @@ Plans:
 - [x] 07.24-04-PLAN.md — W1: the one migration [BLOCKING] (notices, preferences, mutes, questions, automation columns) (evidence: `07.24-04-SUMMARY.md`, merged `64165795a`)
 - [x] 07.24-05-PLAN.md — W1: spike D-24: session model switch through `sessions.patch` (verdict line) (evidence: `07.24-05-SUMMARY.md`, merged `6a5d6d654`)
 - [x] 07.24-06-PLAN.md — W1: web pure: person-zone time, Needs you marker, agent routes (evidence: `07.24-06-SUMMARY.md`, merged `d1702688e`)
-- [ ] 07.24-07-PLAN.md — W2: RLS, SECURITY DEFINER functions, four queues
-- [ ] 07.24-08-PLAN.md — W2: TRACER ask → question card → answer → the person's next turn
-- [ ] 07.24-09-PLAN.md — W2: TRACER the viewer's approvals inbox API
-- [ ] 07.24-10-PLAN.md — W2: TRACER run once, end date, ended at the tick, caps
-- [ ] 07.24-11-PLAN.md — W2: time zone API
-- [ ] 07.24-12-PLAN.md — W2: e2e fake-cell directives and support helpers
-- [ ] 07.24-13-PLAN.md — W2: plugin protocol mirror, `ocw_ask`, `ocw_notice`, answer context block
+- [x] 07.24-07-PLAN.md — W2: RLS, SECURITY DEFINER functions, four queues (evidence: `07.24-07-SUMMARY.md`, merged `0fa0a9950`)
+- [x] 07.24-08-PLAN.md — W2: TRACER ask → question card → answer → the person's next turn (evidence: `07.24-08-SUMMARY.md`, merged `4c9a2ee8d`)
+- [x] 07.24-09-PLAN.md — W2: TRACER the viewer's approvals inbox API (evidence: `07.24-09-SUMMARY.md`, merged `cdf147c5c`)
+- [x] 07.24-10-PLAN.md — W2: TRACER run once, end date, ended at the tick, caps (evidence: `07.24-10-SUMMARY.md`, merged `40c5ef264`)
+- [x] 07.24-11-PLAN.md — W2: time zone API (evidence: `07.24-11-SUMMARY.md`, merged `bf0428c9e`)
+- [x] 07.24-12-PLAN.md — W2: e2e fake-cell directives and support helpers (evidence: `07.24-12-SUMMARY.md`, merged `3ac7f259a`)
+- [x] 07.24-13-PLAN.md — W2: plugin protocol mirror, `ocw_ask`, `ocw_notice`, answer context block (evidence: `07.24-13-SUMMARY.md`, merged `f1272a9f2`)
 - [ ] 07.24-14-PLAN.md — W3: TRACER notices: writer, owner API, `ocw_notice`
 - [ ] 07.24-15-PLAN.md — W3: questions: caps, race, expiry, Other…, per-viewer view
 - [ ] 07.24-16-PLAN.md — W4: inbox: questions, pointers, per-conversation counts, decision race
