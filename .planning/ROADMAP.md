@@ -2239,7 +2239,7 @@ Plans:
 - [x] 07.23-33-PLAN.md — W8: e2e `agent-section.spec` with `0723-*` screenshots (390/1440, both themes, axe) (evidence: `07.23-33-SUMMARY.md`, merged `640ac93a4`)
 - [x] 07.23-34-PLAN.md — W8: e2e `agent-dock.spec`: dock, window, Stop in a channel, screenshots (evidence: `07.23-34-SUMMARY.md`, merged `5c212df98`)
 - [x] 07.23-35-PLAN.md — W8: e2e regression: personal-bot journeys through the Agent section, untouched suites green (evidence: `07.23-35-SUMMARY.md`, merged `06faff01d`)
-- [ ] 07.23-36-PLAN.md — W9: ADR-0059, AGENTS.md row, STATUS, CODEOWNERS, local gate + real-cell Stop proof, then STOP for the owner's review
+- [x] 07.23-36-PLAN.md — W9: ADR-0059, AGENTS.md row, STATUS, CODEOWNERS, local gate + real-cell Stop proof, then STOP for the owner's review (evidence: `07.23-36-SUMMARY.md`, merged `a30bce090`)
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
