@@ -38,6 +38,7 @@ import {
 } from "./model";
 import { NewAgentChat } from "./new-agent-chat";
 import { NoticesPage } from "./notices/notices-page";
+import { ScheduledPage } from "./scheduled/scheduled-page";
 
 /**
  * The Agent section (07.23 D-01, D-02; UI-SPEC § Routes, § 1): a person's personal agents, each with its chats.
@@ -48,7 +49,8 @@ import { NoticesPage } from "./notices/notices-page";
  * 07.24 pages (D-01, D-05, UI-SPEC § Routes, R1): `/agent/approvals` and `/agent/notices` are viewer-wide, so each
  * shows beside the list of the agent `/agent` would open (the last used, else the first by name), never making that
  * agent the last used; with no personal agent, the Bots module off or the agents refused, the page shows full width with
- * no back link (U-8).
+ * no back link (U-8). `/agent/<botId>/scheduled` (D-20) is that agent's own page beside its list; an id that is not one
+ * of the viewer's agents is the same "isn't available" state as any other (T-0724-37-I).
  *
  * Layout (U-1): one 56 px band split over the list column and the chat column, so it reads as one top bar. Below 768 the
  * list and the chat are two screens. The web never decides access: a foreign or unknown id is the API's 404 (or simply
@@ -65,7 +67,7 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
   const chatId = route.kind === "chat" || route.kind === "chatById" ? route.chatId : null;
   const chat = useAgentChat(chatId);
   const botId =
-    route.kind === "agent" || route.kind === "chat" || route.kind === "new"
+    route.kind === "agent" || route.kind === "chat" || route.kind === "new" || route.kind === "scheduled"
       ? route.botId
       : route.kind === "chatById"
         ? (chat.data?.agentId ?? null)
@@ -124,7 +126,12 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
         <AgentUnavailable kind="agent" />
       );
     }
-    return <AgentWorkspace agent={agent} route={route} chat={chat} isDesktop={isDesktop} />;
+    // `/agent/<botId>/scheduled` (D-20): that agent's own page beside its list; anyone else's id is unavailable above.
+    const page =
+      route.kind === "scheduled" ? (
+        <ScheduledPage agent={agent} backHref={isDesktop ? null : agentPath(agent.id)} />
+      ) : undefined;
+    return <AgentWorkspace agent={agent} route={route} chat={chat} isDesktop={isDesktop} page={page} />;
   })();
 
   return (
@@ -135,8 +142,8 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
 }
 
 /**
- * The page a page route shows (07.24: Approvals and Notices; Scheduled joins in its plan), with its phone back link
- * (`backHref`, null on a wide screen or without a list), or null for a route that is not a page.
+ * The page a viewer-wide page route shows (07.24: Approvals and Notices; Scheduled is per agent, see `AgentSection`),
+ * with its phone back link (`backHref`, null on a wide screen or without a list), or null for any other route.
  */
 export function agentPageFor(route: AgentRoute, backHref: string | null): ReactNode {
   if (route.kind === "approvals") return <ApprovalsPage backHref={backHref} />;
