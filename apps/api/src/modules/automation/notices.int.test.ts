@@ -4,6 +4,7 @@ import { automations } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { markRunAnswered } from "../agent-channel/automation-runs";
 import type { AutomationRow } from "./actions";
 import { writeAutomationNotice } from "./budget";
 import { tickOnce } from "./runner";
@@ -436,6 +437,155 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
     expect(victorList.items.filter((n) => n.source === "automation")).toEqual([]);
     const res = await s.victor.request("GET", `/api/v1/me/notices/${notice.id}`);
     expect(res.status).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: a finished one-off or end-dated automation
+
+/** The cell events of a delivered run. */
+const runEvents = async (runId: string) =>
+  (
+    await s.su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'agent.automation_run.v1' and payload->'automationRun'->>'runId' = $2 order by seq",
+      [`cell:${s.orgA}`, runId],
+    )
+  ).rows.map((r) => r.payload as Json);
+
+/** The cell's reply to a delivered run, like the real plugin: on the anchor, for the run's turn. */
+async function answer(runId: string): Promise<void> {
+  const [ev] = (await runEvents(runId)) as [Json];
+  const res = await s.cell("/messages", {
+    agentId: ev.agent.id,
+    conversationId: ev.conversation.id,
+    threadRootMessageId: ev.conversation.kind === "dm" ? null : ev.thread.rootMessageId,
+    inReplyToMessageId: ev.message.id,
+    eventId: ev.eventId,
+    text: "Done.",
+    idempotencyKey: `evt:${ev.eventId}:${randomUUID().slice(0, 6)}`,
+  });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  expect((await runRow(runId)).status).toBe("answered");
+}
+
+/** The clock reaching a one-off's instant: its time is now (the save-time minimum is 10 minutes ahead). */
+const onceDueNow = (automationId: string) =>
+  s.su.query("update app.automations set run_once_at = $2, next_run_at = $2 where id = $1", [
+    automationId,
+    new Date(Date.now() - 30_000).toISOString(),
+  ]);
+
+/** Fires the automation's one due scheduled run and delivers it; its id. */
+async function fireDue(automationId: string): Promise<string> {
+  expect((await tickOnce(core())).fired).toBeGreaterThanOrEqual(1);
+  const run = (await runsOf(automationId)).find((r) => r.trigger === "schedule" && r.status === "queued");
+  expect(run).toBeDefined();
+  expect(await drain()).toBe(1);
+  expect((await runRow(run?.id)).status).toBe("delivered");
+  return run?.id as string;
+}
+
+const doneNotices = async (automationId: string) =>
+  (await noticesAbout(automationId)).filter((n) => n.kind === "automation.done");
+
+describe("a one-off or end-dated automation says it finished; recurring ones and reminders do not (D-26)", () => {
+  it("a once fires (ended at the tick) and its run is answered → one automation.done (run:<runId>:done); later answers write none", async () => {
+    const a = await create(once("Send the contract"));
+    await onceDueNow(a.id);
+    const runId = await fireDue(a.id);
+    expect(await row(a.id)).toMatchObject({ end_reason: "once", status: "active" });
+    expect(await doneNotices(a.id)).toEqual([]);
+
+    await answer(runId);
+    const [done] = (await doneNotices(a.id)) as [Json];
+    expect(await doneNotices(a.id)).toHaveLength(1);
+    expect(done).toMatchObject({
+      user_id: s.samId,
+      title: "«Send the contract» finished its last run",
+      agent_id: samBot,
+      link_kind: "scheduled",
+      link_ref_id: a.id,
+      source_ref_type: "automation_run",
+      source_ref_id: runId,
+      dedupe_key: `run:${runId}:done`,
+    });
+    expect((await samNotice(done.id)).link).toEqual({
+      kind: "scheduled",
+      automationId: a.id,
+      agentId: samBot,
+    });
+    // The answer is settled as before: answered, audited once.
+    expect(await auditOf("automation.run_answered", runId)).toHaveLength(1);
+
+    // The same run answered again: nothing more.
+    await core().db.withTenant({ organizationId: s.orgA }, (tx) =>
+      markRunAnswered(tx, { core: core() }, runId),
+    );
+    expect(await doneNotices(a.id)).toHaveLength(1);
+
+    // Run now on the ended automation: that run did not end it, so it says nothing more.
+    const manual = await runNow(a.id);
+    expect(await drain()).toBe(1);
+    await answer(manual);
+    expect(await doneNotices(a.id)).toHaveLength(1);
+  });
+
+  it("an end-dated daily automation's last run (ended `end_date` by its tick) answered → one automation.done", async () => {
+    const madridDay = (days: number) => {
+      const d = new Date(`${madridWall(new Date()).slice(0, 10)}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + days);
+      return d.toISOString().slice(0, 10);
+    };
+    const a = await create(
+      weekly({
+        name: "Quarter close",
+        trigger: {
+          kind: "schedule",
+          schedule: { cron: "0 9 * * *", timeZone: "Europe/Madrid", endsOn: madridDay(2) },
+        },
+      }),
+    );
+    // The clock reaching the last instant: no instant is left before the end date.
+    await s.su.query("update app.automations set ends_on = $2, next_run_at = $3 where id = $1", [
+      a.id,
+      madridDay(-1),
+      new Date(Date.now() - 30_000).toISOString(),
+    ]);
+    const runId = await fireDue(a.id);
+    expect(await row(a.id)).toMatchObject({ end_reason: "end_date", next_run_at: null });
+    await answer(runId);
+    expect((await doneNotices(a.id)).map((n) => [n.title, n.dedupe_key])).toEqual([
+      ["«Quarter close» finished its last run", `run:${runId}:done`],
+    ]);
+  });
+
+  it("a recurring automation that has not ended gets none", async () => {
+    const a = await create(weekly({ name: "Standup notes" }));
+    await makeDue(a.id);
+    const runId = await fireDue(a.id);
+    expect((await row(a.id)).ended_at).toBeNull();
+    await answer(runId);
+    const manual = await runNow(a.id);
+    expect(await drain()).toBe(1);
+    await answer(manual);
+    expect(await noticesAbout(a.id)).toEqual([]);
+  });
+
+  it("a reminder action never gets automation.done", async () => {
+    const a = await create(once("Pay the rent"));
+    await onceDueNow(a.id);
+    expect((await tickOnce(core())).fired).toBeGreaterThanOrEqual(1);
+    const [run] = (await runsOf(a.id)) as [Json];
+    expect(await row(a.id)).toMatchObject({ end_reason: "once" });
+    // Plan 25's reminder kind, set directly (its own action never reaches the reply path).
+    await s.su.query(
+      "update app.automations set action_kind = 'reminder', instructions = '', dm_delivery = 'same' where id = $1",
+      [a.id],
+    );
+    await core().db.withTenant({ organizationId: s.orgA }, (tx) =>
+      markRunAnswered(tx, { core: core() }, run.id),
+    );
+    expect((await runRow(run.id)).status).toBe("answered");
+    expect(await noticesAbout(a.id)).toEqual([]);
   });
 });
 
