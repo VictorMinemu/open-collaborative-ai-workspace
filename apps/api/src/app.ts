@@ -28,6 +28,7 @@ import { createChatAgentBridge } from "./lib/chat-agent-bridge";
 import { createChatEvents } from "./lib/chat-events";
 import { HttpError } from "./lib/errors";
 import { createJobs } from "./lib/jobs";
+import { createNoticeWriter } from "./lib/notices";
 import { createOriginNames } from "./lib/origin-names";
 import { createPoolHealthEvents } from "./lib/pool-health-events";
 import { redisRateLimitStore } from "./lib/rate-limit-store";
@@ -66,6 +67,7 @@ import { createMcpModule } from "./modules/mcp";
 import { createMemoryModule, createMemoryService, type MemoryService } from "./modules/memory";
 import { createModelGateway, createModelGatewayModule } from "./modules/model-gateway";
 import { createModelProxyModule } from "./modules/model-proxy";
+import { createNoticeModule } from "./modules/notice";
 import { createNotificationModule } from "./modules/notification";
 import {
   AuthzDeniedError,
@@ -237,6 +239,8 @@ export async function buildApp(
     poolHealth,
     originNames,
   };
+  // 07.24-14 (D-29): the one notice writer every producer uses (lib/notices.ts → `app.insert_notice`).
+  core.notices = createNoticeWriter(core);
 
   const allowedOrigins = new Set([
     env.OCW_PUBLIC_WEB_URL,
@@ -433,6 +437,7 @@ export async function buildApp(
     createSecretsModule(),
     createChatModule(core), // B1
     createNotificationModule(core, { online }), // Phase 4: mentions, DMs, threads, @channel/@here (CHAT-08)
+    createNoticeModule(core), // 07.24-14: a person's own notices (D-05, D-07, D-09): list, count, one, state
     artifactModule,
     createSearchModule(core, { modelLabel: (ref) => modelGateway.labelOf(ref) }), // Phase 4: full-text search (CHAT-11, D-04); AI chats of their owner (05-10)
     createModelGatewayModule(core, modelGateway), // Phase 5: AI chat models and ChatGPT plan status

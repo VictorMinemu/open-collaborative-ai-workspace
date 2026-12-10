@@ -5639,7 +5639,7 @@ describe("questions and notices mirror parity (07.24-13: plugin ↔ packages/con
     expect(questions.AgentChannelAskResponse.safeParse(newer).success).toBe(false);
   });
 
-  it("the notice request and every answer variant parse alike; the mirror requires `delivered` (plan 14, D-07)", async () => {
+  it("the notice request and every answer variant parse alike; both copies require `delivered` (07.24-14, D-07)", async () => {
     const { notices } = await load();
     const request = { eventId: U(1), agentId: U(2), text: "Your invoice is ready.\nCheck it today." };
     expect(same(AgentChannelNotice, notices.AgentChannelNotice, request)).toBe(true);
@@ -5661,29 +5661,25 @@ describe("questions and notices mirror parity (07.24-13: plugin ↔ packages/con
         ok,
       );
     }
-    // Plan 14 adds the required `delivered` to the contracts' ok branch. Until both copies require it, the mirror reads
-    // at least what the contracts read (a superset), and refuses an ok answer without it on its own.
+    // 07.24-14 (D-07): both copies require `delivered`, so every answer parses alike (exact parity).
     const answers: unknown[] = [
       { ok: true, noticeId: U(5), delivered: true },
       { ok: true, noticeId: null, delivered: false },
       ...Object.entries(notices.NOTICE_SENTENCES).map(([code, sentence]) => ({ ok: false, code, sentence })),
     ];
     for (const answer of answers) {
-      const mine = AgentChannelNoticeResponse.safeParse(answer);
-      const theirs = notices.AgentChannelNoticeResponse.safeParse(answer);
-      expect(mine.success, JSON.stringify(answer)).toBe(true);
-      expect(theirs.success, JSON.stringify(answer)).toBe(true);
-      expect(mine.data).toMatchObject(theirs.data as Record<string, unknown>);
+      expect(same(AgentChannelNoticeResponse, notices.AgentChannelNoticeResponse, answer)).toBe(true);
     }
-    expect(AgentChannelNoticeResponse.safeParse({ ok: true, noticeId: U(5) }).success).toBe(false);
     for (const bad of [
+      { ok: true, noticeId: U(5) },
+      { ok: true, noticeId: null },
       { ok: true, delivered: true },
       { ok: true, noticeId: 5, delivered: true },
+      { ok: true, noticeId: U(5), delivered: "yes" },
       { ok: false, code: "notice_cap" },
       { ok: false, code: "notice_cap", sentence: "s".repeat(301) },
     ]) {
-      expect(AgentChannelNoticeResponse.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
-      expect(notices.AgentChannelNoticeResponse.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+      expect(same(AgentChannelNoticeResponse, notices.AgentChannelNoticeResponse, bad)).toBe(false);
     }
   });
 

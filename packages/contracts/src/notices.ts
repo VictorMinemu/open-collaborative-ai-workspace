@@ -251,9 +251,12 @@ export const NOTICE_SENTENCES: Readonly<Record<NoticeRefusal, string>> = {
   notice_cap: `You already sent ${NOTICE_LIMITS.perBotPerDay} notices today. Reply in this conversation instead.`,
 };
 
-/** `noticeId: null`: the owner muted agent notes, so nothing was written (the model is not told it was muted). */
+/**
+ * `delivered: false` with `noticeId: null`: nothing was written (the owner muted agent notes, the notice was already
+ * there, or the owner is no longer a member); the model is told only that it was not delivered, never why.
+ */
 export const AgentChannelNoticeResponse = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), noticeId: Id.nullable() }),
+  z.object({ ok: z.literal(true), noticeId: Id.nullable(), delivered: z.boolean() }),
   z.object({ ok: z.literal(false), code: NoticeRefusal, sentence: z.string().max(300) }),
 ]);
 export type AgentChannelNoticeResponse = z.infer<typeof AgentChannelNoticeResponse>;

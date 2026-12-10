@@ -75,6 +75,7 @@ import { registerMcpCellRoutes } from "./mcp";
 import { registerMemoryRoutes } from "./memories";
 import { registerMemoryFileRoutes } from "./memory-files";
 import { registerMentionHandler } from "./mentions";
+import { registerNoticeRoutes } from "./notices";
 import { registerPluginCellRoutes } from "./plugins";
 import { createCellPresence } from "./presence";
 import { createProviderAuth } from "./provider-auth";
@@ -773,6 +774,9 @@ export function createAgentChannelModule(
           // Question cards (07.24-08, D-10, D-11, D-12, D-31, D-35): any bot asks its turn's human one structured
           // question; the platform posts the card, and the provider shows it per reader and records the one answer.
           registerQuestionRoutes(scope, core);
+          // Notices (07.24-14, D-05, D-06, D-29, D-31): a personal agent leaves its owner a note in their notices, on a
+          // turn run for that owner, capped per day, through the one notice writer, audited with ids only.
+          registerNoticeRoutes(scope, core);
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
           // re-decided on the stored turn and the task row under its lock; outside the cap of 8 (D-13).
           registerTaskRoutes(scope, core);
