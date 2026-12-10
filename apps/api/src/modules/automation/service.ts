@@ -76,7 +76,15 @@ import { AUTOMATION_CREATE_KIND, closeDraft } from "./approval-kind";
 import { escalationFor, escalationNotAllowed, validateEscalation } from "./escalation";
 import { mailTrigger } from "./mailboxes";
 import { checkAutomationModel, storedModel } from "./model";
-import { endReasonOf, firstRunAt, nextInstant, nextRuns, storedSchedule, validateSchedule } from "./schedule";
+import {
+  endReasonOf,
+  firstRunAt,
+  gridOf,
+  nextInstant,
+  nextRuns,
+  storedSchedule,
+  validateSchedule,
+} from "./schedule";
 import { webhookTrigger } from "./webhooks";
 
 /**
@@ -284,6 +292,9 @@ interface ScheduleColumns {
   runOnceAt: string | null;
   endsOn: string | null;
   nextRunAt: string | null;
+  /** 07.24 (D-17, D-27): the date field and the offset of a `board_date` schedule, and only of one. */
+  boardDateField: string | null;
+  boardDateOffsetDays: number | null;
 }
 
 const NO_SCHEDULE: ScheduleColumns = {
@@ -293,6 +304,8 @@ const NO_SCHEDULE: ScheduleColumns = {
   runOnceAt: null,
   endsOn: null,
   nextRunAt: null,
+  boardDateField: null,
+  boardDateOffsetDays: null,
 };
 
 /** The DTO fields `automationView` reads from the stored columns. */
@@ -340,8 +353,21 @@ function refuseUnserved(input: { model?: unknown }): void {
   }
 }
 
-/** A board target names its column until "N days before a date" (07.24-30) is served. */
-function boardNeedsColumn(target: AutomationTarget): void {
+/**
+ * 07.24 (D-27): a board target names its column (the run's card lands there), except for "N days before a date", whose
+ * items are the board's existing cards: that schedule needs a board and no column.
+ */
+function boardColumnFits(target: AutomationTarget, scheduleKind: AutomationRow["scheduleKind"]): void {
+  if (scheduleKind === "board_date") {
+    if (target.kind !== "board" || target.columnId !== undefined) {
+      throw new HttpError(
+        400,
+        "bad_request",
+        "A date trigger acts on a board's cards: pick a board, no column",
+      );
+    }
+    return;
+  }
   if (target.kind === "board" && target.columnId === undefined) {
     throw new HttpError(400, "bad_request", "A board target needs a column");
   }
@@ -357,15 +383,18 @@ const fanOutNotAllowed = () =>
 /**
  * Phase 07.17 (D-02, D-16, PD-05): fan-out only where no outside content arrives with the trigger: an agent turn on a
  * schedule (Run now included) into a channel or a board. The database check `automations_fan_out_check` says the same.
+ * 07.24 (D-17, D-27): never on "N days before a date", whose items are the board's own cards (no run turn opens any).
  */
 export function fanOutAllowed(p: {
   actionKind: AutomationActionKind;
   triggerKind: AutomationRow["triggerKind"];
   targetKind: AutomationTargetKind;
+  scheduleKind?: AutomationRow["scheduleKind"] | undefined;
 }): boolean {
   return (
     p.actionKind === "agent_turn" &&
     p.triggerKind === "schedule" &&
+    p.scheduleKind !== "board_date" &&
     (p.targetKind === "channel" || p.targetKind === "board")
   );
 }
@@ -619,7 +648,8 @@ export function createAutomationService(
    * The stored columns of a schedule trigger, decided at save (D-13, D-14): a cron in a known zone at most as often as
    * the organization allows, with an optional inclusive end date not before its first run; a once 5 minutes to a year
    * ahead (its next run is its instant). `keep` = the same schedule as stored: its next run (the grid, or the once's
-   * instant) is kept and a once is not re-checked against now. "N days before a date" waits for plan 07.24-30.
+   * instant) is kept and a once is not re-checked against now. 07.24 (D-17, D-27): "N days before a date" runs on the
+   * daily grid of its time (`M H * * *` in its zone, an optional end date) and stores its date field and offset.
    */
   function scheduleColumns(
     s: AutomationSchedule,
@@ -627,7 +657,24 @@ export function createAutomationService(
     keep: { nextRunAt: string | null } | null = null,
   ): ScheduleColumns {
     const now = new Date();
-    if (s.kind === "board_date") throw new HttpError(400, "invalid_cron", "That schedule isn't valid");
+    if (s.kind === "board_date") {
+      const grid = gridOf(s);
+      const check = validateSchedule(grid, min, now);
+      if (!check.ok) throw scheduleError(check.code, min);
+      const first = keep?.nextRunAt ? new Date(keep.nextRunAt) : firstRunAt(grid, now);
+      const code = scheduleTimeCheck(s, now, first);
+      if (code) throw new HttpError(400, code, TIME_MESSAGES[code]);
+      return {
+        scheduleKind: "board_date",
+        scheduleCron: grid.cron,
+        timeZone: s.timeZone,
+        runOnceAt: null,
+        endsOn: s.endsOn ?? null,
+        nextRunAt: first.toISOString(),
+        boardDateField: s.fieldKey,
+        boardDateOffsetDays: s.offsetDays,
+      };
+    }
     if (s.kind === "once") {
       if (!isKnownTimeZone(s.timeZone)) throw scheduleError("invalid_time_zone", min);
       const runOnceAt = onceInstant(s.runAt, s.timeZone).toISOString();
@@ -642,6 +689,8 @@ export function createAutomationService(
         runOnceAt,
         endsOn: null,
         nextRunAt: keep ? keep.nextRunAt : runOnceAt,
+        boardDateField: null,
+        boardDateOffsetDays: null,
       };
     }
     const check = validateSchedule(s, min, now);
@@ -656,6 +705,8 @@ export function createAutomationService(
       runOnceAt: null,
       endsOn: s.endsOn ?? null,
       nextRunAt: first.toISOString(),
+      boardDateField: null,
+      boardDateOffsetDays: null,
     };
   }
 
@@ -926,7 +977,12 @@ export function createAutomationService(
       const trigger = input.trigger;
       if (
         input.fanOut?.enabled &&
-        !fanOutAllowed({ actionKind, triggerKind: trigger.kind, targetKind: input.target.kind })
+        !fanOutAllowed({
+          actionKind,
+          triggerKind: trigger.kind,
+          targetKind: input.target.kind,
+          scheduleKind: trigger.kind === "schedule" ? trigger.schedule.kind : undefined,
+        })
       ) {
         throw fanOutNotAllowed();
       }
@@ -936,8 +992,7 @@ export function createAutomationService(
       const caps = await loadCaps(tx);
       if (actionKind !== "digest") {
         // One creator's concurrent saves count one after the other (07.24 D-23: one-offs against their own cap).
-        const scheduleKind =
-          trigger.kind === "schedule" && trigger.schedule.kind === "once" ? "once" : "cron";
+        const scheduleKind = trigger.kind === "schedule" ? (trigger.schedule.kind ?? "cron") : "cron";
         await checkCap(tx, caps, {
           userId: actor.userId,
           agentId: input.agentId,
@@ -949,7 +1004,7 @@ export function createAutomationService(
         trigger.kind === "schedule"
           ? scheduleColumns(trigger.schedule, caps.minScheduleMinutes)
           : NO_SCHEDULE;
-      boardNeedsColumn(input.target);
+      boardColumnFits(input.target, timing.scheduleKind);
       if (input.inbound?.action === "board_card" && input.target.kind !== "board") {
         throw new HttpError(400, "bad_request", "A board card needs a board target");
       }
@@ -1088,6 +1143,12 @@ export function createAutomationService(
           actionKind: before.actionKind,
           triggerKind: input.trigger?.kind ?? before.triggerKind,
           targetKind: input.target?.kind ?? before.targetKind,
+          scheduleKind:
+            input.trigger === undefined
+              ? before.scheduleKind
+              : input.trigger.kind === "schedule"
+                ? (input.trigger.schedule.kind ?? "cron")
+                : undefined,
         })
       ) {
         throw fanOutNotAllowed();
@@ -1146,6 +1207,8 @@ export function createAutomationService(
         runOnceAt: before.runOnceAt,
         endsOn: before.endsOn,
         nextRunAt: before.nextRunAt,
+        boardDateField: before.boardDateField,
+        boardDateOffsetDays: before.boardDateOffsetDays,
       };
       if (trigger?.kind === "schedule") {
         const s = trigger.schedule;
@@ -1158,7 +1221,9 @@ export function createAutomationService(
               before.runOnceAt !== null &&
               isKnownTimeZone(s.timeZone) &&
               new Date(before.runOnceAt).getTime() === onceInstant(s.runAt, s.timeZone).getTime()
-            : isCronSchedule(s) && before.scheduleKind === "cron" && before.scheduleCron === s.cron);
+            : s.kind === "board_date"
+              ? before.scheduleKind === "board_date" && before.scheduleCron === gridOf(s).cron
+              : isCronSchedule(s) && before.scheduleKind === "cron" && before.scheduleCron === s.cron);
         timing = scheduleColumns(s, caps.minScheduleMinutes, same ? { nextRunAt: before.nextRunAt } : null);
       } else if (trigger) {
         timing = NO_SCHEDULE;
@@ -1172,7 +1237,7 @@ export function createAutomationService(
         throw new HttpError(400, "bad_request", "A webhook or mail trigger needs an inbound rule");
       }
       const target = input.target ?? targetOf(before);
-      boardNeedsColumn(target);
+      boardColumnFits(target, timing.scheduleKind);
       if (inbound?.action === "board_card" && target.kind !== "board") {
         throw new HttpError(400, "bad_request", "A board card needs a board target");
       }

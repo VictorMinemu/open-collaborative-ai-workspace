@@ -134,6 +134,8 @@ export {
 } from "./agent-chats";
 /** Board channels (Phase 07.1): the route guards and the board service, for 07.1-05/06/07/10. */
 export { readableBoard, writableBoard } from "./board/access";
+/** Phase 07.24 (D-17, D-34): the due cards of a board's date field, for "N days before a date" automations. */
+export { boardDateFieldDefs, cardDateLine, type DueBoardCard, dueBoardCards } from "./board/due-cards";
 export {
   type AgentBoardActor,
   type BoardAuthor,
