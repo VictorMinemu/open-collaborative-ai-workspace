@@ -1,7 +1,7 @@
 "use client";
 
 import { NoticeTab } from "@ocw/contracts";
-import { ArrowUp, Bell, CheckCheck, RotateCcw } from "lucide-react";
+import { ArrowUp, Bell, CheckCheck, RotateCcw, Settings2 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { EmptyState } from "@/components/common/empty-state";
@@ -14,6 +14,7 @@ import { AgentPagePane } from "../agent-page-pane";
 import { noticesPath } from "../model";
 import { ClearAllDialog } from "./clear-all-dialog";
 import { NoticeRow } from "./notice-row";
+import { NoticeSettingsSheet } from "./notice-settings-sheet";
 
 const TAB_LABEL: Readonly<Record<NoticeTab, string>> = { open: "Open", snoozed: "Snoozed", done: "Done" };
 
@@ -66,6 +67,8 @@ export function NoticesPage({ backHref }: { backHref: string | null }) {
 
   const scroller = useRef<HTMLDivElement>(null);
   const [clearing, setClearing] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsButton = useRef<HTMLButtonElement>(null);
   // The numbers the dialog asked about, kept while it closes (Open empties under it at the press).
   const [toClear, setToClear] = useState({ count: 0, more: false });
   const [status, setStatus] = useState("");
@@ -131,22 +134,37 @@ export function NoticesPage({ backHref }: { backHref: string | null }) {
 
   // Clear all only where it has something to clear: the Open tab with rows (empty, it says "You're all caught up").
   const canClear = tab === "open" && list.isSuccess && items.length > 0;
-  const actions = canClear ? (
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-label="Clear all notices"
-      data-testid="notices-clear-all"
-      className="max-lg:h-11 max-sm:w-11 max-sm:px-0"
-      onClick={() => {
-        setToClear({ count: items.length, more: list.hasNextPage });
-        setClearing(true);
-      }}
-    >
-      <CheckCheck />
-      <span className="max-sm:sr-only">Clear all</span>
-    </Button>
-  ) : null;
+  const actions = (
+    <>
+      {canClear ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label="Clear all notices"
+          data-testid="notices-clear-all"
+          className="max-lg:h-11 max-sm:w-11 max-sm:px-0"
+          onClick={() => {
+            setToClear({ count: items.length, more: list.hasNextPage });
+            setClearing(true);
+          }}
+        >
+          <CheckCheck />
+          <span className="max-sm:sr-only">Clear all</span>
+        </Button>
+      ) : null}
+      <Button
+        ref={settingsButton}
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Notice settings"
+        data-testid="notices-settings"
+        className="max-lg:size-11"
+        onClick={() => setSettingsOpen(true)}
+      >
+        <Settings2 />
+      </Button>
+    </>
+  );
 
   let body: ReactNode;
   if (list.isPending) {
@@ -247,7 +265,14 @@ export function NoticesPage({ backHref }: { backHref: string | null }) {
       scrollerRef={scroller}
     >
       {body}
-      <ClearAllDialog open={clearing} onOpenChange={setClearing} count={toClear.count} more={toClear.more} />
+      <ClearAllDialog
+        open={clearing}
+        onOpenChange={setClearing}
+        count={toClear.count}
+        more={toClear.more}
+        finalFocus={settingsButton}
+      />
+      <NoticeSettingsSheet open={settingsOpen} onOpenChange={setSettingsOpen} />
     </AgentPagePane>
   );
 }
