@@ -7,6 +7,7 @@ import {
   type BotTaskStatus,
   type BotTaskWaitKind,
   type BotTaskWakeReason,
+  composeNoticeTitle,
   DIRECT_KINDS,
   type TaskWaitFor,
   taskQuiet,
@@ -27,6 +28,7 @@ import {
 } from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import { createNoticeWriter } from "../../lib/notices";
 import { agentFacts, findAgent, loadAgentUnit } from "../agent";
 import { loadTaskPolicy } from "../bot-capabilities";
 import { channelFacts, createConversationAccess, loadDirectory } from "../chat";
@@ -627,8 +629,19 @@ async function endTask(
   await refreshTaskCard(tx, core, row, { stoppedByName });
   const sentence = taskStopSentence(p.outcome, { maxTurns: row.maxTurns, maxHours: taskMaxHours(row) });
   const handle = dir.users.get(row.requesterUserId)?.handle;
-  if (sentence && p.notify && handle && (await requesterReads(tx, core, row))) {
+  let reads: boolean | undefined;
+  const stillReads = async () => {
+    reads ??= await requesterReads(tx, core, row);
+    return reads;
+  };
+  if (sentence && p.notify && handle && (await stillReads())) {
     postTaskMessage(tx, core, row, `@${handle} ${sentence}`);
+  }
+  // 07.24 (D-06): the person who asked hears the end in their Notices, unless they stopped it themselves or no longer
+  // read the task's conversation. In this transaction, whoever ends it (the bot, a moderator, the platform).
+  const requesterStopped = p.byUserId === row.requesterUserId;
+  if (!requesterStopped && (await stillReads())) {
+    await noticeTaskEnd(tx, core, row, dir.agents.get(row.agentId)?.displayName);
   }
   await auditTask(
     tx,
@@ -645,6 +658,41 @@ async function endTask(
     { ...(p.auditBase ? { auditBase: p.auditBase } : {}), actorUserId: p.byUserId ?? null },
   );
   return row;
+}
+
+/**
+ * 07.24 (D-06): the requester's one notice that the task ended, deduped per task (`task:<id>:end`): `task.finished`
+ * when it is done, `task.stopped` otherwise (a moderator's or the platform's stop, or the bot ending it blocked). The
+ * title is the kind's fixed sentence with the agent's name and the goal (`composeNoticeTitle` strips markup); it links
+ * to the task card while it is there, else to the conversation. Ids only reach the event (`notice.created`).
+ */
+async function noticeTaskEnd(
+  tx: Tx,
+  core: Core,
+  row: BotTaskRow,
+  agentName: string | undefined,
+): Promise<void> {
+  const kind = row.status === "done" ? "task.finished" : "task.stopped";
+  const card = row.cardMessageId
+    ? (
+        await tx
+          .select({ id: messages.id })
+          .from(messages)
+          .where(and(eq(messages.id, row.cardMessageId), isNull(messages.deletedAt)))
+          .limit(1)
+      )[0]
+    : undefined;
+  await (core.notices ?? createNoticeWriter(core)).write(tx, {
+    userId: row.requesterUserId,
+    kind,
+    agentId: row.agentId,
+    sourceRef: { type: "bot_task", id: row.id },
+    title: composeNoticeTitle(kind, { ...(agentName ? { agent: agentName } : {}), goal: row.goal }),
+    link: card
+      ? { kind: "message", conversationId: row.conversationId, messageId: card.id }
+      : { kind: "conversation", conversationId: row.conversationId },
+    dedupeKey: `task:${row.id}:end`,
+  });
 }
 
 /** Whether the person a task runs for still reads its conversation (a thread through its channel). */
