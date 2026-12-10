@@ -5,6 +5,8 @@ import {
   EphemeralTypes,
   EventTypes,
   MessageNotifyEvent,
+  type Notice,
+  NoticeCreatedEvent,
   type NotificationCreatedEvent,
   type NotificationPrefsUpdatedEvent,
   type NotificationReadEvent,
@@ -14,6 +16,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { badgeRowOf, useChannels } from "@/lib/chat-queries";
+import { fetchNotice } from "@/lib/notice-queries";
 import {
   applyNotificationCreated,
   applyNotificationPrefsUpdated,
@@ -26,8 +29,11 @@ import {
 } from "@/lib/notification-queries";
 import {
   focusedConversationOf,
+  noticePopupOf,
   notificationPath,
   osNotificationTitle,
+  POPUP_NOTICE_KINDS,
+  STALE_MS,
   shouldPopup,
   showOsNotification,
   titleWithCount,
@@ -36,17 +42,15 @@ import { permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
 
-/** A frame replayed after a long disconnection is history, not news: no pop-up for anything older than this. */
-const STALE_MS = 10 * 60_000;
-
 /**
  * The app-wide listener of OS notifications (CHAT-10, D-02), mounted once in the AppShell so it runs on every page
  * while the web app or the desktop app is open. It shares the tab's one `user:<me>` subscription with the chat
  * sidebar (same snapshot cursor, so neither skips the other's frames) and keeps the inbox cache live everywhere.
  * The server decided `popup` (DND, mute, level); here only the desktop/web toggle and "already in front" apply
  * (`shouldPopup`). Each pop-up is tagged with its notification id and shown once per tab (Pitfall 12). Level "all"
- * channels arrive as ephemeral `message.notify` (tag = message id). It also keeps the tab title count and the desktop
- * app's dock/taskbar badge.
+ * channels arrive as ephemeral `message.notify` (tag = message id). Two notice kinds pop up from `notice.created`
+ * (07.24 D-30, R13): an agent opening a chat and a reminder (tag = notice id). It also keeps the tab title count and the
+ * desktop app's dock/taskbar badge.
  */
 export function OsNotifier(): null {
   const qc = useQueryClient();
@@ -78,6 +82,10 @@ export function OsNotifier(): null {
     }
     if (frame.type === EventTypes.notificationRead) {
       applyNotificationRead(qc, frame.data as NotificationReadEvent);
+      return;
+    }
+    if (frame.type === EventTypes.noticeCreated) {
+      void onNoticeCreated(frame.data, frame.seq);
       return;
     }
     if (frame.type !== EventTypes.notificationCreated) return;
@@ -139,6 +147,47 @@ export function OsNotifier(): null {
       title: osNotificationTitle(ev.actor, ev.conversation),
       body: ev.snippet,
       onClick: () => router.push(permalinkPath({ id: ev.conversation.id, kind: "channel" }, ev.messageId)),
+    });
+  };
+
+  /**
+   * `notice.created` (07.24 D-30, UI-SPEC § 9.3): only an agent opening a chat and a reminder pop up, never a silent
+   * notice; the frame carries ids only, so the notice is read by id under the person's session (D-25). History before
+   * this tab's snapshot and notices older than `STALE_MS` stay quiet. The server decided nothing about the pop-up: Do
+   * not disturb applies here, with the toggle, the conversation in front and visibility (`shouldPopup`).
+   */
+  const onNoticeCreated = async (data: unknown, seq: number) => {
+    const parsed = NoticeCreatedEvent.safeParse(data);
+    if (!parsed.success) return;
+    const ev = parsed.data;
+    if (ev.silent || !POPUP_NOTICE_KINDS.has(ev.kind)) return;
+    if (cursor !== null && seq <= cursor) return;
+    if (shown.current.has(ev.noticeId)) return;
+    shown.current.add(ev.noticeId);
+    let notice: Notice;
+    try {
+      notice = await fetchNotice(ev.noticeId);
+    } catch {
+      return;
+    }
+    if (Date.now() - Date.parse(notice.createdAt) > STALE_MS) return;
+    const pop = noticePopupOf(notice);
+    if (!pop) return;
+    const prefs = prefsOf(qc);
+    const show = shouldPopup({
+      popup: !dndActive(prefs),
+      isDesktop: isDesktop(),
+      prefs,
+      focusedConversationId: focusedConversationOf(pathRef.current),
+      conversationId: pop.conversationId,
+      visible: visibleNow(),
+    });
+    if (!show) return;
+    showOsNotification({
+      id: notice.id,
+      title: pop.title,
+      body: pop.body,
+      onClick: () => router.push(pop.path ?? "/agent/notices"),
     });
   };
 
