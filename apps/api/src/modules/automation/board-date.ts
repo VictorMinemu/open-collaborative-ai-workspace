@@ -3,11 +3,12 @@ import { automationConversations, automationRuns, automations, type Tx } from "@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { findAgent } from "../agent";
-import { createConversationAccess, dueBoardCards } from "../chat";
+import { boardDateFieldDefs, createConversationAccess, dueBoardCards } from "../chat";
 import type { PermissionService } from "../organization";
 import type { AutomationRow, RunRow, SettledFireResult } from "./actions";
 import { decideAccess, type FireDecision, localDate, runsToday } from "./budget";
 import { externalKeyHash, itemKeySecret } from "./fan-out";
+import { writeReminderNotice } from "./reminder";
 import type { AutomationService } from "./service";
 
 /**
@@ -25,8 +26,10 @@ import type { AutomationService } from "./service";
  *   (a re-run doubles nothing, a moved date is a new key), drops the keys already handled, and acts on at most
  *   `BOARD_DATE_CARDS_PER_RUN` cards: a team bot's agent turn gets one queued row per card, rooted on the card in the
  *   board, and one ids-only `automation.item` job (the card's own tainted `automation_item` turn, ADR-0039, in its
- *   thread); a personal bot never gets a row in the board (D-34: the board is only its source). Nothing is posted in the
- *   board by the platform. The run settles `answered` (no reply is awaited on the run itself).
+ *   thread); a personal bot never gets a row in the board (D-34: the board is only its source); a reminder writes one
+ *   `reminder` notice per card for its person (dedupe `run:<runId>:card:<cardId>`, the card's title and date, then the
+ *   note) and starts no turn. Nothing is posted in the board by the platform. The run settles `answered` (no reply is
+ *   awaited on the run itself).
  */
 
 /** Due cards read per run at most, before the keys already handled are dropped and the per-run cap applies. */
@@ -158,6 +161,41 @@ export async function boardDateFire(
       if (!row) continue;
       // Ids only: the item's own turn reads the card itself, as the run-as person.
       await core.jobs.sendInTx(tx, "automation.item", { organizationId: a.organizationId, itemId: row.id });
+      items += 1;
+    }
+  } else if (a.actionKind === "reminder") {
+    // D-16: one notice per due card for the person, no turn. The keyed row (already `delivered`, no job) is the dedupe
+    // only: it carries no root, so the card's thread is never marked as holding outside content by a private reminder.
+    const fresh = await freshCards(tx, core, a, run, p.now);
+    const boardId = a.conversationId as string;
+    const label =
+      fresh.length === 0
+        ? null
+        : ((await boardDateFieldDefs(tx, [boardId])).get(boardId)?.find((f) => f.key === a.boardDateField)
+            ?.label ?? null);
+    const note = a.reminderNote?.trim() ?? "";
+    for (const { card, hash } of fresh) {
+      const [row] = await tx
+        .insert(automationConversations)
+        .values({
+          organizationId: a.organizationId,
+          automationId: a.id,
+          runId: run.id,
+          externalKeyHash: hash,
+          conversationId: boardId,
+          status: "delivered",
+        })
+        .onConflictDoNothing({
+          target: [automationConversations.automationId, automationConversations.externalKeyHash],
+        })
+        .returning({ id: automationConversations.id });
+      if (!row) continue;
+      const line = `${card.title} · ${label ?? "Date"}: ${card.date}`;
+      await writeReminderNotice(tx, core, a, {
+        runId: run.id,
+        dedupeKey: `run:${run.id}:card:${card.messageId}`,
+        body: note === "" ? line : `${line}\n\n${note}`,
+      });
       items += 1;
     }
   }

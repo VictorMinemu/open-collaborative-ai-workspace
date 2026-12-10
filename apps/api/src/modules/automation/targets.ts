@@ -13,7 +13,7 @@ import type { Core } from "../../core";
 import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
 import { HttpError } from "../../lib/errors";
 import { runSentence } from "../agent-channel";
-import { createAgentChat, createBoardCard, ensureAgentDm } from "../chat";
+import { boardDateFieldDefs, createAgentChat, createBoardCard, ensureAgentDm } from "../chat";
 import { AuthzDeniedError, type PermissionService } from "../organization";
 import type { AutomationRow, RunRow } from "./actions";
 
@@ -155,6 +155,17 @@ export async function runPeople(tx: Tx, a: AutomationRow): Promise<RunPeople> {
     conversation = conv?.name ? `#${conv.name}` : null;
   }
   return { person: person?.name ?? "Former member", bot: bot?.name ?? "The bot", conversation };
+}
+
+/**
+ * 07.24 (D-17): the date fields (`key`, `label`) of each board's record template, by board channel id, in template
+ * order: what "N days before a date" may name. Read through the chat module (its board tables).
+ */
+export function boardDateFields(
+  tx: Tx,
+  boardIds: readonly string[],
+): Promise<Map<string, { key: string; label: string }[]>> {
+  return boardDateFieldDefs(tx, boardIds);
 }
 
 /** A board run's card title: `{name} · {date in the automation's zone}` (`Weekly sales report · Oct 9`). */

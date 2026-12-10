@@ -381,3 +381,292 @@ describe("five days before each inspection, the agent works on that card in its 
     expect(new Set(items.map((i) => i.external_key_hash)).size).toBe(2);
   });
 });
+
+// ---------------------------------------------------------------- Task 2: personal bots, reminders, limits
+
+const NOTE = "Bring the extinguisher checklist.";
+
+/** A reminder "N days before a date" body for Sam's Nova on `board`. */
+const dateReminder = (board: Board, extra: Json = {}, schedule: Json = {}): Json => ({
+  name: "Inspections soon",
+  agentId: novaId,
+  actionKind: "reminder",
+  reminderNote: NOTE,
+  trigger: {
+    kind: "schedule",
+    schedule: {
+      kind: "board_date",
+      fieldKey: "inspection",
+      offsetDays: 5,
+      time: "08:00",
+      timeZone: ZONE,
+      ...schedule,
+    },
+  },
+  target: { kind: "board", conversationId: board.id },
+  ...extra,
+});
+
+/** Sam's `reminder` notices written for the runs of `automationId`. */
+const remindersOf = (automationId: string, userId = s.samId) =>
+  q(
+    `select n.* from app.notices n join app.automation_runs r on r.id = n.source_ref_id
+      where n.user_id = $1 and n.kind = 'reminder' and r.automation_id = $2 order by n.created_at, n.id`,
+    [userId, automationId],
+  );
+const turnsOf = (automationId: string) =>
+  q("select * from app.agent_turns where origin_ref = $1", [automationId]);
+const patch = (id: string, body: Json, as = s.sam) =>
+  as.request("PATCH", `/api/v1/automations/${id}`, body) as Promise<Res>;
+
+describe("a personal bot's board is only a date source; reminders per card (D-16, D-34)", () => {
+  it("a reminder board_date writes one reminder notice per card (dedupe run:<runId>:card:<cardMessageId>)", async () => {
+    const board = await newBoard("inspections-reminder", { atlas: false });
+    const a = await create(dateReminder(board));
+    expect(a).toMatchObject({ actionKind: "reminder", target: { kind: "board", conversationId: board.id } });
+    const now = new Date();
+    const due = localDay(now, 5);
+    const first = await card(board, "Boiler room", due);
+    const second = await card(board, "Roof access", due);
+    const messagesBefore = await boardMessages(board.id);
+    await drainItems(); // the earlier tests' pending items
+
+    const runId = await fireAt(a.id, now);
+    expect(await runOf(runId)).toMatchObject({ status: "answered", reason: null });
+    const notices = await remindersOf(a.id);
+    expect(notices).toHaveLength(2);
+    expect(notices.map((n) => n.dedupe_key).sort()).toEqual(
+      [`run:${runId}:card:${first}`, `run:${runId}:card:${second}`].sort(),
+    );
+    for (const n of notices) {
+      expect(n.title).toBe("Reminder «Inspections soon»");
+      expect(n.link_kind).toBeNull();
+    }
+    const bodies = notices.map((n) => n.body as string).sort();
+    expect(bodies[0]!.startsWith(`Boiler room · Inspection: ${due}`)).toBe(true);
+    expect(bodies[1]!.startsWith(`Roof access · Inspection: ${due}`)).toBe(true);
+    for (const b of bodies) expect(b.endsWith(NOTE)).toBe(true);
+    // No turn, no job, nothing in the board; the keyed rows are already delivered and carry no root.
+    expect(await drainItems()).toBe(0);
+    expect(await turnsOf(a.id)).toEqual([]);
+    expect(await boardMessages(board.id)).toBe(messagesBefore);
+    const items = await itemsOf(a.id);
+    expect(items).toHaveLength(2);
+    for (const i of items) expect(i).toMatchObject({ status: "delivered", root_message_id: null });
+
+    // The same run retried writes none.
+    await s.su.query("update app.automation_runs set status = 'queued', answered_at = null where id = $1", [
+      runId,
+    ]);
+    await core().db.withTenant({ organizationId: s.orgA }, (tx) =>
+      core().jobs.sendInTx(tx, "automation.fire", { organizationId: s.orgA, runId }),
+    );
+    expect(await drainFires()).toBe(1);
+    expect(await remindersOf(a.id)).toHaveLength(2);
+    expect(await itemsOf(a.id)).toHaveLength(2);
+  });
+
+  it("createReminder with boardId creates a board_date reminder; a board only with board_date", async () => {
+    const board = await newBoard("inspections-create-reminder", { atlas: false });
+    const schedule = {
+      kind: "board_date",
+      fieldKey: "inspection",
+      offsetDays: 3,
+      time: "09:00",
+      timeZone: ZONE,
+    };
+    const make = (input: Json) =>
+      core().db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
+        s.stack.built.automation.reminders.create(tx, { userId: s.samId }, {
+          agentId: novaId,
+          name: "Inspection reminder",
+          note: NOTE,
+          ...input,
+        } as never),
+      );
+    const out = await make({ schedule, boardId: board.id });
+    expect(await automationRow(out.automationId)).toMatchObject({
+      action_kind: "reminder",
+      instructions: "",
+      reminder_note: NOTE,
+      schedule_kind: "board_date",
+      board_date_field: "inspection",
+      board_date_offset_days: 3,
+      target_kind: "board",
+      conversation_id: board.id,
+      board_column_id: null,
+    });
+    await expect(
+      make({ schedule: { kind: "cron", cron: "0 9 * * *", timeZone: ZONE }, boardId: board.id }),
+    ).rejects.toMatchObject({ statusCode: 400, code: "reminder_not_allowed" });
+    await expect(make({ schedule })).rejects.toMatchObject({ statusCode: 400, code: "reminder_not_allowed" });
+  });
+
+  it("the creator lost access to the board → the run is skipped board_not_readable", async () => {
+    const board = await newBoard("inspections-lost", { atlas: false });
+    const a = await create(dateReminder(board));
+    const now = new Date();
+    await card(board, "Boiler room", localDay(now, 5));
+    await s.su.query(
+      "delete from app.conversation_members where conversation_id = $1 and member_kind = 'user' and member_id = $2",
+      [board.id, s.samId],
+    );
+    const runId = await fireAt(a.id, now);
+    expect(await runOf(runId)).toMatchObject({ status: "skipped", reason: "board_not_readable" });
+    expect(await itemsOf(a.id)).toEqual([]);
+    expect(await remindersOf(a.id)).toEqual([]);
+  });
+
+  it("51 due cards → 50 handled (lowest ranks), the rest on the next day's run", async () => {
+    const board = await newBoard("inspections-cap");
+    const a = await create(boardDate(board));
+    const now = new Date();
+    const due = localDay(now, 5);
+    for (let i = 0; i < 51; i += 1) await card(board, `Site ${i}`, due);
+    const ranked = (
+      await q(`select message_id from app.board_cards where conversation_id = $1 order by rank collate "C"`, [
+        board.id,
+      ])
+    ).map((r) => r.message_id as string);
+    expect(ranked).toHaveLength(51);
+
+    await fireAt(a.id, now);
+    const handled = (await itemsOf(a.id)).map((i) => i.root_message_id as string);
+    expect(handled).toHaveLength(50);
+    expect(new Set(handled)).toEqual(new Set(ranked.slice(0, 50)));
+    expect(await drainItems()).toBe(50);
+
+    const next = await fireAt(a.id, new Date(now.getTime() + 24 * 3_600_000));
+    expect(await runOf(next)).toMatchObject({ status: "answered" });
+    const all = (await itemsOf(a.id)).map((i) => i.root_message_id as string);
+    expect(all).toHaveLength(51);
+    expect(all[50]).toBe(ranked[50]);
+  }, 120_000);
+
+  it("an unknown field key → 400 board_date_field_unknown on create and update; an unreadable board → board_not_readable; offset 61 → 400", async () => {
+    const board = await newBoard("inspections-validate");
+    await fails(createRes(boardDate(board, {}, { fieldKey: "site" })), 400, "board_date_field_unknown");
+    await fails(createRes(boardDate(board, {}, { fieldKey: "nope" })), 400, "board_date_field_unknown");
+    await fails(createRes(dateReminder(board, {}, { fieldKey: "nope" })), 400, "board_date_field_unknown");
+    const a = await create(boardDate(board));
+    await fails(
+      patch(a.id, {
+        expectedVersion: a.version,
+        trigger: {
+          kind: "schedule",
+          schedule: { kind: "board_date", fieldKey: "notes", offsetDays: 5, time: "08:00", timeZone: ZONE },
+        },
+      }),
+      400,
+      "board_date_field_unknown",
+    );
+    // A board Sam does not read (Víctor's own), and one that does not exist, answer the same.
+    const hidden = (
+      await ok(
+        s.victor.request("POST", "/api/v1/channels", {
+          name: "inspections-hidden",
+          layout: "board",
+          visibility: "private",
+          templateId,
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    const hiddenBoard: Board = { id: hidden, columns: board.columns };
+    await fails(createRes(dateReminder(hiddenBoard)), 400, "board_not_readable");
+    await fails(createRes(boardDate(hiddenBoard)), 400, "board_not_readable");
+    await fails(
+      createRes(dateReminder({ id: randomUUID(), columns: board.columns })),
+      400,
+      "board_not_readable",
+    );
+    const r = await createRes(boardDate(board, {}, { offsetDays: 61 }));
+    expect(r.status, JSON.stringify(r.body)).toBe(400);
+  });
+
+  it("a personal bot's board_date agent_turn is created for its owner (the board is only the source, D-34)", async () => {
+    const board = await newBoard("inspections-nova", { atlas: false });
+    const body = boardDate(board, { agentId: novaId });
+    const a = await create(body);
+    expect(a).toMatchObject({
+      actionKind: "agent_turn",
+      target: { kind: "board", conversationId: board.id },
+    });
+    expect(a.target.columnId).toBeUndefined();
+    expect(await automationRow(a.id)).toMatchObject({ dm_delivery: "same", board_column_id: null });
+    // Nova is still not a member of the board.
+    expect(
+      await count(
+        "select count(*)::int as n from app.conversation_members where conversation_id = $1 and member_kind = 'agent' and member_id = $2",
+        [board.id, novaId],
+      ),
+    ).toBe(0);
+
+    // Alex reads the board but not Sam's Nova.
+    await ok(
+      s.victor.request("POST", `/api/v1/channels/${board.id}/members`, {
+        kind: "user",
+        id: s.alexId,
+      }) as Promise<Res>,
+    );
+    await fails(createRes(body, s.alex), 400, "agent_unavailable");
+    // Nova with a board target on a cron schedule (a column) is still refused.
+    await fails(
+      createRes({
+        ...body,
+        trigger: { kind: "schedule", schedule: { kind: "cron", cron: "0 8 * * *", timeZone: ZONE } },
+        target: { kind: "board", conversationId: board.id, columnId: board.columns.backlog },
+      }),
+      400,
+      "personal_bot_target",
+    );
+    // A team bot's reminder stays refused; a team bot on a board it is not a member of stays agent_not_member.
+    await fails(createRes(dateReminder(board, { agentId: atlasId })), 400, "reminder_not_allowed");
+    await fails(createRes(boardDate(board)), 400, "agent_not_member");
+
+    // Nova's run passes the decision and creates nothing in the board.
+    const messagesBefore = await boardMessages(board.id);
+    const now = new Date();
+    await card(board, "Boiler room", localDay(now, 5));
+    const runId = await fireAt(a.id, now);
+    expect(await runOf(runId)).toMatchObject({ status: "answered", reason: null });
+    expect(await boardMessages(board.id)).toBe(messagesBefore + 1); // only Sam's card
+    expect(
+      await count(
+        "select count(*)::int as n from app.automation_conversations where automation_id = $1 and conversation_id = $2",
+        [a.id, board.id],
+      ),
+    ).toBe(0);
+  });
+
+  it("cross-tenant: org A's board id from org B reads as board_not_readable; dueBoardCards in org B finds nothing", async () => {
+    const board = await newBoard("inspections-tenant");
+    await card(board, "Boiler room", localDay(new Date(), 5));
+    const eveBot = (
+      await ok(s.eve.request("POST", "/api/v1/agents/personal", { name: "Quill" }) as Promise<Res>)
+    ).agent.id as string;
+    await fails(createRes(dateReminder(board, { agentId: eveBot }), s.eve), 400, "board_not_readable");
+    await fails(createRes(boardDate(board, { agentId: eveBot }), s.eve), 400, "board_not_readable");
+    const { dueBoardCards } = await import("../chat");
+    const rows = await core().db.withTenant({ organizationId: s.orgB }, (tx) =>
+      dueBoardCards(tx, {
+        boardId: board.id,
+        fieldKey: "inspection",
+        date: localDay(new Date(), 30),
+        from: localDay(new Date()),
+        limit: 50,
+      }),
+    );
+    expect(rows).toEqual([]);
+    // The same call in org A sees the card.
+    const own = await core().db.withTenant({ organizationId: s.orgA }, (tx) =>
+      dueBoardCards(tx, {
+        boardId: board.id,
+        fieldKey: "inspection",
+        date: localDay(new Date(), 30),
+        from: localDay(new Date()),
+        limit: 50,
+      }),
+    );
+    expect(own).toHaveLength(1);
+  });
+});

@@ -3,15 +3,16 @@ import {
   type AutomationSchedule,
   CreateAutomationRequest,
   composeNoticeTitle,
+  NOTICE_LIMITS,
 } from "@ocw/contracts";
 import { automationRuns, automations, type Tx } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
-import { createNoticeWriter } from "../../lib/notices";
+import { createNoticeWriter, type WrittenNotice } from "../../lib/notices";
 import type { AutomationActor } from "./access";
-import type { ActionKindHandler } from "./actions";
-import type { AutomationService } from "./service";
+import type { ActionKindHandler, AutomationRow } from "./actions";
+import { type AutomationService, reminderNotAllowed } from "./service";
 
 /**
  * Phase 07.24 (D-16, D-23, D-25, D-26; AGS2-05): reminders are automations with a `reminder` action: one scheduler, one
@@ -28,6 +29,8 @@ export interface ReminderInput {
   name: string;
   note?: string | undefined;
   schedule: AutomationSchedule;
+  /** 07.24 (D-17): the board of a `board_date` schedule ("N days before a date"), and only of one. */
+  boardId?: string | undefined;
 }
 
 /** The reminder entry point other modules use (`automation.reminders`, the reminder tools of plan 07.24-31). */
@@ -39,6 +42,31 @@ export interface AutomationReminders {
 export const reminderDedupeKey = (runId: string) => `run:${runId}:reminder`;
 
 /**
+ * One `reminder` notice for the automation's run-as person (title "Reminder «{name}»", `body` plain text cut to the
+ * notice limit, no link), sourced on the run; `dedupeKey` makes it land once whatever retries. Shared by the plain
+ * reminder (one per run) and "N days before a date" (one per due card, D-17).
+ */
+export async function writeReminderNotice(
+  tx: Tx,
+  core: Core,
+  a: Pick<AutomationRow, "runAsUserId" | "agentId" | "name">,
+  n: { runId: string; dedupeKey: string; body: string | null },
+): Promise<WrittenNotice | null> {
+  const notices = core.notices ?? createNoticeWriter(core);
+  const body = n.body?.trim() ?? "";
+  return notices.write(tx, {
+    userId: a.runAsUserId,
+    kind: "reminder",
+    agentId: a.agentId,
+    sourceRef: { type: "automation_run", id: n.runId },
+    title: composeNoticeTitle("reminder", { name: a.name }),
+    body: body === "" ? null : body.slice(0, NOTICE_LIMITS.bodyMax),
+    link: null,
+    dedupeKey: n.dedupeKey,
+  });
+}
+
+/**
  * The `reminder` action kind: the notice for the automation's run-as person, then the run settled `answered` (the
  * breaker's streak reset, `automation.reminder_sent` audited with ids only, the person's run list told). A run that is
  * not `queued` any more is left as it is.
@@ -47,7 +75,6 @@ export function reminderAction(
   core: Core,
   service: Pick<AutomationService, "announceRun">,
 ): ActionKindHandler {
-  const notices = core.notices ?? createNoticeWriter(core);
   return {
     async fire(tx, { run, automation: a }) {
       const at = new Date().toISOString();
@@ -57,16 +84,10 @@ export function reminderAction(
         .where(and(eq(automationRuns.id, run.id), eq(automationRuns.status, "queued")))
         .returning({ id: automationRuns.id });
       if (!settled) return { status: "answered" };
-      const note = a.reminderNote?.trim() ?? "";
-      const written = await notices.write(tx, {
-        userId: a.runAsUserId,
-        kind: "reminder",
-        agentId: a.agentId,
-        sourceRef: { type: "automation_run", id: run.id },
-        title: composeNoticeTitle("reminder", { name: a.name }),
-        body: note === "" ? null : note,
-        link: null,
+      const written = await writeReminderNotice(tx, core, a, {
+        runId: run.id,
         dedupeKey: reminderDedupeKey(run.id),
+        body: a.reminderNote,
       });
       // A landed reminder is a success for the breaker.
       await tx.update(automations).set({ consecutiveFailures: 0 }).where(eq(automations.id, a.id));
@@ -88,7 +109,9 @@ export function reminderAction(
 
 /**
  * Creates a reminder for `actor` with `input.agentId` through the service's `create` (the same rules, caps and audit as
- * the form): the owner's DM, a note and no instructions. Answers the new automation's id.
+ * the form): the owner's DM, a note and no instructions. 07.24 (D-17): with a `board_date` schedule its target is
+ * `input.boardId` (a board, no column: the board's due cards); a board without that schedule, or that schedule without
+ * a board, is `reminder_not_allowed`. Answers the new automation's id.
  */
 export async function createReminder(
   service: AutomationService,
@@ -96,6 +119,8 @@ export async function createReminder(
   actor: AutomationActor,
   input: ReminderInput,
 ): Promise<{ automationId: string }> {
+  const boardDate = input.schedule.kind === "board_date";
+  if (boardDate !== (input.boardId !== undefined)) throw reminderNotAllowed();
   const parsed = CreateAutomationRequest.safeParse({
     name: input.name,
     agentId: input.agentId,
@@ -103,7 +128,7 @@ export async function createReminder(
     actionKind: "reminder",
     ...(input.note !== undefined ? { reminderNote: input.note } : {}),
     trigger: { kind: "schedule", schedule: input.schedule },
-    target: { kind: "dm" },
+    target: input.boardId !== undefined ? { kind: "board", conversationId: input.boardId } : { kind: "dm" },
     maxRunsPerDay: AUTOMATION_LIMITS.maxRunsPerDayDefault,
   });
   if (!parsed.success) throw new HttpError(400, "bad_request", "That reminder isn't valid");

@@ -85,6 +85,7 @@ import {
   storedSchedule,
   validateSchedule,
 } from "./schedule";
+import { boardDateFields } from "./targets";
 import { webhookTrigger } from "./webhooks";
 
 /**
@@ -240,14 +241,17 @@ const reminderCap = () =>
  * a schedule trigger and the owner's DM (the notice lands in Notices). Anything else, at create or as the state an update
  * would leave, is refused with this one answer.
  */
-const reminderNotAllowed = () =>
+export const reminderNotAllowed = () =>
   new HttpError(
     400,
     "reminder_not_allowed",
     "Reminders are only for your personal agents: a note at a time, without instructions, a model or another target.",
   );
 
-/** The fields a reminder may not carry (D-16), as a create or the state after an update has them. */
+/**
+ * The fields a reminder may not carry (D-16), as a create or the state after an update has them. Its target is the
+ * owner's DM, or (D-17) a board without a column when its schedule is "N days before a date".
+ */
 function reminderShapeAllowed(p: {
   instructions: string;
   model: AutomationModel | null | undefined;
@@ -255,6 +259,7 @@ function reminderShapeAllowed(p: {
   escalationCount: number;
   triggerKind: AutomationRow["triggerKind"];
   targetKind: AutomationTargetKind;
+  scheduleKind: AutomationRow["scheduleKind"] | undefined;
 }): boolean {
   return (
     p.instructions === "" &&
@@ -262,9 +267,20 @@ function reminderShapeAllowed(p: {
     !p.fanOutEnabled &&
     p.escalationCount === 0 &&
     p.triggerKind === "schedule" &&
-    p.targetKind === "dm"
+    (p.targetKind === "dm" || (p.targetKind === "board" && p.scheduleKind === "board_date"))
   );
 }
+
+/** 07.24 (D-17): the creator can't read the board (also a missing one, or another organization's). */
+const boardNotReadable = () =>
+  new HttpError(400, "board_not_readable", "You can't read that board. Pick a board you can open.");
+/** 07.24 (D-17): the board's record template has no date field with that key. */
+const boardDateFieldUnknown = () =>
+  new HttpError(
+    400,
+    "board_date_field_unknown",
+    "That board has no date field with that key. Pick one of its date fields.",
+  );
 
 /** 07.24 (D-13, D-14): the save-time limits of a schedule, in its own zone (`scheduleTimeCheck`). */
 const TIME_MESSAGES = {
@@ -631,6 +647,25 @@ export function createAutomationService(
     return p.model;
   }
 
+  /**
+   * 07.24 (D-17): the board of "N days before a date", decided at every save for its creator: a board they read (a
+   * missing board, a hidden one and another organization's read the same, 400 `board_not_readable`, so nothing about
+   * it leaks), whose record template has the named date field (400 `board_date_field_unknown`). Other schedules: none.
+   */
+  async function decideBoardSource(
+    tx: Tx,
+    userId: string,
+    target: AutomationTarget,
+    timing: Pick<ScheduleColumns, "scheduleKind" | "boardDateField">,
+  ): Promise<void> {
+    if (timing.scheduleKind !== "board_date" || target.kind !== "board") return;
+    if (!(await access.isReadable(tx, userId, target.conversationId, { kinds: ["channel"] }))) {
+      throw boardNotReadable();
+    }
+    const fields = (await boardDateFields(tx, [target.conversationId])).get(target.conversationId) ?? [];
+    if (!fields.some((f) => f.key === timing.boardDateField)) throw boardDateFieldUnknown();
+  }
+
   function scheduleError(code: "invalid_cron" | "invalid_time_zone" | "schedule_too_frequent", min: number) {
     if (code === "schedule_too_frequent") {
       return new HttpError(400, code, `Runs can be at most every ${min} minutes in this workspace`, {
@@ -937,6 +972,8 @@ export function createAutomationService(
             escalationCount: input.escalation?.length ?? 0,
             triggerKind: input.trigger.kind,
             targetKind: input.target.kind,
+            scheduleKind:
+              input.trigger.kind === "schedule" ? (input.trigger.schedule.kind ?? "cron") : undefined,
           })
         ) {
           throw reminderNotAllowed();
@@ -1008,10 +1045,14 @@ export function createAutomationService(
       if (input.inbound?.action === "board_card" && input.target.kind !== "board") {
         throw new HttpError(400, "bad_request", "A board card needs a board target");
       }
+      // 07.24 (D-17, D-34): a date trigger's board is checked first (readable, a date field of its template); for a
+      // personal bot it is then its date source, never a place its runs land.
+      await decideBoardSource(tx, actor.userId, input.target, timing);
       const decided = await decideTarget(tx, perms, {
         agentId: input.agentId,
         userId: actor.userId,
         target: input.target,
+        boardDateSource: timing.scheduleKind === "board_date",
       });
       if (!decided.ok) throw targetError(decided.code);
       // 07.23 (D-03, D-15, R12): a new personal agent's DM automation opens a chat each run unless asked otherwise.
@@ -1171,6 +1212,12 @@ export function createAutomationService(
           escalationCount: input.escalation?.length ?? before.escalationTargets.length,
           triggerKind: input.trigger?.kind ?? before.triggerKind,
           targetKind: input.target?.kind ?? before.targetKind,
+          scheduleKind:
+            input.trigger === undefined
+              ? before.scheduleKind
+              : input.trigger.kind === "schedule"
+                ? (input.trigger.schedule.kind ?? "cron")
+                : undefined,
         })
       ) {
         throw reminderNotAllowed();
@@ -1250,7 +1297,13 @@ export function createAutomationService(
         await checkCap(tx, caps, { userId: before.runAsUserId, agentId, oneOff });
       }
       // Every save re-decides the target for the owner and the bot (P-08), whatever changed.
-      const decided = await decideTarget(tx, perms, { agentId, userId: actor.userId, target });
+      await decideBoardSource(tx, actor.userId, target, timing);
+      const decided = await decideTarget(tx, perms, {
+        agentId,
+        userId: actor.userId,
+        target,
+        boardDateSource: timing.scheduleKind === "board_date",
+      });
       if (!decided.ok) throw targetError(decided.code);
       // 07.24 (D-16): a reminder stays with one of its owner's personal agents.
       if (reminder && !decided.personal) throw reminderNotAllowed();
