@@ -3,6 +3,7 @@ import type { Tx } from "@ocw/db";
 import type { Core } from "../../core";
 import { findAgent, isModelAllowed, personalModels } from "../agent";
 import type { AutomationRow } from "./actions";
+import { type NoticeAutomation, writeAutomationNotice } from "./budget";
 
 /**
  * Phase 07.24 (D-15, D-24; T-0724-17-E, T-0724-17-T): whether an automation may run on its own model. The model is the
@@ -34,4 +35,21 @@ export function storedModel(row: Pick<AutomationRow, "modelProvider" | "modelId"
   return row.modelProvider !== null && row.modelId !== null
     ? { provider: row.modelProvider, modelId: row.modelId }
     : null;
+}
+
+/**
+ * Phase 07.24 (D-06, D-15): the run-as person hears that a run did not start because its model is no longer allowed
+ * (a model-refused notice, once per run), in the transaction that skipped it; nothing falls back to another model.
+ */
+export async function noticeModelRefused(
+  tx: Tx,
+  core: Pick<Core, "notices">,
+  a: NoticeAutomation,
+  runId: string,
+): Promise<void> {
+  await writeAutomationNotice(tx, core, a, {
+    kind: "automation.model_refused",
+    dedupeKey: `run:${runId}:model`,
+    runId,
+  });
 }
