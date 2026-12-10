@@ -29,6 +29,7 @@ import type { Core } from "../../core";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
 import { findAgent } from "../agent";
 import { agentChatOf, cardDateLine, createConversationAccess } from "../chat";
+import type { ReadableKind } from "../chat/readable-kinds";
 import type { MemoryService } from "../memory";
 import { memberDirectory, type PermissionService } from "../organization";
 import { ACTIVE_STATES, loadBotProfile } from "../work-session";
@@ -69,7 +70,7 @@ const ITEM_KINDS = ["channel"] as const;
  * (the board is only its date source), accepted only for a `board_date` automation and only in a chat whose row names
  * this bot as its agent and the run-as person as its owner.
  */
-const OWNER_CHAT_KIND = "agent_chat";
+const OWNER_CHAT_KIND = "agent_chat" as const;
 
 type AutomationRow = typeof automations.$inferSelect;
 
@@ -364,7 +365,7 @@ export async function deliverAutomationItem(
     if (!chat || chat.agentId !== bot.id || chat.ownerUserId !== a.runAsUserId)
       return skip("target_not_postable");
   }
-  const kinds = ownerChat ? [OWNER_CHAT_KIND] : [...ITEM_KINDS];
+  const kinds: ReadableKind[] = ownerChat ? [OWNER_CHAT_KIND] : [...ITEM_KINDS];
   const [membership] = await tx
     .select({ id: conversationMembers.memberId })
     .from(conversationMembers)
