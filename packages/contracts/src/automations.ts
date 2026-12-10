@@ -72,8 +72,11 @@ export const REMINDER_NOTE_MAX = 500;
 export const AutomationTriggerKind = z.enum(["schedule", "webhook", "mail"]);
 export type AutomationTriggerKind = z.infer<typeof AutomationTriggerKind>;
 
-/** `digest` automations are created only by the digest module (one per user, P-14), never through this API. */
-export const AutomationActionKind = z.enum(["agent_turn", "digest"]);
+/**
+ * `digest` automations are created only by the digest module (one per user, P-14), never through this API. 07.24
+ * (D-16): a `reminder` lands a notice for its owner and starts no agent run (one scheduler, one list, one set of caps).
+ */
+export const AutomationActionKind = z.enum(["agent_turn", "digest", "reminder"]);
 export type AutomationActionKind = z.infer<typeof AutomationActionKind>;
 
 export const AutomationTargetKind = z.enum(["channel", "thread", "dm", "board"]);
@@ -115,6 +118,10 @@ export const AutomationRunReason = z.enum([
   "nothing_new",
   "summary_skipped_limit",
   "summary_failed",
+  // 07.24 (D-15, D-24): the automation's model is no longer allowed for the bot (the run never starts, the owner gets
+  // a notice; nothing falls back silently). (D-17): the creator can no longer read the "N days before a date" board.
+  "model_not_allowed",
+  "board_not_readable",
 ]);
 export type AutomationRunReason = z.infer<typeof AutomationRunReason>;
 
@@ -507,8 +514,12 @@ const ChannelTarget = z.object({ kind: z.literal("channel"), conversationId: Id 
 const ThreadTarget = z.object({ kind: z.literal("thread"), conversationId: Id, threadRootMessageId: Id });
 /** The run-as person's own DM with the bot (`ensureAgentDm`); the only target of a personal bot. */
 const DmTarget = z.object({ kind: z.literal("dm") });
-/** Each run creates a 07.1 board card "{name} · {date}" in this column and posts the run card as its first reply. */
-const BoardTarget = z.object({ kind: z.literal("board"), conversationId: Id, columnId: Id });
+/**
+ * Each run creates a 07.1 board card "{name} · {date}" in this column and posts the run card as its first reply. 07.24
+ * (D-27): an "N days before a date" automation names the board without a column (its items are the existing cards);
+ * every other board target still names its column (the create and update requests check both ways).
+ */
+const BoardTarget = z.object({ kind: z.literal("board"), conversationId: Id, columnId: Id.optional() });
 
 export const AutomationTarget = z.discriminatedUnion("kind", [
   ChannelTarget,
@@ -626,6 +637,34 @@ const AutomationName = z.string().trim().min(1).max(AUTOMATION_LIMITS.nameMax);
 const AutomationInstructions = z.string().trim().min(1).max(AUTOMATION_LIMITS.instructionsMax);
 const MaxRunsPerDay = z.number().int().min(1).max(AUTOMATION_LIMITS.maxRunsPerDayCeiling);
 
+/** 07.24 (D-16, D-25): a reminder's note, shown in its notice as plain text; never audited, never searchable. */
+export const ReminderNote = z.string().trim().max(REMINDER_NOTE_MAX);
+export type ReminderNote = z.infer<typeof ReminderNote>;
+
+/**
+ * 07.24 (D-15, D-24): an automation's own model, from the bot catalog (`{provider, modelId}`, the bot form's picker and
+ * `isModelAllowed`), re-checked at every fire. Never an AI-SDK `ModelRef`: runs execute in OpenClaw.
+ */
+export const AutomationModel = z.strictObject({
+  provider: z.string().min(1).max(64),
+  modelId: z.string().min(1).max(200),
+});
+export type AutomationModel = z.infer<typeof AutomationModel>;
+
+/**
+ * 07.24 (D-24): whether the per-automation model ships. Only plan 07.24-17 (after the cell spike, 07.24-05) and plan
+ * 07.24-26 (re-proving the switch through the real plugin) may change it. While false the API refuses a `model` with
+ * 400 `model_per_automation_off` and the form does not render the field.
+ */
+export const MODEL_PER_AUTOMATION_ENABLED = false;
+
+/** 07.24 (D-26): why an automation ended (decided at the tick, or by the owner's Cancel). */
+export const AutomationEndReason = z.enum(["once", "end_date", "missed", "cancelled"]);
+export type AutomationEndReason = z.infer<typeof AutomationEndReason>;
+
+/** What a create (or update) asks for: a `digest` is created only by the digest module. */
+const RequestActionKind = z.enum(["agent_turn", "reminder"]);
+
 export const AutomationTriggerInput = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("schedule"), schedule: AutomationSchedule }),
   /** The endpoint (URL + signing secret) is created by the save; the secret is in the create response once. */
@@ -654,11 +693,84 @@ function checkInbound(
   }
 }
 
+/** The fields the 07.24 rules read, as a create or an update carries them. */
+interface ActionFields {
+  actionKind?: "agent_turn" | "reminder" | undefined;
+  instructions?: string | undefined;
+  reminderNote?: string | undefined;
+  model?: AutomationModel | null | undefined;
+  trigger?: AutomationTriggerInput | undefined;
+  target?: AutomationTarget | undefined;
+  dmDelivery?: AutomationDmDelivery | undefined;
+  fanOut?: { enabled: boolean } | undefined;
+  escalation?: readonly unknown[] | undefined;
+}
+
+/**
+ * 07.24 rules on what a body carries (D-15, D-16, D-24, D-27); an update without a field is re-checked by the API
+ * against the stored automation. A reminder: a note but no instructions, a schedule trigger, the person's DM (or a
+ * board with "N days before a date"), no fan-out, no escalation, no model. A model: an agent turn into a DM, a new
+ * chat each run (`model_needs_new_chat`). A board target names no column exactly when the schedule is a board date.
+ */
+function checkActionFields(body: ActionFields, ctx: z.RefinementCtx, creating: boolean): void {
+  const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+  const reminder = body.actionKind === "reminder";
+  const schedule = body.trigger?.kind === "schedule" ? body.trigger.schedule : undefined;
+  const boardDate = schedule?.kind === "board_date";
+  if (reminder) {
+    if (body.instructions) issue("instructions", "a reminder has a note, not instructions");
+    if (body.trigger && body.trigger.kind !== "schedule") issue("trigger", "a reminder needs a schedule");
+    if (
+      body.target &&
+      body.target.kind !== "dm" &&
+      !(body.target.kind === "board" && (boardDate || !schedule))
+    ) {
+      issue("target", "a reminder goes to the person (or a board's cards before a date)");
+    }
+    if (body.fanOut?.enabled) issue("fanOut", "a reminder opens no conversations");
+    if (body.escalation && body.escalation.length > 0) issue("escalation", "a reminder mentions nobody");
+    if (body.model) issue("model", "a reminder runs no model");
+  } else {
+    if (creating && !body.instructions) issue("instructions", "instructions are required");
+    if (body.reminderNote !== undefined && (creating || body.actionKind !== undefined)) {
+      issue("reminderNote", "a note belongs to a reminder");
+    }
+  }
+  if (body.model) {
+    const target = body.target;
+    if (
+      (target !== undefined && target.kind !== "dm") ||
+      (body.dmDelivery !== undefined && body.dmDelivery !== "new_chat") ||
+      (creating && body.dmDelivery === undefined)
+    ) {
+      issue("model", "model_needs_new_chat");
+    }
+  }
+  const target = body.target;
+  if (target?.kind === "board") {
+    // An update without its trigger keeps the stored schedule: the API re-checks the column against it.
+    if (target.columnId === undefined && !boardDate && (creating || body.trigger !== undefined)) {
+      issue("target", "a board target needs a column");
+    }
+    if (target.columnId !== undefined && boardDate)
+      issue("target", "a date trigger acts on the board's cards");
+  } else if (boardDate && target !== undefined) {
+    issue("target", "a date trigger needs a board");
+  }
+}
+
 export const CreateAutomationRequest = z
   .object({
     name: AutomationName,
     agentId: Id,
-    instructions: AutomationInstructions,
+    /** Required for an agent turn; empty for a reminder (07.24, D-16). */
+    instructions: z.string().trim().max(AUTOMATION_LIMITS.instructionsMax).default(""),
+    /** 07.24 (D-16): absent = `agent_turn` (every 07.6 body). */
+    actionKind: RequestActionKind.optional(),
+    /** 07.24 (D-16): a reminder's note only. */
+    reminderNote: ReminderNote.optional(),
+    /** 07.24 (D-15, D-24): an agent turn's own model; absent = the bot's. */
+    model: AutomationModel.optional(),
     trigger: AutomationTriggerInput,
     target: AutomationTarget,
     inbound: AutomationInbound.optional(),
@@ -675,6 +787,7 @@ export const CreateAutomationRequest = z
   .superRefine((body, ctx) => {
     checkInbound(body.trigger, body.inbound, ctx, true);
     checkDmDelivery(body.target, body.dmDelivery, ctx);
+    checkActionFields(body, ctx, true);
   });
 export type CreateAutomationRequest = z.infer<typeof CreateAutomationRequest>;
 
@@ -684,6 +797,11 @@ export const UpdateAutomationRequest = z
     name: AutomationName.optional(),
     agentId: Id.optional(),
     instructions: AutomationInstructions.optional(),
+    /** 07.24: the action is fixed at creation; the API refuses a change. */
+    actionKind: RequestActionKind.optional(),
+    reminderNote: ReminderNote.optional(),
+    /** 07.24 (D-24): null = back to the bot's model. */
+    model: AutomationModel.nullable().optional(),
     trigger: AutomationTriggerInput.optional(),
     target: AutomationTarget.optional(),
     inbound: AutomationInbound.nullable().optional(),
@@ -701,6 +819,7 @@ export const UpdateAutomationRequest = z
     }
     checkInbound(body.trigger, body.inbound, ctx, false);
     checkDmDelivery(body.target, body.dmDelivery, ctx);
+    checkActionFields(body, ctx, false);
   });
 export type UpdateAutomationRequest = z.infer<typeof UpdateAutomationRequest>;
 
@@ -761,6 +880,18 @@ export const Automation = z.object({
    * from an older server, read as `same`.
    */
   dmDelivery: AutomationDmDelivery.optional(),
+  /**
+   * 07.24 (D-13, D-14, D-17): the full schedule of a schedule trigger (cron with its end date, once or board date);
+   * null for other triggers. Absent from an older server: read `trigger.schedule`.
+   */
+  schedule: AutomationSchedule.nullable().optional(),
+  /** 07.24 (D-26): set when the automation ended (listed under Done); absent or null = not ended. */
+  endedAt: IsoDateTime.nullable().optional(),
+  endReason: AutomationEndReason.nullable().optional(),
+  /** 07.24 (D-15, D-24): the automation's own model; null or absent = the bot's. */
+  model: AutomationModel.nullable().optional(),
+  /** 07.24 (D-16): a reminder's note; null or absent otherwise. */
+  reminderNote: z.string().max(REMINDER_NOTE_MAX).nullable().optional(),
 });
 export type Automation = z.infer<typeof Automation>;
 
@@ -783,21 +914,35 @@ export const AutomationDraftView = z.object({
   fields: z
     .array(z.object({ label: z.string().trim().min(1).max(60), value: z.string().trim().min(1).max(500) }))
     .max(12),
-  draft: z.object({
-    name: AutomationName,
-    agent: z.object({ id: Id, displayName: z.string().max(200) }),
-    runAs: z.object({ id: Id, displayName: z.string().max(200) }),
-    instructions: AutomationInstructions,
-    schedule: AutomationSchedule,
-    /** A channel, a thread or the person's DM: a proposal never targets a board, a webhook or a mailbox (D-02). */
-    target: AutomationTargetView,
-    maxRunsPerDay: MaxRunsPerDay,
-    status: z.enum(["pending", "applied", "discarded", "expired"]),
-    /** The automation it created (applied only). */
-    automationId: Id.nullable(),
-    /** Applied from the editor with the person's changes ("Created with changes"). */
-    edited: z.boolean(),
-  }),
+  draft: z
+    .object({
+      name: AutomationName,
+      agent: z.object({ id: Id, displayName: z.string().max(200) }),
+      runAs: z.object({ id: Id, displayName: z.string().max(200) }),
+      /** Empty only for a reminder (07.24). */
+      instructions: z.string().trim().max(AUTOMATION_LIMITS.instructionsMax),
+      /** 07.24 (D-19): cron (with its end date), once or board date. */
+      schedule: AutomationSchedule,
+      /** 07.24 (D-16, D-19): absent = an agent turn (every 07.6 draft). */
+      actionKind: RequestActionKind.optional(),
+      reminderNote: ReminderNote.nullable().optional(),
+      /**
+       * A channel, a thread or the person's DM: a proposal never targets a webhook or a mailbox (D-02); since 07.24 a
+       * board only for "N days before a date" (D-17).
+       */
+      target: AutomationTargetView,
+      maxRunsPerDay: MaxRunsPerDay,
+      status: z.enum(["pending", "applied", "discarded", "expired"]),
+      /** The automation it created (applied only). */
+      automationId: Id.nullable(),
+      /** Applied from the editor with the person's changes ("Created with changes"). */
+      edited: z.boolean(),
+    })
+    .superRefine((d, ctx) => {
+      if (d.actionKind !== "reminder" && d.instructions === "") {
+        ctx.addIssue({ code: "custom", path: ["instructions"], message: "instructions are required" });
+      }
+    }),
 });
 export type AutomationDraftView = z.infer<typeof AutomationDraftView>;
 
@@ -1045,6 +1190,8 @@ export const AutomationOptions = z.object({
   }),
   /** Per bot id: its daily turn limit, null when unlimited. */
   botDailyLimit: z.record(Id, z.number().int().nonnegative().nullable()),
+  /** 07.24 (D-24): whether the form offers a model per automation (`MODEL_PER_AUTOMATION_ENABLED`); absent = no. */
+  modelPerAutomation: z.boolean().optional(),
 });
 export type AutomationOptions = z.infer<typeof AutomationOptions>;
 
@@ -1059,10 +1206,176 @@ export const AutomationTargetOptions = z.object({
       layout: z.enum(["text", "board"]),
       disabledReason: z.enum(["agent_not_member", "target_not_postable"]).nullable(),
       columns: z.array(z.object({ id: Id, name: z.string(), category: BoardColumnCategory })),
+      /** 07.24 (D-17): a board's record-template date fields ("N days before a date"); absent = none offered. */
+      dateFields: z.array(z.object({ key: BoardFieldKey, label: z.string().max(200) })).optional(),
     }),
   ),
 });
 export type AutomationTargetOptions = z.infer<typeof AutomationTargetOptions>;
+
+// ---------------------------------------------------------------- Scheduled (07.24 D-20, D-26)
+
+/** `GET /agents/:agentId/scheduled?tab=`: the person's schedule automations on this agent, not ended or ended. */
+export const ScheduledListQuery = z.object({ tab: z.enum(["upcoming", "done"]).default("upcoming") });
+export type ScheduledListQuery = z.infer<typeof ScheduledListQuery>;
+
+const SCHEDULED_LIST_MAX = 200;
+
+/** One row of the Scheduled page: a reminder or an agent run with a schedule trigger (never a digest, webhook or mail). */
+export const ScheduledItem = z.object({
+  id: Id,
+  actionKind: RequestActionKind,
+  name: z.string().max(AUTOMATION_LIMITS.nameMax),
+  reminderNote: z.string().max(REMINDER_NOTE_MAX).nullable(),
+  schedule: AutomationSchedule,
+  target: AutomationTargetView,
+  nextRunAt: IsoDateTime.nullable(),
+  endedAt: IsoDateTime.nullable(),
+  endReason: AutomationEndReason.nullable(),
+  status: AutomationStatus,
+  /** Decided by the API (the owner, not ended). */
+  canCancel: z.boolean(),
+});
+export type ScheduledItem = z.infer<typeof ScheduledItem>;
+
+export const ScheduledList = z.object({ items: z.array(ScheduledItem).max(SCHEDULED_LIST_MAX) });
+export type ScheduledList = z.infer<typeof ScheduledList>;
+
+/** `POST /automations/:id/cancel`: it ends now (409 `automation_ended` when it already had). */
+export const AutomationCancelResponse = z.object({
+  automationId: Id,
+  endedAt: IsoDateTime,
+  endReason: z.literal("cancelled"),
+});
+export type AutomationCancelResponse = z.infer<typeof AutomationCancelResponse>;
+
+// ---------------------------------------------------------------- reminder tools (07.24 D-18, D-19)
+//
+// `ocw_reminder_create`, `ocw_reminder_list`, `ocw_reminder_cancel`: personal agents, owner turns only, decided in the
+// API's agent channel as the turn's human. Strict bodies with only the turn, the bot and the intent: the person, the
+// conversation and the model come from the turn, never from the model. Every time is a local wall time plus a zone
+// (the model reads "Tuesday at 9" with the person's zone and today's date from its turn context); the server never
+// parses natural language.
+
+/** The refusals the model reads (HTTP 200 `{ok: false, code, sentence}`, the `ocw_chat_open` contract). */
+export const ReminderRefusal = z.enum([
+  "not_in_turn",
+  "not_personal",
+  "not_owner_turn",
+  "agent_off",
+  "not_allowed",
+  "tainted",
+  "reminder_cap",
+  "once_too_soon",
+  "once_too_far",
+  "ends_before_first_run",
+  "invalid_cron",
+  "schedule_too_frequent",
+  "target_refused",
+  "agent_unavailable",
+  "board_not_readable",
+  "board_date_field_unknown",
+  "not_found",
+  "automation_ended",
+]);
+export type ReminderRefusal = z.infer<typeof ReminderRefusal>;
+
+/** One fixed sentence per refusal (no placeholders, no ids, at most 300 characters). */
+export const REMINDER_TOOL_SENTENCES: Readonly<Record<ReminderRefusal, string>> = {
+  not_in_turn: "Reminders are not available on this turn.",
+  not_personal: "Only a personal agent can set reminders. Ask the person to set one in their own agent.",
+  not_owner_turn: "You can set reminders only while working for your owner.",
+  agent_off: "This agent is turned off, so it can't set reminders now.",
+  not_allowed: "This person can't create scheduled tasks in this workspace.",
+  tainted:
+    "After reading outside content you can't set up something that runs later. Ask the person to set it up in Scheduled.",
+  reminder_cap: `This person already has ${REMINDER_CAP_PER_BOT} active reminders and tasks with you. Ask them to cancel one first.`,
+  once_too_soon: `Pick a time at least ${ONCE_MIN_LEAD_MINUTES} minutes from now.`,
+  once_too_far: "Pick a date within a year.",
+  ends_before_first_run: "The end date is before the first run. Pick a later end date.",
+  invalid_cron: "That schedule isn't valid. Send five cron fields and an IANA time zone.",
+  schedule_too_frequent: "That schedule repeats too often for this workspace. Pick a longer interval.",
+  target_refused: "That can't be delivered there. Deliver it to the person's chats with you instead.",
+  agent_unavailable: "This agent isn't available to run that task.",
+  board_not_readable: "The person can't read that board, so nothing can be scheduled on it.",
+  board_date_field_unknown: "That board has no date field with that key. Pick one of its date fields.",
+  not_found: "There is no reminder or task with that id for this person.",
+  automation_ended: "That reminder or task has already ended.",
+};
+
+/** `POST /agent-channel/v1/reminders`: a notice at a time (created now) or an agent run later (a proposal to approve). */
+export const AgentChannelReminderCreate = z
+  .strictObject({
+    eventId: Id,
+    agentId: Id,
+    /** `notice`: a reminder the person gets in Notices; `agent_run`: you run `prompt` then (after their approval). */
+    kind: z.enum(["notice", "agent_run"]),
+    name: AutomationName,
+    note: ReminderNote.optional(),
+    prompt: AutomationInstructions.optional(),
+    when: AutomationSchedule,
+    /** The board of a `board_date` schedule, and only then. */
+    boardId: Id.optional(),
+  })
+  .superRefine((body, ctx) => {
+    const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+    if (body.kind === "notice" && body.prompt !== undefined) issue("prompt", "a notice runs nothing");
+    if (body.kind === "agent_run" && body.prompt === undefined)
+      issue("prompt", "an agent run needs a prompt");
+    if (body.kind === "agent_run" && body.note !== undefined) issue("note", "a note belongs to a notice");
+    if ((body.when.kind === "board_date") !== (body.boardId !== undefined)) {
+      issue("boardId", "a board_date schedule names its board, and only it does");
+    }
+  });
+export type AgentChannelReminderCreate = z.infer<typeof AgentChannelReminderCreate>;
+
+const ReminderRefused = z.object({
+  ok: z.literal(false),
+  code: ReminderRefusal,
+  sentence: z.string().max(300),
+});
+
+export const AgentChannelReminderCreateResponse = z.union([
+  z.object({ ok: z.literal(true), status: z.literal("created"), automationId: Id }),
+  z.object({
+    ok: z.literal(true),
+    status: z.literal("proposed"),
+    approvalId: Id,
+    /** The API's sentence asking the person to approve it in Approvals (the model relays it). */
+    sentence: z.string().max(500).optional(),
+  }),
+  ReminderRefused,
+]);
+export type AgentChannelReminderCreateResponse = z.infer<typeof AgentChannelReminderCreateResponse>;
+
+/** `POST /agent-channel/v1/reminders/list`: this owner's reminders and scheduled tasks with this bot. */
+export const AgentChannelReminderList = z.strictObject({ eventId: Id, agentId: Id });
+export type AgentChannelReminderList = z.infer<typeof AgentChannelReminderList>;
+
+export const ReminderListItem = z.object({
+  automationId: Id,
+  kind: z.enum(["notice", "agent_run"]),
+  name: z.string().max(AUTOMATION_LIMITS.nameMax),
+  when: AutomationSchedule,
+  nextRunAt: IsoDateTime.nullable(),
+});
+export type ReminderListItem = z.infer<typeof ReminderListItem>;
+
+export const AgentChannelReminderListResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), items: z.array(ReminderListItem).max(REMINDER_CAP_PER_BOT) }),
+  ReminderRefused,
+]);
+export type AgentChannelReminderListResponse = z.infer<typeof AgentChannelReminderListResponse>;
+
+/** `POST /agent-channel/v1/reminders/cancel`: one of this owner's reminders or tasks with this bot ends now. */
+export const AgentChannelReminderCancel = z.strictObject({ eventId: Id, agentId: Id, automationId: Id });
+export type AgentChannelReminderCancel = z.infer<typeof AgentChannelReminderCancel>;
+
+export const AgentChannelReminderCancelResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true) }),
+  ReminderRefused,
+]);
+export type AgentChannelReminderCancelResponse = z.infer<typeof AgentChannelReminderCancelResponse>;
 
 // ---------------------------------------------------------------- realtime (ids only, on `user:<runAs>`)
 
