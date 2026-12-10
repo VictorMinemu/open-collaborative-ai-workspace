@@ -2246,7 +2246,7 @@ Plans:
 **Goal:** In the Agent section a person sees, at the top of the chat list, everything that waits for them: an **Approvals** entry with every pending decision that is theirs (per-tool approvals, memory proposals, Work Zone session proposals, the agent's questions), decided inline through the existing server paths, and a **Notices** entry that collects notices from the agent, automations, tasks and the system with Seen, Snooze, Done and Mute. The agent asks with buttons (a typed question card only the asked person answers, once, on every device), automations can run once or until an end date with a model of their own, and "remind me Tuesday at 9" or "5 days before each inspection" become reminders. Wave 1, group 2 of the "Agentes OCW" report (A4, E3, B4, E1, E2); context in `07.24-CONTEXT.md`.
 **Requirements**: AGS2-01, AGS2-02, AGS2-03, AGS2-04, AGS2-05, AGS2-06
 **Depends on:** Phase 07.23
-**Plans:** 45 plans (9 waves; the group stops for the owner's review after plan 45, nothing merged)
+**Plans:** 46 plans (10 waves; the group stops for the owner's review after plan 45, nothing merged)
 
 Plans:
 
@@ -2265,7 +2265,7 @@ Plans:
 - [ ] 07.24-13-PLAN.md — W2: plugin protocol mirror, `ocw_ask`, `ocw_notice`, answer context block
 - [ ] 07.24-14-PLAN.md — W3: TRACER notices: writer, owner API, `ocw_notice`
 - [ ] 07.24-15-PLAN.md — W3: questions: caps, race, expiry, Other…, per-viewer view
-- [ ] 07.24-16-PLAN.md — W3: inbox: questions, pointers, per-conversation counts, decision race
+- [ ] 07.24-16-PLAN.md — W4: inbox: questions, pointers, per-conversation counts, decision race
 - [ ] 07.24-17-PLAN.md — W3: model per automation API, checked at every fire (spike branch)
 - [ ] 07.24-18-PLAN.md — W3: Scheduled list and cancel API
 - [ ] 07.24-19-PLAN.md — W3: WEB TRACER Approvals entry → page → decide
@@ -2276,12 +2276,12 @@ Plans:
 - [ ] 07.24-24-PLAN.md — W4: automation notices (failed, missed, paused, budget, model refused, done)
 - [ ] 07.24-25-PLAN.md — W4: reminder action, drafts and caps
 - [ ] 07.24-26-PLAN.md — W4: model in the cell (extra models, switch before dispatch, proof m2; spike branch)
-- [ ] 07.24-27-PLAN.md — W4: web decisions per kind, item states, race
-- [ ] 07.24-28-PLAN.md — W4: web Needs you on chat rows and the Agent nav dot
+- [ ] 07.24-27-PLAN.md — W5: web decisions per kind, item states, race
+- [ ] 07.24-28-PLAN.md — W5: web Needs you on chat rows and the Agent nav dot
 - [ ] 07.24-29-PLAN.md — W5: notices: mutes, preferences, daily digest, purge
 - [ ] 07.24-30-PLAN.md — W5: "N days before a date" on a board
 - [ ] 07.24-31-PLAN.md — W6: reminder tools API and the person's zone in turns
-- [ ] 07.24-32-PLAN.md — W5: web question card in chats and Approvals
+- [ ] 07.24-32-PLAN.md — W6: web question card in chats and Approvals
 - [ ] 07.24-33-PLAN.md — W5: web Notices page and entry
 - [ ] 07.24-34-PLAN.md — W5: web form Action, Once/Repeats, Ends on; Ended group
 - [ ] 07.24-35-PLAN.md — W6: web Snooze menu, pick dialog, row menu (Mute)
@@ -2292,9 +2292,10 @@ Plans:
 - [ ] 07.24-40-PLAN.md — W7: e2e `approvals-notices.spec` (16 `0724-*` shots)
 - [ ] 07.24-41-PLAN.md — W7: e2e `scheduled.spec` (12 `0724-*` shots)
 - [ ] 07.24-42-PLAN.md — W8: e2e `notices.spec` (11 `0724-*` shots)
-- [ ] 07.24-43-PLAN.md — W8: regression A (approvals, questions, notifications, agent section)
-- [ ] 07.24-44-PLAN.md — W8: regression B (automations, digest, tasks, boards, pool)
-- [ ] 07.24-45-PLAN.md — W9: ADR-0060, AGENTS.md row, STATUS, CODEOWNERS, local gate, then STOP for the owner's review
+- [ ] 07.24-43-PLAN.md — W9: regression A (approvals, questions, notifications, agent section)
+- [ ] 07.24-44-PLAN.md — W9: regression B (automations, digest, tasks, boards, pool)
+- [ ] 07.24-45-PLAN.md — W10: ADR-0060, AGENTS.md row, STATUS, CODEOWNERS, local gate, then STOP for the owner's review
+- [ ] 07.24-46-PLAN.md — W6: D-34 personal-agent board-date runs: one owner chat per due card, the board only as source
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
