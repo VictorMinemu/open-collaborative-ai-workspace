@@ -290,6 +290,9 @@ export function registerQuestionRoutes(scope: App, core: Core): void {
             // The per-turn cap or a Work Zone session read: the tool is not for this turn any more.
             return refusal("not_in_turn");
           }
+          // Stream lock order of a post (the conversation, then `user:` streams): the card's post may notify people
+          // before the asked person hears `question.updated` below.
+          await core.realtime.lockStreams(tx, [convTopic(turn.conversationId), `user:${turn.userId}`]);
           const card = await postQuestionCard(
             tx,
             core,
@@ -309,6 +312,12 @@ export function registerQuestionRoutes(scope: App, core: Core): void {
             .where(eq(agentQuestions.id, row.id));
           // The `message.created` frame was built before the row pointed at the card: live readers get the question.
           await announceCardMessage(tx, core, card.messageId);
+          // D-11: the asked person's Approvals hears the new question (ids and state only).
+          await emitQuestionUpdated(tx, core, {
+            questionId: row.id,
+            askedUserId: turn.userId,
+            state: "pending",
+          });
           await core.audit.record(tx, {
             ...cellAuditBase(cell),
             action: "agent.question.asked",
@@ -546,6 +555,9 @@ export function createQuestionCards(core: Core): QuestionCards {
         )
         .returning({ id: agentQuestions.id });
       if (!claimed) return refused(409, "question_already_answered");
+      // Stream lock order of the answer's post (the conversation, then `user:` streams), taken before the post so the
+      // asked person's `question.updated` (recordAnswer) never takes a `user:` stream after the cell's delivery.
+      await core.realtime.lockStreams(tx, [convTopic(q.conversationId), `user:${q.askedUserId}`]);
       return {
         ok: true,
         questionId: q.id,
@@ -575,6 +587,7 @@ export function createQuestionCards(core: Core): QuestionCards {
       const [row] = await tx
         .select({
           agentId: agentQuestions.agentId,
+          askedUserId: agentQuestions.askedUserId,
           conversationId: agentQuestions.conversationId,
           answeredBy: agentQuestions.answeredBy,
           answerOption: agentQuestions.answerOption,
@@ -583,6 +596,8 @@ export function createQuestionCards(core: Core): QuestionCards {
         .where(eq(agentQuestions.id, questionId))
         .limit(1);
       if (!row) throw new Error("recordAnswer: the question vanished");
+      // D-11: every device of the asked person hears the answer (ids and state only).
+      await emitQuestionUpdated(tx, core, { questionId, askedUserId: row.askedUserId, state: "answered" });
       // D-12: ids and how it was answered only, never the label or the person's words.
       await core.audit.record(tx, {
         action: "agent.question.answer",

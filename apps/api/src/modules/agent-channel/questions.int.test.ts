@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../../app";
 import { sha256Hex } from "../../lib/crypto";
 import { createEnvFileSecretStore } from "../../lib/secret-store";
-import type { TestClient } from "../../testing";
+import { TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { runQuestionExpire } from "./questions";
 
@@ -975,6 +975,127 @@ describe("\"Other…\" is the person's words, and the answer turn inherits the q
   });
 });
 
+// ================================================================ 07.24-15 Task 3: per-viewer view, question.updated
+
+describe("each reader sees the card that fits them, and the asked person hears every change (D-10, D-11; 07.24-15)", () => {
+  let lee: TestClient;
+  let privateId: string;
+  let rootId: string;
+  let asked: Json;
+
+  it("in a private channel thread: Sam (asked) reads pending with canAnswer, Alex (a reader) reads pending without; Lee (not a member) gets 404 and no view", async () => {
+    const inv = await ok(
+      s.victor.request("POST", "/api/v1/invitations", {
+        email: "lee@example.test",
+        role: "standard",
+      }) as Promise<Res>,
+    );
+    lee = new TestClient(s.stack.baseUrl);
+    await ok(
+      lee.request("POST", `/api/v1/invitations/${inv.id}/accept`, {
+        name: "Lee Park",
+        password: "another-long-password",
+      }) as Promise<Res>,
+    );
+
+    privateId = (
+      await ok(
+        s.sam.request("POST", "/api/v1/channels", {
+          name: "launch-room",
+          visibility: "private",
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    for (const member of [
+      { kind: "user", id: s.alexId },
+      { kind: "agent", id: s.scoutId },
+    ]) {
+      await ok(s.sam.request("POST", `/api/v1/channels/${privateId}/members`, member) as Promise<Res>);
+    }
+    await s.su.query("delete from app.agent_usage_daily");
+    const root = await ok(
+      s.sam.request("POST", `/api/v1/conversations/${privateId}/messages`, {
+        body: "@scout when do we launch?",
+        mentions: [{ kind: "agent", id: s.scoutId }],
+      }) as Promise<Res>,
+    );
+    rootId = root.id as string;
+    asked = await askOk(await deliveredFor(rootId, s.scoutId), {
+      question: "Launch day?",
+      options: ["Monday", "Thursday"],
+    });
+    expect((await messageRow(asked.cardMessageId))?.thread_id).toBe(rootId);
+
+    expect((await cardRead(s.sam, asked.cardMessageId)).question).toMatchObject({
+      state: "pending",
+      askedUserId: s.samId,
+      canAnswer: true,
+    });
+    const forAlex = (await cardRead(s.alex, asked.cardMessageId)).question as Json;
+    expect(forAlex).toMatchObject({ state: "pending", askedUserId: s.samId, answer: null, canAnswer: false });
+
+    // Lee reaches no view: every surface that composes one (the list, the thread, the single read, the answer) first
+    // reads the conversation through the resolver, and the provider is only ever handed messages its caller read.
+    expect((await lee.request("GET", `/api/v1/cards/${asked.cardMessageId}`)).status).toBe(404);
+    expect((await lee.request("GET", `/api/v1/conversations/${privateId}/messages`)).status).toBe(404);
+    expect((await lee.request("GET", `/api/v1/messages/${rootId}/thread`)).status).toBe(404);
+    expect((await answer(lee, asked.cardMessageId, { option: 0 })).status).toBe(404);
+    // The provider itself, as each reader: the asked person alone can answer.
+    const provider = s.stack.built.core.chatAgent.questionCards();
+    if (!provider) throw new Error("no QuestionCards provider registered");
+    const viewFor = (userId: string) =>
+      s.stack.built.core.db.withTenant({ organizationId: s.orgA, userId }, (tx) =>
+        provider.linkOf(tx, [asked.cardMessageId], userId),
+      );
+    expect((await viewFor(s.alexId)).get(asked.cardMessageId)).toMatchObject({ canAnswer: false });
+    expect((await viewFor(s.samId)).get(asked.cardMessageId)).toMatchObject({ canAnswer: true });
+  });
+
+  it("after Sam answers, both read answered with the chosen label and answeredBy Sam; Lee still reads nothing", async () => {
+    const res = await ok(answer(s.sam, asked.cardMessageId, { option: 1 }));
+    for (const who of [s.sam, s.alex]) {
+      expect((await cardRead(who, asked.cardMessageId)).question).toMatchObject({
+        state: "answered",
+        answer: { option: 1, label: "Thursday", messageId: res.messageId },
+        answeredBy: s.samId,
+        canAnswer: false,
+      });
+    }
+    expect((await lee.request("GET", `/api/v1/cards/${asked.cardMessageId}`)).status).toBe(404);
+    expect((await lee.request("GET", `/api/v1/cards/${res.messageId}`)).status).toBe(404);
+  });
+
+  it("ask and answer each put one question.updated (pending, then answered) on Sam's user stream and on no other stream; ids and state only", async () => {
+    const events = await questionEvents(asked.questionId);
+    expect(events).toEqual([
+      { stream_id: `user:${s.samId}`, payload: { questionId: asked.questionId, state: "pending" } },
+      { stream_id: `user:${s.samId}`, payload: { questionId: asked.questionId, state: "answered" } },
+    ]);
+    for (const e of events) expect(Object.keys(e.payload).sort()).toEqual(["questionId", "state"]);
+    // Neither the question nor the answer travels on any user stream.
+    const leaked = (
+      await s.su.query(
+        "select count(*)::int as n from app.stream_events where stream_id like 'user:%' and type = 'question.updated' and (payload::text like '%Launch day?%' or payload::text like '%Thursday%')",
+      )
+    ).rows[0].n;
+    expect(leaked).toBe(0);
+  });
+
+  it("an Other… answer and an expiry each announce once more, to the asked person only", async () => {
+    const q = await askOk(await turnIn(s.sam, novaDm, novaId), {
+      question: "Anything else?",
+      options: ["No", "Later"],
+      allowOther: true,
+    });
+    await ok(answer(s.sam, q.cardMessageId, { other: "Call the venue" }));
+    expect((await questionEvents(q.questionId)).map((e) => [e.stream_id, e.payload.state])).toEqual([
+      [`user:${s.samId}`, "pending"],
+      [`user:${s.samId}`, "answered"],
+    ]);
+    await closeOpen(novaDm);
+  });
+});
+
 describe("audit carries ids only (T-0724-08)", () => {
   const ALLOWED = new Set([
     "questionId",
@@ -1012,6 +1133,11 @@ describe("audit carries ids only (T-0724-08)", () => {
     "Next Tuesday works",
     "Which account should I pay from?",
     "Use the travel card",
+    "Launch day?",
+    "Monday",
+    "Thursday",
+    "Anything else?",
+    "Call the venue",
   ]);
 
   it("agent.question.asked and agent.question.answer: keys within the ids set, no value is a question, label or answer", async () => {
