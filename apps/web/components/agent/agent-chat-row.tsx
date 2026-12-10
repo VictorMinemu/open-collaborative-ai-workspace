@@ -4,9 +4,11 @@ import { type AgentChatSummary, agentChatEmojiGlyph, type PersonalAgent } from "
 import Link from "next/link";
 import { type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
+import { NeedsYouMarker } from "@/components/shell/needs-you-marker";
 import { useSheetSurface } from "@/components/work-zone/control-surface";
 import { useLongPress } from "@/hooks/use-long-press";
 import { useUpdateAgentChat } from "@/lib/agent-queries";
+import { useInboxByConversation } from "@/lib/inbox-queries";
 import { cn } from "@/lib/utils";
 import { AgentChatRowMenu } from "./agent-chat-row-menu";
 import { agentChatPath, agentColorVar, chatTitle, rowAccessibleName, rowTime } from "./model";
@@ -55,7 +57,9 @@ export function AgentArchivedPill() {
  * One chat in the list (UI-SPEC § 4.3, D-05): the emoji (untinted, U-7), the title (600 while unread), one dot (pulsing
  * in the agent's colour while a turn runs, else the unread dot), the time, then the row's options button (§ 4.4). The
  * link's name says all of it in words (N5: "{title}{, working | , unread}{, pinned}, {full time}"), so no state is
- * colour or weight alone. The title is a text node, never markup (T-07.23-21-01). On a phone a 500 ms press on the row
+ * colour or weight alone. While something in the chat waits for the viewer (07.24 D-04, UI-SPEC § 4.2: the inbox counts
+ * an item there), "Needs you" takes the time's place and the name says ", needs you" after the title; the time stays
+ * in the name and the `title`. The title is a text node, never markup (T-07.23-21-01). On a phone a 500 ms press on the row
  * opens the same menu as a sheet, and the click that follows the press does not open the chat. Rename swaps the link
  * for the title field in place (D-04); when it closes with focus nowhere (Enter, Escape), the link takes focus back.
  */
@@ -79,6 +83,7 @@ export function AgentChatRow({
   useFocusAfterRename(editing, linkRef);
   const time = rowTime(row.lastActivityAt, now);
   const dot = row.running ? "working" : row.unread ? "unread" : null;
+  const needsYou = (useInboxByConversation()[row.id] ?? 0) > 0;
   return (
     <div
       data-testid="agent-chat-row"
@@ -86,6 +91,7 @@ export function AgentChatRow({
       data-unread={row.unread ? "true" : "false"}
       data-pinned={row.pinnedAt ? "true" : "false"}
       data-running={row.running ? "true" : "false"}
+      data-needs-you={needsYou ? "true" : undefined}
       className={cn(
         agentRowClass(active),
         !active && "has-[[data-popup-open]]:bg-sidebar-accent/60",
@@ -99,7 +105,7 @@ export function AgentChatRow({
           ref={linkRef}
           href={agentChatPath(row.agentId, row.id)}
           aria-current={active ? "page" : undefined}
-          aria-label={rowAccessibleName(row, time.full)}
+          aria-label={needsYouName(rowAccessibleName(row, time.full), chatTitle(row), needsYou)}
           className={cn(AGENT_ROW_LINK_CLASS, "max-sm:select-none max-sm:[-webkit-touch-callout:none]")}
           {...press}
         >
@@ -124,14 +130,20 @@ export function AgentChatRow({
               style={{ backgroundColor: agentColorVar(agent.color) }}
             />
           ) : null}
-          <time
-            aria-hidden
-            dateTime={row.lastActivityAt}
-            title={time.full}
-            className="shrink-0 text-[12px] text-muted-foreground tabular-nums"
-          >
-            {time.short}
-          </time>
+          {needsYou ? (
+            <span aria-hidden title={time.full} className="flex shrink-0">
+              <NeedsYouMarker variant="label" />
+            </span>
+          ) : (
+            <time
+              aria-hidden
+              dateTime={row.lastActivityAt}
+              title={time.full}
+              className="shrink-0 text-[12px] text-muted-foreground tabular-nums"
+            >
+              {time.short}
+            </time>
+          )}
         </Link>
       )}
       <AgentChatRowMenu
@@ -145,6 +157,14 @@ export function AgentChatRow({
       />
     </div>
   );
+}
+
+/**
+ * The row's name with ", needs you" right after its title (UI-SPEC § 4.2: "{title}, needs you{, unread}{, working}{,
+ * pinned}, {full time}"); `rowAccessibleName` always starts with the title it shows.
+ */
+function needsYouName(name: string, title: string, needsYou: boolean): string {
+  return needsYou ? `${title}, needs you${name.slice(title.length)}` : name;
 }
 
 /**

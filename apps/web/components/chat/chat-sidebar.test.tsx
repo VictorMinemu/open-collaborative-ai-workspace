@@ -1,4 +1,5 @@
 import type { DmCounterpart, DmSummary } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,8 +91,15 @@ const group = dm({
   ],
 });
 
+// A team bot's row reads the viewer's inbox (07.24 D-04), so the section renders inside a query client (empty inbox).
 const render = () =>
-  renderToStaticMarkup(createElement(DirectMessagesSection, { activeId: null, onNew: () => {} }));
+  renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(DirectMessagesSection, { activeId: null, onNew: () => {} }),
+    ),
+  );
 const dmLinks = (html: string) => [...html.matchAll(/href="\/chat\/dm\/([^"]+)"/g)].map((m) => m[1]);
 
 beforeEach(() => {
