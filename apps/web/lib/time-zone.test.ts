@@ -63,7 +63,10 @@ describe("ensureTimeZoneOnce", () => {
 
   it("two calls in the same tick send once (the flag is set before the request)", async () => {
     const put = vi.fn(async (_zone: string) => undefined);
-    await Promise.all([ensureTimeZoneOnce(null, "Asia/Tokyo", put), ensureTimeZoneOnce(null, "Asia/Tokyo", put)]);
+    await Promise.all([
+      ensureTimeZoneOnce(null, "Asia/Tokyo", put),
+      ensureTimeZoneOnce(null, "Asia/Tokyo", put),
+    ]);
     expect(put).toHaveBeenCalledTimes(1);
   });
 });
@@ -72,9 +75,12 @@ describe("deviceTimeZone", () => {
   it("deviceTimeZone reads Intl and never falls back", () => {
     const real = Intl.DateTimeFormat;
     const resolved = (timeZone: string) =>
-      vi.spyOn(Intl, "DateTimeFormat").mockImplementation(
-        () => ({ resolvedOptions: () => ({ ...real().resolvedOptions(), timeZone }) }) as Intl.DateTimeFormat,
-      );
+      vi
+        .spyOn(Intl, "DateTimeFormat")
+        .mockImplementation(
+          () =>
+            ({ resolvedOptions: () => ({ ...real().resolvedOptions(), timeZone }) }) as Intl.DateTimeFormat,
+        );
 
     resolved("Europe/Madrid");
     expect(deviceTimeZone()).toBe("Europe/Madrid");
