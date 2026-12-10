@@ -762,3 +762,44 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   quota beyond the per-team cap; a standard member needs an admin allow rule for `device.pair` to add My computer.
   **Follows:** K5 (a session without a project, "Turn into project") and K6 (the personal agent creates projects with a
   Create/Cancel card on the same service); a runtime-bundled, pinned git for copies.
+
+- **07.23 Agent section and agent chats (Phase 07.23):** a member clicks **Agent** in the main navigation and lands in
+  their personal agent's workspace: a switcher with each agent's colour, the chats grouped Pinned, Today, Previous 7
+  days and Older, New chat, search (archived on request) and the open chat. The agent opens a titled chat when it brings
+  something new, any chat can stay pinned beside every page or open in its own window, an unrequested bot message says
+  where it came from, and a running bot turn has a Stop that really stops it (ADR-0059, superseding only ADR-0027's "no
+  in-flight abort" note).
+  - **Agent chats** (`app.agent_chats`, kind `agent_chat`, migration `20261209173342_agent_section`): many per personal
+    agent and owner, each its own OpenClaw session, exactly two members, owner-only RLS and two database guards;
+    `POST/GET /agents/:id/chats`, `GET/PATCH /agent-chats/:id`, `POST /agents/:id/chats/read-all`,
+    `GET /agents/:id/chats/search`, `GET /agents/personal`. Delivered like the DM (long tasks per chat, Work Zone,
+    memory, cards, files, approvals, connectors, sandbox and browser). The DM stays `dm` and shows as the first chat;
+    personal-agent DMs leave the Chat sidebar and old `/chat/dm/<id>` links redirect. Every API kind switch goes through
+    the `@ocw/contracts` predicates (`conversation-kinds.guard.test.ts`).
+  - **Opened by the agent:** `ocw_chat_open` (`agent-channel/chats-open.ts`) in its owner's turns only, 20 a day (and
+    the claim's per-turn cap), idempotent, audited `agent.chat.opened`, taint carried, no turn started; the owner gets
+    "{Agent} opened «title»". Personal automations deliver "A new chat each run" by default
+    (`automations.dm_delivery`), existing ones keep the DM.
+  - **Titles and emoji:** one small-model call on the owner's model after the first exchange, billed to the owner, a
+    closed list of 24 emoji; a rename always wins. Pin to top, archive with Undo, mark unread, Mark all as read, row
+    and header menus, long press on phones, ⌘K and global search.
+  - **Origin chips:** `origin_kind`/`origin_ref` per turn and per bot message; names resolved per viewer by the owning
+    module (`lib/origin-names.ts`, `GET /api/v1/origins`), kind only for a viewer who cannot read the source, never on
+    realtime.
+  - **Stop:** `POST /api/v1/agent-turns/:eventId/stop` (`agent-channel/turn-stop.ts`) for the asker, the chat's owner
+    or a channel moderator; every one of the 62 Agent Channel routes that take an `eventId` refuses a stopped turn; the
+    cell aborts the OpenClaw run on a fast-path `agent.turn_stop.v1` frame and reports it stopped, never failed; audited
+    `agent.turn.stop`. "Working… · Stop" in the Agent chat header, the dock and the window; "· Stop" on typing lines.
+  - **Right dock and window:** one resizable right dock in the shell (pushes from 1280 px, overlays and starts collapsed
+    768-1279 px, a sheet on phones), remembered per browser; "Open in a window" through the desktop app's checked IPC
+    (`apps/desktop/src/main/chat-window.ts`, 480 × 760, same origin built by the main process) or a web popup; the
+    window runs no notifier.
+  - **Tests:** contracts units; real-PostgreSQL integration tests (schema, RLS and guards, delivery and tool parity,
+    `ocw_chat_open`, new-chat delivery, titles, list, search, origins, Stop and its route sweep, upgrade); plugin abort
+    and fast-path tests; desktop IPC tests; web static-markup tests; `agent-section.spec.ts`, `agent-dock.spec.ts` and
+    the updated regression specs with `0723-*` review screenshots at 390 and 1440 px (and the 480 px window) in both
+    themes, axe clean (`07.23-VALIDATION.md`).
+
+  Limits: stopping a consulted bot's own running turn comes with E9; `ocw_chat_open` starts no turn; group 2 adds the
+  fixed entries (Approvals, Notices, Scheduled tasks); ⌘K Messages still lists messages of a deleted agent's chats.
+  **Follows:** wave 1 groups 2-4 (Approvals and Notices entries, question cards, Files, interview and import).

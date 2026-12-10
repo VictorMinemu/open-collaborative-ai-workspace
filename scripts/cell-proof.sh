@@ -23,6 +23,9 @@
 #   PROOF_CELL_MEMORY      optional hard memory cap for the cell (e.g. 2g)
 #   PROOF_STOP_SETTLE_MS   Stop step: wait after the turn row appears before stopping, so the run is streaming
 #                          (default 1500; the slow stream lasts about 4 s)
+#   PROOF_GREP             optional Playwright --grep over the proof steps (default: every step). The Stop step needs
+#                          only a and b plus one earlier DM turn (c0), so `PROOF_GREP=' (a|b|c0)\. '` proves Stop on its
+#                          own when the real ClawHub no longer offers the pinned plugin version (07.23-36)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -154,8 +157,8 @@ grep -E "base config rendered|agent channel connected" <<<"$logs" | sed 's/^/   
 status=0
 started="$(date +%s)"
 OCW_PROOF_DB_URL="$MIGRATE_SUPERUSER_URL" OCW_PROOF_MCP_URL="http://fake-model:18999/mcp" \
-  OCW_PROOF_MCP_TOKEN="$MCP_TOKEN" pnpm exec playwright test -c e2e/playwright.proof.config.ts --project proof --no-deps ||
-  status=$?
+  OCW_PROOF_MCP_TOKEN="$MCP_TOKEN" pnpm exec playwright test -c e2e/playwright.proof.config.ts --project proof --no-deps \
+  ${PROOF_GREP:+--grep "$PROOF_GREP"} || status=$?
 echo "== proof run: exit $status in $(($(date +%s) - started)) s"
 
 # ---------------------------------------------------------------- Stop a running OpenClaw turn (07.23, D-09)
@@ -269,7 +272,9 @@ console.log(["at\taction\ttool\ttarget\tresult\tstatus\tprovider\tresultCount", 
 ') | tee "$OUT/audit.tsv" | sed 's/^/   /'
 # row <action> <tool regex> <target regex> <result>: is there such an audit row?
 row() { awk -F'\t' -v a="$1" -v t="$2" -v g="$3" -v r="$4" '$2 == a && $3 ~ t && $4 ~ g && $5 == r { f = 1 } END { exit !f }' "$OUT/audit.tsv"; }
-if [[ $status -eq 0 ]]; then
+if [[ $status -eq 0 && -n "${PROOF_GREP:-}" ]]; then
+  echo "   PROOF_GREP='$PROOF_GREP': only the selected steps ran; the web, MCP and plugin audit rows are not asserted"
+elif [[ $status -eq 0 ]]; then
   row bot.tool_call '^web_search$' '^duckduckgo[.]com$' success ||
     { echo "cell-proof: no successful bot.tool_call row for web_search"; status=1; }
   row bot.tool_call '^m[0-9a-f]+__echo$' '^m[0-9a-f]+$' success ||
@@ -277,6 +282,8 @@ if [[ $status -eq 0 ]]; then
   for a in plugin.install_requested plugin.installed plugin.uninstall_requested plugin.uninstalled; do
     row "$a" '' '' success || { echo "cell-proof: no successful $a audit row"; status=1; }
   done
+fi
+if [[ $status -eq 0 ]]; then
   row agent.turn.stop '' '' success || { echo "cell-proof: no agent.turn.stop audit row for the Stop step"; status=1; }
 fi
 echo "== cell log (last 50 lines)"
