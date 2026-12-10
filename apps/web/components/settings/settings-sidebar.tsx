@@ -65,7 +65,7 @@ function NavGroup({
     <div role="group" aria-labelledby={id} className="grid gap-0.5">
       <div
         id={id}
-        className="px-2.5 pb-1 font-medium text-[11px] text-muted-foreground/80 uppercase tracking-wider"
+        className="px-2.5 pb-1 font-medium text-[11px] text-muted-foreground uppercase tracking-wider"
       >
         {label}
       </div>
