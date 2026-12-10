@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentConsultReplyEvent } from "@ocw/contracts";
+import { AgentConsultReplyEvent, BUILTIN_TOOLS } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
@@ -817,7 +817,8 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
     expect(forced.status).toBe(403);
     expect(forced.body.code).toBe("tainted");
     const sideEffecting = Object.entries(reply.turn.toolFlags as Record<string, Json>)
-      .filter(([, f]) => f.sideEffecting === true)
+      // 07.24-08 (D-31): ocw_ask stays open on a tainted turn (asking is not acting) and is decided by its own route.
+      .filter(([tool, f]) => f.sideEffecting === true && tool !== BUILTIN_TOOLS.ask)
       .map(([tool]) => tool);
     expect(sideEffecting.length).toBeGreaterThan(0);
     const refused = await askTool(reply, sideEffecting[0] as string);
@@ -857,7 +858,9 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
     expect((await turnRow(reply.eventId)).session_output_read).toBe(true);
     // Its side effects are refused like the asking turn's (the same per-thread session holds the output).
     const sideEffecting = Object.entries(reply.turn.toolFlags as Record<string, Json>)
-      .filter(([tool, f]) => f.sideEffecting === true && tool !== "ocw_consult_agent")
+      .filter(
+        ([tool, f]) => f.sideEffecting === true && tool !== "ocw_consult_agent" && tool !== BUILTIN_TOOLS.ask,
+      )
       .map(([tool]) => tool);
     expect(sideEffecting.length).toBeGreaterThan(0);
     expect((await askTool(reply, sideEffecting[0] as string)).body).toMatchObject({
@@ -899,7 +902,10 @@ describe("taint flows forward (Task 2; D-09, P-11, Pitfall 2)", () => {
       expect(forced.status).toBe(403);
       expect(forced.body.code).toBe("tainted");
       const sideEffecting = Object.entries(reply.turn.toolFlags as Record<string, Json>)
-        .filter(([tool, f]) => f.sideEffecting === true && tool !== "ocw_consult_agent")
+        .filter(
+          ([tool, f]) =>
+            f.sideEffecting === true && tool !== "ocw_consult_agent" && tool !== BUILTIN_TOOLS.ask,
+        )
         .map(([tool]) => tool);
       expect(sideEffecting.length).toBeGreaterThan(0);
       expect((await askTool(reply, sideEffecting[0] as string)).body).toMatchObject({

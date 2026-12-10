@@ -206,6 +206,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_task_finish",
   // 07.23-26 (D-03): a personal agent's turn for its owner may open a new chat with them.
   "ocw_chat_open",
+  // 07.24-08 (D-10, D-31): every turn with a human to ask may ask them one structured question.
+  "ocw_ask",
 ];
 const READ_FLAGS = { untrustedOutput: false, sideEffecting: false };
 const WRITE_FLAGS = { untrustedOutput: false, sideEffecting: true };
@@ -342,6 +344,8 @@ describe("agent reads follow the audience of the conversation (D-08, Pitfall 5)"
       "ocw_task_start",
       "ocw_task_continue",
       "ocw_task_finish",
+      // 07.24-08 (D-10, D-31): a team bot asks its turn's human too.
+      "ocw_ask",
     ]);
     expect(ev.turn.memory).toEqual([]);
     expect(ev.turn.memoryFiles).toBeUndefined();

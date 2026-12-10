@@ -78,6 +78,7 @@ import { registerMentionHandler } from "./mentions";
 import { registerPluginCellRoutes } from "./plugins";
 import { createCellPresence } from "./presence";
 import { createProviderAuth } from "./provider-auth";
+import { registerQuestionRoutes } from "./questions";
 import { registerRecordRoutes } from "./records";
 import { registerSandboxRoutes, type SandboxBudgets } from "./sandbox";
 import { onProcessEvent } from "./task-process-wakes";
@@ -769,6 +770,9 @@ export function createAgentChannelModule(
           // Agent chats (07.23-26, D-03, D-12, D-14): a personal agent opens a new chat with its owner for new work, on a
           // turn run for that owner, capped per day, idempotent per turn and key, audited with ids only.
           registerChatOpenRoute(scope, core);
+          // Question cards (07.24-08, D-10, D-11, D-12, D-31, D-35): any bot asks its turn's human one structured
+          // question; the platform posts the card, and the provider shows it per reader and records the one answer.
+          registerQuestionRoutes(scope, core);
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
           // re-decided on the stored turn and the task row under its lock; outside the cap of 8 (D-13).
           registerTaskRoutes(scope, core);

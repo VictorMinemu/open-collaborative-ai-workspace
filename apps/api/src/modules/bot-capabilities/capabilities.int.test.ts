@@ -535,14 +535,19 @@ describe("per-turn policy (D-07, SC4)", () => {
    * bot in his DM). Turn-scoped: never in the cell-wide view nor in `currentTurnTools`.
    */
   const CHAT_OPEN = ["ocw_chat_open"];
-  const TURN_SCOPED = [...TASKS, ...CHAT_OPEN];
+  /**
+   * 07.24-08 (D-10, D-31): `ocw_ask`, after the chat-open tool, on every turn that has a human to ask (personal and team
+   * bots). Turn-scoped: never in the cell-wide view nor in `currentTurnTools`.
+   */
+  const ASK = ["ocw_ask"];
+  const TURN_SCOPED = [...TASKS, ...CHAT_OPEN, ...ASK];
 
   it("Sam's DM message carries the effective turn and an agent_turns row in the same transaction", async () => {
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { tools: [] }));
     const messageId = await say(sam, samDmId, "What's new today?");
     const ev = await lastMention(samBotId, messageId);
     expect(ev.turn).toMatchObject({
-      tools: [...DM_TURN, ...TASKS, ...CHAT_OPEN],
+      tools: [...DM_TURN, ...TASKS, ...CHAT_OPEN, ...ASK],
       toolFlags: {
         web_search: WEB_FLAGS,
         web_fetch: WEB_FLAGS,
@@ -573,7 +578,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       conversation_id: samDmId,
       conversation_kind: "dm",
       message_id: messageId,
-      tools: [...DM_TURN, ...TASKS, ...CHAT_OPEN],
+      tools: [...DM_TURN, ...TASKS, ...CHAT_OPEN, ...ASK],
       tool_calls: 0,
       web_calls: 0,
       tainted: false,
@@ -616,10 +621,11 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...AUTOMATIONS,
         ...TASKS,
         ...CHAT_OPEN,
+        ...ASK,
       ]);
       // jsonb orders object keys by length: compare as a set.
       expect(Object.keys(ev.turn.toolFlags).sort()).toEqual(
-        [...DM_MEMORY, "ocw_agent_card", ...WORK_ZONE, ...AUTOMATIONS, ...TASKS, ...CHAT_OPEN].sort(),
+        [...DM_MEMORY, "ocw_agent_card", ...WORK_ZONE, ...AUTOMATIONS, ...TASKS, ...CHAT_OPEN, ...ASK].sort(),
       );
     } finally {
       await ok(
@@ -656,6 +662,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...WORK_ZONE,
       ...AUTOMATIONS,
       ...TASKS,
+      ...ASK,
     ]);
     expect(evAdmin.conversation.kind).toBe("channel");
 
@@ -669,12 +676,13 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...WORK_ZONE,
         ...AUTOMATIONS,
         ...TASKS,
+        ...ASK,
       ]);
       const row = (
         await su.query("select tools, user_id from app.agent_turns where event_id = $1", [evSam.eventId])
       ).rows[0];
       expect(row).toEqual({
-        tools: [...SHARED_MEMORY, "ocw_agent_card", ...WORK_ZONE, ...AUTOMATIONS, ...TASKS],
+        tools: [...SHARED_MEMORY, "ocw_agent_card", ...WORK_ZONE, ...AUTOMATIONS, ...TASKS, ...ASK],
         user_id: samId,
       });
 
@@ -687,6 +695,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...WORK_ZONE,
         ...AUTOMATIONS,
         ...TASKS,
+        ...ASK,
       ]);
     } finally {
       await drop();
@@ -701,13 +710,18 @@ describe("per-turn policy (D-07, SC4)", () => {
     );
     const messageId = await say(sam, samDmId, "Echo please");
     const ev = await lastMention(samBotId, messageId);
-    expect(ev.turn.tools).toEqual([...DM_TURN, `${SAFE}__echo`, ...TASKS, ...CHAT_OPEN]);
+    expect(ev.turn.tools).toEqual([...DM_TURN, `${SAFE}__echo`, ...TASKS, ...CHAT_OPEN, ...ASK]);
     expect(ev.turn.toolFlags[`${SAFE}__echo`]).toEqual({ untrustedOutput: true, sideEffecting: false });
 
     const drop = await rule("deny", "user", samId, "bot.tool.use", `${SAFE}__echo`);
     try {
       const denied = await say(sam, samDmId, "Echo again");
-      expect((await lastMention(samBotId, denied)).turn.tools).toEqual([...DM_TURN, ...TASKS, ...CHAT_OPEN]);
+      expect((await lastMention(samBotId, denied)).turn.tools).toEqual([
+        ...DM_TURN,
+        ...TASKS,
+        ...CHAT_OPEN,
+        ...ASK,
+      ]);
     } finally {
       await drop();
     }
@@ -753,6 +767,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...WORK_ZONE,
       ...AUTOMATIONS,
       ...TASKS,
+      ...ASK,
     ]);
     const inChannel = await say(admin, channelId, "@mute hello", [{ kind: "agent", id: mute.id }]);
     expect((await lastMention(mute.id, inChannel)).turn.tools).toEqual([
@@ -760,6 +775,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...WORK_ZONE,
       ...AUTOMATIONS,
       ...TASKS,
+      ...ASK,
     ]);
   });
 
