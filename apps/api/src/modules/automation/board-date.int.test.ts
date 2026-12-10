@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentChannelEventTypes, automationItemSentence } from "@ocw/contracts";
+import { AgentChannelEventTypes, automationItemSentence, REMINDER_TOOL_SENTENCES } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { tickOnce } from "./runner";
@@ -18,6 +18,7 @@ import { tickOnce } from "./runner";
 let s: SandboxStack;
 let atlasId: string;
 let novaId: string;
+let novaDm: string;
 let templateId: string;
 
 const ZONE = "Europe/Madrid";
@@ -185,8 +186,9 @@ beforeAll(async () => {
     [s.orgA],
   );
   atlasId = (await s.newBot("Atlas")).id;
-  novaId = (await ok(s.sam.request("POST", "/api/v1/agents/personal", { name: "Nova" }) as Promise<Res>))
-    .agent.id as string;
+  const nova = await ok(s.sam.request("POST", "/api/v1/agents/personal", { name: "Nova" }) as Promise<Res>);
+  novaId = nova.agent.id as string;
+  novaDm = nova.dmId as string;
   templateId = (
     await ok(
       s.victor.request("POST", "/api/v1/record-templates", {
@@ -668,5 +670,215 @@ describe("a personal bot's board is only a date source; reminders per card (D-16
       }),
     );
     expect(own).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------- Task 3: target options and proposals
+
+describe("target options list date fields; a personal agent's date proposal is decided by its owner (D-17, D-19, D-34)", () => {
+  const options = (agentId: string, as = s.sam) =>
+    ok(as.request("GET", `/api/v1/automations/target-options?agentId=${agentId}`) as Promise<Res>);
+
+  it("target-options lists dateFields for readable boards", async () => {
+    const board = await newBoard("inspections-options");
+    const noAtlas = await newBoard("inspections-options-no-atlas", { atlas: false });
+    const plain = (
+      await ok(
+        s.victor.request("POST", "/api/v1/channels", {
+          name: "plain-board",
+          layout: "board",
+          visibility: "private",
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    await ok(
+      s.victor.request("POST", `/api/v1/channels/${plain}/members`, {
+        kind: "user",
+        id: s.samId,
+      }) as Promise<Res>,
+    );
+    const hidden = (
+      await ok(
+        s.victor.request("POST", "/api/v1/channels", {
+          name: "inspections-options-hidden",
+          layout: "board",
+          visibility: "private",
+          templateId,
+        }) as Promise<Res>,
+      )
+    ).id as string;
+
+    const team = new Map(
+      ((await options(atlasId)).conversations as Json[]).map((c) => [c.conversationId, c]),
+    );
+    expect(team.get(board.id)).toMatchObject({
+      layout: "board",
+      disabledReason: null,
+      dateFields: [{ key: "inspection", label: "Inspection" }],
+    });
+    expect(team.get(noAtlas.id)?.disabledReason).toBe("agent_not_member");
+    expect(team.get(plain)?.dateFields).toBeUndefined();
+    expect(team.has(hidden)).toBe(false);
+
+    const personal = (await options(novaId)).conversations as Json[];
+    const byId = new Map(personal.map((c) => [c.conversationId, c]));
+    for (const id of [board.id, noAtlas.id]) {
+      expect(byId.get(id)).toMatchObject({
+        layout: "board",
+        disabledReason: null,
+        columns: [],
+        dateFields: [{ key: "inspection", label: "Inspection" }],
+      });
+    }
+    expect(byId.has(plain)).toBe(false);
+    expect(byId.has(hidden)).toBe(false);
+    expect(personal.every((c) => c.layout === "board" && (c.dateFields as Json[]).length > 0)).toBe(true);
+  });
+
+  /** Sam writes to Nova in their DM; Nova's delivered turn, as the proposal entry point reads it. */
+  async function novaTurn() {
+    const ev = await s.turnOf(s.sam, novaDm, novaId);
+    return {
+      eventId: ev.eventId as string,
+      agentId: novaId,
+      userId: s.samId,
+      conversationId: novaDm,
+      messageId: ev.message.id as string,
+    };
+  }
+  const proposeAs = (
+    turn: Awaited<ReturnType<typeof novaTurn>>,
+    input: Json,
+    orgId = s.orgA,
+    userId = s.samId,
+  ) =>
+    core().db.withTenant({ organizationId: orgId, userId }, (tx) =>
+      s.stack.built.automation.proposals.propose(tx, {
+        turn,
+        input: { eventId: turn.eventId, agentId: turn.agentId, target: { kind: "dm" }, ...input } as never,
+      }),
+    );
+  const dateProposal = (boardId: string, fieldKey = "inspection"): Json => ({
+    name: "Prepare inspections",
+    instructions: "List what to bring to each inspection.",
+    action: "agent_turn",
+    schedule: { kind: "board_date", fieldKey, offsetDays: 5, time: "08:00", timeZone: ZONE },
+    boardId,
+  });
+  const refusals = (eventId: string) =>
+    q(
+      "select metadata from app.audit_events where action = 'automation.proposal_refused' and metadata->>'eventId' = $1",
+      [eventId],
+    );
+
+  it("a personal bot's board_date agent_turn draft is proposed, decided by its owner and applied", async () => {
+    const board = await newBoard("inspections-proposal", { atlas: false });
+    const turn = await novaTurn();
+    const out = (await proposeAs(turn, dateProposal(board.id))) as Json;
+    expect(out).toMatchObject({ ok: true, approvalId: expect.any(String) });
+    const [request] = await q("select * from app.approval_requests where id = $1", [out.approvalId]);
+    // Only Sam decides it: Alex (who reads the board) cannot.
+    await ok(
+      s.victor.request("POST", `/api/v1/channels/${board.id}/members`, {
+        kind: "user",
+        id: s.alexId,
+      }) as Promise<Res>,
+    );
+    const alexDecides = (await s.alex.request("POST", `/api/v1/approvals/${out.approvalId}/decision`, {
+      outcome: "approved",
+      actionHash: request!.action_hash,
+    })) as Res;
+    expect(alexDecides.status).toBeGreaterThanOrEqual(400);
+    const decided = await ok(
+      s.sam.request("POST", `/api/v1/approvals/${out.approvalId}/decision`, {
+        outcome: "approved",
+        actionHash: request!.action_hash,
+      }) as Promise<Res>,
+    );
+    expect(decided.status).toBe("applied");
+    const [draft] = await q(
+      "select d.* from app.automation_drafts d join app.approval_requests r on r.resource_id = d.id where r.id = $1",
+      [out.approvalId],
+    );
+    expect(await automationRow(draft!.automation_id as string)).toMatchObject({
+      action_kind: "agent_turn",
+      agent_id: novaId,
+      run_as_user_id: s.samId,
+      schedule_kind: "board_date",
+      board_date_field: "inspection",
+      target_kind: "board",
+      conversation_id: board.id,
+      board_column_id: null,
+    });
+    expect(
+      await count(
+        "select count(*)::int as n from app.conversation_members where conversation_id = $1 and member_kind = 'agent' and member_id = $2",
+        [board.id, novaId],
+      ),
+    ).toBe(0);
+  });
+
+  it("proposal refusals: an unreadable board, an unknown field, another organization's board", async () => {
+    const board = await newBoard("inspections-proposal-refused", { atlas: false });
+    const hidden = (
+      await ok(
+        s.victor.request("POST", "/api/v1/channels", {
+          name: "inspections-proposal-hidden",
+          layout: "board",
+          visibility: "private",
+          templateId,
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    const draftsBefore = await count(
+      "select count(*)::int as n from app.automation_drafts where agent_id = $1",
+      [novaId],
+    );
+
+    const t1 = await novaTurn();
+    expect(await proposeAs(t1, dateProposal(hidden))).toMatchObject({
+      ok: false,
+      code: "board_not_readable",
+      sentence: REMINDER_TOOL_SENTENCES.board_not_readable,
+    });
+    const t2 = await novaTurn();
+    expect(await proposeAs(t2, dateProposal(board.id, "notes"))).toMatchObject({
+      ok: false,
+      code: "board_date_field_unknown",
+      sentence: REMINDER_TOOL_SENTENCES.board_date_field_unknown,
+    });
+    const t3 = await novaTurn();
+    expect(await proposeAs(t3, dateProposal(randomUUID()))).toMatchObject({
+      ok: false,
+      code: "board_not_readable",
+    });
+    expect(
+      await count("select count(*)::int as n from app.automation_drafts where agent_id = $1", [novaId]),
+    ).toBe(draftsBefore);
+    for (const [t, reason] of [
+      [t1, "board_not_readable"],
+      [t2, "board_date_field_unknown"],
+      [t3, "board_not_readable"],
+    ] as const) {
+      const [audit, ...more] = await refusals(t.eventId);
+      expect(more).toEqual([]);
+      expect(audit!.metadata).toMatchObject({ reason, eventId: t.eventId });
+      expect(JSON.stringify(audit!.metadata)).not.toContain("inspection");
+    }
+
+    // Org B's personal agent proposing on org A's board reads the same as an unreadable board.
+    const eve = await ok(s.eve.request("POST", "/api/v1/agents/personal", { name: "Wren" }) as Promise<Res>);
+    const ev = await s.turnOf(s.eve, eve.dmId as string, eve.agent.id as string);
+    const eveTurn = {
+      eventId: ev.eventId as string,
+      agentId: eve.agent.id as string,
+      userId: s.eveId,
+      conversationId: eve.dmId as string,
+      messageId: ev.message.id as string,
+    };
+    expect(await proposeAs(eveTurn, dateProposal(board.id), s.orgB, s.eveId)).toMatchObject({
+      ok: false,
+      code: "board_not_readable",
+    });
   });
 });
