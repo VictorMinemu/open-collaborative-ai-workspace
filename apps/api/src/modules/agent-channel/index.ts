@@ -60,6 +60,7 @@ import {
   replyTargetOrThrow,
   resolveReplyTarget,
 } from "./cards";
+import { cellExtraModelRefs } from "./cell-models";
 import { applyCellTokenHealth, cellAccountPool } from "./cell-pool";
 import { registerChainUserRoutes } from "./chain-routes";
 import { recordChainReply, registerChainCellRoutes } from "./chains";
@@ -472,10 +473,17 @@ export function createAgentChannelModule(
                   // Per-agent tool sets (D-08 layer 2) and the org's search provider (D-09).
                   const capabilities = await cellAgentCapabilities(tx, core.env);
                   const policy = await loadPolicy(tx);
-                  const agents = (await cellAgents(tx)).map((a) => ({
-                    ...a,
-                    capabilities: capabilities.get(a.id) ?? { tools: [] },
-                  }));
+                  // 07.24-26 (D-15, D-24): the models each bot's automations may run on (none while
+                  // MODEL_PER_AUTOMATION_ENABLED is off), so the cell allows exactly those and its own.
+                  const extraModels = await cellExtraModelRefs(core, tx);
+                  const agents = (await cellAgents(tx)).map((a) => {
+                    const extraModelRefs = extraModels.get(a.id);
+                    return {
+                      ...a,
+                      capabilities: capabilities.get(a.id) ?? { tools: [] },
+                      ...(extraModelRefs && extraModelRefs.length > 0 ? { extraModelRefs } : {}),
+                    };
+                  });
                   // MCP servers (D-13): header values are revealed only here, for this authenticated cell.
                   const mcpServers = await cellMcpServers(core, tx);
                   // Marketplace plugins (D-14): the approved tuples the cell's executor may act on.

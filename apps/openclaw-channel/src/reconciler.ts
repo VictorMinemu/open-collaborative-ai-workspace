@@ -176,22 +176,46 @@ export type ProviderEntries = Record<string, ProviderEntry>;
  */
 export const RENAMED_OPENAI_PROVIDER = "ocw-openai";
 
+/** Pins a subscription model to OpenClaw's embedded runtime (never the native Codex harness, which has its own tools). */
+const EMBEDDED_RUNTIME_PIN = { agentRuntime: { id: "openclaw" } } as const;
+
+/**
+ * 07.24-26 (D-15, D-24): one more model a bot's session may be switched to (an automation's chosen model), as OpenClaw
+ * names it. `declare`: the API-key provider model to declare (null for a subscription model, whose catalog OpenClaw
+ * owns); `pin`: a subscription model, pinned to the embedded runtime like the bot's own.
+ */
+export type ExtraModel = {
+  ref: string;
+  declare: { providerId: string; modelId: string } | null;
+  pin: boolean;
+};
+
 /**
  * @param modelRef OpenClaw model ref (defaults to the cell's ref).
  * @param pinEmbeddedRuntime subscription models: force OpenClaw's embedded runtime (never the native Codex
  *   harness, which has its own tools) for this agent's model.
+ * @param extraModels 07.24-26 (D-15, D-24): the other models its sessions may switch to (`resolveExtraModels`).
+ *   `modelPolicy.allow` (the plugin's key) always holds the primary and these, nothing else: OpenClaw refuses a
+ *   `sessions.patch` to any other model, and without an allowlist it would accept any.
  */
 export function desiredAgentEntry(
   agent: CellAgent,
   modelRef: string = agent.modelRef,
   pinEmbeddedRuntime = false,
+  extraModels: readonly ExtraModel[] = [],
 ): AgentEntry {
   const name = sanitizeName(agent.displayName);
+  const pinned = [
+    ...(pinEmbeddedRuntime ? [modelRef] : []),
+    ...extraModels.filter((m) => m.pin).map((m) => m.ref),
+  ];
   return {
     name,
     model: { primary: modelRef, fallbacks: [] },
+    modelPolicy: { allow: [...new Set([modelRef, ...extraModels.map((m) => m.ref)])] },
     // Explicitly unset for API-key bots so a bot moved off a subscription loses the old pin.
-    models: pinEmbeddedRuntime ? { [modelRef]: { agentRuntime: { id: "openclaw" } } } : undefined,
+    models:
+      pinned.length > 0 ? Object.fromEntries(pinned.map((ref) => [ref, EMBEDDED_RUNTIME_PIN])) : undefined,
     skills: [],
     identity: { name },
     // Allowlist: only this bot's effective tools on top of `minimal`; dangerous names stay denied regardless.
@@ -255,6 +279,80 @@ function sameOwnedKeys(
   if (!before) return false;
   const owned = Object.fromEntries(Object.keys(desired).map((k) => [k, before[k]]));
   return stableStringify(owned) === stableStringify(desired);
+}
+
+/** The allowlist as a set: OpenClaw's runtime view may list the same refs in another order. */
+function allowSet(policy: unknown): string[] {
+  const allow = (policy as { allow?: unknown } | undefined)?.allow;
+  return Array.isArray(allow)
+    ? [...new Set(allow.filter((r): r is string => typeof r === "string"))].sort()
+    : [];
+}
+
+/** An agent entry's owned keys, its `modelPolicy` compared as the set of its allowed refs (and nothing else in it). */
+function sameAgentEntry(before: AgentEntry | undefined, desired: AgentEntry): boolean {
+  if (!before) return false;
+  const { modelPolicy: wantPolicy, ...want } = desired;
+  const { modelPolicy: havePolicy, ...have } = before;
+  if (!sameOwnedKeys(have, want)) return false;
+  if (wantPolicy === undefined) return havePolicy === undefined;
+  const extraKeys =
+    havePolicy && typeof havePolicy === "object" ? Object.keys(havePolicy).filter((k) => k !== "allow") : [];
+  return (
+    extraKeys.length === 0 && stableStringify(allowSet(havePolicy)) === stableStringify(allowSet(wantPolicy))
+  );
+}
+
+/** `<provider id>/<model id>` split at the first slash (OpenClaw's own rule); null when either part is empty. */
+export function splitModelRef(ref: string): { providerId: string; modelId: string } | null {
+  const slash = ref.indexOf("/");
+  if (slash <= 0 || slash === ref.length - 1) return null;
+  return { providerId: ref.slice(0, slash), modelId: ref.slice(slash + 1) };
+}
+
+/**
+ * How this cell names the API's model refs in OpenClaw (shared by the reconciler and the turn's model switch):
+ * an API-key provider keeps its id, except the API-key OpenAI provider while a ChatGPT subscription is connected
+ * (`RENAMED_OPENAI_PROVIDER`); a subscription's models belong to OpenClaw's own provider (`openai/<model>`).
+ */
+export function cellModelNaming(cell: Pick<CellSnapshot, "providers" | "subscriptions" | "accountPool">) {
+  const providersById = new Map(cell.providers.map((p) => [p.id, p]));
+  const subscriptions = new Map<string, CellSubscription>((cell.subscriptions ?? []).map((s) => [s.id, s]));
+  const renameOpenAI =
+    providersById.has("openai") && [...subscriptions.values()].some((s) => s.runtimeProvider === "openai");
+  const withheld: ReadonlySet<string> = new Set(cell.accountPool?.withheldByPool ?? []);
+  /** OpenClaw provider id for an API-key provider of the cell. */
+  const openClawProviderId = (id: string) => (renameOpenAI && id === "openai" ? RENAMED_OPENAI_PROVIDER : id);
+  return { providersById, subscriptions, withheld, renameOpenAI, openClawProviderId };
+}
+export type CellModelNaming = ReturnType<typeof cellModelNaming>;
+
+/**
+ * 07.24-26 (D-15, D-24): the agent's `extraModelRefs` as OpenClaw names them. A ref is kept only when the cell can
+ * serve it: an API-key provider of the snapshot (declared there, never an invented provider entry), or a subscription
+ * signed in here (`readySubscriptions`) that the pool does not withhold. Its primary and duplicates are left out.
+ */
+export function resolveExtraModels(
+  agent: Pick<CellAgent, "extraModelRefs">,
+  naming: CellModelNaming,
+  readySubscriptions: ReadonlySet<string>,
+): ExtraModel[] {
+  const out = new Map<string, ExtraModel>();
+  for (const raw of agent.extraModelRefs ?? []) {
+    const parts = splitModelRef(raw);
+    if (!parts) continue;
+    const subscription = naming.subscriptions.get(parts.providerId);
+    if (subscription) {
+      if (!readySubscriptions.has(parts.providerId)) continue;
+      const ref = `${subscription.runtimeProvider}/${parts.modelId}`;
+      out.set(ref, { ref, declare: null, pin: true });
+      continue;
+    }
+    if (naming.withheld.has(parts.providerId) || !naming.providersById.has(parts.providerId)) continue;
+    const ref = `${naming.openClawProviderId(parts.providerId)}/${parts.modelId}`;
+    out.set(ref, { ref, declare: parts, pin: false });
+  }
+  return [...out.values()];
 }
 
 function modelIds(value: unknown): string[] {
@@ -416,15 +514,9 @@ export function planReconcile(
 ): ReconcilePlan {
   const existingAgents = current.agents ?? {};
   const existingProviders = current.providers ?? {};
-  const providersById = new Map(cell.providers.map((p) => [p.id, p]));
-  const subscriptions = new Map<string, CellSubscription>((cell.subscriptions ?? []).map((s) => [s.id, s]));
+  const naming = cellModelNaming(cell);
+  const { providersById, subscriptions, withheld, renameOpenAI, openClawProviderId } = naming;
   const ready = opts.readySubscriptions ?? new Set<string>();
-  const renameOpenAI =
-    providersById.has("openai") && [...subscriptions.values()].some((s) => s.runtimeProvider === "openai");
-  /** OpenClaw provider id for an API-key provider of the cell. */
-  const openClawProviderId = (id: string) => (renameOpenAI && id === "openai" ? RENAMED_OPENAI_PROVIDER : id);
-
-  const withheld: ReadonlySet<string> = new Set(cell.accountPool?.withheldByPool ?? []);
   const results: AgentProvisioningResult[] = [];
   const desiredAgents = new Map<string, AgentEntry>();
   /** D-01: bots in the snapshot that cannot run now; their existing entries are neither upserted nor removed. */
@@ -441,10 +533,16 @@ export function planReconcile(
     const providerId = slash > 0 ? agent.modelRef.slice(0, slash) : agent.model.providerId;
     const modelId = slash > 0 ? agent.modelRef.slice(slash + 1) : agent.model.id;
     const subscription = subscriptions.get(providerId);
+    // 07.24-26 (D-15, D-24): the models its automations may switch a session to, declared on their providers.
+    const extras = resolveExtraModels(agent, naming, ready);
+    const declareExtras = () => {
+      for (const m of extras) if (m.declare) declareModel(m.declare.providerId, m.declare.modelId);
+    };
     if (agent.status === "disabled") {
       keptAgents.add(id);
       // A kept entry may still name its model: keep it declared on its provider (API-key providers only).
       if (!subscription && providersById.has(providerId)) declareModel(providerId, modelId);
+      declareExtras();
       continue;
     }
     if (subscription) {
@@ -455,7 +553,8 @@ export function planReconcile(
       }
       // The subscription's credential and catalog belong to OpenClaw's own provider (`openai/<model>`).
       const ref = `${subscription.runtimeProvider}/${modelId}`;
-      desiredAgents.set(id, desiredAgentEntry(agent, ref, true));
+      declareExtras();
+      desiredAgents.set(id, desiredAgentEntry(agent, ref, true, extras));
       results.push({ agentId: agent.id, status: "ready" });
       continue;
     }
@@ -470,15 +569,16 @@ export function planReconcile(
       continue;
     }
     declareModel(providerId, modelId);
+    declareExtras();
     const ref = `${openClawProviderId(providerId)}/${modelId}`;
-    desiredAgents.set(id, desiredAgentEntry(agent, ref));
+    desiredAgents.set(id, desiredAgentEntry(agent, ref, false, extras));
     results.push({ agentId: agent.id, status: "ready" });
   }
 
   const upsertAgents: Record<string, AgentEntry> = {};
   for (const [id, entry] of desiredAgents) {
     // Compare only the keys we own so OpenClaw-added defaults (workspace, agentDir) don't cause churn.
-    if (!sameOwnedKeys(existingAgents[id], entry)) upsertAgents[id] = entry;
+    if (!sameAgentEntry(existingAgents[id], entry)) upsertAgents[id] = entry;
   }
   // D-01: only bots absent from the snapshot (really deleted). The port deletes them through OpenClaw (D-02).
   const removeAgents = Object.keys(existingAgents).filter(
