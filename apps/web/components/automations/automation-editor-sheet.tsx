@@ -358,6 +358,30 @@ function formTargetOf(v: Values, reminder: boolean): AutomationTarget | null {
 }
 
 /**
+ * The target the editor's copy names (the mention hint, error sentences): a team bot's Before a date posts on the
+ * board's cards, so a mention reaches that board's readers, not the Deliver to left behind in the form (07.24-41).
+ * A personal agent's cards open chats with you (D-34), so its DM stays the name.
+ */
+export function namedTargetOf(
+  v: {
+    triggerKind: AutomationTriggerKind;
+    whenKind: WhenKindValue;
+    boardDate: BoardDateValue;
+    target: TargetValue;
+  },
+  personal: boolean,
+): TargetValue {
+  if (personal || v.triggerKind !== "schedule" || v.whenKind !== "board_date") return v.target;
+  return {
+    kind: "board",
+    conversationId: v.boardDate.boardId,
+    columnId: "",
+    threadRootMessageId: "",
+    label: "",
+  };
+}
+
+/**
  * The target's names for the editor's copy (`#orders`, the board column `Backlog`): from the bot's target options, else
  * from the stored label (`#orders`, `Fleet · Backlog`, `Thread in #orders`) while they load or for a read-only viewer.
  */
@@ -765,7 +789,7 @@ export function AutomationEditorSheet({
     personal: !!bot?.personal,
   });
   const targetOptions = useTargetOptions(open && !readonly && values.agentId ? values.agentId : null);
-  const names = targetNamesOf(values.target, targetOptions.data?.conversations);
+  const names = targetNamesOf(namedTargetOf(values, !!bot?.personal), targetOptions.data?.conversations);
 
   const cron =
     values.triggerKind === "schedule" && values.whenKind === "repeats"
