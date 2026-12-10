@@ -655,8 +655,12 @@ export type AutomationModel = z.infer<typeof AutomationModel>;
  * 07.24 (D-24): whether the per-automation model ships. Only plan 07.24-17 (after the cell spike, 07.24-05) and plan
  * 07.24-26 (re-proving the switch through the real plugin) may change it. While false the API refuses a `model` with
  * 400 `model_per_automation_off` and the form does not render the field.
+ *
+ * On: the D-24 spike (07.24-05-SUMMARY.md, "SPIKE D-24: PASS") switched one real OpenClaw 2026.9.7 session's model
+ * through `sessions.patch` from the plugin, and OpenClaw refused a model outside the bot's allowlist. Typed `boolean`
+ * so both branches stay type-checked if plan 26 turns it off.
  */
-export const MODEL_PER_AUTOMATION_ENABLED = false;
+export const MODEL_PER_AUTOMATION_ENABLED: boolean = true;
 
 /** 07.24 (D-26): why an automation ended (decided at the tick, or by the owner's Cancel). */
 export const AutomationEndReason = z.enum(["once", "end_date", "missed", "cancelled"]);

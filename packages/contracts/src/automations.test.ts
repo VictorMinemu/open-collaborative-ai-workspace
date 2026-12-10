@@ -1293,8 +1293,8 @@ describe("reminders, models and ended automations (07.24 D-15, D-16, D-24, D-26)
     ).toBe(false);
   });
 
-  it("the per-automation model is off until the spike says otherwise (plans 17 and 26 decide)", () => {
-    expect(MODEL_PER_AUTOMATION_ENABLED).toBe(false);
+  it("the per-automation model ships on: the D-24 spike passed (plan 17; plan 26 may turn it off)", () => {
+    expect(MODEL_PER_AUTOMATION_ENABLED).toBe(true);
   });
 
   it("options may say whether the model field shows; board target options may list date fields", () => {
