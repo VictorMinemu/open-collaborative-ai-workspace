@@ -12,6 +12,7 @@ import { registerInbound } from "./inbound";
 import { registerMailboxRoutes } from "./mailboxes";
 import { registerAutomationRoutes } from "./routes";
 import { registerRunner } from "./runner";
+import { type AutomationScheduled, createScheduled } from "./scheduled";
 import { type AutomationService, createAutomationService } from "./service";
 import { registerWebhookRoutes } from "./webhook-routes";
 
@@ -42,6 +43,13 @@ export {
 export { type AutomationFanOut, externalKeyHash, type FanOutOpenInput, itemEventId } from "./fan-out";
 export { firstRunAt, missedPolicy, nextRunAfter, nextRuns, validateSchedule } from "./schedule";
 export {
+  type AutomationScheduled,
+  cancelAutomation,
+  createScheduled,
+  listScheduled,
+  type ScheduledDeps,
+} from "./scheduled";
+export {
   type AutomationCaps,
   type AutomationService,
   DEFAULT_AUTOMATION_CAPS,
@@ -68,6 +76,8 @@ export function createAutomationModule(
   proposals: AutomationProposals;
   /** 07.17 (PD-07): the open call of a fan-out run, served by the Agent Channel's `/conversations/open`. */
   fanOut: AutomationFanOut;
+  /** 07.24 (D-19, D-20, D-26): one person's scheduled items on one agent, listed and cancelled. */
+  scheduled: AutomationScheduled;
 } {
   const service = createAutomationService(core, deps.perms, createConversationAccess(core), deps.approvals);
   const seams: AutomationSeamDeps = { ...deps, service };
@@ -75,10 +85,13 @@ export function createAutomationModule(
   // kind, 21 inbound) and never edits this index (P-01). 12 also returns the proposal entry point the Agent Channel serves.
   const proposals = registerAutomationApprovalKind(deps.approvals, service, { core, perms: deps.perms });
   const fanOut = createAutomationFanOut(core, { perms: deps.perms });
+  // 07.24 (D-20, D-26): the Scheduled page's list and Cancel, also served to the reminder tools (plan 07.24-31).
+  const scheduled = createScheduled({ core, perms: deps.perms, service });
   return {
     service,
     proposals,
     fanOut,
+    scheduled,
     module: {
       name: "automation",
       register(app) {

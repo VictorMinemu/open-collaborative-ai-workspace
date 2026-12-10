@@ -149,6 +149,8 @@ export interface AutomationService {
   preview(tx: Tx, input: SchedulePreviewRequest): Promise<SchedulePreviewResponse>;
   caps(tx: Tx): Promise<AutomationCaps>;
   toDto(tx: Tx, row: AutomationRow, viewer: AutomationActor): Promise<Automation>;
+  /** `toDto` for many rows in one batched read, in their order (07.24-18: the Scheduled page). */
+  toDtos(tx: Tx, rows: readonly AutomationRow[], viewer: AutomationActor): Promise<Automation[]>;
   /** `automation.updated {automationId}` on `user:<runAs>` (ids only). */
   announce(tx: Tx, row: Pick<AutomationRow, "id" | "runAsUserId">): Promise<void>;
 }
@@ -823,6 +825,8 @@ export function createAutomationService(
       const [dto] = await toDtos(tx, [row], viewer);
       return dto as Automation;
     },
+
+    toDtos,
 
     async preview(tx, input) {
       const caps = await loadCaps(tx);
