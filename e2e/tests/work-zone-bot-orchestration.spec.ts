@@ -995,6 +995,7 @@ test("a bot without a profile still proposes with ocw_start_work_zone, reviewed 
     sam = await openAs(browser, SAM, mobile ? "mobile" : "desktop");
     const id = await proposeWorkZoneFromDm(sam.page, cell, {
       dmId: scout.dmId,
+      agentId: scout.id,
       projectId: laptop.projectId,
       deviceId: laptop.deviceId,
       prompt: PROMPT,

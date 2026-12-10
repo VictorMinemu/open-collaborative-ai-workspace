@@ -234,7 +234,8 @@ test("Víctor turns on a weekday 08:00 digest from Scout, previews it and opens 
   const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Sent to your DM with Scout." });
   await expect(toast).toBeVisible({ timeout: 15_000 });
   await toast.getByRole("button", { name: "Open" }).click();
-  await expect(page).toHaveURL(/\/chat\/dm\/[0-9a-f-]{36}\?m=[0-9a-f-]{36}/u);
+  // Scout is Víctor's personal agent: the DM permalink lands on its first chat in the Agent section (07.23, D-01).
+  await expect(page).toHaveURL(new RegExp(`/agent/${scoutId}/c/[0-9a-f-]{36}\\?m=[0-9a-f-]{36}`, "u"));
   await expect(
     page.locator('[data-testid="message"]').filter({ hasText: "Your digest" }).first(),
   ).toBeVisible({ timeout: 15_000 });
