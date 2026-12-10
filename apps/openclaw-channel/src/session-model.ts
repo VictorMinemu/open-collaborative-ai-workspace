@@ -12,6 +12,10 @@
  * the model or any prompt.
  */
 
+import type { CellSnapshot } from "./agent-channel-protocol.js";
+import { openClawAgentIdFor } from "./mention-mapper.js";
+import { cellModelNaming, resolveExtraModels, splitModelRef } from "./reconciler.js";
+
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_TIMEOUT_MS = 15_000;
 /** `agent:<agentId>:<rest>`; only an id of these characters is ever logged. */
@@ -95,4 +99,58 @@ export function createSessionModelPatcher(
       return { ok: true };
     },
   };
+}
+
+/**
+ * 07.24-26 (D-15, D-24): the OpenClaw ref a run of `openClawAgentId` may be switched to for the bot catalog `model`
+ * (`{provider kind, modelId}`, what the API sends), or null. Only the bot's own model or one of its snapshot
+ * `extraModelRefs` (which the API filtered with `isModelAllowed`), named as the reconciler names them (the renamed
+ * API-key OpenAI provider, a signed-in subscription's `openai/<model>`); never a model of another bot or the cell's.
+ */
+export function turnModelRef(
+  cell: Pick<CellSnapshot, "agents" | "providers" | "subscriptions" | "accountPool"> | undefined,
+  readySubscriptions: ReadonlySet<string>,
+  openClawAgentId: string,
+  model: SessionModel,
+): string | null {
+  const agent = cell?.agents.find((a) => openClawAgentIdFor(a.id) === openClawAgentId);
+  if (!cell || !agent || agent.status === "disabled") return null;
+  // The cell's provider id for the catalog's provider kind (`mock` is the cell's `fake`).
+  const providerId =
+    cell.providers.find((p) => p.kind === model.provider)?.id ??
+    cell.subscriptions?.find((s) => s.kind === model.provider)?.id ??
+    (agent.model.provider === model.provider ? agent.model.providerId : null);
+  if (!providerId) return null;
+  const apiRef = `${providerId}/${model.modelId}`;
+  if (apiRef !== agent.modelRef && !(agent.extraModelRefs ?? []).includes(apiRef)) return null;
+  const [resolved] = resolveExtraModels(
+    { extraModelRefs: [apiRef] },
+    cellModelNaming(cell),
+    readySubscriptions,
+  );
+  return resolved?.ref ?? null;
+}
+
+/**
+ * 07.24-26 (D-15, D-24): before a turn is dispatched, switch its session to the run's model. No model → nothing to do
+ * (`{ok: true}`, nothing looked up). Otherwise `refFor` names the model as OpenClaw does (null when it is not one of the
+ * agent's) and the patcher switches the session once; anything else (no ref, a malformed one, a lookup that throws, a
+ * refused patch) is `model_patch_failed`, and the caller must then not dispatch the turn on any model.
+ */
+export async function applyTurnModel(p: {
+  model: SessionModel | undefined;
+  sessionKey: string;
+  refFor: (model: SessionModel) => string | null | Promise<string | null>;
+  patcher: SessionModelPatcher;
+}): Promise<SessionModelPatchResult> {
+  if (!p.model) return { ok: true };
+  let ref: string | null;
+  try {
+    ref = await p.refFor(p.model);
+  } catch {
+    return REFUSED;
+  }
+  const parts = ref === null ? null : splitModelRef(ref);
+  if (!parts) return REFUSED;
+  return p.patcher.patch(p.sessionKey, { provider: parts.providerId, modelId: parts.modelId });
 }

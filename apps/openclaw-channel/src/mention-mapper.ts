@@ -260,6 +260,12 @@ export type MappedMention = {
    * name them. Absent = the sender.
    */
   requesterName?: string;
+  /**
+   * 07.24-26 (D-15, D-24): the bot catalog model (`{provider kind, modelId}`) an automation chose for this run. The port
+   * switches the run's own session to it before the turn, or fails the turn (`model_patch_failed`); never another
+   * model. Only automation runs carry it (`mapAutomationRun`); absent = the agent's model.
+   */
+  model?: { provider: string; modelId: string };
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -1205,6 +1211,8 @@ export function mapAutomationRun(event: AgentAutomationRunEvent, bot: CellAgent 
     contextBlocks: [...blocks, ...base.contextBlocks],
     // Outside content taints the run here; 07.7 (D-09): so does a turn the API delivered tainted.
     startsTainted: inbound !== null || base.startsTainted === true,
+    // 07.24-26 (D-15, D-24): the model the automation chose (sent only while MODEL_PER_AUTOMATION_ENABLED).
+    ...(rest.model ? { model: { provider: rest.model.provider, modelId: rest.model.modelId } } : {}),
   };
 }
 

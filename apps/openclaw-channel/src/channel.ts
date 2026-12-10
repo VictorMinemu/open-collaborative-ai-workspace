@@ -73,12 +73,22 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
   // 07.18 (D-02): the account pool in OpenClaw's auth store; 07.18-19 R2.2: the same store tells the API which Claude
   // pool tokens the provider refused.
   const poolDriver = createOpenClawPoolDriver({ runtime });
+  // Assigned once the bridge exists (below); the port and the plugin installer reach it only after that.
+  let bridgeRef: ReturnType<typeof createBridge> | undefined;
   const port = createOpenClawPort({
     runtime,
     accountId: account.accountId,
     cfg: ctx.cfg,
     log,
     poolDriver,
+    // 07.24-26 (D-15, D-24): a run whose model the last snapshot lacks (an automation saved since) gets one fresh
+    // snapshot, so the reconcile declares and allows that model before its session is switched (patcher: the default).
+    sessionModel: {
+      refresh: async () => {
+        if (!bridgeRef) throw new Error("bridge not ready");
+        await bridgeRef.refreshCell();
+      },
+    },
   });
   const poolHealth = createPoolHealthReporter({
     driver: poolDriver,
@@ -109,7 +119,6 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     log,
   });
   // Marketplace executor (D-14): approved installs only, behind OpenClaw's install gate (infra/openclaw/install-policy.mjs).
-  let bridgeRef: ReturnType<typeof createBridge> | undefined;
   const plugins = createPluginInstaller({
     client,
     snapshot: () => bridgeRef?.snapshot(),

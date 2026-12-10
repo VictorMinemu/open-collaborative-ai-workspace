@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { type APIRequestContext, type Browser, expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { chatsOf, messagesOf } from "../support/agent-section";
+import { waitRun } from "../support/automations";
 import { bothThemes, DUCKDUCKGO, openAgentSettings, openPersonalAgentChat } from "../support/bot-tools";
 import { ADMIN, shot } from "../tests/env";
 
@@ -22,6 +24,11 @@ import { ADMIN, shot } from "../tests/env";
  *      plugin's `callGatewayFromCli` client; the next turn answers the second model; a model outside the allowlist is
  *      refused by OpenClaw and the turn after it still answers the second model. Needs only a and b
  *      (`PROOF_GREP=' (a|b|m)\. '`); it resets the session to the default model at the end.
+ *   m2. (07.24-26, D-15/D-24 through the plugin) an automation runs on its chosen model: the admin adds a second fake
+ *      model to the catalog, Sam saves an automation on it (DM, a new chat each run, `[[echo-model]]`) and runs it now;
+ *      the plugin learns the model from a fresh snapshot, declares and allows it, switches the run's own session
+ *      before the turn, and the answer in the new chat reads that model. The bot's own model and its DM are untouched.
+ *      Needs a and b (`PROOF_GREP=' (a|b|m|m2)\. '`); it removes the automation and the model at the end.
  *
  * The model is the deterministic fake (`[[call <tool> <json>]]` directives); everything else is real.
  */
@@ -226,6 +233,11 @@ if (MODE === "allow") {
     }
   }
   out({ result, logs, openclawError, primaryAfter: primary() });
+} else if (MODE === "inspect") {
+  const policy = getJson("agents.entries." + AGENT + ".modelPolicy");
+  const provider = MODEL.slice(0, MODEL.indexOf("/"));
+  const declared = getJson("models.providers." + provider + ".models").map((m) => m.id);
+  out({ primary: primary(), allow: policy?.allow ?? null, declared });
 } else if (MODE === "reset") {
   const answer = await call("sessions.patch", { key: await dmSessionKey(), model: null });
   out({ ok: answer?.ok === true, model: answer?.resolved?.model ?? null });
@@ -328,6 +340,93 @@ test("m. a session's model switches through sessions.patch (D-24 spike)", async 
   // Back to the default, so the later steps run as before.
   expect(cellStep("reset").ok).toBe(true);
   expect(await servingModel(sam.page, "and after the reset? [[echo-model]] (m4)")).toBe("mock-1");
+  await sam.context.close();
+});
+
+/** Step m2's second model: one more model on the same fake, under another provider of the bot catalog. */
+const SECOND = {
+  provider: "openai-compatible",
+  modelId: "mock-2",
+  cellRef: "openai-compatible/mock-2",
+} as const;
+
+test("m2. an automation with a model runs on it through the real plugin (07.24-26, D-24)", async ({
+  browser,
+}) => {
+  test.setTimeout(2 * REAL);
+  expect(state.botId, "step b made Sam's bot").not.toBe("");
+  const admin = await apiAs(ADMIN);
+  const samApi = await apiAs(SAM);
+  let automationId = "";
+  try {
+    // The catalog gains a second model (the cell reaches the fake by its network alias).
+    const provider = await admin.post("/api/v1/model-providers", {
+      data: {
+        provider: SECOND.provider,
+        apiKey: "proof-key-not-secret",
+        baseUrl: "http://fake-model:18999/v1",
+        allowedModels: [SECOND.modelId],
+        enabled: true,
+      },
+    });
+    expect(provider.ok(), `add the second model: ${provider.status()} ${await provider.text()}`).toBe(true);
+
+    // Sam saves an automation on it: his DM, a new chat each run. Nothing tells the cell about the automation.
+    const before = new Set((await chatsOf(samApi, state.botId)).map((c) => c.id));
+    const created = await samApi.post("/api/v1/automations", {
+      data: {
+        name: "Which model [[echo-model]]",
+        agentId: state.botId,
+        instructions: "Answer with the model that serves you. [[echo-model]]",
+        trigger: { kind: "schedule", schedule: { cron: "0 8 * * *", timeZone: "Europe/Madrid" } },
+        target: { kind: "dm" },
+        dmDelivery: "new_chat",
+        maxRunsPerDay: 24,
+        model: { provider: SECOND.provider, modelId: SECOND.modelId },
+      },
+    });
+    expect(created.status(), `create the automation: ${await created.text()}`).toBe(201);
+    automationId = ((await created.json()) as { automation: { id: string } }).automation.id;
+
+    // Run now: the plugin refreshes the snapshot, allows the model, switches the run's session, then dispatches.
+    const run = await samApi.post(`/api/v1/automations/${automationId}/run`);
+    expect(run.status(), `run now: ${await run.text()}`).toBe(202);
+    const runId = ((await run.json()) as { runId: string }).runId;
+    const settled = await waitRun(
+      samApi,
+      automationId,
+      runId,
+      (r) => ["answered", "failed", "no_reply", "skipped"].includes(r.status),
+      REAL,
+    );
+    const fresh = (await chatsOf(samApi, state.botId)).filter((c) => !before.has(c.id));
+    expect(fresh, "the run opened one new chat").toHaveLength(1);
+    const replies = (await messagesOf(samApi, fresh[0]?.id ?? "")).filter((m) => m.authorKind === "agent");
+    const served = replies.map((m) => /model=(\S+)/u.exec(m.body)?.[1]).find((m) => m !== undefined) ?? "";
+    console.log(
+      `[proof] m2 run ${settled.status}: ${replies.map((m) => m.body.slice(0, 160)).join(" | ") || "(no reply)"}`,
+    );
+    expect(served, "the run's answer names the automation's model").toBe(SECOND.modelId);
+    expect(settled.status).toBe("answered");
+
+    // Inside the cell: the bot's allowlist is its own model and the automation's, the model is declared on its
+    // provider, and the bot's own model is still its primary (the switch was the run session's only).
+    const cell = cellStep("inspect", SECOND.cellRef);
+    expect([...((cell.allow as string[] | null) ?? [])].sort()).toEqual(
+      ["fake/mock-1", SECOND.cellRef].sort(),
+    );
+    expect(cell.declared).toContain(SECOND.modelId);
+    expect(cell.primary).toBe("fake/mock-1");
+  } finally {
+    if (automationId) await samApi.delete(`/api/v1/automations/${automationId}`).catch(() => undefined);
+    await admin.delete(`/api/v1/model-providers/${SECOND.provider}`).catch(() => undefined);
+    await samApi.dispose();
+    await admin.dispose();
+  }
+
+  // The DM still runs on the bot's own model.
+  const sam = await samInDm(browser);
+  expect(await servingModel(sam.page, "and the DM after the run? [[echo-model]] (m5)")).toBe("mock-1");
   await sam.context.close();
 });
 

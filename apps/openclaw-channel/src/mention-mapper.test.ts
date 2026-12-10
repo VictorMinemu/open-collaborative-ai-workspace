@@ -1273,6 +1273,15 @@ describe("mapAutomationRun (07.6 D-03, D-08, C-01): a run is a turn on its ancho
     expect(m.allowedTools).toEqual(["ocw_agent_card", "ocw_sandbox_exec"]);
   });
 
+  it("07.24-26 (D-15, D-24): a run with a model carries it to the port; without one the field is absent", () => {
+    const model = { provider: "anthropic", modelId: "claude-haiku-4-5" };
+    expect(mapAutomationRun(run({ model }), RUN_BOT).model).toEqual(model);
+    // What the API sends while MODEL_PER_AUTOMATION_ENABLED is off, or for an automation on the agent's model.
+    expect("model" in mapAutomationRun(run(), RUN_BOT)).toBe(false);
+    // Only a run switches models: a plain mention never does, whatever its event says.
+    expect("model" in mapMention(mention({ model }), BOT)).toBe(false);
+  });
+
   it("the automation name is sanitised (one line, no structural characters)", () => {
     const m = mapAutomationRun(run({}, { name: "Report <script>\n`x`" }), RUN_BOT);
     const order = m.contextBlocks.find((b) => b.type === "automation");

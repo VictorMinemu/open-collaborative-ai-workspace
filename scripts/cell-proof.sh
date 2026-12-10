@@ -17,6 +17,9 @@
 # read from the cell's secret file there, never from a command line). `[[echo-model]]` turns prove the serving model
 # before and after the patch; a model outside the bot's allowlist is refused by OpenClaw. The step ends by resetting
 # the session to the default model. Its verdict is recorded in .planning/phases/07.24-approvals-notices/07.24-05-SUMMARY.md.
+# Step m2 (07.24-26; needs a and b, `PROOF_GREP=' (a|b|m|m2)\. '`): an automation saved on a second catalog model runs
+# on it through the plugin itself (fresh snapshot, allowlist, `sessions.patch` before the turn); its verdict is recorded
+# in .planning/phases/07.24-approvals-notices/07.24-26-SUMMARY.md.
 #
 #   OCW_BUNDLED_PLUGINS=none OCW_E2E_API_HOST=0.0.0.0 OCW_E2E_CLAWHUB_URL=https://clawhub.ai \
 #     OCW_MOCK_MODEL_BASE_URL=http://fake-model:18999/v1 PROOF_BUILD=1 \
