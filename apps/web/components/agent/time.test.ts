@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { inPersonZone, noticeTime, snoozePresets, zoneCity, zonedInstant } from "./time";
+import {
+  calendarDayLabel,
+  inPersonZone,
+  localDateOf,
+  noticeTime,
+  snoozePresets,
+  zoneCity,
+  zonedInstant,
+} from "./time";
 
 /**
  * 07.24-06 Task 1 (D-07, D-18; UI-SPEC § 6.2, § 6.3, § 10.3): snooze presets and notice times are computed in the
@@ -190,5 +198,19 @@ describe("noticeTime", () => {
 
   it("falls back to UTC for a zone this browser does not know, instead of throwing", () => {
     expect(noticeTime(at("2026-12-10T09:42:00Z"), { timeZone: "Mars/Olympus_Mons", now })).toBe("09:42");
+  });
+});
+
+describe("calendarDayLabel and localDateOf (07.24-34)", () => {
+  it("words a local date with its weekday, and its year only when it is another year", () => {
+    expect(calendarDayLabel("2025-12-16", 2025)).toBe("Tue 16 Dec");
+    expect(calendarDayLabel("2026-02-03", 2025)).toBe("Tue 3 Feb 2026");
+    expect(calendarDayLabel("2026-01-30")).toBe("Fri 30 Jan");
+    expect(calendarDayLabel("not a date", 2025)).toBe("not a date");
+  });
+
+  it("reads an instant's local date in the given zone", () => {
+    expect(localDateOf(at("2025-12-10T23:30:00Z"), MADRID)).toBe("2025-12-11");
+    expect(localDateOf(at("2025-12-10T23:30:00Z"), NEW_YORK)).toBe("2025-12-10");
   });
 });

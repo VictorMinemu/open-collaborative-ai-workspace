@@ -25,11 +25,23 @@ import {
   scheduleToCron,
   yourTimeSuffix,
 } from "@/lib/automation-queries";
-import { DailyLimitWarning, dmDeliveryForSave, dmDeliveryOf } from "./automation-editor-sheet";
+import { ActionStep } from "./action-step";
+import {
+  createRequestOf,
+  DailyLimitWarning,
+  dmDeliveryForSave,
+  dmDeliveryOf,
+  editorSectionsOf,
+  triggerOf,
+  withBotKind,
+} from "./automation-editor-sheet";
+import { EndsOnField, endsOnError, lastRunDay } from "./ends-on-field";
+import { defaultOnce, OnceFields, onceError, onceErrors } from "./once-fields";
 import { RunHistory } from "./run-history";
 import { NextRuns } from "./schedule-builder";
 import { conversationOptionLabel, EMPTY_TARGET, TargetPicker } from "./target-picker";
 import { TriggerStep } from "./trigger-step";
+import { WhenKind } from "./when-kind";
 
 /**
  * The automations UI (07.6-15, AUTO-01, D-07, UI-SPEC Surface 2): the editor's presets ↔ cron, the words of schedules,
@@ -619,6 +631,16 @@ describe("refusals in words (UI-SPEC § Copy › API errors)", () => {
       "Only team leads and admins can create webhooks.",
     );
     expect(automationErrorText(err("something_new"), ctx)).toBe("Couldn't save the automation. Try again.");
+    // 07.24 (D-13, D-14, D-23, D-26).
+    expect(automationErrorText(err("once_too_soon"), ctx)).toBe("Pick a time at least 5 minutes from now.");
+    expect(automationErrorText(err("once_too_far"), ctx)).toBe("Pick a date within a year.");
+    expect(automationErrorText(err("ends_before_first_run"), ctx)).toBe("Pick a day after the first run.");
+    expect(automationErrorText(new ApiRequestError(409, "reminder_cap", "x", { max: 100 }), ctx)).toBe(
+      "You have 100 active reminders and tasks for Scout. Cancel one to add another.",
+    );
+    expect(automationErrorText(new ApiRequestError(409, "automation_ended", "x"), ctx)).toBe(
+      "This automation has ended. Create a new one.",
+    );
   });
 });
 
@@ -749,5 +771,448 @@ describe("RunHistory (UI-SPEC Surface 2 › Runs tab)", () => {
   it("a DM run opens the DM", () => {
     const dm = automation({ target: { kind: "dm", label: "Your DM with Scout" } });
     expect(runOpenHref(run(1), dm)).toBe(`/chat/dm/${CONV}?m=${runId(901)}`);
+  });
+});
+
+// ---------------------------------------------------------------- 07.24: Remind me, Once and Ends on
+
+describe("Remind me, Once and Ends on (07.24 D-13, D-14, D-16; UI-SPEC § 8.1, § 8.2)", () => {
+  const MADRID = "Europe/Madrid";
+  // Wednesday 10 December 2025, 11:41 in Madrid.
+  const NOW = new Date("2025-12-10T10:41:00Z");
+  const ONCE = { date: "2025-12-16", time: "09:00", timeZone: MADRID };
+  const form = {
+    triggerKind: "schedule" as const,
+    schedule: defaultSchedule(MADRID),
+    setTriggerKind: () => undefined,
+    setSchedule: () => undefined,
+    scheduleErrors: {},
+    preview: { state: "idle" as const },
+    disabled: false,
+  };
+
+  it("a reminder shows Action, Basics, When and its one line; never Deliver to, fan-out, people, Runs as or Limits", () => {
+    const reminder = editorSectionsOf({
+      action: "reminder",
+      personal: true,
+      triggerKind: "schedule",
+      whenKind: "once",
+      targetKind: "dm",
+    });
+    expect(reminder).toEqual(["action", "basics", "when", "reminder_line"]);
+    for (const hidden of ["deliver", "fan_out", "escalation", "run_as", "limits"] as const) {
+      expect(reminder).not.toContain(hidden);
+    }
+    expect(
+      editorSectionsOf({
+        action: "agent_turn",
+        personal: true,
+        triggerKind: "schedule",
+        whenKind: "once",
+        targetKind: "dm",
+      }),
+    ).toEqual(["action", "basics", "when", "deliver", "escalation", "run_as", "limits"]);
+  });
+
+  it("team bots never get the Action section (a reminder is a personal notice); their sections stay as before", () => {
+    for (const action of ["agent_turn", "reminder"] as const) {
+      expect(
+        editorSectionsOf({
+          action,
+          personal: false,
+          triggerKind: "schedule",
+          whenKind: "repeats",
+          targetKind: "channel",
+        }),
+      ).not.toContain("action");
+    }
+    expect(
+      editorSectionsOf({
+        action: "agent_turn",
+        personal: false,
+        triggerKind: "schedule",
+        whenKind: "repeats",
+        targetKind: "channel",
+      }),
+    ).toEqual(["basics", "when", "deliver", "fan_out", "escalation", "run_as", "limits"]);
+    // A digest (read-only for a manager) keeps its sections: no people to mention.
+    expect(
+      editorSectionsOf({
+        action: "digest",
+        personal: true,
+        triggerKind: "schedule",
+        whenKind: "repeats",
+        targetKind: "dm",
+      }),
+    ).toEqual(["basics", "when", "deliver", "run_as", "limits"]);
+  });
+
+  it("ActionStep: two native radio cards, Remind me and Have the agent do it, with the agent's name in the hints", () => {
+    const html = render(<ActionStep value="reminder" onChange={() => undefined} agentName="Nova" />);
+    const group = /<fieldset[^>]*data-testid="automation-action"[\s\S]*?<\/fieldset>/.exec(html)?.[0] ?? "";
+    expect(group).toContain("<legend");
+    expect([...group.matchAll(/data-value="([a-z_]+)"/g)].map((m) => m[1])).toEqual([
+      "reminder",
+      "agent_turn",
+    ]);
+    const card = (v: string) =>
+      new RegExp(`<label[^>]*data-value="${v}"[\\s\\S]*?</label>`).exec(group)?.[0] ?? "";
+    expect(text(card("reminder"))).toBe("Remind me A notice at the time you choose. Nova doesn't run.");
+    expect(text(card("agent_turn"))).toBe(
+      "Have the agent do it Nova follows your instructions at the time you choose.",
+    );
+    expect(card("reminder")).toMatch(/<input[^>]*checked/);
+    expect(card("reminder")).toContain("max-md:min-h-11");
+  });
+
+  it("ActionStep on an existing automation shows only its own card, read-only, with how to change it", () => {
+    const html = render(<ActionStep value="agent_turn" onChange={() => undefined} agentName="Nova" locked />);
+    expect([...html.matchAll(/data-value="([a-z_]+)"/g)].map((m) => m[1])).toEqual(["agent_turn"]);
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).toMatch(/<input[^>]*disabled/);
+    expect(text(html)).toContain("Create a new one to change this.");
+  });
+
+  it("a reminder's request: the note, a once trigger, the person's DM, and no instructions, target choice, fan-out, people or model", () => {
+    const body = createRequestOf({
+      name: "  Call the accountant ",
+      agentId: ID,
+      instructions: "should never travel",
+      action: "reminder",
+      reminderNote: "  Bring the invoices ",
+      trigger: triggerOf({
+        triggerKind: "schedule",
+        whenKind: "once",
+        once: ONCE,
+        schedule: defaultSchedule(MADRID),
+        endsOn: "",
+        mailbox: { vaultItemId: "", host: "", port: "", folder: "", pollIntervalMinutes: "" } as never,
+      }) as never,
+      target: { kind: "channel", conversationId: CONV },
+      maxRunsPerDay: 1,
+      inbound: null,
+      fromApprovalId: null,
+      fanOut: { enabled: true, perRun: 5, perDay: 20 } as never,
+      escalation: [{ kind: "user", id: ME }] as never,
+      personal: true,
+      dmDelivery: "new_chat",
+    });
+    expect(body).toStrictEqual({
+      name: "Call the accountant",
+      agentId: ID,
+      instructions: "",
+      actionKind: "reminder",
+      reminderNote: "Bring the invoices",
+      trigger: { kind: "schedule", schedule: { kind: "once", runAt: "2025-12-16T09:00", timeZone: MADRID } },
+      target: { kind: "dm" },
+      maxRunsPerDay: 1,
+    });
+    for (const key of ["fanOut", "escalation", "dmDelivery", "model", "inbound"])
+      expect(body).not.toHaveProperty(key);
+    // An empty note is not sent.
+    expect(
+      createRequestOf({
+        name: "Stretch",
+        agentId: ID,
+        instructions: "",
+        action: "reminder",
+        reminderNote: "   ",
+        trigger: {
+          kind: "schedule",
+          schedule: { kind: "once", runAt: "2025-12-16T09:00", timeZone: MADRID },
+        },
+        target: { kind: "dm" },
+        maxRunsPerDay: 1,
+        inbound: null,
+        fromApprovalId: null,
+        personal: true,
+        dmDelivery: "new_chat",
+      }),
+    ).not.toHaveProperty("reminderNote");
+  });
+
+  it("a team bot's untouched schedule form sends exactly the 07.23 body (Repeats, no end date, the bot's model)", () => {
+    const schedule = sched({ preset: "weekly", time: "17:00", days: [5] });
+    const trigger = triggerOf({
+      triggerKind: "schedule",
+      whenKind: "repeats",
+      schedule,
+      once: defaultOnce(MADRID, NOW),
+      endsOn: "",
+      mailbox: undefined as never,
+    });
+    const body = createRequestOf({
+      name: " Weekly sales report ",
+      agentId: ID,
+      instructions: " Summarise the week. ",
+      action: "agent_turn",
+      reminderNote: "",
+      trigger: trigger as never,
+      target: { kind: "channel", conversationId: CONV },
+      maxRunsPerDay: 24,
+      inbound: null,
+      fromApprovalId: null,
+      personal: false,
+      dmDelivery: "new_chat",
+    });
+    // The literal today's submit() builds (07.23), key for key: no kind, endsOn, model or actionKind.
+    expect(body).toStrictEqual({
+      name: "Weekly sales report",
+      agentId: ID,
+      instructions: "Summarise the week.",
+      trigger: { kind: "schedule", schedule: { cron: "0 17 * * 5", timeZone: "Europe/Madrid" } },
+      target: { kind: "channel", conversationId: CONV },
+      maxRunsPerDay: 24,
+    });
+    expect(JSON.stringify(body)).toBe(
+      JSON.stringify({
+        name: "Weekly sales report",
+        agentId: ID,
+        instructions: "Summarise the week.",
+        trigger: { kind: "schedule", schedule: { cron: "0 17 * * 5", timeZone: "Europe/Madrid" } },
+        target: { kind: "channel", conversationId: CONV },
+        maxRunsPerDay: 24,
+      }),
+    );
+  });
+
+  it("Repeats with an end date adds endsOn to the cron schedule, and only then", () => {
+    const base = {
+      triggerKind: "schedule" as const,
+      whenKind: "repeats" as const,
+      schedule: sched({ preset: "weekdays", time: "08:00" }),
+      once: ONCE,
+      mailbox: undefined as never,
+    };
+    expect(triggerOf({ ...base, endsOn: "2025-12-31" })).toStrictEqual({
+      kind: "schedule",
+      schedule: { cron: "0 8 * * 1-5", timeZone: MADRID, endsOn: "2025-12-31" },
+    });
+    expect(triggerOf({ ...base, endsOn: "" })).toStrictEqual({
+      kind: "schedule",
+      schedule: { cron: "0 8 * * 1-5", timeZone: MADRID },
+    });
+  });
+
+  it("a personal agent's task keeps its delivery choice and adds no action kind", () => {
+    const body = createRequestOf({
+      name: "Morning summary",
+      agentId: ID,
+      instructions: "Summarise my day.",
+      action: "agent_turn",
+      reminderNote: "",
+      trigger: { kind: "schedule", schedule: { kind: "once", runAt: "2025-12-16T09:00", timeZone: MADRID } },
+      target: { kind: "dm" },
+      maxRunsPerDay: 1,
+      inbound: null,
+      fromApprovalId: null,
+      personal: true,
+      dmDelivery: "new_chat",
+    });
+    expect(body).toStrictEqual({
+      name: "Morning summary",
+      agentId: ID,
+      instructions: "Summarise my day.",
+      trigger: { kind: "schedule", schedule: { kind: "once", runAt: "2025-12-16T09:00", timeZone: MADRID } },
+      target: { kind: "dm" },
+      maxRunsPerDay: 1,
+      dmDelivery: "new_chat",
+    });
+  });
+
+  it("withBotKind: a personal agent delivers to the person's DM; a team bot never reminds and never targets a DM", () => {
+    const dm = { ...EMPTY_TARGET, kind: "dm" as const };
+    const channel = { ...EMPTY_TARGET, kind: "channel" as const, conversationId: CONV };
+    const v = { action: "reminder" as const, target: dm };
+    expect(withBotKind(v, { personal: true })).toBe(v);
+    expect(
+      withBotKind({ action: "agent_turn" as const, target: channel }, { personal: true }).target,
+    ).toEqual(dm);
+    expect(withBotKind(v, { personal: false })).toEqual({ action: "agent_turn", target: EMPTY_TARGET });
+    const team = { action: "agent_turn" as const, target: channel };
+    expect(withBotKind(team, { personal: false })).toBe(team);
+  });
+
+  it("WhenKind: Once and Repeats as a segmented native radio group", () => {
+    const html = render(<WhenKind value="once" onChange={() => undefined} />);
+    expect(html).toContain('data-testid="when-kind"');
+    expect([...html.matchAll(/data-value="([a-z_]+)"/g)].map((m) => m[1])).toEqual(["once", "repeats"]);
+    expect(html).toMatch(/<input[^>]*value="once"[^>]*checked|<input[^>]*checked[^>]*value="once"/);
+    expect(html).toContain("max-md:h-11");
+    expect(text(html)).toContain("Once");
+    expect(text(html)).toContain("Repeats");
+  });
+
+  it("OnceFields: date, time and zone, with the sentence of when it runs (a reminder reminds you)", () => {
+    const html = render(<OnceFields value={ONCE} onChange={() => undefined} errors={{}} now={NOW} />);
+    expect(html).toContain('data-testid="once-fields"');
+    expect(html).toMatch(
+      /<input[^>]*type="date"[^>]*data-testid="once-date"|data-testid="once-date"[^>]*type="date"/,
+    );
+    expect(html).toMatch(
+      /<input[^>]*type="time"[^>]*data-testid="once-time"|data-testid="once-time"[^>]*type="time"/,
+    );
+    expect(html).toContain('data-testid="once-zone"');
+    const preview = /data-testid="once-preview"[^>]*>([^<]*)</.exec(html)?.[1];
+    expect(preview).toBe("Runs once on Tue 16 Dec at 09:00.");
+    const reminder = render(
+      <OnceFields value={ONCE} onChange={() => undefined} errors={{}} now={NOW} reminder />,
+    );
+    expect(/data-testid="once-preview"[^>]*>([^<]*)</.exec(reminder)?.[1]).toBe(
+      "Reminds you once on Tue 16 Dec at 09:00.",
+    );
+    // Another year says which.
+    const later = render(
+      <OnceFields value={{ ...ONCE, date: "2026-02-03" }} onChange={() => undefined} errors={{}} now={NOW} />,
+    );
+    expect(/data-testid="once-preview"[^>]*>([^<]*)</.exec(later)?.[1]).toBe(
+      "Runs once on Tue 3 Feb 2026 at 09:00.",
+    );
+    // A field error is announced where it belongs.
+    const bad = render(
+      <OnceFields
+        value={ONCE}
+        onChange={() => undefined}
+        errors={{ time: "Pick a time at least 5 minutes from now." }}
+        now={NOW}
+      />,
+    );
+    expect(bad).toMatch(/role="alert"[^>]*>Pick a time at least 5 minutes from now\./);
+  });
+
+  it("onceError: at least 5 minutes ahead and within a year, read in the chosen zone", () => {
+    // 11:41 in Madrid now.
+    expect(onceError("2025-12-10", "11:45", MADRID, NOW)).toBe("Pick a time at least 5 minutes from now.");
+    expect(onceError("2025-12-09", "09:00", MADRID, NOW)).toBe("Pick a time at least 5 minutes from now.");
+    expect(onceError("2025-12-10", "11:46", MADRID, NOW)).toBeNull();
+    expect(onceError("2026-12-11", "11:41", MADRID, NOW)).toBe("Pick a date within a year.");
+    expect(onceError("2026-12-10", "11:41", MADRID, NOW)).toBeNull();
+    // 11:45 in New York is hours ahead of 11:41 in Madrid.
+    expect(onceError("2025-12-10", "11:45", "America/New_York", NOW)).toBeNull();
+  });
+
+  it("onceErrors: each problem under its own field", () => {
+    expect(onceErrors({ date: "", time: "09:00", timeZone: MADRID }, NOW)).toEqual({ date: "Pick a date" });
+    expect(onceErrors({ date: "2025-12-16", time: "", timeZone: MADRID }, NOW)).toEqual({
+      time: "Enter a time",
+    });
+    expect(onceErrors({ ...ONCE, timeZone: "Mars/Olympus" }, NOW)).toEqual({
+      timeZone: "Pick a time zone from the list",
+    });
+    expect(onceErrors({ date: "2025-12-10", time: "11:45", timeZone: MADRID }, NOW)).toEqual({
+      time: "Pick a time at least 5 minutes from now.",
+    });
+    expect(onceErrors({ date: "2027-01-10", time: "09:00", timeZone: MADRID }, NOW)).toEqual({
+      date: "Pick a date within a year.",
+    });
+    expect(onceErrors(ONCE, NOW)).toEqual({});
+  });
+
+  it("a new Once starts tomorrow at 09:00 in the person's zone", () => {
+    expect(defaultOnce(MADRID, NOW)).toEqual({ date: "2025-12-11", time: "09:00", timeZone: MADRID });
+    // 00:30 on the 11th in Madrid is still the 10th in UTC: tomorrow is the 12th there.
+    expect(defaultOnce(MADRID, new Date("2025-12-10T23:30:00Z"))).toEqual({
+      date: "2025-12-12",
+      time: "09:00",
+      timeZone: MADRID,
+    });
+  });
+
+  it("EndsOnField: optional, with its hint, Clear when set and the day of the last run", () => {
+    const empty = render(<EndsOnField value="" onChange={() => undefined} lastRun={null} now={NOW} />);
+    expect(empty).toContain('data-testid="ends-on"');
+    expect(empty).toMatch(/<input[^>]*type="date"/);
+    expect(text(empty)).toContain("Ends on (optional)");
+    expect(text(empty)).toContain("The last run is on or before this day.");
+    expect(empty).not.toContain('data-testid="ends-on-clear"');
+    expect(empty).not.toContain("Last run on");
+    const set = render(
+      <EndsOnField value="2026-02-03" onChange={() => undefined} lastRun="2026-01-30" now={NOW} />,
+    );
+    expect(set).toContain('data-testid="ends-on-clear"');
+    expect(text(set)).toContain("Last run on Fri 30 Jan 2026.");
+    const bad = render(
+      <EndsOnField
+        value="2025-12-01"
+        onChange={() => undefined}
+        lastRun={null}
+        now={NOW}
+        error="Pick a day after the first run."
+      />,
+    );
+    expect(bad).toMatch(/role="alert"[^>]*>Pick a day after the first run\./);
+  });
+
+  it("endsOnError: the end day may be the first run's day, never before it", () => {
+    expect(endsOnError("2025-12-09", "2025-12-12")).toBe("Pick a day after the first run.");
+    expect(endsOnError("2025-12-12", "2025-12-12")).toBeNull();
+    expect(endsOnError("2026-01-31", "2025-12-12")).toBeNull();
+    expect(endsOnError("", "2025-12-12")).toBeNull();
+  });
+
+  it("lastRunDay: the last day on or before the end date the preset runs on", () => {
+    expect(lastRunDay(sched({ preset: "weekly", days: [5] }), "2026-02-03")).toBe("2026-01-30");
+    expect(lastRunDay(sched({ preset: "weekdays" }), "2026-02-01")).toBe("2026-01-30");
+    expect(lastRunDay(sched({ preset: "daily" }), "2026-02-01")).toBe("2026-02-01");
+    expect(lastRunDay(sched({ preset: "hourly" }), "2026-02-01")).toBe("2026-02-01");
+    expect(lastRunDay(sched({ preset: "monthly", monthDay: "3" }), "2026-02-02")).toBe("2026-01-03");
+    expect(lastRunDay(sched({ preset: "monthly", monthDay: "L" }), "2026-02-27")).toBe("2026-01-31");
+    expect(lastRunDay(sched({ preset: "custom", cron: "0 9 * * 1" }), "2026-02-01")).toBeNull();
+  });
+
+  it("TriggerStep: When kind under the Schedule card; Once shows its fields, Repeats the builder and Ends on", () => {
+    const once = render(
+      <TriggerStep
+        form={{ ...form, whenKind: "once", once: ONCE, setWhenKind: () => undefined, now: NOW }}
+        canWebhook
+        lastSave={null}
+        mode="new"
+      />,
+    );
+    expect(once).toContain('data-testid="when-kind"');
+    expect(once).toContain('data-testid="once-fields"');
+    expect(once).not.toContain('data-testid="schedule-builder"');
+    expect(once).not.toContain('data-testid="ends-on"');
+    const repeats = render(
+      <TriggerStep
+        form={{
+          ...form,
+          whenKind: "repeats",
+          once: ONCE,
+          setWhenKind: () => undefined,
+          endsOn: "",
+          now: NOW,
+        }}
+        canWebhook
+        lastSave={null}
+        mode="new"
+      />,
+    );
+    expect(repeats).toContain('data-testid="schedule-builder"');
+    expect(repeats).toContain('data-testid="ends-on"');
+    expect(repeats).not.toContain('data-testid="once-fields"');
+  });
+
+  it("TriggerStep for a reminder offers only the schedule kinds: no Webhook or Mail cards", () => {
+    const html = render(
+      <TriggerStep
+        form={{
+          ...form,
+          whenKind: "once",
+          once: ONCE,
+          setWhenKind: () => undefined,
+          reminder: true,
+          now: NOW,
+        }}
+        canWebhook
+        lastSave={null}
+        mode="new"
+      />,
+    );
+    expect(html).not.toContain('data-testid="trigger-kind-webhook"');
+    expect(html).not.toContain('data-testid="trigger-kind-mail"');
+    expect(/data-testid="once-preview"[^>]*>([^<]*)</.exec(html)?.[1]).toBe(
+      "Reminds you once on Tue 16 Dec at 09:00.",
+    );
   });
 });

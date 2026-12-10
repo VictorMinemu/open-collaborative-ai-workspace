@@ -194,3 +194,27 @@ export function noticeTime(
   if (daysAgo > 1 && daysAgo <= 7) return formatter(zone, "weekday").format(instant);
   return formatter(zone, at.year === today.year ? "dayMonth" : "dayMonthYear").format(instant);
 }
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+const LOCAL_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * A local calendar date (`YYYY-MM-DD`) in words (UI-SPEC § 7.3, § 8.2): "Tue 16 Dec", with the year when it is not
+ * `currentYear` ("Tue 3 Feb 2026"). The date is already local to some zone, so no zone is involved. Anything that is not
+ * a `YYYY-MM-DD` comes back as given.
+ */
+export function calendarDayLabel(date: string, currentYear?: number): string {
+  const m = LOCAL_DATE_RE.exec(date);
+  if (!m) return date;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  const label = `${WEEKDAYS[weekday]} ${day} ${MONTHS[month - 1] ?? ""}`;
+  return currentYear === undefined || currentYear === year ? label : `${label} ${year}`;
+}
+
+/** The local calendar date (`YYYY-MM-DD`) of `instant` in `timeZone`. */
+export function localDateOf(instant: Date, timeZone: string): string {
+  const p = inPersonZone(instant, timeZone);
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
+}
