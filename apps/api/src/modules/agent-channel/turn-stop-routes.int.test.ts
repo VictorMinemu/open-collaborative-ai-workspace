@@ -336,6 +336,11 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     }),
     expected: UNKNOWN,
   },
+  // 07.24-08: a stopped turn asks nobody (no question, no card).
+  "POST /questions": {
+    body: (t) => ({ ...turn(t), question: "Which plan?", options: ["Basic", "Pro"] }),
+    expected: UNKNOWN,
+  },
 
   // ---------------------------------------------------------------- long tasks
   "POST /tasks/start": { body: (t) => ({ ...turn(t), goal: "Read the knowledge pack" }), expected: UNKNOWN },
