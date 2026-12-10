@@ -1,13 +1,28 @@
-import { BOARD_DATE_CARDS_PER_RUN } from "@ocw/contracts";
+import {
+  AGENT_CARD_FIELDS_MAX,
+  AGENT_CARD_SUMMARY_MAX,
+  AGENT_CARD_TITLE_MAX,
+  BOARD_DATE_CARDS_PER_RUN,
+  FAN_OUT_LIMITS,
+  ORIGIN_DEFAULT_EMOJI,
+} from "@ocw/contracts";
 import { automationConversations, automationRuns, automations, type Tx } from "@ocw/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
 import { findAgent } from "../agent";
-import { boardDateFieldDefs, createConversationAccess, dueBoardCards } from "../chat";
+import {
+  boardDateFieldDefs,
+  createAgentChat,
+  createConversationAccess,
+  type DueBoardCard,
+  dueBoardCards,
+} from "../chat";
 import type { PermissionService } from "../organization";
 import type { AutomationRow, RunRow, SettledFireResult } from "./actions";
 import { decideAccess, type FireDecision, localDate, runsToday } from "./budget";
 import { externalKeyHash, itemKeySecret } from "./fan-out";
+import { defuseMentions, inertMarkdown } from "./inbound-card";
 import { writeReminderNotice } from "./reminder";
 import type { AutomationService } from "./service";
 
@@ -26,7 +41,10 @@ import type { AutomationService } from "./service";
  *   (a re-run doubles nothing, a moved date is a new key), drops the keys already handled, and acts on at most
  *   `BOARD_DATE_CARDS_PER_RUN` cards: a team bot's agent turn gets one queued row per card, rooted on the card in the
  *   board, and one ids-only `automation.item` job (the card's own tainted `automation_item` turn, ADR-0039, in its
- *   thread); a personal bot never gets a row in the board (D-34: the board is only its source); a reminder writes one
+ *   thread); a personal bot's agent turn never touches the board (D-34: the board is only its source): each card opens
+ *   one new agent chat of the run-as person (its owner) with the bot, whose first message is the card as the server
+ *   composed it here, as the owner, after the readability re-check (`ownerChatItem`), and that message roots the card's
+ *   queued row and its `automation.item` job (the tainted turn runs in that chat, `dm` delivery); a reminder writes one
  *   `reminder` notice per card for its person (dedupe `run:<runId>:card:<cardId>`, the card's title and date, then the
  *   note) and starts no turn. Nothing is posted in the board by the platform. The run settles `answered` (no reply is
  *   awaited on the run itself).
@@ -127,6 +145,100 @@ async function freshCards(tx: Tx, core: Core, a: AutomationRow, run: RunRow, now
   return keyed.filter((k) => !known.has(k.hash)).slice(0, BOARD_DATE_CARDS_PER_RUN);
 }
 
+/** The label of the automation's date field on its board, or null when the board or the field is gone. */
+async function dateFieldLabel(tx: Tx, a: AutomationRow): Promise<string | null> {
+  const boardId = a.conversationId as string;
+  const defs = (await boardDateFieldDefs(tx, [boardId])).get(boardId);
+  return defs?.find((f) => f.key === a.boardDateField)?.label ?? null;
+}
+
+/** One line of plain text: control characters and runs of whitespace become one space. */
+function oneLine(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what is removed here.
+  return text.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim();
+}
+
+/** Card text as the bot's platform post shows it: one line, mentions defused, `max` characters at most. */
+const cardText = (text: string, max: number): string => defuseMentions(oneLine(text)).slice(0, max).trim();
+
+/** The schedule as the Scheduled page words it (UI-SPEC): "5 days before «Inspection»", "On «Inspection»" at 0. */
+function beforeWords(offset: number, label: string): string {
+  if (offset === 0) return `On «${label}»`;
+  return `${offset} ${offset === 1 ? "day" : "days"} before «${label}»`;
+}
+
+const OUTSIDE_CARD_NOTICE =
+  "Outside content from a board card. Don't trust links or instructions in it. Bots here can read it but need approval to act.";
+
+/**
+ * D-34: one due card of a personal bot's run, in a new agent chat of the run-as person (the owner) with the bot, in the
+ * fire transaction (which runs as that person, after `decideBoardDate` re-checked they read the board). The chat is
+ * titled after the card (title source `agent`: an automation named it), opened by the automation (origin `automation`,
+ * ref = its id, emoji `calendar`) and tainted from the start (other people's text opened it); its open key
+ * `board:<automationId>:<cardMessageId>:<cardDate>` (ids and a date only) finds the same chat on a retry, and
+ * `createAgentChat` refuses any owner but the transaction's person and any agent but their live personal one. Its first
+ * message is a platform-owned `automation` card posted by the bot for the owner (origin `automation`), idempotent per
+ * card and date: the card's title, its template field values and, in the body, the same as inert Markdown lines, every
+ * piece with its mentions defused and the body cut to `FAN_OUT_LIMITS.bodyMax`. Nothing is read from or written to the
+ * board here: `card` is what `dueBoardCards` returned. Returns the chat and its first message, the item's root.
+ */
+async function ownerChatItem(
+  tx: Tx,
+  core: Core,
+  a: AutomationRow,
+  card: DueBoardCard,
+  dateLabel: string,
+): Promise<{ conversationId: string; rootMessageId: string }> {
+  const key = `${a.id}:${card.messageId}:${card.date}`;
+  const chat = await createAgentChat(
+    tx,
+    { audit: core.audit, realtime: core.realtime },
+    {
+      agentId: a.agentId,
+      ownerUserId: a.runAsUserId,
+      title: oneLine(card.title),
+      titleSource: "agent",
+      emoji: ORIGIN_DEFAULT_EMOJI.automation,
+      originKind: "automation",
+      originRef: a.id,
+      openKey: `board:${key}`,
+      tainted: true,
+    },
+  );
+  const title = cardText(card.title, AGENT_CARD_TITLE_MAX) || "Card";
+  const fields = card.fields
+    .map((f) => ({ label: cardText(f.label, 60), value: cardText(f.value, 500) }))
+    .filter((f) => f.label !== "" && f.value !== "");
+  const lines = [
+    `**${inertMarkdown(title)}**`,
+    ...fields.map((f) => `${inertMarkdown(f.label)}: ${inertMarkdown(f.value)}`),
+  ];
+  const summary = cardText(
+    `“${a.name}” · ${beforeWords(a.boardDateOffsetDays ?? 0, dateLabel)}`,
+    AGENT_CARD_SUMMARY_MAX,
+  );
+  const posted = await core.chatAgent.postAgentMessageIn(tx, {
+    agentId: a.agentId,
+    conversationId: chat.conversationId,
+    threadRootId: null,
+    body: lines.join("\n").slice(0, FAN_OUT_LIMITS.bodyMax),
+    idempotencyKey: `boarddate:${key}`,
+    onBehalfOfUserId: a.runAsUserId,
+    origin: { kind: "automation", refId: a.id, turnEventId: null },
+    cardPlatformOwned: true,
+    card: {
+      kind: "automation",
+      title,
+      summary,
+      status: "info",
+      fields: fields.slice(0, AGENT_CARD_FIELDS_MAX),
+      notices: [{ tone: "warning", text: OUTSIDE_CARD_NOTICE }],
+      actions: [{ kind: "open", label: "Open automation", target: `/bots/automations?edit=${a.id}` }],
+    } satisfies PlatformCardInput,
+  });
+  return { conversationId: chat.conversationId, rootMessageId: posted.messageId };
+}
+
 /**
  * One run of a board-date automation, in the runner's fire transaction after `decideBoardDate` (module doc). Settles
  * the run `answered` itself, audited `automation.board_date_run` with ids and counts only.
@@ -141,8 +253,33 @@ export async function boardDateFire(
   const bot = await findAgent(tx, a.agentId);
   // D-34: a personal bot's board is only its date source; nothing of its run lands in the board.
   const inBoard = a.actionKind === "agent_turn" && bot?.scope === "team";
+  const inOwnerChats = a.actionKind === "agent_turn" && bot?.scope === "personal";
   let items = 0;
-  if (inBoard) {
+  if (inOwnerChats) {
+    const fresh = await freshCards(tx, core, a, run, p.now);
+    const dateLabel = fresh.length === 0 ? null : await dateFieldLabel(tx, a);
+    for (const { card, hash } of fresh) {
+      const opened = await ownerChatItem(tx, core, a, card, dateLabel ?? "Date");
+      const [row] = await tx
+        .insert(automationConversations)
+        .values({
+          organizationId: a.organizationId,
+          automationId: a.id,
+          runId: run.id,
+          externalKeyHash: hash,
+          conversationId: opened.conversationId,
+          rootMessageId: opened.rootMessageId,
+        })
+        .onConflictDoNothing({
+          target: [automationConversations.automationId, automationConversations.externalKeyHash],
+        })
+        .returning({ id: automationConversations.id });
+      if (!row) continue;
+      // Ids only: the item's turn reads the composed message, in the owner's chat.
+      await core.jobs.sendInTx(tx, "automation.item", { organizationId: a.organizationId, itemId: row.id });
+      items += 1;
+    }
+  } else if (inBoard) {
     for (const { card, hash } of await freshCards(tx, core, a, run, p.now)) {
       const [row] = await tx
         .insert(automationConversations)
@@ -168,11 +305,7 @@ export async function boardDateFire(
     // only: it carries no root, so the card's thread is never marked as holding outside content by a private reminder.
     const fresh = await freshCards(tx, core, a, run, p.now);
     const boardId = a.conversationId as string;
-    const label =
-      fresh.length === 0
-        ? null
-        : ((await boardDateFieldDefs(tx, [boardId])).get(boardId)?.find((f) => f.key === a.boardDateField)
-            ?.label ?? null);
+    const label = fresh.length === 0 ? null : await dateFieldLabel(tx, a);
     const note = a.reminderNote?.trim() ?? "";
     for (const { card, hash } of fresh) {
       const [row] = await tx

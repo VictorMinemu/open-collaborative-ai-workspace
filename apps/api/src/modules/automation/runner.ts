@@ -453,6 +453,15 @@ export async function fireRun(
         : await decideFire(tx, deps.perms, a, run, now);
       if (!decision.ok) {
         await settleRun(core, tx, a, run, { status: "skipped", reason: decision.reason }, now);
+        // 07.24 (D-06, D-34): a date run that could not read its board (the person lost it) read nothing from it and
+        // tells the person it runs as, once per run.
+        if (boardDate && decision.reason === "board_not_readable") {
+          await writeAutomationNotice(tx, core, a, {
+            kind: "automation.run_failed",
+            dedupeKey: `run:${run.id}:failed`,
+            runId: run.id,
+          });
+        }
         return null;
       }
       // 07.24 (D-15; T-0724-17-E): the automation's own model, re-checked as the run-as person at every fire. A model the
