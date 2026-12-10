@@ -6,17 +6,24 @@ import {
   type InboxPointer,
   type InboxWhere,
   isAgentCardRoute,
+  type ToolCallApprovalView,
   type WorkZoneProposalView,
 } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Check } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ApiRequestError } from "@/lib/api";
-import { approvalKeys } from "@/lib/approval-queries";
+import { Dialog } from "@/components/ui/dialog";
+import { ApiRequestError, api } from "@/lib/api";
+import { approvalKeys, useDecideApproval } from "@/lib/approval-queries";
 import { inboxKeys } from "@/lib/inbox-queries";
 import { ApprovalItem } from "./approval-item";
 import {
+  type CopyContext,
+  confirmCopyOf,
   DecisionButtons,
+  DecisionConfirmView,
+  type DecisionConfirmViewProps,
   decisionLabelsOf,
   ItemOutcome,
   inboxDecisionTarget,
@@ -506,5 +513,187 @@ describe("Item outcomes: a lost race, an expiry, a change, a revoked right, offl
     expect(approvalsPageReducer(s, { type: "outcome", outcome: "not_yours", ...after }).status).toBe(
       "You can't decide this anymore.",
     );
+  });
+});
+
+// ---------------------------------------------------------------- 07.24-27: confirmations with the exact values (U-2)
+
+const toolView: ToolCallApprovalView = {
+  type: "tool_call",
+  title: "Send an email to compras@acme.example with the Q1 report",
+  tool: "m1a2b3c4d__send_email",
+  source: { kind: "connector", name: "Gmail", account: "requester", keyName: null },
+  target: null,
+  preview: [{ key: "to", label: "To", value: "compras@acme.example" }],
+  truncated: false,
+  argumentsJson: '{\n  "to": "compras@acme.example"\n}',
+  argumentsBytes: 33,
+  notices: { hiddenCharacters: false, maskedSecret: false },
+  tainted: false,
+  agent: { id: AGENT, displayName: "Nova" },
+  requestedFor: { id: id(900), displayName: "Sam Lee" },
+  approverLabel: "Waiting for a lead of Sales",
+  policy: null,
+  audience: {
+    origin: { kind: "dm", name: null },
+    conversationReaders: 1,
+    detailReaders: 2,
+    messageRoute: null,
+  },
+  useBy: null,
+  usedAt: null,
+};
+
+const copyCtx = (summary: ApprovalSummary, detail: ApprovalDetail | null = null): CopyContext => ({
+  approval: summary,
+  detail,
+  agent: "Nova",
+  meId: id(901),
+});
+
+function confirmView(p: Partial<DecisionConfirmViewProps> = {}): string {
+  const summary = (toolCall(1) as Extract<InboxItem, { type: "approval" }>).approval;
+  const copy = confirmCopyOf(copyCtx(summary, { ...summary, view: toolView }));
+  const props: DecisionConfirmViewProps = {
+    outcome: "approved",
+    copy: copy.approved,
+    agent: "Nova",
+    approveIcon: Check,
+    gate: { state: "ready" },
+    values: { json: toolView.argumentsJson, bytes: toolView.argumentsBytes },
+    failedText: "Couldn't load the values. Open it to review.",
+    openHref: `/approvals/${id(1)}`,
+    block: null,
+    note: "",
+    onNote: () => {},
+    noteId: "n",
+    busy: false,
+    onCancel: () => {},
+    onConfirm: () => {},
+    ...p,
+  };
+  return renderToStaticMarkup(
+    <Dialog open>
+      <DecisionConfirmView {...props} />
+    </Dialog>,
+  );
+}
+
+const submitOf = (html: string) => tagOf(html, "approval-item-confirm-submit");
+const isDisabled = (tag: string) => /\sdisabled=""/.test(tag);
+
+describe("Confirmations show the card's copy and the exact values (07.24-27, U-2)", () => {
+  it("approving a tool call shows the values Nova will send, and Approve only once they are shown", () => {
+    const out = confirmView();
+    expect(out).toContain("Approve this action?");
+    expect(out).toContain(
+      "Nova can run send_email once, with exactly these values, within 15 minutes. It runs with Sam Lee&#x27;s account.",
+    );
+    const region = tagOf(out, "approval-item-values");
+    expect(region).toContain('role="region"');
+    expect(region).toContain('aria-label="Values Nova will send"');
+    expect(region).toContain("max-h-64 overflow-auto rounded-lg bg-muted/50");
+    expect(out).toContain('data-testid="arguments-view"');
+    expect(out).toContain("compras@acme.example");
+    expect(isDisabled(submitOf(out))).toBe(false);
+    expect(out).toContain("Note (optional)");
+  });
+
+  it("while the values load Approve is disabled under a skeleton; a failed load offers Open instead", () => {
+    const loading = confirmView({ gate: { state: "loading" }, values: null });
+    expect(loading).toMatch(/data-slot="skeleton"[^>]*class="[^"]*h-24/);
+    expect(loading).not.toContain("approval-item-values");
+    expect(isDisabled(submitOf(loading))).toBe(true);
+
+    const failed = confirmView({ gate: { state: "failed" }, values: null });
+    expect(failed).toContain("Couldn&#x27;t load the values. Open it to review.");
+    expect(tagOf(failed, "approval-item-open")).toContain(`href="/approvals/${id(1)}"`);
+    expect(isDisabled(submitOf(failed))).toBe(true);
+
+    const changed = confirmView({ gate: { state: "changed" }, values: null });
+    expect(changed).toContain("This request changed. Open it to review again.");
+    expect(isDisabled(submitOf(changed))).toBe(true);
+  });
+
+  it("each kind asks exactly what its card asks, with a note where the card has one", () => {
+    const tool = confirmCopyOf(copyCtx((toolCall(1) as Extract<InboxItem, { type: "approval" }>).approval));
+    expect(tool.denied).toMatchObject({ title: "Deny this action?", confirm: "Deny", note: true });
+    expect(tool.denied.body).toBe("Nova won't run it. The person who asked sees that you denied it.");
+
+    const memory = confirmCopyOf(copyCtx(approval(2)));
+    expect(memory.approved).toMatchObject({
+      title: "Approve and apply?",
+      confirm: "Approve and apply",
+      note: true,
+    });
+    expect(memory.approved.body).toBe(
+      "“Append to clients/acme-2.md” is saved to your private memory with Nova.",
+    );
+    expect(memory.denied).toMatchObject({ title: "Deny this proposal?", confirm: "Deny", note: true });
+
+    const auto = confirmCopyOf(
+      copyCtx(
+        approval(3, {
+          kind: "automation.create",
+          headline: { title: "Automation “Weekly digest”", context: null, requester: "Nova", tags: [] },
+        }),
+      ),
+    );
+    expect(auto.approved).toMatchObject({
+      title: "Create “Weekly digest”?",
+      confirm: "Create automation",
+      note: false,
+    });
+    expect(auto.denied).toMatchObject({ title: "Discard “Weekly digest”?", confirm: "Discard", note: false });
+    expect(auto.denied.body).toBe("Nothing is created. Nova is told you discarded it.");
+
+    const wz = workZone(4, null);
+    const wzSummary = (wz.entry as Extract<InboxItem, { type: "approval" }>).approval;
+    const start = confirmCopyOf(copyCtx(wzSummary));
+    expect(start.approved).toMatchObject({
+      title: "Start this session?",
+      confirm: "Start session",
+      note: false,
+    });
+    expect(start.denied).toMatchObject({ title: "Dismiss this proposal?", confirm: "Dismiss", note: true });
+
+    // A deny dialog with a note: labelled, bounded, its placeholder the card's.
+    const deny = confirmView({ outcome: "denied", copy: tool.denied, gate: null, values: null });
+    expect(deny).toContain("Deny this action?");
+    expect(deny).toMatch(/<label[^>]*for="n"[^>]*>Note \(optional\)<\/label>/);
+    expect(tagOf(deny, "approval-item-note-input")).toContain('maxLength="280"');
+    expect(tagOf(deny, "approval-item-note-input")).toContain('placeholder="Tell them why"');
+    expect(deny).not.toContain("approval-item-values");
+    expect(isDisabled(submitOf(deny))).toBe(false);
+
+    // No note where the card has none.
+    expect(confirmView({ outcome: "approved", copy: auto.approved, gate: null, values: null })).not.toContain(
+      "Note (optional)",
+    );
+  });
+
+  it("useDecideApproval refreshes the viewer's inbox after every decision, failed ones included", async () => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    const hook: { decide: ReturnType<typeof useDecideApproval> | null } = { decide: null };
+    function Probe() {
+      hook.decide = useDecideApproval();
+      return null;
+    }
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+    const decide = hook.decide;
+    if (!decide) throw new Error("no hook");
+    vi.mocked(api.post).mockResolvedValueOnce(approval(1, { status: "applied" }));
+    await decide.mutateAsync({ id: id(1), outcome: "approved", actionHash: HASH });
+    expect(spy).toHaveBeenCalledWith({ queryKey: inboxKeys.all });
+
+    spy.mockClear();
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "approval_already_decided", "x"));
+    await expect(decide.mutateAsync({ id: id(1), outcome: "denied", actionHash: HASH })).rejects.toThrow();
+    expect(spy).toHaveBeenCalledWith({ queryKey: inboxKeys.all });
   });
 });

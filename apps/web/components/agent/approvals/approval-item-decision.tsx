@@ -1,12 +1,19 @@
 "use client";
 
-import type { AgentCard, ApprovalDetail, ApprovalSummary, InboxItem } from "@ocw/contracts";
+import {
+  type AgentCard,
+  APPROVAL_NOTE_MAX,
+  type ApprovalDetail,
+  type ApprovalSummary,
+  type InboxItem,
+} from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Ban, Check, CircleCheck, Hourglass, type LucideIcon, Play, X } from "lucide-react";
 import Link from "next/link";
 import { type Ref, type RefObject, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { runsWithText } from "@/components/approvals/approval-review";
+import { ArgumentsView } from "@/components/approvals/arguments-view";
 import { shortToolName } from "@/components/approvals/tool-call-view";
 import {
   deviceStateOf,
@@ -25,7 +32,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import { isApiError } from "@/lib/api";
 import { failedReason, readerSentence, useApproval, useDecideApproval } from "@/lib/approval-queries";
 import { decideCard } from "@/lib/card-queries";
@@ -459,6 +469,156 @@ export function ItemOutcome({
   );
 }
 
+/** Whether the confirmation may decide yet: nothing to wait for (null), or the request's detail. */
+export type DetailGate =
+  | { state: "loading" }
+  | { state: "failed" }
+  | { state: "changed" }
+  | { state: "ready" };
+
+export interface DecisionConfirmViewProps {
+  outcome: "approved" | "denied";
+  copy: DialogCopy;
+  /** "Values {Agent} will send". */
+  agent: string;
+  approveIcon: LucideIcon;
+  gate: DetailGate | null;
+  /** The exact canonical arguments of a tool call, once its detail is shown. */
+  values: { json: string; bytes: number } | null;
+  failedText: string;
+  openHref: string;
+  /** Why approve is unavailable now (Work Zone Start), shown and keeping the confirm button disabled. */
+  block: string | null;
+  note: string;
+  onNote: (note: string) => void;
+  noteId: string;
+  busy: boolean;
+  cancelRef?: RefObject<HTMLButtonElement | null>;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+/** The note counter shows from this many characters (the card's). */
+const NOTE_COUNTED = 200;
+
+/**
+ * The inside of an item's confirmation (UI-SPEC § 3.3 "Confirmation"): the in-chat card's title, sentence, optional
+ * note (280, counter from 200) and buttons, Cancel focused first. Approving a tool call shows the exact values the agent
+ * will send (`ArgumentsView` in a bounded region) and the confirm button stays disabled until they are on screen (U-2):
+ * a skeleton while they load, Open to the review when they cannot be loaded or the request changed since.
+ */
+export function DecisionConfirmView({
+  outcome,
+  copy,
+  agent,
+  approveIcon: ApproveIcon,
+  gate,
+  values,
+  failedText,
+  openHref,
+  block,
+  note,
+  onNote,
+  noteId,
+  busy,
+  cancelRef,
+  onCancel,
+  onConfirm,
+}: DecisionConfirmViewProps) {
+  const approving = outcome === "approved";
+  const waiting = gate !== null && gate.state !== "ready";
+  const blocked = approving && block !== null;
+  const counted = note.length >= NOTE_COUNTED;
+  const open = (
+    <Link
+      href={openHref}
+      data-testid="approval-item-open"
+      className={cn(buttonVariants({ variant: "outline", size: "sm" }), ACTION, "shrink-0")}
+    >
+      <ArrowUpRight />
+      Open
+    </Link>
+  );
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{copy.title}</DialogTitle>
+        {copy.body ? (
+          <DialogDescription>{copy.body}</DialogDescription>
+        ) : gate?.state === "loading" ? (
+          <Skeleton className="h-4 w-4/5" />
+        ) : null}
+      </DialogHeader>
+      {gate?.state === "loading" ? <Skeleton className="h-24" /> : null}
+      {gate?.state === "failed" || gate?.state === "changed" ? (
+        <div
+          data-testid="approval-item-values-unavailable"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed px-3 py-2.5"
+        >
+          <p className="min-w-0 flex-1 text-[13px] text-muted-foreground">
+            {gate.state === "failed" ? failedText : OUTCOME_WORDS.changed}
+          </p>
+          {open}
+        </div>
+      ) : null}
+      {values ? (
+        <div
+          role="region"
+          aria-label={`Values ${agent} will send`}
+          data-testid="approval-item-values"
+          className="max-h-64 overflow-auto rounded-lg bg-muted/50 p-3 dark:bg-white/[0.03]"
+        >
+          <ArgumentsView json={values.json} bytes={values.bytes} />
+        </div>
+      ) : null}
+      {blocked && gate?.state === "ready" ? (
+        <p className="text-[13px] text-muted-foreground">{block}</p>
+      ) : null}
+      {copy.note ? (
+        <div className="grid gap-2">
+          <Label htmlFor={noteId}>Note (optional)</Label>
+          <Textarea
+            id={noteId}
+            data-testid="approval-item-note-input"
+            value={note}
+            maxLength={APPROVAL_NOTE_MAX}
+            rows={3}
+            className="min-h-20"
+            placeholder={copy.placeholder}
+            aria-describedby={counted ? `${noteId}-count` : undefined}
+            disabled={busy}
+            onChange={(e) => onNote(e.target.value)}
+          />
+          {counted ? (
+            <p
+              id={`${noteId}-count`}
+              data-testid="approval-item-note-count"
+              className="justify-self-end text-muted-foreground text-xs tabular-nums"
+            >
+              {note.length}/{APPROVAL_NOTE_MAX}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      <DialogFooter>
+        <Button ref={cancelRef} variant="outline" className={ACTION} disabled={busy} onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          variant={approving ? "default" : "destructive"}
+          className={ACTION}
+          disabled={busy || waiting || blocked}
+          data-testid="approval-item-confirm-submit"
+          onClick={onConfirm}
+        >
+          {busy ? <Spinner /> : approving ? <ApproveIcon /> : <X />}
+          {copy.confirm}
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
+
 /**
  * One approval item's decisions (07.24 D-03; UI-SPEC § 3.3): the kind's own labels, its card's confirmation and its
  * card's route (`decideCard` with a pointer, `useDecideApproval` without one), always with the summary's `actionHash`
@@ -540,35 +700,54 @@ function InlineDecision({
   // The end of the last decision, reported to the item once the confirmation has closed (focus is settled by then).
   const resultRef = useRef<ItemDecisionResult | null>(null);
   const reportedRef = useRef(true);
+  const fallbackRef = useRef<number | null>(null);
   const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
   // The button that opened the confirmation: it spins while the decision is in flight.
   const [pressed, setPressed] = useState<"approved" | "denied" | null>(null);
   const [busy, setBusy] = useState(false);
   const approval = item.approval;
   const eager = approval.kind === "work_zone.start";
-  // The detail is read when a confirmation opens (Work Zone: at once, for its Start block).
-  const detail = useApproval(asking || eager ? approval.id : null);
+  // The detail is read once a confirmation first opens, and kept (Work Zone: at once, for its Start block).
+  const detail = useApproval(pressed || eager ? approval.id : null);
   const agent =
     approval.headline?.agent?.displayName ??
     (approval.requestedBy.agentId ? approval.requestedBy.displayName : "The agent");
+  const [note, setNote] = useState("");
+  const noteId = useId();
   const ctx: CopyContext = { approval, detail: detail.data ?? null, agent, meId };
   const copy = confirmCopyOf(ctx);
-  const c = asking ? copy[asking] : null;
-  const needsDetail = asking === "approved" && NEEDS_DETAIL.has(approval.kind);
-  const ready = !needsDetail || (detail.isSuccess && detail.data.actionHash === approval.actionHash);
+  // The dialog keeps the last outcome's words while it closes.
+  const shown = asking ?? pressed ?? "approved";
+  // U-2: approving a tool call (or starting a session) waits for the request's detail, and only for the same action
+  // the item was listed with: a newer hash means it changed since, and the item never decides values it did not show.
+  let gate: DetailGate | null = null;
+  if (shown === "approved" && NEEDS_DETAIL.has(approval.kind)) {
+    if (detail.isError) gate = { state: "failed" };
+    else if (!detail.isSuccess) gate = { state: "loading" };
+    else if (detail.data.actionHash !== approval.actionHash) gate = { state: "changed" };
+    else gate = { state: "ready" };
+  }
+  const toolView = detail.data?.view.type === "tool_call" ? detail.data.view : null;
+  const values =
+    gate?.state === "ready" && toolView
+      ? { json: toolView.argumentsJson, bytes: toolView.argumentsBytes }
+      : null;
 
   const ask = (outcome: "approved" | "denied") => {
     pressedRef.current = outcome === "approved" ? approveRef.current : denyRef.current;
+    if (fallbackRef.current !== null) window.clearTimeout(fallbackRef.current);
+    fallbackRef.current = null;
     resultRef.current = null;
     reportedRef.current = false;
     onActive?.(true);
+    setNote("");
     setPressed(outcome);
     setAsking(outcome);
   };
 
   const close = () => {
     setAsking(null);
-    window.setTimeout(report, REPORT_FALLBACK_MS);
+    if (fallbackRef.current === null) fallbackRef.current = window.setTimeout(report, REPORT_FALLBACK_MS);
   };
 
   /** Once per confirmation: the result (if any) to the item, then the item may leave the page's hold. */
@@ -584,6 +763,7 @@ function InlineDecision({
     if (!asking) return;
     const outcome = asking;
     const target = inboxDecisionTarget(item);
+    const sent = copy[outcome].note ? note.trim() || undefined : undefined;
     setBusy(true);
     try {
       let status: string | null | undefined;
@@ -592,6 +772,7 @@ function InlineDecision({
         const decided: AgentCard = await decideCard(qc, target.messageId, {
           outcome,
           actionHash: approval.actionHash,
+          note: sent,
         });
         status = decided.approval?.status;
         resultCode = decided.approval?.resultCode;
@@ -600,6 +781,7 @@ function InlineDecision({
           id: approval.id,
           outcome,
           actionHash: approval.actionHash,
+          ...(sent ? { note: sent } : {}),
         });
         status = decided.status;
         resultCode = decided.resultCode;
@@ -648,31 +830,34 @@ function InlineDecision({
       >
         <DialogContent
           data-testid="approval-item-confirm"
-          data-outcome={asking ?? undefined}
+          data-outcome={shown}
           initialFocus={cancelRef}
           // Back to the pressed button, unless the decision ended: the item then leaves or shows its outcome, and
           // focus moves with it (the page, the item).
           finalFocus={() => (resultRef.current ? false : (pressedRef.current ?? true))}
         >
-          <DialogHeader>
-            <DialogTitle>{c?.title}</DialogTitle>
-            <DialogDescription>{c?.body}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button ref={cancelRef} variant="outline" className={ACTION} disabled={busy} onClick={close}>
-              Cancel
-            </Button>
-            <Button
-              variant={asking === "approved" ? "default" : "destructive"}
-              className={ACTION}
-              disabled={busy || !ready}
-              data-testid="approval-item-confirm-submit"
-              onClick={() => void confirm()}
-            >
-              {busy ? <Spinner /> : asking === "approved" ? <labels.icon /> : <X />}
-              {c?.confirm}
-            </Button>
-          </DialogFooter>
+          <DecisionConfirmView
+            outcome={shown}
+            copy={copy[shown]}
+            agent={agent}
+            approveIcon={labels.icon}
+            gate={gate}
+            values={values}
+            failedText={
+              approval.kind === "tool.call"
+                ? "Couldn't load the values. Open it to review."
+                : "Couldn't load the proposal. Open it to review."
+            }
+            openHref={openHrefOf(approval.id)}
+            block={block}
+            note={note}
+            onNote={setNote}
+            noteId={noteId}
+            busy={busy}
+            cancelRef={cancelRef}
+            onCancel={close}
+            onConfirm={() => void confirm()}
+          />
         </DialogContent>
       </Dialog>
     </>
