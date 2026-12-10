@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PersonalAgentsSummary } from "./agent-chats";
+import { AutomationTimeZone } from "./automations";
 import { ClientKind, Id, IsoDateTime, OrgRole } from "./common";
 import { Permission } from "./permissions";
 
@@ -44,8 +45,17 @@ export const MeResponse = z.object({
    * shows its unread badge. Absent from older servers.
    */
   personalAgents: PersonalAgentsSummary.optional(),
+  /**
+   * 07.24 (D-18, D-32): the person's IANA zone, the default for every schedule, reminder, snooze and digest; null until
+   * the web sets it from the browser on first use. Absent from older servers.
+   */
+  timeZone: AutomationTimeZone.nullable().optional(),
 });
 export type MeResponse = z.infer<typeof MeResponse>;
+
+/** `PUT /me/time-zone` (07.24, D-32): one known IANA zone (400 `invalid_time_zone` otherwise). */
+export const TimeZoneUpdate = z.strictObject({ timeZone: AutomationTimeZone });
+export type TimeZoneUpdate = z.infer<typeof TimeZoneUpdate>;
 
 export const SetupResponse = MeResponse;
 export type SetupResponse = MeResponse;
