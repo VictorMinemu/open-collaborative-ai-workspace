@@ -56,9 +56,12 @@ export function useInboxByConversation(): Readonly<Record<string, number>> {
   return useInbox().data?.byConversation ?? NONE;
 }
 
-/** Whether anything waits for the viewer (the Agent nav dot, D-01). */
-export function useAgentNeedsYou(): boolean {
-  return useInboxTotal() > 0;
+/**
+ * How many decisions and questions wait for the viewer, for the Agent nav entry (D-01; UI-SPEC § 4.3, R12): its dot
+ * shows above 0 and its name says "{m} waiting for you". 0 meanwhile.
+ */
+export function useAgentNeedsYou(): number {
+  return useInboxTotal();
 }
 
 /** The frames one inbox refresh already answered (see `inboxRefreshFor`). */
