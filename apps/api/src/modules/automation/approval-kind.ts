@@ -5,13 +5,20 @@ import {
   type ApprovalHeadline,
   AUTOMATION_LIMITS,
   type AutomationDraftView,
+  type AutomationSchedule,
   type AutomationTarget,
   type AutomationTargetView,
   type CreateAutomationRequest,
   type CronSchedule,
   isCronSchedule,
+  isKnownTimeZone,
   isPrivateBotChat,
+  onceInstant,
+  REMINDER_CAP_PER_BOT,
+  REMINDER_NOTE_MAX,
+  REMINDER_TOOL_SENTENCES,
   scheduleSummary,
+  scheduleTimeCheck,
 } from "@ocw/contracts";
 import {
   agents,
@@ -29,10 +36,10 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
-import type { ApplyResult, ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
+import type { ApplyResult, ApprovalKind, ApprovalRow, ApprovalService, HashAtom } from "../approval";
 import type { PermissionService } from "../organization";
 import { canCreate, decideTarget, dmTargetLabel, type TargetCode } from "./access";
-import { firstRunAt, validateSchedule } from "./schedule";
+import { firstRunAt, storedSchedule, validateSchedule } from "./schedule";
 import type { AutomationService } from "./service";
 
 /**
@@ -49,7 +56,10 @@ import type { AutomationService } from "./service";
  * default for a personal agent's DM target), and the card says so ("Your chats with {Agent}").
  *
  * Hash tuple (ADR-0023): `[draft.id, agent_id, run_as_user_id, schedule_cron, time_zone, target_kind, conversation_id,
- * thread_root_message_id, sha256Hex(instructions), max_runs_per_day]`, read from the stored draft only.
+ * thread_root_message_id, sha256Hex(instructions), max_runs_per_day]`, read from the stored draft only. Phase 07.24
+ * (D-16, D-19): a draft that is not a 07.6 one (a reminder, a once or "N days before a date" schedule, an end date) adds
+ * `[schedule_kind, run_once_at, ends_on, board_date_field, board_date_offset_days, action_kind, sha256Hex(reminder_note)]`,
+ * so a 07.6 proposal pending across the upgrade keeps its hash.
  * `canDecide`: the decider is the draft's run-as person (who is also the request's human), still holds
  * `automation.create`, and the target still passes `decideTarget` for them and the bot.
  */
@@ -67,6 +77,21 @@ export type ProposingTurn = Pick<
   "eventId" | "agentId" | "userId" | "conversationId" | "messageId"
 >;
 
+/**
+ * What a proposal carries: `ocw_automation_propose`'s body, or (07.24, D-16, D-19; the reminder tools of plan 07.24-31)
+ * the same with its action (`agent_turn` by default, or `reminder`: a note and no instructions), and the board of a
+ * "N days before a date" schedule. Every schedule kind is proposable: cron (with its end date), once and board date.
+ */
+export type AutomationProposeInput = Omit<AgentChannelAutomationPropose, "instructions"> & {
+  /** Required for an agent turn; empty (or absent) for a reminder. */
+  instructions?: string | undefined;
+  action?: "agent_turn" | "reminder" | undefined;
+  /** A reminder's note (plain text, at most `REMINDER_NOTE_MAX`). */
+  note?: string | undefined;
+  /** The board channel of a `board_date` schedule, and only then. */
+  boardId?: string | undefined;
+};
+
 export interface AutomationProposals {
   /**
    * Proposes an automation for the turn's human, inside a transaction opened as that human, after the route found the
@@ -75,7 +100,7 @@ export interface AutomationProposals {
    */
   propose(
     tx: Tx,
-    p: { turn: ProposingTurn; input: AgentChannelAutomationPropose },
+    p: { turn: ProposingTurn; input: AutomationProposeInput },
   ): Promise<AgentChannelAutomationProposeResponse>;
 }
 
@@ -88,7 +113,13 @@ export type ProposalRefusal =
   | "invalid_time_zone"
   | "schedule_too_frequent"
   | "runs_per_day"
-  | "automation_cap";
+  | "automation_cap"
+  // 07.24 (D-16, D-23, D-13, D-14): reminders are personal agents' only, one-offs have their own cap and time limits.
+  | "reminder_not_allowed"
+  | "reminder_cap"
+  | "once_too_soon"
+  | "once_too_far"
+  | "ends_before_first_run";
 
 /** The model-facing sentences (UI-SPEC § Copy › Natural-language card, model-facing tool results). */
 export const proposalSentences = {
@@ -117,9 +148,10 @@ async function loadDraft(tx: Tx, id: string): Promise<DraftRow | null> {
   return d ?? null;
 }
 
-/** The request form of a stored draft's target. */
+/** The request form of a stored draft's target (a board only for "N days before a date", D-27: no column). */
 function draftTarget(d: DraftRow): AutomationTarget {
   if (d.targetKind === "dm") return { kind: "dm" };
+  if (d.targetKind === "board") return { kind: "board", conversationId: d.conversationId as string };
   if (d.targetKind === "thread") {
     return {
       kind: "thread",
@@ -131,20 +163,27 @@ function draftTarget(d: DraftRow): AutomationTarget {
 }
 
 /**
- * A draft's schedule. Every draft written today is a cron one; run-once and board-date drafts (`schedule_cron` null
- * since the 07.24 migration) arrive with 07.24-25, which replaces this with the full schedule union.
+ * A draft's schedule, every kind (07.24, D-13, D-14, D-17): a once rendered back to its local wall time, a board-date
+ * trigger from its daily time, an end date kept. A repeating one keeps the 07.6 request form (`{cron, timeZone}`, plus
+ * its end date), which the editor's `?draft=` prefill reads. The database checks guarantee each kind's columns.
  */
-function draftSchedule(d: DraftRow): CronSchedule {
-  if (d.scheduleCron === null) throw new Error("automation draft without a cron schedule");
-  return { cron: d.scheduleCron, timeZone: d.timeZone };
+export function draftSchedule(d: DraftRow): AutomationSchedule {
+  const s = storedSchedule({ ...d, triggerKind: "schedule" });
+  if (!s) throw new Error("automation draft without its schedule columns");
+  if (!isCronSchedule(s)) return s;
+  return { cron: s.cron, timeZone: s.timeZone, ...(s.endsOn !== undefined ? { endsOn: s.endsOn } : {}) };
 }
 
-/** The create request a confirmed draft becomes: exactly the stored proposal, always a schedule. */
+/** The create request a confirmed draft becomes: exactly the stored proposal (its action and note), always a schedule. */
 export function draftToRequest(d: DraftRow): CreateAutomationRequest {
+  const reminder = d.actionKind === "reminder";
   return {
     name: d.name,
     agentId: d.agentId,
-    instructions: d.instructions,
+    instructions: reminder ? "" : d.instructions,
+    ...(reminder
+      ? { actionKind: "reminder" as const, ...(d.reminderNote ? { reminderNote: d.reminderNote } : {}) }
+      : {}),
     trigger: { kind: "schedule", schedule: draftSchedule(d) },
     target: draftTarget(d),
     maxRunsPerDay: d.maxRunsPerDay,
@@ -164,20 +203,64 @@ interface DraftWords {
 
 const plural = (n: number) => `Up to ${n} ${n === 1 ? "run" : "runs"} a day`;
 
-/** `Fri, Oct 9, 5:00 PM` in the automation's zone. */
-function firstRunWords(s: CronSchedule): string | null {
+/** `Fri, Oct 9, 5:00 PM` in `timeZone`. */
+function instantWords(at: Date, timeZone: string): string | null {
   try {
     return new Intl.DateTimeFormat("en-US", {
-      timeZone: s.timeZone,
+      timeZone,
       weekday: "short",
       month: "short",
       day: "numeric",
       hour: "numeric",
       minute: "2-digit",
-    }).format(firstRunAt(s));
+    }).format(at);
   } catch {
     return null;
   }
+}
+
+/** The repeating grid of a cron or board-date schedule (a board-date trigger fires daily at its time). */
+function gridOf(s: Exclude<AutomationSchedule, { kind: "once" }>): CronSchedule {
+  if (s.kind !== "board_date") return { cron: s.cron, timeZone: s.timeZone };
+  const [hour, minute] = s.time.split(":").map(Number) as [number, number];
+  return { cron: `${minute} ${hour} * * *`, timeZone: s.timeZone };
+}
+
+/** `Dec 31, 2026`: a local day (`YYYY-MM-DD`) as the card reads it. */
+function dayWords(day: string): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date(`${day}T12:00:00Z`));
+}
+
+/**
+ * When a draft runs, in words (UI-SPEC § 7): the 07.6 sentence for a repeating schedule, "Once on …" for a once, "N days
+ * before «field» at HH:mm" for a board date; then the zone and, when set, the end date. The first run, for the grids.
+ */
+function scheduleWords(s: AutomationSchedule): { when: string; firstRun: string | null } {
+  if (s.kind === "once") {
+    const at = instantWords(onceInstant(s.runAt, s.timeZone), s.timeZone) ?? s.runAt.replace("T", " ");
+    return { when: `Once on ${at} · ${s.timeZone}`, firstRun: null };
+  }
+  const grid = gridOf(s);
+  const until = s.endsOn !== undefined ? ` · until ${dayWords(s.endsOn)}` : "";
+  let first: string | null = null;
+  try {
+    first = instantWords(firstRunAt(grid), s.timeZone);
+  } catch {
+    first = null;
+  }
+  if (s.kind === "board_date") {
+    const before =
+      s.offsetDays === 0
+        ? `On «${s.fieldKey}»`
+        : `${s.offsetDays} ${s.offsetDays === 1 ? "day" : "days"} before «${s.fieldKey}»`;
+    return { when: `${before} at ${s.time} · ${s.timeZone}${until}`, firstRun: first };
+  }
+  return { when: `${scheduleSummary(s.cron)} · ${s.timeZone}${until}`, firstRun: first };
 }
 
 async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
@@ -192,6 +275,7 @@ async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
     .where(eq(orgMembers.userId, d.runAsUserId))
     .limit(1);
   const botName = bot?.name ?? "Deleted bot";
+  const reminder = d.actionKind === "reminder";
   let channel = "deleted conversation";
   if (d.conversationId) {
     const [c] = await tx
@@ -209,32 +293,59 @@ async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
     bot: botName,
     whose: null,
   });
+  const words = scheduleWords(draftSchedule(d));
+  let deliverTo: string;
+  let targetLabel: string;
+  if (d.targetKind === "dm") {
+    // 07.24 (D-16): a reminder lands in its owner's Notices, never in a chat.
+    deliverTo = reminder ? "Your Notices" : dm;
+    targetLabel = deliverTo;
+  } else if (d.targetKind === "thread") {
+    deliverTo = "This thread";
+    targetLabel = `Thread in #${channel}`;
+  } else if (d.targetKind === "board") {
+    deliverTo = `${channel} board`;
+    targetLabel = deliverTo;
+  } else {
+    deliverTo = `#${channel}`;
+    targetLabel = deliverTo;
+  }
   return {
     bot: botName,
     person: person?.name ?? "Former member",
-    deliverTo: d.targetKind === "dm" ? dm : d.targetKind === "thread" ? "This thread" : `#${channel}`,
-    targetLabel:
-      d.targetKind === "dm" ? dm : d.targetKind === "thread" ? `Thread in #${channel}` : `#${channel}`,
-    when: `${scheduleSummary(draftSchedule(d).cron)} · ${d.timeZone}`,
-    firstRun: firstRunWords(draftSchedule(d)),
+    deliverTo,
+    targetLabel,
+    when: words.when,
+    firstRun: words.firstRun,
   };
 }
 
 const clip = (v: string, max = FIELD_MAX) => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
 
+/**
+ * The card's and the review's fields. A 07.6 draft reads exactly as before; a once has no daily limit or first run (its
+ * When says it), and a reminder (D-16) shows its note instead of instructions.
+ */
 function fieldsOf(d: DraftRow, w: DraftWords): AgentCardField[] {
+  const reminder = d.actionKind === "reminder";
+  const note = d.reminderNote?.trim() ?? "";
   return [
     { label: "Bot", value: clip(w.bot) },
     { label: "When", value: clip(w.when) },
     { label: "Deliver to", value: clip(w.deliverTo) },
     { label: "Runs as", value: clip(w.person) },
-    { label: "Limit", value: plural(d.maxRunsPerDay) },
+    ...(reminder || d.scheduleKind === "once" ? [] : [{ label: "Limit", value: plural(d.maxRunsPerDay) }]),
     ...(w.firstRun ? [{ label: "First run", value: w.firstRun }] : []),
-    { label: "Instructions", value: clip(d.instructions) },
+    ...(reminder
+      ? note === ""
+        ? []
+        : [{ label: "Note", value: clip(note) }]
+      : [{ label: "Instructions", value: clip(d.instructions) }]),
   ];
 }
 
-const titleOf = (name: string) => `Create “${name}”`;
+const titleOf = (d: Pick<DraftRow, "name" | "actionKind">) =>
+  d.actionKind === "reminder" ? `Create reminder “${d.name}”` : `Create “${d.name}”`;
 
 /**
  * The draft's state as the approval decides it: the request is the one truth (a discard or an expiry never writes the
@@ -311,7 +422,7 @@ export function automationCreateKind(deps: {
     async hashInput(tx, row) {
       const d = await loadDraft(tx, row.resourceId);
       if (!d) throw conflict(GONE_TITLE, "proposal_gone");
-      return [
+      const tuple: HashAtom[] = [
         d.id,
         d.agentId,
         d.runAsUserId,
@@ -322,6 +433,18 @@ export function automationCreateKind(deps: {
         d.threadRootMessageId,
         sha256Hex(d.instructions),
         d.maxRunsPerDay,
+      ];
+      // A 07.6 draft (a repeating agent turn without an end date) keeps its tuple; any 07.24 field extends it.
+      if (d.actionKind === "agent_turn" && d.scheduleKind === "cron" && d.endsOn === null) return tuple;
+      return [
+        ...tuple,
+        d.scheduleKind,
+        d.runOnceAt === null ? null : new Date(d.runOnceAt).toISOString(),
+        d.endsOn,
+        d.boardDateField,
+        d.boardDateOffsetDays,
+        d.actionKind,
+        d.reminderNote === null ? null : sha256Hex(d.reminderNote),
       ];
     },
 
@@ -353,7 +476,7 @@ export function automationCreateKind(deps: {
       const target = { ...draftTarget(d), label: w.targetLabel } as AutomationTargetView;
       const view: AutomationDraftView = {
         type: "automation_draft",
-        title: titleOf(d.name),
+        title: titleOf(d),
         fields: fieldsOf(d, w),
         draft: {
           name: d.name,
@@ -361,6 +484,10 @@ export function automationCreateKind(deps: {
           runAs: { id: d.runAsUserId, displayName: w.person.slice(0, 200) },
           instructions: d.instructions,
           schedule: draftSchedule(d),
+          // 07.24 (D-16, D-19): the action and the note (a 07.6 draft has neither).
+          ...(d.actionKind === "reminder"
+            ? { actionKind: "reminder" as const, reminderNote: d.reminderNote }
+            : {}),
           target,
           maxRunsPerDay: d.maxRunsPerDay,
           status: draftStatus(d, row),
@@ -376,7 +503,7 @@ export function automationCreateKind(deps: {
       if (!d) return { title: GONE_TITLE, context: null, requester: "", tags: [] };
       const w = await wordsOf(tx, d);
       return {
-        title: titleOf(d.name).slice(0, 200),
+        title: titleOf(d).slice(0, 200),
         context: `${w.when} · ${w.targetLabel}`.slice(0, 120),
         requester: `${w.bot} for ${w.person}`.slice(0, 200),
         tags: [],
@@ -397,21 +524,26 @@ export function automationCreateKind(deps: {
       const d = await loadDraft(tx, row.resourceId);
       if (!d) throw conflict(GONE_TITLE, "proposal_gone");
       const w = await wordsOf(tx, d);
+      const reminder = d.actionKind === "reminder";
       return {
         cardKind: "automation",
         card: {
           kind: "automation",
-          title: titleOf(d.name),
+          title: titleOf(d),
           fields: fieldsOf(d, w),
           status: "pending",
           actions: [{ kind: "open", label: "Edit", target: `/bots/automations?draft=${row.id}` }],
           // UI-SPEC: the screen-reader summary (also the message body search and notifications read).
           summary: clip(
-            `${w.bot} proposes an automation “${d.name}” for ${w.person}: ${w.when}, delivered to ${w.deliverTo}.`,
+            `${w.bot} proposes ${reminder ? "a reminder" : "an automation"} “${d.name}” for ${w.person}: ${w.when}, delivered to ${w.deliverTo}.`,
             2_000,
           ),
         },
-        labels: { approve: "Create automation", deny: "Discard", open: "Edit" },
+        labels: {
+          approve: reminder ? "Create reminder" : "Create automation",
+          deny: "Discard",
+          open: "Edit",
+        },
       };
     },
 
@@ -505,7 +637,7 @@ async function proposeAutomation(
     approvals: ApprovalService;
     service: AutomationService;
   },
-  p: { turn: ProposingTurn; input: AgentChannelAutomationPropose },
+  p: { turn: ProposingTurn; input: AutomationProposeInput },
 ): Promise<AgentChannelAutomationProposeResponse> {
   const { core, perms, approvals, service } = deps;
   const { turn, input } = p;
@@ -536,21 +668,81 @@ async function proposeAutomation(
   if (!(await canCreate(perms, tx, { userId: human }))) {
     return refuse("not_allowed", proposalSentences.notAllowed(person));
   }
-  const caps = await service.caps(tx);
-  // 07.24 (D-19): `ocw_automation_propose` stays cron-only (no end date: drafts store none); run-once and date
-  // proposals come from `ocw_reminder_create` (plan 07.24-31) with the existing schedule sentence until then.
-  if (!isCronSchedule(input.schedule) || input.schedule.endsOn !== undefined) {
-    return refuse("invalid_cron", proposalSentences.schedule(person, caps.minScheduleMinutes));
+  // 07.24 (D-16, D-19): a reminder is a note at a time for the owner of a personal agent (no instructions); an agent
+  // turn has instructions and no note. Its bot is decided first, so a team bot's reminder is refused before any cap.
+  const action = input.action ?? "agent_turn";
+  const reminder = action === "reminder";
+  const instructions = reminder ? "" : (input.instructions ?? "").trim();
+  const note = reminder ? (input.note ?? "").trim() : "";
+  if (reminder ? (input.instructions ?? "").trim() !== "" : instructions === "" || input.note !== undefined) {
+    return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
   }
-  const schedule: CronSchedule = input.schedule;
-  const check = validateSchedule(schedule, caps.minScheduleMinutes);
-  if (!check.ok) return refuse(check.code, proposalSentences.schedule(person, caps.minScheduleMinutes));
+  if (note.length > REMINDER_NOTE_MAX) throw new HttpError(400, "bad_request", "That note is too long");
+  if (reminder) {
+    const bot = await decideTarget(tx, perms, {
+      agentId: turn.agentId,
+      userId: human,
+      target: { kind: "dm" },
+    });
+    if (bot.ok && !bot.personal) return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
+  }
+
+  const caps = await service.caps(tx);
+  const schedule = input.schedule;
+  const now = new Date();
+  // 07.24 (D-13, D-14, D-17): every schedule kind, with the editor's limits (a once 5 minutes to a year ahead, an end
+  // date not before the first run, a grid no more often than the workspace allows).
+  let timing: {
+    scheduleKind: "cron" | "once" | "board_date";
+    scheduleCron: string | null;
+    runOnceAt: string | null;
+    endsOn: string | null;
+    boardDateField: string | null;
+    boardDateOffsetDays: number | null;
+  };
+  if (schedule.kind === "once") {
+    if (!isKnownTimeZone(schedule.timeZone)) {
+      return refuse("invalid_time_zone", proposalSentences.schedule(person, caps.minScheduleMinutes));
+    }
+    const code = scheduleTimeCheck(schedule, now, null);
+    if (code) return refuse(code, REMINDER_TOOL_SENTENCES[code]);
+    timing = {
+      scheduleKind: "once",
+      scheduleCron: null,
+      runOnceAt: onceInstant(schedule.runAt, schedule.timeZone).toISOString(),
+      endsOn: null,
+      boardDateField: null,
+      boardDateOffsetDays: null,
+    };
+  } else {
+    const grid = gridOf(schedule);
+    const check = validateSchedule(grid, caps.minScheduleMinutes, now);
+    if (!check.ok) return refuse(check.code, proposalSentences.schedule(person, caps.minScheduleMinutes));
+    const code = scheduleTimeCheck(schedule, now, firstRunAt(grid, now));
+    if (code) return refuse(code, REMINDER_TOOL_SENTENCES[code]);
+    timing = {
+      scheduleKind: schedule.kind === "board_date" ? "board_date" : "cron",
+      scheduleCron: grid.cron.trim(),
+      runOnceAt: null,
+      endsOn: schedule.endsOn ?? null,
+      boardDateField: schedule.kind === "board_date" ? schedule.fieldKey : null,
+      boardDateOffsetDays: schedule.kind === "board_date" ? schedule.offsetDays : null,
+    };
+  }
+  // 07.24 (D-22): a one-off is one run of its own automation.
   const maxRunsPerDay =
-    input.maxRunsPerDay ?? Math.min(AUTOMATION_LIMITS.maxRunsPerDayDefault, caps.maxRunsPerDayCap);
+    timing.scheduleKind === "once"
+      ? 1
+      : (input.maxRunsPerDay ?? Math.min(AUTOMATION_LIMITS.maxRunsPerDayDefault, caps.maxRunsPerDayCap));
   if (maxRunsPerDay > caps.maxRunsPerDayCap) {
     return refuse("runs_per_day", proposalSentences.runsPerDay(person, caps.maxRunsPerDayCap));
   }
-  if ((await service.ownCount(tx, human)) >= caps.maxAutomationsPerUser) {
+  // 07.24 (D-23): one-offs and reminders count per person × bot; everything else against the per-person count.
+  if (reminder || timing.scheduleKind === "once") {
+    if ((await service.oneOffCount(tx, human, turn.agentId)) >= REMINDER_CAP_PER_BOT) {
+      return refuse("reminder_cap", REMINDER_TOOL_SENTENCES.reminder_cap);
+    }
+  } else if ((await service.ownCount(tx, human)) >= caps.maxAutomationsPerUser) {
     return refuse("automation_cap", proposalSentences.cap(person, caps.maxAutomationsPerUser));
   }
 
@@ -559,8 +751,18 @@ async function proposeAutomation(
     .from(messages)
     .where(eq(messages.id, turn.messageId))
     .limit(1);
-  const target = await targetOfTurn(tx, turn, input.target.kind, asked);
+  // A board only for "N days before a date" (D-17, D-27: the board's cards, no column), and that schedule only on one.
+  let target: AutomationTarget | null;
+  if (timing.scheduleKind === "board_date") {
+    target = input.boardId ? { kind: "board", conversationId: input.boardId } : null;
+  } else {
+    target = input.boardId === undefined ? await targetOfTurn(tx, turn, input.target.kind, asked) : null;
+  }
   if (!target) return refuse("target_refused", proposalSentences.target(person));
+  // A reminder lands in its owner's Notices: the DM target (a board only with its date trigger, plan 07.24-30).
+  if (reminder && target.kind !== "dm" && target.kind !== "board") {
+    return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.target_refused);
+  }
   const decided = await decideTarget(tx, perms, { agentId: turn.agentId, userId: human, target });
   if (!decided.ok) {
     const code: TargetCode = decided.code;
@@ -574,21 +776,24 @@ async function proposeAutomation(
     }
     return refuse("target_refused", proposalSentences.target(person));
   }
+  if (reminder && !decided.personal)
+    return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
 
   const name = input.name.trim();
-  const instructions = input.instructions.trim();
   const columns = {
     agentId: turn.agentId,
     runAsUserId: human,
     eventId: turn.eventId,
     name,
     instructions,
-    scheduleCron: schedule.cron.trim(),
+    ...timing,
     timeZone: schedule.timeZone,
-    targetKind: target.kind as "channel" | "thread" | "dm",
+    targetKind: target.kind,
     conversationId: target.kind === "dm" ? null : target.conversationId,
     threadRootMessageId: target.kind === "thread" ? target.threadRootMessageId : null,
     maxRunsPerDay,
+    actionKind: action,
+    reminderNote: reminder && note !== "" ? note : null,
   };
 
   // The same proposal twice in one turn (a retried call) answers with the first one's approval, posting nothing.
@@ -606,16 +811,24 @@ async function proposeAutomation(
       ),
     )
     .where(and(eq(automationDrafts.eventId, turn.eventId), eq(automationDrafts.status, "pending")));
+  const instant = (v: string | null) => (v === null ? null : new Date(v).getTime());
   const again = same.find(
     (r) =>
       r.d.name === columns.name &&
       r.d.instructions === columns.instructions &&
+      r.d.scheduleKind === columns.scheduleKind &&
       r.d.scheduleCron === columns.scheduleCron &&
+      instant(r.d.runOnceAt) === instant(columns.runOnceAt) &&
+      r.d.endsOn === columns.endsOn &&
+      r.d.boardDateField === columns.boardDateField &&
+      r.d.boardDateOffsetDays === columns.boardDateOffsetDays &&
       r.d.timeZone === columns.timeZone &&
       r.d.targetKind === columns.targetKind &&
       r.d.conversationId === columns.conversationId &&
       r.d.threadRootMessageId === columns.threadRootMessageId &&
-      r.d.maxRunsPerDay === columns.maxRunsPerDay,
+      r.d.maxRunsPerDay === columns.maxRunsPerDay &&
+      r.d.actionKind === columns.actionKind &&
+      r.d.reminderNote === columns.reminderNote,
   );
   if (again)
     return { ok: true, approvalId: again.approvalId, sentence: proposalSentences.proposed(name, person) };
@@ -664,6 +877,9 @@ async function proposeAutomation(
       agentId: turn.agentId,
       targetKind: columns.targetKind,
       conversationId: columns.conversationId,
+      // 07.24: the kinds only (never the note, the name or the schedule).
+      actionKind: columns.actionKind,
+      scheduleKind: columns.scheduleKind,
     },
   });
   return { ok: true, approvalId, sentence: proposalSentences.proposed(name, person) };

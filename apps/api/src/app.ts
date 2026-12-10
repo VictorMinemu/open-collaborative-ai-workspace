@@ -47,7 +47,11 @@ import { type ApprovalService, createApprovalModule } from "./modules/approval";
 import { createApprovalsInboxModule } from "./modules/approvals-inbox";
 import { createArtifactModule, type ObjectStorage } from "./modules/artifact";
 import { createAuditService } from "./modules/audit";
-import { createAutomationModule } from "./modules/automation";
+import {
+  type AutomationProposals,
+  type AutomationReminders,
+  createAutomationModule,
+} from "./modules/automation";
 import { createBotCapabilitiesModule, loadCatalog } from "./modules/bot-capabilities";
 import { type BrowserModule, createBrowserModule } from "./modules/browser";
 import { createChatModule, createConversationAccess } from "./modules/chat";
@@ -118,6 +122,8 @@ export interface BuiltApp {
   workSession: WorkSessionModule;
   /** The Work Zone browser module (07.13-08): tests reach its device handler and hub. */
   workBrowser: WorkBrowserModule;
+  /** Automations (07.24-25): tests reach the proposal entry point and the reminder creator other modules call. */
+  automation: { proposals: AutomationProposals; reminders: AutomationReminders };
   /** The registered modules' names, in registration order (wiring tests). */
   moduleNames: readonly string[];
   close(): Promise<void>;
@@ -528,6 +534,7 @@ export async function buildApp(
     browser,
     workSession,
     workBrowser,
+    automation: { proposals: automation.proposals, reminders: automation.reminders },
     moduleNames: modules.map((m) => m.name),
     async close() {
       await app.close();
