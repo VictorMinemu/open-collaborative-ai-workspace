@@ -339,14 +339,14 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
               setQ("");
               inputRef.current?.focus();
             }}
-            className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+            className="relative inline-flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:after:absolute max-md:after:-inset-x-1.5 max-md:after:-inset-y-1.5"
           >
             <X className="size-4" />
           </button>
         ) : null}
         <DialogPrimitive.Close
           aria-label="Close search"
-          className="inline-flex h-8 items-center rounded-md px-2 font-medium text-muted-foreground text-sm outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 md:hidden"
+          className="relative inline-flex h-8 items-center rounded-md px-2 font-medium text-muted-foreground text-sm outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-1.5 md:hidden"
         >
           Cancel
         </DialogPrimitive.Close>
