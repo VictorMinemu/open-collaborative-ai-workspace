@@ -537,9 +537,10 @@ const MessageRow = memo(function MessageRow({
         )}
         {/* 07.7-10: a consult hop's provenance and live status (server side data), also on continuation rows. */}
         {/* 07.23 (D-07, § 5.6): else where an unrequested bot message came from; one provenance chip per message. */}
+        {/* 07.23-33: never on the platform's own card (a run card names its automation itself), so a run shows one. */}
         {deleted ? null : message.consult ? (
           <ConsultChip consult={message.consult} meId={meId} canModerate={canDeleteAny} />
-        ) : isBot && message.origin ? (
+        ) : isBot && message.origin && !message.card?.platformOwned ? (
           <OriginChip
             origin={
               message.origin.name === undefined && originName !== undefined
