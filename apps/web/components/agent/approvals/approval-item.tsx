@@ -16,6 +16,7 @@ import {
   Workflow,
 } from "lucide-react";
 import Link from "next/link";
+import { type ReactNode, useEffect, useRef } from "react";
 import { expiringMinutes } from "@/components/approvals/approval-review";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { useMinuteClock } from "@/components/chat/views/all-view";
@@ -25,7 +26,13 @@ import { useIsDesktop } from "@/hooks/use-media-query";
 import { usePersonalAgents } from "@/lib/agent-queries";
 import { cn } from "@/lib/utils";
 import { AgentColorDot } from "../agent-color-dot";
-import { ApprovalItemDecision } from "./approval-item-decision";
+import {
+  ApprovalItemDecision,
+  type ItemDecisionResult,
+  ItemOutcome,
+  type ItemOutcomeKind,
+  OUTCOME_WORDS,
+} from "./approval-item-decision";
 
 /** What a kind is called on an item, with its glyph (UI-SPEC § 3.2 "Kind"). Unknown kinds read "Request". */
 export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
@@ -109,6 +116,9 @@ function itemFacts(item: InboxItem) {
   };
 }
 
+/** The item's title as the page announces it ("New: {title}"). */
+export const itemTitle = (item: InboxItem): string => itemFacts(item).title;
+
 const CHIP_ICON: Record<string, LucideIcon> = { plug: Plug, globe: Globe, package: Package };
 
 /** The headline chips with the 07.5 inbox row's Badge markup: source, device with its state, outside content. */
@@ -158,20 +168,32 @@ function ItemChips({ chips }: { chips: ReturnType<typeof itemFacts>["chips"] }) 
  * with a pointer, D-36), how long it has waited or that it expires within the hour, the title as plain text (never
  * Markdown or HTML: it was composed from what an agent asked), the headline's chips, then the actions.
  *
- * Deciding (D-03): an inline item offers Approve and Deny, each behind a confirmation, and decides only through the
- * existing `POST /approvals/:id/decision` with the hash of the summary on screen (`useDecideApproval`), so the server
- * recomputes it and refuses a changed action; on success the item leaves (`onLeave`) and the page announces it. A failure
- * keeps the item and says why. `decision: "open"` is never upgraded: the item offers only Open, to the 07.5 review. A
- * question shows its text; its option buttons come with the question card.
+ * Deciding (D-03, 07.24-27): `ApprovalItemDecision` offers the kind's own decisions through its card's route; on success
+ * the item leaves (`onLeave`) and the page announces it. A refused decision (`outcome`, held by the page) replaces the
+ * decisions with its words: Already decided, Expired and "You can't decide this anymore." until the page lets the item
+ * go 3 s later, a changed request with Open (and never Approve) until it is reviewed. Focus moves to that line when it
+ * came from this item's own decision. `decision: "open"` is never upgraded: the item offers only Open, to the 07.5
+ * review. A question shows its text; its option buttons come with the question card.
  */
 export function ApprovalItem({
   item,
   onLeave,
   announce,
+  outcome = null,
+  onOutcome,
+  onActive,
+  leaving = false,
 }: {
   item: InboxItem;
   onLeave: (id: string) => void;
   announce: (text: string) => void;
+  /** The outcome of a refused decision, kept by the page while the item shows it. */
+  outcome?: ItemOutcomeKind | null;
+  onOutcome?: (outcome: ItemOutcomeKind) => void;
+  /** True while a confirmation is open or a decision is in flight: the page keeps the item on screen meanwhile. */
+  onActive?: (active: boolean) => void;
+  /** The item is leaving (a 150 ms fade, none under reduced motion). */
+  leaving?: boolean;
 }) {
   const now = useMinuteClock();
   const facts = itemFacts(item);
@@ -198,20 +220,45 @@ export function ApprovalItem({
       Go to message
     </Link>
   ) : null;
-  const decisions =
-    item.type === "approval" ? (
-      <ApprovalItemDecision
-        item={item}
-        desktop={desktop}
-        onOutcome={() => {
-          onLeave(facts.id);
-          announce(`Decided: ${facts.title}`);
-        }}
-      />
-    ) : null;
+  // Focus lands on the outcome line when this item's own decision was refused (the pressed button is gone).
+  const outcomeRef = useRef<HTMLDivElement>(null);
+  const focusOutcome = useRef(false);
+  useEffect(() => {
+    if (outcome && focusOutcome.current) {
+      focusOutcome.current = false;
+      outcomeRef.current?.focus();
+    }
+  }, [outcome]);
+  const onDecision = (result: ItemDecisionResult) => {
+    if (result === "decided") {
+      onLeave(facts.id);
+      announce(`Decided: ${facts.title}`);
+      return;
+    }
+    focusOutcome.current = true;
+    if (onOutcome) onOutcome(result);
+    else announce(OUTCOME_WORDS[result]);
+  };
+
+  let decisions: ReactNode = null;
+  if (item.type === "approval") {
+    decisions =
+      outcome === "changed" ? (
+        <ItemOutcome ref={outcomeRef} outcome="changed" id={facts.id} />
+      ) : (
+        <ApprovalItemDecision item={item} desktop={desktop} onOutcome={onDecision} onActive={onActive} />
+      );
+  }
+  // Already decided, Expired, not yours any more: the whole actions row is that line until the item leaves.
+  const settled = item.type === "approval" && outcome !== null && outcome !== "changed";
 
   return (
-    <li>
+    <li
+      className={cn(
+        "transition-opacity duration-150 motion-reduce:transition-none",
+        leaving && "pointer-events-none opacity-0",
+      )}
+    >
       <article
         aria-labelledby={titleId}
         data-testid="approval-item"
@@ -263,7 +310,11 @@ export function ApprovalItem({
 
         <ItemChips chips={facts.chips} />
 
-        {goToMessage || decisions ? (
+        {settled && outcome ? (
+          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+            <ItemOutcome ref={outcomeRef} outcome={outcome} id={facts.id} />
+          </div>
+        ) : goToMessage || decisions ? (
           <div className="flex flex-wrap items-center gap-2 border-t pt-3">
             {desktop ? goToMessage : null}
             {decisions}

@@ -2,9 +2,9 @@
 
 import type { AgentCard, ApprovalDetail, ApprovalSummary, InboxItem } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Check, type LucideIcon, Play, X } from "lucide-react";
+import { ArrowUpRight, Ban, Check, CircleCheck, Hourglass, type LucideIcon, Play, X } from "lucide-react";
 import Link from "next/link";
-import { type RefObject, useId, useRef, useState } from "react";
+import { type Ref, type RefObject, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { runsWithText } from "@/components/approvals/approval-review";
 import { shortToolName } from "@/components/approvals/tool-call-view";
@@ -26,13 +26,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import {
-  decisionErrorText,
-  failedReason,
-  readerSentence,
-  useApproval,
-  useDecideApproval,
-} from "@/lib/approval-queries";
+import { isApiError } from "@/lib/api";
+import { failedReason, readerSentence, useApproval, useDecideApproval } from "@/lib/approval-queries";
 import { decideCard } from "@/lib/card-queries";
 import { inboxKeys } from "@/lib/inbox-queries";
 import { useMe } from "@/lib/queries";
@@ -363,60 +358,165 @@ export function DecisionButtons({
   );
 }
 
+/**
+ * What a refused decision means for the item (UI-SPEC § 3.4): someone decided first (`already`), it expired, its action
+ * changed since it was listed, or the viewer may no longer decide it. Each is shown on the item in words.
+ */
+export type ItemOutcomeKind = "already" | "expired" | "changed" | "not_yours";
+
+/** Every way a decision can fail: an item outcome, the browser offline, or anything else (a toast; the item stays). */
+export type DecisionFailure = ItemOutcomeKind | "offline" | "error";
+
 /** What the decision ended in, for the item: it leaves (decided here) or shows why it could not be decided. */
-export type ItemDecisionResult = "decided";
+export type ItemDecisionResult = "decided" | ItemOutcomeKind;
+
+/** The words of each outcome, on the item and in the page's status node. */
+export const OUTCOME_WORDS: Readonly<Record<ItemOutcomeKind, string>> = {
+  already: "Already decided",
+  expired: "Expired",
+  changed: "This request changed. Open it to review again.",
+  not_yours: "You can't decide this anymore.",
+};
+
+export const OFFLINE_TEXT = "You're offline. Try again when you're back online.";
+export const SAVE_FAILED_TEXT = "Couldn't save the decision. Try again.";
+
+/**
+ * A refused decision as an item outcome. Both routes answer with the approval's own codes (the card route decides
+ * through the approval module, see `cardDecisionError`), so one mapping serves both. Local on purpose: the review's
+ * `decisionError` in `components/approvals/` stays as it is (D-28).
+ */
+export function itemOutcomeOf(err: unknown): DecisionFailure {
+  if (!isApiError(err)) return "error";
+  if (err.isNetwork) return "offline";
+  if (err.status === 409) {
+    switch (err.code) {
+      case "approval_already_decided":
+        return "already";
+      case "approval_expired":
+        return "expired";
+      case "approval_action_changed":
+        return "changed";
+    }
+  }
+  if (err.status === 403) return "not_yours";
+  return "error";
+}
+
+const OUTCOME_LINE: Readonly<
+  Record<Exclude<ItemOutcomeKind, "changed">, { icon: LucideIcon; testId: string }>
+> = {
+  already: { icon: CircleCheck, testId: "approval-item-already" },
+  expired: { icon: Hourglass, testId: "approval-item-expired" },
+  not_yours: { icon: Ban, testId: "approval-item-not-yours" },
+};
+
+/**
+ * The line that replaces an item's decisions after a refused decision. Already decided, Expired and "You can't decide
+ * this anymore." stand alone (the item leaves 3 s later); a changed request keeps Open to its review and never offers
+ * Approve again (the request is never decided by itself). Focusable (`tabIndex=-1`) so focus can land on it.
+ */
+export function ItemOutcome({
+  outcome,
+  id,
+  ref,
+}: {
+  outcome: ItemOutcomeKind;
+  id: string;
+  ref?: Ref<HTMLDivElement>;
+}) {
+  if (outcome === "changed") {
+    return (
+      <div
+        ref={ref}
+        tabIndex={-1}
+        data-testid="approval-item-changed"
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-2 outline-none max-md:w-full"
+      >
+        <p className="min-w-0 flex-1 text-[13px] text-muted-foreground">{OUTCOME_WORDS.changed}</p>
+        <Link
+          href={openHrefOf(id)}
+          data-testid="approval-item-open"
+          className={cn(buttonVariants({ variant: "outline", size: "sm" }), ACTION, "max-md:w-full")}
+        >
+          <ArrowUpRight />
+          Open
+        </Link>
+      </div>
+    );
+  }
+  const { icon: Icon, testId } = OUTCOME_LINE[outcome];
+  return (
+    <div
+      ref={ref}
+      tabIndex={-1}
+      data-testid={testId}
+      className="flex min-h-8 min-w-0 items-center gap-1.5 font-medium text-[13px] outline-none"
+    >
+      <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      {OUTCOME_WORDS[outcome]}
+    </div>
+  );
+}
 
 /**
  * One approval item's decisions (07.24 D-03; UI-SPEC § 3.3): the kind's own labels, its card's confirmation and its
  * card's route (`decideCard` with a pointer, `useDecideApproval` without one), always with the summary's `actionHash`
  * so the server refuses anything that changed since. `decision: "open"`, or a kind this page does not know, only opens.
+ *
+ * `onOutcome` reports the end once the confirmation has closed: `decided` (the kind's success toast was shown) or the
+ * item outcome of a refused decision; offline and other failures are a toast and the buttons return. `onActive` is
+ * true while a confirmation is open or a decision is in flight, so the page keeps the item on screen meanwhile.
  */
 export function ApprovalItemDecision({
   item,
   desktop = true,
   onOutcome,
+  onActive,
 }: {
   item: InboxApprovalItem;
   desktop?: boolean;
   onOutcome: (result: ItemDecisionResult) => void;
+  onActive?: (active: boolean) => void;
 }) {
   const labels = decisionLabelsOf(item.approval.kind);
   if (item.decision === "open" || !labels) return <OpenLink id={item.approval.id} />;
-  if (item.approval.kind === "work_zone.start") {
-    return <WorkZoneDecision item={item} labels={labels} desktop={desktop} onOutcome={onOutcome} />;
-  }
-  return <InlineDecision item={item} labels={labels} desktop={desktop} block={null} onOutcome={onOutcome} />;
+  const props = { item, labels, desktop, onOutcome, onActive };
+  if (item.approval.kind === "work_zone.start") return <WorkZoneDecision {...props} />;
+  return <InlineDecision {...props} block={null} />;
 }
+
+type InlineProps = {
+  item: InboxApprovalItem;
+  labels: KindLabels;
+  desktop: boolean;
+  onOutcome: (result: ItemDecisionResult) => void;
+  onActive?: ((active: boolean) => void) | undefined;
+};
 
 /**
  * Work Zone Start (UI-SPEC § 3.3): the proposal's detail is read at once, and Start stays `aria-disabled` with the
  * card's visible reason while the device (live from `useDevices`), its runtime or the project blocks it. The API decides
  * again on Start whatever this says.
  */
-function WorkZoneDecision({
-  item,
-  labels,
-  desktop,
-  onOutcome,
-}: {
-  item: InboxApprovalItem;
-  labels: KindLabels;
-  desktop: boolean;
-  onOutcome: (result: ItemDecisionResult) => void;
-}) {
+function WorkZoneDecision(props: InlineProps) {
   useWorkZoneOrgSync();
-  const detail = useApproval(item.approval.id);
+  const approval = props.item.approval;
+  const detail = useApproval(approval.id);
   const devices = useDevices();
   const view = detail.data?.view.type === "work_zone_proposal" ? detail.data.view : null;
   let block: string | null = null;
   if (view) {
     const live = devices.data?.find((d) => d.id === view.device.id) ?? null;
     const device = deviceStateOf(view, live, devices.isSuccess);
-    const blocked = liveStartBlock(view, device, item.approval.viewerCan.includes("decide"));
+    const blocked = liveStartBlock(view, device, approval.viewerCan.includes("decide"));
     block = blocked ? startBlockedText(blocked, view, device) : null;
   }
-  return <InlineDecision item={item} labels={labels} desktop={desktop} block={block} onOutcome={onOutcome} />;
+  return <InlineDecision {...props} block={block} />;
 }
+
+/** If the dialog never reports its close (no animation event), the item still gets its result after this long. */
+const REPORT_FALLBACK_MS = 600;
 
 function InlineDecision({
   item,
@@ -424,13 +524,10 @@ function InlineDecision({
   desktop,
   block,
   onOutcome,
-}: {
-  item: InboxApprovalItem;
-  labels: KindLabels;
-  desktop: boolean;
+  onActive,
+}: InlineProps & {
   /** Why approve is unavailable now, in words (Work Zone Start); null when it may be pressed. */
   block: string | null;
-  onOutcome: (result: ItemDecisionResult) => void;
 }) {
   const qc = useQueryClient();
   const decide = useDecideApproval();
@@ -439,7 +536,13 @@ function InlineDecision({
   const cancelRef = useRef<HTMLButtonElement>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
   const denyRef = useRef<HTMLButtonElement>(null);
+  const pressedRef = useRef<HTMLButtonElement>(null);
+  // The end of the last decision, reported to the item once the confirmation has closed (focus is settled by then).
+  const resultRef = useRef<ItemDecisionResult | null>(null);
+  const reportedRef = useRef(true);
   const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
+  // The button that opened the confirmation: it spins while the decision is in flight.
+  const [pressed, setPressed] = useState<"approved" | "denied" | null>(null);
   const [busy, setBusy] = useState(false);
   const approval = item.approval;
   const eager = approval.kind === "work_zone.start";
@@ -453,6 +556,29 @@ function InlineDecision({
   const c = asking ? copy[asking] : null;
   const needsDetail = asking === "approved" && NEEDS_DETAIL.has(approval.kind);
   const ready = !needsDetail || (detail.isSuccess && detail.data.actionHash === approval.actionHash);
+
+  const ask = (outcome: "approved" | "denied") => {
+    pressedRef.current = outcome === "approved" ? approveRef.current : denyRef.current;
+    resultRef.current = null;
+    reportedRef.current = false;
+    onActive?.(true);
+    setPressed(outcome);
+    setAsking(outcome);
+  };
+
+  const close = () => {
+    setAsking(null);
+    window.setTimeout(report, REPORT_FALLBACK_MS);
+  };
+
+  /** Once per confirmation: the result (if any) to the item, then the item may leave the page's hold. */
+  const report = () => {
+    if (reportedRef.current) return;
+    reportedRef.current = true;
+    const result = resultRef.current;
+    if (result) onOutcome(result);
+    onActive?.(false);
+  };
 
   const confirm = async () => {
     if (!asking) return;
@@ -478,14 +604,17 @@ function InlineDecision({
         status = decided.status;
         resultCode = decided.resultCode;
       }
-      setAsking(null);
+      resultRef.current = "decided";
       decidedToast(ctx, outcome, status, resultCode);
-      onOutcome("decided");
     } catch (err) {
-      setAsking(null);
-      setBusy(false);
-      toast.error(decisionErrorText(err));
+      const failure = itemOutcomeOf(err);
+      if (failure === "offline") toast.error(OFFLINE_TEXT);
+      else if (failure === "error") toast.error(SAVE_FAILED_TEXT);
+      else resultRef.current = failure;
+      // Offline or another failure: the buttons return. An outcome replaces them once the dialog has closed.
+      if (failure === "offline" || failure === "error") setBusy(false);
     } finally {
+      close();
       // The server is the truth either way: a decided, expired or changed request leaves or updates on refetch.
       if (target.kind === "card") void qc.invalidateQueries({ queryKey: inboxKeys.all });
     }
@@ -496,10 +625,10 @@ function InlineDecision({
       <DecisionButtons
         id={approval.id}
         labels={labels}
-        deciding={busy ? asking : null}
+        deciding={busy ? pressed : null}
         blockedBy={block ? reasonId : null}
         desktop={desktop}
-        onAsk={setAsking}
+        onAsk={ask}
         approveRef={approveRef}
         denyRef={denyRef}
       />
@@ -512,25 +641,25 @@ function InlineDecision({
           {block}
         </p>
       ) : null}
-      <Dialog open={asking !== null} onOpenChange={(o) => !busy && !o && setAsking(null)}>
+      <Dialog
+        open={asking !== null}
+        onOpenChange={(o) => !busy && !o && close()}
+        onOpenChangeComplete={(open) => (open ? undefined : report())}
+      >
         <DialogContent
           data-testid="approval-item-confirm"
           data-outcome={asking ?? undefined}
           initialFocus={cancelRef}
-          finalFocus={asking === "denied" ? denyRef : approveRef}
+          // Back to the pressed button, unless the decision ended: the item then leaves or shows its outcome, and
+          // focus moves with it (the page, the item).
+          finalFocus={() => (resultRef.current ? false : (pressedRef.current ?? true))}
         >
           <DialogHeader>
             <DialogTitle>{c?.title}</DialogTitle>
             <DialogDescription>{c?.body}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button
-              ref={cancelRef}
-              variant="outline"
-              className={ACTION}
-              disabled={busy}
-              onClick={() => setAsking(null)}
-            >
+            <Button ref={cancelRef} variant="outline" className={ACTION} disabled={busy} onClick={close}>
               Cancel
             </Button>
             <Button

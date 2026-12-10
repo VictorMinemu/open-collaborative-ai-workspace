@@ -11,11 +11,18 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ApiRequestError } from "@/lib/api";
 import { approvalKeys } from "@/lib/approval-queries";
 import { inboxKeys } from "@/lib/inbox-queries";
 import { ApprovalItem } from "./approval-item";
-import { inboxDecisionTarget } from "./approval-item-decision";
-import { ApprovalsPage } from "./approvals-page";
+import {
+  DecisionButtons,
+  decisionLabelsOf,
+  ItemOutcome,
+  inboxDecisionTarget,
+  itemOutcomeOf,
+} from "./approval-item-decision";
+import { ApprovalsPage, approvalsPageReducer, initialPageState, visibleItems } from "./approvals-page";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
@@ -401,5 +408,103 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
     }
     const hrefs = [...out.matchAll(/href="([^"]*)"/g)].map((m) => (m[1] ?? "").replaceAll("&amp;", "&"));
     expect(hrefs.filter((h) => isAgentCardRoute(h))).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- 07.24-27: every outcome of a decision (UI-SPEC § 3.4)
+
+describe("Item outcomes: a lost race, an expiry, a change, a revoked right, offline (07.24-27, D-03)", () => {
+  it("itemOutcomeOf maps both decision routes' answers", () => {
+    const err = (status: number, code: string) => new ApiRequestError(status, code, "x");
+    expect(itemOutcomeOf(err(409, "approval_already_decided"))).toBe("already");
+    expect(itemOutcomeOf(err(409, "approval_expired"))).toBe("expired");
+    expect(itemOutcomeOf(err(409, "approval_action_changed"))).toBe("changed");
+    expect(itemOutcomeOf(err(403, "not_approver"))).toBe("not_yours");
+    expect(itemOutcomeOf(err(403, "forbidden"))).toBe("not_yours");
+    expect(itemOutcomeOf(err(0, "network_error"))).toBe("offline");
+    expect(itemOutcomeOf(err(500, "internal"))).toBe("error");
+    expect(itemOutcomeOf(err(404, "not_found"))).toBe("error");
+    expect(itemOutcomeOf(new Error("boom"))).toBe("error");
+  });
+
+  it("ItemOutcome says each outcome in words; a changed request offers Open and no Approve", () => {
+    const already = renderToStaticMarkup(<ItemOutcome outcome="already" id={id(1)} />);
+    expect(already).toContain('data-testid="approval-item-already"');
+    expect(already).toContain("lucide-circle-check");
+    expect(already).toContain("Already decided");
+
+    const expired = renderToStaticMarkup(<ItemOutcome outcome="expired" id={id(1)} />);
+    expect(expired).toContain("lucide-hourglass");
+    expect(expired).toContain("Expired");
+
+    const notYours = renderToStaticMarkup(<ItemOutcome outcome="not_yours" id={id(1)} />);
+    expect(notYours).toContain("You can&#x27;t decide this anymore.");
+
+    const changed = renderToStaticMarkup(<ItemOutcome outcome="changed" id={id(1)} />);
+    expect(changed).toContain("This request changed. Open it to review again.");
+    expect(tagOf(changed, "approval-item-open")).toContain(`href="/approvals/${id(1)}"`);
+    expect(changed).not.toContain("approval-item-approve");
+  });
+
+  it("an item showing an outcome replaces its decisions with it", () => {
+    const qc = new QueryClient();
+    const markup = (outcome: "already" | "changed") =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <ul>
+            <ApprovalItem item={toolCall(1)} outcome={outcome} onLeave={() => {}} announce={() => {}} />
+          </ul>
+        </QueryClientProvider>,
+      );
+    const already = markup("already");
+    expect(already).toContain('data-testid="approval-item-already"');
+    expect(already).not.toContain("approval-item-approve");
+    expect(already).not.toContain("approval-item-deny");
+    const changed = markup("changed");
+    expect(changed).toContain('data-testid="approval-item-changed"');
+    expect(changed).not.toContain("approval-item-approve");
+  });
+
+  it("a deciding item spins on the pressed button and disables every decision button", () => {
+    const labels = decisionLabelsOf("tool.call");
+    if (!labels) throw new Error("tool.call has labels");
+    const out = renderToStaticMarkup(
+      <DecisionButtons
+        id={id(1)}
+        labels={labels}
+        deciding="approved"
+        blockedBy={null}
+        desktop
+        onAsk={() => {}}
+      />,
+    );
+    const approve = /<button[^>]*data-testid="approval-item-approve"[^>]*>.*?<\/button>/.exec(out)?.[0] ?? "";
+    const deny = /<button[^>]*data-testid="approval-item-deny"[^>]*>.*?<\/button>/.exec(out)?.[0] ?? "";
+    expect(approve).toContain("animate-spin");
+    expect(approve).toContain("Approve");
+    expect(deny).not.toContain("animate-spin");
+    expect(tagOf(approve, "approval-item-approve")).toMatch(/\sdisabled=""/);
+    expect(tagOf(deny, "approval-item-deny")).toMatch(/\sdisabled=""/);
+  });
+
+  it("the page's status node says the outcome, and an item showing one stays listed after the server dropped it", () => {
+    const one = toolCall(1);
+    const two = toolCall(2);
+    let s = approvalsPageReducer(initialPageState(), { type: "hold", item: one, after: null });
+    s = approvalsPageReducer(s, { type: "outcome", item: one, outcome: "already", after: null });
+    expect(s.status).toBe("Already decided");
+    const ids = (items: InboxItem[]) => items.map((i) => (i.type === "approval" ? i.approval.id : ""));
+    // The refetch no longer lists it: it stays where it was until it leaves.
+    expect(ids(visibleItems([two], s.held, s.left))).toEqual([id(1), id(2)]);
+    // Releasing the decision does not drop an item that is showing an outcome.
+    s = approvalsPageReducer(s, { type: "release", id: id(1) });
+    expect(s.held.has(id(1))).toBe(true);
+    s = approvalsPageReducer(s, { type: "left", id: id(1) });
+    expect(ids(visibleItems([two], s.held, s.left))).toEqual([id(2)]);
+    const after = { item: two, after: null };
+    expect(approvalsPageReducer(s, { type: "outcome", outcome: "expired", ...after }).status).toBe("Expired");
+    expect(approvalsPageReducer(s, { type: "outcome", outcome: "not_yours", ...after }).status).toBe(
+      "You can't decide this anymore.",
+    );
   });
 });
