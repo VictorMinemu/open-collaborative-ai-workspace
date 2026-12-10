@@ -725,9 +725,13 @@ export function statusWord(status: Automation["status"]): string {
   return status === "active" ? "Active" : status === "paused" ? "Paused" : "Needs attention";
 }
 
-/** The trigger's summary for the list and the editor (`Fridays at 5:00 PM`, `Webhook · 41 today`). */
-export function triggerSummary(a: Automation, summary: (cron: string) => string): string {
-  if (a.trigger.kind === "schedule" && a.trigger.schedule) return summary(a.trigger.schedule.cron);
+/**
+ * The trigger's summary for the list and the editor (`Fridays at 5:00 PM`, `Once on Tue 16 Dec, 09:00`, `Webhook · 41
+ * today`); `summary` words the schedule (07.24: `scheduleSummary` of `components/agent/time`, in the person's zone).
+ */
+export function triggerSummary(a: Automation, summary: (schedule: AutomationSchedule) => string): string {
+  const schedule = a.trigger.kind === "schedule" ? scheduleOf(a) : null;
+  if (schedule) return summary(schedule);
   if (a.trigger.kind === "webhook") return `Webhook · ${a.inboundToday} today`;
   const m = a.trigger.mailbox;
   return m ? `${m.vaultItemName} · every ${m.pollIntervalMinutes} min` : "Mail";

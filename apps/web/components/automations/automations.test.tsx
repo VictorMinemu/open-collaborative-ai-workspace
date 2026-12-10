@@ -35,6 +35,7 @@ import {
   triggerOf,
   withBotKind,
 } from "./automation-editor-sheet";
+import { AutomationListRows, splitEnded } from "./automations-list";
 import { EndsOnField, endsOnError, lastRunDay } from "./ends-on-field";
 import { defaultOnce, OnceFields, onceError, onceErrors } from "./once-fields";
 import { RunHistory } from "./run-history";
@@ -1214,5 +1215,147 @@ describe("Remind me, Once and Ends on (07.24 D-13, D-14, D-16; UI-SPEC § 8.1, �
     expect(/data-testid="once-preview"[^>]*>([^<]*)</.exec(html)?.[1]).toBe(
       "Reminds you once on Tue 16 Dec at 09:00.",
     );
+  });
+});
+
+// ---------------------------------------------------------------- 07.24: the list's Ended group and words
+
+describe("Bots › Automations: Ended group, Reminder badge and the new words (07.24 D-26, UI-SPEC § 8.5, R15)", () => {
+  const rowId = (n: number) => `0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d5${String(n).padStart(3, "0")}`;
+  const active = automation({ id: rowId(1), name: "Weekly sales report" });
+  const reminder = automation({
+    id: rowId(2),
+    name: "Call the accountant",
+    actionKind: "reminder",
+    instructions: "",
+    agent: { id: ID, displayName: "Nova", personal: true },
+    target: { kind: "dm", label: "Your DM with Nova" },
+    trigger: { kind: "schedule", schedule: null, webhook: null, mailbox: null },
+    schedule: { kind: "once", runAt: "2026-12-16T09:00", timeZone: "Europe/Madrid" },
+    endedAt: null,
+    nextRunAt: "2026-12-16T08:00:00.000Z",
+  });
+  const endedA = automation({
+    id: rowId(3),
+    name: "Old digest of leads",
+    endedAt: "2026-11-02T10:00:00.000Z",
+    endReason: "end_date",
+    nextRunAt: null,
+    viewerCan: ["delete"],
+  });
+  const endedB = automation({
+    id: rowId(4),
+    name: "Pay the rent",
+    endedAt: "2026-11-20T10:00:00.000Z",
+    endReason: "once",
+    nextRunAt: null,
+    viewerCan: ["delete"],
+  });
+  const rows = [endedA, active, reminder, endedB];
+  const list = (defaultShowEnded = false) =>
+    render(
+      <AutomationListRows
+        rows={rows}
+        me={ME}
+        everyone={false}
+        fresh={null}
+        onOpen={() => undefined}
+        onRuns={() => undefined}
+        defaultShowEnded={defaultShowEnded}
+      />,
+    );
+  const names = (html: string) =>
+    [...html.matchAll(/data-testid="automation-name"[^>]*>([^<]*)</g)].map((m) => m[1]);
+
+  it("splitEnded keeps the active rows in their order and puts the ended ones apart, the latest first", () => {
+    expect(splitEnded(rows)).toEqual({ active: [active, reminder], ended: [endedB, endedA] });
+    // An older server sends no endedAt: nothing is ended.
+    const { endedAt: _e, ...old } = active;
+    expect(splitEnded([old as Automation]).ended).toEqual([]);
+  });
+
+  it("collapsed: the active rows, then one Show 2 ended button, and no ended row", () => {
+    const html = list();
+    expect(names(html)).toEqual(["Weekly sales report", "Call the accountant"]);
+    const toggles = html.match(/data-testid="automations-ended-toggle"/g) ?? [];
+    expect(toggles).toHaveLength(1);
+    const toggle =
+      /<button[^>]*data-testid="automations-ended-toggle"[\s\S]*?<\/button>/.exec(html)?.[0] ?? "";
+    expect(text(toggle)).toBe("Show 2 ended");
+    expect(toggle).toContain('aria-expanded="false"');
+    expect(toggle).toContain("max-md:h-11");
+    expect(html.indexOf("automations-ended-toggle")).toBeGreaterThan(html.indexOf("Call the accountant"));
+    expect(html).not.toContain("Pay the rent");
+  });
+
+  it("expanded: Hide ended, then the ended rows marked Ended without Run now, Pause or Resume", () => {
+    const html = list(true);
+    expect(names(html)).toEqual([
+      "Weekly sales report",
+      "Call the accountant",
+      "Pay the rent",
+      "Old digest of leads",
+    ]);
+    const toggle =
+      /<button[^>]*data-testid="automations-ended-toggle"[\s\S]*?<\/button>/.exec(html)?.[0] ?? "";
+    expect(text(toggle)).toBe("Hide ended");
+    expect(toggle).toContain('aria-expanded="true"');
+    const ended = new RegExp(`<li[^>]*data-automation-id="${rowId(4)}"[\\s\\S]*?</li>`).exec(html)?.[0] ?? "";
+    expect(ended).toContain("data-ended");
+    expect(text(ended)).toContain("Ended");
+    expect(text(ended)).not.toContain("Active");
+  });
+
+  it("a reminder carries the Reminder badge and its once in words, in the person's zone; a digest keeps Digest", () => {
+    // The person lives in Madrid: 09:00 there, whatever zone this machine runs in.
+    const html = render(
+      <AutomationListRows
+        rows={rows}
+        me={ME}
+        everyone={false}
+        fresh={null}
+        onOpen={() => undefined}
+        onRuns={() => undefined}
+      />,
+      (qc) =>
+        qc.setQueryData(["me"], {
+          user: { id: ME, name: "Víctor Ruiz" },
+          organization: { id: ID },
+          timeZone: "Europe/Madrid",
+        }),
+    );
+    const row = new RegExp(`<li[^>]*data-automation-id="${rowId(2)}"[\\s\\S]*?</li>`).exec(html)?.[0] ?? "";
+    expect(text(row)).toContain("Call the accountant Reminder");
+    expect(row).toMatch(/Once on Wed 16 Dec( 2026)?, 09:00/);
+    const digest = render(
+      <AutomationListRows
+        rows={[automation({ actionKind: "digest", name: "Daily digest" })]}
+        me={ME}
+        everyone={false}
+        fresh={null}
+        onOpen={() => undefined}
+        onRuns={() => undefined}
+      />,
+    );
+    expect(text(digest)).toContain("Daily digest Digest");
+    expect(text(digest)).not.toContain("Reminder");
+  });
+
+  it("a repeating row with an end day says until when", () => {
+    const html = render(
+      <AutomationListRows
+        rows={[
+          automation({
+            schedule: { kind: "cron", cron: "0 17 * * 5", timeZone: "Europe/Madrid", endsOn: "2026-12-31" },
+          }),
+        ]}
+        me={ME}
+        everyone={false}
+        fresh={null}
+        onOpen={() => undefined}
+        onRuns={() => undefined}
+      />,
+    );
+    expect(text(html)).toMatch(/Fridays at 5:00 PM · until 31 Dec( 2026)?/);
   });
 });

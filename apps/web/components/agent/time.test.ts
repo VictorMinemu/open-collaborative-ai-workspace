@@ -4,6 +4,7 @@ import {
   inPersonZone,
   localDateOf,
   noticeTime,
+  scheduleSummary,
   snoozePresets,
   zoneCity,
   zonedInstant,
@@ -212,5 +213,79 @@ describe("calendarDayLabel and localDateOf (07.24-34)", () => {
   it("reads an instant's local date in the given zone", () => {
     expect(localDateOf(at("2025-12-10T23:30:00Z"), MADRID)).toBe("2025-12-11");
     expect(localDateOf(at("2025-12-10T23:30:00Z"), NEW_YORK)).toBe("2025-12-10");
+  });
+});
+
+describe("scheduleSummary: a schedule in the person's words and zone (07.24 D-13, D-14, D-17, D-18)", () => {
+  // Wednesday 10 December 2025, 11:41 in Madrid.
+  const NOW = at("2025-12-10T10:41:00Z");
+  const madrid = { personZone: MADRID, now: NOW };
+
+  it("a once reads its day and time", () => {
+    expect(scheduleSummary({ kind: "once", runAt: "2025-12-16T09:00", timeZone: MADRID }, madrid)).toBe(
+      "Once on Tue 16 Dec, 09:00",
+    );
+    expect(scheduleSummary({ kind: "once", runAt: "2026-02-03T18:30", timeZone: MADRID }, madrid)).toBe(
+      "Once on Tue 3 Feb 2026, 18:30",
+    );
+  });
+
+  it("a once set in another zone reads in the person's zone", () => {
+    // 09:00 in New York is 15:00 in Madrid.
+    expect(scheduleSummary({ kind: "once", runAt: "2025-12-16T09:00", timeZone: NEW_YORK }, madrid)).toBe(
+      "Once on Tue 16 Dec, 15:00",
+    );
+    // 20:00 on the 16th in Los Angeles is already the 17th in Madrid.
+    expect(scheduleSummary({ kind: "once", runAt: "2025-12-16T20:00", timeZone: LOS_ANGELES }, madrid)).toBe(
+      "Once on Wed 17 Dec, 05:00",
+    );
+  });
+
+  it("with the browser in another zone, the time says whose clock it is", () => {
+    expect(
+      scheduleSummary(
+        { kind: "once", runAt: "2025-12-16T09:00", timeZone: MADRID },
+        { ...madrid, browserZone: NEW_YORK },
+      ),
+    ).toBe("Once on Tue 16 Dec, 09:00 (Madrid)");
+    expect(
+      scheduleSummary(
+        { kind: "once", runAt: "2025-12-16T09:00", timeZone: MADRID },
+        { ...madrid, browserZone: MADRID },
+      ),
+    ).toBe("Once on Tue 16 Dec, 09:00");
+  });
+
+  it("a repeating schedule is the existing sentence, with its end day when it has one", () => {
+    expect(scheduleSummary({ cron: "0 8 * * 1-5", timeZone: MADRID }, madrid)).toBe("Weekdays at 8:00 AM");
+    expect(scheduleSummary({ kind: "cron", cron: "0 8 * * 1-5", timeZone: MADRID }, madrid)).toBe(
+      "Weekdays at 8:00 AM",
+    );
+    expect(scheduleSummary({ cron: "0 8 * * 1-5", timeZone: MADRID, endsOn: "2025-12-31" }, madrid)).toBe(
+      "Weekdays at 8:00 AM · until 31 Dec",
+    );
+    expect(scheduleSummary({ cron: "0 17 * * 5", timeZone: MADRID, endsOn: "2026-01-30" }, madrid)).toBe(
+      "Fridays at 5:00 PM · until 30 Jan 2026",
+    );
+  });
+
+  it("a board date reads the days before the field, on the board", () => {
+    const board = (offsetDays: number, endsOn?: string) => ({
+      kind: "board_date" as const,
+      fieldKey: "inspection",
+      offsetDays,
+      time: "09:00",
+      timeZone: MADRID,
+      ...(endsOn ? { endsOn } : {}),
+    });
+    const names = { ...madrid, fieldLabel: "Inspection date", boardName: "Inspections" };
+    expect(scheduleSummary(board(5), names)).toBe("5 days before «Inspection date» · Inspections");
+    expect(scheduleSummary(board(1), names)).toBe("1 day before «Inspection date» · Inspections");
+    expect(scheduleSummary(board(0), names)).toBe("On «Inspection date» · Inspections");
+    expect(scheduleSummary(board(5, "2025-12-31"), names)).toBe(
+      "5 days before «Inspection date» · Inspections · until 31 Dec",
+    );
+    // Without the names (the schedule holds ids only): the field's key and no board.
+    expect(scheduleSummary(board(2), madrid)).toBe("2 days before «inspection»");
   });
 });
