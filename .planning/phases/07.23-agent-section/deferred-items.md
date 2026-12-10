@@ -37,3 +37,15 @@ Out-of-scope findings logged by executors (not fixed by the plan that found them
 - **The automation editor's mention hint still says "Only you can read your DM, so only you get its notification."**
   under Agent chats (`0723-automation-delivery-390`): a personal agent's runs now land in its Agent chats, so "your
   chats with {Agent}" would match the card above. Copy only; the automations editor is not this plan's.
+
+## From 07.23-36
+
+- **The full real-cell proof's marketplace step fails against today's real ClawHub** (pre-existing, external drift, not
+  07.23 code). Step c (`e2e/proof/bots-real-cell.proof.ts`) pins DuckDuckGo `2026.9.7`, but the real ClawHub's version
+  list now offers only the ten newest (2026.12.x), and the review sheet refuses them: "Not compatible with OpenClaw
+  2026.9.7 in this workspace". Steps c-f therefore cannot pass until the proof pins a version ClawHub still lists that is
+  compatible with the pinned OpenClaw (or the cell's OpenClaw is bumped). The Stop case was proven on its own with the
+  new opt-in `PROOF_GREP=' (a|b|c0)\. '` (default runs unchanged).
+- **The 480 px window screenshot shows the fake cell's debug suffix** (`[turn tools: …] [memory: 0] [now: UTC]`) in
+  the bot's replies (`0723-window-480*`): `agent-dock.spec.ts` does not use the fake cell's `bareReplies` option that
+  `agent-section.spec.ts` uses for review screens. Cosmetic in a test screenshot only.

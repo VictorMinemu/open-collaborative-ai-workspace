@@ -163,17 +163,21 @@ to the section keeping `?m=`. The list reserves an empty fixed-entries slot for 
 
 ### Assumptions as resolved
 
-- **A1 — the provider stream is cancelled by the abort.** The plugin's abort reaches OpenClaw's run (unit-proven in
-  `bridge-stop.test.ts`); the real-cell measurement is the Stop case of `scripts/cell-proof.sh`, recorded in
-  `07.23-VALIDATION.md` (§ Manual-Only). Whatever the provider does after the abort, nothing of the turn reaches anyone:
-  the API refusals above make the output inert.
+- **A1 — the provider stream is cancelled by the abort: confirmed on a real cell.** The Stop case of
+  `scripts/cell-proof.sh` (pinned OpenClaw 2026.9.7, the fake model's `[[slow]]` stream, 2026-12-10) stopped a
+  streaming personal-agent turn through the API: within 50 ms of the stop frame the cell logged `stopping turn <id>`,
+  OpenClaw's `reply_operation_aborted` and `model fallback chain stopped: reason=caller_signal_aborted` (the provider
+  request's own signal was aborted), and the plugin's `<id>: stopped`; afterwards no message of that turn was stored,
+  the turn row was stopped and done, and `agent.turn.stop` was audited (`07.23-VALIDATION.md`). Whatever a provider
+  does after an abort, the API refusals above keep the turn inert.
 - **A2** — `automations.dm_delivery` column (§ 2), not a new target kind.
 - **A3 / U-8** — chips only for non-person origins (§ 4).
 - **A4** — `agent_chat` is opt-in on surfaces, never in the default kinds (§ 1).
 - **A5** — no RLS backstop on `messages` (the hot path); agent chat messages are resolver-guarded like DM messages,
   with the `agent_chats` and member backstops in the database.
 - **A6** — the emoji is a closed-list key in a one-line `<key> <title>` answer; anything else gets the origin default.
-- **A7** — the fake model's `[[slow]]` stream (40 deltas over 4 s) gives the abort a running stream to cut.
+- **A7** — the fake model's `[[slow]]` stream (40 deltas over 4 s) gives the abort a running stream to cut; it reads
+  the directive from the human's message, since OpenClaw sends its context block as a later user message.
 - **A8** — eight colour tokens with contrast proven in both themes.
 - **A9** — the kind guard (§ 1).
 
