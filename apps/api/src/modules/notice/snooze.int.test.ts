@@ -166,7 +166,8 @@ describe("Snooze moves Sam's notice to Snoozed and schedules one ids-only return
     expect(events.at(-1)).toEqual({
       stream_id: `user:${s.samId}`,
       type: "notice.updated",
-      payload: { noticeId: id, state: "open" },
+      // `returned`: it came back from a snooze, so the web announces it again (07.24-36, UI-SPEC § 6.3).
+      payload: { noticeId: id, state: "open", returned: true },
     });
   });
 
@@ -261,6 +262,8 @@ describe("Move back (D-07)", () => {
     for (const id of [a, b]) {
       const back = Notice.parse(await ok(patch(s.sam, id, { state: "open" })));
       expect(back).toMatchObject({ id, state: "open", snoozedUntil: null, doneAt: null });
+      // A person's own move back is not a return: no `returned`, so no toast on her other tabs (07.24-36).
+      expect((await eventsNaming(id)).at(-1)?.payload).toEqual({ noticeId: id, state: "open" });
     }
     const open = await idsIn(s.sam, "open");
     expect(open).toEqual(expect.arrayContaining([a, b]));
