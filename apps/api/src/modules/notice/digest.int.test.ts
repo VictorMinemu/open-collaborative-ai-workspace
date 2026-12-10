@@ -612,15 +612,15 @@ describe("Tests can ask for the summary now (POST /test/notices/digest-now, T-07
     expect(res.status).toBe(401);
   });
 
-  it("exists only when NODE_ENV=test: another build has no such route", async () => {
-    const routeIn = async (nodeEnv: "test" | "production" | "development") => {
+  it("exists only where OCW_TEST_ROUTES is on (default only under NODE_ENV=test; the e2e stack turns it on, 07.24-42)", async () => {
+    const routeIn = async (nodeEnv: "test" | "production" | "development", testRoutes: "on" | "off") => {
       const app = Fastify().withTypeProvider<ZodTypeProvider>();
       app.setValidatorCompiler(validatorCompiler);
       app.setSerializerCompiler(serializerCompiler);
       const stubJobs = { ...core().jobs, work: () => {}, schedule: () => {} };
       const module = createNoticeModule({
         ...core(),
-        env: { ...core().env, NODE_ENV: nodeEnv },
+        env: { ...core().env, NODE_ENV: nodeEnv, OCW_TEST_ROUTES: testRoutes },
         jobs: stubJobs as unknown as ReturnType<typeof core>["jobs"],
       });
       module.register(app as unknown as Parameters<typeof module.register>[0]);
@@ -633,8 +633,12 @@ describe("Tests can ask for the summary now (POST /test/notices/digest-now, T-07
         await app.close();
       }
     };
-    expect(await routeIn("production")).toEqual({ has: false, status: 404 });
-    expect(await routeIn("development")).toEqual({ has: false, status: 404 });
-    expect((await routeIn("test")).has).toBe(true);
+    // loadEnv defaults OCW_TEST_ROUTES to off outside NODE_ENV=test and refuses on in production.
+    expect(await routeIn("production", "off")).toEqual({ has: false, status: 404 });
+    expect(await routeIn("development", "off")).toEqual({ has: false, status: 404 });
+    expect(await routeIn("test", "off")).toEqual({ has: false, status: 404 });
+    expect((await routeIn("test", "on")).has).toBe(true);
+    // The e2e stack runs a development process with the flag on (scripts/e2e-isolated.sh).
+    expect((await routeIn("development", "on")).has).toBe(true);
   });
 });
