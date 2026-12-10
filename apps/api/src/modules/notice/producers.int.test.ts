@@ -3,6 +3,7 @@ import { composeNoticeTitle, NoticeList } from "@ocw/contracts";
 import { accountPoolAccounts } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createNoticeWriter } from "../../lib/notices";
 import type { TestClient } from "../../testing";
 import { eventually } from "../../testing-device";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -423,5 +424,139 @@ describe("pool accounts reach every pool admin once (D-06, T-0724-23-I, T-0724-2
     expect(week.map((n) => n.user_id).sort()).toEqual(admins());
     expect(all.some((n) => n.user_id === s.samId)).toBe(false);
     expect((await alertsOf(accountId)).filter((a) => a.payload.reason === "expires_soon")).toHaveLength(4);
+  });
+});
+
+// ================================================================ Task 2: an agent opened a chat
+
+describe("an agent opening a chat reaches its owner as a notice, not a bell row (D-30, UI-SPEC R13)", () => {
+  let novaId: string;
+  let novaDm: string;
+
+  beforeAll(async () => {
+    const nova = await ok(s.sam.request("POST", "/api/v1/agents/personal", { name: "Nova" }) as Promise<Res>);
+    novaId = nova.agent.id as string;
+    novaDm = nova.dmId as string;
+    await s.su.query("update app.agents set status = 'ready' where id = $1", [novaId]);
+  });
+
+  /** Sam writes in `conversationId`; Nova's one delivered turn for that message. */
+  const novaTurnIn = (conversationId: string, body?: string) =>
+    s.turnOf(s.sam, conversationId, novaId, body ? { body } : undefined);
+
+  const bellRowsOf = async (messageId: string) =>
+    (await s.su.query("select user_id, kind from app.notifications where message_id = $1", [messageId]))
+      .rows as Json[];
+
+  const bellEventsOf = async (messageId: string) =>
+    (
+      await s.su.query(
+        "select stream_id from app.stream_events where type = 'notification.created' and payload->'notification'->>'messageId' = $1",
+        [messageId],
+      )
+    ).rows as Json[];
+
+  const messagesIn = async (conversationId: string) =>
+    (
+      await s.su.query("select id from app.messages where conversation_id = $1 order by seq", [
+        conversationId,
+      ])
+    ).rows.map((r) => r.id as string);
+
+  let chatId: string;
+
+  it("Nova's ocw_chat_open → one system.agent_chat_opened for Sam linking to the chat; no bell row, no bell event", async () => {
+    const ev = await novaTurnIn(novaDm);
+    const opened = await ok(
+      s.cell("/chats/open", {
+        eventId: ev.eventId,
+        agentId: novaId,
+        key: "notice",
+        title: "Release notes",
+        emoji: "target",
+        message: "Here are the release notes so far.",
+      }),
+    );
+    expect(opened.ok, JSON.stringify(opened)).toBe(true);
+    chatId = opened.conversationId as string;
+    const [first] = await messagesIn(chatId);
+
+    expect(await bellRowsOf(first as string)).toEqual([]);
+    expect(await bellEventsOf(first as string)).toEqual([]);
+    expect(await noticesOf(chatId)).toEqual([
+      {
+        user_id: s.samId,
+        kind: "system.agent_chat_opened",
+        source: "system",
+        agent_id: novaId,
+        source_ref_type: "conversation",
+        source_ref_id: chatId,
+        title: "Nova opened «Release notes»",
+        body: null,
+        link_kind: "conversation",
+        link_conversation_id: chatId,
+        link_ref_id: null,
+        state: "open",
+        silent: false,
+        dedupe_key: `chat_opened:${chatId}`,
+      },
+    ]);
+    const ids = await noticeIdsOf(chatId);
+    expect(await createdEventsFor(s.samId, ids)).toEqual([
+      { noticeId: ids[0], kind: "system.agent_chat_opened", silent: false },
+    ]);
+    expect((await listOf(s.sam)).items.find((n) => n.id === ids[0])?.link).toEqual({
+      kind: "conversation",
+      conversationId: chatId,
+    });
+
+    // The same key again writes nothing (the dedupe is per chat).
+    const { core } = s.stack.built;
+    const again = await core.db.withTenant({ organizationId: s.orgA, userId: null }, (tx) =>
+      createNoticeWriter(core).write(tx, {
+        userId: s.samId,
+        kind: "system.agent_chat_opened",
+        agentId: novaId,
+        sourceRef: { type: "conversation", id: chatId },
+        title: "Nova opened «Release notes»",
+        link: { kind: "conversation", conversationId: chatId },
+        dedupeKey: `chat_opened:${chatId}`,
+      }),
+    );
+    expect(again).toBeNull();
+    expect(await noticesOf(chatId)).toHaveLength(1);
+  });
+
+  it("Nova's next message there stays a quiet `dm` bell row, and writes no notice", async () => {
+    const next = await novaTurnIn(chatId, "Sounds good, go on");
+    const reply = await ok(
+      s.cell("/messages", {
+        agentId: novaId,
+        conversationId: chatId,
+        threadRootMessageId: null,
+        inReplyToMessageId: next.message.id,
+        eventId: next.eventId,
+        text: "Here is the second draft.",
+        idempotencyKey: `evt:${next.eventId}`,
+      }),
+    );
+    expect(await bellRowsOf(reply.messageId as string)).toEqual([{ user_id: s.samId, kind: "dm" }]);
+    expect(await noticesOf(chatId)).toHaveLength(1);
+  });
+
+  it("an `agent_chat_opened` bell row written before this change still lists, with its chat's label", async () => {
+    const [first] = await messagesIn(chatId);
+    await s.su.query(
+      `insert into app.notifications (organization_id, user_id, kind, conversation_id, message_id, actor_kind, actor_id)
+       values ($1, $2, 'agent_chat_opened', $3, $4, 'agent', $5)`,
+      [s.orgA, s.samId, chatId, first, novaId],
+    );
+    const inbox = await ok(s.sam.request("GET", "/api/v1/notifications?filter=all") as Promise<Res>);
+    const old = (inbox.items as Json[]).find((n) => n.messageId === first);
+    expect(old).toMatchObject({
+      kind: "agent_chat_opened",
+      conversation: { id: chatId, kind: "agent_chat", label: "Release notes" },
+      actor: { kind: "agent", id: novaId },
+    });
   });
 });
